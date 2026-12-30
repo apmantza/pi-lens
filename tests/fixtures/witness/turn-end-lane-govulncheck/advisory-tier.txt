@@ -1,9 +1,9 @@
 === context message the agent receives ===
 [pi-lens automated check — not a user request] ℹ️ Advisory — no action required this turn:
-🛡️ Go CVEs in this module (govulncheck) — upgrade where possible:
+🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:
   GO-2026-0101 (internal/live.go:12) — upgrade to v1.2.3 or later
   GO-2026-0102 (internal/live.go:30) — no fix yet, track upstream
-  GO-2026-0103 (example.com/nofile, not called) — upgrade to v0.9.1 or later
+  GO-2026-0108 (internal/live.go:51) — no fix yet, track upstream
   GO-2026-0105 (internal/edited.go [stale — re-run to confirm]) — upgrade to v3.1.0 or later
   GO-2026-0106 (internal/gone.go [stale — re-run to confirm]) — upgrade to v4.0.0 or later
   … and 1 more

@@ -91,7 +91,10 @@ async function collect(
 		?.data;
 	return {
 		govulncheck: {
-			findings: data?.findings ?? [],
+			// #6772: only what the code calls is turn-end news. A module or package
+			// it merely requires or imports stays in `lens_diagnostics`, and a turn
+			// holding only those renders no section.
+			findings: (data?.findings ?? []).filter(govulncheckProjectFrame),
 			scannedAt: data?.scannedAt,
 			citedPath: (finding: GovulncheckFinding) =>
 				govulncheckProjectFrame(finding)?.filename,
@@ -136,17 +139,13 @@ function render(
 	// cache length — the header must not print with zero rows beneath it.
 	if (kept.findings.length) {
 		const findings = kept.findings.slice(0, 5);
-		// Only a section whose every row is called may say "reachable".
-		const scope = findings.every((f) => govulncheckProjectFrame(f))
-			? "reachable from this code"
-			: "in this module";
-		let report = `🛡️ Go CVEs ${scope} (govulncheck) — upgrade where possible:\n`;
+		let report =
+			"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\n";
 		for (const f of findings) {
-			const callSite = govulncheckProjectFrame(f);
+			// `collect` admits only findings with a project frame.
+			const { filename = "", line } = govulncheckProjectFrame(f) ?? {};
 			const stale = kept.stale.has(f);
-			const where = callSite?.filename
-				? `${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`
-				: `${f.module ?? f.packageName ?? "(module)"}, not called`;
+			const where = `${toRunnerDisplayPath(ctx.cwd, filename)}${!stale && line ? `:${line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`;
 			const fix = f.fixedVersion
 				? ` — upgrade to ${f.fixedVersion} or later`
 				: " — no fix yet, track upstream";
@@ -157,12 +156,9 @@ function render(
 		}
 		// #4617: the section reports the call sites it printed, so those files are
 		// the stamp's subject. A Go CVE is pinned by go.mod, not by the call site
-		// (#1622 H1), and a module- or package-level finding has no call site at
-		// all, so the Go module files at the scan root are a subject of every
-		// section, as a trivy row cites its manifests. A bump that fixes the
-		// module supersedes the text. With no go.mod on disk the module-only rows
-		// cite nothing and the composer fails closed (the evidence is gone, so
-		// the label is historical).
+		// (#1622 H1), so the Go module files at the scan root are a subject of
+		// every section, as a trivy row cites its manifests. A bump that fixes the
+		// module supersedes the text.
 		const callSites = kept.findings.flatMap((f) => {
 			const callSite = govulncheckProjectFrame(f)?.filename;
 			return callSite === undefined ? [] : [callSite];
@@ -179,11 +175,11 @@ function render(
 }
 
 /**
- * The Go module files a module-level CVE is pinned by: the one manifest probe
+ * The Go module files a CVE is pinned by: the one manifest probe
  * (`existingDependencyManifests`), narrowed to Go's two files so another
  * ecosystem's manifest moving on does not supersede a Go finding. go.sum is
  * the checksum list of go.mod and pins no module by itself, so with no go.mod
- * the list is empty and the composer fails closed (#4617 review F5).
+ * the list is empty (#4617 review F5).
  */
 function goModuleFiles(cwd: string): string[] {
 	const goFiles = existingDependencyManifests(cwd).flatMap((file) =>

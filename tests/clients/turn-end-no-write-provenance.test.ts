@@ -575,22 +575,42 @@ describe.each([false, true])(
 		};
 
 		/**
-		 * A Go CVE whose trace has no filename frame: the govulncheck lane renders
-		 * it as `(module)` and cites the Go module files at the scan root. A cell
-		 * that writes no go.mod leaves the section with an empty citation and no
-		 * fileless declaration — the fail-closed state the census keeps for a
-		 * producer nobody registered (here: the declaration it is pinned by is
+		 * A trivy CVE in a tree with no dependency manifest: its section cites
+		 * nothing and declares nothing, the fail-closed state the census keeps for
+		 * a producer nobody registered (here: the declaration it is pinned by is
 		 * gone).
 		 */
-		const seedModuleOnlyGoCve = (h: {
+		const seedUncitedCve = (h: {
 			scan: (store: string, result: Record<string, unknown>) => void;
 		}): void => {
+			h.scan("trivy", {
+				findings: [
+					{
+						vulnerabilityId: "CVE-2024-9999",
+						pkgName: "left-pad",
+						severity: "HIGH",
+					},
+				],
+				licenses: [],
+				secrets: [],
+			});
+		};
+
+		/** A Go CVE the code calls: its trace has a frame in the project. */
+		const seedCalledGoCve = (h: {
+			write: (rel: string, content: string) => string;
+			scan: (store: string, result: Record<string, unknown>) => void;
+		}): void => {
+			const callSite = h.write(
+				"src/go/main.go",
+				"package main\n\nfunc main() {}\n",
+			);
 			h.scan("govulncheck", {
 				findings: [
 					{
 						osv: "GO-2024-9999",
 						module: "example.com/module",
-						trace: [],
+						trace: [{ filename: callSite, line: 3 }],
 					},
 				],
 			});
@@ -648,22 +668,22 @@ describe.each([false, true])(
 		// A part beside it that the stamp cannot speak for must not read current.
 		// #4617 moved the population: every file-bound producer now cites, so the
 		// unaccounted part left is one whose declaration is gone — a module-only
-		// Go CVE in a tree with no go.mod, which cites nothing. The rule still has
+		// trivy CVE in a tree with no manifest, which cites nothing. The rule still has
 		// to fail closed on it.
 		it("labels a message historical when one of its parts is accounted for by neither files nor a fileless subject", async () => {
 			await runTurnScenario({
 				id: `no-write-provenance-mixed-${guard}`,
 				incident:
-					"A cited replay vouched for an unaccounted module-only CVE in the same message",
+					"A cited replay vouched for an unaccounted CVE in the same message",
 				issue: "#4617",
 				async run(h) {
 					deferBlockingLateRunner(h, "late-runner-mixed-1");
-					seedModuleOnlyGoCve(h);
+					seedUncitedCve(h);
 					await new Promise<void>((resolve) => setImmediate(resolve));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("Unresolved from this turn");
-					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("Dependency CVEs (trivy");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -679,17 +699,17 @@ describe.each([false, true])(
 			await runTurnScenario({
 				id: `no-write-provenance-mixed-advisory-${guard}`,
 				incident:
-					"A cited coverage advisory vouched for an unaccounted module-only CVE in the same message",
+					"A cited coverage advisory vouched for an unaccounted CVE in the same message",
 				issue: "#4617",
 				async run(h) {
 					const primary = h.write("src/a.ts", "export const a = 1;\n");
-					seedModuleOnlyGoCve(h);
+					seedUncitedCve(h);
 					await new Promise<void>((resolve) => setImmediate(resolve));
 					h.runtime.beginTurn();
 					h.runtime.appendCascadeRun(indeterminateRun(primary));
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("Cascade could not compute");
-					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("Dependency CVEs (trivy");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -700,11 +720,11 @@ describe.each([false, true])(
 			await runTurnScenario({
 				id: `no-write-provenance-mixed-resolution-${guard}`,
 				incident:
-					"A confirmed-clean resolution vouched for an unaccounted module-only CVE in the same message",
+					"A confirmed-clean resolution vouched for an unaccounted CVE in the same message",
 				issue: "#4617",
 				async run(h) {
 					const file = h.write("src/value.ts", "export const value = 1;\n");
-					seedModuleOnlyGoCve(h);
+					seedUncitedCve(h);
 					await new Promise<void>((resolve) => setImmediate(resolve));
 					h.runtime.beginTurn();
 					h.blocker("src/value.ts", "L1: type mismatch");
@@ -717,7 +737,7 @@ describe.each([false, true])(
 					).toBe(true);
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("confirmed clean");
-					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("Dependency CVEs (trivy");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -736,9 +756,9 @@ describe.each([false, true])(
 				issue: "#4617",
 				async run(h) {
 					h.edit("src/app.ts", "export const app = 1;\n");
-					seedModuleOnlyGoCve(h);
+					seedUncitedCve(h);
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("Dependency CVEs (trivy");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1795,7 +1815,7 @@ describe.each([false, true])(
 		// read "Historical finding" on every bash-only turn. A Go CVE is pinned
 		// by go.mod (#1622 H1), so the lane cites the module files, as the trivy
 		// tiers cite their manifests.
-		it("keeps a module-only Go CVE advisory current, bound to go.mod", async () => {
+		it("keeps a called Go CVE advisory current, bound to go.mod and its call site", async () => {
 			await runTurnScenario({
 				id: `no-write-provenance-govulncheck-module-${guard}`,
 				incident:
@@ -1803,40 +1823,43 @@ describe.each([false, true])(
 				issue: "#4617",
 				async run(h) {
 					h.write("go.mod", "module example.com/app\n");
-					seedModuleOnlyGoCve(h);
+					seedCalledGoCve(h);
 					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Go CVEs in this module");
-					expect(view.text).toContain("(example.com/module, not called)");
+					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("main.go:3");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
 			});
 		});
 
-		it("labels a module-only Go CVE advisory historical when go.mod changed after the turn end", async () => {
+		// #6772: a module the code only requires or imports is not turn-end news;
+		// `lens_diagnostics` keeps it. A turn holding only such findings says
+		// nothing, so no line of it can read as a clean claim.
+		it("says nothing about a Go CVE the code does not call", async () => {
 			await runTurnScenario({
-				id: `no-write-provenance-govulncheck-module-older-${guard}`,
-				incident: "A go.mod edit must supersede the cached module-level CVE",
-				issue: "#4617",
+				id: `no-write-provenance-govulncheck-uncalled-${guard}`,
+				incident: "An uncalled Go CVE was told at turn end",
+				issue: "#6772",
 				async run(h) {
-					const goMod = h.write("go.mod", "module example.com/app\n");
-					seedModuleOnlyGoCve(h);
+					h.write("go.mod", "module example.com/app\n");
+					h.scan("govulncheck", {
+						findings: [
+							{ osv: "GO-2024-9999", module: "example.com/module", trace: [] },
+							{
+								osv: "GO-2024-8888",
+								module: "example.com/dep",
+								trace: [{ version: "v1.0.0", filename: "dep/parse.go" }],
+							},
+						],
+					});
 					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
 					h.runtime.beginTurn();
-					const view = await h.turnEnd({
-						flags,
-						beforeDelivery: () => {
-							fs.writeFileSync(
-								goMod,
-								"module example.com/app\n\nrequire example.com/module v1.2.0\n",
-							);
-						},
-					});
-					expect(view.text).toContain("Go CVEs in this module");
-					expect(view.text).toContain(HISTORICAL);
-					expect(view.text).not.toContain(UNKNOWN_STAMP);
+					const view = await h.turnEnd({ flags });
+					expect(view.text).not.toContain("Go CVE");
+					expect(view.text).not.toContain("GO-2024");
 				},
 			});
 		});
@@ -1884,7 +1907,7 @@ describe.each([false, true])(
 		// The manifest list the lane reads covers every ecosystem; a Go CVE is
 		// pinned by the Go module files alone, so another ecosystem's manifest
 		// moving on must not supersede it.
-		it("keeps a module-only Go CVE advisory current when another ecosystem's manifest changed", async () => {
+		it("keeps a called Go CVE advisory current when another ecosystem's manifest changed", async () => {
 			await runTurnScenario({
 				id: `no-write-provenance-govulncheck-module-other-${guard}`,
 				incident: "A package.json edit superseded a Go module CVE",
@@ -1892,7 +1915,7 @@ describe.each([false, true])(
 				async run(h) {
 					h.write("go.mod", "module example.com/app\n");
 					const packageJson = h.write("package.json", "{}\n");
-					seedModuleOnlyGoCve(h);
+					seedCalledGoCve(h);
 					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({
@@ -1901,7 +1924,7 @@ describe.each([false, true])(
 							fs.writeFileSync(packageJson, '{"name":"x"}\n');
 						},
 					});
-					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("Go CVEs reachable from this code");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1909,43 +1932,18 @@ describe.each([false, true])(
 		});
 
 		// #4617 review F5 (CodeRabbit thread 2, Qodo B4): a go.sum with no go.mod
-		// is no module evidence. The checksum list pins nothing without the module
-		// file it sums, so the module-only advisory has no subject and fails closed:
-		// the stamp has no file to read, so it reads the unknown generation.
-		it("labels a module-only Go CVE advisory historical when only go.sum is present", async () => {
+		// is no module evidence, so an edit to it supersedes nothing.
+		it("keeps a called Go CVE advisory current when a go.sum with no go.mod changed", async () => {
 			await runTurnScenario({
 				id: `no-write-provenance-govulncheck-sum-only-${guard}`,
-				incident:
-					"A go.sum with no go.mod kept a module-level CVE labelled current",
+				incident: "A go.sum with no go.mod was bound to a Go CVE",
 				issue: "#4617",
 				async run(h) {
-					h.write("go.sum", "example.com/module v1.2.0 h1:abc=\n");
-					seedModuleOnlyGoCve(h);
-					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
-					h.runtime.beginTurn();
-					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Go CVEs in this module");
-					expect(view.text).toContain(HISTORICAL);
-					expect(view.text).toContain(UNKNOWN_STAMP);
-				},
-			});
-		});
-
-		// #4617 review F1: go.sum is a pinned subject of a module-only advisory, as
-		// go.mod is. A lane that narrowed its citation to go.mod alone reads this
-		// cell current, so the cell names the go.sum citation.
-		it("labels a module-only Go CVE advisory historical when go.sum changed after the turn end", async () => {
-			await runTurnScenario({
-				id: `no-write-provenance-govulncheck-module-sum-older-${guard}`,
-				incident: "A go.sum edit must supersede the cached module-level CVE",
-				issue: "#4617",
-				async run(h) {
-					h.write("go.mod", "module example.com/app\n");
 					const goSum = h.write(
 						"go.sum",
 						"example.com/module v1.2.0 h1:abc=\n",
 					);
-					seedModuleOnlyGoCve(h);
+					seedCalledGoCve(h);
 					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({
@@ -1954,15 +1952,45 @@ describe.each([false, true])(
 							fs.writeFileSync(goSum, "example.com/module v1.2.0 h1:def=\n");
 						},
 					});
-					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).not.toContain(HISTORICAL);
+					expect(view.text).not.toContain(UNKNOWN_STAMP);
+				},
+			});
+		});
+
+		// #4617 review F1: go.sum is a pinned subject of a called advisory, as
+		// go.mod is. A lane that narrowed its citation to go.mod alone reads this
+		// cell current, so the cell names the go.sum citation.
+		it("labels a called Go CVE advisory historical when go.sum changed after the turn end", async () => {
+			await runTurnScenario({
+				id: `no-write-provenance-govulncheck-module-sum-older-${guard}`,
+				incident: "A go.sum edit must supersede the cached called CVE",
+				issue: "#4617",
+				async run(h) {
+					h.write("go.mod", "module example.com/app\n");
+					const goSum = h.write(
+						"go.sum",
+						"example.com/module v1.2.0 h1:abc=\n",
+					);
+					seedCalledGoCve(h);
+					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
+					h.runtime.beginTurn();
+					const view = await h.turnEnd({
+						flags,
+						beforeDelivery: () => {
+							fs.writeFileSync(goSum, "example.com/module v1.2.0 h1:def=\n");
+						},
+					});
+					expect(view.text).toContain("Go CVEs reachable from this code");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
 			});
 		});
 
-		// A section that mixes a call-site CVE with a module-only one reports both
-		// subjects: either file moving on supersedes it.
+		// A called CVE reports both subjects, its call site and the module files:
+		// either moving on supersedes it. The uncalled one beside it is not told.
 		describe.each([
 			["go.mod", "go.mod", "module example.com/app\n\nrequire x v1\n"],
 			[
@@ -1971,13 +1999,13 @@ describe.each([false, true])(
 				"package main\n\nfunc main() { println(1) }\n",
 			],
 		])(
-			"a call-site and a module-only Go CVE, %s changed",
+			"a called Go CVE beside an uncalled one, %s changed",
 			(_label, rel, next) => {
 				it("labels the advisory historical", async () => {
 					await runTurnScenario({
 						id: `no-write-provenance-govulncheck-mixed-${rel.replace(/\W/g, "-")}-${guard}`,
 						incident:
-							"A section citing only one of its two Go CVE subjects stayed current",
+							"A section citing only one of its two subjects stayed current",
 						issue: "#4617",
 						async run(h) {
 							h.write("go.mod", "module example.com/app\n");
@@ -2007,7 +2035,8 @@ describe.each([false, true])(
 									fs.writeFileSync(h.pathOf(rel), next);
 								},
 							});
-							expect(view.text).toContain("GO-2024-9999");
+							expect(view.text).toContain("GO-2024-1111");
+							expect(view.text).not.toContain("GO-2024-9999");
 							expect(view.text).toContain(HISTORICAL);
 							expect(view.text).not.toContain(UNKNOWN_STAMP);
 						},
