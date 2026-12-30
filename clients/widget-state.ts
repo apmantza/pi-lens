@@ -434,6 +434,11 @@ interface FileRecord {
 	};
 	touchedAt: number;
 	/**
+	 * #6746: when the rows were last seen. A formatter or runner write moves
+	 * `touchedAt` only. Absent before the first check, and in an older snapshot.
+	 */
+	answeredAt?: number;
+	/**
 	 * The widget turn counter's value when this record last received evidence
 	 * (a diagnostics commit, a formatter or runner write). `advanceWidgetTurn`
 	 * ages untouched rows against it under `widget.autoClearTurns`. Unlike
@@ -1028,6 +1033,8 @@ export interface PersistedWidgetState {
 		/** #6146 r3: absent in an older snapshot; re-classified from the reason on import. */
 		deferredCoverageOwed?: DeferredCoverageOwed;
 		touchedAt: number;
+		/** #6746: absent in a snapshot older than the field, which states no answer. */
+		answeredAt?: number;
 	}>;
 }
 
@@ -1057,6 +1064,7 @@ export function exportWidgetState(): PersistedWidgetState {
 				deferredCoverageOwed: rec.deferredCoverageOwed,
 			}),
 			touchedAt: rec.touchedAt,
+			...(rec.answeredAt !== undefined && { answeredAt: rec.answeredAt }),
 		})),
 	};
 }
@@ -1232,6 +1240,7 @@ export function importWidgetState(
 				}),
 			}),
 			touchedAt: recordTouchedAt,
+			...(typeof f.answeredAt === "number" && { answeredAt: f.answeredAt }),
 			touchedTurn: widgetTurn,
 		});
 	}
@@ -1948,9 +1957,8 @@ function commitDiagnostics(
 	// preserved + incoming entries, not the (possibly aging) incoming stamp, so a
 	// record holding a fresh preserved entry doesn't sort/gate as stale. Empty set
 	// falls back to the passed `observedAt` (or now).
-	rec.touchedAt = unfinished
-		? priorTouchedAt
-		: freshestObservation(normalized, observedAt ?? Date.now());
+	rec.answeredAt = freshestObservation(normalized, observedAt ?? Date.now());
+	rec.touchedAt = unfinished ? priorTouchedAt : rec.answeredAt;
 	// The turn stamp moves on every commit, including a `keepUnfinished` merge:
 	// rows arrived, which is new evidence even when the clock stays (#5258).
 	rec.touchedTurn = widgetTurn;
@@ -2877,6 +2885,23 @@ export function listWidgetCheckedFiles(): string[] {
 			? [rec.filePath]
 			: [],
 	);
+}
+
+/**
+ * #6746: when the file's row last stated an answer, and whether that answer
+ * holds no blocker. `undefined` when it states none, or when no check of its
+ * kind completed.
+ */
+export function widgetAnswerOf(
+	filePath: string,
+): { atMs: number; clean: boolean } | undefined {
+	const rec = files.get(fileMapKey(filePath));
+	if (rec?.answeredAt === undefined || rec.uncheckedReason !== undefined)
+		return undefined;
+	const clean = !rec.allDiagnostics.some(isBlocking);
+	return rec.hasFinalDiagnosticsSnapshot || !clean
+		? { atMs: rec.answeredAt, clean }
+		: undefined;
 }
 
 /**

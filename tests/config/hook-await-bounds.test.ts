@@ -1371,6 +1371,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"notes the absence.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-tool-call.ts#handleToolCallImpl:d02155c8~70c4d835": {
+		family: "hook-await",
+		site: "unbudgeted-hook",
+		reason:
+			"`lookForGoneBlockedFiles` (#6746) is one `bounded()` call under the " +
+			"read-only tool_result budget and the call's signal; it is a function " +
+			"of its own so that its bound has its own key beside the HEAD look's.",
+		owner: "#6746",
+	},
 	"clients/runtime-tool-call.ts#handleToolCallImpl:d7b23cdc~630803e2": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
@@ -3016,6 +3025,15 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"of its own, so the look borrows the read-only tool_result budget " +
 			"(500 ms); that wall bound is always live.",
 	},
+	"call:clients/runtime-tool-call.ts#lookForGoneBlockedFiles:6ec6083f~a6535d16":
+		{
+			work: "outlives:publishGoneBlockedFiles publish (a cut look still carries the record; the gate refuses once meanwhile)",
+			signal:
+				"The look for missing blocked files (#6746) takes the tool_call's " +
+				"ctx.signal, absent only in a harness. #2523 gives tool_call no budget " +
+				"of its own, so the look borrows the read-only tool_result budget " +
+				"(500 ms); that wall bound is always live.",
+		},
 	"call:clients/runtime-tool-result.ts#ensureToolResultClients:2b57f8b9~b4f8a98d":
 		{
 			work: "outlives:bootstrap singleton load",

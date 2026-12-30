@@ -1430,6 +1430,16 @@ function publishInlineVerdict(args: {
 	// #4733 r3 F15: this write's clear removed the file's own blocker entry.
 	let ownBlockerRetired = false;
 	const { inlineBlockerSummary } = result;
+	// #4733 r1 F2: a clean verdict over the whole file, with no blocker left in
+	// the observation; anything less observes nothing. #4733 r5 G3: a blocking
+	// finding the seed called pre-existing is still reported, so it is not a
+	// clean verdict for another session's section.
+	const foundNothing =
+		!result.isError &&
+		!result.hasBlockers &&
+		result.currentBlockerCount === 0 &&
+		(result.preExistingBlockerCount ?? 0) === 0 &&
+		result.fileVerdictComplete === true;
 	if (inlineBlockerSummary) {
 		// #1561: stamp the verdict with THIS dispatch's write token — the same
 		// counter `lsp_diagnostics`' reconciliation seam draws from — so a later
@@ -1486,6 +1496,7 @@ function publishInlineVerdict(args: {
 							{
 								authored,
 								answered: result.verdictRunnerIds,
+								wholeFile: foundNothing,
 								sha256: result.inlineBlockerFileContent?.sha256,
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
@@ -1559,17 +1570,7 @@ function publishInlineVerdict(args: {
 			filePath,
 		);
 		if (getFlag("lens-guard")) {
-			// #4733 r1 F2: a clean verdict over the whole file, applied, with no
-			// blocker left in the observation; anything less observes nothing.
-			// #4733 r5 G3: a blocking finding the seed called pre-existing is still
-			// reported, so it is not a clean verdict for another session's section.
-			const wholeFileClean =
-				inlineVerdictApplied &&
-				!result.isError &&
-				!result.hasBlockers &&
-				result.currentBlockerCount === 0 &&
-				(result.preExistingBlockerCount ?? 0) === 0 &&
-				result.fileVerdictComplete === true;
+			const wholeFileClean = inlineVerdictApplied && foundNothing;
 			syncGitGuardRecord(
 				runtime,
 				cacheManager,
