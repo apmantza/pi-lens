@@ -3315,7 +3315,7 @@ export function adoptMissingRecordBlockers(
 			runtime.blockers.adoptMissingBlocker(
 				{
 					filePath,
-					summary: `${shownBlockedFile(filePath, cwd)} held a blocker when it was last checked`,
+					summary: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
 					recordedHash: stored.fileContentHashes[guardPathKey(filePath, cwd)],
 					...(blockerWrittenAt !== undefined && {
 						recordedAtMs: blockerWrittenAt,

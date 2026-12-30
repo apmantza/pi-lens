@@ -1761,21 +1761,22 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 	};
 	const sessionId = "s-6746";
 
-	// Recurrence (CR3): every file the record names was adopted as blocked.
-	it("resumed: a clean file of the stored record is no blocker", async () => {
-		blocked("app.ts", "bad();\n", "lsp", { sessionId });
-		clean("notes.ts", "export {};\n");
-		store(sessionId);
+	/** Change fields of the stored record, as another writer's version holds them. */
+	const restamp = (fields: Record<string, unknown>) => {
 		const cache = new CacheManager(false);
 		const record = cache.readCache<Record<string, unknown>>(
 			"turn-end-findings",
 			root,
 		)?.data;
-		cache.writeCache(
-			"turn-end-findings",
-			{ ...record, blockingFiles: [at("app.ts"), at("notes.ts")] },
-			root,
-		);
+		cache.writeCache("turn-end-findings", { ...record, ...fields }, root);
+	};
+
+	// Recurrence (CR3): every file the record names was adopted as blocked.
+	it("resumed: a clean file of the stored record is no blocker", async () => {
+		blocked("app.ts", "bad();\n", "lsp", { sessionId });
+		clean("notes.ts", "export {};\n");
+		store(sessionId);
+		restamp({ blockingFiles: [at("app.ts"), at("notes.ts")] });
 		gitInit();
 		move("notes.ts", "moved-notes.ts");
 		write("moved-notes.ts", "export const x = 2;\n");
@@ -1800,19 +1801,27 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		).toEqual([["moved.ts", "other"]]);
 	});
 
-	it("resumed: the file comes back with the same bytes and blocks", async () => {
-		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
-		store(sessionId);
-		gitInit();
-		fs.rmSync(at("src/bad.ts"));
-		const run = resumed();
-		expect(await answersOf(run, 1)).toEqual([undefined]);
-		write("src/bad.ts", "bad();\n");
-		// Later than the record, so its bytes are compared.
-		const later = Date.now() / 1000 + 60;
-		fs.utimesSync(at("src/bad.ts"), later, later);
-		expect((await answersOf(run, 1))[0]).toContain("held a blocker");
-	});
+	it.each([
+		["the same bytes", "bad();\n", "A blocker was recorded in"],
+		["other bytes", "bad(2);\n", "changed outside pi-lens"],
+	])(
+		"resumed: the file comes back with %s and is judged by them",
+		async (_name, text, said) => {
+			blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
+			store(sessionId);
+			// As a turn end writes it.
+			restamp({ blockerWrittenAt: Date.now() });
+			gitInit();
+			fs.rmSync(at("src/bad.ts"));
+			const run = resumed();
+			expect(await answersOf(run, 1)).toEqual([undefined]);
+			write("src/bad.ts", text);
+			// Later than the record, so its bytes are compared.
+			const later = Date.now() / 1000 + 60;
+			fs.utimesSync(at("src/bad.ts"), later, later);
+			expect((await answersOf(run, 1))[0]).toContain(said);
+		},
+	);
 
 	it("resumed without --lens-guard: the stored record is not adopted", async () => {
 		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
@@ -1851,7 +1860,7 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 					expect(reasons.slice(1).join()).not.toContain("disappeared");
 				} else {
 					expect((await answersOf(run, 1, command))[0]).toContain(
-						"held a blocker",
+						"A blocker was recorded in",
 					);
 					run.blockers.clearInlineBlockers(at(inAway("new.ts")));
 					await answersOf(run, 1, command);

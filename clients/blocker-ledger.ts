@@ -1286,7 +1286,6 @@ export class BlockerLedger {
 					...blocked,
 					filePath: to,
 					moved: true,
-					outsideChangeRefused: undefined,
 					...(blocked.diagnostics && {
 						diagnostics: blocked.diagnostics.map((d) =>
 							d.filePath && normalizeMapKey(d.filePath) === fromKey
