@@ -1,8 +1,8 @@
 /**
  * Which directories turn_end runs knip in (#3872).
  *
- * Its own module, not part of `knip-client.ts`: `runtime-turn.ts` imports only
- * the TYPES of the client, and a value import would pull the client's leaf-
+ * Its own module, not part of `knip-client.ts`: the turn-end knip lane imports
+ * only the TYPES of the client, and a value import would pull the client's leaf-
  * bounded awaits into the hook-await one-hop pin set (`tests/config/
  * hook-await-bounds.test.ts`) for the sake of one synchronous function.
  */

@@ -3610,7 +3610,7 @@ async function composeTurnEnd(
 
 	// Call-graph impact analysis — surface WillBreak/MayBreak callers for modified
 	// symbols. MUST run BEFORE the writeProjectDiagnosticsDeltaReport serialization
-	// below: it is a delta contributor (like knip above), pushing into
+	// below: it is a delta contributor (like the knip lane), pushing into
 	// projectDiagnosticsDelta / projectDiagnosticsSources. If it ran after the
 	// single write, a call-graph-only turn would persist nothing and a mixed turn
 	// would drop the call-graph entries — so lens_diagnostics (which only reads the
