@@ -377,6 +377,21 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(rows()).toHaveLength(1);
 	}, 30_000);
 
+	// Recurrence (#6717 bot review): a report that nothing changed is an answer,
+	// yet it counted as silence, so the third wait sent no request.
+	it("an unchanged report does not count toward the limit", async () => {
+		register({
+			FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ pulls: ["finding", "unchanged"] }),
+		});
+		await write(BROKEN);
+		for (let i = 0; i < 4; i++) {
+			const before = requests();
+			markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+			await absorbLatePrimaryBlockers(runtime, tmp);
+			expect(requests()).toBe(before + 1);
+		}
+	}, 30_000);
+
 	// Recurrence (#6717 bot review): a loading server's empty replies are
 	// refused (#5487), yet each spent one of the two requests, so its error was
 	// never asked for once it was ready.

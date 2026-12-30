@@ -585,13 +585,22 @@ export function bumpDiagnosticsVersion(
 		normalizedPath,
 		dataOf(state).diagnosticsVersion,
 	);
-	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
-	if (ledger) ledger.answerSerial = ++lastAnswerSerial;
 }
 
-/** #6162: one serial per stored answer in this process, so a restarted server's
- *  first answer is newer than its predecessor's last. */
-let lastAnswerSerial = 0;
+/** #6162: one serial per answer in this process, so a restarted server's first
+ *  answer is newer than its predecessor's last, whichever module copy took it. */
+const answerSerials = getProcessSingleton<{ last: number }>(
+	"lsp-diagnostic-answer-serial",
+	1,
+	() => ({ last: 0 }),
+);
+
+/** #6162: the server answered for the path: a publication, or any accepted pull
+ *  report, `unchanged` included. A retired source is no answer. */
+function noteAnswerSerial(state: LSPClientState, normalizedPath: string): void {
+	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
+	if (ledger) ledger.answerSerial = ++answerSerials.last;
+}
 
 /** #6230 L2: the per-path send ledger. The send ordinal is the sole identity
  *  of a version-less publication; arrivals pair to owed sends in order. */
@@ -626,7 +635,7 @@ export interface PathSendLedger {
 	owedSince?: number;
 	/** When the latest publication arrived. */
 	lastPublishedAt?: number;
-	/** #6162: which stored answer was this path's latest. A send keeps it. */
+	/** #6162: which answer was this path's latest. A send keeps it. */
 	answerSerial?: number;
 	/** #6524: a publication arrived since the latest send. */
 	publishedSinceSend?: boolean;
@@ -1657,6 +1666,7 @@ export function storePushAnswer(
 		});
 	}
 	bumpDiagnosticsVersion(state, normalizedPath);
+	noteAnswerSerial(state, normalizedPath);
 	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
 	if (ledger) {
 		if (docVersion === undefined) {
@@ -1806,6 +1816,7 @@ export function datePullAnswer(
 		normalizedPath,
 		answeredAt,
 	);
+	noteAnswerSerial(state, normalizedPath);
 	const answer = pulledAnswer(state, normalizedPath, identifier);
 	noteAnsweredUnder(state, answer, revision);
 }
