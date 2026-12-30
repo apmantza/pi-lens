@@ -1112,6 +1112,7 @@
    "\"ansi\"",
    "\"rubocop\"",
    "\"-a\"",
+   "\"--force-exclusion\"",
    "\"--no-color\"",
    "\"ktlint\"",
    "\"-F\"",

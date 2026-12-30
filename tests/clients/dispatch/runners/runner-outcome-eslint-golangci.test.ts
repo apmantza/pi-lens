@@ -380,6 +380,7 @@ describe("JSON runner outcome seam (#1816)", () => {
 							"--output.teamcity.path=",
 							"--output.sarif.path=",
 							"--show-stats=false",
+							"-v",
 							expect.any(String),
 						],
 				expect.objectContaining({ cwd: expect.any(String) }),
