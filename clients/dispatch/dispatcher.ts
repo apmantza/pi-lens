@@ -165,6 +165,8 @@ import type {
 	DispatchResult,
 	OutputSemantic,
 	PiAgentAPI,
+	RejectedConfig,
+	RejectedConfigNotice,
 	RunnerDefinition,
 	RunnerGroup,
 	RunnerLane,
@@ -830,6 +832,8 @@ export interface RunnerLatency {
 	withheldNotice?: string;
 	/** #6733: the runner's own `spawnTimedOut`. */
 	spawnTimedOut?: true;
+	/** #6735: the tool refused its config; the coverage notice names it. */
+	rejectedConfig?: RejectedConfig;
 }
 
 export interface DispatchLatencyReport {
@@ -1360,10 +1364,50 @@ function primaryCoverageNotice(
 }
 
 /**
+ * The one wording and once-per-session latch for a refused config (#6735),
+ * for an inline run and for a collect-later answer at turn end.
+ */
+function rejectedConfigNotice(
+	sessionId: string | undefined,
+	runnerId: string,
+	status: string,
+	rejected: RejectedConfig,
+): RejectedConfigNotice {
+	const key = `${sessionId ?? ""}\0config:${runnerId}:${rejected.key}`;
+	const effect =
+		status === "skipped"
+			? "It did not check this file (not a clean result)."
+			: "It ran on its default settings.";
+	return {
+		key,
+		line: `${runnerId} rejected ${rejected.file ?? "its config"}: "${rejected.detail}". ${effect}`,
+		said: () => coverageNoticeSeen.has(key),
+	};
+}
+
+/** #6735: a deferred answer carries its notice to turn end. */
+function withRejectedNotice(
+	ctx: DispatchContext,
+	runnerId: string,
+	answer: RunnerResult,
+): RunnerResult {
+	if (!answer.rejectedConfig) return answer;
+	return {
+		...answer,
+		rejectedNotice: rejectedConfigNotice(
+			ctx.sessionId,
+			runnerId,
+			answer.status,
+			answer.rejectedConfig,
+		),
+	};
+}
+
+/**
  * #6733: a linter that did not check the file for a reason only the agent can
  * act on, whichever other checker answered. A timed-out or paused linter is
- * said once per session and linter; a file no target compiles, once per file.
- * The verdict stays `checkedVerdict`'s.
+ * said once per session and linter; a file no target compiles, or a linter with
+ * no time left, once per file. The verdict stays `checkedVerdict`'s.
  */
 function buildCoverageNotice(
 	ctx: DispatchContext,
@@ -1375,11 +1419,20 @@ function buildCoverageNotice(
 	for (const row of runnerLatencies) {
 		const timedOut =
 			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
-		if (!timedOut && row.skipReason !== "not-compiled") continue;
+		if (
+			!timedOut &&
+			row.skipReason !== "not-compiled" &&
+			row.skipReason !== "not-tried"
+		)
+			continue;
 		// Its own notice already says the retry is pending, not that it is paused.
 		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
 			continue;
-		const reason = timedOut ? "paused-after-timeout" : "not-compiled";
+		const reason = timedOut
+			? "paused-after-timeout"
+			: row.skipReason === "not-tried"
+				? "not-tried"
+				: "not-compiled";
 		const key = `${ctx.sessionId ?? ""}\0${reason}:${timedOut ? row.runnerId : ctx.filePath}`;
 		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);
@@ -1387,8 +1440,27 @@ function buildCoverageNotice(
 		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
 		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
 	}
-	if (unsaid.length === 0) return result;
-	const line = `${unsaid.join("; ")}. It did not check this file (not a clean result).`;
+	const lines =
+		unsaid.length > 0
+			? [
+					`${unsaid.join("; ")}. It did not check this file (not a clean result).`,
+				]
+			: [];
+	for (const row of runnerLatencies) {
+		const rejected = row.rejectedConfig;
+		if (!rejected) continue;
+		const notice = rejectedConfigNotice(
+			ctx.sessionId,
+			row.runnerId,
+			row.status,
+			rejected,
+		);
+		if (dedupe && notice.said()) continue;
+		if (dedupe) coverageNoticeSeen.add(notice.key);
+		lines.push(notice.line);
+	}
+	if (lines.length === 0) return result;
+	const line = lines.join(" ");
 	return {
 		...result,
 		notice: result.notice
@@ -2025,9 +2097,13 @@ async function runGroup(
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
 				promise: deferred.then((answer) =>
-					ctx.importRecheck
-						? importRecheckAnswer(ctx, runner.id)(answer)
-						: (latePlace ?? ((result: RunnerResult) => result))(answer),
+					withRejectedNotice(
+						ctx,
+						runner.id,
+						ctx.importRecheck
+							? importRecheckAnswer(ctx, runner.id)(answer)
+							: (latePlace ?? ((result: RunnerResult) => result))(answer),
+					),
 				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
@@ -2161,6 +2237,9 @@ async function runGroup(
 				disabledPrimaryServerIds: result.disabledPrimaryServerIds,
 			}),
 			...(result.spawnTimedOut && { spawnTimedOut: true as const }),
+			...(result.rejectedConfig && {
+				rejectedConfig: result.rejectedConfig,
+			}),
 			...(result.withheldNotice !== undefined && {
 				withheldNotice: result.withheldNotice,
 			}),

@@ -1042,7 +1042,8 @@ describe("taplo fmt and glob-like names (#6558)", () => {
 		["[id].toml", "", "skipped"],
 		["[id].toml", "found files total=1 excluded=0", "unchanged"],
 		["plain.toml", "found files total=1 excluded=1", "skipped"],
-		["plain.toml", "", "unchanged"],
+		// #6735: no count line proves nothing, on an ordinary name too.
+		["plain.toml", "", "skipped"],
 	])("reads %s with '%s' as %s", async (name, stderr, outcome) => {
 		const { result, summary } = await run(name, { stderr });
 		expect(result.outcome).toBe(outcome);
@@ -1052,7 +1053,9 @@ describe("taplo fmt and glob-like names (#6558)", () => {
 			outcome === "skipped"
 				? expect.objectContaining({
 						subject: "formatter:taplo",
-						reason: "read no file",
+						reason: stderr
+							? "read no file"
+							: "did not say whether it read the file",
 					})
 				: undefined,
 		);

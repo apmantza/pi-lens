@@ -1,5 +1,7 @@
+import { toolConfigDirs } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -9,6 +11,7 @@ import {
 	getLinterPolicyForCwd,
 } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import type {
 	Diagnostic,
 	DispatchContext,
@@ -21,6 +24,7 @@ import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
+	secondAnswer,
 	parseToolRun,
 	type ReportAnswer,
 	type ReportShape,
@@ -145,6 +149,43 @@ function ktlintPolicySkip(
 		: undefined;
 }
 
+/** ec4j's refusal of an `.editorconfig`, as ktlint 2.0 prints it on stderr. */
+const KTLINT_EDITORCONFIG_REFUSED =
+	'Exception in thread "main" java.util.concurrent.ExecutionException: org.ec4j.core.parser.ParseException: ';
+/** ktlint's own debug line when `.editorconfig` leaves no rule for the file. */
+const KTLINT_NO_RULES =
+	"VisitorProvider -- Skipping file as no enabled rules are found to be executed";
+
+function refusedEditorconfig(
+	stderr: string,
+): { file?: string; detail: string } | undefined {
+	const line = stderr
+		.split("\n")
+		.find((raw) => raw.startsWith(KTLINT_EDITORCONFIG_REFUSED));
+	if (!line) return undefined;
+	const detail = line.slice(KTLINT_EDITORCONFIG_REFUSED.length);
+	// `path:<file>:<line>:<column>: <message>`
+	const end = detail.indexOf(".editorconfig:");
+	return {
+		...(detail.startsWith("path:") &&
+			end >= 0 && { file: detail.slice(5, end + ".editorconfig".length) }),
+		detail,
+	};
+}
+
+/** Whether any `.editorconfig` above `file` mentions ktlint at all. */
+function editorconfigNamesKtlint(file: string): boolean {
+	for (const dir of toolConfigDirs(path.dirname(file))) {
+		const config = path.join(dir, ".editorconfig");
+		if (
+			fs.existsSync(config) &&
+			fs.readFileSync(config, "utf8").includes("ktlint")
+		)
+			return true;
+	}
+	return false;
+}
+
 const ktlintRunner: RunnerDefinition = {
 	id: "ktlint",
 	appliesTo: ["kotlin"],
@@ -196,7 +237,29 @@ const ktlintRunner: RunnerDefinition = {
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;
+		// #6735: `ktlint = disabled` answers `[]` at exit 0, like a clean file.
+		// Only the debug log says so, and it is asked only when an empty run has
+		// an `.editorconfig` that names ktlint.
+		let analysed: boolean | undefined;
+		if (
+			classifyRunOutcome({ result }).status === 0 &&
+			run.diagnostics.length === 0 &&
+			editorconfigNamesKtlint(absPath)
+		) {
+			const debug = secondAnswer(
+				"ktlint",
+				await safeSpawnAsync(
+					invocation.command,
+					[...invocation.args, "--log-level=debug"],
+					{ cwd, timeout: 30000, cooldown: false },
+				),
+			);
+			if (!debug) return skipped("read-unconfirmed");
+			analysed = !debug.stdout.includes(KTLINT_NO_RULES);
+		}
 		return finishParsedRun({
+			analysed,
+			rejectedConfig: refusedEditorconfig(result.stderr ?? ""),
 			tool: "ktlint",
 			ctx,
 			result,

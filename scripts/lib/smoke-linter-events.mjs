@@ -456,13 +456,6 @@ export const DECLARED_SKIPS = {
  * `<linter>/planted:<row>`. A listed event that passes reds as stale.
  */
 export const KNOWN_DEFECTS = {
-	"cue-vet/broken": 6735,
-	"htmlhint/broken": 6735,
-	"dart-analyze/broken": 6735,
-	"elixir-check/planted": 6735,
-	"hadolint/broken": 6735,
-	"taplo/broken": 6735,
-	"ktlint/ignored": 6735,
 	"psscriptanalyzer/broken": 6735,
 };
 
@@ -505,6 +498,7 @@ const ANSWERS = {
 		"probe-rejected",
 		"build-failed",
 		"rejected-invocation",
+		"config-rejected",
 	]),
 };
 
