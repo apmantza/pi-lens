@@ -35,7 +35,11 @@ import {
 	getStartupScanMaxEntries,
 } from "../../clients/startup-scan.js";
 import { getStartupScanMaxSourceFilesDerived } from "../../clients/project-scale.js";
-import { createTempFile, setupTestEnvironment } from "./test-utils.js";
+import {
+	cleanupTestEnvironmentsDrained,
+	createTempFile,
+	setupTestEnvironment,
+} from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 const resolveStartupScanContextSpy = vi.hoisted(() => vi.fn());
@@ -64,7 +68,10 @@ vi.mock("../../clients/startup-scan.js", async (importOriginal) => {
 	};
 });
 
-import { handleSessionStart } from "../../clients/runtime-session.js";
+import {
+	handleSessionStart,
+	STARTUP_TASK_DEFER_MS,
+} from "../../clients/runtime-session.js";
 import { resetLSPConfigStateForTests } from "../../clients/lsp/config.js";
 import { pinFixtureHome } from "./test-utils.js";
 
@@ -387,6 +394,7 @@ describe("startup-scan verdict cache in session_start (#699)", () => {
 describe("session_start caches only a madge scan that ran (#6733)", () => {
 	let restoreStartupMode: () => void;
 	let previousDataDir: string | undefined;
+	const deferMs = { ...STARTUP_TASK_DEFER_MS };
 
 	beforeEach(async () => {
 		pinFixtureHome("runtime-session-madge-cache");
@@ -394,9 +402,13 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 		await installLspServiceDouble();
 		restoreStartupMode = setStartupMode("full");
 		previousDataDir = process.env.PILENS_DATA_DIR;
+		// Each cell waits for every task; none is about their deferral.
+		for (const task of Object.keys(deferMs))
+			STARTUP_TASK_DEFER_MS[task as keyof typeof deferMs] = 0;
 	});
 
 	afterEach(() => {
+		Object.assign(STARTUP_TASK_DEFER_MS, deferMs);
 		resetProjectTrust();
 		resetLSPConfigStateForTests();
 		restoreStartupMode();
@@ -418,12 +430,16 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 			createTempFile(env.tmpDir, "project/tsconfig.json", "{}\n");
 			const writeCache = vi.fn();
 			const scanProject = vi.fn(async () => scan);
-			let ended!: () => void;
-			const madge = new Promise<void>((resolve) => {
-				ended = resolve;
-			});
+			// Every startup task, not only madge: the others write the project
+			// data dir too, and recreated the fixture after its removal.
+			const running = new Set<string>();
+			let madgeEnded = false;
 			const dbg = vi.fn((message: string) => {
-				if (message === "session_start task madge: end") ended();
+				const task = message.match(/^session_start task (\S+): (\w+)/);
+				if (task?.[2] === "scheduled") running.add(task[1]!);
+				if (task?.[2] !== "end") return;
+				running.delete(task[1]!);
+				madgeEnded ||= task[1] === "madge";
 			});
 			const deps = makeDeps(cwd, dbg, {
 				cacheManager: { writeCache, readCache: () => null },
@@ -434,13 +450,15 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 				},
 			});
 			await handleSessionStart(deps);
-			await madge;
+			await vi.waitFor(() => expect([madgeEnded, ...running]).toEqual([true]), {
+				timeout: 30_000,
+			});
 			expect(scanProject).toHaveBeenCalled();
 			expect(
 				writeCache.mock.calls.filter(([key]) => key === "madge"),
 			).toHaveLength(writes);
 		} finally {
-			env.cleanup();
+			await cleanupTestEnvironmentsDrained("pi-lens-madge-cache-");
 		}
 	});
 });
