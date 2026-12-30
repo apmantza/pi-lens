@@ -34,6 +34,18 @@ const refused: Observation = {
 	diagnostics: [],
 };
 
+const stopped: Observation = {
+	status: "skipped",
+	skipFault: "did-not-run",
+	diagnostics: [],
+};
+const cutShort: Observation = { ...found, failureKind: "did-not-run" };
+const excluded: Observation = {
+	status: "skipped",
+	skipReason: "no-files-matched",
+	diagnostics: [],
+};
+
 describe("--linters selection", () => {
 	it("runs the named linters in their own layer", () => {
 		expect(parseOptions(["--linters=ruff-lint,yamllint"])).toMatchObject({
@@ -106,7 +118,13 @@ describe("judging an event", () => {
 		["fixed", found, undefined, "wrong"],
 		["fixed", absent, undefined, "skip"],
 		["ignored", clean, undefined, "wrong"],
-		["ignored", absent, undefined, "ok"],
+		// #6736 review: each of these passed as "not clean" without an answer.
+		["ignored", absent, undefined, "skip"],
+		["ignored", undefined, undefined, "skip"],
+		["ignored", stopped, undefined, "skip"],
+		["broken", stopped, undefined, "skip"],
+		["broken", cutShort, undefined, "skip"],
+		["ignored", excluded, undefined, "ok"],
 		["broken", clean, undefined, "wrong"],
 		["broken", refused, undefined, "ok"],
 		[
@@ -117,6 +135,10 @@ describe("judging an event", () => {
 		],
 	])("%s on %o (rule %s) is %s", (event, seen, rule, kind) => {
 		expect(judgeEvent(event, seen, { rule }).kind).toBe(kind);
+	});
+
+	it("takes a silent end only where the row declares it", () => {
+		expect(judgeEvent("broken", stopped, { didNotRun: true }).kind).toBe("ok");
 	});
 
 	// Without a corrected file that reads clean, "not clean" says nothing
@@ -147,6 +169,13 @@ describe("declaring a row", () => {
 			state: "known-defect",
 			detail: "known defect #1",
 		});
+	});
+
+	it("reds a crash on a known defect and keeps its text", () => {
+		const threw = { kind: "threw", detail: "dispatch threw: boom" } as const;
+		const judged = declare("a", "broken", threw, lists);
+		expect(judged.state).toBe("fail");
+		expect(judged.detail).toContain("boom");
 	});
 
 	// A fixed defect left in the list would hide its own regression.

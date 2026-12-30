@@ -9516,7 +9516,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 				);
 			} catch (err) {
 				push(event, {
-					kind: "wrong",
+					kind: "threw",
 					detail: `dispatch threw: ${err?.message ?? err}`,
 				});
 			}
@@ -9544,7 +9544,10 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 		}
 		for (const event of ["ignored", "broken"]) {
 			if (spec[event].files) {
-				await see(main, event, spec[event].files, { proven });
+				await see(main, event, spec[event].files, {
+					proven,
+					didNotRun: spec[event].didNotRun,
+				});
 			}
 		}
 		if (spec.autofix.row) {
@@ -9566,7 +9569,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 				);
 			} catch (err) {
 				push("autofix", {
-					kind: "wrong",
+					kind: "threw",
 					detail: `autofix threw: ${err?.message ?? err}`,
 				});
 			}

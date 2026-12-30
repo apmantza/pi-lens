@@ -245,6 +245,8 @@ export const LINTER_EVENTS = {
 					'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Printf("%d\\n", 1)\n}\n',
 				"go.mod": "modul broken\n",
 			},
+			// go vet exits 1 with prose and no diagnostic line.
+			didNotRun: true,
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -494,12 +496,40 @@ const didNotRun = (seen) =>
 
 const verdict = (kind, detail) => ({ kind, detail });
 
+/** The skips that say the tool itself refused the file or its config. */
+const REFUSALS = new Set([
+	"no-files-matched",
+	"probe-rejected",
+	"not-compiled",
+	"build-failed",
+	"rejected-invocation",
+]);
+
+/**
+ * Whether an ignored or broken event got an answer out of the tool. A missing
+ * tool or a timeout does not read clean either, and proves nothing. A row whose
+ * tool ends without a word on a broken config declares `didNotRun`.
+ */
+function answered(seen, didNotRun) {
+	if (!seen) return false;
+	const cause =
+		seen.status === "skipped"
+			? (seen.skipFault ?? seen.skipReason)
+			: seen.failureKind;
+	if (cause === "did-not-run") return didNotRun;
+	return seen.status !== "skipped" || REFUSALS.has(cause);
+}
+
 /**
  * Judge one observation. `kind` is `ok`, `wrong` (the runner answered and the
  * answer is not the right one) or `skip` (nothing was proven: the tool did not
  * run). Only `wrong` can be a known defect.
  */
-export function judgeEvent(event, seen, { rule, proven = true } = {}) {
+export function judgeEvent(
+	event,
+	seen,
+	{ rule, proven = true, didNotRun: mayNotRun = false } = {},
+) {
 	const said = describeObservation(seen);
 	if (event === "planted") {
 		if (didNotRun(seen)) return verdict("skip", said);
@@ -518,6 +548,7 @@ export function judgeEvent(event, seen, { rule, proven = true } = {}) {
 			"skip",
 			"the linter did not read its corrected file clean, so this proves nothing",
 		);
+	if (!answered(seen, mayNotRun)) return verdict("skip", said);
 	return readsClean(seen) ? verdict("wrong", said) : verdict("ok", said);
 }
 
@@ -543,6 +574,9 @@ export function declare(
 	judged,
 	{ skips = DECLARED_SKIPS, known = KNOWN_DEFECTS } = {},
 ) {
+	// A crash of the harness or a runner is no answer a listed defect covers.
+	if (judged.kind === "threw")
+		return { state: "fail", detail: `FAIL ${judged.detail}` };
 	if (judged.kind === "skip") {
 		if (Object.hasOwn(skips, linter))
 			return { state: "skip", detail: `declared: ${skips[linter]}` };

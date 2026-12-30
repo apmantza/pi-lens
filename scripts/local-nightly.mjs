@@ -5,7 +5,7 @@
  *   node scripts/local-nightly.mjs rust-borrow          one fixture
  *   node scripts/local-nightly.mjs rust go              every fixture of a server
  *   node scripts/local-nightly.mjs --all                every server
- *   node scripts/local-nightly.mjs --linters=ruff,taplo only these linters
+ *   node scripts/local-nightly.mjs --linters=ruff-lint,taplo only these
  *
  * It runs `scripts/smoke-tools.mjs`, the nightly's own harness, on the working
  * tree or on `--ref`. The GitHub nightly stays the source of truth; this run
