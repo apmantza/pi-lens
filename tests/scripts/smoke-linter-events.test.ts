@@ -383,6 +383,22 @@ describe("the planted, awkward and above events", () => {
 		expect(judged.kind).toBe(kind);
 	});
 
+	it("reds a finding on the wrong line", () => {
+		const seen = told({ ...finding, line: 1 });
+		expect(judgeEvent("planted", seen, { expected }).kind).toBe("wrong");
+	});
+
+	it("reds a finding at the wrong severity", () => {
+		const seen = told({ ...finding, severity: "warning" });
+		expect(judgeEvent("planted", seen, { expected }).kind).toBe("wrong");
+	});
+
+	it("reds a rule the root config turned off", () => {
+		const seen = told(finding, { ...finding, rule: "E501" });
+		const judged = judgeEvent("above", seen, { expected, off });
+		expect(judged.kind).toBe("wrong");
+	});
+
 	it("compares only the line for a tool with no levels", () => {
 		const judged = judgeEvent(
 			"planted",
@@ -471,6 +487,10 @@ describe("the folder event", () => {
 	])("%s", (_cell, after, changes) => {
 		expect(changedPaths(tree(), after, "ruff-lint")).toEqual(changes);
 		expect(judgeFolder(changes).kind).toBe(changes.length ? "wrong" : "ok");
+	});
+
+	it("reds a rewritten file", () => {
+		expect(judgeFolder(["rewritten a.py"]).kind).toBe("wrong");
 	});
 
 	it("lets autofix change only its file", () => {
