@@ -687,6 +687,62 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 		).toEqual(["index.ts", "main.ts", "top.ts"]);
 	});
 
+	// `export *` over a named re-export passes those names only, and a named
+	// re-export over it passes on only what it was offered.
+	it("carries the names through a chain", async () => {
+		expect(
+			await behind({
+				"index.ts": 'export { foo } from "./a";\n',
+				"star.ts": 'export * from "./index";\n',
+				"ns.ts": 'export * as ns from "./index";\n',
+				"not.ts": 'export { bar as qux } from "./index";\n',
+				"main.ts": 'import { ns } from "./ns";\nns.foo(1);\n',
+				"other.ts": 'import { bar } from "./star";\nbar();\n',
+				"third.ts": 'import { qux } from "./not";\nqux();\n',
+			}),
+		).toEqual(["index.ts", "main.ts", "ns.ts", "star.ts"]);
+	});
+
+	it("counts a namespace beside a default import", async () => {
+		expect(
+			await behind({
+				"index.ts": 'export { foo } from "./a";\n',
+				"main.ts": 'import d, * as all from "./index";\nall.foo(1);\n',
+			}),
+		).toEqual(["index.ts", "main.ts"]);
+	});
+
+	// A second, narrower re-export of the same file must not shrink what an
+	// `export *` already passes on.
+	it("keeps every name once a file passes them all", async () => {
+		expect(
+			await behind({
+				"index.ts": 'export * from "./a";\n',
+				"top.ts":
+					'export * from "./index";\nexport { foo as baz } from "./index";\n',
+				"main.ts": 'import { foo } from "./top";\nfoo(1);\n',
+			}),
+		).toEqual(["index.ts", "main.ts", "top.ts"]);
+	});
+
+	it("never lists the edited file as its own importer", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"a.ts": `export * from "./index";\n${TS_EXPORTER}`,
+				"index.ts": 'export * from "./a";\n',
+			});
+			const a = path.join(dir, "a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			expect(
+				names(dir, computeImpactCascade(graph, a).directImporters),
+			).toEqual(["index.ts"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// The cascade cap cuts the end of this list.
 	it("lists direct importers before those behind a re-export", async () => {
 		expect(
@@ -694,14 +750,16 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 				files: {
 					"a.ts": TS_EXPORTER,
 					"index.ts": 'export * from "./a";\n',
-					"b.ts": USE,
+					"top.ts": 'export * from "./index";\n',
+					"m.ts": USE,
+					"b.ts": 'import { foo } from "./top";\nfoo(1);\n',
 					"z.ts": 'import { foo } from "./a";\nfoo(1);\n',
 				},
 				exporter: "a.ts",
 				importers: [],
 				sorted: false,
 			}),
-		).toEqual(["index.ts", "z.ts", "b.ts"]);
+		).toEqual(["index.ts", "z.ts", "m.ts", "top.ts", "b.ts"]);
 	});
 
 	// A barrel is not a dependency of its importers' other names: the second
@@ -775,6 +833,32 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 		expect(await neighbours({ files, exporter, importers: [] })).toEqual(
 			expected,
 		);
+	});
+
+	// Dart's `export` is a plain import edge: the second hop reaches the
+	// barrel's importers, as before.
+	it("still walks past a Dart barrel", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"pubspec.yaml": "name: app\n",
+				"lib/a.dart": "int foo(int x) => x;\n",
+				"lib/index.dart": "export 'a.dart';\n",
+				"lib/main.dart": "import 'index.dart';\n",
+			});
+			const a = path.join(dir, "lib/a.dart");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { hits } = computeTransitiveImpact(graph, a, { maxDepth: 2 });
+			expect(
+				names(
+					dir,
+					hits.map((hit) => hit.file),
+				),
+			).toEqual(["lib/index.dart", "lib/main.dart"]);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	// Recurrence: an edge only a cold build has leaves a session's graph blind.
