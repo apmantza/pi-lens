@@ -163,6 +163,7 @@ import type {
 	InlineBlockerRecord,
 	ResolvedBlockerFile,
 } from "./blocker-ledger.js";
+import { recordedFindingKey } from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import type { LensToolHost } from "./tool-config.js";
@@ -7056,13 +7057,29 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
 					}
-					// CR J3: the replay above delivers blocking survivors; a
-					// primary pair's advisory carries only the rest. #6206 (6249 F1),
-					// #6471: of a kept pair's newer publication, only what is new.
-					const untold = untoldLateFindings(pair, lateAuxKept);
-					const advisoryKept = isPrimaryPair
-						? untold.filter((f) => f.semantic !== "blocking")
-						: untold;
+					// CR J3: the replay above delivers blocking survivors; the
+					// advisory carries only the rest. #6734: a file whose entry is
+					// stale has no live replay, so only what the turn's replay
+					// already read stays out. #6206 (6249 F1), #6471: of a kept
+					// pair's newer publication, only what is new.
+					const onFile = (row: { filePath: string }): boolean =>
+						pathsEqual(row.filePath, lateAuxPath);
+					const liveReplay = runtime.blockers
+						.getInlineBlockersSnapshot({ sessionId })
+						.some((row) => !row.stale && onFile(row));
+					const replayed = new Set(
+						unresolvedBlockers
+							.filter(onFile)
+							.flatMap((row) => row.diagnostics ?? [])
+							.map(recordedFindingKey),
+					);
+					// A replaced session records nothing, so it replays nothing.
+					const current = runtime.isCurrentSession(holdScope.scopeId);
+					const advisoryKept = untoldLateFindings(pair, lateAuxKept).filter(
+						(f) =>
+							f.semantic !== "blocking" ||
+							(current && !liveReplay && !replayed.has(recordedFindingKey(f))),
+					);
 					const split = splitLate(
 						markLateAnswerRows(lateAuxPath, advisoryKept),
 						displayLateAuxPath,

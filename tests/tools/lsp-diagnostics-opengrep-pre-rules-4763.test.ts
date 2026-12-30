@@ -373,7 +373,8 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		// wait, gap, notice or finding for the file.
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(true);
 		const { cacheManager, runtime } = await turnEnd(workspace);
-		expect(reads()).toBe(2);
+		// Turn end reads the cache twice: the gate's absorb (#3897), then its drain.
+		expect(reads()).toBe(3);
 		spy.mockRestore();
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(false);
 		expect(cacheManager.readCache("turn-end-findings", workspace)).toBeFalsy();

@@ -571,6 +571,8 @@ describe("cascade fixtures (#1712)", () => {
 		// the old --min-pass=3 let a night with no working server read green.
 		// #6729 round 1: with a fourth row, a floor of 2 read green on a night
 		// where one server worked beside the declared one.
+		// #6706: step two now has four rows and no declared defect; the absolute 3
+		// keeps its floor, so two servers missing on one night red it.
 		const workflow = fs.readFileSync(
 			path.join(REPO_ROOT, ".github/workflows/tool-smoke.yml"),
 			"utf8",
@@ -585,7 +587,7 @@ describe("cascade fixtures (#1712)", () => {
 			const declared = rows
 				.filter((f) => f.expectDefect)
 				.map((f) => ({ state: "known-defect" as const, lang: f.lang }));
-			expect(floor).toBe(Math.max(rows.length - 2, declared.length + 2));
+			expect(floor).toBe(Math.max(rows.length - 2, declared.length + 2, 3));
 			expect(passFloorBreach(declared, floor)).not.toBeNull();
 		}
 	});

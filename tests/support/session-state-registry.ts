@@ -961,7 +961,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "late-delta:byFile",
 		module: "dispatch/late-delta.ts",
 		state:
-			"byFile, deltaSession, requestOldErrorFixes, answeredErrors, unreadWarnings",
+			"byFile, deltaSession, running, requestOldErrorFixes, answeredErrors, unreadWarnings",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2708,7 +2708,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dispatch/known-runner-ids.ts": 1,
 	// #6625, #6623: the late-delta closures and the rows owed in full,
 	// registered above and reset by resetDispatchBaselines.
-	"dispatch/late-delta.ts": 3,
+	// #6734 added `running` (3 → 4), reset by `resetLateDelta`.
+	"dispatch/late-delta.ts": 4,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
@@ -2869,7 +2870,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
 	// #6597 added `repliedNullToAsk` (12 → 13): a fact about one connection, not
 	// about a session, so nothing resets it. A weak map: it goes with its client.
-	"lsp/index.ts": 13,
+	// #6706: 13 -> 14, `watchedAnnouncementHashes`, a bounded field of the
+	// service like its sibling map: it goes with the service.
+	"lsp/index.ts": 14,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

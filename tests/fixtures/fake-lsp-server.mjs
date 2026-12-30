@@ -2254,6 +2254,25 @@ function handle(raw) {
 		}
 		return;
 	}
+	// #6706: a document holding UNREGISTER-WATCH withdraws the registration.
+	if (
+		data.method === "textDocument/didOpen" &&
+		data.params?.textDocument?.text?.includes("UNREGISTER-WATCH")
+	) {
+		send({
+			jsonrpc: "2.0",
+			id: "fake-unregister-watch",
+			method: "client/unregisterCapability",
+			params: {
+				unregisterations: [
+					{
+						id: "fake-watch-registration",
+						method: "workspace/didChangeWatchedFiles",
+					},
+				],
+			},
+		});
+	}
 	if (data.method === "textDocument/didOpen") {
 		const opened = data.params.textDocument;
 		if (REFRESH_GATE !== undefined && !startGated && !openedUnderGate.has(opened.uri)) {
@@ -2606,6 +2625,7 @@ function handle(raw) {
 		return;
 	}
 	if (data.method === "workspace/didChangeConfiguration") return;
+
 	if (data.method === "workspace/didChangeWatchedFiles") {
 		for (const change of data.params?.changes ?? []) {
 			if (REFRESH_GATE !== undefined && change.type === 1) {

@@ -242,6 +242,7 @@ import {
 	realpathOrResolve,
 	relativeInside,
 	toPosix,
+	isUnderDir,
 } from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
@@ -543,6 +544,16 @@ export interface ServerReadinessBlock {
 	detail?: string;
 }
 
+/**
+ * A file that exists, for `notify.announceCreated`; `bornAs` is the type a new
+ * one takes for a watcher that accepts no Created (#6706).
+ */
+export interface CreatedEntry {
+	filePath: string;
+	stat: BirthStat;
+	bornAs?: number;
+}
+
 export interface LSPClientInfo {
 	serverId: string;
 	root: string;
@@ -690,7 +701,7 @@ export interface LSPClientInfo {
 		 * Routes through the same #271 debounced queue as a first-time open, so
 		 * a burst of external changes still flushes as one notification.
 		 */
-		watchedFileChange(filePath: string, type: number): void;
+		watchedFileChange(filePath: string, type: number, owed?: boolean): void;
 		/**
 		 * #4476: send the queued watched-files changes now, so a check that
 		 * follows is answered by a server that has re-read the files. Optional
@@ -702,9 +713,7 @@ export interface LSPClientInfo {
 		 * and not yet announced to it, then send any waiting Created now. A read
 		 * that follows is then answered by a server that has heard of the path.
 		 */
-		announceCreated(
-			entries: ReadonlyArray<{ filePath: string; stat: BirthStat }>,
-		): void;
+		announceCreated(entries: ReadonlyArray<CreatedEntry>): void;
 		/**
 		 * #6660: deliver one watched-files event per path after the service saw
 		 * it absent and now present. Bypasses the per-client announced mark and
@@ -1066,6 +1075,12 @@ export interface LSPClientInfo {
 	 * that predates it watches none.
 	 */
 	watchedFileMatcher?(): ((fileName: string) => boolean) | undefined;
+	/**
+	 * #6706: whether a registered watcher that is not a catch-all covers
+	 * `filePath`: its name, its base folder and, when `type` (LSP
+	 * `FileChangeType`) is given, its `WatchKind`.
+	 */
+	watchedFileOwes?(filePath: string, type?: number): boolean;
 	/**
 	 * #6637: outside folder candidates named by this client's live
 	 * `workspace/didChangeWatchedFiles` registrations, with their basename
@@ -4023,7 +4038,7 @@ export function setupIncomingHandlers(
 											recordDegradationOnce({
 												kind: "lsp-watch-pattern-unreadable",
 												subject: state.serverId,
-												reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
+												reason: `a registered file watcher could not be read, so it counts as a catch-all that covers every file and tells the server nothing beyond its own file types: ${detail}`,
 											}),
 									);
 									return {
@@ -6704,6 +6719,7 @@ export function handleNotifyExternalChange(
 	state: LSPClientState,
 	filePath: string,
 	type: number,
+	owed = false,
 ): void {
 	if (!isClientAlive(state)) return;
 	// A delete of a key this client holds open is about that document, however
@@ -6715,7 +6731,17 @@ export function handleNotifyExternalChange(
 				? filePath
 				: deletedMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
-	enqueueWatchedChange(state, normalizedPath, uri, type);
+	enqueueWatchedChange(
+		state,
+		normalizedPath,
+		uri,
+		type,
+		true,
+		undefined,
+		false,
+		false,
+		owed,
+	);
 	if (type === FILE_DELETED)
 		closeDeletedDocument(state, filePath, normalizedPath);
 }
@@ -6784,6 +6810,8 @@ function enqueueWatchedChange(
 	own = false,
 	/** #6524: do the bookkeeping, but send the server nothing. */
 	unsent = false,
+	/** #6706: the server only watches this file (`flushIfOwed`). */
+	owed = false,
 ): void {
 	if (type === FILE_CREATED && onDisk) {
 		const id = (state.nextCreationId ?? 0) + 1;
@@ -6821,7 +6849,7 @@ function enqueueWatchedChange(
 		return;
 	}
 	noteCreationsAwaitingRefresh(state, [{ uri, type }]);
-	state.watchQueue.enqueue(uri, type, own);
+	state.watchQueue.enqueue(uri, type, own, owed);
 }
 
 /**
@@ -7008,7 +7036,11 @@ function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
 		registeredDir: key.slice(0, key.indexOf("\0")),
 		matcher: Object.assign(
 			(fileName: string) => matcher.some((candidate) => candidate(fileName)),
-			{ acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate) },
+			{
+				acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate),
+				kinds: matcher.reduce((bits, candidate) => bits | candidate.kinds, 0),
+				catchAll: matcher.some((candidate) => candidate.catchAll),
+			},
 		),
 		...(unreadable === undefined ? {} : { unreadable }),
 	}));
@@ -7185,24 +7217,45 @@ function handleAnnounceReturned(
 
 async function handleAnnounceCreated(
 	state: LSPClientState,
-	entries: ReadonlyArray<{ filePath: string; stat: BirthStat }>,
+	entries: ReadonlyArray<CreatedEntry>,
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
 	const didCreateUris: string[] = [];
-	for (const { filePath, stat: info } of entries) {
+	for (const { filePath, stat: info, bornAs = FILE_CREATED } of entries) {
 		const normalizedPath = normalizeMapKey(filePath);
 		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
 			continue;
 		}
+		const birthMs = pathBirthtimeMs(info, normalizedPath);
+		const asChanged = bornAs !== FILE_CREATED;
+		// #6706: a watched-only file the server's scan could read was not born to
+		// it (the margin of `watchedTypeForExisting` errs toward Created).
+		if (
+			asChanged &&
+			serverCouldAlreadySee(FILE_CREATED, birthMs, state.startedAtMs)
+		)
+			continue;
 		const uri = documentUri(state, filePath, normalizedPath);
 		enqueueWatchedChange(
 			state,
 			normalizedPath,
 			uri,
-			FILE_CREATED,
+			bornAs,
 			true,
-			pathBirthtimeMs(info, normalizedPath),
+			birthMs,
+			false,
+			false,
+			// A birth told as Changed leaves before the next document or pull.
+			asChanged,
 		);
+		// #6706: told as Changed, it is still announced: not born to it again.
+		if (asChanged) {
+			// It retires the answers a Created would (the queue records only those).
+			noteWorkspaceFileCreated(state.serverId, state.root, [normalizedPath]);
+			const id = (state.nextCreationId ?? 0) + 1;
+			state.nextCreationId = id;
+			state.createdAnnounced?.set(normalizedPath, id);
+		}
 		// The filters come from the predicate that derives
 		// operationSupport.didCreateFiles (isFileOperationRegistrationOptions),
 		// so a match implies the capability, as for didRenameFiles.
@@ -7223,6 +7276,7 @@ async function handleAnnounceCreated(
 			files: didCreateUris.map((uri) => ({ uri })),
 		});
 	}
+	state.watchQueue.flushIfOwed();
 	state.watchQueue.flushIfCreated();
 }
 
@@ -10134,8 +10188,8 @@ export async function createLSPClient(options: {
 			async save(filePath, onlyIfOwed, text) {
 				return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text);
 			},
-			watchedFileChange(filePath, type) {
-				handleNotifyExternalChange(state, filePath, type);
+			watchedFileChange(filePath, type, owed) {
+				handleNotifyExternalChange(state, filePath, type, owed);
 			},
 			flushWatched() {
 				if (isClientAlive(state)) state.watchQueue.flush();
@@ -10499,6 +10553,20 @@ export async function createLSPClient(options: {
 			return watchedFileMatcher(state);
 		},
 
+		watchedFileOwes(filePath, type) {
+			const name = basename(filePath);
+			return [...state.dynamicRegistrations.values()].some((registration) =>
+				registration.watchers?.some(
+					(covers) =>
+						!covers.catchAll &&
+						// FileChangeType 1, 2, 3 are WatchKind bits 1, 2, 4.
+						(type === undefined || (covers.kinds & (1 << (type - 1))) !== 0) &&
+						isUnderDir(filePath, covers.registeredRoot ?? state.root) &&
+						covers(name),
+				),
+			);
+		},
+
 		watchedFileRoots() {
 			return watchedFileRoots(state);
 		},
@@ -10746,6 +10814,9 @@ function sendFenced(
 	method: string,
 	params: unknown,
 ): Promise<boolean> {
+	// #6706: a waiting notice about a watched file leaves before the document.
+	if (method === "textDocument/didOpen" || method === "textDocument/didChange")
+		state.watchQueue.flushIfOwed();
 	const sent = safeSendNotification(state.connection, method, params);
 	armDiagnosticsFence(state, normalizedPath, uri);
 	return sent;
