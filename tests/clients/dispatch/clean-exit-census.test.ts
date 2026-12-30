@@ -881,10 +881,6 @@ const CLAIMS: Record<string, string> = {
 
 /** Forge hits a source cannot avoid, each with its reason. */
 const EXEMPT: Record<string, string> = {
-	"clients/dispatch/runners/biome-check.ts#biomeProcessedNothing:c3ff7f09":
-		"JSON: reads only biome's two `summary` file counts to tell a run that read nothing (#6733); it states no finding, any failure says false, and the report itself is read by parseBiomeJson through the owner",
-	"clients/dispatch/runners/rust-clippy.ts#compiledFile:c22602df":
-		"JSON: reads only the `filenames` of cargo's compiler-artifact lines to find rustc's dep-info (#6733); it states no finding, and a line it cannot read proves nothing was compiled",
 	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:bf71eafa":
 		"JSON: a pre-read of biome's `category` strings to ask `biome explain` for each rule's fix tier; any failure yields no categories, and the report itself is read by parseBiomeJson through the owner",
 	"clients/dispatch/runners/oxlint.ts#decideOxlintNoFiles:b7a0f681":

@@ -692,10 +692,10 @@ export function parseToolRun<D>(
 			: stdoutElseStderr(input.result);
 	const classified =
 		streamed === undefined ? input : { ...input, output: streamed };
-	const skipped = skipUnlessToolRan(tool, classified, options.fields);
-	if (skipped)
+	const toolFailed = skipUnlessToolRan(tool, classified, options.fields);
+	if (toolFailed)
 		return {
-			skipped,
+			skipped: toolFailed,
 			diagnostics: [],
 			report: reading("not-a-report"),
 			parsedNothing: false,
@@ -801,7 +801,7 @@ interface FinishParsedRunFields {
 	 * excluded it, or it matched no file). A clean reading is then a stated
 	 * skip, never a checked and clean file (#6733). Absent: the tool analysed it.
 	 */
-	analysed?: boolean;
+	analysed?: boolean | undefined;
 }
 
 /**

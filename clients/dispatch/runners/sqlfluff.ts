@@ -1,8 +1,10 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { hasToolConfig } from "../../tool-config-presence.js";
-import * as fs from "node:fs";
+import {
+	hasSqlfluffIgnoreSetting,
+	hasToolConfig,
+} from "../../tool-config-presence.js";
 import * as path from "node:path";
-import { pathsEqual, walkUpDirs } from "../../path-utils.js";
+import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -170,36 +172,6 @@ function parseSqlfluffOutput(
 // Exported for the parser unit tests (#112 sqlfluff slice).
 export { parseSqlfluffOutput };
 
-/** The files sqlfluff reads `ignore_paths` from, beside `.sqlfluffignore`. */
-const IGNORE_PATH_CONFIGS = [
-	".sqlfluff",
-	"pyproject.toml",
-	"setup.cfg",
-	"tox.ini",
-];
-
-/**
- * Whether the project can make sqlfluff ignore this file. It only decides
- * whether an empty report needs explaining, so a mention of `ignore_paths` in a
- * config is enough.
- */
-function hasIgnoreSetting(filePath: string, cwd: string): boolean {
-	for (const dir of walkUpDirs(path.dirname(path.resolve(cwd, filePath)))) {
-		if (fs.existsSync(path.join(dir, ".sqlfluffignore"))) return true;
-		for (const name of IGNORE_PATH_CONFIGS) {
-			try {
-				if (
-					fs.readFileSync(path.join(dir, name), "utf8").includes("ignore_paths")
-				)
-					return true;
-			} catch {
-				// Absent or unreadable config: no ignore setting from it.
-			}
-		}
-	}
-	return false;
-}
-
 const sqlfluffRunner: RunnerDefinition = {
 	id: "sqlfluff",
 	appliesTo: ["sql"],
@@ -271,7 +243,8 @@ const sqlfluffRunner: RunnerDefinition = {
 			// under an ignore setting is a file it never read. Without one, the
 			// list is left alone: sqlfluff 2 omits clean files.
 			analysed: !(
-				run.report.kind === "nothing" && hasIgnoreSetting(ctx.filePath, cwd)
+				run.report.kind === "nothing" &&
+				hasSqlfluffIgnoreSetting(ctx.filePath, cwd)
 			),
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});

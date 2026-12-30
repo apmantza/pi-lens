@@ -139,9 +139,11 @@ const rustClippyRunner: RunnerDefinition = {
 
 		// Parse JSON output. span.file is relative to the package root, so pass
 		// the cargo dir to resolve diagnostics to absolute paths for filtering.
+		const artifacts: string[] = [];
 		const { diagnostics: allDiagnostics, report } = readReport(
 			raw,
-			(output, sink) => parseClippyOutput(output, ctx.filePath, cargoDir, sink),
+			(output, sink) =>
+				parseClippyOutput(output, ctx.filePath, cargoDir, sink, artifacts),
 		);
 		const hasRecognizedCargoOutput = report.kind !== "not-a-report";
 
@@ -178,11 +180,11 @@ const rustClippyRunner: RunnerDefinition = {
 		// nothing parsed as a `did-not-run` skip (#5411, #6383).
 		const outcome = classifyRunOutcome({ result, output: raw });
 		if (outcome.kind !== "ran" && diagnostics.length === 0) {
-			const skipped = skipUnlessToolRan("rust-clippy", {
+			const toolFailed = skipUnlessToolRan("rust-clippy", {
 				result,
 				output: raw,
 			});
-			if (skipped) return skipped;
+			if (toolFailed) return toolFailed;
 		}
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
@@ -212,7 +214,7 @@ const rustClippyRunner: RunnerDefinition = {
 		if (!hasEntries(diagnostics)) {
 			// #6733: a file no compiled target read (no `mod` names it, or its
 			// target failed to build) was not analysed.
-			return compiledFile(result.stdout, absEdited, outcome.status === 0)
+			return compiledFile(artifacts, absEdited, outcome.status === 0)
 				? cleanResult()
 				: skipped("no-files-matched");
 		}
@@ -224,45 +226,32 @@ const rustClippyRunner: RunnerDefinition = {
  * Whether rustc read `file` in this run, from the dep-info (`<name>-<hash>.d`)
  * it writes beside each artifact cargo names, a cached unit's included. Source
  * paths there are relative to the workspace root, so the match is by suffix.
- * With no readable dep-info, a successful run is taken at its word and a failed
+ * With no dep-info to read, a successful run is taken at its word and a failed
  * one is not.
  */
 function compiledFile(
-	stdout: string,
+	artifacts: readonly string[],
 	file: string,
 	succeeded: boolean,
 ): boolean {
 	const target = file.replaceAll("\\", "/");
-	let read = false;
-	for (const line of stdout.split("\n")) {
-		if (!line.includes('"compiler-artifact"')) continue;
-		let filenames: unknown;
-		try {
-			filenames = JSON.parse(line).filenames;
-		} catch {
-			continue;
-		}
-		if (!Array.isArray(filenames)) continue;
-		for (const artifact of filenames as string[]) {
-			const name = basename(artifact)
-				.replace(/^lib/, "")
-				.replace(/\.[^.]+$/, "");
-			let depInfo: string;
-			try {
-				depInfo = fs.readFileSync(join(dirname(artifact), `${name}.d`), "utf8");
-			} catch {
-				continue;
-			}
-			read = true;
-			// Each source also stands alone as `path:`, spaces unescaped.
-			for (const source of depInfo.split("\n")) {
-				if (!source.endsWith(":")) continue;
-				const path = source.slice(0, -1).replaceAll("\\", "/");
-				if (target === path || target.endsWith(`/${path}`)) return true;
-			}
-		}
-	}
-	return !read && succeeded;
+	const sources = artifacts.flatMap((artifact) => {
+		const name = basename(artifact)
+			.replace(/^lib/, "")
+			.replace(/\.[^.]+$/, "");
+		const depInfo = join(dirname(artifact), `${name}.d`);
+		if (!fs.existsSync(depInfo)) return [];
+		// Each source also stands alone as `path:`, spaces unescaped.
+		return fs
+			.readFileSync(depInfo, "utf8")
+			.split("\n")
+			.filter((line) => line.endsWith(":"))
+			.map((line) => line.slice(0, -1).replaceAll("\\", "/"));
+	});
+	if (sources.length === 0) return succeeded;
+	return sources.some(
+		(source) => target === source || target.endsWith(`/${source}`),
+	);
 }
 
 /**
@@ -270,7 +259,10 @@ function compiledFile(
  * stderr shares the stream, so an object without one is read past, as before.
  */
 const CARGO_RECORD = {
-	fields: { reason: { optional: "unknown" } },
+	fields: {
+		reason: { optional: "unknown" },
+		filenames: { optional: { list: "string" } },
+	},
 } as const satisfies ReportShape;
 
 /** The `reason`s cargo prints on every run, a clean one included. */
@@ -396,6 +388,7 @@ export function parseClippyOutput(
 	fallbackPath: string,
 	cargoDir: string | undefined,
 	sink: ReportSink,
+	artifacts: string[] = [],
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	let cargoLines = 0;
@@ -404,6 +397,8 @@ export function parseClippyOutput(
 		if (!entry) continue;
 		if (typeof entry.reason !== "string") continue;
 		if (CARGO_REASONS.has(entry.reason)) cargoLines += 1;
+		if (entry.reason === "compiler-artifact")
+			artifacts.push(...(entry.filenames ?? []));
 		if (entry.reason !== "compiler-message") continue;
 		const msg = sink.json(line, CLIPPY_MESSAGE);
 		// A compiler-message the owner rejected makes the whole stream unreadable

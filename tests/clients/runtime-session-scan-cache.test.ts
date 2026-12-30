@@ -418,7 +418,13 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 			createTempFile(env.tmpDir, "project/tsconfig.json", "{}\n");
 			const writeCache = vi.fn();
 			const scanProject = vi.fn(async () => scan);
-			const dbg = vi.fn();
+			let ended!: () => void;
+			const madge = new Promise<void>((resolve) => {
+				ended = resolve;
+			});
+			const dbg = vi.fn((message: string) => {
+				if (message === "session_start task madge: end") ended();
+			});
 			const deps = makeDeps(cwd, dbg, {
 				cacheManager: { writeCache, readCache: () => null },
 				depChecker: {
@@ -428,15 +434,8 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 				},
 			});
 			await handleSessionStart(deps);
-			await vi.waitFor(() => expect(scanProject).toHaveBeenCalled(), {
-				timeout: 4_000,
-			});
-			await vi.waitFor(() =>
-				expect(
-					writeCache.mock.calls.some(([key]) => key === "madge") ||
-						dbg.mock.calls.some(([m]) => String(m).includes("not cached")),
-				).toBe(true),
-			);
+			await madge;
+			expect(scanProject).toHaveBeenCalled();
 			expect(
 				writeCache.mock.calls.filter(([key]) => key === "madge"),
 			).toHaveLength(writes);
