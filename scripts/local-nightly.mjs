@@ -8,8 +8,9 @@
  *   node scripts/local-nightly.mjs --linters=ruff-lint,taplo only these
  *
  * It runs `scripts/smoke-tools.mjs`, the nightly's own harness, on the working
- * tree or on `--ref`. The GitHub nightly stays the source of truth; this run
- * repeats a row, slows it down and shows what the server said. See
+ * tree or on `--ref`. Both nightlies run the same rows and are the source of
+ * truth; this one also repeats a row, slows it down and shows what the server
+ * said. See
  * docs/local-nightly.md for the options, the exit codes and the costs.
  *
  * The container gets the source on stdin and two mounts: one named volume for

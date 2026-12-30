@@ -293,18 +293,18 @@ export const SCANNER_SKIPS = {
  * that: the adapter anchors at the first trace frame, a path inside the
  * dependency (`language/parse.go`), not the project's `main.go`.
  */
-const UNREAD = { issue: 6475, got: "clean" };
+const UNREAD = { issue: 6772, got: "clean" };
 /** The secret and dependency scan's `--skip-dirs` drops build and vendor. */
-const SKIPPED_DIRS = { issue: 6475, got: "clean" };
+const SKIPPED_DIRS = { issue: 6772, got: "clean" };
 
 /** Wrong answers known, in `KNOWN_DEFECTS`'s form (`<tool>/<event>`). */
 export const SCANNER_DEFECTS = {
 	// madge runs only when a source file sits in the project root; a `src/`
 	// layout is skipped and the report says madge was fetched fresh.
-	"madge/planted:src": { issue: 6475, got: "clean" },
+	"madge/planted:src": { issue: 6772, got: "clean" },
 	// vulture's relative paths are resolved against pi-lens's own working
 	// directory, so a run from any other directory loses the finding.
-	"dead-code/planted:elsewhere": { issue: 6475, got: "clean" },
+	"dead-code/planted:elsewhere": { issue: 6772, got: "clean" },
 	"govulncheck/planted": UNREAD,
 	"govulncheck/awkward": UNREAD,
 	"govulncheck/turn-told": UNREAD,

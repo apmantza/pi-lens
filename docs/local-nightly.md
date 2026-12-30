@@ -1,6 +1,6 @@
 # Run the LSP nightly on your machine
 
-`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. The GitHub nightly (`tool-smoke.yml`) stays the source of truth.
+`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. This run and the GitHub nightly (`tool-smoke.yml`) run the same rows from the same code, and together they are the source of truth for what a tool does.
 
 You need rootless podman or Docker. The tool installs nothing on the host.
 
