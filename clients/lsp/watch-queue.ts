@@ -26,7 +26,7 @@
 
 import * as path from "node:path";
 import { Minimatch } from "../deps/minimatch.js";
-import { decodeFileUri } from "../path-utils.js";
+import { decodeFileUri, isAbsoluteFilePath, toPosix } from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -104,8 +104,84 @@ export function serverCouldAlreadySee(
 /** Whether one registered `FileSystemWatcher` could cover a file of this name. */
 export interface WatchMatcher {
 	(fileName: string): boolean;
+	/**
+	 * #6637: the folder in the spelling the server registered, when its pattern
+	 * names a folder. A literal absolute file path names no folder. Kept raw so
+	 * no filesystem call runs before admission's no-I/O refusals.
+	 */
+	readonly registeredRoot?: string;
 	/** #6660: whether its LSP `WatchKind` accepts Create (bit 1; omitted = 7). */
 	readonly acceptsCreate: boolean;
+	/** #6706: its LSP `WatchKind` bits (1 create, 2 change, 4 delete). */
+	readonly kinds: number;
+	/**
+	 * #6706: whether it covers a name of any type (`**`, `*`, `**\/*.*`, and
+	 * any pattern or base this client cannot read). Such a watcher tells a
+	 * server nothing beyond its own file types.
+	 */
+	readonly catchAll: boolean;
+}
+
+/** #6637: one outside-folder candidate a registration names. */
+export interface WatchedFileRoot {
+	readonly registeredDir: string;
+	readonly matcher: WatchMatcher;
+	/**
+	 * #6637: the pattern's folder could not be read (a malformed
+	 * `RelativePattern.baseUri`): pi-lens cannot check it, so the folder makes
+	 * project files unconfirmed until the registration changes.
+	 */
+	readonly unreadable?: string;
+}
+
+/** #6637: one outside-folder candidate as a watcher carries it. */
+export type OutsideWatchRoot =
+	| string
+	| { readonly registeredDir?: string; readonly unreadable?: string };
+
+/** #6637: a registered outside folder, raw spelling and unreadable detail. */
+export interface RegisteredOutsideRoot {
+	readonly registeredDir: string;
+	readonly unreadable?: string;
+}
+
+/**
+ * The raw registered outside-folder candidates a watcher carries, deduped by
+ * spelling and unreadable detail. Shared by admission and the wire-spelling
+ * readers (lsp/index.ts and out-of-band-changes.ts) so one registration list
+ * has one parser. No filesystem call: admission runs its no-I/O refusals on
+ * this text before it resolves anything.
+ */
+export function registeredOutsideRoots(holder: {
+	outsideRoots?: readonly OutsideWatchRoot[];
+	registrationRoots?: readonly string[];
+}): RegisteredOutsideRoot[] {
+	const raw: readonly OutsideWatchRoot[] = [
+		...(holder.outsideRoots ?? []),
+		...(holder.registrationRoots ?? []),
+	];
+	const seen = new Set<string>();
+	const roots: RegisteredOutsideRoot[] = [];
+	for (const entry of raw) {
+		const registeredDir =
+			typeof entry === "string" ? entry : entry?.registeredDir;
+		if (typeof registeredDir !== "string" || registeredDir.length === 0)
+			continue;
+		const trimmed =
+			registeredDir.length > 1 && registeredDir.endsWith("/")
+				? registeredDir.slice(0, -1)
+				: registeredDir;
+		const unreadable = typeof entry === "string" ? undefined : entry.unreadable;
+		const key = `${trimmed}\0${unreadable ?? ""}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		roots.push(
+			unreadable === undefined
+				? { registeredDir: trimmed }
+				: { registeredDir: trimmed, unreadable },
+		);
+	}
+	return roots;
 }
 
 /**
@@ -116,55 +192,213 @@ export interface WatchMatcher {
 const NAME_SEGMENT =
 	/^(?:[\w .~-]|\*|\?)*(?:\{[\w .~*?-]+(?:,[\w .~*?-]+)+\}(?:[\w .~-]|\*|\?)*)?$/;
 
-/** A watcher this client cannot read covers everything: send, never drop. */
-const matchAll: WatchMatcher = Object.assign(() => true, {
-	acceptsCreate: true,
-});
-
 function matcherFor(
 	match: (fileName: string) => boolean,
-	acceptsCreate: boolean,
+	kinds: number,
+	catchAll: boolean,
 ): WatchMatcher {
-	return Object.assign(match, { acceptsCreate });
+	return Object.assign(match, {
+		kinds,
+		catchAll,
+		acceptsCreate: (kinds & 1) !== 0,
+	});
 }
+
+/** A watcher this client cannot read covers everything: send, never drop. */
+const matchAll: WatchMatcher = matcherFor(() => true, 7, true);
+
+/** A name of an unused type: only a catch-all pattern matches it. */
+const CATCH_ALL_PROBE = "pi-lens-any.qzx7";
 
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
 
-function watcherAcceptsCreate(watcher: unknown): boolean {
-	const kind = (watcher as { kind?: unknown } | null | undefined)?.kind;
-	// LSP WatchKind: 1 Create, 2 Change, 4 Delete; omitted is 7. An unreadable
-	// value conservatively accepts Create.
-	return typeof kind !== "number" || !Number.isFinite(kind) || (kind & 1) !== 0;
+const hasGlobMeta = (text: string): boolean => /[*?{[]/.test(text);
+
+/** The URI string of a RelativePattern's `baseUri` (a URI or a WorkspaceFolder). */
+function baseUriString(baseUri: unknown): string | undefined {
+	if (typeof baseUri === "string") return baseUri;
+	if (baseUri && typeof baseUri === "object") {
+		const uri = (baseUri as { uri?: unknown }).uri;
+		if (typeof uri === "string") return uri;
+	}
+	return undefined;
 }
 
-function readWatcher(
-	watcher: unknown,
-	acceptsCreate: boolean,
-): WatchMatcher | undefined {
+/**
+ * The literal directory prefix of a slash-separated glob pattern: every
+ * segment before the first one carrying glob syntax. A literal final filename
+ * without any glob segment is a file path, not a folder.
+ */
+function patternFolderPrefix(pattern: string): {
+	prefix: string;
+	sawMeta: boolean;
+} {
+	const parts = pattern.split("/");
+	const prefix: string[] = [];
+	for (let index = 0; index < parts.length; index++) {
+		const part = parts[index] as string;
+		if (hasGlobMeta(part)) return { prefix: prefix.join("/"), sawMeta: true };
+		if (index === parts.length - 1)
+			return { prefix: prefix.join("/"), sawMeta: false };
+		prefix.push(part);
+	}
+	return { prefix: prefix.join("/"), sawMeta: false };
+}
+
+function joinPatternPrefix(base: string, prefix: string): string {
+	if (prefix.length === 0) return base;
+	const trimmed =
+		base.endsWith("/") && base.length > 1 ? base.slice(0, -1) : base;
+	return trimmed.endsWith("/") ? `${trimmed}${prefix}` : `${trimmed}/${prefix}`;
+}
+
+/**
+ * #6637: the folder a watcher pattern is rooted at, in the spelling the server
+ * gave it. `RelativePattern` is anchored at its `baseUri` plus any literal
+ * leading pattern segments; an absolute string glob is anchored at its literal
+ * directory prefix; a relative string glob is anchored at the client root (and
+ * therefore names the project itself, never an outside folder). A literal
+ * absolute file path names no folder.
+ */
+function readWatcherRootText(
+	pattern: string,
+	baseUri: unknown,
+	baseRoot: string | undefined,
+): ParsedWatcher {
+	const relativePattern = baseUri !== undefined;
+	const absolute = pattern.startsWith("/") || isAbsoluteFilePath(pattern);
+	if (!relativePattern && !hasGlobMeta(pattern)) return {};
+	const { prefix: prefixText, sawMeta } = patternFolderPrefix(pattern);
+	if (absolute) {
+		if (!sawMeta) return {};
+		let rootText: string;
+		if (prefixText !== "") rootText = prefixText;
+		else if (pattern.startsWith("/")) rootText = "/";
+		else rootText = "";
+		if (/^[A-Za-z]:$/.test(rootText)) rootText = `${rootText}/`;
+		return rootText === "" ? {} : { registeredRoot: rootText };
+	}
+	const decoded = relativePattern
+		? decodeFileUri(baseUriString(baseUri) ?? "")
+		: baseRoot;
+	if (decoded === undefined) {
+		let raw: string;
+		try {
+			raw = String(baseUriString(baseUri) ?? baseUri);
+		} catch {
+			// none: a malformed baseUri is recorded as unreadable by readWatchRegistration.
+			raw = "[unreadable baseUri]";
+		}
+		return relativePattern
+			? {
+					unreadableRoot: {
+						registeredDir: raw,
+						detail: `RelativePattern baseUri could not be decoded: ${raw.slice(0, 120)}`,
+					},
+				}
+			: {};
+	}
+	const base = toPosix(decoded);
+	const registeredDir =
+		prefixText === "" ? base : joinPatternPrefix(base, prefixText);
+	return { registeredRoot: registeredDir };
+}
+
+interface ParsedWatcher {
+	matcher?: WatchMatcher;
+	registeredRoot?: string;
+	unreadableRoot?: { registeredDir: string; detail: string };
+}
+
+function watcherKinds(watcher: unknown): number {
+	const kind = (watcher as { kind?: unknown } | null | undefined)?.kind;
+	// LSP WatchKind: 1 Create, 2 Change, 4 Delete; omitted is 7. An unreadable
+	// value conservatively accepts all three.
+	return typeof kind === "number" && Number.isFinite(kind) ? kind : 7;
+}
+
+function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
 		?.globPattern;
-	const pattern =
-		typeof globPattern === "object" && globPattern !== null
-			? (globPattern as { pattern?: unknown }).pattern
-			: globPattern;
+	const isRelative = typeof globPattern === "object" && globPattern !== null;
+	const pattern = isRelative
+		? (globPattern as { pattern?: unknown }).pattern
+		: globPattern;
+	if (typeof pattern !== "string") return {};
+	const root = readWatcherRootText(
+		pattern,
+		isRelative ? (globPattern as { baseUri?: unknown }).baseUri : undefined,
+		baseRoot,
+	);
 	if (
-		typeof pattern !== "string" ||
 		count(pattern, "{") !== count(pattern, "}") ||
 		count(pattern, "[") !== count(pattern, "]")
-	) {
-		return undefined;
-	}
+	)
+		return root;
 	const segment = pattern.slice(pattern.lastIndexOf("/") + 1);
-	if (segment === "" || !NAME_SEGMENT.test(segment)) return undefined;
+	if (segment === "" || !NAME_SEGMENT.test(segment)) return root;
 	try {
 		// `dot` and `nocase` only widen the match.
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
-		return matcherFor((fileName) => glob.match(fileName), acceptsCreate);
+		const matcher = matcherFor(
+			(fileName: string) => glob.match(fileName),
+			watcherKinds(watcher),
+			root.unreadableRoot !== undefined || glob.match(CATCH_ALL_PROBE),
+		);
+		if (root.registeredRoot !== undefined)
+			Object.defineProperty(matcher, "registeredRoot", {
+				value: root.registeredRoot,
+				enumerable: false,
+			});
+		return { matcher, ...root };
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
-		return undefined;
+		return root;
 	}
+}
+
+/**
+ * The matchers and folder candidates of one
+ * `workspace/didChangeWatchedFiles` registration. `onUnreadable` hears of each
+ * part that could not be read, including a `RelativePattern` baseUri that
+ * cannot be decoded into a folder.
+ */
+export function readWatchRegistration(
+	registerOptions: unknown,
+	baseRoot: string | undefined,
+	onUnreadable: (detail: string) => void,
+): { matchers: WatchMatcher[]; roots: WatchedFileRoot[] } {
+	const watchers = (registerOptions as { watchers?: unknown } | undefined)
+		?.watchers;
+	if (!Array.isArray(watchers)) {
+		onUnreadable("no watchers array");
+		return { matchers: [matchAll], roots: [] };
+	}
+	const matchers: WatchMatcher[] = [];
+	const roots: WatchedFileRoot[] = [];
+	for (const watcher of watchers) {
+		const parsed = parseWatcher(watcher, baseRoot);
+		const matcher =
+			parsed.matcher ?? matcherFor(() => true, watcherKinds(watcher), true);
+		if (!parsed.matcher)
+			onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
+		matchers.push(matcher);
+		if (parsed.unreadableRoot !== undefined) {
+			onUnreadable(parsed.unreadableRoot.detail);
+			roots.push({
+				registeredDir: parsed.unreadableRoot.registeredDir,
+				matcher,
+				unreadable: parsed.unreadableRoot.detail,
+			});
+		} else if (parsed.registeredRoot !== undefined) {
+			roots.push({
+				registeredDir: parsed.registeredRoot,
+				matcher,
+			});
+		}
+	}
+	return { matchers, roots };
 }
 
 /**
@@ -187,11 +421,13 @@ export function watchesCreateFor(
 
 /**
  * The matchers of one `workspace/didChangeWatchedFiles` registration.
- * `onUnreadable` hears of each part that could not be read.
+ * `onUnreadable` hears of each part that could not be read. A relative
+ * pattern is anchored at `baseRoot` when the caller supplies it.
  */
 export function readWatchMatchers(
 	registerOptions: unknown,
 	onUnreadable: (detail: string) => void,
+	baseRoot?: string,
 ): WatchMatcher[] {
 	const watchers = (registerOptions as { watchers?: unknown } | undefined)
 		?.watchers;
@@ -200,11 +436,10 @@ export function readWatchMatchers(
 		return [matchAll];
 	}
 	return watchers.map((watcher) => {
-		const acceptsCreate = watcherAcceptsCreate(watcher);
-		const matcher = readWatcher(watcher, acceptsCreate);
-		if (matcher) return matcher;
+		const parsed = parseWatcher(watcher, baseRoot);
+		if (parsed.matcher) return parsed.matcher;
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-		return acceptsCreate ? matchAll : matcherFor(() => true, false);
+		return matcherFor(() => true, watcherKinds(watcher), true);
 	});
 }
 
@@ -251,7 +486,7 @@ export class WatchedFilesQueue {
 	// one window — #4320) while preserving first-seen insertion order.
 	private readonly pending = new Map<
 		string,
-		{ type: number; origin: Origin }
+		{ type: number; origin: Origin; owed: boolean }
 	>();
 	private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -269,7 +504,7 @@ export class WatchedFilesQueue {
 	) {}
 
 	/** Queue a change; arms the debounce timer if not already pending. */
-	enqueue(uri: string, type: number, own = false): void {
+	enqueue(uri: string, type: number, own = false, owed = false): void {
 		// #4320: Created then Changed for one URI inside the window is still a
 		// creation for a server that never saw the file. Last-wins would send the
 		// Changed alone and the server would keep its stale missing-module cache.
@@ -281,11 +516,25 @@ export class WatchedFilesQueue {
 					: type,
 			// #5961: once any other event is in the entry, the entry is sent.
 			origin: own && queued?.origin !== "other" ? "unsent" : "other",
+			owed: owed || queued?.owed === true,
 		});
 		if (this.timer) return;
 		this.timer = setTimeout(() => this.flush(), this.debounceMs);
 		// Never hold the event loop open for a pending watched-files flush.
 		this.timer.unref?.();
+	}
+
+	/**
+	 * #6706: send now when a notice about a file the server only watches is
+	 * waiting, so the document sent next is answered with that file re-read.
+	 */
+	flushIfOwed(): void {
+		for (const { owed } of this.pending.values()) {
+			if (owed) {
+				this.flush();
+				return;
+			}
+		}
 	}
 
 	/** #5961: the document this client's own notice is about reached the server. */

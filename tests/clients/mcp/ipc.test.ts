@@ -555,6 +555,33 @@ describe("requestWarmDiagnostics", () => {
 			removeTempDirSync(cwd);
 		},
 	);
+
+	// A model-supplied lsp_diagnostics `waitMs` reaches this timer unchanged, and
+	// Node arms a delay over its ceiling as 1 ms (#6387).
+	it.skipIf(PID_NAME_SHARED)(
+		"arms a wait over the timer ceiling at the ceiling (#6387)",
+		async () => {
+			const cwd = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-ipc-ceiling-"),
+			);
+			const armed = vi.spyOn(globalThis, "setTimeout");
+			try {
+				await requestWarmDiagnostics(
+					cwd,
+					99012,
+					"/x/app.ts",
+					"x",
+					3_000_000_000,
+				);
+				const delays = armed.mock.calls.map(([, delay]) => delay);
+				expect(delays).toContain(2_147_483_647);
+				expect(delays).not.toContain(3_000_000_000);
+			} finally {
+				armed.mockRestore();
+				removeTempDirSync(cwd);
+			}
+		},
+	);
 });
 
 describe("requestWarmCodeActions", () => {
@@ -1579,7 +1606,11 @@ function legacyWorkspaceId(cwd: string): string {
 }
 
 describe("upgrade transition after the case-fold narrowing (#3255)", () => {
-	it.skipIf(WORKSPACE_NAME_SHARED)(
+	// lane: Unit tests (ubuntu). Windows and macOS always fold the name, so the
+	// old and the new id are equal there and no legacy endpoint exists.
+	it.skipIf(
+		WORKSPACE_NAME_SHARED || ["win32", "darwin"].includes(process.platform),
+	)(
 		"does not reach a pre-upgrade server still listening on the legacy endpoint",
 		async () => {
 			const cwd = fs.mkdtempSync(

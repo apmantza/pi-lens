@@ -192,6 +192,87 @@ describe("pi-lens-analyze bin", { retry: 2 }, () => {
 		expect(header).toMatch(/0 blocking/);
 	}, 45_000);
 
+	// #6680: the list is cut at 30 rows, and blockers sat behind the warnings, so
+	// the header counted blocking findings that no row named.
+	it("lists blocking findings before the 30-row cut", async () => {
+		const file = path.join(tmpDir, "many.js");
+		const warnings = Array.from(
+			{ length: 12 },
+			(_, i) =>
+				`export function f${i}(x) { console.log(x); return x ? 1 : x > 2 ? 3 : new Array(${i}, 2); }`,
+		);
+		fs.writeFileSync(
+			file,
+			[
+				...warnings,
+				"export function last(code) { return eval(code); }",
+				"",
+			].join("\n"),
+		);
+		const { stdout, code } = await runBin([
+			`--file=${file}`,
+			`--cwd=${tmpDir}`,
+		]);
+		expect(code).toBe(0);
+		expect(stdout).toMatch(/… [1-9]\d* more/);
+		const rows = stdout.split("\n").filter((line) => /^ {2}\S+ L\d/.test(line));
+		expect(rows).toHaveLength(30);
+		expect(rows[0]).toMatch(/^ {2}🔴 L13 /);
+	}, 45_000);
+
+	it("names the hidden blocking findings in the 30-row cut", async () => {
+		const file = path.join(tmpDir, "many-blocking.js");
+		const lines: string[] = [];
+		for (let i = 0; i < 10; i++) {
+			lines.push(`export function e${i}(x) { return eval(x); }`);
+			lines.push(`export const n${i} = new Number(${i});`);
+			lines.push(
+				`export function d${i}() { new Error("boom ${i}"); return ${i}; }`,
+			);
+			lines.push(
+				`export function c${i}(a) { if (a === -0) return 1; return 0; }`,
+			);
+		}
+		fs.writeFileSync(file, `${lines.join("\n")}\n`);
+		const { stdout, code } = await runBin([
+			`--file=${file}`,
+			`--cwd=${tmpDir}`,
+		]);
+		expect(code).toBe(0);
+		const blocking = Number(stdout.match(/— (\d+) blocking,/)?.[1] ?? 0);
+		expect(blocking).toBeGreaterThan(30);
+		const rows = stdout.split("\n").filter((line) => /^ {2}\S+ L\d/.test(line));
+		expect(rows).toHaveLength(30);
+		expect(rows.every((line) => line.includes("🔴"))).toBe(true);
+		expect(stdout).toMatch(
+			new RegExp(`… \\d+ more, including ${blocking - 30} blocking`),
+		);
+	}, 45_000);
+
+	it("adds no blocking clause when the 30-row cut hides only warnings", async () => {
+		const file = path.join(tmpDir, "many-warnings.js");
+		const lines: string[] = [];
+		// One rule reports a limited number of rows, so the list needs several.
+		for (let i = 0; i < 8; i++) {
+			lines.push(`export function e${i}(x) { return eval(x); }`);
+			lines.push(`export const n${i} = new Number(${i});`);
+			lines.push(
+				`export function c${i}(a) { if (a === -0) return 1; return 0; }`,
+			);
+		}
+		for (let i = 0; i < 12; i++) lines.push(`console.log("row ${i}");`);
+		fs.writeFileSync(file, `${lines.join("\n")}\n`);
+		const { stdout, code } = await runBin([
+			`--file=${file}`,
+			`--cwd=${tmpDir}`,
+		]);
+		expect(code).toBe(0);
+		const blocking = Number(stdout.match(/— (\d+) blocking,/)?.[1] ?? 0);
+		expect(blocking).toBeGreaterThan(0);
+		expect(blocking).toBeLessThanOrEqual(30);
+		expect(stdout).toMatch(/^ {2}… \d+ more$/m);
+	}, 45_000);
+
 	it("prints the ignored result instead of a clean or not-checked report", async () => {
 		const ignoredDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-cli-ignored-"),

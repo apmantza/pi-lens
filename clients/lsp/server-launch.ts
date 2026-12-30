@@ -40,8 +40,7 @@ import {
 	safeSpawnAsync,
 } from "../safe-spawn.js";
 import {
-	inUnadmittedSpawnRoot,
-	isUntrustedProjectPath,
+	isRefusedCommandPath,
 	recordProjectCommandRefusal,
 	withUnadmittedRootSpawns,
 } from "../session-repository.js";
@@ -1406,8 +1405,7 @@ function binExeVariants(
 	tool: string,
 	refusals?: LaunchRefusals,
 ): string[] {
-	const refused = (file: string): boolean =>
-		isUntrustedProjectPath(file) || inUnadmittedSpawnRoot(file);
+	const refused = (file: string): boolean => isRefusedCommandPath(file);
 	const refuse = (file: string): void => {
 		recordProjectCommandRefusal(file);
 		if (refusals) refusals.refused = true;

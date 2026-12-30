@@ -211,9 +211,50 @@ describe("result contract across registered tool surfaces", () => {
 					// with its JSON default, and project_report is not an
 					// EXACT_PARITY_TOOLS member. Its text parity is pinned by
 					// tests/mcp/project-report-text-parity.smoke.test.ts instead.
-					expect(mcpText ?? "", `${entry.name}: complete rendered text`).toBe(
-						piText ?? "",
-					);
+					// #6680: the auxiliary inspect line names the host's own
+					// diagnostics tool (`lens_diagnostics` on pi,
+					// `pilens_diagnostics` on MCP, via `resolveLensToolName`) —
+					// the one sanctioned surface difference (#2535: MCP text must
+					// never name the pi-only callable). Normalize exactly that
+					// name, and the footer `bytes=` figure its length shifts,
+					// before the complete-text comparison; the pin right below
+					// keeps the normalization from masking a wrong-surface name.
+					const piName = entry.piName ?? "";
+					const mcpName = entry.mcpName ?? "";
+					const mcpSurfaceText = mcpText ?? "";
+					if (
+						piName.length > 0 &&
+						mcpName.length > 0 &&
+						(piName as string) !== (mcpName as string)
+					) {
+						const occurrences = mcpSurfaceText.split(mcpName).length - 1;
+						const delta = occurrences * (mcpName.length - piName.length);
+						const normalizedMcpText = mcpSurfaceText
+							.replaceAll(mcpName, piName)
+							.replace(
+								/bytes=(\d+)/,
+								(_match, figure: string) => `bytes=${Number(figure) - delta}`,
+							);
+						expect(
+							normalizedMcpText,
+							`${entry.name}: complete rendered text`,
+						).toBe(piText ?? "");
+						if ((piText ?? "").includes(`run ${piName} with`)) {
+							expect(
+								mcpSurfaceText,
+								`${entry.name}: MCP text names its own callable tool`,
+							).toContain(`run ${mcpName} with`);
+							expect(
+								piText ?? "",
+								`${entry.name}: pi text names its own callable tool`,
+							).toContain(`run ${piName} with`);
+						}
+					} else {
+						expect(
+							mcpSurfaceText,
+							`${entry.name}: complete rendered text`,
+						).toBe(piText ?? "");
+					}
 				}
 				const mcpResultValue = mcpResult.result as ToolResult;
 				expect(mcpText, `${entry.name}: MCP result`).toMatch(

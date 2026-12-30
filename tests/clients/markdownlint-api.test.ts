@@ -21,20 +21,47 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	getDegradationSummary,
-	resetDegradationLedger,
-} from "../../clients/degradation-ledger.js";
 import markdownlintRunner from "../../clients/dispatch/runners/markdownlint.js";
-import {
-	locateCli2Entry,
-	markdownlintNoFixInvocation,
-} from "../../clients/dispatch/runners/utils/markdownlint-api.js";
-import { truncateForLedger } from "../../clients/ledger-bounds.js";
+import { readOnlyChildInvocation } from "../../clients/dispatch/runners/utils/read-only-check.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
 import { removeTempDirSync } from "./test-utils.js";
+
+const { resolveWindowsImpl } = vi.hoisted(() => ({
+	resolveWindowsImpl: {
+		current: undefined as
+			| ((
+					command: string,
+					cwd: string | undefined,
+					env: NodeJS.ProcessEnv,
+			  ) => { resolvedPath: string; ext: string } | null)
+			| undefined,
+	},
+}));
+
+// The split-layout case resolves a Windows launcher in one directory while the
+// extensionless package anchor sits in another; the resolver is replaced only
+// for that case and delegates to the real one everywhere else.
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/safe-spawn.js")>();
+	return {
+		...actual,
+		resolveWindowsCommandAdmitted: (
+			command: string,
+			cwd: string | undefined,
+			env: NodeJS.ProcessEnv,
+		) =>
+			resolveWindowsImpl.current
+				? {
+						admitted: true,
+						resolved: resolveWindowsImpl.current(command, cwd, env),
+					}
+				: actual.resolveWindowsCommandAdmitted(command, cwd, env),
+	};
+});
 
 /** Behaviour keyed by the last argv entry, so one package serves every case. */
 const STAND_IN_MAIN = `
@@ -107,14 +134,33 @@ function recordedCalls(): Cli2Call[] {
 
 let root: string;
 
+/** The package entry the seam locates for markdownlint, or null. */
+async function locateEntry(command: string): Promise<string | null> {
+	const invocation = await readOnlyChildInvocation({
+		tool: "markdownlint",
+		command,
+		cwd: root,
+		args: ["doc.md"],
+	});
+	return invocation.kind === "spawn" ? (invocation.args[2] ?? null) : null;
+}
+
 /** What the runner does with the invocation: the one spawn, at its budget. */
-function spawnNoFixLint(options: {
+async function spawnNoFixLint(options: {
 	command: string;
 	cwd: string;
 	args: string[];
 	timeoutMs: number;
 }) {
-	const invocation = markdownlintNoFixInvocation(options);
+	const invocation = await readOnlyChildInvocation({
+		tool: "markdownlint",
+		command: options.command,
+		cwd: options.cwd,
+		args: options.args,
+	});
+	if (invocation.kind !== "spawn") {
+		throw new Error(`not checked: ${invocation.reason}`);
+	}
 	return safeSpawnAsync(invocation.command, invocation.args, {
 		timeout: options.timeoutMs,
 		cwd: options.cwd,
@@ -144,22 +190,22 @@ function writeShim(file: string): string {
 
 beforeEach(() => {
 	root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5119-api-"));
-	resetDegradationLedger();
 	// The runner resolves the project's own node_modules/.bin only once pi
 	// trusts the project (#4268).
 	setProjectTrustState("trusted");
 });
 
 afterEach(() => {
+	resolveWindowsImpl.current = undefined;
 	vi.unstubAllEnvs();
 	removeTempDirSync(root);
 });
 
-describe("locateCli2Entry finds the package the resolved command belongs to", () => {
+describe("the child package locator finds the package the resolved command belongs to", () => {
 	// Recurrence: a locator that knew only the symlink layout (POSIX global or
 	// `npm i` on Linux) left every Windows `.cmd` shim, which is a script and
 	// not a link, on the spawn path where a project `"fix": true` still wrote.
-	it("reads the package beside a plain node_modules/.bin shim (npm and the managed tree on Windows)", () => {
+	it("reads the package beside a plain node_modules/.bin shim (npm and the managed tree on Windows)", async () => {
 		const entry = writePackage(
 			path.join(root, "node_modules", "markdownlint-cli2"),
 		);
@@ -167,20 +213,20 @@ describe("locateCli2Entry finds the package the resolved command belongs to", ()
 			path.join(root, "node_modules", ".bin", "markdownlint-cli2"),
 		);
 
-		expect(locateCli2Entry(shim)).toBe(entry);
+		expect(await locateEntry(shim)).toBe(entry);
 	});
 
-	it("reads node_modules/markdownlint-cli2 beside a Windows global prefix shim", () => {
+	it("reads node_modules/markdownlint-cli2 beside a Windows global prefix shim", async () => {
 		const prefix = path.join(root, "npm");
 		const entry = writePackage(
 			path.join(prefix, "node_modules", "markdownlint-cli2"),
 		);
 		const shim = writeShim(path.join(prefix, "markdownlint-cli2.cmd"));
 
-		expect(locateCli2Entry(shim)).toBe(entry);
+		expect(await locateEntry(shim)).toBe(entry);
 	});
 
-	it("follows a POSIX global symlink into the package", (ctx) => {
+	it("follows a POSIX global symlink into the package", async (ctx) => {
 		if (process.platform === "win32") ctx.skip();
 		const entry = writePackage(
 			path.join(root, "lib", "node_modules", "markdownlint-cli2"),
@@ -198,12 +244,12 @@ describe("locateCli2Entry finds the package the resolved command belongs to", ()
 			link,
 		);
 
-		expect(locateCli2Entry(link)).toBe(entry);
+		expect(await locateEntry(link)).toBe(entry);
 	});
 
 	// Recurrence: the bare command name the PATH rung returns for a global
 	// install was handed to the spawn path unresolved.
-	it("resolves a bare command name through PATH", (ctx) => {
+	it("resolves a bare command name through PATH", async (ctx) => {
 		if (process.platform === "win32") ctx.skip();
 		const entry = writePackage(
 			path.join(root, "node_modules", "markdownlint-cli2"),
@@ -211,12 +257,12 @@ describe("locateCli2Entry finds the package the resolved command belongs to", ()
 		writeShim(path.join(root, "node_modules", ".bin", "markdownlint-cli2"));
 		vi.stubEnv("PATH", path.join(root, "node_modules", ".bin"));
 
-		expect(locateCli2Entry("markdownlint-cli2")).toBe(entry);
+		expect(await locateEntry("markdownlint-cli2")).toBe(entry);
 	});
 
 	// Recurrence: a sibling package whose shim shares the directory must never
 	// be imported as cli2 (its `main` would run with cli2's parameters).
-	it("refuses a directory whose package.json names another package", () => {
+	it("refuses a directory whose package.json names another package", async () => {
 		writePackage(
 			path.join(root, "node_modules", "markdownlint-cli2"),
 			STAND_IN_MAIN,
@@ -226,17 +272,51 @@ describe("locateCli2Entry finds the package the resolved command belongs to", ()
 			path.join(root, "node_modules", ".bin", "markdownlint-cli2"),
 		);
 
-		expect(locateCli2Entry(shim)).toBeNull();
+		expect(await locateEntry(shim)).toBeNull();
 	});
 
-	it("is null for a shim with no package behind it", () => {
+	it("is null for a shim with no package behind it", async () => {
 		const shim = writeShim(path.join(root, "bin", "markdownlint-cli2"));
 
-		expect(locateCli2Entry(shim)).toBeNull();
+		expect(await locateEntry(shim)).toBeNull();
+	});
+
+	it("finds the package beside the extensionless PATH anchor when the resolved Windows launcher is elsewhere (#6670)", async () => {
+		const bin = path.join(root, "node_modules", ".bin");
+		const entry = writePackage(
+			path.join(root, "node_modules", "markdownlint-cli2"),
+		);
+		writeShim(path.join(bin, "markdownlint-cli2"));
+		const launcherDir = path.join(root, "global-bin");
+		fs.mkdirSync(launcherDir, { recursive: true });
+		const launcher = path.join(launcherDir, "markdownlint-cli2.cmd");
+		fs.writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		vi.stubEnv(
+			"PATH",
+			`${launcherDir}${path.delimiter}${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+		);
+		resolveWindowsImpl.current = (command) =>
+			command === "markdownlint-cli2"
+				? { resolvedPath: launcher, ext: ".cmd" }
+				: null;
+
+		await withPlatform("win32", async () => {
+			expect(await locateEntry("markdownlint-cli2")).toBe(entry);
+			const invocation = await readOnlyChildInvocation({
+				tool: "markdownlint",
+				command: "markdownlint-cli2",
+				cwd: root,
+				args: ["doc.md"],
+			});
+			expect(invocation.kind).toBe("spawn");
+			if (invocation.kind !== "spawn") return;
+			expect(invocation.command).toBe(process.execPath);
+			expect(invocation.args).toContain(entry);
+		});
 	});
 });
 
-describe("markdownlintNoFixInvocation runs cli2's main with fix off, in a child", () => {
+describe("markdownlint's read-only invocation runs cli2's main with fix off, in a child", () => {
 	function project(main = STAND_IN_MAIN): { shim: string; cwd: string } {
 		writePackage(path.join(root, "node_modules", "markdownlint-cli2"), main);
 		return {
@@ -425,9 +505,9 @@ describe("markdownlintNoFixInvocation runs cli2's main with fix off, in a child"
 	});
 
 	// Recurrence: silently linting by an unresolved spawn hid the one path where
-	// a project fix setting can still write. No package beside the command is
-	// one row, once, and the command runs with its own argv (never --fix).
-	it("spawns the command as it was and records one markdownlint-api-unavailable row when no package sits beside it", async (ctx) => {
+	// a project fix setting can still write. No package beside the command and no
+	// managed copy returns not-checked; the plain command is never spawned.
+	it("returns not-checked when no package sits beside the command or in the managed tree", async (ctx) => {
 		if (process.platform === "win32") ctx.skip();
 		const shim = path.join(root, "bin", "markdownlint-cli2");
 		fs.mkdirSync(path.dirname(shim), { recursive: true });
@@ -436,22 +516,14 @@ describe("markdownlintNoFixInvocation runs cli2's main with fix off, in a child"
 		});
 
 		for (let i = 0; i < 2; i += 1) {
-			const result = await spawnNoFixLint({
+			const invocation = await readOnlyChildInvocation({
+				tool: "markdownlint",
 				command: shim,
 				cwd: root,
 				args: ["--config", "core.json", "doc.md"],
-				timeoutMs: 15000,
 			});
-			expect(result.stdout).toBe("argv:--config core.json doc.md\n");
-			expect(result.stdout).not.toContain("--fix");
+			expect(invocation.kind).toBe("not-checked");
 		}
-
-		const rows = getDegradationSummary().filter(
-			(group) => group.kind === "markdownlint-api-unavailable",
-		);
-		expect(rows).toHaveLength(1);
-		expect(rows[0]?.count).toBe(1);
-		expect(rows[0]?.latestReasons[0]?.subject).toBe(truncateForLedger(shim));
 	});
 });
 

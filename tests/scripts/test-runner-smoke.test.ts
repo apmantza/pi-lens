@@ -131,8 +131,15 @@ describe("scheduled workflow", () => {
 		const run = step?.run ?? "";
 		expect(run).toContain("smoke-tools.mjs --test-runners");
 		expect(run).toContain("set -o pipefail");
-		// Both commands run; a red first command must not hide the second.
-		expect(run.match(/\|\| status=1/g)).toHaveLength(2);
+		// Every command runs; a red one must not hide the next, nor be lost.
+		const commands = run
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => /^(?:node|npm) /.test(line));
+		expect(commands.length).toBeGreaterThanOrEqual(2);
+		expect(commands.filter((line) => !line.endsWith("|| status=1"))).toEqual(
+			[],
+		);
 		expect(run).toContain('exit "$status"');
 	});
 });

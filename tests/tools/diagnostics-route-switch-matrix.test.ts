@@ -123,6 +123,8 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	getOpenDocumentPaths: STATUS,
 	getTrackedContent: STATUS,
 	getHeldSend: STATUS,
+	getDocumentUri:
+		"a read-only URI lookup: it names the URI the primary client receiving a file's tsserver command opened it under and never starts a server or produces diagnostics rows",
 	getClientForFile:
 		"returns one primary client; a diagnostics read on it is a member access the scan reads as its own site",
 	getWarmClientForFile:
@@ -260,10 +262,24 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 			exempt:
 				"#6094, #6369, #6417: the one read-only cache probe of the commit gate, turn end and the final settle, for the servers an edit's touch already named; it creates no client, starts no switched-off server, and gives no verdict itself. Pinned by tests/clients/late-answer-drain.test.ts",
 		},
+	"clients/late-answer-drain.ts#hasStoredLateAnswer:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6162: the same read-only cache probe as readLateAnswers', asked only for a pair still owed an answer; it creates no client and says only that a newer answer is stored. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
+		},
 	"clients/late-answer-drain.ts#readLateAnswers:confirmCachedAnswer": {
 		exempt:
 			"#6417: asks only a running client that already holds the file open, and only after that probe found its answer; it starts no server. Pinned by tests/clients/lsp/late-primary-findings.test.ts",
 	},
+	"clients/late-answer-drain.ts#requestOwedAnswers:confirmCachedAnswer": {
+		exempt:
+			"#6162: asks only a running client that already holds the file's disk bytes, for a pair an edit's touch already named; it starts no server and gives no verdict itself. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
+	},
+	"clients/late-answer-drain.ts#requestOwedAnswers:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6162: the same read-only cache probe as readLateAnswers', repeated for the pair just asked; it creates no client. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
+		},
 	"clients/dispatch/integration.ts#computeCascadeForFile:getAllDiagnostics": {
 		exempt:
 			"the cascade's snapshot of running clients' rows for import neighbours of a written file; it starts no server",

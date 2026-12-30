@@ -19,6 +19,7 @@
  */
 
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { timerDelay } from "./env-utils.js";
 import type { LedgerHookKey } from "./hook-budgets.js";
 import { spawnAbortScope } from "./spawn-abort-scope.js";
 
@@ -114,6 +115,11 @@ export interface DeadlineOptions {
 	 *  - `"undefined"`: swallow it and resolve to `undefined`.
 	 */
 	onReject?: "propagate" | "undefined";
+	/**
+	 * Let the event loop exit while the timer is pending. Off by default: a hook
+	 * await can be the only thing keeping pi alive (#6094, see {@link sleep}).
+	 */
+	unref?: boolean;
 }
 
 // reject-on-timeout + propagate-rejection can never yield `undefined`, so it
@@ -126,6 +132,7 @@ export function withDeadline<T>(
 		onTimeout?: "reject";
 		onReject?: "propagate";
 		timeoutError?: (ms: number) => Error;
+		unref?: boolean;
 	},
 ): Promise<T>;
 export function withDeadline<T>(
@@ -174,7 +181,8 @@ export function withDeadline<T>(
 				reject(
 					options.timeoutError?.(ms) ?? new Error(`Timeout after ${ms}ms`),
 				);
-		}, ms);
+		}, timerDelay(ms));
+		if (options.unref) timer.unref?.();
 	});
 
 	return Promise.race([base, timeoutPromise]).finally(() => {
@@ -223,7 +231,7 @@ export async function sleep(
 	if (signal?.aborted) return false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const wait = new Promise<true>((resolve) => {
-		timer = setTimeout(() => resolve(true), ms);
+		timer = setTimeout(() => resolve(true), timerDelay(ms));
 	});
 	const aborted = Symbol("pi-lens/sleep/aborted");
 	try {
@@ -494,7 +502,7 @@ export async function bounded<T>(
 		// A zero budget ("this hook may not await at all") is a bound that has
 		// already elapsed, not a timer to arm.
 		if (ms <= 0) return fire("deadline");
-		timer = setTimeout(() => fire("deadline"), ms);
+		timer = setTimeout(() => fire("deadline"), timerDelay(ms));
 		// Never hold the event loop open past the hook this bounds.
 		timer.unref?.();
 		onCallerAbort = () => fire("caller-abort");

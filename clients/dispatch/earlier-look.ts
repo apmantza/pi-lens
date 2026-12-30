@@ -157,21 +157,27 @@ function answered(look: EarlierLook | undefined, d: Diagnostic): boolean {
 }
 
 /**
- * `rows` without the notes nobody can call new. What `isNote` refuses stays.
+ * `rows` split into the ones to tell and the notes nobody can call new or old
+ * (`unknown`). What `isNote` refuses is told. A note the write's place in the
+ * file calls old is in neither.
  */
 export function withoutUnknownNotes(
 	rows: readonly Diagnostic[],
 	isNote: (d: Diagnostic) => boolean,
 	place: ReturnType<typeof lateDeltaAnswer>,
 	look: EarlierLook | undefined,
-): Diagnostic[] {
+): { kept: Diagnostic[]; unknown: Diagnostic[] } {
 	const placed = place({
 		status: "succeeded",
 		semantic: "warning",
 		diagnostics: [...rows],
 	}).diagnostics;
-	return rows.filter(
-		(d, i) =>
-			!isNote(d) || placed[i]?.lateDelta === undefined || answered(look, d),
-	);
+	const kept: Diagnostic[] = [];
+	const unknown: Diagnostic[] = [];
+	rows.forEach((d, i) => {
+		const delta = placed[i]?.lateDelta;
+		if (!isNote(d) || delta === undefined || answered(look, d)) kept.push(d);
+		else if (delta === "unknown") unknown.push(d);
+	});
+	return { kept, unknown };
 }

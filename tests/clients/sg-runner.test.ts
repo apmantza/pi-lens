@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -5,6 +6,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { capKilledSpawnResult } from "../support/spawn-shapes.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import {
+	unadmittedSpawnRoot,
+	withUnadmittedRootSpawns,
+} from "../../clients/session-repository.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -629,6 +634,75 @@ describe("SgRunner", () => {
 			// Cache is now hot — additional calls don't even reach safeSpawnAsync.
 			await runner.ensureAvailable();
 			expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		});
+
+		it("keeps a miss under a refused root to that sweep (#6550)", async () => {
+			// Recurrence: a sweep under a refused root latched "missing" for the
+			// session, and a caller that joined it took the same answer.
+			safeSpawnAsync.mockImplementation(async () =>
+				unadmittedSpawnRoot() === undefined
+					? { status: 0, stdout: "ast-grep 0.45.3", stderr: "" }
+					: {
+							status: null,
+							error: Object.assign(new Error("refused"), { code: "ENOENT" }),
+							stdout: "",
+							stderr: "",
+						},
+			);
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			const runner = new SgRunner();
+			const refusedCall = () =>
+				withUnadmittedRootSpawns("/refused", () => runner.ensureAvailable());
+			expect(await refusedCall()).toBe(false);
+			expect(await runner.ensureAvailable()).toBe(true);
+
+			const second = new SgRunner();
+			const refused = withUnadmittedRootSpawns("/refused", () =>
+				second.ensureAvailable(),
+			);
+			const joined = second.ensureAvailable();
+			expect(await refused).toBe(false);
+			expect(await joined).toBe(true);
+		});
+
+		it("runs its own sweep after joining a finished refused miss", async () => {
+			// Recurrence: a caller that joined after the refused sweep's work had
+			// ended, while its flight was still registered, took the miss. The
+			// flight releases in a settlement handler that runs before any
+			// joiner resumes, so the retry cannot join the same promise again.
+			safeSpawnAsync.mockImplementation(async () =>
+				unadmittedSpawnRoot() === undefined
+					? { status: 0, stdout: "ast-grep 0.45.3", stderr: "" }
+					: {
+							status: null,
+							error: Object.assign(new Error("refused"), { code: "ENOENT" }),
+							stdout: "",
+							stderr: "",
+						},
+			);
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			const runner = new SgRunner();
+			// The sweep's last step on a refused miss is the latch reset; a
+			// microtask queued there runs after the work and before the release.
+			const latch = (
+				runner as unknown as { availabilityLatch: { reset(): void } }
+			).availabilityLatch;
+			const reset = latch.reset.bind(latch);
+			let joined: Promise<boolean> | undefined;
+			// Taken here, so the joiner runs outside the refused scope.
+			const unrefused = AsyncLocalStorage.snapshot();
+			vi.spyOn(latch, "reset").mockImplementationOnce(() => {
+				reset();
+				queueMicrotask(() => {
+					joined = unrefused(() => runner.ensureAvailable());
+				});
+			});
+			expect(
+				await withUnadmittedRootSpawns("/refused", () =>
+					runner.ensureAvailable(),
+				),
+			).toBe(false);
+			expect(await joined).toBe(true);
 		});
 
 		it("does not re-serve a retained ast-grep winner this sweep just proved durably missing (#1593)", async () => {

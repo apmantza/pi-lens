@@ -33,15 +33,21 @@ import {
 	findLocalBinUpwards,
 	isProjectLocalBinPath,
 } from "../package-manager.js";
-import { isWithinForm, normalizeMapKey, rootsOverlap } from "../path-utils.js";
+import {
+	isWithinForm,
+	normalizeMapKey,
+	pathsEqual,
+	rootsOverlap,
+} from "../path-utils.js";
 import {
 	assertInstallAllowed,
+	getProjectTrustGeneration,
 	getProjectTrustState,
-	readAdoptedProjectTrust,
 	type ProjectTrustState,
 	isLspSpawnAllowedByTrust,
 	projectTrustDenialReason,
 } from "../project-trust.js";
+import { fileProjectTrust } from "../project-code-admission.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { recordLsp } from "../widget-state.js";
 import {
@@ -509,7 +515,7 @@ export class ClientRegistry {
 	markDestroyed(): void {
 		this.isDestroyed = true;
 		this.trustShutdown.abort();
-		this.adoptedTrust.clear();
+		this.rootTrust.clear();
 	}
 
 	/** The notify-stall demotion's breaker cooldown (`LSPService.demoteForNotifyStall`). */
@@ -1213,6 +1219,19 @@ export class ClientRegistry {
 		};
 		const existing = this.clients.get(key);
 		if (existing) {
+			if (await this.refusedNow(server, root, key, onOutcome)) return undefined;
+			// The trust read awaited: a restart may have retired this client or put
+			// another in its place. Retiring by key would then orphan the new one.
+			if (this.clients.get(key) !== existing) {
+				return this.acquireClientForServer(
+					filePath,
+					server,
+					resolvedRoots,
+					onSpawnInFlight,
+					onOutcome,
+					rootMemo,
+				);
+			}
 			if (existing.isAlive() && existing.recycleDue?.() === true) {
 				// #6506: a planned replacement, never a death: no breaker count.
 				logRecycle(server.id, root);
@@ -1445,6 +1464,8 @@ export class ClientRegistry {
 		// starter published its promise.
 		let startedSpawn = false;
 		let spawnPromise = this.inFlight.get(key);
+		if (spawnPromise && (await this.refusedNow(server, root, key, onOutcome)))
+			return undefined;
 		if (!spawnPromise) {
 			const started = await this.withClientSpawnGate(async () => {
 				const raced = this.inFlight.get(key);
@@ -1496,6 +1517,31 @@ export class ClientRegistry {
 			// selections paid a wait". `startedSpawn` is captured before the
 			// await, because after it the two are indistinguishable.
 			//
+			// A joined spawn refused under an old answer must not hide a trusted
+			// answer that arrived while it was in flight: ask again and retry once.
+			if (
+				!spawned &&
+				!startedSpawn &&
+				this.lastSpawnVerdict.get(key) === "trust-refused"
+			) {
+				const retryTrust = await this.rootTrustNow(root, { fresh: true });
+				if (
+					this.spawnAdmitted(server) &&
+					(server.executesProjectCode !== true || retryTrust === "trusted")
+				) {
+					if (this.inFlight.get(key) === spawnPromise) {
+						this.inFlight.delete(key);
+					}
+					return this.acquireClientForServer(
+						filePath,
+						server,
+						resolvedRoots,
+						onSpawnInFlight,
+						onOutcome,
+						rootMemo,
+					);
+				}
+			}
 			// The verdict read is synchronous and sits in the same microtask as
 			// the await above, so it can only see the attempt just settled.
 			onOutcome?.(
@@ -1544,24 +1590,106 @@ export class ClientRegistry {
 	}
 
 	/** Per-turn reads belong to this registry, never to a workspace store. */
-	private adoptedTrustTurn: string | undefined;
-	private readonly adoptedTrust = new Map<string, Promise<ProjectTrustState>>();
+	private rootTrustTurn: string | undefined;
+	private readonly rootTrust = new Map<string, Promise<ProjectTrustState>>();
 
-	private trustForAdoptedRoot(root: string): Promise<ProjectTrustState> {
+	private trustForRoot(
+		root: string,
+		options: { fresh?: boolean } = {},
+	): Promise<ProjectTrustState> {
+		const sessionRoot = this.sessionCwd ?? process.cwd();
 		const turn = getTurnId();
-		// Detached tools/background work have no turn that can expire a memo.
-		if (turn === "turn:0")
-			return readAdoptedProjectTrust(root, this.trustShutdown.signal);
-		if (this.adoptedTrustTurn !== turn) {
-			this.adoptedTrust.clear();
-			this.adoptedTrustTurn = turn;
+		const read = () =>
+			fileProjectTrust(root, sessionRoot, {
+				signal: this.trustShutdown.signal,
+			});
+		if (turn === "turn:0") return read();
+		if (this.rootTrustTurn !== turn) {
+			this.rootTrust.clear();
+			this.rootTrustTurn = turn;
 		}
-		const key = normalizeMapKey(root);
-		const prior = this.adoptedTrust.get(key);
-		if (prior) return prior;
-		const pending = readAdoptedProjectTrust(root, this.trustShutdown.signal);
-		this.adoptedTrust.set(key, pending);
+		const key = `${getProjectTrustGeneration()}:${normalizeMapKey(sessionRoot)}:${normalizeMapKey(root)}`;
+		// A warm client asks the store again: a saved answer can change without
+		// changing the session's own trust generation. Its answer replaces the
+		// kept one, so a retry never reads the refusal it just saw lifted.
+		const prior = this.rootTrust.get(key);
+		if (prior && options.fresh !== true) return prior;
+		// Only a refusal is kept for the turn. A kept "trusted" could start
+		// project code after the user saved a no.
+		const pending: Promise<ProjectTrustState> = read().then((trust) => {
+			if (trust === "trusted" && this.rootTrust.get(key) === pending)
+				this.rootTrust.delete(key);
+			return trust;
+		});
+		this.rootTrust.set(key, pending);
 		return pending;
+	}
+
+	private async rootTrustNow(
+		root: string,
+		options: { fresh?: boolean } = {},
+	): Promise<ProjectTrustState> {
+		const sessionRoot = this.sessionCwd ?? process.cwd();
+		return pathsEqual(root, sessionRoot)
+			? getProjectTrustState()
+			: this.trustForRoot(root, options);
+	}
+
+	/** The registry's admission, re-read at the start (an uncompiled entry has none). */
+	private spawnAdmitted(server: LSPServerInfo): boolean {
+		return server.trustAllowed === true || isLspSpawnAllowedByTrust();
+	}
+
+	/** A warm or joined client is refused when the saved answer is now a no. */
+	private async refusedNow(
+		server: LSPServerInfo,
+		root: string,
+		key: string,
+		onOutcome?: (outcome: LSPClientAcquisitionOutcome) => void,
+	): Promise<boolean> {
+		if (!this.spawnAdmitted(server)) {
+			logSessionStart(
+				`lsp spawn ${server.id}: refused — ${projectTrustDenialReason()}`,
+			);
+			this.noteSpawnVerdict(key, "trust-refused");
+			onOutcome?.("trust-refused");
+			return true;
+		}
+		if (server.executesProjectCode !== true) return false;
+		const trust = await this.rootTrustNow(root, { fresh: true });
+		if (trust === "trusted") {
+			// A warm or joined admission drops the pair's kept refusal sentence.
+			refuseUntrustedLspExecution(
+				{ kind: "project-code-server", serverId: server.id, root },
+				trust,
+			);
+			return false;
+		}
+		this.noteProjectCodeRefused(server, root, key, trust);
+		onOutcome?.(trust === "untrusted" ? "trust-refused" : "spawn-failure");
+		return true;
+	}
+
+	private noteProjectCodeRefused(
+		server: LSPServerInfo,
+		root: string,
+		key: string,
+		trust: ProjectTrustState,
+	): void {
+		try {
+			refuseUntrustedLspExecution(
+				{ kind: "project-code-server", serverId: server.id, root },
+				trust,
+			);
+		} catch (error) {
+			logSessionStart(
+				`lsp spawn ${server.id}: refused — ${error instanceof Error ? error.message : String(error)}`,
+			);
+			this.noteSpawnVerdict(
+				key,
+				trust === "untrusted" ? "trust-refused" : "failed",
+			);
+		}
 	}
 
 	private async spawnClient(
@@ -1571,16 +1699,21 @@ export class ClientRegistry {
 		filePath: string,
 		allowInstall: boolean,
 	): Promise<SpawnedServer | undefined> {
+		const sessionRoot = this.sessionCwd ?? process.cwd();
+		const rootIsSession = pathsEqual(root, sessionRoot);
 		const adopted = this.analysisRootModeForFile(filePath) === "adopted";
 		// #6098: the trust answer the refusal below is decided on. The verdict
 		// reads the same value, so an `unknown` answer (a host that gave none) is
 		// recorded as a failed start and only an `untrusted` one as a refusal.
 		let refusalTrust: ProjectTrustState | undefined;
+		let rootTrust: ProjectTrustState | undefined;
 		try {
+			// An adopted root never gets project code, and a server that runs none
+			// needs no answer, so that pair costs no trust-store read.
+			if (!rootIsSession && (!adopted || server.executesProjectCode === true))
+				rootTrust = await this.trustForRoot(root);
 			if (server.executesProjectCode === true) {
-				refusalTrust = adopted
-					? await this.trustForAdoptedRoot(root)
-					: getProjectTrustState();
+				refusalTrust = rootIsSession ? getProjectTrustState() : rootTrust;
 				refuseUntrustedLspExecution(
 					{
 						kind: "project-code-server",
@@ -1603,7 +1736,7 @@ export class ClientRegistry {
 		// Admission is normally performed by compileLspRegistry. Keep this
 		// service-side backstop for uncompiled test/host entries so a raw server
 		// object cannot bypass the registry's trust decision.
-		if (server.trustAllowed !== true && !isLspSpawnAllowedByTrust()) {
+		if (!this.spawnAdmitted(server)) {
 			logSessionStart(
 				`lsp spawn ${server.id}: refused — ${projectTrustDenialReason()}`,
 			);
@@ -1631,7 +1764,10 @@ export class ClientRegistry {
 		recordLsp(server.id, root, "spawn_start");
 		try {
 			const projectCodeAllowed =
-				this.analysisRootModeForFile(filePath) !== "adopted";
+				!adopted &&
+				(rootIsSession ||
+					rootTrust === "trusted" ||
+					getProjectTrustState() === "unknown");
 			let spawned: LSPSpawnResult | undefined =
 				await withLspProjectCodePermission(projectCodeAllowed, () =>
 					server.spawn(root, {
@@ -1755,6 +1891,8 @@ export class ClientRegistry {
 					// #6230: the measured departures the evidence reading applies.
 					deviations: server.deviations,
 					resendRecheck: server.resendRecheck,
+					createdFileNotice: server.createdFileNotice,
+					timedOutPull: server.timedOutPull,
 					onDiagnosticsPublished: (serverId) => {
 						this.hooks.noteDiagnosticsPublished(serverId);
 					},

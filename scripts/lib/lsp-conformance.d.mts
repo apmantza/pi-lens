@@ -444,6 +444,7 @@ export function classifyFileOperationNotices(
 ): CellResult;
 export function fileOperationProbePlan(
 	capabilities: Record<string, unknown> | undefined,
+	server?: { createdFileNotice?: string },
 ): {
 	sends: { willRename: boolean; didRename: boolean; didCreate: boolean };
 	notDriven: Record<string, string>;

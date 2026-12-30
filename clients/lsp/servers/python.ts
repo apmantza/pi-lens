@@ -122,7 +122,9 @@ export const PythonServer: LSPServerInfo = {
 	extensions: KIND_EXTENSIONS["python"],
 	root: PythonProjectRoot,
 	async spawn(root, options) {
-		const pythonEnvironment = await detectPythonEnvironment(root);
+		const pythonEnvironment = await detectPythonEnvironment(root, undefined, {
+			projectCodeAllowed: options?.projectCodeAllowed,
+		});
 		const toolEnvironment = await getToolEnvironment();
 		const env = augmentPythonEnvironment(toolEnvironment, pythonEnvironment);
 		let source: "direct" | "managed" | "package-manager" = "direct";
@@ -273,7 +275,9 @@ export const PythonJediServer: LSPServerInfo = {
 		// The project tier carries no `managedToolId`: a managed binary is
 		// prepended to `candidates` ahead of everything, which would put it back
 		// in front of the project's environment.
-		const pythonEnvironment = await detectPythonEnvironment(root);
+		const pythonEnvironment = await detectPythonEnvironment(root, undefined, {
+			projectCodeAllowed: options?.projectCodeAllowed,
+		});
 		const toolEnvironment = await getToolEnvironment();
 		const env = augmentPythonEnvironment(toolEnvironment, pythonEnvironment);
 		const initialization = pythonEnvironment

@@ -119,6 +119,9 @@ describe("a command override keeps only the traits it is allowed to (#4833)", ()
 		expect(kept("ruby").catalog.initializeTimeoutMs).toBe(30_000);
 		expect(kept("ruby").copy.initializeTimeoutMs).toBe(30_000);
 		expect(kept("ruby").copy.clientWaitTimeoutMs).toBe(30_000);
+		// #6712: reset, an overridden gopls would be told of new files again and
+		// keep a false "undefined".
+		expect(kept("go").copy.createdFileNotice).toBe("leaves-stale");
 		// Protective guards keep declining.
 		expect(kept("opengrep").catalog.looseFileRoot).toBe("decline");
 		expect(kept("opengrep").copy.looseFileRoot).toBe("decline");

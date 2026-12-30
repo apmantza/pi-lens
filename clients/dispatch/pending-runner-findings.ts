@@ -44,6 +44,18 @@ export interface PendingRunnerFindings {
 	 * turn-end delivery holds in `clients/runtime-turn.ts`.
 	 */
 	deliveryReplay?: true | undefined;
+	/**
+	 * #6523 r11: the closing line a cap-held retry owed, carried verbatim so the
+	 * replay says what it would have said then unless the file changed since.
+	 * One field for every closing outcome; absent on a rows-only replay.
+	 */
+	retryNote?: string | undefined;
+	/**
+	 * #6523 r12: the retry's outcome was already delivered by its rows (a row
+	 * printed, or a blocking row kept), so a conclusive replay never computes a
+	 * closing line. Unset when the cap held every row and nothing was said.
+	 */
+	retryClosed?: true | undefined;
 }
 
 interface PendingRunnerPromise extends Omit<PendingRunnerFindings, "result"> {
@@ -56,6 +68,18 @@ interface PendingRunnerPromise extends Omit<PendingRunnerFindings, "result"> {
 }
 
 const pending: PendingRunnerPromise[] = [];
+
+/**
+ * #6523 r13: a delivery replay carries rows only and never decides anything
+ * (no retirement, clean verdict, coverage, cooldown, or last-result record).
+ * Only the first drain of the runner's full result is in the decision view;
+ * every decision reader takes its entries through here.
+ */
+export function decisionRunnerFindings<
+	T extends { deliveryReplay?: true | undefined },
+>(entries: readonly T[]): T[] {
+	return entries.filter((entry) => entry.deliveryReplay !== true);
+}
 
 /** The drain's and the commit gate's one view of a settled entry. */
 function settledSnapshot(entry: PendingRunnerPromise): PendingRunnerFindings {
@@ -72,6 +96,8 @@ function settledSnapshot(entry: PendingRunnerPromise): PendingRunnerFindings {
 		sessionId: entry.sessionId,
 		carriedFromTurnKey: entry.carriedFromTurnKey,
 		deliveryReplay: entry.deliveryReplay,
+		retryNote: entry.retryNote,
+		retryClosed: entry.retryClosed,
 		result: entry.result,
 	};
 }
@@ -263,13 +289,18 @@ export async function drainPendingRunnerFindings(
  * #3758: it admits only answers whose producer scope is still live, the same
  * owned-admission the drain applies. A commit gate in the gap before the next
  * session_start clears this store must not block on a retired session's answer.
+ *
+ * #6523 r13: it is the decision view, so it omits delivery replays; a replay
+ * carries rows only and never decides anything.
  */
 export function peekSettledRunnerFindings(): PendingRunnerFindings[] {
-	return pending.flatMap((entry) => {
-		if (!entry.settled || !entry.result) return [];
-		if (!ownedByLiveSession(entry, "commit-gate")) return [];
-		return [settledSnapshot(entry)];
-	});
+	return decisionRunnerFindings(
+		pending.flatMap((entry) => {
+			if (!entry.settled || !entry.result) return [];
+			if (!ownedByLiveSession(entry, "commit-gate")) return [];
+			return [settledSnapshot(entry)];
+		}),
+	);
 }
 
 /**

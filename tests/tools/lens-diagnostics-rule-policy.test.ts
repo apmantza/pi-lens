@@ -214,7 +214,11 @@ describe("lens_diagnostics rule policy — delta mode", () => {
 
 		const result = await run(tool, { mode: "delta" }, tmpDir);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 hint across 1 file):",
+		);
+		expect(text).toContain("- ast-grep:no-debugger [hint] \u00d71");
+		expect(text).not.toContain("ast-grep:no-eval");
 		expect(text).not.toContain("MSG-NO-EVAL");
 		expect(result.details).toMatchObject({ actionableWarnings: 1 });
 	});
@@ -333,7 +337,11 @@ describe("lens_diagnostics rule policy — delta mode", () => {
 
 		const result = await run(tool, { mode: "delta" }, tmpDir);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 hint across 1 file):",
+		);
+		expect(text).toContain("- ast-grep:no-debugger [hint] \u00d71");
+		expect(text).not.toContain("ast-grep:no-eval");
 		expect(text).not.toContain("MSG-NO-EVAL");
 		expect(result.details).toMatchObject({ actionableWarnings: 1 });
 	});
@@ -491,7 +499,11 @@ describe("lens_diagnostics rule policy — mode=all (cache-only)", () => {
 
 		const result = await run(makeTool(tmpDir), { mode: "all" }, tmpDir);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(text).toContain("- ast-grep:no-debugger [warning] \u00d71");
+		expect(text).not.toContain("ast-grep:no-eval");
 		expect(text).not.toContain("MSG-NO-EVAL");
 		// Counts reflect the policy drop.
 		expect(result.details).toMatchObject({ totalWarnings: 1 });
@@ -531,7 +543,11 @@ describe("lens_diagnostics rule policy — mode=all (cache-only)", () => {
 
 		const result = await run(makeTool(tmpDir), { mode: "all" }, tmpDir);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(text).toContain("- ast-grep:no-debugger [warning] \u00d71");
+		expect(text).not.toContain("ast-grep:no-eval");
 		expect(text).not.toContain("MSG-NO-EVAL");
 		expect(result.details).toMatchObject({ totalWarnings: 1 });
 	});
@@ -611,7 +627,11 @@ describe("lens_diagnostics rule policy — mode=full (active scan)", () => {
 			tmpDir,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-LSP-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(text).toContain("- ast-grep:no-debugger [warning] \u00d71");
+		expect(text).not.toContain("ast-grep:no-eval");
 		expect(text).not.toContain("MSG-LSP-NO-EVAL");
 	});
 
@@ -666,7 +686,11 @@ describe("lens_diagnostics rule policy — mode=full (active scan)", () => {
 			tmpDir,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-LSP-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(text).toContain("- ast-grep:no-debugger [warning] \u00d71");
+		expect(text).not.toContain("ast-grep:no-eval");
 		expect(text).not.toContain("MSG-LSP-NO-EVAL");
 	});
 
@@ -768,7 +792,11 @@ describe("lens_diagnostics rule policy — mode=full (active scan)", () => {
 			tmpDir,
 		);
 		const text = String(result.content[0].text);
-		expect(text).toContain("MSG-PROJECT-NO-DEBUGGER");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(text).toContain("- tree-sitter:no-debugger [warning] \u00d71");
+		expect(text).not.toContain("tree-sitter:no-eval");
 		expect(text).not.toContain("MSG-PROJECT-NO-EVAL");
 	});
 

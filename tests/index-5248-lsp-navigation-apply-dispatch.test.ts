@@ -7,7 +7,7 @@
  * Recurrence prevented: these three operations record their writes through
  * `recordLspMutation` straight into the mutation bridge, which defers autofix
  * and format but queues no dispatch, and `lsp_navigation` is never armed for
- * the observation net (`isPiLensToolName`). A `debugger;` a rename produced
+ * the observation net (`declaredToolWrites`). A `debugger;` a rename produced
  * reached neither the turn-end check nor `git commit` under `--lens-guard`,
  * while the same bytes through `edit` blocked (the `ast_grep_replace` twin is
  * #5239, tests/index-5239-ast-grep-replace-dispatch.test.ts).

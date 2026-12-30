@@ -23,6 +23,7 @@ import {
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 import yaml from "../../deps/js-yaml.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	type AnchoredConfig,
 	anchorIgnorePatterns,
@@ -326,11 +327,18 @@ const detektRunner: RunnerDefinition = {
 			anchored.kind === "unapplied"
 				? markUnanchored("detekt", anchored.reason, verdict)
 				: verdict;
-		const spawnDetekt = (config: string) =>
-			safeSpawnAsync(cmd, ["--input", absPath, "--config", config], {
+		const spawnDetekt = async (config: string) => {
+			const invocation = await readOnlyCheckInvocation({
+				tool: "detekt",
+				command: cmd,
+				cwd,
+				args: ["--input", absPath, "--config", config],
+			});
+			return safeSpawnAsync(invocation.command, invocation.args, {
 				cwd,
 				timeout: 60000,
 			});
+		};
 		const result =
 			anchored.kind === "rewritten"
 				? await withOverlayFile("detekt", "detekt.yml", anchored.text, (file) =>

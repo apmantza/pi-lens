@@ -110,6 +110,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/late-answer-drain.ts",
 		why: "settle bound/abort/switch-off exits restore primary pairs verbatim and auxiliary pairs through the shared order",
 	},
+	setLateRequestsSent: {
+		file: "clients/late-answer-drain.ts",
+		why: "#6162: the one late-request sender counts its own asks per file and server",
+	},
 	drainPendingAuxCapEvictedCount: {
 		file: "clients/runtime-turn.ts",
 		why: "the turn-end drain folds cap evictions into its reconciliation sum",
@@ -148,6 +152,8 @@ const READ: ReadonlySet<string> = new Set([
 	"MAX_LATE_AUX_REARMS",
 	"MAX_NAPI_COVERAGE_ENTRIES",
 	"MAX_PENDING_AUX_ENTRIES",
+	"lateRequestKey",
+	"lateRequestsSent",
 	"canRearmPendingAuxiliary",
 	"captureAuxPublicationBacklog",
 	"hasDeliveredAnswer",

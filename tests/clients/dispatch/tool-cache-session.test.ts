@@ -21,6 +21,12 @@ describe("normalizeCacheKey", () => {
 		expect(normalizeCacheKey("SG.CMD")).toBe("session.toolCache.sg");
 	});
 
+	it("strips .com and .bat suffixes (case-insensitive)", () => {
+		expect(normalizeCacheKey("helm.com")).toBe("session.toolCache.helm");
+		expect(normalizeCacheKey("HELM.COM")).toBe("session.toolCache.helm");
+		expect(normalizeCacheKey("tool.bat")).toBe("session.toolCache.tool");
+	});
+
 	it("does not strip other extensions", () => {
 		expect(normalizeCacheKey("tool.sh")).toBe("session.toolCache.tool.sh");
 	});

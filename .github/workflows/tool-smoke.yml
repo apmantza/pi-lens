@@ -285,6 +285,7 @@ jobs:
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
       lsp_gate: ${{ steps.lsp_gate.outcome }}
       lsp_cascade: ${{ steps.lsp_cascade.outcome }}
+      lsp_cascade_second: ${{ steps.lsp_cascade_second.outcome }}
       live_suites: ${{ steps.live_suites.outcome }}
       lens_full: ${{ steps.lens_full.outcome }}
       format_layer: ${{ steps.format_layer.outcome }}
@@ -488,14 +489,25 @@ jobs:
       # status is the worse of the two.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
-        # #6475: 216 s was the slowest of 15 runs.
-        timeout-minutes: 8
+        # #6475: 216 s was the slowest of 15 runs without the linter events
+        # and autofix below. Those took about 35 s and 8 s in the local
+        # nightly container with the tools already installed; the bound
+        # leaves room for a cold install.
+        timeout-minutes: 14
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           status=0
-          node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
+          # The linter rows' tools that pi-lens does not install (eslint's
+          # autofix row needs its binary too).
+          bash scripts/provision-linters.sh "$RUNNER_TEMP/linters" || status=1
+          # Last on PATH here, so this pass still runs the copies pi-lens
+          # installs.
+          PATH="$PATH:$RUNNER_TEMP/linters/bin" node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
+          export PATH="$RUNNER_TEMP/linters/bin:$PATH"
+          node scripts/smoke-tools.mjs --linters --install --verbose --min-pass=80 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
+          node scripts/smoke-tools.mjs --autofix --install --verbose --min-pass=12 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"
 
       # #5951: the committed runner fixtures hold the bytes a tool printed the
@@ -913,14 +925,14 @@ jobs:
       # below as the #1549 budget input; the first measured table is committed
       # as tests/fixtures/lsp-cascade/measurements.json. The step reads the handshake census above
       # (same PI_LENS_HOME), so a server that never handshook is a warning, not
-      # a red. One unavailable server (`skip`, a warning) is allowed;
-      # `--min-pass=3` (of four) reds the night when fewer than three rows are a
-      # pass or a known defect, and keeps an all-unavailable night from reading
-      # green. A fixture may declare a known defect (`known-defect`, its own state,
-      # counted as work done; none does today, java's went with #5040): a server
-      # that answers and shows exactly the declared skip is that row, and any
-      # other outcome, or a cascade that concludes, is a red row. A jdtls that is
-      # not provisioned (empty JDTLS_PATH) is a `skip`.
+      # a red. Up to two unavailable servers (`skip`, a warning) are allowed:
+      # `--min-pass=3` (of the five rows of this step: typescript7, rust, go,
+      # python, java) reds the night when fewer than three are a pass or a
+      # known defect. A fixture may declare a known defect (`known-defect`, its
+      # own state, counted as work done). A server that answers and shows
+      # exactly the declared skip is that row, and any other outcome, or a
+      # cascade that concludes, is a red row. A jdtls that is not provisioned
+      # (empty JDTLS_PATH) is a `skip`.
       - name: LSP cascade layer (edit an exporter, importers conclude)
         id: lsp_cascade
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
@@ -930,13 +942,34 @@ jobs:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lsp-cascade --install --verbose --min-pass=3 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"
+          node scripts/smoke-tools.mjs --lsp-cascade --cascade-step=1 --install --verbose --min-pass=3 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: lsp-cascade-times
           path: ${{ runner.temp }}/tool-smoke-lsp-cascade-times.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
+
+      # #6706: the rows of `CASCADE_FIXTURES` with `step: 2`, under their own
+      # time cap so that neither step's worst case eats the other's.
+      # `--min-pass=3` (of typescript, csharp, svelte, vue)
+      # reds a night where two of the four are unavailable.
+      - name: Second LSP cascade layer (TypeScript, C#, Svelte, Vue importers conclude)
+        id: lsp_cascade_second
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        timeout-minutes: 21
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --lsp-cascade --cascade-step=2 --install --verbose --min-pass=3 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-second-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade-second.log"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lsp-cascade-times-second
+          path: ${{ runner.temp }}/tool-smoke-lsp-cascade-second-times.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 90
@@ -1119,7 +1152,7 @@ jobs:
       # step runs under `!cancelled()`. Skipped on an exact hit and on cancel.
       # A save problem never reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_cascade_second.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:
@@ -1158,48 +1191,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-
-  # #5944: the SonarCloud master quality gate, in its own job. It was the last
-  # step of `tool-smoke` and reddened the whole LSP job whenever master's gate
-  # was ERROR (15 of the 30 runs before the split, every night 2026-12-04 to
-  # 2026-12-08, while every LSP row passed), so a real LSP red read the same as
-  # a Sonar red. Nothing `needs` this job: `tool-smoke`'s conclusion, the
-  # notifier's `JOB_STATUS` and the refresh PRs depend only on the smoke rows.
-  # The gate stays visible: an ERROR still reds this job, and with it the run,
-  # as it did before the split. #3319: PR analyses cover only their diff, so a
-  # master-only quality regression otherwise stays invisible to the merge
-  # train; the script classifies SonarCloud transport outages as visible
-  # fail-open warnings. No tracking issue exists for it today (a Sonar-only red
-  # read `close-if-open` in `tool-smoke-notify`, measured with
-  # `node scripts/notify-tool-smoke-red.mjs --dry-run`), so none is added here.
-  # Reads MASTER's gate, so it is meaningful only on the schedule and on master
-  # itself: a branch dispatch (a PR's exact-head nightly) must not go red on
-  # master's Sonar state. Same scoping as the drift notifier job below
-  # (#3346/#3352). One unauthenticated fetch, no install: the script needs
-  # only Node, so the job skips `npm ci`.
-  sonar-master-gate:
-    name: SonarCloud master quality gate
-    if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
-    # the 2026-12-08 scheduled run: job setup 6 s, checkout 9 s, setup-node
-    # 10 s, the gate under 1 s (0.4 s locally), about 30 s in all; the script
-    # also aborts its own fetch at 20 s. Sized at the 10-minute floor the
-    # sibling small jobs use.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - name: SonarCloud master quality gate
-        id: sonar_master_gate
-        run: node scripts/sonar-master-gate.mjs
 
   # The refresh PRs (#4077): the only job with `contents: write` and
   # `pull-requests: write`. It overlays the artifact's files on a fresh checkout
@@ -1257,7 +1248,7 @@ jobs:
         id: app_token
         if: vars.LSP_REFRESH_APP_ID != ''
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.LSP_REFRESH_APP_ID }}
           private-key: ${{ secrets.LSP_REFRESH_APP_PRIVATE_KEY }}
@@ -1544,8 +1535,8 @@ jobs:
       # independent notifier scoped to the job's actual pass/fail verdict,
       # placed last and gated on `if: always()` so it runs on every outcome,
       # mirroring install-smoke.yml's `Notify install drift` step. Reads the
-      # ten gating layers' outcomes + captured logs (the only ten steps
-      # above without `continue-on-error`, so the only ten whose outcome
+      # eleven gating layers' outcomes + captured logs (the only eleven steps
+      # above without `continue-on-error`, so the only eleven whose outcome
       # can turn the job red) — see scripts/lib/tool-smoke-drift.mjs's module
       # doc. GITHUB_TOKEN is inherited from this job's own env (`issues:
       # write` already granted at job level, #529/#594). Best-effort:
@@ -1563,6 +1554,8 @@ jobs:
           LSP_GATE_LOG: ${{ runner.temp }}/tool-smoke-lsp-gate.log
           LSP_CASCADE_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_cascade }}
           LSP_CASCADE_LOG: ${{ runner.temp }}/tool-smoke-lsp-cascade.log
+          LSP_CASCADE_SECOND_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_cascade_second }}
+          LSP_CASCADE_SECOND_LOG: ${{ runner.temp }}/tool-smoke-lsp-cascade-second.log
           LIVE_SUITES_OUTCOME: ${{ needs.tool-smoke.outputs.live_suites }}
           LIVE_SUITES_LOG: ${{ runner.temp }}/tool-smoke-live-suites.log
           LENS_FULL_OUTCOME: ${{ needs.tool-smoke.outputs.lens_full }}

@@ -58,6 +58,29 @@ export function spanOverlapsModifiedRanges(
 	return ranges.some((r) => startLine <= r.end && endLine >= r.start);
 }
 
+/**
+ * #4481, #3897: the one edit-scope rule of a blocking `ast-grep` finding, for
+ * the on-time runner and the late answer: it blocks only when its span overlaps
+ * the lines the write changed. No known lines means the whole file.
+ */
+export function isOutsideEditScope(
+	d: Pick<Diagnostic, "tool" | "semantic">,
+	/** The match's LSP range (0-based lines). */
+	range: { start: { line: number }; end?: { line: number } } | undefined,
+	changedLines: ReadonlyArray<ModifiedRange> | undefined,
+): boolean {
+	return (
+		d.tool === "ast-grep" &&
+		d.semantic === "blocking" &&
+		range !== undefined &&
+		!spanOverlapsModifiedRanges(
+			range.start.line + 1,
+			(range.end?.line ?? range.start.line) + 1,
+			changedLines,
+		)
+	);
+}
+
 // --- API Interface ---
 
 export interface PiAgentAPI {
@@ -102,6 +125,8 @@ export interface Diagnostic {
 	reportedSeverity?: "error";
 	/** Output semantic */
 	semantic: OutputSemantic;
+	/** #6162: a notice that a file was not fully checked, not a finding about it. */
+	coverageNotice?: true;
 	/** Which tool produced this */
 	tool: string;
 	/** A tool-specific code for this diagnostic */
@@ -160,6 +185,15 @@ export interface Diagnostic {
 	 * keeps that server's recorded blockers. Never part of identity.
 	 */
 	serverId?: string;
+	/**
+	 * The publishing server's own `source` spelling
+	 * (`convertLspDiagnostics` stamps the diagnostic's own source), preserved
+	 * by the widget store's normalization so a stored session row canonicalizes
+	 * to the same rule identity as its raw LSP row (`ts` + code 2345 ->
+	 * `ts:2345` on both surfaces). The row's `rule` already derives from this
+	 * value; the field itself participates in no dedup identity.
+	 */
+	source?: string;
 	/**
 	 * #4484 round 5: the content hash (`lineContentHash`, as a number) of this
 	 * finding's own line in the bytes it was observed in, stamped when it
@@ -294,6 +328,11 @@ export interface DispatchResult {
 	 * Absent when there are none.
 	 */
 	heldBackNotes?: Diagnostic[];
+	/**
+	 * #6636: how many held warnings the delta could not call new or old. The
+	 * write's status line is not "clean" over them.
+	 */
+	unknownWarnings?: number;
 	/**
 	 * #4483: blocking linter findings the file already held before its first
 	 * edit this session (the pre-edit seed, clients/dispatch/pre-edit-seed.ts).
@@ -605,8 +644,11 @@ export interface RunnerDefinition {
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
  * `trust-refused` (it is the project's own binary, or it can run the
- * project's code, and pi has not trusted the project)
- * and `runtime-missing` (a runtime it needs, such as Java, is absent).
+ * project's code, and pi has not trusted the project),
+ * `runtime-missing` (a runtime it needs, such as Java, is absent)
+ * and `read-only-check-unavailable` (#5310: a `child`-row check's package is
+ * not beside the command or in the managed tools tree, so the runner skips
+ * instead of running the plain command that could write).
  * `outside-project-root` (#6105) is the language server's: the touch declined a
  * file outside every registered session root and asked no server
  * (`TouchFileResult.skipReason`). None of them is a verdict on the file
@@ -620,6 +662,7 @@ export const RUNNER_SKIP_REASONS = [
 	"not-enabled",
 	"not-installed",
 	"install-disabled",
+	"read-only-check-unavailable",
 	"not-configured",
 	"not-preferred",
 	"not-configured-for-language",
@@ -628,6 +671,12 @@ export const RUNNER_SKIP_REASONS = [
 	"trust-refused",
 	"runtime-missing",
 	"outside-project-root",
+	"paused-after-timeout",
+	"not-compiled",
+	"build-failed",
+	"config-rejected",
+	"not-tried",
+	"read-unconfirmed",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -670,6 +719,7 @@ export const VERDICT_SKIP_REASONS: readonly RunnerSkipReason[] = [
 export const TOOL_UNUSABLE_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"not-installed",
 	"install-disabled",
+	"read-only-check-unavailable",
 	"probe-incomplete",
 	"probe-rejected",
 	"trust-refused",
@@ -691,6 +741,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"not-installed": "not installed",
 	"install-disabled":
 		"not installed, and the managed install is off (PI_LENS_DISABLE_TOOL_INSTALL=1)",
+	"read-only-check-unavailable":
+		"its read-only check package is missing beside the command and in the managed tools tree",
 	"not-configured": "not configured",
 	"not-preferred": "the project's lint policy prefers another tool",
 	"not-configured-for-language":
@@ -704,6 +756,14 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"runtime-missing": "a runtime it needs is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
+	"paused-after-timeout": "its run timed out this session, so it is paused",
+	// Also true for a `cfg` or feature that is off on this host (#6733).
+	"not-compiled":
+		"no compiled target includes this file (a `mod` line is missing, or a `cfg` or feature leaves it out here)",
+	"build-failed": "the build failed before this file was checked",
+	"config-rejected": "its config was rejected",
+	"not-tried": "there was no time left to check it",
+	"read-unconfirmed": "the tool did not say whether it read it",
 };
 
 /**
@@ -815,6 +875,18 @@ export interface RunnerResult {
 	/** Bounded machine-readable reason when status is an expected skip. */
 	skipReason?: RunnerSkipReason;
 	/**
+	 * #6175: every primary server for this file declares it reports no
+	 * diagnostics. Wording-only extra field: the outcome is master's timed-out
+	 * primary outcome. Read it through `noDiagnosticsStatus`.
+	 */
+	primaryNoDiagnostics?: true;
+	/**
+	 * #6520: a background retry's outcome; turn end always reports it. `true` is
+	 * a conclusive recovered verdict; `"gap"` reached no verdict (with any
+	 * partial findings kept beside the gap message).
+	 */
+	timeoutRetry?: true | "gap";
+	/**
 	 * #4130: a skip that is a runner fault, not an absent tool. The tool was
 	 * invoked and broke (killed, timed out, rejected its invocation, wrote no
 	 * report), so the run reached no verdict for a reason the user cannot act
@@ -886,6 +958,12 @@ export interface RunnerResult {
 	 * clean edit, so the dispatcher renders this inline beside the blocker output.
 	 */
 	withheldNotice?: string;
+	/** #6735: the tool rejected its config; set by `finishParsedRun` only. */
+	rejectedConfig?: RejectedConfig;
+	/** The notice for it, set on a deferred answer for turn end to say. */
+	rejectedNotice?: RejectedConfigNotice;
+	/** #6733: the run's own spawn timed out and left no usable result. */
+	spawnTimedOut?: true;
 	/**
 	 * #4484 round 2: the run reached no verdict although it returned no
 	 * failure kind (the language server's diagnostics wait hit its deadline
@@ -895,6 +973,23 @@ export interface RunnerResult {
 	inconclusive?: boolean;
 	/** Why the LSP touch could not confirm its answer, carried from the touch. */
 	inconclusiveReason?: TouchInconclusiveReason;
+}
+
+/** The notice for a refused config, with its once-per-session latch. */
+export interface RejectedConfigNotice {
+	key: string;
+	line: string;
+	said(): boolean;
+}
+
+/** A config the tool itself refused (#6735): the facts the notice is built from. */
+export interface RejectedConfig {
+	/** The config file, only when the tool named it or pi-lens passed it. */
+	file?: string;
+	/** The tool's own first line about it. */
+	detail: string;
+	/** Identity of the config's content, so a changed file is told again. */
+	key: string;
 }
 
 /**
@@ -1168,12 +1263,13 @@ export function reachedNoVerdict(
  * rule found the file checked (`coverage`; #4733 r2: it is unset when a
  * defined primary group never ran), no verdict covers only the
  * edit (`editScopedRunnerIds`), at least one runner ran and answered, and
- * every runner that reached no verdict either skipped or is a collect-later
- * run still in flight (its answer joins this session's own blocker map when
- * it settles). Refused: everything else, a runner that failed or broke part
- * way above all, and a no-verdict runner with no latency row. A skip carries
- * no marker of why it skipped, so one that could not read the file (a size
- * cap, an aborted WASM runtime) is admitted with the not-configured ones.
+ * every runner that reached no verdict either skipped without the
+ * `inconclusive` flag or is a collect-later run still in flight (its answer
+ * joins this session's own blocker map when it settles). Refused: everything else, a runner that failed or broke part
+ * way above all, a skip flagged `inconclusive` (a cancelled run), and a
+ * no-verdict runner with no latency row. An unflagged skip is admitted
+ * whatever stopped it, so one that could not read the file (a size cap, an
+ * aborted WASM runtime) counts with the not-configured ones.
  */
 export function checkedWholeFile(
 	result: Pick<
@@ -1190,15 +1286,16 @@ export function checkedWholeFile(
 	}
 	const noVerdict = new Set(result.inconclusiveSources?.runnerIds);
 	const runners = result.latencyReport?.runners ?? [];
-	const outcomeOf = new Map(
-		runners.map((runner) => [runner.runnerId, runner.status]),
-	);
-	const skippedOrInFlight = new Set<string | undefined>(["skipped", "pending"]);
+	const rowOf = new Map(runners.map((runner) => [runner.runnerId, runner]));
 	return (
-		[...outcomeOf.values()].includes("succeeded") &&
-		[...noVerdict].every((runnerId) =>
-			skippedOrInFlight.has(outcomeOf.get(runnerId)),
-		)
+		[...rowOf.values()].some((row) => row.status === "succeeded") &&
+		[...noVerdict].every((runnerId) => {
+			const row = rowOf.get(runnerId);
+			return (
+				row?.status === "pending" ||
+				(row?.status === "skipped" && row.inconclusive !== true)
+			);
+		})
 	);
 }
 

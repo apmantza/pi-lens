@@ -19,15 +19,19 @@ import {
 } from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	CacheManager,
+	DEFAULT_MAX_AGE_MS,
+} from "../../clients/cache-manager.js";
 import {
 	COLLECT_LATER_THRESHOLD_MS,
 	observeRunnerLatency,
 	resetObservedRunnerLatency,
 } from "../../clients/dispatch/collect-later-tier.js";
 import {
+	clearCoverageNoticeState,
 	createDispatchContext,
 	dispatchForFile,
 	RunnerRegistry,
@@ -144,6 +148,9 @@ afterEach(() => {
 });
 
 beforeEach(() => resetLateDelta());
+beforeEach(() => clearCoverageNoticeState());
+
+const REFUSED = 'lsp rejected /p/.cfg: "boom". It ran on its default settings.';
 
 describe("a deferred runner that settles skipped names its cause at turn end (#6105 F3)", () => {
 	it("the premise: a collect-later runner defers off the edit result, then settles skipped", async () => {
@@ -203,6 +210,90 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 		expect(text).toContain(
 			"the file is outside this session's project and no language server was asked",
 		);
+	});
+
+	/** One turn whose deferred run says its tool refused the same config. */
+	const refusedTurn = async (writeIndex: number) => {
+		// Another file, so only the once-per-config latch can quiet turn 2.
+		const filePath = path.join(cwd, `fixture${writeIndex}.ts`);
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		observeRunnerLatency({
+			projectRoot: cwd,
+			runnerId: "lsp",
+			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
+		});
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (): Promise<RunnerResult> => ({
+					status: "succeeded",
+					diagnostics: [
+						{
+							id: `warn-${writeIndex}`,
+							message: `warn-${writeIndex}`,
+							filePath,
+							line: 1,
+							severity: "warning",
+							semantic: "warning",
+							tool: "lsp",
+						},
+					],
+					semantic: "warning",
+					rejectedConfig: { file: "/p/.cfg", detail: "boom", key: "k" },
+				}),
+			}),
+		);
+		const ctx = createDispatchContext(
+			filePath,
+			cwd,
+			{ getFlag: () => false },
+			new FactStore(),
+		);
+		Object.defineProperty(ctx, "writeIndex", { value: writeIndex });
+		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["lsp"] }], registry);
+		await settle();
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+	};
+
+	// Recurrence (#6735 round 2): a deferred run on default settings delivered
+	// its findings without naming the config its tool refused.
+	it("names a refused config for a deferred runner, once", async () => {
+		await refusedTurn(1);
+		expect(turnEndText(cacheManager, cwd, runtime)).toContain(REFUSED);
+		await refusedTurn(2);
+		const again = turnEndText(cacheManager, cwd, runtime);
+		// A second finding keeps turn 2's message from being a repeat of turn 1's.
+		expect(again).toContain("fixture2.ts");
+		expect(again).not.toContain("lsp rejected");
+	});
+
+	// Recurrence (#6735 round 3): the notice counted as said when it was staged,
+	// so a message nobody read took the explanation with it.
+	it("names a refused config again when the first message expired unread", async () => {
+		await refusedTurn(1);
+		vi.useFakeTimers({
+			toFake: ["Date"],
+			now: Date.now() + 2 * DEFAULT_MAX_AGE_MS,
+		});
+		try {
+			await refusedTurn(2);
+			const text = turnEndText(cacheManager, cwd, runtime);
+			expect(text).toContain("fixture2.ts");
+			expect(text).not.toContain("fixture1.ts");
+			expect(text).toContain(REFUSED);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("names the server-never-started cause the review's example carries", async () => {
@@ -483,7 +574,7 @@ describe("#6625 a deferred run's old rows", () => {
 		// The count names its tool, which this row's helper calls by the rule.
 		const text = await lateText(false, true);
 		expect(text).not.toContain("old-warn message");
-		expect(text).toContain("cannot tell whether 1 more note is new");
+		expect(text).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("leaves out a warning the pre-edit seed holds, and lists another file's row as unplaced", async () => {
@@ -563,7 +654,7 @@ describe("#6625 a deferred run's old rows", () => {
 		const text = turnEndText(cacheManager, cwd, runtime);
 		expect(text).not.toContain("seeded-warn");
 		expect(text).not.toContain("other-warn");
-		expect(text).toContain("cannot tell whether 1 more note is new");
+		expect(text).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("lists every row under --no-delta", async () => {

@@ -1,5 +1,8 @@
 import { pathToFileURL } from "node:url";
-import { HELD_SEND } from "../../support/lsp-service-double.js";
+import {
+	HELD_SEND,
+	makeLspServiceDouble,
+} from "../../support/lsp-service-double.js";
 import { describe, expect, it, vi } from "vitest";
 import {
 	attemptTsserverSyncDiagnostics,
@@ -75,6 +78,68 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 		).toEqual([expectedPosixUri, expectedPosixUri, expectedPosixUri]);
 	});
 
+	it("uses the client's open-document URI when the caller spells the file another way (#6670)", async () => {
+		// A Windows 8.3 short spelling and its long spelling are one file, but
+		// typescript-language-server keys open documents by the parsed URI path.
+		const longPath =
+			"C:\\Users\\runneradmin\\AppData\\Local\\Temp\\pi-lens-x\\clean.ts";
+		const shortUri =
+			"file:///C:/Users/RUNNER%7E1/AppData/Local/Temp/pi-lens-x/clean.ts";
+		const calls: Array<{ args?: unknown[] }> = [];
+		const getDocumentUri = vi.fn((file: string) =>
+			file === longPath ? shortUri : undefined,
+		);
+		const svc = makeLspServiceDouble({
+			getAdvertisedCommands: vi.fn(async () => [TSSERVER_REQUEST_COMMAND]),
+			getHeldSend: HELD_SEND.getHeldSend,
+			executeCommand: vi.fn(
+				async (_file: string | undefined, _cmd: string, args?: unknown[]) => {
+					calls.push({ args });
+					return { executed: true, result: { success: true, body: [] } };
+				},
+			),
+		});
+		// A client-bound service (the touch channel) supplies this optional
+		// lookup; LSPService itself no longer does (#6670).
+		Object.assign(svc, { getDocumentUri });
+
+		expect(
+			await attemptTsserverSyncDiagnostics(
+				longPath,
+				svc as unknown as Parameters<typeof attemptTsserverSyncDiagnostics>[1],
+			),
+		).toEqual([]);
+		expect(getDocumentUri).toHaveBeenCalledWith(longPath);
+		expect(
+			calls.map((c) => (c.args?.[1] as { file?: string } | undefined)?.file),
+		).toEqual([shortUri, shortUri, shortUri]);
+	});
+
+	it("fetchTsserverProjectIdentity uses the open-document URI too (#6670)", async () => {
+		const longPath = "C:\\Users\\runneradmin\\repo\\app.ts";
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/app.ts";
+		const executeReadOnlyCommandOnLiveClient = vi.fn(async () => ({
+			executed: true,
+			result: {
+				success: true,
+				body: { configFileName: "C:/Users/RUNNER~1/repo/tsconfig.json" },
+			},
+		}));
+		const identity = await fetchTsserverProjectIdentity(
+			{
+				executeReadOnlyCommandOnLiveClient,
+				getDocumentUri: (file) => (file === longPath ? shortUri : undefined),
+			},
+			longPath,
+		);
+		expect(identity?.projectKind).toBe("configured");
+		expect(executeReadOnlyCommandOnLiveClient).toHaveBeenCalledWith(
+			longPath,
+			TSSERVER_REQUEST_COMMAND,
+			["projectInfo", { file: shortUri, needFileNameList: false }],
+		);
+	});
+
 	it("fetchTsserverProjectIdentity sends a file:// URI for Windows-shaped paths", async () => {
 		const executeReadOnlyCommandOnLiveClient = vi.fn(async () => ({
 			executed: true,
@@ -94,6 +159,73 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 			TSSERVER_REQUEST_COMMAND,
 			["projectInfo", { file: expectedWinUri, needFileNameList: false }],
 		);
+	});
+
+	it("probeTsserverProjectIdentity uses the channel's open-document URI (#6670)", async () => {
+		const longPath = "C:\\Users\\runneradmin\\repo\\app.ts";
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/app.ts";
+		const executeCommand = vi.fn(async () => ({
+			executed: true,
+			result: {
+				success: true,
+				body: { configFileName: "C:/Users/RUNNER~1/repo/tsconfig.json" },
+			},
+		}));
+
+		await probeTsserverProjectIdentity({
+			serverId: "typescript",
+			launchVariant: "classic",
+			clientRoot: "C:\\Users\\runneradmin\\repo",
+			file: longPath,
+			normalizedFile: "c:/users/runneradmin/repo/app.ts",
+			probedFiles: new Set(),
+			commandChannel: {
+				executeCommand,
+				getDocumentUri: (file: string) =>
+					file === longPath ? shortUri : undefined,
+			},
+		});
+		expect(executeCommand).toHaveBeenCalledWith(TSSERVER_REQUEST_COMMAND, [
+			"projectInfo",
+			{ file: shortUri, needFileNameList: false },
+		]);
+	});
+
+	it("handleNotifyOpen asks projectInfo with the client's open-document URI (#6670)", async () => {
+		const { handleNotifyOpen } = await import("../../../clients/lsp/client.js");
+		const { createMockState } = await import("./mock-client-state.js");
+		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
+		const longPath = "C:\\repo\\app.ts";
+		const shortUri = "file:///C:/RUNNER%7E1/repo/app.ts";
+		const state = createMockState({
+			serverId: "typescript",
+			launchVariant: "classic",
+			root: "C:\\repo",
+		});
+		state.advertisedCommands.add(TSSERVER_REQUEST_COMMAND);
+		state.openDocumentUris?.set(normalizeMapKey(longPath), shortUri);
+		let resolveSent: (params: unknown) => void = () => undefined;
+		const sent = new Promise<unknown>((resolve) => {
+			resolveSent = resolve;
+		});
+		vi.mocked(state.connection.sendRequest).mockImplementation(
+			async (method: string, params: unknown) => {
+				if (method === "workspace/executeCommand") {
+					resolveSent(params);
+					return {
+						success: true,
+						body: { configFileName: "C:/repo/tsconfig.json" },
+					} as never;
+				}
+				return undefined as never;
+			},
+		);
+
+		await handleNotifyOpen(state, longPath, "const x = 1;", "typescript");
+		expect(await sent).toMatchObject({
+			command: TSSERVER_REQUEST_COMMAND,
+			arguments: ["projectInfo", { file: shortUri, needFileNameList: false }],
+		});
 	});
 
 	it("probeTsserverProjectIdentity sends a file:// URI for Windows-shaped paths", async () => {

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { writePresenceStub } from "../../../helpers/captured-runner-output.js";
 
 const safeSpawnAsync = vi.fn();
 
@@ -48,6 +49,8 @@ describe("stylelint runner — fixable metadata", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "sample.css");
 			fs.writeFileSync(filePath, "a { color: red; }\n");
+			writePresenceStub(env.tmpDir, "stylelint");
+			vi.stubEnv("PATH", env.tmpDir);
 
 			safeSpawnAsync.mockResolvedValueOnce({
 				error: null,
@@ -93,6 +96,7 @@ describe("stylelint runner — fixable metadata", () => {
 			expect(notFixableDiag?.fixable).toBeFalsy();
 			expect(notFixableDiag?.fixSuggestion).toBeUndefined();
 		} finally {
+			vi.unstubAllEnvs();
 			env.cleanup();
 		}
 	});

@@ -358,6 +358,34 @@ export function splitTold<T extends OpenFinding>(
 	};
 }
 
+/** The fresh rows a text prints, each match consumed once. */
+function printedOpenFindings<F extends OpenFinding>(
+	text: string,
+	told: { fresh: readonly F[]; cut?: boolean | undefined },
+): F[] {
+	let seen = oneLine(text);
+	const printed = told.fresh.filter(({ rows }) => {
+		const row = rows.find((one) => seen.includes(one));
+		// Taken out, so that an equal finding needs a row of its own.
+		if (row !== undefined) seen = seen.replace(row, () => "\n");
+		return row !== undefined;
+	});
+	// A row longer than the cap is never whole. Its start is all the agent can
+	// get, and if it did not count it would come back at every prompt.
+	if (told.cut && printed.length === 0) printed.push(...told.fresh.slice(0, 1));
+	return printed;
+}
+
+/** The rows a text prints as blocker findings, in the same order as {@link toldBlocker}. */
+export function toldBlockerRows<F extends OpenFinding & { row: Diagnostic }>(
+	text: string,
+	told: { file: string; fresh: readonly F[]; cut?: boolean | undefined },
+): ToldRow[] {
+	return printedOpenFindings(text, told).map(({ row }) =>
+		toldRow(row, told.file, row.filePath ?? told.file),
+	);
+}
+
 /**
  * What `text` tells of one file. The one place that decides it, for every
  * surface: a finding counts only when the text as sent prints its row, and a
@@ -379,16 +407,7 @@ export function toldBlocker(
 	},
 ): ToldBlocker {
 	const { file, fresh, still, stillLine } = told;
-	let seen = oneLine(text);
-	const printed = fresh.filter(({ rows }) => {
-		const row = rows.find((one) => seen.includes(one));
-		// Taken out, so that an equal finding needs a row of its own.
-		if (row !== undefined) seen = seen.replace(row, () => "\n");
-		return row !== undefined;
-	});
-	// A row longer than the cap is never whole. Its start is all the agent can
-	// get, and if it did not count it would come back at every prompt.
-	if (told.cut && printed.length === 0) printed.push(...fresh.slice(0, 1));
+	const printed = printedOpenFindings(text, told);
 	const lineShown = stillLine !== undefined && text.includes(stillLine);
 	let places = 0;
 	return {
@@ -1047,14 +1066,27 @@ export function splitLateRows(
 			? `The same ${same.length} error${single ? "" : "s"} as before ${single ? "is" : "are"} still in ${named}${formatBlockerPlaces(same, first.filePath)}${asks ? `; fix ${single ? "it" : "them"} too` : ""}.`
 			: "",
 		unknown,
-		unknownLine: more
-			? `pi-lens cannot tell whether ${more} more note${more === 1 ? " is" : "s are"} new; not listed.`
-			: "",
+		// The printed rows are the listed and the repeated ones (`rowOf`).
+		unknownLine: unknownNewnessLine(more, rowOf.size > 0),
 		old,
 		alreadyTold,
 		rowOf,
 		toldBefore,
 	};
+}
+
+/**
+ * What a text says of `count` notes nobody can call new; "" for none.
+ * `listsOthers`: the text already names findings above the line, so the count
+ * is "more" than them. Without them there is nothing to be more than (#6636).
+ */
+export function unknownNewnessLine(
+	count: number,
+	listsOthers: boolean,
+): string {
+	return count
+		? `pi-lens cannot tell whether ${count}${listsOthers ? " more" : ""} note${count === 1 ? " is" : "s are"} new; not listed.`
+		: "";
 }
 
 /** What became of the warnings `split` lists: `printed`, or cut. */

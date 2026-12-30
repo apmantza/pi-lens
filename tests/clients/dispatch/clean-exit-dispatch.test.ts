@@ -124,6 +124,44 @@ function plantShim(
 	].join("\n");
 	const file = path.join(shimDir, name);
 	fs.writeFileSync(file, script, { mode: 0o755 });
+	// `markdownlint-cli2` and `stylelint` are `child` rows of the shared
+	// read-only check (#5310): the runner requires a package beside the command
+	// and spawns that package's API through the child, never the plain shim.
+	// Give the stand-in package the matching API and bytes.
+	const packageName =
+		name === "markdownlint-cli2"
+			? "markdownlint-cli2"
+			: name === "stylelint"
+				? "stylelint"
+				: null;
+	if (!packageName) return;
+	const pkg = path.join(shimDir, "node_modules", packageName);
+	fs.mkdirSync(pkg, { recursive: true });
+	fs.writeFileSync(
+		path.join(pkg, "package.json"),
+		JSON.stringify({ name: packageName, exports: { ".": "./entry.mjs" } }),
+	);
+	const entry =
+		packageName === "markdownlint-cli2"
+			? `const BODY = ${JSON.stringify(body)};
+const STDERR = ${JSON.stringify(options.stderr ?? "")};
+const ONLY_FOR = ${JSON.stringify(options.onlyFor ?? null)};
+const EXIT = ${JSON.stringify(options.exit ?? 0)};
+export async function main({ argv }) {
+	if (ONLY_FOR && !argv.join(" ").includes(ONLY_FOR)) return 0;
+	process.stdout.write(BODY);
+	process.stderr.write(STDERR);
+	return EXIT;
+}
+`
+			: `const BODY = ${JSON.stringify(body)};
+const EXIT = ${JSON.stringify(options.exit ?? 0)};
+export default {
+	async resolveConfig() { return {}; },
+	async lint() { return { errored: EXIT !== 0, report: BODY }; },
+};
+`;
+	fs.writeFileSync(path.join(pkg, "entry.mjs"), entry);
 }
 
 beforeEach(() => {
@@ -248,7 +286,10 @@ describe.skipIf(POSIX_ONLY)(
 		// whatever it printed. Pins that the producer rule admits the form instead of
 		// refusing every exit-0 run that printed something.
 		it("keeps a statusIsVerdict runner clean at exit 0 whatever it printed", async () => {
-			plantShim("taplo", "INFO taplo: a banner no report grammar reads");
+			plantShim(
+				"taplo",
+				"INFO taplo: a banner no report grammar reads: found files total=1 excluded=0",
+			);
 			const { outcome } = await dispatchRunner(
 				"taplo",
 				"a.toml",
@@ -1269,7 +1310,8 @@ describe.skipIf(POSIX_ONLY)(
 					spans: [{ file_name: file, line_start: 1, column_start: 1 }],
 				},
 			});
-		const FINISHED = json({ reason: "build-finished", success: true });
+		// A successful build names what it compiled (#6735).
+		const FINISHED = `${json({ reason: "compiler-artifact" })}\n${json({ reason: "build-finished", success: true })}`;
 		async function clippy(lines: string[]) {
 			fs.mkdirSync(path.join(env.tmpDir, "crate/src"), { recursive: true });
 			fs.writeFileSync(path.join(env.tmpDir, "crate/src/b.rs"), "fn b() {}\n");

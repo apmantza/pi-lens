@@ -36,6 +36,7 @@ import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
 import { isUnderDir, normalizeMapKey } from "../path-utils.js";
 import { resolveHostToolPath } from "../host-tool-path.js";
+import { runInFileProject } from "../project-code-admission.js";
 import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
 import { withUnadmittedRootSpawns } from "../session-repository.js";
@@ -612,12 +613,14 @@ export async function analyzeFile(
 	// beside it are a stranger's, so the spawn seam refuses the ones in any
 	// `node_modules/.bin` or venv above it. Naming its `node_modules` as the root
 	// keeps the user's own tools when the file lies directly in HOME.
-	const result = await (analysisRootMode === "none" && !isUnderDir(absPath, cwd)
-		? withUnadmittedRootSpawns(
-				path.join(path.dirname(absPath), "node_modules"),
-				dispatchFile,
-			)
-		: dispatchFile());
+	const result = await runInFileProject(absPath, cwd, () =>
+		analysisRootMode === "none" && !isUnderDir(absPath, cwd)
+			? withUnadmittedRootSpawns(
+					path.join(path.dirname(absPath), "node_modules"),
+					dispatchFile,
+				)
+			: dispatchFile(),
+	);
 	const durationMs = Date.now() - start;
 
 	if (options.record !== false) {
