@@ -196,7 +196,9 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 		}
 		// A flagged mark hides nothing: every finding is filtered, then tagged.
 		await mark(KEPT, 1, 2304, file, "flagged");
-		await run({ mode: "full", paths: [file] });
+		expect(await run({ mode: "full", paths: [file] })).toContain(
+			"flagged-to-fix",
+		);
 		expect(await splits(12)).toBe(await splits(1));
 	});
 
