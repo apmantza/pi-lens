@@ -1703,6 +1703,43 @@ describe("#6759 a staged file its linter did not check", () => {
 		},
 	);
 
+	// Recurrence prevented (#6759): these skipped with no reason, so the gate
+	// refused every commit of them for as long as the project held the file.
+	it.each(["a.scss", "a.less", "a.vue", "a.svelte", "a.rs"])(
+		"commits %s, which a linter rightly does not check",
+		{ timeout: 120_000 },
+		async (name) => {
+			const proj = seedProject(`no-check-${name}`, { "README.md": "x\n" });
+			write(proj, name, "\n");
+			git(proj, "add", name);
+			expectOutcome(await decide(proj, COMMIT_CMD), "commits");
+			git(proj, "commit", "-qm", "x");
+			expect(git(proj, "ls-files")).toContain(name);
+		},
+	);
+
+	it(
+		"refuses a file over the size limit once, then commits with one record",
+		{ timeout: 120_000 },
+		async () => {
+			const proj = seedProject("too-large", { "README.md": "x\n" });
+			write(proj, "big.css", "a { color: red; }\n".repeat(60_000));
+			git(proj, "add", "big.css");
+			const first = await decide(proj, COMMIT_CMD, { budgetMs: 60_000 });
+			expectOutcome(first, "unknown lane_incomplete");
+			expect(first.reason).toContain(
+				`big.css: ast-grep-napi (${SKIP_REASON_PHRASE["file-too-large"]}) gave no answer`,
+			);
+			expectOutcome(
+				await decide(proj, COMMIT_CMD, { budgetMs: 60_000 }),
+				"commits",
+			);
+			expect(acceptedRecords().map((r) => r.reason)).toEqual([
+				`committed unchecked by ast-grep-napi (${SKIP_REASON_PHRASE["file-too-large"]})`,
+			]);
+		},
+	);
+
 	it("names five files and counts the rest", { timeout: 120_000 }, async () => {
 		vi.spyOn(shellcheckRunner, "run").mockImplementation(async (ctx) =>
 			skipped(ctx.filePath.includes("s7") ? "config-rejected" : "not-tried"),

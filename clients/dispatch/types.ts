@@ -677,6 +677,7 @@ export const RUNNER_SKIP_REASONS = [
 	"config-rejected",
 	"not-tried",
 	"read-unconfirmed",
+	"file-too-large",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -839,6 +840,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"config-rejected": "its config was rejected",
 	"not-tried": "there was no time left to check it",
 	"read-unconfirmed": "the tool did not say whether it read it",
+	"file-too-large": "the file is over its size limit",
 };
 
 /**

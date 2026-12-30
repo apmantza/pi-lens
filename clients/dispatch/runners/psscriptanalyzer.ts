@@ -486,6 +486,10 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 		// a fact about the interpreter, not about any one file -- re-spawning on
 		// every save would just re-confirm the same policy every time (#1540).
 		if (execLatch.read() === false) {
+			// Only the host's policy is a stated cause. A latch cooling down after a
+			// broken run stays bare, so the commit gate keeps refusing (#6759).
+			if (execLatch.getCause() === "policy-denied")
+				return skipped("probe-rejected");
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 

@@ -116,7 +116,7 @@ const rustClippyRunner: RunnerDefinition = {
 			// not drive an install. Skip this turn and let the policy re-probe once
 			// its cooldown expires (#1494).
 			if (clippyProbe.getVerdict(ctx.cwd).outcome === "transient") {
-				return { status: "skipped", diagnostics: [], semantic: "none" };
+				return skipped("probe-incomplete");
 			}
 			return toolAbsentSkip(ctx.cwd, { checker: clippyProbe });
 		}
@@ -130,7 +130,7 @@ const rustClippyRunner: RunnerDefinition = {
 		const cargoResolution = resolveRunnerCwdWithReason(ctx, "rust-clippy");
 		const cargoDir = cargoResolution.cwd;
 		if (cargoResolution.marker !== "Cargo.toml") {
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			return skipped("not-configured");
 		}
 
 		/** One `cargo clippy` run, read down to the edited file's findings. */

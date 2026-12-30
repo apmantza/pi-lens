@@ -138,7 +138,7 @@ const DROPPED =
 const CANCELLED =
 	"the caller aborted (#5097): no reason in RUNNER_SKIP_REASONS says cancelled, and a new one is a closed-vocabulary decision; the skip reads no verdict";
 const ASTGREP =
-	"ast-grep napi guards (unhandled language, addon not loaded, missing file, no grammar, size cap, edit-scope gates): an engine or cap reason that is a verdict decision";
+	"ast-grep napi guards (addon or grammar not loaded, missing or unreadable file, parse fault, the server gate): a broken or unread file, which keeps the commit gate refusing";
 const DOTNET =
 	"no project or solution file found to build: nothing to check is a verdict decision, not a missing tool";
 const SHARED =
@@ -148,9 +148,7 @@ const JAVAC =
 const LSP =
 	"language-server runner skips (--no-lsp, no content, over the sync limits, server unstarted, stale answer, or a reason stated through a conditional spread): the coverage notice reads primaryUnavailableCause and the verdict rules own them";
 const PS =
-	"a durably blocked PowerShell -File execution (execution policy): the interpreter latch, not a missing tool; a reason is a failure-kind decision";
-const CLIPPY =
-	"cargo/clippy skips (availability probe still cooling down, no Cargo.toml marker): transient and project-shape causes that need their own reasons";
+	"a PowerShell -File run that broke and is cooling down (#6759): it states no reason, so the commit gate keeps refusing";
 const SPOT =
 	"no compiled .class files to analyze: nothing to check is a verdict decision, not a missing tool";
 const TRIVY =
@@ -178,10 +176,6 @@ const EXEMPT: Record<string, string> = {
 		ASTGREP,
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e~7":
 		ASTGREP,
-	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e~8":
-		ASTGREP,
-	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e~9":
-		ASTGREP,
 	"clients/dispatch/runners/dotnet-build.ts#dotnetBuildRunner:564bfb9e": DOTNET,
 	"clients/dispatch/runners/helm-lint.ts#MAX_HELM_LINT_OUTPUT_BYTES:5b8f1505":
 		SHARED,
@@ -197,8 +191,6 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/lsp.ts#lspRunner:5705caa2": LSP,
 	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:564bfb9e":
 		PS,
-	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e": CLIPPY,
-	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e~2": CLIPPY,
 	"clients/dispatch/runners/spotbugs.ts#spotbugsRunner:564bfb9e": SPOT,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:d1c20e83": TS_LOG,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:d1c20e83~2": TS_LOG,
