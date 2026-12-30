@@ -8,24 +8,24 @@
     "tests/fixtures/function-facts/javascript-parameter.js"
   ],
   "overrides": [
-		{
-			"files": ["clients/lsp/client.ts"],
-			"rules": {
-				"eslint/max-lines": [
-					"error",
-					{ "max": 7233, "skipBlankLines": true, "skipComments": true }
-				]
-			}
-		},
-		{
-			"files": ["clients/lsp/index.ts"],
-			"rules": {
-				"eslint/max-lines": [
-					"error",
-					{ "max": 6686, "skipBlankLines": true, "skipComments": true }
-				]
-			}
-		},
+    {
+      "files": ["clients/lsp/client.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 7233, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["clients/lsp/index.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 6686, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
     {
       "files": ["index.ts", "clients/**", "tools/**", "mcp/**"],
       "rules": {
