@@ -22,6 +22,7 @@
  * A language server's late answer has no run to carry the mark, so each
  * post-write dispatch keeps its file's closure ({@link rememberLateDelta}).
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { BoundedLruCache } from "../bounded-cache.js";
 import {
@@ -66,6 +67,8 @@ interface LateDeltaPlace {
 	(result: RunnerResult): RunnerResult;
 	state?: LateDeltaState;
 	scope?: ChangedLines | undefined;
+	/** #6734: the exact text `scope` was read from. */
+	textDigest?: string | undefined;
 }
 
 /** #3897: the lines the file's writes changed, in the content they name. */
@@ -172,6 +175,12 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 	return answer;
 }
 
+/** Line endings and a BOM aside, any difference in the text differs here. */
+const textDigestOf = (content: string): string =>
+	createHash("sha256")
+		.update(normalizeToLF(content.replace(/^\uFEFF/, "")))
+		.digest("hex");
+
 /** Call where the run is deferred: it reads the facts a later write replaces. */
 export function lateDeltaAnswer(
 	ctx: DispatchContext,
@@ -190,6 +199,7 @@ export function lateDeltaAnswer(
 		!coversEveryLine(ranges, normalizeToLF(content).split("\n").length)
 			? ranges
 			: undefined;
+	const textDigest = content ? textDigestOf(content) : undefined;
 	// Kept with delta off too: the on-time edit-scope rule does not read it.
 	const scope = hashes && {
 		hashes,
@@ -198,6 +208,7 @@ export function lateDeltaAnswer(
 	if (!ctx.deltaMode) {
 		const unmarked: LateDeltaPlace = (result) => result;
 		unmarked.scope = scope;
+		unmarked.textDigest = textDigest;
 		return unmarked;
 	}
 	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
@@ -220,6 +231,7 @@ export function lateDeltaAnswer(
 		ranges,
 	});
 	answer.scope = scope;
+	answer.textDigest = textDigest;
 	return answer;
 }
 
@@ -263,6 +275,7 @@ export function extendLateDeltaAnswer(
 		ranges: next.ranges,
 	});
 	extended.scope = current.scope;
+	extended.textDigest = current.textDigest;
 	return extended;
 }
 
@@ -294,18 +307,36 @@ const byFile = new BoundedLruCache<string, LateDeltaPlace>(
  */
 let deltaSession = false;
 
-/** Keeps `place`, the file's {@link lateDeltaAnswer}, for its late answers. */
+/** #6734: post-write dispatches of a file that have not ended. */
+const running = new Map<string, number>();
+
+/**
+ * Keeps `place`, the file's {@link lateDeltaAnswer}, for its late answers.
+ * Returns the call that ends this dispatch: until then a later write's lines
+ * join its lines.
+ */
 export function rememberLateDelta(
 	ctx: DispatchContext,
 	place: LateDeltaPlace,
 	/** #3897: an earlier write's answer is still owed, so its lines still count. */
 	joinEarlier = false,
-): void {
+): () => void {
 	deltaSession = ctx.deltaMode;
-	const earlier = byFile.get(ctx.filePath);
-	if (joinEarlier && earlier && place.scope)
-		place.scope = joinChangedLines(earlier.scope, place.scope);
+	const unfinished = running.get(ctx.filePath) ?? 0;
+	if ((joinEarlier || unfinished > 0) && place.scope) {
+		const earlier = byFile.get(ctx.filePath);
+		// An earlier entry that left the store takes its lines with it.
+		place.scope = earlier
+			? joinChangedLines(earlier.scope, place.scope)
+			: { hashes: place.scope.hashes, lines: undefined };
+	}
 	byFile.set(ctx.filePath, place);
+	running.set(ctx.filePath, unfinished + 1);
+	return () => {
+		const left = (running.get(ctx.filePath) ?? 0) - 1;
+		if (left > 0) running.set(ctx.filePath, left);
+		else running.delete(ctx.filePath);
+	};
 }
 
 function joinChangedLines(
@@ -332,12 +363,9 @@ export function changedLinesFor(
 	filePath: string,
 	content: string,
 ): readonly ModifiedRange[] | undefined {
-	const scope = byFile.get(normalizeMapKey(filePath))?.scope;
-	if (!scope?.lines) return undefined;
-	const now = lineHashesOf(content);
-	return now?.length === scope.hashes.length &&
-		now.every((hash, i) => hash === scope.hashes[i])
-		? scope.lines
+	const place = byFile.get(normalizeMapKey(filePath));
+	return place?.textDigest === textDigestOf(content)
+		? place.scope?.lines
 		: undefined;
 }
 
@@ -519,6 +547,7 @@ function keepUnread(
 
 export function resetLateDelta(): void {
 	byFile.clear();
+	running.clear();
 	answeredErrors.clear();
 	unreadWarnings.clear();
 	deltaSession = false;

@@ -135,8 +135,6 @@ const COPY =
 	"withVerdictFields copies a verdict's own status, findings and semantic beside added fields (#6205); it never states a new status";
 const DROPPED =
 	"collect-later run dropped by a session reset: no tool was missing; its reason is a session-lifecycle decision";
-const COOLDOWN =
-	"spawn-timeout cooldown skip: the runner-spawn-timeout-cooldown record states the cause once; a reason is a failure-kind decision";
 const CANCELLED =
 	"the caller aborted (#5097): no reason in RUNNER_SKIP_REASONS says cancelled, and a new one is a closed-vocabulary decision; the skip reads no verdict";
 const ASTGREP =
@@ -163,7 +161,6 @@ const CTOR =
 	"the constructor itself (`faultSkip`, `skipped`): its reason is a typed parameter, so the literal cannot be checked here";
 const EXEMPT: Record<string, string> = {
 	"clients/dispatch/collect-later-tier.ts#flights:af64528f": DROPPED,
-	"clients/dispatch/dispatcher.ts#runRunner:564bfb9e": COOLDOWN,
 	"clients/dispatch/dispatcher.ts#runRunner:e2f59bbf": CANCELLED,
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e":
 		ASTGREP,

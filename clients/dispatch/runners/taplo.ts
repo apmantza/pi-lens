@@ -233,7 +233,7 @@ const taploRunner: RunnerDefinition = {
 		);
 		if (run.skipped) return run.skipped;
 
-		const verdict = finishParsedRun({
+		return finishParsedRun({
 			tool: "taplo",
 			// #5258 known-good form: its clean run prints tracing `INFO` lines on stderr (fixture taplo/real).
 			statusIsVerdict: true,
@@ -241,18 +241,10 @@ const taploRunner: RunnerDefinition = {
 			result,
 			diagnostics: run.diagnostics,
 			report: run.report,
+			// #6558: a clean verdict from a run that read nothing is not a clean file.
+			analysed: !taploReadNoFile(absPath, raw),
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
-		// #6558: a clean verdict from a run that read nothing is not a clean file.
-		if (verdict.status === "succeeded" && taploReadNoFile(absPath, raw)) {
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				skipReason: "no-files-matched",
-			};
-		}
-		return verdict;
 	},
 };
 

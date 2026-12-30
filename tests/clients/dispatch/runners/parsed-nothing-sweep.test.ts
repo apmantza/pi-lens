@@ -55,6 +55,12 @@ const LEGACY_GATES = [
  * the #1948 rule would fire on a healthy run. Each entry states the mechanism.
  */
 const EXEMPT: Record<string, string> = {
+	"ruff.ts":
+		"skipUnlessToolRan judges only the second `--show-files` spawn, which " +
+		"has no findings to parse; the lint run goes through parseToolRun (#6733)",
+	"yamllint.ts":
+		"skipUnlessToolRan judges only the second `--list-files` spawn, which " +
+		"has no findings to parse; the lint run goes through parseToolRun (#6733)",
 	"go-vet.ts":
 		"go vet exits nonzero for a SIBLING file's problem, then this runner " +
 		"filters the output down to the edited file. Zero parsed diagnostics " +

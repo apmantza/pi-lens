@@ -236,6 +236,12 @@ const sqlfluffRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
+			// #6733: sqlfluff says so on stderr when an ignore setting excluded
+			// the file it was given (4.6.0: `.sqlfluffignore` and `ignore_paths`
+			// alike), and answers `[]` at exit 0.
+			analysed: !result.stderr.includes(
+				"was given but it was ignored by an ignore pattern",
+			),
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},
