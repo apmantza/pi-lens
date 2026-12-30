@@ -275,8 +275,8 @@ export async function runScannerEvents(
 			runner: event,
 			diags: 0,
 			...declare(tool, event, judged, {
-				skips: Object.hasOwn(SCANNER_SKIPS, `/`)
-					? { [tool]: SCANNER_SKIPS[`/`] }
+				skips: Object.hasOwn(SCANNER_SKIPS, `${tool}/${event}`)
+					? { [tool]: SCANNER_SKIPS[`${tool}/${event}`] }
 					: {},
 				known: SCANNER_DEFECTS,
 			}),
