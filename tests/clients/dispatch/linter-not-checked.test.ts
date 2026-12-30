@@ -213,7 +213,7 @@ describe.skipIf(process.platform === "win32")(
 			return { rows, listings };
 		}
 
-		it("lets yamllint without `--list-files` decide by its own run, asking once", async () => {
+		it("lets yamllint without --list-files decide by its own run, asking once", async () => {
 			write(".yamllint", "extends: default\n");
 			oldYamllint([
 				"    echo 'usage: yamllint' >&2",
@@ -361,7 +361,7 @@ describe.skipIf(process.platform === "win32")(
 
 		// A test unit of a `no_std` crate links std, so `--all-targets` fails a
 		// clean file with E0152. The streams are cargo 1.99.1's own.
-		it("clippy does not widen a `no_std` file the plain run compiled", async () => {
+		it("clippy does not widen a no_std file the plain run compiled", async () => {
 			const recorded = (name: string) =>
 				write(
 					`out/${name}.jsonl`,
