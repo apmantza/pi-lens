@@ -285,6 +285,8 @@ describe("the absent event", () => {
 		expect(judgeEvent("absent", seen).kind).toBe(kind);
 	});
 
+	// lane: Unit tests (Linux). Skipped on Windows: the shadow PATH is built from
+	// file symlinks, which need a privilege there.
 	it.skipIf(process.platform === "win32")(
 		"takes the command off PATH and leaves the rest and the install",
 		() => {

@@ -156,8 +156,10 @@ const spellcheckRunner: RunnerDefinition = {
 		// --format json: Output JSON Lines
 		// --exclude <pattern>: Could be used to exclude code blocks if needed
 		// --force-exclude: typos reads a file named on the command line past its
-		// own `extend-exclude` without it (#6741).
-		const args = ["--format", "json", "--force-exclude", ctx.filePath];
+		// own `extend-exclude` without it, and matches an anchored pattern only
+		// against a path relative to the directory it runs in (#6741).
+		const target = path.relative(cwd, path.resolve(cwd, ctx.filePath));
+		const args = ["--format", "json", "--force-exclude", "--", target];
 
 		const result = await safeSpawnAsync(cmd, args, {
 			cwd,
@@ -197,7 +199,7 @@ const spellcheckRunner: RunnerDefinition = {
 				"spellcheck",
 				await safeSpawnAsync(
 					cmd,
-					["--files", "--force-exclude", ctx.filePath],
+					["--files", "--force-exclude", "--", target],
 					{ cwd, timeout: 15000, cooldown: false },
 				),
 			);

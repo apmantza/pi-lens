@@ -27,7 +27,7 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, hasEntries, semanticFor } from "../types.js";
+import { faultSkip, hasEntries, semanticFor, skipped } from "../types.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -118,7 +118,7 @@ const pyrightRunner: RunnerDefinition = {
 		// checked (with its record) at exit 0.
 		// #6741: a file the config's `exclude` covers is reported by
 		// `summary.filesAnalyzed: 0` alone; its diagnostics read like a clean run.
-		let analysed: boolean | undefined;
+		let filesAnalyzed: number | undefined;
 		const read = readReport(result.stdout || "", (out, sink) => {
 			const data = sink.json(out.trim(), PYRIGHT_REPORT);
 			if (!data) {
@@ -129,11 +129,20 @@ const pyrightRunner: RunnerDefinition = {
 				});
 				return null;
 			}
-			analysed = data.summary?.filesAnalyzed !== 0;
+			filesAnalyzed = data.summary?.filesAnalyzed ?? undefined;
 			const diagnostics = parsePyrightOutput(data, ctx.filePath);
 			// A pyright document with its `generalDiagnostics` array, empty here.
 			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 		});
+
+		// A report with no file count is no proof the file was analysed.
+		if (
+			filesAnalyzed === undefined &&
+			read.report.kind !== "not-a-report" &&
+			!hasEntries(read.diagnostics) &&
+			result.status === 0
+		)
+			return skipped("read-unconfirmed");
 
 		return finishParsedRun({
 			tool: "pyright",
@@ -141,7 +150,7 @@ const pyrightRunner: RunnerDefinition = {
 			result,
 			diagnostics: read.diagnostics,
 			report: read.report,
-			analysed,
+			analysed: filesAnalyzed === 0 ? false : undefined,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

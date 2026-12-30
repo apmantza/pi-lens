@@ -201,7 +201,9 @@ export class RuffClient {
 				);
 			}
 
-			return { success: true, changed, fixed: fixableCount };
+			// The pre-check counts fixable findings of a file `check --fix` may skip
+			// as excluded: nothing was fixed unless the bytes changed.
+			return { success: true, changed, fixed: changed ? fixableCount : 0 };
 		} catch (err: any) {
 			return { success: false, changed: false, fixed: 0, error: err.message };
 		}

@@ -9,7 +9,10 @@
  * Inspired by OpenCode's formatter.ts pattern
  */
 
-import { classifyRunOutcome } from "./dispatch/runners/utils/spawn-outcome.js";
+import {
+	classifyRunOutcome,
+	processCutShort,
+} from "./dispatch/runners/utils/spawn-outcome.js";
 import { logExtension } from "./extension-log.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs/promises";
@@ -190,6 +193,13 @@ export interface FormatterInfo {
 		filePath: string,
 		cwd: string,
 	): Promise<ResolvedFormatterCommand>;
+	/**
+	 * The argument of `command` that makes the tool honour the project's
+	 * excludes. Some versions and configs refuse it, so a run with it that
+	 * completes and fails is run once more without it, and that answer counts
+	 * (#6741). An excluded file exits 0 with it and is never run again.
+	 */
+	excludeFlag?: string;
 	/**
 	 * True when an exit-0 run's stderr says it read no file (#6558); `undefined`
 	 * when it does not say, which asks the formatter once more (#6735).
@@ -1205,6 +1215,7 @@ export const ruffFormatter: FormatterInfo = {
 	// --force-exclude: a file named here is rewritten past ruff's `exclude`
 	// without it (#6741). The other flags below of the same kind say the same.
 	command: ["ruff", "format", "--force-exclude", "$FILE"],
+	excludeFlag: "--force-exclude",
 	extensions: [".py", ".pyi"],
 	// Strict (the #1337 default): `ruff format` exits 0 on a successful in-place
 	// rewrite and 2 on argument rejection / syntax error (verified, ruff 0.x:
@@ -1556,6 +1567,7 @@ export const terragruntHclFormatter: FormatterInfo = {
 export const phpCsFixerFormatter: FormatterInfo = {
 	name: "php-cs-fixer",
 	command: ["php-cs-fixer", "fix", "--path-mode=intersection", "$FILE"],
+	excludeFlag: "--path-mode=intersection",
 	extensions: [".php"],
 	// #2472: php-cs-fixer does NOT walk up parent directories looking for its
 	// own config the way prettier/biome/eslint do (verified against upstream
@@ -1664,6 +1676,7 @@ export const swiftformatFormatter: FormatterInfo = {
 export const styluaFormatter: FormatterInfo = {
 	name: "stylua",
 	command: ["stylua", "--respect-ignores", "$FILE"],
+	excludeFlag: "--respect-ignores",
 	extensions: [".lua"],
 	resolveCommand: managedFormatterResolver(
 		"stylua",
@@ -2687,8 +2700,12 @@ export async function formatFile(
 			// Run formatter without blocking the event loop. An unresolved npx/bunx
 			// fallback is the ONLY case that gets the neutral pi-lens-owned cwd
 			// (#4268 acceptance 3); a resolved binary keeps the project cwd.
-			const spawn = () =>
-				safeSpawnAsync(cmd[0], cmd.slice(1), {
+			const okStatuses =
+				formatter.lenientExitCode === undefined
+					? [0]
+					: [0, ...(formatter.lenientStatuses ?? [])];
+			const spawn = (args = cmd.slice(1)) =>
+				safeSpawnAsync(cmd[0], args, {
 					timeout: 15000,
 					cwd: formatterCwd,
 					cooldown: {
@@ -2704,6 +2721,24 @@ export async function formatFile(
 						: {}),
 				});
 			let spawned = await spawn();
+			const flag = formatter.excludeFlag;
+			// A timeout, abort or missing tool is cut short: no second run.
+			if (
+				flag &&
+				!processCutShort(spawned) &&
+				!okStatuses.includes(spawned.status as number)
+			) {
+				spawned = await spawn(cmd.slice(1).filter((arg) => arg !== flag));
+				if (
+					!processCutShort(spawned) &&
+					okStatuses.includes(spawned.status as number)
+				)
+					recordDegradationOnce({
+						kind: "formatter-skip",
+						subject: `formatter:`,
+						reason: `the run with  failed; formatted without it`,
+					});
+			}
 			if (
 				formatter.readNoFile &&
 				classifyRunOutcome({ result: spawned }).status === 0 &&
@@ -2712,7 +2747,7 @@ export async function formatFile(
 				(await fs.readFile(absolutePath, "utf-8")) === before
 			)
 				spawned = await spawn();
-			return { before, spawned };
+			return { before, spawned, okStatuses };
 		})();
 		holdFlight(formatterFlightKey, turn);
 		const ran = await turn;
@@ -2729,7 +2764,7 @@ export async function formatFile(
 				error: `${formatter.name}: spawn timeout cooldown is active`,
 			};
 		}
-		const { before: contentBefore, spawned: result } = ran;
+		const { before: contentBefore, spawned: result, okStatuses } = ran;
 
 		if (result.spawnFailure?.kind === "trust-refused")
 			return refusedFormatter();
@@ -2770,9 +2805,7 @@ export async function formatFile(
 			contentBefore,
 			contentAfter,
 			result,
-			formatter.lenientExitCode === undefined
-				? [0]
-				: [0, ...(formatter.lenientStatuses ?? [])],
+			okStatuses,
 		);
 		if (!success) {
 			return {

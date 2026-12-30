@@ -183,8 +183,11 @@ async function runAutofix(
 	const reported = spell({ argvPath, siblingPath });
 	safeSpawnAsync.mockImplementation(async (command, args, options) => {
 		spawned.push({ command, args, cwd: options?.cwd });
-		if (!args.includes("--output-format"))
+		if (!args.includes("--output-format")) {
+			// `check --fix` rewrites the file: only changed bytes count as fixed.
+			if (args.includes("--fix")) fs.writeFileSync(argvPath, "");
 			return { stdout: "", stderr: "", status: 0 };
+		}
 		return {
 			stdout: ruffJson({ target: reported, sibling: siblingPath }),
 			stderr: "",

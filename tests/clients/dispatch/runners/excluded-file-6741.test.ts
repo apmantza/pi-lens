@@ -103,6 +103,27 @@ describe("pyright (#6741)", () => {
 		tool(report(1));
 		expect(await run("pyright", "a.py", "python")).toMatchObject(clean);
 	});
+
+	// Recurrence: a report that names no file count read as an analysed one.
+	it("does not say clean when the report names no file count", async () => {
+		tool({ status: 0, stdout: '{"generalDiagnostics":[]}' });
+		expect(await run("pyright", "a.py", "python")).toMatchObject(unconfirmed);
+	});
+
+	it("keeps the findings of a report with no file count", async () => {
+		tool({
+			status: 1,
+			stdout: JSON.stringify({
+				generalDiagnostics: [
+					{ file: "a.py", severity: "error", message: "boom" },
+				],
+			}),
+		});
+		expect(await run("pyright", "a.py", "python")).toMatchObject({
+			status: "failed",
+			diagnostics: [expect.objectContaining({ severity: "error" })],
+		});
+	});
 });
 
 describe("trivy config (#6741)", () => {
@@ -145,9 +166,37 @@ describe("typos (#6741)", () => {
 		tool(silent, silent);
 		expect(await run("spellcheck", "a.md", "markdown")).toMatchObject(excluded);
 		expect(workArgs().map((args) => args.slice(0, -1))).toEqual([
-			["--format", "json", "--force-exclude"],
-			["--files", "--force-exclude"],
+			["--format", "json", "--force-exclude", "--"],
+			["--files", "--force-exclude", "--"],
 		]);
+	});
+
+	// Recurrence: typos matches an anchored `extend-exclude` (`docs/**`) only
+	// against a relative path, so an absolute one read the excluded file.
+	it("names the file relative to the run directory and maps findings back", async () => {
+		const relative = path.join("docs", "skip.md");
+		tool({
+			status: 2,
+			stdout: `${JSON.stringify({ type: "typo", path: relative, line_num: 1, typo: "teh", corrections: ["the"] })}\n`,
+		});
+		const verdict = await run("spellcheck", relative, "markdown", {
+			"typos.toml": "",
+		});
+		expect(workArgs()[0]?.at(-1)).toBe(relative);
+		expect(verdict.diagnostics).toEqual([
+			expect.objectContaining({ filePath: path.join(env.tmpDir, relative) }),
+		]);
+	});
+
+	// typos before 1.16.18 has no --force-exclude and exits 64.
+	it("does not say clean when typos refuses the flag", async () => {
+		tool({
+			status: 64,
+			stderr: "error: unexpected argument '--force-exclude' found\n",
+		});
+		const verdict = await run("spellcheck", "a.md", "markdown");
+		expect(verdict.status).toBe("skipped");
+		expect(verdict.diagnostics).toEqual([]);
 	});
 
 	it("reads a listed file as clean", async () => {
@@ -174,6 +223,16 @@ describe("swiftlint (#6741)", () => {
 		tool(nothing);
 		expect(await run("swiftlint", "a.swift", "swift")).toMatchObject(excluded);
 		expect(workArgs()[0]).toContain("--force-exclude");
+	});
+
+	// SwiftLint before 0.25.1 has no --force-exclude.
+	it("does not say clean when swiftlint refuses the flag", async () => {
+		tool({ status: 64, stderr: "Error: Unknown option '--force-exclude'\n" });
+		const verdict = await run("swiftlint", "a.swift", "swift");
+		expect(verdict.status).not.toBe("succeeded");
+		expect(
+			verdict.diagnostics.filter((d: { rule?: string }) => d.rule),
+		).toEqual([]);
 	});
 
 	it("keeps another exit-1 failure with no report a failure", async () => {
@@ -309,6 +368,30 @@ describe("a named excluded file is not rewritten (#6741)", () => {
 		).toMatchObject({ command: expect.arrayContaining([flag]) });
 	});
 
+	// Recurrence: the pre-check counted fixable findings of a file `check --fix`
+	// then left alone, and the pipeline reported it autofixed.
+	it("ruff reports nothing fixed when the bytes did not change", async () => {
+		tool({
+			status: 1,
+			stdout: JSON.stringify([
+				{
+					code: "F401",
+					message: "unused import",
+					filename: path.join(env.tmpDir, "m.py"),
+					location: { row: 1, column: 1 },
+					end_location: { row: 1, column: 10 },
+					fix: { applicability: "safe", edits: [] },
+				},
+			]),
+		});
+		const file = path.join(env.tmpDir, "m.py");
+		fs.writeFileSync(file, "import os\n");
+		const { RuffClient } = await import("../../../../clients/ruff-client.js");
+		expect(
+			await new RuffClient().fixFileAsync(file, env.tmpDir, "/fake/ruff"),
+		).toMatchObject({ changed: false, fixed: 0 });
+	});
+
 	it("ruff check --fix passes --force-exclude", async () => {
 		tool({ status: 0, stdout: "[]" });
 		const file = path.join(env.tmpDir, "a.py");
@@ -318,5 +401,108 @@ describe("a named excluded file is not rewritten (#6741)", () => {
 		expect(workArgs().find((args) => args.includes("--fix"))).toContain(
 			"--force-exclude",
 		);
+	});
+});
+
+// Recurrence: the exclude flag cost the user the formatting they had. StyLua
+// before 0.19 rejects --respect-ignores, and php-cs-fixer 3.95.33 refuses
+// --path-mode=intersection for a config with no finder. The stderr texts are
+// the real tools'.
+describe("a refused exclude flag never costs the format (#6741)", () => {
+	type Case = readonly [
+		"styluaFormatter" | "phpCsFixerFormatter" | "ruffFormatter",
+		flag: string,
+		file: string,
+		config: string,
+		stderr: string,
+	];
+	const cases: readonly Case[] = [
+		[
+			"styluaFormatter",
+			"--respect-ignores",
+			"a.lua",
+			"stylua.toml",
+			"error: Found argument '--respect-ignores' which wasn't expected\n",
+		],
+		[
+			"phpCsFixerFormatter",
+			"--path-mode=intersection",
+			"a.php",
+			".php-cs-fixer.dist.php",
+			"Cannot create intersection with not-fully defined Finder in configuration file.\n",
+		],
+		[
+			"ruffFormatter",
+			"--force-exclude",
+			"a.py",
+			"ruff.toml",
+			"error: unexpected argument '--force-exclude' found\n",
+		],
+	];
+
+	/** `flagged` answers a run that carries `flag`; the bare run rewrites. */
+	async function format(
+		[name, flag, file, config]: Case,
+		flagged: () => object,
+	) {
+		const target = path.join(env.tmpDir, file);
+		fs.writeFileSync(target, "x=1\n");
+		fs.writeFileSync(path.join(env.tmpDir, config), "\n");
+		safeSpawnAsync.mockImplementation(async (_cmd, args: string[] = []) => {
+			if (args.includes(flag)) return flagged();
+			fs.writeFileSync(target, "x = 1\n");
+			return answer({ status: 0 });
+		});
+		const formatters = await import("../../../../clients/formatters.js");
+		const result = await formatters.formatFile(target, {
+			...(formatters[
+				name
+			] as import("../../../../clients/formatters.js").FormatterInfo),
+			resolveCommand: undefined,
+		});
+		return {
+			result,
+			bytes: fs.readFileSync(target, "utf-8"),
+			runs: safeSpawnAsync.mock.calls.length,
+		};
+	}
+
+	it.each(cases)("%s: formats without %s", async (...row) => {
+		const { resetDegradationLedger, getDegradationSummary } =
+			await import("../../../../clients/degradation-ledger.js");
+		resetDegradationLedger();
+		const ran = await format(row, () => answer({ status: 2, stderr: row[4] }));
+		expect(ran.result).toMatchObject({ outcome: "formatted" });
+		expect(ran.bytes).toBe("x = 1\n");
+		expect(ran.runs).toBe(2);
+		expect(JSON.stringify(getDegradationSummary())).toContain(
+			`the run with  failed; formatted without it`,
+		);
+	});
+
+	it.each([
+		["an excluded file the flag skips", () => answer({ status: 0 })],
+		[
+			"a timeout",
+			() => ({
+				...answer({ status: 0 }),
+				status: null,
+				error: new Error("timed out"),
+				spawnFailure: { kind: "timeout" },
+			}),
+		],
+		[
+			"a missing tool",
+			() => ({
+				...answer({ status: 0 }),
+				status: null,
+				error: new Error("spawn ENOENT"),
+				spawnFailure: { kind: "tool-not-found" },
+			}),
+		],
+	] as const)("does not run again after %s", async (_label, flagged) => {
+		const ran = await format(cases[0], flagged);
+		expect(ran.runs).toBe(1);
+		expect(ran.bytes).toBe("x=1\n");
 	});
 });
