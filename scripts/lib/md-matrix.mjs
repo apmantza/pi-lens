@@ -171,7 +171,7 @@ export function renderServerCapabilitiesDoc({
 		"",
 		"## Diagnostic mode + navigation/edit operations",
 		"",
-		`Legend: ✓ advertised, · not. **mode** = document diagnostics (\`pull\` = \`textDocument/diagnostic\`, else push-only); **ws-pull** = advertises \`workspace/diagnostic\` (one project-wide pull — the #387 Item 2 fast path); **save** = \`textDocumentSync.save\` (#3407): \`save\` gets \`textDocument/didSave\`, \`save+text\` gets it with the document text (\`includeText\`), · declares none, ? not captured. ${sortedOps.map(([k, a]) => `**${a}**=${k}`).join(", ")}; **cmds** = executeCommand allowlist size.`,
+		`Legend: ✓ advertised, · not. **mode** = document diagnostics (\`pull\` = \`textDocument/diagnostic\`, else push-only); **ws-pull** = advertises \`workspace/diagnostic\` (one project-wide pull; pi-lens does not send it); **save** = \`textDocumentSync.save\` (#3407): \`save\` gets \`textDocument/didSave\`, \`save+text\` gets it with the document text (\`includeText\`), · declares none, ? not captured. ${sortedOps.map(([k, a]) => `**${a}**=${k}`).join(", ")}; **cmds** = executeCommand allowlist size.`,
 		"",
 		`| server | mode | ws-pull | save | ${sortedOps.map(([, a]) => a).join(" | ")} | cmds |`,
 		`|---|---|---|---|${sortedOps.map(() => "---").join("|")}|---|`,
