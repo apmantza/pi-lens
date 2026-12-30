@@ -8,7 +8,12 @@ export declare function observe(
 		shimRan?: boolean;
 		diagnostics: object[];
 	},
-	context: { event: string; root: string; file?: string },
+	context: {
+		event: string;
+		root: string;
+		file?: string;
+		refusal?: readonly string[];
+	},
 ): Observation;
 export declare function runScannerEvents(
 	tool: string,

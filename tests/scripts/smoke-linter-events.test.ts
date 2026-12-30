@@ -373,22 +373,46 @@ describe("a hidden command, spawned by its full path", () => {
 
 // #6475 (CodeRabbit on #6773): a scan that never started the planted dying
 // binary, or that answered as usual, passed the `crash` row.
-describe("a scanner's crash row", () => {
+describe("a scanner's crash and broken rows", () => {
 	const scan = { text: "", ran: false, diagnostics: [] };
-	const see = (extra: object) => () =>
-		observe({ ...scan, ...extra }, { event: "crash", root: "/p" });
+	const refusal = ["failed: x exited 139", "crashed on purpose"];
+	const said = "failed: x exited 139: crashed on purpose";
+	const see = (event: string, extra: Record<string, unknown>) => () =>
+		observe({ ...scan, ...extra }, { event, root: "/p", refusal });
 
-	it("counts the failure the planted binary caused", () => {
-		expect(see({ shimRan: true, refused: "failed: exit 139" })()).toMatchObject(
-			{ status: "failed" },
-		);
+	it("counts the named failure the planted binary caused", () => {
+		expect(see("crash", { shimRan: true, refused: said })()).toMatchObject({
+			status: "failed",
+		});
+		expect(see("broken", { refused: said })()).toMatchObject({
+			status: "failed",
+		});
 	});
 
 	it.each([
-		["a refusal without it", { shimRan: false, refused: "cold" }, "never ran"],
-		["a normal scan", { shimRan: true }, "did not say it failed"],
-	])("refuses %s", (_name, extra, detail) => {
-		expect(see(extra)).toThrow(detail);
+		["a crash without the planted binary", "crash", { refused: said }],
+		["a normal scan", "crash", { shimRan: true }],
+		["another refusal", "crash", { shimRan: true, refused: "cold: x" }],
+		["half the refusal", "broken", { refused: "failed: x exited 139" }],
+		["a normal scan of a broken config", "broken", {}],
+	])("refuses %s", (_name, event, extra) => {
+		expect(see(event, extra)).toThrow("expected the refusal");
+	});
+
+	// A known row says `clean`; a finding at another file is not that.
+	it("tells a finding at another file apart from clean", () => {
+		const seen = observe(
+			{
+				text: "other.go",
+				ran: true,
+				diagnostics: [{ rule: "V1", filePath: "/p/other.go", line: 3 }],
+			},
+			{ event: "planted", root: "/p", file: "main.go" },
+		);
+		expect(seen.diagnostics).toMatchObject([{ rule: "V1 in other.go" }]);
+		expect(judgeEvent("planted", seen, { rule: "V1" })).toMatchObject({
+			got: "elsewhere",
+		});
 	});
 });
 

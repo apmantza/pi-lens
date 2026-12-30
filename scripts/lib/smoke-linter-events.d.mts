@@ -55,6 +55,7 @@ export interface Observation {
 	skipFault?: string;
 	skipReason?: string;
 	inconclusive?: boolean;
+	elsewhere?: boolean;
 	diagnostics: Array<{
 		rule?: string;
 		line?: number;
