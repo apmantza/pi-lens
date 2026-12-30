@@ -112,21 +112,18 @@ function resolveRelative(
 
 /** The `name` of a pubspec.yaml, or undefined when it cannot be read. */
 function pubspecName(manifestPath: string): string | undefined {
-	const read = readBoundedFile(manifestPath);
-	let reason: string = read.kind;
-	if (read.kind === "ok") {
-		try {
-			return (loadYaml(read.text) as { name?: string } | null)?.name;
-		} catch (err) {
-			reason = err instanceof Error ? err.message : String(err);
-		}
+	try {
+		const read = readBoundedFile(manifestPath);
+		if (read.kind !== "ok") throw new Error(read.kind);
+		return (loadYaml(read.text) as { name?: string } | null)?.name;
+	} catch (err) {
+		recordDegradationOnce({
+			kind: "review-graph-manifest-unreadable",
+			subject: manifestPath,
+			reason: err instanceof Error ? err.message : String(err),
+		});
+		return undefined;
 	}
-	recordDegradationOnce({
-		kind: "review-graph-manifest-unreadable",
-		subject: manifestPath,
-		reason,
-	});
-	return undefined;
 }
 
 /** #6706: `package:<own name>/x` is `lib/x` of the nearest pubspec.yaml. */
