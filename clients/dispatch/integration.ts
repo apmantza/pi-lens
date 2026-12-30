@@ -1126,8 +1126,7 @@ const CASCADE_TRANSITIVE_DEPTH = positiveIntEnv(
 // that importer again. tests/clients/cascade-graph-languages.test.ts builds a
 // two-file fixture for every member. Kotlin stays out: after an exporter edit
 // kotlin-language-server answers an unchanged importer with an empty list, and
-// that must never read as clean. `.svelte` is a jsts file that stays out for
-// the same reason (`isSfcFile`, clients/sfc-script.ts).
+// that must never read as clean.
 export const CASCADE_GRAPH_KINDS = new Set([
 	"jsts",
 	"python",

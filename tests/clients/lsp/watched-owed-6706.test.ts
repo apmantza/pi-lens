@@ -1,0 +1,352 @@
+/**
+ * #6706: a language server is told of every changed file a watcher it
+ * registered covers, not only of files its own extensions name.
+ *
+ * Recurrence it prevents: after pi wrote `a.ts`, a live svelte server that had
+ * registered `**\/*.{ts,...}` got nothing and read its importer clean.
+ *
+ * Real `LSPService` and clients over a stdio wire against the shared fake. The
+ * server `lang` handles `.dep`; the server `watcher` handles `.imp` and
+ * registers the watchers its project's `watchers.json` names.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { LSPService } from "../../../clients/lsp/index.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
+import { waitFor } from "../interleaving-kit.js";
+import {
+	cleanupTestEnvironmentsDrained,
+	setupTestEnvironment,
+} from "../test-utils.js";
+
+const PREFIX = "pi-lens-6706-watched-";
+const fakeServer = fileURLToPath(
+	new URL("../../fixtures/fake-lsp-server.mjs", import.meta.url),
+);
+const workspace = setupTestEnvironment(PREFIX).tmpDir;
+const traces = path.join(workspace, "traces");
+let service: LSPService;
+
+function write(file: string, text: string, old = false): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, text);
+	if (old) {
+		const past = Math.floor(Date.now() / 1000) - 600;
+		fs.utimesSync(file, past, past);
+	}
+}
+
+const traceOf = (server: string, root: string): string[] => {
+	const file = path.join(traces, `${server}-${path.basename(root)}`);
+	return fs.existsSync(file)
+		? fs.readFileSync(file, "utf8").split("\n").filter(Boolean)
+		: [];
+};
+
+/** The watched-files types `server` of `root` received for `file`. */
+const told = (server: string, root: string, file: string): string[] => {
+	const prefix = `watched ${pathToFileURL(file).href} `;
+	return traceOf(server, root).flatMap((line) =>
+		line.startsWith(prefix) ? [line.slice(prefix.length)] : [],
+	);
+};
+
+interface Project {
+	root: string;
+	at: (file: string) => string;
+	/** Wait until the watcher server has heard `file` (a served control). */
+	sync: () => Promise<void>;
+}
+
+let syncs = 0;
+
+/** A project whose two servers are live; `watchers` is what `watcher` registers. */
+async function project(name: string, watchers: unknown[]): Promise<Project> {
+	const root = path.join(workspace, name);
+	const at = (file: string) => path.join(root, file);
+	write(at("package.json"), "{}", true);
+	write(at(".git/HEAD"), "ref: refs/heads/main\n", true);
+	write(at("watchers.json"), JSON.stringify(watchers), true);
+	write(at("a.dep"), "export const A = 1;\n", true);
+	write(at("main.imp"), "main\n", true);
+	for (const file of ["a.dep", "main.imp"])
+		await service.touchFile(at(file), fs.readFileSync(at(file), "utf8"), {
+			diagnostics: "document",
+			source: "setup-6706",
+		});
+	await waitFor(
+		() => true,
+		() => service.closedFileWatchers().some((w) => w.root.endsWith(`/${name}`)),
+	);
+	const sync = async () => {
+		// A notice the watcher server surely gets, after everything queued.
+		const control = at(`control-${++syncs}.imp`);
+		write(control, "c\n");
+		service.notifyOutOfBandFileChanges([{ filePath: control, type: 2 }]);
+		await waitFor(
+			() => told("watcher", root, control),
+			(types) => types.length > 0,
+		);
+	};
+	return { root, at, sync };
+}
+
+const DEP = [{ globPattern: "**/*.{dep,json}" }];
+
+beforeAll(async () => {
+	// Host-boundary stub: a project-configured server needs pi's trust (#4248).
+	setProjectTrustState("trusted");
+	fs.mkdirSync(traces);
+	const shim = (server: string, extra: string[]) => {
+		const file = path.join(workspace, `${server}-server.mjs`);
+		fs.writeFileSync(
+			file,
+			[
+				'import fs from "node:fs";',
+				...extra,
+				`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(path.join(traces, `${server}-`))} + process.cwd().split(${JSON.stringify(path.sep)}).at(-1);`,
+				`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
+				"",
+			].join("\n"),
+		);
+		return {
+			name: server,
+			extensions: server === "lang" ? [".dep"] : [".imp"],
+			command: process.execPath,
+			args: [file],
+			rootMarkers: ["package.json"],
+		};
+	};
+	write(
+		path.join(workspace, ".pi-lens", "lsp.json"),
+		JSON.stringify({
+			servers: {
+				lang: shim("lang", []),
+				watcher: shim("watcher", [
+					'process.env.FAKE_LSP_WATCH_WATCHERS = fs.readFileSync("watchers.json", "utf8");',
+				]),
+			},
+			disabledServers: ["typescript", "deno", "opengrep", "ast-grep"],
+		}),
+	);
+	const config = await import("../../../clients/lsp/config.js");
+	await config.initLSPConfig(workspace);
+	const lsp = await import("../../../clients/lsp/index.js");
+	service = lsp.getLSPService();
+});
+
+afterAll(async () => {
+	await cleanupTestEnvironmentsDrained(PREFIX, {
+		beforeDrain: async () => {
+			await service?.shutdown();
+		},
+	});
+	vi.unstubAllEnvs();
+	resetProjectTrust();
+});
+
+describe("a watched file of another type (#6706)", () => {
+	// First: a later project's `lang` client would read this `a.dep` closed and
+	// send it for its own sake.
+	it("tells the watcher of a module changed outside pi that its own server holds", async () => {
+		const p = await project("held", DEP);
+		write(p.at("a.dep"), "export const C = 1;\n");
+
+		// The check before an importer is answered (#4532 gap 13).
+		service.announceCreatedFiles([], [p.at("a.dep")]);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual(["2"]);
+	}, 30_000);
+
+	it("tells the watcher of a change by another program, by external notice and by deletion", async () => {
+		const p = await project("routes", DEP);
+		write(p.at("a.dep"), "export const B = 1;\n");
+
+		service.notifyOutOfBandFileChanges([{ filePath: p.at("a.dep"), type: 2 }]);
+		await service.notifyExternalFileChange(p.at("b.json"), 1);
+		service.sendDeletedFiles([p.at("c.dep")]);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual(["2"]);
+		expect(told("watcher", p.root, p.at("b.json"))).toEqual(["1"]);
+		expect(told("watcher", p.root, p.at("c.dep"))).toEqual(["3"]);
+	}, 30_000);
+
+	it("tells the watcher of pi's write before the next document it is sent", async () => {
+		const p = await project("write", DEP);
+		const mark = traceOf("watcher", p.root).length;
+		write(p.at("a.dep"), "export const B = 1;\n");
+
+		await service.touchFile(p.at("a.dep"), "export const B = 1;\n", {
+			diagnostics: "none",
+			source: "lsp_sync",
+			saved: true,
+		});
+		// The importer, unchanged: it is asked again, after the notice.
+		await service.touchFile(p.at("main.imp"), "main\n", {
+			diagnostics: "document",
+			source: "cascade",
+			silent: true,
+		});
+
+		const lines = traceOf("watcher", p.root).slice(mark);
+		const notice = lines.indexOf(
+			`watched ${pathToFileURL(p.at("a.dep")).href} 2`,
+		);
+		const reask = lines.findIndex((line) =>
+			/^recv textDocument\/did(Open|Change) .*main\.imp$/.test(line),
+		);
+		expect(notice).toBeGreaterThanOrEqual(0);
+		expect(reask).toBeGreaterThan(notice);
+		await p.sync();
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual(["2"]);
+	}, 30_000);
+
+	it("tells the watcher of a file pi creates, as Created, once", async () => {
+		const p = await project("created", DEP);
+		write(p.at("new.dep"), "export const N = 1;\n");
+
+		await service.touchFile(p.at("new.dep"), "export const N = 1;\n", {
+			diagnostics: "none",
+			source: "lsp_sync",
+			saved: true,
+		});
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("new.dep"))).toEqual(["1"]);
+	}, 30_000);
+
+	it("says nothing about a read", async () => {
+		const p = await project("read", DEP);
+
+		// Text nobody announced yet, so only the read itself can keep it quiet.
+		write(p.at("a.dep"), "export const R = 1;\n");
+		await service.touchFile(p.at("a.dep"), "export const R = 1;\n", {
+			diagnostics: "document",
+			source: "cascade",
+			silent: true,
+		});
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual([]);
+	}, 30_000);
+
+	it("lists a watched file for the closed-file walk", async () => {
+		const p = await project("walk", DEP);
+		const watcher = service
+			.closedFileWatchers()
+			.find((w) => w.root.endsWith("/walk") && w.serves(p.at("main.imp")));
+
+		expect(watcher?.wants(p.at("a.dep"))).toBe(true);
+		expect(watcher?.wants(p.at("a.other"))).toBe(false);
+	}, 30_000);
+
+	it("tells the watcher of a file that returned after a deletion", async () => {
+		const p = await project("returned", DEP);
+		fs.rmSync(p.at("a.dep"));
+		service.sendDeletedFiles([p.at("a.dep")]);
+		await p.sync();
+		write(p.at("a.dep"), "export const A = 1;\n");
+
+		await service.notifyExternalFileChange(p.at("a.dep"), 1);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual(["3", "1"]);
+	}, 30_000);
+
+	it("tells no client outside the watcher's root", async () => {
+		const p = await project("mine", DEP);
+		const other = await project("theirs", DEP);
+
+		await service.notifyExternalFileChange(p.at("a.dep"), 2);
+		await other.sync();
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual(["2"]);
+		expect(told("watcher", other.root, p.at("a.dep"))).toEqual([]);
+	}, 30_000);
+
+	it.each([
+		["globstar", "**"],
+		["any-path", "**/*"],
+		["any-dotted", "**/*.*"],
+		["star", "*"],
+		["unreadable", "[a-z]"],
+		["relative", { baseUri: "BASE", pattern: "**/*" }],
+	])(
+		"does not tell a catch-all watcher (%s) of another type",
+		async (name, pattern) => {
+			const root = path.join(workspace, `catch-${name}`);
+			const globPattern =
+				typeof pattern === "string"
+					? pattern
+					: { ...pattern, baseUri: pathToFileURL(root).href };
+			const p = await project(`catch-${name}`, [{ globPattern }]);
+
+			await service.notifyExternalFileChange(p.at("a.dep"), 2);
+			await p.sync();
+
+			expect(told("watcher", p.root, p.at("a.dep"))).toEqual([]);
+			expect(
+				service
+					.closedFileWatchers()
+					.filter((w) => w.root.endsWith(`/catch-${name}`))
+					.some((w) => w.wants(p.at("a.dep"))),
+			).toBe(false);
+		},
+		30_000,
+	);
+
+	it("honours the registration's kind", async () => {
+		const p = await project("kind", [{ globPattern: "**/*.dep", kind: 4 }]);
+
+		await service.notifyExternalFileChange(p.at("a.dep"), 2);
+		service.sendDeletedFiles([p.at("gone.dep")]);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual([]);
+		expect(told("watcher", p.root, p.at("gone.dep"))).toEqual(["3"]);
+	}, 30_000);
+
+	it("honours a RelativePattern's base", async () => {
+		const p = await project("based", [
+			{
+				globPattern: {
+					baseUri: pathToFileURL(path.join(workspace, "based", "lib")).href,
+					pattern: "**/*.dep",
+				},
+			},
+		]);
+
+		await service.notifyExternalFileChange(p.at("a.dep"), 2);
+		await service.notifyExternalFileChange(p.at("lib/in.dep"), 2);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual([]);
+		expect(told("watcher", p.root, p.at("lib/in.dep"))).toEqual(["2"]);
+	}, 30_000);
+
+	it("stops telling once the server unregisters", async () => {
+		const p = await project("unregister", DEP);
+		write(p.at("off.imp"), "UNREGISTER-WATCH\n");
+		await service.touchFile(p.at("off.imp"), "UNREGISTER-WATCH\n", {
+			diagnostics: "document",
+			source: "unregister-6706",
+		});
+		await waitFor(
+			() => service.closedFileWatchers(),
+			(all) => !all.some((w) => w.root.endsWith("/unregister")),
+		);
+
+		await service.notifyExternalFileChange(p.at("a.dep"), 2);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual([]);
+	}, 30_000);
+});
