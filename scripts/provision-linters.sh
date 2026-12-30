@@ -33,4 +33,13 @@ COMPOSER_HOME="$dir/composer" composer global require --no-interaction --no-prog
   phpstan/phpstan:2.2.8
 ln -sf "$dir/composer/vendor/bin/phpstan" "$dir/bin/phpstan"
 
+# vulture and govulncheck, for the whole-project rows: pi-lens does not install
+# vulture, and its own govulncheck install is `@latest`.
+echo 'vulture==2.16 --hash=sha256:6e0f1c312cef1c87856957e5c2ca9608834a7c794c2180477f30bf0e4cc58eee' >vulture.txt
+python3 -m pip install --no-deps --require-hashes --target "$dir/vulture" -r vulture.txt
+printf '#!/bin/sh\nPYTHONPATH=%s exec python3 -m vulture "$@"\n' "$dir/vulture" >"$dir/bin/vulture"
+chmod +x "$dir/bin/vulture"
+GOPATH="$work/go" GOFLAGS=-modcacherw GOBIN="$dir/bin" \
+  go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
 npm install --global --prefix "$dir" eslint@9 prisma@7 --no-audit --no-fund
