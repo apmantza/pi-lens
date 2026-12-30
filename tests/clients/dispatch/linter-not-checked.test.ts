@@ -612,8 +612,18 @@ describe.skipIf(process.platform === "win32")(
 					timeout: 10_000,
 				});
 				await vi.advanceTimersByTimeAsync(16_000);
-				const { output } = await pending;
+				const { output, warnings } = await pending;
 				expect(output).toContain("one background retry is pending");
+				// #6162: a "not checked" notice is no code-quality warning.
+				const notice = warnings.filter((d) =>
+					d.id.startsWith("withheld-compile:"),
+				);
+				expect(notice).toHaveLength(1);
+				const { recordFromCodeQualityDiagnostic } =
+					await import("../../../clients/code-quality-warnings.js");
+				expect(recordFromCodeQualityDiagnostic(notice[0]!, env.tmpDir)).toBe(
+					undefined,
+				);
 				expect(output).not.toContain("so it is paused");
 			} finally {
 				// The reserved retry runs the stub again; end it too.

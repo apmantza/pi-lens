@@ -125,6 +125,8 @@ export interface Diagnostic {
 	reportedSeverity?: "error";
 	/** Output semantic */
 	semantic: OutputSemantic;
+	/** #6162: a notice that a file was not fully checked, not a finding about it. */
+	coverageNotice?: true;
 	/** Which tool produced this */
 	tool: string;
 	/** A tool-specific code for this diagnostic */

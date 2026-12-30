@@ -1892,6 +1892,7 @@ export class ClientRegistry {
 					deviations: server.deviations,
 					resendRecheck: server.resendRecheck,
 					createdFileNotice: server.createdFileNotice,
+					timedOutPull: server.timedOutPull,
 					onDiagnosticsPublished: (serverId) => {
 						this.hooks.noteDiagnosticsPublished(serverId);
 					},
