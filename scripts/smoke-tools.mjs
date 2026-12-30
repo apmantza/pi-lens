@@ -160,6 +160,7 @@ import {
 } from "./lib/scratch-dir.mjs";
 import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
 import {
+	DECLARED_SKIPS,
 	declare,
 	judgeAutofix,
 	judgeEvent,
@@ -9496,7 +9497,9 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 				lang: linter,
 				runner: event,
 				diags: 0,
-				...declare(linter, event, judged),
+				...declare(linter, event, judged, {
+					skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
+				}),
 			});
 		const see = async (fixture, event, files, context) => {
 			expected.push({ lang: linter, runner: event });
@@ -9546,7 +9549,9 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			if (spec[event].files) {
 				await see(main, event, spec[event].files, {
 					proven,
+					rule: spec.rule,
 					didNotRun: spec[event].didNotRun,
+					sameRule: spec[event].sameRule,
 				});
 			}
 		}

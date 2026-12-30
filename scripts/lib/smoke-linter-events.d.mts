@@ -1,7 +1,7 @@
 export type Event = "planted" | "fixed" | "ignored" | "broken" | "autofix";
 export type EventSpec =
 	| { none: string }
-	| { files: Record<string, string>; didNotRun?: true };
+	| { files: Record<string, string>; didNotRun?: true; sameRule?: true };
 export interface LinterSpec {
 	row: string;
 	rule?: string;
@@ -32,7 +32,12 @@ export function readsClean(seen: Observation | undefined): boolean;
 export function judgeEvent(
 	event: Event | string,
 	seen: Observation | undefined,
-	context?: { rule?: string; proven?: boolean; didNotRun?: boolean },
+	context?: {
+		rule?: string;
+		proven?: boolean;
+		didNotRun?: boolean;
+		sameRule?: boolean;
+	},
 ): Judgement;
 export function judgeAutofix(run: {
 	attempted: boolean;

@@ -14,6 +14,8 @@
  * An event a tool cannot have is `{ none: "<reason>" }`. An event is otherwise
  * `{ files: { "<path in the row's directory>": "<content>" } }`, written over a
  * copy of the fixture; `ignored` and `broken` pair their config with a file.
+ * The file of a `broken` row must read clean under the tool's own defaults, or
+ * a dropped config looks like an answer.
  */
 
 /** Step 2 adds a linter by adding one entry here and one fixture row. */
@@ -70,6 +72,8 @@ export const LINTER_EVENTS = {
 					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Values.name }}\ndata:\n  key: value\n",
 				"Chart.yaml": "apiVersion: [\n",
 			},
+			// helm has one id for every finding, the broken chart's too.
+			sameRule: true,
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -133,10 +137,7 @@ export const LINTER_EVENTS = {
 			},
 		},
 		broken: {
-			files: {
-				"bad.sh": '#!/bin/bash\nfor f in ./*; do\n  echo "$f"\ndone\n',
-				".editorconfig": "root = true\n\n[*.sh\nindent_style =\n",
-			},
+			none: "a line of .editorconfig that does not parse is skipped without a word",
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -243,7 +244,7 @@ export const LINTER_EVENTS = {
 			files: {
 				"bad.go":
 					'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Printf("%d\\n", 1)\n}\n',
-				"go.mod": "modul broken\n",
+				"go.mod": "not a module file\n",
 			},
 			// go vet exits 1 with prose and no diagnostic line.
 			didNotRun: true,
@@ -441,8 +442,9 @@ export const LINTER_EVENTS = {
 };
 
 /**
- * A skipped row fails unless it is listed here, with why the job cannot install
- * the tool. Keyed by linter, for every event of it.
+ * A skipped row of a local run fails unless it is listed here, with why the
+ * image cannot hold the tool. Keyed by linter, for every event of it. GitHub's
+ * runner has every tool, so nothing is excused there.
  */
 export const DECLARED_SKIPS = {
 	psscriptanalyzer:
@@ -486,69 +488,79 @@ export function describeObservation(seen) {
 	return `${status}${why ? ` (${why})` : ""}${seen.inconclusive ? ", inconclusive" : ""}, ${diagnostics.length} findings${rules ? ` [${rules}]` : ""}`;
 }
 
-const ranToAnAnswer = (seen) =>
-	seen?.status === "succeeded" ||
-	(seen?.status === "failed" && seen.failureKind === "blocking_diagnostics");
-
-/** A skip with no fault is "nothing was invoked". */
-const didNotRun = (seen) =>
-	!seen || (seen.status === "skipped" && !seen.skipFault);
-
 const verdict = (kind, detail) => ({ kind, detail });
 
-/** The skips that say the tool itself refused the file or its config. */
-const REFUSALS = new Set([
-	"no-files-matched",
-	"probe-rejected",
-	"not-compiled",
-	"build-failed",
-	"rejected-invocation",
-]);
+/**
+ * What a runner may say that proves the tool read the file or refused it. Every
+ * other cause (absent, timed out, crashed, a new one) proves nothing.
+ */
+const ANSWERS = {
+	failed: new Set([
+		"blocking_diagnostics",
+		"parser_error",
+		"unconfirmed_output",
+	]),
+	skipped: new Set([
+		"no-files-matched",
+		"probe-rejected",
+		"build-failed",
+		"rejected-invocation",
+	]),
+};
 
 /**
- * Whether an ignored or broken event got an answer out of the tool. A missing
- * tool or a timeout does not read clean either, and proves nothing. A row whose
- * tool ends without a word on a broken config declares `didNotRun`.
+ * Whether one observation is an answer from the tool. A row whose tool ends
+ * without a word on a broken config declares `didNotRun`; a timeout then passes
+ * that row too, because both read `did-not-run`.
  */
-function answered(seen, didNotRun) {
+function answered(seen, mayNotRun) {
 	if (!seen) return false;
+	if (seen.status === "succeeded") return !seen.inconclusive;
 	const cause =
 		seen.status === "skipped"
 			? (seen.skipFault ?? seen.skipReason)
 			: seen.failureKind;
-	if (cause === "did-not-run") return didNotRun;
-	return seen.status !== "skipped" || REFUSALS.has(cause);
+	return (
+		(mayNotRun && cause === "did-not-run") ||
+		(ANSWERS[seen.status]?.has(cause) ?? false)
+	);
 }
 
 /**
- * Judge one observation. `kind` is `ok`, `wrong` (the runner answered and the
- * answer is not the right one) or `skip` (nothing was proven: the tool did not
- * run). Only `wrong` can be a known defect.
+ * Judge one observation. `kind` is `ok`, `wrong` (the tool answered and the
+ * answer is not the right one) or `skip` (nothing was proven). Only `wrong` can
+ * be a known defect.
  */
 export function judgeEvent(
 	event,
 	seen,
-	{ rule, proven = true, didNotRun: mayNotRun = false } = {},
+	{ rule, proven = true, didNotRun = false, sameRule = false } = {},
 ) {
 	const said = describeObservation(seen);
+	if (!answered(seen, didNotRun)) return verdict("skip", said);
+	const linted =
+		seen.status === "succeeded" || seen.failureKind === "blocking_diagnostics";
+	const foundPlanted =
+		linted &&
+		seen.diagnostics.some((d) => rule === undefined || d.rule === rule);
 	if (event === "planted") {
-		if (didNotRun(seen)) return verdict("skip", said);
-		return ranToAnAnswer(seen) &&
-			seen.diagnostics.some((d) => rule === undefined || d.rule === rule)
+		return foundPlanted
 			? verdict("ok", said)
 			: verdict("wrong", `expected ${rule ?? "a finding"}; got ${said}`);
 	}
-	if (event === "fixed") {
-		if (didNotRun(seen)) return verdict("skip", said);
+	if (event === "fixed")
 		return readsClean(seen) ? verdict("ok", said) : verdict("wrong", said);
-	}
-	// ignored, broken: not reading clean proves nothing if the tool never ran.
+	// ignored, broken: not reading clean proves nothing if the tool never could.
 	if (!proven)
 		return verdict(
 			"skip",
 			"the linter did not read its corrected file clean, so this proves nothing",
 		);
-	if (!answered(seen, mayNotRun)) return verdict("skip", said);
+	if (event === "broken" && !sameRule && rule !== undefined && foundPlanted)
+		return verdict(
+			"wrong",
+			`the tool dropped the broken config and used its defaults: ${said}`,
+		);
 	return readsClean(seen) ? verdict("wrong", said) : verdict("ok", said);
 }
 
@@ -589,7 +601,10 @@ export function declare(
 			? { state: "pass", detail: judged.detail }
 			: { state: "fail", detail: `FAIL ${judged.detail}` };
 	return judged.kind === "wrong"
-		? { state: "known-defect", detail: `known defect #${issue}` }
+		? {
+				state: "known-defect",
+				detail: `known defect #${issue}: ${judged.detail}`,
+			}
 		: {
 				state: "fail",
 				detail: `FAIL stale: known defect #${issue} now passes; remove the entry`,

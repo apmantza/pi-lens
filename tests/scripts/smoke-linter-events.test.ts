@@ -39,6 +39,17 @@ const stopped: Observation = {
 	skipFault: "did-not-run",
 	diagnostics: [],
 };
+const failedWith = (failureKind: string): Observation => ({
+	status: "failed",
+	failureKind,
+	diagnostics: [{}],
+});
+const skippedWith = (skipReason: string): Observation => ({
+	status: "skipped",
+	skipReason,
+	diagnostics: [],
+});
+const crashed = failedWith("exception");
 const cutShort: Observation = { ...found, failureKind: "did-not-run" };
 const excluded: Observation = {
 	status: "skipped",
@@ -131,14 +142,36 @@ describe("judging an event", () => {
 			"broken",
 			{ ...clean, inconclusive: true } as Observation,
 			undefined,
+			"skip",
+		],
+		["broken", crashed, undefined, "skip"],
+		["planted", crashed, "F401", "skip"],
+		["broken", failedWith("timeout"), undefined, "skip"],
+		["broken", skippedWith("not-compiled"), undefined, "skip"],
+		["broken", failedWith("parser_error"), "F401", "ok"],
+		[
+			"broken",
+			{ ...found, failureKind: "unconfirmed_output" } as Observation,
+			"F401",
 			"ok",
 		],
+		["broken", skippedWith("probe-rejected"), undefined, "ok"],
+		["broken", skippedWith("build-failed"), undefined, "ok"],
+		// The tool dropped the config and linted with its defaults.
+		["broken", found, "F401", "wrong"],
+		["ignored", found, "F401", "ok"],
 	])("%s on %o (rule %s) is %s", (event, seen, rule, kind) => {
 		expect(judgeEvent(event, seen, { rule }).kind).toBe(kind);
 	});
 
 	it("takes a silent end only where the row declares it", () => {
 		expect(judgeEvent("broken", stopped, { didNotRun: true }).kind).toBe("ok");
+	});
+
+	// helm reports a broken chart and a broken template under one id.
+	it("takes the planted rule on a broken config only where the row says so", () => {
+		const context = { rule: "F401", sameRule: true };
+		expect(judgeEvent("broken", found, context).kind).toBe("ok");
 	});
 
 	// Without a corrected file that reads clean, "not clean" says nothing
@@ -167,7 +200,7 @@ describe("declaring a row", () => {
 		expect(declare("a", "fixed", wrong, lists).state).toBe("fail");
 		expect(declare("a", "broken", wrong, lists)).toEqual({
 			state: "known-defect",
-			detail: "known defect #1",
+			detail: "known defect #1: reads clean",
 		});
 	});
 
