@@ -362,7 +362,6 @@ export function filterToTouchedFile(
 	return diagnostics;
 }
 
-/** The two headers cue 0.18.1 prints for a module file it names no position in. */
 /** cue 0.18.1's one module refusal that names no position. */
 const CUE_NO_VERSION = "no language version declared in module.cue;";
 
