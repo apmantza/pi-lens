@@ -25,6 +25,8 @@ export const GATE_BLOCK = "COMMIT BLOCKED (--lens-guard)";
 /** `findingMessage` / `lateFindingsMessage` custom types. */
 const TURN_END_TYPE = "pilens:finding";
 const SETTLE_TYPE = "late-auxiliary-findings";
+/** The tool a hint or info row asks through, after the last turn. */
+const ASK_TOOL = "lens_diagnostics";
 
 /** The budget of one attempt's child, over its two waits. */
 export const LATE_ATTEMPT_TIMEOUT_MS = 90_000;
@@ -86,7 +88,9 @@ function summarizesRule(text, code) {
  * default) is named once and holds the commit gate. A warning is named once, or
  * counted under its rule in the turn end's summary, or, where pi-lens cannot
  * tell the file is new, counted in the announced "cannot tell" line. A hint or
- * info owes nothing inline. `inline` is a named third state: the answer was in
+ * info owes nothing inline, but the agent must find it when it asks: the answer
+ * of `lens_diagnostics mode=all` (what the session already holds, no new server
+ * request) must hold it. `inline` is a named third state: the answer was in
  * the write's own result, so nothing about late delivery was observed.
  */
 export function judgeLateDelivery(
@@ -105,8 +109,13 @@ export function judgeLateDelivery(
 		return { state: "fail", detail: record.failure, faults: [record.failure] };
 	const has = (text) =>
 		oneLine(text).includes(oneLine(wanted)) && String(text).includes(file);
+	// The asked answer is not something the agent was told.
 	const carriers = record.messages.filter(
-		(m) => m.role !== "assistant" && m.tool !== "bash" && has(m.text),
+		(m) =>
+			m.role !== "assistant" &&
+			m.tool !== "bash" &&
+			m.tool !== ASK_TOOL &&
+			has(m.text),
 	);
 	const faults = [];
 	if (carriers.some((m) => m.tool === "write" || m.tool === "edit"))
@@ -135,6 +144,15 @@ export function judgeLateDelivery(
 		else if (newFile)
 			faults.push("counted as unknown, not named, although the file is new");
 	}
+	const answer = owesNothing
+		? record.messages.findLast((m) => m.tool === ASK_TOOL)?.text
+		: undefined;
+	if (owesNothing && !(answer !== undefined && has(answer)))
+		faults.push(
+			answer === undefined
+				? `${ASK_TOOL} gave no answer`
+				: `${ASK_TOOL} does not hold the finding: ${String(answer).split("\n")[0].slice(0, 160)}`,
+		);
 	if (carriers.length > 1)
 		faults.push(
 			`told ${carriers.length} times, in ${carriers.map((m) => m.customType ?? m.tool).join(" + ")}`,
@@ -195,7 +213,7 @@ function passDetail(surface, summarized, counted) {
 	if (summarized) return "counted under its rule in the turn-end summary";
 	return counted
 		? "counted in the cannot-tell-newness line"
-		: "nothing owed inline for a hint";
+		: `held in the ${ASK_TOOL} answer`;
 }
 
 /**
@@ -267,6 +285,7 @@ export async function driveLateDelivery({
 				dirtyText,
 				mode,
 				wanted,
+				severity,
 				flags,
 			});
 			const judged = judgeLateDelivery(record, {
@@ -327,7 +346,7 @@ const agentDirOf = (workspace) => `${workspace}-agent`;
 
 /**
  * The child's record from what it printed. A child that printed its record and
- * then failed or hung while it shut down is a failed attempt too.
+ * then failed or hung on its way out is a failed attempt too.
  */
 export function readChildResult(error, stdout, stderr) {
 	const line = String(stdout)
@@ -338,7 +357,7 @@ export function readChildResult(error, stdout, stderr) {
 		: { messages: [] };
 	if (line && !error) return record;
 	const why = error?.signal ?? error?.code ?? "exit 0";
-	const what = line ? "shutdown failed after the result" : "no result line";
+	const what = line ? "failed after the result" : "no result line";
 	return {
 		...record,
 		failure: `${what} (${why}) ${String(stderr).slice(-400)}`,
@@ -401,13 +420,21 @@ function signalAll(pids, signal) {
 	}
 }
 
+/** Run `work`, then resume every process it stopped, also when it throws. */
+export async function thawAfter(work) {
+	const frozen = [];
+	try {
+		return await work(frozen);
+	} finally {
+		signalAll(frozen, "SIGCONT");
+	}
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Whether turn end's own late-answer read kept a pair waiting. */
-async function turnEndWaited(repoRoot) {
+function turnEndWaited() {
 	const home = process.env.PI_LENS_HOME ?? path.join(os.homedir(), ".pi-lens");
-	const logger = path.join(repoRoot, "dist", "clients", "latency-logger.js");
-	await (await import(pathToFileURL(logger).href)).flushLatencyLog();
 	const rows = ["latency.log.1", "latency.log"].flatMap((name) => {
 		const log = path.join(home, name);
 		return fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
@@ -429,7 +456,16 @@ async function turnEndWaited(repoRoot) {
 
 async function childMain() {
 	const input = JSON.parse(fs.readFileSync(0, "utf8"));
-	const { repoRoot, workspace, file, dirtyText, mode, wanted, flags } = input;
+	const {
+		repoRoot,
+		workspace,
+		file,
+		dirtyText,
+		mode,
+		wanted,
+		severity,
+		flags,
+	} = input;
 	const { createRequire } = await import("node:module");
 	const require = createRequire(path.join(repoRoot, "package.json"));
 	const entryOf = (name) => {
@@ -513,13 +549,12 @@ async function childMain() {
 				m.text.includes(path.basename(file)),
 		);
 
-	let frozen = [];
 	// Before the parent's kill: a stopped server would outlive this process.
 	setTimeout(() => {
 		signalAll(descendants(process.pid), "SIGKILL");
 		process.exit(1);
 	}, LATE_ATTEMPT_TIMEOUT_MS - 5_000).unref();
-	try {
+	await thawAfter(async (frozen) => {
 		// The frozen attempt replaces the warmed text with the `edit` tool, so
 		// pi-lens knows which lines the agent introduced.
 		let warmed;
@@ -536,7 +571,7 @@ async function childMain() {
 			queue.push(call("write", { path: file, content: warmed }));
 			await session.prompt("warm");
 			await sleep(LATE_WAIT_MS);
-			frozen = descendants(process.pid);
+			frozen.push(...descendants(process.pid));
 			signalAll(frozen, "SIGSTOP");
 		}
 		queue.push(edit(), async () => {
@@ -551,21 +586,26 @@ async function childMain() {
 		queue.push(call("bash", { command: "git commit --dry-run -m wip" }));
 		await session.prompt("commit");
 		await session.prompt("again");
-	} finally {
-		signalAll(frozen, "SIGCONT");
-	}
+		if (severity === "hint" || severity === "info") {
+			queue.push(
+				call(ASK_TOOL, { mode: "all", paths: [file], severity: "hint" }),
+			);
+			await session.prompt("ask");
+		}
+	});
 	const seen = messages();
-	const record = {
-		messages: seen,
-		gate: seen.filter((m) => m.tool === "bash").at(-1)?.text ?? "",
-		turnEndWaited: await turnEndWaited(repoRoot),
-		errors,
-	};
-	process.stdout.write(`${RESULT_PREFIX}${JSON.stringify(record)}\n`);
+	// The extension's shutdown drains its log writers, so the log is whole after.
 	await session.extensionRunner.emit({
 		type: "session_shutdown",
 		reason: "quit",
 	});
+	const record = {
+		messages: seen,
+		gate: seen.filter((m) => m.tool === "bash").at(-1)?.text ?? "",
+		turnEndWaited: turnEndWaited(),
+		errors,
+	};
+	process.stdout.write(`${RESULT_PREFIX}${JSON.stringify(record)}\n`);
 	session.dispose();
 	signalAll(descendants(process.pid), "SIGKILL");
 	process.exit(0);

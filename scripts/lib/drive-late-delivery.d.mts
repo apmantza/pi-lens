@@ -51,6 +51,9 @@ export function readChildResult(
 	stdout: string,
 	stderr: string,
 ): LateRecord;
+export function thawAfter<T>(
+	work: (frozen: number[]) => Promise<T>,
+): Promise<T>;
 export function descendants(pid: number): number[];
 export function driveLateDelivery(options: {
 	repoRoot: string;

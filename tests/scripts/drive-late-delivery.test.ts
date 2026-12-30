@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type CodeQualityWarningsReport,
 	formatCodeQualityWarningsAdvisory,
@@ -21,6 +21,7 @@ import {
 	type LateMessage,
 	type LateRecord,
 	readChildResult,
+	thawAfter,
 } from "../../scripts/lib/drive-late-delivery.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -211,15 +212,100 @@ describe("judgeLateDelivery", () => {
 		).toContain("lost");
 	});
 
+	const asked = (text: string): LateMessage => ({
+		role: "toolResult",
+		tool: "lens_diagnostics",
+		text,
+	});
+	const judgeHint = (messages: LateMessage[]) =>
+		judgeLateDelivery(
+			{ messages },
+			{ wanted: WANTED, file: "bad.py", severity: "hint" },
+		);
+	const clean = { ...write, text: "✓ Shell clean · 9ms" };
+
 	// Recurrence (#6475, shell and typos): a hint is never sent inline by
 	// design, and the judge called every such row lost and falsely clean.
-	it("owes a hint nothing inline", () => {
-		expect(
-			judgeLateDelivery(
-				{ messages: [edit, { ...write, text: "✓ Shell clean · 9ms" }] },
-				{ wanted: WANTED, file: "bad.py", severity: "hint" },
-			).state,
-		).toBe("pass");
+	it("owes a hint nothing inline when the agent finds it by asking", () => {
+		const answer = asked(`bad.py\n  L2: ${WANTED}`);
+		expect(judgeHint([edit, clean, answer]).state).toBe("pass");
+		// The asked answer is not a second telling.
+		expect(judgeHint([edit, clean, finding, answer]).state).toBe("pass");
+	});
+
+	// Recurrence (#6475 r2): a hint row passed having seen nothing, so a dead
+	// or mute server read green.
+	it.each([
+		["no answer", [], "lens_diagnostics gave no answer"],
+		[
+			"an answer without it",
+			[asked("No hint issues. bad.py\nSession cache only.")],
+			"does not hold the finding: No hint issues. bad.py",
+		],
+		[
+			"an answer for another file",
+			[asked(`other.py ${WANTED}`)],
+			"does not hold the finding",
+		],
+	])("fails a hint with %s", (_name, answer, fault) => {
+		const verdict = judgeHint([edit, clean, ...answer]);
+		expect(verdict.state).toBe("fail");
+		expect(verdict.detail).toContain(fault);
+	});
+
+	// Recurrence (#6730 review): the model's own words, a command's output or
+	// another file's finding would count as pi-lens telling the agent.
+	it.each([
+		["the model's own words", { ...finding, role: "assistant" }],
+		["a command's output", { ...finding, role: "toolResult", tool: "bash" }],
+		["another file's finding", { ...finding, text: `ok.py:2 ${WANTED}` }],
+	])("does not count %s as telling", (_name, message) => {
+		expect(judge({ messages: [edit, write, message] }).faults.join()).toContain(
+			"lost",
+		);
+	});
+
+	// Recurrence (#6730 review): the natural attempt's inline state became the
+	// row's, so the late delivery the frozen one saw was never judged.
+	it.each([
+		["pass", [edit, write, finding], "pass"],
+		["fail", [edit, write], "fail"],
+	])(
+		"takes the frozen attempt's %s when the natural one is inline",
+		async (_name, frozen, state) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-test-"));
+			tmpDirs.push(dir);
+			const result = await driveLateDelivery({
+				repoRoot: ROOT,
+				dirtyText: "x",
+				cleanText: "y",
+				wanted: WANTED,
+				freeze: true,
+				run: async (input) => ({
+					messages:
+						(input as { mode: string }).mode === "natural"
+							? [edit, { ...write, text: `bad.py ${WANTED}` }]
+							: frozen,
+					gate: GATE_BLOCK,
+				}),
+				prepare: () => ({ workspace: dir, file: path.join(dir, "bad.py") }),
+			});
+			expect(result.state).toBe(state);
+			expect(result.attempts.map((a) => a.mode)).toEqual(["natural", "frozen"]);
+		},
+	);
+
+	// Recurrence (#6730 review): a prompt that threw left servers stopped.
+	it("resumes the stopped processes when the work throws", async () => {
+		const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+		await expect(
+			thawAfter(async (frozen) => {
+				frozen.push(4242);
+				throw new Error("prompt failed");
+			}),
+		).rejects.toThrow("prompt failed");
+		expect(kill.mock.calls).toEqual([[4242, "SIGCONT"]]);
+		kill.mockRestore();
 	});
 
 	// Recurrence (#6475): the natural attempt wrote the dirty bytes first, so
@@ -235,14 +321,19 @@ describe("judgeLateDelivery", () => {
 			dirtyText: "x",
 			wanted: WANTED,
 			flags: ["lens-fallow"],
+			severity: "hint",
 			freeze: false,
 			run: async (input) => {
-				seen.push([fs.existsSync(file), (input as { flags: string[] }).flags]);
+				const { flags, severity } = input as {
+					flags: string[];
+					severity: string;
+				};
+				seen.push([fs.existsSync(file), flags, severity]);
 				return { messages: [edit, write, finding], gate: GATE_BLOCK };
 			},
 			prepare: () => ({ workspace: dir, file }),
 		});
-		expect(seen).toEqual([[false, ["lens-fallow"]]]);
+		expect(seen).toEqual([[false, ["lens-fallow"], "hint"]]);
 	});
 
 	// Recurrence (#6475): zizmor's error was expected to hold the commit gate
@@ -299,8 +390,8 @@ describe("judgeLateDelivery", () => {
 		);
 	});
 
-	// Recurrence: the record is printed before the session shuts down, so a
-	// shutdown that threw or hung still read as a pass.
+	// Recurrence: the record was printed and the child then threw or hung, and
+	// the row still read as a pass.
 	it("fails a child that did not end well after its record", () => {
 		const record = { messages: [edit, write, finding], gate: GATE_BLOCK };
 		const out = `noise\nLATE_DELIVERY_RESULT ${JSON.stringify(record)}\n`;
@@ -308,7 +399,7 @@ describe("judgeLateDelivery", () => {
 		for (const error of [{ code: 1 }, { signal: "SIGTERM" }]) {
 			const judged = judge(readChildResult(error, out, "boom"));
 			expect(judged.state).toBe("fail");
-			expect(judged.detail).toContain("shutdown failed after the result");
+			expect(judged.detail).toContain("failed after the result");
 			expect(judged.detail).toContain("boom");
 		}
 		expect(readChildResult({ code: 1 }, "", "boom").failure).toBe(

@@ -1072,6 +1072,9 @@ jobs:
       # #6475 (#6171 R4): what the agent finally reads when a diagnosis arrives
       # late, per server, in a real pi session. Its own step and time budget;
       # same scratch home as the budgets layer.
+      # --min-pass counts `pass` rows only (`inline` is none). A local run had 54
+      # of 58; this runner handshakes 46 servers (the floor above), and the floor
+      # sits below that by rust (inline) and the runner's toolchain wobble.
       - name: LSP late delivery (what the agent reads)
         id: lsp_late_delivery
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
@@ -1090,7 +1093,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
-          node scripts/smoke-tools.mjs --lsp-late-delivery --install --verbose --min-pass=20 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-late-delivery.log"
+          node scripts/smoke-tools.mjs --lsp-late-delivery --install --verbose --min-pass=38 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-late-delivery.log"
 
       # #6247: the LSP conformance matrix, one row per spec rule
       # (clients/lsp/spec-contract.ts) per server the steps above installed.
