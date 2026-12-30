@@ -152,5 +152,21 @@ describe.each(CASES)(
 			await expect(invoke(...testCase.args)).resolves.toEqual(testCase.empty);
 			expect(dispatch).toHaveBeenCalledWith(...testCase.args);
 		});
+
+		// Recurrence: an absent client read as "no code actions" (#5554 r2 F6).
+		it("answers its own no-client value when no server runs", async () => {
+			const service = new LSPService();
+			service.getClientForFile = vi.fn().mockResolvedValue(undefined);
+			const invoke = (
+				service as unknown as Record<
+					string,
+					(...args: unknown[]) => Promise<unknown>
+				>
+			)[testCase.operation].bind(service);
+
+			await expect(invoke(...testCase.args)).resolves.toEqual(
+				testCase.operation === "codeAction" ? undefined : testCase.empty,
+			);
+		});
 	},
 );

@@ -142,7 +142,7 @@ const FROZEN_BASELINE_PATH = "tests/support/flake-shape-baseline-frozen.json";
 
 /** sha256 of the mint's canonical JSON (formatting and line endings do not count). */
 const FROZEN_BASELINE_DIGEST =
-	"406a80c14aa52bfc18be6170e013e4bee876c9058e40f059cd1073e55cee5ce5";
+	"8800ceb5f206e138dab620c2c310e97b50ac2aecc3fcefa7148e6cd16def3807";
 
 const FROZEN_BASELINE_SOURCE = fs.readFileSync(
 	path.join(repoRoot, FROZEN_BASELINE_PATH),
@@ -635,6 +635,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"the lsp_aux_wait_outcome row is outside the getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the file sink, so a passed-through logLatency wrapper (vi.doMock, undone after the case) is the only reader of the auxiliary outcome label (#5911 r2)",
+		},
+	// 2026-12-30 (#6165): one silence gate for three scopes; the client factory
+	// is the only replaced module.
+	"in-process-mock:clients/lsp/silence-gate-scopes.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"a language server is a spawned process; the cells where the scopes differ need a primary that stays silent, answers late, loses a send or throws on a capability read, which a real server cannot be made to do on demand. The service, its gate and the server list seam are real (#6165)",
 		},
 	// 2026-10-23 (#4785 F4): the touch's verdict over the real wait, publish
 	// handler and clear; only the client factory, which spawns the server, is
@@ -2643,6 +2651,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the #707 sync-confirm race and the R8 aux-grace race are driven by what the client's wait resolves and when its sync commands answer, which the cases script while the push phase runs the real clientWaitForDiagnostics over a real state",
 		},
+	// 2026-12-30 (#6165): see the in-process-mock entry for this file.
+	"service-double:clients/lsp/silence-gate-scopes.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the gate reads the client's stored answer, capabilities and send result, which the cases set to drive each scope's cell (#6165)",
+	},
 	// 2026-10-23 (#4785 F4): see the in-process-mock entry for this file.
 	"service-double:clients/lsp/silent-clean-auxiliary.test.ts::LSPClientInfo": {
 		detector: "service-double",

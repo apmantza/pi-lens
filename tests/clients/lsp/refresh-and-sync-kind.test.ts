@@ -1051,7 +1051,7 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 		const state = createMockState({ syncKind: 2 });
 		await handleNotifyChange(state, TEST_FILE, "const x = 1;");
 		// Fail-closed direction: a caller that cannot state the fingerprint of
-		// these bytes (a cascade read, a client double, `updateFile`) gets the
+		// these bytes (a cascade read, a client double) gets the
 		// real #1095 digest, never a value borrowed from another send.
 		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
 			hashDiagnosticContent("const x = 1;"),

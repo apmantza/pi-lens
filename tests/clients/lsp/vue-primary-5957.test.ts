@@ -158,7 +158,7 @@ describe("Vue primary admission (#5957)", () => {
 		expect(wire()).not.toContain(
 			`recv textDocument/didOpen ${pathToFileURL(file).href}`,
 		);
-		expect(await service.hasWarmLSP(ts)).toBe(true);
+		expect(await service.getWarmClientForFile(ts)).toBeDefined();
 	});
 	it("T4 plugin-less classic declines Vue on repeated touches", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
@@ -522,7 +522,7 @@ describe("Vue primary admission (#5957)", () => {
 		expect(init.plugins).toEqual([
 			{ name: "@vue/typescript-plugin", location: "/mine" },
 		]);
-		expect(await service.hasWarmLSP(file)).toBe(true);
+		expect(await service.getWarmClientForFile(file)).toBeDefined();
 	});
 	// A malformed user entry (JSON `null`) must reach the wrapper as written,
 	// not throw inside the merge and fail the whole TypeScript launch.
@@ -559,8 +559,8 @@ describe("Vue primary admission (#5957)", () => {
 		const ts = path.join(env.tmpDir, "main.ts");
 		fs.writeFileSync(ts, "const n = 1;");
 		await service.touchFile(ts, "const n = 1;", options);
-		expect(await service.hasWarmLSP(ts)).toBe(true);
-		expect(await service.hasWarmLSP(file)).toBe(false);
+		expect(await service.getWarmClientForFile(ts)).toBeDefined();
+		expect(await service.getWarmClientForFile(file)).toBeUndefined();
 	});
 	it.each(["native-ts7", "classic"] as const)(
 		"F1 known-slow Vue fallback never opens Vue on warm %s without plugin",

@@ -1829,8 +1829,6 @@
    "`${stateHash}#unauthored`",
    "`tool_result: skipping duplicate concurrent state for ${filePath}`",
    "`tool_result: skipping already-analyzed file state this turn for ${filePath}`",
-   "`tool_result: debounce fired after ${ existing.coalescedCount } coalesced calls for ${filePath}`",
-   "`tool_result: coalesced into pending debounce for ${filePath} (count=${existing.coalescedCount})`",
    "\"r\"",
    "`unreadable:${code}`",
    "\"agent-write\"",
@@ -1944,7 +1942,6 @@
     "literal": "\"clean\"",
     "count": 1
    },
-   "\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\"",
    "\"capture\"",
    "\"handled\"",
    "\"stamp\"",
