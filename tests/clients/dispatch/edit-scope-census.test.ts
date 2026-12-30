@@ -8,7 +8,7 @@
  * never touched. Nothing tied a new blocking lane to a decision about edit
  * scope. Here a lane with no classification fails, naming the lane, and a
  * span-gated lane whose runner source no longer calls
- * `spanOverlapsModifiedRanges` fails too.
+ * `spanOverlapsModifiedRanges` (or `isOutsideEditScope`) fails too.
  *
  * Scope (the maintainer's 2026-10-15 decision, mirrored on #4480): only the
  * ast-grep lanes and tree-sitter are span-gated. Language-server diagnostics,
@@ -69,7 +69,8 @@ const RUNNERS_DIR = path.resolve(
 	"../../../clients/dispatch/runners",
 );
 
-const PREDICATE = /^spanOverlapsModifiedRanges$/;
+/** `isOutsideEditScope` is the `ast-grep` rule over the span test (#3897). */
+const PREDICATE = /^(?:spanOverlapsModifiedRanges|isOutsideEditScope)$/;
 
 type Classification =
 	| { scope: "span-gated" }
@@ -197,8 +198,10 @@ function callsPredicate(sourcePath: string): boolean {
 function referencesEditScope(sourcePath: string): boolean {
 	const source = readFileSync(sourcePath, "utf8");
 	return (
-		codeMatches(source, /\b(?:spanOverlapsModifiedRanges|modifiedRanges)\b/)
-			.length > 0
+		codeMatches(
+			source,
+			/\b(?:spanOverlapsModifiedRanges|isOutsideEditScope|modifiedRanges)\b/,
+		).length > 0
 	);
 }
 

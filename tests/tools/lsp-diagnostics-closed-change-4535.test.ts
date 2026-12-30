@@ -669,21 +669,25 @@ describe("a dependency folder outside the project (#6637)", () => {
 });
 
 describe("what each server is told (#4535)", () => {
-	// Recurrence: pyright registers `**`; a pattern alone would send it every
-	// file of the tree, and a type alone every file it did not ask about.
-	it("names only files of a type it handles, under a pattern it registered", async () => {
+	// Recurrence: pyright registers `**`; a catch-all alone would send it every
+	// file of the tree, and a type alone every file it did not ask about. #6706:
+	// a pattern that names a type is a request for it, handled or not.
+	it("names only files a pattern it registered covers", async () => {
 		const at = unresolved("types");
 		await diagnose({ path: at("main.zed") }, at(""));
 		await diagnose({ path: at("main.zed") }, at(""));
 
 		const mark = traceLines(at("")).length;
 		write(at("notes.md"), "watched, not handled\n");
+		write(at("notes.txt"), "neither watched nor handled\n");
 		write(at("other.zed"), "handled, not watched\n");
 		write(at("dep.ts"), NEW);
 		await diagnose({ path: at("main.zed") }, at(""));
 
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["2"]);
-		expect(eventsFor(at("notes.md"), mark)).toEqual([]);
+		// A file no look had seen is told as Changed, then Created (#4320).
+		expect(eventsFor(at("notes.md"), mark)).toEqual(["2", "1"]);
+		expect(eventsFor(at("notes.txt"), mark)).toEqual([]);
 		expect(eventsFor(at("other.zed"), mark)).toEqual([]);
 	}, 30_000);
 
@@ -995,13 +999,17 @@ describe("the bounds of the look (#4535)", () => {
 		await single();
 		const before = await single();
 		expect(before).toContain(CLEAN);
-		expect(before).toContain("Auxiliary findings (1)");
+		// #6680: the default auxiliary presentation is the summary, so the
+		// auxiliary finding renders as a grouped rule row, not inline.
+		expect(before).toContain("Auxiliary summary (1 remaining");
+		expect(before).toContain("typos:FAKE1001");
 		for (let i = 0; i < 4100; i++) fs.mkdirSync(at(`d${i}`));
 
 		const after = await single();
 		expect(after).not.toContain(CLEAN);
 		expect(after).toContain("too large to check");
-		expect(after).toContain("Auxiliary findings (1)");
+		expect(after).toContain("Auxiliary summary (1 remaining");
+		expect(after).toContain("typos:FAKE1001");
 		expect(await batch()).toContain("too large to check");
 	}, 60_000);
 

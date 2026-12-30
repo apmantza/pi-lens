@@ -531,6 +531,14 @@ function raisersAnswered(
 	);
 }
 
+/** The one finding a record holds, whichever tool's copy it is. */
+export function recordedFindingKey(d: Diagnostic): string {
+	return (
+		findingClassKey(d) ??
+		JSON.stringify([foldedFindingIdentity(d), d.line, d.column])
+	);
+}
+
 /**
  * #5999: the in-session blocker store. One record per file, and the one place
  * that births, retires and answers for it: every verb that changes a record
@@ -776,11 +784,12 @@ export class BlockerLedger {
 		// the same line has another one.
 		// #5416: a class member (`findingClassKey`) is the one finding whichever
 		// tool's copy the record holds, as the dispatcher's dedupe reads it.
-		const identity = (d: Diagnostic) =>
-			findingClassKey(d) ??
-			JSON.stringify([foldedFindingIdentity(d), d.line, d.column]);
-		const known = new Set((existing?.diagnostics ?? []).map(identity));
-		const added = blocking.flatMap((d) => (known.has(identity(d)) ? [] : [d]));
+		const known = new Set(
+			(existing?.diagnostics ?? []).map(recordedFindingKey),
+		);
+		const added = blocking.flatMap((d) =>
+			known.has(recordedFindingKey(d)) ? [] : [d],
+		);
 		if (added.length === 0) return 0;
 		const diagnostics = [...(existing?.diagnostics ?? []), ...added];
 		this._pendingInlineBlockers.set(key, {

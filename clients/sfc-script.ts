@@ -1,11 +1,11 @@
 /**
- * #6706: the script of a single-file component (`.vue`) as JS/TS.
+ * #6706: the script of a single-file component (`.vue`, `.svelte`) as JS/TS.
  *
  * The one reader: every `<script>` body stays where it is and every other
  * character becomes a space, so lines and columns match the file on disk and
  * the JS/TS fact extractors read it like a `.ts` file. Two script blocks land
  * in one module. The tree-sitter HTML grammar finds the blocks; it skips a
- * script written inside a comment, and reads `.svelte` the same way.
+ * script written inside a comment.
  */
 import * as path from "node:path";
 import {
@@ -23,15 +23,10 @@ export interface SfcScript {
 	parsePath: string;
 }
 
-/**
- * Whether the graph reads this file's scripts. `.svelte` stays out although the
- * reader handles it: svelte-language-server learns of a changed `.ts` file only
- * from `workspace/didChangeWatchedFiles`, which pi-lens sends to the servers of
- * the changed file's own extension, so an importer edge would make the cascade
- * read a broken importer as clean.
- */
+/** Whether the graph reads this file's scripts. */
 export function isSfcFile(filePath: string): boolean {
-	return path.extname(filePath).toLowerCase() === ".vue";
+	const extension = path.extname(filePath).toLowerCase();
+	return extension === ".vue" || extension === ".svelte";
 }
 
 /** The `lang` attribute of a script start tag, unquoted. */

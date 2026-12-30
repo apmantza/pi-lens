@@ -7,17 +7,17 @@
     "producer": "own",
     "why": "batch summary: per-file outcomes from classifyBatchFileOutcome (tools/lsp-diagnostics.ts)"
    },
-   "`lens_diagnostics delta — no new findings${uncheckedDelta > 0 ? ` · ${uncheckedDelta} unchecked` : \"\"}${coldSuffix}${failedSuffix}`": {
+   "`lens_diagnostics delta — no new findings${auxSessionSuffix(details)}${uncheckedDelta > 0 ? ` · ${uncheckedDelta} unchecked` : \"\"}${coldSuffix}${failedSuffix}`": {
     "count": 1,
     "producer": "own",
     "why": "delta header: no new finding this turn; the body names carried findings"
    },
-   "`lens_diagnostics ${mode} — ${cacheVerdict ?? (proven ? \"clean\" : \"unconfirmed\")}${advisorySuffix}${uncheckedSuffix} (${proven ? (details?.provenFiles ?? files) : files} files)${coldSuffix}${failedSuffix}`": {
+   "`lens_diagnostics ${mode} — ${cacheVerdict ?? (proven ? \"clean\" : \"unconfirmed\")}${advisorySuffix}${auxSessionSuffix(details)}${uncheckedSuffix} (${proven ? (details?.provenFiles ?? files) : files} files)${coldSuffix}${failedSuffix}`": {
     "count": 1,
     "producer": "cleanVerdict",
     "guard": "proven",
     "field": "clean",
-    "why": "mode header: details.clean, set only by cleanVerdict"
+    "why": "mode header: details.clean, set only by cleanVerdict; the word clean is withheld while auxiliaryOmittedCount or ruleFilteredOutCount is positive"
    },
    "`No new ${severity === \"all\" ? \"\" : severity + \" \"}findings in the current turn delta.`": {
     "count": 1,
@@ -32,6 +32,7 @@
    }
   },
   "finding": [
+   "`\\n\\n${withheldText}`",
    "`inline_blocker: retired or narrowed to its uncovered source rows for ${info.filePath}`",
    "'Query pi-lens diagnostics from the session cache or an active LSP probe, at paths or workspace scope. Empty cache is not proof of clean; probe changed paths when findings are absent or stale. Example: `{source: \"lsp\", scope: \"paths\", paths: [\"src/app.ts\"]}`.'",
    "\"lens_diagnostics source=session reads the session cache and an empty cache is not proof of a clean file; use source=lsp scope=paths for changed files when cached findings are absent or stale\"",
@@ -43,14 +44,14 @@
    "`lens_diagnostics ${mode} — ${text.split(\"\\n\")[0] ?? \"error\"}`",
    "` (${details.coldRunners.length} cold: ${details.coldRunners.join(\", \")})`",
    "` (${details.failedAnalyzers.length} failed: ${details.failedAnalyzers.map((item) => item.id).join(\", \")})`",
-   "`lens_diagnostics delta — ${aw} actionable · ${cq} quality · ${pd} project${coldSuffix}${failedSuffix}`",
+   "`lens_diagnostics delta — ${aw} actionable · ${cq} quality · ${pd} project${auxSessionSuffix(details)}${coldSuffix}${failedSuffix}`",
    "\"no matching cached findings\"",
    "` · ${unchecked} unchecked`",
    "`lens_diagnostics ${mode} — unchecked${advisorySuffix} (${files} files)${coldSuffix}${failedSuffix}`",
    "`${b} blocking`",
    "`${e} errors`",
    "`${w} warnings`",
-   "`lens_diagnostics ${mode} — ${parts.join(\" · \")}${cacheVerdict === \"inconclusive\" || cacheVerdict === \"unverified\" ? ` · ${cacheVerdict}` : \"\"}${uncheckedSuffix} (${files} files)${coldSuffix}${failedSuffix}`",
+   "`lens_diagnostics ${mode} — ${parts.join(\" · \")}${cacheVerdict === \"inconclusive\" || cacheVerdict === \"unverified\" ? ` · ${cacheVerdict}` : \"\"}${auxSessionSuffix(details)}${uncheckedSuffix} (${files} files)${coldSuffix}${failedSuffix}`",
    "\"Evidence source: session cache (empty cache is not proof of a \"",
    "\"delta = current turn; all = cache-only; full = active LSP scan of paths. Empty cache is not proof of clean.\"",
    "\"Filter by severity threshold (default: all): error shows errors; warning includes errors and warnings; information includes errors, warnings, and information; hint and all show every known tier.\"",
@@ -63,12 +64,11 @@
    "\" (re-verify incomplete)\"",
    "` ${carriedIssues} finding${carriedIssues === 1 ? \"\" : \"s\"} across ${carried.length} file${carried.length === 1 ? \"\" : \"s\"} carried over from earlier this session — use mode=all to see them.`",
    "`\\n${uncheckedDeltaLine}`",
-   "`\\nSummary (turn delta): ${aw} actionable warning${aw === 1 ? \"\" : \"s\"} · ${cq} quality issue${cq === 1 ? \"\" : \"s\"} · ${projectDeltaCount} project diagnostic${projectDeltaCount === 1 ? \"\" : \"s\"}`",
+   "`Summary (turn delta): ${aw} actionable warning${aw === 1 ? \"\" : \"s\"} · ${cq} quality issue${cq === 1 ? \"\" : \"s\"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? \"\" : \"s\"}`",
    "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \"",
    "` (+${scope.missing.length - shown.length} more)`",
    "`\\n\\n⚠ Skipped ${scope.missing.length} path(s) not found on disk: ${shown.join(\", \")}${more}`",
    "\"error\"",
-   "\"warning\"",
    "\"check was inconclusive (notify-write or diagnostics wait timed out)\"",
    "\"check errored\"",
    "`no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.unstarted})`",
@@ -86,7 +86,6 @@
    "\"projectDelta rows fell back to the fold time because generatedAt could not be parsed\"",
    "\"confirmed diagnostic result could not replace retained widget state\"",
    "\"confirmed diagnostic result failed during widget reconciliation\"",
-   "`${formatted.content[0].text}\\n\\n${withheldText}`",
    "`\\n\\n⚠ LSP sweep: ${confirmedLspResults.length} file(s) confirmed via LSP, `",
    "`${unconfirmedLspResults.length} unconfirmed (${formatUnconfirmedReasonClause( unconfirmedByReason, )})${serverBreakdownClause} — NOT the same as 0 diagnostics for: ${unconfirmedLspResults .slice(0, 20) .map((result) => result.filePath) .join( \", \", )}${unconfirmedLspResults.length > 20 ? \", …\" : \"\"}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).${noDiagnosticsAnsweredNote}`",
    "`\\n\\n⚠ Auxiliary coverage incomplete: ${uncoveredScannerIds.join(\", \")} did not answer for ${partiallyCoveredLspResults.length} file(s). Findings from answering servers are included; this is not a clean verdict for the named scanner lane(s).`",
@@ -132,9 +131,20 @@
    "`⚠ ${unchecked.length} file${unchecked.length === 1 ? \"\" : \"s\"} not checked, so no findings is not a clean result: ${named.join(\"; \")}${more > 0 ? `; +${more} more` : \"\"}.${notes.join(\"\")}`",
    "`${recordsHeld.line}\\n`",
    "`\\n${recordsHeld.line}`",
-   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`"
+   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`",
+   "\"default auxiliary params must parse\"",
+   "` · ${omitted} auxiliary omitted${filtered > 0 ? ` · ${filtered} rule-filtered` : \"\"}`",
+   "` · ${details.auxiliaryOmittedCount ?? 0} auxiliary omitted${(details.ruleFilteredOutCount ?? 0) > 0 ? ` · ${details.ruleFilteredOutCount} rule-filtered` : \"\"}`",
+   "\"Presentation of auxiliary findings (default summary): summary groups non-blocking auxiliary rows by rule, full renders them inline, none omits them with a counted disclosure. An explicit value always wins over includeRules auto-promotion.\"",
+   "\"Keep only findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); applies to primary and auxiliary rows. Non-empty without an explicit auxiliary mode renders auxiliaries inline.\"",
+   "\"Omit findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); wins over includeRules.\"",
+   "\"Page offset into the auxiliary rule-type summary (integer >= 0, default 0); pair with the nextRuleOffset value the rendered text reports when the summary is char-capped.\"",
+   "`${auxBlockLines.join(\"\\n\")}\\n`",
+   "`${auxDisclosureLines.join(\"\\n\")}\\n`",
+   "`Current turn delta: ${deltaPopulation} finding${deltaPopulation === 1 ? \"\" : \"s\"} summarized or filtered out \\u2014 see below.`"
   ],
   "neutral": [
+   "\"listing\"",
    "\"refreshRunners not requested this call (quick mode) — pass \"",
    "`refreshRunners=cheap/all/cached to ${resolveLensToolName(\"lens_diagnostics\", host) ?? \"diagnostics\"} mode=full to run it`",
    "\"utf-8\"",
@@ -149,7 +159,7 @@
    "` across ${files} files`",
    "`lens_diagnostics${scope} — too large: ${tooLargeLines.join(\"; \")}`",
    "`lens_diagnostics${scope} — ${count} ${noun} · ${notConfirmed} checks not confirmed`",
-   "`lens_diagnostics${scope} — ${count} ${noun}`",
+   "`lens_diagnostics${scope} — ${count} ${noun}${auxSuffix}`",
    "\"delta\"",
    "`, ${adv} hint${adv === 1 ? \"\" : \"s\"}`",
    "\"session\"",
@@ -274,7 +284,8 @@
    "`${result.filePath} (${result.diagnostics?.length})`",
    "` and ${noDiagnosticsDropped.length - 5} more file(s)`",
    "`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName(\"lens_diagnostics\", options.host ?? \"pi\") ?? \"diagnostics\"} source=lsp with the file as path`",
-   "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`"
+   "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`",
+   "\"summary\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -329,8 +340,6 @@
   "finding": [
    "`a deleted module is still declared${detail ? ` (${detail})` : \"\"}, and the compiler leaves out the errors that follow from it; remove its \\`mod\\` line or restore the file`",
    "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
-   "\"error\"",
-   "\"warning\"",
    "`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
    "\" Showing stale last-known diagnostics below.\"",
    "`LSP unavailable for ${toDisplayPath(filePath)}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`",
@@ -386,12 +395,19 @@
    "\"LSP unavailable for one or more files:\"",
    "`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`",
    "\"no language server answer for this file's current content arrived\"",
-   "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `"
+   "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
+   "\"default auxiliary params must parse\"",
+   "\"lens_diagnostics\"",
+   "`Auxiliary findings (${promotedDiags.length}):`",
+   "`Total diagnostics: ${filteredTotal} matching (${ruleFilteredOutCount} filtered out by rule filters)`",
+   "`Auxiliary findings (${promotedKept.length}):`"
   ],
   "neutral": [
+   "\"promoted\"",
+   "\"summary\"",
+   "\"rest\"",
+   "\"fileErrors\"",
    "` ${refused}.`",
-   "\"information\"",
-   "\"hint\"",
    "\"all\"",
    "`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${toDisplayPath(group.declared.file)}`",
    "`${declared.file}\\0${declared.source}\\0${declared.major}.${declared.minor}`",
@@ -493,7 +509,8 @@
    "`${files.length} file${files.length === 1 ? \"\" : \"s\"} where no server checks this file: ${shown.join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}.`",
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
    "`no server checks this file (the server reports no diagnostics)${ answered.length > 0 ? `; ${answered.join(\", \")} answered` : \"\" }`",
-   "`Auxiliary answered: ${answeredServerIds.join(\", \")}.`"
+   "`Auxiliary answered: ${answeredServerIds.join(\", \")}.`",
+   "\"pi\""
   ]
  },
  "index.ts": {
@@ -1456,6 +1473,7 @@
    "\"phase\"",
    "\"turn_end\"",
    "\"late-primary-absorb\"",
+   "\"stored-late-answer-peek\"",
    "\"\"",
    "\"pi\"",
    "`turn_end: retaining newer turn state (dispatch=${turnIndexAtDispatch}, current=${runtime.turnIndex})`",
@@ -1542,6 +1560,7 @@
    "\"(unknown)\"",
    "` First location: ${firstPath}\\n`",
    "\"turn_end: skipping knip (startup scan still in flight)\"",
+   "\"turn_end: skipping knip (stored late answers only)\"",
    "`${toRunnerDisplayPath(cwd, scanRoot)} not scanned: an earlier knip scan spent the turn_end budget`",
    "`turn_end: knip for ${scanRoot} outlived the turn_end budget`",
    "\"deferred\"",

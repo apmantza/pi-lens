@@ -154,6 +154,7 @@ export function recordFromCodeQualityDiagnostic(
 	if (diagnostic.semantic !== "warning" && diagnostic.semantic !== "none")
 		return undefined;
 	if (diagnostic.severity === "error") return undefined;
+	if (diagnostic.coverageNotice) return undefined;
 	if (
 		diagnostic.fixable ||
 		diagnostic.fixSuggestion ||

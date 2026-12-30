@@ -5,6 +5,7 @@ export type Layer =
 	| "lsp-cascade"
 	| "lsp-budgets";
 export const LAYERS: readonly Layer[];
+export const LINTER_LAYER: "linters";
 export const EXIT: Readonly<
 	Record<"ok" | "red" | "notRun" | "usage" | "timeout" | "interrupted", number>
 >;
@@ -12,7 +13,9 @@ export class UsageError extends Error {}
 export interface Options {
 	command: "run" | "stop" | "clean" | "help";
 	names: string[];
-	layers: Layer[];
+	layers: Array<Layer | "linters">;
+	/** Linters to run alone ([] is all), or null. */
+	linters: string[] | null;
 	repeat: number;
 	slow: number;
 	cpus: number;

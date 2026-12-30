@@ -159,6 +159,29 @@
 						"all"
 					]
 				},
+				"auxiliary": {
+					"type": "string",
+					"enum": [
+						"summary",
+						"full",
+						"none"
+					]
+				},
+				"includeRules": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"excludeRules": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"ruleOffset": {
+					"type": "number"
+				},
 				"paths": {
 					"type": "array",
 					"items": {
@@ -428,6 +451,29 @@
 						"hint",
 						"all"
 					]
+				},
+				"auxiliary": {
+					"type": "string",
+					"enum": [
+						"summary",
+						"full",
+						"none"
+					]
+				},
+				"includeRules": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"excludeRules": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"ruleOffset": {
+					"type": "number"
 				},
 				"paths": {
 					"type": "array",

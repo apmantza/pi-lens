@@ -68,6 +68,8 @@ const MEMBERS: Readonly<Record<string, string>> = {
 	"helm-render.ts":
 		"not config: Chart.yaml via findNearestDirWithMarker locates the chart directory, plus the chart-tree readdir (a target locator)",
 	"psscriptanalyzer.ts": "not config: writes and removes a temp script",
+	"rust-clippy.ts":
+		"not config: reads rustc's dep-info beside cargo's artifacts to learn whether the edited file was compiled (#6733)",
 	"spotbugs.ts":
 		"not config: compiled-classes dir discovery by readdirSync (a build artifact the scan is pointed at)",
 	"trivy-config.ts": "not config: reads the edited file's content",

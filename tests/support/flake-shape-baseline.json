@@ -90,6 +90,7 @@
     "clients/lsp/vue-primary-5957.test.ts": 2,
     "clients/lsp/watched-clear-5131.test.ts": 3,
     "clients/lsp/watched-files-created-4320.test.ts": 2,
+    "clients/lsp/watched-owed-6706.test.ts": 2,
     "clients/lsp/windows-server-containment-5694.test.ts": 1,
     "clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts": 3,
     "clients/markdownlint-api.test.ts": 1,

@@ -89,7 +89,9 @@ describe("#1889 pull request aging", () => {
 				}
 			}
 
-			expect(cancellations).toBe(1);
+			// #6162: a document pull stays open for its late reply; the workspace
+			// pull has no store for one and is still cancelled.
+			expect(cancellations).toBe(workspaceDiagnostics ? 1 : 0);
 			expect(active).toBe(1);
 			expect(peakActive).toBe(1);
 		},

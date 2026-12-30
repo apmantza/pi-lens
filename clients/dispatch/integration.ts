@@ -183,6 +183,7 @@ import {
 	computeTransitiveImpact,
 	formatImpactCascade,
 } from "../review-graph/service.js";
+import { importDependentFiles } from "../review-graph/query.js";
 import { clearModuleGraphCache } from "../review-graph/workspace-modules.js";
 import { releaseWorkspaceTopologyIdleTimers } from "../workspace-topology.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
@@ -1126,8 +1127,7 @@ const CASCADE_TRANSITIVE_DEPTH = positiveIntEnv(
 // that importer again. tests/clients/cascade-graph-languages.test.ts builds a
 // two-file fixture for every member. Kotlin stays out: after an exporter edit
 // kotlin-language-server answers an unchanged importer with an empty list, and
-// that must never read as clean. `.svelte` is a jsts file that stays out for
-// the same reason (`isSfcFile`, clients/sfc-script.ts).
+// that must never read as clean.
 export const CASCADE_GRAPH_KINDS = new Set([
 	"jsts",
 	"python",
@@ -1961,12 +1961,13 @@ export async function computeCascadeForFile(
 				.flatMap((file) => {
 					const cap = MAX_FILES * 2;
 					// One past the cap, so a cut is seen and reported.
-					const importers = getAffectedFilesFromIndex(
-						reverseDepsIndex,
-						file,
-						1,
-						cap + 1,
-					);
+					// The index has direct imports only; the graph follows re-exports.
+					const importers = [
+						...new Set([
+							...getAffectedFilesFromIndex(reverseDepsIndex, file, 1, cap + 1),
+							...importDependentFiles(graph, file),
+						]),
+					];
 					if (importers.length > cap) transitiveTruncated = true;
 					return importers.slice(0, cap);
 				});

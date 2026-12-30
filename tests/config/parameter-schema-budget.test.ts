@@ -45,8 +45,13 @@ const expected = {
 		// 1964 -> 2086 (#5041): `file` and `filePath` are declared aliases of
 		// `path` on this tool, because the MCP mirror shares this schema.
 		// 2086 -> 2203 (#5371): the `paths` entry carries the shared glob clause.
-		total: 2203,
-		maximum: 2594,
+		// 2203 -> 3193 (#6680): `auxiliary`, `includeRules`, `excludeRules` and
+		// `ruleOffset` join the schema, each carrying the model-facing sentence
+		// that owns its behaviour; the old 2594 trim-floor ceiling predates
+		// those four approved parameters, so the ceiling is re-pinned at the
+		// measured total — any further growth reds both asserts below.
+		total: 3193,
+		maximum: 3193,
 		keys: [
 			"source",
 			"scope",
@@ -63,6 +68,10 @@ const expected = {
 			"includeGenerated",
 			"analysisRoot",
 			"severity",
+			"auxiliary",
+			"includeRules",
+			"excludeRules",
+			"ruleOffset",
 			"paths",
 		],
 	},

@@ -2,6 +2,7 @@
  * What a local nightly run (#6498) means: its options, its rows, its verdict.
  * No process and no file here; `scripts/local-nightly.mjs` owns those.
  */
+import { linterNames } from "./smoke-linter-events.mjs";
 
 /** The nightly's LSP layers, in its order; `lsp` writes the census the rest read. */
 export const LAYERS = [
@@ -12,6 +13,9 @@ export const LAYERS = [
 	"lsp-budgets",
 	"lsp-late-delivery",
 ];
+
+/** The linter layer (#6475), alone: it starts no language server. */
+export const LINTER_LAYER = "linters";
 
 export const EXIT = {
 	ok: 0,
@@ -64,6 +68,16 @@ const OPTIONS = {
 			throw new UsageError(`--refresh takes a program name, not "${v}"`);
 		o.refresh = v;
 	},
+	"--linters": (o, v) => {
+		const names = v.split(",");
+		const valid = linterNames();
+		const unknown = names.filter((n) => n !== "all" && !valid.includes(n));
+		if (unknown.length > 0)
+			throw new UsageError(
+				`no linter is named ${unknown.map((n) => `"${n}"`).join(", ")}; --linters takes all or ${valid.join(", ")}`,
+			);
+		o.linters = names.includes("all") ? [] : names;
+	},
 	"--layers": (o, v) => {
 		o.layers = v.split(",");
 		const unknown = o.layers.filter((layer) => !LAYERS.includes(layer));
@@ -91,6 +105,7 @@ export function parseOptions(argv) {
 		against: null,
 		out: null,
 		refresh: null,
+		linters: null,
 	};
 	let all = false;
 	for (const arg of argv) {
@@ -111,6 +126,19 @@ export function parseOptions(argv) {
 		}
 	}
 	if (options.command !== "run") return options;
+	if (options.linters) {
+		if (
+			all ||
+			options.names.length > 0 ||
+			argv.some((a) => a.startsWith("--layers="))
+		)
+			throw new UsageError(
+				"--linters takes no server, fixture, --all or --layers",
+			);
+		options.layers = [LINTER_LAYER];
+		options.names = options.linters;
+		return options;
+	}
 	if (all === options.names.length > 0)
 		throw new UsageError("name the servers or fixtures to run, or pass --all");
 	// Every later layer skips a server the handshake did not record.

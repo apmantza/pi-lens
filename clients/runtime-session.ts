@@ -2153,6 +2153,12 @@ function scheduleStartupScansWithClients(
 		const startMs = Date.now();
 		const result = await depChecker.scanProject(analysisRoot);
 		if (!runtime.isCurrentSession(sessionGeneration)) return;
+		// #6733: a run that analysed nothing is not "no cycles"; the next
+		// session asks madge again.
+		if (result.analyzed !== true && result.notApplicable !== true) {
+			dbg("session_start madge: the scan failed, not cached");
+			return;
+		}
 		cacheManager.writeCache("madge", result, analysisRoot, {
 			scanDurationMs: Date.now() - startMs,
 		});

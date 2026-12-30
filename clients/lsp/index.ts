@@ -8,6 +8,7 @@
  * - Resource cleanup
  */
 
+import { pathBirthtimeMs } from "../path-birth.js";
 import { CASCADE_DIAGNOSTICS_TTL_MS } from "../cascade-types.js";
 import * as nodeFs from "node:fs";
 import fs from "node:fs/promises";
@@ -993,8 +994,11 @@ export interface ClosedFileWatcher {
 	launchedAt: number;
 	/** Whether its server handles files of this type. */
 	serves(filePath: string): boolean;
-	/** Whether its server handles `filePath` and watches its name. */
-	wants(filePath: string): boolean;
+	/**
+	 * Whether it is told of `filePath` ({@link LSPService.clientIsTold}); `type`
+	 * narrows a watched-only file by the registration's `WatchKind`.
+	 */
+	wants(filePath: string, type?: number): boolean;
 	/**
 	 * #6637: outside folders the server registered to watch, in the spelling
 	 * the server used. A registration names the folder; only folders outside
@@ -1003,6 +1007,25 @@ export interface ClosedFileWatcher {
 	outsideRoots?: readonly OutsideWatchRoot[];
 	/** Older doubles/tests spell the same list `registrationRoots`. */
 	registrationRoots?: readonly string[];
+}
+
+/**
+ * #6706: the newest time the disk gives for `filePath`: a write (mtime), any
+ * change of the entry (ctime: a copy or move keeps an old mtime) or its path's
+ * birth. `undefined` when it cannot be statted.
+ */
+function latestChangeMs(filePath: string): number | undefined {
+	try {
+		const stat = nodeFs.statSync(filePath);
+		return Math.max(
+			stat.mtimeMs,
+			stat.ctimeMs,
+			pathBirthtimeMs(stat, filePath) ?? 0,
+		);
+	} catch {
+		// none: a time that cannot be read is not proof the server saw the file.
+		return undefined;
+	}
 }
 
 /** A path spelled the way `client` registered the outside folder it is under. */
@@ -1072,6 +1095,15 @@ export class LSPService {
 	private forgottenRustModules: string | undefined;
 	/** Content hashes already announced to a sibling root in this service. */
 	private readonly siblingAnnouncementHashes = new BoundedFifoMap<
+		string,
+		string
+	>(LSPService.MAX_SIBLING_ANNOUNCEMENTS);
+	/**
+	 * #6706: the content a save last announced to the servers that only watch a
+	 * path. Every other route that tells them of the path drops it.
+	 * `unheldStamps` cannot stand in: a look stamps a path it sends nothing for.
+	 */
+	private readonly watchedAnnouncementHashes = new BoundedFifoMap<
 		string,
 		string
 	>(LSPService.MAX_SIBLING_ANNOUNCEMENTS);
@@ -1314,8 +1346,23 @@ export class LSPService {
 		filePath: string,
 		content: string,
 		contentHash = this.hashContent(content),
+		saved = false,
 	): Promise<void> {
 		const normalizedPath = normalizeMapKey(filePath);
+		// #6706: the servers that only watch the file hear of a write (a save),
+		// before this call's first await, so the next document send follows it.
+		// Asked apart from the siblings below: a silent touch of the same bytes
+		// announced to them and told no watcher.
+		if (
+			saved &&
+			this.watchedAnnouncementHashes.get(normalizedPath) !== contentHash
+		) {
+			this.announceCreatedFiles([filePath]);
+			if (this.tellWatchers(filePath, FILE_CHANGED)) {
+				this.watchedAnnouncementHashes.set(normalizedPath, contentHash);
+				this.noteUnheldSent(filePath);
+			}
+		}
 		if (this.siblingAnnouncementHashes.get(normalizedPath) === contentHash) {
 			return Promise.resolve();
 		}
@@ -1367,6 +1414,89 @@ export class LSPService {
 		for (const key of this.state.clients.keys())
 			if (key.startsWith(prefix)) return true;
 		return false;
+	}
+
+	/** #6706: the servers that handle `filePath`, by its type or config name. */
+	private servingServerIds(filePath: string): ReadonlySet<string> {
+		// #4532 gap 12: a config file a server reads once is routed by name
+		// (its extension names a JSON or TOML server, never pyright), and still
+		// reaches the servers its extension names (format clients, auxiliaries).
+		return new Set([
+			...(serverIdsForConfigFile(filePath) ?? []),
+			...getServersForFileWithConfig(filePath).map((server) => server.id),
+		]);
+	}
+
+	/**
+	 * #6706: the one question every changed-file route asks: is this client told
+	 * of `filePath`? Yes when its server handles the file (`serving`), or when a
+	 * primary's registered watcher that is not a catch-all covers it. Liveness
+	 * is the caller's check; nothing here spawns.
+	 */
+	private clientIsTold(
+		key: string,
+		client: LSPClientInfo,
+		filePath: string,
+		serving: ReadonlySet<string>,
+		type?: number,
+	): boolean {
+		for (const serverId of serving)
+			if (key.startsWith(`${serverId}:`)) return true;
+		return this.watcherIsOwed(client, filePath, type);
+	}
+
+	/** #6706: the watched half of {@link clientIsTold}. */
+	private watcherIsOwed(
+		client: LSPClientInfo,
+		filePath: string,
+		type?: number,
+	): boolean {
+		return (
+			client.watchedFileOwes?.(filePath, type) === true &&
+			!isAuxiliary(getServerById(client.serverId))
+		);
+	}
+
+	/**
+	 * #6706: {@link clientIsTold} for a file that appeared, born or returned: its
+	 * handler, or a watcher that accepts Created or Changed.
+	 */
+	private clientIsToldOfAppeared(
+		key: string,
+		client: LSPClientInfo,
+		filePath: string,
+		serving: ReadonlySet<string>,
+	): boolean {
+		return (
+			this.clientIsTold(key, client, filePath, serving, FILE_CREATED) ||
+			this.clientIsTold(key, client, filePath, serving, FILE_CHANGED)
+		);
+	}
+
+	/**
+	 * #6706: queue the notice on each live client that watches `filePath` without
+	 * handling it. Such a server can answer differently for its own files now, so
+	 * its stored answers are asked again. Answers whether any client was told.
+	 */
+	private tellWatchers(filePath: string, type: number): boolean {
+		this.watchedAnnouncementHashes.delete(normalizeMapKey(filePath));
+		const serving = this.servingServerIds(filePath);
+		let told = false;
+		for (const [key, client] of this.state.clients) {
+			if (!client.isAlive()) continue;
+			if ([...serving].some((id) => key.startsWith(`${id}:`))) continue;
+			if (!this.watcherIsOwed(client, filePath, type)) continue;
+			client.notify.watchedFileChange(
+				outsideSpellingFor(client, filePath).filePath,
+				type,
+				true,
+			);
+			noteWorkspaceFileCreated(client.serverId, client.root, [
+				normalizeMapKey(filePath),
+			]);
+			told = true;
+		}
+		return told;
 	}
 
 	private notifyLiveClientsForServer(
@@ -3334,6 +3464,7 @@ export class LSPService {
 				true,
 			);
 		}
+		this.tellWatchers(filePath, type);
 		// #4535: this event is the one its servers get, so the next look has
 		// nothing left to send.
 		if (type === FILE_DELETED) {
@@ -3427,15 +3558,9 @@ export class LSPService {
 				}
 				if (outcome === "unreadable") continue;
 			}
-			// #4532 gap 12: a config file a server reads once is routed by name
-			// (its extension names a JSON or TOML server, never pyright), and still
-			// reaches the servers its extension names (format clients, auxiliaries).
-			const serverIds = new Set([
-				...(serverIdsForConfigFile(filePath) ?? []),
-				...getServersForFileWithConfig(filePath).map((server) => server.id),
-			]);
-			for (const serverId of serverIds)
+			for (const serverId of this.servingServerIds(filePath))
 				this.notifyLiveClientsForServer(serverId, filePath, type, "", true);
+			this.tellWatchers(filePath, type);
 			this.noteUnheldSent(filePath);
 		}
 		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
@@ -3502,13 +3627,10 @@ export class LSPService {
 		const byRoot = new Map<string, string[]>();
 		for (const filePath of paths) {
 			const key = normalizeMapKey(filePath);
-			const serverIds = new Set([
-				...(serverIdsForConfigFile(filePath) ?? []),
-				...getServersForFileWithConfig(filePath).map((server) => server.id),
-			]);
+			const serving = this.servingServerIds(filePath);
 			for (const [clientKey, client] of this.state.clients) {
 				if (!client.isAlive()) continue;
-				if (![...serverIds].some((id) => clientKey.startsWith(`${id}:`)))
+				if (!this.clientIsToldOfAppeared(clientKey, client, filePath, serving))
 					continue;
 				const roots = byRoot.get(client.root) ?? [];
 				roots.push(key);
@@ -3677,10 +3799,11 @@ export class LSPService {
 		const at = Date.now();
 		const returned = new Map<string, string>();
 		this.sendUnheldChanges(importTargets, returned);
-		const byServer = new Map<
-			string,
-			Array<{ filePath: string; stat: nodeFs.Stats }>
-		>();
+		const present: Array<{
+			filePath: string;
+			stat: nodeFs.Stats;
+			serving: ReadonlySet<string>;
+		}> = [];
 		for (const filePath of [...filePaths, ...importTargets]) {
 			let stat: nodeFs.Stats;
 			try {
@@ -3697,19 +3820,27 @@ export class LSPService {
 				returned.set(key, filePath);
 				continue;
 			}
-			for (const server of getServersForFileWithConfig(filePath)) {
-				const entries = byServer.get(server.id) ?? [];
-				entries.push({ filePath, stat });
-				byServer.set(server.id, entries);
-			}
+			present.push({
+				filePath,
+				stat,
+				serving: new Set(
+					getServersForFileWithConfig(filePath).map((server) => server.id),
+				),
+			});
 		}
 		if (returned.size > 0)
 			this.deliverReturnedPaths([...returned.values()], at);
 		for (const [key, client] of this.state.clients) {
 			if (!client.isAlive()) continue;
-			const entries = [...byServer].flatMap(([serverId, list]) =>
-				key.startsWith(`${serverId}:`) ? list : [],
-			);
+			const entries = present.flatMap((entry) => {
+				const { filePath, serving } = entry;
+				if (!this.clientIsToldOfAppeared(key, client, filePath, serving))
+					return [];
+				// A watcher that takes no Created hears of a born file as Changed.
+				return this.clientIsTold(key, client, filePath, serving, FILE_CREATED)
+					? [entry]
+					: [{ ...entry, bornAs: FILE_CHANGED }];
+			});
 			// Called with no entries too: the client still sends a waiting Created.
 			client.notify.announceCreated(entries);
 		}
@@ -3871,8 +4002,10 @@ export class LSPService {
 				root: normalizeMapKey(client.root),
 				launchedAt: this.clientRegistry.clientLaunchStartedAt.get(key) ?? 0,
 				serves,
-				wants: (filePath) =>
-					serves(filePath) && covers(path.basename(filePath)),
+				wants: (filePath, type) =>
+					serves(filePath)
+						? covers(path.basename(filePath))
+						: this.watcherIsOwed(client, filePath, type),
 				...(outsideRoots.length > 0 ? { outsideRoots } : {}),
 			});
 		}
@@ -3975,7 +4108,21 @@ export class LSPService {
 			file: ClosedFile;
 			type: number;
 			born: boolean;
+			/** For a born file: its mtime is new to some watcher (served rule). */
+			mtimeNew: boolean;
 		}> = [];
+		// #6706: a server that only watches a file has nothing to re-read unless
+		// the file changed after that server's launch started. A first look is not
+		// an event; a time equal to the launch, or unreadable, is told. No clock
+		// grain: a harness writes a project and launches within 20 ms, and a
+		// server cannot have read a file in the first milliseconds of its launch.
+		const changedSinceLaunch = (
+			watcher: ClosedFileWatcher,
+			filePath: string,
+		) => {
+			const latest = latestChangeMs(filePath);
+			return latest === undefined || latest >= watcher.launchedAt;
+		};
 		const returned: string[] = [];
 		await mapWithConcurrency(
 			toRead,
@@ -4007,12 +4154,19 @@ export class LSPService {
 					returned.push(file.filePath);
 					return;
 				}
+				const mtimeNew =
+					seen === undefined &&
+					readClosed(file).some(
+						(watcher) =>
+							watchedTypeForOpen(file.mtimeMs, watcher.launchedAt) ===
+							FILE_CREATED,
+					);
 				const moved =
 					seen === undefined
-						? readClosed(file).some(
-								(watcher) =>
-									watchedTypeForOpen(file.mtimeMs, watcher.launchedAt) ===
-									FILE_CREATED,
+						? readClosed(file).some((watcher) =>
+								watcher.serves(file.filePath)
+									? mtimeNew
+									: changedSinceLaunch(watcher, file.filePath),
 							)
 						: !sameStat(seen, file) &&
 							(seen.sha256 === undefined || seen.sha256 !== stamp.sha256);
@@ -4021,6 +4175,7 @@ export class LSPService {
 						file,
 						type: FILE_CHANGED,
 						born: seen === undefined,
+						mtimeNew,
 					});
 			},
 		);
@@ -4035,17 +4190,32 @@ export class LSPService {
 				file,
 				type: FILE_DELETED,
 				born: false,
+				mtimeNew: false,
 			});
 		}
 		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
 		if (changes.length === 0 || this.checkDestroyed()) return returned.length;
 		const told = new Map<ClosedFileWatcher, typeof changes>();
-		for (const change of changes)
+		for (const change of changes) {
+			this.watchedAnnouncementHashes.delete(change.file.key);
 			for (const watcher of readClosed(change.file)) {
+				const { filePath } = change.file;
+				// A born file is told as Created (`announceCreated` below).
+				if (!watcher.wants(filePath, change.born ? undefined : change.type))
+					continue;
+				// Decided per watcher: two servers may launch at different times.
+				if (
+					change.born &&
+					!(watcher.serves(filePath)
+						? change.mtimeNew
+						: changedSinceLaunch(watcher, filePath))
+				)
+					continue;
 				const list = told.get(watcher) ?? [];
 				list.push(change);
 				told.set(watcher, list);
 			}
+		}
 		for (const [watcher, list] of told) {
 			const { client } = watcher;
 			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
@@ -4060,13 +4230,20 @@ export class LSPService {
 						[file.key],
 						Date.now() + (type === FILE_DELETED ? 1 : 0),
 					);
-			for (const { file, type } of list)
-				client.notify.watchedFileChange(wirePathFor(watcher, file), type);
+			for (const { file, type, born } of list) {
+				// A born file's watcher may take only Created (below).
+				if (born && !watcher.wants(file.filePath, type)) continue;
+				client.notify.watchedFileChange(
+					wirePathFor(watcher, file),
+					type,
+					!watcher.serves(file.filePath),
+				);
+			}
 			client.notify.flushWatched?.();
 			// One no look had seen may be new to the server: only Created clears a
 			// cached failed import (#4320), and the client knows which are new to it.
 			const created = list.flatMap(({ file, born }) => {
-				if (!born) return [];
+				if (!born || !watcher.wants(file.filePath, FILE_CREATED)) return [];
 				const wirePath = wirePathFor(watcher, file);
 				const stat = nodeFs.statSync(wirePath, { throwIfNoEntry: false });
 				return stat ? [{ filePath: wirePath, stat }] : [];
@@ -4098,11 +4275,12 @@ export class LSPService {
 		servers: ReadonlyArray<{ id: string }>,
 		filePath: string,
 	): Array<{ root: string; launchedAt: number; holds: boolean }> {
+		const serving = new Set(servers.map((server) => server.id));
 		const live: Array<{ root: string; launchedAt: number; holds: boolean }> =
 			[];
 		for (const [key, client] of this.state.clients) {
 			if (!client.isAlive()) continue;
-			if (!servers.some((server) => key.startsWith(`${server.id}:`))) continue;
+			if (!this.clientIsTold(key, client, filePath, serving)) continue;
 			live.push({
 				root: client.root,
 				launchedAt: this.clientRegistry.clientLaunchStartedAt.get(key) ?? 0,
@@ -4756,15 +4934,18 @@ export class LSPService {
 			returnedClients = this.deliverReturnedPaths([filePath]);
 		}
 		if (typeof content === "string" && !returnedClients) {
-			void this.announceToSiblings(filePath, content, contentHash).catch(
-				(cause: unknown) => {
-					incrementDegradationCount({
-						kind: "lsp-sibling-announcement",
-						subject: normalizeMapKey(filePath),
-						reason: `sibling notification failed: ${String(cause)}`,
-					});
-				},
-			);
+			void this.announceToSiblings(
+				filePath,
+				content,
+				contentHash,
+				options.saved === true && options.silent !== true,
+			).catch((cause: unknown) => {
+				incrementDegradationCount({
+					kind: "lsp-sibling-announcement",
+					subject: normalizeMapKey(filePath),
+					reason: `sibling notification failed: ${String(cause)}`,
+				});
+			});
 		} else if (returnedClients) {
 			this.siblingAnnouncementHashes.set(normalizedPath, contentHash);
 		}

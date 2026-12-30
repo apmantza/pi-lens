@@ -1878,7 +1878,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/pr-worktree.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:2]",
 	"scripts/pre-push-targeted-tests.mjs":
-		"execFileSync throws on a nonzero exit, and at execFileSync@414, execFileSync@499, execFileSync@529, execFileSync@900, execFileSync@1026 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:9]",
+		"execFileSync throws on a nonzero exit, and at execFileSync@530, execFileSync@590, execFileSync@671, execFileSync@701, execFileSync@1019, execFileSync@1088 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:10]",
 	"scripts/probe-pi-host-tiers.mjs":
 		"spawnSync reads error,signal,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/prune-actions-cache.mjs":

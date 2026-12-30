@@ -22,6 +22,7 @@
  * sleep in the test.
  */
 
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -148,6 +149,14 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
 		vi.unstubAllEnvs();
 		await service.shutdown();
+		// A server still exiting holds `tmp` as its cwd, and Windows then refuses
+		// the removal (EBUSY): a case that shut down itself leaves one (#6740).
+		await Promise.all(
+			procs.map(async ({ process: child }) => {
+				if (child.exitCode === null && child.signalCode === null)
+					await once(child, "exit");
+			}),
+		);
 		procs.length = 0;
 		removeTempDirSync(tmp);
 	});
@@ -216,7 +225,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: String(delay),
 			});
 			const result = await touch(filePath, DIRTY);
-			if (delay === 1200) {
+			// #6162: at 1500 the reply lands on the deadline and is kept, so it
+			// may make the verdict. The empty push alone never does.
+			if (delay === 1200 || (delay === 1500 && !result?.inconclusive)) {
 				expect(result?.diags).toEqual([
 					expect.objectContaining({ code: "FAKE1001" }),
 				]);

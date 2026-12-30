@@ -230,7 +230,9 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		await dispatch();
 		expect(
 			spawnCalls.filter((call) => call.cmd === venvRuff).map((c) => c.args[0]),
-		).toEqual(["--version", "check"]);
+			// The second `check` is the `--show-files` listing that tells an
+			// excluded file from a clean one under a ruff config (#6733).
+		).toEqual(["--version", "check", "check"]);
 	});
 	// The memo-less fallback the double probe used to run looked for an npm
 	// tool's shim in the project's own `node_modules/.bin`; the resolver keeps
