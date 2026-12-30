@@ -363,10 +363,8 @@ export function filterToTouchedFile(
 }
 
 /** The two headers cue 0.18.1 prints for a module file it names no position in. */
-const CUE_MODULE_HEADERS = [
-	"invalid module file syntax:",
-	"no language version declared in module.cue;",
-];
+/** cue 0.18.1's one module refusal that names no position. */
+const CUE_NO_VERSION = "no language version declared in module.cue;";
 
 /** The error that says `cue.mod/module.cue` itself was refused, if one does. */
 function moduleRejection(
@@ -382,7 +380,7 @@ function moduleRejection(
 					path.basename(path.dirname(file)) === "cue.mod",
 			);
 		if (at) return { file: at, detail: error.message };
-		if (CUE_MODULE_HEADERS.some((head) => error.message.startsWith(head)))
+		if (error.message.startsWith(CUE_NO_VERSION))
 			return { detail: error.message };
 	}
 	return undefined;
