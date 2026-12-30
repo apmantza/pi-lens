@@ -742,9 +742,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// this process cannot read is never sent to a server as deleted.
 	// 19 (#6165): touchFile's clean-confirm gates share one catch, in
 	// wait-policy/silence-gate.ts, and it declares `none:`.
+	// 16 (#6758): the catches of `documentIsOpenOn`, `announceCreatedFiles` and
+	// `syncClosedFiles` moved, unchanged, to clients/lsp/file-changes.ts (its row below).
 	"clients/lsp/index.ts": {
-		silent: 19,
-		sites: "5f3363428cd20a81",
+		silent: 16,
+		sites: "48e1dac82c64a8b6",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -754,6 +756,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	"clients/lsp/aux-notify-pacer.ts": {
 		silent: 5,
 		sites: "51ff351dcb42372f",
+		reason: PRE_RULE,
+	},
+	"clients/lsp/file-changes.ts": {
+		silent: 3,
+		sites: "1785bd11044ec410",
 		reason: PRE_RULE,
 	},
 	"clients/lsp/jvm-runtime.ts": {
