@@ -1467,9 +1467,10 @@ describe("#6759 a staged file its linter did not check", () => {
 	});
 
 	// Real clock, about 15 s: the runner's own spawn bound is the subject.
-	it.skipIf(process.platform === "win32")(
+	// Off on win32: `writeStandIn` writes a `.cmd` there, and `sleep` is no builtin.
+	it(
 		"refuses once for a shellcheck that times out, then commits and records each file",
-		{ timeout: 120_000 },
+		{ timeout: 120_000, skip: process.platform === "win32" },
 		async () => {
 			const bin = path.join(fixture.root, "slow-bin");
 			writeStandIn(
