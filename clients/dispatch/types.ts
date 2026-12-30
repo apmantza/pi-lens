@@ -949,9 +949,9 @@ export interface RunnerResult {
 	 * jedi's `compile` verdict). A drop only the ledger knows about reads as a
 	 * clean edit, so the dispatcher renders this inline beside the blocker output.
 	 */
+	withheldNotice?: string;
 	/** #6733: the run's own spawn timed out and left no usable result. */
 	spawnTimedOut?: true;
-	withheldNotice?: string;
 	/**
 	 * #4484 round 2: the run reached no verdict although it returned no
 	 * failure kind (the language server's diagnostics wait hit its deadline
