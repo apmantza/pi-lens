@@ -2924,6 +2924,15 @@ function handle(raw) {
 			pullCount >= Number(process.env.FAKE_LSP_SILENT_PULL_FROM ?? Infinity) &&
 			pullCount <= Number(process.env.FAKE_LSP_SILENT_PULL_TO ?? Infinity)
 		) {
+			// `FAKE_LSP_SILENT_PULL_ERROR=1`: such a pull is closed with an error
+			// instead, so no request stays open.
+			if (process.env.FAKE_LSP_SILENT_PULL_ERROR === "1") {
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					error: { code: -32603, message: "fake pull failed" },
+				});
+			}
 			return;
 		}
 		// #6162: a server that is late once: only one document pull waits, the

@@ -314,15 +314,15 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(seen.atMs).toBeLessThanOrEqual(LATEST);
 	});
 
-	it("a pull that fails after a dropped answer still ends at the first deadline", async () => {
+	it("a pull that left open that then fails still ends at the first deadline", async () => {
 		let fail = (): void => undefined;
 		const failThird = new Promise<void>((resolve) => {
 			fail = resolve;
 		});
-		const { state, pulls } = pullingState(async (n, token) => {
+		const { state, pulls } = pullingState(async (n) => {
 			if (n === 1) return clean();
-			// The hold's own pull runs out, and the server answers its cancel.
-			if (n === 2) return held(n, token);
+			// The hold's own pull runs out and stays open; the next ask waits
+			// on it (#6162), and then it fails.
 			await failThird;
 			throw Object.assign(new Error("internal"), { code: -32603 });
 		});
@@ -334,7 +334,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		fail();
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
-		expect(pulls).toHaveLength(3);
+		expect(pulls).toHaveLength(2);
 		expect(seen).toEqual({ outcome: "deadline-expired", atMs: BUDGET });
 	});
 
@@ -470,7 +470,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		);
 	});
 
-	it("the pull after a dropped answer keeps the ambient abort captured at the start", async () => {
+	it("the wait on an open pull keeps the ambient abort captured at the start", async () => {
 		const turn = new AbortController();
 		const { state, pulls } = pullingState((n, token) =>
 			n === 1 ? clean() : held(n, token),
@@ -482,7 +482,8 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		await vi.advanceTimersByTimeAsync(100);
 		loadingPassed(state);
 		await vi.advanceTimersByTimeAsync(300);
-		expect(pulls).toHaveLength(3);
+		// The later ask joins the request still open (#6162).
+		expect(pulls).toHaveLength(2);
 
 		turn.abort();
 		await vi.advanceTimersByTimeAsync(0);

@@ -159,6 +159,7 @@ import {
 	cancelAllPendingReceipts,
 	carryExpectedPublicationsAcrossClose,
 	abandonedPullBlocks,
+	cancelOpenPulls,
 	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
@@ -180,6 +181,7 @@ import {
 	unsentClearVerdict,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
+	openPullToJoin,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
 	noteOwnNoticeFlushed,
@@ -2940,7 +2942,10 @@ function recordSentContent(
 	const scan = scanDocumentContent(content);
 	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
-	if (previous?.hash !== hash) noteServerTold(state);
+	if (previous?.hash !== hash) {
+		noteServerTold(state);
+		cancelOpenPulls(state, normalizedPath);
+	}
 	// #6041: the send left, so its answer may land, recorded or not below.
 	noteAnswerableSend(
 		state,
@@ -4680,6 +4685,8 @@ async function requestPullWithRetrigger<T>(args: {
 	deadlineAt: number;
 	maxRequestTimeoutMs: number | undefined;
 	abortSignal: AbortSignal | undefined;
+	/** #6162: the caller stores a reply that passes the time limit. */
+	keepOpenOnTimeout?: boolean;
 }): Promise<PullRequestOutcome<T>> {
 	const retriggerAllowed = answerRulesOf(args.state).serverCancelledRetrigger;
 	let retriggered = 0;
@@ -4706,7 +4713,7 @@ async function requestPullWithRetrigger<T>(args: {
 			args.params,
 			abort.signal,
 			settlement,
-			{ timeoutMs: effectiveTimeoutMs, cancel: true },
+			{ timeoutMs: effectiveTimeoutMs, cancel: !args.keepOpenOnTimeout },
 		);
 		const attempt: PullAttempt<T> = {
 			requestPromise,
@@ -4843,6 +4850,26 @@ async function pullDiagnosticSource(
 	// issued per source, so echoing a syntax id on a semantic request asks the
 	// server to compare against a basis it never handed out.
 	const sourceKey = pullSourceKey(normalizedPath, identifier);
+	// #6162: the same question is still open, so wait on it and send nothing.
+	const open = openPullToJoin(state, sourceKey, normalizedPath) as
+		| Promise<PullSourceOutcome>
+		| undefined;
+	if (open) {
+		const joined = await untilAborted(
+			withDeadline(open, {
+				ms: Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs),
+			}),
+			abortSignal,
+			PULL_ABORTED,
+		).catch(() => undefined);
+		// Still open (or the caller left): nothing was sent and nothing is
+		// asked again. A request that ended without an answer is a failed one,
+		// which the wait loop may ask anew.
+		if (joined !== undefined && joined !== PULL_ABORTED) return joined;
+		// #6627: the file still gets its "not sent" record.
+		pullBlockedByOpenRequest(state, sourceKey, filePath);
+		return { status: "unavailable", unsent: true };
+	}
 	if (pullBlockedByOpenRequest(state, sourceKey, normalizedPath)) {
 		return { status: "unavailable", unsent: true };
 	}
@@ -4861,15 +4888,7 @@ async function pullDiagnosticSource(
 	// #6232: ServerCancelled asks once more within the caller's budget through
 	// the shared pull retrigger rule.
 	const pullDeadlineAt = Date.now() + Math.max(0, budgetMs);
-	const pullOutcome = await requestPullWithRetrigger<{
-		kind?: string;
-		resultId?: string;
-		items?: LSPDiagnostic[];
-		relatedDocuments?: Record<
-			string,
-			{ kind?: string; resultId?: string; items?: LSPDiagnostic[] }
-		>;
-	}>({
+	const pullOutcome = await requestPullWithRetrigger<PullReport>({
 		state,
 		method: "textDocument/diagnostic",
 		params: {
@@ -4883,7 +4902,17 @@ async function pullDiagnosticSource(
 		deadlineAt: pullDeadlineAt,
 		maxRequestTimeoutMs: PULL_REQUEST_TIMEOUT_MS,
 		abortSignal,
+		keepOpenOnTimeout: true,
 	});
+	const asked: PullAsked = {
+		filePath,
+		normalizedPath,
+		identifier,
+		sourceKey,
+		generation,
+		requestSequence,
+		round,
+	};
 	if (pullOutcome.status === "aborted") {
 		// #5097: the abort is the timeout's transition without its record. The
 		// request is cancelled on the wire and tracked as abandoned, so a repeat
@@ -4925,10 +4954,16 @@ async function pullDiagnosticSource(
 			trackAbandonedPullRequest(
 				state,
 				sourceKey,
-				attempt.settlement.wirePromise ?? attempt.requestPromise,
+				storeLatePullReply(state, asked, attempt),
 				told,
+				{
+					generation,
+					cancel: () => attempt.settlement.cancelWire?.(),
+					// The anti-deadlock backstop of a server command: the existing
+					// "a hung server must not hold this for good" bound.
+					ceilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
+				},
 			);
-			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
 				scope: normalizedPath,
 				identifier,
@@ -4937,22 +4972,61 @@ async function pullDiagnosticSource(
 				elapsedMs: Date.now() - attempt.requestStartedAt,
 				server: state.serverId,
 			});
-			armLateAnswerTelemetry({
-				requestPromise:
-					attempt.settlement.wirePromise ?? attempt.requestPromise,
-				scope: normalizedPath,
-				identifier,
-				subject: sourceKey,
-				requestStartedAt: attempt.requestStartedAt,
-				server: state.serverId,
-				settlement: attempt.settlement,
-			});
 		}
 		recordPullFailure(state, "textDocument/diagnostic", error);
 		return { status: "unavailable" };
 	}
-	const report = pullOutcome.report;
-	const statusAtSend = pullOutcome.attempt.statusAtSend;
+	return (
+		storePullReport(
+			state,
+			asked,
+			pullOutcome.report,
+			pullOutcome.attempt.statusAtSend,
+		) ?? { status: "unavailable" }
+	);
+}
+
+type PullReport = {
+	kind?: string;
+	resultId?: string;
+	items?: LSPDiagnostic[];
+	relatedDocuments?: Record<
+		string,
+		{ kind?: string; resultId?: string; items?: LSPDiagnostic[] }
+	>;
+};
+
+/** What one `textDocument/diagnostic` was asked about, read before the send. */
+type PullAsked = {
+	filePath: string;
+	normalizedPath: string;
+	identifier: string | undefined;
+	sourceKey: string;
+	generation: number;
+	requestSequence: number;
+	round: PullRound | undefined;
+};
+
+/**
+ * #6162: the one store of a document pull's reply, in time or late. `undefined`
+ * when the reply may not be stored: outdated, superseded, empty from a server
+ * that was not ready, or malformed.
+ */
+function storePullReport(
+	state: LSPClientState,
+	asked: PullAsked,
+	report: PullReport,
+	statusAtSend: LSPClientState["serverStatus"],
+): PullSourceOutcome | undefined {
+	const {
+		filePath,
+		normalizedPath,
+		identifier,
+		sourceKey,
+		generation,
+		requestSequence,
+		round,
+	} = asked;
 	try {
 		const now = Date.now();
 		// #6073: dates the answer this source holds for a path, by the readiness the
@@ -4974,7 +5048,7 @@ async function pullDiagnosticSource(
 			pullGenerationFor(state, normalizedPath) !== generation ||
 			!isNewestPullRequest(state, sourceKey, requestSequence)
 		) {
-			return { status: "unavailable" };
+			return undefined;
 		}
 		// #5487: an EMPTY report from a server that was still loading (or whose
 		// readiness changed while this request was in flight) describes a workspace
@@ -4988,7 +5062,7 @@ async function pullDiagnosticSource(
 			!pullAnswerIsSettled(state, filePath, statusAtSend)
 		) {
 			noteReadinessGate(state, filePath);
-			return { status: "unavailable" };
+			return undefined;
 		}
 		// #1104/#1667: unchanged inherits this source's slice, never an empty
 		// replacement. Only a full report supplies a new array to date.
@@ -5076,8 +5150,76 @@ async function pullDiagnosticSource(
 			: { status: "clean" };
 	} catch (err) {
 		recordPullFailure(state, "textDocument/diagnostic", err);
-		return { status: "unavailable" };
+		return undefined;
 	}
+}
+
+/** #6162: the reply to a pull that passed its time limit, and one record of
+ *  what became of it. Settles with what a waiting repeat ask reads. */
+function storeLatePullReply(
+	state: LSPClientState,
+	asked: PullAsked,
+	attempt: PullAttempt<PullReport>,
+): Promise<PullSourceOutcome> {
+	const none: PullSourceOutcome = { status: "unavailable" };
+	const wire = attempt.settlement.wirePromise ?? attempt.requestPromise;
+	return wire.then(
+		(report) => {
+			if (!report || !isClientAlive(state)) return none;
+			const outcome = storePullReport(
+				state,
+				asked,
+				report as PullReport,
+				attempt.statusAtSend,
+			);
+			recordLatePullAnswer({
+				stored: outcome !== undefined,
+				scope: asked.normalizedPath,
+				identifier: asked.identifier,
+				subject: asked.sourceKey,
+				elapsedMs: Date.now() - attempt.requestStartedAt,
+			});
+			return outcome ?? none;
+		},
+		(err: unknown) => {
+			recordLatePullRejection(err, {
+				scope: asked.normalizedPath,
+				identifier: asked.identifier,
+				subject: asked.sourceKey,
+				requestStartedAt: attempt.requestStartedAt,
+				server: state.serverId,
+			});
+			return none;
+		},
+	);
+}
+
+/** #1713/#6162: every late reply leaves one record, counted per source. */
+function recordLatePullAnswer(args: {
+	stored: boolean;
+	scope: string;
+	identifier: string | undefined;
+	subject: string;
+	elapsedMs: number;
+}): void {
+	emitBounded(
+		args.stored
+			? "lsp_pull_late_answer_stored"
+			: "lsp_pull_late_answer_discarded",
+		args.subject,
+		{
+			type: "phase",
+			filePath: args.scope,
+			durationMs: args.elapsedMs,
+			metadata: { identifier: args.identifier ?? "bare" },
+		},
+		{
+			ledgerKind: args.stored
+				? "lsp-pull-late-answer-stored"
+				: "lsp-pull-late-answer",
+			reason: `late pull answer ${args.stored ? "stored" : "discarded"} after ${args.elapsedMs}ms`,
+		},
+	);
 }
 
 /**
@@ -5174,78 +5316,76 @@ function armLateAnswerTelemetry(args: {
 		() => {
 			if (args.settlement.cancelled) return;
 			try {
-				const elapsedMs = Date.now() - args.requestStartedAt;
-				// #1743: `emitBounded` counts every late answer in the ledger
-				// under the same `pullSourceKey` subject as before, then writes
-				// the record. No rising-edge gate, matching #1713's original
-				// behavior: a late answer arrives at most once per abandoned
-				// request, so the record count cannot exceed the timeout count.
-				emitBounded(
-					"lsp_pull_late_answer_discarded",
-					args.subject,
-					{
-						type: "phase",
-						filePath: args.scope,
-						durationMs: elapsedMs,
-						metadata: { identifier: args.identifier ?? "bare" },
-					},
-					{
-						ledgerKind: "lsp-pull-late-answer",
-						reason: `late pull answer discarded after ${elapsedMs}ms`,
-					},
-				);
+				recordLatePullAnswer({
+					stored: false,
+					scope: args.scope,
+					identifier: args.identifier,
+					subject: args.subject,
+					elapsedMs: Date.now() - args.requestStartedAt,
+				});
 			} catch {
 				// Telemetry must never break the observed path.
 			}
 		},
-		(err: unknown) => {
-			if (isCancellationError(err)) return;
-			// #1774: the abandoned request eventually REJECTED rather than
-			// answering. Behavior is unchanged — the rejection is still
-			// swallowed here, exactly as before — but "timeout then silence"
-			// and "timeout then server rejection (e.g. ContentModified)" were
-			// previously indistinguishable: `recordPullFailure` at request
-			// time reports the FIRST failure only, and this rejection happens
-			// strictly after that request already timed out, so it needs its
-			// own record. Bounded via the degradation ledger, same shape as
-			// the late-answer branch above, so this rejection cannot outpace
-			// the timeout count that gates it.
-			try {
-				const elapsedMs = Date.now() - args.requestStartedAt;
-				const candidate = err as { code?: unknown; message?: unknown };
-				const code =
-					typeof candidate?.code === "number" ||
-					typeof candidate?.code === "string"
-						? candidate.code
-						: undefined;
-				emitBounded(
-					"lsp_pull_late_rejection",
-					// #1774 review: prefix the server, same reason the timeout kind
-					// does (#1771). The workspace call site's `subject` is the bare
-					// `WORKSPACE_PULL_SCOPE` constant — without the server prefix,
-					// two servers' abandoned-workspace-pull rejections would collapse
-					// into one ledger subject and hide which server is storming.
-					`${args.server}::${args.subject}`,
-					{
-						type: "phase",
-						filePath: args.scope,
-						durationMs: elapsedMs,
-						metadata: {
-							identifier: args.identifier ?? "bare",
-							server: args.server,
-							...(code !== undefined && { code }),
-						},
-					},
-					{
-						ledgerKind: "lsp-pull-late-rejection",
-						reason: `late pull rejection ${elapsedMs}ms after timeout${code !== undefined ? ` (code ${code})` : ""}`,
-					},
-				);
-			} catch {
-				// Telemetry must never break the observed path.
-			}
-		},
+		(err: unknown) => recordLatePullRejection(err, args),
 	);
+}
+
+/** #1774: an abandoned pull that is rejected rather than answered. */
+function recordLatePullRejection(
+	err: unknown,
+	args: {
+		scope: string;
+		identifier: string | undefined;
+		subject: string;
+		requestStartedAt: number;
+		server: string;
+	},
+): void {
+	if (isCancellationError(err)) return;
+	// #1774: the abandoned request eventually REJECTED rather than
+	// answering. Behavior is unchanged — the rejection is still
+	// swallowed here, exactly as before — but "timeout then silence"
+	// and "timeout then server rejection (e.g. ContentModified)" were
+	// previously indistinguishable: `recordPullFailure` at request
+	// time reports the FIRST failure only, and this rejection happens
+	// strictly after that request already timed out, so it needs its
+	// own record. Bounded via the degradation ledger, same shape as
+	// the late-answer branch above, so this rejection cannot outpace
+	// the timeout count that gates it.
+	try {
+		const elapsedMs = Date.now() - args.requestStartedAt;
+		const candidate = err as { code?: unknown; message?: unknown };
+		const code =
+			typeof candidate?.code === "number" || typeof candidate?.code === "string"
+				? candidate.code
+				: undefined;
+		emitBounded(
+			"lsp_pull_late_rejection",
+			// #1774 review: prefix the server, same reason the timeout kind
+			// does (#1771). The workspace call site's `subject` is the bare
+			// `WORKSPACE_PULL_SCOPE` constant — without the server prefix,
+			// two servers' abandoned-workspace-pull rejections would collapse
+			// into one ledger subject and hide which server is storming.
+			`${args.server}::${args.subject}`,
+			{
+				type: "phase",
+				filePath: args.scope,
+				durationMs: elapsedMs,
+				metadata: {
+					identifier: args.identifier ?? "bare",
+					server: args.server,
+					...(code !== undefined && { code }),
+				},
+			},
+			{
+				ledgerKind: "lsp-pull-late-rejection",
+				reason: `late pull rejection ${elapsedMs}ms after timeout${code !== undefined ? ` (code ${code})` : ""}`,
+			},
+		);
+	} catch {
+		// Telemetry must never break the observed path.
+	}
 }
 
 const PULL_FAILURE_HISTORY_LIMIT = 10;
@@ -8430,6 +8570,7 @@ async function closeDocumentOnce(
 		},
 	});
 	noteServerTold(state);
+	cancelOpenPulls(state, normalizedPath);
 	state.openDocuments.delete(normalizedPath);
 	state.closedDocuments?.add(normalizedPath);
 	state.openDocumentUris?.delete(normalizedPath);
@@ -8576,6 +8717,8 @@ async function clientShutdownOnce(
 	state.isConnected = false;
 	state.isDestroyed = true;
 	cancelAllPendingReceipts(state);
+	// #6162: while the connection can still carry the cancel.
+	cancelOpenPulls(state);
 	state.pendingOpens.clear();
 	state.openDocuments.clear();
 	state.openDocumentUris?.clear();
@@ -10373,14 +10516,18 @@ export async function createLSPClient(options: {
 		async requestDocumentPull(filePath, budgetMs, abortSignal) {
 			if (state.serverStatus?.quiescent === false) return false;
 			const before = state.evidence.lastPullRequestSequence ?? 0;
-			await pullDiagnosticsWhenReady(
+			const outcome = await pullDiagnosticsWhenReady(
 				state,
 				filePath,
 				budgetMs,
 				Date.now() + budgetMs,
 				abortSignal,
 			);
-			return pullSentSince(state, normalizeMapKey(filePath), before);
+			// An answer with no send came from the open pull this ask joined.
+			return (
+				(outcome !== PULL_UNSETTLED && outcome.status !== "unavailable") ||
+				pullSentSince(state, normalizeMapKey(filePath), before)
+			);
 		},
 
 		async waitForDiagnostics(
@@ -10898,8 +11045,10 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  *
  * - Answer in time: busy -1, no cancel.
  * - Timeout: busy -1 before the caller resumes; `$/cancelRequest` sent unless
- *   `cancel` is false (the command may still be applying server-side); the
- *   call rejects `Timeout after <ms>ms`.
+ *   `cancel` is false (the command may still be applying server-side, or a
+ *   document pull's reply is still wanted, #6162); the call rejects
+ *   `Timeout after <ms>ms`. With `cancel` false, `settlement.cancelWire`
+ *   cancels it later.
  * - Caller abort: the same release and cancel, then returns `undefined`. The
  *   mutating command takes no signal.
  * - Server exits: the stream error settles the request; busy -1, `undefined`.
@@ -10913,6 +11062,8 @@ interface RequestSettlement {
 	error?: unknown;
 	/** #6322: the inner connection.sendRequest promise, for the caller's late-answer watch. */
 	wirePromise?: Promise<unknown>;
+	/** #6162: set when a timeout left the request open (`bound.cancel` false). */
+	cancelWire?: () => void;
 }
 
 interface RequestBound {
@@ -11033,7 +11184,16 @@ async function safeSendRequest<T>(
 						() => lateHook?.(true),
 						() => lateHook?.(false),
 					);
-					if (reply === RELEASED_ON_TIMEOUT) throw timeoutError;
+					if (reply === RELEASED_ON_TIMEOUT) {
+						if (bound && !bound.cancel && settlement && tokenSource) {
+							const source = tokenSource;
+							tokenSource = undefined;
+							settlement.cancelWire = () => source.cancel();
+							const dispose = () => source.dispose();
+							sent.then(dispose, dispose);
+						}
+						throw timeoutError;
+					}
 					return undefined;
 				}
 				return reply as T;

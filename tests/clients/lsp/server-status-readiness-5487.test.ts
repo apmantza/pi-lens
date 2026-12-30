@@ -216,7 +216,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: String(delay),
 			});
 			const result = await touch(filePath, DIRTY);
-			if (delay === 1200) {
+			// #6162: at 1500 the reply lands on the deadline and is kept, so it
+			// may make the verdict. The empty push alone never does.
+			if (delay === 1200 || (delay === 1500 && !result?.inconclusive)) {
 				expect(result?.diags).toEqual([
 					expect.objectContaining({ code: "FAKE1001" }),
 				]);

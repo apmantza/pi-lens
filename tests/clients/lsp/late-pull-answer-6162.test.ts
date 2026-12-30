@@ -181,7 +181,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		);
 	}
 
-	it("turn end requests the late answer and tells the error once", async () => {
+	it("turn end reads the late answer and tells the error once", async () => {
 		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" });
 		const first = await write(BROKEN);
 		expect(first?.inconclusive).toBe(true);
@@ -190,21 +190,21 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(content).toContain("actual diagnostic");
 		expect(content.split("actual diagnostic").length - 1).toBe(1);
 		expect(rows()).toHaveLength(1);
-		expect(requests()).toBe(2);
+		expect(requests()).toBe(1);
 		runtime.beginTurn();
 		await turnEnd();
 		await absorbLatePrimaryBlockers(runtime, tmp);
-		expect(requests()).toBe(2);
+		expect(requests()).toBe(1);
 		expect(rows()).toHaveLength(1);
 	}, 30_000);
 
-	it("the commit gate requests the late answer and records the blocker", async () => {
+	it("the commit gate reads the late answer and records the blocker", async () => {
 		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" });
 		await write(BROKEN);
 		await sleep(1200);
 		const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(absorbed.recorded).toBe(1);
-		expect(requests()).toBe(2);
+		expect(requests()).toBe(1);
 	}, 30_000);
 
 	it("a server that never answers is not sent the same question twice", async () => {
@@ -212,6 +212,8 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await write(BROKEN);
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		const afterFirstReader = requests();
+		// The write's created-file notice is newer than its request, so one
+		// reader asks anew; that one stays open.
 		expect(afterFirstReader).toBe(2);
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		await turnEnd();
@@ -251,9 +253,9 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 			await turnEnd();
 		}
 	}
-	/** Answers no pull from the given one on, and reads `$/cancelRequest`. */
+	/** Closes every pull from the given one on with no answer. */
 	const silentFrom = (from: number, to?: number) => ({
-		FAKE_LSP_HONOUR_PULL_CANCEL: "1",
+		FAKE_LSP_SILENT_PULL_ERROR: "1",
 		FAKE_LSP_SILENT_PULL_FROM: String(from),
 		...(to !== undefined && { FAKE_LSP_SILENT_PULL_TO: String(to) }),
 	});
@@ -280,62 +282,50 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	// The error reply closes the request, so nothing else holds the second back.
 	it("a turn end sends one request across its absorb and its drain", async () => {
 		register({
-			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
-			FAKE_LSP_ERROR_PULLS_AFTER_FIRST: "1",
+			...silentFrom(1),
 		});
 		await write(BROKEN);
-		await sleep(900);
 		await turnEnd();
 		expect(requests()).toBe(2);
 	}, 30_000);
 
-	// Every reader asked on every turn, with no end. A server that ignores the
-	// cancel holds its pull open, so only the first of the two goes out.
-	it.each([
-		["reads the cancel", "1", 3],
-		["ignores the cancel", "0", 2],
-	])(
-		"asking ends after two unanswered requests until the bytes change: a server that %s",
-		async (_name, honour, sent) => {
-			register({
-				...silentFrom(1),
-				FAKE_LSP_HONOUR_PULL_CANCEL: honour,
-			});
-			await write(BROKEN);
-			await turns(4);
-			await absorbLatePrimaryBlockers(runtime, tmp);
-			expect(requests()).toBe(sent);
-			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
-			expect(rows()).toHaveLength(0);
-			expect(unconfirmed()).toBe(honour === "1" ? 1 : 0);
-			// A new write of the same bytes changes nothing about the question.
-			await write(BROKEN);
-			const afterSame = requests();
-			await turns(1);
-			expect(requests()).toBe(afterSame);
-			// New bytes are a new question.
-			await write(BROKEN + "let b = 2;\n");
-			const afterNew = requests();
-			await turns(1);
-			expect(requests()).toBe(afterNew + (honour === "1" ? 1 : 0));
-		},
-		30_000,
-	);
+	// Every reader asked on every turn, with no end.
+	it("asking ends after two unanswered requests until the bytes change", async () => {
+		register(silentFrom(1));
+		await write(BROKEN);
+		await turns(4);
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(3);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		expect(rows()).toHaveLength(0);
+		expect(unconfirmed()).toBe(1);
+		// A new write of the same bytes changes nothing about the question.
+		await write(BROKEN);
+		const afterSame = requests();
+		await turns(1);
+		expect(requests()).toBe(afterSame);
+		// New bytes are a new question.
+		await write(BROKEN + "let b = 2;\n");
+		const afterNew = requests();
+		await turns(1);
+		expect(requests()).toBe(afterNew + 1);
+	}, 30_000);
 
-	it("a request that was never sent does not count", async () => {
+	it("readers wait on the open request and send nothing", async () => {
 		register({
-			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
-			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "2500",
+			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "3000",
 		});
 		await write(BROKEN);
-		await sleep(900);
-		// The first ask stays open on a server that ignores the cancel, so the
-		// two after it go nowhere.
-		for (let i = 0; i < 3; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		await sleep(100);
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		// The write's created-file notice makes the first read a new question.
+		expect(requests()).toBe(2);
+		for (let i = 0; i < 2; i++) await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(requests()).toBe(2);
 		await sleep(2500);
 		await absorbLatePrimaryBlockers(runtime, tmp);
-		expect(requests()).toBe(3);
+		expect(requests()).toBe(2);
+		expect(rows()).toHaveLength(1);
 	}, 30_000);
 
 	it("a request cancelled before its send reports none", async () => {
@@ -439,7 +429,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await turns(2);
 		expect(requests()).toBe(3);
 		expect(unconfirmed()).toBe(1);
-		await sleep(3000);
+		await sleep(4500);
 		runtime.beginTurn();
 		expect(await turnEnd()).toContain("finding after a multibyte glyph");
 		expect(requests()).toBe(3);
@@ -461,7 +451,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await write(BROKEN);
 		await turns(2);
 		expect(unconfirmed()).toBe(1);
-		await sleep(3000);
+		await sleep(4500);
 		await write(BROKEN + "let b = 2;\n");
 		await write(BROKEN);
 		// The write's own request is still closing.
@@ -562,7 +552,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(pair?.toldKeys).toBeUndefined();
 	}, 30_000);
 
-	it("settle requests once the write's own request has closed", async () => {
+	it("settle reads the answer of the write's open request", async () => {
 		register({
 			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "1200",
 			FAKE_LSP_DELAY_ONLY_PULL_NUMBER: "2",
@@ -579,20 +569,15 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 			cacheManager,
 			lensGuardEnabled: false,
 		});
-		expect(requests()).toBe(3);
+		expect(requests()).toBe(2);
 		expect(rows()).toHaveLength(1);
 	}, 30_000);
 
 	it("settle does not request again after a request that failed", async () => {
-		register({
-			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
-			FAKE_LSP_DELAY_ONLY_PULL_NUMBER: "2",
-			FAKE_LSP_ERROR_PULLS_AFTER_FIRST: "1",
-		});
+		register(silentFrom(2));
 		// Settle polls only a server that has answered before.
 		await write(CLEAN);
 		await write(BROKEN);
-		await sleep(900);
 		await collectSettledLateAnswers({
 			cwd: tmp,
 			sessionId: "s6162",
@@ -607,13 +592,13 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	}, 30_000);
 
 	// Nightly row typescript7: that id is also the one a tsserver check asks by.
-	it("a document-pull server under the typescript id is requested too", async () => {
+	it("a document-pull server under the typescript id is read late too", async () => {
 		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" }, "typescript");
 		await write(BROKEN);
 		await sleep(1200);
 		const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(absorbed.recorded).toBe(1);
-		expect(requests()).toBe(2);
+		expect(requests()).toBe(1);
 	}, 30_000);
 
 	it("a server without document pull is sent no request", async () => {
