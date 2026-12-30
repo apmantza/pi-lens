@@ -588,7 +588,12 @@ async function childMain() {
 		await session.prompt("again");
 		if (severity === "hint" || severity === "info") {
 			queue.push(
-				call(ASK_TOOL, { mode: "all", paths: [file], severity: "hint" }),
+				call(ASK_TOOL, {
+					mode: "all",
+					auxiliary: "full",
+					paths: [file],
+					severity: "hint",
+				}),
 			);
 			await session.prompt("ask");
 		}
