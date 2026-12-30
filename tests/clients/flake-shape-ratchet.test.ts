@@ -890,6 +890,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
+	"raw-timer-wait:clients/lsp/late-pull-answer-6162.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#6162: the sleep lets the real child send its delayed reply; no fake clock drives a child's timer",
+	},
 	"raw-timer-wait:clients/lsp/no-diagnostics-reader-parity.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -1374,6 +1379,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"#6094: the $/progress begin, the empty pull and the late flycheck publish arrive over a real fixture-server stdio stream in that order; a stub cannot send that sequence, and the verdict under test is decided by it.",
+	},
+	"real-process-spawn:clients/lsp/late-pull-answer-6162.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6162: the defect is a late reply to a cancelled request followed by a second request, an order only a real child over stdio produces",
 	},
 	"real-process-spawn:clients/lsp/lean-real-smoke.test.ts": {
 		detector: "real-process-spawn",

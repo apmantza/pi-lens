@@ -198,6 +198,7 @@ import {
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
+	pullSentSince,
 	pullSourceDiagnostics,
 	pullSourceKey,
 	readingAnswers,
@@ -773,6 +774,8 @@ export interface LSPClientInfo {
 	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
 	 *  that predates it keeps the stamp rule. */
 	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
+	/** #6162: the serial of the path's latest stored answer, about any bytes. */
+	getAnswerSerial?(filePath: string): number | undefined;
 	/** #6417: see {@link noteSilenceReadClean}. Optional as above. */
 	noteSilenceReadClean?(filePath: string): void;
 	/** #5775: whether this server pushed findings for the path that it has not
@@ -793,6 +796,18 @@ export interface LSPClientInfo {
 	/** #6094: has the server published, answered a pull or reported progress
 	 *  since it started? Until then nothing says it will ever answer. */
 	hasSpoken?(): boolean;
+	/**
+	 * #6162: request this document's diagnostics through the ordinary pull
+	 * path, so its answer is stored like any other. `false` when nothing went
+	 * out, or when the server says it is still loading: that is returned at once,
+	 * because every commit gate and turn end would otherwise wait for it, and the
+	 * next one asks. Optional: a double without it is never asked.
+	 */
+	requestDocumentPull?(
+		filePath: string,
+		budgetMs: number,
+		abortSignal?: AbortSignal,
+	): Promise<boolean>;
 	/**
 	 * #6094 r3: when a send last CHANGED this document's bytes on this
 	 * client (a re-send of the same bytes keeps the stamp), through the
@@ -4788,7 +4803,7 @@ async function pullDiagnosticSource(
 	// #5911: the request owner supplies its captured signal. Background refresh
 	// callers capture their own scope in clientRequestPullDiagnostics. An abort
 	// before the send claims and sends nothing.
-	if (abortSignal?.aborted) return { status: "unavailable" };
+	if (abortSignal?.aborted) return { status: "unavailable", unsent: true };
 	const normalizedPath = normalizeMapKey(filePath);
 	notePullRequested(state, normalizedPath);
 	// #1773: a budget at or below the usable floor cannot complete a real
@@ -10173,6 +10188,11 @@ export async function createLSPClient(options: {
 			return publicationCountsForPath(state, normalizeMapKey(filePath));
 		},
 
+		getAnswerSerial(filePath) {
+			return state.evidence.sendLedgers.get(normalizeMapKey(filePath))
+				?.answerSerial;
+		},
+
 		getAnswerBacklogForPath(filePath) {
 			return answerBacklogForPath(state, normalizeMapKey(filePath));
 		},
@@ -10348,6 +10368,19 @@ export async function createLSPClient(options: {
 
 		get diagnosticsVersion() {
 			return state.evidence.diagnosticsVersion;
+		},
+
+		async requestDocumentPull(filePath, budgetMs, abortSignal) {
+			if (state.serverStatus?.quiescent === false) return false;
+			const before = state.evidence.lastPullRequestSequence ?? 0;
+			await pullDiagnosticsWhenReady(
+				state,
+				filePath,
+				budgetMs,
+				Date.now() + budgetMs,
+				abortSignal,
+			);
+			return pullSentSince(state, normalizeMapKey(filePath), before);
 		},
 
 		async waitForDiagnostics(

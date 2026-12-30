@@ -472,7 +472,7 @@ owner to call and extend even where its concern also appears under
 | Finding policy | `clients/dispatch/finding-policy.ts` (`applyPushedFindingPolicy`, `applyFindingPolicy`, `applyLspFindingPolicy`) | An inline-ignore, disposition, or policy filter re-derived at a consumer. |
 | Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
 | Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
-| Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale. |
+| Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`, `readLateAnswers`) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale, or sending its own diagnostic request, counting them or limiting them. |
 | Which rows of an answer that arrives after the write are old, new or unknown? | `clients/dispatch/late-delta.ts` (`lateDeltaAnswer`, `isOld`); `clients/dispatch/earlier-look.ts` (`pairMovedRows`, for a row the write moved) | A second old/new split of rows. The inline run's split is `filterDelta` in `clients/dispatch/dispatcher.ts`: extend it there. |
 | Which findings does a capped list keep? | `clients/findings-cap.ts` (`capFindings`) | A local select-and-slice by rank. |
 | How is the turn-end message cut to size? | `clients/turn-end/message-cap.ts` (`capTurnEndMessage`, `turnEndKeptChars`) | A second character cut of turn-end text. |
@@ -620,7 +620,10 @@ The four primary host hooks are:
   touch leaves one pair per primary and session, kept after its answer because
   the server may replace it; a touch with no session makes no second one. An
   edit moves findings nobody was told onto the pair (`carryUntoldFindings`);
-  they are told once, as a warning, unless the server publishes anything newer.
+  they are told once, as a warning, unless the server publishes anything newer. A
+  primary with document pull that is still owed an answer is sent one
+  `textDocument/diagnostic` per reader, about bytes the disk still holds, since
+  it may publish nothing (`LSPService.confirmCachedAnswer`).
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

@@ -506,6 +506,21 @@ export function claimPullRequestSequence(
 	return next;
 }
 
+/** #6162: did a pull for this path go out after the claim `since`? Read from the
+ *  claims, because the outcome of a round that asked twice names only the last. */
+export function pullSentSince(
+	state: LSPClientState,
+	normalizedPath: string,
+	since: number,
+): boolean {
+	const prefix = `${normalizedPath}${PULL_SOURCE_KEY_SEPARATOR}`;
+	return [...(dataOf(state).pullRequestSequences?.keys() ?? [])].some(
+		(key) =>
+			(key === normalizedPath || key.startsWith(prefix)) &&
+			(dataOf(state).pullRequestSequences?.get(key) ?? 0) > since,
+	);
+}
+
 export function isNewestPullRequest(
 	state: LSPClientState,
 	sourceKey: string,
@@ -572,6 +587,21 @@ export function bumpDiagnosticsVersion(
 	);
 }
 
+/** #6162: one serial per answer in this process, so a restarted server's first
+ *  answer is newer than its predecessor's last, whichever module copy took it. */
+const answerSerials = getProcessSingleton<{ last: number }>(
+	"lsp-diagnostic-answer-serial",
+	1,
+	() => ({ last: 0 }),
+);
+
+/** #6162: the server answered for the path: a publication, or any accepted pull
+ *  report, `unchanged` included. A retired source is no answer. */
+function noteAnswerSerial(state: LSPClientState, normalizedPath: string): void {
+	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
+	if (ledger) ledger.answerSerial = ++answerSerials.last;
+}
+
 /** #6230 L2: the per-path send ledger. The send ordinal is the sole identity
  *  of a version-less publication; arrivals pair to owed sends in order. */
 export interface StoredAnswerStamp {
@@ -605,6 +635,8 @@ export interface PathSendLedger {
 	owedSince?: number;
 	/** When the latest publication arrived. */
 	lastPublishedAt?: number;
+	/** #6162: which answer was this path's latest. A send keeps it. */
+	answerSerial?: number;
 	/** #6524: a publication arrived since the latest send. */
 	publishedSinceSend?: boolean;
 	/** #6524: a clear no send of this file explains arrived since the latest
@@ -1634,6 +1666,7 @@ export function storePushAnswer(
 		});
 	}
 	bumpDiagnosticsVersion(state, normalizedPath);
+	noteAnswerSerial(state, normalizedPath);
 	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
 	if (ledger) {
 		if (docVersion === undefined) {
@@ -1783,6 +1816,7 @@ export function datePullAnswer(
 		normalizedPath,
 		answeredAt,
 	);
+	noteAnswerSerial(state, normalizedPath);
 	const answer = pulledAnswer(state, normalizedPath, identifier);
 	noteAnsweredUnder(state, answer, revision);
 }
