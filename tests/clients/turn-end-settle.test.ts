@@ -32,6 +32,7 @@ import {
 	listCascadePendingNeighbors,
 	noteCascadeWrite,
 	recordDeliveredCascadeNeighbor,
+	resetCascadePendingNeighbors,
 } from "../../clients/cascade-format.js";
 import {
 	getDegradationSummary,
@@ -82,6 +83,7 @@ beforeEach(() => {
 	resetSessionScopedState(env.tmpDir);
 	resetDegradationLedger();
 	resetPendingRunnerFindings();
+	resetCascadePendingNeighbors();
 	runtime = new RuntimeCoordinator();
 	runtime.setTelemetryIdentity({ sessionId: SESSION });
 	runtime.beginTurn();
