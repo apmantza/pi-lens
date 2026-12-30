@@ -38,7 +38,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import {
 	resolveGitCheckout,
 	resolveGitIdentity,
@@ -70,7 +69,7 @@ import { getProcessSingleton } from "./process-singletons.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { createSingleFlight } from "./single-flight.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
-import { isPiLensToolName } from "./tool-config.js";
+import { declaredToolWrites } from "./tool-config.js";
 
 interface FileStatEntry {
 	mtimeMs: number;
@@ -151,61 +150,25 @@ export interface PendingOpaqueBaseline {
 	projectSeq: number;
 }
 
-/** A literal tool name of one member of pi's typed `tool_call` union. */
-type LiteralToolName<E> = E extends { toolName: infer N extends string }
-	? string extends N
-		? never
-		: N
-	: never;
-
-/**
- * #4732: what each of pi's built-in tools can write. Typed against the host's
- * own `ToolCallEvent` union, so a pi release that adds a built-in tool fails to
- * compile here until the tool is placed, and a name pi drops fails too.
- *
- * - `opaque`: a shell, which writes whatever its command does.
- * - `named`: a structured writer; the classified chain records the one path
- *   it names (`classifyMutatingTool`).
- * - `none`: read-only.
- */
-const PI_BUILTIN_TOOL_WRITES = new Map<string, "opaque" | "named" | "none">(
-	Object.entries({
-		bash: "opaque",
-		powershell: "opaque",
-		write: "named",
-		edit: "named",
-		read: "none",
-		grep: "none",
-		find: "none",
-		ls: "none",
-	} as const satisfies Record<
-		LiteralToolName<ToolCallEvent>,
-		"opaque" | "named" | "none"
-	>),
-);
-
 /**
  * Opaque recovery feeds dispatch and LSP resync; it is not read evidence.
  * Keep its lifecycle gate shared by the pre-call baseline and post-call take.
  *
  * #4732: fail closed. A tool is diffed unless its name is known not to write a
  * path pi-lens does not already record: pi's read-only and structured built-ins
- * ({@link PI_BUILTIN_TOOL_WRITES}) and pi-lens's own pi tools
- * ({@link isPiLensToolName}), which are read-only or record every write through the
- * mutation bridge. Every other name (another extension's tool, an MCP tool
- * routed through pi, the outer codemode call) is opaque, unless the user listed
- * it in `opaqueScan.nonWriterTools` (#5793; no list ships by default). A tool whose EVENT the
- * structured classifier recognizes is excluded at the record site, which has
- * the event.
+ * and pi-lens's own pi tools ({@link declaredToolWrites}). Every other name
+ * (another extension's tool, an MCP tool routed through pi, the outer codemode
+ * call) is opaque, unless the user listed it in `opaqueScan.nonWriterTools`
+ * (#5793; no list ships by default). A tool whose EVENT the structured
+ * classifier recognizes is excluded at the record site, which has the event.
  */
 export function shouldRunOpaqueRecovery(
 	toolName: string,
 	workspaceRoot: string | undefined,
 ): workspaceRoot is string {
 	if (workspaceRoot === undefined) return false;
-	const builtin = PI_BUILTIN_TOOL_WRITES.get(toolName);
-	if (builtin === "named" || builtin === "none") return false;
-	if (isPiLensToolName(toolName)) return false;
+	const declared = declaredToolWrites(toolName);
+	if (declared !== undefined && declared !== "opaque") return false;
 	// A shell reaches the lists too, so an entry naming one is reported; the
 	// lists never hold a name pi decides, so it stays opaque.
 	return !isDeclaredNonWriter(toolName, workspaceRoot);
@@ -239,7 +202,7 @@ function admitNonWriters(
 	for (const entry of entries) {
 		if (typeof entry !== "string" || !NON_WRITER_TOOL_NAME.test(entry)) {
 			refused.push(`${JSON.stringify(entry)?.slice(0, 40)} (not a tool name)`);
-		} else if (PI_BUILTIN_TOOL_WRITES.has(entry) || isPiLensToolName(entry)) {
+		} else if (declaredToolWrites(entry) !== undefined) {
 			refused.push(`"${entry}" (pi or pi-lens already decides it)`);
 		} else if (!admitted.includes(entry)) admitted.push(entry);
 	}

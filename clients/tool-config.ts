@@ -1,5 +1,7 @@
 /** Shared resolver for model-facing tool availability (#2800). */
 
+import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
+
 import type { ConfigDiagnosticCode } from "./config-diagnostic-codes.js";
 import { readFlagConfigValue } from "./lens-flag-registry.js";
 import { escapeRegExp } from "./string-utils.js";
@@ -157,14 +159,51 @@ export const PI_LENS_TOOL_NAMES = TOOL_REGISTRY.flatMap((tool) =>
 	tool.piName === undefined ? [] : [tool.piName],
 ) as readonly string[];
 
+/** A literal tool name of one member of pi's typed `tool_call` union. */
+type LiteralToolName<E> = E extends { toolName: infer N extends string }
+	? string extends N
+		? never
+		: N
+	: never;
+
 /**
- * Whether pi-lens registers this tool on pi. Its mixed read/write operations
- * are never promoted by the third-party learning mechanism (#4139), and it is
- * never diffed as an opaque call (#4732): each is read-only or records its
+ * #4732: what each of pi's built-in tools can write. Typed against the host's
+ * own `ToolCallEvent` union, so a pi release that adds a built-in tool fails to
+ * compile here until the tool is placed, and a name pi drops fails too.
+ *
+ * - `opaque`: a shell, which writes whatever its command does.
+ * - `named`: a structured writer; the classified chain records the one path
+ *   it names (`classifyMutatingTool`).
+ * - `none`: read-only.
+ */
+const PI_BUILTIN_TOOL_WRITES = {
+	bash: "opaque",
+	powershell: "opaque",
+	write: "named",
+	edit: "named",
+	read: "none",
+	grep: "none",
+	find: "none",
+	ls: "none",
+} as const satisfies Record<
+	LiteralToolName<ToolCallEvent>,
+	"opaque" | "named" | "none"
+>;
+
+/**
+ * What pi or pi-lens already decides a tool writes; `undefined` for a tool
+ * nobody declares, the only kind pi-lens may learn by watching (#4139, #6721).
+ * `pi-lens`: a tool pi-lens registers on pi, which is read-only or records its
  * writes through the mutation bridge.
  */
-export function isPiLensToolName(toolName: string): boolean {
-	return PI_LENS_TOOL_NAMES.includes(toolName);
+export function declaredToolWrites(
+	toolName: string,
+): "opaque" | "named" | "none" | "pi-lens" | undefined {
+	if (PI_LENS_TOOL_NAMES.includes(toolName)) return "pi-lens";
+	// Own keys only: `constructor` is a tool name like any other.
+	return Object.hasOwn(PI_BUILTIN_TOOL_WRITES, toolName)
+		? PI_BUILTIN_TOOL_WRITES[toolName as keyof typeof PI_BUILTIN_TOOL_WRITES]
+		: undefined;
 }
 
 export type ToolRegistryEntry = (typeof TOOL_REGISTRY)[number];

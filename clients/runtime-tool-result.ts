@@ -4194,7 +4194,7 @@ export async function handleToolResult(
 		}
 	}
 	// #5239, #5248: `ast_grep_replace` and `lsp_navigation` are pi-lens-owned
-	// writers the net above never arms (`isPiLensToolName`); the first names
+	// writers the net above never arms (`declaredToolWrites`); the first names
 	// its targets in a `paths` array the classified chain cannot read and the
 	// second writes files its `path` never named (a rename's importers), so an
 	// applied rewrite reached the bridge's bookkeeping and nothing else: no
