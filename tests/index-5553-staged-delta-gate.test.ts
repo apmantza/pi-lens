@@ -1742,7 +1742,7 @@ describe("#6759 a staged file its linter did not check", () => {
 
 	it("names five files and counts the rest", { timeout: 120_000 }, async () => {
 		vi.spyOn(shellcheckRunner, "run").mockImplementation(async (ctx) =>
-			skipped(ctx.filePath.includes("s7") ? "config-rejected" : "not-tried"),
+			skipped(ctx.filePath.endsWith("s7.sh") ? "config-rejected" : "not-tried"),
 		);
 		const files = [1, 2, 3, 4, 5, 6, 7].map((n) => `s${n}.sh`);
 		const proj = stagedScripts("many", ...files);
