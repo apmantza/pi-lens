@@ -2218,6 +2218,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: per-connection document sync bookkeeping of the shared LSP pool",
 		reason: "synced document records and pending resyncs of one LSP connection",
 	},
+	"lsp/file-changes.ts": {
+		ownerKey:
+			"process-wide: one changed-file owner per LSP service of the pool shared across sessions, built and torn down with that service",
+		reason:
+			"#6758: the changed-file records moved here from lsp/index.ts with no change. They are class fields of the one FileChanges an LSPService holds; resetLSPService (run at session_start) drops the service and them with it.",
+	},
 	"lsp/jvm-runtime.ts": {
 		ownerKey:
 			"process-wide: the resolved JVM location is a fact about this machine",
@@ -2873,6 +2879,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5036 N1: `DocumentDriftTracker.synced` + `DocumentDriftTracker.pendingResync`
 	// (class fields) + `SKIPPED.queued` (a module-level literal's member).
 	"lsp/document-drift.ts": 3,
+	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
+	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
+	// they go with the service.
+	"lsp/file-changes.ts": 4,
 	// #2372 slice 3: 2 -> 1. The never-mutated `OPTIONAL_LSP_SERVER_IDS` set
 	// moved to lsp/client-registry.ts with the spawn path that reads it; that
 	// module exports no reset, so the scan does not flag it.
@@ -2887,12 +2897,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// about a session, so nothing resets it. A weak map: it goes with its client.
 	// #6706: 13 -> 14, `watchedAnnouncementHashes`, a bounded field of the
 	// service like its sibling map: it goes with the service.
-	// #6758: 14 -> 10, the changed-file maps moved to lsp/file-changes.ts.
-	"lsp/index.ts": 10,
-	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
-	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
-	// they go with the service.
-	"lsp/file-changes.ts": 4,
+	// #6758: 14 -> 11, the four changed-file maps moved to lsp/file-changes.ts;
+	// the service gained its `fileChanges` field.
+	"lsp/index.ts": 11,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
