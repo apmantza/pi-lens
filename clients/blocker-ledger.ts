@@ -2112,9 +2112,10 @@ export class BlockerLedger {
 			if (state === "missing") return blocker;
 			if (state === "unknown") recordBlockerFreshnessUnknown(filePath);
 			// The file is back: its absence is over, and so is the refusal for it.
-			const live = blocker.fileGone
-				? { ...blocker, fileGone: undefined, outsideChangeRefused: undefined }
-				: blocker;
+			const live =
+				blocker.fileGone && state === "present"
+					? { ...blocker, fileGone: undefined, outsideChangeRefused: undefined }
+					: blocker;
 			present.push(live);
 			return live;
 		});

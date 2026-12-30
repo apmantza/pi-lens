@@ -41,6 +41,7 @@ import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import {
 	exportWidgetState,
 	recordDiagnostics,
+	recordFormatter,
 	clearWidgetState,
 } from "../../clients/widget-state.js";
 import { installBusSinkReader } from "../support/bus-sink-reader.js";
@@ -1265,6 +1266,32 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		expect((await attempt()).reason).toContain("a.ts, b.ts, c.ts and 2 more. ");
 	});
 
+	// Recurrence: git lists a nested checkout as one new path, and its name can
+	// read as a source file, so the gate asked for a check of a folder.
+	it("rm beside a new nested checkout named like a source file holds no commit", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", taken);
+		gitInit();
+		fs.rmSync(at("src/bad.ts"));
+		write("vendor/three.ts/a.md");
+		git("-C", "vendor/three.ts", "init", "-q");
+		git("-C", "vendor/three.ts", "add", "-A");
+		git("-C", "vendor/three.ts", "commit", "-qm", "nested");
+		expect((await attempt()).block).not.toBe(true);
+	});
+
+	// Recurrence: a formatter run moved the time of the old clean answer past the
+	// overwrite, so the moved error lost its block.
+	it("mv over a clean file: a later formatter run is no check of the new bytes", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		const target = write("src/target.ts", "export {};\n");
+		recordDiagnostics(target, [], undefined, Date.now() - 60_000);
+		gitInit();
+		move("src/bad.ts", "src/target.ts");
+		recordFormatter(target, "prettier", false, false);
+		expect((await attempt()).reason).toContain("bad call");
+		expect(blockedFiles()).toEqual([path.join("src", "target.ts")]);
+	});
+
 	it("rm beside an edit of a tracked file holds no commit", async () => {
 		blocked("src/bad.ts", "bad();\n", "lsp", taken);
 		write("other.ts");
@@ -1395,6 +1422,26 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		expect((await attempt()).reason).toBeUndefined();
 		expect(unplaced()).toHaveLength(1);
 	});
+
+	// Recurrence: a read that could not look (here a link loop, as a folder
+	// without search permission) took the file for back, so one absence was
+	// refused twice. Windows needs a privilege to make the link.
+	it.skipIf(process.platform === "win32")(
+		"a stat that cannot tell does not end the absence",
+		async () => {
+			blocked("src/bad.ts", "bad();\n", "lsp", taken);
+			gitInit();
+			move("src/bad.ts", "moved.ts");
+			write("moved.ts", "bad(1);\n");
+			expect((await attempt()).reason).toContain("moved.ts");
+
+			fs.rmdirSync(at("src"));
+			fs.symlinkSync("src", at("src"));
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
+			fs.unlinkSync(at("src"));
+			expect((await attempt()).block).not.toBe(true);
+		},
+	);
 
 	it("outside a git checkout nothing is held, and it is recorded", async () => {
 		blocked("src/bad.ts", "bad();\n");

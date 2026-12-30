@@ -127,7 +127,8 @@ export function uncheckedAmong(
 			if (detectFileKind(file) !== kind) return false;
 			const stat = nodeFs.statSync(file, { throwIfNoEntry: false });
 			return (
-				stat !== undefined &&
+				// Git lists a nested checkout as one path, whatever its name.
+				stat?.isFile() === true &&
 				stat.ctimeMs >= recordedAtMs &&
 				answerForPresentBytes(file, stat) === undefined
 			);
