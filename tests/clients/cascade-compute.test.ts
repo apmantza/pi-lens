@@ -1196,6 +1196,20 @@ describe("computeCascadeForFile", () => {
 			expect(result?.result?.neighbors[0]?.diagnostics ?? []).toEqual([]);
 			expect(result.skipReason).toBe("indeterminate");
 			expect(result.unconfirmed?.servers[0]?.paths).toEqual([neighbor]);
+
+			// #6745: a later run asks again. The same text keeps the question; a
+			// text written since makes a new one.
+			const again = async (writeSeq: number) => {
+				await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq,
+				});
+				return peekLatePrimaryPairsToSettle()[0]?.lastRearmedAtMs;
+			};
+			expect(await again(2)).toBeDefined();
+			const written = new Date(Date.now() + 5_000);
+			fs.utimesSync(neighbor, written, written);
+			expect(await again(3)).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}

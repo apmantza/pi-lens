@@ -19,7 +19,6 @@ import {
 	forgetCascadePendingNeighbor,
 	PRIMARY_SERVER_SOURCES,
 } from "./cascade-format.js";
-import type { CascadeRun } from "./cascade-types.js";
 import { checkoutInScopeAt, resyncGitGuardAfterRetire } from "./git-guard.js";
 import { gateFindingsByPathFreshness } from "./advisory-provenance.js";
 import { applyPushedFindingPolicy } from "./dispatch/finding-policy.js";
@@ -693,11 +692,8 @@ export function reconcileLateAnswer(
 	const diskHash = bytes ? hashContentBytes(bytes) : undefined;
 	if (!mayRetireRecorded(answer, diskHash)) return { recorded, retired: 0 };
 	// #6745: it retires the error an earlier cascade told of this file too.
-	if (
-		pair.role === "primary" &&
-		answer.publishedAt !== undefined &&
-		!kept.some((d) => d.semantic === "blocking")
-	)
+	// One it reports again is on the blocker record now.
+	if (pair.role === "primary")
 		forgetCascadePendingNeighbor(
 			filePath,
 			answer.publishedAt,
@@ -1613,31 +1609,21 @@ export const dependentKey = (serverId: string, filePath: string): string =>
 	JSON.stringify([serverId, normalizeMapKey(filePath)]);
 
 /**
- * #6745: the dependents, by {@link dependentKey}, whose server has answered
- * since a cascade last asked and could not confirm them. Only a whole answer
- * about the bytes on disk counts, by the rule that lets one retire a blocker.
+ * #6745: the files, by {@link dependentKey}, whose server has answered since
+ * it was last asked. Only a whole answer about the bytes on disk counts, by the
+ * rule that lets one retire a blocker.
  * A reader that took the answer already does not hide it.
  */
 export async function dependentsAnsweredSince(
-	runs: readonly Pick<CascadeRun, "unconfirmed">[],
 	cwd: string,
 	sessionId: string | undefined,
 ): Promise<Set<string>> {
 	const answered = new Set<string>();
 	const service = peekOwnedLspService<LateAnswerService>();
 	if (!service) return answered;
-	const asked = new Set(
-		runs.flatMap((run) =>
-			(run.unconfirmed?.servers ?? []).flatMap((group) =>
-				group.paths.map((file) => dependentKey(group.serverId, file)),
-			),
-		),
-	);
 	await Promise.all(
 		peekLatePrimaryPairsToSettle().map(async (pair) => {
-			const key = dependentKey(pair.serverId, pair.filePath);
-			if (!asked.has(key) || (pair.sessionId ?? sessionId) !== sessionId)
-				return;
+			if ((pair.sessionId ?? sessionId) !== sessionId) return;
 			const entry = (
 				await service.readCachedDiagnosticsForServers(
 					pair.filePath,
@@ -1662,7 +1648,7 @@ export async function dependentsAnsweredSince(
 					bytes && hashContentBytes(bytes),
 				)
 			)
-				answered.add(key);
+				answered.add(dependentKey(pair.serverId, pair.filePath));
 		}),
 	);
 	return answered;

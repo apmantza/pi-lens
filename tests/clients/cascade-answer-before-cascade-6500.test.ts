@@ -24,6 +24,7 @@ import {
 } from "../../clients/dispatch/integration.js";
 import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
+import { hashContentBytes } from "../../clients/content-stamp.js";
 import { getFormatService } from "../../clients/format-service.js";
 import { resolvePiLensFlag } from "../../clients/lens-config.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
@@ -43,6 +44,7 @@ import {
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	reconcileLateAnswer,
 } from "../../clients/late-answer-drain.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import {
@@ -644,6 +646,79 @@ it("leaves a dependent whose clean answer came first out of the 'not covered' li
 	expect(told).toContain("scripted: second.go");
 	expect(told).not.toContain("importer.go");
 	expect(await commit()).toBe(false);
+});
+
+const notCoveredIn = async (told: Promise<string>, file: string) => {
+	const text = await told;
+	return text.includes(NOT_COVERED) && text.includes(path.basename(file));
+};
+
+it("an answer to the earlier edit does not cover the dependent for the later one (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say([]);
+	await change(AFTER_AGAIN);
+	expect(await notCoveredIn(endTurn(), importer)).toBe(true);
+});
+
+it("an answer another session's edit got does not cover the dependent for this one (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say([]);
+	await change(AFTER_AGAIN, "other-6745");
+	expect(await notCoveredIn(endTurn("other-6745"), importer)).toBe(true);
+});
+
+it("a clean answer about a dependent's old text does not cover it (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say([]);
+	fs.appendFileSync(importer, "// written outside pi\n");
+	expect(await notCoveredIn(endTurn(), importer)).toBe(true);
+});
+
+it("tells an error about a dependent an outside program wrote between two questions (#6745)", async () => {
+	const { importer, change, say, commit } = await lateDependent();
+	await change(AFTER);
+	fs.appendFileSync(importer, "// written outside pi\n");
+	await change(AFTER_AGAIN);
+	await say(BROKEN);
+	expect(await commit()).toBe(true);
+});
+
+it.each(["settle", "turn end"])(
+	"names an error again that came back after a clean answer %s read (#6745)",
+	async (reader) => {
+		const { change, say, endTurn, settle } = await lateDependent();
+		const read = () => (reader === "settle" ? settle() : endTurn());
+		await change(AFTER);
+		await say(BROKEN);
+		expect(await settle()).toContain(ERROR);
+		await change(BEFORE);
+		await say([]);
+		await read();
+		await change(AFTER);
+		await say(BROKEN);
+		expect(await settle()).toContain(ERROR);
+	},
+);
+
+it("a helper's clean answer does not end a language server's error (#6745)", async () => {
+	const { importer, runtime, change, say, endTurn } = await lateDependent();
+	await change(AFTER, "session-6745", undefined, () => say(BROKEN));
+	await endTurn();
+	expect(listCascadePendingNeighbors()).toHaveLength(1);
+	reconcileLateAnswer(
+		runtime,
+		{ filePath: importer, serverId: "helper", markedAtMs: 1 },
+		{
+			kept: [],
+			partial: false,
+			aboutHash: hashContentBytes(fs.readFileSync(importer)),
+			publishedAt: Date.now() + 1,
+		},
+	);
+	expect(listCascadePendingNeighbors()).toHaveLength(1);
 });
 
 it("counts a late warning on a dependent and holds nothing (#6745)", async () => {

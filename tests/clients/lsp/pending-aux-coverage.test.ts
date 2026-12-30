@@ -939,9 +939,27 @@ describe("the answer a dependent's server owes (#6745)", () => {
 		oweDependentAnswer("/p/told.go", "gopls", 100, "s1", 50);
 		const told = pairs().find((pair) => pair.filePath.endsWith("told.go"));
 		keepSettledPrimaryPair(told!, { publishedAtMs: 200, keys: ["k"] });
+		// A second file was told one answer, and an edit took its untold one.
+		oweDependentAnswer("/p/carried.go", "gopls", 100, "s1", 50);
+		const carried = pairs().find((pair) =>
+			pair.filePath.endsWith("carried.go"),
+		);
+		keepSettledPrimaryPair(carried!, { publishedAtMs: 200, keys: ["k"] });
+		const start = { line: 0, character: 0 };
+		carryUntoldFindings(
+			"/p/carried.go",
+			"gopls",
+			[{ message: "untold", severity: 1, range: { start, end: start } }],
+			300,
+		);
 		resetPendingAuxiliaryCoverage();
-		expect(getRecentLoggedPhases(1)).toMatchObject([
-			{ phase: "late_primary_pairs_dropped", metadata: { count: 1 } },
-		]);
+		const [row] = getRecentLoggedPhases(1);
+		expect(row).toMatchObject({
+			phase: "late_primary_pairs_dropped",
+			metadata: { count: 2 },
+		});
+		// Nothing owed, nothing recorded.
+		resetPendingAuxiliaryCoverage();
+		expect(getRecentLoggedPhases(1)[0]).toBe(row);
 	});
 });

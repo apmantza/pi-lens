@@ -3707,11 +3707,7 @@ async function composeTurnEnd(
 		const answeredSignal = deps.signal;
 		const answeredLate =
 			(await bounded(
-				dependentsAnsweredSince(
-					unconfirmedRuns,
-					cwd,
-					sessionId ?? runtime.telemetrySessionId,
-				),
+				dependentsAnsweredSince(cwd, sessionId ?? runtime.telemetrySessionId),
 				{
 					ms: HOOK_WALL_BUDGET_MS.turn_end,
 					signal: answeredSignal,
