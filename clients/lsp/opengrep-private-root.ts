@@ -140,6 +140,15 @@ function removeLiveSessionDirs(): void {
 		rmSync(live, { recursive: true, force: true });
 }
 
+/**
+ * A removal failed, so exit has to try again. The server is gone by then and no
+ * longer keeps this copy alive, so the listener must.
+ */
+function retryRemovalAtExit(): void {
+	if (!process.listeners("exit").includes(removeLiveSessionDirs))
+		process.once("exit", removeLiveSessionDirs);
+}
+
 /** The private folder of one server process, or undefined when unsafe. */
 async function createSessionDir(
 	recordFailure: (what: string, reason: string) => void,
@@ -228,7 +237,10 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 		// Off the exit sweep only once gone: an exit mid-removal still removes it.
 		void rm(dir, { recursive: true, force: true })
 			.then(() => liveSessionDirs.delete(dir))
-			.catch((error) => recordFailure("remove-failed", String(error)));
+			.catch((error) => {
+				retryRemovalAtExit();
+				recordFailure("remove-failed", String(error));
+			});
 	};
 
 	const finish = (done: Scan): void => {
@@ -528,6 +540,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 			rmSync(sessionDir, { recursive: true, force: true });
 			liveSessionDirs.delete(sessionDir);
 		} catch (error) {
+			retryRemovalAtExit();
 			recordFailure("remove-failed", String(error));
 		}
 	}

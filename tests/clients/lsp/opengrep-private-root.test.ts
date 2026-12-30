@@ -10,6 +10,7 @@
  * Everything on the client side is production code.
  */
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -575,6 +576,31 @@ describe("opengrep private root ordering (#6506)", () => {
 		}
 		expect(readdirSync(base)).toEqual([]);
 	});
+
+	// Recurrence: the review of #6751. After a failed removal nothing holds the
+	// module copy once a reload replaced it, and the shared exit hook skips a
+	// collected copy, so the sources stayed on disk. POSIX: a read-only parent
+	// is what makes the removal fail, and root ignores it.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"keeps its own exit hook for a folder it could not remove",
+		async () => {
+			const h = harness();
+			await h.start();
+			const base = path.join(home, "opengrep-roots");
+			const before = process.listeners("exit");
+			chmodSync(base, 0o500);
+			h.wrapped.dispose();
+			chmodSync(base, 0o700);
+			expect(readdirSync(base)).toHaveLength(1);
+			const added = process
+				.listeners("exit")
+				.filter((listener) => !before.includes(listener));
+			expect(added).toHaveLength(1);
+			added[0]!(0);
+			process.removeListener("exit", added[0]!);
+			expect(readdirSync(base)).toEqual([]);
+		},
+	);
 
 	// Recurrence: #6512 F6, the server root spelled as Windows' 8.3 short name
 	// (or a symlink, macOS /var) read every file as outside it, so quiet.
