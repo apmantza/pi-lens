@@ -13,7 +13,19 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	onTestFinished,
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	getDegradationSummary,
@@ -228,6 +240,8 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await sleep(1200);
 		runtime.beginTurn();
 		const before = requests();
+		setProjectTrustState("trusted");
+		onTestFinished(resetProjectTrust);
 		const started = {
 			knip: vi.fn(async () => false),
 			madge: vi.fn(async () => false),
@@ -236,7 +250,17 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		};
 		cacheManager.writeCache(
 			"actionable-warnings",
-			{ files: [{ filePath: main, origin: "deferred", warnings: [] }] },
+			{
+				files: [
+					{
+						filePath: main,
+						displayPath: "main.ts",
+						origin: "deferred",
+						generatedAt: new Date().toISOString(),
+						warnings: [],
+					},
+				],
+			},
 			tmp,
 		);
 		const content = await turnEnd(false, started);
