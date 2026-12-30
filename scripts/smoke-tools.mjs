@@ -60,6 +60,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -166,6 +167,8 @@ import {
 	declare,
 	judgeAutofix,
 	judgeEvent,
+	judgeFolder,
+	changedPaths,
 	LINTER_EVENTS,
 	linterNames,
 	readsClean,
@@ -9700,6 +9703,55 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 	);
 }
 
+/** Every path under `dir` with a digest of its bytes (a link: its target). */
+export function snapshotTree(dir, rel = "", out = new Map()) {
+	for (const entry of fs.readdirSync(path.join(dir, rel), {
+		withFileTypes: true,
+	})) {
+		const name = rel ? `${rel}/${entry.name}` : entry.name;
+		const full = path.join(dir, name);
+		if (entry.isDirectory()) {
+			out.set(`${name}/`, "");
+			snapshotTree(dir, name, out);
+		} else {
+			out.set(
+				name,
+				entry.isSymbolicLink()
+					? fs.readlinkSync(full)
+					: createHash("sha256").update(fs.readFileSync(full)).digest("hex"),
+			);
+		}
+	}
+	return out;
+}
+
+/**
+ * A copy of the fixture for the `awkward` event: under `build/`, in a folder with
+ * a space and brackets, with the linted file moved to `at`, or to a subfolder of
+ * the same kind under a leading-dash name.
+ */
+function awkwardCopy(fixture, { at, setup } = {}) {
+	const workspace = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	const root = path.join(workspace, "build", "awk [1] dir");
+	fs.cpSync(path.join(repoRoot, fixture.dir), root, { recursive: true });
+	const file =
+		at ??
+		path.posix.join(
+			path.posix.dirname(fixture.file),
+			"[1] sub dir",
+			`-${path.posix.basename(fixture.file)}`,
+		);
+	if (file !== fixture.file) {
+		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+		fs.renameSync(path.join(root, fixture.file), path.join(root, file));
+	}
+	return {
+		workspace,
+		root,
+		fixture: { ...fixture, file, setup: setup ?? fixture.setup },
+	};
+}
+
 /**
  * One row's real dispatch: a copy of the fixture, `files` written over it (a
  * linter event's overlay), then `inspect` while the copy exists.
@@ -9709,9 +9761,14 @@ export async function dispatchRow(
 	fixture,
 	files,
 	inspect,
-	{ lsp = true } = {},
+	{ lsp = true, awkward } = {},
 ) {
-	const workspace = copyDirToTemp(fixture.dir);
+	const copy = awkward
+		? awkwardCopy(fixture, awkward)
+		: { fixture, root: copyDirToTemp(fixture.dir) };
+	const scratch = copy.workspace ?? copy.root;
+	const workspace = copy.root;
+	fixture = copy.fixture;
 	const previousProcessCwd = process.cwd();
 	try {
 		for (const [rel, content] of Object.entries(files)) {
@@ -9744,16 +9801,20 @@ export async function dispatchRow(
 			...(fixture.flags ?? []),
 		];
 		const pi = { getFlag: (flag) => (flags.includes(flag) ? true : undefined) };
+		const before = snapshotTree(scratch);
 		const ran = await dispatchLintDetailed(
 			absFile,
 			fixtureDispatchCwd(fixture, workspace),
 			pi,
 			{ blockingOnly: false },
 		);
-		return await inspect(ran, workspace);
+		return await inspect(ran, workspace, {
+			before,
+			after: snapshotTree(scratch),
+		});
 	} finally {
 		process.chdir(previousProcessCwd);
-		safeRm(workspace);
+		safeRm(scratch);
 	}
 }
 
@@ -9837,14 +9898,16 @@ async function autofixRow(
 		// A package-wide fixer runs only when the project opted in.
 		const getFlag = (flag) =>
 			flag === "lens-package-wide-autofix" ? fx.packageWide : undefined;
+		const tree = snapshotTree(workspace);
 		const result = await runAutofix(absFile, workspace, getFlag, dbg, deps);
 		const after = fs.readFileSync(absFile, "utf8");
+		const trees = { before: tree, after: snapshotTree(workspace) };
 		if (verbose) {
 			console.error(
 				`[${fx.lang}] attempted=[${result.attemptedTools.join(",")}] applied=[${result.autofixTools.join(",")}] fixedCount=${result.fixedCount}${result.skipReason ? ` skip=${result.skipReason}` : ""}`,
 			);
 		}
-		return { before, after, result };
+		return { before, after, result, trees };
 	} finally {
 		safeRm(workspace);
 	}
@@ -9918,8 +9981,19 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 					skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
 				}),
 			});
-		const see = async (fixture, event, files, context) => {
-			expected.push({ lang: linter, runner: event });
+		const changes = new Set();
+		const note = (event, { before, after }, allowed) => {
+			for (const change of changedPaths(before, after, linter, allowed))
+				changes.add(`${change} (${event})`);
+		};
+		const see = async (
+			fixture,
+			event,
+			files,
+			context,
+			{ row = true, awkward } = {},
+		) => {
+			if (row) expected.push({ lang: linter, runner: event });
 			ledger.resetDegradationLedger();
 			try {
 				return await dispatchRow(
@@ -9935,11 +10009,12 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 							?.latestReasons.map((r) => r.reason)
 							.join("\n");
 						const name = event.split(":")[0];
-						push(event, judgeEvent(name, seen, { ...context, notRun }));
+						if (row)
+							push(event, judgeEvent(name, seen, { ...context, notRun }));
 						return seen;
 					},
 					// #6475: the linter layer starts no language server.
-					{ lsp: false },
+					{ lsp: false, awkward },
 				);
 			} catch (err) {
 				push(event, {
@@ -9950,11 +10025,15 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 		};
 
 		for (const fx of fixtures) {
+			const main = fx.lang === spec.row;
 			await see(
 				fx,
-				fx.lang === spec.row ? "planted" : `planted:${fx.lang}`,
+				main ? "planted" : `planted:${fx.lang}`,
 				{},
-				{ rule: fx.expectRule ?? (fx === main ? spec.rule : undefined) },
+				{
+					rule: fx.expectRule ?? (main ? spec.rule : undefined),
+					expected: main ? spec.planted : spec.otherPlanted?.[fx.lang],
+				},
 			);
 		}
 		for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
@@ -9962,8 +10041,39 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 				{ ...main, file: extra.file },
 				`planted:${label}`,
 				extra.files,
-				{ rule: spec.rule },
+				{ rule: spec.rule, expected: extra.planted },
 			);
+		}
+		await see(
+			main,
+			"awkward",
+			{},
+			{ rule: main.expectRule ?? spec.rule, expected: spec.planted },
+			{ awkward: spec.awkward ?? {} },
+		);
+		const { above } = spec;
+		if (above.files) {
+			const nested = { ...main, file: above.file, cwd: undefined };
+			// The same files with the root config leaving the rule on: without
+			// that telling it, its absence with the config proves nothing.
+			const control = await see(
+				nested,
+				"above-control",
+				{ ...above.files, ...above.control },
+				{},
+				{ row: false },
+			);
+			await see(nested, "above", above.files, {
+				rule: above.rule,
+				off: above.off,
+				proven: Boolean(
+					control?.diagnostics.some(
+						(d) =>
+							(above.off.rule === undefined || d.rule === above.off.rule) &&
+							(above.off.line === undefined || d.line === above.off.line),
+					),
+				),
+			});
 		}
 		let proven = false;
 		if (spec.fixed.files) {
@@ -9982,7 +10092,11 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 		if (spec.absent.hide) {
 			expected.push({ lang: linter, runner: "absent" });
 			try {
-				const seen = await observeAbsent(linter, spec.absent.hide);
+				const { seen, trees } = await observeAbsent(linter, spec.absent.hide);
+				note("absent", {
+					before: new Map(trees.before),
+					after: new Map(trees.after),
+				});
 				if (verbose)
 					console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
 				push("absent", judgeEvent("absent", seen));
@@ -10000,7 +10114,8 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 				if (ensureTool) {
 					await installTools(ensureTool, fx.lang, fx.tools, verbose);
 				}
-				const { after, result } = await autofixRow(autofix, fx, verbose);
+				const { after, result, trees } = await autofixRow(autofix, fx, verbose);
+				note("autofix", trees, [fx.file]);
 				push(
 					"autofix",
 					judgeAutofix({
@@ -10017,6 +10132,8 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 				});
 			}
 		}
+		expected.push({ lang: linter, runner: "folder" });
+		push("folder", judgeFolder([...changes]));
 	}
 
 	const failures = report(rows, "Linter events", {

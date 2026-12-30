@@ -4,14 +4,39 @@ export type Event =
 	| "ignored"
 	| "broken"
 	| "autofix"
-	| "absent";
+	| "absent"
+	| "awkward"
+	| "above";
 export type EventSpec =
 	| { none: string }
 	| { files: Record<string, string>; didNotRun?: string; sameRule?: true };
+export interface Expected {
+	line: number;
+	rule?: string;
+	severity?: "error" | "warning" | "info" | "hint";
+	source: string;
+}
+export type AboveSpec =
+	| { none: string }
+	| {
+			file: string;
+			rule: string;
+			off: { rule?: string; line?: number };
+			files: Record<string, string>;
+			control: Record<string, string>;
+			from: string;
+	  };
 export interface LinterSpec {
+	planted: Expected;
+	otherPlanted?: Record<string, Expected>;
+	above: AboveSpec;
+	awkward?: { at: string; setup?: string };
 	row: string;
 	rule?: string;
-	alsoPlanted?: Record<string, { file: string; files: Record<string, string> }>;
+	alsoPlanted?: Record<
+		string,
+		{ file: string; files: Record<string, string>; planted: Expected }
+	>;
 	fixed: EventSpec;
 	ignored: EventSpec;
 	absent: { hide: string[] } | { none: string };
@@ -29,7 +54,12 @@ export interface Observation {
 	skipFault?: string;
 	skipReason?: string;
 	inconclusive?: boolean;
-	diagnostics: Array<{ rule?: string }>;
+	diagnostics: Array<{
+		rule?: string;
+		line?: number;
+		severity?: string;
+		semantic?: string;
+	}>;
 }
 export interface Judgement {
 	kind: "ok" | "wrong" | "skip" | "threw";
@@ -46,8 +76,18 @@ export function judgeEvent(
 		didNotRun?: string;
 		notRun?: string;
 		sameRule?: boolean;
+		expected?: Omit<Expected, "source">;
+		off?: { rule?: string; line?: number };
 	},
 ): Judgement;
+export function judgeFolder(changes: string[]): Judgement;
+export const CACHE_FOLDERS: Record<string, Record<string, string>>;
+export function changedPaths(
+	before: Map<string, string>,
+	after: Map<string, string>,
+	linter: string,
+	allowed?: string[],
+): string[];
 export function judgeAutofix(run: {
 	attempted: boolean;
 	after: string;
