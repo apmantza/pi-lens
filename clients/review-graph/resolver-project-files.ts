@@ -32,6 +32,7 @@ export function resolverProjectFileSignature(
 			? "directory"
 			: `${stat.mode}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 	} catch {
+		// none: "unavailable" never reads as fresh, so the next build asks again.
 		return "unavailable";
 	}
 }
@@ -48,6 +49,7 @@ function workspaceMembers(cwd: string, dir: string, track: boolean): string[] {
 	try {
 		entries = fs.readdirSync(dir, { withFileTypes: true });
 	} catch {
+		// none: a workspace pattern may name a folder that is absent or unreadable.
 		return [];
 	}
 	const matcher = getProjectIgnoreMatcher(cwd);
