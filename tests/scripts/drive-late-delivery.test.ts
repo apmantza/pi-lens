@@ -155,6 +155,13 @@ describe("judgeLateDelivery", () => {
 		).toContain("said clean");
 	});
 
+	// Recurrence it prevents: any message that names the file read as the
+	// announcement, so a lost warning passed.
+	it("loses a warning when a message names the file but counts no notes", () => {
+		const message = { ...finding, text: "bad.py: 2 notes" };
+		expect(warned(message, false).faults.join()).toContain("lost");
+	});
+
 	const summary = (rule: string) => {
 		const report: CodeQualityWarningsReport = {
 			generatedAt: "",
