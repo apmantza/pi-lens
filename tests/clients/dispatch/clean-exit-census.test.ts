@@ -827,10 +827,10 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/helm-lint.ts#lintChart:f2a7b250": LINE_GRAMMAR,
 	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:811fa57d":
 		LINE_GRAMMAR,
-	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:f1c3ca19":
+	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:ae9a39a2":
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/mypy.ts#parseMypyOutput:2ffec87b": LINE_GRAMMAR,
-	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:f1c3ca19":
+	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:b5531f77":
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a941558f":
 		GOLANGCI,
@@ -875,6 +875,11 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:1fac9fb5":
 		LANE_TREE_SITTER,
 	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:e22f70cb": SIBLING,
+	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:37e81087": SIBLING,
+	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:6ffa7998":
+		CARGO_STREAM,
+	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:b3f58c12":
+		CARGO_STREAM,
 	"clients/dispatch/runners/helm-render.ts#summarize:677076b5": PARSED_RUN,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:689dc160":
 		PARSED_RUN,

@@ -4,7 +4,7 @@ import {
 	yamllintConfigIgnoresFiles,
 } from "../../tool-config-presence.js";
 import * as path from "node:path";
-import { pathsEqual, relativeInside } from "../../path-utils.js";
+import { relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
@@ -18,6 +18,7 @@ import type {
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
 	parseToolRun,
+	type ReportSink,
 	readReportLines,
 	type ReportAnswer,
 	REPORT_LINE,
@@ -35,15 +36,14 @@ function parseYamllintParsable(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): ReportAnswer<Diagnostic> {
-	const absTarget = path.resolve(cwd, filePath);
 	return readReportLines<Diagnostic>(raw, (line) => {
 		const match = line.match(
 			/^(.*?):(\d+):(\d+):\s*\[(error|warning)\]\s*(.*?)\s*\(([^)]+)\)\s*$/i, // NOSONAR S8786: one line of yamllint output, bounded only by the 32 MiB spawn output cap; cubic on a long blank run followed by a non-blank (1k chars 126 ms, 2k chars 964 ms); quadratic on a long run of repeated ` (` (#6253)
 		);
 		if (!match) return undefined;
-		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget))
-			return REPORT_LINE;
+		if (!sink.isTarget(cwd, match[1]!, filePath)) return REPORT_LINE;
 		const severity = match[4]!.toLowerCase() === "error" ? "error" : "warning";
 		return {
 			id: `yamllint-${match[2]}-${match[3]}-${match[6]}`,
@@ -133,7 +133,7 @@ const yamllintRunner: RunnerDefinition = {
 			},
 			// ADR 0009: the finding is attributed to the dispatched path; the parser
 			// resolves the tool's project-relative report against the spawn cwd.
-			(out) => parseYamllintParsable(out, ctx.filePath, cwd),
+			(out, sink) => parseYamllintParsable(out, ctx.filePath, cwd, sink),
 			// yamllint's parsable format prints nothing for a clean file (fixture
 			// yamllint/real, clean run).
 			{ parseOutput: raw, silentWhenClean: true },

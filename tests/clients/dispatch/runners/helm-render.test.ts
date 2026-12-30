@@ -1679,6 +1679,25 @@ describe("extractTemplateRef", () => {
 		).toBeNull();
 	});
 
+	// #6761: helm 3 bytes for a template in a folder with spaces and brackets.
+	// Split on words, the reference was "dir/-bad.yaml".
+	it.each([
+		["Error: c/templates/[1] sub dir/-bad.yaml:4:13", 4],
+		[
+			'Error: parse error at (c/templates/[1] sub dir/-bad.yaml:2): function "nofunc" not defined',
+			2,
+		],
+		[
+			"Error: YAML parse error on c/templates/[1] sub dir/-bad.yaml: error converting YAML to JSON",
+			undefined,
+		],
+	])("keeps a path holding spaces whole: %s", (line, at) => {
+		expect(extractTemplateRef(line)).toEqual({
+			ref: "c/templates/[1] sub dir/-bad.yaml",
+			line: at,
+		});
+	});
+
 	it("stays linear on a slash-dense line with no template reference", () => {
 		// The regex this replaced was `([^\s(),:]+\/[^\s(),:]+\.(?:ya?ml|tpl))…`:
 		// two unbounded negated classes either side of a `/`, so the catastrophic

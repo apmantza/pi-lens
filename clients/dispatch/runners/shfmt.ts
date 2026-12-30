@@ -113,8 +113,10 @@ const shfmtRunner: RunnerDefinition = {
 		// Extract first changed line from diff if possible
 		const diffOutput = result.stdout ?? result.stderr ?? "";
 		let line = 1;
-		const lineMatch = diffOutput.match(/^@@\s+-(\d+)/m);
-		if (lineMatch) line = Number(lineMatch[1]);
+		// The hunk header names its first CONTEXT line; step past the unchanged
+		// lines to the first one the diff touches (#6761).
+		const hunk = /^@@\s+-(\d+)[^\n]*\n((?: [^\n]*\n)*)/m.exec(diffOutput);
+		if (hunk) line = Number(hunk[1]) + hunk[2].split("\n").length - 1;
 
 		const diagnostics: NonEmptyDiagnostics = [
 			{

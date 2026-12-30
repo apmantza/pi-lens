@@ -1,7 +1,7 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { resolve } from "node:path";
 import { pathsEqual } from "../../path-utils.js";
-import { safeSpawnAsync } from "../../safe-spawn.js";
+import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { recordDegradationOnce } from "../../degradation-ledger.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
@@ -21,6 +21,7 @@ import {
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 	readReport,
 	skipUnlessToolRan,
@@ -47,6 +48,7 @@ function parseSyntaxErrors(
 	output: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 	for (const line of output.split("\n")) {
@@ -58,8 +60,8 @@ function parseSyntaxErrors(
 		// checked file's own path. Another file's header still fails this test.
 		const wanted = resolve(cwd, filePath);
 		if (
-			!pathsEqual(resolve(cwd, reported), wanted) &&
-			!(reported.startsWith("~/") && wanted.endsWith(reported.slice(1)))
+			!(reported.startsWith("~/") && wanted.endsWith(reported.slice(1))) &&
+			!sink.isTarget(cwd, reported, filePath)
 		)
 			continue;
 		const lineNumber = Number(lineText);
@@ -91,6 +93,18 @@ const FISH_SYNTAX_EXIT_CODES = { ran: [127] } as const;
 // Both blocking returns below (a syntax error, an I/O error) fail the run the
 // same way.
 const BLOCKING_VERDICT = { status: "failed", semantic: "blocking" } as const;
+
+/** Line 1 when the formatted text or the dispatched content cannot be had. */
+function firstChangedLine(
+	ctx: DispatchContext,
+	formatted: SpawnResult,
+): number {
+	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
+	if (formatted.status !== 0 || content === undefined) return 1;
+	const after = formatted.stdout.split("\n");
+	const index = content.split("\n").findIndex((line, at) => line !== after[at]);
+	return index + 1 || 1;
+}
 
 const fishIndentRunner: RunnerDefinition = {
 	id: "fish-indent",
@@ -139,8 +153,17 @@ const fishIndentRunner: RunnerDefinition = {
 					output: syntax.stderr ?? "",
 					exitCodes: FISH_SYNTAX_EXIT_CODES,
 				},
-				(output) => entriesOnly(parseSyntaxErrors(output, ctx.filePath, cwd)),
+				(output, sink) =>
+					entriesOnly(parseSyntaxErrors(output, ctx.filePath, cwd, sink)),
 			);
+			if (parsed.report.kind === "unplaced")
+				return finishParsedRun({
+					tool: SYNTAX_STEP,
+					ctx,
+					result: syntax,
+					diagnostics: [],
+					report: parsed.report,
+				});
 			if (hasEntries(parsed.diagnostics)) {
 				return findingsResult(parsed.diagnostics, BLOCKING_VERDICT);
 			}
@@ -220,13 +243,19 @@ const fishIndentRunner: RunnerDefinition = {
 			return findingsResult(diagnostics, BLOCKING_VERDICT);
 		}
 
-		// Clean stderr — file just needs formatting
+		// Clean stderr — file just needs formatting. `--check` names no line, so
+		// ask for the formatted text (stdout; nothing is written) and report the
+		// first line it changes (#6761).
+		const formatted = await safeSpawnAsync(cmd, [ctx.filePath], {
+			timeout: 10000,
+			cwd,
+		});
 		const diagnostics: NonEmptyDiagnostics = [
 			{
 				id: `fish-indent-format-${ctx.filePath}`,
 				message: "Fish script is not formatted — run `fish_indent -w` to fix",
 				filePath: ctx.filePath,
-				line: 1,
+				line: firstChangedLine(ctx, formatted),
 				column: 1,
 				severity: "warning",
 				semantic: "warning",

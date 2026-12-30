@@ -2,7 +2,7 @@ import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectDataDir } from "../../file-utils.js";
-import { pathsEqual, relativeInside } from "../../path-utils.js";
+import { relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
@@ -19,6 +19,7 @@ import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 	secondAnswer,
 } from "./utils/tool-failure.js";
@@ -50,9 +51,9 @@ function parseElixirOutput(
 	raw: string,
 	filePath: string,
 	cwd: string = process.cwd(),
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const resolvedTarget = path.resolve(cwd, filePath);
 	const lines = raw.split(/\r?\n/);
 
 	// elixirc reports paths RELATIVE to its cwd (e.g. `bad.ex`, not the absolute
@@ -66,7 +67,7 @@ function parseElixirOutput(
 	// `process.platform` test cannot express; `terragrunt.ts:90` asks the same
 	// question the same way (#1193).
 	const matchesTarget = (sourcePath: string): boolean =>
-		pathsEqual(path.resolve(cwd, sourcePath.trim()), resolvedTarget);
+		sink.isTarget(cwd, sourcePath.trim(), filePath);
 
 	for (let index = 0; index < lines.length; index++) {
 		const line = lines[index];
@@ -234,9 +235,9 @@ const elixirCheckRunner: RunnerDefinition = {
 				// EXIT TABLE (Elixir 1.16 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) =>
+			(out, sink) =>
 				entriesOnly(
-					parseElixirOutput(out, ctx.filePath, cwd).map((d) =>
+					parseElixirOutput(out, ctx.filePath, cwd, sink).map((d) =>
 						hasProjectContext
 							? d
 							: {
@@ -295,6 +296,7 @@ const elixirCheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 			classify: (diagnostics) => {
 				const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 				return {

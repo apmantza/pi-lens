@@ -1,3 +1,4 @@
+import { FILE_SINK } from "../../../support/finding-sink.js";
 import { describe, expect, it } from "vitest";
 import {
 	DETEKT_FIXABLE_RULES,
@@ -39,7 +40,9 @@ describe("parseDetektOutput — fixable propagation (#112 slice)", () => {
 		].join("\n");
 
 		const diags =
-			reportEntries(parseDetektOutput(raw, "src/Main.kt", process.cwd())) ?? [];
+			reportEntries(
+				parseDetektOutput(raw, "src/Main.kt", process.cwd(), FILE_SINK),
+			) ?? [];
 		expect(diags).toHaveLength(2);
 		for (const d of diags) {
 			expect(d.tool).toBe("detekt");
@@ -59,7 +62,9 @@ describe("parseDetektOutput — fixable propagation (#112 slice)", () => {
 			rule: "OptionalUnit",
 		});
 		const diags =
-			reportEntries(parseDetektOutput(raw, "src/Main.kt", process.cwd())) ?? [];
+			reportEntries(
+				parseDetektOutput(raw, "src/Main.kt", process.cwd(), FILE_SINK),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(true);
 	});
@@ -85,7 +90,9 @@ describe("parseDetektOutput — fixable propagation (#112 slice)", () => {
 		].join("\n");
 
 		const diags =
-			reportEntries(parseDetektOutput(raw, "src/Main.kt", process.cwd())) ?? [];
+			reportEntries(
+				parseDetektOutput(raw, "src/Main.kt", process.cwd(), FILE_SINK),
+			) ?? [];
 		expect(diags).toHaveLength(2);
 		for (const d of diags) {
 			expect(d.fixable).toBe(false);
@@ -114,7 +121,9 @@ describe("parseDetektOutput — fixable propagation (#112 slice)", () => {
 		].join("\n");
 
 		const diags =
-			reportEntries(parseDetektOutput(raw, "src/Main.kt", process.cwd())) ?? [];
+			reportEntries(
+				parseDetektOutput(raw, "src/Main.kt", process.cwd(), FILE_SINK),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].message).toContain("right file");
 	});
@@ -123,7 +132,9 @@ describe("parseDetektOutput — fixable propagation (#112 slice)", () => {
 		const raw =
 			"src/Main.kt:1:1: warning: Unrecognised diagnostic without a rule id";
 		const diags =
-			reportEntries(parseDetektOutput(raw, "src/Main.kt", process.cwd())) ?? [];
+			reportEntries(
+				parseDetektOutput(raw, "src/Main.kt", process.cwd(), FILE_SINK),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].rule).toBe("detekt");
 		expect(diags[0].fixable).toBe(false);

@@ -1,6 +1,6 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import path from "node:path";
-import { pathsEqual, toPosix } from "../../path-utils.js";
+import { toPosix } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -83,9 +83,8 @@ export function parseActionlintJson(
 	if (!trimmed) return null;
 	// #3295: actionlint resolves reusable-workflow and composite-action refs, so
 	// its `filepath` is not always the workflow we asked about.
-	const absTarget = path.resolve(cwd, filePath);
 	const isTarget = (issue: ActionlintIssue): boolean =>
-		!issue.filepath || pathsEqual(path.resolve(cwd, issue.filepath), absTarget);
+		!issue.filepath || sink.isTarget(cwd, issue.filepath, filePath);
 	const answer = (issues: readonly ActionlintIssue[]) => {
 		const diagnostics = issues.flatMap((issue) =>
 			isTarget(issue) ? [toDiagnostic(issue, filePath)] : [],

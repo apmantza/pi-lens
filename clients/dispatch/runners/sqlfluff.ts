@@ -1,7 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
-import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -130,14 +128,10 @@ function parseSqlfluffOutput(
 	if (!parsed) return null;
 
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const item of parsed) {
 		// #3295: sqlfluff's JSON is an array of FILES; a jinja `{% include %}`
 		// or a directory argv puts a second one in it.
-		if (
-			item.filepath &&
-			!pathsEqual(path.resolve(cwd, item.filepath), absTarget)
-		) {
+		if (item.filepath && !sink.isTarget(cwd, item.filepath, filePath)) {
 			continue;
 		}
 		for (const v of item.violations) {

@@ -1,7 +1,6 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { probeToolAsync } from "../../tool-probe.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -17,6 +16,7 @@ import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 } from "./utils/tool-failure.js";
 
@@ -168,9 +168,9 @@ function parseGccLikeOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
 			/^(.*?):(\d+):(?:(\d+):)?\s*(fatal error|error|warning|note):\s+(.+)$/i, // NOSONAR S8786: one line of a C/C++ compiler output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a CR (20k chars 146 ms) (#6253)
@@ -178,7 +178,7 @@ function parseGccLikeOutput(
 		if (!match) continue;
 		const [, sourcePath, lineStr, colStr, severityLabel, message] = match;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, sourcePath.trim()), absTarget)) continue;
+		if (!sink.isTarget(cwd, sourcePath.trim(), filePath)) continue;
 
 		const severity = severityLabel.toLowerCase().includes("error")
 			? "error"
@@ -205,9 +205,9 @@ function parseMsvcOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
 			/^(.*)\((\d+)(?:,(\d+))?\):\s*(fatal error|error|warning)\s+([A-Z]+\d+):\s+(.+)$/i, // NOSONAR S8786: one line of MSVC output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a CR (20k chars 129 ms) (#6253)
@@ -215,7 +215,7 @@ function parseMsvcOutput(
 		if (!match) continue;
 		const [, sourcePath, lineStr, colStr, severityLabel, rule, message] = match;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, sourcePath.trim()), absTarget)) continue;
+		if (!sink.isTarget(cwd, sourcePath.trim(), filePath)) continue;
 
 		const severity = severityLabel.toLowerCase().includes("error")
 			? "error"
@@ -264,11 +264,11 @@ const cppCheckRunner: RunnerDefinition = {
 				// EXIT TABLE (gcc/clang 13 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) =>
+			(output, sink) =>
 				entriesOnly(
 					compiler.flavor === "msvc"
-						? parseMsvcOutput(output, ctx.filePath, cwd)
-						: parseGccLikeOutput(output, ctx.filePath, cwd),
+						? parseMsvcOutput(output, ctx.filePath, cwd, sink)
+						: parseGccLikeOutput(output, ctx.filePath, cwd, sink),
 				),
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -279,6 +279,7 @@ const cppCheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 			classify: (diagnostics) => ({
 				status: diagnostics.some((d) => d.severity === "error")
 					? "failed"

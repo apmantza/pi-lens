@@ -8,6 +8,7 @@ import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 	secondAnswer,
 } from "./utils/tool-failure.js";
@@ -120,9 +121,9 @@ function parseDartMachineOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		if (!line.trim()) continue;
 		const parts = line.split("|");
@@ -142,7 +143,7 @@ function parseDartMachineOutput(
 		// (`noUncheckedIndexedAccess`) types as `string | undefined` even behind the
 		// `parts.length < 8` guard above — the strictness ratchet pins that, so the
 		// optional chain stays.
-		if (!pathsEqual(path.resolve(cwd, file?.trim() ?? ""), absTarget)) continue;
+		if (!sink.isTarget(cwd, file?.trim() ?? "", filePath)) continue;
 
 		const severity =
 			severityStr?.trim().toLowerCase() === "error" ? "error" : "warning";
@@ -222,7 +223,8 @@ const dartAnalyzeRunner: RunnerDefinition = {
 				// read as a rejected invocation and its findings were dropped.
 				exitCodes: { ran: [1, 2, 3] },
 			},
-			(out) => entriesOnly(parseDartMachineOutput(out, ctx.filePath, cwd)),
+			(out, sink) =>
+				entriesOnly(parseDartMachineOutput(out, ctx.filePath, cwd, sink)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		// #6735: a one-file run is silent about a broken analysis_options.yaml,
@@ -268,6 +270,7 @@ const dartAnalyzeRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 			// #5258 known-good form: dart's exit status is its severity verdict (0
 			// none, 1 infos, 2 warnings, 3 errors); a clean run's stderr banner is
 			// free-form (pinned by secondary-language-runners.test.ts).
