@@ -56,6 +56,10 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * the files all of them need. The lane then edits the exporter in quick
  * succession and judges the first cascade after each edit.
  *
+ * `step: 2` puts the row in the nightly's second cascade step
+ * (`--cascade-step=2`); a row without it runs in the first. Each step has its
+ * own time cap and pass floor in tool-smoke.yml.
+ *
  * `expectDefect: { skipReason, reason }` declares a known defect of the cascade
  * for this fixture, with its cause. The row is then a `known-defect` (its own
  * state, never `skip`, which means "unavailable"), and only while the cascade
@@ -175,6 +179,7 @@ export const CASCADE_FIXTURES = [
 	},
 	{
 		lang: "csharp",
+		step: 2,
 		dir: "tests/fixtures/lsp-cascade/csharp",
 		file: "Lib.cs",
 		symbol: "foo",
@@ -196,6 +201,7 @@ export const CASCADE_FIXTURES = [
 	},
 	{
 		lang: "svelte",
+		step: 2,
 		dir: "tests/fixtures/lsp-cascade/svelte",
 		file: "src/a.ts",
 		symbol: "foo",
@@ -216,6 +222,7 @@ export const CASCADE_FIXTURES = [
 	},
 	{
 		lang: "vue",
+		step: 2,
 		dir: "tests/fixtures/lsp-cascade/vue",
 		file: "src/a.ts",
 		symbol: "foo",

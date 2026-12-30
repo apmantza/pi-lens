@@ -3955,8 +3955,12 @@ async function ensureReviewGraphFacts(
 			? await readSfcScript(filePath, contentOverride)
 			: undefined;
 	const parsePath = script?.parsePath ?? filePath;
-	const ctx = makeCtx(parsePath, cwd, facts);
-	facts.setFileFact(
+	// The providers pick the grammar by extension, so a script is filed under
+	// `x.vue.ts`. That is no file: its facts go to a store of its own, and only
+	// the copies under `filePath` reach `facts`.
+	const parseStore = sfc ? new FactStore("review-graph-sfc") : facts;
+	const ctx = makeCtx(parsePath, cwd, parseStore);
+	parseStore.setFileFact(
 		parsePath,
 		"file.content",
 		sfc ? (script?.text ?? null) : contentOverride,
@@ -3975,14 +3979,18 @@ async function ensureReviewGraphFacts(
 			]);
 		// Both providers are async (tree-sitter parse) — await so the facts are
 		// populated before the graph reads them.
-		await importFactProvider.run(ctx, facts);
-		await functionFactProvider.run(ctx, facts);
-		if (parsePath !== filePath) {
+		await importFactProvider.run(ctx, parseStore);
+		await functionFactProvider.run(ctx, parseStore);
+		if (parseStore !== facts) {
 			for (const key of [
 				...importFactProvider.provides,
 				...functionFactProvider.provides,
 			]) {
-				facts.setFileFact(filePath, key, facts.getFileFact(parsePath, key));
+				facts.setFileFact(
+					filePath,
+					key,
+					parseStore.getFileFact(parsePath, key),
+				);
 			}
 		}
 		// pi-lens-ignore: missing-error-propagation

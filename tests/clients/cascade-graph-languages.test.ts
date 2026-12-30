@@ -9,12 +9,19 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CASCADE_GRAPH_KINDS } from "../../clients/dispatch/integration.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
-import { buildOrUpdateGraph } from "../../clients/review-graph/builder.js";
+import {
+	buildOrUpdateGraph,
+	flushReviewGraphPersistsForTests,
+	waitForReviewGraphPersistsForTests,
+} from "../../clients/review-graph/builder.js";
 import { computeImpactCascade } from "../../clients/review-graph/query.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
 import { readSfcScript } from "../../clients/sfc-script.js";
+import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -196,6 +203,88 @@ describe("the importer check covers every language the graph serves (#6706)", ()
 			);
 			expect(node?.metadata?.lineCount).toBe(vue.split("\n").length);
 		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence: a script is parsed under `B.vue.ts`; a fact filed under that
+	// key in the graph's store would be a file that does not exist, or would
+	// stand in for a real one.
+	it("files nothing under the parse path of a script", async () => {
+		const writes = vi.spyOn(FactStore.prototype, "setFileFact");
+		try {
+			await neighbours(SFC_PAIRS.vue);
+			const stores = new Set(
+				writes.mock.calls.flatMap(([file], i) =>
+					file.endsWith("B.vue") ? [writes.mock.contexts[i]] : [],
+				),
+			);
+			expect(stores.size).toBeGreaterThan(0);
+			expect(
+				writes.mock.calls.filter(
+					([file], i) =>
+						file.endsWith("B.vue.ts") && stores.has(writes.mock.contexts[i]),
+				),
+			).toEqual([]);
+		} finally {
+			writes.mockRestore();
+		}
+	});
+
+	it("keeps a real B.vue.ts apart from the script of B.vue", async () => {
+		expect(
+			await neighbours({
+				...SFC_PAIRS.vue,
+				files: {
+					...SFC_PAIRS.vue.files,
+					"B.vue.ts": "export const unrelated = 1;\n",
+				},
+			}),
+		).toEqual(["B.vue", "C.vue"]);
+	});
+
+	// An unparsed script must not read as "imports nothing".
+	it("stores an unparsed .vue file as unavailable", async () => {
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("no tree-sitter client");
+		const parse = client.withParsedTree.bind(client);
+		const spy = vi
+			.spyOn(client, "withParsedTree")
+			.mockImplementation((file, language, content, consume, caller) =>
+				caller === "sfc-script"
+					? Promise.resolve({ parsed: false })
+					: parse(file, language, content, consume, caller),
+			);
+		const env = setupTestEnvironment("cascade-languages-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, SFC_PAIRS.vue.files);
+			await buildOrUpdateGraph(
+				dir,
+				[path.join(dir, "a.ts")],
+				new FactStore("t"),
+			);
+			flushReviewGraphPersistsForTests();
+			const cache = path.join(
+				getProjectDataDir(dir),
+				"cache",
+				"review-graph.json.gz",
+			);
+			// The write lands after the flush returns.
+			await waitForReviewGraphPersistsForTests();
+			const stored = JSON.parse(
+				zlib.gunzipSync(fs.readFileSync(cache)).toString("utf8"),
+			);
+			// The snapshot's nodes, whatever its envelope: the one for B.vue.
+			const found: string[] = [];
+			JSON.stringify(stored, (_key, value) => {
+				if (value?.kind === "file" && value.filePath?.endsWith("B.vue"))
+					found.push(value.metadata.extractionCoverage.imports);
+				return value;
+			});
+			expect(found).toEqual(["unavailable"]);
+		} finally {
+			spy.mockRestore();
 			env.cleanup();
 		}
 	});
