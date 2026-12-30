@@ -321,7 +321,7 @@ export interface PipelineContext {
 	/** Authoritative workspace root used for project-wide policy and state. */
 	projectRoot?: string;
 	toolName: string;
-	/** Receipt-time decision; never infer this after debounce coalescing. */
+	/** Receipt-time decision; never infer it again here. */
 	autofixMode?: "immediate" | "deferred";
 	/**
 	 * Whether this producer explicitly owns the bytes as an agent-authored

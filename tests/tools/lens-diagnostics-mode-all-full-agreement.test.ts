@@ -426,7 +426,6 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 			() => makeLspServiceDouble({}) as never,
 			undefined,
 			undefined,
-			undefined,
 			() => runtime as never,
 		);
 		const result = (await tool.execute(

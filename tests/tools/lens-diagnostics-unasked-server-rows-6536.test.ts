@@ -130,7 +130,6 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			(name) => flags[name],
 		);
 		const result = (await lens.execute(
@@ -353,7 +352,6 @@ describe("lens_diagnostics source=lsp keeps what it did not ask (#6536)", () => 
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			(name) => flags[name],
 		);
 		await lens.execute(
@@ -481,7 +479,6 @@ describe("a row that reads changed (#6536)", () => {
 			{ readCache: vi.fn(() => undefined) } as never,
 			() => tmp,
 			() => service() as never,
-			undefined,
 			undefined,
 			undefined,
 			undefined,

@@ -2603,7 +2603,6 @@ describe("bash grep searchReads registration", () => {
 					},
 					content: [],
 				},
-				_bypassDebounce: true,
 				getFlag: () => false,
 				dbg: () => {},
 				runtime,
@@ -3673,7 +3672,6 @@ it("keeps an external change during native analysis bootstrap outside the bindin
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		expect(requestBootstrapClients).toHaveBeenCalled();
 		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
@@ -3746,7 +3744,6 @@ it("keeps bootstrap-external bytes out of a binding the write already replaced",
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		expect(requestBootstrapClients).toHaveBeenCalled();
 		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
@@ -3828,7 +3825,6 @@ it("keeps a retargeted write's pre-image out of the executed file's binding", as
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		// P1's named record: the retarget is legible, never silent.
 		expect(logLatency).toHaveBeenCalledWith(
@@ -3898,7 +3894,6 @@ it("still refreshes a binding whose native write executed on the attributed path
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		// The own pre-image matched, so the binding refreshed to the written
 		// bytes and the next range-free edit is allowed.
@@ -6304,6 +6299,57 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			});
 		} finally {
 			formatEventsPublish._resetFormatEventsPublishForTests();
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6758): the write synthesized for a bash-written path lost the
+	// outer call's mode and recorded a second receipt for the same mutation.
+	it("records one receipt for a bash write and runs it in that receipt's mode", async () => {
+		const env = setupTestEnvironment("pi-lens-runtime-tool-bash-receipt-");
+		try {
+			const filePath = createTempFile(
+				env.tmpDir,
+				"bash-receipt.ts",
+				"let value = 1;\n",
+			);
+			vi.mocked(runPipeline).mockResolvedValue({
+				output: "",
+				hasBlockers: false,
+				isError: false,
+				fileModified: false,
+				checkedClean: false,
+			});
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			// An edit earlier in the turn demotes the file, so the mode under test
+			// is not the fallback.
+			runtime.recordMutationToolReceipt(filePath, "write");
+			runtime.recordMutationToolReceipt(filePath, "edit");
+			const receipt = vi.spyOn(runtime, "recordMutationToolReceipt");
+
+			await handleToolResult({
+				event: {
+					toolName: "bash",
+					input: { command: `echo x > "${filePath}"` },
+					content: [],
+				},
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
+				biomeClient: {},
+				ruffClient: {},
+				resetLSPService: () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+			} as any);
+
+			expect(receipt).toHaveBeenCalledTimes(1);
+			expect(
+				vi.mocked(runPipeline).mock.calls.map((call) => call[0].autofixMode),
+			).toEqual(["deferred"]);
+		} finally {
 			env.cleanup();
 		}
 	});

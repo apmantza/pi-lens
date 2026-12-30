@@ -399,12 +399,6 @@ export function createLensDiagnosticsTool(
 	cacheManager: CacheManager,
 	getCwd: () => string,
 	getLspService: () => LSPServiceLike = getLSPService,
-	// Flush any debounced per-edit dispatches before reading, so files the agent
-	// fixed earlier in the turn are re-dispatched and the widget reflects the
-	// CURRENT state — not the pre-fix diagnostics still pending in the debounce
-	// window. Injected (index wires `flushDebouncedToolResults`); optional so the
-	// tool stays decoupled and testable.
-	flushPending: () => Promise<void> = async () => {},
 	// #571: mode=full's own fresh LSP results are reconciled into the footer
 	// (widget-state's `allDiagnostics`) for files this scan got a CONFIRMED
 	// (non-timed-out) result for — otherwise an unedited file whose diagnostics
@@ -1000,11 +994,8 @@ export function createLensDiagnosticsTool(
 			// BOTH — else a long mode=full scan ignores Escape (the reported bug).
 			const abortSignal = combineAbortSignals(signal, ctx.signal);
 
-			// Reflect the agent's just-made fixes before reporting: flush pending
-			// per-edit dispatches (re-records fixed files), then drop entries whose
-			// file changed on disk afterwards / was deleted (stale, e.g. external
-			// edits). Together these stop fixed-this-session findings from lingering.
-			await flushPending();
+			// Drop entries whose file changed on disk afterwards / was deleted
+			// (stale, e.g. external edits), so fixed findings do not linger.
 			const stalePaths: string[] = [];
 			await reconcileStaleWidgetFiles((file) => stalePaths.push(file), getFlag);
 			// #5932: the inline-blocker records of this session, by the same rule:

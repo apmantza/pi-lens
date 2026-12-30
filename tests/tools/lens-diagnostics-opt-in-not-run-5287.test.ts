@@ -55,7 +55,6 @@ describe("lens_diagnostics mode=full names an enabled opt-in as not run (#5287)"
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			(name) => (flags.has(name) ? true : undefined),
 		);
 		const result = (await tool.execute(

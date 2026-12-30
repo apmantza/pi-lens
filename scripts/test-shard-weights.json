@@ -1190,7 +1190,7 @@
 		"tests/clients/runtime-tool-call-4220-baseline-scope.test.ts": 0.17,
 		"tests/clients/runtime-tool-call.test.ts": 3.71,
 		"tests/clients/runtime-tool-result-5087-complexity-delta.test.ts": 0.42,
-		"tests/clients/runtime-tool-result-debounce.test.ts": 0.71,
+		"tests/clients/runtime-tool-result-pipeline-run.test.ts": 0.71,
 		"tests/clients/runtime-tool-result.test.ts": 3.28,
 		"tests/clients/runtime-turn-2939-newer-turn-retention.test.ts": 0.04,
 		"tests/clients/runtime-turn-dead-code-bounded.test.ts": 0.29,

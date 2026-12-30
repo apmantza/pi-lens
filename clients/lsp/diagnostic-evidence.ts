@@ -353,18 +353,8 @@ export function getMergedDiagnosticsForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): LSPDiagnostic[] {
-	// SAFETY: `diagnostics` is the pre-split field name that older states (and
-	// older embedders holding a state built before `pushDiagnostics` existed)
-	// still carry. It is absent from `LSPClientState` on purpose — new code
-	// must not write it. The cast declares it OPTIONAL, so the read below is
-	// still `undefined`-guarded and a state without it falls through to the
-	// current field.
-	const legacy = state as unknown as {
-		diagnostics?: Map<string, LSPDiagnostic[]>;
-	};
 	return mergeDiagnosticLists(
-		dataOf(state).pushDiagnostics?.get(normalizedPath) ??
-			legacy.diagnostics?.get(normalizedPath),
+		dataOf(state).pushDiagnostics?.get(normalizedPath),
 		dataOf(state).documentPullDiagnostics?.get(normalizedPath),
 	);
 }
@@ -1335,14 +1325,6 @@ export function clearDiagnosticsForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
-	// SAFETY: same pre-split field names as `getMergedDiagnosticsForPath`.
-	// Clearing must cover the legacy maps too, or a state that still carries
-	// them replays a stale diagnostic after the clear. Both are declared
-	// OPTIONAL, so every use below is `?.`-guarded on a state that lacks them.
-	const legacy = state as unknown as {
-		diagnostics?: Map<string, LSPDiagnostic[]>;
-		diagnosticTimestamps?: Map<string, number>;
-	};
 	dataOf(state).pushDiagnostics?.delete(normalizedPath);
 	// #3482: the scan answered; its receipt is dropped with the cache it
 	// would have filled, so it still counts toward the backlog.
@@ -1365,8 +1347,6 @@ export function clearDiagnosticsForPath(
 	dataOf(state).diagnosticsVersionsByPath?.delete(normalizedPath);
 	dataOf(state).analyzedVersions?.delete(normalizedPath);
 	invalidatePullStateForPath(state, normalizedPath);
-	legacy.diagnostics?.delete(normalizedPath);
-	legacy.diagnosticTimestamps?.delete(normalizedPath);
 }
 
 /**
@@ -2275,15 +2255,7 @@ export function readStoredAnswer(
 	const evidence = dataOf(state);
 	const push = evidence.pushDiagnostics?.get(normalizedPath);
 	const pulled = evidence.documentPullDiagnostics?.get(normalizedPath);
-	// SAFETY: the pre-split field `getMergedDiagnosticsForPath` also reads,
-	// declared OPTIONAL there; read the same way here.
-	const legacy = (
-		state as unknown as {
-			diagnostics?: Map<string, LSPDiagnostic[]>;
-		}
-	).diagnostics?.get(normalizedPath);
-	if (push === undefined && pulled === undefined && legacy === undefined)
-		return NO_ANSWER;
+	if (push === undefined && pulled === undefined) return NO_ANSWER;
 	const stamp = evidence.diagnosticsVersionsByPath?.get(normalizedPath) ?? 0;
 	if (options.minVersion !== undefined && stamp <= options.minVersion)
 		return NO_ANSWER;
@@ -2293,7 +2265,7 @@ export function readStoredAnswer(
 		push === undefined ? "current" : pushBindingOf(state, normalizedPath);
 	// #6110: decided from the lengths: a merge only drops duplicates, and a
 	// reader of the path version must not enumerate 1000 findings.
-	if ((push ?? legacy ?? []).length > 0 || (pulled ?? []).length > 0)
+	if ((push ?? []).length > 0 || (pulled ?? []).length > 0)
 		return {
 			kind: "finding",
 			get diagnostics() {

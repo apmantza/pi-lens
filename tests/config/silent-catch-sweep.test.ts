@@ -727,9 +727,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
 	// 21 (#4535): `isGone` answers false for a path it cannot stat, so a file
 	// this process cannot read is never sent to a server as deleted.
+	// 19 (#6165): touchFile's clean-confirm gates share one catch, in
+	// wait-policy/silence-gate.ts, and it declares `none:`.
 	"clients/lsp/index.ts": {
-		silent: 21,
-		sites: "1fd3a6706374f259",
+		silent: 19,
+		sites: "5f3363428cd20a81",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -1097,10 +1099,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 7,
-		sites: "7e87862df80a8a1e",
+		silent: 6,
+		sites: "4939addff4d2e4fb",
 		reason: SHARP_TOOL_RESULT,
-	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes)
+	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce)
 	// 20 -> 13 (#6165): the test runs' seven moved to
 	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
 	"clients/runtime-turn.ts": {
@@ -1662,9 +1664,6 @@ describe("silent-catch sweep", () => {
 				"clients/file-mutation-queue.ts:1e574bad",
 				"clients/lsp/aux-notify-pacer.ts:5c031860",
 				"clients/mcp/session.ts:b686230d",
-				"clients/runtime-tool-result.ts:ed3d6e88",
-				"clients/runtime-tool-result.ts:6e0f90a7",
-				"clients/runtime-tool-result.ts:ed3d6e88",
 			]);
 		},
 		TREE_WALK_TIMEOUT_MS,

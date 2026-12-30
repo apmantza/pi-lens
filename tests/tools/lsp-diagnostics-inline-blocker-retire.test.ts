@@ -191,7 +191,6 @@ async function runTool(
 		cacheManager,
 		() => cwd,
 		undefined,
-		undefined,
 		() => ++token,
 		undefined,
 		() => runtime as any,

@@ -147,7 +147,6 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	sweepDocumentDrift: SYNC,
 	_driftTrackedCountForTests: STATUS,
 	openFile: SYNC,
-	updateFile: SYNC,
 	getDiagnosticsHealth:
 		"returns the health record a diagnostics read left, not rows; the routes that read it are pinned by the matrix",
 	definition: NAVIGATION,
@@ -179,7 +178,6 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 		"warms the server a `runWorkspaceDiagnostics` group gates on; only that entry member calls it",
 	supportsLSP: STATUS,
 	describeTouchCandidates: STATUS,
-	hasWarmLSP: STATUS,
 	hasLSP: STATUS,
 	isSpawnInFlight: STATUS,
 	// #4532: a read-only accessor the bash `tool_result` install look asks for
@@ -1356,9 +1354,6 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 						},
 						ctx,
 					);
-					const { flushDebouncedToolResults } =
-						await import("../../clients/runtime-tool-result.js");
-					await flushDebouncedToolResults();
 					pi.setFlag("no-lsp", false);
 					pi.setFlag("lens-actionable-warnings", true);
 					pi.setFlag("lens-actionable-warning-actions", true);
