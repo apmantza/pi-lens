@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — who is told is read off live clients over the real wire; a hand-rolled client double would copy LSPClientInfo
 /**
  * #6706: a language server is told of every changed file a watcher it
  * registered covers, not only of files its own extensions name.
@@ -13,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createLSPClient } from "../../../clients/lsp/client.js";
 import type { LSPService } from "../../../clients/lsp/index.js";
 import {
 	resetProjectTrust,
@@ -20,6 +22,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { notePathAppeared } from "../../../clients/path-birth.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { waitFor } from "../interleaving-kit.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -483,7 +486,11 @@ describe("a first look is not an event (#6706)", () => {
 		project(name, CONF, async (root) => {
 			write(path.join(root, "conf.json"), "{}");
 			// Past the clock grain, inside the birth margin (#4320).
-			await new Promise((resolve) => setTimeout(resolve, 50));
+			const since = Date.now();
+			await waitFor(
+				() => Date.now() - since,
+				(ms) => ms > 50,
+			);
 		});
 	const check = (file: string, text: string) =>
 		service.touchFile(file, text, {
@@ -602,20 +609,37 @@ describe("a first look is not an event (#6706)", () => {
 	}, 30_000);
 });
 
-// Doubles stand in for the server process only: the client record a routing
-// decision reads (`serverId`, what it watches) and what it is sent.
+// Real clients over the fake server, placed where the service routes from.
 describe("who is told, by client (#6706)", () => {
-	const double = (serverId: string, root: string) => ({
-		serverId,
-		root,
-		isAlive: () => true,
-		watchedFileOwes: () => true,
-		notify: {
-			watchedFileChange: vi.fn(),
-			flushWatched: vi.fn(),
-			announceCreated: vi.fn(),
-		},
+	const started: Array<{ shutdown: () => Promise<void> }> = [];
+	afterAll(async () => {
+		await Promise.all(started.map((client) => client.shutdown()));
 	});
+
+	/** A live client that watches `*.{dep,other,conf}`, its sends spied on. */
+	const client = async (serverId: string, root: string) => {
+		fs.mkdirSync(root, { recursive: true });
+		const created = await createLSPClient({
+			serverId,
+			root,
+			process: await spawnFakeLspServer({
+				cwd: root,
+				env: {
+					...process.env,
+					FAKE_LSP_WATCH_GLOBS: "**/*.other,**/*.dep,**/*.conf",
+				},
+			}),
+		});
+		started.push(created);
+		await waitFor(
+			() => created.watchedFileMatcher?.(),
+			(matcher) => matcher !== undefined,
+		);
+		return {
+			created,
+			sent: vi.spyOn(created.notify, "watchedFileChange"),
+		};
+	};
 	const clients = () =>
 		(service as unknown as { state: { clients: Map<string, unknown> } }).state
 			.clients;
@@ -623,10 +647,10 @@ describe("who is told, by client (#6706)", () => {
 	it("leaves an auxiliary scanner that watches the file alone", async () => {
 		const root = path.join(workspace, "aux");
 		write(path.join(root, "a.other"), "x", true);
-		const scanner = double("opengrep", root);
-		const primary = double("watcher", root);
-		clients().set("opengrep:" + root, scanner);
-		clients().set("watcher:" + root, primary);
+		const scanner = await client("opengrep", root);
+		const primary = await client("watcher", root);
+		clients().set("opengrep:" + root, scanner.created);
+		clients().set("watcher:" + root, primary.created);
 		try {
 			await service.notifyExternalFileChange(path.join(root, "a.other"), 2);
 		} finally {
@@ -634,23 +658,22 @@ describe("who is told, by client (#6706)", () => {
 			clients().delete("watcher:" + root);
 		}
 
-		expect(primary.notify.watchedFileChange).toHaveBeenCalledTimes(1);
-		expect(scanner.notify.watchedFileChange).not.toHaveBeenCalled();
-	});
+		expect(primary.sent).toHaveBeenCalledTimes(1);
+		expect(scanner.sent).not.toHaveBeenCalled();
+	}, 30_000);
 
 	it("tells the server that handles the file once, though it watches it too", async () => {
 		const p = await project("serving", DEP);
-		const handler = double("lang", p.root);
-		clients().set("lang:" + p.root + "-double", handler);
+		const handler = await client("lang", p.root);
+		const key = "lang:" + p.root + "-second";
+		clients().set(key, handler.created);
 		try {
 			await service.notifyExternalFileChange(p.at("a.dep"), 2);
 		} finally {
-			clients().delete("lang:" + p.root + "-double");
+			clients().delete(key);
 		}
 
-		expect(handler.notify.watchedFileChange.mock.calls).toEqual([
-			[p.at("a.dep"), 2],
-		]);
+		expect(handler.sent.mock.calls).toEqual([[p.at("a.dep"), 2]]);
 	}, 30_000);
 
 	it("decides a first look per watcher, and tells on a time it cannot read", async () => {
@@ -659,36 +682,34 @@ describe("who is told, by client (#6706)", () => {
 			const filePath = path.join(root, name);
 			// An old mtime: nothing but ctime and birth say when it arrived.
 			if (onDisk) write(filePath, "x", true);
-			return {
-				filePath,
-				key: normalizeMapKey(filePath),
-				size: 1,
-				mtimeMs: 1,
-			};
+			return { filePath, key: normalizeMapKey(filePath), size: 1, mtimeMs: 1 };
 		};
-		const watcher = (launchedAt: number, serves = false) => {
-			const client = double(serves ? "lang" : "watcher", root);
+		const watcher = async (launchedAt: number, serves = false) => {
+			const live = await client(serves ? "lang" : "watcher", root);
 			return {
-				client: client as never,
+				client: live.created,
 				root,
 				launchedAt,
 				serves: () => serves,
 				wants: () => true,
-				sent: client.notify.watchedFileChange,
+				sent: live.sent,
 			};
 		};
-		const there = file("there.conf");
-		const early = watcher(1_000);
-		const late = watcher(Date.now() + 60_000);
-		const handles = watcher(Date.now(), true);
+		const early = await watcher(1_000);
+		const late = await watcher(Date.now() + 60_000);
+		const handles = await watcher(Date.now(), true);
 
-		await service.syncClosedFiles(root, [there], [early, late, handles]);
-		const unread = watcher(Date.now() + 60_000);
+		await service.syncClosedFiles(
+			root,
+			[file("there.conf")],
+			[early, late, handles],
+		);
+		const unread = await watcher(Date.now() + 60_000);
 		await service.syncClosedFiles(root, [file("unread.conf", false)], [unread]);
 
 		expect(early.sent).toHaveBeenCalledTimes(1);
 		expect(late.sent).not.toHaveBeenCalled();
 		expect(handles.sent).not.toHaveBeenCalled();
 		expect(unread.sent).toHaveBeenCalledTimes(1);
-	});
+	}, 30_000);
 });
