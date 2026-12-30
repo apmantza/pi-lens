@@ -818,6 +818,16 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 		},
 	);
 
+	// lane:check runs the hook with no ref lines: reading that as "every ref
+	// qualified" would test nothing and pass.
+	it("keeps the branch range when no ref line arrives (#5182)", () => {
+		const { hook, followUp } = testedFixture();
+		followUp();
+		const result = hook("");
+		expect(result.stdout).toContain("(full: no pushed ref lines)");
+		expect(result.stdout).toContain(FIRST);
+	});
+
 	// A follow-up record proves its delta only, even when the branch selects the
 	// same files.
 	it("never lets a follow-up pass skip a full-range push of that head (#5182)", () => {
@@ -861,6 +871,9 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 	it.each([
 		["clients/first.ts", "0", true, 0],
 		["clients/first.ts", "1", true, 1],
+		["index.ts", "1", true, 1],
+		["tests/clients/other.test.ts", "1", true, 1],
+		["package.json.md", "1", false, 0],
 		["docs.md", "1", false, 0],
 	])(
 		"runs knip for %s (knip exit %s) before the build (#5182)",

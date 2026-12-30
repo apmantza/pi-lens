@@ -102,8 +102,8 @@ fence at 20 lines (#5003).
    A trivial follow-up to a merge-ready review needs no verify: at most 10
    changed code lines in 3 files, summed over all commits since that review.
    It touches no gate file and cannot change behaviour, and the orchestrator
-   gives that reason at landing. A change to a guard, condition or limit is
-   never trivial, however short.
+   gives that reason at landing. A change to a guard, condition or limit, or
+   one that weakens or skips a test, is never trivial, however short.
    Do not take the fixer's word; do not swap reviewers mid-PR. A reviewer's
    worktree is an `agent-*` tree too, so once its report lands the tree is
    clean+pushed and `SubagentStop` reaps it exactly like a fixer's — a

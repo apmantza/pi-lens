@@ -83,9 +83,9 @@ import { loadHistorySelection } from "./lib/test-history-selection.mjs";
 import { isEntryPoint, quoteForWindowsCmd } from "./with-test-lock.mjs";
 
 export const MAX_SELECTED_TESTS = 25;
-// Where a pushed change can strand an export (`npm run knip`, 3.8 s on
-// 2026-12-30; #6736 reached CI with one).
-const KNIP_ROOTS = ["clients/", "tools/", "scripts/", "mcp/"];
+// A change to any code file, or to what knip reads, can strand an export
+// (`npm run knip`, 3.8 s on 2026-12-30; #6736 reached CI with one).
+const KNIP_INPUT = /(?:\.[cm]?[jt]s|^package\.json|^knip\.jsonc)$/;
 // The only scripts/ import of dist/ used by governance currently resolves to
 // this bundled client module (clean-signal and idle-eviction probe).
 export const DIST_IMPORTS = [
@@ -583,8 +583,9 @@ export function resolveDiffRange(
 // neither a master merge nor a rebase moved the merge base. Every ref must
 // qualify, else the whole push diffs the branch. A tip that was itself a
 // follow-up stands on the run at its `fullHead`: each link ran the selection
-// of its own delta on an unmoved merge base, so the chain covers the branch
-// as far as the selection covers any one delta.
+// of its own delta on an unmoved merge base. Accepted: a test that only an
+// earlier link's files select does not run again, so a follow-up can miss a
+// red that the whole branch would find; CI runs every test.
 export function resolveFollowUpRanges(input, base, commonDir) {
 	const git = (args) =>
 		execFileSync("git", args, {
@@ -1549,10 +1550,7 @@ async function runGate(prePushTmpRoot, lifecycle) {
 	let preparationFailure = null;
 	// knip deletes the compiled twins it would otherwise read, so it runs before
 	// the build that recreates them, and not on a tree nobody will rebuild.
-	if (
-		!skipBuild &&
-		changed?.some((file) => KNIP_ROOTS.some((root) => file.startsWith(root)))
-	) {
+	if (!skipBuild && changed?.some((file) => KNIP_INPUT.test(file))) {
 		try {
 			console.log("[pre-push] running knip...");
 			runInherit("npm", ["run", "knip"], { needsShimShell: true });
