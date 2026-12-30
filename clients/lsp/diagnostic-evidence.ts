@@ -514,9 +514,10 @@ export function pullSentSince(
 	since: number,
 ): boolean {
 	const prefix = `${normalizedPath}${PULL_SOURCE_KEY_SEPARATOR}`;
-	return [...(dataOf(state).pullRequestSequences ?? [])].some(
-		([key, sequence]) =>
-			sequence > since && (key === normalizedPath || key.startsWith(prefix)),
+	return [...(dataOf(state).pullRequestSequences?.keys() ?? [])].some(
+		(key) =>
+			(key === normalizedPath || key.startsWith(prefix)) &&
+			(dataOf(state).pullRequestSequences?.get(key) ?? 0) > since,
 	);
 }
 
