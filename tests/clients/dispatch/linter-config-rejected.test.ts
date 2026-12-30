@@ -368,6 +368,31 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.output).toContain("TokenMissingError");
 		});
 
+		it.each([
+			[
+				"ktlint",
+				ktlintRunner,
+				".editorconfig",
+				"A.kt",
+				["  *log-level=debug*) echo x; exit 1 ;;", "  *) echo '[]' ;;"],
+			],
+			[
+				"mix",
+				elixirRunner,
+				"mix.exs",
+				"lib/a.ex",
+				["  eval*) echo lib; exit 1 ;;", "  *) : ;;"],
+			],
+		])(
+			"%s: a second question that fails is unchecked",
+			async (tool, runner, config, name, arms) => {
+				write(config, "ktlint\n");
+				stub(tool, arms);
+				const { row } = await dispatch(write(name, "x\n"), runner);
+				expect(row?.skipReason).toBe("read-unconfirmed");
+			},
+		);
+
 		// Recurrence (#6735 round 2): a slow second question paused the linter.
 		it.each([
 			[
@@ -375,7 +400,7 @@ describe.skipIf(process.platform === "win32")(
 				dartRunner,
 				"analysis_options.yaml",
 				"a.dart",
-				["  *analysis_options.yaml) exec sleep 20 ;;", "  *) : ;;"],
+				["  *analysis_options.yaml) echo x; exec sleep 20 ;;", "  *) : ;;"],
 			],
 			[
 				"ktlint",

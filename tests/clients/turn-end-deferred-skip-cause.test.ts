@@ -210,9 +210,10 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 	// Recurrence (#6735 round 2): a deferred run on default settings delivered
 	// its findings without naming the config its tool refused.
 	it("names a refused config for a deferred runner, once", async () => {
-		const filePath = path.join(cwd, "fixture.ts");
-		fs.writeFileSync(filePath, "const fixture = 1;\n");
 		const turn = async (writeIndex: number) => {
+			// Another file, so only the once-per-config latch can quiet turn 2.
+			const filePath = path.join(cwd, `fixture${writeIndex}.ts`);
+			fs.writeFileSync(filePath, "const fixture = 1;\n");
 			observeRunnerLatency({
 				projectRoot: cwd,
 				runnerId: "lsp",
@@ -226,8 +227,18 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 					priority: 1,
 					run: async (): Promise<RunnerResult> => ({
 						status: "succeeded",
-						diagnostics: [],
-						semantic: "none",
+						diagnostics: [
+							{
+								id: `warn-${writeIndex}`,
+								message: `warn-${writeIndex}`,
+								filePath,
+								line: 1,
+								severity: "warning",
+								semantic: "warning",
+								tool: "lsp",
+							},
+						],
+						semantic: "warning",
 						rejectedConfig: { file: "/p/.cfg", detail: "boom", key: "k" },
 					}),
 				}),
@@ -259,7 +270,10 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 		expect(await turn(1)).toContain(
 			'lsp rejected /p/.cfg: "boom". It ran on its default settings.',
 		);
-		expect(await turn(2)).not.toContain("lsp rejected");
+		const again = await turn(2);
+		// A second finding keeps turn 2's message from being a repeat of turn 1's.
+		expect(again).toContain("fixture2.ts");
+		expect(again).not.toContain("lsp rejected");
 	});
 
 	it("names the server-never-started cause the review's example carries", async () => {
