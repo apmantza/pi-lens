@@ -6,7 +6,12 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { AUXILIARY_LSP_PROFILES } from "../../clients/dispatch/auxiliary-lsp.js";
 import {
 	applyAuxiliaryRuleFilter,
 	assembleAuxiliaryReport,
@@ -182,6 +187,35 @@ describe("isPromotedAuxiliaryRow (#6680 promotion parity)", () => {
 		expect(
 			isPromotedAuxiliaryRow(row({ severity: 2, tool: "tree-sitter" }), "/x"),
 		).toBe(false);
+	});
+
+	// Recurrence: a throwing profile would lose its row, or the failure would
+	// leave no record.
+	it("keeps a row whose profile throws unpromoted, and records it once", () => {
+		const profile = AUXILIARY_LSP_PROFILES.find(
+			(one) => one.serverId === "ast-grep",
+		)!;
+		const semantic = vi.spyOn(profile, "semantic").mockImplementation(() => {
+			throw new Error("boom");
+		});
+		resetDegradationLedger();
+		try {
+			const failing = row({
+				severity: 1,
+				serverId: "ast-grep",
+				source: "ast-grep",
+			});
+			expect(isPromotedAuxiliaryRow(failing, "/x")).toBe(false);
+			expect(isPromotedAuxiliaryRow(failing, "/x")).toBe(false);
+			expect(
+				getDegradationSummary().find(
+					(group) => group.kind === "auxiliary-profile-semantic-failed",
+				)?.count,
+			).toBe(1);
+		} finally {
+			semantic.mockRestore();
+			resetDegradationLedger();
+		}
 	});
 });
 
