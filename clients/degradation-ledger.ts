@@ -1560,6 +1560,8 @@ export type DegradationKind =
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
 	 * so it is discarded — this kind is the only trace that it ever landed.
+	 * #6162: a document pull left open stores its reply; this kind then counts
+	 * only one that is outdated, not yet believable, or cancelled by trait.
 	 */
 	| "lsp-pull-late-answer"
 	/**
