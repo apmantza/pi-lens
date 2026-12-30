@@ -5287,6 +5287,24 @@ async function updateGraphFiles(
 	}));
 }
 
+/**
+ * #6706: a constructor carries its class's name (C#, Java, C++, Dart), so the
+ * two are one answer to that name, not two candidates: keep the class. Classes
+ * of one name, in one file or in several, stay separate candidates.
+ */
+function withoutConstructors(graph: ReviewGraph, ids: string[]): string[] {
+	const classFiles = new Set<string | undefined>();
+	for (const id of ids) {
+		const node = graph.nodes.get(id);
+		if (node?.symbolKind === "class") classFiles.add(node.filePath);
+	}
+	if (classFiles.size === 0) return ids;
+	return ids.filter((id) => {
+		const node = graph.nodes.get(id);
+		return node?.symbolKind !== "function" || !classFiles.has(node.filePath);
+	});
+}
+
 function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 	const symbolNameToIds = new Map<string, string[]>();
 	for (const node of graph.nodes.values()) {
@@ -5295,6 +5313,10 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 		const ids = symbolNameToIds.get(node.symbolName) ?? [];
 		ids.push(node.id);
 		symbolNameToIds.set(node.symbolName, ids);
+	}
+	for (const [name, ids] of symbolNameToIds) {
+		if (ids.length > 1)
+			symbolNameToIds.set(name, withoutConstructors(graph, ids));
 	}
 
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold

@@ -418,6 +418,75 @@ describe("C# base lists and records are references (#6706)", () => {
 	});
 });
 
+// Recurrence: #6725 review, a class and its own constructor were two answers to
+// one name, so no file that used the class was selected.
+describe("a class that declares its constructor is still one name (#6706)", () => {
+	it.each<[string, Record<string, string>, string[]]>([
+		[
+			"C#, overloaded constructors",
+			{
+				"A.cs": "class Box { public Box() {} public Box(int x) {} }\n",
+				"B.cs": "class U { object o = new Box(); }\n",
+			},
+			["B.cs"],
+		],
+		[
+			"C#, a base class",
+			{
+				"A.cs": "class Box { public Box() {} }\n",
+				"B.cs": "class U : Box {}\n",
+			},
+			["B.cs"],
+		],
+		[
+			"Java, one package",
+			{
+				"p/A.java": "package p;\nclass Box { Box() {} }\n",
+				"p/B.java": "package p;\nclass B { Object o = new Box(); }\n",
+			},
+			["p/B.java"],
+		],
+		[
+			"C++",
+			{
+				"a.cpp": "class Box { public: Box() {} };\n",
+				"b.cpp": "void f() { auto v = new Box(); }\n",
+			},
+			["b.cpp"],
+		],
+		[
+			"C#, two classes of one name in one file stay ambiguous",
+			{
+				"A.cs":
+					"class P { class Box { Box() {} } }\nclass Q { class Box { Box() {} } }\n",
+				"B.cs": "class U { object o = new Box(); }\n",
+			},
+			[],
+		],
+		[
+			"C#, two classes of one name in two files stay ambiguous",
+			{
+				"A.cs": "namespace X { class Box { public Box() {} } }\n",
+				"C.cs": "namespace Y { class Box { public Box() {} } }\n",
+				"B.cs": "class U { object o = new Box(); }\n",
+			},
+			[],
+		],
+		[
+			"C++, a function of the name in another file stays ambiguous",
+			{
+				"a.cpp": "class Box { public: Box() {} };\n",
+				"c.cpp": "void Box() {}\n",
+				"b.cpp": "void f() { Box(); }\n",
+			},
+			[],
+		],
+	])("%s", async (_name, files, importers) => {
+		const exporter = Object.keys(files)[0] ?? "";
+		expect(await neighbours({ files, exporter, importers })).toEqual(importers);
+	});
+});
+
 // Recurrence: #6706 review A, a manifest that is no file was walked past.
 describe("a pubspec.yaml that is not a readable file (#6706)", () => {
 	it.each([
