@@ -935,7 +935,9 @@ describe("the commit gate after a delete", () => {
 		const importer = clean("clean.ts", 'import "@api";\n');
 		await bash("rm lib/impl.ts");
 		expect(reads(importer)).toBe("not checked");
-		expect(commit().reason).toContain("app.ts imports lib/impl.ts,");
+		expect(commit().reason).toContain(
+			`app.ts imports ${path.join("lib", "impl.ts")},`,
+		);
 		expect(commit().block).toBe(false);
 	});
 
@@ -944,7 +946,9 @@ describe("the commit gate after a delete", () => {
 		write("d/used.ts");
 		blocked("app.ts", `import "./d/used";\n${TYPE_ERROR}`);
 		await bash("rm d/aaa.ts d/used.ts");
-		expect(commit().reason).toContain("app.ts imports d/used.ts,");
+		expect(commit().reason).toContain(
+			`app.ts imports ${path.join("d", "used.ts")},`,
+		);
 	});
 
 	// Recurrence: a shared name counted as an import, and the gate let the type
