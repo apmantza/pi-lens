@@ -377,6 +377,35 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(rows()).toHaveLength(1);
 	}, 30_000);
 
+	// Recurrence (#6717 bot review): a loading server's empty replies are
+	// refused (#5487), yet each spent one of the two requests, so its error was
+	// never asked for once it was ready.
+	it("a server that is still loading spends no request", async () => {
+		register({ FAKE_LSP_LOADING_MS: "5000" });
+		await write(BROKEN);
+		const before = requests();
+		for (let i = 0; i < 3; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(before);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		await sleep(5000);
+		const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(absorbed.recorded).toBe(1);
+		expect(requests()).toBe(before + 1);
+		expect(unconfirmed()).toBe(0);
+	}, 30_000);
+
+	it("a workspace that failed to load is still asked at most twice", async () => {
+		register({ FAKE_LSP_LOADING_MS: "50", FAKE_LSP_LOADING_HEALTH: "error" });
+		await write(BROKEN);
+		await sleep(200);
+		for (let i = 0; i < 4; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(unconfirmed()).toBe(1);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const spent = requests();
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(spent);
+	}, 30_000);
+
 	it("an answer that arrives by itself after the limit is delivered", async () => {
 		register({
 			...silentFrom(1),

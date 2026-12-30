@@ -793,9 +793,12 @@ export interface LSPClientInfo {
 	 *  since it started? Until then nothing says it will ever answer. */
 	hasSpoken?(): boolean;
 	/**
-	 * #6162: send this document's `textDocument/diagnostic` once, through the
-	 * ordinary pull path, so its answer is stored like any other. `false` when
-	 * nothing went out. Optional: a double without it is never asked.
+	 * #6162: request this document's diagnostics through the ordinary pull
+	 * path, so its answer is stored like any other. A server that announced it
+	 * is still loading is asked once it is ready ({@link
+	 * pullDiagnosticsWhenReady}). `false` when nothing went out, or when it is
+	 * still loading at the end of the budget. Optional: a double without it is
+	 * never asked.
 	 */
 	requestDocumentPull?(
 		filePath: string,
@@ -10357,12 +10360,16 @@ export async function createLSPClient(options: {
 		},
 
 		async requestDocumentPull(filePath, budgetMs, abortSignal) {
-			const outcome = await clientRequestPullDiagnostics(
+			const outcome = await pullDiagnosticsWhenReady(
 				state,
 				filePath,
 				budgetMs,
+				Date.now() + budgetMs,
 				abortSignal,
 			);
+			// Still loading at the deadline: the server was not asked for a verdict.
+			if (outcome === PULL_UNSETTLED)
+				return state.serverStatus?.quiescent !== false;
 			return !(outcome.status === "unavailable" && outcome.unsent);
 		},
 
