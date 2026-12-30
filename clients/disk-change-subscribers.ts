@@ -26,6 +26,7 @@
  * {@link ensureDiskChangeSubscribers} on every publish.
  */
 import * as nodeFs from "node:fs";
+import * as path from "node:path";
 import { hashContentBytes } from "./content-stamp.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
@@ -498,7 +499,10 @@ async function lspSubscriber(change: DiskChange): Promise<unknown> {
 async function movedRecordsSubscriber(
 	change: DiskChange,
 ): Promise<GoneImportersResult | undefined> {
-	const listed = change.paths === "unknown" ? [] : change.paths;
+	const listed = (
+		change.records?.population ??
+		(change.paths === "unknown" ? [] : change.paths)
+	).map((filePath) => path.resolve(change.root, filePath));
 	const gone =
 		change.records?.gone ??
 		listed.flatMap((filePath) =>

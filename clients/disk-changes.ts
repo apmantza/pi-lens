@@ -91,6 +91,8 @@ export type DiskChangeKind = "observed" | "inferred";
 export interface DiskRecordEvidence {
 	/** The publishing session's blockers; `runtime.blockers` when omitted. */
 	ledger?: BlockerLedger | undefined;
+	/** The whole listed population, when one publish holds only a chunk of it. */
+	population?: readonly string[];
 	/** Gone files and folders, with the files pi-lens knew under each. */
 	gone?: readonly GonePath[];
 	/** Files and folders this change created or wrote. */
@@ -391,8 +393,11 @@ export async function publishDiskChangeChunked(
 				...input,
 				paths: input.paths.slice(index * chunkSize, (index + 1) * chunkSize),
 				// #6746: a move's two ends can land in different chunks, so the
-				// evidence names the whole population and goes out once.
-				...(input.records && index > 0 ? { records: { gone: [] } } : {}),
+				// first one carries the whole population and the rest nothing.
+				records:
+					index === 0
+						? { ...input.records, population: input.paths }
+						: { gone: [] },
 			},
 			runtime,
 			onAppendError,

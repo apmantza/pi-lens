@@ -195,16 +195,13 @@ async function renameFile(from: string, to: string): Promise<void> {
 	expect(result.applied).toBe(true);
 }
 
+const git = (...args: string[]) =>
+	execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+		cwd: root,
+		stdio: "ignore",
+	});
+
 function gitInit(): void {
-	const git = (...args: string[]) =>
-		execFileSync(
-			"git",
-			["-c", "user.name=t", "-c", "user.email=t@t", ...args],
-			{
-				cwd: root,
-				stdio: "ignore",
-			},
-		);
 	git("init", "-q");
 	git("add", "-A");
 	git("commit", "-qm", "base");
@@ -1063,12 +1060,6 @@ describe("the commit gate after a delete", () => {
 // only the agent's own delete carried a blocker and marked importers, so the
 // commit gate forgot an error that was still in the moved file.
 describe("#6746: a git checkout reaches the records of a gone file", () => {
-	const git = (...args: string[]) =>
-		execFileSync(
-			"git",
-			["-c", "user.name=t", "-c", "user.email=t@t", ...args],
-			{ cwd: root, stdio: "ignore" },
-		);
 	/** A commit on branch `other` made by `change`; HEAD returns to the first. */
 	const branch = (change: () => void) => {
 		gitInit();
