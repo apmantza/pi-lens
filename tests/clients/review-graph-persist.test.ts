@@ -3,8 +3,10 @@ import * as path from "node:path";
 import { Worker } from "node:worker_threads";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractForwardImports } from "../../clients/blocker-freshness.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	_resetReviewGraphBuildAttemptsForTests,
 	_setReviewGraphEntryBudgetForTests,
@@ -15,6 +17,7 @@ import {
 	flushReviewGraphPersistsForExitForTests,
 	flushReviewGraphPersistsForTests,
 	getCachedReviewGraph,
+	getGraphBuildInfoForGraph,
 	getLastReviewGraphBuildAttempt,
 	getReviewGraphWorkerFallbackReasonForTests,
 	GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT,
@@ -24,6 +27,7 @@ import {
 	terminateReviewGraphPersistWorkerForTests,
 	waitForReviewGraphPersistsForTests,
 } from "../../clients/review-graph/builder.js";
+import { computeImpactCascade } from "../../clients/review-graph/service.js";
 import { waitFor } from "./interleaving-kit.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { collectMemorySampleSubsystems } from "../../clients/memory-sampler.js";
@@ -164,14 +168,13 @@ for (const tier of ["memory", "disk", "sequence"] as const) {
 						new FactStore(),
 						hint,
 					);
-					const imports =
-						graph.edgesByFrom.get(graph.fileNodes.get(importer) ?? "") ?? [];
+					const from = graph.fileNodes.get(normalizeMapKey(importer));
+					const to = graph.fileNodes.get(normalizeMapKey(exporter));
+					expect(from).toBeDefined();
+					expect(to).toBeDefined();
+					const imports = graph.edgesByFrom.get(from ?? "") ?? [];
 					expect(
-						imports.some(
-							(edge) =>
-								edge.kind === "imports" &&
-								edge.to === graph.fileNodes.get(exporter),
-						),
+						imports.some((edge) => edge.kind === "imports" && edge.to === to),
 					).toBe(present);
 					if (tier === "disk") {
 						flushReviewGraphPersistsForTests();
@@ -194,6 +197,127 @@ for (const tier of ["memory", "disk", "sequence"] as const) {
 		);
 	});
 }
+
+const examplePackage = '{"name":"@scope/example","main":"../../src/b.ts"}';
+const otherPackage = '{"name":"@scope/other","main":"../../src/b.ts"}';
+
+it.each([
+	{
+		label: "the root workspace globs change",
+		initialMember: examplePackage,
+		file: "package.json",
+		content: '{"workspaces":["other/*"]}',
+		resolved: false,
+	},
+	{
+		label: "a workspace member changes its package name",
+		initialMember: otherPackage,
+		file: "packages/member/package.json",
+		content: examplePackage,
+		resolved: true,
+	},
+	{
+		label: "a manifest appears in a new member directory",
+		initialMember: otherPackage,
+		file: "packages/added/package.json",
+		content: examplePackage,
+		resolved: true,
+	},
+	{
+		label: "a previously absent pnpm workspace takes precedence",
+		initialMember: examplePackage,
+		file: "pnpm-workspace.yaml",
+		content: "packages:\n  - other/*\n",
+		resolved: false,
+	},
+])(
+	"refreshes the first incremental workspace import when $label (#6726)",
+	async (row) => {
+		const { tmpDir } = makeEnv();
+		createTempFile(tmpDir, "package.json", '{"workspaces":["packages/*"]}');
+		createTempFile(tmpDir, "packages/member/package.json", row.initialMember);
+		createTempFile(tmpDir, "other/member/package.json", otherPackage);
+		const importer = createTempFile(
+			tmpDir,
+			"src/a.ts",
+			"export const a = 1;\n",
+		);
+		const exporter = createTempFile(
+			tmpDir,
+			"src/b.ts",
+			"export const b = 2;\n",
+		);
+		const facts = new FactStore();
+		const initial = await buildOrUpdateGraph(tmpDir, [importer], facts);
+		// The cascade path discovers workspaces even though neither source file
+		// has a bare import yet. Keep this cache warm for the next graph build.
+		computeImpactCascade(initial, exporter, tmpDir);
+		createTempFile(tmpDir, row.file, row.content);
+		fs.writeFileSync(
+			importer,
+			'import { b } from "@scope/example";\nexport const a = b;\n',
+		);
+
+		const graph = await buildOrUpdateGraph(tmpDir, [importer], facts);
+		expect(getGraphBuildInfoForGraph(graph).mode).toBe("incremental");
+		const from = graph.fileNodes.get(normalizeMapKey(importer));
+		const to = graph.fileNodes.get(normalizeMapKey(exporter));
+		expect(from).toBeDefined();
+		expect(to).toBeDefined();
+		expect(
+			graph.edgesByFrom
+				.get(from ?? "")
+				?.some((edge) => edge.kind === "imports" && edge.to === to) ?? false,
+		).toBe(row.resolved);
+	},
+);
+
+it("refreshes a newly created ancestor tsconfig after an untracked miss (#6726)", async () => {
+	const { tmpDir } = makeEnv();
+	const importer = createTempFile(tmpDir, "src/a.ts", "export const a = 1;\n");
+	const exporter = createTempFile(tmpDir, "src/b.ts", "export const b = 2;\n");
+	const facts = new FactStore();
+	await buildOrUpdateGraph(tmpDir, [importer], facts);
+	fs.writeFileSync(
+		importer,
+		'import { b } from "@value";\nexport const a = b;\n',
+	);
+	// Keep the miss inside the ordinary walk's freshness window. Advance the
+	// parent directory's mtime explicitly on filesystems with coarse stamps.
+	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+	try {
+		expect(await extractForwardImports(tmpDir, importer)).toMatchObject({
+			targets: [],
+			unresolved: ["@value"],
+			complete: true,
+		});
+		const rootBefore = fs.statSync(tmpDir);
+		createTempFile(
+			tmpDir,
+			"tsconfig.json",
+			'{"compilerOptions":{"paths":{"@value":["./src/b.ts"]}}}',
+		);
+		fs.utimesSync(
+			tmpDir,
+			rootBefore.atime,
+			(rootBefore.mtimeMs + 10_000) / 1000,
+		);
+
+		for (const mode of ["incremental", "cached"]) {
+			const graph = await buildOrUpdateGraph(tmpDir, [importer], facts);
+			expect(getGraphBuildInfoForGraph(graph).mode).toBe(mode);
+			const from = graph.fileNodes.get(normalizeMapKey(importer));
+			const to = graph.fileNodes.get(normalizeMapKey(exporter));
+			expect(from).toBeDefined();
+			expect(to).toBeDefined();
+			expect(graph.edgesByFrom.get(from ?? "")).toContainEqual(
+				expect.objectContaining({ kind: "imports", to }),
+			);
+		}
+	} finally {
+		clock.mockRestore();
+	}
+});
 
 /**
  * Wait for the graph persist to land on disk. Shape 86 (#4865): this was a

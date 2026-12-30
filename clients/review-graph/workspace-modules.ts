@@ -22,6 +22,7 @@ import { isWithinForm, normalizeMapKey, toPosix } from "../path-utils.js";
 import { isJstsFactFile } from "../file-kinds.js";
 import { getWorkspaceManifestMarkers } from "../workspace-topology.js";
 import {
+	currentResolverPass,
 	hasWorkspaceManifest,
 	includeResolverProjectFiles,
 	observeResolverProjectFile,
@@ -30,6 +31,7 @@ import {
 	readResolverWorkspaceMembers,
 	type ResolverInputStamp,
 	type ResolverProjectFiles,
+	resolverProjectFilesFresh,
 	withResolverProjectFiles,
 } from "./resolver-project-files.js";
 
@@ -279,11 +281,14 @@ function buildDependents(modules: WorkspaceModule[]): Map<string, string[]> {
 	return dependents;
 }
 
-let _moduleGraphCache: {
+interface ModuleGraphSnapshot {
 	cwd: string;
-	graph: ModuleGraph;
+	graph: ModuleGraph | null;
 	files: ResolverProjectFiles;
-} | null = null;
+}
+
+let _moduleGraphCache: ModuleGraphSnapshot | null = null;
+const moduleGraphsByResolverPass = new WeakMap<object, ModuleGraphSnapshot>();
 
 function scanWorkspaceModules(
 	cwd: string,
@@ -301,44 +306,54 @@ function scanWorkspaceModules(
 	}
 }
 
-/**
- * Build a module-level dependency graph for the workspace at cwd.
- * Cached per session (cleared when cwd changes).
- */
-export function buildModuleGraph(cwd: string): ModuleGraph | null {
-	for (const name of [
-		"pnpm-workspace.yaml",
-		"go.work",
-		"Cargo.toml",
-		"package.json",
-	]) {
-		observeResolverProjectFile(path.join(cwd, name));
-	}
-	if (_moduleGraphCache && _moduleGraphCache.cwd === cwd) {
-		includeResolverProjectFiles(_moduleGraphCache.files);
-		return _moduleGraphCache.graph;
-	}
-
-	const type = detectWorkspaceType(cwd);
-	if (!type) return null;
-
+function readModuleGraph(cwd: string): ModuleGraphSnapshot {
 	const files = new Map<string, ResolverInputStamp>();
-	const modules = withResolverProjectFiles(files, () =>
-		scanWorkspaceModules(cwd, type),
-	);
-	includeResolverProjectFiles(files);
+	const graph = withResolverProjectFiles(files, () => {
+		// An absent marker can become a higher-priority workspace manifest.
+		for (const name of [
+			"pnpm-workspace.yaml",
+			"go.work",
+			"Cargo.toml",
+			"package.json",
+		]) {
+			observeResolverProjectFile(path.join(cwd, name));
+		}
+		const type = detectWorkspaceType(cwd);
+		if (!type) return null;
+		const modules = scanWorkspaceModules(cwd, type);
+		if (modules.length === 0) return null;
+		resolveInternalDeps(modules);
+		return {
+			root: cwd,
+			modules: new Map(modules.map((m) => [m.name, m])),
+			dependents: buildDependents(modules),
+		};
+	});
+	return { cwd, graph, files };
+}
 
-	if (modules.length === 0) return null;
+/** Build or reuse the module-level dependency graph for this workspace. */
+export function buildModuleGraph(cwd: string): ModuleGraph | null {
+	const pass = currentResolverPass();
+	const inPass = pass && moduleGraphsByResolverPass.get(pass);
+	if (inPass?.cwd === cwd) return inPass.graph;
 
-	resolveInternalDeps(modules);
-	const graph: ModuleGraph = {
-		root: cwd,
-		modules: new Map(modules.map((m) => [m.name, m])),
-		dependents: buildDependents(modules),
-	};
-
-	_moduleGraphCache = { cwd, graph, files };
-	return graph;
+	const cached = _moduleGraphCache;
+	// An impact query can warm this cache before the review graph has seen
+	// any bare imports. Validate its root and member stamps before recording
+	// those imports, then reuse the answer once per build, including misses.
+	const entry =
+		cached?.cwd === cwd && (!pass || resolverProjectFilesFresh(cached.files))
+			? cached
+			: readModuleGraph(cwd);
+	if (entry.graph || cached?.cwd === cwd) {
+		_moduleGraphCache = entry.graph ? entry : null;
+	}
+	if (pass) {
+		includeResolverProjectFiles(entry.files);
+		moduleGraphsByResolverPass.set(pass, entry);
+	}
+	return entry.graph;
 }
 
 export function clearModuleGraphCache(): void {

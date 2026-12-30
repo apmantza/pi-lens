@@ -47,6 +47,23 @@ import { semanticFor } from "../types.js";
 // `fixable`/`autoFixAvailable`/`fixKind` were permanently false. See
 // `resolveBiomeFixKinds` for the real fixability signal. A diagnostic with no
 // message or start position makes the report unreadable (#6216).
+/**
+ * The files biome read. Both zero is a file its own `files.includes` excluded
+ * (#6733).
+ */
+const BIOME_COUNTS = {
+	fields: {
+		summary: {
+			optional: {
+				fields: {
+					changed: { optional: "number" },
+					unchanged: { optional: "number" },
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
+
 const BIOME_REPORT = {
 	fields: {
 		diagnostics: {
@@ -374,11 +391,14 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 		// Exit 0 and 1 carry biome's JSON report; any other status has none to
 		// read, which the owner judges from the empty reading (#6205).
 		let parseError: string | undefined;
+		let readNothing = false;
 		const read = readReport(
 			checkResult.status === 0 || checkResult.status === 1
 				? checkResult.stdout || ""
 				: "",
 			(out, sink) => {
+				const counts = sink.json(out, BIOME_COUNTS)?.summary;
+				readNothing = counts?.changed === 0 && counts.unchanged === 0;
 				const parsed = parseBiomeJson(
 					out,
 					ctx.filePath,
@@ -429,6 +449,7 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			tool: "biome",
 			ctx,
 			result: checkResult,
+			analysed: !readNothing,
 			diagnostics: read.diagnostics,
 			// A report that failed to parse returned above, so the reading is the
 			// owner's verdict on what biome printed (#5258, #6205): an empty

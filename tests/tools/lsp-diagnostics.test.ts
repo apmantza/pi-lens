@@ -275,7 +275,7 @@ describe("lsp_diagnostics tool", () => {
 			await withPlatform("win32", async () => {
 				const result = (await createLspDiagnosticsTool().execute(
 					"diag-batch-win32",
-					{ paths: [file], severity: "all" },
+					{ paths: [file], severity: "all", auxiliary: "full" },
 					new AbortController().signal,
 					null,
 					{ cwd: env.tmpDir },
@@ -480,7 +480,7 @@ describe("lsp_diagnostics tool", () => {
 		const run = (params: Record<string, unknown>) =>
 			createLspDiagnosticsTool().execute(
 				"diag-who",
-				{ severity: "all", ...params },
+				{ severity: "all", auxiliary: "full", ...params },
 				new AbortController().signal,
 				null,
 				{ cwd: ".", sessionManager: { getSessionId: () => "session-a" } },
@@ -1315,7 +1315,7 @@ describe("lsp_diagnostics tool", () => {
 			try {
 				const result = (await tool.execute(
 					"diag-dir-unconfirmed",
-					{ path: tmpDir, severity: "all", concurrency: 2 },
+					{ path: tmpDir, severity: "all", concurrency: 2, auxiliary: "full" },
 					new AbortController().signal,
 					null,
 					{ cwd: "." },
@@ -3007,7 +3007,7 @@ describe("lsp_diagnostics tool", () => {
 			try {
 				const result = (await tool.execute(
 					"diag-split-file",
-					{ path: mixed, severity: "all" },
+					{ path: mixed, severity: "all", auxiliary: "full" },
 					new AbortController().signal,
 					null,
 					{ cwd: "." },
@@ -3270,7 +3270,7 @@ describe("lsp_diagnostics tool", () => {
 			try {
 				const result = (await tool.execute(
 					"diag-dir-split",
-					{ path: tmpDir, severity: "all", concurrency: 2 },
+					{ path: tmpDir, severity: "all", concurrency: 2, auxiliary: "full" },
 					new AbortController().signal,
 					null,
 					{ cwd: "." },
@@ -3328,7 +3328,7 @@ describe("lsp_diagnostics per-rule ignores carve-out (#3041)", () => {
 		try {
 			const result = (await createLspDiagnosticsTool().execute(
 				"diag-rule-ignores",
-				{ paths: [file], severity: "all" },
+				{ paths: [file], severity: "all", auxiliary: "full" },
 				new AbortController().signal,
 				null,
 				{ cwd: tmpDir },
@@ -3425,6 +3425,9 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 			const result = (await createLspDiagnosticsTool().execute(
 				"diag-5258",
 				{
+					// #6680: these cases assert inline auxiliary rows; the default
+					// summary presentation is covered by the #6680 describes below.
+					auxiliary: "full",
 					...params,
 					...(params.paths ? { paths: [file] } : { path: file }),
 				},
@@ -3789,6 +3792,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 				"diag-5258-rows",
 				{
 					severity: "all",
+					auxiliary: "full",
 					...(mode === "paths" ? { paths: [file] } : { path: file }),
 				},
 				new AbortController().signal,
@@ -3840,7 +3844,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		try {
 			const result = (await createLspDiagnosticsTool().execute(
 				"diag-5258-dir",
-				{ path: tmpDir, severity: "all" },
+				{ path: tmpDir, severity: "all", auxiliary: "full" },
 				new AbortController().signal,
 				null,
 				{ cwd: tmpDir },
@@ -4036,7 +4040,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		try {
 			const result = (await createLspDiagnosticsTool().execute(
 				"diag-5258-dir-sync",
-				{ path: tmpDir, severity: "all" },
+				{ path: tmpDir, severity: "all", auxiliary: "full" },
 				new AbortController().signal,
 				null,
 				{ cwd: tmpDir },
@@ -4097,6 +4101,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 	type DiagRow = {
 		severity: number;
 		message: string;
+		code?: string | number;
 		range: {
 			start: { line: number; character: number };
 			end: { line: number; character: number };
@@ -4105,7 +4110,12 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		serverId: string;
 	};
 
-	function diag(severity: number, message: string, serverId: string): DiagRow {
+	function diag(
+		severity: number,
+		message: string,
+		serverId: string,
+		code?: string | number,
+	): DiagRow {
 		return {
 			severity,
 			message,
@@ -4115,6 +4125,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			},
 			source: serverId,
 			serverId,
+			...(code !== undefined && { code }),
 		};
 	}
 
@@ -4124,7 +4135,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 	function runTool(params: Record<string, unknown>, cwd: string) {
 		return createLspDiagnosticsTool().execute(
 			"diag-6680",
-			{ severity: "all", ...params },
+			{ severity: "all", auxiliary: "full", ...params },
 			new AbortController().signal,
 			null,
 			{ cwd },
@@ -4163,7 +4174,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(201);
 			expect(result.details?.primaryDiagnosticsCount).toBe(1);
-			expect(result.details?.auxiliaryDiagnosticsCount).toBe(199);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(200);
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -4199,7 +4210,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(201);
 			expect(result.details?.primaryDiagnosticsCount).toBe(1);
-			expect(result.details?.auxiliaryDiagnosticsCount).toBe(199);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(200);
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -4229,6 +4240,86 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(201);
 			expect(result.details?.primaryDiagnosticsCount).toBe(201);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Error invariant: in every LSP report shape, a primary error placed last
+	// behind ~150 long warnings must survive the char cut (errors first).
+	it("single-file: a primary error last behind 150 long warnings is shown first", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-ef1-"));
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const warnings = Array.from({ length: 150 }, (_, index) =>
+			diag(2, `primary warning ${index}`.padEnd(120, "-"), "typescript"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [...warnings, diag(1, "primary error last", "typescript")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text.indexOf("primary error last")).toBeLessThan(
+				text.indexOf("primary warning 0"),
+			);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages).toContain("primary error last");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("batch: a primary error last behind 150 long warnings is shown first", async () => {
+		const warnings = Array.from({ length: 150 }, (_, index) =>
+			diag(2, `primary warning ${index}`.padEnd(120, "-"), "typescript"),
+		);
+		const [tmpDir, first] = seedPair(
+			[...warnings, diag(1, "primary error last", "typescript")],
+			[],
+		);
+		try {
+			const result = await runTool({ paths: [first] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text.indexOf("primary error last")).toBeLessThan(
+				text.indexOf("primary warning 0"),
+			);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages).toContain("primary error last");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("directory: a primary error last behind 150 long warnings is shown first", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-ef3-"));
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const warnings = Array.from({ length: 150 }, (_, index) =>
+			diag(2, `primary warning ${index}`.padEnd(120, "-"), "typescript"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [...warnings, diag(1, "primary error last", "typescript")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: tmpDir }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text.indexOf("primary error last")).toBeLessThan(
+				text.indexOf("primary warning 0"),
+			);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages).toContain("primary error last");
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -4286,8 +4377,13 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 	});
 
 	it("a paths batch names hidden errors and never reads a fully cut file as clean", async () => {
+		// Messages are padded to a fixed width so the 16,000-char budget cut
+		// below does not depend on the host's tmpdir path length: with short
+		// messages the 200 row-capped lines fit the budget whole under a
+		// short Linux CI tmpdir (`/tmp/...`) while exceeding it under a long
+		// local one, flipping `truncatedByChars` by environment.
 		const firstRows = Array.from({ length: 200 }, (_, index) =>
-			primaryError(`first error ${index}`),
+			primaryError(`first error ${index}`.padEnd(60, "-")),
 		);
 		const secondRows = Array.from({ length: 5 }, (_, index) =>
 			primaryError(`second error ${index}`),
@@ -4302,7 +4398,14 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(text).toMatch(/Outcomes: .*clean=0.*findings=2/);
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(205);
-			expect(result.details?.omittedErrors).toBe(5);
+			// #6680: the 16,000-char budget cuts further primary errors after the
+			// row cap, so the omitted-error total is the row-cap 5 plus the
+			// char-cut ones; the row-cap line above still names its own 5.
+			const shownErrors = result.details?.diagnostics.filter(
+				(row: any) => row.severity === 1,
+			).length;
+			expect(result.details?.omittedErrors).toBe(205 - shownErrors);
+			expect(result.details?.truncatedByChars).toBe(true);
 			expect(result.details?.primaryDiagnosticsCount).toBe(200);
 			expect(result.details?.outcomeCounts).toMatchObject({
 				findings: 2,
@@ -4313,7 +4416,14 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 					(entry: any) => entry.outcome === "findings",
 				),
 			).toBe(true);
-			expect(result.details?.diagnostics).toHaveLength(200);
+			// Inline-shown rows only: the char budget cut the row-capped 200,
+			// and every shown row is a severity-1 primary error.
+			expect(result.details?.diagnostics.length).toBe(shownErrors);
+			if (result.details?.truncatedByChars) {
+				expect(text).toContain(
+					`omittedErrors=${result.details?.omittedErrors}`,
+				);
+			}
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -4354,8 +4464,11 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(text).not.toContain("No diagnostics found.");
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(205);
+			// #6680: directory lines are relative, so the row-capped 200 fit the
+			// char budget whole and the omitted-error total is exactly the row
+			// cap's 5 (its line above names the same 5).
 			expect(result.details?.omittedErrors).toBe(5);
-			expect(result.details?.primaryDiagnosticsCount).toBe(200);
+			expect(result.details?.truncatedByChars).toBe(false);
 			expect(result.details?.outcomeCounts).toMatchObject({
 				findings: 2,
 				clean: 0,
@@ -4370,13 +4483,21 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			path.join(os.tmpdir(), "pi-lens-6680-order-"),
 		);
 		const tsFile = path.join(tmpDir, "a.ts");
-		const mdFile = path.join(tmpDir, "b.md");
+		const secondFile = path.join(tmpDir, "b.ts");
 		fs.writeFileSync(tsFile, "export const a = 1;\n");
-		fs.writeFileSync(mdFile, "# Title\n");
+		fs.writeFileSync(secondFile, "export const b = 2;\n");
+		// Directory mode below renders fixed relative names (a.ts/b.ts),
+		// so each auxiliary row line is a fixed 459 chars (29-char
+		// "a.ts:1:1: warning[ast-grep]: " prefix + 430-char padded
+		// message) regardless of the host tmpdir length; only the
+		// one-line Directory header carries that length, a swing far
+		// below one row. Padding to 430 leaves ~296 chars of slack
+		// after the pinned count fits, so the cut count is the same
+		// on a short (/tmp) and a long (macOS) tmpdir.
 		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
-			diag(2, `aux warning ${index}`, "ast-grep"),
+			diag(2, `aux warning ${index}`.padEnd(430, "-"), "ast-grep"),
 		);
-		const mdRows = [
+		const secondRows = [
 			diag(1, "marksman primary error", "marksman"),
 			diag(2, "marksman primary warning", "marksman"),
 			diag(1, "ast-grep aux error", "ast-grep"),
@@ -4385,12 +4506,12 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			const key = normalizeMapKey(filePath);
 			if (key === normalizeMapKey(tsFile))
 				return { diags: auxWarnings, confirmation: "confirmed" };
-			if (key === normalizeMapKey(mdFile))
-				return { diags: mdRows, confirmation: "confirmed" };
+			if (key === normalizeMapKey(secondFile))
+				return { diags: secondRows, confirmation: "confirmed" };
 			return { diags: [], confirmation: "confirmed" };
 		});
 		try {
-			const result = await runTool({ paths: [tsFile, mdFile] }, tmpDir);
+			const result = await runTool({ path: tmpDir }, tmpDir);
 			const text = String(result.content?.[0]?.text ?? "");
 			expect(text).toContain("Primary findings (2):");
 			expect(text).toContain("marksman primary error");
@@ -4400,20 +4521,520 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(text).toContain("... (3 more diagnostics not shown)");
 			expect(text).not.toContain(", including");
 			expect(result.details?.primaryDiagnosticsCount).toBe(2);
-			expect(result.details?.auxiliaryDiagnosticsCount).toBe(198);
-			expect(result.details?.diagnostics).toHaveLength(200);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(201);
+			// #6680: the 16,000-char budget cuts the tail of the inline auxiliary
+			// block after the 200-row cap, so the shown set is a prefix of the
+			// row-capped order: leading aux warnings in order, then the primary
+			// rows and the promoted aux error last, in original order.
+			expect(result.details?.truncatedByChars).toBe(true);
 			const messages = result.details?.diagnostics.map(
 				(row: any) => row.message,
 			);
-			expect(messages.slice(0, 197)).toEqual(
-				Array.from({ length: 197 }, (_, index) => `aux warning ${index}`),
+			const auxShown = messages.filter((m: string) =>
+				m.startsWith("aux warning"),
 			);
-			expect(messages.slice(197)).toEqual([
+			// Explicit expected rows, pinned from the fixture alone: 33 is
+			// a literal count, computed from the fixed 459-char row
+			// length and the 16,000-char budget above (one more row,
+			// 460 chars with its newline, cannot fit; 33 rows leave
+			// ~296 chars slack, more than any host tmpdir swing in the
+			// single Directory header line). The expected list is
+			// built from that literal and the fixture's own message
+			// template — never from the rendered output's length — so
+			// an under-cap cut, an over-cap cut, or a reordering each
+			// redden this assertion.
+			const EXPECTED_AUX_SHOWN = 33;
+			const expectedAuxShown = Array.from(
+				{ length: EXPECTED_AUX_SHOWN },
+				(_, index) => `aux warning ${index}`.padEnd(430, "-"),
+			);
+			expect(auxShown).toEqual(expectedAuxShown);
+			expect(auxShown.length).toBe(33);
+			expect(auxShown[0]).toBe("aux warning 0".padEnd(430, "-"));
+			expect(auxShown[32]).toBe("aux warning 32".padEnd(430, "-"));
+			expect(result.details?.diagnostics.length).toBe(36);
+			expect(messages.slice(-3)).toEqual([
 				"marksman primary error",
 				"marksman primary warning",
 				"ast-grep aux error",
 			]);
-			expect(messages).not.toContain("aux warning 197");
+			expect(messages).not.toContain("aux warning 199".padEnd(430, "-"));
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+	it("#6680 default summary: 196 auxiliary hints and a non-blocking auxiliary error fit one summary", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-sum-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const hints = Array.from({ length: 196 }, (_, index) =>
+			diag(4, `hint ${index}`, "ast-grep", "hint-rule"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				...hints,
+				diag(1, "opengrep auto error", "opengrep", "jwt-none-alg"),
+			],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, auxiliary: "summary" },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+			expect(text).toContain("Auxiliary summary (197 remaining");
+			expect(text).toContain("ast-grep:hint-rule [hint] ×196");
+			expect(text).not.toContain("(1 file");
+			expect(text).toContain("opengrep:jwt-none-alg [error] ×1");
+			expect(text).not.toContain("hint 0");
+			expect(result.details?.auxiliaryMode).toBe("summary");
+			expect(result.details?.auxiliaryShownCount).toBe(0);
+			expect(result.details?.auxiliaryOmittedCount).toBe(197);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(197);
+			expect(result.details?.auxiliarySummary).toHaveLength(2);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 promotion: a blocking-profile auxiliary error renders inline, a non-blocking one summarizes", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-pro-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				diag(1, "ast-grep blocking error", "ast-grep", "err-rule"),
+				diag(1, "opengrep auto error", "opengrep", "jwt-none-alg"),
+			],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, auxiliary: "summary" },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("Auxiliary findings (1):");
+			expect(text).toContain("ast-grep blocking error");
+			expect(text).not.toContain("opengrep auto error\n");
+			expect(text).toContain("opengrep:jwt-none-alg [error] ×1");
+			expect(result.details?.auxiliaryShownCount).toBe(1);
+			expect(result.details?.auxiliaryOmittedCount).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 auxiliary=none omits auxiliaries with a counted disclosure, never a clean read", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-none-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [diag(2, "aux warning", "ast-grep", "w-rule")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file, auxiliary: "none" }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain(
+				'Auxiliary findings omitted (auxiliary="none"): 1 finding',
+			);
+			expect(text).not.toContain("aux warning");
+			expect(result.details?.auxiliaryOmittedCount).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 rule filters: tool:rule, bare rule, tool:*, exclude wins, and includeRules auto-promotion", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-filt-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const rows = () => [
+			diag(2, "nested ternary", "ast-grep", "nested-ternary"),
+			diag(2, "other ast", "ast-grep", "other-rule"),
+			diag(2, "typo row", "typos"),
+			diag(1, "primary error", "typescript", 2345),
+		];
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: rows(), confirmation: "confirmed" });
+		try {
+			// Bare-rule include auto-promotes to full: the matching row is inline.
+			const bare = await runTool(
+				{ path: file, includeRules: ["nested-ternary"] },
+				tmpDir,
+			);
+			const bareText = String(bare.content?.[0]?.text ?? "");
+			expect(bareText).toContain("nested ternary");
+			expect(bareText).not.toContain("other ast");
+			expect(bare.details?.auxiliaryMode).toBe("full");
+			// The primary verdict line reads the pre-rule-filter population: the
+			// filtered-out primary error still counts there.
+			expect(bareText).toContain("Primary LSP (typescript): 1 diagnostic.");
+			expect(bare.details?.ruleFilteredOutCount).toBe(3);
+
+			// tool:* wildcard with exclude winning over include.
+			const wild = await runTool(
+				{
+					path: file,
+					auxiliary: "full",
+					includeRules: ["ast-grep:*", "typescript:2345"],
+					excludeRules: ["other-rule"],
+				},
+				tmpDir,
+			);
+			const wildText = String(wild.content?.[0]?.text ?? "");
+			expect(wildText).toContain("nested ternary");
+			expect(wildText).toContain("primary error");
+			expect(wildText).not.toContain("other ast");
+			expect(wildText).not.toContain("typo row");
+
+			// Explicit auxiliary="summary" overrides includeRules auto-promotion:
+			// the matching auxiliary row is summarized, not inline.
+			const forced = await runTool(
+				{ path: file, auxiliary: "summary", includeRules: ["nested-ternary"] },
+				tmpDir,
+			);
+			const forcedText = String(forced.content?.[0]?.text ?? "");
+			expect(forced.details?.auxiliaryMode).toBe("summary");
+			expect(forcedText).toContain("ast-grep:nested-ternary [warning] ×1");
+			expect(forcedText).not.toContain("nested ternary\n");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 all-filtered results disclose the exclusion instead of reading clean, and the widget still reconciles unfiltered rows", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-allf-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [diag(2, "aux warning", "ast-grep", "w-rule")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, excludeRules: ["ast-grep:*"] },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain(
+				"No diagnostics matched the active rule filters (1 finding excluded by includeRules/excludeRules)",
+			);
+			expect(result.details?.ruleFilteredOutCount).toBe(1);
+			expect(result.details?.diagnostics).toHaveLength(0);
+			// Widget isolation: the reconcile still received the unfiltered row.
+			const reconciledRows =
+				reconcileScanDiagnosticsMock.mock.calls[0]?.[1] ?? [];
+			expect(reconciledRows).toHaveLength(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("A partial rule exclusion is disclosed beside the survivors on the single-file surface", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6691-part-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				diag(1, "primary error", "typescript", 2345),
+				diag(2, "aux warning", "ast-grep", "w-rule"),
+			],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, excludeRules: ["ast-grep:*"] },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error");
+			expect(text).toContain("1 finding excluded by the active rule filters");
+			expect(text).not.toContain(
+				"No diagnostics matched the active rule filters",
+			);
+			expect(result.details?.ruleFilteredOutCount).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("Per-file error rows ride inside the char budget with a counted omission", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6691-ferr-"));
+		try {
+			const paths = Array.from({ length: 100 }, (_, i) =>
+				path.join(tmpDir, `missing-${"x".repeat(160)}-${i}.ts`),
+			);
+			const result = await runTool({ paths }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("File errors:");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+			expect(text).toMatch(/file error\(s\) not shown/);
+			expect(result.details?.truncatedByChars).toBe(true);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// The "File errors:" heading is reserved, so it
+	// renders even when the char budget pops every file-error row (the
+	// primary block alone overflows here, emptying the lowest block).
+	it("The File errors heading renders when every file-error row is char-omitted", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6691-ferr2-"),
+		);
+		try {
+			const longMessage = "primary blowup " + "m".repeat(800);
+			const primaryPaths = Array.from({ length: 25 }, (_, i) => {
+				const file = path.join(tmpDir, `p${i}.ts`);
+				fs.writeFileSync(file, `export const p${i} = ${i};\n`);
+				return file;
+			});
+			(mocked.service as any).touchFile = vi.fn(async () => ({
+				diags: [diag(1, longMessage, "typescript", 2345)],
+				confirmation: "confirmed",
+			}));
+			const missingPaths = Array.from({ length: 5 }, (_, i) =>
+				path.join(tmpDir, `missing-err-${i}.ts`),
+			);
+			const result = await runTool(
+				{ paths: [...primaryPaths, ...missingPaths] },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).not.toContain("missing-err-");
+			expect(text).toContain("file error(s) not shown");
+			expect(text).toContain("File errors:");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// With surviving file-error rows the "File errors:" heading must
+	// sit immediately before its rows, not after every block as a
+	// reserved after-line.
+	it("The File errors heading renders before its surviving rows", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6691-ferr-order-"),
+		);
+		try {
+			const good = path.join(tmpDir, "good.ts");
+			fs.writeFileSync(good, "export const good = 1;\n");
+			(mocked.service as any).touchFile = vi.fn(async () => ({
+				diags: [diag(1, "primary error", "typescript", 2345)],
+				confirmation: "confirmed",
+			}));
+			const missing = Array.from({ length: 2 }, (_, i) =>
+				path.join(tmpDir, `missing-heading-${i}.ts`),
+			);
+			const result = await runTool({ paths: [good, ...missing] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error");
+			const headingIndex = text.indexOf("File errors:");
+			const firstRowIndex = text.indexOf("missing-heading-");
+			expect(headingIndex).toBeGreaterThanOrEqual(0);
+			expect(firstRowIndex).toBeGreaterThanOrEqual(0);
+			expect(headingIndex).toBeLessThan(firstRowIndex);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 ruleOffset pages the summary and an out-of-range offset says so with no nextRuleOffset", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-page-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const rows = Array.from({ length: 10 }, (_, index) =>
+			diag(4, `hint ${index}`, "ast-grep", `rule-${index}`),
+		);
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: rows, confirmation: "confirmed" });
+		try {
+			const page = await runTool(
+				{ path: file, auxiliary: "summary", ruleOffset: 8 },
+				tmpDir,
+			);
+			const pageText = String(page.content?.[0]?.text ?? "");
+			expect(pageText).toContain("ast-grep:rule-8 [hint] ×1");
+			expect(pageText).toContain("ast-grep:rule-9 [hint] ×1");
+			expect(pageText).not.toContain("nextRuleOffset=");
+			expect(page.details?.nextRuleOffset).toBeUndefined();
+
+			const out = await runTool(
+				{ path: file, auxiliary: "summary", ruleOffset: 99 },
+				tmpDir,
+			);
+			const outText = String(out.content?.[0]?.text ?? "");
+			expect(outText).toContain(
+				"ruleOffset=99 exceeds 10 auxiliary rule types",
+			);
+			expect(outText).not.toContain("nextRuleOffset=");
+			expect(out.details?.nextRuleOffset).toBeUndefined();
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// Recurrence: a page past the last rule type printed only "confirmed clean"
+	// beside an auxiliary error it never counted.
+	it("#6680 a page past the last rule type still counts the auxiliary error", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-past-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [diag(1, "misspelled", "typos", "t1")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, auxiliary: "summary", ruleOffset: 5 },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("ruleOffset=5 exceeds 1 auxiliary rule types");
+			expect(text).toContain("1 remaining \u2014 1 error across 1 file");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 char budget cuts a long summary at a line boundary and names nextRuleOffset", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-csum-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const rows = Array.from({ length: 400 }, (_, index) =>
+			diag(4, `hint ${index}`, "ast-grep", `a-very-long-rule-name-${index}`),
+		);
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: rows, confirmation: "confirmed" });
+		try {
+			const result = await runTool(
+				{ path: file, auxiliary: "summary" },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+			expect(result.details?.truncatedByChars).toBe(true);
+			expect(result.details?.outputCharCap).toBe(16_000);
+			const next = result.details?.nextRuleOffset;
+			expect(typeof next).toBe("number");
+			expect(text).toContain(`nextRuleOffset=${next}`);
+			expect(text).not.toContain("and 1 more");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 char budget cuts primary-only overflow and reports omittedErrors in text and details", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-cpri-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const pad = "x".repeat(400);
+		const rows = Array.from({ length: 80 }, (_, index) =>
+			diag(1, `primary error ${index} ${pad}`, "typescript"),
+		);
+		(mocked.service as any).touchFile = vi
+			.fn()
+			.mockResolvedValue({ diags: rows, confirmation: "confirmed" });
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+			expect(result.details?.truncatedByChars).toBe(true);
+			expect(result.details?.outputCharCap).toBe(16_000);
+			expect(result.details?.omittedErrors).toBeGreaterThan(0);
+			if (result.details?.truncatedByChars) {
+				expect(text).toContain(
+					`omittedErrors=${result.details?.omittedErrors}`,
+				);
+			}
+			expect(result.details?.diagnostics.length).toBeLessThan(80);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 invalid auxiliary params fail closed", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-inv-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		try {
+			for (const params of [
+				{ path: file, auxiliary: "brief" },
+				{ path: file, ruleOffset: -1 },
+				{ path: file, ruleOffset: 1.5 },
+				{ path: file, includeRules: "ast-grep:x" },
+				{ path: file, excludeRules: ["*:"] },
+			]) {
+				const result = await runTool(params, tmpDir);
+				expect(result.isError, JSON.stringify(params)).toBe(true);
+			}
+			const badMode = await runTool({ path: file, auxiliary: "brief" }, tmpDir);
+			expect(String(badMode.content?.[0]?.text ?? "")).toContain(
+				"summary, full, none",
+			);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+	it("#6680 batch summary counts every auxiliary row, not the row-capped subset", async () => {
+		const auxHints = Array.from({ length: 200 }, (_, index) =>
+			diag(4, `aux hint ${index}`, "ast-grep", "hint-rule"),
+		);
+		const [tmpDir, first, second] = seedPair(auxHints, [primaryError()]);
+		try {
+			const result = await runTool(
+				{ paths: [first, second], auxiliary: "summary" },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error in later file");
+			expect(text).toContain("ast-grep:hint-rule [hint] ×200");
+			expect(text).not.toContain("(1 file");
+			expect(result.details?.auxiliarySummary).toMatchObject([
+				{ key: "ast-grep:hint-rule", count: 200 },
+			]);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(200);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6680 summary file count rides only on first-page multi-file rows", async () => {
+		const firstRows = [
+			diag(4, "hint a1", "ast-grep", "hint-rule"),
+			diag(4, "hint a2", "ast-grep", "other-rule"),
+		];
+		const secondRows = [
+			diag(4, "hint b1", "ast-grep", "hint-rule"),
+			diag(4, "hint b2", "ast-grep", "other-rule"),
+		];
+		const [tmpDir, first, second] = seedPair(firstRows, secondRows);
+		try {
+			const page1 = await runTool(
+				{ paths: [first, second], auxiliary: "summary" },
+				tmpDir,
+			);
+			const text1 = String(page1.content?.[0]?.text ?? "");
+			// Both rules span 2 files and sit in the top 8 of page one.
+			expect(text1).toContain("ast-grep:hint-rule [hint] \u00d72 (2 files)");
+			expect(text1).toContain("ast-grep:other-rule [hint] \u00d72 (2 files)");
+			const page2 = await runTool(
+				{ paths: [first, second], auxiliary: "summary", ruleOffset: 1 },
+				tmpDir,
+			);
+			const text2 = String(page2.content?.[0]?.text ?? "");
+			// A later page carries no file count at all.
+			expect(text2).toContain("ast-grep:other-rule [hint] \u00d72");
+			expect(text2).not.toContain("(2 files)");
+			expect(text2).not.toContain("ast-grep:hint-rule");
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -4603,6 +5224,8 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 				"diag-6034",
 				{
 					severity: "all",
+					// #6680: footer-write cases assert the inline auxiliary row.
+					auxiliary: "full",
 					...(mode === "paths" && { paths: [file] }),
 					...(mode === "path" && { path: file }),
 					...(mode === "directory" && { path: tmpDir }),

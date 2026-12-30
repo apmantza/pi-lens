@@ -137,6 +137,12 @@ if [ "${#cold[@]}" -gt 0 ]; then
     /out/install.rows.jsonl | (cd /cache/installed && xargs -r touch --)
 fi
 
+# Credo is a dependency of its fixture, and mix fetches one only with Hex.
+if jq -e '.layers | has("linters")' /out/plan.json >/dev/null; then
+  mix local.hex --force --if-missing >>/out/setup.log 2>&1 ||
+    say "no Hex (setup.log); the credo row will read setup failed"
+fi
+
 for pass in $(seq 1 "$passes"); do
   fresh_state
   for layer in $(jq -r '.layers | keys_unsorted[]' /out/plan.json); do

@@ -43,6 +43,8 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 
 	// #4483: files whose pre-edit linter capture is still running. Each capture
 	// adds its own file before its linters run and deletes it in `finally`.
+	"clients/dispatch/late-delta.ts#deltaSession:fb762f62":
+		"`running`: one entry per file with a post-write dispatch in flight; dispatchForFile releases it in finally, and resetLateDelta clears it",
 	"clients/dispatch/integration.ts#preEditCaptureFacts:3fc075f7":
 		"one key per pre-edit capture still running; the capture deletes its own key in finally once its linters settle (each runner has its own spawn timeout)",
 	// #4403 round 5 (V1): the primaries whose cascade "no language server
@@ -73,6 +75,8 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
 	"clients/review-graph/resolver-project-files.ts#scope:93ee446d":
 		"one fingerprint per live graph input map; weak keys release fingerprints when the graph and its inputs are reclaimed",
+	"clients/review-graph/workspace-modules.ts#_moduleGraphCache:088f031b":
+		"one workspace snapshot per live resolver pass; the weak key is the active pass object, which the published graph does not retain",
 	// #6586: FILE_BINDINGS (the key borrows the preceding declaration name).
 	"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_IMPORTS:f629e1db":
 		"WeakMap keyed by one parsed tree's root node object; an entry is reclaimed with the root, so it cannot grow with files, paths or sessions",
@@ -544,8 +548,6 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/dispatch/runners/rust-clippy.ts#makeClippyProbe:e3811ba4",
 		"clients/dispatch/runners/utils/runner-helpers.ts#managedNodeToolCandidates:ee842ef8",
 		"clients/dispatch/runners/utils/runner-helpers.ts#managedBinaryVerdicts:85753e76",
-		"clients/extension-log.ts#consoleGuardInstalled:388c75ce",
-		"clients/extension-log.ts#originalConsoleMethods:a8a25bd1",
 		"clients/file-utils.ts#pendingDataDirMigrations:08bb01e0",
 		"clients/formatters.ts#WHICH_BUDGET_MS:5a871b6c",
 		"clients/formatters.ts#whichLatchByCommand:29c61033",
@@ -586,7 +588,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/review-graph/builder.ts#graphPersistMaxElements:3fa83153",
 		"clients/review-graph/builder.ts#_pendingPersist:d3cd46a3",
 		"clients/review-graph/builder.ts#_persistTimers:20f4929d",
-		"clients/review-graph/builder.ts#ensurePersistExitHook:4266a6c4",
+		"clients/review-graph/builder.ts#flushReviewGraphPersistsForExitForTests:4266a6c4",
 		"clients/review-graph/builder.ts#dedupeResolvedEdges:8f3325e5",
 		"clients/sgconfig.ts#parseRuleDocuments:c3278646",
 		"clients/smells-rollup.ts#shouldCheckSmellsThisTurn:a818f473",

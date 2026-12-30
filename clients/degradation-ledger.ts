@@ -211,6 +211,8 @@ export type DegradationKind =
 	 * after the count-bound stops naming files.
 	 */
 	| "aux-runner-findings-lost"
+	/** `auxiliary-profile-semantic-failed`: #6680: an auxiliary profile's `semantic()` threw while `isPromotedAuxiliaryRow` judged promotion; the row is treated as not promoted (summarized, never inline) and the failure records once per profile server id. */
+	| "auxiliary-profile-semantic-failed"
 	/** `availability-probe-overrun`: An availability probe exceeded its advertised wall-clock budget (#2131). */
 	| "availability-probe-overrun"
 	/**
@@ -1080,8 +1082,10 @@ export type DegradationKind =
 	| "kill-ownership-unverifiable"
 	/**
 	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
-	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
-	 * file per session; subject is `<serverId>:<normalized path>`.
+	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
+	 * server answered none of the requests for a late answer, so the file stays
+	 * unanswered until it changes. Once per file and server per session; subject
+	 * is `<serverId>:<normalized path>`.
 	 */
 	| "late-answer-unconfirmed"
 	/**
@@ -1556,8 +1560,16 @@ export type DegradationKind =
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
 	 * so it is discarded — this kind is the only trace that it ever landed.
+	 * #6162: a document pull left open stores its reply; this kind then counts
+	 * only one that is outdated, not yet believable, or cancelled by trait.
 	 */
 	| "lsp-pull-late-answer"
+	/**
+	 * `lsp-pull-late-answer-stored`: a `textDocument/diagnostic` reply passed its
+	 * time limit and was stored (#6162); subject is the server id and pull source
+	 * key.
+	 */
+	| "lsp-pull-late-answer-stored"
 	/**
 	 * `lsp-pull-late-rejection`: The abandoned request behind an `lsp-pull-late-answer` timeout REJECTED
 	 * instead of answering (#1774) — e.g. a permanent server error such as

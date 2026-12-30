@@ -103,6 +103,7 @@ import {
 import { notifyUserDegradation } from "../user-notify.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
+import { onProcessExit } from "../module-copy-hooks.js";
 import { createGenerationMap } from "../generation-guard.js";
 import {
 	type GenerationHeartbeat,
@@ -148,7 +149,6 @@ const ARCHIVE_COMMAND_TIMEOUT_MS = 120_000;
 const INSTALL_LOCK_PATH = path.join(TOOLS_DIR, ".install.lock");
 const INSTALL_LOCK_GENERATIONS = `${INSTALL_LOCK_PATH}s`;
 const activeInstallLocks = new Set<InstallLockHold>();
-let installLockExitCleanupRegistered = false;
 
 /**
  * The managed tools tree, for callers that need to tell a path `getToolPath()`
@@ -327,6 +327,11 @@ function releaseInstallLock(hold: InstallLockHold): void {
 	releaseGeneration(hold.generation);
 }
 
+/** A held lock's heartbeat timer keeps this copy alive, so the hook may be weak. */
+function releaseInstallLocksAtExit(): void {
+	for (const held of activeInstallLocks) releaseInstallLock(held);
+}
+
 async function acquireInstallLock(): Promise<{
 	release?: () => Promise<void>;
 	reason?: string;
@@ -356,12 +361,7 @@ async function acquireInstallLock(): Promise<{
 		}
 		if (typeof hold === "object") {
 			activeInstallLocks.add(hold);
-			if (!installLockExitCleanupRegistered) {
-				installLockExitCleanupRegistered = true;
-				process.once("exit", () => {
-					for (const held of activeInstallLocks) releaseInstallLock(held);
-				});
-			}
+			onProcessExit(releaseInstallLocksAtExit);
 			let released = false;
 			return {
 				release: async () => {

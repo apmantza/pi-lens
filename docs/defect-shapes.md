@@ -578,11 +578,12 @@ file-scoped worklist and receives no project-wide scanner output.
     as an edit, so a tool that never wrote and a call whose work already ran
     both reach it on name plus path alone. The writer table's `attribution`
     column (`clients/writers.ts`) names how each route is attributed; its
-    `observed-window` rows are the ones tier 4 learns. Tier 4 is
-    admit-by-default with enumerated exemptions (the registry names, the
-    `cursor-replay-` id prefix); a third carve-out is the trigger to redesign
-    it fail-closed, learning only when the call, not the window, owns the
-    change. Screen: can a call whose work already ran, or a tool that never
+    `observed-window` rows are the ones tier 4 learns. Names pi or pi-lens
+    decide (`declaredToolWrites` in `clients/tool-config.ts`) are never
+    learned, and neither is a `cursor-replay-` id. Tier 4 only guesses about
+    the remaining tools; the next wrong guess about one of them is the trigger
+    to redesign it fail-closed, learning only when the call, not the window,
+    owns the change. Screen: can a call whose work already ran, or a tool that never
     wrote, reach the learned lookup or the arm gate on name plus path alone?
     Census: not countable. Enforcer: none: judgment-only, the exempt
     population is whatever other providers replay or mix. Instances and
@@ -919,11 +920,12 @@ file-scoped worklist and receives no project-wide scanner output.
     hand-rolled slots that adopted any value under their key (spawn-timeout
     cooldown, opaque baseline store, probe-home memo, safe-spawn lifetime
     registry), which now share the seam's family version and its one bounded
-    reset record. The rest stay distributed:
+    reset record; the console guard and the GC observer use it too. Exit
+    flushes and idle timers go through `clients/module-copy-hooks.ts`, because a
+    hook per copy keeps every copy a `/reload` replaces. The rest stay distributed:
     the cross-build bridges (the key is the API), the NDJSON logger (its own
     legacy-adopting protocol), the background-write-drain registry (a test reset
-    must not drop a loaded copy's registration), class brands, platform reads and
-    console patches. The `__piLens*` flags in `handleSessionStart` are the one
+    must not drop a loaded copy's registration), class brands and platform reads. The `__piLens*` flags in `handleSessionStart` are the one
     live member left, sequenced behind the change that edits that file.
 
 30. **Load-time platform constant:** use a live platform read or an isolated

@@ -74,6 +74,23 @@ function parseHadolintOutput(
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
+/**
+ * hadolint 2.19 exits 0 on a config it cannot read, says this on stderr as one
+ * quoted line, and lints with its defaults.
+ */
+const HADOLINT_CONFIG_REFUSED = "\"Error parsing your config file in  '";
+
+function refusedHadolintConfig(
+	stderr: string,
+): { file: string; detail: string } | undefined {
+	const line = stderr
+		.split("\n")
+		.find((raw) => raw.startsWith(HADOLINT_CONFIG_REFUSED));
+	if (!line) return undefined;
+	const rest = line.slice(HADOLINT_CONFIG_REFUSED.length);
+	return { file: rest.slice(0, rest.indexOf("'")), detail: line };
+}
+
 const hadolintRunner: RunnerDefinition = {
 	id: "hadolint",
 	appliesTo: ["docker"],
@@ -116,6 +133,7 @@ const hadolintRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
+			rejectedConfig: refusedHadolintConfig(result.stderr ?? ""),
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

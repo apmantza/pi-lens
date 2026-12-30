@@ -1692,11 +1692,11 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The dead-code lane's ask for the project-code admission; same inner bound as the knip lane's.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:90a691f2~137053f0": {
+	"clients/runtime-turn.ts#handleTurnEnd:8972783d~d54aa6f4": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"`readLateAnswers`: the cached read, as before, plus #6417's asks, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
+			"`readLateAnswers`, started for every file at once (#6162): the cached read, as before, plus #6417's asks and #6162's requests, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:9167ea7d~7f6889da": {
@@ -3149,6 +3149,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"standalone-harness case.",
 	},
 
+	"call:clients/runtime-turn.ts#handleTurnEnd:29ba4977~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`storedPeekSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6162 read of stored late answers.",
+	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~67c7ff0d": {
 		work: "pure-read",
 		signal:

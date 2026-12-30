@@ -15,6 +15,7 @@ import type {
 	LspOrphanProcess,
 	LspReplyOrdering,
 	LspCreatedFileNotice,
+	LspTimedOutPull,
 	LspResendRecheck,
 	LspServerRole,
 } from "./server-traits.js";
@@ -344,6 +345,8 @@ export interface LSPServerInfo {
 	resendRecheck?: LspResendRecheck;
 	/** #6712: see {@link LspCreatedFileNotice}. Absent means `send`. */
 	createdFileNotice?: LspCreatedFileNotice;
+	/** #6162: see {@link LspTimedOutPull}. Absent means `leave-open`. */
+	timedOutPull?: LspTimedOutPull;
 	/**
 	 * Where this server departs from an LSP rule (`clients/lsp/spec-contract.ts`),
 	 * keyed by rule id, each with what was observed and where it was measured.

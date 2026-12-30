@@ -218,7 +218,14 @@ describe("a follower's clean needs the incumbent's confirmation (#5258)", () => 
 			],
 		});
 		const result = await diagnose("aux-only.ts");
-		expect(result.text).toContain("aux finding");
+		// #6680: the default mode presents the auxiliary row through the
+		// summary; the verdict under test is the primary line, pinned exact
+		// below beside the summary header and rule line.
+		expect(result.text).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(result.text).toContain("- ast-grep:(no-rule) [warning] \u00d71");
+		expect(result.text).not.toContain("aux finding");
 		expect(result.text).not.toContain("confirmed clean");
 		expect(result.details.unconfirmed).toBe(true);
 	}, 30_000);

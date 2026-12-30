@@ -1,5 +1,5 @@
 {
-	"_comment": "First measured time-to-conclusive per priority server (#1712; the #1549 budget input). Rows typescript7, rust, go and java are the raw artifact `lsp-cascade-times` of the tool-smoke workflow_dispatch run named in runner.runId (head 49b88c8cd, ubuntu runner, run 2026-10-30), unedited apart from this comment; the top-level `runner` block (including its `ci: true` flag) describes that CI run only. Milliseconds. warmMs: cold start to the exporter and both importers answering a touch. timeToConclusiveMs: from the exporter's edit to both importers observed with the expected finding. The typescript7 row also carries the rename phase (#1677): renameMs is LSPService.renameFile, importersRewritten counts importers whose specifier the server rewrote, and its timeToConclusiveMs runs from the start of the renameFile call to every importer concluded, so it includes renameMs. The java row is a sample taken while java was in CASCADE_GRAPH_KINDS (head 49b88c8cd), before the set held it out; java is in the set again with #5040, and the next refreshed table replaces this row. Refresh it from a later nightly's artifact; tests/config/lsp-cascade-measurements.test.ts keeps it consistent with the fixtures and deadlines. The python row is NOT part of that CI artifact: it is a local measurement taken on the maintainer host (linux x64, node v22.22.1) with `node scripts/smoke-tools.mjs --lsp-cascade python` on 2026-12-18 because the unmeasured row could not ship, and its own `runner` block records that local provenance (`ci: false`); its warmMs and timeToConclusiveMs are that run's values, and the next refreshed nightly artifact replaces this row. The csharp, svelte and vue rows (#6706) are local nightly measurements of 2026-12-30; svelte is a declared known defect, so it has no time to conclusive.",
+	"_comment": "First measured time-to-conclusive per priority server (#1712; the #1549 budget input). Rows typescript7, rust, go and java are the raw artifact `lsp-cascade-times` of the tool-smoke workflow_dispatch run named in runner.runId (head 49b88c8cd, ubuntu runner, run 2026-10-30), unedited apart from this comment; the top-level `runner` block (including its `ci: true` flag) describes that CI run only. Milliseconds. warmMs: cold start to the exporter and both importers answering a touch. timeToConclusiveMs: from the exporter's edit to both importers observed with the expected finding. The typescript7 row also carries the rename phase (#1677): renameMs is LSPService.renameFile, importersRewritten counts importers whose specifier the server rewrote, and its timeToConclusiveMs runs from the start of the renameFile call to every importer concluded, so it includes renameMs. The java row is a sample taken while java was in CASCADE_GRAPH_KINDS (head 49b88c8cd), before the set held it out; java is in the set again with #5040, and the next refreshed table replaces this row. Refresh it from a later nightly's artifact; tests/config/lsp-cascade-measurements.test.ts keeps it consistent with the fixtures and deadlines. The python row is NOT part of that CI artifact: it is a local measurement taken on the maintainer host (linux x64, node v22.22.1) with `node scripts/smoke-tools.mjs --lsp-cascade python` on 2026-12-18 because the unmeasured row could not ship, and its own `runner` block records that local provenance (`ci: false`); its warmMs and timeToConclusiveMs are that run's values, and the next refreshed nightly artifact replaces this row. The typescript row (#3811, a barrel re-export) is a local nightly measurement of 2026-12-30. The csharp, svelte and vue rows (#6706) are local nightly measurements of 2026-12-30.",
 	"schema": 1,
 	"command": "node scripts/smoke-tools.mjs --lsp-cascade --install --times-out=<file>",
 	"date": "2026-10-30",
@@ -96,6 +96,35 @@
 			}
 		},
 		{
+			"lang": "typescript",
+			"server": "typescript-language-server",
+			"runner": {
+				"os": "linux",
+				"arch": "x64",
+				"node": "v22.24.0",
+				"ci": false,
+				"runId": null,
+				"image": null,
+				"date": "2026-12-30",
+				"command": "node scripts/local-nightly.mjs typescript --layers=lsp-cascade --repeat=2"
+			},
+			"state": "pass",
+			"warmMs": 825,
+			"firstCascadeMs": 376,
+			"timeToConclusiveMs": 1598,
+			"attempts": 1,
+			"neighbours": {
+				"src/b.ts": "findings",
+				"src/c.ts": "findings"
+			},
+			"large": {
+				"state": "concluded",
+				"slowestCascadeMs": 77,
+				"waitsWithoutRequest": null,
+				"requestsCutShort": null
+			}
+		},
+		{
 			"lang": "csharp",
 			"server": "csharp-ls",
 			"runner": {
@@ -131,17 +160,22 @@
 				"arch": "x64",
 				"node": "v22.24.0",
 				"date": "2026-12-30",
-				"command": "node scripts/local-nightly.mjs csharp svelte vue --layers=lsp-cascade --repeat=2"
+				"command": "node scripts/local-nightly.mjs svelte vue python go rust --layers=lsp-cascade,lsp --repeat=2"
 			},
-			"state": "known-defect",
-			"detail": "known defect (#6706: the review graph reads no .svelte script (isSfcFile, clients/sfc-script.ts): the server is not told a .ts file changed and would answer a broken importer as clean): cascade skipped: no_neighbors after 3 attempt(s), 5243 ms",
-			"warmMs": 1923,
-			"firstCascadeMs": 26,
-			"timeToConclusiveMs": null,
-			"attempts": 3,
+			"state": "pass",
+			"warmMs": 2420,
+			"firstCascadeMs": 1371,
+			"timeToConclusiveMs": 2635,
+			"attempts": 1,
 			"neighbours": {
-				"src/B.svelte": "unconfirmed",
-				"src/C.svelte": "unconfirmed"
+				"src/B.svelte": "findings",
+				"src/C.svelte": "findings"
+			},
+			"large": {
+				"state": "concluded",
+				"slowestCascadeMs": 890,
+				"waitsWithoutRequest": null,
+				"requestsCutShort": null
 			}
 		},
 		{

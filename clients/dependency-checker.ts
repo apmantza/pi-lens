@@ -19,7 +19,8 @@ import * as path from "node:path";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { findNodeToolBinary } from "./package-manager.js";
 import { isFullyQualified, isUnderDir, normalizeMapKey } from "./path-utils.js";
-import { safeSpawnAsync } from "./safe-spawn.js";
+import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
+import { skipUnlessToolRan } from "./dispatch/runners/utils/tool-failure.js";
 import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
@@ -80,6 +81,20 @@ export function buildMadgeArgs(target: string, projectRoot: string): string[] {
 	// writes.
 	args.push("--json", target);
 	return args;
+}
+
+/**
+ * #6733: whether a madge run reached no answer, recorded once. madge exits 1
+ * both for a graph with cycles (JSON on stdout) and for an error (stderr, no
+ * stdout).
+ */
+function madgeRunFailed(result: SpawnResult): boolean {
+	return (
+		skipUnlessToolRan("madge", {
+			result,
+			exitCodes: { ran: [1] },
+		}) !== null
+	);
 }
 
 /**
@@ -825,10 +840,7 @@ export class DependencyChecker {
 				},
 			);
 
-			if (result.error) {
-				this.log(`Check error: ${result.error.message}`);
-				return { ok: false };
-			}
+			if (madgeRunFailed(result)) return { ok: false };
 
 			// madge resolves its printed members against the TARGET, which this
 			// lane points at a single FILE, so they come back relative to that
@@ -1175,10 +1187,7 @@ export class DependencyChecker {
 				},
 			);
 
-			if (result.error) {
-				this.log(`Scan error: ${result.error.message}`);
-				return { circular: [], count: 0 };
-			}
+			if (madgeRunFailed(result)) return { circular: [], count: 0 };
 
 			// The scan's target IS `projectRoot`, so that is the base madge's
 			// relative members resolve against (#3428: this site used to read the

@@ -961,7 +961,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "late-delta:byFile",
 		module: "dispatch/late-delta.ts",
 		state:
-			"byFile, deltaSession, requestOldErrorFixes, answeredErrors, unreadWarnings",
+			"byFile, deltaSession, running, requestOldErrorFixes, answeredErrors, unreadWarnings",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -1204,7 +1204,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9); lateRequests Map of late request counts per file and server (#6162)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2032,7 +2032,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"extension-log.ts": {
 		ownerKey:
-			"process-wide: the console method guard is installed on this process's console",
+			"process-wide: one console guard per process, shared by every module copy (`console-guard` singleton, #6749)",
 		reason: "console-method guard installation",
 	},
 	"file-kinds.ts": {
@@ -2284,6 +2284,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: frozen per-language node-kind tables built at import and only read",
 		reason:
 			"#5036 F1, moved here by #5086: the language tables are module objects whose members are Sets of tree-sitter node-kind names; nothing writes them after load, so a session boundary cannot change them",
+	},
+	"module-copy-hooks.ts": {
+		ownerKey:
+			"process-wide: the exit and idle-timer callbacks of one module copy, held for as long as that copy lives",
+		reason:
+			"#6749: clearing the exit callbacks at session_start would lose the flush of a write still pending from the session before, and a timer's entry goes with its timer",
 	},
 	"module-report-lsp.ts": {
 		ownerKey:
@@ -2713,7 +2719,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dispatch/known-runner-ids.ts": 1,
 	// #6625, #6623: the late-delta closures and the rows owed in full,
 	// registered above and reset by resetDispatchBaselines.
-	"dispatch/late-delta.ts": 3,
+	// #6734 added `running` (3 → 4), reset by `resetLateDelta`.
+	"dispatch/late-delta.ts": 4,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
@@ -2743,7 +2750,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"env-utils.ts": 1,
 	"ephemeral-root.ts": 1,
 	"event-loop-hold.ts": 0,
-	"extension-log.ts": 2,
+	// #6749: 2 -> 0, the captured and installed console methods are one record in
+	// the `console-guard` process singleton.
+	"extension-log.ts": 0,
 	"file-kinds.ts": 2,
 	"file-time.ts": 1,
 	// #2874: the live scan sees settledDataDirs plus the two project-ignore
@@ -2874,16 +2883,20 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
 	// #6597 added `repliedNullToAsk` (12 → 13): a fact about one connection, not
 	// about a session, so nothing resets it. A weak map: it goes with its client.
-	"lsp/index.ts": 13,
+	// #6706: 13 -> 14, `watchedAnnouncementHashes`, a bounded field of the
+	// service like its sibling map: it goes with the service.
+	"lsp/index.ts": 14,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
 	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
+	// #6162 added `lateRequests`, the bounded per-file-and-server request count
+	// (4 → 5), cleared by the same reset.
 	"lsp/launch.ts": 1,
 	"lsp/opengrep-private-root.ts": 1,
-	"lsp/pending-aux-coverage.ts": 4,
+	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the
@@ -2921,10 +2934,12 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// any export shape" predicate. See this file's EXEMPT_SESSION_STATE_FILES
 	// entry above. #5394: 4 -> 5 for `inspectedConfigFingerprints` (BoundedLruCache).
 	"mcp/session.ts": 5,
+	"memory-sampler.ts": 0,
 	// #5086: the frozen node-kind tables moved here from complexity-client.ts,
 	// which pinned 24. #5087: 20 -> 24, each table's `containers` set (the
 	// classes and impls that own a function key), frozen like the others.
 	"metrics/function-metrics.ts": 24,
+	"module-copy-hooks.ts": 2,
 	// #5036 N1: `NO_LSP.byName` (a member of the module-level `NO_LSP` literal).
 	"module-report-lsp.ts": 1,
 	"module-report.ts": 3,
@@ -2947,6 +2962,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4732: 6 -> 7, `PI_BUILTIN_TOOL_WRITES`, the frozen table of what each of
 	// pi's built-in tools can write — an import-time constant with no session
 	// identity, so it needs no reset (SWEEP_HEURISTIC_LIMITS item 5).
+	// #6721 moved that table to `tool-config.ts` as a plain object.
 	// #4905: 7 -> 8, `overCapRootMemo`, in the entry above and cleared by
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
@@ -3015,7 +3031,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
 	// #6444: 2 -> 3 for packageImportOptionsCache.
 	"review-graph/tsconfig-paths.ts": 3,
-	"review-graph/workspace-modules.ts": 1,
+	// #6726: one module snapshot per active resolver pass. The weak keys
+	// die with their passes, and no later session can read an old pass's result.
+	"review-graph/workspace-modules.ts": 2,
 	"runtime-config.ts": 0,
 	// #5120 r2: 31 -> 32 for _partialApplies, a WeakMap keyed by one call's own
 	// input object, so no session reads another's entry and none needs a reset.

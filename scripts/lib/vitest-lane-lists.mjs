@@ -91,6 +91,8 @@ export const lspSpawnHeavyInclude = [
 	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
 	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
 	"tests/clients/lsp/integration.test.ts",
+	// #6162: a real child answers a pull after it was cancelled, then again.
+	"tests/clients/lsp/late-pull-answer-6162.test.ts",
 	"tests/clients/lsp/lean-real-smoke.test.ts",
 	"tests/clients/lsp/liveness-probe-capability-gate.test.ts",
 	"tests/clients/lsp/navigation-timeout.integration.test.ts",
@@ -170,6 +172,7 @@ export const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/vue-primary-5957.test.ts",
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/lsp/watched-files-created-4320.test.ts",
+	"tests/clients/lsp/watched-owed-6706.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-language-neutral.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
 	"tests/clients/memory-sampler-root-discriminator.test.ts",

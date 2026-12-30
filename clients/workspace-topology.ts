@@ -47,6 +47,7 @@ import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { FRESHNESS_CADENCE_MS } from "./freshness-cadence.js";
 import { MTIME_DRIFT_TOLERANCE_MS, freshnessFromMtime } from "./freshness.js";
 import { logLatency } from "./latency-logger.js";
+import { setIdleTimer } from "./module-copy-hooks.js";
 import { nameMatchesMarkerGlob, walkUpDirs } from "./path-utils.js";
 
 /** Depth cap on any upward marker walk — mirrors `findNearestMarkerRoot`'s bound. */
@@ -146,22 +147,20 @@ function touchDirMarker(key: string, entry: DirCacheEntry): void {
 	entry.lastUsedAt = Date.now();
 	if (entry.idleTimer) clearTimeout(entry.idleTimer);
 	const stamp = entry.lastUsedAt;
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		if (dirMarkerCache.get(key) === entry && entry.lastUsedAt === stamp)
 			deleteDirMarker(key);
 	}, topologyIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 function touchWalk(key: string, entry: WalkCacheEntry): void {
 	entry.lastUsedAt = Date.now();
 	if (entry.idleTimer) clearTimeout(entry.idleTimer);
 	const stamp = entry.lastUsedAt;
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		if (walkCache.get(key) === entry && entry.lastUsedAt === stamp)
 			deleteWalk(key);
 	}, topologyIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 export function resetWorkspaceTopology(): void {
@@ -414,8 +413,10 @@ function walkToNearestMatch(
 	const cached = walkCache.get(key);
 	if (cached) {
 		const startDirMtime = cached.dirMtimes[0];
+		// A tracking caller records each visited marker as evidence for the
+		// result. Recheck ancestor directories before replaying a tracked miss.
 		const isFresh =
-			cached.dir === undefined
+			cached.dir === undefined && onDirectory === undefined
 				? startDirMtime !== undefined &&
 					Date.now() - cached.walkedAtMs < FRESHNESS_CADENCE_MS &&
 					safeDirMtimeMs(startDirMtime.dir) === startDirMtime.mtimeMs
@@ -488,7 +489,8 @@ function walkToNearestMatch(
  * Cached per `(startDir, markerKey)`. Hits are invalidated when any visited
  * directory's mtime changes. Misses are revalidated against `startDir`'s mtime
  * and the shared freshness cadence, so ancestor marker changes are eventually
- * found without unrelated ancestor churn forcing a re-walk.
+ * found without unrelated ancestor churn forcing a re-walk. A caller that
+ * records the visited directories validates every visited directory on a miss.
  */
 export function findNearestDirWithMarker(
 	startDir: string,

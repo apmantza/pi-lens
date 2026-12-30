@@ -60,44 +60,12 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import https from "node:https";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertEvaluated } from "./lib/assert-evaluated.mjs";
-import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
-import {
-	githubHeaders,
-	parseOwnerRepoFromGitRemote,
-} from "./lib/github-rest.mjs";
-import {
-	adoptFixtureProjectTrust,
-	bootstrapFixtureWorkspace,
-	heldWorkspaces,
-	unexpectedServerExits,
-	FIXTURE_COPY,
-	launchVariantMismatch,
-	withScratchHome,
-} from "./lib/lsp-fixture-workspace.mjs";
-import {
-	claimScratchDir,
-	SCRATCH_DIR_ROOT,
-	sweepScratchDirs,
-} from "./lib/scratch-dir.mjs";
-import { safeRm } from "./lib/safe-rm.mjs";
-import {
-	CASCADE_CONCLUSIVE_DEADLINE_MS,
-	CASCADE_FIXTURES,
-	CASCADE_RETRY_INTERVAL_MS,
-	CASCADE_WARM_DEADLINE_MS,
-	cascadeRow,
-	discardedAfterEdit,
-	cascadeTimesRecord,
-	classifyCascadeRun,
-	classifyRenameImporter,
-	describeLastTouch,
-} from "./lib/lsp-cascade-smoke.mjs";
 import {
 	judgeLargeEdits,
 	LARGE_EDITS,
@@ -106,52 +74,39 @@ import {
 	requestsBehindWaits,
 	writeLargeProject,
 } from "./lib/cascade-large-project.mjs";
-import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import {
 	describeReadiness,
+	latencyRows,
 	loadDeleteDriver,
 	loadEditDriver,
-	latencyRows,
 } from "./lib/drive-edit.mjs";
+import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import {
-	classifyDirtyTailRow,
-	classifyTouchTraceRow,
-	DIRTY_TAIL_LANGS,
-	DIRTY_TAIL_LOAD_MODE,
-	DIRTY_TAIL_SAMPLES,
-	TOUCH_TRACE_LANGS,
-	EDIT_TIMING_PREFIX,
-	TOUCH_TRACE_SAMPLE_CONFIG,
-	dirtyTailSampleConfig,
-} from "./lib/lsp-touch-measurements.mjs";
-import {
-	applyBudgetBaseline,
-	budgetBaselineCitedIssues,
-	budgetBaselineIssueProblems,
-	classifyAuxiliaryPublish,
-	classifyLandingUnconfirmed,
-	primaryConfirmed,
-	unconfirmedHelpers,
-	classifyRecheck,
-	classifySeededPath,
-	isValidTiming,
-	classifyServerCeiling,
-	classifyTurnEndCell,
-	classifyWarmClean,
-	describeFindings,
-	describeLeftover,
-	LSP_BUDGET_KNOWN_RED,
-	productionBudgetMs,
-	seededDiagnosticFound,
-	sweepTextHasFinding,
-	VERDICTS_NAMING_LEFTOVER,
-} from "./lib/lsp-production-budgets.mjs";
-import {
-	evaluateTestRunnerRow,
-	TEST_RUNNER_ROWS,
-} from "./lib/test-runner-smoke.mjs";
+	githubHeaders,
+	parseOwnerRepoFromGitRemote,
+} from "./lib/github-rest.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
+import {
+	CASCADE_CONCLUSIVE_DEADLINE_MS,
+	CASCADE_FIXTURES,
+	CASCADE_RETRY_INTERVAL_MS,
+	CASCADE_WARM_DEADLINE_MS,
+	cascadeRow,
+	cascadeTimesRecord,
+	classifyCascadeRun,
+	classifyRenameImporter,
+	describeLastTouch,
+	discardedAfterEdit,
+} from "./lib/lsp-cascade-smoke.mjs";
+import {
+	adoptFixtureProjectTrust,
+	bootstrapFixtureWorkspace,
+	FIXTURE_COPY,
+	heldWorkspaces,
+	launchVariantMismatch,
+	unexpectedServerExits,
+	withScratchHome,
+} from "./lib/lsp-fixture-workspace.mjs";
 import {
 	cellKind,
 	gridCitedIssues,
@@ -159,11 +114,65 @@ import {
 	gridProblems,
 	LSP_PHASES,
 	PRISMA_NESTED,
-	readIssueSnapshot,
 	RUN,
+	readIssueSnapshot,
 	rowRuns,
 	writeIssueSnapshot,
 } from "./lib/lsp-phase-grid.mjs";
+import {
+	applyBudgetBaseline,
+	budgetBaselineCitedIssues,
+	budgetBaselineIssueProblems,
+	classifyAuxiliaryPublish,
+	classifyLandingUnconfirmed,
+	classifyRecheck,
+	classifySeededPath,
+	classifyServerCeiling,
+	classifyTurnEndCell,
+	classifyWarmClean,
+	describeFindings,
+	describeLeftover,
+	isValidTiming,
+	LSP_BUDGET_KNOWN_RED,
+	primaryConfirmed,
+	productionBudgetMs,
+	seededDiagnosticFound,
+	sweepTextHasFinding,
+	unconfirmedHelpers,
+	VERDICTS_NAMING_LEFTOVER,
+} from "./lib/lsp-production-budgets.mjs";
+import {
+	classifyDirtyTailRow,
+	classifyTouchTraceRow,
+	DIRTY_TAIL_LANGS,
+	DIRTY_TAIL_LOAD_MODE,
+	DIRTY_TAIL_SAMPLES,
+	dirtyTailSampleConfig,
+	EDIT_TIMING_PREFIX,
+	TOUCH_TRACE_LANGS,
+	TOUCH_TRACE_SAMPLE_CONFIG,
+} from "./lib/lsp-touch-measurements.mjs";
+import { safeRm } from "./lib/safe-rm.mjs";
+import {
+	claimScratchDir,
+	SCRATCH_DIR_ROOT,
+	sweepScratchDirs,
+} from "./lib/scratch-dir.mjs";
+import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
+import {
+	DECLARED_SKIPS,
+	declare,
+	judgeAutofix,
+	judgeEvent,
+	LINTER_EVENTS,
+	linterNames,
+	readsClean,
+} from "./lib/smoke-linter-events.mjs";
+import {
+	evaluateTestRunnerRow,
+	TEST_RUNNER_ROWS,
+} from "./lib/test-runner-smoke.mjs";
+import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -710,6 +719,164 @@ const FIXTURES = [
 		file: "bad.ex",
 		targets: ["elixir-check"],
 		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "actionlint",
+		dir: "tests/fixtures/tool-smoke/actionlint",
+		file: ".github/workflows/ci.yml",
+		targets: ["actionlint"],
+		tools: ["actionlint"],
+		expectDiagnostic: true,
+		// actionlint reads .github/actionlint.yaml only inside a git repository.
+		setup: "git init -q",
+	},
+	{
+		lang: "biome-check",
+		dir: "tests/fixtures/tool-smoke/biome-check",
+		file: "bad.js",
+		targets: ["biome-check-json"],
+		tools: ["biome"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "cpp-check",
+		dir: "tests/fixtures/tool-smoke/cpp",
+		file: "main.cpp",
+		targets: ["cpp-check"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "credo",
+		dir: "tests/fixtures/tool-smoke/credo",
+		file: "lib/bad.ex",
+		targets: ["credo"],
+		tools: [],
+		expectDiagnostic: true,
+		setup: "mix deps.get",
+	},
+	{
+		lang: "detekt",
+		dir: "tests/fixtures/tool-smoke/detekt",
+		file: "Bad.kt",
+		targets: ["detekt"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "eslint",
+		dir: "tests/fixtures/tool-smoke/eslint",
+		file: "bad.js",
+		targets: ["eslint"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "fish-indent",
+		dir: "tests/fixtures/tool-smoke/fish-indent",
+		file: "unformatted.fish",
+		targets: ["fish-indent"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "golangci-lint",
+		dir: "tests/fixtures/tool-smoke/golangci-lint",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "helm-render",
+		dir: "tests/fixtures/tool-smoke/helm-render",
+		file: "templates/bad.yaml",
+		targets: ["helm-render"],
+		tools: ["helm"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "mypy",
+		dir: "tests/fixtures/tool-smoke/python-types",
+		file: "bad.py",
+		targets: ["mypy"],
+		tools: ["mypy"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "phpstan",
+		dir: "tests/fixtures/tool-smoke/phpstan",
+		file: "bad.php",
+		targets: ["phpstan"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "prisma-validate",
+		dir: "tests/fixtures/tool-smoke/prisma",
+		file: "schema.prisma",
+		targets: ["prisma-validate"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "pyright",
+		dir: "tests/fixtures/tool-smoke/python-types",
+		file: "bad.py",
+		targets: ["pyright"],
+		tools: ["pyright"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "spellcheck",
+		dir: "tests/fixtures/tool-smoke/typos-aux",
+		file: "notes.md",
+		targets: ["spellcheck"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "spotbugs",
+		dir: "tests/fixtures/tool-smoke/spotbugs",
+		file: "Bad.java",
+		targets: ["spotbugs"],
+		tools: ["spotbugs"],
+		expectDiagnostic: true,
+		// The runner reads classes, not source: build them from the row's file.
+		setup: "javac -d target/classes Bad.java",
+		flags: ["lens-spotbugs"],
+	},
+	{
+		lang: "swiftlint",
+		dir: "tests/fixtures/tool-smoke/swiftlint",
+		file: "bad.swift",
+		targets: ["swiftlint"],
+		tools: ["swiftlint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "terragrunt",
+		dir: "tests/fixtures/tool-smoke/terragrunt",
+		file: "terragrunt.hcl",
+		targets: ["terragrunt"],
+		tools: ["terragrunt"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "trivy-config",
+		dir: "tests/fixtures/tool-smoke/trivy-config",
+		file: "bad.yaml",
+		targets: ["trivy-config"],
+		tools: ["trivy"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "vale",
+		dir: "tests/fixtures/tool-smoke/vale",
+		file: "bad.md",
+		targets: ["vale"],
+		tools: ["vale"],
 		expectDiagnostic: true,
 	},
 ];
@@ -3325,6 +3492,7 @@ const AUTOFIX_FIXTURES = [
 		// ruff is a smart-default autofix for Python; F401 (unused import) is a
 		// safe fix.
 		lang: "python",
+		expected: '\nprint("hello")\n',
 		dir: "tests/fixtures/autofix-smoke/python",
 		file: "messy.py",
 		tool: "ruff",
@@ -3333,6 +3501,7 @@ const AUTOFIX_FIXTURES = [
 	{
 		// biome is the smart-default JS/TS autofix (eslint only with .eslintrc).
 		lang: "javascript",
+		expected: "const x = 1;\nconsole.log(x);\n",
 		dir: "tests/fixtures/autofix-smoke/javascript",
 		file: "messy.js",
 		tool: "biome",
@@ -3340,6 +3509,7 @@ const AUTOFIX_FIXTURES = [
 	},
 	{
 		lang: "ruby",
+		expected: "# frozen_string_literal: true\n\nx = 1\nputs x\n",
 		dir: "tests/fixtures/autofix-smoke/ruby",
 		file: "messy.rb",
 		tool: "rubocop",
@@ -3349,6 +3519,7 @@ const AUTOFIX_FIXTURES = [
 		// sqlfluff is smart-default for .sql, but the tool needs a dialect to run,
 		// so the fixture ships a minimal .sqlfluff.
 		lang: "sql",
+		expected: "select a from mytable\n",
 		dir: "tests/fixtures/autofix-smoke/sql",
 		file: "messy.sql",
 		tool: "sqlfluff",
@@ -3358,6 +3529,9 @@ const AUTOFIX_FIXTURES = [
 		// rust-clippy is smart-default for .rs; needless_return is a
 		// MachineApplicable fix `cargo clippy --fix` rewrites. Needs a cargo project.
 		lang: "rust",
+		expected:
+			'fn f() -> i32 {\n    1\n}\n\nfn main() {\n    println!("{}", f());\n}\n',
+		packageWide: true,
 		dir: "tests/fixtures/autofix-smoke/rust",
 		file: "src/main.rs",
 		tool: "rust-clippy",
@@ -3367,6 +3541,8 @@ const AUTOFIX_FIXTURES = [
 		// dart-analyze is smart-default for .dart; `dart fix --apply` applies the
 		// prefer_const_declarations fix enabled in analysis_options.yaml.
 		lang: "dart",
+		expected: "void main() {\n  const x = 1;\n  print(x);\n}\n",
+		packageWide: true,
 		dir: "tests/fixtures/autofix-smoke/dart",
 		file: "lib/messy.dart",
 		tool: "dart-analyze",
@@ -3376,6 +3552,7 @@ const AUTOFIX_FIXTURES = [
 		// stylelint is smart-default for .css but needs a config to run; the
 		// fixture ships .stylelintrc.json (color-hex-length:short fixes #ffffff).
 		lang: "css",
+		expected: "a {\n  color: #fff;\n}\n",
 		dir: "tests/fixtures/autofix-smoke/css",
 		file: "messy.css",
 		tool: "stylelint",
@@ -3386,6 +3563,7 @@ const AUTOFIX_FIXTURES = [
 		// (eslint.config.js here). semi fixes the missing semicolons. eslint is
 		// not auto-installed, so it must be on PATH.
 		lang: "javascript-eslint",
+		expected: "const x = 1;\nconsole.log(x);\n",
 		dir: "tests/fixtures/autofix-smoke/javascript-eslint",
 		file: "messy.js",
 		tool: "eslint",
@@ -3394,22 +3572,25 @@ const AUTOFIX_FIXTURES = [
 	{
 		// golangci-lint is config-first (.golangci.yml); the gofmt fixer reformats.
 		lang: "go",
+		expected: "package main\n\nfunc main() {\n\tx := 1\n\t_ = x\n}\n",
 		dir: "tests/fixtures/autofix-smoke/go",
 		file: "main.go",
 		tool: "golangci-lint",
-		tools: [],
+		tools: ["golangci-lint"],
 	},
 	{
 		// markdownlint is smart-default; --fix strips trailing whitespace (MD009).
 		lang: "markdown",
+		expected: "# Title\n\nHello world\n",
 		dir: "tests/fixtures/autofix-smoke/markdown",
 		file: "messy.md",
 		tool: "markdownlint",
 		tools: ["markdownlint"],
 	},
 	{
-		// oxlint is config-first (.oxlintrc.json); no-var --fix rewrites var->let.
+		// oxlint is config-first (.oxlintrc.json); --fix rewrites eqeqeq (no-var has no safe fix).
 		lang: "js-oxlint",
+		expected: 'console.log(typeof 1 === "number");\n',
 		dir: "tests/fixtures/autofix-smoke/js-oxlint",
 		file: "messy.js",
 		tool: "oxlint",
@@ -3418,6 +3599,14 @@ const AUTOFIX_FIXTURES = [
 	{
 		// ktfmt is config-first (.ktfmt opt-in marker); it reformats the collapsed
 		// body in place. Auto-installs via the maven-JAR strategy (#129).
+		lang: "kotlin-ktlint",
+		expected: "fun main() {\n    val x = 1\n    println(x)\n}\n",
+		dir: "tests/fixtures/autofix-smoke/kotlin-ktlint",
+		file: "messy.kt",
+		tool: "ktlint",
+		tools: ["ktlint"],
+	},
+	{
 		lang: "kotlin-ktfmt",
 		dir: "tests/fixtures/autofix-smoke/kotlin-ktfmt",
 		file: "messy.kt",
@@ -3502,6 +3691,7 @@ function parseArgs(argv) {
 	let resolution = false;
 	let testRunners = false;
 	let autofix = false;
+	let linters = false;
 	let tier1 = false;
 	let minPass = null;
 	let installRegistry = false;
@@ -3533,6 +3723,7 @@ function parseArgs(argv) {
 		else if (arg.startsWith("--min-pass="))
 			minPass = Number.parseInt(arg.slice("--min-pass=".length), 10);
 		else if (arg === "--autofix") autofix = true;
+		else if (arg === "--linters") linters = true;
 		else if (arg.startsWith("--grid-issues="))
 			gridIssues = arg.slice("--grid-issues=".length);
 		else if (arg.startsWith("--budget-issues="))
@@ -3556,6 +3747,7 @@ function parseArgs(argv) {
 		resolution,
 		testRunners,
 		autofix,
+		linters,
 		tier1,
 		minPass,
 		installRegistry,
@@ -9288,6 +9480,300 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 }
 
 /**
+ * One row's real dispatch: a copy of the fixture, `files` written over it (a
+ * linter event's overlay), then `inspect` while the copy exists.
+ */
+async function dispatchRow(
+	dispatchLintDetailed,
+	fixture,
+	files,
+	inspect,
+	{ lsp = true } = {},
+) {
+	const workspace = copyDirToTemp(fixture.dir);
+	const previousProcessCwd = process.cwd();
+	try {
+		for (const [rel, content] of Object.entries(files)) {
+			const target = path.join(workspace, rel);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, content);
+		}
+		const absFile = path.join(workspace, fixture.file);
+		if (fixture.lang === "yaml-cwd") {
+			// #2691 recurrence: the host cwd is a decoy. The runner must use
+			// the dispatch cwd when yamllint discovers its configuration.
+			const decoy = path.join(workspace, "host-cwd-decoy");
+			fs.mkdirSync(decoy);
+			fs.writeFileSync(
+				path.join(decoy, ".yamllint"),
+				"rules:\n  key-ordering: disable\n",
+			);
+			process.chdir(decoy);
+		}
+		// A row whose tool reads built output (classes, fetched deps) builds it
+		// after the overlay. Without its build the row says nothing of the linter.
+		if (fixture.setup) {
+			const built = runFixtureSetup(fixture.setup, workspace, false);
+			if (!built.ok) throw new Error(built.detail);
+		}
+		// Disable delta filtering so every applicable runner reports its full output.
+		const flags = [
+			"no-delta",
+			...(lsp ? [] : ["no-lsp"]),
+			...(fixture.flags ?? []),
+		];
+		const pi = { getFlag: (flag) => (flags.includes(flag) ? true : undefined) };
+		const ran = await dispatchLintDetailed(
+			absFile,
+			fixtureDispatchCwd(fixture, workspace),
+			pi,
+			{ blockingOnly: false },
+		);
+		return await inspect(ran, workspace);
+	} finally {
+		process.chdir(previousProcessCwd);
+		safeRm(workspace);
+	}
+}
+
+function logRunners(label, runners) {
+	const desc = runners
+		.map((r) => {
+			const { status, failureKind, failureMessage } = r.result;
+			const skipWhy =
+				status === "skipped"
+					? [
+							r.result.skipReason,
+							r.result.skipFault,
+							r.result.primaryUnavailableCause,
+						]
+							.filter(Boolean)
+							.join("/")
+					: "";
+			const why =
+				status === "failed" && failureKind
+					? `(${failureKind}: ${(failureMessage ?? "").slice(0, 100)})`
+					: skipWhy
+						? `(${skipWhy})`
+						: "";
+			return `${r.runnerId}:${status}${why}`;
+		})
+		.join(", ");
+	console.error(`[${label}] executed runners: ${desc || "(none)"}`);
+}
+
+/** Prefetch a row's managed tools, as `--install` asks. */
+async function installTools(ensureTool, label, tools, verbose) {
+	for (const toolId of tools ?? []) {
+		const resolved = await ensureTool(toolId);
+		if (verbose) {
+			console.error(
+				`[${label}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
+			);
+		}
+	}
+}
+
+const distClient = (...parts) =>
+	import(pathToFileURL(path.join(repoRoot, "dist", "clients", ...parts)).href);
+
+const loadEnsureTool = async () =>
+	(await distClient("installer", "index.js")).ensureTool;
+
+async function loadAutofix() {
+	const [{ runAutofix }, { BiomeClient }, { RuffClient }] = await Promise.all([
+		distClient("pipeline.js"),
+		distClient("biome-client.js"),
+		distClient("ruff-client.js"),
+	]);
+	return { runAutofix, BiomeClient, RuffClient };
+}
+
+/** Run production's safe autofix over a copy of one autofix row. */
+async function autofixRow(
+	{ runAutofix, BiomeClient, RuffClient },
+	fx,
+	verbose,
+) {
+	const workspace = copyDirToTemp(fx.dir);
+	try {
+		// Some autofixers refuse to run outside a VCS (cargo clippy --fix errors
+		// "no VCS found"). In production the file lives in the user's repo, so
+		// git-init the workspace to mirror that faithfully.
+		try {
+			gitExecFileSync(["init", "-q"], { cwd: workspace, stdio: "ignore" });
+		} catch {
+			// git unavailable — VCS-gated autofixers will just skip
+		}
+		const absFile = path.join(workspace, fx.file);
+		const before = fs.readFileSync(absFile, "utf8");
+		const deps = {
+			biomeClient: new BiomeClient(),
+			ruffClient: new RuffClient(),
+			fixedThisTurn: new Set(),
+		};
+		const dbg = verbose ? (m) => console.error(`  ${m}`) : () => {};
+		// A package-wide fixer runs only when the project opted in.
+		const getFlag = (flag) =>
+			flag === "lens-package-wide-autofix" ? fx.packageWide : undefined;
+		const result = await runAutofix(absFile, workspace, getFlag, dbg, deps);
+		const after = fs.readFileSync(absFile, "utf8");
+		if (verbose) {
+			console.error(
+				`[${fx.lang}] attempted=[${result.attemptedTools.join(",")}] applied=[${result.autofixTools.join(",")}] fixedCount=${result.fixedCount}${result.skipReason ? ` skip=${result.skipReason}` : ""}`,
+			);
+		}
+		return { before, after, result };
+	} finally {
+		safeRm(workspace);
+	}
+}
+
+/**
+ * The linter layer (#6475): every linter with a row through the shared events
+ * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
+ */
+async function runLinterSmoke({ langs, install, verbose, minPass }) {
+	const selected = langs.length ? langs : linterNames();
+	const unknown = selected.filter((name) => !LINTER_EVENTS[name]);
+	if (unknown.length > 0) {
+		console.error(
+			`no linter is named ${unknown.join(", ")}; there are ${linterNames().join(", ")}`,
+		);
+		return 2;
+	}
+	const { dispatchLintDetailed } = await distClient(
+		"dispatch",
+		"integration.js",
+	);
+	// The fixtures are a trusted project, as pi would have told pi-lens;
+	// without it autofix and `elixirc` refuse to run project config.
+	await adoptFixtureProjectTrust({ repoRoot });
+	const autofix = await loadAutofix();
+	const ledger = await distClient("degradation-ledger.js");
+	const ensureTool = install ? await loadEnsureTool() : undefined;
+
+	const rows = liveRows();
+	const expected = [];
+	for (const linter of tracked(selected, String)) {
+		const spec = LINTER_EVENTS[linter];
+		const fixtures = FIXTURES.filter((f) => f.targets.includes(linter));
+		const main = fixtures.find((f) => f.lang === spec.row);
+		if (ensureTool) {
+			for (const fx of fixtures) {
+				await installTools(ensureTool, fx.lang, fx.tools, verbose);
+			}
+		}
+		const push = (event, judged) =>
+			rows.push({
+				lang: linter,
+				runner: event,
+				diags: 0,
+				...declare(linter, event, judged, {
+					skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
+				}),
+			});
+		const see = async (fixture, event, files, context) => {
+			expected.push({ lang: linter, runner: event });
+			ledger.resetDegradationLedger();
+			try {
+				return await dispatchRow(
+					dispatchLintDetailed,
+					fixture,
+					files,
+					({ runners }) => {
+						if (verbose) logRunners(`${linter} ${event}`, runners);
+						const seen = runners.find((r) => r.runnerId === linter)?.result;
+						const notRun = ledger
+							.getDegradationSummary()
+							.find((g) => g.kind === "runner-empty-result")
+							?.latestReasons.map((r) => r.reason)
+							.join("\n");
+						const name = event.split(":")[0];
+						push(event, judgeEvent(name, seen, { ...context, notRun }));
+						return seen;
+					},
+					// #6475: the linter layer starts no language server.
+					{ lsp: false },
+				);
+			} catch (err) {
+				push(event, {
+					kind: "threw",
+					detail: `dispatch threw: ${err?.message ?? err}`,
+				});
+			}
+		};
+
+		for (const fx of fixtures) {
+			await see(
+				fx,
+				fx.lang === spec.row ? "planted" : `planted:${fx.lang}`,
+				{},
+				{ rule: fx.expectRule ?? (fx === main ? spec.rule : undefined) },
+			);
+		}
+		for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
+			await see(
+				{ ...main, file: extra.file },
+				`planted:${label}`,
+				extra.files,
+				{ rule: spec.rule },
+			);
+		}
+		let proven = false;
+		if (spec.fixed.files) {
+			proven = readsClean(await see(main, "fixed", spec.fixed.files));
+		}
+		for (const event of ["ignored", "broken"]) {
+			if (spec[event].files) {
+				await see(main, event, spec[event].files, {
+					proven,
+					rule: spec.rule,
+					didNotRun: spec[event].didNotRun,
+					sameRule: spec[event].sameRule,
+				});
+			}
+		}
+		if (spec.autofix.row) {
+			expected.push({ lang: linter, runner: "autofix" });
+			const fx = AUTOFIX_FIXTURES.find((f) => f.lang === spec.autofix.row);
+			try {
+				if (ensureTool) {
+					await installTools(ensureTool, fx.lang, fx.tools, verbose);
+				}
+				const { after, result } = await autofixRow(autofix, fx, verbose);
+				push(
+					"autofix",
+					judgeAutofix({
+						attempted: result.attemptedTools.includes(fx.tool),
+						after,
+						expected: fx.expected,
+						skipReason: result.skipReason,
+					}),
+				);
+			} catch (err) {
+				push("autofix", {
+					kind: "threw",
+					detail: `autofix threw: ${err?.message ?? err}`,
+				});
+			}
+		}
+	}
+
+	const failures = report(rows, "Linter events", {
+		expected: [
+			...expected,
+			...selected
+				.filter((lang) => !expected.some((e) => e.lang === lang))
+				.map((lang) => ({ lang })),
+		],
+	});
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return failures > 0 || floorBreach ? 1 : 0;
+}
+
+/**
  * Autofix layer — drives the pipeline's safe-autofix phase (`runAutofix`, what
  * `runPipeline` calls), which applies fixable linters in fix mode (ruff --fix,
  * biome --write, eslint --fix, stylelint/sqlfluff/rubocop/ktlint/rust-clippy)
@@ -9296,7 +9782,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
  * tool was policy-selected and fixed the fixture (`fixedCount > 0`). Returns the
  * failure count.
  */
-async function runAutofixSmoke({ langs, install, verbose }) {
+async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const pipelineEntry = path.join(repoRoot, "dist", "clients", "pipeline.js");
 	const biomeEntry = path.join(repoRoot, "dist", "clients", "biome-client.js");
 	const ruffEntry = path.join(repoRoot, "dist", "clients", "ruff-client.js");
@@ -9308,21 +9794,9 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 			usageExit();
 		}
 	}
-	const { runAutofix } = await import(pathToFileURL(pipelineEntry).href);
-	const { BiomeClient } = await import(pathToFileURL(biomeEntry).href);
-	const { RuffClient } = await import(pathToFileURL(ruffEntry).href);
-
-	let ensureTool;
-	if (install) {
-		const installerEntry = path.join(
-			repoRoot,
-			"dist",
-			"clients",
-			"installer",
-			"index.js",
-		);
-		({ ensureTool } = await import(pathToFileURL(installerEntry).href));
-	}
+	await adoptFixtureProjectTrust({ repoRoot });
+	const autofix = await loadAutofix();
+	const ensureTool = install ? await loadEnsureTool() : undefined;
 
 	const selected = langs.length
 		? AUTOFIX_FIXTURES.filter((f) => langs.includes(f.lang))
@@ -9332,55 +9806,25 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 		usageExit();
 	}
 
-	const getFlag = () => undefined;
-	const dbg = verbose ? (m) => console.error(`  ${m}`) : () => {};
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
-		if (install && ensureTool) {
-			for (const toolId of fx.tools ?? []) {
-				const resolved = await ensureTool(toolId);
-				if (verbose) {
-					console.error(
-						`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
-					);
-				}
-			}
-		}
-		const workspace = copyDirToTemp(fx.dir);
-		// Some autofixers refuse to run outside a VCS (cargo clippy --fix errors
-		// "no VCS found"). In production the file lives in the user's repo, so
-		// git-init the workspace to mirror that faithfully.
-		try {
-			gitExecFileSync(["init", "-q"], { cwd: workspace, stdio: "ignore" });
-		} catch {
-			// git unavailable — VCS-gated autofixers will just skip
-		}
-		const absFile = path.join(workspace, fx.file);
+		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
 		const push = (state, detail) =>
 			rows.push({ lang: fx.lang, runner: fx.tool, state, detail, diags: 0 });
 		try {
-			const before = fs.readFileSync(absFile, "utf8");
-			const deps = {
-				biomeClient: new BiomeClient(),
-				ruffClient: new RuffClient(),
-				fixedThisTurn: new Set(),
-			};
-			const result = await runAutofix(absFile, workspace, getFlag, dbg, deps);
-			const after = fs.readFileSync(absFile, "utf8");
-			if (verbose) {
-				console.error(
-					`[${fx.lang}] attempted=[${result.attemptedTools.join(",")}] applied=[${result.autofixTools.join(",")}] fixedCount=${result.fixedCount}${result.skipReason ? ` skip=${result.skipReason}` : ""}`,
-				);
-			}
-			const attempted = result.attemptedTools.includes(fx.tool);
-			if (!attempted) {
+			const { before, after, result } = await autofixRow(autofix, fx, verbose);
+			if (!result.attemptedTools.includes(fx.tool)) {
 				push(
 					"skip",
 					result.attemptedTools.length
 						? `expected '${fx.tool}' not policy-selected (attempted: ${result.attemptedTools.join(",")})`
 						: `no safe-autofix tool selected${result.skipReason ? ` (${result.skipReason})` : ""}`,
 				);
-			} else if (result.fixedCount > 0 && before !== after) {
+			} else if (
+				result.fixedCount > 0 &&
+				before !== after &&
+				(fx.expected === undefined || after === fx.expected)
+			) {
 				push(
 					"pass",
 					`${fx.tool} applied a safe fix (${result.autofixTools.join(",")})`,
@@ -9388,19 +9832,20 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 			} else {
 				push(
 					"fail",
-					`${fx.tool} attempted but applied no fix / file unchanged`,
+					`${fx.tool} attempted but applied no fix, or not the expected one`,
 				);
 			}
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
-		} finally {
-			safeRm(workspace);
 		}
 	}
 
-	return report(rows, "Autofix (policy-select → safe --fix)", {
+	const failures = report(rows, "Autofix (policy-select → safe --fix)", {
 		expected: asked(langs, selected, AUTOFIX_FIXTURES),
 	});
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return floorBreach ? failures + 1 : failures;
 }
 
 /**
@@ -9568,6 +10013,7 @@ async function main() {
 		resolution,
 		testRunners,
 		autofix,
+		linters,
 		tier1,
 		minPass,
 		installRegistry,
@@ -9643,8 +10089,14 @@ async function main() {
 		return (await runTestRunnerSmoke({ verbose })) > 0 ? 1 : 0;
 	}
 
+	if (linters) {
+		return runLinterSmoke({ langs, install, verbose, minPass });
+	}
+
 	if (autofix) {
-		return (await runAutofixSmoke({ langs, install, verbose })) > 0 ? 1 : 0;
+		return (await runAutofixSmoke({ langs, install, verbose, minPass })) > 0
+			? 1
+			: 0;
 	}
 
 	const distEntry = path.join(
@@ -9688,9 +10140,6 @@ async function main() {
 		return 2;
 	}
 
-	// Disable delta filtering so every applicable runner reports its full output.
-	const pi = { getFlag: (flag) => (flag === "no-delta" ? true : undefined) };
-
 	const rows = liveRows();
 	for (const fixture of tracked(selected)) {
 		if (install && ensureTool) {
@@ -9703,95 +10152,63 @@ async function main() {
 				}
 			}
 		}
-		const workspace = copyDirToTemp(fixture.dir);
-		const absFile = path.join(workspace, fixture.file);
-		const previousProcessCwd = process.cwd();
 		try {
-			const dispatchCwd = fixtureDispatchCwd(fixture, workspace);
-			if (fixture.lang === "yaml-cwd") {
-				// #2691 recurrence: the host cwd is a decoy. The runner must use
-				// the dispatch cwd when yamllint discovers its configuration.
-				const decoy = path.join(workspace, "host-cwd-decoy");
-				fs.mkdirSync(decoy);
-				fs.writeFileSync(
-					path.join(decoy, ".yamllint"),
-					"rules:\n  key-ordering: disable\n",
-				);
-				process.chdir(decoy);
-			}
-			const { runners } = await dispatchLintDetailed(absFile, dispatchCwd, pi, {
-				blockingOnly: false,
-			});
-			if (verbose) {
-				const desc = runners
-					.map((r) => {
-						const { status, failureKind, failureMessage } = r.result;
-						const skipWhy =
-							status === "skipped"
-								? [
-										r.result.skipReason,
-										r.result.skipFault,
-										r.result.primaryUnavailableCause,
-									]
-										.filter(Boolean)
-										.join("/")
-								: "";
-						const why =
-							status === "failed" && failureKind
-								? `(${failureKind}: ${(failureMessage ?? "").slice(0, 100)})`
-								: skipWhy
-									? `(${skipWhy})`
-									: "";
-						return `${r.runnerId}:${status}${why}`;
-					})
-					.join(", ");
-				console.error(
-					`[${fixture.lang}] executed runners: ${desc || "(none)"}`,
-				);
-			}
-			for (const target of fixture.targets) {
-				const outcome = runners.find((r) => r.runnerId === target);
-				const verdict = classify(outcome);
-				if (fixture.expectedCwd && verdict.state !== "skip") {
-					try {
-						await assertCwdResolutionLog(fixture, workspace, "runner", target);
-					} catch (err) {
-						verdict.state = "fail";
-						verdict.detail = err?.message ?? String(err);
+			await dispatchRow(
+				dispatchLintDetailed,
+				fixture,
+				{},
+				async ({ runners }, workspace) => {
+					if (verbose) logRunners(fixture.lang, runners);
+					for (const target of fixture.targets) {
+						const outcome = runners.find((r) => r.runnerId === target);
+						const verdict = classify(outcome);
+						if (fixture.expectedCwd && verdict.state !== "skip") {
+							try {
+								await assertCwdResolutionLog(
+									fixture,
+									workspace,
+									"runner",
+									target,
+								);
+							} catch (err) {
+								verdict.state = "fail";
+								verdict.detail = err?.message ?? String(err);
+							}
+						}
+						// Step 2: a tool that ran clean but found nothing on a known defect fails.
+						if (
+							step2 &&
+							verdict.state === "pass" &&
+							fixture.expectDiagnostic &&
+							verdict.diags === 0
+						) {
+							verdict.state = "fail";
+							verdict.detail =
+								"ran clean but produced no diagnostic on known defect";
+						}
+						if (
+							step2 &&
+							verdict.state === "pass" &&
+							fixture.expectRule &&
+							!outcome?.result.diagnostics.some(
+								(diagnostic) => diagnostic.rule === fixture.expectRule,
+							)
+						) {
+							verdict.state = "fail";
+							verdict.detail = `did not produce expected ${fixture.expectRule} diagnostic`;
+						}
+						if (
+							verdict.state === "pass" &&
+							fixture.expectDiagnosticCount !== undefined &&
+							verdict.diags !== fixture.expectDiagnosticCount
+						) {
+							verdict.state = "fail";
+							verdict.detail = `expected exactly ${fixture.expectDiagnosticCount} diagnostic(s), got ${verdict.diags}`;
+						}
+						rows.push({ lang: fixture.lang, runner: target, ...verdict });
 					}
-				}
-				// Step 2: a tool that ran clean but found nothing on a known defect fails.
-				if (
-					step2 &&
-					verdict.state === "pass" &&
-					fixture.expectDiagnostic &&
-					verdict.diags === 0
-				) {
-					verdict.state = "fail";
-					verdict.detail =
-						"ran clean but produced no diagnostic on known defect";
-				}
-				if (
-					step2 &&
-					verdict.state === "pass" &&
-					fixture.expectRule &&
-					!outcome?.result.diagnostics.some(
-						(diagnostic) => diagnostic.rule === fixture.expectRule,
-					)
-				) {
-					verdict.state = "fail";
-					verdict.detail = `did not produce expected ${fixture.expectRule} diagnostic`;
-				}
-				if (
-					verdict.state === "pass" &&
-					fixture.expectDiagnosticCount !== undefined &&
-					verdict.diags !== fixture.expectDiagnosticCount
-				) {
-					verdict.state = "fail";
-					verdict.detail = `expected exactly ${fixture.expectDiagnosticCount} diagnostic(s), got ${verdict.diags}`;
-				}
-				rows.push({ lang: fixture.lang, runner: target, ...verdict });
-			}
+				},
+			);
 		} catch (err) {
 			for (const target of fixture.targets) {
 				rows.push({
@@ -9802,9 +10219,6 @@ async function main() {
 					diags: 0,
 				});
 			}
-		} finally {
-			process.chdir(previousProcessCwd);
-			safeRm(workspace);
 		}
 	}
 

@@ -137,6 +137,7 @@ import {
 	lateDeltaAnswer,
 	rememberLateDelta,
 } from "./late-delta.js";
+import { hasPendingAuxiliaryCoverage } from "../lsp/pending-aux-coverage.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -164,6 +165,8 @@ import type {
 	DispatchResult,
 	OutputSemantic,
 	PiAgentAPI,
+	RejectedConfig,
+	RejectedConfigNotice,
 	RunnerDefinition,
 	RunnerGroup,
 	RunnerLane,
@@ -827,6 +830,10 @@ export interface RunnerLatency {
 	disabledPrimaryServerIds?: readonly string[];
 	/** #4638 r3 (N2): the runner's own `withheldNotice`, rendered inline. */
 	withheldNotice?: string;
+	/** #6733: the runner's own `spawnTimedOut`. */
+	spawnTimedOut?: true;
+	/** #6735: the tool refused its config; the coverage notice names it. */
+	rejectedConfig?: RejectedConfig;
 }
 
 export interface DispatchLatencyReport {
@@ -1132,7 +1139,7 @@ function primaryCoverageNotice(
 
 	// These fallback runners provide type coverage when the primary group is
 	// unavailable. Keep this explicit until runner metadata owns this capability.
-	const TYPE_CAPABLE_FALLBACK_RUNNERS = new Set(["mypy"]);
+	const TYPE_CAPABLE_FALLBACK_RUNNERS = new Set(["mypy", "phpstan"]);
 	const fallbackChecked = checkedVerdict(
 		"fallback",
 		runnerLatencies.filter(
@@ -1176,6 +1183,19 @@ function primaryCoverageNotice(
 			),
 		};
 	}
+
+	// #6733: the user's own ignore settings excluded the file from every primary
+	// that ran; the status line says so and there is no message to send.
+	if (
+		relevant.every(
+			(r) => r.runnerId !== "lsp" && r.skipReason === "no-files-matched",
+		)
+	)
+		return {
+			verdict: unchecked(
+				`not checked (${[...new Set(relevant.map((r) => `${r.runnerId}: ${SKIP_REASON_PHRASE["no-files-matched"]}`))].join("; ")})`,
+			),
+		};
 
 	// #4403: no primary checked this file. When the runner knows why, the
 	// status line says it; otherwise it says what the notice says.
@@ -1344,11 +1364,124 @@ function primaryCoverageNotice(
 }
 
 /**
+ * The one wording and once-per-session latch for a refused config (#6735),
+ * for an inline run and for a collect-later answer at turn end.
+ */
+function rejectedConfigNotice(
+	sessionId: string | undefined,
+	runnerId: string,
+	status: string,
+	rejected: RejectedConfig,
+): RejectedConfigNotice {
+	const key = `${sessionId ?? ""}\0config:${runnerId}:${rejected.key}`;
+	const effect =
+		status === "skipped"
+			? "It did not check this file (not a clean result)."
+			: "It ran on its default settings.";
+	return {
+		key,
+		line: `${runnerId} rejected ${rejected.file ?? "its config"}: "${rejected.detail}". ${effect}`,
+		said: () => coverageNoticeSeen.has(key),
+	};
+}
+
+/** #6735: a deferred answer carries its notice to turn end. */
+function withRejectedNotice(
+	ctx: DispatchContext,
+	runnerId: string,
+	answer: RunnerResult,
+): RunnerResult {
+	if (!answer.rejectedConfig) return answer;
+	return {
+		...answer,
+		rejectedNotice: rejectedConfigNotice(
+			ctx.sessionId,
+			runnerId,
+			answer.status,
+			answer.rejectedConfig,
+		),
+	};
+}
+
+/**
+ * #6733: a linter that did not check the file for a reason only the agent can
+ * act on, whichever other checker answered. A timed-out or paused linter is
+ * said once per session and linter; a file no target compiles, or a linter with
+ * no time left, once per file. The verdict stays `checkedVerdict`'s.
+ */
+function buildCoverageNotice(
+	ctx: DispatchContext,
+	runnerLatencies: RunnerLatency[],
+	dedupe: boolean,
+): CoverageNotice {
+	const result = buildRefusedCoverageNotice(ctx, runnerLatencies, dedupe);
+	const unsaid: string[] = [];
+	for (const row of runnerLatencies) {
+		const timedOut =
+			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
+		if (
+			!timedOut &&
+			row.skipReason !== "not-compiled" &&
+			row.skipReason !== "not-tried"
+		)
+			continue;
+		// Its own notice already says the retry is pending, not that it is paused.
+		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
+			continue;
+		const reason = timedOut
+			? "paused-after-timeout"
+			: row.skipReason === "not-tried"
+				? "not-tried"
+				: "not-compiled";
+		const key = `${ctx.sessionId ?? ""}\0${reason}:${timedOut ? row.runnerId : ctx.filePath}`;
+		if (dedupe && coverageNoticeSeen.has(key)) continue;
+		if (dedupe) coverageNoticeSeen.add(key);
+		// The primary notice may already state it for this runner.
+		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
+		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
+	}
+	const lines =
+		unsaid.length > 0
+			? [
+					`${unsaid.join("; ")}. It did not check this file (not a clean result).`,
+				]
+			: [];
+	for (const row of runnerLatencies) {
+		const rejected = row.rejectedConfig;
+		if (!rejected) continue;
+		const notice = rejectedConfigNotice(
+			ctx.sessionId,
+			row.runnerId,
+			row.status,
+			rejected,
+		);
+		if (dedupe && notice.said()) continue;
+		if (dedupe) coverageNoticeSeen.add(notice.key);
+		lines.push(notice.line);
+	}
+	if (lines.length === 0) return result;
+	const line = lines.join(" ");
+	return {
+		...result,
+		notice: result.notice
+			? { ...result.notice, message: `${result.notice.message} ${line}` }
+			: {
+					id: `coverage-skipped:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
+					message: `Pi-lens ${coverageLabel(ctx)} analysis — ${line}`,
+					filePath: ctx.filePath,
+					severity: "warning",
+					semantic: "warning",
+					tool: "pi-lens",
+				},
+	};
+}
+
+/**
  * A check pi-lens did not start because the project is not trusted leaves the
  * file unconfirmed, whichever other checker answered it, and the notice names
  * that check. A tool that is only missing is not one.
  */
-function buildCoverageNotice(
+function buildRefusedCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
 	dedupe: boolean,
@@ -1964,9 +2097,13 @@ async function runGroup(
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
 				promise: deferred.then((answer) =>
-					ctx.importRecheck
-						? importRecheckAnswer(ctx, runner.id)(answer)
-						: (latePlace ?? ((result: RunnerResult) => result))(answer),
+					withRejectedNotice(
+						ctx,
+						runner.id,
+						ctx.importRecheck
+							? importRecheckAnswer(ctx, runner.id)(answer)
+							: (latePlace ?? ((result: RunnerResult) => result))(answer),
+					),
 				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
@@ -2098,6 +2235,10 @@ async function runGroup(
 			}),
 			...(result.disabledPrimaryServerIds !== undefined && {
 				disabledPrimaryServerIds: result.disabledPrimaryServerIds,
+			}),
+			...(result.spawnTimedOut && { spawnTimedOut: true as const }),
+			...(result.rejectedConfig && {
+				rejectedConfig: result.rejectedConfig,
 			}),
 			...(result.withheldNotice !== undefined && {
 				withheldNotice: result.withheldNotice,
@@ -2315,6 +2456,30 @@ export async function dispatchForFile(
 	 */
 	options?: { dedupeCoverageNotice?: boolean },
 ): Promise<DispatchResult> {
+	// #6734: released when the dispatch ends, returned or thrown.
+	const held: Array<() => void> = [];
+	try {
+		return await dispatchHeld(
+			held,
+			ctx,
+			groups,
+			registry,
+			onRunnerResult,
+			options,
+		);
+	} finally {
+		for (const release of held) release();
+	}
+}
+
+async function dispatchHeld(
+	held: Array<() => void>,
+	ctx: DispatchContext,
+	groups: RunnerGroup[],
+	registry: RunnerRegistryContract,
+	onRunnerResult?: RunnerResultSink,
+	options?: { dedupeCoverageNotice?: boolean },
+): Promise<DispatchResult> {
 	const _overallStart = Date.now();
 	const attributeGenerated = isAttributeGeneratedFile(ctx);
 	if (attributeGenerated) {
@@ -2333,7 +2498,14 @@ export async function dispatchForFile(
 	// #6625: a post-write dispatch. Before any run, so the baseline read is the
 	// one the write found.
 	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
-	if (ctx.writeIndex !== undefined) rememberLateDelta(ctx, place);
+	if (ctx.writeIndex !== undefined)
+		held.push(
+			rememberLateDelta(
+				ctx,
+				place,
+				hasPendingAuxiliaryCoverage(ctx.filePath, "ast-grep"),
+			),
+		);
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
 	groups = orderLintFallback(groups, ctx.configuredLint);
@@ -2966,8 +3138,12 @@ export async function dispatchForFile(
 				}
 			: undefined;
 	const inlineNotices = [
-		...(coverageNotice ? [coverageNotice] : []),
-		...(withheldNotice ? [withheldNotice] : []),
+		...(coverageNotice
+			? [{ ...coverageNotice, coverageNotice: true as const }]
+			: []),
+		...(withheldNotice
+			? [{ ...withheldNotice, coverageNotice: true as const }]
+			: []),
 	];
 	if (inlineNotices.length > 0) {
 		output += formatDiagnostics(inlineNotices, "warning", inlineNotices.length);
@@ -3472,7 +3648,7 @@ async function runRunner(
 			subject: runner.id,
 			reason: "skipped: its spawn timed out earlier this session",
 		});
-		return { status: "skipped", diagnostics: [], semantic: "none" };
+		return skipped("paused-after-timeout");
 	}
 	const timeoutMs = Math.max(
 		runner.timeoutMs ?? RUNNER_TIMEOUT_MS,
@@ -3506,7 +3682,11 @@ async function runRunner(
 	let announced = false;
 	// A child timeout that left no usable result says what happens next, on the
 	// inline notice channel and in the turn-end failure note.
-	const noteTimeout = (result: RunnerResult): RunnerResult => {
+	const noteTimeout = (run: RunnerResult): RunnerResult => {
+		const result: RunnerResult =
+			childTimedOut && !hasUsableResult(run)
+				? { ...run, spawnTimedOut: true }
+				: run;
 		const note = options.retry
 			? RETRY_EXHAUSTED_NOTE
 			: reserved && RETRY_PENDING_NOTE;
@@ -3517,6 +3697,7 @@ async function runRunner(
 			diagnostics: result.diagnostics,
 			semantic: result.semantic,
 			failureKind: "timeout",
+			spawnTimedOut: true,
 			failureMessage: note,
 			withheldNotice: `${runner.id}: ${note}`,
 		};

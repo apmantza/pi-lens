@@ -1774,6 +1774,17 @@ describe("runner status/semantic edge cases", () => {
 			);
 			expect(first.output).toContain("coverage: opengrep silent");
 			expect(first.output).toContain("not a clean result");
+			// #6162: the notice is about coverage, not the code's quality, so
+			// the turn-end "code-quality warnings" line does not count it.
+			const { recordFromCodeQualityDiagnostic } =
+				await import("../../../../clients/code-quality-warnings.js");
+			const notice = first.warnings.filter((d) =>
+				d.id.startsWith("coverage-partial:"),
+			);
+			expect(notice).toHaveLength(1);
+			expect(recordFromCodeQualityDiagnostic(notice[0]!, env.tmpDir)).toBe(
+				undefined,
+			);
 
 			const repeated = await dispatchForFile(
 				ctx(filePath, env.tmpDir) as never,

@@ -175,6 +175,13 @@ describe("oxlint runner", () => {
 			"runtime-missing",
 			// #6105: the touch declined the file and asked no language server.
 			"outside-project-root",
+			"paused-after-timeout",
+			"not-compiled",
+			"build-failed",
+			// #6735: the tool refused its config; no time was left to check.
+			"config-rejected",
+			"not-tried",
+			"read-unconfirmed",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",

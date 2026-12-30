@@ -1,0 +1,2 @@
+{"reason":"compiler-artifact","package_id":"path+file:///probe/ns#0.1.0","manifest_path":"/probe/ns/Cargo.toml","target":{"kind":["bin"],"crate_types":["bin"],"name":"ns","src_path":"/probe/ns/src/main.rs","edition":"2021","doc":true,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/probe/ns/target/debug/deps/libns-5984cff22eb28c54.rmeta"],"executable":null,"fresh":false}
+{"reason":"build-finished","success":true}

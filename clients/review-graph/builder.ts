@@ -45,6 +45,7 @@ import {
 } from "../lsp-document-symbols.js";
 import { isLspRequestTimeoutError } from "../lsp/request-timeout-error.js";
 import type { LSPSymbol } from "../lsp/client.js";
+import { onProcessExit, setIdleTimer } from "../module-copy-hooks.js";
 import {
 	isAtOrAboveHomeDir,
 	isUnderDir,
@@ -181,7 +182,10 @@ import {
 // second, so a stored v10 graph can lack a file's imports under its real hash.
 // v12 (#6706): .vue script blocks and Dart own-package imports now give
 // edges; a v11 snapshot would keep the missing importers for unchanged files.
-export const REVIEW_GRAPH_VERSION = "v12";
+// v13 (#3811): JS/TS re-exports give `imports` edges, and import edges carry the
+// names they ask for; a v12 snapshot has neither for unchanged files. Dart
+// export/part, C/C++ include, Ruby require and shell source edges carry them too.
+export const REVIEW_GRAPH_VERSION = "v13";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -391,7 +395,7 @@ function scheduleWorkspaceGraphEviction(
 ): void {
 	clearWorkspaceGraphTimer(entry);
 	const epoch = workspaceCacheEpoch(key);
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		entry.idleTimer = undefined;
 		if (
 			_workspaceGraphCache.get(key) !== entry ||
@@ -400,7 +404,6 @@ function scheduleWorkspaceGraphEviction(
 			return;
 		evictWorkspaceGraph(key, entry);
 	}, reviewGraphIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 function touchWorkspaceGraph(key: string): void {
@@ -2839,7 +2842,15 @@ function getPersistWorker(): Worker | undefined {
 			handleWorkerDeath("persist worker script not found in any layout");
 			return undefined;
 		}
-		const worker = startGzipStageWorker(workerPath);
+		const worker = startGzipStageWorker(workerPath, {
+			isBusy: () =>
+				_workerRequests.size > 0 || _checkpointWorkerRequests.size > 0,
+			requestCount: () => _persistWorkerRequestId,
+			release: () => {
+				_persistWorker = undefined;
+				_persistWorkerHeapStatistics = null;
+			},
+		});
 		worker.on("message", handleWorkerMessage);
 		worker.on("error", (err: Error) => handleWorkerDeath(err.message));
 		worker.on("exit", (code) => {
@@ -2912,7 +2923,6 @@ function writePending(key: string): void {
 // Flush any pending writes synchronously at process teardown so a debounced
 // snapshot isn't lost. Sync writes only (no child spawn — see the teardown
 // libuv hazard); best-effort.
-let _persistExitHookInstalled = false;
 function flushPendingReviewGraphPersistsAtExit(): void {
 	const keys = new Set([
 		..._pendingPersist.keys(),
@@ -2933,12 +2943,6 @@ function flushPendingReviewGraphPersistsAtExit(): void {
 /** Test-only seam for the exit-hook ordering/durability contract. */
 export function flushReviewGraphPersistsForExitForTests(): void {
 	flushPendingReviewGraphPersistsAtExit();
-}
-
-function ensurePersistExitHook(): void {
-	if (_persistExitHookInstalled) return;
-	_persistExitHookInstalled = true;
-	process.once("exit", flushPendingReviewGraphPersistsAtExit);
 }
 
 // #950 review F3: a process that dies between a worker's staged write and its
@@ -3148,7 +3152,7 @@ function persistGraph(
 			persistence: persistenceMetadata,
 		},
 	});
-	ensurePersistExitHook();
+	onProcessExit(flushPendingReviewGraphPersistsAtExit);
 
 	const debounce = graphPersistDebounceMs();
 	const existing = _persistTimers.get(key);
@@ -3330,7 +3334,7 @@ function writeReviewGraphCheckpoint(
 		return;
 	}
 	sweepStaleStageFiles(cacheDir);
-	ensurePersistExitHook();
+	onProcessExit(flushPendingReviewGraphPersistsAtExit);
 	const id = ++_persistWorkerRequestId;
 	const stagePath = `${checkpointPath}.stage-${process.pid}-${generation}`;
 	_checkpointWorkerRequests.set(id, {
@@ -4097,7 +4101,22 @@ function addJsTsFile(
 			"file.functionSummaries",
 		) ?? [];
 
-	for (const entry of imports) {
+	const reexports =
+		facts.getFileFact<ReExportEntry[]>(normalized, "file.reexports") ?? [];
+	// #3811: a re-export is an import edge too. The names each side states let
+	// `importDependents` (query.ts) follow it to the importers that can see it.
+	const moduleUses = [
+		...imports.map(({ source, importedNames }) => ({
+			source,
+			metadata: { importedNames },
+		})),
+		...reexports.map(({ source, bindings }) => ({
+			source,
+			metadata: { reexported: bindings ?? "*" },
+		})),
+	];
+	for (const entry of moduleUses) {
+		const { metadata } = entry;
 		const localFile = localImportToFile(
 			cwd,
 			normalized,
@@ -4114,7 +4133,12 @@ function addJsTsFile(
 					filePath: localFile,
 				});
 			}
-			addEdge(graph, { from: fileNodeId, to: targetId, kind: "imports" });
+			addEdge(graph, {
+				from: fileNodeId,
+				to: targetId,
+				kind: "imports",
+				metadata,
+			});
 		} else {
 			const targetId = `${entry.source.startsWith(".") ? "module" : "external"}:${entry.source}`;
 			if (!graph.nodes.has(targetId)) {
@@ -4125,7 +4149,12 @@ function addJsTsFile(
 					metadata: { source: entry.source },
 				});
 			}
-			addEdge(graph, { from: fileNodeId, to: targetId, kind: "imports" });
+			addEdge(graph, {
+				from: fileNodeId,
+				to: targetId,
+				kind: "imports",
+				metadata,
+			});
 		}
 	}
 
@@ -4644,7 +4673,11 @@ function addTreeSitterFile(
 					from: fileNodeId,
 					to: toNode,
 					kind: "imports",
-					metadata: { line: imp.line, source: imp.source },
+					metadata: {
+						line: imp.line,
+						source: imp.source,
+						...(imp.carried && { reexported: "*" }),
+					},
 				});
 			}
 			continue;
@@ -4837,7 +4870,8 @@ function addCxxIncludeEdges(
 			from: fromNode,
 			to: toNode,
 			kind: "imports",
-			metadata: { source },
+			// #3811: an include passes the header's names on.
+			metadata: { source, reexported: "*" },
 		});
 	}
 }
@@ -4941,6 +4975,7 @@ async function addFileToGraph(
 		if (sharedIr?.kind === "jsts") {
 			run.setFileFact(file, "file.content", contentOverride ?? "");
 			run.setFileFact(file, "file.imports", sharedIr.imports);
+			run.setFileFact(file, "file.reexports", sharedIr.reexports);
 			run.setFileFact(
 				file,
 				"file.functionSummaries",
@@ -5332,6 +5367,36 @@ async function updateGraphFiles(
 	}));
 }
 
+/**
+ * #6706: a constructor carries its class's name (C#, Java, C++, Dart), so the
+ * two are one answer to that name, not two candidates: keep the class. A
+ * constructor lies within its class's lines; a free function of that name
+ * outside them (legal C++) stays a candidate, and so do two classes of one name.
+ */
+function withoutConstructors(graph: ReviewGraph, ids: string[]): string[] {
+	const linesOf = (node: ReviewGraphNode): [number, number] => {
+		const start = Number(node.metadata?.line);
+		return [start, Number(node.metadata?.endLine ?? start)];
+	};
+	const classLines = new Map<string | undefined, Array<[number, number]>>();
+	for (const id of ids) {
+		const node = graph.nodes.get(id);
+		if (node?.symbolKind !== "class") continue;
+		const inFile = classLines.get(node.filePath) ?? [];
+		inFile.push(linesOf(node));
+		classLines.set(node.filePath, inFile);
+	}
+	if (classLines.size === 0) return ids;
+	return ids.filter((id) => {
+		const node = graph.nodes.get(id);
+		if (node?.symbolKind !== "function") return true;
+		const [start, end] = linesOf(node);
+		return !classLines
+			.get(node.filePath)
+			?.some(([from, to]) => from <= start && end <= to);
+	});
+}
+
 function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 	const symbolNameToIds = new Map<string, string[]>();
 	for (const node of graph.nodes.values()) {
@@ -5340,6 +5405,10 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 		const ids = symbolNameToIds.get(node.symbolName) ?? [];
 		ids.push(node.id);
 		symbolNameToIds.set(node.symbolName, ids);
+	}
+	for (const [name, ids] of symbolNameToIds) {
+		if (ids.length > 1)
+			symbolNameToIds.set(name, withoutConstructors(graph, ids));
 	}
 
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold

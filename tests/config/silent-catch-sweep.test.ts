@@ -357,7 +357,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :193, :207
 	"clients/dispatch/dispatcher.ts": {
 		silent: 6,
-		sites: "3c8156751cbc1de0",
+		sites: "e88c067ba98d90a9",
 		reason: PRE_RULE,
 	}, // :229, :235, :1201, :1927, :1935, :2192 (#5410 removed the hasTool probe's catch)
 	"clients/dispatch/facts/file-content.ts": {
@@ -670,9 +670,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #6247 slice 3: the workspace/applyEdit handler's catch moved to
 	// edits.ts's `answerWorkspaceEdit`; client.ts's row dropped it and
 	// edits.ts's gained it, so the total is unchanged.
+	// #6162: the document pull's late-rejection catch moved into
+	// `recordLatePullRejection`, so the total is unchanged.
 	"clients/lsp/client.ts": {
 		silent: 29,
-		sites: "fbd9e905c76124e3",
+		sites: "367a78b90393a2ce",
 		reason: PRE_RULE,
 	}, // 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {

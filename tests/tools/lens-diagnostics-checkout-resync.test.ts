@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
-import { recordLatePrimaryBlockers } from "../../clients/late-answer-drain.js";
+import { recordLateAnswerBlockers } from "../../clients/late-answer-drain.js";
 import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
@@ -77,7 +77,7 @@ describe("lens_diagnostics retire resync is checkout-scoped (#6430)", () => {
 			const cacheManager = new CacheManager(false);
 			const sessionId = "sess-lens-checkout";
 			const recordBlocker = (file: string, message: string) => {
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					runtime,
 					file,
 					"rust-analyzer",

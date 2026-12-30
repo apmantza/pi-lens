@@ -15,7 +15,9 @@ interface WorkspaceMembersStamp {
 
 export type ResolverInputStamp = string | WorkspaceMembersStamp;
 export type ResolverProjectFiles = ReadonlyMap<string, ResolverInputStamp>;
-const scope = new AsyncLocalStorage<Map<string, ResolverInputStamp>>();
+const scope = new AsyncLocalStorage<{
+	files: Map<string, ResolverInputStamp>;
+}>();
 const fingerprints = new WeakMap<ResolverProjectFiles, string>();
 const MAX_WORKSPACE_CANDIDATES = 5_000; // #262
 
@@ -65,7 +67,7 @@ export function readResolverWorkspaceMembers(
 	cwd: string,
 	dir: string,
 ): string[] {
-	const files = scope.getStore();
+	const files = scope.getStore()?.files;
 	if (!files) return workspaceMembers(cwd, dir, false);
 	const key = `${dir}\0${cwd}`;
 	const signature = resolverProjectFileSignature(dir, true);
@@ -75,7 +77,7 @@ export function readResolverWorkspaceMembers(
 }
 
 export function observeResolverProjectFile(file: string): string {
-	const files = scope.getStore();
+	const files = scope.getStore()?.files;
 	if (files && !files.has(file)) {
 		files.set(file, resolverProjectFileSignature(file));
 	}
@@ -94,11 +96,16 @@ export function withResolverProjectFiles<T>(
 	files: Map<string, ResolverInputStamp>,
 	read: () => T,
 ): T {
-	return scope.run(files, read);
+	return scope.run({ files }, read);
+}
+
+/** Identity of the current import-resolution pass, separate from its output. */
+export function currentResolverPass(): object | undefined {
+	return scope.getStore();
 }
 
 export function includeResolverProjectFiles(files: ResolverProjectFiles): void {
-	const current = scope.getStore();
+	const current = scope.getStore()?.files;
 	if (!current) return;
 	for (const [file, signature] of files) {
 		if (!current.has(file)) current.set(file, signature);

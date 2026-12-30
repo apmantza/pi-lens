@@ -90,6 +90,7 @@ if (isEntryPoint(import.meta.url)) process.kill(process.pid, "SIGKILL");
 					build:
 						"node -e \"require('node:fs').writeFileSync('built.marker','1')\"",
 					"astgrep:self-scan": 'node -e "process.exit(0)"',
+					knip: 'node -e "process.exit(0)"',
 				},
 			}),
 		);

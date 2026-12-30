@@ -18,10 +18,17 @@
  * STATE. Keyed on `globalThis` with `Symbol.for`, not on module scope (the
  * module is itself evaluated once per copy) and not in `process-singletons`
  * (its test reset would drop the registration of a copy that is already
- * loaded). Entries are held strongly, in a plain Map from drain to its pending
- * signal: a drain is a module-level function that its module keeps alive anyway, and no `WeakRef` is constructed
- * at module load (a test that stubs the global `WeakRef` counts every
- * construction, and `clients/dependency-checker.ts` imports the installer).
+ * loaded). No `WeakRef` is constructed at module load (a test that stubs the
+ * global `WeakRef` counts every construction, and `clients/dependency-checker.ts`
+ * imports the installer).
+ *
+ * ONLY A READER OPENS IT (#6749). A drain closes over its whole module copy, so
+ * a strong entry keeps that copy alive for the rest of the process. The one
+ * reader is the test side, so the reader creates the Map
+ * (`tests/support/vitest-setup.ts`, before any module loads), and a host
+ * without one registers nothing: every `/reload` used to pin the copy it
+ * replaced. Reading a registry nobody opened throws, because an empty answer
+ * there would read as "all settled".
  *
  * STRICT DRAINS. A drain resolves with `undefined` only when its writer has
  * nothing left to land, and with a string naming what remains otherwise: a
@@ -41,7 +48,13 @@
  * the runner's deadline.
  */
 
-const REGISTRY_KEY = Symbol.for("pi-lens.background-write-drains.v2");
+/**
+ * Where a reader puts the Map that opens the registry; the readers spell the key
+ * themselves, and a drifted one makes every read throw. v3: an older build opens
+ * its v2 Map in every host, so after an update and a `/reload` that Map must
+ * not read as "a reader opened this".
+ */
+const REGISTRY_KEY = Symbol.for("pi-lens.background-write-drains.v3");
 
 /** Resolves `undefined` once settled, else a description of what remains. */
 export type BackgroundWriteDrain = () => Promise<string | undefined>;
@@ -60,28 +73,33 @@ export interface RegisteredBackgroundWriteDrain {
 
 const host = globalThis as typeof globalThis & { [key: symbol]: unknown };
 
-function registry(): Map<BackgroundWriteDrain, BackgroundWritePending> {
+function registry():
+	| Map<BackgroundWriteDrain, BackgroundWritePending>
+	| undefined {
 	const existing = host[REGISTRY_KEY];
-	if (existing instanceof Map)
-		return existing as Map<BackgroundWriteDrain, BackgroundWritePending>;
-	const fresh = new Map<BackgroundWriteDrain, BackgroundWritePending>();
-	host[REGISTRY_KEY] = fresh;
-	return fresh;
+	return existing instanceof Map ? existing : undefined;
 }
 
 /**
  * Register `drain` for this module evaluation. It resolves `undefined` only
  * once the module's writer has nothing left to land; `pending` reports, at any
- * moment, whether that writer has work the drain would wait for.
+ * moment, whether that writer has work the drain would wait for. A no-op where
+ * no reader opened the registry, which is every real host.
  */
 export function registerBackgroundWriteDrain(
 	drain: BackgroundWriteDrain,
 	pending: BackgroundWritePending,
 ): void {
-	registry().set(drain, pending);
+	registry()?.set(drain, pending);
 }
 
 /** Test-only: every drain registered so far, in registration order. */
 export function registeredBackgroundWriteDrainsForTests(): readonly RegisteredBackgroundWriteDrain[] {
-	return [...registry()].map(([drain, pending]) => ({ drain, pending }));
+	const drains = registry();
+	if (!drains) {
+		throw new Error(
+			"background-write drains were read before a reader opened the registry; modules loaded so far registered nothing",
+		);
+	}
+	return [...drains].map(([drain, pending]) => ({ drain, pending }));
 }

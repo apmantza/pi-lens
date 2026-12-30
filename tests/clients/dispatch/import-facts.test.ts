@@ -287,7 +287,9 @@ import { bar } from "./bar.js";
 			"f.ts",
 			`export default "hello";\nexport { a } from "./a.js";\n`,
 		);
-		expect(reexports).toStrictEqual([{ source: "./a.js", names: ["a"] }]);
+		expect(reexports).toStrictEqual([
+			{ source: "./a.js", names: ["a"], bindings: [["a", "a"]] },
+		]);
 	});
 
 	it("captures a namespace re-export", async () => {
@@ -295,7 +297,9 @@ import { bar } from "./bar.js";
 			"f.ts",
 			`export * as ns from "./a.js";\n`,
 		);
-		expect(reexports).toStrictEqual([{ source: "./a.js", names: [] }]);
+		expect(reexports).toStrictEqual([
+			{ source: "./a.js", names: ["ns"], bindings: [["*", "ns"]] },
+		]);
 	});
 
 	it("captures a type-only named re-export", async () => {
@@ -303,7 +307,9 @@ import { bar } from "./bar.js";
 			"f.ts",
 			`export type { T } from "./a.js";\n`,
 		);
-		expect(reexports).toStrictEqual([{ source: "./a.js", names: ["T"] }]);
+		expect(reexports).toStrictEqual([
+			{ source: "./a.js", names: ["T"], bindings: [["T", "T"]] },
+		]);
 	});
 
 	it("empty reexports for files with no re-exports", async () => {

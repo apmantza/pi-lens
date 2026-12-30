@@ -22,6 +22,7 @@
  * A language server's late answer has no run to carry the mark, so each
  * post-write dispatch keeps its file's closure ({@link rememberLateDelta}).
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { BoundedLruCache } from "../bounded-cache.js";
 import {
@@ -65,6 +66,16 @@ const placedMessage = (d: Diagnostic): string =>
 interface LateDeltaPlace {
 	(result: RunnerResult): RunnerResult;
 	state?: LateDeltaState;
+	scope?: ChangedLines | undefined;
+	/** #6734: the exact text `scope` was read from. */
+	textDigest?: string | undefined;
+}
+
+/** #3897: the lines the file's writes changed, in the content they name. */
+interface ChangedLines {
+	hashes: Uint32Array;
+	/** Undefined: unknown, so every line. */
+	lines: readonly ModifiedRange[] | undefined;
 }
 
 interface LateDeltaState {
@@ -164,6 +175,12 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 	return answer;
 }
 
+/** Line endings and a BOM aside, any difference in the text differs here. */
+const textDigestOf = (content: string): string =>
+	createHash("sha256")
+		.update(normalizeToLF(content.replace(/^\uFEFF/, "")))
+		.digest("hex");
+
 /** Call where the run is deferred: it reads the facts a later write replaces. */
 export function lateDeltaAnswer(
 	ctx: DispatchContext,
@@ -171,20 +188,10 @@ export function lateDeltaAnswer(
 	/** The dispatcher's key of this file's delta snapshot. */
 	snapshotKey: string,
 ): LateDeltaPlace {
-	if (!ctx.deltaMode) return (result) => result;
-	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
-	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
-		preEditSeedFactKey(ctx.filePath),
-	);
 	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
 	// The closure outlives the write (`byFile`), so it keeps no file text: not
 	// this string, and not `ctx`, whose fact store holds it.
 	const hashes = content ? lineHashesOf(content) : undefined;
-	// The absent note is never read once a snapshot exists, so under the store's
-	// LRU it leaves before the snapshot does.
-	const createdByThisWrite =
-		previous === undefined &&
-		ctx.facts.hasBoundedSessionFact(preEditAbsentFactKey(ctx.filePath));
 	const ranges = ctx.modifiedRanges;
 	const namedLines =
 		ranges?.length &&
@@ -192,16 +199,40 @@ export function lateDeltaAnswer(
 		!coversEveryLine(ranges, normalizeToLF(content).split("\n").length)
 			? ranges
 			: undefined;
-	return answerFromState({
+	const textDigest = content ? textDigestOf(content) : undefined;
+	// Kept with delta off too: the on-time edit-scope rule does not read it.
+	const scope = hashes && {
+		hashes,
+		lines: namedLines ? [...namedLines] : undefined,
+	};
+	if (!ctx.deltaMode) {
+		const unmarked: LateDeltaPlace = (result) => result;
+		unmarked.scope = scope;
+		unmarked.textDigest = textDigest;
+		return unmarked;
+	}
+	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
+	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
+		preEditSeedFactKey(ctx.filePath),
+	);
+	// The absent note is never read once a snapshot exists, so under the store's
+	// LRU it leaves before the snapshot does.
+	const createdByThisWrite =
+		previous === undefined &&
+		ctx.facts.hasBoundedSessionFact(preEditAbsentFactKey(ctx.filePath));
+	const answer = answerFromState({
 		filePath: ctx.filePath,
 		runnerId,
 		knownRows: previous,
 		seed,
 		createdByThisWrite,
 		hashes,
-		changedLines: namedLines ? [...namedLines] : [],
+		changedLines: scope?.lines ?? [],
 		ranges,
 	});
+	answer.scope = scope;
+	answer.textDigest = textDigest;
+	return answer;
 }
 
 /**
@@ -230,7 +261,7 @@ export function extendLateDeltaAnswer(
 				return at === undefined ? [] : [at];
 			})
 		: [];
-	return answerFromState({
+	const extended = answerFromState({
 		filePath: prev.filePath,
 		runnerId: prev.runnerId,
 		knownRows: prev.knownRows,
@@ -243,6 +274,9 @@ export function extendLateDeltaAnswer(
 		]),
 		ranges: next.ranges,
 	});
+	extended.scope = current.scope;
+	extended.textDigest = current.textDigest;
+	return extended;
 }
 
 /** The file held this row before the write. */
@@ -264,23 +298,75 @@ export function startsRequest(listed: readonly Diagnostic[]): boolean {
 }
 
 const MAX_REMEMBERED_FILES = 256;
-const byFile = new BoundedLruCache<
-	string,
-	(result: RunnerResult) => RunnerResult
->(MAX_REMEMBERED_FILES);
+const byFile = new BoundedLruCache<string, LateDeltaPlace>(
+	MAX_REMEMBERED_FILES,
+);
 /**
  * The session's last dispatch mode, for a file no dispatch has seen. Before the
  * first post-write dispatch pi-lens does not know the mode, and marks nothing.
  */
 let deltaSession = false;
 
-/** Keeps `place`, the file's {@link lateDeltaAnswer}, for its late answers. */
+/** #6734: post-write dispatches of a file that have not ended. */
+const running = new Map<string, number>();
+
+/**
+ * Keeps `place`, the file's {@link lateDeltaAnswer}, for its late answers.
+ * Returns the call that ends this dispatch: until then a later write's lines
+ * join its lines.
+ */
 export function rememberLateDelta(
 	ctx: DispatchContext,
-	place: (result: RunnerResult) => RunnerResult,
-): void {
+	place: LateDeltaPlace,
+	/** #3897: an earlier write's answer is still owed, so its lines still count. */
+	joinEarlier = false,
+): () => void {
 	deltaSession = ctx.deltaMode;
+	const unfinished = running.get(ctx.filePath) ?? 0;
+	if ((joinEarlier || unfinished > 0) && place.scope) {
+		const earlier = byFile.get(ctx.filePath);
+		// An earlier entry that left the store takes its lines with it.
+		place.scope = earlier
+			? joinChangedLines(earlier.scope, place.scope)
+			: { hashes: place.scope.hashes, lines: undefined };
+	}
 	byFile.set(ctx.filePath, place);
+	running.set(ctx.filePath, unfinished + 1);
+	return () => {
+		const left = (running.get(ctx.filePath) ?? 0) - 1;
+		if (left > 0) running.set(ctx.filePath, left);
+		else running.delete(ctx.filePath);
+	};
+}
+
+function joinChangedLines(
+	earlier: ChangedLines | undefined,
+	next: ChangedLines,
+): ChangedLines {
+	const map = earlier?.lines && alignLines(earlier.hashes, next.hashes);
+	if (!map || !next.lines) return { hashes: next.hashes, lines: undefined };
+	const carried = linesOfRanges(earlier.lines ?? []).flatMap((line) => {
+		const at = map(line);
+		return at === undefined ? [] : [at];
+	});
+	return {
+		hashes: next.hashes,
+		lines: rangesOfLines([...carried, ...linesOfRanges(next.lines)]),
+	};
+}
+
+/**
+ * The lines the file's writes changed, or undefined when they are unknown:
+ * no dispatch, no ranges, or `content` is not the text they were read from.
+ */
+export function changedLinesFor(
+	filePath: string,
+	content: string,
+): readonly ModifiedRange[] | undefined {
+	const place = byFile.get(normalizeMapKey(filePath));
+	return place?.textDigest === textDigestOf(content)
+		? place.scope?.lines
+		: undefined;
 }
 
 /** A late language-server answer's rows, marked by the file's last dispatch. */
@@ -461,6 +547,7 @@ function keepUnread(
 
 export function resetLateDelta(): void {
 	byFile.clear();
+	running.clear();
 	answeredErrors.clear();
 	unreadWarnings.clear();
 	deltaSession = false;

@@ -23,6 +23,7 @@ import { withGenerationLockSync } from "./generation-lock.js";
 import { isStaleStageFile } from "./instance-reaper.js";
 import { readJsonCache } from "./json-cache-read.js";
 import { logLatency } from "./latency-logger.js";
+import { onProcessExit, setIdleTimer } from "./module-copy-hooks.js";
 import { normalizeMapKey } from "./path-utils.js";
 import { fingerprintProjectSnapshotJson } from "./project-snapshot-fingerprint.js";
 import type {
@@ -471,7 +472,7 @@ function scheduleAuthoritativeSnapshotEviction(
 ): void {
 	clearAuthoritativeSnapshotTimer(entry);
 	const generation = entry.lastUsedAt;
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		entry.idleTimer = undefined;
 		if (
 			authoritativeSnapshots.get(key) !== entry ||
@@ -480,7 +481,6 @@ function scheduleAuthoritativeSnapshotEviction(
 			return;
 		deleteAuthoritativeSnapshot(key);
 	}, projectSnapshotIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 function touchAuthoritativeSnapshot(
@@ -2113,7 +2113,14 @@ function getSnapshotPersistWorker(): Worker | undefined {
 			);
 			return undefined;
 		}
-		const worker = startGzipStageWorker(workerPath);
+		const worker = startGzipStageWorker(workerPath, {
+			isBusy: () => _snapshotWorkerRequests.size > 0,
+			requestCount: () => _snapshotWorkerRequestId,
+			release: () => {
+				_snapshotPersistWorker = undefined;
+				_snapshotPersistWorkerHeapStatistics = null;
+			},
+		});
 		// The ForTests promotion seam wraps ONLY when set — the production path
 		// binds the sync handler directly, so scheduling is byte-identical when
 		// no test seam is installed (the async-handler variant of this shifted
@@ -2143,10 +2150,11 @@ function getSnapshotPersistWorker(): Worker | undefined {
 		});
 		worker.on("error", (err: Error) => handleSnapshotWorkerDeath(err.message));
 		worker.on("exit", (code) => {
-			if (_snapshotPersistWorker === worker) {
-				_snapshotPersistWorker = undefined;
-				_snapshotPersistWorkerHeapStatistics = null;
-			}
+			// Released when idle (#6749), or already handled as a death: any
+			// request below belongs to the worker that replaced this one.
+			if (_snapshotPersistWorker !== worker) return;
+			_snapshotPersistWorker = undefined;
+			_snapshotPersistWorkerHeapStatistics = null;
 			// Any body still queued when the worker exits was abandoned mid-flight
 			// (a crash, a `terminate()`, or host recycling) — it will never be
 			// promoted by this worker, so fall it back to the sync writer rather
@@ -2231,13 +2239,6 @@ function flushSnapshotPersistsAtExit(): void {
 		writeSnapshotBodyOnMainThread(pending, "exit_hook");
 	}
 	if (_snapshotPersistWorker) void stopGzipStageWorker(_snapshotPersistWorker);
-}
-
-let _snapshotExitHookInstalled = false;
-function ensureSnapshotPersistExitHook(): void {
-	if (_snapshotExitHookInstalled) return;
-	_snapshotExitHookInstalled = true;
-	process.once("exit", flushSnapshotPersistsAtExit);
 }
 
 /**
@@ -2349,7 +2350,7 @@ export function saveProjectSnapshot(
 		dedupeFingerprints: baselines.fingerprints,
 	};
 	sweepStaleSnapshotStageFiles(cacheDir);
-	ensureSnapshotPersistExitHook();
+	onProcessExit(flushSnapshotPersistsAtExit);
 
 	if (_activeSnapshotPersists.has(key)) {
 		_queuedSnapshotPersists.set(key, pending);

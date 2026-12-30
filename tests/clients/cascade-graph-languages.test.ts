@@ -19,10 +19,18 @@ import { CASCADE_GRAPH_KINDS } from "../../clients/dispatch/integration.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import {
 	buildOrUpdateGraph,
+	getLastGraphBuildInfo,
 	flushReviewGraphPersistsForTests,
 	waitForReviewGraphPersistsForTests,
 } from "../../clients/review-graph/builder.js";
-import { computeImpactCascade } from "../../clients/review-graph/query.js";
+import {
+	computeImpactCascade,
+	computeTransitiveImpact,
+} from "../../clients/review-graph/query.js";
+import {
+	buildModuleGraph,
+	clearModuleGraphCache,
+} from "../../clients/review-graph/workspace-modules.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { readSfcScript } from "../../clients/sfc-script.js";
 import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
@@ -39,6 +47,8 @@ interface Pair {
 	files: Record<string, string>;
 	exporter: string;
 	importers: string[];
+	/** False keeps the cascade's own order. */
+	sorted?: boolean;
 }
 
 const TS_EXPORTER = "export function foo(x: number): number { return x; }\n";
@@ -145,6 +155,16 @@ const SFC_PAIRS: Record<string, Pair> = {
 		exporter: "a.ts",
 		importers: ["B.vue", "C.vue"],
 	},
+	// Its server registers for .ts files, so it is told of the edit
+	// (tests/clients/lsp/watched-owed-6706.test.ts).
+	svelte: {
+		files: {
+			"a.ts": TS_EXPORTER,
+			"B.svelte": script('<script lang="ts">'),
+		},
+		exporter: "a.ts",
+		importers: ["B.svelte"],
+	},
 };
 
 function write(dir: string, files: Record<string, string>): void {
@@ -164,7 +184,10 @@ async function neighbours(pair: Pair): Promise<string[]> {
 		write(dir, pair.files);
 		const exporter = path.join(dir, pair.exporter);
 		const graph = await buildOrUpdateGraph(dir, [exporter], new FactStore("t"));
-		return names(dir, computeImpactCascade(graph, exporter).neighborFiles);
+		const found = computeImpactCascade(graph, exporter).neighborFiles;
+		return pair.sorted === false
+			? found.map((f) => path.relative(dir, f).replaceAll("\\", "/"))
+			: names(dir, found);
 	} finally {
 		env.cleanup();
 	}
@@ -293,21 +316,6 @@ describe("the importer check covers every language the graph serves (#6706)", ()
 		}
 	});
 
-	// Recurrence: a selected .svelte importer was answered "clean" by a server
-	// that was never told the .ts file changed (local nightly, 2026-12-30).
-	it("selects no .svelte importer while its server is not told of the edit", async () => {
-		expect(
-			await neighbours({
-				files: {
-					"a.ts": TS_EXPORTER,
-					"B.svelte": script('<script lang="ts">'),
-				},
-				exporter: "a.ts",
-				importers: [],
-			}),
-		).toEqual([]);
-	});
-
 	it("leaves an import of another package external", async () => {
 		const pair = PAIRS.dart;
 		expect(
@@ -374,20 +382,179 @@ describe("every Dart directive that names a file gives an edge (#6706)", () => {
 			}),
 		).toEqual([]);
 	});
+});
 
-	it("selects a barrel, one hop, as the importer of what it exports", async () => {
+// Recurrence: #6729 review F2, only a JS/TS re-export passed a change on, so a
+// Dart barrel, a header or a required file that includes another read clean.
+describe("every directive that passes a file's names on carries the change (#3811)", () => {
+	const dart = {
+		"pubspec.yaml": "name: app\n",
+		"lib/a.dart": "int foo() => 1;\n",
+		"lib/s.dart": "int foo() => 0;\n",
+	};
+
+	it.each<[string, Record<string, string>, string, string[]]>([
+		[
+			"a Dart export chain",
+			{
+				...dart,
+				"lib/index.dart": "export 'a.dart';\n",
+				"lib/idx2.dart": "export 'index.dart' show foo;\n",
+				"lib/main.dart": "import 'idx2.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/index.dart", "lib/idx2.dart", "lib/main.dart"],
+		],
+		[
+			"a Dart conditional export",
+			{
+				...dart,
+				"lib/index.dart": "export 's.dart' if (dart.library.io) 'a.dart';\n",
+				"lib/main.dart": "import 'index.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/index.dart", "lib/main.dart"],
+		],
+		[
+			"a Dart part",
+			{
+				...dart,
+				"lib/l.dart": "part 'a.dart';\n",
+				"lib/main.dart": "import 'l.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/l.dart", "lib/main.dart"],
+		],
+		[
+			"a C header",
+			{
+				"a.h": "int foo(void);\n",
+				"b.h": '#include "a.h"\n',
+				"c.c": '#include "b.h"\n',
+			},
+			"a.h",
+			["b.h", "c.c"],
+		],
+		[
+			"a C++ header",
+			{
+				"a.hpp": "int foo();\n",
+				"b.hpp": '#include "a.hpp"\n',
+				"c.cpp": '#include "b.hpp"\n',
+			},
+			"a.hpp",
+			["b.hpp", "c.cpp"],
+		],
+		[
+			"an include cycle",
+			{
+				"a.h": '#include "b.h"\nint foo(void);\n',
+				"b.h": '#include "a.h"\n',
+				"c.c": '#include "b.h"\n',
+			},
+			"a.h",
+			["b.h", "c.c"],
+		],
+		[
+			"a Ruby require",
+			{
+				"a.rb": "def foo\n  1\nend\n",
+				"b.rb": "require_relative 'a'\n",
+				"c.rb": "require_relative 'b'\nfoo\n",
+			},
+			"a.rb",
+			["b.rb", "c.rb"],
+		],
+		[
+			"a shell source",
+			{
+				"a.sh": "foo() { :; }\n",
+				"b.sh": "source ./a.sh\n",
+				"c.sh": ". ./b.sh\n",
+			},
+			"a.sh",
+			["b.sh", "c.sh"],
+		],
+	])("%s", async (_label, files, exporter, expected) => {
+		expect(
+			await neighbours({ files, exporter, importers: [], sorted: false }),
+		).toEqual(expected);
+	});
+
+	it("gives a conditional export one edge for each file it names", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				...dart,
+				"lib/index.dart": "export 's.dart' if (dart.library.io) 'a.dart';\n",
+			});
+			const a = path.join(dir, "lib/a.dart");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			expect(
+				graph.edges.filter((edge) => edge.kind === "imports"),
+			).toHaveLength(2);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("gives a system header no edge", async () => {
 		expect(
 			await neighbours({
 				files: {
-					"lib/a.dart": "int foo() => 1;\n",
-					"lib/index.dart": "export 'a.dart';\n",
-					"lib/main.dart": "import 'index.dart';\n",
+					"a.h": "int foo(void);\n",
+					"b.h": "#include <a.h>\n",
+					"c.c": '#include "b.h"\n',
 				},
-				exporter: "lib/a.dart",
+				exporter: "a.h",
 				importers: [],
 			}),
-		).toEqual(["lib/index.dart"]);
+		).toEqual([]);
 	});
+
+	// The library also uses its part, but "*" already lists every importer of
+	// the library, so the walk has nothing further to expand.
+	it("lists a part's library and its importers in the transitive walk", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				...dart,
+				"lib/l.dart": "part 'a.dart';\nint wrap() => foo();\n",
+				"lib/main.dart": "import 'l.dart';\n",
+			});
+			const a = path.join(dir, "lib/a.dart");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { hits } = computeTransitiveImpact(graph, a, { maxDepth: 1 });
+			expect(
+				names(
+					dir,
+					hits.map((hit) => hit.file),
+				),
+			).toEqual(["lib/l.dart", "lib/main.dart"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("lists every direct includer of a wide header before those behind one", async () => {
+		const files: Record<string, string> = {
+			"a.h": "int foo(void);\n",
+			"all.h": '#include "a.h"\n',
+			"z.c": '#include "a.h"\n',
+		};
+		for (let i = 0; i < 300; i += 1)
+			files["c" + String(i).padStart(3, "0") + ".c"] = '#include "all.h"\n';
+		const found = await neighbours({
+			files,
+			exporter: "a.h",
+			importers: [],
+			sorted: false,
+		});
+		expect(found.slice(0, 2)).toEqual(["all.h", "z.c"]);
+		expect(found).toHaveLength(302);
+	}, 60_000);
 });
 
 // Recurrence: #6706 review F2, implementers and record users were not asked.
@@ -415,6 +582,83 @@ describe("C# base lists and records are references (#6706)", () => {
 				importers: [],
 			}),
 		).toEqual(["B.cs"]);
+	});
+});
+
+// Recurrence: #6725 review, a class and its own constructor were two answers to
+// one name, so no file that used the class was selected.
+describe("a class that declares its constructor is still one name (#6706)", () => {
+	it.each<[string, Record<string, string>, string[]]>([
+		[
+			"C#, overloaded constructors",
+			{
+				"A.cs": "class Box { public Box() {} public Box(int x) {} }\n",
+				"B.cs": "class U { object o = new Box(); }\n",
+			},
+			["B.cs"],
+		],
+		[
+			"C#, a base class",
+			{
+				"A.cs": "class Box { public Box() {} }\n",
+				"B.cs": "class U : Box {}\n",
+			},
+			["B.cs"],
+		],
+		[
+			"Java, one package",
+			{
+				"p/A.java": "package p;\nclass Box { Box() {} }\n",
+				"p/B.java": "package p;\nclass B { Object o = new Box(); }\n",
+			},
+			["p/B.java"],
+		],
+		[
+			"C++",
+			{
+				"a.cpp": "class Box { public: Box() {} };\n",
+				"b.cpp": "void f() { auto v = new Box(); }\n",
+			},
+			["b.cpp"],
+		],
+		[
+			"C#, two classes of one name in one file stay ambiguous",
+			{
+				"A.cs":
+					"class P { class Box { Box() {} } }\nclass Q { class Box { Box() {} } }\n",
+				"B.cs": "class U { object o = new Box(); }\n",
+			},
+			[],
+		],
+		[
+			"C#, two classes of one name in two files stay ambiguous",
+			{
+				"A.cs": "namespace X { class Box { public Box() {} } }\n",
+				"C.cs": "namespace Y { class Box { public Box() {} } }\n",
+				"B.cs": "class U { object o = new Box(); }\n",
+			},
+			[],
+		],
+		[
+			"C++, a function of the name beside the class stays ambiguous",
+			{
+				"a.cpp": "class Box {};\nvoid Box() {}\n",
+				"b.cpp": "void f() { Box(); }\n",
+			},
+			[],
+		],
+		[
+			"C++, a function of the name in another file stays ambiguous",
+			{
+				"a.cpp": "class Box { public: Box() {} };\n",
+				"c.cpp": "void Box() {}\n",
+				"b.cpp": "void f() { Box(); }\n",
+			},
+			[],
+		],
+	])("%s", async (_name, files, importers) => {
+		const exporter = Object.keys(files)[0] ?? "";
+		expect(await neighbours({ files, exporter, importers })).toEqual(importers);
 	});
 });
 
@@ -518,4 +762,369 @@ describe("computeCascadeForFile asks the importers (#6706)", () => {
 			env.cleanup();
 		}
 	});
+});
+
+// #3811: a re-export gave no edge, so an edit behind an index.ts checked
+// nothing and read clean.
+describe("an edit checks the importers behind a re-export (#3811)", () => {
+	const USE = 'import { foo } from "./index";\nfoo(1);\n';
+	const behind = async (files: Record<string, string>, exporter = "a.ts") =>
+		neighbours({
+			files: { [exporter]: TS_EXPORTER, ...files },
+			exporter,
+			importers: [],
+		});
+
+	it.each([
+		["export *", 'export * from "./a";\n', USE],
+		["export { } from", 'export { foo } from "./a";\n', USE],
+		[
+			"export type { } from",
+			'export type { Foo } from "./a";\n',
+			'import type { Foo } from "./index";\nexport type X = Foo;\n',
+		],
+		[
+			"import then export",
+			'import { foo } from "./a";\nexport { foo };\n',
+			USE,
+		],
+		[
+			"export default of an import",
+			'import { foo } from "./a";\nexport default foo;\n',
+			'import run from "./index";\nrun(1);\n',
+		],
+		[
+			"export * as",
+			'export * as ns from "./a";\n',
+			'import { ns } from "./index";\nns.foo(1);\n',
+		],
+		[
+			"an alias",
+			'export { foo as baz } from "./a";\n',
+			'import { baz as b } from "./index";\nb(1);\n',
+		],
+		[
+			"a namespace import",
+			'export { foo } from "./a";\n',
+			'import * as all from "./index";\nall.foo(1);\n',
+		],
+		[
+			"a default import behind export *",
+			'export * from "./a";\n',
+			'import d from "./index";\nd();\n',
+		],
+	])("%s", async (_label, index, main) => {
+		expect(await behind({ "index.ts": index, "main.ts": main })).toEqual([
+			"index.ts",
+			"main.ts",
+		]);
+	});
+
+	it("does the same in JavaScript", async () => {
+		expect(
+			await behind(
+				{ "index.js": 'export * from "./a";\n', "main.js": USE },
+				"a.js",
+			),
+		).toEqual(["index.js", "main.js"]);
+	});
+
+	it.each([
+		["a name the re-export does not pass", 'export { foo } from "./a";\n'],
+		["a name an alias hides", 'export { bar as baz } from "./a";\n'],
+	])("leaves out %s", async (_label, index) => {
+		expect(
+			await behind({
+				"index.ts": index,
+				"main.ts": 'import { bar } from "./index";\nbar();\n',
+			}),
+		).toEqual(["index.ts"]);
+	});
+
+	it("follows a renamed chain and ends a cycle", async () => {
+		expect(
+			await behind({
+				"index.ts":
+					'export { foo as baz } from "./a";\nexport * from "./top";\n',
+				"top.ts": 'export { baz as qux } from "./index";\n',
+				"main.ts": 'import { qux } from "./top";\nqux(1);\n',
+				"other.ts": 'import { foo } from "./top";\nfoo(1);\n',
+			}),
+		).toEqual(["index.ts", "main.ts", "top.ts"]);
+	});
+
+	// `export *` over a named re-export passes those names only, and a named
+	// re-export over it passes on only what it was offered.
+	it("carries the names through a chain", async () => {
+		expect(
+			await behind({
+				"index.ts": 'export { foo } from "./a";\n',
+				"star.ts": 'export * from "./index";\n',
+				"ns.ts": 'export * as ns from "./index";\n',
+				"not.ts": 'export { bar as qux } from "./index";\n',
+				"main.ts": 'import { ns } from "./ns";\nns.foo(1);\n',
+				"other.ts": 'import { bar } from "./star";\nbar();\n',
+				"third.ts": 'import { qux } from "./not";\nqux();\n',
+			}),
+		).toEqual(["index.ts", "main.ts", "ns.ts", "star.ts"]);
+	});
+
+	it("counts a namespace beside a default import", async () => {
+		expect(
+			await behind({
+				"index.ts": 'export { foo } from "./a";\n',
+				"main.ts": 'import d, * as all from "./index";\nall.foo(1);\n',
+			}),
+		).toEqual(["index.ts", "main.ts"]);
+	});
+
+	// A second, narrower re-export of the same file must not shrink what an
+	// `export *` already passes on.
+	it("keeps every name once a file passes them all", async () => {
+		expect(
+			await behind({
+				"index.ts": 'export * from "./a";\n',
+				"top.ts":
+					'export * from "./index";\nexport { foo as baz } from "./index";\n',
+				"main.ts": 'import { foo } from "./top";\nfoo(1);\n',
+			}),
+		).toEqual(["index.ts", "main.ts", "top.ts"]);
+	});
+
+	it("never lists the edited file as its own importer", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"a.ts": `export * from "./index";\n${TS_EXPORTER}`,
+				"index.ts": 'export * from "./a";\n',
+			});
+			const a = path.join(dir, "a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			expect(
+				names(dir, computeImpactCascade(graph, a).directImporters),
+			).toEqual(["index.ts"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// The cascade cap cuts the end of this list.
+	it("lists direct importers before those behind a re-export", async () => {
+		expect(
+			await neighbours({
+				files: {
+					"a.ts": TS_EXPORTER,
+					"index.ts": 'export * from "./a";\n',
+					"top.ts": 'export * from "./index";\n',
+					"m.ts": USE,
+					"b.ts": 'import { foo } from "./top";\nfoo(1);\n',
+					"z.ts": 'import { foo } from "./a";\nfoo(1);\n',
+				},
+				exporter: "a.ts",
+				importers: [],
+				sorted: false,
+			}),
+		).toEqual(["index.ts", "z.ts", "m.ts", "top.ts", "b.ts"]);
+	});
+
+	// A workspace adds the files of the modules downstream; sorting them in would
+	// let the cap drop a direct importer before a farther one.
+	it("keeps that order when downstream modules add their files", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+				"packages/core/package.json": JSON.stringify({ name: "core" }),
+				"packages/app/package.json": JSON.stringify({
+					name: "app",
+					dependencies: { core: "*" },
+				}),
+				"packages/app/a.ts": "export const app = 1;\n",
+				"packages/core/a.ts": TS_EXPORTER,
+				"packages/core/index.ts": 'export * from "./a";\n',
+				"packages/core/m.ts": USE,
+				"packages/core/z.ts": 'import { foo } from "./a";\nfoo(1);\n',
+			});
+			clearModuleGraphCache();
+			const a = path.join(dir, "packages/core/a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { neighborFiles } = computeImpactCascade(
+				graph,
+				a,
+				buildModuleGraph(dir),
+			);
+			expect(
+				neighborFiles.map((file) =>
+					path.relative(path.join(dir, "packages"), file).replaceAll("\\", "/"),
+				),
+			).toEqual(["core/index.ts", "core/z.ts", "core/m.ts", "app/a.ts"]);
+		} finally {
+			clearModuleGraphCache();
+			env.cleanup();
+		}
+	});
+
+	// index.ts first counts only as passing foo on; b.ts makes it a user, so
+	// its own importers depend on a.ts too.
+	it("walks past a barrel that another path reaches as a user", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"a.ts": TS_EXPORTER,
+				"b.ts": 'import { foo } from "./a";\nexport const b = foo(1);\n',
+				"index.ts":
+					'export { foo } from "./a";\nimport { b } from "./b";\nexport const own = b;\n',
+				"user.ts": 'import { own } from "./index";\nown;\n',
+			});
+			const a = path.join(dir, "a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { hits } = computeTransitiveImpact(graph, a, {
+				maxDepth: 3,
+				relations: ["imports"],
+			});
+			expect(
+				hits.map((hit) => [path.basename(hit.file), hit.depth]).sort(),
+			).toEqual([
+				["b.ts", 1],
+				["index.ts", 1],
+				["user.ts", 3],
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// A barrel is not a dependency of its importers' other names: the second
+	// hop must not select them all.
+	it("keeps the transitive walk to the names the barrel passes on", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"a.ts": TS_EXPORTER,
+				"index.ts": 'export { foo } from "./a";\nexport * from "./c";\n',
+				"c.ts": "export const bar = 1;\n",
+				"main.ts": USE,
+				"deep.ts": 'import "./main";\n',
+				"other.ts": 'import { bar } from "./index";\n',
+				// Uses foo itself, so its own importers still depend on a.ts.
+				"wrap.ts":
+					'import { foo } from "./a";\nexport { foo as raw } from "./a";\nexport const w = () => foo(1);\n',
+				"user.ts": 'import { w } from "./wrap";\nw();\n',
+			});
+			const a = path.join(dir, "a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const hits = computeTransitiveImpact(graph, a, {
+				maxDepth: 2,
+				relations: ["imports"],
+			}).hits;
+			expect(
+				names(
+					dir,
+					hits.map((hit) => hit.file),
+				),
+			).toEqual(["deep.ts", "index.ts", "main.ts", "user.ts", "wrap.ts"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		[
+			"python",
+			{
+				"a.py": "def foo(x):\n    return x\n",
+				"__init__.py": "from .a import foo\n",
+				"main.py": "from . import foo\nfoo(1)\n",
+			},
+			"a.py",
+			["__init__.py", "main.py"],
+		],
+		[
+			"rust",
+			{
+				"src/a.rs": "pub fn foo() -> i32 { 1 }\n",
+				"src/b.rs": "pub use crate::a::foo;\n",
+				"src/c.rs": "use crate::b::foo;\npub fn bar() -> i32 { foo() }\n",
+			},
+			"src/a.rs",
+			["src/c.rs"],
+		],
+	])("leaves %s as it was", async (_kind, files, exporter, expected) => {
+		expect(await neighbours({ files, exporter, importers: [] })).toEqual(
+			expected,
+		);
+	});
+
+	// Recurrence: an edge only a cold build has leaves a session's graph blind.
+	it("gives the incremental build the edges of a cold build", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		const colds: Array<ReturnType<typeof setupTestEnvironment>> = [];
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			const files: Record<string, string> = {
+				"a.ts": TS_EXPORTER,
+				"index.ts": "export const own = 1;\n",
+				"main.ts": USE,
+			};
+			write(dir, files);
+			const facts = new FactStore("t");
+			const edges = async (root: string, changed: string) => {
+				const graph = await buildOrUpdateGraph(
+					root,
+					[path.join(root, changed)],
+					facts,
+				);
+				return graph.edges
+					.filter((edge) => edge.kind === "imports")
+					.map((edge) =>
+						// Node ids hold forward slashes on Windows too.
+						JSON.stringify([edge.from, edge.to, edge.metadata]).replaceAll(
+							root.replaceAll("\\", "/"),
+							"",
+						),
+					)
+					.sort();
+			};
+			await edges(dir, "a.ts");
+			const step = async (changed: string, text: string | null) => {
+				if (text === null) {
+					delete files[changed];
+					fs.rmSync(path.join(dir, changed));
+				} else {
+					files[changed] = text;
+					write(dir, { [changed]: text });
+				}
+				const warm = await edges(dir, changed);
+				const mode = getLastGraphBuildInfo().mode;
+				const cold = setupTestEnvironment("cascade-reexport-");
+				colds.push(cold);
+				const root = fs.realpathSync(cold.tmpDir);
+				write(root, files);
+				const built = await edges(root, "main.ts");
+				return { warm, built, mode };
+			};
+			const modes: string[] = [];
+			for (const [changed, text] of [
+				["index.ts", 'export * from "./a";\n'],
+				["index.ts", 'export { foo } from "./a";\n'],
+				["index.ts", "export const own = 2;\n"],
+				["index.ts", 'export * from "./a";\n'],
+				["a.ts", null],
+				["a.ts", TS_EXPORTER],
+			] as const) {
+				const { warm, built, mode } = await step(changed, text);
+				modes.push(mode);
+				expect(warm).toEqual(built);
+			}
+			// The delete rebuilds; every edit of a re-exporter is incremental.
+			expect(modes.slice(0, 4)).toEqual(Array(4).fill("incremental"));
+		} finally {
+			env.cleanup();
+			for (const cold of colds) cold.cleanup();
+		}
+	}, 30_000);
 });

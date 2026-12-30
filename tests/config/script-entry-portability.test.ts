@@ -276,6 +276,11 @@ export const ADMITTED_SITES: Array<{
 		site: "const holder = globalThis as { [REGISTRY_KEY]?: TmpRootRegistry };",
 		reason: SYMBOL_KEY_ALIAS,
 	},
+	{
+		file: "tests/support/vitest-setup.ts",
+		site: "const drainHost = globalThis as Record<symbol, unknown>;",
+		reason: SYMBOL_KEY_ALIAS,
+	},
 ];
 
 /** The source line a hit reports, as `line N: <root>: <trimmed line>`. */

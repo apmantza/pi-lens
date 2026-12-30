@@ -8,6 +8,7 @@ import {
 	registerWorkspaceTopologyReset,
 } from "../workspace-topology.js";
 import {
+	currentResolverPass,
 	observeResolverProjectFile,
 	readResolverJson,
 	resolverProjectFileSignature,
@@ -135,6 +136,7 @@ function governingTsconfigDir(
 	cwd: string,
 	homeDir?: string,
 ): string | undefined {
+	if (!currentResolverPass()) return findGoverningTsconfigDir(cwd, homeDir);
 	return findGoverningTsconfigDir(cwd, homeDir, (dir) => {
 		observeResolverProjectFile(path.join(dir, "tsconfig.json"));
 	});

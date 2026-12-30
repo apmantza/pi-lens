@@ -247,6 +247,10 @@ const PULL_PUSH_VERSION = Number.parseInt(
 	10,
 );
 const PULL_RESPONSE = process.env.FAKE_LSP_RESPOND_PULL_WITH;
+// #6162: `FAKE_LSP_HONOUR_PULL_CANCEL=1` answers a `$/cancelRequest` for an
+// open document pull with RequestCancelled, as a server that reads it does.
+const HONOUR_PULL_CANCEL = process.env.FAKE_LSP_HONOUR_PULL_CANCEL === "1";
+const openPulls = new Set();
 const PULL_COMPLETION_SIGNAL = process.env.FAKE_LSP_PULL_COMPLETION === "1";
 const PULL_DIAGNOSTIC_MESSAGE =
 	process.env.FAKE_LSP_DIAGNOSTIC_MESSAGE ??
@@ -267,6 +271,7 @@ const DELAY_AFTER_FIRST_PULL_MS = Number.parseInt(
 // a -32603 error (not a refusal) and every later one normally: a server that
 // fails one pull and then answers.
 let errorFirstPullSpent = false;
+let delayedOnePull = false;
 // `FAKE_LSP_DELAY_FIRST_PULL=1` counts the first pull as already served, so
 // `FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS` delays it too (#4322: a server that is
 // slow from its very first answer, with no earlier case priming it).
@@ -1168,7 +1173,8 @@ function publishSequenceFor(uri) {
 // #6050: replay a recorded publish trace. `FAKE_LSP_REPLAY_TRACE` names a JSON
 // file holding a list of steps; each didOpen or didChange plays the next one for
 // its document and version. A step is a list of `{ atMs, publish: <count> }` and
-// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
+// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`)
+// or `{ atMs, processing: [[startLine, endLine]] }` (Lean's `$/lean/fileProgress`);
 // `version` overrides the event's version and `uri` its document.
 const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
@@ -1183,6 +1189,23 @@ function replayTraceFor(uri, version) {
 					jsonrpc: "2.0",
 					method: "fsharp/documentAnalyzed",
 					params: { textDocument: target },
+				});
+				return;
+			}
+			if (event.processing) {
+				send({
+					jsonrpc: "2.0",
+					method: "$/lean/fileProgress",
+					params: {
+						textDocument: target,
+						processing: event.processing.map(([start, end]) => ({
+							range: {
+								start: { line: start, character: 0 },
+								end: { line: end, character: 0 },
+							},
+							kind: 1,
+						})),
+					},
 				});
 				return;
 			}
@@ -1786,6 +1809,15 @@ function handle(raw) {
 		}
 	}
 
+	if (data.method === "$/cancelRequest" && openPulls.delete(data.params?.id)) {
+		send({
+			jsonrpc: "2.0",
+			id: data.params.id,
+			error: { code: -32800, message: "cancelled" },
+		});
+		return;
+	}
+
 	if (
 		process.env.FAKE_LSP_HANG_PROJECT_INFO === "cancel" &&
 		data.method === "$/cancelRequest" &&
@@ -2222,6 +2254,25 @@ function handle(raw) {
 		}
 		return;
 	}
+	// #6706: a document holding UNREGISTER-WATCH withdraws the registration.
+	if (
+		data.method === "textDocument/didOpen" &&
+		data.params?.textDocument?.text?.includes("UNREGISTER-WATCH")
+	) {
+		send({
+			jsonrpc: "2.0",
+			id: "fake-unregister-watch",
+			method: "client/unregisterCapability",
+			params: {
+				unregisterations: [
+					{
+						id: "fake-watch-registration",
+						method: "workspace/didChangeWatchedFiles",
+					},
+				],
+			},
+		});
+	}
 	if (data.method === "textDocument/didOpen") {
 		const opened = data.params.textDocument;
 		if (REFRESH_GATE !== undefined && !startGated && !openedUnderGate.has(opened.uri)) {
@@ -2574,6 +2625,7 @@ function handle(raw) {
 		return;
 	}
 	if (data.method === "workspace/didChangeConfiguration") return;
+
 	if (data.method === "workspace/didChangeWatchedFiles") {
 		for (const change of data.params?.changes ?? []) {
 			if (REFRESH_GATE !== undefined && change.type === 1) {
@@ -2786,6 +2838,15 @@ function handle(raw) {
 			});
 			return;
 		}
+		// #6162: every document pull after the first is answered with an error.
+		if (process.env.FAKE_LSP_ERROR_PULLS_AFTER_FIRST === "1" && delayedOnePull) {
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: { code: -32603, message: "fake pull failed" },
+			});
+			return;
+		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
 		if (answerScriptedPull(data.id, uri)) return;
@@ -2813,8 +2874,11 @@ function handle(raw) {
 		if (process.env.FAKE_LSP_LOADING_REPEAT_STATUS === "1" && !isLoading()) {
 			announceStatus(true);
 		}
+		if (HONOUR_PULL_CANCEL) openPulls.add(data.id);
 		const sendPullResponse = () => {
 			if (PULL_RESPONSE === "timeout") return;
+			// #6162: a cancelled pull was already answered RequestCancelled.
+			if (HONOUR_PULL_CANCEL && !openPulls.delete(data.id)) return;
 			if (PULL_RESPONSE === "-32601") {
 				send({
 					jsonrpc: "2.0",
@@ -2875,6 +2939,41 @@ function handle(raw) {
 			loadAfterPull(uri);
 		};
 		pullCount += 1;
+		// #6162: the document pulls numbered FROM to TO are never answered.
+		if (
+			pullCount >= Number(process.env.FAKE_LSP_SILENT_PULL_FROM ?? Infinity) &&
+			pullCount <= Number(process.env.FAKE_LSP_SILENT_PULL_TO ?? Infinity)
+		) {
+			// `FAKE_LSP_SILENT_PULL_ERROR=1`: such a pull is closed with an error
+			// instead, so no request stays open.
+			if (process.env.FAKE_LSP_SILENT_PULL_ERROR === "1") {
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					error: { code: -32603, message: "fake pull failed" },
+				});
+			}
+			return;
+		}
+		// #6162: a server that is late once: only one document pull waits, the
+		// first, or the one numbered by `FAKE_LSP_DELAY_ONLY_PULL_NUMBER`.
+		const firstPullDelayMs = Number(process.env.FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS ?? 0);
+		const delayedPull = Number(process.env.FAKE_LSP_DELAY_ONLY_PULL_NUMBER ?? 1);
+		if (firstPullDelayMs > 0 && pullCount === delayedPull) {
+			delayedOnePull = true;
+			setTimeout(sendPullResponse, firstPullDelayMs).unref?.();
+			return;
+		}
+		// #6162: one pull is held until the test creates the file.
+		if (pullCount === Number(process.env.FAKE_LSP_HOLD_PULL_NUMBER ?? 0)) {
+			const held = setInterval(() => {
+				if (!fs.existsSync(process.env.FAKE_LSP_HOLD_PULL_UNTIL_FILE)) return;
+				clearInterval(held);
+				sendPullResponse();
+			}, 20);
+			held.unref?.();
+			return;
+		}
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {
 			setTimeout(sendPullResponse, DELAY_AFTER_FIRST_PULL_MS).unref?.();
 			return;

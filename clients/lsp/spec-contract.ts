@@ -724,10 +724,10 @@ export const SPEC_RULES = [
 		since: "3.0",
 		quote:
 			"A processed notification message must not send a response back. They work like events.",
-		handles: ["fsharp/documentAnalyzed"],
+		handles: ["fsharp/documentAnalyzed", "$/lean/fileProgress"],
 		kind: "policy",
 		expected:
-			"fsautocomplete's notice that it checked a version; an empty publish for that version before it is not an answer",
+			"fsautocomplete's notice that it checked a version, and Lean's fileProgress with nothing processing; an empty publish for that version before it is not an answer",
 		defaultHandler: "HOLD_EMPTY_UNTIL_ANALYZED",
 		probe: "document-analyzed",
 	},
