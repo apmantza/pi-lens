@@ -23,7 +23,7 @@ import {
 	REPORT_LINE,
 } from "./utils/tool-failure.js";
 import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { semanticFor, skipped } from "../types.js";
 
 /**
  * `null` is "this output is no yamllint report" (#5258, #6205): no line of it
@@ -175,10 +175,14 @@ const yamllintRunner: RunnerDefinition = {
 		// nothing about this file.
 		if (
 			diagnostics.length === 0 &&
+			classifyRunOutcome({ result }).status === 0 &&
 			ctx.facts.hasSessionFact(noListingFact(cmd)) &&
-			yamllintConfigIgnoresFiles(path.dirname(path.resolve(cwd, ctx.filePath)))
+			yamllintConfigIgnoresFiles(
+				path.dirname(path.resolve(cwd, ctx.filePath)),
+				cwd,
+			)
 		)
-			analysed = false;
+			return skipped("read-unconfirmed");
 		return finishParsedRun({
 			tool: "yamllint",
 			ctx,

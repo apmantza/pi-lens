@@ -9,6 +9,7 @@ import {
 	entriesOnly,
 	finishParsedRun,
 	parseToolRun,
+	skipUnlessToolRan,
 } from "./utils/tool-failure.js";
 import type {
 	Diagnostic,
@@ -18,7 +19,7 @@ import type {
 } from "../types.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { PRIORITY } from "../priorities.js";
-import { semanticFor } from "../types.js";
+import { semanticFor, skipped } from "../types.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
@@ -248,7 +249,14 @@ const dartAnalyzeRunner: RunnerDefinition = {
 			const answer = await safeSpawnAsync(question.command, question.args, {
 				cwd,
 				timeout: 30000,
+				// A slow second question pauses nothing; this run stays unchecked.
+				cooldown: false,
 			});
+			if (
+				skipUnlessToolRan("dart-analyze", { result: answer }) ||
+				classifyRunOutcome({ result: answer }).kind !== "ran"
+			)
+				return skipped("read-unconfirmed");
 			for (const line of `${answer.stdout}\n${answer.stderr}`.split("\n")) {
 				const [, , code, file, , , , ...message] = line.split("|");
 				if (code === "PARSE_ERROR" && file && pathsEqual(file, options))

@@ -1096,7 +1096,11 @@ export function findNearestConfigFile(
 }
 
 /** Whether the config at `file`, or a local file it `extends`, ignores files. */
-function configIgnoresFiles(file: string, seen = new Set<string>()): boolean {
+function configIgnoresFiles(
+	file: string,
+	cwd: string,
+	seen = new Set<string>(),
+): boolean {
 	if (seen.has(file)) return false;
 	seen.add(file);
 	let config: unknown;
@@ -1111,18 +1115,22 @@ function configIgnoresFiles(file: string, seen = new Set<string>()): boolean {
 	const base = "extends" in config ? config.extends : undefined;
 	return (
 		typeof base === "string" &&
-		configIgnoresFiles(path.resolve(path.dirname(file), base), seen)
+		configIgnoresFiles(path.resolve(cwd, base), cwd, seen)
 	);
 }
 
 /** Whether the yamllint config file `startDir` is under has an ignore key
  *  (#6735 item 11: a yamllint with no `--list-files` cannot say what it read). */
-export function yamllintConfigIgnoresFiles(startDir: string): boolean {
+export function yamllintConfigIgnoresFiles(
+	startDir: string,
+	/** yamllint resolves a relative `extends` against its own cwd. */
+	cwd: string,
+): boolean {
 	for (const dir of toolConfigDirs(startDir)) {
 		const file = (TOOL_CONFIG_SPECS.yamllint.files ?? [])
 			.map((name) => path.join(dir, name))
 			.find((candidate) => fs.existsSync(candidate));
-		if (file) return configIgnoresFiles(file);
+		if (file) return configIgnoresFiles(file, cwd);
 	}
 	return false;
 }

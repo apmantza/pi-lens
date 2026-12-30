@@ -33,7 +33,29 @@ import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
 import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
 import { formatFile, taploFormatter } from "../../../clients/formatters.js";
 import { resetSpawnTimeoutCooldowns } from "../../../clients/spawn-timeout-cooldown.js";
+import { yamllintConfigIgnoresFiles } from "../../../clients/tool-config-presence.js";
 import { setupTestEnvironment } from "../test-utils.js";
+
+// The real spawn and cooldown, with a short budget for the second question only.
+vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => {
+	const real =
+		await importOriginal<typeof import("../../../clients/safe-spawn.js")>();
+	const second = /analysis_options\.yaml$|^--log-level=debug$|^eval$/;
+	return {
+		...real,
+		safeSpawnAsync: (
+			...[command, args, options]: Parameters<typeof real.safeSpawnAsync>
+		) =>
+			real.safeSpawnAsync(
+				command,
+				args,
+				process.env.PI_LENS_TEST_SHORT_SECOND &&
+					args.some((arg) => second.test(arg))
+					? { ...options, timeout: 500 }
+					: options,
+			),
+	};
+});
 
 // lane: dev-box-only on win32 (the stubs are POSIX shebang scripts).
 describe.skipIf(process.platform === "win32")(
@@ -159,19 +181,23 @@ describe.skipIf(process.platform === "win32")(
 			expect(await run()).toContain(`taplo rejected ${config}`);
 		});
 
-		it("htmlhint: honours .htmlhintrc and says when it cannot read it", async () => {
-			const config = write(".htmlhintrc", "{\n");
-			stub("htmlhint", [
-				"  *--rules*) : ;;",
-				`  *) ${say(`\n   Config could not be parsed: ${config}\n\n`)} ;;`,
-			]);
-			const { row, result } = await dispatch(
-				write("a.html", "<p></p>\n"),
-				htmlhintRunner,
-			);
-			expect(row?.skipReason).toBe("config-rejected");
-			expect(result.output).toContain(`htmlhint rejected ${config}`);
-		});
+		it.each(["a.html", "[id].html"])(
+			"htmlhint: %s is linted with its .htmlhintrc",
+			async (name) => {
+				const config = write(".htmlhintrc", "{\n");
+				// Only a run told which config to read sees it: stdin searches from cwd.
+				stub("htmlhint", [
+					`  *--config\\ ${config}*) ${say(`\n   Config could not be parsed: ${config}\n\n`)} ;;`,
+					"  *) : ;;",
+				]);
+				const { row, result } = await dispatch(
+					write(name, "<p></p>\n"),
+					htmlhintRunner,
+				);
+				expect(row?.skipReason).toBe("config-rejected");
+				expect(result.output).toContain(`htmlhint rejected ${config}`);
+			},
+		);
 
 		it.each([
 			[
@@ -187,6 +213,19 @@ describe.skipIf(process.platform === "win32")(
 			stub("cue", [`  *) ${say(stderr, 1, 2)} ;;`]);
 			const { row } = await dispatch(write("a.cue", "package a\n"), cueRunner);
 			expect(row?.skipReason).toBe("config-rejected");
+		});
+
+		it("cue: a syntax error in the edited module.cue stays a blocking finding", async () => {
+			stub("cue", [
+				`  *) ${say("invalid module file syntax: expected ']', found 'EOF':\n    ./module.cue:2:23\n", 1, 2)} ;;`,
+			]);
+			const { row, result } = await dispatch(
+				write("cue.mod/module.cue", "module: [\n"),
+				cueRunner,
+			);
+			expect(row?.skipReason).toBeUndefined();
+			expect(row?.diagnosticCount).toBe(1);
+			expect(result.hasBlockers).toBe(true);
 		});
 
 		it("cue: an error that names only a sibling stays clean", async () => {
@@ -329,6 +368,45 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.output).toContain("TokenMissingError");
 		});
 
+		// Recurrence (#6735 round 2): a slow second question paused the linter.
+		it.each([
+			[
+				"dart",
+				dartRunner,
+				"analysis_options.yaml",
+				"a.dart",
+				["  *analysis_options.yaml) exec sleep 20 ;;", "  *) : ;;"],
+			],
+			[
+				"ktlint",
+				ktlintRunner,
+				".editorconfig",
+				"A.kt",
+				["  *log-level=debug*) exec sleep 20 ;;", "  *) echo '[]' ;;"],
+			],
+			[
+				"mix",
+				elixirRunner,
+				"mix.exs",
+				"lib/a.ex",
+				["  eval*) exec sleep 20 ;;", "  *) : ;;"],
+			],
+		])(
+			"%s: a second question that times out is unchecked and pauses nothing",
+			async (tool, runner, config, name, arms) => {
+				vi.stubEnv("PI_LENS_TEST_SHORT_SECOND", "1");
+				write(config, "ktlint\n");
+				stub(tool, arms);
+				const file = write(name, "x\n");
+				for (let turn = 0; turn < 2; turn += 1) {
+					const { row } = await dispatch(file, runner);
+					expect(row?.skipReason).toBe("read-unconfirmed");
+					expect(row?.spawnTimedOut).toBeUndefined();
+				}
+			},
+			20_000,
+		);
+
 		it("psscriptanalyzer: a refused settings file is not clean", async () => {
 			stub("pwsh", [
 				`  *-File*) ${say('{"SettingsError":"Settings file is invalid because it does not contain a hashtable."}\n')} ;;`,
@@ -343,11 +421,11 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it.each([
-			["an ignore key", "ignore: |\n  a.yaml\n", "no-files-matched"],
+			["an ignore key", "ignore: |\n  a.yaml\n", "read-unconfirmed"],
 			[
 				"an ignore key in a local extends",
 				"extends: ./base.yml\n",
-				"no-files-matched",
+				"read-unconfirmed",
 			],
 			["no ignore key", "extends: default\n", undefined],
 		])("yamllint without a listing, %s", async (_, config, reason) => {
@@ -378,6 +456,42 @@ describe.skipIf(process.platform === "win32")(
 			);
 			expect(row?.skipReason).toBe("config-rejected");
 			expect(result.output).toContain(`rust-clippy rejected ${config}`);
+		});
+
+		it("clippy: a cut-short run did not run, whatever it said about clippy.toml", async () => {
+			cargoProject();
+			const config = write("clippy.toml", "msrv = x\n");
+			stub("cargo", [
+				"  clippy\\ --version) : ;;",
+				`  *) ${say(`{"reason":"compiler-message","message":{"message":"bad","level":"error","spans":[{"file_name":"${config}","line_start":1,"column_start":8}]}}\n`).replace("; exit 0", "")}; kill -KILL $$ ;;`,
+			]);
+			const { row } = await dispatch(
+				write("src/lib.rs", "fn a() {}\n"),
+				clippyRunner,
+			);
+			expect(row?.status).toBe("skipped");
+			expect(row?.skipReason).not.toBe("config-rejected");
+		});
+
+		it("yamllint: a relative extends resolves against the runner's folder", () => {
+			const config = write("sub/.yamllint", "extends: ./base.yml\n");
+			write("base.yml", "ignore: |\n  a.yaml\n");
+			const dir = path.dirname(config);
+			expect(yamllintConfigIgnoresFiles(dir, env.tmpDir)).toBe(true);
+			expect(yamllintConfigIgnoresFiles(dir, dir)).toBe(false);
+		});
+
+		it("taplo fmt that rewrote the file is not asked again", async () => {
+			const runs = path.join(env.tmpDir, "fmt-runs");
+			write("taplo.toml", "");
+			const file = write("a.toml", "a=1\n");
+			stub("taplo", [`  *) echo x >> '${runs}'; echo 'a = 1' > '${file}' ;;`]);
+			const result = await formatFile(file, {
+				...taploFormatter,
+				resolveCommand: async () => [path.join(stubDir, "taplo"), "fmt"],
+			});
+			expect(result.outcome).toBe("formatted");
+			expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
 		});
 
 		it("clippy: a run that built nothing is not clean", async () => {

@@ -22,7 +22,7 @@ import {
 	parseToolRun,
 	skipUnlessToolRan,
 } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { semanticFor, skipped } from "../types.js";
 
 // Per-cwd cached `--version` probes (#120). Before this, each dispatch
 // invocation fired a fresh `safeSpawnAsync` per command — once per Elixir
@@ -277,10 +277,13 @@ const elixirCheckRunner: RunnerDefinition = {
 					"eval",
 					'IO.puts(Enum.join(Mix.Project.config()[:elixirc_paths], "\\n"))',
 				],
-				{ cwd, timeout: 30000 },
+				{ cwd, timeout: 30000, cooldown: false },
 			);
-			const unread = skipUnlessToolRan("elixir-check", { result: asked });
-			if (unread) return unread;
+			if (
+				skipUnlessToolRan("elixir-check", { result: asked }) ||
+				classifyRunOutcome({ result: asked }).status !== 0
+			)
+				return skipped("read-unconfirmed");
 			const paths = asked.stdout.split("\n").filter((line) => line.trim());
 			analysed = mixCompiles(cwd, absPath, paths);
 		}

@@ -500,7 +500,7 @@ const cueVetRunner: RunnerDefinition = {
 		// #6735: a module file cue cannot load leaves every file of the module
 		// unchecked, though no error names the touched one.
 		const refused = moduleRejection(errors, fileDir);
-		if (refused)
+		if (refused && !hasEntries(filtered ?? []))
 			return finishParsedRun({
 				tool: "cue-vet",
 				ctx,

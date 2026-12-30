@@ -28,6 +28,7 @@ import {
 	resetObservedRunnerLatency,
 } from "../../clients/dispatch/collect-later-tier.js";
 import {
+	clearCoverageNoticeState,
 	createDispatchContext,
 	dispatchForFile,
 	RunnerRegistry,
@@ -144,6 +145,7 @@ afterEach(() => {
 });
 
 beforeEach(() => resetLateDelta());
+beforeEach(() => clearCoverageNoticeState());
 
 describe("a deferred runner that settles skipped names its cause at turn end (#6105 F3)", () => {
 	it("the premise: a collect-later runner defers off the edit result, then settles skipped", async () => {
@@ -203,6 +205,61 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 		expect(text).toContain(
 			"the file is outside this session's project and no language server was asked",
 		);
+	});
+
+	// Recurrence (#6735 round 2): a deferred run on default settings delivered
+	// its findings without naming the config its tool refused.
+	it("names a refused config for a deferred runner, once", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		const turn = async (writeIndex: number) => {
+			observeRunnerLatency({
+				projectRoot: cwd,
+				runnerId: "lsp",
+				durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
+			});
+			const registry = new RunnerRegistry();
+			registry.register(
+				asRunner({
+					id: "lsp",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async (): Promise<RunnerResult> => ({
+						status: "succeeded",
+						diagnostics: [],
+						semantic: "none",
+						rejectedConfig: { file: "/p/.cfg", detail: "boom", key: "k" },
+					}),
+				}),
+			);
+			const ctx = createDispatchContext(
+				filePath,
+				cwd,
+				{ getFlag: () => false },
+				new FactStore(),
+			);
+			Object.defineProperty(ctx, "writeIndex", { value: writeIndex });
+			await dispatchForFile(
+				ctx,
+				[{ mode: "all", runnerIds: ["lsp"] }],
+				registry,
+			);
+			await settle();
+			cacheManager.addModifiedRange(
+				filePath,
+				{ start: 1, end: 1 },
+				false,
+				cwd,
+				SESSION_ID,
+			);
+			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+			return turnEndText(cacheManager, cwd, runtime);
+		};
+
+		expect(await turn(1)).toContain(
+			'lsp rejected /p/.cfg: "boom". It ran on its default settings.',
+		);
+		expect(await turn(2)).not.toContain("lsp rejected");
 	});
 
 	it("names the server-never-started cause the review's example carries", async () => {

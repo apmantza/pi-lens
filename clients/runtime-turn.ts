@@ -2241,6 +2241,25 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// @delivery-surface: runtime-turn:late-runner-findings
 			advisoryParts.push(skipNote);
 		}
+		// #6735: a deferred run tells a refused config as an inline one does.
+		const refused = result.rejectedNotice;
+		if (refused && !refused.said() && !skipNoticedThisTurn.has(refused.key)) {
+			skipNoticedThisTurn.add(refused.key);
+			const refusedPart = refused.line;
+			deliveryHolds.push({
+				...cutNoteHold(
+					pending,
+					{ ...result, diagnostics: [] },
+					"config",
+					"skipped",
+					refusedPart,
+				),
+				onDelivered: refused.markSaid,
+			});
+			markFilelessPart(refusedPart);
+			// @delivery-surface: runtime-turn:late-runner-findings
+			advisoryParts.push(refusedPart);
+		}
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;
 		let splitRows: SplitRows | undefined;

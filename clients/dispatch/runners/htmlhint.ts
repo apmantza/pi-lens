@@ -127,7 +127,13 @@ const htmlhintRunner: RunnerDefinition = {
 		);
 		const result = await safeSpawnAsync(
 			cmd,
-			[...(ownConfig ? [] : ["--rules", rulesArg]), "--format", "unix", target],
+			[
+				// Named, because a stdin run would search from the cwd instead.
+				...(ownConfig ? ["--config", ownConfig] : ["--rules", rulesArg]),
+				"--format",
+				"unix",
+				target,
+			],
 			{
 				cwd,
 				...(viaStdin && { input: await fs.readFile(absPath, "utf8") }),

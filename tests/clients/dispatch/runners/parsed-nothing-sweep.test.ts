@@ -192,6 +192,16 @@ describe("parsed-nothing sweep (#1948)", () => {
 		expect(legacy.length).toBeGreaterThanOrEqual(Object.keys(EXEMPT).length);
 	});
 
+	// Recurrence (#6735): an exemption for a second spawn must not let the
+	// runner drop the #1948 gate on its first one.
+	it.each(["dart-analyze.ts", "elixir-check.ts", "ktlint.ts", "taplo.ts"])(
+		"%s is exempt for its second spawn and still calls parseToolRun",
+		(name) => {
+			// ktlint passes a type argument.
+			expect(read(name)).toMatch(/^[^/*\n]*\bparseToolRun(<[^>\n]*>)?\(/m);
+		},
+	);
+
 	it("every runner on the old gate declares why the parsed-nothing gate is wrong for it", () => {
 		const undeclared = legacy.filter((name) => !(name in EXEMPT));
 		expect(

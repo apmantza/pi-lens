@@ -958,6 +958,8 @@ export interface RunnerResult {
 	withheldNotice?: string;
 	/** #6735: the tool rejected its config; set by `finishParsedRun` only. */
 	rejectedConfig?: RejectedConfig;
+	/** The notice for it, set on a deferred answer for turn end to say. */
+	rejectedNotice?: RejectedConfigNotice;
 	/** #6733: the run's own spawn timed out and left no usable result. */
 	spawnTimedOut?: true;
 	/**
@@ -972,6 +974,13 @@ export interface RunnerResult {
 }
 
 /** A config the tool itself refused (#6735): the facts the notice is built from. */
+export interface RejectedConfigNotice {
+	key: string;
+	line: string;
+	said(): boolean;
+	markSaid(): void;
+}
+
 export interface RejectedConfig {
 	/** The config file, only when the tool named it or pi-lens passed it. */
 	file?: string;

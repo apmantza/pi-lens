@@ -248,17 +248,19 @@ const rustClippyRunner: RunnerDefinition = {
 							d.severity === "error" &&
 							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
 					);
-		if (refused)
+		const rejectedConfig = refused && {
+			file: resolve(cargoDir, refused.filePath),
+			detail: refused.message,
+		};
+		// A cut-short run is `did-not-run` below, whatever it said first.
+		if (rejectedConfig && outcome.kind === "ran")
 			return finishParsedRun({
 				tool: "rust-clippy",
 				ctx,
 				result,
 				diagnostics,
 				report,
-				rejectedConfig: {
-					file: resolve(cargoDir, refused.filePath),
-					detail: refused.message,
-				},
+				rejectedConfig,
 			});
 
 		// The shared outcome owner classifies every run: a timeout, signal or

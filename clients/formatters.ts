@@ -2687,7 +2687,9 @@ export async function formatFile(
 			if (
 				formatter.readNoFile &&
 				classifyRunOutcome({ result: spawned }).status === 0 &&
-				formatter.readNoFile(spawned.stderr) === undefined
+				formatter.readNoFile(spawned.stderr) === undefined &&
+				// Rewritten bytes prove the read; a second run would only risk them.
+				(await fs.readFile(absolutePath, "utf-8")) === before
 			)
 				spawned = await spawn();
 			return { before, spawned };

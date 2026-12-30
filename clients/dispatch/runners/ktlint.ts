@@ -249,10 +249,13 @@ const ktlintRunner: RunnerDefinition = {
 			const debug = await safeSpawnAsync(
 				invocation.command,
 				[...invocation.args, "--log-level=debug"],
-				{ cwd, timeout: 30000 },
+				{ cwd, timeout: 30000, cooldown: false },
 			);
-			const unread = skipUnlessToolRan("ktlint", { result: debug });
-			if (unread) return unread;
+			if (
+				skipUnlessToolRan("ktlint", { result: debug }) ||
+				classifyRunOutcome({ result: debug }).status !== 0
+			)
+				return skipped("read-unconfirmed");
 			analysed = !debug.stdout.includes(KTLINT_NO_RULES);
 		}
 		return finishParsedRun({
