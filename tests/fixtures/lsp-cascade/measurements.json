@@ -131,17 +131,22 @@
 				"arch": "x64",
 				"node": "v22.24.0",
 				"date": "2026-12-30",
-				"command": "node scripts/local-nightly.mjs csharp svelte vue --layers=lsp-cascade --repeat=2"
+				"command": "node scripts/local-nightly.mjs svelte vue python go rust --layers=lsp-cascade,lsp --repeat=2"
 			},
-			"state": "known-defect",
-			"detail": "known defect (#6706: the review graph reads no .svelte script (isSfcFile, clients/sfc-script.ts): the server is not told a .ts file changed and would answer a broken importer as clean): cascade skipped: no_neighbors after 3 attempt(s), 5243 ms",
-			"warmMs": 1923,
-			"firstCascadeMs": 26,
-			"timeToConclusiveMs": null,
-			"attempts": 3,
+			"state": "pass",
+			"warmMs": 2420,
+			"firstCascadeMs": 1371,
+			"timeToConclusiveMs": 2635,
+			"attempts": 1,
 			"neighbours": {
-				"src/B.svelte": "unconfirmed",
-				"src/C.svelte": "unconfirmed"
+				"src/B.svelte": "findings",
+				"src/C.svelte": "findings"
+			},
+			"large": {
+				"state": "concluded",
+				"slowestCascadeMs": 890,
+				"waitsWithoutRequest": null,
+				"requestsCutShort": null
 			}
 		},
 		{
