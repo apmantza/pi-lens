@@ -10,10 +10,12 @@
 
 import type { CacheManager, TurnStateOwner } from "../cache-manager.js";
 import { settleCascadeWrites } from "../cascade-format.js";
+import { incrementDegradationCount } from "../degradation-ledger.js";
 import { retireSettledGitGuardRecord } from "../git-guard.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
-import type { SessionScope } from "../session-scope.js";
+import type { LineageHandle, SessionScope } from "../session-scope.js";
 import { updateDeliverySlot } from "../turn-end-deliveries.js";
+import { type DeliveryHold, putBackDeliveryHolds } from "./delivery-holds.js";
 
 /** The turn's edited files, and the turn-state partition that lists them. */
 export interface TurnWorklist {
@@ -31,7 +33,7 @@ export type TurnExit =
 	/** The cycle cap: the worklist is dropped without being read. */
 	| { kind: "max-cycles"; worklist: TurnWorklist }
 	/** The agent was told all of this message already. */
-	| { kind: "duplicate"; worklist: TurnWorklist; repeatsLast: boolean }
+	| { kind: "duplicate"; worklist: TurnWorklist }
 	| {
 			kind: "end";
 			worklist: TurnWorklist;
@@ -44,6 +46,17 @@ export type TurnExit =
 			deliveryAddress: string;
 	  };
 
+/**
+ * What the composer took out of the stores and has not settled yet. It sets
+ * `unsettled` before its first take and clears it when the message settles its
+ * holds, so a later throw cannot put a told finding back.
+ */
+export interface TakenByTurn {
+	unsettled?:
+		| { holds: readonly DeliveryHold[]; fence: LineageHandle }
+		| undefined;
+}
+
 /** What `settleTurn` needs of the turn end's dependencies. */
 interface SettledTurn {
 	runtime: RuntimeCoordinator;
@@ -55,24 +68,49 @@ interface SettledTurn {
 	resetFormatService: () => void;
 }
 
-/** Run one turn end and clean up after the exit it took. */
+/**
+ * Run one turn end and clean up after the way it left, a throw included. A
+ * throw keeps the worklist and the warnings: the turn told nothing, so the next
+ * turn end reads its files again.
+ */
 export async function settleTurn<Turn extends SettledTurn>(
 	turn: Turn,
-	compose: (turn: Turn) => Promise<TurnExit>,
+	compose: (turn: Turn, taken: TakenByTurn) => Promise<TurnExit>,
 ): Promise<void> {
 	const { runtime, sessionScope } = turn;
 	const turnIndex = runtime.turnIndex;
-	const exit = await compose(turn);
-	settleExit(turn, turnIndex, exit);
-	if (exit.kind !== "read-only") {
+	const taken: TakenByTurn = {};
+	try {
+		settleExit(turn, turnIndex, await compose(turn, taken));
+	} catch (cause) {
+		putBackTaken(turn, taken);
+		throw cause;
+	} finally {
 		// #6226: this turn's own session's fixed marks. One coordinator serves
 		// concurrent sessions, and a secondary's turn end used to drop the
 		// primary's marks, so its next edit of the same file re-ran the autofix.
 		// A turn end with no session scope (the MCP route) clears every mark.
 		if (sessionScope) runtime.fixedThisTurn.clear(sessionScope.scopeId);
 		else runtime.fixedThisTurn.clearAll();
+		turn.resetFormatService();
 	}
-	turn.resetFormatService();
+}
+
+function putBackTaken(turn: SettledTurn, { unsettled }: TakenByTurn): void {
+	if (!unsettled || unsettled.holds.length === 0) return;
+	const { held, dropped } = putBackDeliveryHolds(
+		unsettled.holds,
+		unsettled.fence.isCurrent(),
+		(cause) => turn.dbg("turn_end: delivery hold failed: " + String(cause)),
+	);
+	// One row per failed turn; the crash itself is the host's record.
+	incrementDegradationCount({
+		kind: "turn-end-sections-held",
+		subject: "turn-end-throw",
+		reason:
+			"the turn end threw before its message was final: " +
+			`${held} section(s) kept for the next turn, ${dropped} dropped`,
+	});
 }
 
 function settleExit(
@@ -118,7 +156,7 @@ function settleExit(
 
 	// A told warning is dropped; the cycle cap told nothing. #3613: only this
 	// turn's session's records; a concurrent session drains its own.
-	if (exit.kind === "end" || (exit.kind === "duplicate" && !exit.repeatsLast)) {
+	if (exit.kind === "end" || exit.kind === "duplicate") {
 		runtime.clearActionableWarnings(sessionId);
 		runtime.clearCodeQualityWarnings(sessionId);
 	}

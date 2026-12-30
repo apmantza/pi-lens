@@ -95,6 +95,7 @@ import {
 } from "./turn-end/delivery-holds.js";
 import {
 	settleTurn,
+	type TakenByTurn,
 	type TurnExit,
 	type TurnWorklist,
 } from "./turn-end/settle.js";
@@ -1305,7 +1306,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
  * Read the turn's findings, compose its message and stage it. Every way out
  * returns the exit it took; what that exit cleans up is `settleTurn`'s.
  */
-async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
+async function composeTurnEnd(
+	deps: TurnEndDeps,
+	taken: TakenByTurn,
+): Promise<TurnExit> {
 	const {
 		ctxCwd,
 		getFlag,
@@ -1531,6 +1535,14 @@ async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
 	// #6162: set when only a stored late answer keeps a quiet turn going; that
 	// turn reads it and sends no request of its own.
 	let storedLateOnly = false;
+	// #5700 (B3): every turn end restarts the idle window. An edit turn used to
+	// cancel it and nothing armed it again, so a session whose last turn wrote a
+	// file kept its whole fleet; a read-only turn that delivered a carried
+	// cascade run armed nothing either (#6225). Re-arming replaces the pending
+	// timer and any rearm parked behind a workspace sweep (#1618), so a parked
+	// rearm cannot fire early against a session that went back to editing.
+	// #5737 (thread Q): a secondary session re-arms nothing.
+	if (!isSecondarySession) armLspIdleReset();
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -1547,7 +1559,6 @@ async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
 		if (getFlag("lens-guard") && !runtime.gitGuardHasBlockers) {
 			retireSettledGitGuardRecord(runtime, cacheManager, cwd, sessionId);
 		}
-		armLspIdleReset();
 		// #3218 criterion 2: a retirement nobody has reported (a
 		// `lens_diagnostics` confirmation lands on exactly this turn) falls
 		// through to the composer like a carried runner finding.
@@ -1576,14 +1587,6 @@ async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
 			storedLateOnly = true;
 		}
 	}
-
-	// #5700 (B3): an edit turn restarts the idle window instead of cancelling
-	// it. It used to cancel and nothing armed it again, so a session whose last
-	// turn wrote a file kept its whole fleet. Re-arming replaces the pending
-	// timer and any rearm parked behind a workspace sweep (#1618), so a parked
-	// rearm cannot fire early against a session that went back to editing.
-	// #5737 (thread Q): a secondary session re-arms nothing, as the quiet path does.
-	if (files.length > 0 && !isSecondarySession) armLspIdleReset();
 
 	dbg(
 		`turn_end: ${files.length} file(s) modified, cycles: ${turnState.turnCycles}/${turnState.maxCycles}, access: ${access}, owner: ${gateOwnerLabel}`,
@@ -1714,6 +1717,7 @@ async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
 	 * computes instead of restoring them to the primary.
 	 */
 	const holdScope = runtime.captureSessionGeneration();
+	taken.unsettled = { holds: deliveryHolds, fence: holdScope };
 	const turnScopeFence = turnScope.capture();
 	const turnCascade = runtime.captureCascadeCell(turnScope) ?? turnScope;
 	/**
@@ -7570,6 +7574,8 @@ async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
 			return key === undefined ? [] : [key];
 		});
 		const settleHolds = (suppressed: boolean): void => {
+			// From here on a hold has said what became of its part.
+			taken.unsettled = undefined;
 			const outcome = holdPlan.settle({
 				suppressed,
 				isCurrentSession: () => holdScope.isCurrent(),
@@ -7767,7 +7773,7 @@ async function composeTurnEnd(deps: TurnEndDeps): Promise<TurnExit> {
 				);
 			settleHolds(true);
 			logTurnEndRow("duplicate");
-			return { kind: "duplicate", worklist, repeatsLast: sameAsLast };
+			return { kind: "duplicate", worklist };
 		}
 		// #1950 fix-round F1: this turn's content is confirmed NOT suppressed —
 		// it is about to reach the agent — so NOW settle the holds: commit the
