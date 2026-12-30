@@ -4938,9 +4938,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				path.join(env.tmpDir, ".pi-lens.json"),
 				JSON.stringify({ dispatch: { disabledRunners: ["ast-grep-napi"] } }),
 			);
-			await start("ast-grep", [spanned(0)]);
-			await edit(lines("7"), [1]);
-			await published();
+			await start("ast-grep", [
+				{ when: "= 1;", atMs: 5, messages: [] },
+				spanned(0),
+			]);
+			await edit(lines("7").replace("'x'", "1"), [1]);
 			await edit(lines("8"), [2]);
 			await release();
 			expect(await commitBlocked()).toBe(false);
