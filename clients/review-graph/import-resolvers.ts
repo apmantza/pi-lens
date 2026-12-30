@@ -25,6 +25,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBoundedFile } from "../bounded-file-read.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { load as loadYaml } from "../deps/js-yaml.js";
 import { readProjectJson } from "../json-cache-read.js";
 import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
@@ -112,13 +113,20 @@ function resolveRelative(
 /** The `name` of a pubspec.yaml, or undefined when it cannot be read. */
 function pubspecName(manifestPath: string): string | undefined {
 	const read = readBoundedFile(manifestPath);
-	if (read.kind !== "ok") return undefined;
-	try {
-		return (loadYaml(read.text) as { name?: string } | null)?.name;
-	} catch {
-		// none: a broken manifest names no package, so the import stays external.
-		return undefined;
+	let reason: string = read.kind;
+	if (read.kind === "ok") {
+		try {
+			return (loadYaml(read.text) as { name?: string } | null)?.name;
+		} catch (err) {
+			reason = err instanceof Error ? err.message : String(err);
+		}
 	}
+	recordDegradationOnce({
+		kind: "review-graph-manifest-unreadable",
+		subject: manifestPath,
+		reason,
+	});
+	return undefined;
 }
 
 /** #6706: `package:<own name>/x` is `lib/x` of the nearest pubspec.yaml. */

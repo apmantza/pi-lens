@@ -152,7 +152,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 		["LSP_CASCADE", "LSP_CASCADE_SECOND", "LSP cascade layer"],
 		["LSP_CASCADE_SECOND", "LSP_CASCADE", "Second LSP cascade layer"],
 	])(
-		"files a tracker naming the layer when only ${failed} failed (#1712, #6706)",
+		"files a tracker naming the layer when only %s failed (#1712, #6706)",
 		(failed, other, layer) => {
 			const dir = mkTempDir("pi-lens-tool-smoke-cascade-");
 			const ok = (name: string) => ({

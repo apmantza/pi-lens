@@ -1765,6 +1765,12 @@ export type DegradationKind =
 	 */
 	| "lsp-warm-client-missing"
 	/**
+	 * `review-graph-manifest-unreadable`: #6706: a `pubspec.yaml` the review
+	 * graph could not read or parse, so `package:` imports of that package
+	 * stay external. Subject is the manifest path, once per session.
+	 */
+	| "review-graph-manifest-unreadable"
+	/**
 	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
 	 * `workspace/didChangeWatchedFiles` watcher whose pattern the client cannot
 	 * read, so the watcher counts as covering every file. Subject is the server

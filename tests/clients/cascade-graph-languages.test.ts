@@ -7,6 +7,10 @@
  * import at all, so the edit was never checked against the files that use it
  * and nothing said so.
  */
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
@@ -315,6 +319,21 @@ describe("the importer check covers every language the graph serves (#6706)", ()
 				},
 			}),
 		).toEqual(["lib/b.dart"]);
+	});
+});
+
+describe("an unreadable pubspec.yaml (#6706)", () => {
+	// Recurrence: a broken manifest would drop every package: edge unrecorded.
+	it("records the manifest it could not parse", async () => {
+		resetDegradationLedger();
+		const pair = PAIRS.dart;
+		await neighbours({
+			...pair,
+			files: { ...pair.files, "pubspec.yaml": "name: [\n" },
+		});
+		expect(getDegradationSummary().map((group) => group.kind)).toContain(
+			"review-graph-manifest-unreadable",
+		);
 	});
 });
 
