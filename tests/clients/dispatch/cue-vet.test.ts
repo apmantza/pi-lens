@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { FILE_SINK as SINK } from "../../support/finding-sink.js";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	directoryScopeUnavailable,
 	filterToTouchedFile,
@@ -329,7 +329,8 @@ vi.mock(
 	}),
 );
 
-const cueCwd = path.join(os.tmpdir(), "pi-lens-cue-vet-test");
+const cueCwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-cue-vet-test-"));
+afterAll(() => fs.rmSync(cueCwd, { recursive: true, force: true }));
 const cueFile = path.join(cueCwd, "bad.cue");
 const valuesFile = path.join(cueCwd, "values.cue");
 
@@ -406,7 +407,6 @@ describe("cue-vet run() — real binary output shapes, mocked spawn", () => {
 	// touching values.cue must not surface it (filtered), and must not
 	// crash or misreport it as blocking values.cue.
 	it("F1: an error confined to a sibling file is filtered out for the touched file", async () => {
-		fs.mkdirSync(cueCwd, { recursive: true });
 		// The literal name: Linux keeps cue's Windows `.\\` spelling as-is.
 		fs.writeFileSync(path.join(cueCwd, ".\\sibling.cue"), "package p\n");
 		safeSpawnAsync.mockResolvedValue({
