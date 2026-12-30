@@ -121,9 +121,71 @@ const rustClippyRunner: RunnerDefinition = {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 
+		/** One `cargo clippy` run, read down to the edited file's findings. */
+		const runClippy = async (targets: readonly string[], timeout: number) => {
+			const invocation = await readOnlyCheckInvocation({
+				tool: "rust-clippy",
+				command: cargoExe,
+				cwd: cargoDir,
+				args: ["clippy", ...targets, "--message-format=json", "-q"],
+			});
+			const result = await safeSpawnAsync(invocation.command, invocation.args, {
+				timeout,
+				cwd: cargoDir,
+			});
+
+			// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
+			// print its JSON stream on every run, a clean one included (`compiler-
+			// artifact`, `build-finished`; fixture rust-clippy/real, clean run), so
+			// exit 0 with nothing printed is no report and goes to the unparsable arm.
+			// It was read as a clean file.
+			const raw = stripAnsi(result.stdout + result.stderr);
+
+			// Parse JSON output. span.file is relative to the package root, so pass
+			// the cargo dir to resolve diagnostics to absolute paths for filtering.
+			const artifacts: CargoArtifact[] = [];
+			const { diagnostics: allDiagnostics, report } = readReport(
+				raw,
+				(output, sink) =>
+					parseClippyOutput(output, ctx.filePath, cargoDir, sink, artifacts),
+			);
+
+			// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
+			// a crate-mate's pre-existing diagnostic must NOT fail the edited file's
+			// turn. Filter to the edited file like golangci-lint — if the edited file
+			// is clean, this turn succeeds even when siblings carry warnings/errors.
+			// #3278: one seam for reported-path attribution — see javac.ts. This
+			// member already had the right BASE (`parseClippyOutput` resolves
+			// `span.file` against `cargoDir`); what it lacked was the on-disk
+			// identity predicate.
+			const absEdited = resolve(ctx.filePath);
+			// `--all-targets` compiles a library twice (plain and test), and both
+			// report the same finding.
+			const diagnostics = [
+				...new Map(
+					allDiagnostics
+						.filter((d) => pathsEqual(resolve(cargoDir, d.filePath), absEdited))
+						.map((d) => [
+							`${d.severity}:${d.id}:${d.line}:${d.column}:${d.message}`,
+							d,
+						]),
+				).values(),
+			];
+			const outcome = classifyRunOutcome({ result, output: raw });
+			return {
+				result,
+				raw,
+				artifacts,
+				allDiagnostics,
+				report,
+				diagnostics,
+				outcome,
+			};
+		};
+
 		const absEdited = resolve(ctx.filePath);
 		const started = Date.now();
-		let pass = await runClippy(ctx, cargoExe, cargoDir, [], CLIPPY_BUDGET_MS);
+		let pass = await runClippy([], CLIPPY_BUDGET_MS);
 
 		// #6733: the default targets never compile `tests/`, `benches/`,
 		// `examples/` or `#[cfg(test)]`-only modules. `--all-targets` reaches them,
@@ -136,7 +198,7 @@ const rustClippyRunner: RunnerDefinition = {
 		if (widened) {
 			const left = CLIPPY_BUDGET_MS - (Date.now() - started);
 			if (left < CLIPPY_WIDEN_MIN_MS) return skipped("not-compiled");
-			pass = await runClippy(ctx, cargoExe, cargoDir, ["--all-targets"], left);
+			pass = await runClippy(["--all-targets"], left);
 		}
 		const { result, raw, artifacts, report, diagnostics, outcome } = pass;
 		const allDiagnostics = pass.allDiagnostics;
@@ -194,74 +256,6 @@ const rustClippyRunner: RunnerDefinition = {
 		return findingsResult(diagnostics, { status: "succeeded", semantic });
 	},
 };
-
-/** One `cargo clippy` run, read down to the edited file's findings. */
-async function runClippy(
-	ctx: DispatchContext,
-	cargoExe: string,
-	cargoDir: string,
-	targets: readonly string[],
-	timeout: number,
-) {
-	const invocation = await readOnlyCheckInvocation({
-		tool: "rust-clippy",
-		command: cargoExe,
-		cwd: cargoDir,
-		args: ["clippy", ...targets, "--message-format=json", "-q"],
-	});
-	const result = await safeSpawnAsync(invocation.command, invocation.args, {
-		timeout,
-		cwd: cargoDir,
-	});
-
-	// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
-	// print its JSON stream on every run, a clean one included (`compiler-
-	// artifact`, `build-finished`; fixture rust-clippy/real, clean run), so
-	// exit 0 with nothing printed is no report and goes to the unparsable arm.
-	// It was read as a clean file.
-	const raw = stripAnsi(result.stdout + result.stderr);
-
-	// Parse JSON output. span.file is relative to the package root, so pass
-	// the cargo dir to resolve diagnostics to absolute paths for filtering.
-	const artifacts: CargoArtifact[] = [];
-	const { diagnostics: allDiagnostics, report } = readReport(
-		raw,
-		(output, sink) =>
-			parseClippyOutput(output, ctx.filePath, cargoDir, sink, artifacts),
-	);
-
-	// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
-	// a crate-mate's pre-existing diagnostic must NOT fail the edited file's
-	// turn. Filter to the edited file like golangci-lint — if the edited file
-	// is clean, this turn succeeds even when siblings carry warnings/errors.
-	// #3278: one seam for reported-path attribution — see javac.ts. This
-	// member already had the right BASE (`parseClippyOutput` resolves
-	// `span.file` against `cargoDir`); what it lacked was the on-disk
-	// identity predicate.
-	const absEdited = resolve(ctx.filePath);
-	// `--all-targets` compiles a library twice (plain and test), and both
-	// report the same finding.
-	const diagnostics = [
-		...new Map(
-			allDiagnostics
-				.filter((d) => pathsEqual(resolve(cargoDir, d.filePath), absEdited))
-				.map((d) => [
-					`${d.severity}:${d.id}:${d.line}:${d.column}:${d.message}`,
-					d,
-				]),
-		).values(),
-	];
-	const outcome = classifyRunOutcome({ result, output: raw });
-	return {
-		result,
-		raw,
-		artifacts,
-		allDiagnostics,
-		report,
-		diagnostics,
-		outcome,
-	};
-}
 
 /** A `compiler-artifact` record: the unit's root source and what it built. */
 interface CargoArtifact {

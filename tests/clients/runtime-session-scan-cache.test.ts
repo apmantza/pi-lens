@@ -434,12 +434,17 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 			// data dir too, and recreated the fixture after its removal.
 			const running = new Set<string>();
 			let madgeEnded = false;
+			let settle!: () => void;
+			const settled = new Promise<void>((resolve) => {
+				settle = resolve;
+			});
 			const dbg = vi.fn((message: string) => {
 				const task = message.match(/^session_start task (\S+): (\w+)/);
 				if (task?.[2] === "scheduled") running.add(task[1]!);
 				if (task?.[2] !== "end") return;
 				running.delete(task[1]!);
 				madgeEnded ||= task[1] === "madge";
+				if (madgeEnded && running.size === 0) settle();
 			});
 			const deps = makeDeps(cwd, dbg, {
 				cacheManager: { writeCache, readCache: () => null },
@@ -450,9 +455,7 @@ describe("session_start caches only a madge scan that ran (#6733)", () => {
 				},
 			});
 			await handleSessionStart(deps);
-			await vi.waitFor(() => expect([madgeEnded, ...running]).toEqual([true]), {
-				timeout: 30_000,
-			});
+			await settled;
 			expect(scanProject).toHaveBeenCalled();
 			expect(
 				writeCache.mock.calls.filter(([key]) => key === "madge"),
