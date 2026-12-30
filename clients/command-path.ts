@@ -8,6 +8,7 @@ import {
 	isUntrustedProjectPath,
 	recordProjectCommandRefusal,
 } from "./session-repository.js";
+import { resolveWindowsCommandAdmitted } from "./safe-spawn.js";
 
 /**
  * The first PATH candidate that is a real file with non-zero size (a broken
@@ -18,25 +19,32 @@ export function findCommandOnPath(
 	command: string,
 	isWindows: boolean,
 ): string | null {
+	if (isWindows) {
+		const lookup = resolveWindowsCommandAdmitted(
+			command,
+			undefined,
+			process.env,
+		);
+		const resolved = lookup.admitted
+			? lookup.resolved?.resolvedPath
+			: undefined;
+		if (!resolved) return null;
+		const stat = statSync(resolved, { throwIfNoEntry: false });
+		return stat && stat.size !== 0 ? resolved : null;
+	}
 	const pathEnv =
 		process.env.PATH || process.env.Path || process.env.path || "";
 	const dirs = pathEnv.split(path.delimiter);
 
-	// On Windows, probe .exe, .cmd, and .bat extensions in addition to bare name.
 	// On Unix, probe bare name and extensionless (scripts, symlinks).
-	const names = isWindows
-		? [command, `${command}.exe`, `${command}.cmd`, `${command}.bat`]
-		: [command];
+	const names = [command];
 
 	for (const dir of dirs) {
 		if (!dir) continue;
 		for (const name of names) {
 			// #4530: joined as text on POSIX, as the kernel joins it, so a
-			// `link/..` entry is read where the spawn would find it; Win32
-			// folds `..` lexically itself.
-			const candidate = isWindows
-				? path.join(dir, name)
-				: `${dir}${path.sep}${name}`;
+			// `link/..` entry is read where the spawn would find it.
+			const candidate = `${dir}${path.sep}${name}`;
 			try {
 				const stat = statSync(candidate);
 				// isFile() returns false for broken symlinks (target missing)
@@ -58,4 +66,8 @@ export function findCommandOnPath(
 	}
 
 	return null;
+}
+
+export function findExactCommandOnPath(command: string): string | null {
+	return findCommandOnPath(command, false);
 }

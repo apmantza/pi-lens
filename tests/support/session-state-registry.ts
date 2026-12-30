@@ -961,7 +961,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "late-delta:byFile",
 		module: "dispatch/late-delta.ts",
 		state:
-			"byFile, deltaSession, requestOldErrorFixes, answeredErrors, unreadWarnings",
+			"byFile, deltaSession, running, requestOldErrorFixes, answeredErrors, unreadWarnings",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -1204,7 +1204,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9); lateRequests Map of late request counts per file and server (#6162)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -1495,7 +1495,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "runner-helpers:correctedAvailabilityByCwd",
 		module: "dispatch/runners/utils/runner-helpers.ts",
 		state:
-			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallInFlightByCwd",
+			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallFlight",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2222,6 +2222,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the resolved JVM location is a fact about this machine",
 		reason: "resolved JVM location; a session boundary cannot move it",
 	},
+	"lsp/launch.ts": {
+		ownerKey:
+			"process-wide: keyed by project root and tagged with the degradation ledger generation",
+		reason:
+			"refusedRoots: the refusal sentences of the ledger generation; a new generation reads none and replaces the map on its first refusal, bounded like the ledger entries",
+	},
 	"lsp/opengrep-private-root.ts": {
 		ownerKey:
 			"process-wide: the private folders this OS process still has to remove at exit",
@@ -2304,7 +2310,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"out-of-band-changes.ts": {
 		ownerKey: "project",
 		reason:
-			"root records and owed walks are keyed by project root; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
+			"root records, outside-folder records, outside-folder look tails and owed walks are keyed by project root or real folder path; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
 	},
 	"package-root.ts": {
 		ownerKey: "project",
@@ -2702,7 +2708,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dispatch/known-runner-ids.ts": 1,
 	// #6625, #6623: the late-delta closures and the rows owed in full,
 	// registered above and reset by resetDispatchBaselines.
-	"dispatch/late-delta.ts": 3,
+	// #6734 added `running` (3 → 4), reset by `resetLateDelta`.
+	"dispatch/late-delta.ts": 4,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
@@ -2725,7 +2732,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5410: 7 -> 8, then 8 -> 7 when `uncorrectedEmissionsByCwd` went with the
 	// compensating-row branch it fed. `toolBinaryCheckers`, one resolver checker per registry
 	// tool id; its per-cwd latches clear at the same generation bump.
-	"dispatch/runners/utils/runner-helpers.ts": 7,
+	// #5097: 7 -> 6, the per-cwd install map became a createSingleFlight instance.
+	"dispatch/runners/utils/runner-helpers.ts": 6,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
 	"disposition-publish.ts": 0,
 	"env-utils.ts": 1,
@@ -2799,7 +2807,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// getProcessSingleton, so the scan sees no module-scope container; the
 	// getProcessSingleton SIGNAL flags the file.
 	"host-version.ts": 0,
-	"installer/index.ts": 13,
+	// #5097: 13 -> 12, the ensure map became a createSingleFlight instance.
+	"installer/index.ts": 12,
 	"instance-registry-lock.ts": 0,
 	"instance-registry-tail.ts": 0,
 	"instance-registry.ts": 0,
@@ -2861,15 +2870,20 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
 	// #6597 added `repliedNullToAsk` (12 → 13): a fact about one connection, not
 	// about a session, so nothing resets it. A weak map: it goes with its client.
-	"lsp/index.ts": 13,
+	// #6706: 13 -> 14, `watchedAnnouncementHashes`, a bounded field of the
+	// service like its sibling map: it goes with the service.
+	"lsp/index.ts": 14,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
 	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
+	// #6162 added `lateRequests`, the bounded per-file-and-server request count
+	// (4 → 5), cleared by the same reset.
+	"lsp/launch.ts": 1,
 	"lsp/opengrep-private-root.ts": 1,
-	"lsp/pending-aux-coverage.ts": 4,
+	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the
@@ -2933,11 +2947,14 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4732: 6 -> 7, `PI_BUILTIN_TOOL_WRITES`, the frozen table of what each of
 	// pi's built-in tools can write — an import-time constant with no session
 	// identity, so it needs no reset (SWEEP_HEURISTIC_LIMITS item 5).
+	// #6721 moved that table to `tool-config.ts` as a plain object.
 	// #4905: 7 -> 8, `overCapRootMemo`, in the entry above and cleared by
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
 	// #4535: 2 -> 3, `forwardedEvents`, in the entry above.
-	"out-of-band-changes.ts": 3,
+	// #6637: 3 -> 4, `outsideRecords`, keyed by real folder path, in the entry above.
+	// #6637 round 10: 4 -> 5, `outsideFolderTails`, keyed by real folder path.
+	"out-of-band-changes.ts": 5,
 	// #1602 added `globalBinDirCache` (1 → 2), cleared by the same
 	// `_resetPackageManagerCache` the registry entry above names.
 	"package-manager.ts": 2,

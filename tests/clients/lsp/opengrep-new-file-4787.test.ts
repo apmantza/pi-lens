@@ -44,6 +44,7 @@ import {
 import { LSPService } from "../../../clients/lsp/index.js";
 
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { GoServer } from "../../../clients/lsp/server.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { waitFor } from "../interleaving-kit.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
@@ -351,6 +352,77 @@ describe("opengrep hears a file created after spawn (#4787)", () => {
 			createdWatched: ["watched unsaved.py 1"],
 		});
 	}, 15_000);
+
+	// #6712: gopls 0.25.0 asks for didCreateFiles and then never re-checks the
+	// files that use the new one. The declaration under test is the registry's
+	// own `GoServer`; the control is the same row without it.
+	it.each([
+		{ name: "the go row", declared: true },
+		{ name: "the same row without the declaration", declared: false },
+	])(
+		"$name: didCreateFiles on open, announce and return, watched event always",
+		async ({ declared }) => {
+			await spawnServer({
+				FAKE_LSP_DID_CREATE: "true",
+				FAKE_LSP_DID_CREATE_REQUIRED: "0",
+			});
+			const { createdFileNotice: _, ...undeclared } = GoServer;
+			_setServersForFileForTests(() => [
+				{
+					...(declared ? GoServer : undeclared),
+					root: async () => dir,
+					spawn: async () => ({ process: proc!, source: "direct" as const }),
+				},
+			]);
+			const opened = write("opened.go");
+			await touch(opened);
+			const announced = write("announced.go");
+			service!.announceCreatedFiles([announced]);
+			await touch(announced);
+			const returned = write("returned.go");
+			const [live] = liveClients() as unknown as Array<
+				Awaited<ReturnType<typeof createLSPClient>>
+			>;
+			live.notify.announceReturned([returned]);
+			const last = write("last.go");
+			await touch(last);
+
+			const files = [opened, announced, returned, last];
+			const seen = await waitFor(
+				() => wire(files),
+				(lines) =>
+					lines.includes("didOpen last.go") &&
+					files.every((file) =>
+						lines.includes("watched " + path.basename(file) + " 1"),
+					) &&
+					(declared || lines.includes("didCreateFiles returned.go")),
+				{ timeoutMs: 5_000 },
+			);
+			expect(
+				seen.filter((line) => line.startsWith("didCreateFiles ")).sort(),
+			).toEqual(
+				declared
+					? []
+					: [
+							"didCreateFiles announced.go",
+							"didCreateFiles last.go",
+							"didCreateFiles opened.go",
+							"didCreateFiles returned.go",
+						],
+			);
+			expect(
+				seen
+					.filter((line) => line.startsWith("watched ") && line.endsWith(" 1"))
+					.sort(),
+			).toEqual([
+				"watched announced.go 1",
+				"watched last.go 1",
+				"watched opened.go 1",
+				"watched returned.go 1",
+			]);
+		},
+		15_000,
+	);
 
 	// Round 4 F15: the announcement is detached from the touch, so a send that
 	// throws a non-stream error must leave a bounded record, never an

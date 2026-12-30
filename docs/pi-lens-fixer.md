@@ -36,9 +36,7 @@ mechanics"; a brief supplies only `lane=<name>`, scope, and the grant.
 - Seams are named in the brief before the round. A fixer that needs an
   unconfirmed seam stops and reports it as a finding, not as a test.
 - Fix a LOW finding at its own site. Do not reshape a shared seam for a LOW
-  finding: #6368 round 8 changed `Scope.capture()` for a LOW, rounds 10-12
-  added mechanism and new MEDIUMs, and round 13 unwound it to master and fixed
-  the LOW locally (#6368).
+  finding (`docs/pi-lens-reviewer.md` "LOW findings stay local", #6368).
 
 Re-climb the minimalism ladder on what you built. Challenge anything
 unnecessary or unverified with a probe, delete what can go, and simplify what
@@ -65,11 +63,9 @@ brief misnamed; #5254 read "turn" as a prompt).
   retire/keep rule, a resolver, an install, a budget), find the concern
   in the `AGENTS.md` "Seam owners" table and call the owner. If the owner
   lacks what you need, extend the owner. A new owner needs a stated
-  reason in the PR body. Writing "mirrors \<owner\>" in a PR body is a
-  shape-83 instance, not a design (#6149 r3, maintainer decision
-  2026-12-14).
-- A check that decides a verdict follows `docs/engineering-principles.md` §1
-  "A verdict never rests on a regex over open input" (#6405 B14, #6399, #6402).
+  reason in the PR body and its table row in the same PR. Writing
+  "mirrors \<owner\>" in a PR body is a shape-83 instance, not a design
+  (#6149 r3, maintainer decision 2026-12-14).
 
 Before mocking a `clients/` module, look for its test seam (`set*`, `adopt*`, or
 `reset*`). The pre-flight must list the mock dependents of any module whose
@@ -226,12 +222,10 @@ registry; other doubles only as `AGENTS.md` admits them.
   lookup, turn-end) quotes a before/after timing from the real path in the
   body, with the command, at a small and a large input; per-input work on a
   tool path also needs a size or time bound. Name and justify any regression
-  (#4344 r1; #4368 r1). The `Hot-path latency` lane (#4363) times
-  `session_start`, `dispatchLint` and the diagnostics-cache replay on the head
-  and its first parent (`HEAD^1`); read its job summary, and time by hand any
-  hot path it does not cover (a language server's time, a dependency bump).
-  Green means no regression of 1.25x and 5 ms; a "slower, below threshold" row
-  is still a number to read.
+  (#4344 r1; #4368 r1). Read the `Hot-path latency` job
+  summary (`docs/pi-lens-subagent.md` "Evidence and reporting"), and time by
+  hand any hot path it does not cover (a language server's time, a dependency
+  bump).
 - A measured constant names its measuring command and keeps raw output as a
   tracked artifact pinned by a test (#3648). Run `git check-ignore -v` on every
   new artifact path before citing it (#3648).
@@ -362,9 +356,8 @@ checklist and the merge policy point here.
 
 ## Before the report
 
-Before any `gh issue comment`, `gh pr comment` or thread reply over 12 lines,
-run `node scripts/check-prose.mjs --comment --body-file <f>`
-(`docs/prose-standard.md` "Comment layout").
+Follow the comment-layout rule in `docs/pi-lens-subagent.md` "Orchestrator lane
+mechanics" before you post.
 
 ## Handoff
 

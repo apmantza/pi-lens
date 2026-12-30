@@ -44,6 +44,7 @@ import {
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
 	normalizePathSpelling,
+	pathsEqual,
 	realpathOrResolve,
 	walkUpDirs,
 } from "./path-utils.js";
@@ -245,14 +246,20 @@ function pathForm(real: string): string {
  * is relative (it follows each spawn's cwd), empty on POSIX (the cwd), or lies
  * at or under the root or a project-local bin dir of the root or an ancestor,
  * by spelling or, on POSIX, by identity (`isUnderDir`'s two axes). An answer
- * is judged by its real directory. The bin dirs are walked once per judge, so
+ * is judged by its real directory. Several roots make one judge that holds when
+ * the entry reaches any of them. The bin dirs are walked once per judge, so
  * a caller judging every entry of a search path pays once (#5678 verify V2);
  * like {@link sessionRepositoryJudge}, a judge is for one decision and is
  * never cached across calls.
  */
-export function projectSearchJudge(root: string): (entry: string) => boolean {
-	const binDirs = [...projectLocalBinDirs(root)];
-	const spellings = [root, ...binDirs].map(normalizePathSpelling);
+export function projectSearchJudge(
+	root: string | readonly string[],
+): (entry: string) => boolean {
+	const roots = typeof root === "string" ? [root] : [...new Set(root)];
+	const binDirs = [
+		...new Set(roots.flatMap((each) => [...projectLocalBinDirs(each)])),
+	];
+	const spellings = [...roots, ...binDirs].map(normalizePathSpelling);
 	// Only an existing directory can hold an existing path's identity, and a
 	// missing one would cost a failed `realpath` per missing segment.
 	let identities: string[] | undefined;
@@ -263,7 +270,7 @@ export function projectSearchJudge(root: string): (entry: string) => boolean {
 		if (spellings.some((dir) => isWithinForm(spelled, dir))) return true;
 		if (process.platform === "win32") return false;
 		identities ??= [
-			root,
+			...roots,
 			...binDirs.flatMap((dir) => (fs.existsSync(dir) ? [dir] : [])),
 		].map(normalizeFilePath);
 		const real = normalizeFilePath(entry);
@@ -272,37 +279,64 @@ export function projectSearchJudge(root: string): (entry: string) => boolean {
 }
 
 /**
- * #5674: the LSP root, not admitted for project code, whose launch runs the
+ * #5674: the LSP roots, not admitted for project code, whose launch runs the
  * bare-name spawns of this async context: the installer's PATH rung and
  * probes, a runtime install, the launcher's npm probe. The spawn seam refuses
- * an executable whose real directory {@link projectSearchJudge} places in it,
- * so a link in a global bin dir that points into the root never runs. Built
- * lazily, as `extension-log.ts`'s capture window is: an active store taxes
- * every promise in the process.
+ * an executable whose real directory {@link projectSearchJudge} places in one
+ * of them, so a link in a global bin dir that points into a root never runs.
+ * A nested call adds its roots to the enclosing set and never removes them.
+ * Built lazily, as `extension-log.ts`'s capture window is: an active store
+ * taxes every promise in the process.
  */
-let unadmittedRootSpawns: AsyncLocalStorage<string> | undefined;
+let unadmittedRootSpawns: AsyncLocalStorage<readonly string[]> | undefined;
 
-export function withUnadmittedRootSpawns<T>(root: string, run: () => T): T {
-	unadmittedRootSpawns ??= new AsyncLocalStorage<string>();
-	return unadmittedRootSpawns.run(root, run);
+export function withUnadmittedRootSpawns<T>(
+	roots: string | readonly string[],
+	run: () => T,
+): T {
+	const added = typeof roots === "string" ? [roots] : roots;
+	const outer = unadmittedRootSpawns?.getStore() ?? [];
+	const next = [...outer];
+	for (const root of added) {
+		if (!next.some((known) => pathsEqual(known, root))) next.push(root);
+	}
+	unadmittedRootSpawns ??= new AsyncLocalStorage<readonly string[]>();
+	return unadmittedRootSpawns.run(next, run);
 }
 
-/** The root {@link withUnadmittedRootSpawns} set for this context, if any. */
-export function unadmittedSpawnRoot(): string | undefined {
-	return unadmittedRootSpawns?.getStore();
+/** Every root {@link withUnadmittedRootSpawns} set for this context. */
+export function unadmittedSpawnRoots(): readonly string[] {
+	return unadmittedRootSpawns?.getStore() ?? [];
 }
 
 /**
- * Whether `resolved`, the file a bare name resolved to, lies in the root
+ * The root {@link withUnadmittedRootSpawns} set for this context, or the root
+ * that matched `resolved` when given.
+ */
+export function unadmittedSpawnRoot(resolved?: string): string | undefined {
+	const roots = unadmittedRootSpawns?.getStore();
+	if (!roots || roots.length === 0) return undefined;
+	if (resolved === undefined) return roots[0];
+	return matchedUnadmittedSpawnRoot(resolved);
+}
+
+/** The refused root among this context's set that holds `resolved`, if any. */
+export function matchedUnadmittedSpawnRoot(
+	resolved: string,
+): string | undefined {
+	const roots = unadmittedRootSpawns?.getStore();
+	if (!roots || roots.length === 0) return undefined;
+	const directory = path.dirname(realpathOrResolve(resolved));
+	return roots.find((root) => projectSearchJudge(root)(directory));
+}
+
+/**
+ * Whether `resolved`, the file a bare name resolved to, lies in any root
  * {@link withUnadmittedRootSpawns} set for this context: the spawn seam's
  * lookup and a `which` answer are both judged here.
  */
 export function inUnadmittedSpawnRoot(resolved: string): boolean {
-	const root = unadmittedRootSpawns?.getStore();
-	return (
-		root !== undefined &&
-		projectSearchJudge(root)(path.dirname(realpathOrResolve(resolved)))
-	);
+	return matchedUnadmittedSpawnRoot(resolved) !== undefined;
 }
 
 /**
@@ -332,13 +366,17 @@ export function isUntrustedProjectPath(target: string): boolean {
 export function recordProjectCommandRefusal(resolvedCommand: string): void {
 	const trust = getProjectTrustState();
 	const target = realpathOrResolve(resolvedCommand);
+	const matchedRoot = matchedUnadmittedSpawnRoot(target);
+	const reason = isSessionRepositoryPath(target)
+		? `lookup resolved inside the project and was refused: pi project trust is ${trust}`
+		: matchedRoot === undefined
+			? "lookup resolved outside the session's project and was refused"
+			: `lookup resolved outside the session's project and was refused (${matchedRoot})`;
 	if (
 		recordDegradationOnce({
 			kind: "trust-refusal",
 			subject: `project-command:${target}`,
-			reason: isSessionRepositoryPath(target)
-				? `lookup resolved inside the project and was refused: pi project trust is ${trust}`
-				: "lookup resolved outside the session's project and was refused",
+			reason,
 		})
 	) {
 		logExtension({
@@ -347,7 +385,12 @@ export function recordProjectCommandRefusal(resolvedCommand: string): void {
 			message: isSessionRepositoryPath(target)
 				? "lookup resolved inside the project and was refused: mark the project trusted in pi or upgrade pi"
 				: "lookup resolved outside the session's project and was refused",
-			metadata: { command: resolvedCommand, target, trust },
+			metadata: {
+				command: resolvedCommand,
+				target,
+				trust,
+				...(matchedRoot !== undefined && { root: matchedRoot }),
+			},
 		});
 	}
 }
@@ -361,11 +404,17 @@ export function recordProjectCommandRefusal(resolvedCommand: string): void {
  */
 export function admittedLookupAnswer(stdout: string): string | null {
 	const answer = stdout.trim().split(/\r?\n/)[0] || null;
-	if (
-		answer === null ||
-		!(isUntrustedProjectPath(answer) || inUnadmittedSpawnRoot(answer))
-	)
-		return answer;
+	if (answer === null || !isRefusedCommandPath(answer)) return answer;
 	recordProjectCommandRefusal(answer);
 	return null;
+}
+
+/**
+ * Whether a command or package-entry path is refused by either admission rule:
+ * the session repository's bytes under untrusted pi trust (#4530), or a file in
+ * the unadmitted LSP root of this context (#5674), judged on its real path.
+ */
+export function isRefusedCommandPath(target: string): boolean {
+	const real = realpathOrResolve(target);
+	return isUntrustedProjectPath(real) || inUnadmittedSpawnRoot(real);
 }

@@ -35,7 +35,7 @@ import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
 	type LateAnswerEntry,
-	recordLatePrimaryBlockers,
+	recordLateAnswerBlockers,
 } from "../../clients/late-answer-drain.js";
 import { resetOncePerSessionPhases } from "../../clients/latency-logger.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
@@ -443,7 +443,7 @@ function simulatedDriver(profile: Profile) {
 				: (runtime.blockers.getInlineBlockerDiagnostics(file) ?? []);
 			runtime.blockers.clearInlineBlockers(file);
 			if (!readClean && blockers.length > 0)
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					runtime,
 					file,
 					profile,

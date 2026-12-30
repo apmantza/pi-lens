@@ -12,6 +12,7 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
@@ -204,7 +205,13 @@ const sqlfluffRunner: RunnerDefinition = {
 		}
 		args.push(ctx.filePath);
 
-		const result = await safeSpawnAsync(cmd, args, {
+		const invocation = await readOnlyCheckInvocation({
+			tool: "sqlfluff",
+			command: cmd,
+			cwd,
+			args,
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 20000,
 			cwd,
 		});
@@ -229,6 +236,12 @@ const sqlfluffRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
+			// #6733: sqlfluff says so on stderr when an ignore setting excluded
+			// the file it was given (4.6.0: `.sqlfluffignore` and `ignore_paths`
+			// alike), and answers `[]` at exit 0.
+			analysed: !result.stderr.includes(
+				"was given but it was ignored by an ignore pattern",
+			),
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

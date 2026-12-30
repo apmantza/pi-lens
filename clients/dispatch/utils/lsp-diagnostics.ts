@@ -87,6 +87,12 @@ export function convertLspDiagnostics(
 				// #4484 r2: the publishing server, so a run that leaves it
 				// unconfirmed keeps its recorded blockers. Never identity.
 				...(d.serverId !== undefined && { serverId: d.serverId }),
+				// The diagnostic's OWN source spelling, so the
+				// widget store can preserve it and a stored session row shares the
+				// raw row's canonical rule key (`ts:2345`, not `typescript:ts:2345`).
+				// Only the diagnostic's own source — never the `tool` fallback,
+				// which would seat the generic `lsp` tag as the row's tool identity.
+				...(d.source !== undefined && { source: d.source }),
 			} satisfies Diagnostic;
 		});
 }

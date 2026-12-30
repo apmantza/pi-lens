@@ -153,7 +153,7 @@ describe("scanner to review-graph structural IR (#939)", () => {
 		const captured = await captureReviewGraphStructuralIr(
 			file,
 			root,
-			'import { fromIr } from "./ir-only";\nexport function sharedSymbol() { return fromIr(); }\n',
+			'import { fromIr } from "./ir-only";\nexport * from "./f0";\nexport function sharedSymbol() { return fromIr(); }\n',
 			new FactStore(),
 		);
 		expect(captured.complete).toBe(true);
@@ -175,6 +175,10 @@ describe("scanner to review-graph structural IR (#939)", () => {
 		expect(getReviewGraphIrStats().accepted).toBe(1);
 		expect(symbols).toContain("sharedSymbol");
 		expect(symbols).not.toContain("value3");
+		// #3811: the accepted IR carries the re-export too.
+		expect(
+			graph.edges.filter((edge) => edge.metadata?.reexported === "*"),
+		).toHaveLength(1);
 	});
 
 	it("keeps the no-scan cold path unchanged", async () => {

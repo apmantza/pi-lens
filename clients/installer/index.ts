@@ -85,8 +85,7 @@ import {
 	projectTrustDenialReason,
 } from "../project-trust.js";
 import {
-	inUnadmittedSpawnRoot,
-	isUntrustedProjectPath,
+	isRefusedCommandPath,
 	recordProjectCommandRefusal,
 } from "../session-repository.js";
 
@@ -130,6 +129,7 @@ import {
 	type SpawnResult,
 	safeSpawnAsync,
 } from "../safe-spawn.js";
+import { createSingleFlight } from "../single-flight.js";
 import { probeToolAsync, untrustedProbeOptions } from "../tool-probe.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { resolveGitHubToken } from "../zizmor-config.js";
@@ -2400,7 +2400,9 @@ export function getToolVerificationTimeout(tool: ToolDefinition): number {
 	return tool.verificationTimeoutMs ?? 10_000;
 }
 
-const ensureInFlight = new Map<string, Promise<string | undefined>>();
+// No released callers: a language-server launch awaits `ensureTool` inside its
+// own shared spawn, which a released caller's rejection would fail for all.
+const ensureFlight = createSingleFlight<string | undefined>();
 const installFailureReasons = new Map<string, string>();
 
 /** Last honest install refusal/failure reason for callers that need diagnostics. */
@@ -2980,7 +2982,7 @@ export function resetProbeCacheStateForTesting(): number {
 	_probeCacheChangeGeneration = 0;
 	_probeCacheRetryAttempt = 0;
 	resetResolvedPathCache();
-	ensureInFlight.clear();
+	ensureFlight.clear();
 	installFailureReasons.clear();
 	lastEnsureResolutionSource.clear();
 	lastManagedInstallVersion.clear();
@@ -2991,18 +2993,6 @@ export function resetProbeCacheStateForTesting(): number {
 		_probeCacheFlushTimer = null;
 	}
 	return unsettled;
-}
-
-/**
- * Exported for testing only. Read the `ensureTool` in-flight map directly
- * (#1968's ABA regression: a second writer replacing an entry mid-flight,
- * then a late-settling first run evicting it with a bare delete-by-key).
- */
-export function _peekEnsureInFlightForTesting(): Map<
-	string,
-	Promise<string | undefined>
-> {
-	return ensureInFlight;
 }
 
 // --- Check Functions ---
@@ -3297,10 +3287,19 @@ export async function verifyToolBinary(
 	const hasKnownWindowsExt = hasExecutableExtension(binPath);
 
 	// On Windows, resolve the best executable path:
-	// - extensionless → prefer .cmd (cmd.exe-safe)
+	// - a bare extensionless command (a PATH name): resolve what PATH actually
+	//   names, so `helm` reaches `helm.exe` instead of a nonexistent `helm.cmd`
+	//   whose ENOENT reads as only a transient stall (#6670)
+	// - other extensionless paths → prefer .cmd (cmd.exe-safe)
 	// - .ps1 → prefer .cmd sibling to avoid PowerShell execution-policy hangs
 	// - .cmd / .bat / .exe → use as-is
-	let execPath = isWindows && !hasKnownWindowsExt ? `${binPath}.cmd` : binPath;
+	let execPath = binPath;
+	if (isWindows && !hasKnownWindowsExt) {
+		const bare = !/[\\/]/.test(binPath);
+		execPath =
+			(bare ? (findCommandOnPath(binPath, true) ?? undefined) : undefined) ??
+			`${binPath}.cmd`;
+	}
 
 	if (isWindows && /\.ps1$/i.test(execPath)) {
 		const cmdSibling = `${execPath.slice(0, -4)}.cmd`;
@@ -4019,7 +4018,7 @@ export async function findManagedToolBinary(
 }
 
 /** Every suffix pi-lens gives a launcher it writes or runs on Windows. */
-const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|bat|cmd|ps1)$/i;
+const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|com|bat|cmd|ps1)$/i;
 
 function hasExecutableExtension(name: string): boolean {
 	return WINDOWS_LAUNCHER_SUFFIX.test(name);
@@ -4082,10 +4081,7 @@ async function firstVerifiedBinary(
 			await fs.access(candidate);
 			// #5782 R5: an absolute path skips the spawn seam's lookup judgment,
 			// so a link into launch's unadmitted root is judged here too.
-			if (
-				isUntrustedProjectPath(candidate) ||
-				inUnadmittedSpawnRoot(candidate)
-			) {
+			if (isRefusedCommandPath(candidate)) {
 				recordProjectCommandRefusal(candidate);
 				continue;
 			}
@@ -7570,16 +7566,14 @@ async function ensureToolResolved(
 	// vice versa).
 	const inFlightKey =
 		opts?.allowInstall === false ? `${toolId}:discovery-only` : toolId;
-	const inFlight = ensureInFlight.get(inFlightKey);
-	if (inFlight) {
+	if (ensureFlight.has(inFlightKey)) {
 		logSessionStart(
 			`auto-install ensure ${toolId}: waiting for in-flight ensure (${inFlightKey})`,
 		);
-		return inFlight;
 	}
 
-	const ensureStartMs = Date.now();
-	const ensurePromise = (async () => {
+	return ensureFlight.run(inFlightKey, async () => {
+		const ensureStartMs = Date.now();
 		logSessionStart(`auto-install ensure ${toolId}: start`);
 
 		// Check if already installed.
@@ -7705,20 +7699,7 @@ async function ensureToolResolved(
 			);
 		}
 		return result;
-	})();
-
-	ensureInFlight.set(inFlightKey, ensurePromise);
-	try {
-		return await ensurePromise;
-	} finally {
-		// Identity-guarded release (#1968's pattern): delete only if THIS run is
-		// still the registered one. A bare delete-by-key lets a late-settling run
-		// evict a live successor a second writer registered under the same key
-		// mid-flight, after which the next caller starts a duplicate ensure/install.
-		if (ensureInFlight.get(inFlightKey) === ensurePromise) {
-			ensureInFlight.delete(inFlightKey);
-		}
-	}
+	});
 }
 
 // --- Integration Helpers ---

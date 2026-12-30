@@ -36,6 +36,8 @@ const diagsResult = (
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
 		diagnosticsUnsupportedServerIds?: string[];
 		answeredServerIds?: string[];
+		primaryAnswered?: boolean;
+		primaryNoDiagnostics?: true;
 		skipReason?: "outside-project-root";
 	} = {},
 ) => ({ diags, ...extra });
@@ -1168,6 +1170,39 @@ describe("runner status/semantic edge cases", () => {
 		},
 	);
 
+	// #6175: a declared no-diagnostics primary produces the same outcome as a
+	// timed-out primary on master; only the wording field and wait time differ.
+	it("carries a no-diagnostics primary's timed-out outcome and auxiliary answer (#6175)", async () => {
+		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
+			.default;
+		const env = setupTestEnvironment("pi-lens-lsp-6175-aux-clean-");
+		try {
+			const filePath = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			supportsLSP.mockReturnValue(true);
+			touchFile.mockResolvedValue(
+				diagsResult([], {
+					inconclusive: true,
+					inconclusiveServerIds: ["cmake"],
+					inconclusiveReason: "diagnostics-wait",
+					primaryAnswered: false,
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				}),
+			);
+
+			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
+			expect(result.status).toBe("skipped");
+			expect(result.skipReason).toBeUndefined();
+			expect(result.inconclusiveReason).toBe("diagnostics-wait");
+			expect(result.unconfirmedServerIds).toEqual(["cmake"]);
+			expect(result.primaryNoDiagnostics).toBe(true);
+			expect(result.answeredServerIds).toEqual(["opengrep"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// Review r2 (F4), the arm with no named gap: the same stale-bound answer
 	// with nothing unconfirmed. Every server answered, so no id names the gap and
 	// only the binding says the answer was computed for other bytes; a
@@ -1508,7 +1543,7 @@ describe("runner status/semantic edge cases", () => {
 		// conclusive answer. A build before the field sends only that, and its
 		// missing confirmation is what withholds the verdict.
 		it.each([
-			["states its decline", false, "outside-project-root"],
+			["states its decline", false, "outside-project-root" as const],
 			["was built before the field", true, undefined],
 		] as const)(
 			"reads no verdict from an incumbent that declined the file and %s (#6105)",
@@ -1555,7 +1590,11 @@ describe("runner status/semantic edge cases", () => {
 					warmAttach.diagnostics.mockResolvedValue(
 						await incumbentAnswer(env.tmpDir, {
 							diags: [],
-							diagnosticsUnsupportedServerIds: ["custom"],
+							inconclusive: true,
+							inconclusiveServerIds: ["cmake"],
+							inconclusiveReason: "diagnostics-wait",
+							primaryAnswered: false,
+							primaryNoDiagnostics: true,
 							binding: { boundToCurrentDisk: true },
 							...aux,
 						}),
@@ -1564,12 +1603,71 @@ describe("runner status/semantic edge cases", () => {
 						ctx(warmFile(env.tmpDir), env.tmpDir) as never,
 					);
 					expect(result.status).toBe("skipped");
+					expect(result.primaryNoDiagnostics).toBe(true);
 					expect(result.answeredServerIds).toEqual(answered);
 				} finally {
 					env.cleanup();
 				}
 			},
 		);
+
+		// #6175 r4: a warm reply that answered one scanner and deferred another,
+		// followed by a local retry that declares the primary no-diagnostics and
+		// answered nothing of its own, keeps the warm findings and the answered id.
+		// The terminal verdict is computed after the merge.
+		it("keeps a warm answered scanner's findings beside a local no-diagnostics skip (#6175)", async () => {
+			const runner = (
+				await import("../../../../clients/dispatch/runners/lsp.js")
+			).default;
+			const env = setupTestEnvironment("pi-lens-lsp-6175-merge-");
+			try {
+				const { reachedNoVerdict } =
+					await import("../../../../clients/dispatch/types.js");
+				fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
+				const warmRow = {
+					severity: 1,
+					message: "warm opengrep finding",
+					source: "opengrep",
+					serverId: "opengrep",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+				};
+				const answer = await incumbentAnswer(env.tmpDir, {
+					diags: [warmRow],
+					primaryNoDiagnostics: true,
+					primaryAnswered: false,
+					answeredServerIds: ["opengrep"],
+					unconfirmedServerIds: ["typos"],
+					deferredServerIds: ["typos"],
+					binding: { boundToCurrentDisk: true },
+				});
+				warmAttach.diagnostics.mockResolvedValue(answer);
+				touchFile.mockResolvedValueOnce(
+					diagsResult([], {
+						inconclusive: true,
+						inconclusiveServerIds: ["cmake"],
+						inconclusiveReason: "diagnostics-wait",
+						primaryAnswered: false,
+						primaryNoDiagnostics: true,
+						binding: { boundToCurrentDisk: true },
+					}),
+				);
+				const result = await runner.run(
+					ctx(warmFile(env.tmpDir), env.tmpDir) as never,
+				);
+				expect(
+					result.diagnostics.map((d: { message: string }) => d.message),
+				).toContain("warm opengrep finding");
+				expect(result.answeredServerIds).toEqual(["opengrep"]);
+				expect(result.unconfirmedServerIds).toEqual(["typos"]);
+				expect(result.primaryNoDiagnostics).toBe(true);
+				expect(reachedNoVerdict(result)).toBe(true);
+			} finally {
+				env.cleanup();
+			}
+		});
 
 		// Mixed builds: an incumbent built before #5030 sends no binding. The
 		// absence is "not current", never "current" (the same fail-closed rule the
@@ -1676,6 +1774,17 @@ describe("runner status/semantic edge cases", () => {
 			);
 			expect(first.output).toContain("coverage: opengrep silent");
 			expect(first.output).toContain("not a clean result");
+			// #6162: the notice is about coverage, not the code's quality, so
+			// the turn-end "code-quality warnings" line does not count it.
+			const { recordFromCodeQualityDiagnostic } =
+				await import("../../../../clients/code-quality-warnings.js");
+			const notice = first.warnings.filter((d) =>
+				d.id.startsWith("coverage-partial:"),
+			);
+			expect(notice).toHaveLength(1);
+			expect(recordFromCodeQualityDiagnostic(notice[0]!, env.tmpDir)).toBe(
+				undefined,
+			);
 
 			const repeated = await dispatchForFile(
 				ctx(filePath, env.tmpDir) as never,

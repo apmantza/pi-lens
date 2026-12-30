@@ -211,6 +211,8 @@ export type DegradationKind =
 	 * after the count-bound stops naming files.
 	 */
 	| "aux-runner-findings-lost"
+	/** `auxiliary-profile-semantic-failed`: #6680: an auxiliary profile's `semantic()` threw while `isPromotedAuxiliaryRow` judged promotion; the row is treated as not promoted (summarized, never inline) and the failure records once per profile server id. */
+	| "auxiliary-profile-semantic-failed"
 	/** `availability-probe-overrun`: An availability probe exceeded its advertised wall-clock budget (#2131). */
 	| "availability-probe-overrun"
 	/**
@@ -322,7 +324,8 @@ export type DegradationKind =
 	 * exporter edit does not need a new kind to be visible. #5675: the cascade
 	 * now re-sends the document once first; the record is still written when
 	 * that re-touch left the answer pre-edit or did not conclude, and its reason
-	 * says so.
+	 * says so. #6708: also counted when the capability read that says whether a
+	 * server can be asked again fails.
 	 */
 	| "cascade-pre-edit-answer"
 	/**
@@ -1079,8 +1082,10 @@ export type DegradationKind =
 	| "kill-ownership-unverifiable"
 	/**
 	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
-	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
-	 * file per session; subject is `<serverId>:<normalized path>`.
+	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
+	 * server answered none of the requests for a late answer, so the file stays
+	 * unanswered until it changes. Once per file and server per session; subject
+	 * is `<serverId>:<normalized path>`.
 	 */
 	| "late-answer-unconfirmed"
 	/**
@@ -1477,6 +1482,25 @@ export type DegradationKind =
 	/** `lsp-open-document-cap-close-failed`: #5737: a cap eviction's `didClose` failed, leaving the document open. */
 	| "lsp-open-document-cap-close-failed"
 	/**
+	 * `lsp-outside-root-look-capped`: #6637: the outside-folder walk passed the
+	 * shared vendored/outside 5,000-file or 1,024-directory budget. Project
+	 * files its server serves read unconfirmed, not clean. Subject is the
+	 * folder's identity; once per folder per session.
+	 */
+	| "lsp-outside-root-look-capped"
+	/**
+	 * `lsp-outside-root-look-skipped`: #6637: an outside dependency folder a
+	 * live server's watcher registration named was never checked by rule
+	 * (parent of project, home or above, root, temp/data folder, network path,
+	 * node_modules or toolchain folder name, untrusted project, or unresolvable) or
+	 * could not be checked (malformed baseUri, past the per-client cap, or an
+	 * incomplete read). A folder that could not be checked leaves the project
+	 * files its server serves unconfirmed, not clean; a never-checked folder
+	 * leaves the project's answers as they are and a change under it is not
+	 * noticed. Subject is the folder's identity; once per folder per session.
+	 */
+	| "lsp-outside-root-look-skipped"
+	/**
 	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
 	 * no sent-content snapshot for the answered version (or a related/hover
 	 * document), so the result keeps the raw server offsets instead of
@@ -1536,8 +1560,16 @@ export type DegradationKind =
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
 	 * so it is discarded — this kind is the only trace that it ever landed.
+	 * #6162: a document pull left open stores its reply; this kind then counts
+	 * only one that is outdated, not yet believable, or cancelled by trait.
 	 */
 	| "lsp-pull-late-answer"
+	/**
+	 * `lsp-pull-late-answer-stored`: a `textDocument/diagnostic` reply passed its
+	 * time limit and was stored (#6162); subject is the server id and pull source
+	 * key.
+	 */
+	| "lsp-pull-late-answer-stored"
 	/**
 	 * `lsp-pull-late-rejection`: The abandoned request behind an `lsp-pull-late-answer` timeout REJECTED
 	 * instead of answering (#1774) — e.g. a permanent server error such as
@@ -1795,13 +1827,6 @@ export type DegradationKind =
 	 * version is the newest the tool's declared range permits.
 	 */
 	| "managed-tool-refresh"
-	/**
-	 * `markdownlint-api-unavailable`: #5119: the markdownlint runner could not lint through markdownlint-cli2's
-	 * exported `main` (module not found beside the command, or it did not load),
-	 * so it spawned the CLI, where a project `"fix": true` can still rewrite the
-	 * file. Subject is the resolved command; once per session.
-	 */
-	| "markdownlint-api-unavailable"
 	/** `mcp-complete-result-budget-exceeded`: A complete MCP result exceeded the hard input budget (#2848). */
 	| "mcp-complete-result-budget-exceeded"
 	/**
@@ -2348,6 +2373,12 @@ export type DegradationKind =
 	 */
 	| "review-graph-file-unreadable"
 	/**
+	 * `review-graph-manifest-unreadable`: #6706: a `pubspec.yaml` the review
+	 * graph could not read or parse, so `package:` imports of that package
+	 * stay external. Subject is the manifest path, once per session.
+	 */
+	| "review-graph-manifest-unreadable"
+	/**
 	 * `review-graph-memory-cap`: #3071: the live review graph exceeded its element/byte cap
 	 * (`clients/review-graph/builder.ts`) and centrality selection had to trim
 	 * to the cap. Subject is the cwd; reason carries the pre-trim size.
@@ -2452,6 +2483,12 @@ export type DegradationKind =
 	 * coverage gap once instead of once per edit.
 	 */
 	| "runner-spawn-timeout-cooldown"
+	/**
+	 * `runner-timeout-retry`: #6520: the one background retry of a runner whose
+	 * child timed out. Subject is `<runnerId>:<reserved|started|recovered|
+	 * exhausted>`, once per runner, stage and session.
+	 */
+	| "runner-timeout-retry"
 	/** `safe-spawn-owned-child-registry-failed`: A safeSpawnAsync child was created, but its best-effort registry update failed. */
 	| "safe-spawn-owned-child-registry-failed"
 	/** `safe-spawn-owner-tag-unavailable`: #5703: a POSIX safe-spawn child started with no `PI_LENS_OWNER` because this process's start was not read (failed, or past the spawn's bounded wait). */

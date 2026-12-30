@@ -513,6 +513,10 @@ describe("cascade fixtures (#1712)", () => {
 			"go",
 			"python",
 			"java",
+			"typescript",
+			"csharp",
+			"svelte",
+			"vue",
 		]);
 	});
 
@@ -540,7 +544,13 @@ describe("cascade fixtures (#1712)", () => {
 		},
 	);
 
-	it.each(CASCADE_FIXTURES.map((f) => [f.lang, f] as const))(
+	// A declared defect stops the lane before the large phase, so such a row has
+	// no large project to write. An intermittent one that concludes runs it.
+	it.each(
+		CASCADE_FIXTURES.filter((f) => !f.expectDefect || f.large).map(
+			(f) => [f.lang, f] as const,
+		),
+	)(
 		"%s: writes a large project whose importers all use the exporter",
 		(_lang, f) => {
 			// Recurrence: #6627, two short importers check so fast that a request
@@ -556,6 +566,32 @@ describe("cascade fixtures (#1712)", () => {
 		},
 	);
 
+	it("sets each step's pass floor so that a night of declared defects alone reds", () => {
+		// Recurrence: #6707 round 1, declared-defect rows count as work done, so
+		// the old --min-pass=3 let a night with no working server read green.
+		// #6729 round 1: with a fourth row, a floor of 2 read green on a night
+		// where one server worked beside the declared one.
+		// #6706: step two now has four rows and no declared defect; the absolute 3
+		// keeps its floor, so two servers missing on one night red it.
+		const workflow = fs.readFileSync(
+			path.join(REPO_ROOT, ".github/workflows/tool-smoke.yml"),
+			"utf8",
+		);
+		for (const step of [1, 2]) {
+			const rows = CASCADE_FIXTURES.filter((f) => (f.step ?? 1) === step);
+			const floor = Number(
+				new RegExp(`--cascade-step=${step} [^\\n]*--min-pass=(\\d+)`).exec(
+					workflow,
+				)?.[1],
+			);
+			const declared = rows
+				.filter((f) => f.expectDefect)
+				.map((f) => ({ state: "known-defect" as const, lang: f.lang }));
+			expect(floor).toBe(Math.max(rows.length - 2, declared.length + 2, 3));
+			expect(passFloorBreach(declared, floor)).not.toBeNull();
+		}
+	});
+
 	it("lists every fixture's language in the cascade graph unless it declares the skip", () => {
 		// Recurrence: tool-smoke run 41027095385, jdtls answered every warm touch
 		// and the cascade still returned skipReason=non_code for java, because
@@ -570,6 +606,10 @@ describe("cascade fixtures (#1712)", () => {
 			go: "go",
 			python: "python",
 			java: "java",
+			typescript: "jsts",
+			csharp: "csharp",
+			svelte: "jsts",
+			vue: "jsts",
 		};
 		for (const f of CASCADE_FIXTURES) {
 			const kind = graphKind[f.lang];
@@ -660,6 +700,7 @@ describe("runLspCascade (#1712)", () => {
 
 	async function runLane(opts: {
 		fixture?: Partial<CascadeFixture>;
+		cascadeStep?: number;
 		census?: string;
 		answers?: boolean;
 		launchVariant?: string;
@@ -808,6 +849,7 @@ describe("runLspCascade (#1712)", () => {
 			verbose: false,
 			timesOut,
 			minPass: opts.minPass ?? null,
+			cascadeStep: opts.cascadeStep ?? null,
 			deps,
 		});
 		const times = fs.existsSync(timesOut)
@@ -823,6 +865,23 @@ describe("runLspCascade (#1712)", () => {
 				path.join(workspace, "src/c.ts"),
 			],
 		});
+
+	it.each([
+		[1, 1],
+		[2, 0],
+	])(
+		"runs under --cascade-step=%i the rows of that step alone",
+		async (cascadeStep, ran) => {
+			// Recurrence: #6706, a step that ran every row would blow its time cap.
+			const { failures, deps } = await runLane({
+				census: "pass",
+				run: concludes,
+				cascadeStep,
+			});
+			expect(deps.computeCascadeForFile).toHaveBeenCalledTimes(ran);
+			expect(failures).toBe(ran === 1 ? 0 : 1);
+		},
+	);
 
 	it("passes and records the time when both importers conclude", async () => {
 		const { failures, times, output, deps } = await runLane({

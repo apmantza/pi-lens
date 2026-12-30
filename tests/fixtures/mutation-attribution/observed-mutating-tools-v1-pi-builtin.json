@@ -1,0 +1,20 @@
+{
+	"version": 1,
+	"tools": [
+		{
+			"name": "read",
+			"observations": 2,
+			"lastSeen": 1798560000000
+		},
+		{
+			"name": "grep",
+			"observations": 2,
+			"lastSeen": 1798560000000
+		},
+		{
+			"name": "patch_file",
+			"observations": 2,
+			"lastSeen": 1798560000000
+		}
+	]
+}

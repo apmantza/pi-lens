@@ -23,9 +23,10 @@
  *    `mcp/server.ts` and `clients/mcp/session.ts`, the four places a
  *    registered hook handler and its direct deps live. Wrapped in
  *    `bounded()`, or written down here.
- * 2. **`hand-rolled-race`** — every `Promise.race([...])` whose own arms
- *    include a `setTimeout` or an `AbortSignal.timeout`, anywhere in
- *    `clients/`, `index.ts`, `mcp/` or `tools/`, outside `deadline-utils.ts`
+ * 2. **`hand-rolled-race`** — every `Promise.race` or `Promise.any`, every
+ *    `new Promise` that arms a timer and is more than a plain delay, and
+ *    every `Promise` or `setTimeout` reference the scan cannot classify
+ *    (#6387), anywhere in `clients/`, `index.ts`, `mcp/` or `tools/`, outside `deadline-utils.ts`
  *    itself. `bounded()` must become THE one bound primitive rather than a
  *    new sibling of the scattered idioms, so a NEW hand-rolled race is
  *    forbidden from today even though the existing ones are not migrated in
@@ -253,16 +254,13 @@ export const SWEEP_HEURISTIC_LIMITS = [
 		"answer — it follows the work across module boundaries in a way an " +
 		"import-graph radius cannot — and until it lands the one-hop set is the " +
 		"screen.",
-	"The hand-rolled-race scan matches `Promise.race(` AND `Promise.any(` " +
-		"(#2530 round 3 F3: `Promise.any([work, delay])` is the same " +
-		"first-settlement-wins shape as `race` with a timer arm, and round 1 " +
-		"matched only `race`) and reads the call's own parentheses PLUS the 25 " +
-		"lines above it, because the dominant spelling hoists the timer arm into " +
-		"a named local. A timer built further away, in a helper, or in another " +
-		"module is invisible to it; a `setTimeout` within 25 lines of an " +
-		"unrelated race is a false positive, which is a table entry rather than " +
-		"a silent hole. A bare `new Promise` + `setTimeout` with no race at all " +
-		"is a delay, not a bound, and is not flagged.",
+	"The hand-rolled-race scan flags every `Promise.race` and `Promise.any`, " +
+		"timer in view or not, and every reference to `Promise` or `setTimeout` " +
+		"it cannot classify (#6387). It admits a `new Promise` that names no " +
+		"timer, so a race built from a settle function that leaves its executor, " +
+		"or from a helper that arms the timer inside it, is not seen. It also " +
+		"admits a plain delay: one `setTimeout` that alone can settle the " +
+		"promise. `scripts/` is outside the scan, because it does not ship.",
 	"Comments and string literals are blanked first (`stripSource`), so an " +
 		"`await` or a `Promise.race` named in prose or inside a string is not a " +
 		"call.",
@@ -432,14 +430,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"after 45011ms`.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#drainAgentEnd:aeec4a09~51275360": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:b286e9d9~d7dca7aa": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
-			"`runAutofix` on the deferred drain: per-runner spawn timeouts " +
-			"exist at the leaf, nothing bounds the phase above them. #3506 " +
-			"hands it a hold on pi's per-file mutation queue, which each " +
-			"fixer branch enters after its resolver (same await, same key).",
+			"`runAutofix` through `runInFileProject` on the deferred drain: " +
+			"per-runner spawn timeouts exist at the leaf, nothing bounds the " +
+			"phase above them. #3506 hands it a hold on pi's per-file mutation " +
+			"queue, which each fixer branch enters after its resolver (same " +
+			"await, same key).",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-agent-end.ts#drainAgentEnd:b8100bef~7c97ebe3": {
@@ -466,11 +465,11 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"after 45011ms`.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-coordinator.ts#RuntimeCoordinator:f1693e28~c40c7404": {
+	"clients/runtime-coordinator.ts#RuntimeCoordinator:3c12c7a8~57154c42": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"The turn-end cascade settle race: bounded at 5000ms with NO " +
+			"The turn-end cascade settle wait: `withDeadline` at 5000ms with NO " +
 			"abort arm — #2523's `bounded but no abort race` list. 5000ms " +
 			"alone also exceeds turn_end's whole 3000ms budget.",
 		owner: "#2523 slice 2",
@@ -1693,11 +1692,11 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The dead-code lane's ask for the project-code admission; same inner bound as the knip lane's.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:90a691f2~137053f0": {
+	"clients/runtime-turn.ts#handleTurnEnd:8972783d~d54aa6f4": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"`readLateAnswers`: the cached read, as before, plus #6417's asks, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
+			"`readLateAnswers`, started for every file at once (#6162): the cached read, as before, plus #6417's asks and #6162's requests, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:9167ea7d~7f6889da": {
@@ -2367,15 +2366,82 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"with `listening` or its error, and no hook is waiting on it.",
 		owner: "#5986",
 	},
-	"race:clients/dispatch/integration.ts#computeCascadeForFile:7c47013c~8d42d097":
+	"race:clients/child-unref.ts#spawnCollectStdoutResult:f3992055~b44c68e5": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Child-process adapter: `error`, `close` and the timeout all " +
+			"settle one result, and the timeout settles only after the " +
+			"child is verified gone. `withDeadline` would settle first and " +
+			"abandon the child.",
+		owner: "#6387",
+	},
+	"race:clients/installer/download.ts#downloadInstallerFile:f6dee65e~8016c95f":
 		{
 			family: "hand-rolled-race",
 			site: "off-hook",
 			reason:
-				"Cascade-computation race in the dispatch integration layer; a " +
-				"hand-rolled timer arm, no abort arm. Slice 2's fold worklist.",
-			owner: "#2523 slice 2",
+				"HTTP download adapter. The timer is the socket's own " +
+				"`request.setTimeout` idle bound, which re-arms on traffic and " +
+				"destroys the request. A deadline race has no idle form.",
+			owner: "#6387",
 		},
+	"race:clients/lsp/aggregation.ts#raceToCompletion:f3992055~e3d6cd00": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Quorum wait over many servers: it returns the partial results " +
+			"on timeout and arms two grace windows after the first answers. " +
+			"`withDeadline` would drop the partial results. The delay is " +
+			"already capped with `timerDelay`.",
+		owner: "#6387",
+	},
+	"race:clients/lsp/client.ts#clientWaitForDiagnostics:f7eb3a4a~c84199c2": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Push-diagnostics wait: publications, client death, abort, a " +
+			"debounce and a spent budget each settle it with their own " +
+			"verdict. `withDeadline` knows one timer and one outcome.",
+		owner: "#6387",
+	},
+	"race:clients/lsp/client.ts#killProcessTree:0f222858~3628fba7": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Waits for the child's `exit` event for a fixed 1500 ms before " +
+			"SIGKILL. The timer path also removes the `exit` listener, so " +
+			"there is no promise to hand to `withDeadline`.",
+		owner: "#6387",
+	},
+	"race:clients/lsp/client.ts#safeSendRequest:0dd7e956~2aa32b23": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"LSP request release. The timer has to stamp the wire outcome " +
+			"and send `$/cancelRequest` before the caller is released, and " +
+			"an abort releases it with a different sentinel. `withDeadline` " +
+			"only abandons the request.",
+		owner: "#6387",
+	},
+	"race:clients/lsp/client.ts#waitForQuiescence:0b99ad43~923a2179": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Event wait on the server-status emitter with an abort. The " +
+			"timer, the status event and the abort all remove the same two " +
+			"listeners, and there is no promise to hand to `withDeadline`.",
+		owner: "#6387",
+	},
+	"race:clients/lsp/client.ts#waitForStoredFindings:b5396de5~cf337387": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Event wait on the diagnostics emitter whose timer re-arms " +
+			"until `Date.now()` has reached the deadline (#6257). " +
+			"`withDeadline` fires once and can end a millisecond early.",
+		owner: "#6387",
+	},
 	"race:clients/lsp/index.ts#LSPService:41c0b191~56c015fc": {
 		family: "hand-rolled-race",
 		site: "off-hook",
@@ -2396,14 +2462,95 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"client-wait path.",
 		owner: "#2523 slice 2",
 	},
-	"race:clients/runtime-coordinator.ts#RuntimeCoordinator:f1693e28~c40c7404": {
+	"race:clients/lsp/launch.ts#launchLSP:a884b570~2ff0d2a6": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Startup-failure window, not a bound: the timer means the " +
+			"launch succeeded, and an `error` or `exit` event before it " +
+			"means the launch failed.",
+		owner: "#6387",
+	},
+	"race:clients/mcp/ipc.ts#probeIpcSocketListener:f3992055~f51af630": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Socket probe adapter: `connect`, `error` and the timeout map " +
+			"to three verdicts, and every exit destroys the socket.",
+		owner: "#6387",
+	},
+	"race:clients/mcp/ipc.ts#requestOverWarmIpc:f3992055~3fc50eb9": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Warm IPC request adapter: socket events and the timeout settle " +
+			"one typed outcome, and every exit destroys the socket.",
+		owner: "#6387",
+	},
+	"race:clients/mcp/ipc.ts#requestWarmAnalyze:f3992055~2b5c9f6b": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Warm analyze request adapter: socket events and the timeout " +
+			"settle one result, so there is no promise to hand to " +
+			"`withDeadline`.",
+		owner: "#6387",
+	},
+	"race:clients/mcp/session.ts#TurnEndQueue:26a234d4~6cb84534": {
 		family: "hand-rolled-race",
 		site: "turn_end",
 		reason:
-			"The turn-end cascade settle race (5000ms, no abort arm) as a " +
-			"hand-rolled race. Its await is separately exempted in the " +
-			"hook-await family; both entries close together in slice 2.",
-		owner: "#2523 slice 2",
+			"Queue admission wait: the timer removes the item from the " +
+			"pending list, so a caller that timed out never runs. " +
+			"`withDeadline` would leave the item queued.",
+		owner: "#6387",
+	},
+	"race:clients/process-snapshot.ts#acquireSnapshot:cf2de529~67f30847": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Snapshot waiter with an abort. Its timer defers to the " +
+			"scanner's own deadline when that one owns the teardown, so " +
+			"firing does not always settle.",
+		owner: "#6387",
+	},
+	"race:clients/runtime-session.ts#scheduleStartupScansWithClients:ccb3029f~4c787e61":
+		{
+			family: "hand-rolled-race",
+			site: "off-hook",
+			reason:
+				"A delayed start, not a bound: the timer starts the scan and " +
+				"the scan's end settles the promise. The scan flags it because " +
+				"the settle call sits in the named `fire` callback.",
+			owner: "#6387",
+		},
+	"race:clients/runtime-turn.ts#runTestTargetsBounded:7307dda7~99843961": {
+		family: "hand-rolled-race",
+		site: "turn_end",
+		reason:
+			"Test-batch bound: the timer, the abort and the pool each " +
+			"record their own `stopReason` and kill the batch before " +
+			"settling. `bounded()` would lose `stopReason`, and the budget " +
+			"is 30 times the turn-end wall.",
+		owner: "#6387",
+	},
+	"race:clients/safe-spawn.ts#safeSpawnAsync:0159901c~bc267f6e": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"The spawn owner itself: child events, the timeout, the abort " +
+			"and the kill escalation settle one classified result. The " +
+			"timeout has to kill the process tree, not abandon it.",
+		owner: "#6387",
+	},
+	"race:clients/safe-spawn.ts#safeSpawnAsync:90c1cec9~8316ebde": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"Pipe-idle wait: a grace timer that re-arms on data, a hard cap " +
+			"and the child's `close` event. Both timers let one poll run " +
+			"before they settle (#6621).",
+		owner: "#6387",
 	},
 };
 
@@ -3002,6 +3149,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"standalone-harness case.",
 	},
 
+	"call:clients/runtime-turn.ts#handleTurnEnd:29ba4977~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`storedPeekSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6162 read of stored late answers.",
+	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~67c7ff0d": {
 		work: "pure-read",
 		signal:
@@ -3087,7 +3242,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"absorb is abandoned, so an expiry here loses no answer.",
 	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:e5344cbe~67c7ff0d": {
-		work: "outlives:DependencyChecker.ensureInFlight (a shared single flight whose install must run to completion; off by default, #766)",
+		work: "outlives:DependencyChecker.ensureFlight (a shared single flight whose install must run to completion; off by default, #766)",
 		signal:
 			"`madgeAvailabilitySignal` is the live turn_end abort signal from " +
 			"`TurnEndDeps.signal`; it may be absent only in direct harnesses, while " +
@@ -3503,15 +3658,11 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 				].join("\n"),
 			),
 		).toEqual([4]);
-		// A race with NO timer arm is not a hand-rolled bound — it is ordinary
-		// first-past-the-post, and forbidding it would be a different rule.
+		// No timer in view is not proof of none: either arm may be built in a
+		// helper, so a new race needs a row that says what its arms are (#6387).
 		expect(
 			findHandRolledRaceLines("await Promise.race([primary(), secondary()]);"),
-		).toEqual([]);
-		// A bare setTimeout with no race is a delay, not a bound.
-		expect(
-			findHandRolledRaceLines("await new Promise((r) => setTimeout(r, 10));"),
-		).toEqual([]);
+		).toEqual([1]);
 		expect(
 			findHandRolledRaceLines(
 				stripSource("// Promise.race([work(), setTimeout(done, 5)])"),
@@ -3519,12 +3670,100 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 		).toEqual([]);
 	});
 
+	// Recurrence (#6387): the scan looked for a timer in the 25 lines above a
+	// race, so `safeSendRequest`'s, armed 50 lines up, was never flagged.
+	it("flags a race whose timer is armed far above it", () => {
+		const filler = Array.from({ length: 50 }, (_, i) => `const f${i} = ${i};`);
+		expect(
+			findHandRolledRaceLines(
+				[
+					"const timer = setTimeout(() => release(TIMED_OUT), ms);",
+					...filler,
+					"const reply = await Promise.race([sent, released]);",
+				].join("\n"),
+			),
+		).toEqual([52]);
+	});
+
+	it.each([
+		[
+			"work and a timer settling one executor",
+			"new Promise((resolve) => { setTimeout(resolve, ms); work.then(resolve); });",
+		],
+		[
+			"a settle function handed out beside the timer",
+			"new Promise((r) => { release = r; setTimeout(() => r(LATE), ms); });",
+		],
+		[
+			"a second timer",
+			"new Promise((r) => { setTimeout(r, a); setTimeout(r, b); });",
+		],
+		[
+			"a renamed or injected timer",
+			"new Promise((r) => { deps.setTimeoutFn(r, ms); });",
+		],
+		[
+			"an interval",
+			"new Promise((r) => { setInterval(() => done() && r(), 10); });",
+		],
+		[
+			"an abort timeout",
+			"new Promise((r) => { AbortSignal.timeout(ms).onabort = r; });",
+		],
+		[
+			"parameters the scan cannot name",
+			"new Promise((...settle) => setTimeout(settle[0], ms));",
+		],
+		[
+			"an executor with no parameter list",
+			"new Promise(function () { setTimeout(arguments[0], ms); });",
+		],
+		[
+			"type arguments that hold parentheses",
+			"new Promise<() => void>((r) => { setTimeout(r, ms); work.then(r); });",
+		],
+		["a constructor with no call", "const p = new Promise;"],
+		["an aliased Promise", "const P = Promise; await P.race([a, b]);"],
+		["a cast Promise", "await (Promise as any).race([a, b]);"],
+		["an optional race", "await Promise?.race([a, b]);"],
+		["a race off the global object", "await globalThis.Promise.race([a, b]);"],
+		["withResolvers", "const d = Promise.withResolvers<void>();"],
+		["an aliased setTimeout", "const later = setTimeout; later(done, ms);"],
+		[
+			"a renamed setTimeout import",
+			'import { setTimeout as delay } from "node:timers/promises";',
+		],
+	])("refuses %s", (_name, source) => {
+		expect(findHandRolledRaceLines(stripSource(source))).toEqual([1]);
+	});
+
+	it.each([
+		["a one-line delay", "await new Promise((r) => setTimeout(r, 10));"],
+		[
+			"a delay with an unref'd timer",
+			"await new Promise<void>((resolve) => { const t = setTimeout(resolve, ms); t.unref?.(); });",
+		],
+		[
+			"a delay that settles with a value",
+			"new Promise((_, reject) => { t = setTimeout(() => reject(new Error(why)), ms); });",
+		],
+		[
+			"a delay whose type arguments hold an arrow",
+			"new Promise<() => void>((r) => setTimeout(() => r(done), ms));",
+		],
+		["an executor with no timer", "new Promise((r) => child.once(name, r));"],
+		["a type", "let p: Promise<void> | undefined;"],
+		["an instanceof check", "if (value instanceof Promise) await value;"],
+		["a combinator", "await Promise.all([Promise.resolve(1)]);"],
+		["a timer outside a promise", "timer = setTimeout(flush, ms);"],
+		["a timer type", "let t: ReturnType<typeof setTimeout>;"],
+	])("admits %s", (_name, source) => {
+		expect(findHandRolledRaceLines(stripSource(source))).toEqual([]);
+	});
+
 	// Recurrence (AGENTS.md shape 69, spelling enumerator): the call head was
 	// `Promise.race(` and nothing else, so `clients/lsp/index.ts`'s
-	// `Promise.race<…>(` client-wait race read as no race at all. The scan
-	// admits one form, a direct call whose own arms show no timer, and refuses
-	// every other reference to `race`/`any`, because the arms of an aliased or
-	// extracted race are not in view. Each plant below was green (`[]`) before.
+	// `Promise.race<…>(` client-wait race read as no race at all.
 	it("refuses a race reached through type arguments, an alias, a binding or a computed access", () => {
 		const filler = Array.from({ length: 30 }, (_, i) => `const f${i} = ${i};`);
 		// Type arguments: the timer arm is in the call's own parentheses.
@@ -3564,13 +3803,6 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 				stripSource('const r = await Promise["race"]([work(), sleepArm()]);'),
 			),
 		).toEqual([1]);
-		// The admitted form stays admitted: a direct call, generic or not, with
-		// no timer in its arms or in the 25 lines above it.
-		expect(
-			findHandRolledRaceLines(
-				"const r = await Promise.race<string>([primary(), secondary()]);",
-			),
-		).toEqual([]);
 	});
 
 	it("MUTATION: a bare await planted on a hook path goes red, and bounded() makes it green", () => {

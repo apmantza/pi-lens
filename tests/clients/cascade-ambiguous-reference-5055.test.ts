@@ -13,7 +13,7 @@
  * master through the real graph and `computeCascadeForFile`.
  *
  * Each case builds the dependent the way the kind really does it without an
- * import edge the graph can follow (a TypeScript barrel re-export, a Ruby
+ * import edge the graph can follow (a TypeScript injected global, a Ruby
  * autoloaded constant, a Rust `use` of a sibling module, a C forward
  * declaration, a Python builtins-injected name), edits the exporter and asks
  * for the cascade twice: once with a unique definition (resolves, a neighbour)
@@ -39,12 +39,10 @@ interface KindCase {
 
 const KINDS: KindCase[] = [
 	{
-		kind: "jsts (barrel re-export)",
+		kind: "jsts (globally injected name)",
 		files: {
 			"lib.ts": "export function foo(x: number) { return x; }\n",
-			"index.ts": 'export * from "./lib";\n',
-			"app.ts":
-				'import { foo } from "./index";\nexport function run() { return foo(1); }\n',
+			"app.ts": "export function run() { return foo(1); }\n",
 		},
 		edit: ["lib.ts", "foo(x: number)", "foo(x: string)"],
 		dependent: "app.ts",
@@ -194,11 +192,7 @@ describe("a dependent reached by name alone (#5055)", () => {
 			}, 60_000);
 
 			it("a healthy leaf still reads no_neighbors: the same second definition with no dependent", async () => {
-				const { run } = await cascadeAfterEdit(c, c.second, [
-					c.dependent,
-					// The barrel has no other reader once its only importer is gone.
-					...Object.keys(c.files).filter((f) => f === "index.ts"),
-				]);
+				const { run } = await cascadeAfterEdit(c, c.second, [c.dependent]);
 				expect(run.skipReason).toBe("no_neighbors");
 				expect(run.indeterminate).toBeUndefined();
 			}, 60_000);
@@ -265,7 +259,7 @@ describe("a dependent reached by name alone (#5055)", () => {
 		const apps = Object.fromEntries(
 			[1, 2, 3, 4, 5].map((n) => [
 				`app${n}.ts`,
-				'import { foo } from "./index";\nexport function run() { return foo(1); }\n',
+				"export function run() { return foo(1); }\n",
 			]),
 		);
 		const { run } = await cascadeAfterEdit(

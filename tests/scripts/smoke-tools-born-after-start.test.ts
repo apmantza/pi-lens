@@ -95,7 +95,8 @@ const configBoundFixture = {
 	bornAfterStartConfig: {
 		ext: ".py",
 		importerText,
-		moduleText: "VALUE = 1\n",
+		// The function form `CreatedModuleWitness` admits (#6714 review).
+		moduleText: (name: string) => `# ${name}\nVALUE = 1\n`,
 		reportsMissing,
 		moduleDir: "libs",
 		configFile: "pyrightconfig.json",

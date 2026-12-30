@@ -85,6 +85,7 @@ import {
 } from "../../types.js";
 import { isInSpawnTimeoutCooldown } from "../../../spawn-timeout-cooldown.js";
 import { createAvailabilityProbeFlight } from "../../../availability-probe-flight.js";
+import { createSingleFlight } from "../../../single-flight.js";
 import {
 	type AvailabilityCause,
 	type AvailabilityLatch,
@@ -347,7 +348,7 @@ const managedBinaryVerdicts = new Map<string, ManagedVerdictMemo>();
 /**
  * Verifications in progress, keyed the same way. Concurrent first touches of
  * one shim share the single probe instead of each spawning their own — the
- * same in-flight-share shape `resolveInstallInFlightByCwd` uses for installs
+ * same in-flight-share shape `resolveInstallFlight` uses for installs
  * (#1674 review F2).
  */
 const managedVerifyInFlight = new Map<string, Promise<ManagedVerdict>>();
@@ -920,9 +921,9 @@ type InstallAttemptState = {
 const installAttemptsByCwd = new PathKeyedMap<Map<string, InstallAttemptState>>(
 	normalizeMapKey,
 );
-const resolveInstallInFlightByCwd = new PathKeyedMap<
-	Map<string, Promise<string | null>>
->(normalizeEphemeralMapKey);
+const resolveInstallFlight = createSingleFlight<string | null>({
+	releaseAbortedCallers: true,
+});
 // Which (cwd, toolId) pairs already got their ONE compensating `available`
 // row this session for a GENUINE correction (#1612 review F2).
 // `checker.reset()` clears the checker's own cache on every install recovery,
@@ -1265,7 +1266,7 @@ function emitCompensatingAvailableRow(
 /** Reset availability/install suppression at the session boundary. */
 export function resetDispatchAvailabilityState(): void {
 	installAttemptsByCwd.clear();
-	resolveInstallInFlightByCwd.clear();
+	resolveInstallFlight.clear();
 	correctedAvailabilityByCwd.clear();
 	latchedUnavailableByCwd.clear();
 	managedBinaryVerdicts.clear();
@@ -2497,32 +2498,8 @@ export function resolveAvailableOrInstall(
 	toolId: string,
 	cwd: string,
 ): Promise<string | null> {
-	const key = normalizeEphemeralMapKey(cwd);
-	let byTool = resolveInstallInFlightByCwd.get(key);
-	if (!byTool) {
-		byTool = new Map();
-		resolveInstallInFlightByCwd.set(key, byTool);
-	}
-	const existing = byTool.get(toolId);
-	if (existing) return existing;
-
-	// Same capture-before-await guard as the managed-verify seam, via the same
-	// primitive (#1754): a settling old-session transaction must not evict the
-	// entry a NEW session already installed for this (cwd, tool).
-	const generation = availabilityGeneration.capture();
-	const promise = resolveAvailableOrInstallUnshared(
-		checker,
-		toolId,
-		cwd,
-	).finally(() => {
-		generation.guardedWrite(`${toolId}@${key}`, () => {
-			const current = resolveInstallInFlightByCwd.get(key);
-			if (current?.get(toolId) === promise) {
-				current.delete(toolId);
-				if (current.size === 0) resolveInstallInFlightByCwd.delete(key);
-			}
-		});
-	});
-	byTool.set(toolId, promise);
-	return promise;
+	return resolveInstallFlight.run(
+		`${toolId}\0${normalizeEphemeralMapKey(cwd)}`,
+		() => resolveAvailableOrInstallUnshared(checker, toolId, cwd),
+	);
 }

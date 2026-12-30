@@ -7,6 +7,13 @@ import {
 	getActionableWarningsHistoryPath,
 	type ActionableWarningsReport,
 } from "../../clients/actionable-warnings.js";
+import {
+	flushAllNdjsonWriters,
+	getSinkWriteFailures,
+	resetSinkWriteFailures,
+} from "../../clients/ndjson-logger.js";
+import { getMaxLogSizeMB } from "../../clients/log-rotation-limits.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -26,7 +33,9 @@ beforeEach(async () => {
 	process.env.PILENS_DATA_DIR = path.join(tmpDir, "data");
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await flushAllNdjsonWriters();
+	resetSinkWriteFailures();
 	if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 	else process.env.PILENS_DATA_DIR = previousDataDir;
 	env?.cleanup();
@@ -112,7 +121,7 @@ function makeReport(args: {
 }
 
 describe("appendActionableWarningsHistory (#1 — actionable warnings rolling jsonl)", () => {
-	it("writes one NDJSON line per warning at the project data dir", () => {
+	it("writes one NDJSON line per warning at the project data dir", async () => {
 		appendActionableWarningsHistory(
 			cwd(),
 			makeReport({
@@ -123,6 +132,7 @@ describe("appendActionableWarningsHistory (#1 — actionable warnings rolling js
 			}),
 		);
 		const historyPath = getActionableWarningsHistoryPath(cwd());
+		await flushAllNdjsonWriters();
 		const lines = fs
 			.readFileSync(historyPath, "utf8")
 			.split("\n")
@@ -132,7 +142,7 @@ describe("appendActionableWarningsHistory (#1 — actionable warnings rolling js
 		expect(JSON.parse(lines[1]).warningId).toBe("aw:222");
 	});
 
-	it("captures stable warning ids, suppression state, and action counts (the fields worklog.jsonl drops)", () => {
+	it("captures stable warning ids, suppression state, and action counts (the fields worklog.jsonl drops)", async () => {
 		appendActionableWarningsHistory(
 			cwd(),
 			makeReport({
@@ -146,6 +156,7 @@ describe("appendActionableWarningsHistory (#1 — actionable warnings rolling js
 			}),
 		);
 		const historyPath = getActionableWarningsHistoryPath(cwd());
+		await flushAllNdjsonWriters();
 		const entry = JSON.parse(
 			fs.readFileSync(historyPath, "utf8").split("\n").filter(Boolean)[0],
 		);
@@ -158,12 +169,13 @@ describe("appendActionableWarningsHistory (#1 — actionable warnings rolling js
 		expect(entry.fileSeq).toBe(7);
 	});
 
-	it("skips the file write entirely when the report has no warnings (no noise)", () => {
+	it("skips the file write entirely when the report has no warnings (no noise)", async () => {
 		appendActionableWarningsHistory(cwd(), makeReport({ warnings: [] }));
+		await flushAllNdjsonWriters();
 		expect(fs.existsSync(getActionableWarningsHistoryPath(cwd()))).toBe(false);
 	});
 
-	it("appends across multiple calls, preserving prior entries", () => {
+	it("appends across multiple calls, preserving prior entries", async () => {
 		appendActionableWarningsHistory(
 			cwd(),
 			makeReport({ warnings: [{ id: "aw:first", line: 1 }] }),
@@ -172,6 +184,7 @@ describe("appendActionableWarningsHistory (#1 — actionable warnings rolling js
 			cwd(),
 			makeReport({ warnings: [{ id: "aw:second", line: 2 }] }),
 		);
+		await flushAllNdjsonWriters();
 		const lines = fs
 			.readFileSync(getActionableWarningsHistoryPath(cwd()), "utf8")
 			.split("\n")
@@ -189,5 +202,67 @@ describe("appendActionableWarningsHistory (#1 — actionable warnings rolling js
 		expect(path.dirname(aw)).toBe(
 			path.dirname(path.join(path.dirname(aw), "code-quality-warnings.jsonl")),
 		);
+	});
+
+	it("queues the rows and leaves the disk write to the drain (#6382)", async () => {
+		const historyPath = getActionableWarningsHistoryPath(cwd());
+		appendActionableWarningsHistory(
+			cwd(),
+			makeReport({ warnings: [{ id: "aw:queued" }] }),
+		);
+		expect(fs.existsSync(historyPath)).toBe(false);
+		await flushAllNdjsonWriters();
+		const { rows, skipped } = readNdjsonRows(historyPath);
+		expect(skipped).toBe(0);
+		expect(rows.map((row) => row.warningId)).toEqual(["aw:queued"]);
+	});
+
+	it("rotates a history file at the size threshold into one .1 backup (#6382)", async () => {
+		const historyPath = getActionableWarningsHistoryPath(cwd());
+		const full = getMaxLogSizeMB() * 1024 * 1024;
+		fs.mkdirSync(path.dirname(historyPath), { recursive: true });
+		fs.writeFileSync(historyPath, "");
+		fs.truncateSync(historyPath, full);
+
+		appendActionableWarningsHistory(
+			cwd(),
+			makeReport({ warnings: [{ id: "aw:one" }, { id: "aw:two" }] }),
+		);
+		await flushAllNdjsonWriters();
+
+		expect(fs.statSync(`${historyPath}.1`).size).toBe(full);
+		const { rows, skipped } = readNdjsonRows(historyPath);
+		expect(skipped).toBe(0);
+		expect(rows.map((row) => row.warningId)).toEqual(["aw:one", "aw:two"]);
+	});
+
+	it("keeps an unwritable history file away from the caller and counts it (#6382)", async () => {
+		const historyPath = getActionableWarningsHistoryPath(cwd());
+		// A directory at the file's own path fails every append.
+		fs.mkdirSync(historyPath, { recursive: true });
+		appendActionableWarningsHistory(
+			cwd(),
+			makeReport({ warnings: [{ id: "aw:lost" }] }),
+		);
+		await flushAllNdjsonWriters();
+		expect(
+			getSinkWriteFailures().filter(({ file }) =>
+				file.endsWith("actionable-warnings.jsonl"),
+			),
+		).toMatchObject([{ droppedCount: 1 }]);
+	});
+
+	it("redacts a credential quoted by a warning message (#6382)", async () => {
+		const token = "ghp_" + "a1B2".repeat(9);
+		appendActionableWarningsHistory(
+			cwd(),
+			makeReport({ warnings: [{ message: `hardcoded ${token}` }] }),
+		);
+		const historyPath = getActionableWarningsHistoryPath(cwd());
+		await flushAllNdjsonWriters();
+		const { rows, skipped } = readNdjsonRows(historyPath);
+		expect(skipped).toBe(0);
+		expect(String(rows[0]?.message)).toContain("hardcoded ");
+		expect(String(rows[0]?.message)).not.toContain(token);
 	});
 });

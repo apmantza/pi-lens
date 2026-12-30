@@ -825,7 +825,7 @@ async function probeFixture(fx, entry, bound) {
 		}
 		const fileOps = cap.workspace?.fileOperations;
 		const fileOpPlan = fileOps
-			? fileOperationProbePlan(cap)
+			? fileOperationProbePlan(cap, entry.info)
 			: {
 					sends: { willRename: false, didRename: false, didCreate: false },
 					notDriven: {},

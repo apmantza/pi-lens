@@ -5,7 +5,8 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { isAbsolute, resolve } from "node:path";
+import * as fs from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -16,14 +17,16 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { cleanResult, findingsResult, hasEntries } from "../types.js";
+import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	faultIfCutShort,
+	finishParsedRun,
 	readReport,
 	type ReportAnswer,
 	type ReportShape,
@@ -43,6 +46,13 @@ import { semanticFor } from "../types.js";
 // `rustup component add` rewrites the user's toolchain (#5410 D9).
 const CLIPPY_PROBE_BUDGET_MS = 8000;
 let clippyProbeRevision = 0;
+
+/** The plain run and the `--all-targets` run that may follow share this. */
+const CLIPPY_BUDGET_MS = 60_000;
+/** Less than this left, and the test build is not started. */
+const CLIPPY_WIDEN_MIN_MS = 5_000;
+/** The files clippy reads its own configuration from. */
+const CLIPPY_CONFIG_FILES = new Set(["clippy.toml", ".clippy.toml"]);
 
 const makeClippyProbe = (cargoExe: string, flightKeyComponent = cargoExe) =>
 	createCwdCachedProbe(
@@ -76,6 +86,15 @@ function refreshClippyProbe(cargoExe: string) {
 	);
 	clippyAvailabilityByCargo.set(cargoExe, created);
 	return created;
+}
+
+/** Session fact: this crate's test build ran out of time. It says how slow a
+ *  crate is, never whether clippy is available. */
+const slowTestBuildFact = (cargoDir: string) =>
+	`session.clippyWideTimedOut:${cargoDir}`;
+
+function noteSlowTestBuild(ctx: DispatchContext, cargoDir: string): void {
+	ctx.facts.setSessionFact(slowTestBuildFact(cargoDir), true);
 }
 
 const rustClippyRunner: RunnerDefinition = {
@@ -114,43 +133,104 @@ const rustClippyRunner: RunnerDefinition = {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 
-		// Run cargo clippy on the package
-		const result = await safeSpawnAsync(
-			cargoExe,
-			["clippy", "--message-format=json", "-q"],
-			{
-				timeout: 60000,
+		/** One `cargo clippy` run, read down to the edited file's findings. */
+		const runClippy = async (
+			targets: readonly string[],
+			timeout: number,
+			cooldown?: false,
+		) => {
+			const invocation = await readOnlyCheckInvocation({
+				tool: "rust-clippy",
+				command: cargoExe,
 				cwd: cargoDir,
-			},
-		);
+				args: ["clippy", ...targets, "--message-format=json", "-q"],
+			});
+			const result = await safeSpawnAsync(invocation.command, invocation.args, {
+				timeout,
+				cwd: cargoDir,
+				...(cooldown === false && { cooldown }),
+			});
 
-		// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
-		// print its JSON stream on every run, a clean one included (`compiler-
-		// artifact`, `build-finished`; fixture rust-clippy/real, clean run), so
-		// exit 0 with nothing printed is no report and goes to the unparsable arm
-		// below. It was read as a clean file.
-		const raw = stripAnsi(result.stdout + result.stderr);
+			// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
+			// print its JSON stream on every run, a clean one included (`compiler-
+			// artifact`, `build-finished`; fixture rust-clippy/real, clean run), so
+			// exit 0 with nothing printed is no report and goes to the unparsable arm.
+			// It was read as a clean file.
+			const raw = stripAnsi(result.stdout + result.stderr);
 
-		// Parse JSON output. span.file is relative to the package root, so pass
-		// the cargo dir to resolve diagnostics to absolute paths for filtering.
-		const { diagnostics: allDiagnostics, report } = readReport(
-			raw,
-			(output, sink) => parseClippyOutput(output, ctx.filePath, cargoDir, sink),
-		);
-		const hasRecognizedCargoOutput = report.kind !== "not-a-report";
+			// Parse JSON output. span.file is relative to the package root, so pass
+			// the cargo dir to resolve diagnostics to absolute paths for filtering.
+			const artifacts: CargoArtifact[] = [];
+			const { diagnostics: allDiagnostics, report } = readReport(
+				raw,
+				(output, sink) =>
+					parseClippyOutput(output, ctx.filePath, cargoDir, sink, artifacts),
+			);
 
-		// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
-		// a crate-mate's pre-existing diagnostic must NOT fail the edited file's
-		// turn. Filter to the edited file like golangci-lint — if the edited file
-		// is clean, this turn succeeds even when siblings carry warnings/errors.
-		// #3278: one seam for reported-path attribution — see javac.ts. This
-		// member already had the right BASE (`parseClippyOutput` resolves
-		// `span.file` against `cargoDir`); what it lacked was the on-disk
-		// identity predicate.
+			// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
+			// a crate-mate's pre-existing diagnostic must NOT fail the edited file's
+			// turn. Filter to the edited file like golangci-lint — if the edited file
+			// is clean, this turn succeeds even when siblings carry warnings/errors.
+			// #3278: one seam for reported-path attribution — see javac.ts. This
+			// member already had the right BASE (`parseClippyOutput` resolves
+			// `span.file` against `cargoDir`); what it lacked was the on-disk
+			// identity predicate.
+			const absEdited = resolve(ctx.filePath);
+			// `--all-targets` compiles a library twice (plain and test), and both
+			// report the same finding.
+			const diagnostics = [
+				...new Map(
+					allDiagnostics
+						.filter((d) => pathsEqual(resolve(cargoDir, d.filePath), absEdited))
+						.map((d) => [
+							`${d.severity}:${d.id}:${d.line}:${d.column}:${d.message}`,
+							d,
+						]),
+				).values(),
+			];
+			const outcome = classifyRunOutcome({ result, output: raw });
+			return {
+				result,
+				raw,
+				artifacts,
+				allDiagnostics,
+				report,
+				diagnostics,
+				outcome,
+			};
+		};
+
 		const absEdited = resolve(ctx.filePath);
-		const diagnostics = allDiagnostics.filter((d) =>
-			pathsEqual(resolve(cargoDir, d.filePath), absEdited),
-		);
+		const started = Date.now();
+		let pass = await runClippy([], CLIPPY_BUDGET_MS);
+
+		// #6733: the default targets never compile `tests/`, `benches/`,
+		// `examples/` or `#[cfg(test)]`-only modules. `--all-targets` reaches them,
+		// and also builds the test unit of a crate that has none (a `no_std` crate
+		// with a `#[panic_handler]` fails it with E0152), so it runs only for a
+		// file a successful plain run did not compile.
+		const widened =
+			pass.outcome.status === 0 &&
+			pass.report.kind !== "not-a-report" &&
+			!compiledFile(pass.artifacts, absEdited, true);
+		if (widened) {
+			const left = CLIPPY_BUDGET_MS - (Date.now() - started);
+			// #6735: the test build's own timeout pauses nothing. A slow crate is
+			// remembered instead, and the plain run keeps working.
+			if (
+				left < CLIPPY_WIDEN_MIN_MS ||
+				ctx.facts.hasSessionFact(slowTestBuildFact(cargoDir))
+			)
+				return skipped("not-tried");
+			pass = await runClippy(["--all-targets"], left, false);
+			if (pass.result.failure === "timeout") {
+				noteSlowTestBuild(ctx, cargoDir);
+				if (pass.diagnostics.length === 0) return skipped("not-tried");
+			}
+		}
+		const { result, raw, artifacts, report, diagnostics, outcome } = pass;
+		const allDiagnostics = pass.allDiagnostics;
+		const hasRecognizedCargoOutput = report.kind !== "not-a-report";
 		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 		const semantic = hasBlocking
 			? "blocking"
@@ -158,16 +238,40 @@ const rustClippyRunner: RunnerDefinition = {
 				? "warning"
 				: "none";
 
+		// #6735: a clippy.toml clippy cannot read fails the run with a
+		// `compiler-message` whose span is that file.
+		const refused =
+			outcome.status === 0
+				? undefined
+				: allDiagnostics.find(
+						(d) =>
+							d.severity === "error" &&
+							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
+					);
+		const rejectedConfig = refused && {
+			file: resolve(cargoDir, refused.filePath),
+			detail: refused.message,
+		};
+		// A cut-short run is `did-not-run` below, whatever it said first.
+		if (rejectedConfig && outcome.kind === "ran")
+			return finishParsedRun({
+				tool: "rust-clippy",
+				ctx,
+				result,
+				diagnostics,
+				report,
+				rejectedConfig,
+			});
+
 		// The shared outcome owner classifies every run: a timeout, signal or
 		// spawn error is `did-not-run`, findings kept as `failed/did-not-run`,
 		// nothing parsed as a `did-not-run` skip (#5411, #6383).
-		const outcome = classifyRunOutcome({ result, output: raw });
 		if (outcome.kind !== "ran" && diagnostics.length === 0) {
-			const skipped = skipUnlessToolRan("rust-clippy", {
+			const toolFailed = skipUnlessToolRan("rust-clippy", {
 				result,
 				output: raw,
 			});
-			if (skipped) return skipped;
+			if (toolFailed) return toolFailed;
 		}
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
@@ -194,17 +298,92 @@ const rustClippyRunner: RunnerDefinition = {
 		// diagnostics, after faultIfCutShort returns failed/did-not-run. No finding
 		// for the edited file is clean: cargo printed its message stream above (or
 		// findings for crate-mates only).
-		if (!hasEntries(diagnostics)) return cleanResult();
+		if (!hasEntries(diagnostics)) {
+			// #6733: a file no compiled target read was not analysed, and a test
+			// build that failed elsewhere vouches for nothing.
+			const succeeded = outcome.status === 0;
+			if (widened && !succeeded) return skipped("build-failed");
+			if (compiledFile(artifacts, absEdited, succeeded)) return cleanResult();
+			return succeeded ? skipped("not-compiled") : skipped("build-failed");
+		}
 		return findingsResult(diagnostics, { status: "succeeded", semantic });
 	},
 };
+
+/** A `compiler-artifact` record: the unit's root source and what it built. */
+interface CargoArtifact {
+	source: string | undefined;
+	files: readonly string[];
+}
+
+/** The dep-info rustc wrote beside `built`, if it is there. */
+function depInfoOf(built: string): string | undefined {
+	const dir = dirname(built);
+	const name = basename(built).replace(/\.[^.]+$/, "");
+	// A build script is `build-script-build` in `<pkg>-<hash>/`; its dep-info
+	// is `build_script_build-<hash>.d`. A library is `lib<name>-<hash>`.
+	const stem = name.startsWith("build-script-")
+		? `${name.replaceAll("-", "_")}-${basename(dir).split("-").at(-1)}`
+		: name.replace(/^lib/, "");
+	const depInfo = join(dir, `${stem}.d`);
+	return fs.existsSync(depInfo) ? depInfo : undefined;
+}
+
+/**
+ * Whether rustc read `file` in this run, from the dep-info it writes beside
+ * each artifact cargo names, a cached unit's included. Its relative paths are
+ * relative to the workspace root, which is what is left of the unit's root
+ * source once the entry that names it is taken off. With no dep-info to read,
+ * a successful run that built something is taken at its word, and a failed one
+ * is not.
+ */
+function compiledFile(
+	artifacts: readonly CargoArtifact[],
+	file: string,
+	succeeded: boolean,
+): boolean {
+	let read = false;
+	for (const artifact of artifacts) {
+		for (const built of artifact.files) {
+			const depInfo = depInfoOf(built);
+			if (!depInfo || !artifact.source) continue;
+			// Each source also stands alone as `path:`, its spaces escaped as
+			// `\ `. rustc puts that one `\` before every space and escapes no
+			// other character, so a Windows separator before a space reads
+			// `\\ ` and keeps its own `\`: unescape first, then swap.
+			const sources = fs
+				.readFileSync(depInfo, "utf8")
+				.split("\n")
+				.filter((line) => line.endsWith(":"))
+				.map((line) =>
+					line.slice(0, -1).replaceAll("\\ ", " ").replaceAll("\\", "/"),
+				);
+			const unit = artifact.source.replaceAll("\\", "/");
+			const own = sources
+				.filter((source) => unit === source || unit.endsWith(`/${source}`))
+				.sort((a, b) => b.length - a.length)[0];
+			if (own === undefined) continue;
+			read = true;
+			const root = unit.slice(0, unit.length - own.length) || ".";
+			if (sources.some((source) => pathsEqual(resolve(root, source), file)))
+				return true;
+		}
+	}
+	// #6735: a run that built nothing (an unmet `required-features`) compiled
+	// no file.
+	return !read && succeeded && artifacts.length > 0;
+}
 
 /**
  * A JSON object line of the run's output. cargo names each one's `reason`;
  * stderr shares the stream, so an object without one is read past, as before.
  */
 const CARGO_RECORD = {
-	fields: { reason: { optional: "unknown" } },
+	fields: {
+		reason: { optional: "unknown" },
+		filenames: { optional: { list: "string" } },
+		target: { optional: { fields: { src_path: { optional: "string" } } } },
+	},
 } as const satisfies ReportShape;
 
 /** The `reason`s cargo prints on every run, a clean one included. */
@@ -330,6 +509,7 @@ export function parseClippyOutput(
 	fallbackPath: string,
 	cargoDir: string | undefined,
 	sink: ReportSink,
+	artifacts: CargoArtifact[] = [],
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	let cargoLines = 0;
@@ -338,6 +518,11 @@ export function parseClippyOutput(
 		if (!entry) continue;
 		if (typeof entry.reason !== "string") continue;
 		if (CARGO_REASONS.has(entry.reason)) cargoLines += 1;
+		if (entry.reason === "compiler-artifact")
+			artifacts.push({
+				source: entry.target?.src_path ?? undefined,
+				files: entry.filenames ?? [],
+			});
 		if (entry.reason !== "compiler-message") continue;
 		const msg = sink.json(line, CLIPPY_MESSAGE);
 		// A compiler-message the owner rejected makes the whole stream unreadable

@@ -20,18 +20,6 @@ import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
  * Keys are `clients/`-relative-path:symbol.
  */
 const EXEMPTIONS: Record<string, string> = {
-	// ── The `ensureInFlight` availability family: #1753's migration backlog ──
-	// Identical shape to the two converted sites (biome-client, sg-runner):
-	// a latch short-circuit, then at-most-one probe/auto-install. #1753 converts
-	// two as proof and burns the rest down opportunistically.
-	"dead-code-client.ts:ensureInFlight":
-		"backlog: ensureAvailable family, #1753",
-	"dependency-checker.ts:ensureInFlight":
-		"backlog: ensureAvailable family, #1753",
-	"knip-client.ts:ensureInFlight": "backlog: ensureAvailable family, #1753",
-	"installer/index.ts:ensureInFlight":
-		"backlog: ensureTool's per-tool install map, #1753",
-
 	// ── Per-key result-sharing maps: same primitive, different payload ──
 	"dead-code-client.ts:inFlight": "backlog: per-cwd analyze dedupe, #1753",
 	"dependency-checker.ts:checkInFlight": "backlog: per-key check dedupe, #1753",
@@ -45,8 +33,6 @@ const EXEMPTIONS: Record<string, string> = {
 		"backlog: per-chart-root dedupe, #1753",
 	"dispatch/runners/utils/runner-helpers.ts:managedVerifyInFlight":
 		"backlog: #1674's generation-guarded verify map, #1753",
-	"dispatch/runners/utils/runner-helpers.ts:resolveInstallInFlightByCwd":
-		"backlog: #1674's per-cwd install map, #1753",
 	"lsp/config.ts:configInFlight": "backlog: per-workspace config load, #1753",
 	"mcp/session.ts:inFlightIpcTurnEnds":
 		"backlog: per-cwd Stop-hook pass (#1274), #1753",

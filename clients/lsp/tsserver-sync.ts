@@ -38,7 +38,12 @@ import type { LSPDiagnostic } from "./client.js";
 import { isTsgoLaunchVariant, type LspLaunchVariant } from "./server-traits.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
-import { type FileUri, normalizeMapKey, pathToUri } from "../path-utils.js";
+import {
+	type FileUri,
+	normalizeMapKey,
+	pathToUri,
+	uriToDiskPath,
+} from "../path-utils.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -86,6 +91,14 @@ export interface TsserverSyncCapableService {
 		| Readonly<Record<string, unknown>>
 		| undefined
 		| Promise<Readonly<Record<string, unknown>> | undefined>;
+	/**
+	 * The URI the client opened `file` under, verbatim. The same file can be
+	 * spelled two ways on Windows (the 8.3 short name and the long name);
+	 * typescript-language-server keys its open documents by the URI's parsed
+	 * path, so a request built from the caller's other spelling reaches no
+	 * document and tsserver rejects it (#6670).
+	 */
+	getDocumentUri?: (file: string) => string | undefined;
 	/**
 	 * #6549: the send whose text the server holds for `file` (`heldSendOn`).
 	 * A sync reply names no text, so an ask without this answers nothing.
@@ -143,6 +156,8 @@ export interface TsserverProjectIdentityCommandChannel {
 		command: string,
 		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
+	/** The URI the client opened `file` under, verbatim (#6670). */
+	getDocumentUri?: (file: string) => string | undefined;
 }
 
 export interface TsserverProjectIdentityProbeOptions {
@@ -282,7 +297,10 @@ export async function probeTsserverProjectIdentity(
 			TSSERVER_REQUEST_COMMAND,
 			[
 				"projectInfo",
-				{ file: pathToUri(options.file), needFileNameList: false },
+				{
+					file: tsserverFileUri(options.commandChannel, options.file),
+					needFileNameList: false,
+				},
 			],
 		);
 		if (!outcome.executed) {
@@ -360,7 +378,10 @@ export async function fetchTsserverProjectIdentity(
 		const outcome = await svc.executeReadOnlyCommandOnLiveClient(
 			file,
 			TSSERVER_REQUEST_COMMAND,
-			["projectInfo", { file: pathToUri(file), needFileNameList: false }],
+			[
+				"projectInfo",
+				{ file: tsserverFileUri(svc, file), needFileNameList: false },
+			],
 		);
 		if (!outcome.executed) return undefined;
 		const response = outcome.result as
@@ -429,6 +450,21 @@ function tsserverSyncDiagnosticToLsp(
 }
 
 /**
+ * The file URI a tsserver request names: the client's open-document URI when
+ * it holds the file, else the caller's path spelling. One spelling reaches
+ * the server's document map on every host (#6670).
+ */
+function tsserverFileUri(
+	svc: Pick<TsserverSyncCapableService, "getDocumentUri">,
+	file: string,
+): FileUri {
+	const open = svc.getDocumentUri?.(file);
+	// Rebuild through the one URI builder from the decoded disk path, so the
+	// short spelling the client opened survives without forging its brand.
+	return pathToUri(open === undefined ? file : uriToDiskPath(open));
+}
+
+/**
  * Run a single tsserver sync diagnostic command via the LSP service's
  * `executeCommand`. Returns the raw diagnostic array from the response body,
  * or `undefined` if: the service has no `executeCommand`, the command wasn't
@@ -448,7 +484,7 @@ async function runTsserverSyncCommand(
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
 		command,
-		{ file: pathToUri(file), includeLinePosition: true },
+		{ file: tsserverFileUri(svc, file), includeLinePosition: true },
 	]);
 	if (!outcome.executed) return undefined;
 	const result = outcome.result as

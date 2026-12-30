@@ -129,6 +129,19 @@
       "spawn:git via tests/clients/dispatch/integration.test.ts:248"
     ]
   },
+  "clients/dispatch/linter-config-rejected.test.ts": {
+    "reason": "drives the real dispatcher and runners against shebang stubs of the linters on PATH; the outcome under test is how a runner reads a real child's exit and streams, which a mocked spawn would supply itself.",
+    "routes": [
+      "spawn:cargo via tests/clients/dispatch/linter-config-rejected.test.ts:103",
+      "spawn:pwsh via tests/clients/dispatch/linter-config-rejected.test.ts:103"
+    ]
+  },
+  "clients/dispatch/linter-not-checked.test.ts": {
+    "reason": "drives the real dispatcher and runners against shebang stubs of the linters and cargo on PATH; the outcome under test is how a runner reads a real child's exit and output, which a mocked spawn would supply itself.",
+    "routes": [
+      "spawn:cargo via tests/clients/dispatch/linter-not-checked.test.ts:81"
+    ]
+  },
   "clients/dispatch/runners/ast-grep-catalog-rules.test.ts": {
     "reason": "starts real `ast-grep` child process(es) (spawnSync), called from the file itself (tests/clients/dispatch/runners/ast-grep-catalog-rules.test.ts:293), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -149,6 +162,14 @@
     "routes": [
       "spawn:cmd.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103",
       "spawn:powershell.exe via async tests/clients/dispatch/runners/bound-path-windows-shim.test.ts:103"
+    ]
+  },
+  "clients/dispatch/runners/glob-named-files.test.ts": {
+    "reason": "#6558 is about how the real taplo and htmlhint read a file argument as a glob; a mock of the child would only repeat the assumption. Skips when the binaries are absent.",
+    "routes": [
+      "spawn:htmlhint via async tests/clients/dispatch/runners/glob-named-files.test.ts:34",
+      "spawn:taplo via async tests/clients/dispatch/runners/glob-named-files.test.ts:33",
+      "spawn:taplo via async tests/clients/dispatch/runners/glob-named-files.test.ts:53"
     ]
   },
   "clients/dispatch/runners/ignore-glob-relative-argv-real.test.ts": {

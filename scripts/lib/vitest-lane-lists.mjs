@@ -25,6 +25,8 @@ export const lspSpawnHeavyInclude = [
 	// overrides, one of them held 8 s before it answers; same contention
 	// class as tests/tools/diagnostics-route-switch-matrix.test.ts.
 	"tests/clients/cascade-unanswered-primary-4403.test.ts",
+	// #6711: dispatchLintWithResult against a real stdio fake server.
+	"tests/clients/dispatch/kindless-server-6711.test.ts",
 	"tests/clients/dispatch/runners/lsp-real-runner.test.ts",
 	// #3968: the builtin shuck row's smoke — a real `shuck server` child driven
 	// through the production LSP runner (real initialize handshake, real
@@ -89,6 +91,8 @@ export const lspSpawnHeavyInclude = [
 	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
 	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
 	"tests/clients/lsp/integration.test.ts",
+	// #6162: a real child answers a pull after it was cancelled, then again.
+	"tests/clients/lsp/late-pull-answer-6162.test.ts",
 	"tests/clients/lsp/lean-real-smoke.test.ts",
 	"tests/clients/lsp/liveness-probe-capability-gate.test.ts",
 	"tests/clients/lsp/navigation-timeout.integration.test.ts",
@@ -168,6 +172,7 @@ export const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/vue-primary-5957.test.ts",
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/lsp/watched-files-created-4320.test.ts",
+	"tests/clients/lsp/watched-owed-6706.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-language-neutral.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
 	"tests/clients/memory-sampler-root-discriminator.test.ts",
@@ -176,6 +181,9 @@ export const lspSpawnHeavyInclude = [
 	// #4765: `OpengrepServer.spawn` cases launch a real PATH stub that only stays
 	// alive; no launchLSP/getServerById marker, so membership is by hand.
 	"tests/clients/opengrep-rule-pack-4765.test.ts",
+	// #6550: two navigation cases start a real fake-LSP child and wait on its
+	// handshake (flake-shape admission).
+	"tests/clients/per-edit-project-code-admission.test.ts",
 	// #3961: the `--lsp` cold-path witness spawns the real bin, which spawns
 	// real LSP children (deno `lsp`, opengrep `lsp`, typos-lsp, ast-grep `lsp`)
 	// for the file. The indirect spawn is invisible to this lane's marker census

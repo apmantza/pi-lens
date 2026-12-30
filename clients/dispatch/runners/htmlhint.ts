@@ -1,4 +1,6 @@
+import { findNearestConfigFile } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -24,13 +26,22 @@ const HTMLHINT_RULES = {
 	"id-unique": true,
 };
 
+/**
+ * htmlhint globs its target, so a name such as `{a,b}.html` or `[id].html` can
+ * match nothing, or another file, and still exit 0 (#6558). A backslash is a
+ * separator only on Windows; elsewhere htmlhint rewrites it.
+ */
+const GLOB_TARGET =
+	process.platform === "win32" ? /[*?[\]{}]|[@!+]\(/ : /[*?[\]{}\\]|[@!+]\(/;
+
 function parseHtmlhintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	reportedAs: string,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
+	const absTarget = path.resolve(cwd, reportedAs);
 	// unix format: "file:line:col: message [severity/rule]"
 	const lineRe = /^(.+?):(\d+):(\d+): (.+?) \[(error|warning)\/([^\]]+)\]/;
 
@@ -63,6 +74,21 @@ function parseHtmlhintOutput(
 	return diagnostics;
 }
 
+/** htmlhint's own line for a `.htmlhintrc` it cannot read; it then lints with its defaults. */
+const HTMLHINT_CONFIG_REFUSED = "Config could not be parsed: ";
+
+function refusedHtmlhintConfig(
+	output: string,
+): { file: string; detail: string } | undefined {
+	const line = output
+		.split("\n")
+		.map((raw) => raw.trim())
+		.find((raw) => raw.startsWith(HTMLHINT_CONFIG_REFUSED));
+	return line
+		? { file: line.slice(HTMLHINT_CONFIG_REFUSED.length), detail: line }
+		: undefined;
+}
+
 const htmlhintRunner: RunnerDefinition = {
 	id: "htmlhint",
 	appliesTo: ["html"],
@@ -89,16 +115,29 @@ const htmlhintRunner: RunnerDefinition = {
 		const rulesArg = Object.entries(HTMLHINT_RULES)
 			.flatMap(([rule, enabled]) => (enabled === true ? [rule] : []))
 			.join(",");
+		const absPath = path.resolve(cwd, ctx.filePath);
+		// Stdin takes the text, so no name can match; the report then says "stdin".
+		const viaStdin = GLOB_TARGET.test(absPath);
+		const target = viaStdin ? "stdin" : absPath;
+		// #6735: htmlhint reads `.htmlhintrc` only when no `--rules` is passed, so
+		// a project that has one is linted by its own rules.
+		const ownConfig = findNearestConfigFile(
+			path.dirname(absPath),
+			".htmlhintrc",
+		);
 		const result = await safeSpawnAsync(
 			cmd,
 			[
-				"--rules",
-				rulesArg,
+				// Named, because a stdin run would search from the cwd instead.
+				...(ownConfig ? ["--config", ownConfig] : ["--rules", rulesArg]),
 				"--format",
 				"unix",
-				path.resolve(cwd, ctx.filePath),
+				target,
 			],
-			{ cwd },
+			{
+				cwd,
+				...(viaStdin && { input: await fs.readFile(absPath, "utf8") }),
+			},
 		);
 
 		// #1948: htmlhint exits 1 when it finds errors and prints them in `unix`
@@ -112,7 +151,7 @@ const htmlhintRunner: RunnerDefinition = {
 				// EXIT TABLE (HTMLHint 1.1 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd)),
+			(out) => entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd, target)),
 			// `--format unix` prints nothing for a clean file (fixture htmlhint/real).
 			{ silentWhenClean: true },
 		);
@@ -125,6 +164,7 @@ const htmlhintRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
+			rejectedConfig: refusedHtmlhintConfig(output),
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

@@ -259,6 +259,127 @@ describe("taplo runner", () => {
 		}
 	});
 
+	it.each<readonly [string, string]>([
+		["plain-1.toml", "plain-1.toml"],
+		["notes (1).toml", "notes [(]1[)].toml"],
+		["{a,b}.toml", "[{]a,b[}].toml"],
+		["[id].toml", "[[]id[]].toml"],
+		// Windows refuses `*` and `?` in a name.
+		...(process.platform === "win32"
+			? []
+			: ([["a*b?.toml", "a[*]b[?].toml"]] as const)),
+	])("hands taplo %s as %s (#6558)", async (name, spelled) => {
+		const env = setupTestEnvironment("pi-lens-taplo-");
+		try {
+			const filePath = path.join(env.tmpDir, name);
+			fs.writeFileSync(filePath, "a = 1\n");
+			const runner = (
+				await import("../../../../clients/dispatch/runners/taplo.js")
+			).default;
+			await runner.run(createTomlCtx(filePath, env.tmpDir) as never);
+
+			expect(safeSpawn.mock.calls[0]?.[1]).toEqual([
+				"check",
+				"--colors",
+				"never",
+				path.join(env.tmpDir, spelled),
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		["{a,b}.toml", "total=1 excluded=1", "skipped"],
+		["{a,b}.toml", "total=0 excluded=0", "skipped"],
+		["{a,b}.toml", "total=1 excluded=0", "succeeded"],
+		["notes (1).toml", "total=0 excluded=0", "skipped"],
+		["plain.toml", "total=1 excluded=1", "skipped"],
+		// No count line (`RUST_LOG=error`): nothing proves a read.
+		["{a,b}.toml", "", "skipped"],
+		// #6735: an ordinary name too.
+		["plain.toml", "", "skipped"],
+	])("judges %s with %s as %s (#6558)", async (name, counts, status) => {
+		const env = setupTestEnvironment("pi-lens-taplo-");
+		try {
+			const filePath = path.join(env.tmpDir, name);
+			fs.writeFileSync(filePath, "a = 1\n");
+			safeSpawn.mockReturnValue({
+				error: null,
+				status: 0,
+				stdout: "",
+				stderr: ` INFO taplo:lint_files:collect_files: found files ${counts}`,
+			});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/taplo.js")
+			).default;
+			const result = await runner.run(
+				createTomlCtx(filePath, env.tmpDir) as never,
+			);
+
+			expect(result.status).toBe(status);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps a finding on a glob-like name with no count line (#6558)", async () => {
+		const env = setupTestEnvironment("pi-lens-taplo-");
+		try {
+			const filePath = path.join(env.tmpDir, "[id].toml");
+			fs.writeFileSync(filePath, "a = 1\na = 2\n");
+			safeSpawn.mockReturnValue({
+				error: null,
+				status: 1,
+				stdout: "",
+				stderr: `error: conflicting keys\n  ┌─ ${filePath}:2:1`,
+			});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/taplo.js")
+			).default;
+			const result = await runner.run(
+				createTomlCtx(filePath, env.tmpDir) as never,
+			);
+
+			expect(result.diagnostics.map((d) => d.message)).toEqual([
+				"conflicting keys",
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6735 round 3): the second look was judged by stdout, which
+	// taplo leaves empty, so the error it had just found was thrown away.
+	it("keeps the error the second look found on stderr (#6735)", async () => {
+		const env = setupTestEnvironment("pi-lens-taplo-");
+		try {
+			const filePath = path.join(env.tmpDir, "config.toml");
+			fs.writeFileSync(filePath, "a = 1\na = 2\n");
+			const answer = { error: null, stdout: "" };
+			safeSpawn
+				.mockReturnValueOnce({ ...answer, status: 0, stderr: "" })
+				.mockReturnValueOnce({
+					...answer,
+					status: 1,
+					stderr: `error: conflicting keys\n  ┌─ ${filePath}:2:1`,
+				});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/taplo.js")
+			).default;
+			const result = await runner.run(
+				createTomlCtx(filePath, env.tmpDir) as never,
+			);
+
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics.map((d) => d.message)).toEqual([
+				"conflicting keys",
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("parses a real codespan diagnostic off stderr", async () => {
 		const env = setupTestEnvironment("pi-lens-taplo-");
 		try {

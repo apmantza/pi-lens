@@ -1,0 +1,1 @@
+{ "languages": { "php": { "lint": { "tools": ["php-lint", "phpstan"] } } } }

@@ -109,6 +109,164 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
 	});
 
+	it("names a declared no-diagnostics touch with master's timed-out reason and never caches it", async () => {
+		const filePath = path.join(root, "CMakeLists.txt");
+		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryAnswered: false,
+			primaryNoDiagnostics: true,
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("inconclusive");
+		expect(result.primaryNoDiagnostics).toBe(true);
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
+	});
+
+	it("keeps an unconfirmed auxiliary on a no-diagnostics row (#6175)", async () => {
+		const filePath = path.join(root, "CMakeLists.txt");
+		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			unconfirmedServerIds: ["opengrep"],
+			deferredServerIds: ["opengrep"],
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("inconclusive");
+		expect(result.primaryNoDiagnostics).toBe(true);
+		expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
+	});
+
+	it("keeps an auxiliary clean answer beside a no-diagnostics primary out of the cache (#6175)", async () => {
+		const filePath = path.join(root, "CMakeLists.txt");
+		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		const touchFile = vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("inconclusive");
+		expect(result.primaryNoDiagnostics).toBe(true);
+		expect(result.answeredServerIds).toEqual(["opengrep"]);
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
+		await service.runWorkspaceDiagnostics(root, { files: [filePath] });
+		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("keeps an answered auxiliary beside a no-diagnostics primary unconfirmed and uncached (#6175)", async () => {
+		const filePath = path.join(root, "CMakeLists.txt");
+		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [
+				{
+					severity: 1,
+					message: "aux finding",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+			unconfirmedServerIds: ["typos"],
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("inconclusive");
+		expect(result.diagnostics).toHaveLength(1);
+		expect(result.unconfirmedServerIds).toEqual(["typos"]);
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
+	});
+
 	it("keeps an answered primary's empty sweep result confirmed", async () => {
 		const filePath = path.join(root, "answered.ts");
 		fs.writeFileSync(filePath, "const value = 1;\n");
