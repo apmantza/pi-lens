@@ -161,14 +161,6 @@ export function readFileOperationRegistrations(
 	};
 }
 
-/** Top-level keys of the raw ServerCapabilities from initialize, sorted. */
-export function readRawCapabilityKeys(initResult: unknown): string[] {
-	return Object.keys(
-		(initResult as { capabilities?: Record<string, unknown> })?.capabilities ??
-			{},
-	).sort((a, b) => a.localeCompare(b));
-}
-
 function isCapabilityRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

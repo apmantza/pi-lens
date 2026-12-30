@@ -146,12 +146,6 @@ function normalizeLspDiagnostic(diagnostic: LSPDiagnostic): LSPDiagnostic {
 		: { ...diagnostic, message };
 }
 
-function normalizeLspDiagnostics(
-	diagnostics: LSPDiagnostic[],
-): LSPDiagnostic[] {
-	return diagnostics.map(normalizeLspDiagnostic);
-}
-
 /**
  * #6233 (POSITION_ENCODING spec rule): inbound diagnostic ranges arrive in the
  * encoding the server picked from the client's offer — "positions in both
@@ -350,7 +344,7 @@ export function ingestLspDiagnostics(
 	diagnostics: LSPDiagnostic[],
 	answeredVersion?: number | null,
 ): IngestedDiagnostics {
-	const normalized = normalizeLspDiagnostics(diagnostics);
+	const normalized = diagnostics.map(normalizeLspDiagnostic);
 	if (source.positionEncoding === "utf-16" || normalized.length === 0)
 		return { diagnostics: normalized, missing: [] };
 	const binding = sentContentBinding(source, filePath, answeredVersion);

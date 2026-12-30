@@ -180,7 +180,6 @@ import {
 	readDynamicCapabilities,
 	type LSPFileOperationFilter,
 	readFileOperationRegistrations,
-	readRawCapabilityKeys,
 } from "./capability-detection.js";
 import {
 	isAuxiliary,
@@ -9300,7 +9299,10 @@ export async function createLSPClient(options: {
 					.changeAnsweredOnSave === true,
 		},
 	);
-	state.rawCapabilityKeys = readRawCapabilityKeys(initResult);
+	state.rawCapabilityKeys = Object.keys(
+		(initResult as { capabilities?: Record<string, unknown> })?.capabilities ??
+			{},
+	).sort((a, b) => a.localeCompare(b));
 	for (const cmd of detectExecuteCommands(initResult)) {
 		state.advertisedCommands.add(cmd);
 	}
