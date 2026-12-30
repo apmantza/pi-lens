@@ -517,7 +517,7 @@ export const LINTER_EVENTS = {
 			none: "the compiler syntax check has no setting that excludes a file",
 		},
 		broken: { none: "the compiler syntax check reads no configuration file" },
-		absent: { hide: ["cppcheck"] },
+		absent: { hide: ["clang", "gcc", "cc", "clang++", "g++", "c++", "cl"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	credo: {
