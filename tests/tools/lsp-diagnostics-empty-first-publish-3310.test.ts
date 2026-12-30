@@ -420,8 +420,8 @@ describe("#3310 empty first publish from an indexing push server", () => {
 			return (await runDiagnostics(workspace, file, 5000)).text;
 		}
 
-		it("a cold open with a type error reports it", async () => {
-			const text = await check("lean-broken", "cold broken: open broken");
+		it("a cold open whose error arrives seconds after `[]` reports it", async () => {
+			const text = await check("lean-slow", "cold slow: open slow broken");
 			expect(text).toContain("Primary LSP (lean): 1 diagnostic.");
 			expect(text).not.toContain("confirmed clean");
 		});
