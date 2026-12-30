@@ -40,8 +40,8 @@ function serversOf(fx) {
 
 // #6475: the linter layer is alone, so its names pick no server to provision.
 const linterPopulation = async () => ({
-	linters: (await load("scripts/lib/smoke-linter-events.mjs"))
-		.linterNames()
+	linters: (await load("scripts/lib/smoke-scanner-events.mjs"))
+		.nightlyNames()
 		.map((lang) => ({ lang })),
 });
 const LAYERS =

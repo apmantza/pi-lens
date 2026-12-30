@@ -172,9 +172,10 @@ import {
 	AWKWARD_ROOT,
 	changedPaths,
 	LINTER_EVENTS,
-	linterNames,
 	readsClean,
 } from "./lib/smoke-linter-events.mjs";
+import { nightlyNames, SCANNER_EVENTS } from "./lib/smoke-scanner-events.mjs";
+import { runScannerEvents } from "./lib/smoke-scanner-run.mjs";
 import { absentEnv } from "./lib/smoke-absent.mjs";
 import {
 	evaluateTestRunnerRow,
@@ -10201,11 +10202,11 @@ export async function runLinterEvents(
  * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
  */
 async function runLinterSmoke({ langs, install, verbose, minPass }) {
-	const selected = langs.length ? langs : linterNames();
-	const unknown = selected.filter((name) => !LINTER_EVENTS[name]);
+	const selected = langs.length ? langs : nightlyNames();
+	const unknown = selected.filter((name) => !nightlyNames().includes(name));
 	if (unknown.length > 0) {
 		console.error(
-			`no linter is named ${unknown.join(", ")}; there are ${linterNames().join(", ")}`,
+			`no linter is named ${unknown.join(", ")}; there are ${nightlyNames().join(", ")}`,
 		);
 		return 2;
 	}
@@ -10216,7 +10217,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			const rows = [
 				...FIXTURES.filter((f) => f.targets.some((t) => selected.includes(t))),
 				...selected.flatMap((name) => {
-					const lang = LINTER_EVENTS[name].autofix.row;
+					const lang = LINTER_EVENTS[name]?.autofix.row;
 					return lang ? [AUTOFIX_FIXTURES.find((f) => f.lang === lang)] : [];
 				}),
 			];
@@ -10254,6 +10255,16 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	const expected = [];
 	for (const linter of tracked(selected, String)) {
+		if (SCANNER_EVENTS[linter]) {
+			await runScannerEvents(linter, {
+				rows,
+				expected,
+				ensureTool,
+				snapshotTree,
+				verbose,
+			});
+			continue;
+		}
 		await runLinterEvents(linter, {
 			dispatchLintDetailed,
 			autofix,
