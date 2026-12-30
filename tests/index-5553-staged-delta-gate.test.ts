@@ -1542,29 +1542,42 @@ describe("#6759 a staged file its linter did not check", () => {
 		},
 	);
 
-	// A linter that broke keeps refusing: only a stated skip is accepted.
-	it.each([
-		["a skip that states no reason", faultSkip("did-not-run")],
-		[
-			"a failed run",
+	// `faultSkip` leaves no reason on the row, as a bare skip does.
+	it(
+		"refuses once for a skip that states no reason",
+		{ timeout: 120_000 },
+		async () => {
+			vi.spyOn(shellcheckRunner, "run").mockImplementation(async () =>
+				faultSkip("did-not-run"),
+			);
+			const proj = stagedScripts("no-reason", "a.sh");
+			const first = await decide(proj, COMMIT_CMD);
+			expectOutcome(first, "unknown lane_incomplete");
+			expect(first.reason).toContain(
+				"a.sh: shellcheck (skipped) gave no answer",
+			);
+			expectOutcome(await decide(proj, COMMIT_CMD), "commits");
+			expect(acceptedRecords().map((r) => r.reason)).toEqual([
+				"committed unchecked by shellcheck (skipped)",
+			]);
+		},
+	);
+
+	// A run that failed keeps refusing: only a skip is accepted.
+	it("refuses every time for a failed run", { timeout: 120_000 }, async () => {
+		vi.spyOn(shellcheckRunner, "run").mockImplementation(async () =>
 			faultResult(
 				{ kind: "exception", failureMessage: "boom" },
 				{ id: "x", message: "boom", filePath: "a.sh", tool: "shellcheck" },
 			),
-		],
-	])(
-		"refuses every time for %s",
-		{ timeout: 120_000 },
-		async (name, result) => {
-			vi.spyOn(shellcheckRunner, "run").mockImplementation(async () => result);
-			const proj = stagedScripts(name.replaceAll(" ", "-"), "a.sh");
-			for (let i = 0; i < 2; i++) {
-				const decision = await decide(proj, COMMIT_CMD);
-				expectOutcome(decision, "unknown lane_incomplete");
-				expect(decision.reason).not.toContain("Committing the same bytes");
-			}
-		},
-	);
+		);
+		const proj = stagedScripts("failed-run", "a.sh");
+		for (let i = 0; i < 2; i++) {
+			const decision = await decide(proj, COMMIT_CMD);
+			expectOutcome(decision, "unknown lane_incomplete");
+			expect(decision.reason).not.toContain("Committing the same bytes");
+		}
+	});
 
 	it(
 		"asks again in a new session, and for the same bytes in another file",

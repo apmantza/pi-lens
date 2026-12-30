@@ -89,12 +89,12 @@
   predates #4941).
 - A staged file its linter did not check does not commit silently (#6759).
   `unansweredAtCommit` (`clients/dispatch/types.ts`) admits a closed list of
-  skip reasons that hold nothing; every other skip reason, and one added later,
-  refuses once per session for the same file, bytes, linter and reason, and the
-  next commit passes with one `staged-delta-gap-accepted` record. A linter that
-  broke, or skipped with no reason, refuses every time. A linter that timed out
-  refuses for the timeout, and the pause it starts does not refuse those bytes
-  again.
+  skip reasons that hold nothing; every other skip, one without a reason or
+  with a reason added later included, refuses once per session for the same
+  file, bytes, linter and reason, and the next commit passes with one
+  `staged-delta-gap-accepted` record. A run that failed refuses every time. A
+  linter that timed out refuses for the timeout, and the pause it starts does
+  not refuse those bytes again.
 - The shared-checkout guard refuses unsafe worktree mutation when another live
   session and uncommitted work are both proven. It never auto-stashes.
 - `mcp/server.ts` talks to pi-lens through `clients/lens-engine.ts`. A mirrored

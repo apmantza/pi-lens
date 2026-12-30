@@ -737,11 +737,11 @@ export interface UnansweredLinter {
 	/** The linter and how it ended, as the refusal names it. */
 	text: string;
 	/**
-	 * The skip reason that committing the same bytes again accepts. For a run
-	 * that timed out it is the pause the timeout starts, so the next commit does
-	 * not refuse for it again. Absent for a linter that broke or gave no reason.
+	 * The skip that committing the same bytes again accepts. For a run that
+	 * timed out it is the pause the timeout starts, so the next commit does not
+	 * refuse for it again. Absent for a run that failed or is still pending.
 	 */
-	accepts?: RunnerSkipReason;
+	accepts?: RunnerSkipReason | "no-reason";
 	/** The linter only skipped, so the gate refuses once, not every time. */
 	refuseOnce: boolean;
 }
@@ -768,14 +768,13 @@ export function unansweredAtCommit(
 			accepts: "paused-after-timeout",
 			refuseOnce: false,
 		};
-	const skipReason = row?.status === "skipped" ? row.skipReason : undefined;
+	const skipReason = row?.skipReason;
 	if (skipReason === undefined) {
 		const how = [row?.status, row?.failureKind].filter(Boolean).join(": ");
-		return {
-			runnerId,
-			text: how ? `${runnerId} (${how})` : runnerId,
-			refuseOnce: false,
-		};
+		const text = how ? `${runnerId} (${how})` : runnerId;
+		return row?.status === "skipped"
+			? { runnerId, text, accepts: "no-reason", refuseOnce: true }
+			: { runnerId, text, refuseOnce: false };
 	}
 	if (COMMIT_ALLOWED_SKIP_REASONS.includes(skipReason)) return undefined;
 	return {
