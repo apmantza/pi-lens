@@ -1485,22 +1485,43 @@ export const CACHE_FOLDERS = {
 		target: "cargo's build directory",
 		"Cargo.lock": "cargo writes it on any build, by hand too",
 	},
-	mypy: { ".mypy_cache": "mypy's cache, written by hand too" },
+	mypy: {
+		".mypy_cache": "mypy's cache, written by hand too",
+		".ruff_cache": "written by ruff, which pi-lens runs beside mypy",
+	},
 	pyright: {
 		".mypy_cache": "written by mypy, which pi-lens runs beside pyright",
+		".ruff_cache": "written by ruff, which pi-lens runs beside pyright",
 	},
+	"dotnet-build": {
+		bin: "`dotnet build`'s output",
+		obj: "`dotnet build`'s intermediate files",
+	},
+	"gleam-check": {
+		build: "`gleam check`'s build directory",
+		"manifest.toml": "gleam's lock file, written by hand too",
+	},
+	"elixir-check": { _build: "`mix compile`'s build directory" },
+	credo: { _build: "mix's build directory, which pi-lens's mix run writes" },
 };
+
+/** Where the awkward copy sits under its scratch root. */
+export const AWKWARD_ROOT = "build/awk [1] dir";
 
 /** The paths of two snapshots (path to content digest) that differ. */
 export function changedPaths(before, after, linter, allowed = []) {
 	const cache = Object.keys(CACHE_FOLDERS[linter] ?? {});
 	const paths = new Set([...before.keys(), ...after.keys()]);
+	const awkwardPrefix = AWKWARD_ROOT.concat("/");
 	return [...paths]
 		.filter(
 			(rel) =>
 				before.get(rel) !== after.get(rel) &&
 				!allowed.includes(rel) &&
-				!rel.split("/").some((part) => cache.includes(part)),
+				!rel
+					.replace(awkwardPrefix, "")
+					.split("/")
+					.some((part) => cache.includes(part)),
 		)
 		.sort()
 		.map(

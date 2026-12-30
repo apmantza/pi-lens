@@ -109,3 +109,4 @@ export function declare(
 		known?: Record<string, { issue: number; got: Answer }>;
 	},
 ): { state: string; detail: string };
+export const AWKWARD_ROOT: string;

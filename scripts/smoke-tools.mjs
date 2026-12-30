@@ -168,6 +168,7 @@ import {
 	judgeAutofix,
 	judgeEvent,
 	judgeFolder,
+	AWKWARD_ROOT,
 	changedPaths,
 	LINTER_EVENTS,
 	linterNames,
@@ -9732,7 +9733,7 @@ export function snapshotTree(dir, rel = "", out = new Map()) {
  */
 function awkwardCopy(fixture, { at, setup } = {}) {
 	const workspace = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
-	const root = path.join(workspace, "build", "awk [1] dir");
+	const root = path.join(workspace, AWKWARD_ROOT);
 	fs.cpSync(path.join(repoRoot, fixture.dir), root, { recursive: true });
 	const file =
 		at ??

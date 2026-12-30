@@ -512,7 +512,7 @@ describe("the folder event", () => {
 	it("allows a cache folder by its exact name and for its linter only", () => {
 		const after = tree().set("x/.ruff_cache/0", "1");
 		expect(changedPaths(tree(), after, "ruff-lint")).toEqual([]);
-		expect(changedPaths(tree(), after, "mypy")).toEqual([
+		expect(changedPaths(tree(), after, "yamllint")).toEqual([
 			"added x/.ruff_cache/0",
 		]);
 		expect(
@@ -644,5 +644,19 @@ describe("the folder row of a linter's runs", () => {
 
 	it("does not pass a folder nothing was compared in", () => {
 		expect(judgeFolder([], 0).kind).toBe("skip");
+	});
+});
+
+// gleam's own build folder is named `build`, and so is the parent of the
+// awkward copy: matched there, the cache row would hide every awkward write.
+describe("the awkward copy's folder", () => {
+	it("is no cache folder", () => {
+		const after = new Map([
+			["build/awk [1] dir/PLANTED", "1"],
+			["build/awk [1] dir/build/lock", "1"],
+		]);
+		expect(changedPaths(new Map(), after, "gleam-check")).toEqual([
+			"added build/awk [1] dir/PLANTED",
+		]);
 	});
 });
