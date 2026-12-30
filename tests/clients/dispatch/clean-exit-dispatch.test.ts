@@ -286,7 +286,10 @@ describe.skipIf(POSIX_ONLY)(
 		// whatever it printed. Pins that the producer rule admits the form instead of
 		// refusing every exit-0 run that printed something.
 		it("keeps a statusIsVerdict runner clean at exit 0 whatever it printed", async () => {
-			plantShim("taplo", "INFO taplo: a banner no report grammar reads");
+			plantShim(
+				"taplo",
+				"INFO taplo: a banner no report grammar reads: found files total=1 excluded=0",
+			);
 			const { outcome } = await dispatchRunner(
 				"taplo",
 				"a.toml",
