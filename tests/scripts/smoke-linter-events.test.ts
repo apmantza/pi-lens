@@ -1,3 +1,5 @@
+// flake-shape: real-process-spawn — hideSpawns patches node:child_process for a
+// whole process (#6475); only a real child shows that named ESM imports take it.
 /**
  * The linter nightly's selection and verdicts (#6475). Its recurrence is the
  * shape of #6733: a check that passed because the tool ran, not because it

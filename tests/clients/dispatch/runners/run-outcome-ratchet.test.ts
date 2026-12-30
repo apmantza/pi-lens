@@ -1515,6 +1515,16 @@ interface CensusRow {
 }
 
 /** One census row from the real detectors: used by the census and by plants. */
+/**
+ * Spellings that patch a spawn module instead of starting a child, so no site
+ * or outcome exists to classify. Patching needs the module object: a named
+ * import is read-only.
+ */
+const PATCHES_SPAWN_MODULE: Readonly<Record<string, string>> = {
+	'unclassified spawn spelling at scripts/lib/smoke-absent.mjs:8 (default import of a spawn module): import childProcess from "node:child_process";':
+		"hideSpawns replaces spawn and execFile so a hidden command reads as missing (#6475); it starts nothing itself",
+};
+
 function scanCensusRow(file: string, source: string): CensusRow {
 	const use = primitiveUse(file, source, path.posix.dirname(file));
 	const scan = spawnOutcomeScan(file, source, new Set(use.locals));
@@ -2429,7 +2439,8 @@ describe("spawn sites outside the dispatch runners (#5308)", () => {
 			const unclassified = allCensusRows().flatMap(
 				(row) => row.scan.unclassified,
 			);
-			expect(unclassified).toEqual([]);
+			// An exact match both ways: a reworded or removed import reds too.
+			expect(unclassified).toEqual(Object.keys(PATCHES_SPAWN_MODULE));
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
