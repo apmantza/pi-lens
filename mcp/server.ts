@@ -859,7 +859,11 @@ const ALL_TOOLS = [
 	},
 	{
 		name: "pilens_diagnostics",
-		description: lensDiagnosticsTool.description,
+		// #6680: guidance names this host's tools, like every sibling below.
+		description: translateGuidanceToolNames(
+			lensDiagnosticsTool.description,
+			"mcp",
+		),
 		inputSchema: schemaWithCwd(lensDiagnosticsTool.parameters),
 	},
 	{
