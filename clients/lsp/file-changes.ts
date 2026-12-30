@@ -1,8 +1,11 @@
 /** #6758: changed, created, deleted and returned files, for every server. */
 
-// imports
+import { pathBirthtimeMs } from "../path-birth.js";
 import * as nodeFs from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { mapWithConcurrency } from "../map-with-concurrency.js";
+import { compareOrdinal } from "../string-utils.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import {
 	CONTENT_HASH_MAX_BYTES,
@@ -46,7 +49,6 @@ import { type SpawnedServer } from "./client-registry.js";
 import type { LSPServerInfo } from "./server.js";
 import { getServerById } from "./server.js";
 import { isAuxiliary } from "./server-traits.js";
-// end imports
 
 /** A closed file a walk found, by the key its stamp is recorded under. */
 export interface ClosedFile {
@@ -60,7 +62,7 @@ export interface ClosedFile {
  * The record of a path this service saw go. No stat equals it, so the path is
  * announced when it returns, however old its mtime: a move keeps it (#4535).
  */
-export const GONE_STAMP: ContentStamp = { size: -1, mtimeMs: 0 };
+const GONE_STAMP: ContentStamp = { size: -1, mtimeMs: 0 };
 
 export function documentIsOpenOn(
 	client: LSPClientInfo,
@@ -133,7 +135,7 @@ export interface ClosedFileWatcher {
 	/** Whether its server handles files of this type. */
 	serves(filePath: string): boolean;
 	/**
-	 * Whether it is told of `filePath` ({@link LSPService.clientIsTold}); `type`
+	 * Whether it is told of `filePath` ({@link FileChanges.clientIsTold}); `type`
 	 * narrows a watched-only file by the registration's `WatchKind`.
 	 */
 	wants(filePath: string, type?: number): boolean;
@@ -148,6 +150,25 @@ export interface ClosedFileWatcher {
 }
 
 /**
+ * #6706: the newest time the disk gives for `filePath`: a write (mtime), any
+ * change of the entry (ctime: a copy or move keeps an old mtime) or its path's
+ * birth. `undefined` when it cannot be statted.
+ */
+function latestChangeMs(filePath: string): number | undefined {
+	try {
+		const stat = nodeFs.statSync(filePath);
+		return Math.max(
+			stat.mtimeMs,
+			stat.ctimeMs,
+			pathBirthtimeMs(stat, filePath) ?? 0,
+		);
+	} catch {
+		// none: a time that cannot be read is not proof the server saw the file.
+		return undefined;
+	}
+}
+
+/**
  * The owner of "does this server know that this file changed": the records of
  * what the live servers were last told, and every route that tells them.
  */
@@ -157,6 +178,10 @@ export class FileChanges {
 	/** Four roots at the closed-file look's own cap (`SOURCE_WALK_MAX_FILES`). */
 	private static readonly MAX_UNHELD_STAMPS = 80_000;
 	private static readonly MAX_GONE_RUST_MODULES = 256;
+	/** File reads in flight while closed files are compared by their bytes. */
+	private static readonly CLOSED_FILE_READS = 16;
+	/** Bytes one closed-file pass reads; the rest is compared by stat alone. */
+	private static readonly CLOSED_FILE_READ_BUDGET = 64 * 1024 * 1024;
 	/**
 	 * #4532 gap 13: per path no live client holds open, the content stamp it
 	 * had when this service last brought its live servers' view up to date.
@@ -165,31 +190,33 @@ export class FileChanges {
 	 * watched-files event this service sends (`noteUnheldSent`). Dropped with
 	 * the service; an evicted path is read as one seen for the first time.
 	 */
-	readonly unheldStamps = new BoundedFifoMap<string, ContentStamp>(
+	private readonly unheldStamps = new BoundedFifoMap<string, ContentStamp>(
 		FileChanges.MAX_UNHELD_STAMPS,
 	);
 	/**
 	 * #6541: the paths of {@link unheldStamps} that are gone and may be a Rust
 	 * module, kept apart so an answer does not walk every stamp to find them.
 	 */
-	readonly goneRustModules = new BoundedFifoMap<string, true>(
+	private readonly goneRustModules = new BoundedFifoMap<string, true>(
 		FileChanges.MAX_GONE_RUST_MODULES,
 	);
 	/** The folder over every path {@link goneRustModules} dropped; "" is all. */
-	forgottenRustModules: string | undefined;
+	private forgottenRustModules: string | undefined;
 	private static readonly MAX_SIBLING_ANNOUNCEMENTS = 1024;
 	/** Content hashes already announced to a sibling root in this service. */
-	readonly siblingAnnouncementHashes = new BoundedFifoMap<string, string>(
-		FileChanges.MAX_SIBLING_ANNOUNCEMENTS,
-	);
+	private readonly siblingAnnouncementHashes = new BoundedFifoMap<
+		string,
+		string
+	>(FileChanges.MAX_SIBLING_ANNOUNCEMENTS);
 	/**
 	 * #6706: the content a save last announced to the servers that only watch a
 	 * path. Every other route that tells them of the path drops it.
 	 * `unheldStamps` cannot stand in: a look stamps a path it sends nothing for.
 	 */
-	readonly watchedAnnouncementHashes = new BoundedFifoMap<string, string>(
-		FileChanges.MAX_SIBLING_ANNOUNCEMENTS,
-	);
+	private readonly watchedAnnouncementHashes = new BoundedFifoMap<
+		string,
+		string
+	>(FileChanges.MAX_SIBLING_ANNOUNCEMENTS);
 
 	/**
 	 * #6541: the closed files a look has stamped and not seen gone, as
@@ -208,7 +235,7 @@ export class FileChanges {
 	 * return once directly, without reading the appearance cache or any
 	 * client's announced memory.
 	 */
-	noteUnheldPresent(key: string, stamp: ContentStamp): boolean {
+	private noteUnheldPresent(key: string, stamp: ContentStamp): boolean {
 		const reappeared = this.unheldStamps.get(key) === GONE_STAMP;
 		this.unheldStamps.set(key, stamp);
 		return reappeared;
@@ -221,7 +248,7 @@ export class FileChanges {
 	 * {@link notifyOutOfBandFileChanges} skip that hole while the other callers
 	 * continue their normal flow.
 	 */
-	takeReturned(filePath: string): "returned" | "unreadable" | "none" {
+	private takeReturned(filePath: string): "returned" | "unreadable" | "none" {
 		const key = normalizeMapKey(filePath);
 		if (this.unheldStamps.get(key) !== GONE_STAMP) return "none";
 		let stat: nodeFs.Stats | undefined;
@@ -239,7 +266,7 @@ export class FileChanges {
 		return "returned";
 	}
 
-	stampGone(key: string): void {
+	private stampGone(key: string): void {
 		this.unheldStamps.set(key, GONE_STAMP);
 		// A Rust module is a file or a folder.
 		if (![".rs", ""].includes(path.extname(key).toLowerCase())) return;
@@ -266,7 +293,7 @@ export class FileChanges {
 	 * cannot be statted. Without this, a sender that announces after it notifies
 	 * (#4742's head-move phase) had each path sent twice.
 	 */
-	noteUnheldSent(filePath: string): void {
+	private noteUnheldSent(filePath: string): void {
 		const key = normalizeMapKey(filePath);
 		let stat: nodeFs.Stats | undefined;
 		try {
@@ -290,7 +317,7 @@ export class FileChanges {
 	}
 
 	/** #6706: the servers that handle `filePath`, by its type or config name. */
-	servingServerIds(filePath: string): ReadonlySet<string> {
+	private servingServerIds(filePath: string): ReadonlySet<string> {
 		// #4532 gap 12: a config file a server reads once is routed by name
 		// (its extension names a JSON or TOML server, never pyright), and still
 		// reaches the servers its extension names (format clients, auxiliaries).
@@ -306,7 +333,7 @@ export class FileChanges {
 	 * primary's registered watcher that is not a catch-all covers it. Liveness
 	 * is the caller's check; nothing here spawns.
 	 */
-	clientIsTold(
+	private clientIsTold(
 		key: string,
 		client: LSPClientInfo,
 		filePath: string,
@@ -319,7 +346,7 @@ export class FileChanges {
 	}
 
 	/** #6706: the watched half of {@link clientIsTold}. */
-	watcherIsOwed(
+	private watcherIsOwed(
 		client: LSPClientInfo,
 		filePath: string,
 		type?: number,
@@ -334,7 +361,7 @@ export class FileChanges {
 	 * #6706: {@link clientIsTold} for a file that appeared, born or returned: its
 	 * handler, or a watcher that accepts Created or Changed.
 	 */
-	clientIsToldOfAppeared(
+	private clientIsToldOfAppeared(
 		key: string,
 		client: LSPClientInfo,
 		filePath: string,
@@ -351,7 +378,7 @@ export class FileChanges {
 	 * handling it. Such a server can answer differently for its own files now, so
 	 * its stored answers are asked again. Answers whether any client was told.
 	 */
-	tellWatchers(filePath: string, type: number): boolean {
+	private tellWatchers(filePath: string, type: number): boolean {
 		this.watchedAnnouncementHashes.delete(normalizeMapKey(filePath));
 		const serving = this.servingServerIds(filePath);
 		let told = false;
@@ -372,7 +399,7 @@ export class FileChanges {
 		return told;
 	}
 
-	notifyLiveClientsForServer(
+	private notifyLiveClientsForServer(
 		serverId: string,
 		filePath: string,
 		type: number,
@@ -406,7 +433,7 @@ export class FileChanges {
 	 * `filePaths`. Its importers are not known, so the whole root is named, once
 	 * per client however many files went (#6541).
 	 */
-	refuseAnswersOver(filePaths: readonly string[], at: number): void {
+	private refuseAnswersOver(filePaths: readonly string[], at: number): void {
 		const roots = new Set<string>();
 		for (const filePath of filePaths)
 			for (const { root } of this.liveClientsOf(
@@ -424,7 +451,7 @@ export class FileChanges {
 	 * a watcher that does not accept Create). Also records the disk change for
 	 * every live root and the phase row a changed path records.
 	 */
-	deliverReturnedPaths(
+	private deliverReturnedPaths(
 		filePaths: readonly string[],
 		at = Date.now(),
 	): Set<LSPClientInfo> {
@@ -477,7 +504,7 @@ export class FileChanges {
 	 * which that server could read a project file, and whether it holds
 	 * `filePath` open.
 	 */
-	liveClientsOf(
+	private liveClientsOf(
 		servers: ReadonlyArray<{ id: string }>,
 		filePath: string,
 	): Array<{ root: string; launchedAt: number; holds: boolean }> {
@@ -820,7 +847,7 @@ export class FileChanges {
 	 * debounced before the change pushes again, except on a client whose last
 	 * push of the path carried a save (#4535, see `shouldSkipNotify`).
 	 */
-	sendUnheldChanges(
+	private sendUnheldChanges(
 		filePaths: readonly string[],
 		returned: Map<string, string>,
 	): void {
@@ -882,7 +909,7 @@ export class FileChanges {
 	 * current. One that some client reads closed is compared and sent, and a
 	 * holder's copy of the event is redundant, since its open document wins.
 	 */
-	unheldBytesMoved(
+	private unheldBytesMoved(
 		filePath: string,
 		stat: nodeFs.Stats,
 		servers: ReadonlyArray<{ id: string }>,
@@ -974,5 +1001,260 @@ export class FileChanges {
 			});
 		}
 		return watchers;
+	}
+
+	/**
+	 * #4535: bring each watcher's view of the closed files under `root` up to
+	 * date with `files`, what a complete walk of the root just found. Every file
+	 * whose bytes moved since its {@link unheldStamps} record goes to its
+	 * watchers in one watched-files notification per client, and so does every
+	 * recorded file that is gone. A file seen for the first time takes the rule
+	 * of {@link unheldBytesMoved}. The importers of a changed file are not known,
+	 * so each client told of one has every answer under its root refused and
+	 * every document it holds pushed again on its next touch. Unchanged files
+	 * cost a map lookup each. Answers how many files changed.
+	 */
+	async syncClosedFiles(
+		root: string,
+		files: readonly ClosedFile[],
+		watchers: readonly ClosedFileWatcher[],
+	): Promise<number> {
+		if (this.host.checkDestroyed()) return 0;
+		const at = Date.now();
+		const outsideCoverage = new Map<
+			ClosedFileWatcher,
+			Array<{ registeredDir: string; key: string }>
+		>();
+		for (const watcher of watchers) {
+			const entries: Array<{ registeredDir: string; key: string }> = [];
+			const boundsCache: { value?: OutsideFolderBounds } = {};
+			for (const { registeredDir, unreadable } of registeredOutsideRoots(
+				watcher,
+			)) {
+				if (unreadable !== undefined) continue;
+				const decision = admitOutsideFolder(
+					registeredDir,
+					watcher.root,
+					boundsCache,
+				);
+				if (decision.kind !== "admit") continue;
+				const key = normalizeMapKey(decision.realDir);
+				if (!entries.some((entry) => entry.key === key))
+					entries.push({ registeredDir, key });
+			}
+			entries.sort((left, right) => right.key.length - left.key.length);
+			outsideCoverage.set(watcher, entries);
+		}
+		const coveringOutside = (watcher: ClosedFileWatcher, fileKey: string) =>
+			(outsideCoverage.get(watcher) ?? []).find(
+				(entry) => fileKey === entry.key || fileKey.startsWith(`${entry.key}/`),
+			);
+		const coversFile = (watcher: ClosedFileWatcher, fileKey: string) =>
+			fileKey.startsWith(`${watcher.root}/`) ||
+			coveringOutside(watcher, fileKey) !== undefined;
+		const wirePathFor = (
+			watcher: ClosedFileWatcher,
+			file: { filePath: string; key: string },
+		): string => {
+			if (file.key === watcher.root || file.key.startsWith(`${watcher.root}/`))
+				return file.filePath;
+			const entry = coveringOutside(watcher, file.key);
+			if (!entry) return file.filePath;
+			const relative =
+				file.key === entry.key ? "" : file.key.slice(entry.key.length + 1);
+			return outsideWirePath(entry.registeredDir, entry.key, relative);
+		};
+		const readClosed = (file: { filePath: string; key: string }) =>
+			watchers.filter(
+				(watcher) =>
+					coversFile(watcher, file.key) &&
+					watcher.wants(file.filePath) &&
+					watcher.client.isAlive() &&
+					!documentIsOpenOn(watcher.client, file.filePath),
+			);
+		const sameStat = (seen: ContentStamp | undefined, file: ClosedFile) =>
+			seen?.size === file.size && seen.mtimeMs === file.mtimeMs;
+		const present = new Set<string>();
+		const toRead: Array<{ file: ClosedFile; seen: ContentStamp | undefined }> =
+			[];
+		for (const file of files) {
+			present.add(file.key);
+			const seen = this.unheldStamps.get(file.key);
+			if (
+				sameStat(seen, file) &&
+				(seen?.sha256 !== undefined || file.size > CONTENT_HASH_MAX_BYTES)
+			)
+				continue;
+			if (readClosed(file).length > 0) toRead.push({ file, seen });
+		}
+		// A recorded file's bytes decide whether an event goes out; a first
+		// sighting's only save a later one. So the budget goes to the first kind.
+		toRead.sort(
+			(a, b) =>
+				Number(a.seen === undefined) - Number(b.seen === undefined) ||
+				compareOrdinal(a.file.key, b.file.key),
+		);
+		let budget = FileChanges.CLOSED_FILE_READ_BUDGET;
+		const changes: Array<{
+			file: ClosedFile;
+			type: number;
+			born: boolean;
+			/** For a born file: its mtime is new to some watcher (served rule). */
+			mtimeNew: boolean;
+		}> = [];
+		// #6706: a server that only watches a file has nothing to re-read unless
+		// the file changed after that server's launch started. A first look is not
+		// an event; a time equal to the launch, or unreadable, is told. No clock
+		// grain: a harness writes a project and launches within 20 ms, and a
+		// server cannot have read a file in the first milliseconds of its launch.
+		const changedSinceLaunch = (
+			watcher: ClosedFileWatcher,
+			filePath: string,
+		) => {
+			const latest = latestChangeMs(filePath);
+			return latest === undefined || latest >= watcher.launchedAt;
+		};
+		const returned: string[] = [];
+		await mapWithConcurrency(
+			toRead,
+			FileChanges.CLOSED_FILE_READS,
+			async ({ file, seen }) => {
+				let stamp: ContentStamp = { size: file.size, mtimeMs: file.mtimeMs };
+				if (file.size <= CONTENT_HASH_MAX_BYTES && file.size <= budget) {
+					budget -= file.size;
+					try {
+						const bytes = await fs.readFile(file.filePath);
+						const after = await fs.stat(file.filePath);
+						// Written during the read: the stat alone is kept, so the next
+						// look compares again.
+						if (after.size === file.size && after.mtimeMs === file.mtimeMs)
+							stamp = stampContentBytes(bytes, file.mtimeMs);
+					} catch (cause) {
+						// The stat alone is kept, and a moved stat is sent as a change.
+						if (!isGone(file.filePath))
+							recordDegradationOnce({
+								kind: "lsp-unheld-dependency-unreadable",
+								subject: root,
+								reason: `could not read a closed file to compare its bytes; a change of its stat is sent as a change: ${cause instanceof Error ? cause.message : String(cause)}`,
+							});
+					}
+				}
+				// Another sender brought this path up to date during the read.
+				if (this.unheldStamps.get(file.key) !== seen) return;
+				if (this.noteUnheldPresent(file.key, stamp)) {
+					returned.push(file.filePath);
+					return;
+				}
+				const mtimeNew =
+					seen === undefined &&
+					readClosed(file).some(
+						(watcher) =>
+							watchedTypeForOpen(file.mtimeMs, watcher.launchedAt) ===
+							FILE_CREATED,
+					);
+				const moved =
+					seen === undefined
+						? readClosed(file).some((watcher) =>
+								watcher.serves(file.filePath)
+									? mtimeNew
+									: changedSinceLaunch(watcher, file.filePath),
+							)
+						: !sameStat(seen, file) &&
+							(seen.sha256 === undefined || seen.sha256 !== stamp.sha256);
+				if (moved)
+					changes.push({
+						file,
+						type: FILE_CHANGED,
+						born: seen === undefined,
+						mtimeNew,
+					});
+			},
+		);
+		for (const key of this.unheldStamps.keys()) {
+			if (!key.startsWith(`${root}/`) || present.has(key)) continue;
+			// Told once already.
+			if (this.unheldStamps.get(key) === GONE_STAMP) continue;
+			const file = { filePath: key, key, size: 0, mtimeMs: 0 };
+			if (readClosed(file).length === 0 || !isGone(key)) continue;
+			this.stampGone(key);
+			changes.push({
+				file,
+				type: FILE_DELETED,
+				born: false,
+				mtimeNew: false,
+			});
+		}
+		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
+		if (changes.length === 0 || this.host.checkDestroyed())
+			return returned.length;
+		const told = new Map<ClosedFileWatcher, typeof changes>();
+		for (const change of changes) {
+			this.watchedAnnouncementHashes.delete(change.file.key);
+			for (const watcher of readClosed(change.file)) {
+				const { filePath } = change.file;
+				// A born file is told as Created (`announceCreated` below).
+				if (!watcher.wants(filePath, change.born ? undefined : change.type))
+					continue;
+				// Decided per watcher: two servers may launch at different times.
+				if (
+					change.born &&
+					!(watcher.serves(filePath)
+						? change.mtimeNew
+						: changedSinceLaunch(watcher, filePath))
+				)
+					continue;
+				const list = told.get(watcher) ?? [];
+				list.push(change);
+				told.set(watcher, list);
+			}
+		}
+		for (const [watcher, list] of told) {
+			const { client } = watcher;
+			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
+			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
+			// An edit is dated now, the time of its own event. An older event can
+			// share that millisecond, so a deletion is dated one later.
+			if (client.resendRecheck === "silent")
+				for (const { file, type } of list)
+					noteWorkspaceFileCreated(
+						client.serverId,
+						client.root,
+						[file.key],
+						Date.now() + (type === FILE_DELETED ? 1 : 0),
+					);
+			for (const { file, type, born } of list) {
+				// A born file's watcher may take only Created (below).
+				if (born && !watcher.wants(file.filePath, type)) continue;
+				client.notify.watchedFileChange(
+					wirePathFor(watcher, file),
+					type,
+					!watcher.serves(file.filePath),
+				);
+			}
+			client.notify.flushWatched?.();
+			// One no look had seen may be new to the server: only Created clears a
+			// cached failed import (#4320), and the client knows which are new to it.
+			const created = list.flatMap(({ file, born }) => {
+				if (!born || !watcher.wants(file.filePath, FILE_CREATED)) return [];
+				const wirePath = wirePathFor(watcher, file);
+				const stat = nodeFs.statSync(wirePath, { throwIfNoEntry: false });
+				return stat ? [{ filePath: wirePath, stat }] : [];
+			});
+			if (created.length > 0) client.notify.announceCreated(created);
+		}
+		logLatency({
+			type: "phase",
+			phase: "lsp_unheld_dependency_changed",
+			filePath: changes[0]?.file.filePath ?? root,
+			durationMs: Date.now() - at,
+			result: `changed:${changes.length}`,
+			metadata: {
+				root,
+				changed: changes.length,
+				deleted: changes.filter(({ type }) => type === FILE_DELETED).length,
+				paths: changes.slice(0, 5).map(({ file }) => file.filePath),
+			},
+		});
+		return changes.length + returned.length;
 	}
 }
