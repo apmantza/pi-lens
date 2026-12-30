@@ -189,7 +189,7 @@ describe("a file every applicable check skipped is named not checked (#5258)", (
 		);
 
 		expect(uncheckedReason(result)).toBe(
-			"not checked (spellcheck: a binary it runs was found but rejected its version probe; vale: not configured)",
+			"not checked (spellcheck: a binary it runs was found but refused to run; vale: not configured)",
 		);
 	});
 
@@ -350,10 +350,7 @@ describe("a missing tool is recorded once per (runner, reason) per session (#525
 
 	it.each([
 		["probe-incomplete", "its availability probe did not finish"],
-		[
-			"probe-rejected",
-			"a binary it runs was found but rejected its version probe",
-		],
+		["probe-rejected", "a binary it runs was found but refused to run"],
 		[
 			"trust-refused",
 			"it can run the project's own code, and pi has not trusted the project",

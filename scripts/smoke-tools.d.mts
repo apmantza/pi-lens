@@ -764,3 +764,33 @@ export function dispatchRow(
 	inspect: (result: never, workspace: string) => unknown,
 	options?: { lsp?: boolean },
 ): Promise<unknown>;
+
+/** Every path under `dir` with a digest of its bytes (a link: its target). */
+export function snapshotTree(dir: string): Map<string, string>;
+
+/** Every event of one linter, run on the caller's dispatch and tools. */
+export function runLinterEvents(
+	linter: string,
+	deps: {
+		dispatchLintDetailed: (
+			file: string,
+			cwd: string,
+		) => Promise<{ runners: unknown[] }>;
+		ledger: {
+			resetDegradationLedger(): void;
+			getDegradationSummary(): unknown[];
+		};
+		autofix?: unknown;
+		ensureTool?: unknown;
+		verbose?: boolean;
+		rows: { lang: string; runner: string; state: string; detail: string }[];
+		expected: { lang: string; runner: string }[];
+		absent?: (
+			linter: string,
+			hidden: string[],
+		) => Promise<{
+			seen: unknown;
+			trees: { before: [string, string][]; after: [string, string][] };
+		}>;
+	},
+): Promise<void>;

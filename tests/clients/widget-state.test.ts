@@ -26,6 +26,7 @@ import {
 	getSessionLanguages,
 	getWidgetSummary,
 	importWidgetState,
+	widgetAnswerOf,
 	incrementWidgetDependencyDriftDelivery,
 	isBlocking,
 	markWidgetFileBlockersStale,
@@ -4346,5 +4347,20 @@ describe("the full scan's correlated write is not a check (#5258)", () => {
 		const after = exportWidgetState().files[0];
 		expect(after.hasFinalDiagnosticsSnapshot).toBe(false);
 		expect(after.touchedAt).toBe(before.touchedAt);
+	});
+});
+
+// #6746 / #6753: the commit gate compares a row's `answeredAt` with a record's
+// age. Recurrence: the field stored but not read back, so a restored row states
+// no answer and the record it superseded blocks again after a resume.
+describe("a widget row's answeredAt survives the stored snapshot", () => {
+	it("is written on export and read back on import", () => {
+		recordDiagnostics("/repo/answered.ts", [], undefined, 1_000);
+		const answered = widgetAnswerOf("/repo/answered.ts");
+		const stored = JSON.stringify(exportWidgetState());
+		clearWidgetState();
+		expect(importWidgetState(JSON.parse(stored))).toBe(true);
+		expect(answered).toEqual({ atMs: 1_000, clean: true });
+		expect(widgetAnswerOf("/repo/answered.ts")).toEqual(answered);
 	});
 });

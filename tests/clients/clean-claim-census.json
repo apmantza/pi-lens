@@ -1313,18 +1313,12 @@
   "finding": [
    "`pi-lens LSP idle reset error reporter failed: ${reportErr}`",
    "\"PI_LENS_LSP_IDLE_RESET_REPORTER_FAILED\"",
-   "\"inline_blocker_policy\"",
    "\"turn_end: evicting stale turn-state owner\"",
-   "\"demoted-finding-retired\"",
-   "`widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`",
    "`lsp idle reset failed: ${err}`",
    "\"drainPendingRunnerFindings\"",
    "`: ${result.failureMessage}`",
    "`❌ Deferred runner ${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${detail}`",
    "\"late_runner_findings\"",
-   "\"blocker_past_eof_sweep\"",
-   "`inline-blocker:${displayPath}`",
-   "\"blocker_freshness_sweep\"",
    "` • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`",
    "`📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone:\\n${lines.join(\"\\n\")}`",
    "` • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`",
@@ -1387,7 +1381,6 @@
    "`${n}rd`",
    "\"phase\"",
    "\"turn_end\"",
-   "\"late-primary-absorb\"",
    "\"stored-late-answer-peek\"",
    "\"dependents-answered\"",
    "\"\"",
@@ -1403,7 +1396,6 @@
    "\"none\"",
    "\"turn_state_own_partition\"",
    "`${currentOwner.kind}:${currentOwner.id}`",
-   "`capped after ${deliveryCount} deliveries with no re-run; hidden from the pi-lens footer, still listed by lens_diagnostics mode=all — re-run can still confirm`",
    "\"lens-guard\"",
    "`turn_end: ${files.length} modified file(s), scheduling LSP idle reset (${idleResetMs / 1000}s)`",
    "\"no-lsp\"",
@@ -1417,10 +1409,6 @@
    "\"the cap cut items this lane had already re-offered once\"",
    "\"the cap cut a part that showed only items it had already re-offered once\"",
    "`⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : \"\"}`",
-   "`file shrank past cited line(s) ${deadLines.join(\", \")}; retired after one degraded delivery`",
-   "`capped after ${deliveryCount} deliveries of a ${reason} advisory with no re-run; re-run can still confirm`",
-   "\"dependency-drift\"",
-   "`\\n${retirementNote}`",
    "\"settleCascadeRuns\"",
    "\"cascade_settle_wait\"",
    "\"turn-end:cascade-runs\"",
@@ -1507,7 +1495,6 @@
    "\"full\"",
    "\"affected\"",
    "\"cited\"",
-   "\"turn-end-demoted\"",
    "\"clear\"",
    "\"keep\"",
    "`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`",
@@ -1981,97 +1968,121 @@
    "`${output}\\n\\n${told}`"
   ]
  },
-	"clients/turn-end/delivery-holds.ts": {
-		"claim": {},
-		"finding": [],
-		"neutral": []
-	},
-	"clients/turn-end/lane.ts": {
-		"claim": {},
-		"finding": [],
-		"neutral": []
-	},
-	"clients/turn-end/lanes/govulncheck.ts": {
-		"claim": {},
-		"finding": [
-			"\"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\\n\"",
-			"`${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
-			"` — upgrade to ${f.fixedVersion} or later`",
-			"\" — no fix yet, track upstream\"",
-			"` ${f.osv} (${where})${fix}\\n`",
-			"` … and ${kept.findings.length - findings.length} more\\n`"
-		],
-		"neutral": [
-			"\"govulncheck\"",
-			"\"demote\"",
-			"\"(module)\""
-		]
-	},
-	"clients/turn-end/lanes/madge.ts": {
-		"claim": {},
-		"finding": [
-			"`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`"
-		],
-		"neutral": [
-			"\"lens-turn-end-madge\"",
-			"\"madge\"",
-			"\"turn_end\"",
-			"\"madge.ensureAvailable\"",
-			"`turn_end: madge checking ${files.length} file(s) for circular deps`"
-		]
-	},
-	"clients/turn-end/lanes/secrets.ts": {
-		"claim": {},
-		"finding": [
-			"\"🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:\\n\"",
-			"`${toRunnerDisplayPath(ctx.cwd, f.file)}:${f.line}`",
-			"` ${where} — ${f.rule} [${f.sources.join(\" + \")}]${f.description ? `: ${f.description}` : \"\"}\\n`",
-			"` … and ${enriched.length - shown.length} more\\n`",
-			"`🔑 ACTION NEEDED — secrets were flagged in files that changed after the scan. ${STALE_LINE_MARKER}\\n`",
-			"\"The cached line numbers are no longer trustworthy, so they are withheld. Re-run a secrets scan to confirm or clear these:\\n\"",
-			"` ${entry.file} — ${entry.rule} [${entry.source}]\\n`",
-			"` … and ${staleSecrets.length - shown.length} more\\n`"
-		],
-		"neutral": [
-			"\"turn_end\"",
-			"\"classifyAndFilterFindings\"",
-			"\"gitleaks_classification_timeout\"",
-			"\"gitleaks classification exceeded the turn_end budget; retained raw findings to fail open\"",
-			"\"gitleaks\"",
-			"\"trivy\"",
-			"`${e.file}|${e.rule}|${e.source}`"
-		]
-	},
-	"clients/turn-end/message-cap.ts": {
-		"claim": {},
-		"finding": [],
-		"neutral": [
-			"`... (truncated; ${held} held for the next turn)`",
-			"\"... (truncated)\"",
-			"\"\\n\"",
-			"`${kept}\\n${marker}`",
-			"\"\""
-		]
-	},
-	"clients/turn-end/project-scan.ts": {
-		"claim": {},
-		"finding": [],
-		"neutral": [
-			"\"phase\"",
-			"\"turn_end\""
-		]
-	},
-	"clients/turn-end/settle.ts": {
-		"claim": {},
-		"finding": [],
-		"neutral": [
-			"\"turn_end: delivery hold failed: \"",
-			"\"turn-end-sections-held\"",
-			"\"turn-end-throw\"",
-			"\"the turn end threw before its message was final: \"",
-			"`${held} section(s) handed back to their stores, ${dropped} dropped`",
-			"`turn_end: retaining newer turn state (dispatch=${turnIndex}, current=${runtime.turnIndex})`",
-			"\"lens-guard\""
-		]
-	}
+ "clients/turn-end/blockers.ts": {
+  "claim": {},
+  "finding": [
+   "\"turn-end-demoted\"",
+   "\"demoted-finding-retired\"",
+   "`widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`",
+   "`capped after ${deliveryCount} deliveries with no re-run; hidden from the pi-lens footer, still listed by lens_diagnostics mode=all — re-run can still confirm`",
+   "\"inline_blocker_policy\"",
+   "\"blocker_past_eof_sweep\"",
+   "\"dependency-drift\"",
+   "\"blocker_freshness_sweep\"",
+   "\"late-primary-absorb\"",
+   "`inline-blocker:${toRunnerDisplayPath(cwd, bPath)}`",
+   "`capped after ${deliveryCount} deliveries of a ${axis} advisory with no re-run; re-run can still confirm`",
+   "`file shrank past cited line(s) ${deadLines.join(\", \")}; retired after one degraded delivery`",
+   "`\\n${note}`"
+  ],
+  "neutral": [
+   "\"phase\"",
+   "\"turn_end\"",
+   "\"pi\"",
+   "\"\""
+  ]
+ },
+ "clients/turn-end/delivery-holds.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": []
+ },
+ "clients/turn-end/lane.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": []
+ },
+ "clients/turn-end/lanes/govulncheck.ts": {
+  "claim": {},
+  "finding": [
+   "\"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\\n\"",
+   "`${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
+   "` — upgrade to ${f.fixedVersion} or later`",
+   "\" — no fix yet, track upstream\"",
+   "` ${f.osv} (${where})${fix}\\n`",
+   "` … and ${kept.findings.length - findings.length} more\\n`"
+  ],
+  "neutral": [
+   "\"govulncheck\"",
+   "\"demote\"",
+   "\"(module)\""
+  ]
+ },
+ "clients/turn-end/lanes/madge.ts": {
+  "claim": {},
+  "finding": [
+   "`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`"
+  ],
+  "neutral": [
+   "\"lens-turn-end-madge\"",
+   "\"madge\"",
+   "\"turn_end\"",
+   "\"madge.ensureAvailable\"",
+   "`turn_end: madge checking ${files.length} file(s) for circular deps`"
+  ]
+ },
+ "clients/turn-end/lanes/secrets.ts": {
+  "claim": {},
+  "finding": [
+   "\"🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:\\n\"",
+   "`${toRunnerDisplayPath(ctx.cwd, f.file)}:${f.line}`",
+   "` ${where} — ${f.rule} [${f.sources.join(\" + \")}]${f.description ? `: ${f.description}` : \"\"}\\n`",
+   "` … and ${enriched.length - shown.length} more\\n`",
+   "`🔑 ACTION NEEDED — secrets were flagged in files that changed after the scan. ${STALE_LINE_MARKER}\\n`",
+   "\"The cached line numbers are no longer trustworthy, so they are withheld. Re-run a secrets scan to confirm or clear these:\\n\"",
+   "` ${entry.file} — ${entry.rule} [${entry.source}]\\n`",
+   "` … and ${staleSecrets.length - shown.length} more\\n`"
+  ],
+  "neutral": [
+   "\"turn_end\"",
+   "\"classifyAndFilterFindings\"",
+   "\"gitleaks_classification_timeout\"",
+   "\"gitleaks classification exceeded the turn_end budget; retained raw findings to fail open\"",
+   "\"gitleaks\"",
+   "\"trivy\"",
+   "`${e.file}|${e.rule}|${e.source}`"
+  ]
+ },
+ "clients/turn-end/message-cap.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": [
+   "`... (truncated; ${held} held for the next turn)`",
+   "\"... (truncated)\"",
+   "\"\\n\"",
+   "`${kept}\\n${marker}`",
+   "\"\""
+  ]
+ },
+ "clients/turn-end/project-scan.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": [
+   "\"phase\"",
+   "\"turn_end\""
+  ]
+ },
+ "clients/turn-end/settle.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": [
+   "\"turn_end: delivery hold failed: \"",
+   "\"turn-end-sections-held\"",
+   "\"turn-end-throw\"",
+   "\"the turn end threw before its message was final: \"",
+   "`${held} section(s) handed back to their stores, ${dropped} dropped`",
+   "`turn_end: retaining newer turn state (dispatch=${turnIndex}, current=${runtime.turnIndex})`",
+   "\"lens-guard\""
+  ]
+ }
 }

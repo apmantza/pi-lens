@@ -934,6 +934,17 @@ function noFindingsReadProblems(
 	return problems;
 }
 
+// #6758: the composer's evidence for the unresolved-inline-blocker surface is
+// one call into `turn-end/blockers.ts`. Recurrence: the freshness or past-EOF
+// sweep dropped there while the composer's call, and so the gate, still passes.
+describe("the turn end's blocker sweeps still run behind the composer's call", () => {
+	it("sweeps past-EOF and drift before anything is replayed", () => {
+		const code = stripSource(readSource("clients/turn-end/blockers.ts"));
+		expect(code).toContain("sweepInlineBlockerPastEof(");
+		expect(code).toContain("sweepInlineBlockerFreshness(");
+	});
+});
+
 describe("finding-delivery-gate sink census (#1634)", () => {
 	it(
 		"every production file with an agent-facing sink is a surface file or classified",

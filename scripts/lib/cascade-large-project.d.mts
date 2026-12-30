@@ -29,6 +29,7 @@ export interface LargeEdit {
 	state: "conclusive" | "wrong-verdict" | "inconclusive";
 	detail: string;
 	unlogged: string[];
+	snapshot: string[];
 	waits: string[];
 	cut: string[];
 }
@@ -50,11 +51,18 @@ export function writeLargeProject(
 	fx: { large?: LargeProject },
 	workspace: string,
 ): string[];
+export function importerRows(
+	logText: string,
+	workspace: string,
+	importers: readonly string[],
+): { rel: string; row: any }[];
 export function requestsBehindWaits(
 	rows: readonly any[],
 	importers: readonly string[],
+	cascadeRows?: readonly { rel: string; row: any }[],
 ): {
 	unlogged: string[];
+	snapshot: string[];
 	waits: string[];
 	cut: string[];
 };
