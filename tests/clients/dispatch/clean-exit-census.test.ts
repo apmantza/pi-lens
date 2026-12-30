@@ -788,6 +788,8 @@ const CLAIMS: Record<string, string> = {
 		READ_REPORT,
 	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:d4bf594e":
 		READ_REPORT,
+	"clients/dispatch/runners/credo.ts#listedFileCount:565aaf44":
+		"EMPTY_REPORT is not a finding claim here: `listedFileCount` reads `credo info`'s own `config.files` document (measured on credo 1.7.12) and takes only the count; anything else answers null, so the run is read-unconfirmed",
 	"clients/dispatch/runners/credo.ts#parseCredoJson:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/detekt.ts#parseDetektOutput:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/eslint.ts#eslintRunner:b3cc09e2": READ_REPORT,

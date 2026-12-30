@@ -576,6 +576,7 @@ describe("resolveCommand — .venv", () => {
 		expect(cmd).toEqual([
 			binPath,
 			"format",
+			"--force-exclude",
 			"--config",
 			"indent-width=4",
 			"--config",
@@ -595,6 +596,7 @@ describe("resolveCommand — .venv", () => {
 		expect(cmd).toEqual([
 			binPath,
 			"format",
+			"--force-exclude",
 			"--config",
 			"format.indent-style='tab'",
 			filePath,

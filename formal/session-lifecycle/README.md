@@ -432,7 +432,7 @@ whenever the lineage is absent.
 `onTurnEnd` (`index.ts`) runs `handleTurnEnd` for every activation on the
 process's runtime. A concurrent subagent's `turn_end` reads and clears the
 turn-state worklist the coordinator's session id owns (`getTurnStateAccess`,
-`clearOwnedTurnState`; the id is the primary's, since `owner` is unset on the
+`settleTurn`; the id is the primary's, since `owner` is unset on the
 pi route), consumes the cascade runs, and drains the pending runner findings.
 The primary's `turn_end` takes the subagent's records the same way, because a
 subagent's tool results reach the same coordinator. `SecondaryTurnEnd` pins

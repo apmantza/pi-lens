@@ -163,6 +163,14 @@ function parseGolangciJson(
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
+/**
+ * #6741: with `-v`, golangci-lint logs how many issues each of its output
+ * filters took in and let through. `exclusions.paths` and `paths-except` drop
+ * findings in the `exclusion_paths` one.
+ */
+const EXCLUSION_PATHS_STAT =
+	/^level=info msg="\[runner\] Processors filtering stat \(in\/out\): [^"\n]*\bexclusion_paths: (\d+)\/(\d+)\b/m;
+
 // Exported for the parser unit tests (#112 golangci-lint slice).
 export { parseGolangciJson };
 
@@ -204,13 +212,23 @@ const golangciRunner: RunnerDefinition = {
 				"--output.json.path=stdout",
 				...OTHER_OUTPUT_FORMATS.map((format) => `--output.${format}.path=`),
 				"--show-stats=false",
+				"-v",
 				ctx.filePath,
 			],
 		});
-		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+		const verbose = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 60000,
 			cwd,
 		});
+		const stat = EXCLUSION_PATHS_STAT.exec(verbose.stderr ?? "");
+		// The `-v` log is no part of the report or of a failure's text.
+		const result = {
+			...verbose,
+			stderr: (verbose.stderr ?? "")
+				.split("\n")
+				.filter((line) => !line.startsWith("level=info "))
+				.join("\n"),
+		};
 
 		// Exit table: 0 is clean-or-findings; 1 means issues, 3 failure,
 		// 4 timeout, and 5 missing config. Every nonzero code is a ran outcome
@@ -235,6 +253,9 @@ const golangciRunner: RunnerDefinition = {
 			result,
 			diagnostics: parsed.diagnostics,
 			report: parsed.report,
+			// Findings dropped for this file and none left: it is not clean. A
+			// clean excluded file stays clean, since golangci-lint did analyse it.
+			analysed: stat && Number(stat[1]) > Number(stat[2]) ? false : undefined,
 		});
 	},
 };

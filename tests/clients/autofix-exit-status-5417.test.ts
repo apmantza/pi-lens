@@ -147,6 +147,14 @@ describe("a fixer that rewrites then exits nonzero is recorded as changed (#5417
 
 			expect(result.attemptedTools).toContain(row.tool);
 			expect(fs.readFileSync(filePath, "utf8")).toBe(row.after);
+			// #6741: without the flag rubocop corrects a file its config excludes.
+			if (row.tool === "rubocop") {
+				expect(
+					safeSpawnAsync.mock.calls.find(([, args]) =>
+						(args as string[]).includes("-a"),
+					)?.[1],
+				).toContain("--force-exclusion");
+			}
 			expect(result.fixedCount).toBe(1);
 			expect(result.changedFiles).toEqual([path.resolve(filePath)]);
 			expect(result.needsContentRefresh).toBe(true);

@@ -85,7 +85,10 @@ describe("pyright project environment", () => {
 					return {
 						error: null,
 						status: 0,
-						stdout: JSON.stringify({ generalDiagnostics: [] }),
+						stdout: JSON.stringify({
+							generalDiagnostics: [],
+							summary: { filesAnalyzed: 1 },
+						}),
 						stderr: "",
 					};
 				},

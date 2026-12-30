@@ -26,9 +26,7 @@ import type {
 } from "./cascade-types.js";
 import {
 	blockerPartitionFields,
-	clearGitGuardTestFailure,
 	logCarriedDrops,
-	mergeGitGuardTestFailure,
 	readTurnEndGuardRecord,
 	retireSettledGitGuardRecord,
 	writeGitGuardRecord,
@@ -54,11 +52,8 @@ import {
 	pathsEqual,
 	toDisplayPath,
 } from "./path-utils.js";
-import { TEST_RUNNER_MAX_PERSISTED_TARGETS } from "./deferred-test-targets.js";
-import { beginTurnDeferrals, commitTestRunRecord } from "./test-run-record.js";
 import { compareOrdinal } from "./string-utils.js";
 
-export { TEST_RUNNER_MAX_PERSISTED_TARGETS };
 import type {
 	DependencyChecker,
 	MadgeBatchStats,
@@ -93,7 +88,14 @@ import {
 	planDeliveryHolds,
 	stillReportedParked,
 } from "./turn-end/delivery-holds.js";
+import {
+	settleTurn,
+	type TakenByTurn,
+	type TurnExit,
+	type TurnWorklist,
+} from "./turn-end/settle.js";
 import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
+import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
 import { isHardFailureSummary } from "./hard-failure-summary.js";
 import type { KnipClient, KnipIssue, KnipResult } from "./knip-client.js";
 import {
@@ -124,13 +126,9 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
-import {
-	projectCodeAdmission,
-	runInFileProject,
-} from "./project-code-admission.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
-import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	getLspBudgetIdleTimeoutMs,
@@ -167,16 +165,7 @@ import { recordedFindingKey } from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import type { LensToolHost } from "./tool-config.js";
-import { formatRunDurationMs } from "./run-duration.js";
-import {
-	isExcludedTestTarget,
-	isCompletedPassResult,
-	isRunnerErrorResult,
-	RUNNERS,
-	type TestResult,
-	type TestRunnerClient,
-} from "./test-runner-client.js";
-import { createTurnEndTestRoots } from "./test-target-roots.js";
+import type { TestRunnerClient } from "./test-runner-client.js";
 import {
 	MAX_ADVISORY_AFFECTED_FILES,
 	gateFindingsByPathFreshness,
@@ -244,7 +233,7 @@ import {
 	cascadeStillPresentSince,
 	composeCascadeSection,
 	forgetCascadePendingNeighbor,
-	settleCascadePendingAfterWrite,
+	settleCascadeWrites,
 	formatCascadeNeighborDiagnostics,
 	listCascadePendingNeighbors,
 	markCascadeUnansweredPrimariesDelivered,
@@ -284,14 +273,9 @@ import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
-import {
-	incrementDegradationCount,
-	recordDegradationOnce,
-} from "./degradation-ledger.js";
+import { incrementDegradationCount } from "./degradation-ledger.js";
 import { hasAnyDispositionMarks } from "./diagnostic-dispositions.js";
-import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
-import { emitBounded } from "./bounded-telemetry.js";
 import {
 	formatDeliveryCapNote,
 	formatRetirementNote,
@@ -312,237 +296,8 @@ import {
 	retireWidgetDependencyDriftBlockers,
 	settleOwedServer,
 } from "./widget-state.js";
-import type {
-	DeferredTestTarget,
-	TestRunnerFindingsCache,
-} from "./project-diagnostics/runner-adapters/runner-findings.js";
 
 /** Maximum detailed notify-stall coverage-gap rows emitted in one turn. */
-
-/**
- * #2504 — bounds on the per-turn test-runner fan-out.
- *
- * The reported turn fired 59 `vitest.cmd` spawns at once from a bare
- * `Promise.allSettled(targets.map(...))`. Each spawn carries its OWN 60 s
- * timeout (`test-runner-client.ts`), which bounds one target and says nothing
- * about the batch: 59 of them starved the event loop for the whole turn
- * (`cpuCoverageRatio 0.56`, 20 orphan-backstop escalations inside the storm).
- *
- * Three separate bounds, because they fail differently:
- *  - CONCURRENCY caps how much CPU the batch can hold at one instant;
- *  - TARGET COUNT caps how much work one turn may enqueue at all;
- *  - the WALL BUDGET caps how long the batch may keep spawning, and is raced
- *    against the ambient abort signal so a cancelled turn stops dispatching
- *    immediately rather than at the next natural boundary.
- *
- * #2522: the batch budget shipped at 90 s in #2509 — well over the turn
- * itself, so a slow/hung batch could still hold up the agent for most of a
- * turn before the bound even engaged. Reconciled down to 20 s (one constant,
- * not a second budget alongside it): well under the turn, and still an order
- * of magnitude below the PER-TARGET 60 s cap in `test-runner-client.ts`, so
- * the batch bound is the one that actually fires first for a stuck target.
- *
- * #2522 review round 2: lowering the budget on its own made things WORSE,
- * because the "deferred to the next turn" this comment used to claim did not
- * exist. `runTestTargetsBounded` returned a skipped COUNT and threw the
- * identity of the unrun targets away, so a target slower than the budget
- * produced no result, no cache record and no output — every turn, forever —
- * while a PARTIAL batch fell through to the clean branch and was reported as
- * "all tests passed". The deferral is now a real mechanism:
- *
- *  - the batch owns an `AbortController` that is handed to each target's spawn
- *    (`TestRunRequest.signal` → `safeSpawnAsync`), so reaching the bound KILLS
- *    what is in flight instead of leaving it to burn its own 60 s timeout and
- *    then mutate a results array the caller has already consumed;
- *  - the killed set plus the never-dispatched set is returned BY IDENTITY as
- *    `deferred`, persisted on the `test-runner-findings` record as
- *    `deferredTargets`, and dispatched FIRST on the next turn — ahead of
- *    failed-first/related/self — under the same `TEST_RUNNER_MAX_TARGETS` cap;
- *  - a batch whose `deferred` set is non-empty can never take the clean
- *    branch, so an unfinished run is never reported as a green one and never
- *    relaxes the `--lens-guard` commit gate.
- */
-export const TEST_RUNNER_BATCH_CONCURRENCY = 4;
-export const TEST_RUNNER_MAX_TARGETS = 12;
-/** #3871: owning-checkout rows one `turn_end_test_selection` record carries; the rest are counted in `rootsOmitted`. */
-const TURN_END_SELECTION_ROOT_ROWS = 8;
-export const TEST_RUNNER_BATCH_BUDGET_MS = 20_000;
-/**
- * How many consecutive turn-end batches a target may be cut out of before it
- * is retired from turn-end selection altogether.
- *
- * Without this the deferral is a LIVELOCK, and not hypothetically: this
- * repo's own `tests/index-integration.test.ts` — which turn-end resolves
- * through the `related` strategy whenever `clients/runtime-turn.ts` is
- * edited — takes 26.4 s, MORE than the entire 20 s batch budget on its own.
- * Deferring it puts it FIRST in the next batch, where it is cut again at
- * 20 s, and again, every turn, forever. A target that cannot fit the budget
- * is not a scheduling problem retrying can solve; it is reported once per
- * occurrence and dropped, so the turn stops paying 20 s for it.
- */
-export const TEST_RUNNER_MAX_DEFERRALS = 2;
-
-export interface BoundedTestBatchOutcome<R, T> {
-	/** One entry per target that was dispatched AND settled before the close. */
-	results: PromiseSettledResult<R>[];
-	/**
-	 * The targets that produced no usable result — never dispatched, or in
-	 * flight and killed when a bound fired. Returned BY IDENTITY, not as a
-	 * count: this IS the deferral set the caller persists and re-runs first
-	 * next turn (#2522 review round 2, F1). `deferred.length` is the count the
-	 * pre-round-2 `skipped` field used to carry, so there is exactly one
-	 * source of truth for "what didn't run".
-	 *
-	 * A target that FINISHED before the batch closed is not in here — the stamp
-	 * that decides that is taken by the `.then` attached AT DISPATCH (see
-	 * `settledBeforeClose` below), so it is never charged an attempt toward
-	 * retirement (#2522 review round 3 F4, re-founded in round 4 on the stamp
-	 * instead of a queue hop).
-	 */
-	deferred: T[];
-	/** Which bound ended the batch early, if either did. */
-	stopReason?: "budget" | "abort";
-}
-
-/**
- * Run `run` over `targets` with a concurrency cap, a batch-wide wall budget
- * and an abort-signal race. Reuses `mapWithConcurrency` (the repo's existing
- * worker-pool shape) rather than hand-rolling a second pool.
- *
- * Both bounds are enforced twice on purpose: cooperatively, before each
- * dispatch, so no NEW work starts past the bound; and as a real race against
- * the pool, so an in-flight target cannot hold the batch past its budget.
- * Whatever has settled by then is returned — a partial batch of real results
- * is strictly better than none, and the caller reports the shortfall.
- */
-export async function runTestTargetsBounded<T, R>(args: {
-	targets: T[];
-	concurrency: number;
-	budgetMs: number;
-	signal?: AbortSignal;
-	/**
-	 * The batch's OWN abort signal is passed as the second argument: the runner
-	 * must thread it into its spawn so a target that outlives the wall budget is
-	 * killed, not merely abandoned (#2522 review round 2, F1).
-	 */
-	run: (target: T, signal: AbortSignal) => Promise<R>;
-}): Promise<BoundedTestBatchOutcome<R, T>> {
-	const results: PromiseSettledResult<R>[] = [];
-	if (args.targets.length === 0) return { results, deferred: [] };
-
-	let stopReason: "budget" | "abort" | undefined;
-	// One controller for the whole batch. Aborting it tree-kills every child the
-	// runner has in flight (`safeSpawnAsync` honours the signal it is handed),
-	// which is what turns "the bound fired" into "the work actually stopped".
-	const batchAbort = new AbortController();
-	// Latched at the moment this call returns. Nothing may push into `results`
-	// after that: the caller has already consumed the array, and a late push
-	// would silently change a batch it has finished reasoning about.
-	let closed = false;
-	/**
-	 * #2522 review round 4, I4: "was this target CUT, or did it FINISH?" is a
-	 * semantic question, and this set is the answer — stamped by the `.then`
-	 * attached to `run`'s promise AT DISPATCH, which is that promise's FIRST
-	 * continuation. Nothing but a microtask can run between the promise settling
-	 * and this stamp, and every path that closes the batch (`setTimeout`, the
-	 * ambient signal's `abort` event, the pool settling after every mapper has
-	 * returned) reaches `finish()` from a macrotask or later. So `closed` read
-	 * here is exactly "the batch was already cut when this value existed".
-	 *
-	 * Round 3 read the same flag from the mapper's own `await` continuation,
-	 * which is several continuations downstream of the settle — a macrotask CAN
-	 * interleave there — and papered over the resulting misclassification with a
-	 * `setImmediate` hop plus a `latchedOut` parking array. Both are gone: the
-	 * hop made the answer depend on queue ordering, which is the thing that kept
-	 * producing findings (a spawn aborted BEFORE it started resolves
-	 * synchronously, so the hop folded it back in as a completed run — round 4
-	 * P3c).
-	 */
-	const settledBeforeClose = new Set<number>();
-	const budgetMs = Math.max(0, args.budgetMs);
-	const deadline = Date.now() + budgetMs;
-	const shouldStop = (): boolean => {
-		if (stopReason !== undefined) return true;
-		if (args.signal?.aborted) {
-			stopReason = "abort";
-			return true;
-		}
-		if (Date.now() >= deadline) {
-			stopReason = "budget";
-			return true;
-		}
-		return false;
-	};
-
-	const pool = mapWithConcurrency(
-		args.targets.map((target, index) => ({ target, index })),
-		Math.max(1, args.concurrency),
-		async ({ target, index }) => {
-			if (shouldStop()) return;
-			const running = args.run(target, batchAbort.signal);
-			// Attached HERE, at dispatch, so it is the promise's first
-			// continuation — see `settledBeforeClose`. A value that only exists
-			// because the batch was cut (a killed spawn's runner error, or
-			// `safeSpawnAsync`'s synchronous "Spawn aborted before start") settles
-			// strictly after the close and is therefore never recorded, so the
-			// caller defers that target instead of reading it as a completed run.
-			const stamp = running.then(
-				(value) => {
-					if (closed) return;
-					settledBeforeClose.add(index);
-					results.push({ status: "fulfilled", value });
-				},
-				(reason) => {
-					if (closed) return;
-					settledBeforeClose.add(index);
-					results.push({ status: "rejected", reason });
-				},
-			);
-			// The stamp swallows both settlements, so this only keeps the pool's
-			// concurrency slot held for as long as the work actually runs.
-			await stamp;
-		},
-	);
-	// The pool's mapper swallows every throw from an async `run`; a `run` that throws
-	// SYNCHRONOUSLY still rejects the pool and closes the whole batch (everything defers,
-	// nothing publishes clean). Production runners are async, so this is fail-safe, not reachable.
-	void pool.catch(() => {});
-
-	await new Promise<void>((resolve) => {
-		let settled = false;
-		const finish = (reason?: "budget" | "abort"): void => {
-			if (settled) return;
-			settled = true;
-			if (reason !== undefined) stopReason ??= reason;
-			// Latch BEFORE resolving, so no continuation scheduled by the kill
-			// below can slip a result in behind the caller's back.
-			closed = true;
-			// Kill whatever is still in flight. Without this the pool ran on past
-			// the bound: a stuck vitest spawn kept a core busy to its own 60s
-			// timeout, long after the turn had moved on.
-			batchAbort.abort();
-			clearTimeout(timer);
-			args.signal?.removeEventListener("abort", onAbort);
-			resolve();
-		};
-		const onAbort = (): void => finish("abort");
-		const timer = setTimeout(() => finish("budget"), budgetMs);
-		// A pending batch timer must never hold the process open.
-		timer.unref?.();
-		if (args.signal?.aborted) finish("abort");
-		else args.signal?.addEventListener("abort", onAbort, { once: true });
-		void pool.then(
-			() => finish(),
-			() => finish(),
-		);
-	});
-
-	return {
-		results,
-		deferred: args.targets.filter((_, index) => !settledBeforeClose.has(index)),
-		stopReason,
-	};
-}
 
 interface TurnEndDeps {
 	ctxCwd?: string;
@@ -559,13 +314,7 @@ interface TurnEndDeps {
 	resetLSPService: () => void;
 	resetFormatService: () => void;
 	/** Stage completed test results for the post-agent non-context surface. */
-	onTestRunnerComplete?: (args: {
-		cwd: string;
-		sessionId: string;
-		generation: number;
-		targetCount: number;
-		hasFindings: boolean;
-	}) => void;
+	onTestRunnerComplete?: TestRunTurn["onTestRunnerComplete"];
 	/** Stable session identity from the event ctx that fired this turn_end. */
 	sessionId?: string;
 	/**
@@ -1293,6 +1042,17 @@ function driftCapNote(
 }
 
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
+	await settleTurn(deps, composeTurnEnd);
+}
+
+/**
+ * Read the turn's findings, compose its message and stage it. Every way out
+ * returns the exit it took; what that exit cleans up is `settleTurn`'s.
+ */
+async function composeTurnEnd(
+	deps: TurnEndDeps,
+	taken: TakenByTurn,
+): Promise<TurnExit> {
 	const {
 		ctxCwd,
 		getFlag,
@@ -1304,30 +1064,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		depChecker,
 		testRunnerClient,
 		sessionId,
-		sessionScope,
 		host = "pi",
 		owner,
 		resetLSPService,
-		resetFormatService,
 	} = deps;
-	const turnIndexAtDispatch = runtime.turnIndex;
-	const clearOwnedTurnState = (): void => {
-		if (runtime.turnIndex !== turnIndexAtDispatch) {
-			dbg(
-				`turn_end: retaining newer turn state (dispatch=${turnIndexAtDispatch}, current=${runtime.turnIndex})`,
-			);
-			return;
-		}
-		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
-	};
-	// #6226: this turn's own session's fixed marks. One coordinator serves
-	// concurrent sessions, and a secondary's turn end used to drop the
-	// primary's marks, so its next edit of the same file re-ran the autofix.
-	// A turn end with no session scope (the MCP route) clears every mark.
-	const clearOwnFixedThisTurn = (): void => {
-		if (sessionScope) runtime.fixedThisTurn.clear(sessionScope.scopeId);
-		else runtime.fixedThisTurn.clearAll();
-	};
 
 	// #449 slice 1: piggyback the instance-registry heartbeat on this existing
 	// per-turn touchpoint rather than adding a new timer/interval. Cheap (reads
@@ -1423,7 +1163,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		(turnState.files || turnState.owner || turnState.sessionId)
 	) {
 		dbg("turn_end: evicting stale turn-state owner");
-		clearOwnedTurnState();
+		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
 		turnState = cacheManager.readTurnState(cwd, turnStateSessionId);
 	}
 
@@ -1434,6 +1174,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// A secondary with no partition has no turn work. It must not borrow the
 	// legacy primary list merely because both activations share a project.
 	const files = ownFiles;
+	const worklist: TurnWorklist = {
+		cwd,
+		files: files.map((file) => path.resolve(cwd, file)),
+		owner: currentOwner,
+		sessionId: turnStateSessionId,
+	};
 
 	/**
 	 * Arm the session's LSP idle reset from this turn end: after a quiet turn
@@ -1532,6 +1278,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6162: set when only a stored late answer keeps a quiet turn going; that
 	// turn reads it and sends no request of its own.
 	let storedLateOnly = false;
+	// #5700 (B3): every turn end restarts the idle window. An edit turn used to
+	// cancel it and nothing armed it again, so a session whose last turn wrote a
+	// file kept its whole fleet; a read-only turn that delivered a carried
+	// cascade run armed nothing either (#6225). Re-arming replaces the pending
+	// timer and any rearm parked behind a workspace sweep (#1618), so a parked
+	// rearm cannot fire early against a session that went back to editing.
+	// #5737 (thread Q): a secondary session re-arms nothing.
+	if (!isSecondarySession) armLspIdleReset();
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -1548,8 +1302,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (getFlag("lens-guard") && !runtime.gitGuardHasBlockers) {
 			retireSettledGitGuardRecord(runtime, cacheManager, cwd, sessionId);
 		}
-		armLspIdleReset();
-		resetFormatService();
 		// #3218 criterion 2: a retirement nobody has reported (a
 		// `lens_diagnostics` confirmation lands on exactly this turn) falls
 		// through to the composer like a carried runner finding.
@@ -1574,51 +1326,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				hook: "turn_end",
 				label: "stored-late-answer-peek",
 			});
-			if (stored !== true) return;
+			if (stored !== true) return { kind: "read-only" };
 			storedLateOnly = true;
 		}
 	}
-
-	// #5700 (B3): an edit turn restarts the idle window instead of cancelling
-	// it. It used to cancel and nothing armed it again, so a session whose last
-	// turn wrote a file kept its whole fleet. Re-arming replaces the pending
-	// timer and any rearm parked behind a workspace sweep (#1618), so a parked
-	// rearm cannot fire early against a session that went back to editing.
-	// #5737 (thread Q): a secondary session re-arms nothing, as the quiet path does.
-	if (files.length > 0 && !isSecondarySession) armLspIdleReset();
 
 	dbg(
 		`turn_end: ${files.length} file(s) modified, cycles: ${turnState.turnCycles}/${turnState.maxCycles}, access: ${access}, owner: ${gateOwnerLabel}`,
 	);
 
-	/**
-	 * #5804: settle each write on the worklist against the cascade record, on
-	 * every turn_end that holds one. A write a language server answered for
-	 * drops the file's record (its own dispatch reports what is left); an
-	 * unanswered one keeps it, stamped `at`. The record this turn_end builds
-	 * for a `carried` file takes that stamp too, so pi's own write never reads
-	 * as an edit outside pi once the worklist is cleared (#5812 verify F4).
-	 */
-	const settleWorklistWrites = (at: number) => {
-		const answered = new Set<string>();
-		const carried = new Set<string>();
-		for (const file of files) {
-			const absolute = path.resolve(cwd, file);
-			const key = normalizeMapKey(absolute);
-			if (settleCascadePendingAfterWrite(absolute, at)) answered.add(key);
-			else carried.add(key);
-		}
-		return { answered, carried };
-	};
-
 	if (cacheManager.isMaxCyclesExceeded(cwd, turnStateSessionId)) {
 		dbg("turn_end: max cycles exceeded, clearing state and forcing through");
-		// The forced turn_end drops the worklist too, so it settles it first.
-		settleWorklistWrites(Date.now());
-		clearOwnedTurnState();
-		clearOwnFixedThisTurn();
-		resetFormatService();
-		return;
+		return { kind: "max-cycles", worklist };
 	}
 
 	const turnEndStart = Date.now();
@@ -1741,6 +1460,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * computes instead of restoring them to the primary.
 	 */
 	const holdScope = runtime.captureSessionGeneration();
+	taken.unsettled = { holds: deliveryHolds, fence: holdScope };
 	const turnScopeFence = turnScope.capture();
 	const turnCascade = runtime.captureCascadeCell(turnScope) ?? turnScope;
 	/**
@@ -2945,10 +2665,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// keeps none for it. #5804: only when a language server answered for that
 	// write. A write with no answer (inconclusive, crashed, timed out,
 	// superseded, never dispatched) says nothing about the errors the record
-	// holds, so they stay, carried to this turn_end (`settleWorklistWrites`).
+	// holds, so they stay, carried to this turn_end (`settleCascadeWrites`).
 	const settleAt = Date.now();
-	const { answered: editedKeys, carried: carriedKeys } =
-		settleWorklistWrites(settleAt);
+	const { answered: editedKeys, carried: carriedKeys } = settleCascadeWrites(
+		worklist.files,
+		settleAt,
+	);
 	// The latest result per primary (last writer wins).
 	const seen = new Map<string, CascadeResult>();
 	for (const result of cascadeResults) {
@@ -5024,1015 +4746,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		metadata: madgeStats ?? { skipped: true },
 	});
 
-	// --- Test runner: fire once per turn after all edits are done ---
-	// Runs for each unique test target across modified files; results remain in
-	// the pull-diagnostics cache and are delivered after the agent settles.
-	//
-	// #6208 (maintainer decision 2026-12-15): a secondary (subagent) session
-	// runs none. The project keeps one test-run record, and a secondary's batch
-	// raced the primary's on it: both could allocate the same next generation.
-	// One selection row per primary turn says why its edits ran nothing.
-	const turnEndTests = !getFlag("no-tests") && files.length > 0;
-	if (turnEndTests && isSecondarySession) {
-		emitBounded(
-			"turn_end_test_selection",
-			`${cwd}:secondary:${sessionId ?? runtime.telemetrySessionId}`,
-			{
-				filePath: cwd,
-				durationMs: 0,
-				metadata: {
-					sessionId: sessionId ?? runtime.telemetrySessionId,
-					skipped: "secondary-session",
-					candidates: files.length,
-					selected: 0,
-				},
-			},
-			{ capPerTurn: { limit: 1, turnIndex: runtime.turnIndex } },
-		);
-	}
-	if (turnEndTests && !isSecondarySession) {
-		const seen = new Set<string>();
-		type TurnEndTestTarget = NonNullable<
-			ReturnType<TestRunnerClient["getTestRunTarget"]>
-		>;
-		// `strategy` is widened by one value the resolver itself cannot produce:
-		// a target carried over from the previous turn's cut batch (#2522 R2 F1).
-		const targets: Array<
-			Omit<TurnEndTestTarget, "strategy"> & {
-				strategy: TurnEndTestTarget["strategy"] | "deferred";
-				sourceFile: string;
-				/**
-				 * The checkout root this target is selected and run in (#3871): the
-				 * session cwd, or the linked worktree that owns it. Not persisted;
-				 * a carried target re-derives it from its path.
-				 */
-				testRoot: string;
-				fileSeqAtRun?: number;
-				/** Cut-batch count carried in from the cache, for the cap below. */
-				deferralAttempts?: number;
-			}
-		> = [];
-
-		// #628: also target the test companions of this turn's cascade neighbors
-		// (files that import an edited file) — a neighbor's own tests can break
-		// even though the neighbor's source wasn't touched. Reuses `cascadeResults`,
-		// already computed above (from the same #450 deferred-cascade drain) for the
-		// LSP cascade-diagnostics merge — no second reverse-dependency walk, and the
-		// neighbor set inherits whatever budget the cascade compute already applied
-		// (CASCADE_NEIGHBOUR_BUDGET), so this can't turn into unbounded per-edit work.
-		// #3871: which checkout root owns each target. One resolver per turn so
-		// its per-directory memo is shared by the carried-over targets and this
-		// turn's candidates.
-		const testRootFor = createTurnEndTestRoots(cwd);
-		const candidates: Array<{
-			display: string;
-			abs: string;
-			isNeighbor: boolean;
-		}> = [];
-		const seenCandidateKeys = new Set<string>();
-		for (const file of files) {
-			const abs = resolveRunnerPath(cwd, file);
-			const key = normalizeMapKey(abs);
-			if (seenCandidateKeys.has(key)) continue;
-			seenCandidateKeys.add(key);
-			candidates.push({ display: file, abs, isNeighbor: false });
-		}
-		for (const result of cascadeResults) {
-			for (const neighbor of result.neighbors) {
-				const abs = path.isAbsolute(neighbor.filePath)
-					? neighbor.filePath
-					: resolveRunnerPath(cwd, neighbor.filePath);
-				const key = normalizeMapKey(abs);
-				if (seenCandidateKeys.has(key)) continue;
-				seenCandidateKeys.add(key);
-				candidates.push({ display: neighbor.filePath, abs, isNeighbor: true });
-			}
-		}
-
-		// #2522 review round 2, F1: the previous turn's unfinished targets go
-		// FIRST — ahead of failed-first/related/self — under the same
-		// TEST_RUNNER_MAX_TARGETS cap, so a batch that keeps getting cut makes
-		// progress instead of re-running whatever this turn happened to touch
-		// and dropping the remainder again. The list is consumed here (written
-		// back empty below) so a target can never be carried forever.
-		const priorTestCache = cacheManager.readCache<TestRunnerFindingsCache>(
-			"test-runner-findings",
-			cwd,
-		)?.data;
-		const carriedDeferred = priorTestCache?.deferredTargets ?? [];
-		// #2522 review round 3, F5: a deferral list belongs to the session that
-		// cut it. `runtime.telemetrySessionId` is the same identity the batch
-		// stamps its own entries with below (`firedSessionId`), so this is a
-		// single comparison against one source of truth.
-		const turnSessionId = sessionId ?? runtime.telemetrySessionId;
-		/**
-		 * #2522 review round 3, F1: the retirement, carried forward, and the rest
-		 * of what this turn settles about the persisted deferral lists. Round 2
-		 * announced a retirement and dropped it, so the candidate loop below
-		 * re-resolved the same file through `related`/`self` in the SAME turn and
-		 * ran it with a fresh attempt count. The retired set is persisted instead.
-		 *
-		 * Round 4, I1: this is a SELECTION filter and nothing more. A turn taken by
-		 * the other entry point into the same project (`clients/mcp/session.ts`
-		 * passes no `sessionId` and falls back to `telemetrySessionId`, while
-		 * `index.ts` passes pi's stable id) must not erase the other route's rows.
-		 * Which rows survive a write is the record owner's rule
-		 * (`commitTestRunRecord`, `clients/test-run-record.ts`, #6208); every
-		 * write below hands it this turn's settlement.
-		 *
-		 * `resolvedDeferralKeys`: own rows this turn dispatched into `targets`,
-		 * retired at the cap, or dropped as unrunnable. `heldDeferred` (#2522 R4
-		 * I5): own rows that did not fit under `TEST_RUNNER_MAX_TARGETS`; they were
-		 * not run, so they keep their attempt count and stay on the list.
-		 */
-		const turnDeferrals = beginTurnDeferrals({
-			cwd,
-			sessionId: turnSessionId,
-			prior: priorTestCache,
-			dbg,
-		});
-		const {
-			isOwn: isThisSession,
-			retired: retiredCarry,
-			resolvedKeys: resolvedDeferralKeys,
-			held: heldDeferred,
-		} = turnDeferrals;
-		const retiredKeys = new Set(retiredCarry.map(turnDeferrals.keyOf));
-		let deadDeferred = 0;
-		let heldOverCap = 0;
-		let foreignDeferred = 0;
-		let redispatchedDeferred = 0;
-		let retiredThisTurn = 0;
-		// A test run is project code. A target in a refused root is left out before
-		// the cap, so it takes no place from one that may run.
-		let untrustedTargets = 0;
-		for (const carried of carriedDeferred) {
-			const testFile = path.resolve(cwd, carried.testFile);
-			const carriedKey = normalizeMapKey(testFile);
-			// I1: another session still owes this run. Skip it, leave it on the
-			// record — the record owner never removes a row this turn does not
-			// own.
-			if (!isThisSession(carried)) {
-				foreignDeferred++;
-				continue;
-			}
-			if (seen.has(carriedKey)) {
-				resolvedDeferralKeys.add(carriedKey);
-				continue;
-			}
-			const attempts = carried.attempts ?? 0;
-			if (attempts >= TEST_RUNNER_MAX_DEFERRALS) {
-				resolvedDeferralKeys.add(carriedKey);
-				if (!retiredKeys.has(carriedKey)) {
-					retiredKeys.add(carriedKey);
-					retiredThisTurn++;
-					retiredCarry.push({
-						testFile,
-						runner: carried.runner,
-						attempts,
-						sessionId: turnSessionId,
-					});
-					// Never silent, and counted rather than once-per-subject: this is
-					// the ledger entry that names WHICH suite is too slow to belong in
-					// a per-turn batch at all.
-					incrementDegradationCount({
-						kind: "test-runner-batch-capped",
-						subject: `${cwd}:deferral-exhausted`,
-						reason: `test target was cut after ${attempts} turn(s) at the turn-end budget and is retired for this session — too slow for a per-turn batch; run it explicitly (target: ${toRunnerDisplayPath(cwd, testFile)})`,
-					});
-					dbg(
-						`turn_end: retiring deferred test target ${toRunnerDisplayPath(cwd, testFile)} after ${attempts} cut batch(es) — too slow for the turn-end budget, run it explicitly`,
-					);
-				}
-				continue;
-			}
-			// A RunnerConfig carries functions, so the cache stores the runner KEY
-			// and the config is re-resolved here from the single registry.
-			const config = RUNNERS[carried.runner];
-			const carriedRoot = testRootFor(testFile);
-			if (
-				!config ||
-				isExcludedTestTarget(testFile, carriedRoot) ||
-				!fs.existsSync(testFile)
-			) {
-				resolvedDeferralKeys.add(carriedKey);
-				deadDeferred++;
-				continue;
-			}
-			// Not settled: it did not run, so its row waits for a turn that may run
-			// it. Settling goes by path and would also remove a row that another
-			// batch queues while this turn's batch runs.
-			if (await admission.refusal("tests", carriedRoot)) {
-				seen.add(carriedKey);
-				untrustedTargets++;
-				continue;
-			}
-			if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
-				// I5: not settled — held, with `attempts` UNCHANGED. It was never
-				// dispatched, so charging it toward retirement would retire a suite
-				// this turn simply had no room for.
-				heldOverCap++;
-				heldDeferred.push({
-					testFile,
-					runner: carried.runner,
-					sourceFile: carried.sourceFile ?? testFile,
-					attempts,
-					sessionId: turnSessionId,
-				});
-				continue;
-			}
-			resolvedDeferralKeys.add(carriedKey);
-			seen.add(carriedKey);
-			redispatchedDeferred++;
-			targets.push({
-				testFile,
-				sourceFile: carried.sourceFile ?? testFile,
-				runner: carried.runner,
-				config,
-				strategy: "deferred",
-				testRoot: carriedRoot,
-				deferralAttempts: attempts,
-			});
-			dbg(
-				`turn_end: re-running deferred test target ${toRunnerDisplayPath(cwd, testFile)} (${carried.runner}) from the previous turn's cut batch`,
-			);
-		}
-		if (deadDeferred > 0) {
-			dbg(
-				`turn_end: dropped ${deadDeferred} deferred test target(s) that no longer resolve (missing file, excluded, or unknown runner)`,
-			);
-		}
-		if (heldOverCap > 0) {
-			dbg(
-				`turn_end: held ${heldOverCap} deferred test target(s) over the per-turn cap of ${TEST_RUNNER_MAX_TARGETS} — kept on the deferral list for the next turn, attempts unchanged`,
-			);
-		}
-		if (foreignDeferred > 0) {
-			dbg(
-				`turn_end: ignored ${foreignDeferred} deferred test target(s) belonging to another session — left on the record for the session that cut them`,
-			);
-		}
-		if (carriedDeferred.length > 0) {
-			// #2522 review round 4, S1: the ONE pushed record for this path. The
-			// MCP / Stop-hook route calls `handleTurnEnd` with `dbg: noop`, so every
-			// line above is invisible there and the deferral machinery — the part
-			// that decides whether a suite runs at all — left no trace whatsoever
-			// on the route that fires it most.
-			logLatency({
-				type: "phase",
-				toolName: "turn_end",
-				filePath: cwd,
-				phase: "test_runner_deferral",
-				durationMs: 0,
-				metadata: {
-					carried: carriedDeferred.length,
-					redispatched: redispatchedDeferred,
-					heldOverCap,
-					retired: retiredThisTurn,
-					dropped: deadDeferred,
-					foreignSession: foreignDeferred,
-					sessionId: turnSessionId,
-				},
-			});
-		}
-
-		let overCapTargets = 0;
-		let missingTargetFiles = 0;
-		let excludedTargets = 0;
-		let retiredSkips = 0;
-		let noTestFile = 0;
-		const candidatesByRoot = new Map<string, number>();
-		for (const { display, abs, isNeighbor } of candidates) {
-			// #3871: select in the checkout that owns the edit. For an edit the
-			// session owns this is `cwd`, exactly as before.
-			const testRoot = testRootFor(abs);
-			candidatesByRoot.set(testRoot, (candidatesByRoot.get(testRoot) ?? 0) + 1);
-			const target = testRunnerClient.getTestRunTarget(
-				abs,
-				testRoot,
-				runtime.turnIndex,
-			);
-			const targetKey = target ? normalizeMapKey(target.testFile) : "";
-			if (target && !seen.has(targetKey)) {
-				seen.add(targetKey);
-				// #2522 review round 3, F1: THE gate that makes the deferral cap a
-				// cap. Whichever strategy produced this target — related, self,
-				// failed-first — a target already retired this session for
-				// outrunning the whole batch budget is not fired again. Without
-				// this the retire branch above was decorative: it logged, and the
-				// candidate loop three lines down re-resolved the same file and
-				// spawned it anyway, with its attempt counter reset to zero.
-				if (retiredKeys.has(targetKey)) {
-					retiredSkips++;
-					dbg(
-						`turn_end: ${display} → test target retired earlier this session (outran the turn-end batch budget), skipping spawn (${toRunnerDisplayPath(cwd, target.testFile)})`,
-					);
-					continue;
-				}
-				// #2522: the shared turn-end gate excludes integration/e2e targets,
-				// out-of-tree files, and foreign Git checkouts, whichever strategy
-				// (failed-first/related/self) produced the target. No project knob.
-				// Cache admission and retirement reject foreign-checkout failures;
-				// this gate still covers self/related discovery and deferred targets.
-				// The log must not claim a specific cause from a boolean verdict.
-				if (isExcludedTestTarget(target.testFile, testRoot)) {
-					excludedTargets++;
-					dbg(
-						`turn_end: ${display} → test target excluded by the built-in turn-end policy, skipping spawn (${toRunnerDisplayPath(cwd, target.testFile)})`,
-					);
-					continue;
-				}
-				// #2504: a conventional target that no longer exists on disk still
-				// cost a full runner spawn, which came back "Test file not found"
-				// and was then dropped as an expected skip further down. 9 of the
-				// reported turn's 59 spawns were this. One statSync is cheaper
-				// than a vitest process by four orders of magnitude.
-				if (!fs.existsSync(target.testFile)) {
-					missingTargetFiles++;
-					dbg(
-						`turn_end: ${display} → test file missing, skipping spawn (${toRunnerDisplayPath(cwd, target.testFile)})`,
-					);
-					continue;
-				}
-				if (await admission.refusal("tests", testRoot)) {
-					untrustedTargets++;
-					continue;
-				}
-				if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
-					overCapTargets++;
-					continue;
-				}
-				targets.push({ ...target, sourceFile: abs, testRoot });
-				dbg(
-					`turn_end: ${display} → test ${target.runner} ${toRunnerDisplayPath(cwd, target.testFile)} (${target.strategy}${isNeighbor ? ", cascade-neighbor" : ""})`,
-				);
-			} else if (!target) {
-				noTestFile++;
-				dbg(
-					`turn_end: ${display} → no test file found${isNeighbor ? " (cascade-neighbor)" : ""}`,
-				);
-			}
-		}
-		if (excludedTargets > 0) {
-			dbg(
-				`turn_end: excluded ${excludedTargets} test target(s) by the built-in turn-end policy`,
-			);
-		}
-		if (retiredSkips > 0) {
-			dbg(
-				`turn_end: skipped ${retiredSkips} test target(s) retired earlier this session for outrunning the turn-end batch budget`,
-			);
-		}
-		if (missingTargetFiles > 0) {
-			dbg(
-				`turn_end: skipped ${missingTargetFiles} test target(s) whose file no longer exists`,
-			);
-		}
-		if (overCapTargets > 0) {
-			// Never silent: the agent is told that some of this turn's tests were
-			// not run, rather than reading an all-green batch that covered part
-			// of the edit set.
-			recordDegradationOnce({
-				kind: "test-runner-batch-capped",
-				subject: cwd,
-				reason: `turn touched more test targets than one turn may fire; ran ${TEST_RUNNER_MAX_TARGETS}, skipped ${overCapTargets} — re-run the remainder with lens_diagnostics or edit them in a smaller batch`,
-			});
-			dbg(
-				`turn_end: test target count capped at ${TEST_RUNNER_MAX_TARGETS}, ${overCapTargets} skipped`,
-			);
-		}
-		if (candidates.length > 0) {
-			// #3871: ONE record per turn, pushed (the MCP / Stop-hook route's dbg
-			// is a no-op), so a turn that ran 0 tests says which checkout owned
-			// each edit and why nothing was selected. The live session that
-			// ran 0 tests in 44 turn-ends left only per-edit dbg lines.
-			const selectedByRoot = new Map<string, number>();
-			for (const target of targets) {
-				selectedByRoot.set(
-					target.testRoot,
-					(selectedByRoot.get(target.testRoot) ?? 0) + 1,
-				);
-			}
-			const roots = [...candidatesByRoot.entries()].map(
-				([root, candidateCount]) => ({
-					root: root === cwd ? "." : toRunnerDisplayPath(cwd, root),
-					candidates: candidateCount,
-					selected: selectedByRoot.get(root) ?? 0,
-				}),
-			);
-			emitBounded(
-				"turn_end_test_selection",
-				`${cwd}:turn:${runtime.turnIndex}`,
-				{
-					filePath: cwd,
-					durationMs: 0,
-					metadata: {
-						sessionId: turnSessionId,
-						candidates: candidates.length,
-						selected: targets.length,
-						noTestFile,
-						excluded: excludedTargets,
-						missing: missingTargetFiles,
-						overCap: overCapTargets,
-						retired: retiredSkips,
-						...(untrustedTargets > 0 && { untrusted: untrustedTargets }),
-						roots: roots.slice(0, TURN_END_SELECTION_ROOT_ROWS),
-						rootsOmitted: Math.max(
-							0,
-							roots.length - TURN_END_SELECTION_ROOT_ROWS,
-						),
-					},
-				},
-			);
-		}
-		if (targets.length > 0) {
-			for (const target of targets) {
-				target.fileSeqAtRun = runtime.getFileSeq(target.sourceFile);
-			}
-			dbg(
-				`turn_end: firing ${targets.length} test target(s) async (non-blocking, max ${TEST_RUNNER_BATCH_CONCURRENCY} concurrent)`,
-			);
-			const firedAtTurn = runtime.turnIndex;
-			const firedSessionId = turnSessionId;
-			const testRunGeneration = (priorTestCache?.testRunGeneration ?? 0) + 1;
-			const provenanceFiles = [
-				...candidates.map((candidate) => ({
-					path: candidate.abs,
-					role: "source" as const,
-				})),
-				...targets.map((target) => ({
-					path: target.testFile,
-					role: "test" as const,
-				})),
-			];
-			const launchedFrom = snapshotAdvisoryProvenance({
-				cwd,
-				runtime,
-				generation: testRunGeneration,
-				files: provenanceFiles,
-			});
-			// The carried list was consumed above into `targets` (or retired, or
-			// dropped). Anything this turn HELD is re-asserted by the owner; the
-			// batch's own outcome adds the NEW cut set below.
-			commitTestRunRecord(cacheManager, cwd, {
-				kind: "launch",
-				turn: turnDeferrals,
-				generation: testRunGeneration,
-			});
-			runTestTargetsBounded({
-				targets,
-				concurrency: TEST_RUNNER_BATCH_CONCURRENCY,
-				budgetMs: TEST_RUNNER_BATCH_BUDGET_MS,
-				// Both bounds, per AGENTS.md: a wall budget AND the ambient
-				// abort signal the rest of the spawn layer already honours.
-				signal: getAmbientAbortSignal(),
-				run: (t, batchSignal) =>
-					runInFileProject(t.testFile, cwd, () =>
-						testRunnerClient.runTestFileAsync(t.testFile, t.testRoot, {
-							runner: t.runner,
-							config: t.config,
-							turnIndex: firedAtTurn,
-							// #2522 R2 F1: the BATCH's signal, so spending the 20s wall
-							// budget kills this spawn rather than letting it run out its
-							// own 60s timeout behind a batch that has already returned.
-							signal: batchSignal,
-							// #3871 r2: a failure in a linked worktree reads relative to the
-							// session checkout (`.worktrees/x/tests/a.test.ts:12`), which
-							// may hold a file at the worktree-relative path.
-							displayRoot: cwd,
-							// A worktree root without its own runner install is skipped, not
-							// run through `npx` (a network fetch) or a bare interpreter.
-							requireOwnInstall: t.testRoot !== cwd,
-						}),
-					),
-			})
-				.then(({ results: batchResults, deferred, stopReason }) => {
-					const settledResults = batchResults as Array<
-						PromiseSettledResult<TestResult>
-					>;
-					// #3871 r2: a target the client refused to start is neither a pass
-					// nor a failure. Counted here, then taken out of everything below
-					// so a batch of refusals never publishes a clean run.
-					const results: Array<PromiseSettledResult<TestResult>> = [];
-					for (const result of settledResults) {
-						if (!("value" in result) || !result.value.notRun) {
-							results.push(result);
-							continue;
-						}
-						const skippedRoot =
-							targets.find(
-								(candidate) => candidate.testFile === result.value.file,
-							)?.testRoot ?? cwd;
-						// #3871: name the refused borrow only when the shell actually
-						// set an ambient Python environment.
-						const ambientNote =
-							result.value.runner === "pytest" && hasAmbientPythonEnvironment()
-								? "; ambient Python environments outside this checkout were not borrowed"
-								: "";
-						incrementDegradationCount({
-							kind: "turn-end-test-root-skipped",
-							subject: result.value.notRun,
-							reason: `${toRunnerDisplayPath(cwd, skippedRoot)} has no ${result.value.runner} install of its own${ambientNote}; its tests were skipped rather than fetched through npx or run in another environment`,
-						});
-						dbg(
-							`turn_end: skipped ${toRunnerDisplayPath(cwd, result.value.file)}: ${result.value.notRun} in ${toRunnerDisplayPath(cwd, skippedRoot)}`,
-						);
-					}
-					const verdicts = results.flatMap((result) => {
-						if (result.status === "rejected") return [];
-						const target = targets.find(
-							(candidate) => candidate.testFile === result.value.file,
-						);
-						return target
-							? [
-									{
-										file: result.value.file,
-										sourceFile: target.sourceFile,
-										runner: target.runner,
-										fileSeq:
-											target.fileSeqAtRun === undefined
-												? ({
-														state: "unknown",
-														reason: "sequence-unavailable",
-													} as const)
-												: ({
-														state: "known",
-														value: target.fileSeqAtRun,
-													} as const),
-									},
-								]
-							: [];
-					});
-					const deferredTargets: DeferredTestTarget[] = deferred.map((t) => ({
-						testFile: t.testFile,
-						sourceFile: t.sourceFile,
-						runner: t.runner,
-						// One more cut batch for this target. Read back by the
-						// selection loop above, which retires it at
-						// TEST_RUNNER_MAX_DEFERRALS rather than carrying it forever.
-						attempts: (t.deferralAttempts ?? 0) + 1,
-						// #2522 R3 F5: stamped with the session that cut it, so the
-						// next session re-arms this target instead of inheriting an
-						// attempt count measured under a load it never saw.
-						sessionId: firedSessionId,
-					}));
-					if (deferred.length > 0) {
-						// #2522 review round 2, F4: `incrementDegradationCount`, not
-						// `recordDegradationOnce`. At a 20s budget this is a
-						// RECURRING event, and a once-per-subject entry reports the
-						// tenth cut batch of a session exactly like the first.
-						incrementDegradationCount({
-							kind: "test-runner-batch-capped",
-							subject: `${cwd}:${stopReason ?? "incomplete"}`,
-							reason: `test batch stopped early (${stopReason ?? "incomplete"}); ${deferred.length} target(s) killed or never dispatched, deferred to the next turn`,
-						});
-						dbg(
-							`turn_end: test batch stopped early (${stopReason ?? "incomplete"}), ${deferred.length} target(s) deferred to the next turn`,
-						);
-					}
-					const deferralNote =
-						deferred.length > 0
-							? `${deferred.length} test target(s) did not finish within the turn-end batch budget and are deferred to the next turn (they run first): ${deferredTargets
-									.map((t) => toRunnerDisplayPath(cwd, t.testFile))
-									.join(", ")}`
-							: "";
-					/**
-					 * A newer batch has already published for this project — this
-					 * one's results are stale by construction and must not overwrite
-					 * it. Was inlined three times; extracted once round 2 added a
-					 * fourth call site.
-					 */
-					const supersededByNewerGeneration = (label: string): boolean => {
-						const current = cacheManager.readCache<TestRunnerFindingsCache>(
-							"test-runner-findings",
-							cwd,
-						)?.data;
-						const currentGeneration = current?.testRunGeneration;
-						if (
-							currentGeneration !== undefined &&
-							currentGeneration > testRunGeneration
-						) {
-							dbg(
-								`turn_end: ${label}test generation ${testRunGeneration} superseded by ${currentGeneration}`,
-							);
-							// #2522 review round 3, F3: returning here USED to drop this
-							// batch's cut targets entirely. The newer batch's own pre-run
-							// write already cleared them, and it never saw this set — so
-							// with two overlapping batches the targets the older one was
-							// cut on were never deferred, never re-selected, and the suite
-							// they belong to simply never ran again. Hand them over
-							// instead. Round 4, I2: the merge is the record owner's rule,
-							// not a second copy of it here — every branch below merges the
-							// same way, so a NEWER batch publishing after this one no
-							// longer flattens what this hand-over just recorded.
-							if (deferredTargets.length > 0) {
-								commitTestRunRecord(cacheManager, cwd, {
-									kind: "hand-over",
-									turn: turnDeferrals,
-									cut: deferredTargets,
-								});
-								dbg(
-									`turn_end: ${label}carried ${deferredTargets.length} cut target(s) into the newer generation's deferral set`,
-								);
-							}
-							return true;
-						}
-						return false;
-					};
-					const publishedAgainst = snapshotAdvisoryProvenance({
-						cwd,
-						runtime,
-						generation: testRunGeneration,
-						files: provenanceFiles,
-					});
-					const superseded =
-						launchedFrom.revision.sessionId !==
-							publishedAgainst.revision.sessionId ||
-						launchedFrom.revision.projectSeq !==
-							publishedAgainst.revision.projectSeq ||
-						launchedFrom.revision.turnIndex !==
-							publishedAgainst.revision.turnIndex ||
-						launchedFrom.files.some(
-							(file, index) =>
-								publishedAgainst.files[index]?.sha256 !== file.sha256 ||
-								publishedAgainst.files[index]?.path !== file.path,
-						);
-					// #628: the turn advancing while tests ran no longer means the
-					// results are thrown away — a late result is still real
-					// information about what's currently broken. It's tagged `stale`
-					// so a downstream consumer can distinguish it from a result that
-					// arrived in time, but it's cached either way.
-					const stale = runtime.turnIndex !== firedAtTurn;
-					const failures: string[] = [];
-					const resultValues: TestResult[] = [];
-					let rejectedCount = 0;
-					// #2522: whether ANY reported item is a genuine failing test
-					// (`failed > 0`) as opposed to the runner itself never
-					// completing (timeout, missing provider/binary, a rejected
-					// promise). Drives the delivery framing below — a batch made
-					// up ENTIRELY of runner errors is not something the agent
-					// introduced, so it must not read as "fix before continuing".
-					let hasRealFailure = false;
-					for (const r of results) {
-						if (r.status === "rejected") {
-							rejectedCount++;
-							emitBounded(
-								"test_runner_delivery",
-								`${cwd}:generation:${testRunGeneration}:rejected`,
-								{
-									filePath: cwd,
-									durationMs: 0,
-									metadata: {
-										outcome: "runner-promise-rejected",
-										sessionId: firedSessionId,
-										generation: testRunGeneration,
-										targetCount: targets.length,
-										droppedDetailCount: 0,
-										reason: String(r.reason).slice(0, 500),
-									},
-								},
-								{
-									ledgerKind: "test-runner-delivery",
-									reason: "test runner promise rejected",
-									capPerTurn: { limit: 8, turnIndex: firedAtTurn },
-								},
-							);
-							dbg(`turn_end: test run rejected — ${r.reason}`);
-							continue;
-						}
-						resultValues.push(r.value);
-						const { file, runner, passed, failed, duration, error } = r.value;
-						if (failed > 0) hasRealFailure = true;
-						const shortFile = path.basename(file);
-						// #1479: `(0ms)` used to be printed for a run nobody
-						// timed — a payload with no suite timestamps, an
-						// unrecognised summary line, or an empty result — and
-						// that is the same string a genuinely sub-millisecond
-						// run produces. A reader could not tell "measured 0"
-						// from "not measured", which is the confusion #1452 was
-						// reported for. `duration` is now absent when it was
-						// never measured, and this line says which one it has.
-						//
-						// #1480: the test is `formatRunDurationMs`, not an
-						// inline comparison. The "absent = unmeasured" contract
-						// was being re-derived at every site that read a
-						// duration, and a site that gets it slightly wrong —
-						// treating a measured `0` as absent — puts the bug back
-						// without touching this comment.
-						const elapsed = formatRunDurationMs(duration);
-						// Lifted out of the template below for the same reason
-						// `elapsed` is: the pair read as a nested ternary, which
-						// this line only got flagged for because #1479 touched it.
-						const verdict = failed > 0 ? "FAIL" : "PASS";
-						// #2532 review S1: folded onto `isRunnerErrorResult` instead of
-						// re-deriving `error && passed === 0 && failed === 0` here — that
-						// local spelling missed a runner error reported alongside partial
-						// passes (pytest `Interrupted` after some tests already passed),
-						// which read as a clean "PASS Np/0f" line with the error silently
-						// dropped. A partial run says so explicitly rather than reading
-						// as a clean pass.
-						const summary = isRunnerErrorResult(r.value)
-							? passed > 0
-								? `error: ${error} (${passed} passed before)`
-								: `error: ${error}`
-							: `${verdict} ${passed}p/${failed}f (${elapsed})`;
-						dbg(
-							`turn_end: ${stale ? "[stale] " : ""}test ${runner} ${shortFile} → ${summary}`,
-						);
-						// #1524: also fires on `error` alone, not just `failed > 0`.
-						// A runner error (the suite never started, or was
-						// interrupted before finishing — spawn/config/timeout
-						// failure) can arrive with `failed === 0` even when tests
-						// DID pass before it (#2532 review S2 — not "by
-						// construction": `parsePytestOutput` sets `error` from the
-						// exit code independently of the parsed counts, so
-						// `isRunnerErrorResult` is `failed === 0 && !!error`, not an
-						// invariant elsewhere). Gating on `failed > 0` alone dropped
-						// it silently: the agent got no context at all, and the
-						// empty `failures` array below sent this result down the
-						// "all tests passed" branch, clearing any prior real
-						// test-failure git-guard blocker. `formatResult` already
-						// renders the error-only case as "Could not run tests: ...".
-						if (failed > 0 || error) {
-							// #2028: "Test file not found" is an expected skip
-							// (conventional test path without an actual file),
-							// not an actionable failure. Don't surface it.
-							if (
-								error &&
-								String(r.value?.error ?? "").includes("Test file not found")
-							) {
-								continue;
-							}
-							const formatted = testRunnerClient.formatResult(r.value);
-							if (formatted) failures.push(formatted);
-						}
-					}
-					if (rejectedCount > 0) {
-						failures.push(
-							`Test runner rejected ${rejectedCount} promise(s) before producing a structured result.`,
-						);
-					}
-					if (failures.length > 0) {
-						if (supersededByNewerGeneration("")) return;
-						const content = [
-							stale
-								? "[from a prior turn — the edit that triggered this run had already been superseded by the time results came back]"
-								: "",
-							failures.join("\n\n"),
-							// A batch can BOTH find a real failure and be cut short.
-							// The agent needs to see the failure AND that the run was
-							// incomplete, or it reads a partial list as the full one.
-							deferralNote,
-						]
-							.filter(Boolean)
-							.join("\n\n");
-						// #2522: nothing in this batch is a genuine failing test —
-						// every entry is a runner error (timeout, missing
-						// provider/binary, a rejected promise). `peekTestFindings`
-						// reads this to deliver advisory framing instead of
-						// "fix before continuing", since the agent introduced
-						// nothing here to fix.
-						const runnerErrorOnly = !hasRealFailure;
-						commitTestRunRecord(cacheManager, cwd, {
-							kind: "publish",
-							turn: turnDeferrals,
-							cut: deferredTargets,
-							fields: {
-								content,
-								stale,
-								results: resultValues,
-								verdicts,
-								testRunGeneration,
-								launchedFrom,
-								publishedAgainst,
-								provenance: publishedAgainst,
-								superseded,
-								runnerErrorOnly,
-							},
-						});
-						try {
-							deps.onTestRunnerComplete?.({
-								cwd,
-								sessionId: firedSessionId,
-								generation: testRunGeneration,
-								targetCount: targets.length,
-								hasFindings: true,
-							});
-						} catch (deliveryErr) {
-							dbg(`turn_end: test delivery staging failed — ${deliveryErr}`);
-						}
-						if (
-							getFlag("lens-guard") &&
-							firedSessionId === runtime.telemetrySessionId
-						) {
-							// #1524: `&& !value.error` — a runner-error result has
-							// `failed === 0` (the suite never ran, so nothing could
-							// fail), but it is not a pass. Without the filter it
-							// would clear a prior real test-failure git-guard
-							// blocker on the strength of a suite that never
-							// started. And the call itself is skipped when this
-							// list is empty rather than passed as `[]`:
-							// `clearGitGuardTestFailure`'s own empty-array
-							// fallback treats "no files named" as "clear every
-							// blocked file", so an all-error batch (one go file,
-							// runner-error, zero clean files) would otherwise
-							// clear every blocker through that fallback instead
-							// of clearing none.
-							// #5257: and `passed > 0` (`isCompletedPassResult`): a
-							// zero-test result in a batch that also failed is no more a
-							// pass than an error is.
-							const cleanFiles = resultValues
-								.filter(isCompletedPassResult)
-								.map((value) => value.file);
-							if (cleanFiles.length > 0) {
-								clearGitGuardTestFailure(
-									cacheManager,
-									cwd,
-									runtime,
-									cleanFiles,
-								);
-							}
-							// #2532: `runnerErrorOnly` (computed above for the turn-end
-							// delivery framing) is true exactly when nothing in this
-							// batch is a genuine failing test — every entry is a
-							// runner error the agent did not introduce. Without this
-							// gate, an all-runner-error batch still called
-							// `mergeGitGuardTestFailure` with an EMPTY failed-files
-							// list, which unconditionally sets `hasBlockers: true`:
-							// the identical event the turn-end message reports as
-							// advisory read as "COMMIT BLOCKED" under --lens-guard.
-							if (!runnerErrorOnly) {
-								mergeGitGuardTestFailure(
-									cacheManager,
-									cwd,
-									runtime,
-									content,
-									resultValues
-										.filter((value) => value.failed > 0)
-										.map((value) => value.file),
-								);
-							} else {
-								// #2532 review T2: the skip above is otherwise pull-only —
-								// nothing records that a batch with real content
-								// (`failures.length > 0`) was deliberately kept OFF the
-								// `--lens-guard` blocker because every entry was a runner
-								// error. Same phase/ledger as the rejected-promise event
-								// above, so both `--lens-guard` demotions land in one
-								// queryable place. Reached only inside the enclosing
-								// `getFlag("lens-guard") && firedSessionId === …` check —
-								// no point recording a demotion the flag can't act on.
-								emitBounded(
-									"test_runner_delivery",
-									`${cwd}:generation:${testRunGeneration}:runner-error-only`,
-									{
-										filePath: cwd,
-										durationMs: 0,
-										metadata: {
-											outcome: "runner-error-only-not-blocking",
-											sessionId: firedSessionId,
-											generation: testRunGeneration,
-											targetCount: targets.length,
-											droppedDetailCount: 0,
-										},
-									},
-									{
-										ledgerKind: "test-runner-delivery",
-										reason:
-											"runner-error-only batch kept off the --lens-guard blocker",
-										capPerTurn: { limit: 8, turnIndex: firedAtTurn },
-									},
-								);
-							}
-						}
-						dbg(
-							`turn_end: ${failures.length} test failure(s) cached for pull diagnostics and post-agent delivery${stale ? " (stale — turn advanced while tests ran)" : ""}`,
-						);
-					} else if (deferred.length > 0) {
-						// #2522 review round 2, F1: a PARTIAL batch is not a clean
-						// batch. Pre-round-2 this fell through to the branch below —
-						// `content: ""`, "all tests passed", and a `--lens-guard`
-						// clear — on the strength of a run that never finished. The
-						// record names the deferral instead; the commit gate is left
-						// exactly as it was, because nothing here proves anything
-						// passed that was not already proven.
-						if (supersededByNewerGeneration("deferred ")) return;
-						commitTestRunRecord(cacheManager, cwd, {
-							kind: "publish",
-							turn: turnDeferrals,
-							cut: deferredTargets,
-							fields: {
-								content: deferralNote,
-								stale,
-								results: resultValues,
-								verdicts,
-								testRunGeneration,
-								launchedFrom,
-								publishedAgainst,
-								provenance: publishedAgainst,
-								superseded,
-								// Advisory framing: an unfinished batch is not a
-								// failure the agent introduced, exactly like a runner
-								// error. See `TestRunnerFindingsCache.runnerErrorOnly`.
-								runnerErrorOnly: true,
-							},
-						});
-						try {
-							deps.onTestRunnerComplete?.({
-								cwd,
-								sessionId: firedSessionId,
-								generation: testRunGeneration,
-								targetCount: targets.length,
-								hasFindings: true,
-							});
-						} catch (deliveryErr) {
-							dbg(`turn_end: test delivery staging failed — ${deliveryErr}`);
-						}
-						dbg(
-							`turn_end: partial test batch — ${results.length} target(s) settled, ${deferred.length} deferred to the next turn; NOT recorded as a clean run`,
-						);
-					} else if (results.length > 0) {
-						if (supersededByNewerGeneration("clean ")) return;
-						// #5257: only a run that ran, counted a passing test and
-						// reported no error is evidence of a pass. An empty, skipped-only
-						// or not-found result reaches this branch (no failure, no
-						// pushed finding) but proves nothing: it must not read as "all
-						// tests passed", clear a blocker, or erase the prior finding.
-						const completedFiles = resultValues
-							.filter(isCompletedPassResult)
-							.map((value) => value.file);
-						// Nothing was cut. This turn's own settled entries drop out;
-						// I2 keeps every row this batch does not own — including a
-						// concurrent older batch's hand-over. With no completed pass
-						// the live content stays (#5257); a delivery that retired it
-						// while the batch ran is not undone (#6208).
-						commitTestRunRecord(cacheManager, cwd, {
-							kind: "publish-clean",
-							turn: turnDeferrals,
-							fields: {
-								content: completedFiles.length > 0 ? "" : undefined,
-								stale: false,
-								results: resultValues,
-								testRunGeneration,
-								launchedFrom,
-								publishedAgainst,
-								provenance: publishedAgainst,
-								superseded,
-							},
-						});
-						try {
-							deps.onTestRunnerComplete?.({
-								cwd,
-								sessionId: firedSessionId,
-								generation: testRunGeneration,
-								targetCount: targets.length,
-								hasFindings: false,
-							});
-						} catch (deliveryErr) {
-							dbg(`turn_end: test delivery staging failed — ${deliveryErr}`);
-						}
-						if (
-							completedFiles.length > 0 &&
-							getFlag("lens-guard") &&
-							firedSessionId === runtime.telemetrySessionId
-						) {
-							clearGitGuardTestFailure(
-								cacheManager,
-								cwd,
-								runtime,
-								completedFiles,
-							);
-						}
-						if (completedFiles.length === 0) {
-							recordDegradationOnce({
-								kind: "test-run-no-completed-result",
-								subject: cwd,
-								reason:
-									"no test target completed with a parsed passing result; the test-failure blocker was left in place",
-							});
-						}
-						dbg(
-							completedFiles.length > 0
-								? `turn_end: all tests passed${stale ? " (stale — turn advanced while tests ran)" : ""}`
-								: "turn_end: no completed test result — NOT recorded as a clean run; the test-failure blocker is untouched",
-						);
-					}
-				})
-				.catch(() => {});
-		} else if (carriedDeferred.length > 0) {
-			// Nothing fired, so no batch outcome will write the list back, but this
-			// turn still settled part of it (targets retired at the cap, or dropped
-			// because their file is gone). Persist that here rather than re-reading
-			// a set of dead paths on every future turn. The owner carries this
-			// turn's retirements alongside, which is what the deferral-cap branch
-			// above depends on when it retires the LAST carried target and fires
-			// nothing. Rows this turn only HELD (over the cap) or does not own
-			// (another session's) are re-asserted by the owner itself.
-			commitTestRunRecord(cacheManager, cwd, {
-				kind: "carry",
-				turn: turnDeferrals,
-			});
-		}
-	}
+	// --- Tests of this turn's edits: fired once, after all edits are done ---
+	await startTurnEndTests(deps, { cwd, files, cascadeResults, admission });
 
 	if (runtime.errorDebtBaseline && files.length > 0) {
 		dbg("turn_end: marking error debt check for next session");
@@ -7593,6 +6308,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			return key === undefined ? [] : [key];
 		});
 		const settleHolds = (suppressed: boolean): void => {
+			// From here on a hold has said what became of its part.
+			taken.unsettled = undefined;
 			const outcome = holdPlan.settle({
 				suppressed,
 				isCurrentSession: () => holdScope.isCurrent(),
@@ -7720,8 +6437,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					last: { signature, sessionId: deliverySessionId },
 				});
 				emitTurnFindings();
-				runtime.clearActionableWarnings(sessionId);
-				runtime.clearCodeQualityWarnings(sessionId);
 			}
 			if (getFlag("lens-guard")) {
 				// #4738: read whatever its age; another session's sections ride along.
@@ -7791,11 +6506,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					turnScopeFence,
 				);
 			settleHolds(true);
-			clearOwnedTurnState();
-			clearOwnFixedThisTurn();
 			logTurnEndRow("duplicate");
-			resetFormatService();
-			return;
+			return { kind: "duplicate", worklist };
 		}
 		// #1950 fix-round F1: this turn's content is confirmed NOT suppressed —
 		// it is about to reach the agent — so NOW settle the holds: commit the
@@ -8030,38 +6742,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		logCarriedDrops(cwd, dropped);
 		emitTurnFindings();
 	}
-	if (blockerParts.length === 0) {
-		clearOwnedTurnState();
-
-		// `staleSecretParts` counts here too (#1622 review M2): clearing the
-		// findings record while a stale secret is still unverified would drop the
-		// only surviving trace of it.
-		if (
-			getFlag("lens-guard") &&
-			advisoryParts.length === 0 &&
-			staleSecretParts.length === 0 &&
-			// #3218 criterion 2: a resolved line is content worth delivering,
-			// so it must not be erased by the no-blockers clean-up. The
-			// reader clears it after delivery because `hasBlockers` is false.
-			resolvedParts.length === 0 &&
-			!runtime.gitGuardHasBlockers
-		) {
-			retireSettledGitGuardRecord(runtime, cacheManager, cwd, sessionId);
-		}
-	}
-
-	clearOwnFixedThisTurn();
-	// #3613: only this turn's session's records; a concurrent session drains
-	// its own at its own turn end.
-	runtime.clearActionableWarnings(sessionId);
-	runtime.clearCodeQualityWarnings(sessionId);
-	if (demotedFindingsRetired > 0) {
-		// #1944: the retired payload must not survive as a SUPPRESSION key.
-		// The slot's `last` holds a content signature used to silence a duplicate
-		// re-prompt, so it can silence a genuinely new report of content the store
-		// no longer holds. Drop it with the record it describes.
-		updateDeliverySlot(cwd, deliveryAddress, { last: undefined });
-	}
 	logTurnEndRow();
-	resetFormatService();
+	return {
+		kind: "end",
+		worklist,
+		blockers: blockerParts.length > 0,
+		otherSections:
+			advisoryParts.length + staleSecretParts.length + resolvedParts.length > 0,
+		findingsRetired: demotedFindingsRetired > 0,
+		deliveryAddress,
+	};
 }

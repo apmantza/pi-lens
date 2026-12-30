@@ -26,12 +26,11 @@ async function messageFor(stderr: string): Promise<string | undefined> {
 		const bin = path.join(env.tmpDir, "node_modules", ".bin");
 		fs.mkdirSync(bin, { recursive: true });
 		fs.writeFileSync(path.join(bin, "prisma"), "#!/bin/sh\n", { mode: 0o755 });
-		safeSpawnAsync.mockResolvedValue({
-			error: null,
-			status: 1,
-			stdout: "",
-			stderr,
-		});
+		safeSpawnAsync.mockImplementation(async (_cmd, args: string[]) =>
+			args.includes("validate")
+				? { error: null, status: 1, stdout: "", stderr }
+				: { error: null, status: 0, stdout: "6.16.2\n", stderr: "" },
+		);
 		const runner = (
 			await import("../../../../clients/dispatch/runners/prisma-validate.js")
 		).default;

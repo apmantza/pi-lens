@@ -34,7 +34,10 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import type { ToolExitCodes } from "./utils/spawn-outcome.js";
+import {
+	classifyRunOutcome,
+	type ToolExitCodes,
+} from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -42,8 +45,9 @@ import {
 	type ReportAnswer,
 	type ReportShape,
 	type ReportSink,
+	secondAnswer,
 } from "./utils/tool-failure.js";
-import { hasEntries } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 
 // EXIT TABLE (typos-cli 1.29 docs https://github.com/crate-ci/typos): 0 = no typos, 2 = typos found, 1 = an error that
 // stopped the scan. Anything nonzero outside {2} is a rejected invocation.
@@ -151,7 +155,11 @@ const spellcheckRunner: RunnerDefinition = {
 		// Run typos-cli with JSON output
 		// --format json: Output JSON Lines
 		// --exclude <pattern>: Could be used to exclude code blocks if needed
-		const args = ["--format", "json", ctx.filePath];
+		// --force-exclude: typos reads a file named on the command line past its
+		// own `extend-exclude` without it, and matches an anchored pattern only
+		// against a path relative to the directory it runs in (#6741).
+		const target = path.relative(cwd, path.resolve(cwd, ctx.filePath));
+		const args = ["--format", "json", "--force-exclude", "--", target];
 
 		const result = await safeSpawnAsync(cmd, args, {
 			cwd,
@@ -180,12 +188,32 @@ const spellcheckRunner: RunnerDefinition = {
 		);
 		if (run.skipped) return run.skipped;
 
+		// An excluded file now prints nothing, like a clean one. `--files` names
+		// the file only when typos would read it.
+		let analysed: boolean | undefined;
+		if (
+			run.diagnostics.length === 0 &&
+			classifyRunOutcome({ result }).status === 0
+		) {
+			const listing = secondAnswer(
+				"spellcheck",
+				await safeSpawnAsync(
+					cmd,
+					["--files", "--force-exclude", "--", target],
+					{ cwd, timeout: 15000, cooldown: false },
+				),
+			);
+			if (!listing) return skipped("read-unconfirmed");
+			analysed = listing.stdout.trim() !== "";
+		}
+
 		return finishParsedRun({
 			tool: "spellcheck",
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
 			report: run.report,
+			analysed,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

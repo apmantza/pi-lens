@@ -31,6 +31,7 @@ const SERVERS = {
 		bin: "lua-language-server",
 		marker: "undefined_global_for_gate()",
 		message: "Undefined global `undefined_global_for_gate`.",
+		code: "undefined-global",
 		line: 4,
 		runner: "lua-language-server",
 	},
@@ -78,15 +79,21 @@ interface Script {
 	noProvider?: boolean;
 	exitOnOpen?: boolean;
 	push?: boolean;
-	items?: { severity: number; message: string; line?: number }[];
+	items?: {
+		severity: number;
+		message: string;
+		line?: number;
+		code?: string;
+	}[];
 }
 
 const tmpDirs: string[] = [];
 
 /** An honest server: the finding while the seeded defect is in the document. */
 function honest(lang: Lang): Script {
-	const { marker, message, line } = SERVERS[lang];
-	return { whenText: marker, items: [{ severity: 1, message, line }] };
+	const { marker, message, line, ...rest } = SERVERS[lang];
+	const code = "code" in rest ? { code: rest.code } : {};
+	return { whenText: marker, items: [{ severity: 1, message, line, ...code }] };
 }
 
 /**
@@ -331,15 +338,19 @@ describe.skipIf(process.platform === "win32")(
 
 		// Recurrence: #6475 slice 4. The gate passed on any primary finding.
 		it.each([
-			["a different message", { message: "unrelated finding", line: 4 }],
+			[
+				"another finding, with no code",
+				{ message: "unrelated finding", code: undefined },
+			],
 			["the seeded message on another line", { line: 5 }],
+			["the seeded message under another code", { code: "lowercase-global" }],
 		])(
 			"gate: reds a server reporting %s",
 			async (_name, lie) => {
 				const run = await harness("--lsp-gate", ["lua"], {
 					lua: {
 						whenText: SERVERS.lua.marker,
-						items: [{ severity: 1, message: SERVERS.lua.message, ...lie }],
+						items: honest("lua").items?.map((item) => ({ ...item, ...lie })),
 					},
 				});
 				expect(run.cell("lua")).toMatch(/^✗ .*none the seeded one/);

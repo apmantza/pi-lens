@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	__testing,
+	countWidgetRowsNamedBy,
 	admitWidgetDiagnosticsWrite,
 	clearWidgetState,
 	exportWidgetState,
@@ -23,6 +24,7 @@ import {
 	markDisposition,
 	_resetDeferredForTests,
 	_resetStateCacheForTests,
+	anchorsForDiagnostic,
 } from "../../clients/diagnostic-dispositions.js";
 import { applyFindingPolicy } from "../../clients/dispatch/finding-policy.js";
 import {
@@ -643,3 +645,94 @@ describe("a mark spelled from a multi-line blocker's first line (#5967 review r2
 		});
 	});
 });
+
+describe("widget reconcile splits the marked file once (#1649)", () => {
+	const many = Array.from({ length: 12 }, (_, i) => `bad${i}();`).join("\n");
+	const rows = Array.from({ length: 12 }, (_, i) => ({
+		...targetBase,
+		line: i + 1,
+		severity: "error" as const,
+	}));
+
+	function markRow(line: number, disposition: "false-positive" | "flagged") {
+		markDisposition(
+			process.cwd(),
+			{ ...targetBase, line, cwd: process.cwd(), filePath, content: many },
+			disposition,
+		);
+	}
+
+	it("splits once to filter the rows and stamp their spans", () => {
+		fs.writeFileSync(filePath, many);
+		recordDiagnostics(filePath, rows);
+		markRow(2, "false-positive");
+		markRow(3, "false-positive");
+		const target = { ...targetBase, cwd: process.cwd(), filePath };
+		expect(
+			splitsOf(many, () =>
+				reconcileWidgetDisposition(
+					process.cwd(),
+					target,
+					"false-positive",
+					many,
+				),
+			),
+		).toBe(1);
+		expect(
+			getFileDiagnostics(filePath)?.filter(
+				(row) => row.anchorSpan !== undefined,
+			),
+		).toHaveLength(2);
+	});
+
+	it("splits once when a rescan collides with the suppressed rows", () => {
+		fs.writeFileSync(filePath, many);
+		recordDiagnostics(filePath, rows);
+		markRow(2, "false-positive");
+		markRow(3, "false-positive");
+		expect(splitsOf(many, () => recordDiagnostics(filePath, rows))).toBe(1);
+	});
+
+	it("counts the rows a flagged mark names without splitting", () => {
+		fs.writeFileSync(filePath, many);
+		recordDiagnostics(filePath, rows);
+		const { weak } = anchorsForDiagnostic(
+			process.cwd(),
+			filePath,
+			targetBase,
+			many,
+		);
+		let named: number | undefined;
+		expect(
+			splitsOf(many, () => {
+				named = countWidgetRowsNamedBy(
+					process.cwd(),
+					filePath,
+					weak,
+					many,
+					"flagged",
+				);
+			}),
+		).toBe(0);
+		expect(named).toBe(12);
+	});
+});
+
+/** Counts `split` calls on exactly this text while `run` runs (#1649). */
+function splitsOf(text: string, run: () => void): number {
+	const real = String.prototype.split;
+	let count = 0;
+	const spy = vi.spyOn(String.prototype, "split").mockImplementation(function (
+		this: string,
+		...args: unknown[]
+	) {
+		if (String(this) === text) count += 1;
+		return real.apply(this, args as never) as string[];
+	});
+	try {
+		run();
+	} finally {
+		spy.mockRestore();
+	}
+	return count;
+}

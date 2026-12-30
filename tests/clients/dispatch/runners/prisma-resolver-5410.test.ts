@@ -172,18 +172,18 @@ describe("prisma-validate resolves through the registry resolver (#5410 D8)", ()
 	});
 
 	// Recurrence: a PATH shim that failed its version check sent every later edit
-	// back through the probe and on to `npx --no prisma`.
-	it("probes a PATH prisma that exits 127 once, then falls to npx for every edit", async () => {
+	// back through the probe. With no other copy the runner skips (#6744).
+	it("probes a PATH prisma that exits 127 once, then skips every edit", async () => {
 		plant(pathEnv.tmpDir, "prisma");
 		shim.mode = "exit127";
-		// `npx` itself must exist for the fallback spawn to start.
+		// An `npx` on PATH must not be reached for.
 		plant(pathEnv.tmpDir, "npx");
 		for (let edit = 0; edit < 2; edit++) {
-			expect((await run()).status).toBe("succeeded");
+			expect((await run()).status).toBe("skipped");
 		}
 		expect(versionProbes()).toHaveLength(1);
-		expect(validateRuns().map((call) => call.cmd)).toEqual(["npx", "npx"]);
-		expect(validateRuns()[0].args.slice(0, 2)).toEqual(["--no", "prisma"]);
+		expect(validateRuns()).toHaveLength(0);
+		expect(spawnCalls.filter((call) => /npx/.test(call.cmd))).toEqual([]);
 	});
 
 	// Guard: the project's own copy at exactly cwd outranks PATH, and is trust

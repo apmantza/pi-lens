@@ -2,7 +2,7 @@
 
 A TLA+ model of automatic test-runner delivery
 (`clients/test-runner-delivery.ts`) over the `test-runner-findings` record
-that turn_end writes (`clients/runtime-turn.ts`). Every config states its
+that turn_end writes (`clients/turn-end/test-runs.ts`). Every config states its
 expected verdict on its first line, and the `TLA+ models` CI job
 (`node scripts/check-tla-models.mjs`) checks them all.
 

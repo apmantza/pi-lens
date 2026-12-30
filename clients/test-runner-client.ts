@@ -119,7 +119,7 @@ export interface TestResult {
  * set (`testResultToProjectDiagnostics`/`formatResult` still mention the
  * error in that case, they just don't let it downgrade the verdict).
  *
- * `hasRealFailure`/`runnerErrorOnly` (`runtime-turn.ts`, #2522) key off the
+ * `hasRealFailure`/`runnerErrorOnly` (`turn-end/test-runs.ts`, #2522) key off the
  * exact same fact for the turn-end delivery framing — a batch made
  * entirely of `isRunnerErrorResult` results is advisory, one containing
  * even one counted failure keeps "fix before continuing". Three more
@@ -127,15 +127,15 @@ export interface TestResult {
  * (review round 1 S1's class sweep), so the identical `TestResult` cannot
  * classify differently across them: `testResultToProjectDiagnostics`
  * (`lens_diagnostics mode=full`), the `--lens-guard` merge call in
- * `handleTurnEnd`, and `TestRunnerClient.formatResult`/the turn-end dbg
- * summary (both in this file / `runtime-turn.ts`).
+ * `turn-end/test-runs.ts`, and `TestRunnerClient.formatResult`/the turn-end dbg
+ * summary (in this file / `turn-end/test-runs.ts`).
  *
  * Two call sites intentionally test the COMPLEMENT (a truly clean result,
  * no counted failure AND no error) rather than this predicate, and are not
  * a missed fourth spelling: `testResultToProjectDiagnostics`'s own early
  * "nothing to report" return needs "genuinely clean", which
  * `!isRunnerErrorResult(result)` cannot express (it is also true for a
- * counted failure). `runtime-turn.ts`'s clear-blocker lists use
+ * counted failure). `turn-end/test-runs.ts`'s clear-blocker list uses
  * `isCompletedPassResult` below (#5257).
  */
 export function isRunnerErrorResult(result: TestResult): boolean {
@@ -1790,7 +1790,7 @@ export class TestRunnerClient {
 	 * lands outside the dispatch root. The seam only answers outside it when
 	 * the FILE is outside it (`tool-cwd.ts`: every in-tree branch is
 	 * `isUnderDir`-checked), and the one production caller —
-	 * `runtime-turn.ts`'s turn-end batch, on both the fresh and the deferred
+	 * `turn-end/test-runs.ts`'s turn-end batch, on both the fresh and the deferred
 	 * path — filters every target through `isExcludedTestTarget`, which fails
 	 * CLOSED out of tree (#2522). Round 1 shipped that clamp plus a
 	 * `tool-cwd-resolution` ledger row for it; neither could fire in a live

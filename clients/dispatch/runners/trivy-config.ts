@@ -111,8 +111,8 @@ function normalizeSeverity(raw: unknown): TrivySeverity {
 
 // A result names its `Target` and a misconfiguration its `ID`; a record without
 // one makes the report unreadable (#6216). trivy leaves `Misconfigurations`
-// out of a result that has none, and `Results` out of a report that found
-// nothing.
+// out of a result that has none, and `Results` out of a report that detected
+// no config file.
 const TRIVY_CONFIG_REPORT = {
 	fields: {
 		SchemaVersion: { optional: "unknown" },
@@ -162,7 +162,7 @@ export function parseTrivyConfigOutput(
 	const report = sink.json(raw, TRIVY_CONFIG_REPORT);
 	if (!report) return null;
 	if (report.Results === undefined) {
-		// trivy leaves `Results` out when it found nothing to report on.
+		// trivy leaves `Results` out when it detected no config file.
 		return report.SchemaVersion == null ? null : EMPTY_REPORT;
 	}
 	// A null `Results` is no list of results, so no report, as on master (#6250
@@ -316,15 +316,24 @@ const trivyConfigRunner: RunnerDefinition = {
 
 		// Exit 0 from here on: `finishParsedRun` owns the verdict, so a stdout
 		// that is no trivy report reads as not checked, never clean (#5258).
-		const read = readReport(result.stdout || "", (out, sink) =>
-			parseTrivyConfigOutput(out, ctx.filePath, cwd, sink),
-		);
+		// #6741: trivy leaves `Results` out when it detected no config file, which
+		// is what `skip-files` and `skip-dirs` leave it; a file it read and passed
+		// has a result of its own (measured on trivy 0.77.0).
+		let analysed: boolean | undefined;
+		const read = readReport(result.stdout || "", (out, sink) => {
+			analysed =
+				sink.json(out, TRIVY_CONFIG_REPORT)?.Results === undefined
+					? false
+					: undefined;
+			return parseTrivyConfigOutput(out, ctx.filePath, cwd, sink);
+		});
 		return finishParsedRun({
 			tool: "trivy config",
 			ctx,
 			result,
 			diagnostics: read.diagnostics,
 			report: read.report,
+			analysed,
 		});
 	},
 };

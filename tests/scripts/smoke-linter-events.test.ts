@@ -3,10 +3,15 @@
  * shape of #6733: a check that passed because the tool ran, not because it
  * found the error, so an excluded or unconfigured file read checked and clean.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
 import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { shouldAutoInstallTool } from "../../clients/tool-policy.js";
 import { parseOptions, UsageError } from "../../scripts/lib/local-nightly.mjs";
+import { absentEnv } from "../../scripts/lib/smoke-absent.mjs";
 import {
 	DECLARED_SKIPS,
 	declare,
@@ -19,6 +24,7 @@ import {
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
 import { AUTOFIX_FIXTURES, FIXTURES } from "../../scripts/smoke-tools.mjs";
+import { setupTestEnvironment } from "../clients/test-utils.js";
 
 const clean: Observation = { status: "succeeded", diagnostics: [] };
 const found: Observation = {
@@ -246,4 +252,63 @@ describe("declaring a row", () => {
 		expect(declare("a", "broken", skip, lists).state).toBe("fail");
 		expect(declare("b", "fixed", skip, lists).state).toBe("skip");
 	});
+});
+
+// #6744: a `.prisma` edit with no prisma reached `npx --no prisma`, and no
+// nightly event hid a tool, so nothing showed what a linter says without one.
+describe("the absent event", () => {
+	/** Linters whose installer id is not their runner id. */
+	const TOOL_OF: Record<string, string> = {
+		"ruff-lint": "ruff",
+		"helm-lint": "helm",
+		"helm-render": "helm",
+		"biome-check-json": "biome",
+		"trivy-config": "trivy",
+	};
+
+	it("is declared for every linter pi-lens does not install", () => {
+		for (const [name, spec] of Object.entries(LINTER_EVENTS)) {
+			expect("hide" in spec.absent, name).toBe(
+				!shouldAutoInstallTool(TOOL_OF[name] ?? name),
+			);
+		}
+	});
+
+	it.each([
+		["ok", absent],
+		["wrong", clean],
+		["wrong", found],
+		["wrong", excluded],
+		["wrong", refused],
+		["wrong", skippedWith("install-disabled")],
+	] as const)("judges %s", (kind, seen) => {
+		expect(judgeEvent("absent", seen).kind).toBe(kind);
+	});
+
+	// lane: Unit tests (Linux). Skipped on Windows: the shadow PATH is built from
+	// file symlinks, which need a privilege there.
+	it.skipIf(process.platform === "win32")(
+		"takes the command off PATH and leaves the rest and the install",
+		() => {
+			const env = setupTestEnvironment("pi-lens-absent-");
+			try {
+				const bin = path.join(env.tmpDir, "bin");
+				fs.mkdirSync(bin);
+				for (const name of ["typos", "node"])
+					fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
+				const child = absentEnv(
+					{ PATH: bin, HOME: "/h" },
+					["typos"],
+					path.join(env.tmpDir, "root"),
+					mergeWindowsEnvironment,
+				);
+				expect(fs.readdirSync(child.PATH)).toEqual(["node"]);
+				expect(fs.readdirSync(bin).sort()).toEqual(["node", "typos"]);
+				expect(child.PI_LENS_DISABLE_TOOL_INSTALL).toBe("1");
+				expect(child.HOME.startsWith(env.tmpDir)).toBe(true);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 });

@@ -2,7 +2,7 @@
  * Which checkout root owns turn_end test selection for one edit (#3871).
  *
  * Its own module for the same reason as `knip-scan-roots.ts`: a pure,
- * synchronous resolver that `runtime-turn.ts` can import without pulling
+ * synchronous resolver that `turn-end/test-runs.ts` can import without pulling
  * `test-runner-client.ts`'s awaits into a one-hop pin set.
  */
 

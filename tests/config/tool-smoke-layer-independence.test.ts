@@ -39,6 +39,7 @@ const TRACKED_LAYERS = [
 	"evaluated_floor",
 	"save_verdict",
 	"lsp_budgets",
+	"lsp_late_delivery",
 ] as const;
 
 type Step = {
