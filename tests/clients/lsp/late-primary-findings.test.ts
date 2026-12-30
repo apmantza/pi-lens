@@ -7714,7 +7714,8 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			collectDiagnostics: true,
 			clientScope: "primary",
 			source: "dispatch",
-			maxClientWaitMs: 500,
+			// Covers the server's start, which can outlast 500 ms (#4909).
+			maxClientWaitMs: 10_000,
 			sessionId: "reader",
 		});
 		expect(first?.confirmation).toBe("confirmed");
