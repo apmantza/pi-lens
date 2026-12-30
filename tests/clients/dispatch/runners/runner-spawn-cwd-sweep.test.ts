@@ -209,6 +209,7 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
+	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitIntegrationMarkers",
 	"clients/opaque-mutation-scan.ts:readIndexStageHashes",
 	"clients/opaque-mutation-scan.ts:readWorktreeBlobHashes",
@@ -643,7 +644,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 	[
 		"clients/opaque-mutation-scan.ts#readGitStatusEntries:35a903e1~dbf27697",
-		"cwd is readGitStatusEntries's own `cwd` option — `git status --porcelain` reports the worktree at that directory, which is the query's subject, not a config-resolution start; its three callers below are the checked sites (#2894, #4612)",
+		"cwd is readGitStatusEntries's own `cwd` option — `git status --porcelain` reports the worktree at that directory, which is the query's subject, not a config-resolution start; its four callers below are the checked sites (#2894, #4612, #6746)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#captureGitDirtyPaths:ec85036b~ec85036b",
@@ -652,6 +653,10 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
 		"clients/opaque-mutation-scan.ts#readSameHeadDiscards:ec85036b~ec85036b",
 		"cwd is readSameHeadDiscards's own `root` parameter, the same prescan root its baseline's dirty set was read in (#4502)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#listGitArrivals:ec85036b~ec85036b",
+		"cwd is listGitArrivals's own `root` parameter, the checkout that held the missing blocked file, whose new files the query is about (#6746)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:ec85036b~ec85036b",
