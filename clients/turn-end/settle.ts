@@ -109,7 +109,7 @@ function putBackTaken(turn: SettledTurn, { unsettled }: TakenByTurn): void {
 		subject: "turn-end-throw",
 		reason:
 			"the turn end threw before its message was final: " +
-			`${held} section(s) kept for the next turn, ${dropped} dropped`,
+			`${held} section(s) handed back to their stores, ${dropped} dropped`,
 	});
 }
 

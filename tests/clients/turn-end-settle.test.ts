@@ -252,8 +252,26 @@ function warn(file: string): void {
 		],
 		SESSION,
 	);
+	runtime.recordActionableWarnings(
+		[
+			{
+				id: "aw1",
+				filePath: file,
+				displayPath: path.basename(file),
+				severity: "warning",
+				tool: "eslint",
+				message: "an actionable warning",
+				actions: [],
+				suppressed: false,
+				origin: "dispatch",
+			},
+		],
+		SESSION,
+	);
 }
-const warnings = (): number => runtime.peekCodeQualityWarnings(SESSION).length;
+const warnings = (): number =>
+	runtime.peekCodeQualityWarnings(SESSION).length +
+	runtime.peekActionableWarnings(SESSION).length;
 
 /** Make the store's write of `name` fail until the returned call. */
 function breakWrite(name: string): () => void {
@@ -296,7 +314,9 @@ describe("#6225 a turn end that throws puts back what it took", () => {
 		await expect(endTurn({ knip: true })).rejects.toThrow();
 		expect(told()).toBe("");
 		expect(heldOnThrow()).toEqual([
-			expect.stringContaining("1 section(s) kept for the next turn, 0 dropped"),
+			expect.stringContaining(
+				"1 section(s) handed back to their stores, 0 dropped",
+			),
 		]);
 
 		repair();
@@ -322,7 +342,9 @@ describe("#6225 a turn end that throws puts back what it took", () => {
 	// The coordinator's store belongs to the successor once the session is
 	// replaced; the put-back keeps the fence the delivery holds have.
 	it("does not hand a replaced session's finding to its successor", async () => {
-		runnerFinding(edit("a.ts"));
+		const file = edit("a.ts");
+		runnerFinding(file);
+		cascadeRun(file, edit("dep.ts"));
 		breakWrite("knip");
 		const write = vi
 			.spyOn(cacheManager, "writeCache")
@@ -333,8 +355,13 @@ describe("#6225 a turn end that throws puts back what it took", () => {
 		await expect(endTurn({ knip: true })).rejects.toThrow("disk fault");
 		write.mockRestore();
 		expect(pendingRunnerFindingsSize()).toBe(0);
+		// The cascade store judges the hand-back itself and refuses it, so the row
+		// says "handed back", never "kept".
+		expect(runtime.hasCascadeRuns()).toBe(false);
 		expect(heldOnThrow()).toEqual([
-			expect.stringContaining("0 section(s) kept for the next turn, 1 dropped"),
+			expect.stringContaining(
+				"1 section(s) handed back to their stores, 1 dropped",
+			),
 		]);
 	});
 
@@ -378,6 +405,8 @@ describe("#6225 a turn end that throws puts back what it took", () => {
 		expect(resetFormatService).toHaveBeenCalledTimes(1);
 		// The turn's files were not reported, so the next turn end reads them.
 		expect(worklist()).toEqual(["a.ts"]);
+		// It took nothing, so there is nothing to record as put back.
+		expect(heldOnThrow()).toEqual([]);
 	});
 });
 
@@ -419,8 +448,8 @@ describe("#6225 what each exit cleans up", () => {
 		expect(listCascadePendingNeighbors()).toEqual([]);
 		expect(isMarked(marked)).toBe(false);
 		expect(resetFormatService).toHaveBeenCalledTimes(1);
-		// Nothing was told, so the next turn still has the warning to tell.
-		expect(warnings()).toBe(1);
+		// Nothing was told, so the next turn still has both warnings to tell.
+		expect(warnings()).toBe(2);
 	});
 
 	it("normal end without a blocker: drops worklist, warnings and marks", async () => {
@@ -446,7 +475,23 @@ describe("#6225 what each exit cleans up", () => {
 		expect(isMarked(marked)).toBe(false);
 	});
 
-	it("normal end under --lens-guard: retires a settled record", async () => {
+	// The last two rows: a record the commit gate still needs must survive a
+	// quiet turn end, or the next commit is judged as if nothing were owed.
+	it.each([
+		{ when: "under --lens-guard", lensGuard: true, latch: false, kept: "" },
+		{
+			when: "without --lens-guard",
+			lensGuard: false,
+			latch: false,
+			kept: "an old message",
+		},
+		{
+			when: "while a write's own blocker is held",
+			lensGuard: true,
+			latch: true,
+			kept: "an old message",
+		},
+	])("normal end $when: settled record reads '$kept'", async (cell) => {
 		writeGitGuardRecord(cacheManager, runtime, env.tmpDir, {
 			content: "an old message",
 			hasBlockers: false,
@@ -462,8 +507,9 @@ describe("#6225 what each exit cleans up", () => {
 			)?.data?.content;
 		expect(stored()).toBe("an old message");
 		edit("a.ts");
-		await endTurn({ lensGuard: true });
-		expect(stored() ?? "").toBe("");
+		if (cell.latch) runtime.updateGitGuardStatus(true, "a blocker, no file");
+		await endTurn({ lensGuard: cell.lensGuard });
+		expect(stored() ?? "").toBe(cell.kept);
 	});
 
 	// Recurrence: #1944. The signature of a message whose finding is retired
