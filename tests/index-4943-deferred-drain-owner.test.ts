@@ -279,10 +279,13 @@ describe("#4943 R1: a bridged write is drained by the session that made it", () 
 				root: fixture.root,
 				cwd: proj,
 				responses: [
+					// #6721: a read is not watched, so the settle after it is what
+					// gives the sweep its first look at the file.
 					step(readTarget(target), "reading"),
+					endTurn("secondary read it"),
 					// A writer outside every tool call (a watcher, a generator in the
-					// background) changes the file the subagent read before its run
-					// ends; no tool_call arms an observation for it, so only the
+					// background) changes the file the subagent read before its next
+					// run ends; no tool_call arms an observation for it, so only the
 					// settled sweep can see it.
 					() => {
 						fs.writeFileSync(target, "export const generated = 1;\n");
@@ -293,6 +296,7 @@ describe("#4943 R1: a bridged write is drained by the session that made it", () 
 			const secondaryId = secondary.session.sessionManager.getSessionId();
 
 			await primary.prompt("idle");
+			await secondary.prompt("read it");
 			await secondary.prompt("regenerate");
 			await primary.prompt("again");
 
