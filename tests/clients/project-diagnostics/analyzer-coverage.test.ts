@@ -110,6 +110,18 @@ describe("mode=full analyzer coverage guardrail (#585, #1004)", () => {
 		["a destructured method", "const { writeCache } = cm;"],
 		["a computed member", 'cm["writeCache"]("zz", data, cwd);'],
 		[
+			"a parameter named like a file-level constant",
+			'const key = "knip"; function save(key: string) { cm.writeCache(key, data, cwd); }',
+		],
+		[
+			"a name another function's constant holds",
+			'function a() { const key = "knip"; } function save(key: string) { cm.writeCache(key, data, cwd); }',
+		],
+		[
+			"a destructured name like a file-level constant",
+			'const key = "knip"; function save(o: Row) { const { key } = o; cm.writeCache(key, data, cwd); }',
+		],
+		[
 			"the typed name outside the seam file",
 			"function f(cacheKey: ScanCacheKey) { cm.writeCache(cacheKey, data, cwd); }",
 		],
@@ -149,6 +161,20 @@ describe("mode=full analyzer coverage guardrail (#585, #1004)", () => {
 	}
 
 	/**
+	 * Whether every mention of `name` but its declaration is a call argument.
+	 * Anything else, such as a parameter or a local, may bind another key to it.
+	 */
+	function isOnlyPassedOn(tree: SgNode, name: string): boolean {
+		const mentions = tree
+			.findAll({ rule: { regex: "^[A-Za-z_$][A-Za-z0-9_$]*$" } })
+			.filter((node) => node.text() === name && node.children().length === 0);
+		const passed = mentions.filter(
+			(node) => String(node.parent()?.kind()) === "arguments",
+		);
+		return mentions.length - passed.length === 1;
+	}
+
+	/**
 	 * The keys one file writes. A `writeCache` is admitted only as a direct call
 	 * whose key is a literal, a same-file `const` holding one, or the typed
 	 * parameter of the seam; every other form is a problem.
@@ -159,9 +185,14 @@ describe("mode=full analyzer coverage guardrail (#585, #1004)", () => {
 		for (const node of tree.findAll({
 			rule: { kind: "variable_declarator" },
 		})) {
+			const name = node.field("name")!.text();
 			const value = literal(node.field("value"));
-			if (value !== undefined && node.parent()?.child(0)?.text() === "const")
-				constants.set(node.field("name")!.text(), value);
+			if (
+				value !== undefined &&
+				node.parent()?.child(0)?.text() === "const" &&
+				isOnlyPassedOn(tree, name)
+			)
+				constants.set(name, value);
 		}
 		const argumentsOf = (call: SgNode) =>
 			call
