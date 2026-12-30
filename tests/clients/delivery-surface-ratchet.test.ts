@@ -42,6 +42,7 @@ import {
 } from "../support/literal-sites.js";
 import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -343,10 +344,8 @@ const CENSUS_FILES = [
 	"mcp/analyze-cli.ts",
 	"clients/pipeline.ts",
 	"clients/runtime-turn.ts",
-	"clients/turn-end/lanes/dead-code.ts",
-	"clients/turn-end/lanes/knip.ts",
-	"clients/turn-end/lanes/trivy.ts",
-	"clients/turn-end/test-runs.ts",
+	// From disk: a clean claim in any turn-end module is censused (#6758).
+	...turnEndModules(path.resolve(import.meta.dirname, "../..")),
 	"clients/runtime-tool-result.ts",
 ];
 // 34: #6520's retry outcome line decides "checked clean" from the runner's own

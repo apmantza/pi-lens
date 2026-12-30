@@ -1982,5 +1982,98 @@
    "\"shown\"",
    "`${output}\\n\\n${told}`"
   ]
- }
+ },
+	"clients/turn-end/delivery-holds.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": []
+	},
+	"clients/turn-end/lane.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": []
+	},
+	"clients/turn-end/lanes/govulncheck.ts": {
+		"claim": {},
+		"finding": [
+			"\"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\\n\"",
+			"`${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
+			"` — upgrade to ${f.fixedVersion} or later`",
+			"\" — no fix yet, track upstream\"",
+			"` ${f.osv} (${where})${fix}\\n`",
+			"` … and ${kept.findings.length - findings.length} more\\n`"
+		],
+		"neutral": [
+			"\"govulncheck\"",
+			"\"demote\"",
+			"\"(module)\""
+		]
+	},
+	"clients/turn-end/lanes/madge.ts": {
+		"claim": {},
+		"finding": [
+			"`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`"
+		],
+		"neutral": [
+			"\"lens-turn-end-madge\"",
+			"\"madge\"",
+			"\"turn_end\"",
+			"\"madge.ensureAvailable\"",
+			"`turn_end: madge checking ${files.length} file(s) for circular deps`"
+		]
+	},
+	"clients/turn-end/lanes/secrets.ts": {
+		"claim": {},
+		"finding": [
+			"\"🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:\\n\"",
+			"`${toRunnerDisplayPath(ctx.cwd, f.file)}:${f.line}`",
+			"` ${where} — ${f.rule} [${f.sources.join(\" + \")}]${f.description ? `: ${f.description}` : \"\"}\\n`",
+			"` … and ${enriched.length - shown.length} more\\n`",
+			"`🔑 ACTION NEEDED — secrets were flagged in files that changed after the scan. ${STALE_LINE_MARKER}\\n`",
+			"\"The cached line numbers are no longer trustworthy, so they are withheld. Re-run a secrets scan to confirm or clear these:\\n\"",
+			"` ${entry.file} — ${entry.rule} [${entry.source}]\\n`",
+			"` … and ${staleSecrets.length - shown.length} more\\n`"
+		],
+		"neutral": [
+			"\"turn_end\"",
+			"\"classifyAndFilterFindings\"",
+			"\"gitleaks_classification_timeout\"",
+			"\"gitleaks classification exceeded the turn_end budget; retained raw findings to fail open\"",
+			"\"gitleaks\"",
+			"\"trivy\"",
+			"`${e.file}|${e.rule}|${e.source}`"
+		]
+	},
+	"clients/turn-end/message-cap.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": [
+			"`... (truncated; ${held} held for the next turn)`",
+			"\"... (truncated)\"",
+			"\"\\n\"",
+			"`${kept}\\n${marker}`",
+			"\"\""
+		]
+	},
+	"clients/turn-end/project-scan.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": [
+			"\"phase\"",
+			"\"turn_end\""
+		]
+	},
+	"clients/turn-end/settle.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": [
+			"\"turn_end: delivery hold failed: \"",
+			"\"turn-end-sections-held\"",
+			"\"turn-end-throw\"",
+			"\"the turn end threw before its message was final: \"",
+			"`${held} section(s) handed back to their stores, ${dropped} dropped`",
+			"`turn_end: retaining newer turn state (dispatch=${turnIndex}, current=${runtime.turnIndex})`",
+			"\"lens-guard\""
+		]
+	}
 }

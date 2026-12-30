@@ -31,6 +31,7 @@ import {
 	offerScanDelta,
 	type ProjectScanTurn,
 	remainingTurnEndMs,
+	type ScanCacheKey,
 	readScanBaseline,
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
@@ -90,7 +91,8 @@ const lateDeadCodeScansOf = (scope: SessionScope) =>
 const lateScanKey = (client: DeadCodeClient, cwd: string): string =>
 	`${client.id}\0${cwd}`;
 
-const cacheKeyOf = (client: DeadCodeClient): string => `dead-code-${client.id}`;
+const cacheKeyOf = (client: DeadCodeClient): ScanCacheKey =>
+	`dead-code-${client.id}`;
 
 /** The one `dead-code.log` event a cross-file scan produces, inline or late. */
 function logScan(
@@ -208,8 +210,14 @@ export async function runTurnEndDeadCode(
 		const modifiedFiles = () =>
 			(modified ??= new Set(turn.files.map((f) => resolveRunnerPath(cwd, f))));
 		const reasons: string[] = [];
-		const totals = { newIssues: 0, suppressed: 0 };
-		const run = { turn, meta, reasons, modifiedFiles, ...totals };
+		const run = {
+			turn,
+			meta,
+			reasons,
+			modifiedFiles,
+			newIssues: 0,
+			suppressed: 0,
+		};
 		// A malformed client or deps object must never abort turn_end: the loop
 		// iterates and awaits, so it needs the guard, not just `client.analyze`.
 		try {

@@ -48,6 +48,7 @@ import {
 	stripSource,
 } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 
 /**
  * §3.8 item 2.1: module-level containers and `let`s in the
@@ -265,6 +266,17 @@ const LEDGER_FIELDS: Readonly<Record<string, "reset" | string>> = {
  */
 const SIDECAR_WRITERS: Readonly<Record<string, readonly string[]>> = {};
 
+/**
+ * Turn-end modules come from disk and pin no state unless listed above: code
+ * that left `runtime-turn.ts` stays in view (#6758).
+ */
+function conversationFiles(): Record<string, readonly string[]> {
+	return {
+		...Object.fromEntries(turnEndModules(repoRoot).map((file) => [file, []])),
+		...CONVERSATION_MODULE_STATE,
+	};
+}
+
 function read(relative: string): string {
 	return fs.readFileSync(path.join(repoRoot, relative), "utf8");
 }
@@ -375,7 +387,7 @@ describe("session-scope ratchet (#3609 S8)", () => {
 		() => {
 			const problems: string[] = [];
 			let scanned = 0;
-			for (const [file, pinned] of Object.entries(CONVERSATION_MODULE_STATE)) {
+			for (const [file, pinned] of Object.entries(conversationFiles())) {
 				const live = liveModuleState(file);
 				scanned += live.length;
 				problems.push(...diffNames(file, live, [...pinned].sort()));
@@ -448,7 +460,7 @@ describe("session-scope ratchet (#3609 S8)", () => {
 
 	it("admits no new sidecar writer in a conversation-scoped file (item 2.5)", () => {
 		const problems: string[] = [];
-		for (const file of Object.keys(CONVERSATION_MODULE_STATE))
+		for (const file of Object.keys(conversationFiles()))
 			problems.push(
 				...diffNames(
 					`${file} sidecar writer`,

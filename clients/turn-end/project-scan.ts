@@ -15,10 +15,20 @@ import { isHardFailureSummary } from "../hard-failure-summary.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { logLatency } from "../latency-logger.js";
 import type { ProjectCodeAdmission } from "../project-code-admission.js";
+import type { ANALYZER_IDS } from "../project-diagnostics/fresh-fetch.js";
 import type { ProjectDiagnostic } from "../project-diagnostics/types.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { SessionScope } from "../session-scope.js";
 import { stillReportedParked } from "./delivery-holds.js";
+
+type AnalyzerId = (typeof ANALYZER_IDS)[number];
+/**
+ * The cache keys a project scan reads and writes. Each is an analyzer
+ * `lens_diagnostics mode=full` reads back: a renamed id stops compiling here.
+ */
+export type ScanCacheKey =
+	| Extract<AnalyzerId, "knip">
+	| `${Extract<AnalyzerId, "dead-code">}-${string}`;
 
 /** One rendered section, with the items a cut of it parks (#3901). */
 export interface ScanSection<T> {
@@ -114,7 +124,7 @@ export function readScanBaseline<
 	R extends { success: boolean; summary: string; failureKind?: string },
 >(
 	turn: ProjectScanTurn,
-	cacheKey: string,
+	cacheKey: ScanCacheKey,
 	root: string,
 	client: { recentHardFailure?(root: string): string | null | undefined },
 ): { previous: CacheEntry<R> | null; backoff: string | null } {
@@ -154,7 +164,7 @@ export function joinedEarlierScan(
  */
 export function withRowForFailureWrite<R extends { success: boolean }>(
 	turn: ProjectScanTurn,
-	cacheKey: string,
+	cacheKey: ScanCacheKey,
 	root: string,
 	startRow: ScanRow,
 	scan: Promise<R>,
@@ -190,7 +200,7 @@ export const awaitScan = <R>(
  */
 export function storeScanUnlessWorse(
 	turn: ProjectScanTurn,
-	cacheKey: string,
+	cacheKey: ScanCacheKey,
 	root: string,
 	scan: SettledScan<{ success: boolean }>,
 	...meta: [{ scanDurationMs: number }?]

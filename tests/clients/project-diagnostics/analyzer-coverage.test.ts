@@ -1,7 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { describe, expect, it } from "vitest";
 import { ANALYZER_IDS } from "../../../clients/project-diagnostics/fresh-fetch.js";
+import { cookedString } from "../../support/cooked-literal.js";
+import { turnEndModules } from "../../support/turn-end-modules.js";
 
 /**
  * #585 / #1004-class guardrail.
@@ -16,7 +19,7 @@ import { ANALYZER_IDS } from "../../../clients/project-diagnostics/fresh-fetch.j
  *
  * Rather than hand-maintain a second list of "ids that should be in
  * ANALYZER_IDS" (the exact parallel-list anti-pattern that caused #585 in the
- * first place), this test greps the actual writer call sites in production
+ * first place), this test reads the actual writer call sites in production
  * source and asserts every id found there is a member of `ANALYZER_IDS`. A
  * future analyzer wired into either writer without an `ANALYZER_IDS` entry
  * fails this test instead of silently shipping an orphaned scan-and-cache
@@ -46,56 +49,164 @@ describe("mode=full analyzer coverage guardrail (#585, #1004)", () => {
 		}
 	});
 
-	// #1004 review follow-up: the original version of this test hardcoded
-	// "test-runner-findings" + a single containment check side-by-side — that
-	// only catches a REGRESSION of that one id, not a future turn_end writer
-	// added without updating this test (the exact generalize-vs-narrow gap
-	// flagged in review). Generalized to grep EVERY `cacheManager.writeCache`
-	// call in `runtime-turn.ts`, the same way the session-start check above
-	// greps `runHeavyweightTask(`, so a new analyzer wired into turn_end is
-	// caught structurally instead of depending on someone remembering to touch
-	// this file too.
+	// #1004 review follow-up: every turn_end cache writer, not one id spelled
+	// here. The files come from disk (#6758): the guard read `runtime-turn.ts`
+	// alone and lost both the test-runner record and the scanners as their code
+	// moved out of it.
 	//
-	// Not every turn_end cache write is an analyzer-shaped, mode=full-relevant
-	// result, though: `errorDebt`/`turn-end-findings` are turn-end BOOKKEEPING
-	// (the latter a one-shot aggregated context-injection message, not a
-	// distinct analyzer's findings) — there is
-	// no runner-adapter for them and there never should be, so they're
-	// explicitly excluded rather than silently ignored. Adding a NEW
-	// bookkeeping-only cache key means adding it here deliberately; anything
-	// else found by the grep must resolve to an `ANALYZER_IDS` member or this
-	// test fails — fail-closed, not fail-silent.
-	const TURN_END_BOOKKEEPING_KEYS = new Set(["errorDebt", "turn-end-findings"]);
+	// Not every write is an analyzer result: these three are turn-end and
+	// session bookkeeping with no runner adapter. A new bookkeeping key is added
+	// here on purpose; any other key must be an `ANALYZER_IDS` member.
+	const BOOKKEEPING_KEYS = new Set([
+		"errorDebt",
+		"session-start-guidance",
+		"turn-end-findings",
+	]);
 
-	// The one place a turn_end cache KEY differs from the `ANALYZER_IDS` id
-	// that reads it back (`test-runner-findings` cache key → `test-runner`
-	// analyzer id, `runner-adapters/runner-findings.ts`). Every other turn_end
-	// analyzer writer (e.g. "knip") already writes under its own ANALYZER_IDS
-	// id directly.
+	// The one cache KEY that differs from the `ANALYZER_IDS` id that reads it
+	// back (`runner-adapters/runner-findings.ts`).
 	const CACHE_KEY_TO_ANALYZER_ID: Record<string, string> = {
 		"test-runner-findings": "test-runner",
 	};
 
+	// The one write whose key is not a literal: its parameter is typed
+	// `ScanCacheKey`, which the compiler checks against `ANALYZER_IDS`.
+	const TYPED_SEAM = "clients/turn-end/project-scan.ts";
+
 	it("every turn_end analyzer-shaped cache writer id is a member of ANALYZER_IDS", () => {
-		const source = readSource("clients/runtime-turn.ts");
-		const keys = [
-			...source.matchAll(/cacheManager\.writeCache\(\s*"([^"]+)"/g),
-		].map((m) => m[1]);
+		const files = [
+			"clients/runtime-turn.ts",
+			"clients/runtime-context.ts",
+			"clients/test-run-record.ts",
+			...turnEndModules(repoRoot),
+		];
+		const keys: string[] = [];
+		const problems: string[] = [];
+		let typedWrites = 0;
+		for (const file of files) {
+			const found = cacheWrites(file, readSource(file));
+			keys.push(...found.keys);
+			problems.push(...found.problems);
+			typedWrites += found.typedWrites;
+		}
 
-		// Sanity check the regex itself still finds something.
-		expect(keys.length).toBeGreaterThan(0);
+		expect(problems).toEqual([]);
+		expect(typedWrites).toBe(1);
+		// A walk that stopped seeing the writers would pass the loop below.
+		expect(keys).toContain("knip");
+		expect(keys).toContain("test-runner-findings");
 
-		const analyzerKeys = keys.filter(
-			(key) => !TURN_END_BOOKKEEPING_KEYS.has(key),
-		);
-		// And that at least one non-bookkeeping (analyzer-shaped) key exists —
-		// otherwise the exclusion list above could silently swallow everything
-		// and this test would pass vacuously.
-		expect(analyzerKeys.length).toBeGreaterThan(0);
-
-		for (const key of analyzerKeys) {
-			const id = CACHE_KEY_TO_ANALYZER_ID[key] ?? key;
-			expect(ANALYZER_IDS as readonly string[]).toContain(id);
+		for (const key of keys.filter((k) => !BOOKKEEPING_KEYS.has(k))) {
+			expect(ANALYZER_IDS as readonly string[]).toContain(
+				CACHE_KEY_TO_ANALYZER_ID[key] ?? key,
+			);
 		}
 	});
+
+	it.each([
+		["a variable key", "cm.writeCache(key, data, cwd);"],
+		["a built key", 'cm.writeCache("kn" + "ip", data, cwd);'],
+		["an aliased method", "const write = cm.writeCache; write(KEY, data);"],
+		["a destructured method", "const { writeCache } = cm;"],
+		["a computed member", 'cm["writeCache"]("zz", data, cwd);'],
+		[
+			"the typed name outside the seam file",
+			"function f(cacheKey: ScanCacheKey) { cm.writeCache(cacheKey, data, cwd); }",
+		],
+	])("refuses %s", (_label, source) => {
+		const found = cacheWrites("clients/turn-end/lanes/zz.ts", source);
+		expect(found.problems).toHaveLength(1);
+	});
+
+	it("refuses a seam whose key is typed as any string", () => {
+		const found = cacheWrites(
+			TYPED_SEAM,
+			"function f(cacheKey: string) { cm.writeCache(cacheKey, data, cwd); }",
+		);
+		expect(found.problems).toHaveLength(1);
+	});
+
+	/** A literal's runtime value; undefined for anything computed. */
+	function literal(node: SgNode | null | undefined): string | undefined {
+		return node && String(node.kind()) === "string"
+			? cookedString(node.text())
+			: undefined;
+	}
+
+	/** True for the one parameter the compiler checks the scan keys through. */
+	function isTypedScanKey(argument: SgNode): boolean {
+		const fn = argument
+			.ancestors()
+			.find((node) => String(node.kind()) === "function_declaration");
+		return !!fn
+			?.field("parameters")
+			?.children()
+			.some(
+				(parameter) =>
+					parameter.field("pattern")?.text() === argument.text() &&
+					parameter.field("type")?.text() === ": ScanCacheKey",
+			);
+	}
+
+	/**
+	 * The keys one file writes. A `writeCache` is admitted only as a direct call
+	 * whose key is a literal, a same-file `const` holding one, or the typed
+	 * parameter of the seam; every other form is a problem.
+	 */
+	function cacheWrites(file: string, source: string) {
+		const tree = parse(Lang.TypeScript, source).root();
+		const constants = new Map<string, string>();
+		for (const node of tree.findAll({
+			rule: { kind: "variable_declarator" },
+		})) {
+			const value = literal(node.field("value"));
+			if (value !== undefined && node.parent()?.child(0)?.text() === "const")
+				constants.set(node.field("name")!.text(), value);
+		}
+		const argumentsOf = (call: SgNode) =>
+			call
+				.field("arguments")
+				?.children()
+				.filter((child) => child.isNamed() && child.kind() !== "comment") ?? [];
+		const keys: string[] = [];
+		const problems: string[] = [];
+		let typedWrites = 0;
+		const mentions = tree.findAll({
+			rule: {
+				any: [
+					{ kind: "property_identifier", regex: "^writeCache$" },
+					{
+						kind: "shorthand_property_identifier_pattern",
+						regex: "^writeCache$",
+					},
+					{ kind: "string", regex: "^.writeCache.$" },
+				],
+			},
+		});
+		for (const mention of mentions) {
+			const at = `${file}:${mention.range().start.line + 1}`;
+			const member = mention.parent();
+			const call = member?.parent();
+			if (
+				String(member?.kind()) !== "member_expression" ||
+				String(call?.kind()) !== "call_expression" ||
+				call?.field("function")?.id() !== member?.id()
+			) {
+				problems.push(`${at}: writeCache is not called in place`);
+				continue;
+			}
+			const [first] = argumentsOf(call!);
+			const key = literal(first) ?? constants.get(first?.text() ?? "");
+			if (key !== undefined) keys.push(key);
+			else if (file === TYPED_SEAM && first && isTypedScanKey(first))
+				typedWrites += 1;
+			else problems.push(`${at}: the key ${first?.text()} is not a literal`);
+		}
+		// The keys handed to the typed seam; a non-literal one is the compiler's.
+		for (const call of tree.findAll("storeScanUnlessWorse($$$)")) {
+			const key = literal(argumentsOf(call)[1]);
+			if (key !== undefined) keys.push(key);
+		}
+		return { keys, problems, typedWrites };
+	}
 });

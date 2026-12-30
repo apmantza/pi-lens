@@ -143,6 +143,7 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
@@ -3363,7 +3364,8 @@ const SYNC_HOOK_READ_FILES = [
 	...hookHelperModules(REPO_ROOT),
 	// Two hops from the handler, through the knip and dead-code lanes: listed so
 	// that moving their reads there did not take them out of the count (#6165).
-	path.join(REPO_ROOT, "clients/turn-end/project-scan.ts"),
+	// From disk, so a read moved into a new turn-end module stays counted.
+	...turnEndModules(REPO_ROOT).map((rel) => path.join(REPO_ROOT, rel)),
 ];
 
 /** `.readCache` on any receiver, never `.readCacheAsync`. */
@@ -3464,6 +3466,21 @@ function exemptionReasons(): Record<string, string> {
 // and the usage note above `EXEMPT_SITES`). A vitest test file cannot be
 // `import()`ed by a plain Node script, so a second, hand-copied detector in
 // the script would be the single-source-of-truth violation AGENTS.md flags.
+/**
+ * Unbounded awaits per turn-end module (#6758). The helper registry accepts a
+ * whole module and misses `project-scan.ts`, two hops from any handler, so the
+ * count is pinned here over the files on disk: an added await or a new module
+ * reds. Bound the await, or raise the number in the diff that says why.
+ */
+const TURN_END_UNBOUNDED_AWAITS: Readonly<Record<string, number>> = {
+	"clients/turn-end/lanes/dead-code.ts": 4,
+	"clients/turn-end/lanes/govulncheck.ts": 1,
+	"clients/turn-end/lanes/knip.ts": 3,
+	"clients/turn-end/lanes/madge.ts": 2,
+	"clients/turn-end/lanes/secrets.ts": 2,
+	"clients/turn-end/settle.ts": 1,
+	"clients/turn-end/test-runs.ts": 7,
+};
 const awaits = scanFiles(
 	REPO_ROOT,
 	hookPathFiles(REPO_ROOT),
@@ -4333,6 +4350,16 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 		for (const limit of SWEEP_HEURISTIC_LIMITS) {
 			expect(limit.length).toBeGreaterThan(40);
 		}
+	});
+
+	it("adds no unbounded await to a turn-end module", () => {
+		const counts: Record<string, number> = {};
+		for (const rel of turnEndModules(REPO_ROOT)) {
+			const source = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+			const found = findUnboundedAwaitLines(stripSource(source)).length;
+			if (found > 0) counts[rel] = found;
+		}
+		expect(counts).toEqual(TURN_END_UNBOUNDED_AWAITS);
 	});
 
 	it(
