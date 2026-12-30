@@ -27,6 +27,10 @@ import {
 	computeImpactCascade,
 	computeTransitiveImpact,
 } from "../../clients/review-graph/query.js";
+import {
+	buildModuleGraph,
+	clearModuleGraphCache,
+} from "../../clients/review-graph/workspace-modules.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { readSfcScript } from "../../clients/sfc-script.js";
 import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
@@ -768,6 +772,75 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 				sorted: false,
 			}),
 		).toEqual(["index.ts", "z.ts", "m.ts", "top.ts", "b.ts"]);
+	});
+
+	// A workspace adds the files of the modules downstream; sorting them in would
+	// let the cap drop a direct importer before a farther one.
+	it("keeps that order when downstream modules add their files", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+				"packages/core/package.json": JSON.stringify({ name: "core" }),
+				"packages/app/package.json": JSON.stringify({
+					name: "app",
+					dependencies: { core: "*" },
+				}),
+				"packages/app/a.ts": "export const app = 1;\n",
+				"packages/core/a.ts": TS_EXPORTER,
+				"packages/core/index.ts": 'export * from "./a";\n',
+				"packages/core/m.ts": USE,
+				"packages/core/z.ts": 'import { foo } from "./a";\nfoo(1);\n',
+			});
+			clearModuleGraphCache();
+			const a = path.join(dir, "packages/core/a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { neighborFiles } = computeImpactCascade(
+				graph,
+				a,
+				buildModuleGraph(dir),
+			);
+			expect(
+				neighborFiles.map((file) =>
+					path.relative(path.join(dir, "packages"), file).replaceAll("\\", "/"),
+				),
+			).toEqual(["core/index.ts", "core/z.ts", "core/m.ts", "app/a.ts"]);
+		} finally {
+			clearModuleGraphCache();
+			env.cleanup();
+		}
+	});
+
+	// index.ts first counts only as passing foo on; b.ts makes it a user, so
+	// its own importers depend on a.ts too.
+	it("walks past a barrel that another path reaches as a user", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"a.ts": TS_EXPORTER,
+				"b.ts": 'import { foo } from "./a";\nexport const b = foo(1);\n',
+				"index.ts":
+					'export { foo } from "./a";\nimport { b } from "./b";\nexport const own = b;\n',
+				"user.ts": 'import { own } from "./index";\nown;\n',
+			});
+			const a = path.join(dir, "a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { hits } = computeTransitiveImpact(graph, a, {
+				maxDepth: 3,
+				relations: ["imports"],
+			});
+			expect(
+				hits.map((hit) => [path.basename(hit.file), hit.depth]).sort(),
+			).toEqual([
+				["b.ts", 1],
+				["index.ts", 1],
+				["user.ts", 3],
+			]);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	// A barrel is not a dependency of its importers' other names: the second

@@ -196,6 +196,8 @@ export function computeTransitiveImpact(
 	if (fileNodeId) seeds.push(fileNodeId);
 
 	const visited = new Set<string>(seeds);
+	// Hits that only pass the name on, until another path reaches them as users.
+	const carriers = new Set<string>();
 	let frontier = seeds.map((id) => ({ id, depth: 0 }));
 	const hits: ImpactHit[] = [];
 	let maxDepthReached = 0;
@@ -221,7 +223,11 @@ export function computeTransitiveImpact(
 				);
 			for (const edge of incoming) {
 				if (!relations.has(edge.kind)) continue;
-				if (visited.has(edge.from)) continue;
+				if (visited.has(edge.from)) {
+					if (!edge.carrierOnly && carriers.delete(edge.from))
+						next.push({ id: edge.from, depth: node.depth + 1 });
+					continue;
+				}
 				if (hits.length >= maxHits) {
 					return {
 						seedFile: normalized,
@@ -240,7 +246,8 @@ export function computeTransitiveImpact(
 					depth: hitDepth,
 					relation: edge.kind,
 				});
-				if (!edge.carrierOnly) next.push({ id: edge.from, depth: hitDepth });
+				if (edge.carrierOnly) carriers.add(edge.from);
+				else next.push({ id: edge.from, depth: hitDepth });
 			}
 		}
 		frontier = next;
@@ -449,7 +456,10 @@ export function computeImpactCascade(
 		}
 	}
 	if (downstreamModuleFiles.length > 0) {
-		neighborFiles = dedupe([...neighborFiles, ...downstreamModuleFiles]);
+		// After the importers, whose nearest-first order stays.
+		neighborFiles = [
+			...new Set([...neighborFiles, ...dedupe(downstreamModuleFiles)]),
+		];
 	}
 	const directImports = dedupe(
 		(graph.edgesByFrom.get(fileNodeId) ?? [])
