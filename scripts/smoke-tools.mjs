@@ -804,8 +804,6 @@ const FIXTURES = [
 		tools: ["mypy"],
 		expectDiagnostic: true,
 	},
-	// Its .pi-lens.json lists phpstan beside php-lint; without it phpstan never
-	// runs (#6742). Drop that file when #6742 is fixed.
 	{
 		lang: "phpstan",
 		dir: "tests/fixtures/tool-smoke/phpstan",
