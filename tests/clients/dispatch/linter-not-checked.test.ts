@@ -298,6 +298,12 @@ describe.skipIf(process.platform === "win32")(
 					clippyRunner,
 				);
 				expect(row?.status).toBe("succeeded");
+				// The dep-info was read, not merely absent.
+				const orphan = await dispatch(
+					write("src/orphan.rs", "fn a() {}\n"),
+					clippyRunner,
+				);
+				expect(orphan.row?.skipReason).toBe("not-compiled");
 			},
 		);
 

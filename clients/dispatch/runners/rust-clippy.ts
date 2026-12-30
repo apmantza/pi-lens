@@ -6,14 +6,7 @@
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
-import {
-	basename,
-	dirname,
-	isAbsolute,
-	join,
-	normalize,
-	resolve,
-} from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -269,7 +262,7 @@ function compiledFile(
 				.readFileSync(depInfo, "utf8")
 				.split("\n")
 				.filter((line) => line.endsWith(":"))
-				.map((line) => normalize(line.slice(0, -1)).replaceAll("\\", "/"));
+				.map((line) => line.slice(0, -1).replaceAll("\\", "/"));
 			const unit = artifact.source.replaceAll("\\", "/");
 			const own = sources
 				.filter((source) => unit === source || unit.endsWith(`/${source}`))
