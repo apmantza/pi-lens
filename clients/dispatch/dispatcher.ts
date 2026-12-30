@@ -828,6 +828,8 @@ export interface RunnerLatency {
 	disabledPrimaryServerIds?: readonly string[];
 	/** #4638 r3 (N2): the runner's own `withheldNotice`, rendered inline. */
 	withheldNotice?: string;
+	/** #6733: the runner's own `spawnTimedOut`. */
+	spawnTimedOut?: true;
 }
 
 export interface DispatchLatencyReport {
@@ -1178,6 +1180,19 @@ function primaryCoverageNotice(
 		};
 	}
 
+	// #6733: the user's own ignore settings excluded the file from every primary
+	// that ran; the status line says so and there is no message to send.
+	if (
+		relevant.every(
+			(r) => r.runnerId !== "lsp" && r.skipReason === "no-files-matched",
+		)
+	)
+		return {
+			verdict: unchecked(
+				`not checked (${[...new Set(relevant.map((r) => `${r.runnerId}: ${SKIP_REASON_PHRASE["no-files-matched"]}`))].join("; ")})`,
+			),
+		};
+
 	// #4403: no primary checked this file. When the runner knows why, the
 	// status line says it; otherwise it says what the notice says.
 	const cause = combinePrimaryUnavailableCauses(
@@ -1345,11 +1360,56 @@ function primaryCoverageNotice(
 }
 
 /**
+ * #6733: a linter that did not check the file for a reason only the agent can
+ * act on, whichever other checker answered. A timed-out or paused linter is
+ * said once per session and linter; a file no target compiles, once per file.
+ * The verdict stays `checkedVerdict`'s.
+ */
+function buildCoverageNotice(
+	ctx: DispatchContext,
+	runnerLatencies: RunnerLatency[],
+	dedupe: boolean,
+): CoverageNotice {
+	const result = buildRefusedCoverageNotice(ctx, runnerLatencies, dedupe);
+	const unsaid: string[] = [];
+	for (const row of runnerLatencies) {
+		const timedOut =
+			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
+		if (!timedOut && row.skipReason !== "not-compiled") continue;
+		// Its own notice already says the retry is pending, not that it is paused.
+		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
+			continue;
+		const reason = timedOut ? "paused-after-timeout" : "not-compiled";
+		const key = `${ctx.sessionId ?? ""}\0${reason}:${timedOut ? row.runnerId : ctx.filePath}`;
+		if (dedupe && coverageNoticeSeen.has(key)) continue;
+		if (dedupe) coverageNoticeSeen.add(key);
+		// The primary notice may already state it for this runner.
+		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
+		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
+	}
+	if (unsaid.length === 0) return result;
+	const line = `${unsaid.join("; ")}. It did not check this file (not a clean result).`;
+	return {
+		...result,
+		notice: result.notice
+			? { ...result.notice, message: `${result.notice.message} ${line}` }
+			: {
+					id: `coverage-skipped:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
+					message: `Pi-lens ${coverageLabel(ctx)} analysis — ${line}`,
+					filePath: ctx.filePath,
+					severity: "warning",
+					semantic: "warning",
+					tool: "pi-lens",
+				},
+	};
+}
+
+/**
  * A check pi-lens did not start because the project is not trusted leaves the
  * file unconfirmed, whichever other checker answered it, and the notice names
  * that check. A tool that is only missing is not one.
  */
-function buildCoverageNotice(
+function buildRefusedCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
 	dedupe: boolean,
@@ -2100,6 +2160,7 @@ async function runGroup(
 			...(result.disabledPrimaryServerIds !== undefined && {
 				disabledPrimaryServerIds: result.disabledPrimaryServerIds,
 			}),
+			...(result.spawnTimedOut && { spawnTimedOut: true as const }),
 			...(result.withheldNotice !== undefined && {
 				withheldNotice: result.withheldNotice,
 			}),
@@ -3504,7 +3565,7 @@ async function runRunner(
 			subject: runner.id,
 			reason: "skipped: its spawn timed out earlier this session",
 		});
-		return { status: "skipped", diagnostics: [], semantic: "none" };
+		return skipped("paused-after-timeout");
 	}
 	const timeoutMs = Math.max(
 		runner.timeoutMs ?? RUNNER_TIMEOUT_MS,
@@ -3538,7 +3599,11 @@ async function runRunner(
 	let announced = false;
 	// A child timeout that left no usable result says what happens next, on the
 	// inline notice channel and in the turn-end failure note.
-	const noteTimeout = (result: RunnerResult): RunnerResult => {
+	const noteTimeout = (run: RunnerResult): RunnerResult => {
+		const result: RunnerResult =
+			childTimedOut && !hasUsableResult(run)
+				? { ...run, spawnTimedOut: true }
+				: run;
 		const note = options.retry
 			? RETRY_EXHAUSTED_NOTE
 			: reserved && RETRY_PENDING_NOTE;
@@ -3549,6 +3614,7 @@ async function runRunner(
 			diagnostics: result.diagnostics,
 			semantic: result.semantic,
 			failureKind: "timeout",
+			spawnTimedOut: true,
 			failureMessage: note,
 			withheldNotice: `${runner.id}: ${note}`,
 		};
