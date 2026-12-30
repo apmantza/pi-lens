@@ -3,8 +3,10 @@
  * shape of #6733: a check that passed because the tool ran, not because it
  * found the error, so an excluded or unconfigured file read checked and clean.
  */
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
 import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
@@ -326,6 +328,40 @@ describe("the absent event", () => {
 			}
 		},
 	);
+});
+
+// #6475: GitHub's runner had `go` at a path go-client.ts spells out, so taking
+// it off PATH did not hide it and the `absent` row ran it.
+describe("a hidden command, spawned by its full path", () => {
+	it.each([
+		["node", "ENOENT ENOENT ENOENT"],
+		["go", "ran ran ran"],
+	])("with %s hidden reads %s", (hidden, expected) => {
+		const lib = pathToFileURL(
+			path.resolve("scripts/lib/smoke-absent.mjs"),
+		).href;
+		const code = `
+			import { spawn, spawnSync, execFileSync } from "node:child_process";
+			import { hideSpawns } from ${JSON.stringify(lib)};
+			hideSpawns([${JSON.stringify(hidden)}]);
+			const node = process.execPath;
+			const sync = spawnSync(node, ["-e", ""]).error?.code ?? "ran";
+			let file = "ran";
+			try { execFileSync(node, ["-e", ""]); } catch (e) { file = e.code; }
+			const async = await new Promise((done) => {
+				spawn(node, ["-e", ""])
+					.on("error", (e) => done(e.code))
+					.on("exit", () => done("ran"));
+			});
+			process.stdout.write([sync, file, async].join(" "));
+		`;
+		const out = spawnSync(
+			process.execPath,
+			["--input-type=module", "-e", code],
+			{ encoding: "utf8" },
+		);
+		expect(out.stdout).toBe(expected);
+	});
 });
 
 // #6475: a linter check that passes because the tool ran, while the line, the

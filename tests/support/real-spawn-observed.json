@@ -2019,6 +2019,12 @@
       "execFile:getconf via tests/scripts/server-provenance.test.ts:168"
     ]
   },
+  "scripts/smoke-linter-events.test.ts": {
+    "reason": "hideSpawns patches node:child_process for a whole process (#6475); only a real child shows that named ESM imports take the patch, and leaves the test worker unpatched.",
+    "routes": [
+      "spawnSync:node via tests/scripts/smoke-linter-events.test.ts:358"
+    ]
+  },
   "scripts/smoke-tools-born-after-start.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/scripts/smoke-tools-born-after-start.test.ts:276), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
