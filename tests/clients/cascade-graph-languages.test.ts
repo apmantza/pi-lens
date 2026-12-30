@@ -780,7 +780,7 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 	// Recurrence: an edge only a cold build has leaves a session's graph blind.
 	it("gives the incremental build the edges of a cold build", async () => {
 		const env = setupTestEnvironment("cascade-reexport-");
-		const cold = setupTestEnvironment("cascade-reexport-");
+		const colds: Array<ReturnType<typeof setupTestEnvironment>> = [];
 		try {
 			const dir = fs.realpathSync(env.tmpDir);
 			const files: Record<string, string> = {
@@ -817,8 +817,9 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 				}
 				const warm = await edges(dir, changed);
 				const mode = getLastGraphBuildInfo().mode;
-				const fresh = fs.mkdtempSync(path.join(cold.tmpDir, "s-"));
-				const root = fs.realpathSync(fresh);
+				const cold = setupTestEnvironment("cascade-reexport-");
+				colds.push(cold);
+				const root = fs.realpathSync(cold.tmpDir);
 				write(root, files);
 				const built = await edges(root, "main.ts");
 				return { warm, built, mode };
@@ -840,7 +841,7 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 			expect(modes.slice(0, 4)).toEqual(Array(4).fill("incremental"));
 		} finally {
 			env.cleanup();
-			cold.cleanup();
+			for (const cold of colds) cold.cleanup();
 		}
 	}, 30_000);
 });

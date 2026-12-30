@@ -181,9 +181,9 @@ import {
 	buildOrUpdateGraph,
 	computeImpactCascade,
 	computeTransitiveImpact,
-	importDependentFiles,
 	formatImpactCascade,
 } from "../review-graph/service.js";
+import { importDependentFiles } from "../review-graph/query.js";
 import { clearModuleGraphCache } from "../review-graph/workspace-modules.js";
 import { releaseWorkspaceTopologyIdleTimers } from "../workspace-topology.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
