@@ -732,9 +732,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
 	// 21 (#4535): `isGone` answers false for a path it cannot stat, so a file
 	// this process cannot read is never sent to a server as deleted.
+	// 19 (#6165): touchFile's clean-confirm gates share one catch, in
+	// wait-policy/silence-gate.ts, and it declares `none:`.
 	"clients/lsp/index.ts": {
-		silent: 21,
-		sites: "1fd3a6706374f259",
+		silent: 19,
+		sites: "5f3363428cd20a81",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain

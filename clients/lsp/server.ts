@@ -517,13 +517,6 @@ export const LSP_SERVERS: LSPServerInfo[] = [
 ];
 
 /**
- * Get server for a file extension
- */
-export function getServerForExtension(ext: string): LSPServerInfo | undefined {
-	return LSP_SERVERS.find((server) => server.extensions.includes(ext));
-}
-
-/**
  * Get server by ID
  */
 export function getServerById(id: string): LSPServerInfo | undefined {
