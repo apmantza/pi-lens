@@ -15,38 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
-const { safeSpawnAsync, resolveTool, findGlobalBinary } = vi.hoisted(() => ({
-	safeSpawnAsync: vi.fn(),
-	resolveTool: vi.fn(),
-	findGlobalBinary: vi.fn(),
-}));
+const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
 
 vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("../../../../clients/safe-spawn.js")
 	>()),
 	safeSpawnAsync,
-}));
-vi.mock("../../../../clients/package-manager.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../../../clients/package-manager.js")
-	>()),
-	findGlobalBinary,
-}));
-vi.mock(
-	"../../../../clients/dispatch/runners/utils/runner-helpers.js",
-	async (importOriginal) => ({
-		...(await importOriginal<
-			typeof import("../../../../clients/dispatch/runners/utils/runner-helpers.js")
-		>()),
-		resolveToolCommandWithInstallFallback: resolveTool,
-	}),
-);
-vi.mock("../../../../clients/trivy-client.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../../../clients/trivy-client.js")
-	>()),
-	peekTrivyEnabled: () => true,
 }));
 
 type Answer = { status: number; stdout?: string; stderr?: string };
@@ -62,11 +37,12 @@ let env: ReturnType<typeof setupTestEnvironment>;
 beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-6741-");
 	safeSpawnAsync.mockReset();
-	resolveTool.mockReset().mockResolvedValue("/fake/tool");
-	findGlobalBinary.mockReset().mockResolvedValue(undefined);
 });
 
-afterEach(() => env.cleanup());
+afterEach(() => {
+	vi.unstubAllEnvs();
+	env.cleanup();
+});
 
 /** Answer the run with `first`, and a second question with `second`. */
 function tool(first: Answer, second?: Answer) {
@@ -143,16 +119,22 @@ describe("trivy config (#6741)", () => {
 		}),
 	};
 
+	const consent = {
+		".pi-lens.json": JSON.stringify({ trivy: { enabled: true } }),
+	};
+
 	it("reads a report with no Results as not checked", async () => {
 		tool(skippedFile);
-		expect(await run("trivy-config", "a.tf", "terraform")).toMatchObject(
-			excluded,
-		);
+		expect(
+			await run("trivy-config", "a.tf", "terraform", consent),
+		).toMatchObject(excluded);
 	});
 
 	it("reads a result with no misconfiguration as clean", async () => {
 		tool(passed);
-		expect(await run("trivy-config", "a.tf", "terraform")).toMatchObject(clean);
+		expect(
+			await run("trivy-config", "a.tf", "terraform", consent),
+		).toMatchObject(clean);
 	});
 });
 
@@ -284,12 +266,23 @@ describe("golangci-lint (#6741)", () => {
 
 describe("prisma-validate (#6744)", () => {
 	it("skips as not-installed and spawns nothing when no prisma is found", async () => {
-		resolveTool.mockResolvedValue(null);
-		tool({ status: 0 });
+		// Nothing answers: no copy on PATH, none managed, installs off.
+		vi.stubEnv("PATH", env.tmpDir);
+		safeSpawnAsync.mockResolvedValue({
+			error: new Error("spawn prisma ENOENT"),
+			status: null,
+			stdout: "",
+			stderr: "",
+			spawnFailure: { kind: "tool-not-found" },
+		});
 		expect(
 			await run("prisma-validate", "schema.prisma", "prisma"),
 		).toMatchObject({ status: "skipped", skipReason: "not-installed" });
-		expect(safeSpawnAsync).not.toHaveBeenCalled();
+		expect(
+			safeSpawnAsync.mock.calls.filter(([command]) =>
+				String(command).includes("npx"),
+			),
+		).toEqual([]);
 	});
 
 	it("still fails a prisma that starts and prints nothing readable", async () => {
