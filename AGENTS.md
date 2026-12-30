@@ -443,6 +443,7 @@ owner to call and extend even where its concern also appears under
 | Subprocess spawn and owned-child process-group lifetime | `clients/safe-spawn.ts` (`safeSpawnAsync`, `releaseOwnChildPid`); `clients/pid-liveness.ts` (`realIsProcessGroupGone`) | A direct child-process spawn outside the safe-spawn seam, or a leader-only liveness or kill judgement for a child tree. |
 | Tool working directory and the project root of a runner, formatter, tool or language server | `clients/tool-cwd.ts` (`ROOT_RULES`, one rule row per subject, read by `resolveProjectRoot` and `resolveToolCwd`); `clients/lsp/server-roots.ts` (`serverRoot`, which builds each language server's root from its row) | A per-runner cwd choice (shape 40), a nearest-marker climb outside the owner, or a marker list outside the owner (the `project-root` kernel row's `root-climb` and `marker-list` primitives). |
 | One run shared by callers that ask for the same work at once | `clients/single-flight.ts` (`createSingleFlight`) | A private in-flight promise, or a map of them, that callers join. |
+| Did this caller stop waiting, or did the shared work fail? | `clients/single-flight.ts` (`isCallerRelease`, `unlessReleased`) | An `AbortError` name check, or a catch that records a caller's own cancel as a failed tool or server. |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
 | How is a probe that reads no project spawned? | `clients/tool-probe.ts` (`probeToolAsync`, `untrustedProbeOptions`) | A probe that reads no project spawned through raw `safeSpawnAsync`. A probe that reads the project keeps its `cwd` and is not this row. |
 
@@ -524,7 +525,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
-| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`); whether a root may run its own code: `clients/project-code-admission.ts` (`projectCodeAdmission`) | A trust read, latch, or install/spawn refusal of your own. |
+| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`); whether a root may run its own code: `clients/project-code-admission.ts` (`projectCodeAdmission`, and for one file's own project `fileProjectTrust`, or `runInFileProject` to run edit work with a refused project's spawns refused) | A trust read, latch, or install/spawn refusal of your own. |
 | May these bytes answer a command or path lookup under pi trust? | `clients/session-repository.ts` (`isUntrustedProjectPath`, `isRefusedCommandPath`, `trustedProjectRoot`) | A project-path test of your own, or a caller-threaded root. |
 | Generations | `clients/generation-guard.ts` (`createGenerationSource`, `createGenerationMap`, `GenerationHandle`) | A hand-rolled epoch or counter that rejects late work. |
 | Session role decision | `clients/session-lifecycle.ts` (`decideSessionStart`) | A per-host re-derivation of primary, replacement, or secondary. |
