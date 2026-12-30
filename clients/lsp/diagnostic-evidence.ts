@@ -67,6 +67,8 @@ interface EvidenceState {
 	pullResultIds: Map<string, string>;
 	pullGenerations?: Map<string, number>;
 	pullRequestSequences?: Map<string, number>;
+	/** #6162: when each source last answered for a path, by source key. */
+	pullAnswerSerials?: Map<string, number>;
 	lastPullRequestSequence?: number;
 	abandonedPullRequests?: Map<string, AbandonedPull[]>;
 	toldRevision?: number;
@@ -158,6 +160,7 @@ export interface DiagnosticEvidence {
 	readonly pullResultIds: ReadonlyMap<string, string>;
 	readonly pullGenerations: ReadonlyMap<string, number> | undefined;
 	readonly pullRequestSequences: ReadonlyMap<string, number> | undefined;
+	readonly pullAnswerSerials: ReadonlyMap<string, number> | undefined;
 	readonly lastPullRequestSequence: number | undefined;
 	readonly abandonedPullRequests:
 		| ReadonlyMap<string, readonly AbandonedPull[]>
@@ -216,6 +219,7 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		documentPullDiagnosticsBySource: new Map(),
 		pullGenerations: new Map(),
 		pullRequestSequences: new Map(),
+		pullAnswerSerials: new Map(),
 		workspacePullResultCache: new Map(),
 	};
 	const view: DiagnosticEvidence = {
@@ -266,6 +270,9 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get pullRequestSequences() {
 			return data.pullRequestSequences;
+		},
+		get pullAnswerSerials() {
+			return data.pullAnswerSerials;
 		},
 		get lastPullRequestSequence() {
 			return data.lastPullRequestSequence;
@@ -498,13 +505,18 @@ export function takeAnswerSerial(): number {
 }
 
 /** #6162: whether a report sent at `sentSerial` is too old for a path it did
- *  not ask about: the path was resynced or closed since, or has a newer answer. */
+ *  not ask about: the path was resynced or closed since, or the same source has
+ *  a newer answer for it. A push or another source never counts: their findings
+ *  are stored beside this source's, not over them. */
 export function movedSinceSerial(
 	state: LSPClientState,
 	normalizedPath: string,
+	identifier: string | undefined,
 	sentSerial: number,
 ): boolean {
-	const answered = dataOf(state).sendLedgers?.get(normalizedPath)?.answerSerial;
+	const answered = dataOf(state).pullAnswerSerials?.get(
+		pullSourceKey(normalizedPath, identifier),
+	);
 	return (
 		pullGenerationFor(state, normalizedPath) > sentSerial ||
 		(answered ?? 0) > sentSerial
@@ -579,6 +591,7 @@ export function retirePullSource(
 	for (const source of [
 		dataOf(state).pullResultIds,
 		dataOf(state).pullRequestSequences,
+		dataOf(state).pullAnswerSerials,
 	]) {
 		if (!source) continue;
 		for (const key of source.keys()) {
@@ -1891,6 +1904,12 @@ export function datePullAnswer(
 		answeredAt,
 	);
 	noteAnswerSerial(state, normalizedPath);
+	const evidence = dataOf(state);
+	evidence.pullAnswerSerials ??= new Map();
+	evidence.pullAnswerSerials.set(
+		pullSourceKey(normalizedPath, identifier),
+		takeAnswerSerial(),
+	);
 	const answer = pulledAnswer(state, normalizedPath, identifier);
 	noteAnsweredUnder(state, answer, revision);
 }

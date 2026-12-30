@@ -100,6 +100,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		retainedClose: "bump",
 	},
 	pullRequestSequences: K,
+	pullAnswerSerials: K,
 	lastPullRequestSequence: K,
 	abandonedPullRequests: K,
 	toldRevision: { ...K, refresh: "bump" },
@@ -187,6 +188,7 @@ function seed(options: { openQ: boolean }): Seeded {
 		evidence.pullResultIds.set(`${p}${SEP}${SOURCE}`, "r1");
 		evidence.pullGenerations?.set(p, 0);
 		evidence.pullRequestSequences?.set(p, 2);
+		evidence.pullAnswerSerials?.set(p, 2);
 		(evidence.abandonedPullRequests ??= new Map()).set(p, [
 			{ told: 0, request: Promise.resolve() },
 		]);

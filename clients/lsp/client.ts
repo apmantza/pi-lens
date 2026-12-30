@@ -5120,7 +5120,14 @@ function storePullReport(
 				const relatedNormalized = normalizeMapKey(relatedPath);
 				// #6162: a report about another document than the asked one never
 				// overwrites what that document got since the request was sent.
-				if (movedSinceSerial(state, relatedNormalized, asked.sentSerial))
+				if (
+					movedSinceSerial(
+						state,
+						relatedNormalized,
+						identifier,
+						asked.sentSerial,
+					)
+				)
 					continue;
 				// #6104: the primary report's own rule. An empty report whose request
 				// did not stay settled is no answer, so it replaces nothing: neither a

@@ -64,6 +64,7 @@ async function openedPull(timedOutPull?: "cancel", opening: Opening = {}) {
 	);
 	const reply = gatedPromise<unknown>();
 	const seen = { pulls: 0, cancels: 0 };
+	const other = path.join(env.tmpDir, "other.ts");
 	peer.onRequest("initialize", () => ({
 		capabilities: {
 			textDocumentSync: { openClose: true, change: 1 },
@@ -85,6 +86,21 @@ async function openedPull(timedOutPull?: "cancel", opening: Opening = {}) {
 				items: [{ ...FINDING, message: "own answer" }],
 			};
 		seen.pulls += 1;
+		if (
+			(params as { textDocument: { uri: string } }).textDocument.uri.endsWith(
+				"third.ts",
+			)
+		)
+			return {
+				kind: "full",
+				items: [],
+				relatedDocuments: {
+					[pathToFileURL(other).href]: {
+						kind: "full",
+						items: [{ ...FINDING, message: "from the later request" }],
+					},
+				},
+			};
 		const cancelled = gatedPromise<unknown>();
 		token.onCancellationRequested(() => {
 			seen.cancels += 1;
@@ -118,7 +134,6 @@ async function openedPull(timedOutPull?: "cancel", opening: Opening = {}) {
 	});
 	const file = path.join(env.tmpDir, "main.ts");
 	await client.notify.open(file, "v1\n", "typescript");
-	const other = path.join(env.tmpDir, "other.ts");
 	await client.notify.open(other, "w1\n", "typescript");
 	client.notify.flushWatched?.();
 	// The waits run on a fake clock, the wire on the real loop between its
@@ -173,6 +188,7 @@ async function openedPull(timedOutPull?: "cancel", opening: Opening = {}) {
 		peer,
 		file,
 		other,
+		third: path.join(env.tmpDir, "third.ts"),
 		seen,
 		answer,
 		drain,
@@ -325,6 +341,34 @@ describe("a pull left open past its limit (#6162)", () => {
 			name.startsWith("answered") ? ["own answer"] : [],
 		);
 		expect(pull.stored()).toHaveLength(1);
+	});
+
+	// A server that also publishes on its own (rust-analyzer's cargo check)
+	// answers from another store, which says nothing about this source.
+	it("stores a related report about a document that only got a publication", async () => {
+		const pull = await openedPull();
+		await pull.peer.sendNotification("textDocument/publishDiagnostics", {
+			uri: pathToFileURL(pull.other).href,
+			diagnostics: [{ ...FINDING, message: "published" }],
+		});
+		await pull.drain();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(messages(pull.related())).toEqual(["published"]);
+		await pull.answer([FINDING], [OLD]);
+		expect(messages(pull.related()).sort()).toEqual([
+			"old related finding",
+			"published",
+		]);
+	});
+
+	// Two reports from other documents: the later request speaks for the file.
+	it("keeps the related report of a later request", async () => {
+		const pull = await openedPull();
+		await pull.run(pull.client.notify.open(pull.third, "t1\n", "typescript"));
+		await pull.run(pull.client.requestDocumentPull?.(pull.third, 100));
+		expect(messages(pull.related())).toEqual(["from the later request"]);
+		await pull.answer([FINDING], [OLD]);
+		expect(messages(pull.related())).toEqual(["from the later request"]);
 	});
 
 	it("applies the same rule to a related report that arrives in time", async () => {
