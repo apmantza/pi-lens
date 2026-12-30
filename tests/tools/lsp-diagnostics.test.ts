@@ -4881,6 +4881,29 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
+	// Recurrence: a page past the last rule type printed only "confirmed clean"
+	// beside an auxiliary error it never counted.
+	it("#6680 a page past the last rule type still counts the auxiliary error", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-past-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [diag(1, "misspelled", "typos", "t1")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, auxiliary: "summary", ruleOffset: 5 },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("ruleOffset=5 exceeds 1 auxiliary rule types");
+			expect(text).toContain("1 remaining \u2014 1 error across 1 file");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("#6680 char budget cuts a long summary at a line boundary and names nextRuleOffset", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-csum-"));
 		const file = path.join(tmpDir, "a.ts");

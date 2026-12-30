@@ -854,7 +854,7 @@ interface AuxiliarySummaryBlock {
  * The whole summary block for one page: header lines, the row lines from
  * `ruleOffset` on (every remaining rule type named, subject only to the
  * caller's character budget), and the inspect hint. An out-of-range offset
- * yields the explicit note and no row lines.
+ * yields the counts, the explicit note and no row lines.
  */
 export function buildAuxiliarySummaryBlock(
 	rows: readonly AuxiliaryRow[],
@@ -871,23 +871,26 @@ export function buildAuxiliarySummaryBlock(
 			inspectLine,
 		};
 	}
+	const headerLines = auxiliarySummaryHeaderLines(
+		summary,
+		auxiliarySummaryCounts(rows, summary),
+		rows.length,
+	);
 	if (params.ruleOffset >= summary.length) {
 		return {
 			headerLines: [],
 			rowLines: [],
-			outOfRangeLine: ruleOffsetOutOfRangeLine(
-				params.ruleOffset,
-				summary.length,
-			),
+			// The counts stay above the note: a page past the end must not read
+			// as a report without auxiliary errors (refs #6680).
+			outOfRangeLine: [
+				...headerLines,
+				ruleOffsetOutOfRangeLine(params.ruleOffset, summary.length),
+			].join("\n"),
 			inspectLine,
 		};
 	}
 	return {
-		headerLines: auxiliarySummaryHeaderLines(
-			summary,
-			auxiliarySummaryCounts(rows, summary),
-			rows.length,
-		),
+		headerLines,
 		rowLines: summary
 			.slice(params.ruleOffset)
 			.map((entry, index) =>
