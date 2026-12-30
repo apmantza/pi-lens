@@ -804,38 +804,37 @@ async function requestOwedAnswers(
 	answers: Map<string, LateAnswerEntry>,
 ): Promise<void> {
 	const { service, filePath } = args;
-	const owed = new Map<string, PendingAuxCoverageEntry>();
-	const answered = new Set<string>();
-	for (const pair of args.pairs) {
-		if (pair.role !== "primary" || !owesAnswer(pair)) continue;
-		const { serverId } = pair;
-		if (hasNewerLatePublication(pair, answers.get(serverId)?.publishedAt))
-			answered.add(serverId);
-		else owed.set(serverId, pair);
-	}
-	// An answer that arrived by itself ends the silence the limit counts, unless
-	// another session's pair still waits for a newer one.
-	for (const serverId of answered) {
-		const hash = answers.get(serverId)?.requestableHash;
-		if (hash !== undefined && !owed.has(serverId))
-			setLateRequestsSent(lateRequestKey(filePath, serverId), hash, 0);
-	}
+	const owed = new Set(
+		args.pairs
+			.filter(
+				(pair) =>
+					pair.role === "primary" &&
+					owesAnswer(pair) &&
+					!hasNewerLatePublication(
+						pair,
+						answers.get(pair.serverId)?.publishedAt,
+					),
+			)
+			.map((pair) => pair.serverId),
+	);
 	await Promise.all(
-		[...owed].map(async ([serverId, pair]) => {
+		[...owed].map(async (serverId) => {
 			const entry = answers.get(serverId);
 			const hash = entry?.requestableHash;
 			const key = lateRequestKey(filePath, serverId);
+			const unanswered = (publishedAt = entry?.publishedAt) =>
+				hash === undefined ? 0 : lateRequestsSent(key, hash, publishedAt);
 			if (
 				hash === undefined ||
 				args.requested?.has(key) ||
 				(args.spokenOnly && entry?.hasSpoken === false) ||
-				lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS
+				unanswered() >= MAX_UNANSWERED_LATE_REQUESTS
 			)
 				return;
 			const bytes = readBytes(filePath);
 			if (!bytes || hashContentBytes(bytes) !== hash) return;
 			// Counted before the send, so a concurrent reader sees it.
-			setLateRequestsSent(key, hash, lateRequestsSent(key, hash) + 1);
+			setLateRequestsSent(key, hash, unanswered() + 1);
 			const sent = await service.confirmCachedAnswer(
 				filePath,
 				serverId,
@@ -843,7 +842,7 @@ async function requestOwedAnswers(
 				args.signal,
 			);
 			if (sent !== "requested") {
-				setLateRequestsSent(key, hash, lateRequestsSent(key, hash) - 1);
+				setLateRequestsSent(key, hash, unanswered() - 1);
 				return;
 			}
 			args.requested?.add(key);
@@ -854,9 +853,7 @@ async function requestOwedAnswers(
 				)
 			).get(serverId);
 			if (reread) answers.set(serverId, reread);
-			if (hasNewerLatePublication(pair, reread?.publishedAt))
-				setLateRequestsSent(key, hash, 0);
-			else if (lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS)
+			if (unanswered(reread?.publishedAt) >= MAX_UNANSWERED_LATE_REQUESTS)
 				recordDegradationOnce({
 					kind: "late-answer-unconfirmed",
 					subject: `${serverId}:${normalizeMapKey(filePath)}`,

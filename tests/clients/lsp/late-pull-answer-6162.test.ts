@@ -461,6 +461,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
 	}, 30_000);
 
+	// Settle reads one session's pairs, the commit gate every session's.
 	it("one session's old answer does not lift the limit for another's wait", async () => {
 		register(silentFrom(2));
 		await write(BROKEN);
@@ -473,10 +474,13 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 				undefined,
 				session,
 			);
-		mark(Date.now() - 60_000, "one");
+		const old = Date.now() - 60_000;
+		mark(old, "s6162");
 		mark(Date.now(), "two");
 		for (let i = 0; i < 4; i++) {
 			await absorbLatePrimaryBlockers(runtime, tmp);
+			mark(old, "s6162");
+			await settle();
 			await sleep(100);
 		}
 		expect(requests()).toBe(3);
