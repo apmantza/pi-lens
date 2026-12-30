@@ -18,6 +18,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
+import { notePathAppeared } from "../../../clients/path-birth.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { waitFor } from "../interleaving-kit.js";
 import {
@@ -67,7 +68,12 @@ interface Project {
 let syncs = 0;
 
 /** A project whose two servers are live; `watchers` is what `watcher` registers. */
-async function project(name: string, watchers: unknown[]): Promise<Project> {
+async function project(
+	name: string,
+	watchers: unknown[],
+	/** Run once `lang` is up, just before `watcher` launches. */
+	beforeWatcher?: (root: string) => Promise<void>,
+): Promise<Project> {
 	const root = path.join(workspace, name);
 	const at = (file: string) => path.join(root, file);
 	write(at("package.json"), "{}", true);
@@ -75,11 +81,13 @@ async function project(name: string, watchers: unknown[]): Promise<Project> {
 	write(at("watchers.json"), JSON.stringify(watchers), true);
 	write(at("a.dep"), "export const A = 1;\n", true);
 	write(at("main.imp"), "main\n", true);
-	for (const file of ["a.dep", "main.imp"])
+	for (const file of ["a.dep", "main.imp"]) {
+		if (file === "main.imp") await beforeWatcher?.(root);
 		await service.touchFile(at(file), fs.readFileSync(at(file), "utf8"), {
 			diagnostics: "document",
 			source: "setup-6706",
 		});
+	}
 	await waitFor(
 		() => true,
 		() => service.closedFileWatchers().some((w) => w.root.endsWith(`/${name}`)),
@@ -130,6 +138,8 @@ beforeAll(async () => {
 				lang: shim("lang", []),
 				watcher: shim("watcher", [
 					'process.env.FAKE_LSP_WATCH_WATCHERS = fs.readFileSync("watchers.json", "utf8");',
+					// Silent on text it has already answered, as gleam is.
+					'if (process.cwd().includes("quiet")) process.env.FAKE_LSP_PUBLISH_ON_CHANGE = "changes";',
 				]),
 			},
 			disabledServers: ["typescript", "deno", "opengrep", "ast-grep"],
@@ -464,4 +474,130 @@ describe("a watched file of another type (#6706)", () => {
 		},
 		30_000,
 	);
+});
+
+describe("a first look is not an event (#6706)", () => {
+	const CONF = [{ globPattern: "**/*.json", kind: 2 }];
+	/** A project holding `conf.json`, written just before `watcher` launches. */
+	const settled = (name: string) =>
+		project(name, CONF, async (root) => {
+			write(path.join(root, "conf.json"), "{}");
+			// Past the clock grain, inside the birth margin (#4320).
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		});
+	const check = (file: string, text: string) =>
+		service.touchFile(file, text, {
+			diagnostics: "document",
+			source: "cascade",
+		});
+	const walkOne = async (p: Project, filePath: string) => {
+		const { size, mtimeMs } = fs.statSync(filePath);
+		await service.syncClosedFiles(
+			normalizeMapKey(p.root),
+			[{ filePath, key: normalizeMapKey(filePath), size, mtimeMs }],
+			service
+				.closedFileWatchers()
+				.filter((w) => w.root === normalizeMapKey(p.root)),
+		);
+	};
+
+	// Recurrence: #6731 r1, gleam never confirmed a fixed file clean.
+	it("tells nothing of a file that was there, so a fixed file stays confirmed", async () => {
+		const p = await settled("quiet-settled");
+		write(p.at("main.imp"), "ERROR\n");
+		await check(p.at("main.imp"), "ERROR\n");
+		write(p.at("main.imp"), "fixed\n");
+		await check(p.at("main.imp"), "fixed\n");
+
+		await walkOne(p, p.at("conf.json"));
+		await p.sync();
+		const again = await check(p.at("main.imp"), "fixed\n");
+
+		expect(told("watcher", p.root, p.at("conf.json"))).toEqual([]);
+		expect(again?.inconclusive).toBeFalsy();
+		expect(again?.diags).toEqual([]);
+	}, 30_000);
+
+	it("tells the watcher of the same file edited after the launch", async () => {
+		const p = await settled("edited");
+		write(p.at("conf.json"), '{"a":1}');
+
+		await walkOne(p, p.at("conf.json"));
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("conf.json"))).toEqual(["2"]);
+	}, 30_000);
+
+	it("tells the watcher of a file copied in with an old mtime", async () => {
+		const p = await settled("copied");
+		write(p.at("late.json"), "{}", true);
+
+		await walkOne(p, p.at("late.json"));
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("late.json"))).toEqual(["2"]);
+	}, 30_000);
+
+	it("says nothing of an announced file that was there", async () => {
+		const p = await settled("announced");
+
+		// Born inside the margin `watchedTypeForExisting` allows, before the
+		// server's start: production's `appeared` record pins it there.
+		const launchedAt = service
+			.closedFileWatchers()
+			.find((w) => w.root.endsWith("/announced"))?.launchedAt;
+		notePathAppeared(p.at("conf.json"), (launchedAt ?? 0) - 25);
+
+		service.announceCreatedFiles([p.at("conf.json")]);
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("conf.json"))).toEqual([]);
+	}, 30_000);
+
+	// Recurrence: #6731 r1 (C1, C2), a birth told as Changed left after the pull
+	// and retired no answer.
+	it("sends a birth told as Changed before the importer is asked again", async () => {
+		const p = await project("born-changed", CONF);
+		await check(p.at("main.imp"), "main\n");
+		const mark = traceOf("watcher", p.root).length;
+		write(p.at("new.json"), "{}");
+
+		service.announceCreatedFiles([p.at("new.json")]);
+		await check(p.at("main.imp"), "main\n");
+		await p.sync();
+
+		const lines = traceOf("watcher", p.root).slice(mark);
+		const notice = lines.indexOf(
+			`watched ${pathToFileURL(p.at("new.json")).href} 2`,
+		);
+		const reask = lines.findIndex((line) =>
+			/^recv textDocument\/didChange .*main\.imp$/.test(line),
+		);
+		expect(notice).toBeGreaterThanOrEqual(0);
+		expect(reask).toBeGreaterThan(notice);
+	}, 30_000);
+
+	it("sends a birth told as Changed before a request that carries no text", async () => {
+		const p = await project("born-request", CONF);
+		const mark = traceOf("watcher", p.root).length;
+		write(p.at("new.json"), "{}");
+		const client = service
+			.closedFileWatchers()
+			.find((w) => w.root.endsWith("/born-request"))?.client;
+
+		service.announceCreatedFiles([p.at("new.json")]);
+		await new Promise((resolve) => setImmediate(resolve));
+		await client?.documentSymbol(p.at("main.imp"));
+		await p.sync();
+
+		const lines = traceOf("watcher", p.root).slice(mark);
+		const notice = lines.indexOf(
+			`watched ${pathToFileURL(p.at("new.json")).href} 2`,
+		);
+		const request = lines.findIndex((line) =>
+			line.startsWith("recv textDocument/documentSymbol"),
+		);
+		expect(notice).toBeGreaterThanOrEqual(0);
+		expect(request).toBeGreaterThan(notice);
+	}, 30_000);
 });

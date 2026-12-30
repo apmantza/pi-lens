@@ -7226,6 +7226,15 @@ async function handleAnnounceCreated(
 		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
 			continue;
 		}
+		const birthMs = pathBirthtimeMs(info, normalizedPath);
+		const asChanged = bornAs !== FILE_CREATED;
+		// #6706: a watched-only file the server's scan could read was not born to
+		// it (the margin of `watchedTypeForExisting` errs toward Created).
+		if (
+			asChanged &&
+			serverCouldAlreadySee(FILE_CREATED, birthMs, state.startedAtMs)
+		)
+			continue;
 		const uri = documentUri(state, filePath, normalizedPath);
 		enqueueWatchedChange(
 			state,
@@ -7233,10 +7242,16 @@ async function handleAnnounceCreated(
 			uri,
 			bornAs,
 			true,
-			pathBirthtimeMs(info, normalizedPath),
+			birthMs,
+			false,
+			false,
+			// A birth told as Changed leaves before the next document or pull.
+			asChanged,
 		);
 		// #6706: told as Changed, it is still announced: not born to it again.
-		if (bornAs !== FILE_CREATED) {
+		if (asChanged) {
+			// It retires the answers a Created would (the queue records only those).
+			noteWorkspaceFileCreated(state.serverId, state.root, [normalizedPath]);
 			const id = (state.nextCreationId ?? 0) + 1;
 			state.nextCreationId = id;
 			state.createdAnnounced?.set(normalizedPath, id);
@@ -7261,6 +7276,7 @@ async function handleAnnounceCreated(
 			files: didCreateUris.map((uri) => ({ uri })),
 		});
 	}
+	state.watchQueue.flushIfOwed();
 	state.watchQueue.flushIfCreated();
 }
 

@@ -8,6 +8,7 @@
  * - Resource cleanup
  */
 
+import { pathBirthtimeMs } from "../path-birth.js";
 import { CASCADE_DIAGNOSTICS_TTL_MS } from "../cascade-types.js";
 import * as nodeFs from "node:fs";
 import fs from "node:fs/promises";
@@ -27,6 +28,7 @@ import {
 	FILE_DELETED,
 	registeredOutsideRoots,
 	type OutsideWatchRoot,
+	serverCouldAlreadySee,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 export type { OutsideWatchRoot };
@@ -1006,6 +1008,25 @@ export interface ClosedFileWatcher {
 	outsideRoots?: readonly OutsideWatchRoot[];
 	/** Older doubles/tests spell the same list `registrationRoots`. */
 	registrationRoots?: readonly string[];
+}
+
+/**
+ * #6706: the newest time the disk gives for `filePath`: a write (mtime), any
+ * change of the entry (ctime: a copy or move keeps an old mtime) or its path's
+ * birth. `undefined` when it cannot be statted.
+ */
+function latestChangeMs(filePath: string): number | undefined {
+	try {
+		const stat = nodeFs.statSync(filePath);
+		return Math.max(
+			stat.mtimeMs,
+			stat.ctimeMs,
+			pathBirthtimeMs(stat, filePath) ?? 0,
+		);
+	} catch {
+		// none: a time that cannot be read is not proof the server saw the file.
+		return undefined;
+	}
 }
 
 /** A path spelled the way `client` registered the outside folder it is under. */
@@ -4088,7 +4109,18 @@ export class LSPService {
 			file: ClosedFile;
 			type: number;
 			born: boolean;
+			/** For a born file: its mtime is new to some watcher (served rule). */
+			mtimeNew: boolean;
 		}> = [];
+		// #6706: a server that only watches a file has nothing to re-read unless
+		// the file changed since that server launched. A first look is not an
+		// event; within the clock grain, or unreadable, it is told.
+		const changedSinceLaunch = (watcher: ClosedFileWatcher, filePath: string) =>
+			!serverCouldAlreadySee(
+				FILE_CREATED,
+				latestChangeMs(filePath),
+				watcher.launchedAt,
+			);
 		const returned: string[] = [];
 		await mapWithConcurrency(
 			toRead,
@@ -4120,12 +4152,19 @@ export class LSPService {
 					returned.push(file.filePath);
 					return;
 				}
+				const mtimeNew =
+					seen === undefined &&
+					readClosed(file).some(
+						(watcher) =>
+							watchedTypeForOpen(file.mtimeMs, watcher.launchedAt) ===
+							FILE_CREATED,
+					);
 				const moved =
 					seen === undefined
-						? readClosed(file).some(
-								(watcher) =>
-									watchedTypeForOpen(file.mtimeMs, watcher.launchedAt) ===
-									FILE_CREATED,
+						? readClosed(file).some((watcher) =>
+								watcher.serves(file.filePath)
+									? mtimeNew
+									: changedSinceLaunch(watcher, file.filePath),
 							)
 						: !sameStat(seen, file) &&
 							(seen.sha256 === undefined || seen.sha256 !== stamp.sha256);
@@ -4134,6 +4173,7 @@ export class LSPService {
 						file,
 						type: FILE_CHANGED,
 						born: seen === undefined,
+						mtimeNew,
 					});
 			},
 		);
@@ -4148,6 +4188,7 @@ export class LSPService {
 				file,
 				type: FILE_DELETED,
 				born: false,
+				mtimeNew: false,
 			});
 		}
 		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
@@ -4159,6 +4200,14 @@ export class LSPService {
 				const { filePath } = change.file;
 				// A born file is told as Created (`announceCreated` below).
 				if (!watcher.wants(filePath, change.born ? undefined : change.type))
+					continue;
+				// Decided per watcher: two servers may launch at different times.
+				if (
+					change.born &&
+					!(watcher.serves(filePath)
+						? change.mtimeNew
+						: changedSinceLaunch(watcher, filePath))
+				)
 					continue;
 				const list = told.get(watcher) ?? [];
 				list.push(change);
