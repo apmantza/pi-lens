@@ -65,7 +65,7 @@ export interface BlockerTurnDeps {
 }
 
 export interface RecordedBlockers {
-	/** The remaining the replay was made from. */
+	/** The records still held after the sweeps; the replay is made from them. */
 	remaining: InlineBlockerRecord[];
 	/** In the order of the records. */
 	replay: ReplayPart[];
@@ -356,7 +356,7 @@ export async function sweepRecordedBlockers(args: {
 		hashBudgetExhausted: freshness.hashBudgetExhausted,
 	});
 
-	// CR J3: absorb AFTER the sweep (it would demote), BEFORE the remaining.
+	// CR J3: absorb AFTER the sweep (it would demote), BEFORE the held records are read.
 	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
 		runtime,
 		cwd,
