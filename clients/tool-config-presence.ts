@@ -1082,3 +1082,47 @@ export function hasToolConfig(
 ): boolean {
 	return findToolConfig(tool, startDir, options) !== undefined;
 }
+
+/** The nearest file called `name` on the climb {@link toolConfigDirs} owns. */
+export function findNearestConfigFile(
+	startDir: string,
+	name: string,
+): string | undefined {
+	for (const dir of toolConfigDirs(startDir)) {
+		const candidate = path.join(dir, name);
+		if (fs.existsSync(candidate)) return candidate;
+	}
+	return undefined;
+}
+
+/** Whether the config at `file`, or a local file it `extends`, ignores files. */
+function configIgnoresFiles(file: string, seen = new Set<string>()): boolean {
+	if (seen.has(file)) return false;
+	seen.add(file);
+	let config: unknown;
+	try {
+		config = loadYaml(fs.readFileSync(file, "utf8"));
+	} catch {
+		// none: a config yamllint cannot parse fails its own run, which is its answer.
+		return false;
+	}
+	if (typeof config !== "object" || config === null) return false;
+	if ("ignore" in config || "ignore-from-file" in config) return true;
+	const base = "extends" in config ? config.extends : undefined;
+	return (
+		typeof base === "string" &&
+		configIgnoresFiles(path.resolve(path.dirname(file), base), seen)
+	);
+}
+
+/** Whether the yamllint config file `startDir` is under has an ignore key
+ *  (#6735 item 11: a yamllint with no `--list-files` cannot say what it read). */
+export function yamllintConfigIgnoresFiles(startDir: string): boolean {
+	for (const dir of toolConfigDirs(startDir)) {
+		const file = (TOOL_CONFIG_SPECS.yamllint.files ?? [])
+			.map((name) => path.join(dir, name))
+			.find((candidate) => fs.existsSync(candidate));
+		if (file) return configIgnoresFiles(file);
+	}
+	return false;
+}

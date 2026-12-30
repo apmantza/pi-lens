@@ -297,7 +297,8 @@ describe("taplo runner", () => {
 		["plain.toml", "total=1 excluded=1", "skipped"],
 		// No count line (`RUST_LOG=error`): nothing proves a read.
 		["{a,b}.toml", "", "skipped"],
-		["plain.toml", "", "succeeded"],
+		// #6735: an ordinary name too.
+		["plain.toml", "", "skipped"],
 	])("judges %s with %s as %s (#6558)", async (name, counts, status) => {
 		const env = setupTestEnvironment("pi-lens-taplo-");
 		try {

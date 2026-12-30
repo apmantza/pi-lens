@@ -1,7 +1,8 @@
+import { findNearestConfigFile } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { findNearestContaining, pathsEqual } from "../../path-utils.js";
+import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import {
@@ -228,16 +229,16 @@ const dartAnalyzeRunner: RunnerDefinition = {
 		// run: findings prove the file was analysed. A missing include or an
 		// unknown lint leaves the rest in force, so only a parse error counts.
 		let rejectedConfig: { file: string; detail: string } | undefined;
-		const optionsDir = findNearestContaining(path.dirname(absPath), [
+		const options = findNearestConfigFile(
+			path.dirname(absPath),
 			DART_OPTIONS_FILE,
-		]);
+		);
 		if (
 			dartAvailable &&
-			optionsDir &&
+			options &&
 			parsed.diagnostics.length === 0 &&
 			classifyRunOutcome({ result }).status === 0
 		) {
-			const options = path.join(optionsDir, DART_OPTIONS_FILE);
 			const question = await readOnlyCheckInvocation({
 				tool: "dart-analyze",
 				command: cmd,

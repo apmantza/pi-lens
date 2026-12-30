@@ -9,6 +9,7 @@
  * Inspired by OpenCode's formatter.ts pattern
  */
 
+import { classifyRunOutcome } from "./dispatch/runners/utils/spawn-outcome.js";
 import { logExtension } from "./extension-log.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs/promises";
@@ -25,7 +26,7 @@ import {
 } from "./path-utils.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 import { findToolConfig, hasToolConfig } from "./tool-config-presence.js";
-import { taploFileArg, taploReadNoFile } from "./taplo-file-arg.js";
+import { TAPLO_ENV, taploFileArg, taploReadNoFile } from "./taplo-file-arg.js";
 import { resolveCargoPackageEdition } from "./cargo-manifest.js";
 import { resolveKtfmtGradleStyle } from "./gradle-ktfmt-style.js";
 import { resolvePhpCsFixerConfig } from "./php-cs-fixer-config.js";
@@ -189,8 +190,11 @@ export interface FormatterInfo {
 		filePath: string,
 		cwd: string,
 	): Promise<ResolvedFormatterCommand>;
-	/** True when an exit-0 run's stderr says it read no file (#6558). */
-	readNoFile?(filePath: string, stderr: string): boolean;
+	/**
+	 * True when an exit-0 run's stderr says it read no file (#6558); `undefined`
+	 * when it does not say, which asks the formatter once more (#6735).
+	 */
+	readNoFile?(stderr: string): boolean | undefined;
 	/** Environment variables the command reads its inputs from. */
 	spawnEnv?(filePath: string, cwd: string): NodeJS.ProcessEnv;
 	/**
@@ -1680,6 +1684,7 @@ export const taploFormatter: FormatterInfo = {
 			: cmd;
 	},
 	readNoFile: taploReadNoFile,
+	spawnEnv: () => TAPLO_ENV,
 	detect: managedToolDetect(
 		"taplo",
 		undefined,
@@ -2662,21 +2667,29 @@ export async function formatFile(
 			// Run formatter without blocking the event loop. An unresolved npx/bunx
 			// fallback is the ONLY case that gets the neutral pi-lens-owned cwd
 			// (#4268 acceptance 3); a resolved binary keeps the project cwd.
-			const spawned = await safeSpawnAsync(cmd[0], cmd.slice(1), {
-				timeout: 15000,
-				cwd: formatterCwd,
-				cooldown: {
-					tool: formatter.name,
-					subject: formatterCooldownSubject,
-					phase: "format",
-				},
-				...(cmd[0] === "npx" || cmd[0] === "bunx"
-					? getIsolatedNpxSpawnOptions()
-					: {}),
-				...(formatter.spawnEnv
-					? { env: formatter.spawnEnv(absolutePath, cwd) }
-					: {}),
-			});
+			const spawn = () =>
+				safeSpawnAsync(cmd[0], cmd.slice(1), {
+					timeout: 15000,
+					cwd: formatterCwd,
+					cooldown: {
+						tool: formatter.name,
+						subject: formatterCooldownSubject,
+						phase: "format",
+					},
+					...(cmd[0] === "npx" || cmd[0] === "bunx"
+						? getIsolatedNpxSpawnOptions()
+						: {}),
+					...(formatter.spawnEnv
+						? { env: formatter.spawnEnv(absolutePath, cwd) }
+						: {}),
+				});
+			let spawned = await spawn();
+			if (
+				formatter.readNoFile &&
+				classifyRunOutcome({ result: spawned }).status === 0 &&
+				formatter.readNoFile(spawned.stderr) === undefined
+			)
+				spawned = await spawn();
 			return { before, spawned };
 		})();
 		holdFlight(formatterFlightKey, turn);
@@ -2755,18 +2768,24 @@ export async function formatFile(
 			};
 		}
 		if (readBackError !== undefined) throw readBackError;
-		if (!changed && formatter.readNoFile?.(absolutePath, result.stderr)) {
+		const readNoFile = formatter.readNoFile
+			? formatter.readNoFile(result.stderr)
+			: false;
+		if (!changed && readNoFile !== false) {
+			const why = readNoFile
+				? "read no file"
+				: "did not say whether it read the file";
 			// The pipeline drops a skipped result's `error`: the ledger says why.
 			recordDegradationOnce({
 				kind: "formatter-skip",
 				subject: `formatter:${formatter.name}`,
-				reason: "read no file",
+				reason: why,
 			});
 			return {
 				success: true,
 				changed: false,
 				outcome: "skipped",
-				error: `${formatter.name}: read no file`,
+				error: `${formatter.name}: ${why}`,
 			};
 		}
 

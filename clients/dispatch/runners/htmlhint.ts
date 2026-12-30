@@ -1,7 +1,8 @@
+import { findNearestConfigFile } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { findNearestContaining, pathsEqual } from "../../path-utils.js";
+import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -120,9 +121,10 @@ const htmlhintRunner: RunnerDefinition = {
 		const target = viaStdin ? "stdin" : absPath;
 		// #6735: htmlhint reads `.htmlhintrc` only when no `--rules` is passed, so
 		// a project that has one is linted by its own rules.
-		const ownConfig = findNearestContaining(path.dirname(absPath), [
+		const ownConfig = findNearestConfigFile(
+			path.dirname(absPath),
 			".htmlhintrc",
-		]);
+		);
 		const result = await safeSpawnAsync(
 			cmd,
 			[...(ownConfig ? [] : ["--rules", rulesArg]), "--format", "unix", target],

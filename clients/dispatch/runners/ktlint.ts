@@ -1,8 +1,9 @@
+import { toolConfigDirs } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { findNearestContaining, pathsEqual } from "../../path-utils.js";
+import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
 import {
@@ -174,19 +175,15 @@ function refusedEditorconfig(
 
 /** Whether any `.editorconfig` above `file` mentions ktlint at all. */
 function editorconfigNamesKtlint(file: string): boolean {
-	let dir = path.dirname(file);
-	for (;;) {
-		const found = findNearestContaining(dir, [".editorconfig"]);
-		if (!found) return false;
+	for (const dir of toolConfigDirs(path.dirname(file))) {
+		const config = path.join(dir, ".editorconfig");
 		if (
-			fs
-				.readFileSync(path.join(found, ".editorconfig"), "utf8")
-				.includes("ktlint")
+			fs.existsSync(config) &&
+			fs.readFileSync(config, "utf8").includes("ktlint")
 		)
 			return true;
-		if (path.dirname(found) === found) return false;
-		dir = path.dirname(found);
 	}
+	return false;
 }
 
 const ktlintRunner: RunnerDefinition = {

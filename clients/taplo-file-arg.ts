@@ -10,17 +10,16 @@ export function taploFileArg(filePath: string): string {
 	return filePath.replace(/[*?[\]{}()|]/g, "[$&]");
 }
 
-/** Off Windows, 0.7.0 turns a backslash into a separator under any escape. */
-const GLOB_PATH =
-	process.platform === "win32" ? /[*?[\]{}()|]/ : /[*?[\]{}()|\\]/;
+/** Keeps the count line on: a user's `RUST_LOG` can turn it off. */
+export const TAPLO_ENV = { RUST_LOG: "info" };
 
 /**
- * Whether taplo's count line says it read no file. The config's `include` and
- * `exclude` can drop any file, and the argument escape cannot reach them. When
- * no count line is there (`RUST_LOG=error` prints none), only a path with glob
- * characters is in doubt; an ordinary name keeps its verdict.
+ * Whether taplo's count line says it read no file; `undefined` when the run
+ * printed none. The config's `include` and `exclude` can drop any file, and the
+ * argument escape cannot reach them. taplo 0.10.0 can exit before writing that
+ * last line (#6735), so its absence proves nothing: ask once more.
  */
-export function taploReadNoFile(filePath: string, output: string): boolean {
+export function taploReadNoFile(output: string): boolean | undefined {
 	const found = /found files total=(\d+) excluded=(\d+)/.exec(output);
-	return found === null ? GLOB_PATH.test(filePath) : found[1] === found[2];
+	return found === null ? undefined : found[1] === found[2];
 }

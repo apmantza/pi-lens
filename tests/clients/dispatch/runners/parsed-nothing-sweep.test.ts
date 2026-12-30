@@ -70,6 +70,9 @@ const EXEMPT: Record<string, string> = {
 	"ktlint.ts":
 		"skipUnlessToolRan judges only the second `--log-level=debug` spawn, " +
 		"which is read for one literal; the lint run goes through parseToolRun (#6735)",
+	"taplo.ts":
+		"classifyRunOutcome gates only asking once more for a lost count line and " +
+		"the unconfirmed skip; the run goes through parseToolRun (#6735)",
 	"go-vet.ts":
 		"go vet exits nonzero for a SIBLING file's problem, then this runner " +
 		"filters the output down to the edited file. Zero parsed diagnostics " +

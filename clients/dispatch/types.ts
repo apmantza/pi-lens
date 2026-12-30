@@ -674,6 +674,7 @@ export const RUNNER_SKIP_REASONS = [
 	"build-failed",
 	"config-rejected",
 	"not-tried",
+	"read-unconfirmed",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -760,6 +761,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"build-failed": "the build failed before this file was checked",
 	"config-rejected": "its config was rejected",
 	"not-tried": "there was no time left to check it",
+	"read-unconfirmed": "the tool did not say whether it read it",
 };
 
 /**

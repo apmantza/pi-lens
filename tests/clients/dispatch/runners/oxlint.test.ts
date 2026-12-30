@@ -181,6 +181,7 @@ describe("oxlint runner", () => {
 			// #6735: the tool refused its config; no time was left to check.
 			"config-rejected",
 			"not-tried",
+			"read-unconfirmed",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",

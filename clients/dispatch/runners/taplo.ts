@@ -1,4 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import {
@@ -8,7 +9,11 @@ import {
 } from "../../package-manager.js";
 import { stripAnsi } from "../../sanitize.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { taploFileArg, taploReadNoFile } from "../../taplo-file-arg.js";
+import {
+	TAPLO_ENV,
+	taploFileArg,
+	taploReadNoFile,
+} from "../../taplo-file-arg.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -229,11 +234,20 @@ const taploRunner: RunnerDefinition = {
 		// #1937: `--output=json` is not a taplo flag. taplo rejected it with a
 		// usage error, so this runner never linted anything. `--colors never`
 		// keeps ANSI escapes out of the bytes the parser reads.
-		const result = await safeSpawnAsync(
-			cmd,
-			["check", "--colors", "never", taploFileArg(absPath)],
-			{ cwd, timeout: 15000 },
-		);
+		const check = () =>
+			safeSpawnAsync(
+				cmd,
+				["check", "--colors", "never", taploFileArg(absPath)],
+				{ cwd, timeout: 15000, env: TAPLO_ENV },
+			);
+		let result = await check();
+		// #6735: taplo can exit before its last line, the one that says whether it
+		// read the file. A clean exit without it is asked once more.
+		if (
+			classifyRunOutcome({ result }).status === 0 &&
+			taploReadNoFile(result.stderr) === undefined
+		)
+			result = await check();
 
 		// taplo reports on stderr and leaves stdout empty, so the
 		// "nothing to parse" test must read the same string the parser gets —
@@ -254,6 +268,21 @@ const taploRunner: RunnerDefinition = {
 		);
 		if (run.skipped) return run.skipped;
 
+		const readNoFile = taploReadNoFile(raw);
+		const rejectedConfig = refusedTaploConfig(result.stderr ?? "");
+		if (
+			readNoFile === undefined &&
+			!rejectedConfig &&
+			run.diagnostics.length === 0 &&
+			classifyRunOutcome({ result }).status === 0
+		)
+			return {
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+				skipReason: "read-unconfirmed",
+			};
+
 		return finishParsedRun({
 			tool: "taplo",
 			// #5258 known-good form: its clean run prints tracing `INFO` lines on stderr (fixture taplo/real).
@@ -263,8 +292,8 @@ const taploRunner: RunnerDefinition = {
 			diagnostics: run.diagnostics,
 			report: run.report,
 			// #6558: a clean verdict from a run that read nothing is not a clean file.
-			analysed: !taploReadNoFile(absPath, raw),
-			rejectedConfig: refusedTaploConfig(result.stderr ?? ""),
+			analysed: !readNoFile,
+			rejectedConfig,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

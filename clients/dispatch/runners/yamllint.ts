@@ -1,13 +1,10 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { hasToolConfig } from "../../tool-config-presence.js";
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { load as loadYaml } from "../../deps/js-yaml.js";
 import {
-	findNearestContaining,
-	pathsEqual,
-	relativeInside,
-} from "../../path-utils.js";
+	hasToolConfig,
+	yamllintConfigIgnoresFiles,
+} from "../../tool-config-presence.js";
+import * as path from "node:path";
+import { pathsEqual, relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
@@ -64,34 +61,6 @@ function parseYamllintParsable(
 
 /** Session fact: this yamllint has no `--list-files`. */
 const noListingFact = (cmd: string) => `session.yamllint.no-list-files:${cmd}`;
-
-const YAMLLINT_CONFIGS = [".yamllint", ".yamllint.yaml", ".yamllint.yml"];
-
-/** Whether the config at `file`, or a local file it `extends`, ignores files. */
-function configIgnoresFiles(file: string, seen = new Set<string>()): boolean {
-	if (seen.has(file)) return false;
-	seen.add(file);
-	let config: unknown;
-	try {
-		config = loadYaml(fs.readFileSync(file, "utf8"));
-	} catch {
-		return false;
-	}
-	if (typeof config !== "object" || config === null) return false;
-	if ("ignore" in config || "ignore-from-file" in config) return true;
-	const base = "extends" in config ? config.extends : undefined;
-	return (
-		typeof base === "string" &&
-		configIgnoresFiles(path.resolve(path.dirname(file), base), seen)
-	);
-}
-
-function projectConfigIgnoresFiles(absPath: string): boolean {
-	const dir = findNearestContaining(path.dirname(absPath), YAMLLINT_CONFIGS);
-	if (!dir) return false;
-	const name = YAMLLINT_CONFIGS.find((n) => fs.existsSync(path.join(dir, n)));
-	return name !== undefined && configIgnoresFiles(path.join(dir, name));
-}
 
 const yamllintRunner: RunnerDefinition = {
 	id: "yamllint",
@@ -207,7 +176,7 @@ const yamllintRunner: RunnerDefinition = {
 		if (
 			diagnostics.length === 0 &&
 			ctx.facts.hasSessionFact(noListingFact(cmd)) &&
-			projectConfigIgnoresFiles(path.resolve(cwd, ctx.filePath))
+			yamllintConfigIgnoresFiles(path.dirname(path.resolve(cwd, ctx.filePath)))
 		)
 			analysed = false;
 		return finishParsedRun({

@@ -831,7 +831,7 @@ function rejectedConfigFacts(
 		try {
 			content = fs.readFileSync(path.resolve(cwd, file), "utf8");
 		} catch {
-			// The tool named a file we cannot read: its own words identify it.
+			// none: the tool named a file we cannot read; its own words identify it.
 		}
 	}
 	const key = createHash("sha1").update(content).digest("hex");
