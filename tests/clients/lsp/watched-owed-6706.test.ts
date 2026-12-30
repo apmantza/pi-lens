@@ -601,3 +601,94 @@ describe("a first look is not an event (#6706)", () => {
 		expect(request).toBeGreaterThan(notice);
 	}, 30_000);
 });
+
+// Doubles stand in for the server process only: the client record a routing
+// decision reads (`serverId`, what it watches) and what it is sent.
+describe("who is told, by client (#6706)", () => {
+	const double = (serverId: string, root: string) => ({
+		serverId,
+		root,
+		isAlive: () => true,
+		watchedFileOwes: () => true,
+		notify: {
+			watchedFileChange: vi.fn(),
+			flushWatched: vi.fn(),
+			announceCreated: vi.fn(),
+		},
+	});
+	const clients = () =>
+		(service as unknown as { state: { clients: Map<string, unknown> } }).state
+			.clients;
+
+	it("leaves an auxiliary scanner that watches the file alone", async () => {
+		const root = path.join(workspace, "aux");
+		write(path.join(root, "a.other"), "x", true);
+		const scanner = double("opengrep", root);
+		const primary = double("watcher", root);
+		clients().set("opengrep:" + root, scanner);
+		clients().set("watcher:" + root, primary);
+		try {
+			await service.notifyExternalFileChange(path.join(root, "a.other"), 2);
+		} finally {
+			clients().delete("opengrep:" + root);
+			clients().delete("watcher:" + root);
+		}
+
+		expect(primary.notify.watchedFileChange).toHaveBeenCalledTimes(1);
+		expect(scanner.notify.watchedFileChange).not.toHaveBeenCalled();
+	});
+
+	it("tells the server that handles the file once, though it watches it too", async () => {
+		const p = await project("serving", DEP);
+		const handler = double("lang", p.root);
+		clients().set("lang:" + p.root + "-double", handler);
+		try {
+			await service.notifyExternalFileChange(p.at("a.dep"), 2);
+		} finally {
+			clients().delete("lang:" + p.root + "-double");
+		}
+
+		expect(handler.notify.watchedFileChange.mock.calls).toEqual([
+			[p.at("a.dep"), 2],
+		]);
+	}, 30_000);
+
+	it("decides a first look per watcher, and tells on a time it cannot read", async () => {
+		const root = normalizeMapKey(path.join(workspace, "per-watcher"));
+		const file = (name: string, onDisk = true) => {
+			const filePath = path.join(root, name);
+			// An old mtime: nothing but ctime and birth say when it arrived.
+			if (onDisk) write(filePath, "x", true);
+			return {
+				filePath,
+				key: normalizeMapKey(filePath),
+				size: 1,
+				mtimeMs: 1,
+			};
+		};
+		const watcher = (launchedAt: number, serves = false) => {
+			const client = double(serves ? "lang" : "watcher", root);
+			return {
+				client: client as never,
+				root,
+				launchedAt,
+				serves: () => serves,
+				wants: () => true,
+				sent: client.notify.watchedFileChange,
+			};
+		};
+		const there = file("there.conf");
+		const early = watcher(1_000);
+		const late = watcher(Date.now() + 60_000);
+		const handles = watcher(Date.now(), true);
+
+		await service.syncClosedFiles(root, [there], [early, late, handles]);
+		const unread = watcher(Date.now() + 60_000);
+		await service.syncClosedFiles(root, [file("unread.conf", false)], [unread]);
+
+		expect(early.sent).toHaveBeenCalledTimes(1);
+		expect(late.sent).not.toHaveBeenCalled();
+		expect(handles.sent).not.toHaveBeenCalled();
+		expect(unread.sent).toHaveBeenCalledTimes(1);
+	});
+});
