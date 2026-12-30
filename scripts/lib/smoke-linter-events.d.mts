@@ -1,4 +1,10 @@
-export type Event = "planted" | "fixed" | "ignored" | "broken" | "autofix";
+export type Event =
+	| "planted"
+	| "fixed"
+	| "ignored"
+	| "broken"
+	| "autofix"
+	| "absent";
 export type EventSpec =
 	| { none: string }
 	| { files: Record<string, string>; didNotRun?: string; sameRule?: true };
@@ -8,6 +14,7 @@ export interface LinterSpec {
 	alsoPlanted?: Record<string, { file: string; files: Record<string, string> }>;
 	fixed: EventSpec;
 	ignored: EventSpec;
+	absent: { hide: string[] } | { none: string };
 	broken: EventSpec;
 	autofix: EventSpec | { row: string };
 }
