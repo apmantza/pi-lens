@@ -95,12 +95,13 @@ async function openedPull() {
 		env.cleanup();
 	};
 	await client.requestDocumentPull?.(file, 100);
-	expect(seen).toEqual({ pulls: 1, cancels: 0 });
 	/** Let the wire and the store take what was sent. */
 	const drain = async () => {
 		await peer.sendRequest("workspace/configuration", { items: [] });
 		await new Promise((r) => setTimeout(r, 50));
 	};
+	await drain();
+	expect(seen).toEqual({ pulls: 1, cancels: 0 });
 	const answer = async (items: unknown[]) => {
 		reply.resolve({ kind: "full", items });
 		await drain();
@@ -140,6 +141,26 @@ describe("a pull left open past its limit (#6162)", () => {
 		await pull.answer([FINDING]);
 		expect(pull.stored() ?? []).toEqual([]);
 	});
+
+	it("is waited on by a repeat ask, which sends nothing", async () => {
+		const pull = await openedPull();
+		const repeat = pull.client.requestDocumentPull?.(pull.file, 5_000);
+		await pull.drain();
+		await pull.answer([FINDING]);
+		expect(await repeat).toBe(true);
+		expect(pull.seen).toEqual({ pulls: 1, cancels: 0 });
+	});
+
+	// A resync of the same bytes clears the stored answer, so the open reply
+	// will be refused: a repeat ask must not wait its limit out on it.
+	it("is not waited on after a resync of the same text", async () => {
+		const pull = await openedPull();
+		await pull.client.notify.change(pull.file, "v1\n");
+		await pull.drain();
+		const repeat = pull.client.requestDocumentPull?.(pull.file, 30_000);
+		const waited = new Promise((r) => setTimeout(r, 4_000, "still waiting"));
+		expect(await Promise.race([repeat, waited])).toBe(false);
+	}, 30_000);
 
 	it("is cancelled when the file closes", async () => {
 		const pull = await openedPull();
