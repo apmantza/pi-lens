@@ -19,6 +19,9 @@ export interface ImportEntry {
 	source: string;
 	/** Named imports: ["readFile", "writeFile"] */
 	names: string[];
+	/** The names asked of the module (`a` for `a as b`, "default" for a default
+	 *  import). Absent when the file takes the whole module or names nothing. */
+	importedNames?: string[];
 	/** Default import name, if any */
 	defaultName?: string;
 	/** Namespace import alias, if any (import * as X) */
@@ -35,16 +38,32 @@ export interface ReExportEntry {
 	source: string;
 	/** Names re-exported. Empty array means `export * from '...'`. */
 	names: string[];
+	/** `[name in the source, exported name]`; "*" is the whole source module.
+	 *  Absent for `export * from`, which passes every name through. */
+	bindings?: Array<[string, string]>;
 }
 
 function stripQuotes(raw: string): string {
 	return raw.replace(/^["'`]+|["'`]+$/g, ""); // NOSONAR S8786: one import specifier, bounded only by the file size; quadratic on a long quote run after a non-quote (#6253)
 }
 
-/** Parse a top-level `import_statement` node into an ImportEntry. */
+/** The name a specifier takes from its module, then the name it binds or
+ *  exports (`a as b` → ["a", "b"]). */
+function specifierNames(spec: TsNode): [string, string] | undefined {
+	const ids = (spec.children ?? []).filter(
+		(c: TsNode | null): c is TsNode =>
+			c?.type === "identifier" || c?.type === "string",
+	);
+	if (!ids.length) return undefined;
+	return [stripQuotes(ids[0].text), stripQuotes(ids[ids.length - 1].text)];
+}
+
+/** Parse a top-level `import_statement` node into an ImportEntry. `locals`
+ *  collects what each local binding names, for a later `export { x }`. */
 function parseStaticImport(
 	node: TsNode,
 	moduleType: "esm" | "cjs" | "unknown",
+	locals: Map<string, { source: string; name: string }>,
 ): ImportEntry | null {
 	const sourceNode = firstChildOfType(node, "string");
 	if (!sourceNode) return null;
@@ -57,25 +76,39 @@ function parseStaticImport(
 	}
 
 	const entry: ImportEntry = { source, names: [], moduleType };
+	const imported: string[] = [];
+	let wholeModule = false;
 	for (const child of clause.children ?? []) {
 		if (!child) continue;
 		if (child.type === "identifier") {
 			// `import React from ...` — default binding is a bare identifier.
 			entry.defaultName = child.text;
+			imported.push("default");
+			locals.set(child.text, { source, name: "default" });
 		} else if (child.type === "namespace_import") {
 			// `import * as fs from ...`
 			const id = firstChildOfType(child, "identifier");
-			if (id) entry.namespace = id.text;
+			if (id) {
+				entry.namespace = id.text;
+				locals.set(id.text, { source, name: "*" });
+			}
+			wholeModule = true;
 		} else if (child.type === "named_imports") {
 			// `import { a, b as c } from ...` — the local binding is the alias when
 			// present (last identifier of the specifier), else the imported name.
 			for (const spec of childrenOfType(child, "import_specifier")) {
-				const ids = childrenOfType(spec, "identifier");
-				const local = ids.length ? ids[ids.length - 1].text : undefined;
-				if (local) entry.names.push(local);
+				const names = specifierNames(spec);
+				if (!names) {
+					wholeModule = true;
+					continue;
+				}
+				entry.names.push(names[1]);
+				imported.push(names[0]);
+				locals.set(names[1], { source, name: names[0] });
 			}
 		}
 	}
+	if (!wholeModule && imported.length > 0) entry.importedNames = imported;
 	return entry;
 }
 
@@ -88,17 +121,46 @@ function parseReExport(node: TsNode): ReExportEntry | null {
 
 	const clause = firstChildOfType(node, "export_clause");
 	if (!clause) {
-		// `export * from '...'`
-		return { source, names: [] };
+		// `export * as ns from '...'`, else `export * from '...'`.
+		const namespace = firstChildOfType(node, "namespace_export");
+		const id = namespace && firstChildOfType(namespace, "identifier");
+		return id
+			? { source, names: [id.text], bindings: [["*", id.text]] }
+			: { source, names: [] };
 	}
-	const names: string[] = [];
-	for (const spec of childrenOfType(clause, "export_specifier")) {
-		const ids = childrenOfType(spec, "identifier");
-		// Exported name is the alias when present (`a as b` → b), else the name.
-		const name = ids.length ? ids[ids.length - 1].text : undefined;
-		if (name) names.push(name);
-	}
-	return { source, names };
+	const bindings = childrenOfType(clause, "export_specifier").flatMap(
+		(spec) => {
+			const names = specifierNames(spec);
+			return names ? [names] : [];
+		},
+	);
+	return { source, names: bindings.map(([, exported]) => exported), bindings };
+}
+
+/** `export { x }` and `export default x` of an imported `x` re-export it, as
+ *  `export { x } from` does. */
+function parseLocalReExports(
+	node: TsNode,
+	locals: ReadonlyMap<string, { source: string; name: string }>,
+): ReExportEntry[] {
+	const clause = firstChildOfType(node, "export_clause");
+	const value = firstChildOfType(node, "default")
+		? firstChildOfType(node, "identifier")
+		: undefined;
+	const exported: Array<[string, string]> = clause
+		? childrenOfType(clause, "export_specifier").flatMap((spec) => {
+				const names = specifierNames(spec);
+				return names ? [names] : [];
+			})
+		: value
+			? [[value.text, "default"]]
+			: [];
+	return exported.flatMap(([local, name]) => {
+		const from = locals.get(local);
+		return from
+			? [{ source: from.source, names: [name], bindings: [[from.name, name]] }]
+			: [];
+	}) as ReExportEntry[];
 }
 
 export const importFactProvider: FactProvider = {
@@ -136,6 +198,7 @@ export const importFactProvider: FactProvider = {
 				let hasCjs = false;
 				const importNodes: TsNode[] = [];
 				const reExportNodes: TsNode[] = [];
+				const localExportNodes: TsNode[] = [];
 
 				for (const child of root.children ?? []) {
 					if (!child) continue;
@@ -153,6 +216,7 @@ export const importFactProvider: FactProvider = {
 							hasEsm = true;
 						}
 						if (isReExport) reExportNodes.push(child);
+						else localExportNodes.push(child);
 					}
 				}
 
@@ -198,8 +262,9 @@ export const importFactProvider: FactProvider = {
 
 				// --- build entries ---
 				const imports: ImportEntry[] = [];
+				const locals = new Map<string, { source: string; name: string }>();
 				for (const node of importNodes) {
-					const entry = parseStaticImport(node, moduleType);
+					const entry = parseStaticImport(node, moduleType, locals);
 					if (entry) imports.push(entry);
 				}
 				let dynamicCount = 0;
@@ -222,6 +287,9 @@ export const importFactProvider: FactProvider = {
 				for (const node of reExportNodes) {
 					const r = parseReExport(node);
 					if (r) reexports.push(r);
+				}
+				for (const node of localExportNodes) {
+					reexports.push(...parseLocalReExports(node, locals));
 				}
 				store.setFileFact(ctx.filePath, "file.reexports", reexports);
 

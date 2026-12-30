@@ -159,7 +159,13 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 			row("typescript", "fixed since"),
 		]);
 		const { text } = await full({ "lens-fallow": true });
-		expect(text).toContain("unused export");
+		// #6680: the kept row renders through the default summary; its rule
+		// line is the naming (the message itself is pinned on the record by
+		// `stored()` below).
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining — 1 warning across 1 file):",
+		);
+		expect(text).toContain("- fallow:probe [warning] ×1");
 		expect(text).not.toContain("fixed since");
 		expect(text).toContain(
 			"Not checked again by this run: 1 stored finding(s) from fallow",
@@ -173,7 +179,10 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 	it("keeps the row of a server the sweep itself leaves out", async () => {
 		recordDiagnostics(file, [row("opengrep", "tainted input")]);
 		const { text } = await full();
-		expect(text).toContain("tainted input");
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining — 1 warning across 1 file):",
+		);
+		expect(text).toContain("- opengrep:probe [warning] ×1");
 		expect(stored()).toEqual(["tainted input"]);
 	});
 
@@ -208,12 +217,17 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		const later = new Date(Date.now() + 60_000);
 		fs.utimesSync(file, later, later);
 		const { text, clean } = await full({ "lens-fallow": true });
-		expect(text).toMatch(/unused export.*stale/);
+		expect(text).toMatch(/a\.ts.*\(pending\).*1 stale/);
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining — 1 warning across 1 file):",
+		);
+		expect(text).toContain("- fallow:probe [warning] ×1");
 		expect(text).toContain("1 stale — re-run to confirm");
 		expect(text).not.toContain("fixed since");
 		expect(clean).not.toBe(true);
 		const again = await full({ "lens-fallow": true });
-		expect(again.text).toMatch(/unused export.*stale/);
+		expect(again.text).toMatch(/a\.ts.*\(pending\).*1 stale/);
+		expect(again.text).toContain("- fallow:probe [warning] ×1");
 	});
 
 	const edit = () => {
@@ -246,7 +260,11 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 			edit(),
 		);
 		expect(storedRow()).toMatchObject({ stale: true, staleReason: "changed" });
-		expect(text).toMatch(/unused export.*stale/);
+		expect(text).toMatch(/a\.ts.*\(pending\).*1 stale/);
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining — 1 warning across 1 file):",
+		);
+		expect(text).toContain("- fallow:probe [warning] ×1");
 	});
 
 	it("counts as not checked again only the rows the severity lists", async () => {
@@ -484,7 +502,11 @@ describe("a row that reads changed (#6536)", () => {
 		expect(status()).toContain("1E");
 		const report = await all();
 		expect(status()).not.toContain("1E");
-		expect(report.text).toMatch(/sqli.*stale/);
+		expect(report.text).toMatch(/a\.ts.*\(pending\).*1 stale/);
+		expect(report.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(report.text).toContain("- opengrep:probe [error] ×1");
 		expect(report.clean).not.toBe(true);
 	});
 
@@ -543,8 +565,14 @@ describe("a row that reads changed (#6536)", () => {
 		for (const severity of ["all", "error"]) {
 			const { text } = await report({ mode: "all", severity });
 			expect(text).toMatch(/a\.ts.*\(pending\).*1 stale/);
-			expect(text).toContain("sqli");
-			expect(text).not.toMatch(/\b1E\b|1 error/);
+			expect(text).toContain(
+				"Auxiliary summary (1 remaining — 1 error across 1 file):",
+			);
+			expect(text).toContain("- opengrep:probe [error] ×1");
+			// #6680: the summary severity clause legitimately reads "1 error"
+			// (it counts summarized rows); the recurrence pin is the widget
+			// tally `1E`, which a stale-changed row must never re-enter.
+			expect(text).not.toMatch(/\b1E\b/);
 		}
 	});
 
@@ -555,8 +583,9 @@ describe("a row that reads changed (#6536)", () => {
 			severity: "error",
 		});
 		expect(text).toContain("Not checked again by this run: 1 stored finding");
-		expect(text).toMatch(/sqli.*stale/);
-		expect(text).not.toMatch(/\b1E\b|1 error/);
+		expect(text).toMatch(/a\.ts.*\(pending\).*1 stale/);
+		expect(text).toContain("- opengrep:probe [error] ×1");
+		expect(text).not.toMatch(/\b1E\b/);
 	});
 
 	it("counts only the live row beside a changed one", async () => {

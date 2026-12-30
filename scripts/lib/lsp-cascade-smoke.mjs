@@ -178,6 +178,26 @@ export const CASCADE_FIXTURES = [
 		provisionedBy: "JDTLS_PATH",
 	},
 	{
+		// #3811: the importers reach the exporter through `src/index.ts`.
+		lang: "typescript",
+		step: 2,
+		dir: "tests/fixtures/lsp-cascade/typescript",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/b.ts", "src/c.ts"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/large${n}.ts`,
+			line: (i) => `function f${i}(x: number): number { return x + ${i}; }`,
+			source: (n, body) =>
+				`import { foo } from "./index";\n${body}\nexport const used: number = foo(${n});\n`,
+		},
+	},
+	{
 		lang: "csharp",
 		step: 2,
 		dir: "tests/fixtures/lsp-cascade/csharp",
