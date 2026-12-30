@@ -8235,7 +8235,14 @@ export async function runLspBudgets({
 						Promise.race([
 							sweepTool.execute(
 								`smoke-lsp-budgets-${fx.lang}`,
-								{ mode: "full", refreshRunners: "cheap", paths: [absFile] },
+								{
+									mode: "full",
+									refreshRunners: "cheap",
+									paths: [absFile],
+									// The default lists helper findings as counts per rule;
+									// this row looks for the planted one by line.
+									auxiliary: "full",
+								},
 								undefined,
 								null,
 								{ cwd: workspace },
