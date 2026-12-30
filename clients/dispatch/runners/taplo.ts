@@ -33,6 +33,7 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
+	secondAnswer,
 } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
@@ -234,20 +235,29 @@ const taploRunner: RunnerDefinition = {
 		// #1937: `--output=json` is not a taplo flag. taplo rejected it with a
 		// usage error, so this runner never linted anything. `--colors never`
 		// keeps ANSI escapes out of the bytes the parser reads.
-		const check = () =>
-			safeSpawnAsync(
-				cmd,
-				["check", "--colors", "never", taploFileArg(absPath)],
-				{ cwd, timeout: 15000, env: TAPLO_ENV },
-			);
-		let result = await check();
+		const args = ["check", "--colors", "never", taploFileArg(absPath)];
+		let result = await safeSpawnAsync(cmd, args, {
+			cwd,
+			timeout: 15000,
+			env: TAPLO_ENV,
+		});
 		// #6735: taplo can exit before its last line, the one that says whether it
 		// read the file. A clean exit without it is asked once more.
 		if (
 			classifyRunOutcome({ result }).status === 0 &&
 			taploReadNoFile(result.stderr) === undefined
 		)
-			result = await check();
+			result =
+				secondAnswer(
+					"taplo",
+					await safeSpawnAsync(cmd, args, {
+						cwd,
+						timeout: 15000,
+						env: TAPLO_ENV,
+						cooldown: false,
+					}),
+					(answer) => classifyRunOutcome({ result: answer }).kind === "ran",
+				) ?? result;
 
 		// taplo reports on stderr and leaves stdout empty, so the
 		// "nothing to parse" test must read the same string the parser gets —

@@ -981,7 +981,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/dispatch/runners/sqlfluff.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/stylelint.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/swiftlint.ts#safeSpawnAsync": 1,
-		"clients/dispatch/runners/taplo.ts#safeSpawnAsync": 1,
+		"clients/dispatch/runners/taplo.ts#safeSpawnAsync": 2,
 		"clients/dispatch/runners/terragrunt.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/tflint.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/trivy-config.ts#safeSpawnAsync": 1,

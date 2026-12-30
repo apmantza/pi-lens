@@ -24,7 +24,7 @@ import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
-	skipUnlessToolRan,
+	secondAnswer,
 	parseToolRun,
 	type ReportAnswer,
 	type ReportShape,
@@ -246,16 +246,15 @@ const ktlintRunner: RunnerDefinition = {
 			run.diagnostics.length === 0 &&
 			editorconfigNamesKtlint(absPath)
 		) {
-			const debug = await safeSpawnAsync(
-				invocation.command,
-				[...invocation.args, "--log-level=debug"],
-				{ cwd, timeout: 30000, cooldown: false },
+			const debug = secondAnswer(
+				"ktlint",
+				await safeSpawnAsync(
+					invocation.command,
+					[...invocation.args, "--log-level=debug"],
+					{ cwd, timeout: 30000, cooldown: false },
+				),
 			);
-			if (
-				skipUnlessToolRan("ktlint", { result: debug }) ||
-				classifyRunOutcome({ result: debug }).status !== 0
-			)
-				return skipped("read-unconfirmed");
+			if (!debug) return skipped("read-unconfirmed");
 			analysed = !debug.stdout.includes(KTLINT_NO_RULES);
 		}
 		return finishParsedRun({

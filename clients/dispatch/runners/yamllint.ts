@@ -5,7 +5,7 @@ import {
 } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual, relativeInside } from "../../path-utils.js";
-import { safeSpawnAsync } from "../../safe-spawn.js";
+import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -22,7 +22,7 @@ import {
 	type ReportAnswer,
 	REPORT_LINE,
 } from "./utils/tool-failure.js";
-import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
+import { finishParsedRun, secondAnswer } from "./utils/tool-failure.js";
 import { semanticFor, skipped } from "../types.js";
 
 /**
@@ -153,23 +153,23 @@ const yamllintRunner: RunnerDefinition = {
 			/\.ya?ml$/.test(ctx.filePath) &&
 			!ctx.facts.hasSessionFact(noListingFact(cmd))
 		) {
-			const listing = await safeSpawnAsync(
-				cmd,
-				["--list-files", "--", targetRel],
-				{ cwd, timeout: 15000 },
-			);
 			// yamllint before 1.29 refuses the option. There is then no listing to
 			// ask, so the file's own run decides.
-			if (
-				listing.status === 2 &&
-				listing.stderr.includes("unrecognized arguments: --list-files")
-			) {
-				ctx.facts.setSessionFact(noListingFact(cmd), true);
-			} else {
-				const unread = skipUnlessToolRan("yamllint", { result: listing });
-				if (unread) return unread;
-				analysed = listing.stdout.trim() !== "";
-			}
+			const refused = (answer: SpawnResult) =>
+				answer.status === 2 &&
+				answer.stderr.includes("unrecognized arguments: --list-files");
+			const listing = secondAnswer(
+				"yamllint",
+				await safeSpawnAsync(cmd, ["--list-files", "--", targetRel], {
+					cwd,
+					timeout: 15000,
+					cooldown: false,
+				}),
+				refused,
+			);
+			if (!listing) return skipped("read-unconfirmed");
+			if (refused(listing)) ctx.facts.setSessionFact(noListingFact(cmd), true);
+			else analysed = listing.stdout.trim() !== "";
 		}
 		// #6735: with no listing to ask, an empty run under an `ignore` key proves
 		// nothing about this file.

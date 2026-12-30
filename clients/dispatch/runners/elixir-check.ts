@@ -20,7 +20,7 @@ import {
 	entriesOnly,
 	finishParsedRun,
 	parseToolRun,
-	skipUnlessToolRan,
+	secondAnswer,
 } from "./utils/tool-failure.js";
 import { semanticFor, skipped } from "../types.js";
 
@@ -271,19 +271,18 @@ const elixirCheckRunner: RunnerDefinition = {
 			classifyRunOutcome({ result }).status === 0 &&
 			parsed.diagnostics.length === 0
 		) {
-			const asked = await safeSpawnAsync(
-				command,
-				[
-					"eval",
-					'IO.puts(Enum.join(Mix.Project.config()[:elixirc_paths], "\\n"))',
-				],
-				{ cwd, timeout: 30000, cooldown: false },
+			const asked = secondAnswer(
+				"elixir-check",
+				await safeSpawnAsync(
+					command,
+					[
+						"eval",
+						'IO.puts(Enum.join(Mix.Project.config()[:elixirc_paths], "\\n"))',
+					],
+					{ cwd, timeout: 30000, cooldown: false },
+				),
 			);
-			if (
-				skipUnlessToolRan("elixir-check", { result: asked }) ||
-				classifyRunOutcome({ result: asked }).status !== 0
-			)
-				return skipped("read-unconfirmed");
+			if (!asked) return skipped("read-unconfirmed");
 			const paths = asked.stdout.split("\n").filter((line) => line.trim());
 			analysed = mixCompiles(cwd, absPath, paths);
 		}

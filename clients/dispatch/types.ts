@@ -973,7 +973,7 @@ export interface RunnerResult {
 	inconclusiveReason?: TouchInconclusiveReason;
 }
 
-/** A config the tool itself refused (#6735): the facts the notice is built from. */
+/** The notice for a refused config, with its once-per-session latch. */
 export interface RejectedConfigNotice {
 	key: string;
 	line: string;
@@ -981,6 +981,7 @@ export interface RejectedConfigNotice {
 	markSaid(): void;
 }
 
+/** A config the tool itself refused (#6735): the facts the notice is built from. */
 export interface RejectedConfig {
 	/** The config file, only when the tool named it or pi-lens passed it. */
 	file?: string;

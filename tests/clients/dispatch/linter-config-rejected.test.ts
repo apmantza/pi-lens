@@ -28,6 +28,7 @@ import psaRunner, {
 	resetPsScriptAnalyzerAvailability,
 } from "../../../clients/dispatch/runners/psscriptanalyzer.js";
 import clippyRunner from "../../../clients/dispatch/runners/rust-clippy.js";
+import ruffRunner from "../../../clients/dispatch/runners/ruff.js";
 import taploRunner from "../../../clients/dispatch/runners/taplo.js";
 import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
 import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
@@ -40,7 +41,8 @@ import { setupTestEnvironment } from "../test-utils.js";
 vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => {
 	const real =
 		await importOriginal<typeof import("../../../clients/safe-spawn.js")>();
-	const second = /analysis_options\.yaml$|^--log-level=debug$|^eval$/;
+	const second =
+		/analysis_options\.yaml$|^--log-level=debug$|^eval$|^--show-files$|^--list-files$|^--colors$/;
 	return {
 		...real,
 		safeSpawnAsync: (
@@ -383,6 +385,13 @@ describe.skipIf(process.platform === "win32")(
 				"lib/a.ex",
 				["  eval*) echo lib; exit 1 ;;", "  *) : ;;"],
 			],
+			[
+				"yamllint",
+				yamllintRunner,
+				".yamllint",
+				"a.yaml",
+				["  *--list-files*) echo a.yaml; exit 1 ;;", "  *) : ;;"],
+			],
 		])(
 			"%s: a second question that fails is unchecked",
 			async (tool, runner, config, name, arms) => {
@@ -415,6 +424,29 @@ describe.skipIf(process.platform === "win32")(
 				"mix.exs",
 				"lib/a.ex",
 				["  eval*) exec sleep 20 ;;", "  *) : ;;"],
+			],
+			[
+				"ruff",
+				ruffRunner,
+				"ruff.toml",
+				"a.py",
+				["  *--show-files*) exec sleep 20 ;;", "  *) echo '[]' ;;"],
+			],
+			[
+				"yamllint",
+				yamllintRunner,
+				".yamllint",
+				"a.yaml",
+				["  *--list-files*) exec sleep 20 ;;", "  *) : ;;"],
+			],
+			[
+				"taplo",
+				taploRunner,
+				"taplo.toml",
+				"a.toml",
+				[
+					"  *) echo x >> runs; [ $(( $(wc -l < runs) % 2 )) = 0 ] && exec sleep 20; exit 0 ;;",
+				],
 			],
 		])(
 			"%s: a second question that times out is unchecked and pauses nothing",

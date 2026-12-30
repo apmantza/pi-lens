@@ -9,7 +9,7 @@ import {
 	entriesOnly,
 	finishParsedRun,
 	parseToolRun,
-	skipUnlessToolRan,
+	secondAnswer,
 } from "./utils/tool-failure.js";
 import type {
 	Diagnostic,
@@ -246,14 +246,16 @@ const dartAnalyzeRunner: RunnerDefinition = {
 				cwd,
 				args: ["analyze", "--format=machine", options],
 			});
-			const answer = await safeSpawnAsync(question.command, question.args, {
-				cwd,
-				timeout: 30000,
-				// A slow second question pauses nothing; this run stays unchecked.
-				cooldown: false,
-			});
-			if (skipUnlessToolRan("dart-analyze", { result: answer }))
-				return skipped("read-unconfirmed");
+			const answer = secondAnswer(
+				"dart-analyze",
+				await safeSpawnAsync(question.command, question.args, {
+					cwd,
+					timeout: 30000,
+					cooldown: false,
+				}),
+				(answer) => classifyRunOutcome({ result: answer }).kind === "ran",
+			);
+			if (!answer) return skipped("read-unconfirmed");
 			for (const line of `${answer.stdout}\n${answer.stderr}`.split("\n")) {
 				const [, , code, file, , , , ...message] = line.split("|");
 				if (code === "PARSE_ERROR" && file && pathsEqual(file, options))

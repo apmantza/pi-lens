@@ -151,6 +151,25 @@ export function skipUnlessToolRan(
 }
 
 /**
+ * The answer to a second question put to a tool that already ran: did it read
+ * this file, or its config (#6735)? `undefined` when it did not answer; the
+ * caller then skips as `read-unconfirmed`. The caller spawns the question with
+ * `cooldown: false`, so a slow answer never pauses the tool itself.
+ */
+export function secondAnswer(
+	tool: string,
+	answer: SpawnResult,
+	/** Answers a failing exit status may still give. */
+	accept?: (answer: SpawnResult) => boolean,
+): SpawnResult | undefined {
+	if (!processCutShort(answer) && accept?.(answer)) return answer;
+	if (skipUnlessToolRan(tool, { result: answer })) return undefined;
+	return classifyRunOutcome({ result: answer }).status === 0
+		? answer
+		: undefined;
+}
+
+/**
  * The one rule for a run the process did not complete (killed, timed out,
  * spawn error, no exit status) whose output reached the parser anyway (#4130).
  * Call it right after the parse, before anything reads the diagnostics as a

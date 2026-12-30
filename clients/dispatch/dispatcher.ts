@@ -1364,12 +1364,6 @@ function primaryCoverageNotice(
 }
 
 /**
- * #6733: a linter that did not check the file for a reason only the agent can
- * act on, whichever other checker answered. A timed-out or paused linter is
- * said once per session and linter; a file no target compiles, once per file.
- * The verdict stays `checkedVerdict`'s.
- */
-/**
  * The one wording and once-per-session latch for a refused config (#6735),
  * for an inline run and for a collect-later answer at turn end.
  */
@@ -1410,6 +1404,12 @@ function withRejectedNotice(
 	};
 }
 
+/**
+ * #6733: a linter that did not check the file for a reason only the agent can
+ * act on, whichever other checker answered. A timed-out or paused linter is
+ * said once per session and linter; a file no target compiles, or a linter with
+ * no time left, once per file. The verdict stays `checkedVerdict`'s.
+ */
 function buildCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
