@@ -40,7 +40,7 @@ import {
 } from "./path-utils.js";
 import { resolveToolCallFilePath } from "./host-tool-path.js";
 import { nonNegativeIntEnv } from "./env-utils.js";
-import { detectFileKind } from "./file-kinds.js";
+import { detectFileKind, isReadableSourceFile } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
 import { isSessionBookkeepingRoot } from "./analysis-root.js";
@@ -534,6 +534,23 @@ async function lookAtHead(args: HeadLook): Promise<void> {
 			// as unenumerable: the consumer then considers every held document,
 			// because the stale views are the harm (shape 48, review r1 F6).
 			paths: population,
+			// #6746: this session's blockers. An unlisted delta names no file.
+			records:
+				population === "unknown"
+					? { gone: [] }
+					: {
+							ledger: args.runtime?.blockers,
+							gone: population.flatMap((file) => {
+								const filePath = path.resolve(args.root, file);
+								return !nodeFs.existsSync(filePath) &&
+									isReadableSourceFile(filePath)
+									? [{ filePath, files: [filePath] }]
+									: [];
+							}),
+							arrived: population
+								.map((file) => path.resolve(args.root, file))
+								.filter((filePath) => nodeFs.existsSync(filePath)),
+						},
 		},
 		// No runtime: a HEAD move's delta records no mutation (#4493). The
 		// publisher's sequence is the consumer path's, and the delta read by

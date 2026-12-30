@@ -34,6 +34,12 @@ import {
 	type DiskChangeOrigin,
 	subscribeDiskChange,
 } from "./disk-changes.js";
+import { isReadableSourceFile } from "./file-kinds.js";
+import {
+	type GoneImportersResult,
+	markImportersOfGone,
+	movedToAmong,
+} from "./gone-importers.js";
 import type { DriftDisposition } from "./lsp/document-drift.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 import type { LspCapabilities } from "./lsp/capabilities.js";
@@ -483,10 +489,45 @@ async function lspSubscriber(change: DiskChange): Promise<unknown> {
 	return unreachable;
 }
 
+/**
+ * #6746: the path-keyed records of a file that is gone. A blocker follows its
+ * bytes to the file that now holds them, and every importer of the gone file
+ * needs a new check, whoever moved or deleted it. A population nobody could
+ * list is left to the ledger's own missing-file reconcile.
+ */
+async function movedRecordsSubscriber(
+	change: DiskChange,
+): Promise<GoneImportersResult | undefined> {
+	const listed = change.paths === "unknown" ? [] : change.paths;
+	const gone =
+		change.records?.gone ??
+		listed.flatMap((filePath) =>
+			!nodeFs.existsSync(filePath) && isReadableSourceFile(filePath)
+				? [{ filePath, files: [filePath] }]
+				: [],
+		);
+	if (gone.length === 0) return undefined;
+	const ledger = change.records?.ledger;
+	const arrived =
+		change.records?.arrived ??
+		listed.filter((filePath) => nodeFs.existsSync(filePath));
+	// First: any read of the ledger drops the record of a missing file.
+	if (arrived.length > 0)
+		ledger?.carryMovedBlockers(
+			movedToAmong(
+				arrived,
+				gone.map(({ filePath }) => filePath),
+			),
+		);
+	return markImportersOfGone(change.root, gone, ledger);
+}
+
 /** Consumer id of the diagnostics-cache subscriber (census + tests). */
 export const DIAGNOSTICS_CACHE_CONSUMER = "diagnostics-cache";
 /** Consumer id of the LSP subscriber (census + tests). */
 export const LSP_CONSUMER = "lsp";
+/** Consumer id of the gone-file records subscriber. */
+export const MOVED_RECORDS_CONSUMER = "moved-records";
 
 /**
  * Every origin but the heartbeat: its detector is the LSP service resyncing a
@@ -550,6 +591,11 @@ let registered = false;
 export function ensureDiskChangeSubscribers(): void {
 	if (registered) return;
 	registered = true;
+	subscribeDiskChange(
+		MOVED_RECORDS_CONSUMER,
+		movedRecordsSubscriber,
+		DISK_CHANGE_ORIGINS,
+	);
 	subscribeDiskChange(
 		DIAGNOSTICS_CACHE_CONSUMER,
 		diagnosticsCacheSubscriber,

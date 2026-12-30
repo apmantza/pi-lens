@@ -17,8 +17,10 @@
  * Only language-server findings are demoted: a secret an ast-grep rule found
  * does not stop being one because an import went away (#1631 F4).
  */
+import * as nodeFs from "node:fs";
 import * as path from "node:path";
-import type { BlockerLedger } from "./blocker-ledger.js";
+import type { BlockerLedger, InlineBlockerRecord } from "./blocker-ledger.js";
+import { hashContentBytes } from "./content-stamp.js";
 import {
 	extractForwardImports,
 	type ForwardImports,
@@ -34,7 +36,7 @@ import {
 	isGoSourceFile,
 	isGoTestFile,
 } from "./lsp/implicit-scope.js";
-import { isWithinForm, normalizeMapKey } from "./path-utils.js";
+import { isWithinForm, normalizeMapKey, relativeInside } from "./path-utils.js";
 import {
 	fileAnswerNames,
 	importSourceNameParts,
@@ -52,6 +54,41 @@ export interface GonePath {
 	filePath: string;
 	/** The path itself for a file; for a folder, what pi-lens knew under it. */
 	files: readonly string[];
+}
+
+/**
+ * Where the bytes a finding is about may be now: each arrived file, or file at
+ * the same place under an arrived folder, that holds them. The recorded hash
+ * decides, so `cp` then `rm` is found as `mv` is. Two moved files with the same
+ * bytes cannot be told apart, so each destination is named.
+ */
+export function movedToAmong(
+	arrived: readonly string[],
+	gone: readonly string[],
+): (blocked: InlineBlockerRecord) => string[] {
+	return ({ filePath, recordedHash, recordedSize }) => {
+		if (recordedHash === undefined) return [];
+		const key = normalizeMapKey(filePath);
+		const inside =
+			gone
+				.map((dir) => relativeInside(normalizeMapKey(dir), key))
+				.find((relative) => relative !== undefined) ?? "";
+		const places = new Set<string>();
+		for (const place of arrived)
+			for (const candidate of [place, path.join(place, inside)])
+				try {
+					const stat = nodeFs.statSync(candidate);
+					if (
+						stat.isFile() &&
+						stat.size === recordedSize &&
+						hashContentBytes(nodeFs.readFileSync(candidate)) === recordedHash
+					)
+						places.add(candidate);
+				} catch {
+					// none: not this one, it is gone again or not readable.
+				}
+		return [...places];
+	};
 }
 
 /** Files one importer's walk through re-exporting modules may read. */

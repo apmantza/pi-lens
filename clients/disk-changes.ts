@@ -43,7 +43,9 @@
  * one root share it. It is bounded by construction (one entry per registered
  * consumer id; publishing grows nothing).
  */
+import type { BlockerLedger } from "./blocker-ledger.js";
 import type { ContentStamp } from "./content-stamp.js";
+import type { GonePath } from "./gone-importers.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
@@ -81,6 +83,20 @@ export type DiskChangeOrigin = (typeof DISK_CHANGE_ORIGINS)[number];
  */
 export type DiskChangeKind = "observed" | "inferred";
 
+/**
+ * #6746: what the `moved-records` subscriber needs beyond the recorded paths.
+ * A publisher that knows nothing omits it, and the subscriber reads the gone
+ * and arrived files off the recorded population.
+ */
+export interface DiskRecordEvidence {
+	/** The publishing session's blockers; `runtime.blockers` when omitted. */
+	ledger?: BlockerLedger | undefined;
+	/** Gone files and folders, with the files pi-lens knew under each. */
+	gone?: readonly GonePath[];
+	/** Files and folders this change created or wrote. */
+	arrived?: readonly string[];
+}
+
 /** A path's typed change, in the detector's own spelling. */
 export interface DiskPathChange {
 	/** As the detector saw it: an LSP watched-files event is a URI. */
@@ -115,6 +131,8 @@ export interface DiskChange {
 	pathChanges?: readonly DiskPathChange[];
 	/** Byte stamps for the paths the detector actually read (#4551). */
 	after?: ReadonlyMap<string, ContentStamp>;
+	/** #6746: see {@link DiskRecordEvidence}. */
+	records?: DiskRecordEvidence;
 	/** One wall clock for the whole publish. */
 	at: number;
 	/** The live session generation when the publisher had one; 0 otherwise. */
@@ -148,6 +166,7 @@ export interface DiskChangeRuntime {
 		onAppendError?: (err: unknown) => void;
 	}): { projectSeq: number; fileSeqs: ReadonlyMap<string, number> };
 	readonly sessionGeneration?: number;
+	readonly blockers?: BlockerLedger;
 }
 
 export interface DiskChangeInput {
@@ -160,6 +179,7 @@ export interface DiskChangeInput {
 	paths: readonly string[] | "unknown";
 	pathChanges?: readonly DiskPathChange[];
 	after?: ReadonlyMap<string, ContentStamp>;
+	records?: DiskRecordEvidence;
 	/** One clock for the publish; defaults to now. */
 	at?: number;
 }
@@ -306,6 +326,7 @@ export async function publishDiskChange(
 		paths: unknown ? "unknown" : recorded,
 		...(input.pathChanges ? { pathChanges: input.pathChanges } : {}),
 		...(input.after ? { after: input.after } : {}),
+		records: { ledger: runtime?.blockers, ...input.records },
 		at,
 		sessionScopeId: runtime?.sessionGeneration ?? 0,
 	};
@@ -369,6 +390,9 @@ export async function publishDiskChangeChunked(
 			{
 				...input,
 				paths: input.paths.slice(index * chunkSize, (index + 1) * chunkSize),
+				// #6746: a move's two ends can land in different chunks, so the
+				// evidence names the whole population and goes out once.
+				...(input.records && index > 0 ? { records: { gone: [] } } : {}),
 			},
 			runtime,
 			onAppendError,

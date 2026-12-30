@@ -1058,3 +1058,70 @@ describe("the commit gate after a delete", () => {
 		expect(verdict).toMatchObject({ block: true });
 	});
 });
+
+// #6746: a git checkout moves or deletes files as `mv` and `rm` do. Recurrence:
+// only the agent's own delete carried a blocker and marked importers, so the
+// commit gate forgot an error that was still in the moved file.
+describe("#6746: a git checkout reaches the records of a gone file", () => {
+	const git = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["-c", "user.name=t", "-c", "user.email=t@t", ...args],
+			{ cwd: root, stdio: "ignore" },
+		);
+	/** A commit on branch `other` made by `change`; HEAD returns to the first. */
+	const branch = (change: () => void) => {
+		gitInit();
+		git("checkout", "-qb", "other");
+		change();
+		git("add", "-A");
+		git("commit", "-qm", "other");
+		git("checkout", "-q", "-");
+	};
+	const blockedFiles = () =>
+		runtime.blockers
+			.getInlineBlockersSnapshot()
+			.map((record) => path.relative(root, record.filePath))
+			.sort();
+
+	it("a checkout that renames a blocked file keeps the block, there and back", async () => {
+		blocked("a.ts", "bad();\n", "lsp");
+		branch(() => fs.renameSync(at("a.ts"), at("b.ts")));
+		await bash("git checkout -q other");
+		expect(blockedFiles()).toEqual(["b.ts"]);
+		expect(commit().block).toBe(true);
+		await bash("git checkout -q -");
+		expect(blockedFiles()).toEqual(["a.ts"]);
+		expect(commit().block).toBe(true);
+	});
+
+	it("a checkout that deletes a file leaves its clean importer unchecked", async () => {
+		write("gone.ts");
+		const app = clean("app.ts", 'import { x } from "./gone";\nx;\n');
+		branch(() => fs.rmSync(at("gone.ts")));
+		await bash("git checkout -q other");
+		expect(reads(app)).toBe("not checked");
+	});
+
+	it("a checkout that rewrites the bytes of a moved blocked file carries no record", async () => {
+		blocked("a.ts", "bad();\n", "lsp");
+		branch(() => {
+			fs.rmSync(at("a.ts"));
+			write("b.ts", "good();\n");
+		});
+		await bash("git checkout -q other");
+		expect(blockedFiles()).toEqual([]);
+		expect(row(at("b.ts"))).toBeUndefined();
+	});
+
+	// The two ends of a move land in different 64-path publishes.
+	it("a folder of more than 64 files keeps each block", async () => {
+		const names = Array.from({ length: 70 }, (_, i) => "f" + (i + 100) + ".ts");
+		for (const name of names) write("src/" + name, "// " + name + "\n");
+		blocked("src/f100.ts", "bad();\n", "lsp");
+		branch(() => fs.renameSync(at("src"), at("zed")));
+		await bash("git checkout -q other");
+		expect(blockedFiles()).toEqual([path.join("zed", "f100.ts")]);
+		expect(commit().block).toBe(true);
+	});
+});
