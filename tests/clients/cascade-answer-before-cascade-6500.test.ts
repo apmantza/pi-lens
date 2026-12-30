@@ -52,6 +52,7 @@ import {
 	RuntimeCoordinator,
 } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import { STALE_LINE_MARKER } from "../../clients/stale-marker.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
 import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
@@ -71,6 +72,8 @@ const BEFORE = "package p\n\nfunc Value() int { return 1 }\n";
 const AFTER = "package p\n\nfunc Value() string { return BROKEN }\n";
 const AFTER_AGAIN = AFTER + "\n";
 const IMPORTER = "package p\n\nvar n int = Value()\n";
+/** The importer in a package of its own, with an import pi-lens can follow. */
+const IMPORTS_P = 'package q\n\nimport "m/p"\n\nvar n int = p.Value()\n';
 const ERROR = "cannot use Value() as int value";
 
 let env: ReturnType<typeof setupTestEnvironment>;
@@ -95,12 +98,18 @@ afterEach(async () => {
 
 /** Both files open and clean on a real server that reports `importer.go`
  * once, when the exporter it is sent contains BROKEN. */
-async function setup() {
-	const exporter = path.join(env.tmpDir, "exporter.go");
+async function setup(importerText = IMPORTER) {
+	const exporter = path.join(
+		env.tmpDir,
+		importerText === IMPORTS_P ? "p" : "",
+		"exporter.go",
+	);
 	const importer = path.join(env.tmpDir, "importer.go");
+	fs.mkdirSync(path.dirname(exporter), { recursive: true });
+	fs.writeFileSync(path.join(env.tmpDir, "go.mod"), "module m\n");
 	const control = path.join(env.tmpDir, "control.json");
 	fs.writeFileSync(exporter, BEFORE);
-	fs.writeFileSync(importer, IMPORTER);
+	fs.writeFileSync(importer, importerText);
 	fs.writeFileSync(
 		control,
 		JSON.stringify({
@@ -138,7 +147,7 @@ async function setup() {
 	// Both files are open and clean on the server before the edit.
 	for (const [file, content] of [
 		[exporter, BEFORE],
-		[importer, IMPORTER],
+		[importer, importerText],
 	] as const)
 		await service.touchFile(file, content, {
 			diagnostics: "document",
@@ -521,7 +530,7 @@ it("keeps the replayed row when the resolved line would push the cascade past th
 /** #6745: the cascade could not confirm `importer.go`, and its server says
  * something about it later, whenever the test makes it. */
 async function lateDependent(session = "session-6745") {
-	const files = await setup();
+	const files = await setup(IMPORTS_P);
 	const { exporter, importer, control, client } = files;
 	const script = JSON.parse(fs.readFileSync(control, "utf8"));
 	const setScript = (next: Record<string, unknown>) =>
@@ -627,10 +636,28 @@ it("tells one error once when two edits asked about the same dependent (#6745)",
 	expect(await settle()).toBeUndefined();
 });
 
+it("keeps an error current that answers the second of two edits (#6745)", async () => {
+	const { change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await endTurn();
+	await change(AFTER_AGAIN);
+	await endTurn();
+	await say(BROKEN);
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	// The second edit is older than the answer, so it is no later change.
+	const next = await endTurn();
+	expect(await commit()).toBe(true);
+	expect(next).not.toContain(STALE_LINE_MARKER);
+
+	await change(BEFORE);
+	await say([]);
+	expect(await commit()).toBe(false);
+});
+
 it("leaves a dependent whose clean answer came first out of the 'not covered' line (#6745)", async () => {
 	const { importer, change, say, endTurn, commit } = await lateDependent();
 	const second = path.join(env.tmpDir, "second.go");
-	fs.writeFileSync(second, IMPORTER.replace("var n", "var m"));
+	fs.writeFileSync(second, IMPORTS_P.replace("var n", "var m"));
 	// The new file makes the importer's answer old, so it is asked again too.
 	for (const file of [second, importer])
 		await service.touchFile(file, fs.readFileSync(file, "utf8"), {

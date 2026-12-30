@@ -456,6 +456,21 @@ export function untoldLateFindings(
 	return kept.filter((d) => !pair.toldKeys?.has(lateFindingKey(d)));
 }
 
+/**
+ * When the question this answer is to was asked. #6745: a later edit can ask
+ * a pair's question again; an answer published after that has read the edit, so
+ * the edit is no change after it.
+ */
+function questionAskedAt(
+	pair: PendingAuxCoverageEntry,
+	publishedAt: number | undefined,
+): number {
+	const again = pair.askedAgainAtMs;
+	return again !== undefined && (publishedAt ?? 0) > again
+		? again
+		: pair.markedAtMs;
+}
+
 /** The record of a delivered answer that {@link untoldLateFindings} reads. */
 export function deliveredLateAnswer(
 	publishedAtMs: number | undefined,
@@ -677,7 +692,8 @@ export function reconcileLateAnswer(
 	>,
 	sessionId?: string,
 ): { recorded: number; retired: number } {
-	const { filePath, serverId, markedAtMs } = pair;
+	const { filePath, serverId } = pair;
+	const markedAtMs = questionAskedAt(pair, answer.publishedAt);
 	const { kept } = answer;
 	const bytes = readBytes(filePath);
 	const recorded = recordLateAnswerBlockers(
@@ -1630,7 +1646,7 @@ export async function dependentsAnsweredSince(
 					new Set([pair.serverId]),
 				)
 			).get(pair.serverId);
-			const askedAt = pair.lastRearmedAtMs ?? pair.markedAtMs;
+			const askedAt = pair.askedAgainAtMs ?? pair.markedAtMs;
 			if (!((entry?.publishedAt ?? 0) > askedAt)) return;
 			const bytes = readBytes(pair.filePath);
 			const { deliveredAnswerAtMs: _told, ...untold } = pair;

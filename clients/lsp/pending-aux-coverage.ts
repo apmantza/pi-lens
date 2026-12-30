@@ -174,6 +174,11 @@ export interface PendingAuxCoverageEntry {
 	 * gate's freshness comparison.
 	 */
 	readonly lastRearmedAtMs?: number;
+	/**
+	 * #6745: when a later edit of another file asked the same question about
+	 * the same bytes ({@link oweDependentAnswer}). `markedAtMs` stays.
+	 */
+	readonly askedAgainAtMs?: number;
 	readonly rearmCount?: number;
 	/**
 	 * #3482: the scanner's backlog for this path at the mark. A version-less
@@ -884,6 +889,7 @@ export function oweDependentAnswer(
 		clonePendingPair(existing, () => ({
 			...existing,
 			...(sessionId && { sessionId }),
+			askedAgainAtMs: askedAtMs,
 			lastRearmedAtMs: askedAtMs,
 			rearmCount: 0,
 		})),

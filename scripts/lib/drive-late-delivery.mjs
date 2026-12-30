@@ -582,11 +582,6 @@ async function childMain() {
 		if (mode === "frozen") {
 			// Warm the real server on the clean file, then stop it for the write.
 			warmed = fs.readFileSync(file, "utf8") + "\n";
-			if (dependent) {
-				const importer = path.join(workspace, dependent);
-				const content = fs.readFileSync(importer, "utf8") + "\n";
-				queue.push(call("write", { path: importer, content }));
-			}
 			queue.push(call("write", { path: file, content: warmed }));
 			await session.prompt("warm");
 			await sleep(LATE_WAIT_MS);
