@@ -92,6 +92,8 @@ function summarizesRule(text, code) {
  * of `lens_diagnostics mode=all` (what the session already holds, no new server
  * request) must hold it. `inline` is a named third state: the answer was in
  * the write's own result, so nothing about late delivery was observed.
+ * `dependent` (#6745): the finding is on an importer of the edited file. A row
+ * where no answer was still owed at turn end saw nothing late, so it fails.
  */
 export function judgeLateDelivery(
 	record,
@@ -103,6 +105,7 @@ export function judgeLateDelivery(
 		newFile = true,
 		unknownLine,
 		mayBlock = true,
+		dependent = false,
 	},
 ) {
 	if (record.failure)
@@ -120,6 +123,8 @@ export function judgeLateDelivery(
 	const faults = [];
 	if (carriers.some((m) => m.tool === "write" || m.tool === "edit"))
 		return { state: "inline", detail: "arrived inline", faults };
+	if (dependent && !record.turnEndWaited)
+		faults.push("turn end was owed no answer, so nothing here was late");
 	const owesNothing = severity === "hint" || severity === "info";
 	// A count stands in for the name only of a warning, and only where pi-lens
 	// cannot tell the file is new.
@@ -245,6 +250,10 @@ export const canFreeze = () =>
  * Run the attempts for one server: the natural one (a cold server in a fresh
  * session), then, only when that answer came inline, one whose server is frozen
  * (SIGSTOP on the real process) while the write is answered.
+ *
+ * With `dependent` (a workspace-relative importer of `file`, #6745) the finding
+ * is the importer's: only the frozen attempt runs, and the server stays frozen
+ * until the edit's turn has ended, because the cascade reads it before that.
  */
 export async function driveLateDelivery({
 	repoRoot,
@@ -257,17 +266,19 @@ export async function driveLateDelivery({
 	code,
 	auxiliaryServerId,
 	flags = [],
+	dependent,
 	prepare,
 	run = runChild,
 	freeze = canFreeze(),
 }) {
 	const attempts = [];
-	for (const mode of ["natural", "frozen"]) {
+	for (const mode of dependent ? ["frozen"] : ["natural", "frozen"]) {
 		if (mode === "frozen" && !freeze) {
 			return {
 				state: "skip",
 				detail:
-					"natural: arrived inline; frozen: needs SIGSTOP and /proc on this platform",
+					(dependent ? "" : "natural: arrived inline; ") +
+					"frozen: needs SIGSTOP and /proc on this platform",
 				attempts,
 			};
 		}
@@ -287,10 +298,12 @@ export async function driveLateDelivery({
 				wanted,
 				severity,
 				flags,
+				dependent,
 			});
 			const judged = judgeLateDelivery(record, {
 				wanted,
-				file: path.basename(fresh.file),
+				file: path.basename(dependent ?? fresh.file),
+				dependent: dependent !== undefined,
 				severity,
 				code,
 				unknownLine: await unknownLineOf(repoRoot),
@@ -465,6 +478,7 @@ async function childMain() {
 		wanted,
 		severity,
 		flags,
+		dependent,
 	} = input;
 	const { createRequire } = await import("node:module");
 	const require = createRequire(path.join(repoRoot, "package.json"));
@@ -546,7 +560,7 @@ async function childMain() {
 			(m) =>
 				m.role !== "assistant" &&
 				oneLine(m.text).includes(oneLine(wanted)) &&
-				m.text.includes(path.basename(file)),
+				m.text.includes(path.basename(dependent ?? file)),
 		);
 
 	// Before the parent's kill: a stopped server would outlive this process.
@@ -568,6 +582,11 @@ async function childMain() {
 		if (mode === "frozen") {
 			// Warm the real server on the clean file, then stop it for the write.
 			warmed = fs.readFileSync(file, "utf8") + "\n";
+			if (dependent) {
+				const importer = path.join(workspace, dependent);
+				const content = fs.readFileSync(importer, "utf8") + "\n";
+				queue.push(call("write", { path: importer, content }));
+			}
 			queue.push(call("write", { path: file, content: warmed }));
 			await session.prompt("warm");
 			await sleep(LATE_WAIT_MS);
@@ -575,10 +594,12 @@ async function childMain() {
 			signalAll(frozen, "SIGSTOP");
 		}
 		queue.push(edit(), async () => {
+			if (dependent) return;
 			signalAll(frozen, "SIGCONT");
 			if (!told()) await sleep(LATE_WAIT_MS);
 		});
 		await session.prompt("edit");
+		if (dependent) signalAll(frozen, "SIGCONT");
 		for (let n = 0; n < LATE_EXTRA_TURNS && !told(); n++) {
 			queue.push(async () => sleep(LATE_WAIT_MS));
 			await session.prompt("continue");

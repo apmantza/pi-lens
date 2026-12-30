@@ -53,7 +53,7 @@ const LAYERS =
 				"lens-full": harness.lensFullPopulation(),
 				"lsp-cascade": CASCADE_FIXTURES,
 				"lsp-budgets": harness.productionBudgetPopulation(),
-				"lsp-late-delivery": harness.productionBudgetPopulation(),
+				"lsp-late-delivery": harness.lateDeliveryPopulation(),
 			};
 
 const { layers, servers, unknown } = select(
