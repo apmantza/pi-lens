@@ -634,6 +634,8 @@ it("tells one error once when two edits asked about the same dependent (#6745)",
 	await change(AFTER_AGAIN);
 	expect(times(await endTurn(), ERROR)).toBe(1);
 	expect(await settle()).toBeUndefined();
+	// It answers the first edit, and the second one may have repaired it.
+	expect(await endTurn()).toContain(STALE_LINE_MARKER);
 });
 
 it("keeps an error current that answers the second of two edits (#6745)", async () => {
