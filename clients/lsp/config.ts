@@ -1390,6 +1390,10 @@ export const OVERRIDE_COPY_TRAITS: {
 		keep: false,
 		why: "Reset to unmeasured: the replacement was not measured. It is sent the same text again only after a file was created or changed elsewhere, and reads unconfirmed when it stays silent (#6574).",
 	},
+	timedOutPull: {
+		keep: true,
+		why: "Restrictive: it only cancels a request past our limit (#6162).",
+	},
 	createdFileNotice: {
 		keep: true,
 		why: "Restrictive: it only withholds a message (#6712).",

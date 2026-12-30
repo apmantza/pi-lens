@@ -40,7 +40,7 @@ afterEach(async () => {
 });
 
 /** One open document whose first pull has passed its limit and is unanswered. */
-async function openedPull() {
+async function openedPull(timedOutPull?: "cancel") {
 	const env = setupTestEnvironment("pi-lens-6162-open-");
 	const toServer = new PassThrough();
 	const toClient = new PassThrough();
@@ -79,6 +79,7 @@ async function openedPull() {
 	peer.listen();
 	const client = await createLSPClient({
 		serverId: "stub-6162",
+		...(timedOutPull && { timedOutPull }),
 		root: env.tmpDir,
 		process: {
 			process: child,
@@ -115,7 +116,7 @@ async function openedPull() {
 	};
 	await run(client.requestDocumentPull?.(file, 100));
 	await drain();
-	expect(seen).toEqual({ pulls: 1, cancels: 0 });
+	expect(seen).toEqual({ pulls: 1, cancels: timedOutPull ? 1 : 0 });
 	const answer = async (items: unknown[]) => {
 		reply.resolve({ kind: "full", items });
 		await drain();
@@ -179,6 +180,14 @@ describe("a pull left open past its limit (#6162)", () => {
 		for (let i = 0; i < 5; i += 1) await pull.drain();
 		expect(ended).toBe(false);
 	}, 30_000);
+
+	// A declared server (ruby-lsp) keeps an empty answer it computed for a pull
+	// left open: the pull is cancelled at our limit and nothing late is kept.
+	it("is cancelled at our limit for a server that declares it", async () => {
+		const pull = await openedPull("cancel");
+		await pull.answer([FINDING]);
+		expect(pull.stored() ?? []).toEqual([]);
+	});
 
 	it("is cancelled when the file closes", async () => {
 		const pull = await openedPull();

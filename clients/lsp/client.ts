@@ -123,6 +123,7 @@ import {
 	isAuxiliary,
 	type LspLaunchVariant,
 	type LspCreatedFileNotice,
+	type LspTimedOutPull,
 	type LspResendRecheck,
 	type LspServerRole,
 } from "./server-traits.js";
@@ -1852,6 +1853,8 @@ export interface LSPClientState {
 	answerRules?: AnswerRules;
 	/** #6574: `LSPServerInfo.resendRecheck`; `when-forced` marks each re-send. */
 	resendRecheck?: LspResendRecheck;
+	/** #6162: `LSPServerInfo.timedOutPull`. Absent leaves the pull open. */
+	timedOutPull?: LspTimedOutPull;
 	/** #6503: set while the server owes a `workspace/diagnostic/refresh`
 	 *  (`emptyUntilRefreshed`) for its start, or for a created file dropped at
 	 *  the cap, to when that was. No file's empty pull is an answer until then. */
@@ -4890,6 +4893,8 @@ async function pullDiagnosticSource(
 	// #6232: ServerCancelled asks once more within the caller's budget through
 	// the shared pull retrigger rule.
 	const pullDeadlineAt = Date.now() + Math.max(0, budgetMs);
+	// #6162: the one decision on a timed-out pull; see `LspTimedOutPull`.
+	const keepOpenOnTimeout = state.timedOutPull !== "cancel";
 	const pullOutcome = await requestPullWithRetrigger<PullReport>({
 		state,
 		method: "textDocument/diagnostic",
@@ -4904,7 +4909,7 @@ async function pullDiagnosticSource(
 		deadlineAt: pullDeadlineAt,
 		maxRequestTimeoutMs: PULL_REQUEST_TIMEOUT_MS,
 		abortSignal,
-		keepOpenOnTimeout: true,
+		keepOpenOnTimeout,
 	});
 	const asked: PullAsked = {
 		filePath,
@@ -4956,15 +4961,18 @@ async function pullDiagnosticSource(
 			trackAbandonedPullRequest(
 				state,
 				sourceKey,
-				storeLatePullReply(state, asked, attempt),
+				storeLatePullReply(state, asked, attempt, keepOpenOnTimeout),
 				told,
-				{
-					generation,
-					cancel: () => attempt.settlement.cancelWire?.(),
-					// The anti-deadlock backstop of a server command: the existing
-					// "a hung server must not hold this for good" bound.
-					ceilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
-				},
+				// A cancelled pull is nothing to wait on, only a backlog to count.
+				keepOpenOnTimeout
+					? {
+							generation,
+							cancel: () => attempt.settlement.cancelWire?.(),
+							// The anti-deadlock backstop of a server command: the existing
+							// "a hung server must not hold this for good" bound.
+							ceilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
+						}
+					: undefined,
 			);
 			recordPullTimeoutTelemetry({
 				scope: normalizedPath,
@@ -5162,18 +5170,22 @@ function storeLatePullReply(
 	state: LSPClientState,
 	asked: PullAsked,
 	attempt: PullAttempt<PullReport>,
+	/** A cancelled pull's reply is never stored: it may be the cached empty. */
+	keep: boolean,
 ): Promise<PullSourceOutcome> {
 	const none: PullSourceOutcome = { status: "unavailable" };
 	const wire = attempt.settlement.wirePromise ?? attempt.requestPromise;
 	return wire.then(
 		(report) => {
 			if (!report || !isClientAlive(state)) return none;
-			const outcome = storePullReport(
-				state,
-				asked,
-				report as PullReport,
-				attempt.statusAtSend,
-			);
+			const outcome = keep
+				? storePullReport(
+						state,
+						asked,
+						report as PullReport,
+						attempt.statusAtSend,
+					)
+				: undefined;
 			recordLatePullAnswer({
 				stored: outcome !== undefined,
 				scope: asked.normalizedPath,
@@ -9665,6 +9677,8 @@ export async function createLSPClient(options: {
 	resendRecheck?: LspResendRecheck;
 	/** #6712: `LSPServerInfo.createdFileNotice`. */
 	createdFileNotice?: LspCreatedFileNotice;
+	/** #6162: `LSPServerInfo.timedOutPull`. */
+	timedOutPull?: LspTimedOutPull;
 	onDiagnosticsPublished?: (serverId: string) => void;
 	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
 	openDocumentCap?: number;
@@ -9935,6 +9949,7 @@ export async function createLSPClient(options: {
 			role,
 		),
 		...(options.resendRecheck && { resendRecheck: options.resendRecheck }),
+		...(options.timedOutPull && { timedOutPull: options.timedOutPull }),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		// #6077: one-shot, per client session.

@@ -1315,6 +1315,17 @@ it("hands the row's resendRecheck to the client", async () => {
 	);
 });
 
+// Recurrence #6162: the row declares the cancel, but a client that is not told
+// leaves ruby-lsp's pull open and caches an empty answer.
+it("hands the row's timedOutPull to the client", async () => {
+	const f = ensureFixture();
+	f.info.timedOutPull = "cancel";
+	await f.ensure();
+	expect(createLSPClient).toHaveBeenCalledWith(
+		expect.objectContaining({ timedOutPull: "cancel" }),
+	);
+});
+
 describe("ClientRegistry respawn breaker, consecutive early exits (#4449, #1127)", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();

@@ -7636,6 +7636,13 @@ export const FLAG_RULES = [
 		why: "no rule yet: `diagnosticProvider.interFileDependencies` is unread",
 	},
 	{
+		flag: "timedOutPull",
+		rules: [],
+		why: "no rule yet: 3.18 does not say what a server keeps for a pull",
+		unprobed:
+			"no probe stalls a server to read what a pull left open answers; measured by hand on ruby-lsp 0.26.11 (#6162), and the nightly late-delivery layer checks each pull server",
+	},
+	{
 		flag: "createdFileNotice",
 		rules: ["FILE_OPERATION_NOTICES"],
 		unprobed:
