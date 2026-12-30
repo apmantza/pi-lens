@@ -137,6 +137,17 @@ describe("phpstan on a PHP file that parses (#6742)", () => {
 		expect(output).toContain("PHPSTAN-FINDING");
 	}, 30_000);
 
+	// Recurrence: the review of #6752. In its own group phpstan counts as a
+	// fallback, and a file it had checked read as "no runner checks these files".
+	it("php-lint disabled: phpstan's answer still counts as a check", async () => {
+		withConfig();
+		fx.writeProject({ dispatch: { disabledRunners: ["php-lint"] } });
+		const { output } = await lintPhp();
+		expect(calls("php")).toBe(0);
+		expect(output).toContain("PHPSTAN-FINDING");
+		expect(output).not.toContain("no runner checks these files");
+	}, 30_000);
+
 	// An empty list runs no linter (#195): the new group is governed too.
 	it("tools []: phpstan is not spawned", async () => {
 		withConfig();
