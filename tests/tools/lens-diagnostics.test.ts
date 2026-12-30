@@ -7167,7 +7167,7 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 			});
 			const result = await run(tool, { mode: "delta" }, cwd);
 			const text = String(result.content[0].text);
-			expect(text).toContain("src/a.ts");
+			expect(text.replace(/\\/g, "/")).toContain("src/a.ts");
 			expect(text).toContain("(scanned");
 			expect(text).not.toContain("No new findings in the current turn delta.");
 			expect(text).toContain("tree-sitter:runner-rule [warning] \u00d71");

@@ -265,7 +265,8 @@ describe("mode=delta groups one file once under a session root spelled through a
 		expect(text).toContain("from-quality");
 		const headers = text
 			.split("\n")
-			.filter((line) => line.replace(/\\/g, "/").endsWith("src/a.ts"));
+			.map((line) => line.replace(/\\/g, "/"))
+			.filter((line) => line.endsWith("src/a.ts"));
 		expect(headers, text).toEqual(["src/a.ts"]);
 		expect(text).not.toContain("../");
 	});
