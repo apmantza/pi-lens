@@ -253,6 +253,10 @@ export interface AutofixFixture {
 	file: string;
 	tool: string;
 	tools?: string[];
+	/** The bytes the fix must leave (#6475). */
+	expected?: string;
+	/** The fixture opts into package-wide autofix. */
+	packageWide?: boolean;
 	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
 	optionalHostBinary?: string;
 }
