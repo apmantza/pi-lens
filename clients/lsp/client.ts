@@ -163,18 +163,15 @@ import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
 import { carryUntoldFindings } from "./pending-aux-coverage.js";
 import {
 	ADVERTISED_POSITION_ENCODINGS,
-	bindingTextOf,
 	convertCharacterOffset,
-	convertPosition,
-	convertRange,
 	ingestHoverResult,
 	ingestLspDiagnostics,
+	codeActionWireRange,
+	toWireDiagnostics,
+	toWirePosition,
 	negotiatePositionEncoding,
 	type PositionEncoding,
-	rangeContentOf,
 	recordMissingPositionContent,
-	recordOutboundMissingContent,
-	sentContentBinding,
 } from "./position-encoding.js";
 import {
 	isAuxiliary,
@@ -2378,108 +2375,6 @@ export async function killProcessTree(
 	} catch {
 		// ignore
 	}
-}
-
-/**
- * #6233: a converted row stores a reference to the sent-content binding it
- * was converted from, never the text itself, so the binding map's
- * 128-entry/64 MiB bound is the only text retention. Outbound conversion
- * resolves that reference; when the binding was evicted or replaced it keeps
- * the raw range and records the degradation once per file.
- */
-function toWireDiagnostics(
-	state: LSPClientState,
-	diagnostics: LSPDiagnostic[],
-): LSPDiagnostic[] {
-	if (state.positionEncoding === "utf-16" || diagnostics.length === 0)
-		return diagnostics;
-	const encoding = state.positionEncoding;
-	return diagnostics.map((diagnostic) => {
-		const marker = rangeContentOf(diagnostic);
-		if (marker === undefined || marker === null) return diagnostic;
-		const content = bindingTextOf(state, marker);
-		if (content === undefined) {
-			recordOutboundMissingContent(marker.pathKey);
-			return diagnostic;
-		}
-		const converted: LSPDiagnostic = {
-			...diagnostic,
-			range: convertRange(encoding, content, diagnostic.range, "toEncoding"),
-		};
-		if (diagnostic.relatedInformation !== undefined) {
-			converted.relatedInformation = diagnostic.relatedInformation.map(
-				(info) => {
-					const infoMarker = rangeContentOf(info);
-					if (infoMarker === undefined || infoMarker === null) return info;
-					const infoContent = bindingTextOf(state, infoMarker);
-					if (infoContent === undefined) {
-						recordOutboundMissingContent(infoMarker.pathKey);
-						return info;
-					}
-					return {
-						...info,
-						location: {
-							...info.location,
-							range: convertRange(
-								encoding,
-								infoContent,
-								info.location.range,
-								"toEncoding",
-							),
-						},
-					};
-				},
-			);
-		}
-		return converted;
-	});
-}
-
-function codeActionWireRange(
-	state: LSPClientState,
-	filePath: string,
-	stored: LSPDiagnostic[],
-	line: number,
-	character: number,
-	endLine: number,
-	endCharacter: number,
-): {
-	start: { line: number; character: number };
-	end: { line: number; character: number };
-} {
-	const rawStart = { line, character };
-	const rawEnd = { line: endLine, character: endCharacter };
-	if (state.positionEncoding === "utf-16")
-		return { start: rawStart, end: rawEnd };
-	const matched = stored.find(
-		(diagnostic) =>
-			diagnostic.range.start.line === line &&
-			diagnostic.range.start.character === character &&
-			diagnostic.range.end.line === endLine &&
-			diagnostic.range.end.character === endCharacter,
-	);
-	let content: string | undefined;
-	if (matched) {
-		const marker = rangeContentOf(matched);
-		if (marker !== undefined && marker !== null) {
-			content = bindingTextOf(state, marker);
-			if (content === undefined) recordOutboundMissingContent(marker.pathKey);
-		}
-	} else {
-		const binding = sentContentBinding(state, filePath);
-		if (binding !== undefined) content = binding.text;
-		else recordOutboundMissingContent(normalizeMapKey(filePath));
-	}
-	if (content === undefined) return { start: rawStart, end: rawEnd };
-	return {
-		start: convertPosition(
-			state.positionEncoding,
-			content,
-			rawStart,
-			"toEncoding",
-		),
-		end: convertPosition(state.positionEncoding, content, rawEnd, "toEncoding"),
-	};
 }
 
 /** #1531: the global counter's value when diagnostics were last stored for
@@ -8167,26 +8062,6 @@ async function clientShutdownOnce(
  * inbound conversion uses; a missing or evicted binding keeps the raw offset
  * and records the degradation rather than dropping the request.
  */
-async function toWirePosition(
-	state: LSPClientState,
-	filePath: string,
-	line: number,
-	character: number,
-): Promise<{ line: number; character: number }> {
-	if (state.positionEncoding === "utf-16") return { line, character };
-	const binding = sentContentBinding(state, filePath);
-	if (binding === undefined) {
-		recordOutboundMissingContent(normalizeMapKey(filePath));
-		return { line, character };
-	}
-	return convertPosition(
-		state.positionEncoding,
-		binding.text,
-		{ line, character },
-		"toEncoding",
-	);
-}
-
 // #276: drop a navigation result whose document was edited while the request was
 // in flight. Mirrors the diagnostics-path older-version binding
 // (`readStoredAnswer`), which compares the version computed-against to the

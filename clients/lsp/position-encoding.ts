@@ -198,7 +198,7 @@ interface MissingPositionContent {
 	reason: string;
 }
 
-export function markRangeContent<T>(value: T, marker: RangeContentMarker): T {
+function markRangeContent<T>(value: T, marker: RangeContentMarker): T {
 	Object.defineProperty(value, INGESTED_RANGE_CONTENT, {
 		value: marker,
 		enumerable: false,
@@ -207,11 +207,11 @@ export function markRangeContent<T>(value: T, marker: RangeContentMarker): T {
 	return value;
 }
 
-export function rangeContentOf(value: unknown): RangeContentMarker | undefined {
+function rangeContentOf(value: unknown): RangeContentMarker | undefined {
 	return (value as RangeContentCarrier)[INGESTED_RANGE_CONTENT];
 }
 
-export function sentContentBinding(
+function sentContentBinding(
 	source: RangeSource,
 	filePath: string,
 	answeredVersion?: number | null,
@@ -229,7 +229,7 @@ export function sentContentBinding(
 	};
 }
 
-export function bindingTextOf(
+function bindingTextOf(
 	source: RangeSource,
 	ref: RangeContentRef,
 ): string | undefined {
@@ -251,7 +251,7 @@ export function recordMissingPositionContent(
 	}
 }
 
-export function recordOutboundMissingContent(subject: string): void {
+function recordOutboundMissingContent(subject: string): void {
 	recordDegradationOnce({
 		kind: "lsp-position-content-missing",
 		subject,
@@ -265,7 +265,7 @@ type CharacterDirection = "toUtf16" | "toEncoding";
 /** Convert one position against `content`'s LSP line text. The same reader
  * and function serve inbound and outbound conversions, so CRLF, bare-CR and
  * the negotiated encoding behave identically in both directions. */
-export function convertPosition(
+function convertPosition(
 	encoding: PositionEncoding,
 	content: string,
 	position: { line: number; character: number },
@@ -281,7 +281,7 @@ export function convertPosition(
 	};
 }
 
-export function convertRange(
+function convertRange(
 	encoding: PositionEncoding,
 	content: string,
 	range: LSPDiagnostic["range"],
@@ -418,4 +418,131 @@ export function ingestHoverResult(
 			"toUtf16",
 		),
 	};
+}
+
+/**
+ * #6233: a converted row stores a reference to the sent-content binding it
+ * was converted from, never the text itself, so the binding map's
+ * 128-entry/64 MiB bound is the only text retention. Outbound conversion
+ * resolves that reference; when the binding was evicted or replaced it keeps
+ * the raw range and records the degradation once per file.
+ */
+export function toWireDiagnostics(
+	source: RangeSource,
+	diagnostics: LSPDiagnostic[],
+): LSPDiagnostic[] {
+	if (source.positionEncoding === "utf-16" || diagnostics.length === 0)
+		return diagnostics;
+	const encoding = source.positionEncoding;
+	return diagnostics.map((diagnostic) => {
+		const marker = rangeContentOf(diagnostic);
+		if (marker === undefined || marker === null) return diagnostic;
+		const content = bindingTextOf(source, marker);
+		if (content === undefined) {
+			recordOutboundMissingContent(marker.pathKey);
+			return diagnostic;
+		}
+		const converted: LSPDiagnostic = {
+			...diagnostic,
+			range: convertRange(encoding, content, diagnostic.range, "toEncoding"),
+		};
+		if (diagnostic.relatedInformation !== undefined) {
+			converted.relatedInformation = diagnostic.relatedInformation.map(
+				(info) => {
+					const infoMarker = rangeContentOf(info);
+					if (infoMarker === undefined || infoMarker === null) return info;
+					const infoContent = bindingTextOf(source, infoMarker);
+					if (infoContent === undefined) {
+						recordOutboundMissingContent(infoMarker.pathKey);
+						return info;
+					}
+					return {
+						...info,
+						location: {
+							...info.location,
+							range: convertRange(
+								encoding,
+								infoContent,
+								info.location.range,
+								"toEncoding",
+							),
+						},
+					};
+				},
+			);
+		}
+		return converted;
+	});
+}
+
+export function codeActionWireRange(
+	source: RangeSource,
+	filePath: string,
+	stored: LSPDiagnostic[],
+	line: number,
+	character: number,
+	endLine: number,
+	endCharacter: number,
+): {
+	start: { line: number; character: number };
+	end: { line: number; character: number };
+} {
+	const rawStart = { line, character };
+	const rawEnd = { line: endLine, character: endCharacter };
+	if (source.positionEncoding === "utf-16")
+		return { start: rawStart, end: rawEnd };
+	const matched = stored.find(
+		(diagnostic) =>
+			diagnostic.range.start.line === line &&
+			diagnostic.range.start.character === character &&
+			diagnostic.range.end.line === endLine &&
+			diagnostic.range.end.character === endCharacter,
+	);
+	let content: string | undefined;
+	if (matched) {
+		const marker = rangeContentOf(matched);
+		if (marker !== undefined && marker !== null) {
+			content = bindingTextOf(source, marker);
+			if (content === undefined) recordOutboundMissingContent(marker.pathKey);
+		}
+	} else {
+		const binding = sentContentBinding(source, filePath);
+		if (binding !== undefined) content = binding.text;
+		else recordOutboundMissingContent(normalizeMapKey(filePath));
+	}
+	if (content === undefined) return { start: rawStart, end: rawEnd };
+	return {
+		start: convertPosition(
+			source.positionEncoding,
+			content,
+			rawStart,
+			"toEncoding",
+		),
+		end: convertPosition(
+			source.positionEncoding,
+			content,
+			rawEnd,
+			"toEncoding",
+		),
+	};
+}
+
+export async function toWirePosition(
+	source: RangeSource,
+	filePath: string,
+	line: number,
+	character: number,
+): Promise<{ line: number; character: number }> {
+	if (source.positionEncoding === "utf-16") return { line, character };
+	const binding = sentContentBinding(source, filePath);
+	if (binding === undefined) {
+		recordOutboundMissingContent(normalizeMapKey(filePath));
+		return { line, character };
+	}
+	return convertPosition(
+		source.positionEncoding,
+		binding.text,
+		{ line, character },
+		"toEncoding",
+	);
 }
