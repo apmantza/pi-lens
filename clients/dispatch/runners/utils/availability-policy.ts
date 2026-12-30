@@ -94,7 +94,7 @@ export interface ProbeEvidence {
 	 * A repair was attempted after the probe, and how it went.
 	 *
 	 * `not-attempted` is its own value on purpose: an installer that declines
-	 * (auto-install off, trust denied, attempt already suppressed) returns the
+	 * (auto-install off, trust denied, attempt still cooling down) returns the
 	 * same empty result as one that tried and failed, and writing `failed` for
 	 * both fabricates an attempt that never happened.
 	 */
