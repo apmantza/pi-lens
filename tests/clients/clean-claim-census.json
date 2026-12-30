@@ -1560,6 +1560,7 @@
    "\"(unknown)\"",
    "` First location: ${firstPath}\\n`",
    "\"turn_end: skipping knip (startup scan still in flight)\"",
+   "\"turn_end: skipping knip (stored late answers only)\"",
    "`${toRunnerDisplayPath(cwd, scanRoot)} not scanned: an earlier knip scan spent the turn_end budget`",
    "`turn_end: knip for ${scanRoot} outlived the turn_end budget`",
    "\"deferred\"",

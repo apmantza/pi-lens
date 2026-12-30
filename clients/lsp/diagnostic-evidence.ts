@@ -24,8 +24,8 @@ import type { RuleId } from "./spec-contract.js";
 interface AbandonedPull {
 	readonly told: number;
 	readonly request: Promise<unknown>;
-	/** #6162: set for a pull left open for its late reply. */
-	readonly open?: OpenPull;
+	/** #6162: set for a pull left open for its late reply, until its ceiling. */
+	open?: OpenPull;
 }
 
 /** #6162: a timed-out pull that is not cancelled yet. Its `request` settles
@@ -1436,11 +1436,7 @@ export function trackAbandonedPullRequest(
 	const evidence = dataOf(state);
 	evidence.abandonedPullRequests ??= new Map();
 	const open = evidence.abandonedPullRequests;
-	const pull: { -readonly [K in keyof AbandonedPull]: AbandonedPull[K] } = {
-		told,
-		request,
-		...(kept && { open: kept }),
-	};
+	const pull: AbandonedPull = { told, request, ...(kept && { open: kept }) };
 	open.set(sourceKey, [...(open.get(sourceKey) ?? []), pull]);
 	const release = () => {
 		const left = (open.get(sourceKey) ?? []).filter((one) => one !== pull);

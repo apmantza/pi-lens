@@ -242,7 +242,7 @@ describe("#1713 a late pull answer after abandonment is a bounded, traced discar
 		const group = ledger.find((g) => g.kind === "lsp-pull-late-answer-stored");
 		expect(group).toBeDefined();
 		expect(group?.count).toBe(1);
-		expect(group?.latestReasons[0]?.subject).toBe(TEST_KEY);
+		expect(group?.latestReasons[0]?.subject).toBe(`typescript::${TEST_KEY}`);
 		expect(group?.latestReasons[0]?.reason).toMatch(
 			/^late pull answer stored after \d+ms/,
 		);
