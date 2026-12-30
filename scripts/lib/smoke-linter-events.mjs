@@ -247,7 +247,7 @@ export const LINTER_EVENTS = {
 				"go.mod": "not a module file\n",
 			},
 			// go vet exits 1 with prose and no diagnostic line.
-			didNotRun: true,
+			didNotRun: "exited 1 with no output: go: errors parsing go.mod",
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -439,6 +439,353 @@ export const LINTER_EVENTS = {
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
+	actionlint: {
+		row: "actionlint",
+		rule: "expression",
+		fixed: {
+			files: {
+				".github/workflows/ci.yml":
+					"name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+			},
+		},
+		ignored: { none: "actionlint ignores messages by pattern, never files" },
+		broken: {
+			files: {
+				".github/workflows/ci.yml":
+					"name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+				".github/actionlint.yaml": "self-hosted-runner: [\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	"biome-check-json": {
+		row: "biome-check",
+		rule: "lint/correctness/noUnusedVariables",
+		fixed: { files: { "bad.js": 'console.log("hello");\n' } },
+		ignored: {
+			files: {
+				"biome.json": '{ "files": { "includes": ["**", "!bad.js"] } }\n',
+			},
+		},
+		broken: {
+			files: {
+				"bad.js": 'console.log("hello");\n',
+				"biome.json": "{ broken\n",
+			},
+		},
+		autofix: { row: "javascript" },
+	},
+	"cpp-check": {
+		row: "cpp-check",
+		rule: "error",
+		fixed: {
+			files: { "main.cpp": "int gate_seed = 1;\nint main() { return 0; }\n" },
+		},
+		ignored: {
+			none: "the compiler syntax check has no setting that excludes a file",
+		},
+		broken: { none: "the compiler syntax check reads no configuration file" },
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	credo: {
+		row: "credo",
+		rule: "Credo.Check.Warning.IoInspect",
+		fixed: {
+			files: {
+				"lib/bad.ex":
+					"defmodule Smoke do\n  @moduledoc false\n  def greet(name) do\n    name\n  end\nend\n",
+			},
+		},
+		ignored: {
+			files: {
+				".credo.exs":
+					'%{configs: [%{name: "default", files: %{included: ["lib/"], excluded: ["lib/bad.ex"]}}]}\n',
+			},
+		},
+		broken: {
+			files: {
+				"lib/bad.ex":
+					"defmodule Smoke do\n  @moduledoc false\n  def greet(name) do\n    name\n  end\nend\n",
+				".credo.exs": "%{configs: [\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	detekt: {
+		row: "detekt",
+		rule: "ForbiddenComment",
+		fixed: { files: { "Bad.kt": 'fun main() {\n    println("ok")\n}\n' } },
+		ignored: {
+			none: "detekt excludes rules per path, never a file from the run",
+		},
+		broken: {
+			files: {
+				"Bad.kt": 'fun main() {\n    println("ok")\n}\n',
+				"detekt.yml": "style: [\n",
+			},
+		},
+		autofix: {
+			none: "detekt's autofix needs the detekt-formatting plugin, which the nightly does not install",
+		},
+	},
+	eslint: {
+		row: "eslint",
+		rule: "no-unused-vars",
+		fixed: { files: { "bad.js": 'console.log("hello");\n' } },
+		ignored: {
+			files: {
+				"eslint.config.js":
+					'module.exports = [{ ignores: ["bad.js"] }, { files: ["**/*.js"], rules: { "no-unused-vars": "error" } }];\n',
+			},
+		},
+		broken: {
+			files: {
+				"bad.js": 'console.log("hello");\n',
+				"eslint.config.js": "module.exports = [\n",
+			},
+		},
+		autofix: { row: "javascript-eslint" },
+	},
+	"fish-indent": {
+		row: "fish-indent",
+		rule: "fish-indent-unformatted",
+		fixed: { files: { "unformatted.fish": "if true\n    echo hi\nend\n" } },
+		ignored: { none: "fish_indent has no setting that excludes a file" },
+		broken: { none: "fish_indent reads no configuration file" },
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	"golangci-lint": {
+		row: "golangci-lint",
+		rule: "errcheck",
+		fixed: {
+			files: {
+				"bad.go":
+					'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("ok")\n}\n',
+			},
+		},
+		ignored: {
+			files: {
+				".golangci.yml":
+					'version: "2"\nlinters:\n  exclusions:\n    paths:\n      - bad.go\n',
+			},
+		},
+		broken: {
+			files: {
+				"bad.go":
+					'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("ok")\n}\n',
+				".golangci.yml": "version: [\n",
+			},
+		},
+		autofix: { row: "go" },
+	},
+	"helm-render": {
+		row: "helm-render",
+		rule: "render-failed",
+		fixed: {
+			files: {
+				"templates/bad.yaml":
+					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Values.replicas | quote }}\n",
+			},
+		},
+		ignored: { files: { ".helmignore": "templates/bad.yaml\n" } },
+		broken: {
+			files: {
+				"templates/bad.yaml":
+					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Values.replicas | quote }}\n",
+				"Chart.yaml": "apiVersion: [\n",
+			},
+			sameRule: true,
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	mypy: {
+		row: "mypy",
+		rule: "return-value",
+		fixed: {
+			files: {
+				"bad.py":
+					'"""Clean."""\n\n\ndef greet(name: str) -> str:\n    return "hello " + name\n\n\ngreet("x")\n',
+			},
+		},
+		ignored: { files: { "mypy.ini": "[mypy]\nexclude = bad\\.py\n" } },
+		broken: {
+			files: {
+				"bad.py":
+					'"""Clean."""\n\n\ndef greet(name: str) -> str:\n    return "hello " + name\n\n\ngreet("x")\n',
+				"mypy.ini": "[mypy]\nplugins = no_such_plugin\n",
+			},
+			// mypy stops before checking.
+			didNotRun: 'Error importing plugin "no_such_plugin"',
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	phpstan: {
+		row: "phpstan",
+		rule: "return.type",
+		fixed: {
+			files: {
+				"bad.php":
+					"<?php\nfunction greet(string $name): string\n{\n    return $name;\n}\n\necho greet('world');\n",
+			},
+		},
+		// phpstan exits 1 with "No files found to analyse.".
+		ignored: {
+			files: {
+				"phpstan.neon":
+					"parameters:\n    level: 5\n    excludePaths:\n        - bad.php\n",
+			},
+			didNotRun: "exited 1 with no output: Note: Using configuration file",
+		},
+		// phpstan exits 1 with prose and no report.
+		broken: {
+			files: {
+				"bad.php":
+					"<?php\nfunction greet(string $name): string\n{\n    return $name;\n}\n\necho greet('world');\n",
+				"phpstan.neon": "parameters: [\n",
+			},
+			didNotRun: "exited 1 with no output: Note: Using configuration file",
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	"prisma-validate": {
+		row: "prisma-validate",
+		rule: "schema",
+		fixed: {
+			files: {
+				"schema.prisma":
+					'datasource db {\n  provider = "postgresql"\n}\n\nmodel User {\n  id Int @id\n}\n',
+			},
+		},
+		ignored: {
+			none: "prisma validate has no setting that excludes the schema it is given",
+		},
+		broken: {
+			files: {
+				"schema.prisma":
+					'datasource db {\n  provider = "postgresql"\n}\n\nmodel User {\n  id Int @id\n}\n',
+				"prisma.config.ts": "export default {\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	pyright: {
+		row: "pyright",
+		rule: "reportReturnType",
+		fixed: {
+			files: {
+				"bad.py":
+					'"""Clean."""\n\n\ndef greet(name: str) -> str:\n    return "hello " + name\n\n\ngreet("x")\n',
+			},
+		},
+		ignored: { files: { "pyrightconfig.json": '{ "exclude": ["bad.py"] }\n' } },
+		broken: {
+			files: {
+				"bad.py":
+					'"""Clean."""\n\n\ndef greet(name: str) -> str:\n    return "hello " + name\n\n\ngreet("x")\n',
+				"pyrightconfig.json": "{ broken\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	spellcheck: {
+		row: "spellcheck",
+		rule: "typo",
+		fixed: {
+			files: { "notes.md": "# Release notes\n\nWe receive the payload.\n" },
+		},
+		ignored: {
+			files: { "_typos.toml": '[files]\nextend-exclude = ["notes.md"]\n' },
+		},
+		broken: {
+			files: {
+				"notes.md": "# Release notes\n\nWe receive the payload.\n",
+				"_typos.toml": "[files\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	spotbugs: {
+		row: "spotbugs",
+		rule: "ES_COMPARING_PARAMETER_STRING_WITH_EQ",
+		fixed: {
+			files: {
+				"Bad.java":
+					"public class Bad {\n\tpublic static boolean same(String a, String b) {\n\t\treturn a.equals(b);\n\t}\n}\n",
+			},
+		},
+		ignored: {
+			none: "pi-lens passes SpotBugs no setting that excludes a class",
+		},
+		broken: { none: "pi-lens passes SpotBugs no configuration file" },
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	swiftlint: {
+		row: "swiftlint",
+		rule: "trailing_semicolon",
+		fixed: { files: { "bad.swift": "let value = 1\nlet other: Int = 2\n" } },
+		ignored: { files: { ".swiftlint.yml": "excluded:\n  - bad.swift\n" } },
+		broken: {
+			files: {
+				"bad.swift": "let value = 1\nlet other: Int = 2\n",
+				".swiftlint.yml": "disabled_rules: [\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	terragrunt: {
+		row: "terragrunt",
+		fixed: {
+			files: { "terragrunt.hcl": 'terraform {\n  source = "./module"\n}\n' },
+		},
+		ignored: {
+			none: "terragrunt hcl validate has no setting that excludes a file",
+		},
+		broken: {
+			none: "terragrunt reads no configuration beside the file it validates",
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	"trivy-config": {
+		row: "trivy-config",
+		fixed: {
+			files: {
+				"bad.yaml":
+					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok\ndata:\n  key: value\n",
+			},
+		},
+		ignored: {
+			files: { "trivy.yaml": "scan:\n  skip-files:\n    - bad.yaml\n" },
+		},
+		broken: {
+			files: {
+				"bad.yaml":
+					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok\ndata:\n  key: value\n",
+				"trivy.yaml": "scan: [\n",
+			},
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
+	vale: {
+		row: "vale",
+		rule: "pi-lens.NoPlease",
+		fixed: {
+			files: {
+				"bad.md":
+					"# Tool-smoke fixture\n\nRun the command and read the output.\n",
+			},
+		},
+		ignored: { none: "vale has no setting that excludes a file" },
+		// vale exits 2 with an error object and no report.
+		broken: {
+			files: {
+				"bad.md":
+					"# Tool-smoke fixture\n\nRun the command and read the output.\n",
+				".vale.ini": "StylesPath = missing\n[*.md\n",
+			},
+			didNotRun: "exited 2 with no output: {",
+		},
+		autofix: { none: "the tool has no autofix in pi-lens" },
+	},
 };
 
 /**
@@ -449,6 +796,8 @@ export const LINTER_EVENTS = {
 export const DECLARED_SKIPS = {
 	psscriptanalyzer:
 		"the local image has pwsh without the PSScriptAnalyzer module",
+	swiftlint:
+		"swiftlint needs a Swift toolchain, which the local volume holds only after an LSP run",
 };
 
 /**
@@ -457,6 +806,22 @@ export const DECLARED_SKIPS = {
  */
 export const KNOWN_DEFECTS = {
 	"psscriptanalyzer/broken": 6735,
+	"swiftlint/broken": 6735,
+	"credo/ignored": 6741,
+	"golangci-lint/ignored": 6741,
+	"pyright/ignored": 6741,
+	"trivy-config/ignored": 6741,
+};
+
+/**
+ * Registered dispatch runners that have no events, and why. Every other
+ * registered runner needs an entry in `LINTER_EVENTS`.
+ */
+export const NOT_LINTERS = {
+	lsp: "the language-server layers of this nightly ask it",
+	"tree-sitter": "pi-lens's own rules in process: no external tool",
+	"fact-rules": "pi-lens's own rules in process: no external tool",
+	"ast-grep-napi": "pi-lens's own rules in process: no external tool",
 };
 
 /** The linter names `--linters=` takes. */
@@ -503,11 +868,12 @@ const ANSWERS = {
 };
 
 /**
- * Whether one observation is an answer from the tool. A row whose tool ends
- * without a word on a broken config declares `didNotRun`; a timeout then passes
- * that row too, because both read `did-not-run`.
+ * Whether one observation is an answer from the tool. A tool that stops before
+ * it checks reads `did-not-run`, as a killed one does. Its row declares in
+ * `didNotRun` the words the tool prints then; `notRun` is what pi-lens recorded
+ * of this event, with the first line of the tool's output.
  */
-function answered(seen, mayNotRun) {
+function answered(seen, didNotRun, notRun = "") {
 	if (!seen) return false;
 	if (seen.status === "succeeded") return !seen.inconclusive;
 	const cause =
@@ -515,7 +881,9 @@ function answered(seen, mayNotRun) {
 			? (seen.skipFault ?? seen.skipReason)
 			: seen.failureKind;
 	return (
-		(mayNotRun && cause === "did-not-run") ||
+		(didNotRun !== undefined &&
+			cause === "did-not-run" &&
+			notRun.includes(didNotRun)) ||
 		(ANSWERS[seen.status]?.has(cause) ?? false)
 	);
 }
@@ -528,10 +896,11 @@ function answered(seen, mayNotRun) {
 export function judgeEvent(
 	event,
 	seen,
-	{ rule, proven = true, didNotRun = false, sameRule = false } = {},
+	{ rule, proven = true, didNotRun, notRun, sameRule = false } = {},
 ) {
 	const said = describeObservation(seen);
-	if (!answered(seen, didNotRun)) return verdict("skip", said);
+	if (!answered(seen, didNotRun, notRun))
+		return verdict("skip", notRun ? `${said}: ${notRun}` : said);
 	const linted =
 		seen.status === "succeeded" || seen.failureKind === "blocking_diagnostics";
 	const foundPlanted =

@@ -44,6 +44,7 @@ const RECIPE = [
 	"local-nightly/run.sh",
 	"local-nightly/server-text.mjs",
 	"provision-lsp-servers.sh",
+	"provision-linters.sh",
 ];
 
 const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --all [options]
