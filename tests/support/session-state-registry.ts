@@ -429,8 +429,9 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 		"turn-warnings",
 		"turn-warnings",
 	],
-	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
+	"clients/turn-end/lanes/dead-code.ts": ["dead-code-late-scans"],
+	"clients/turn-end/lanes/knip.ts": ["knip-carried-files"],
 	"index.ts": ["ident:BLOCKER_LEDGER_CELL", "ident:READ_GUARD_CELL"],
 };
 
@@ -2487,6 +2488,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: a per-listing memo discarded with the directory listing",
 		reason: "case-folded entry names memoised on one DirectoryListing",
 	},
+	"staged-delta.ts": {
+		ownerKey:
+			"process-wide: the linter gaps a commit refusal stated, shared like the spawn-timeout pause that causes most of them",
+		reason:
+			"#6759: every key of `toldGaps` starts with the degradation ledger's generation, which `resetDegradationLedger` moves at session_start, so an entry a previous session left is unreachable and the gate refuses once again; the set is capped at 5000 entries",
+	},
 	"subagent-mode.ts": {
 		ownerKey:
 			"process-wide: the subagent-mode flag is fixed for the process by construction",
@@ -3102,6 +3109,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"slow-fs.ts": 1,
 	"smells-rollup.ts": 1,
 	"source-walker.ts": 1,
+	"staged-delta.ts": 1,
 	"startup-scan.ts": 1,
 	"startup-timing.ts": 0,
 	"subagent-mode.ts": 0,

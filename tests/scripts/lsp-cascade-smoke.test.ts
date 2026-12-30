@@ -1472,6 +1472,154 @@ describe("runLspCascade (#1712)", () => {
 			expect(output).toContain("waits without a request: 9");
 		});
 
+		/** The cascade.log row of a passive snapshot the cascade used. */
+		const snapshotRow = (
+			file: string,
+			over: Record<string, unknown> = {},
+			ts = new Date().toISOString(),
+		) =>
+			JSON.stringify({
+				ts,
+				phase: "neighbor_snapshot",
+				filePath: "src/a.ts",
+				neighborFile: file,
+				diagnosticCount: 0,
+				autoPropagate: true,
+				snapshotMissing: false,
+				snapshotAgeSec: 0,
+				...over,
+			});
+		/** Every importer but `large3` is touched; the rows are of the step. */
+		const touchedButOne = (workspace: string) =>
+			touchRows(workspace).filter((row) => !row.filePath.endsWith("large3.ts"));
+
+		it("counts an importer the cascade read from a fresh snapshot, with no touch", async () => {
+			// Recurrence: #6704, the nightly's Vue large row went red on three
+			// importers answered from the passive snapshot, which logs no
+			// `lsp_touch_file` row.
+			const { failures, output, times } = await runLarge({
+				large: { mode: "pull", rows: touchedButOne },
+				run: (ws) => answers(ws),
+				cascadeLog: (ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{},
+						new Date(ranAt).toISOString(),
+					),
+			});
+			expect(failures).toBe(0);
+			expect(output).toContain("importers answered from a fresh snapshot: 9");
+			expect(times.rows[0].large).toMatchObject({ state: "concluded" });
+		});
+
+		it.each<[string, (ws: string, ranAt: number) => string]>([
+			[
+				"is of an earlier step",
+				(ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{},
+						new Date(ranAt - 1).toISOString(),
+					),
+			],
+			[
+				"is of another file",
+				(ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, "other", "large3.ts"),
+						{},
+						new Date(ranAt).toISOString(),
+					),
+			],
+			[
+				"is cold",
+				(ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{ coldSnapshot: true },
+						new Date(ranAt).toISOString(),
+					),
+			],
+			[
+				"missed the snapshot",
+				(ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{ snapshotMissing: true },
+						new Date(ranAt).toISOString(),
+					),
+			],
+			[
+				"is the reverse-dependency cache's",
+				(_ws, ranAt) =>
+					snapshotRow(
+						"[reverse-deps-cache]",
+						{
+							autoPropagate: false,
+							snapshotMissing: undefined,
+							metadata: { reverseDepsCache: true },
+						},
+						new Date(ranAt).toISOString(),
+					),
+			],
+			[
+				"is from a server that does not publish on its own",
+				(ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{ autoPropagate: false },
+						new Date(ranAt).toISOString(),
+					),
+			],
+			[
+				"is of another phase",
+				(ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{ phase: "neighbor_touch" },
+						new Date(ranAt).toISOString(),
+					),
+			],
+			["is unreadable", () => "not json"],
+		])("reds an untouched importer whose row %s", async (_name, cascadeLog) => {
+			const { failures, output } = await runLarge({
+				large: { mode: "pull", rows: touchedButOne },
+				run: (ws) => answers(ws),
+				cascadeLog,
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(output).toContain("no complete latency row for large3.ts");
+		});
+
+		it("reds a wrong snapshot answer although the row covers the importer", async () => {
+			// The verdict check is not the latency-row check: a snapshot that shows
+			// no finding after a break is still wrong.
+			const { failures, output } = await runLarge({
+				large: { mode: "pull", rows: touchedButOne },
+				run: (ws) => {
+					const run = answers(ws);
+					return {
+						...run,
+						result: {
+							formatted: (run.result?.formatted ?? "").replace(
+								block(large(3), "'number' is not assignable to x"),
+								"",
+							),
+						},
+					};
+				},
+				cascadeLog: (ws, ranAt) =>
+					snapshotRow(
+						path.join(ws, large(3)),
+						{},
+						new Date(ranAt).toISOString(),
+					),
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(output).toMatch(/edit 2 \(break,[^)]*\): src\/large3\.ts/);
+			expect(output).not.toContain("no complete latency row");
+		});
+
 		it("reads a wait that its own request filled as answered for, and a short request as cut", () => {
 			// Recurrence: #6627, 21:28:24: a 24 ms request that could not be answered.
 			const at = (ms: number) =>
@@ -1491,11 +1639,13 @@ describe("runLspCascade (#1712)", () => {
 			};
 			expect(requestsBehindWaits([pull(1000, 1000), wait], [])).toEqual({
 				unlogged: [],
+				snapshot: [],
 				waits: [],
 				cut: [],
 			});
 			expect(requestsBehindWaits([pull(24, 24), wait], [])).toEqual({
 				unlogged: [],
+				snapshot: [],
 				waits: ["a.ts"],
 				cut: ["a.ts"],
 			});

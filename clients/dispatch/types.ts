@@ -677,6 +677,7 @@ export const RUNNER_SKIP_REASONS = [
 	"config-rejected",
 	"not-tried",
 	"read-unconfirmed",
+	"file-too-large",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -709,6 +710,81 @@ export const VERDICT_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	// (`languages.<id>.lint`, #195): a decision, like a denial.
 	"not-configured-for-language",
 ];
+
+/**
+ * The skip reasons that hold nothing at the commit gate (#6759): a verdict,
+ * the project's own choice, or a tool that cannot run here. A closed list, and
+ * built only from {@link VERDICT_SKIP_REASONS}, whose members are verdicts by
+ * definition: a reason added to {@link RUNNER_SKIP_REASONS}, or to
+ * {@link TOOL_UNUSABLE_SKIP_REASONS}, counts as no answer until listed here.
+ * `probe-incomplete` is left out: the tool may well be installed.
+ */
+const COMMIT_ALLOWED_SKIP_REASONS: readonly RunnerSkipReason[] = [
+	...VERDICT_SKIP_REASONS,
+	"not-enabled",
+	"not-configured",
+	"not-preferred",
+	"not-installed",
+	"install-disabled",
+	"read-only-check-unavailable",
+	"probe-rejected",
+	"trust-refused",
+	"runtime-missing",
+];
+
+/** A linter that gave the commit gate no answer about one staged file. */
+export interface UnansweredLinter {
+	runnerId: string;
+	/** The linter and how it ended, as the refusal names it. */
+	text: string;
+	/**
+	 * The skip that committing the same bytes again accepts. For a run that
+	 * timed out it is the pause the timeout starts, so the next commit does not
+	 * refuse for it again. Absent for a run that failed or is still pending.
+	 */
+	accepts?: RunnerSkipReason;
+	/** The linter skipped for a stated reason: the gate refuses once, not every time. */
+	refuseOnce: boolean;
+}
+
+/**
+ * What the commit gate makes of a linter whose run {@link reachedNoVerdict},
+ * from its latency row; `undefined` when its skip holds nothing. A skip that
+ * states no reason refuses every time: a linter that started and broke
+ * (`faultSkip`) leaves exactly that row.
+ */
+export function unansweredAtCommit(
+	runnerId: string,
+	row:
+		| {
+				status: string;
+				failureKind?: string;
+				skipReason?: RunnerSkipReason;
+				spawnTimedOut?: true;
+		  }
+		| undefined,
+): UnansweredLinter | undefined {
+	if (row?.spawnTimedOut)
+		return {
+			runnerId,
+			text: `${runnerId} (timed out)`,
+			accepts: "paused-after-timeout",
+			refuseOnce: false,
+		};
+	const skipReason = row?.skipReason;
+	if (skipReason === undefined) {
+		const how = [row?.status, row?.failureKind].filter(Boolean).join(": ");
+		const text = how ? `${runnerId} (${how})` : runnerId;
+		return { runnerId, text, refuseOnce: false };
+	}
+	if (COMMIT_ALLOWED_SKIP_REASONS.includes(skipReason)) return undefined;
+	return {
+		runnerId,
+		text: `${runnerId} (${SKIP_REASON_PHRASE[skipReason]})`,
+		accepts: skipReason,
+		refuseOnce: true,
+	};
+}
 
 /**
  * The skip reasons that say the runner's tool could not be used here, each
@@ -750,7 +826,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"probe-incomplete": "its availability probe did not finish",
 	// The binary may be a runtime the tool needs (Java for SpotBugs), not the
 	// tool itself, so the phrase does not say the tool was found.
-	"probe-rejected": "a binary it runs was found but rejected its version probe",
+	"probe-rejected": "a binary it runs was found but refused to run",
 	"trust-refused":
 		"it can run the project's own code, and pi has not trusted the project",
 	"runtime-missing": "a runtime it needs is not installed",
@@ -764,6 +840,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"config-rejected": "its config was rejected",
 	"not-tried": "there was no time left to check it",
 	"read-unconfirmed": "the tool did not say whether it read it",
+	"file-too-large": "the file is over its size limit",
 };
 
 /**

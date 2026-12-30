@@ -18,7 +18,11 @@
  * import is now broken is the stale-importer defect (#4485) in its quiet form.
  */
 import * as path from "node:path";
-import { typeHeavyLine, typeHeavyModule } from "./cascade-large-project.mjs";
+import {
+	importerRows,
+	typeHeavyLine,
+	typeHeavyModule,
+} from "./cascade-large-project.mjs";
 
 /** Default time, from the exporter's write, for every neighbour to conclude. */
 export const CASCADE_CONCLUSIVE_DEADLINE_MS = 60_000;
@@ -273,27 +277,17 @@ const posix = (p) => p.split(path.sep).join("/");
  */
 export function discardedAfterEdit(logText, workspace, neighbours, editSentAt) {
 	const found = new Set();
-	for (const line of String(logText).split("\n")) {
-		let row;
-		try {
-			row = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		const meta = row?.metadata;
+	for (const { rel, row } of importerRows(logText, workspace, neighbours)) {
+		const meta = row.metadata;
 		if (
-			row?.phase !== "neighbor_touch" ||
+			row.phase !== "neighbor_touch" ||
 			meta?.preEditAnswer !== true ||
 			meta.primaryUnavailableCause !== undefined ||
 			!(meta.answerPublishedAt >= editSentAt) ||
 			!(meta.answerPublishedAt < meta.cascadeStart)
 		)
 			continue;
-		const rel = neighbours.find(
-			(n) =>
-				path.resolve(workspace, n) === path.resolve(String(row.neighborFile)),
-		);
-		if (rel) found.add(rel);
+		found.add(rel);
 	}
 	return [...found];
 }

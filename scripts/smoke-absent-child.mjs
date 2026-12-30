@@ -24,12 +24,15 @@ const spec = LINTER_EVENTS[linter];
 const main = FIXTURES.find(
 	(f) => f.lang === spec.row && f.targets.includes(linter),
 );
-const seen = await dispatchRow(
+const result = await dispatchRow(
 	dispatchLintDetailed,
 	{ ...main, setup: undefined },
 	{},
-	({ runners }) => runners.find((r) => r.runnerId === linter)?.result,
+	({ runners }, _workspace, { before, after }) => ({
+		seen: runners.find((r) => r.runnerId === linter)?.result ?? null,
+		trees: { before: [...before], after: [...after] },
+	}),
 	{ lsp: false },
 );
-fs.writeFileSync(out, JSON.stringify(seen ?? null));
+fs.writeFileSync(out, JSON.stringify(result));
 process.exit(0);

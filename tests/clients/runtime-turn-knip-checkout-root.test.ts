@@ -1613,3 +1613,43 @@ describe("#4166 a joined knip scan is delivered, and the turn's files are carrie
 		expect(second).not.toContain("unusedNew");
 	});
 });
+
+describe("#6165 the knip lane as one call from the composer", () => {
+	// Recurrence it would catch: a lane that returns its sections at the end
+	// loses the first checkout's when a later one throws. That checkout's row is
+	// already written, so no later scan reports its issues as new again.
+	it("keeps the first checkout's section when the second one's cache write throws", async () => {
+		const x = addWorktree("x");
+		edit(path.join(main, "src", "a.ts"));
+		edit(path.join(x, "src", "a.ts"));
+		const real = cacheManager.writeCache.bind(cacheManager);
+		const failing = vi
+			.spyOn(cacheManager, "writeCache")
+			.mockImplementation((...args: Parameters<typeof real>) => {
+				if (args[0] === "knip" && args[2] === x)
+					throw new Error("EIO: write refused");
+				real(...args);
+			});
+		await expect(handleTurnEnd(turnEndDeps())).rejects.toThrow("EIO");
+		failing.mockRestore();
+		expect(knipRows().map((row) => row.filePath)).toEqual([main]);
+
+		edit(write(main, "src/other.ts", "export const used = 1;\n"));
+		// The two leading spaces tell it from the worktree's own file.
+		expect(await turnEnd()).toContain("  src/a.ts:1 — unusedA");
+	});
+
+	// Recurrence it would catch: the lane loses the check that lived in the
+	// composer, and a second knip starts beside session start's.
+	it("starts no scan while the startup scan runs", async () => {
+		runtime.markStartupScanInFlight("knip", 1);
+		edit(path.join(main, "src", "a.ts"));
+		await turnEnd();
+		expect(knipRows().map((row) => row.metadata)).toEqual([{ skipped: true }]);
+
+		runtime.clearStartupScanInFlight("knip", 1);
+		edit(path.join(main, "src", "a.ts"));
+		await turnEnd();
+		expect(spawnCwds()).toEqual([main]);
+	});
+});

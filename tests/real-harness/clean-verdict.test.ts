@@ -208,12 +208,12 @@ describe("real pi: a skip names the true cause of an unusable tool (#5258)", () 
 		expect(JSON.stringify(causes)).toContain("shellcheck:probe-incomplete");
 	}, 90_000);
 
-	it("says the tool rejected its version probe when it exits non-zero", async () => {
+	it("says the tool refused to run when its version probe exits non-zero", async () => {
 		const { text, causes } = await textFor("shell.json", (_project, dir) =>
 			shim(dir, "shellcheck", "exit 3"),
 		);
 		expect(text).toContain(
-			"shellcheck: a binary it runs was found but rejected its version probe",
+			"shellcheck: a binary it runs was found but refused to run",
 		);
 		expect(text).not.toContain("shellcheck: not installed");
 		expect(JSON.stringify(causes)).toContain("shellcheck:probe-rejected");
@@ -228,8 +228,7 @@ describe("real pi: a skip names the true cause of an unusable tool (#5258)", () 
 			writeFileSync(path.join(project, ".rubocop.yml"), "AllCops: {}\n");
 			shim(dir, "rubocop", "exit 3");
 		});
-		const cause =
-			"rubocop: a binary it runs was found but rejected its version probe";
+		const cause = "rubocop: a binary it runs was found but refused to run";
 		expect(text).toContain(cause);
 		expect(text).not.toContain(`${cause}; rubocop:`);
 		expect(text).not.toContain("rubocop: not installed");

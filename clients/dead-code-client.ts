@@ -689,7 +689,7 @@ export function deadCodeIssues(result: DeadCodeResult): DeadCodeIssue[] {
  * pre-existing finding into a "newly unused" report under a heading that
  * blames the agent's own edit for orphaning it. Inserting four lines above
  * one real finding produced four false ones (#1477, #1483). Shared by
- * knip's per-turn delta in runtime-turn.ts so the rule lives in one place.
+ * knip's per-turn delta (`turn-end/lanes/knip.ts`) so the rule lives in one place.
  */
 export function stableFindingKey(...parts: Array<string | undefined>): string {
 	return parts.map((part) => part ?? "").join(":");

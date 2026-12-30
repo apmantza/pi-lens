@@ -143,6 +143,7 @@ import {
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const REPO_ROOT = path.resolve(
@@ -1629,6 +1630,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"frame up; the line-granular scan cannot see a caller's bound.",
 		owner: "#5718",
 	},
+	"clients/runtime-turn.ts#composeTurnEnd:0a4efa1a~21452a66": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"madge dependency-check on turn_end behind a flag " +
+			"(`clients/turn-end/lanes/madge.ts`): the project-code admission is " +
+			"bounded as the knip lane's is and `ensureAvailable` is under " +
+			"bounded(); the batch check is unbounded above its spawns.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#composeTurnEnd:156451e5~bf99fb9e": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1636,6 +1647,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"Dynamic import of the call-graph analyzer on the turn_end " +
 			"path. Module load is unbounded, and #1974's 31.7s warmup was a " +
 			"module-compilation cost of exactly this shape.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#composeTurnEnd:2cbb0df3~37faace0": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The knip lane (`clients/turn-end/lanes/knip.ts`). Each scan runs under `awaitScan` (registered in BOUNDED_CALL_SITES). Its other wait is the project-code admission: the host SDK load in `readAdoptedProjectTrust`, under bounded() there (500 ms, registered in BOUNDED_CALL_SITES, refused when it fires), and the turn keeps the answer, so a root is asked once.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:3bc6dd13~bff396df": {
@@ -1683,11 +1701,11 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The shared recovery drain bounds its one notify send against the same turn-end deadline and deps.signal; its registered bounded call replaces the inline recovery bound.",
 		owner: "#6369",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:4b360198~b0076c55": {
+	"clients/runtime-turn.ts#composeTurnEnd:7de9c262~03f2bd00": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"The dead-code lane's ask for the project-code admission; same inner bound as the knip lane's.",
+			"The dead-code lane (`clients/turn-end/lanes/dead-code.ts`). It waits on the project-code admission, bounded as the knip lane's is, and on each client's scan under `awaitScan` (registered in BOUNDED_CALL_SITES).",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:8972783d~d54aa6f4": {
@@ -1717,13 +1735,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// round: the occurrence key's trailing hash moved `360b2af5` → `e4101d9d`
 	// because the govulncheck lane's `collect` now precedes this await; the
 	// site, the bound and the reason are unchanged.)
-	"clients/runtime-turn.ts#composeTurnEnd:a059a1db~00288db1": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"The knip lane's project-code admission. Its one wait, the host SDK load in `readAdoptedProjectTrust`, is under bounded() there (500 ms, registered in BOUNDED_CALL_SITES, refused when it fires), and the turn keeps the answer, so a root is asked once.",
-		owner: "#2523 slice 2",
-	},
 	"clients/runtime-turn.ts#composeTurnEnd:bfc0f48e~e4101d9d": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1744,13 +1755,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The start of the turn's tests. It awaits only the project-code admission of each target, same inner bound as the knip lane's; the batch it launches is never awaited and has its own wall budget (TEST_RUNNER_BATCH_BUDGET_MS) and abort signal.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:d868b137~fdfe12c9": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"The madge lane's ask for the project-code admission; same inner bound as the knip lane's.",
-		owner: "#2523 slice 2",
-	},
 	"clients/runtime-turn.ts#composeTurnEnd:ddb4eaee~e99d3bf9": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1762,15 +1766,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"double-count one budget, and on the second consumer of a store it " +
 			"would bound a promise that has already settled.",
 		owner: "#3274",
-	},
-	"clients/runtime-turn.ts#composeTurnEnd:ebaaaabd~de3a52db": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"madge dependency-check on turn_end behind a flag: " +
-			"`ensureAvailable` and the batch check are both unbounded above " +
-			"their spawns.",
-		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:fde4167d~c3e1d7c1": {
 		family: "hook-await",
@@ -2629,7 +2624,10 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/tool-definition.ts",
 	"clients/tree-sitter-shared.ts",
 	"clients/trivy-client.ts",
+	"clients/turn-end/lanes/dead-code.ts",
 	"clients/turn-end/lanes/govulncheck.ts",
+	"clients/turn-end/lanes/knip.ts",
+	"clients/turn-end/lanes/madge.ts",
 	"clients/turn-end/lanes/secrets.ts",
 	"clients/turn-end/settle.ts",
 	"clients/turn-end/test-runs.ts",
@@ -3122,7 +3120,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"dependency was sent); a missing signal is an explicit " +
 			"standalone-harness case.",
 	},
-
 	"call:clients/runtime-turn.ts#composeTurnEnd:29ba4977~67c7ff0d": {
 		work: "pure-read",
 		signal:
@@ -3142,35 +3139,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"promise per store, so the three turn-end stores spend one budget each " +
 			"per delivery however many lanes await them, and an abandoned read " +
 			"yields null — a cold cache to every lane — never a stale envelope.",
-	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:2b57f8b9~9c52f63e": {
-		work: "outlives:parkLateDeadCodeScan (the late scan writes its row at settle)",
-		signal:
-			"`deps.signal` — the live `turn_end` ctx.signal in the pi host, optional " +
-			"only in the standalone MCP adapter and unit harnesses, where the turn_end " +
-			"wall budget is still live. #4117: this is the dead-code client's " +
-			"`analyze` (vulture), awaited under the budget LEFT after the phases " +
-			"before it, as knip's is above. It replaces the #2523 exemption for the " +
-			"same await; the scan is abandoned, not cancelled: it finishes off-hook " +
-			"under vulture's own 30 s spawn timeout and single-flight slot, writes " +
-			"its row where it settles and is delivered by a later turn (round 2). " +
-			"#4154: a failed scan's re-read of the row on disk " +
-			"(`withRowForFailureWrite`, `readCacheAsync`) runs inside this same bound.",
-	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:2b57f8b9~b310ae4e": {
-		work: "outlives:knip single flight (its own 30 s child; the late scan warms the cache)",
-		signal:
-			"`deps.signal` — the live `turn_end` ctx.signal in the pi host, optional " +
-			"only in the standalone MCP adapter and unit harnesses, where the turn_end " +
-			"wall budget is still live. #3872: this is `knipClient.analyze`, awaited " +
-			"under the budget LEFT after the phases before it (not a fresh 3000 ms), " +
-			"so a slow scan releases the handler instead of holding it past " +
-			"`hook-await-exceeded`; a root whose last scan outlasted that budget is " +
-			"awaited for one timer tick only (a memo hit still answers), so the " +
-			"handler does not sit out the full budget on every turn. It replaces the " +
-			"#2523 exemption for the same " +
-			"await; the scan itself is abandoned, not cancelled, and finishes off-hook " +
-			"under knip's own 30 s spawn timeout and single-flight slot.",
 	},
 	"call:clients/runtime-turn.ts#composeTurnEnd:4da1e4ca~67c7ff0d": {
 		work: "threaded",
@@ -3215,13 +3183,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"#6094 late-primary absorb. The lane re-probes at drain if the " +
 			"absorb is abandoned, so an expiry here loses no answer.",
 	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:e5344cbe~67c7ff0d": {
-		work: "outlives:DependencyChecker.ensureFlight (a shared single flight whose install must run to completion; off by default, #766)",
-		signal:
-			"`madgeAvailabilitySignal` is the live turn_end abort signal from " +
-			"`TurnEndDeps.signal`; it may be absent only in direct harnesses, while " +
-			"the madge availability probe remains wall-bounded and best effort.",
-	},
 
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {
 		work: "outlives:registered session handler (the guard walls the host's wait, the handler owns its own tail)",
@@ -3243,6 +3204,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"commit refuses, and only `gateStagedDelta` records " +
 			"`staged-delta-degraded`, so abandoned work records nothing.",
 	},
+	"call:clients/turn-end/lanes/madge.ts#checkTurnEndCircularImports:deca3270~67c7ff0d":
+		{
+			work: "outlives:DependencyChecker.ensureFlight (a shared single flight whose install must run to completion; off by default, #766)",
+			signal:
+				"`turn.signal` is the live turn_end abort signal from " +
+				"`TurnEndDeps.signal`; it may be absent only in direct harnesses, while " +
+				"the madge availability probe remains wall-bounded and best effort.",
+		},
 	"call:clients/turn-end/lanes/secrets.ts#blockingGitleaksFindings:c06d5cf4~67c7ff0d":
 		{
 			work: "pure-read",
@@ -3256,6 +3225,21 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 				"always live, and timeout falls back to raw findings so security findings " +
 				"remain blockers.",
 		},
+	"call:clients/turn-end/project-scan.ts#awaitScan:8c835868~161dd2eb": {
+		work: "outlives:the scan client's single flight (its own 30 s child; knip's late scan warms its cache, a late dead-code scan writes its row in parkLateDeadCodeScan)",
+		signal:
+			"`turn.signal` is `deps.signal` — the live `turn_end` ctx.signal in the pi " +
+			"host, optional only in the standalone MCP adapter and unit harnesses, " +
+			"where the turn_end wall budget is still live. #3872, #4117: the knip and " +
+			"dead-code scans, awaited under the budget LEFT after the phases before " +
+			"them (not a fresh 3000 ms), so a slow scan releases the handler instead " +
+			"of holding it past `hook-await-exceeded`; a knip root whose last scan " +
+			"outlasted that budget is awaited for one timer tick only (a memo hit " +
+			"still answers). It replaces the #2523 exemptions for the same awaits; the " +
+			"scan is abandoned, not cancelled, and finishes off-hook. #4154: a failed " +
+			"scan's re-read of the row on disk (`withRowForFailureWrite`, " +
+			"`readCacheAsync`) runs inside this same bound.",
+	},
 	"call:index.ts#activateExtension:8d9498e9~f95394bd": {
 		work: "outlives:registry mutation tail and NDJSON writers own their pending writes after the shared quit deadline",
 		signal:
@@ -3349,6 +3333,10 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 const SYNC_HOOK_READ_FILES = [
 	...hookPathFiles(REPO_ROOT),
 	...hookHelperModules(REPO_ROOT),
+	// Two hops from the handler, through the knip and dead-code lanes: listed so
+	// that moving their reads there did not take them out of the count (#6165).
+	// From disk, so a read moved into a new turn-end module stays counted.
+	...turnEndModules(REPO_ROOT).map((rel) => path.join(REPO_ROOT, rel)),
 ];
 
 /** `.readCache` on any receiver, never `.readCacheAsync`. */
@@ -3400,7 +3388,9 @@ function measureSyncHookReads(): Record<string, number> {
  * 1), which reads the live record in the same synchronous step as its write.
  * #6165 moved the turn end's two `test-runner-findings` reads to
  * `clients/turn-end/test-runs.ts` and folded them onto one: runtime-turn 5 to
- * 3, 1 there.
+ * 3, 1 there. It then folded the knip and dead-code lanes' two baseline reads
+ * onto `readScanBaseline` (`clients/turn-end/project-scan.ts`, 1), runtime-turn
+ * 3 to 1.
  *
  * One of `runtime-agent-end.ts`'s two is `typeof cacheManager.readCache ===
  * "function"` — a capability probe, not a read. It is counted on purpose:
@@ -3413,9 +3403,10 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
 	"clients/runtime-agent-end.ts": 2,
 	"clients/runtime-context.ts": 5,
 	"clients/runtime-session.ts": 8,
-	"clients/runtime-turn.ts": 3,
+	"clients/runtime-turn.ts": 1,
 	"clients/test-run-record.ts": 1,
 	"clients/test-runner-delivery.ts": 3,
+	"clients/turn-end/project-scan.ts": 1,
 	"clients/turn-end/test-runs.ts": 1,
 	"tools/lens-diagnostics.ts": 2,
 };
@@ -3425,7 +3416,7 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
  * `origin/master` before this slice. #3300 lowers it per migrated population;
  * nothing raises it.
  */
-const SYNC_HOOK_READ_CEILING = 27;
+const SYNC_HOOK_READ_CEILING = 26;
 
 /** `auditRegistry` takes flat strings; the structure is folded in here. */
 function exemptionReasons(): Record<string, string> {
@@ -3439,6 +3430,22 @@ function exemptionReasons(): Record<string, string> {
 	}
 	return out;
 }
+
+/**
+ * Unbounded awaits per turn-end module (#6758). The helper registry accepts a
+ * whole module and misses `project-scan.ts`, two hops from any handler, so the
+ * count is pinned here over the files on disk: an added await or a new module
+ * reds. Bound the await, or raise the number in the diff that says why.
+ */
+const TURN_END_UNBOUNDED_AWAITS: Readonly<Record<string, number>> = {
+	"clients/turn-end/lanes/dead-code.ts": 4,
+	"clients/turn-end/lanes/govulncheck.ts": 1,
+	"clients/turn-end/lanes/knip.ts": 3,
+	"clients/turn-end/lanes/madge.ts": 2,
+	"clients/turn-end/lanes/secrets.ts": 2,
+	"clients/turn-end/settle.ts": 1,
+	"clients/turn-end/test-runs.ts": 7,
+};
 
 // The detector, the key derivation and this file-listing/scan driver are all
 // imported from `tests/support/hook-await-scan.ts` — the ONE home shared
@@ -4315,6 +4322,16 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 		for (const limit of SWEEP_HEURISTIC_LIMITS) {
 			expect(limit.length).toBeGreaterThan(40);
 		}
+	});
+
+	it("adds no unbounded await to a turn-end module", () => {
+		const counts: Record<string, number> = {};
+		for (const rel of turnEndModules(REPO_ROOT)) {
+			const source = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+			const found = findUnboundedAwaitLines(stripSource(source)).length;
+			if (found > 0) counts[rel] = found;
+		}
+		expect(counts).toEqual(TURN_END_UNBOUNDED_AWAITS);
 	});
 
 	it(

@@ -945,3 +945,39 @@ describe("#4117 a parked scan's drop is its own", () => {
 		expect(String(deadCodeRows().at(-1)?.reason)).not.toContain("in_flight");
 	});
 });
+
+describe("#6165 the dead-code lane as one call from the composer", () => {
+	// Recurrence it would catch: a late scan is taken from its cell before this
+	// turn's scan starts, so a throw there would drop its delta for good.
+	it("delivers a late scan's delta when this turn's own scan throws", async () => {
+		const slow = await slowTurn();
+		await slow.turn;
+		slow.release();
+		await vi.advanceTimersByTimeAsync(10);
+		vi.useRealTimers();
+		advisory();
+
+		vi.spyOn(client, "analyze").mockRejectedValueOnce(new Error("crashed"));
+		edit();
+		await startTurn().turn;
+		expect(deadCodeRows().at(-1)?.reason).toBe("python:late_scan,python:threw");
+		expect(advisory()).toContain("late");
+	});
+
+	// Recurrence it would catch: the lane loses the check that lived in the
+	// composer, and a second vulture starts beside session start's.
+	it("starts no scan while the startup scan runs", async () => {
+		runtime.markStartupScanInFlight("dead-code", 1);
+		edit();
+		await startTurn().turn;
+		expect(vultureProcess.scans).toBe(0);
+		expect(deadCodeRows()).toEqual([
+			{ skipped: true, reason: "startup_scan_in_flight" },
+		]);
+
+		runtime.clearStartupScanInFlight("dead-code", 1);
+		edit();
+		await startTurn().turn;
+		expect(vultureProcess.scans).toBe(1);
+	});
+});
