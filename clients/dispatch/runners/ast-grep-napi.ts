@@ -42,7 +42,7 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, spanOverlapsModifiedRanges } from "../types.js";
+import { faultSkip, skipped, spanOverlapsModifiedRanges } from "../types.js";
 import {
 	checkCompleted,
 	checkUnchecked,
@@ -1403,7 +1403,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		if (!canHandle(ctx.filePath)) {
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			return skipped("dialect-unsupported");
 		}
 
 		// #239 Phase 2: the ast-grep LSP supersedes this in-process runner when its
@@ -1499,7 +1499,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 		if (stats.size > 1024 * 1024) {
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			return skipped("file-too-large");
 		}
 
 		let content: string;

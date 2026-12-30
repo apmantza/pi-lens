@@ -182,6 +182,7 @@ describe("oxlint runner", () => {
 			"config-rejected",
 			"not-tried",
 			"read-unconfirmed",
+			"file-too-large",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",
