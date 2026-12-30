@@ -78,6 +78,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LSP_GATE_LOG: writeLog(dir, "lsp-gate.log", ""),
 			LSP_CASCADE_OUTCOME: "skipped",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_SECOND_OUTCOME: "skipped",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", ""),
 			LIVE_SUITES_OUTCOME: "skipped",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
 			LENS_FULL_OUTCOME: "skipped",
@@ -122,6 +124,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("LSP_HANDSHAKE"),
 			...ok("LSP_GATE"),
 			...ok("LSP_CASCADE"),
+			...ok("LSP_CASCADE_SECOND"),
 			...ok("LIVE_SUITES"),
 			...ok("LENS_FULL"),
 			...ok("FORMAT_LAYER"),
@@ -149,38 +152,45 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 	// #1712: the live cascade layer is a gating step. A night where only it
 	// failed must file under its own name with its log, not as "(outside the
 	// tracked layers)" (the #2723 shape).
-	it("files a tracker naming the LSP cascade layer when only that step failed (#1712)", () => {
-		const dir = mkTempDir("pi-lens-tool-smoke-cascade-");
-		const ok = (name: string) => ({
-			[`${name}_OUTCOME`]: "success",
-			[`${name}_LOG`]: writeLog(
-				dir,
-				`${name}.log`,
-				name === "LIVE_SUITES" ? VITEST_CLEAN : CLEAN,
-			),
-		});
-		const out = runDryRun({
-			...ok("TOOL_LAYER"),
-			...ok("LSP_HANDSHAKE"),
-			...ok("LSP_GATE"),
-			...ok("LIVE_SUITES"),
-			...ok("LENS_FULL"),
-			...ok("FORMAT_LAYER"),
-			...ok("RESOLUTION_LAYER"),
-			...ok("EVALUATED_FLOOR"),
-			...ok("SAVE_VERDICT"),
-			...ok("LSP_BUDGETS"),
-			...ok("LSP_LATE_DELIVERY"),
-			LSP_CASCADE_OUTCOME: "failure",
-			LSP_CASCADE_LOG: writeLog(
-				dir,
-				"lsp-cascade.log",
-				"✗  java         jdtls                        0     src/app/B.java unconfirmed after 31 attempt(s), 61000 ms\n",
-			),
-		});
-		expect(out).toContain("action=file-or-refresh");
-		expect(out).toContain("Failing layer: **LSP cascade layer**");
-	});
+	it.each([
+		["LSP_CASCADE", "LSP_CASCADE_SECOND", "LSP cascade layer"],
+		["LSP_CASCADE_SECOND", "LSP_CASCADE", "Second LSP cascade layer"],
+	])(
+		"files a tracker naming the layer when only %s failed (#1712, #6706)",
+		(failed, other, layer) => {
+			const dir = mkTempDir("pi-lens-tool-smoke-cascade-");
+			const ok = (name: string) => ({
+				[`${name}_OUTCOME`]: "success",
+				[`${name}_LOG`]: writeLog(
+					dir,
+					`${name}.log`,
+					name === "LIVE_SUITES" ? VITEST_CLEAN : CLEAN,
+				),
+			});
+			const out = runDryRun({
+				...ok("TOOL_LAYER"),
+				...ok("LSP_HANDSHAKE"),
+				...ok("LSP_GATE"),
+				...ok("LIVE_SUITES"),
+				...ok("LENS_FULL"),
+				...ok("FORMAT_LAYER"),
+				...ok("RESOLUTION_LAYER"),
+				...ok("EVALUATED_FLOOR"),
+				...ok("SAVE_VERDICT"),
+				...ok("LSP_BUDGETS"),
+				...ok("LSP_LATE_DELIVERY"),
+				...ok(other),
+				[`${failed}_OUTCOME`]: "failure",
+				[`${failed}_LOG`]: writeLog(
+					dir,
+					"lsp-cascade.log",
+					"✗  java         jdtls                        0     src/app/B.java unconfirmed after 31 attempt(s), 61000 ms\n",
+				),
+			});
+			expect(out).toContain("action=file-or-refresh");
+			expect(out).toContain(`Failing layer: **${layer}**`);
+		},
+	);
 
 	// #5949/#5965: the live LSP suites step is a gating layer. A night where
 	// only it failed must file under its own name with its log.
@@ -199,6 +209,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("LSP_HANDSHAKE"),
 			...ok("LSP_GATE"),
 			...ok("LSP_CASCADE"),
+			...ok("LSP_CASCADE_SECOND"),
 			...ok("LENS_FULL"),
 			...ok("FORMAT_LAYER"),
 			...ok("RESOLUTION_LAYER"),
@@ -247,6 +258,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("LSP_HANDSHAKE"),
 			...ok("LSP_GATE"),
 			...ok("LSP_CASCADE"),
+			...ok("LSP_CASCADE_SECOND"),
 			...ok("LENS_FULL"),
 			...ok("FORMAT_LAYER"),
 			...ok("RESOLUTION_LAYER"),
@@ -289,6 +301,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("LSP_HANDSHAKE"),
 			...ok("LSP_GATE"),
 			...ok("LSP_CASCADE"),
+			...ok("LSP_CASCADE_SECOND"),
 			...ok("LIVE_SUITES"),
 			...ok("LENS_FULL"),
 			...ok("FORMAT_LAYER"),
@@ -336,6 +349,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("LSP_HANDSHAKE"),
 			...ok("LSP_GATE"),
 			...ok("LSP_CASCADE"),
+			...ok("LSP_CASCADE_SECOND"),
 			...ok("LIVE_SUITES"),
 			...ok("LENS_FULL"),
 			...ok("FORMAT_LAYER"),
@@ -391,6 +405,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			),
 			LSP_CASCADE_OUTCOME: "success",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
+			LSP_CASCADE_SECOND_OUTCOME: "success",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", CLEAN),
 			LIVE_SUITES_OUTCOME: "success",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 			LENS_FULL_OUTCOME: "success",
@@ -462,6 +478,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			),
 			LSP_CASCADE_OUTCOME: "skipped",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_SECOND_OUTCOME: "skipped",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", ""),
 			LIVE_SUITES_OUTCOME: "skipped",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
 			LENS_FULL_OUTCOME: "skipped",
@@ -506,6 +524,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			),
 			LSP_CASCADE_OUTCOME: "success",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
+			LSP_CASCADE_SECOND_OUTCOME: "success",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", CLEAN),
 			LIVE_SUITES_OUTCOME: "success",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 			LENS_FULL_OUTCOME: "failure",
@@ -555,6 +575,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LSP_GATE_LOG: writeLog(dir, "lsp-gate.log", ok),
 			LSP_CASCADE_OUTCOME: "success",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
+			LSP_CASCADE_SECOND_OUTCOME: "success",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", CLEAN),
 			LIVE_SUITES_OUTCOME: "success",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 			LENS_FULL_OUTCOME: "success",
@@ -600,6 +622,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LSP_GATE_LOG: writeLog(dir, "lsp-gate.log", ""),
 			LSP_CASCADE_OUTCOME: "skipped",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_SECOND_OUTCOME: "skipped",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", ""),
 			LIVE_SUITES_OUTCOME: "skipped",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
 			LENS_FULL_OUTCOME: "skipped",
@@ -641,6 +665,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			LSP_GATE_LOG: writeLog(dir, "lsp-gate.log", ""),
 			LSP_CASCADE_OUTCOME: "skipped",
 			LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+			LSP_CASCADE_SECOND_OUTCOME: "skipped",
+			LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", ""),
 			LIVE_SUITES_OUTCOME: "skipped",
 			LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
 			LENS_FULL_OUTCOME: "skipped",
@@ -670,6 +696,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				LSP_HANDSHAKE_OUTCOME: undefined as unknown as string,
 				LSP_GATE_OUTCOME: undefined as unknown as string,
 				LSP_CASCADE_OUTCOME: undefined as unknown as string,
+				LSP_CASCADE_SECOND_OUTCOME: undefined as unknown as string,
 				LIVE_SUITES_OUTCOME: undefined as unknown as string,
 				LENS_FULL_OUTCOME: undefined as unknown as string,
 				FORMAT_LAYER_OUTCOME: undefined as unknown as string,
@@ -760,6 +787,8 @@ const RED_ENV = (dir: string) => ({
 	LSP_GATE_LOG: writeLog(dir, "lsp-gate.log", ""),
 	LSP_CASCADE_OUTCOME: "skipped",
 	LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", ""),
+	LSP_CASCADE_SECOND_OUTCOME: "skipped",
+	LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", ""),
 	LIVE_SUITES_OUTCOME: "skipped",
 	LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", ""),
 	LENS_FULL_OUTCOME: "skipped",
@@ -799,6 +828,8 @@ const GREEN_ENV = (dir: string) => ({
 	),
 	LSP_CASCADE_OUTCOME: "success",
 	LSP_CASCADE_LOG: writeLog(dir, "lsp-cascade.log", CLEAN),
+	LSP_CASCADE_SECOND_OUTCOME: "success",
+	LSP_CASCADE_SECOND_LOG: writeLog(dir, "lsp-cascade-second.log", CLEAN),
 	LIVE_SUITES_OUTCOME: "success",
 	LIVE_SUITES_LOG: writeLog(dir, "live-suites.log", VITEST_CLEAN),
 	LENS_FULL_OUTCOME: "success",

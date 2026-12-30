@@ -350,8 +350,17 @@ const SYMBOL_QUERIES: Record<string, { defs: string; refs: string }> = {
 
       (enum_declaration
         name: (identifier) @className) @classDef
+
+      (record_declaration
+        name: (identifier) @className) @classDef
     `,
 		refs: `
+      (base_list (identifier) @typeIdent)
+      (base_list (qualified_name (identifier) @typeIdent .))
+      (base_list (generic_name (identifier) @typeIdent))
+      (base_list (qualified_name (generic_name (identifier) @typeIdent) .))
+      (base_list (primary_constructor_base_type (identifier) @typeIdent))
+
       (invocation_expression
         function: (identifier) @callIdent) @callRef
 
@@ -361,6 +370,15 @@ const SYMBOL_QUERIES: Record<string, { defs: string; refs: string }> = {
 
       (object_creation_expression
         type: (identifier) @newIdent) @newRef
+
+      (object_creation_expression
+        type: (qualified_name (identifier) @newIdent .)) @newRef
+
+      (object_creation_expression
+        type: (generic_name (identifier) @newIdent)) @newRef
+
+      (object_creation_expression
+        type: (qualified_name (generic_name (identifier) @newIdent) .)) @newRef
     `,
 	},
 	php: {
@@ -903,7 +921,14 @@ const IMPORT_QUERIES: Record<string, string> = {
 	swift: `(import_declaration (identifier) @importSource)`,
 	php: `(namespace_use_clause (name) @importSource)`,
 	ocaml: `(open_module (module_path) @importSource)`,
-	dart: `(import_specification (configurable_uri (uri (string_literal) @importSource)))`,
+	// Every directive that names a file; `part of` names its owner, so no (#6706).
+	dart: `
+      (import_specification (configurable_uri (uri (string_literal) @importSource)))
+      (import_specification (uri (string_literal) @importSource))
+      (configuration_uri (uri (string_literal) @importSource))
+      (library_export (configurable_uri (uri (string_literal) @importSource)))
+      (part_directive (uri (string_literal) @importSource))
+    `,
 	// local x = require("mod.a") — a plain function call, not a statement. The
 	// pulled @tree-sitter-grammars grammar (#255) names it function_call.
 	lua: `

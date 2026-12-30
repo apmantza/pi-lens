@@ -2363,6 +2363,12 @@ export type DegradationKind =
 	 */
 	| "review-graph-file-unreadable"
 	/**
+	 * `review-graph-manifest-unreadable`: #6706: a `pubspec.yaml` the review
+	 * graph could not read or parse, so `package:` imports of that package
+	 * stay external. Subject is the manifest path, once per session.
+	 */
+	| "review-graph-manifest-unreadable"
+	/**
 	 * `review-graph-memory-cap`: #3071: the live review graph exceeded its element/byte cap
 	 * (`clients/review-graph/builder.ts`) and centrality selection had to trim
 	 * to the cap. Subject is the cwd; reason carries the pre-trim size.

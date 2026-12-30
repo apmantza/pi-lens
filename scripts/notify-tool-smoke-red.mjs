@@ -15,9 +15,9 @@
  * workflow step that invokes this script), plus each layer's captured log
  * text from the file paths the workflow's own `tee` steps wrote — never
  * re-derives success/failure or re-parses anything itself beyond those
- * inputs. The ten are the only steps in tool-smoke.yml WITHOUT
+ * inputs. The eleven are the only steps in tool-smoke.yml WITHOUT
  * `continue-on-error: true` (Tool layer, LSP handshake layer, LSP gate,
- * LSP cascade layer of #1712, Live LSP suites of #5949/#5965, lens_diagnostics mode=full row, Format layer, Resolution layer, the
+ * both LSP cascade layers (#1712, #6706), Live LSP suites of #5949/#5965, lens_diagnostics mode=full row, Format layer, Resolution layer, the
  * LSP evaluated floor of #4514, and the LSP save verdict of #3405) — the
  * only ones whose outcome can actually turn the job red;
  * see scripts/lib/tool-smoke-drift.mjs's module doc for the shared
@@ -29,6 +29,7 @@
  *   LSP_HANDSHAKE_OUTCOME / LSP_HANDSHAKE_LOG
  *   LSP_GATE_OUTCOME / LSP_GATE_LOG
  *   LSP_CASCADE_OUTCOME / LSP_CASCADE_LOG
+ *   LSP_CASCADE_SECOND_OUTCOME / LSP_CASCADE_SECOND_LOG
  *   LIVE_SUITES_OUTCOME / LIVE_SUITES_LOG
  *   LENS_FULL_OUTCOME / LENS_FULL_LOG
  *   LSP_LATE_DELIVERY_OUTCOME / LSP_LATE_DELIVERY_LOG
@@ -76,6 +77,11 @@ const LAYERS = /** @type {const} */ ([
 	["LSP_HANDSHAKE_OUTCOME", "LSP_HANDSHAKE_LOG", "LSP handshake layer"],
 	["LSP_GATE_OUTCOME", "LSP_GATE_LOG", "LSP diagnostics clean-gate"],
 	["LSP_CASCADE_OUTCOME", "LSP_CASCADE_LOG", "LSP cascade layer"],
+	[
+		"LSP_CASCADE_SECOND_OUTCOME",
+		"LSP_CASCADE_SECOND_LOG",
+		"Second LSP cascade layer",
+	],
 	[
 		"LIVE_SUITES_OUTCOME",
 		"LIVE_SUITES_LOG",

@@ -160,7 +160,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 	});
 
-	it("reads all ten gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
+	it("reads all eleven gating layers' step outcomes via the smoke job's outputs, by expression (not hardcoded literals)", () => {
 		const env = notifyStep.env ?? {};
 		expect(env.TOOL_LAYER_OUTCOME).toBe(
 			"${{ needs.tool-smoke.outputs.tool_layer }}",
@@ -178,6 +178,12 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 		expect(env.LSP_CASCADE_LOG).toBe(
 			"${{ runner.temp }}/tool-smoke-lsp-cascade.log",
+		);
+		expect(env.LSP_CASCADE_SECOND_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.lsp_cascade_second }}",
+		);
+		expect(env.LSP_CASCADE_SECOND_LOG).toBe(
+			"${{ runner.temp }}/tool-smoke-lsp-cascade-second.log",
 		);
 		// #5949/#5965: the live LSP suites gating layer.
 		expect(env.LIVE_SUITES_OUTCOME).toBe(
@@ -228,6 +234,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"lsp_handshake",
 			"lsp_gate",
 			"lsp_cascade",
+			"lsp_cascade_second",
 			"live_suites",
 			"lens_full",
 			"format_layer",
@@ -248,6 +255,9 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"lsp_gate",
 		);
 		expect(findStep(workflow, "LSP cascade layer").id).toBe("lsp_cascade");
+		expect(findStep(workflow, "Second LSP cascade layer").id).toBe(
+			"lsp_cascade_second",
+		);
 		expect(findStep(workflow, "Live LSP suites").id).toBe("live_suites");
 		expect(findStep(workflow, "lens_diagnostics mode=full row").id).toBe(
 			"lens_full",

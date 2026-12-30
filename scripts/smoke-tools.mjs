@@ -49,7 +49,7 @@
  *   node scripts/smoke-tools.mjs --lsp-late-delivery [lang ...] [--parallel=N] (#6475: what the agent reads)
  *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
- *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
+ *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--cascade-step=N] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
  *   node scripts/smoke-tools.mjs --lens-full [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --format [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --resolution [--verbose]
@@ -3516,6 +3516,7 @@ function parseArgs(argv) {
 	let lspCascade = false;
 	let lspLateDelivery = false;
 	let parallel;
+	let cascadeStep = null;
 	let timesOut = null;
 	let lensFull = false;
 	let format = false;
@@ -3541,6 +3542,8 @@ function parseArgs(argv) {
 		else if (arg === "--lsp-late-delivery") lspLateDelivery = true;
 		else if (arg.startsWith("--parallel="))
 			parallel = Number.parseInt(arg.slice("--parallel=".length), 10);
+		else if (arg.startsWith("--cascade-step="))
+			cascadeStep = Number(arg.slice("--cascade-step=".length));
 		else if (arg.startsWith("--times-out="))
 			timesOut = arg.slice("--times-out=".length);
 		else if (arg === "--lens-full") lensFull = true;
@@ -3572,6 +3575,7 @@ function parseArgs(argv) {
 		lspCascade,
 		lspLateDelivery,
 		parallel,
+		cascadeStep,
 		timesOut,
 		lensFull,
 		format,
@@ -6329,6 +6333,7 @@ export async function runLspCascade({
 	langs = [],
 	install,
 	verbose,
+	cascadeStep = null,
 	timesOut = null,
 	minPass = null,
 	deps,
@@ -6386,7 +6391,9 @@ export async function runLspCascade({
 		adopt: deps?.adoptProjectTrustFromContext,
 	});
 	const selected = (deps?.fixtures ?? CASCADE_FIXTURES).filter(
-		(f) => !langs.length || langs.includes(f.lang),
+		(f) =>
+			(!langs.length || langs.includes(f.lang)) &&
+			(cascadeStep === null || (f.step ?? 1) === cascadeStep),
 	);
 	if (selected.length === 0) {
 		console.error(`No cascade fixtures matched: ${langs.join(", ")}`);
@@ -9765,6 +9772,7 @@ async function main() {
 		lspCascade,
 		lspLateDelivery,
 		parallel,
+		cascadeStep,
 		timesOut,
 		lensFull,
 		format,
@@ -9834,6 +9842,7 @@ async function main() {
 			langs,
 			install,
 			verbose,
+			cascadeStep,
 			timesOut,
 			minPass,
 		})) > 0
