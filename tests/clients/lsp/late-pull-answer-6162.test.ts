@@ -420,6 +420,11 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		runtime.beginTurn();
 		expect(await turnEnd()).toContain("finding after a multibyte glyph");
 		expect(requests()).toBe(3);
+		// Recurrence (#6717 bot review): that answer left the count at its limit,
+		// so the same bytes were never asked about again.
+		markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(4);
 	}, 30_000);
 
 	it("a new session asks again about the same bytes", async () => {
@@ -454,6 +459,27 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(requests()).toBe(2);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
+	}, 30_000);
+
+	it("one session's old answer does not lift the limit for another's wait", async () => {
+		register(silentFrom(2));
+		await write(BROKEN);
+		resetPendingAuxiliaryCoverage();
+		const mark = (at: number, session: string) =>
+			markPendingLatePrimaryCoverage(
+				main,
+				["request-only"],
+				at,
+				undefined,
+				session,
+			);
+		mark(Date.now() - 60_000, "one");
+		mark(Date.now(), "two");
+		for (let i = 0; i < 4; i++) {
+			await absorbLatePrimaryBlockers(runtime, tmp);
+			await sleep(100);
+		}
+		expect(requests()).toBe(3);
 	}, 30_000);
 
 	it("nothing is requested about other bytes than the disk's", async () => {

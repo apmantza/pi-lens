@@ -804,19 +804,22 @@ async function requestOwedAnswers(
 	answers: Map<string, LateAnswerEntry>,
 ): Promise<void> {
 	const { service, filePath } = args;
-	const owed = new Map(
-		args.pairs
-			.filter(
-				(pair) =>
-					pair.role === "primary" &&
-					owesAnswer(pair) &&
-					!hasNewerLatePublication(
-						pair,
-						answers.get(pair.serverId)?.publishedAt,
-					),
-			)
-			.map((pair) => [pair.serverId, pair]),
-	);
+	const owed = new Map<string, PendingAuxCoverageEntry>();
+	const answered = new Set<string>();
+	for (const pair of args.pairs) {
+		if (pair.role !== "primary" || !owesAnswer(pair)) continue;
+		const { serverId } = pair;
+		if (hasNewerLatePublication(pair, answers.get(serverId)?.publishedAt))
+			answered.add(serverId);
+		else owed.set(serverId, pair);
+	}
+	// An answer that arrived by itself ends the silence the limit counts, unless
+	// another session's pair still waits for a newer one.
+	for (const serverId of answered) {
+		const hash = answers.get(serverId)?.requestableHash;
+		if (hash !== undefined && !owed.has(serverId))
+			setLateRequestsSent(lateRequestKey(filePath, serverId), hash, 0);
+	}
 	await Promise.all(
 		[...owed].map(async ([serverId, pair]) => {
 			const entry = answers.get(serverId);
