@@ -497,6 +497,7 @@ async function runCrossFileTurns(
 	slug: string,
 	turns: ReadonlyArray<ReadonlyArray<readonly [string, string]>>,
 	extraImporters = 0,
+	overrides: Record<string, string> = {},
 ): Promise<{
 	turns: string[];
 	/** Every request the model got, tool results included. */
@@ -519,6 +520,7 @@ async function runCrossFileTurns(
 				`import { b } from "./b";\nexport const c${i}: number = b;\n`,
 			]),
 		),
+		...overrides,
 	};
 	for (const [name, content] of Object.entries(files))
 		fs.writeFileSync(path.join(workspace, name), content);
@@ -615,6 +617,27 @@ describe("a blocked primary's importers, once another edit clears it (#6162)", (
 		expect(run.log.some((row) => row.reason === "primary_has_blockers")).toBe(
 			true,
 		);
+	}, 180_000);
+
+	// #3811: the only importer reaches b.ts through a barrel, which the
+	// reverse-deps index (direct imports only) does not follow.
+	it("checks an importer behind a barrel", async () => {
+		const run = await runCrossFileTurns(
+			"blocked-barrel",
+			[
+				[
+					["g.ts", G_BROKEN],
+					["b.ts", B_SIG2],
+				],
+				[["g.ts", G_FIXED]],
+			],
+			0,
+			{
+				"a.ts": 'import { b } from "./index";\nexport const a: number = b;\n',
+				"index.ts": 'export * from "./b";\n',
+			},
+		);
+		expect(run.turns.map(importerChecked)).toEqual([false, true]);
 	}, 180_000);
 
 	it("stops widening once the file's own cascade has run", async () => {

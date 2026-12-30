@@ -172,6 +172,8 @@ import {
 // second, so a stored v10 graph can lack a file's imports under its real hash.
 // v12 (#6706): .vue script blocks and Dart own-package imports now give
 // edges; a v11 snapshot would keep the missing importers for unchanged files.
+// v13 (#3811): JS/TS re-exports give `imports` edges, and import edges carry the
+// names they ask for; a v12 snapshot has neither for unchanged files.
 export const REVIEW_GRAPH_VERSION = "v13";
 const MAIN_KINDS = new Set([
 	"jsts",
