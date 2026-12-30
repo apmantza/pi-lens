@@ -116,9 +116,9 @@ import {
 import type { RuleId, ServerDeviations } from "./spec-contract.js";
 import {
 	FIRST_EMPTY_ANSWER_HOLD_MS,
-	ANALYZED_NOTICES,
 	getStrategy,
 } from "./wait-policy/index.js";
+import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
@@ -3945,16 +3945,18 @@ export function setupIncomingHandlers(
 	);
 	if (analyzedNotification && analyzedRule) {
 		state.connection.onNotification(analyzedNotification, (params: unknown) => {
-			const { uri, version, checked } = analyzedRule.read(params);
-			if (typeof uri !== "string" || typeof version !== "number") return;
+			const { uri, documentVersion, checked } = analyzedRule.read(params);
+			if (typeof uri !== "string" || typeof documentVersion !== "number")
+				return;
 			const normalizedPath = normalizeMapKey(uriToPath(uri));
 			// A closed document has no version, so its late notice drops here too.
-			if (state.documentVersions.get(normalizedPath) !== version) return;
+			if (state.documentVersions.get(normalizedPath) !== documentVersion)
+				return;
 			if (!checked) {
 				forgetAnalyzedVersion(state, normalizedPath);
 				return;
 			}
-			noteAnalyzedVersion(state, normalizedPath, version);
+			noteAnalyzedVersion(state, normalizedPath, documentVersion);
 			// An empty set stored before this notice answers a wait only now.
 			state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 		});

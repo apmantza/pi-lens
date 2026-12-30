@@ -710,6 +710,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/client.ts": 53,
 		// #6506: the LSP document `version` each private copy is made for.
 		"clients/lsp/opengrep-private-root.ts": 10,
+		// #6722: an analysis notice's `textDocument.version`, the wire field, read
+		// in one place (moved from client.ts) and returned as `documentVersion`.
+		"clients/lsp/wait-policy/strategies.ts": 2,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).

@@ -445,7 +445,7 @@ interface AnalyzedNoticeRule {
 	/** What one notice says about one document version. */
 	read(params: unknown): {
 		uri?: unknown;
-		version?: unknown;
+		documentVersion?: unknown;
 		/** False: the server is checking this version, or checking it again. */
 		checked: boolean;
 	};
@@ -478,11 +478,15 @@ export const ANALYZED_NOTICES: Record<AnalyzedNotice, AnalyzedNoticeRule> = {
 	},
 };
 
-function noticeDocument(params: unknown): { uri?: unknown; version?: unknown } {
-	return (
+/** The wire's `textDocument`, the one place its version field is read. */
+function noticeDocument(params: unknown): {
+	uri?: unknown;
+	documentVersion?: unknown;
+} {
+	const { uri, version: documentVersion } =
 		(params as { textDocument?: { uri?: unknown; version?: unknown } })
-			?.textDocument ?? {}
-	);
+			?.textDocument ?? {};
+	return { uri, documentVersion };
 }
 
 /** @public — loaded by scripts/probe-clean-signal.mjs through a dynamic import wrapper knip cannot see. */
