@@ -704,12 +704,19 @@ describe("who is told, by client (#6706)", () => {
 			[file("there.conf")],
 			[early, late, handles],
 		);
+		const atLaunch = file("at-launch.conf");
+		const stat = fs.statSync(atLaunch.filePath);
+		const equal = await watcher(
+			Math.max(stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs),
+		);
+		await service.syncClosedFiles(root, [atLaunch], [equal]);
 		const unread = await watcher(Date.now() + 60_000);
 		await service.syncClosedFiles(root, [file("unread.conf", false)], [unread]);
 
 		expect(early.sent).toHaveBeenCalledTimes(1);
 		expect(late.sent).not.toHaveBeenCalled();
 		expect(handles.sent).not.toHaveBeenCalled();
+		expect(equal.sent).toHaveBeenCalledTimes(1);
 		expect(unread.sent).toHaveBeenCalledTimes(1);
 	}, 30_000);
 });

@@ -28,7 +28,6 @@ import {
 	FILE_DELETED,
 	registeredOutsideRoots,
 	type OutsideWatchRoot,
-	serverCouldAlreadySee,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 export type { OutsideWatchRoot };
@@ -4113,14 +4112,17 @@ export class LSPService {
 			mtimeNew: boolean;
 		}> = [];
 		// #6706: a server that only watches a file has nothing to re-read unless
-		// the file changed since that server launched. A first look is not an
-		// event; within the clock grain, or unreadable, it is told.
-		const changedSinceLaunch = (watcher: ClosedFileWatcher, filePath: string) =>
-			!serverCouldAlreadySee(
-				FILE_CREATED,
-				latestChangeMs(filePath),
-				watcher.launchedAt,
-			);
+		// the file changed after that server's launch started. A first look is not
+		// an event; a time equal to the launch, or unreadable, is told. No clock
+		// grain: a harness writes a project and launches within 20 ms, and a
+		// server cannot have read a file in the first milliseconds of its launch.
+		const changedSinceLaunch = (
+			watcher: ClosedFileWatcher,
+			filePath: string,
+		) => {
+			const latest = latestChangeMs(filePath);
+			return latest === undefined || latest >= watcher.launchedAt;
+		};
 		const returned: string[] = [];
 		await mapWithConcurrency(
 			toRead,
