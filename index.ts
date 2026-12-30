@@ -4187,11 +4187,9 @@ function activateExtension(
 		// (#1654 — see the module comment above); its own abort/requeue handling
 		// is wired at the `agent_settled` registration below.
 		try {
-			// Inside the try so the `finally` below covers it: reading
-			// `ctx.signal` is itself a guarded SDK accessor that can throw when a
-			// session replacement lands after the guard's pre-dispatch probe
+			// Inside the try: `ctx.ui` is a guarded SDK accessor that can throw when
+			// a session replacement lands after the guard's pre-dispatch probe
 			// (#1925).
-			setAmbientAbortSignal((ctx as { signal?: AbortSignal })?.signal);
 			if (ctx.ui) updateLspStatus(ctx.ui.setStatus, ctx.ui.theme);
 		} catch (agentEndErr) {
 			// The stale-ctx class has ONE classifier and one record, in
@@ -4200,8 +4198,6 @@ function activateExtension(
 			// crash (#1925).
 			if (isStaleExtensionCtxError(agentEndErr)) throw agentEndErr;
 			surfaceHandlerCrash("agent_end", agentEndErr, { dbg });
-		} finally {
-			setAmbientAbortSignal(undefined);
 		}
 	};
 	pi.on("agent_end", wrapSessionEventHandler("agent_end", onAgentEnd, { dbg }));
@@ -4218,7 +4214,9 @@ function activateExtension(
 		// Esc/abort during the turn-end work (knip/madge/tests) kills in-flight
 		// children instead of waiting out their timeout.
 		try {
-			// Inside the try for the same reason as `agent_end` above (#1925).
+			// Inside the try so the `finally` below covers it: reading `ctx.signal`
+			// is a guarded SDK accessor that can throw when a session replacement
+			// lands after the guard's pre-dispatch probe (#1925).
 			setAmbientAbortSignal((ctx as { signal?: AbortSignal })?.signal);
 			const repaintLspStatus = captureLspStatusRepaint(ctx);
 			// Persist every event-loop block over the floor to latency.log,
