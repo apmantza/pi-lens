@@ -4858,10 +4858,12 @@ async function pullDiagnosticSource(
 		const joined = await untilAborted(
 			withDeadline(open, {
 				ms: Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs),
+				onTimeout: "undefined",
+				onReject: "undefined",
 			}),
 			abortSignal,
 			PULL_ABORTED,
-		).catch(() => undefined);
+		);
 		// Still open (or the caller left): nothing was sent and nothing is
 		// asked again. A request that ended without an answer is a failed one,
 		// which the wait loop may ask anew.
@@ -5202,24 +5204,30 @@ function recordLatePullAnswer(args: {
 	subject: string;
 	elapsedMs: number;
 }): void {
-	emitBounded(
-		args.stored
-			? "lsp_pull_late_answer_stored"
-			: "lsp_pull_late_answer_discarded",
-		args.subject,
-		{
-			type: "phase",
-			filePath: args.scope,
-			durationMs: args.elapsedMs,
-			metadata: { identifier: args.identifier ?? "bare" },
-		},
-		{
-			ledgerKind: args.stored
-				? "lsp-pull-late-answer-stored"
-				: "lsp-pull-late-answer",
-			reason: `late pull answer ${args.stored ? "stored" : "discarded"} after ${args.elapsedMs}ms`,
-		},
-	);
+	const entry = {
+		type: "phase" as const,
+		filePath: args.scope,
+		durationMs: args.elapsedMs,
+		metadata: { identifier: args.identifier ?? "bare" },
+	};
+	const ledger = (ledgerKind: DegradationKind, what: string) => ({
+		ledgerKind,
+		reason: `late pull answer ${what} after ${args.elapsedMs}ms`,
+	});
+	if (args.stored)
+		emitBounded(
+			"lsp_pull_late_answer_stored",
+			args.subject,
+			entry,
+			ledger("lsp-pull-late-answer-stored", "stored"),
+		);
+	else
+		emitBounded(
+			"lsp_pull_late_answer_discarded",
+			args.subject,
+			entry,
+			ledger("lsp-pull-late-answer", "discarded"),
+		);
 }
 
 /**

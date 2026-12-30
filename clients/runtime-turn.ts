@@ -205,6 +205,7 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	hasStoredLateAnswer,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
 	startLateReads,
@@ -1527,6 +1528,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in
 	// the bounded handoff store for the next eligible turn.
+	// #6162: set when only a stored late answer keeps a quiet turn going; that
+	// turn reads it and sends no request of its own.
+	let storedLateOnly = false;
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -1561,8 +1565,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
-		)
-			return;
+		) {
+			const storedPeekSignal = deps.signal;
+			const stored = await bounded(hasStoredLateAnswer(), {
+				ms: HOOK_WALL_BUDGET_MS.turn_end,
+				signal: storedPeekSignal,
+				hook: "turn_end",
+				label: "stored-late-answer-peek",
+			});
+			if (stored !== true) return;
+			storedLateOnly = true;
+		}
 	}
 
 	// #5700 (B3): an edit turn restarts the idle window instead of cancelling
@@ -2577,13 +2590,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: absorb late primaries AFTER the sweep (which would demote them), BEFORE
-	// the snapshot. AbsorbSignal keys this bounded() apart from the scanner's.
+	// CR J3: absorb AFTER the sweep (it would demote), BEFORE the snapshot.
 	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
 		runtime,
 		cwd,
 		sessionId,
 		lateRequested,
+		storedLateOnly,
 	);
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
@@ -6758,6 +6771,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					confirmBy: lateConfirmBy,
 					signal: deps.signal,
 					requested: lateRequested,
+					storedOnly: storedLateOnly,
 				}),
 			);
 			for (const [lateAuxPath, pairs] of byFile) {
@@ -7628,7 +7642,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// copies those, and a reminder brings them back after a compaction).
 		const told =
 			transcript === undefined
-				? sameAsLast
+				? // #6162: a quiet turn has no file set to set two messages apart;
+					// a late row it prints is news, as below.
+					sameAsLast && !(storedLateOnly && printedRows.length > 0)
 				: // #6623: a late row it prints is news, though the words are the same:
 					// its file was written since they were told.
 					printedRows.length === 0 &&

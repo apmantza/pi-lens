@@ -745,12 +745,14 @@ export async function readLateAnswers(args: {
 	requested?: Set<string>;
 	/** #6094: settle adds no wait for a server that never said anything. */
 	spokenOnly?: boolean;
+	/** #6162: a turn that edited nothing reads what is stored and sends nothing. */
+	storedOnly?: boolean;
 }): Promise<Map<string, LateAnswerEntry>> {
 	const { service, filePath, pairs } = args;
 	const read = (serverIds: string[]) =>
 		service.readCachedDiagnosticsForServers(filePath, new Set(serverIds));
 	const answers = await read(pairs.map((pair) => pair.serverId));
-	await requestOwedAnswers(args, answers);
+	if (!args.storedOnly) await requestOwedAnswers(args, answers);
 	for (const pair of pairs) {
 		const entry = answers.get(pair.serverId);
 		if (
@@ -889,6 +891,7 @@ export async function absorbLatePrimaryBlockers(
 	sessionId?: string,
 	/** #6162: a turn end shares this with its drain. */
 	requested?: Set<string>,
+	storedOnly?: boolean,
 ): Promise<
 	Pick<DeferredBlockerRecording, "recorded" | "retired"> & {
 		retiredFiles: string[];
@@ -926,6 +929,7 @@ export async function absorbLatePrimaryBlockers(
 			sessionId,
 			confirmBy,
 			requested,
+			storedOnly,
 		}),
 	);
 	for (const [filePath, filePairs] of byFile) {
@@ -1548,4 +1552,27 @@ export async function collectSettledLateAnswers(args: {
 		const missing = claimMissingAnswerLine(scope, gapServers);
 		return [...parts, ...(missing ? [missing] : [])].join("\n\n");
 	});
+}
+
+/**
+ * #6162: is a stored answer waiting for a file that is owed one? A turn that
+ * edited nothing returns early unless it is. Reads the client's cache only; with
+ * no owed pair it costs one map walk.
+ */
+export async function hasStoredLateAnswer(): Promise<boolean> {
+	const pairs = peekLatePrimaryPairsToSettle().filter(owesAnswer);
+	if (pairs.length === 0) return false;
+	const service = peekOwnedLspService<LateAnswerService>();
+	if (!service) return false;
+	const read = await Promise.all(
+		pairs.map(async (pair) => {
+			const answers = await service.readCachedDiagnosticsForServers(
+				pair.filePath,
+				new Set([pair.serverId]),
+			);
+			const at = answers.get(pair.serverId)?.publishedAt;
+			return hasNewerLatePublication(pair, at);
+		}),
+	);
+	return read.includes(true);
 }

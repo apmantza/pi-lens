@@ -22,6 +22,7 @@ import {
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	hasStoredLateAnswer,
 } from "../../../clients/late-answer-drain.js";
 import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
@@ -143,15 +144,16 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	const rows = () => runtime.blockers.getInlineBlockerDiagnostics(file) ?? [];
 
-	async function turnEnd() {
-		// A turn end with no edit of its own returns before it reads late answers.
-		cacheManager.addModifiedRange(
-			path.join(tmp, "notes.txt"),
-			{ start: 1, end: 1 },
-			false,
-			tmp,
-			"s6162",
-		);
+	async function turnEnd(edits = true) {
+		// An edit of its own, so this turn end does not depend on the quiet one.
+		if (edits)
+			cacheManager.addModifiedRange(
+				path.join(tmp, "notes.txt"),
+				{ start: 1, end: 1 },
+				false,
+				tmp,
+				"s6162",
+			);
 		await handleTurnEnd({
 			ctxCwd: tmp,
 			getFlag: () => false,
@@ -196,6 +198,29 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(requests()).toBe(1);
 		expect(rows()).toHaveLength(1);
+	}, 30_000);
+
+	// #6162: an answer stored after the write reached nobody while the agent
+	// only read: a turn with no edit returned before the late reads. That turn
+	// reads what is stored and asks no server for the other owed file.
+	it("a turn that edits nothing tells the stored late answer and asks nothing", async () => {
+		register({
+			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900",
+			FAKE_LSP_SILENT_PULL_FROM: "2",
+			FAKE_LSP_SILENT_PULL_TO: "2",
+			FAKE_LSP_SILENT_PULL_ERROR: "1",
+		});
+		await write(BROKEN);
+		await write(BROKEN, path.join(tmp, "other.fkr"));
+		cacheManager.clearTurnState(tmp, { kind: "pi", id: "s6162" }, "s6162");
+		await sleep(1200);
+		runtime.beginTurn();
+		const before = requests();
+		const content = await turnEnd(false);
+		expect(content.split("actual diagnostic").length - 1).toBe(1);
+		expect(requests()).toBe(before);
+		// Read once: the next quiet turn returns early again.
+		expect(await hasStoredLateAnswer()).toBe(false);
 	}, 30_000);
 
 	it("the commit gate reads the late answer and records the blocker", async () => {

@@ -1456,6 +1456,7 @@
    "\"phase\"",
    "\"turn_end\"",
    "\"late-primary-absorb\"",
+   "\"stored-late-answer-peek\"",
    "\"\"",
    "\"pi\"",
    "`turn_end: retaining newer turn state (dispatch=${turnIndexAtDispatch}, current=${runtime.turnIndex})`",

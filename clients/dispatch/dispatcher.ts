@@ -2966,7 +2966,9 @@ export async function dispatchForFile(
 				}
 			: undefined;
 	const inlineNotices = [
-		...(coverageNotice ? [coverageNotice] : []),
+		...(coverageNotice
+			? [{ ...coverageNotice, coverageNotice: true as const }]
+			: []),
 		...(withheldNotice ? [withheldNotice] : []),
 	];
 	if (inlineNotices.length > 0) {
