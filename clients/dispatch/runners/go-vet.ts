@@ -5,10 +5,9 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { resolve } from "node:path";
 
 import { goClient } from "../../go-client.js";
-import { pathsEqual, relativeInside } from "../../path-utils.js";
+import { relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
@@ -103,7 +102,6 @@ const goVetRunner: RunnerDefinition = {
 		// filesystem instead of a platform list, so it is also right on a
 		// case-folding POSIX mount. It does NOT resolve symlinks on POSIX
 		// (`clients/path-utils.ts:181`); nothing here relies on that.
-		const absTarget = resolve(ctx.filePath);
 		// A vet that printed something with no diagnostic line in it is no vet
 		// report (#5258), not a clean package; a sibling-file line is an entry of
 		// the report (the sink), so a nonzero run naming only siblings reads
@@ -119,7 +117,7 @@ const goVetRunner: RunnerDefinition = {
 					const m = line.match(GO_VET_LINE);
 					if (!m) continue;
 					vetLines += 1;
-					if (pathsEqual(resolve(cwd, m[1].trim()), absTarget))
+					if (sink.isTarget(cwd, m[1].trim(), ctx.filePath))
 						relevant.push(line);
 					else
 						sink.otherFile({ file: m[1], line: Number(m[2]), message: m[4] });
@@ -129,6 +127,7 @@ const goVetRunner: RunnerDefinition = {
 					relevant.join("\n"),
 					ctx.filePath,
 					cwd,
+					sink,
 				);
 				// Vet lines were read, every one about a sibling file.
 				return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;

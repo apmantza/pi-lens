@@ -320,6 +320,8 @@ describe("fish-indent runner", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "ok.fish");
 			fs.writeFileSync(filePath, "echo hello\n");
+			// The other file is real: a header naming no file is no answer (#6761).
+			fs.writeFileSync(path.join(env.tmpDir, "other.fish"), "echo hello\n");
 			answer(
 				{
 					error: null,
@@ -414,6 +416,9 @@ describe("fish-indent runner", () => {
 			expect(spawnedCommands().map((c) => c[0])).toEqual([
 				"fish_indent",
 				"fish_indent",
+				// Each format finding asks once more for the first changed line.
+				"fish_indent",
+				"fish_indent",
 			]);
 			const group = ledger
 				.getDegradationSummary()
@@ -498,6 +503,8 @@ describe("fish-indent runner", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "stray.fish");
 			fs.writeFileSync(filePath, "echo hello\n");
+			// The other file is real: a header naming no file is no answer (#6761).
+			fs.writeFileSync(path.join(env.tmpDir, "other.fish"), "echo hello\n");
 			answer(
 				{
 					error: null,
@@ -513,8 +520,12 @@ describe("fish-indent runner", () => {
 			const result = await runner.run(
 				createFishCtx(filePath, env.tmpDir) as never,
 			);
-			expect(result.diagnostics).toEqual([]);
-			expect(result.status).toBe("succeeded");
+			// The header names no file on disk: not this file's finding, and no
+			// clean file either (#6761).
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics).toEqual([
+				expect.objectContaining({ runnerFault: true }),
+			]);
 		} finally {
 			env.cleanup();
 		}
@@ -543,7 +554,12 @@ describe("fish-indent runner", () => {
 			const result = await runner.run(
 				createFishCtx(filePath, env.tmpDir) as never,
 			);
-			expect(result.diagnostics).toEqual([]);
+			// The header names no file on disk: not this file's finding, and no
+			// clean file either (#6761).
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics).toEqual([
+				expect.objectContaining({ runnerFault: true }),
+			]);
 		} finally {
 			env.cleanup();
 		}

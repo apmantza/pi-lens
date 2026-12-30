@@ -10,8 +10,6 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
-import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
@@ -109,14 +107,13 @@ function parseEslintJson(
 	if (!results) return null;
 	const autofix = getAutofixCapability("eslint");
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const fileResult of results) {
 		// #3295: flat config `files`/`ignores` and a directory argv both put a
 		// SECOND result in this array; each names its own `filePath`.
 		if (
 			fileResult.filePath &&
-			!pathsEqual(path.resolve(cwd, fileResult.filePath), absTarget)
+			!sink.isTarget(cwd, fileResult.filePath, filePath)
 		) {
 			continue;
 		}

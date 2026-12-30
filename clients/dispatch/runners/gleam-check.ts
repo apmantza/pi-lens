@@ -1,6 +1,4 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { stripAnsi } from "../../sanitize.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -18,7 +16,13 @@ import {
 	hasEntries,
 } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	faultIfCutShort,
+	finishParsedRun,
+	type ReportSink,
+	readReport,
+} from "./utils/tool-failure.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { semanticFor } from "../types.js";
 
@@ -95,9 +99,9 @@ function parseGleamOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	// `stripAnsi` (the seam `ruff.ts`, `go-vet.ts` and `rust-clippy.ts` already
 	// use): gleam colours the gutter whenever `FORCE_COLOR` is set non-empty,
 	// whatever stderr is (`compiler-cli/src/cli.rs:194-207` — `ColorChoice::Never`
@@ -120,7 +124,7 @@ function parseGleamOutput(
 		if (!location) continue;
 		const [, sourcePath, lineStr, colStr] = location;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, sourcePath.trim()), absTarget)) continue;
+		if (!sink.isTarget(cwd, sourcePath.trim(), filePath)) continue;
 		diagnostics.push({
 			id: `gleam-check-${lineStr}-${colStr}`,
 			message: gleamMessage(title, body),
@@ -164,7 +168,9 @@ const gleamCheckRunner: RunnerDefinition = {
 
 		const rawOutput = `${result.stderr || ""}\n${result.stdout || ""}`;
 		const outcome = classifyRunOutcome({ result, output: rawOutput });
-		const diagnostics = parseGleamOutput(rawOutput, ctx.filePath, cwd);
+		const { diagnostics, report } = readReport(rawOutput, (output, sink) =>
+			entriesOnly(parseGleamOutput(output, ctx.filePath, cwd, sink)),
+		);
 		// #4130: a check cut short is a fault whatever it printed, including
 		// nothing at all.
 		const cutShort = faultIfCutShort(result, diagnostics);
@@ -200,6 +206,7 @@ const gleamCheckRunner: RunnerDefinition = {
 				ctx,
 				result,
 				diagnostics,
+				report,
 				statusIsVerdict: true,
 			});
 		}

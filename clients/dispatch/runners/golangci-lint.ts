@@ -12,9 +12,7 @@
 
 import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
-import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -125,8 +123,6 @@ function parseGolangciJson(
 	if (!output) return null;
 	if (output.Issues === null) return EMPTY_REPORT;
 
-	const absFile = path.resolve(cwd, filePath);
-
 	// #3278: one seam for reported-path attribution — see javac.ts. The base
 	// matters here more than anywhere else in the family: golangci-lint's
 	// `PathPrettifier` OVERWRITES `Pos.Filename` with `filepath.Rel(basePath,
@@ -136,7 +132,7 @@ function parseGolangciJson(
 	// base path — the `cwd` we spawned it in — and `path.resolve` with no
 	// base resolved it against the EXTENSION's cwd instead.
 	const diagnostics = output.Issues.filter((issue) =>
-		pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile),
+		sink.isTarget(cwd, issue.Pos.Filename, filePath),
 	).map((issue) => {
 		const severity = issue.Severity === "error" ? "error" : "warning";
 		// golangci-lint's JSON output emits a Replacement object per

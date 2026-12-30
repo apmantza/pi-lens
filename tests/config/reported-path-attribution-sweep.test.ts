@@ -171,7 +171,8 @@ function stripForScan(source: string): string {
  *    tool's output — either `ctx.filePath`, or an identifier this file never
  *    declares, which is therefore the parse function's own path PARAMETER;
  * 3. it PARSES tool output ({@link PARSE_MARKERS}), and
- * 4. it holds no `pathsEqual(` call in comment-and-string-blanked source.
+ * 4. it holds no `pathsEqual(` or `sink.isTarget(` (#6761) call in
+ *    comment-and-string-blanked source.
  *
  * Direction 2 is what separates a blanket stamp from the attribute policy:
  * `mypy.ts` writes the same `filePath,` shorthand, but over a LOCAL
@@ -488,7 +489,8 @@ export function countLocationParsersWithoutPathsEqual(source: string): number {
 	const stripped = stripForScan(source);
 	return parseMarkersIn(source).length > 0 &&
 		stampsDispatchPathOnDiagnostic(source) &&
-		!/\bpathsEqual\s*\(/.test(stripped)
+		// The sink's `isTarget` is the shared predicate (#6761).
+		!/\b(?:pathsEqual|isTarget)\s*\(/.test(stripped)
 		? 1
 		: 0;
 }

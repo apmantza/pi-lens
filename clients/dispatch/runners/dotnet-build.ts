@@ -1,12 +1,11 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import {
 	DOTNET_CSHARP_PROJECT_MARKERS,
 	DOTNET_CSHARP_SOLUTION_MARKERS,
 } from "../../file-kinds.js";
-import { direntsHaveMarkerGlobMatch, pathsEqual } from "../../path-utils.js";
+import { direntsHaveMarkerGlobMatch } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -19,6 +18,7 @@ import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -128,9 +128,9 @@ function parseDotnetBuildOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const parsed = parseDotnetDiagnosticLine(line);
 		if (!parsed) continue;
@@ -138,7 +138,7 @@ function parseDotnetBuildOutput(
 		const { reportedFile, lineStr, colStr, severityLabel, rule, message } =
 			parsed;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, reportedFile), absTarget)) continue;
+		if (!sink.isTarget(cwd, reportedFile, filePath)) continue;
 
 		const severity =
 			severityLabel.toLowerCase() === "error" ? "error" : "warning";
@@ -202,8 +202,8 @@ const dotnetBuildRunner: RunnerDefinition = {
 				// EXIT TABLE (.NET SDK 8 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) =>
-				entriesOnly(parseDotnetBuildOutput(output, ctx.filePath, cwd)),
+			(output, sink) =>
+				entriesOnly(parseDotnetBuildOutput(output, ctx.filePath, cwd, sink)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
@@ -213,6 +213,7 @@ const dotnetBuildRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

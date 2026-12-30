@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import { FILE_SINK as SINK } from "../../support/finding-sink.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -117,7 +119,7 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 				"    .\\bad.cue:3:10",
 			].join("\n"),
 		);
-		const diagnostics = filterToTouchedFile(errors, "bad.cue", VET_CWD);
+		const diagnostics = filterToTouchedFile(errors, "bad.cue", VET_CWD, SINK);
 		expect(diagnostics).toHaveLength(1);
 		expect(diagnostics?.[0].line).toBe(3);
 		expect(diagnostics?.[0].column).toBe(4);
@@ -131,7 +133,9 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 	// so there is nothing to filter — this asserts the empty-input case is
 	// itself the fix, not a masking layer.
 	it("produces zero findings when the package-wide vet already found nothing", () => {
-		expect(filterToTouchedFile([], "values.cue", VET_CWD)).toBeUndefined();
+		expect(
+			filterToTouchedFile([], "values.cue", VET_CWD, SINK),
+		).toBeUndefined();
 	});
 
 	it("filters out an error whose ONLY location is a sibling file (the missed-finding tradeoff)", () => {
@@ -142,7 +146,9 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 				"    .\\sibling.cue:4:8",
 			].join("\n"),
 		);
-		expect(filterToTouchedFile(errors, "values.cue", VET_CWD)).toEqual([]);
+		expect(filterToTouchedFile(errors, "values.cue", VET_CWD, SINK)).toEqual(
+			[],
+		);
 	});
 
 	it("keeps a cross-file error when the touched file is ANY of its locations, at that location", () => {
@@ -155,7 +161,9 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 			].join("\n"),
 		);
 		// Touching the primary offender.
-		expect(filterToTouchedFile(errors, "bad-values.cue", VET_CWD)).toEqual([
+		expect(
+			filterToTouchedFile(errors, "bad-values.cue", VET_CWD, SINK),
+		).toEqual([
 			expect.objectContaining({
 				filePath: "bad-values.cue",
 				line: 3,
@@ -163,18 +171,22 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 			}),
 		]);
 		// Touching the implicated sibling — still a real signal, at ITS location.
-		expect(filterToTouchedFile(errors, "schema.cue", VET_CWD)).toEqual([
+		expect(filterToTouchedFile(errors, "schema.cue", VET_CWD, SINK)).toEqual([
 			expect.objectContaining({ filePath: "schema.cue", line: 4, column: 8 }),
 		]);
 		// An unrelated third file in the same package sees neither.
-		expect(filterToTouchedFile(errors, "unrelated.cue", VET_CWD)).toEqual([]);
+		expect(filterToTouchedFile(errors, "unrelated.cue", VET_CWD, SINK)).toEqual(
+			[],
+		);
 	});
 
 	it("falls back to undefined (never false-clean) when nothing in the output could be file-attributed", () => {
 		const errors = parseCueVetOutput(
 			"some instances are incomplete; use the -c flag to show errors or -c=false to allow incomplete instances",
 		);
-		expect(filterToTouchedFile(errors, "values.cue", VET_CWD)).toBeUndefined();
+		expect(
+			filterToTouchedFile(errors, "values.cue", VET_CWD, SINK),
+		).toBeUndefined();
 	});
 
 	// F7 (review round 2): the mixed case. One error has a location (in a
@@ -191,7 +203,12 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 				"    .\\sibling.cue:3:11",
 			].join("\n"),
 		);
-		const diagnostics = filterToTouchedFile(errors, "values.cue", VET_CWD);
+		const diagnostics = filterToTouchedFile(
+			errors,
+			"values.cue",
+			VET_CWD,
+			SINK,
+		);
 		// Never undefined (there WAS attributable evidence) and never empty
 		// (the unattributable error must not be dropped).
 		expect(diagnostics).toBeDefined();
@@ -213,7 +230,12 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 				"    .\\values.cue:3:10",
 			].join("\n"),
 		);
-		const diagnostics = filterToTouchedFile(errors, "values.cue", VET_CWD);
+		const diagnostics = filterToTouchedFile(
+			errors,
+			"values.cue",
+			VET_CWD,
+			SINK,
+		);
 		expect(diagnostics).toHaveLength(2);
 		expect(diagnostics?.some((d) => d.line === 3 && d.column === 4)).toBe(true);
 		expect(
@@ -384,6 +406,9 @@ describe("cue-vet run() — real binary output shapes, mocked spawn", () => {
 	// touching values.cue must not surface it (filtered), and must not
 	// crash or misreport it as blocking values.cue.
 	it("F1: an error confined to a sibling file is filtered out for the touched file", async () => {
+		fs.mkdirSync(cueCwd, { recursive: true });
+		// The literal name: Linux keeps cue's Windows `.\\` spelling as-is.
+		fs.writeFileSync(path.join(cueCwd, ".\\sibling.cue"), "package p\n");
 		safeSpawnAsync.mockResolvedValue({
 			status: 1,
 			stdout:

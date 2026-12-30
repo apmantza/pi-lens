@@ -1,5 +1,3 @@
-import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import {
 	isPlainCli2Target,
@@ -26,6 +24,7 @@ import {
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 	REPORT_LINE,
 	type ReportAnswer,
@@ -99,8 +98,8 @@ function parseMarkdownlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): ReportAnswer<Diagnostic> {
-	const absTarget = path.resolve(cwd, filePath);
 	return readReportLines<Diagnostic>(raw, (line) => {
 		if (line.startsWith("Summary: ")) return REPORT_LINE;
 		// The rule token is one char class (`[\w-]` and slash-joined names) with
@@ -111,8 +110,7 @@ function parseMarkdownlintOutput(
 		const [, reported, lineNum, col, ruleCode, message] = match;
 		// #3295: the leading `.*?` this parser discarded IS markdownlint-cli2's
 		// reported path, and its config globs can widen the run past the argv.
-		if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget))
-			return REPORT_LINE;
+		if (reported && !sink.isTarget(cwd, reported, filePath)) return REPORT_LINE;
 		const ruleName = ruleCode.split("/")[0];
 		const fixable = MARKDOWNLINT_FIXABLE_RULES.has(ruleName);
 		return {
@@ -200,7 +198,7 @@ const markdownlintRunner: RunnerDefinition = {
 			{ result, output: raw, exitCodes: MARKDOWNLINT_EXIT_CODES },
 			// ADR 0009: the finding is attributed to the dispatched path; the parser
 			// resolves the tool's project-relative report against the spawn cwd.
-			(out) => parseMarkdownlintOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseMarkdownlintOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
