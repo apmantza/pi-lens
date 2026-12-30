@@ -53,7 +53,6 @@ import {
 	resolveConfigurationSection,
 	runServerCommand,
 	setupIncomingHandlers,
-	stripDiagnosticNoiseLines,
 	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -67,6 +66,7 @@ import {
 import { exceedsLspSyncLimits } from "../../../clients/lsp/content-limits.js";
 import { RUNTIME_CONFIG } from "../../../clients/runtime-config.js";
 import { applyWorkspaceEdit } from "../../../clients/lsp/edits.js";
+import { stripDiagnosticNoiseLines } from "../../../clients/lsp/position-encoding.js";
 import type { LspMutationContext } from "../../../clients/lsp-mutation.js";
 // #1667: the LSPClientState fixture moved to a shared module so the
 // multi-identifier pull tests reuse it instead of maintaining a copy.

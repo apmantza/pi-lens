@@ -14,26 +14,21 @@ import { existsSync, type Stats } from "node:fs";
 import { access, lstat, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { emitBounded } from "../bounded-telemetry.js";
+import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
+import { emitBounded } from "../bounded-telemetry.js";
 import {
 	combineAbortSignals,
 	untilAborted,
 	withDeadline,
 } from "../deadline-utils.js";
 import {
-	isPublishDebugEnabled,
-	MAX_TIMER_DELAY_MS,
-	positiveIntEnv,
-} from "../env-utils.js";
-import { minimatch } from "../deps/minimatch.js";
-import { mapWithConcurrency } from "../map-with-concurrency.js";
-import {
 	type DegradationKind,
 	incrementDegradationCount,
 	recordDegradationOnce,
 	truncateForLedger,
 } from "../degradation-ledger.js";
+import { minimatch } from "../deps/minimatch.js";
 import type { MessageConnection } from "../deps/vscode-jsonrpc.js";
 // vscode-jsonrpc v9 ships an `exports` map exposing the Node entry as the
 // `./node` subpath (no `.js`); the old `/node.js` file path no longer resolves.
@@ -45,25 +40,22 @@ import {
 	Trace,
 	TraceFormat,
 } from "../deps/vscode-jsonrpc.js";
+import {
+	isPublishDebugEnabled,
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+} from "../env-utils.js";
 import { logExtension } from "../extension-log.js";
 import { freshnessFromMtime } from "../freshness.js";
+import { releaseWhenGroupGone } from "../held-children.js";
 import { recordLspChild, removeLspChild } from "../instance-registry.js";
-import {
-	noteWatchedEventSent,
-	noteWorkspaceFileCreated,
-	workspaceDiagnosticsCacheSessionStart,
-} from "./workspace-diagnostics-session.js";
 import { logLatency } from "../latency-logger.js";
-import { carryUntoldFindings } from "./pending-aux-coverage.js";
-import {
-	type TransportWrapper,
-	type WrappedTransport,
-} from "./opengrep-private-root.js";
 import {
 	type LspMutationContext,
 	newLspMutationCorrelationId,
 } from "../lsp-mutation.js";
-import { releaseWhenGroupGone } from "../held-children.js";
+import { mapWithConcurrency } from "../map-with-concurrency.js";
+import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import { windowsExe } from "../process-snapshot.js";
 import {
@@ -73,141 +65,71 @@ import {
 } from "../safe-spawn.js";
 import { spawnAbortScope } from "../spawn-abort-scope.js";
 import { raceToCompletion } from "./aggregation.js";
+import { answerRulesFor } from "./answer-rules.js";
+import { exceedsLspSyncLimits } from "./content-limits.js";
+import { type LastLinePosition, scanDocumentContent } from "./content-scan.js";
 import {
 	hashDiagnosticContent,
 	type StoredDiagnosticBinding,
 } from "./diagnostic-binding.js";
 import {
-	type ApplyWorkspaceEditAnswer,
-	answerWorkspaceEdit,
-	normalizeWorkspaceEditToUtf16,
-} from "./edits.js";
-import type { LSPProcess } from "./launch.js";
-import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
-import {
-	lspLineTextAt,
-	scanDocumentContent,
-	type LastLinePosition,
-} from "./content-scan.js";
-import {
-	ADVERTISED_POSITION_ENCODINGS,
-	characterOffsetFromEncoding,
-	convertCharacterOffset,
-	negotiatePositionEncoding,
-	type PositionEncoding,
-} from "./position-encoding.js";
-import {
-	negotiateSaveOptions,
-	negotiateSyncKind,
-	TEXT_DOCUMENT_SYNC_KIND_FULL,
-	TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL,
-	type TextDocumentSaveOptions,
-	type TextDocumentSyncKind,
-} from "./sync-kind.js";
-import { exceedsLspSyncLimits } from "./content-limits.js";
-import {
-	type NotifyDelivery,
-	type SaveDeliveryOutcome,
-} from "./notify-delivery.js";
-import {
-	probeTsserverProjectIdentity,
-	TSSERVER_REQUEST_COMMAND,
-} from "./tsserver-sync.js";
-import type { RuleId, ServerDeviations } from "./spec-contract.js";
-import {
-	FIRST_EMPTY_ANSWER_HOLD_MS,
-	getStrategy,
-} from "./wait-policy/index.js";
-import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
-import {
-	isAuxiliary,
-	type LspLaunchVariant,
-	type LspCreatedFileNotice,
-	type LspTimedOutPull,
-	type LspResendRecheck,
-	type LspServerRole,
-} from "./server-traits.js";
-import {
-	creationsReportedMissing,
-	importedModuleNames,
-	MISSING_MODULE_NAMES_CHARS_MAX,
-	MISSING_MODULE_NAMES_MAX,
-	missingModuleNames,
-} from "./swallowed-creation.js";
-import {
-	FILE_CHANGED,
-	FILE_CREATED,
-	FILE_DELETED,
-	readWatchRegistration,
-	type WatchedFileRoot,
-	watchesCreateFor,
-	WatchedFilesQueue,
-	watchedChangesFor,
-	type WatchMatcher,
-	serverCouldAlreadySee,
-	watchedTypeForOpen,
-} from "./watch-queue.js";
-import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
-import { answerRulesFor } from "./answer-rules.js";
-import {
-	allPullSourcesCurrent,
 	type AnswerBacklog,
+	type AnswerRules,
+	abandonedPullBlocks,
+	allPullSourcesCurrent,
 	answerBacklogForPath,
 	answerRulesOf,
-	type AnswerRules,
 	armPendingReceipt,
 	cancelAllPendingReceipts,
-	carryExpectedPublicationsAcrossClose,
-	abandonedPullBlocks,
 	cancelOpenPulls,
+	carryExpectedPublicationsAcrossClose,
 	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
 	createDiagnosticEvidence,
-	datePullAnswer,
 	type DiagnosticEvidence,
+	datePullAnswer,
 	diagnosticsPublishedAtForPath,
-	type ReadonlyDiagnostic,
 	dropPendingReceipt,
 	emptyAnswerStands,
 	expectSaveRescan,
 	forgetAnalyzedVersion,
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
+	hasAnyAnswer,
 	hasUnwithdrawnPushFinding,
-	msUntilEmptyAnswerCounts,
-	noteUnsentClear,
-	recheckOwedForPath,
-	unsentClearVerdict,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
+	logAwaitedNotice,
 	movedSinceSerial,
-	openPullToJoin,
+	msUntilEmptyAnswerCounts,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
 	noteOwnNoticeFlushed,
 	noteOwnNoticeQueued,
+	notePublishedSet,
 	notePullAnswered,
 	notePullFailed,
 	notePullRequested,
 	noteScanReplyFailure,
 	noteSendsRead,
+	noteServerTold,
 	noteSilenceReadClean,
-	notePublishedSet,
+	noteUnsentClear,
 	noteUnwithdrawnPushFinding,
-	pushedFindingMissing,
-	hasAnyAnswer,
-	logAwaitedNotice,
+	openPullToJoin,
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
 	pullSentSince,
 	pullSourceDiagnostics,
 	pullSourceKey,
+	pushedFindingMissing,
+	type ReadonlyDiagnostic,
 	readingAnswers,
 	readStoredAnswer,
 	rebaselineForRulesRefresh,
+	recheckOwedForPath,
 	recordPublicationReceipt,
 	recordPullResultId,
 	resetPublicationCountOnFirstOpen,
@@ -219,13 +141,93 @@ import {
 	stampPullAnswer,
 	storePullSourceDiagnostics,
 	storePushAnswer,
-	takeAnswerSerial,
 	storeRelatedPullAnswer,
+	takeAnswerSerial,
 	takePendingReceipt,
-	noteServerTold,
 	toldRevisionOf,
 	trackAbandonedPullRequest,
+	unsentClearVerdict,
 } from "./diagnostic-evidence.js";
+import {
+	type ApplyWorkspaceEditAnswer,
+	answerWorkspaceEdit,
+	normalizeWorkspaceEditToUtf16,
+} from "./edits.js";
+import type { LSPProcess } from "./launch.js";
+import type { NotifyDelivery, SaveDeliveryOutcome } from "./notify-delivery.js";
+import type {
+	TransportWrapper,
+	WrappedTransport,
+} from "./opengrep-private-root.js";
+import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
+import { carryUntoldFindings } from "./pending-aux-coverage.js";
+import {
+	ADVERTISED_POSITION_ENCODINGS,
+	bindingTextOf,
+	convertCharacterOffset,
+	convertPosition,
+	convertRange,
+	ingestHoverResult,
+	ingestLspDiagnostics,
+	negotiatePositionEncoding,
+	type PositionEncoding,
+	rangeContentOf,
+	recordMissingPositionContent,
+	recordOutboundMissingContent,
+	sentContentBinding,
+} from "./position-encoding.js";
+import {
+	isAuxiliary,
+	type LspCreatedFileNotice,
+	type LspLaunchVariant,
+	type LspResendRecheck,
+	type LspServerRole,
+	type LspTimedOutPull,
+} from "./server-traits.js";
+import type { RuleId, ServerDeviations } from "./spec-contract.js";
+import {
+	creationsReportedMissing,
+	importedModuleNames,
+	MISSING_MODULE_NAMES_CHARS_MAX,
+	MISSING_MODULE_NAMES_MAX,
+	missingModuleNames,
+} from "./swallowed-creation.js";
+import {
+	negotiateSaveOptions,
+	negotiateSyncKind,
+	TEXT_DOCUMENT_SYNC_KIND_FULL,
+	TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL,
+	type TextDocumentSaveOptions,
+	type TextDocumentSyncKind,
+} from "./sync-kind.js";
+import {
+	probeTsserverProjectIdentity,
+	TSSERVER_REQUEST_COMMAND,
+} from "./tsserver-sync.js";
+import {
+	FIRST_EMPTY_ANSWER_HOLD_MS,
+	getStrategy,
+} from "./wait-policy/index.js";
+import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
+import {
+	FILE_CHANGED,
+	FILE_CREATED,
+	FILE_DELETED,
+	readWatchRegistration,
+	serverCouldAlreadySee,
+	type WatchedFileRoot,
+	WatchedFilesQueue,
+	type WatchMatcher,
+	watchedChangesFor,
+	watchedTypeForOpen,
+	watchesCreateFor,
+} from "./watch-queue.js";
+import {
+	noteWatchedEventSent,
+	noteWorkspaceFileCreated,
+	workspaceDiagnosticsCacheSessionStart,
+} from "./workspace-diagnostics-session.js";
+
 // #6234: the evidence store's public names, kept importable from client.ts.
 export {
 	bumpDiagnosticsVersion,
@@ -235,20 +237,17 @@ export {
 	pullDiagnosticSources,
 	rebaselineForRulesRefresh,
 } from "./diagnostic-evidence.js";
-import {
-	clearAllWorkspaceDiagnosticsCaches,
-	clearWorkspaceDiagnosticsCacheAtAndAbove,
-} from "./workspace-diagnostics-cache.js";
+
 import {
 	decodeFileUri,
+	isUnderDir,
 	pathToUri,
 	realpathOrResolve,
 	relativeInside,
 	toPosix,
-	isUnderDir,
 } from "../path-utils.js";
-import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
+import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import {
 	createWireObserver,
 	finishWireObserver,
@@ -257,6 +256,10 @@ import {
 	observeMessageReader,
 	observeMessageWriter,
 } from "./wire-observability.js";
+import {
+	clearAllWorkspaceDiagnosticsCaches,
+	clearWorkspaceDiagnosticsCacheAtAndAbove,
+} from "./workspace-diagnostics-cache.js";
 
 // Opt-in publishDiagnostics trace (PILENS_PUB_DEBUG=1) — read once, negligible
 // hot-path cost. Surfaces each server's publish behavior (version + count) to
@@ -2377,273 +2380,6 @@ export async function killProcessTree(
 	}
 }
 
-export function stripDiagnosticNoiseLines(message: string): string {
-	const cleaned = message
-		.split(/\r?\n/)
-		.filter((line) => {
-			const trimmed = line.trim();
-			if (/^for further information visit\b/i.test(trimmed)) return false;
-			if (/^https?:\/\/\S+$/i.test(trimmed)) return false;
-			return true;
-		})
-		.join("\n")
-		.trim();
-	return cleaned || message.trim() || message;
-}
-
-function normalizeLspDiagnostic(diagnostic: LSPDiagnostic): LSPDiagnostic {
-	const message = stripDiagnosticNoiseLines(diagnostic.message);
-	return message === diagnostic.message
-		? diagnostic
-		: { ...diagnostic, message };
-}
-
-function normalizeLspDiagnostics(
-	diagnostics: LSPDiagnostic[],
-): LSPDiagnostic[] {
-	return diagnostics.map(normalizeLspDiagnostic);
-}
-
-/**
- * #6233 (POSITION_ENCODING spec rule): inbound diagnostic ranges arrive in the
- * encoding the server picked from the client's offer — "positions in both
- * directions use the encoding the server chose" — and every stored reader
- * (the converted `column`, the dedupe keys, the `codeAction` range) reads them
- * as UTF-16. A UTF-8 server's findings therefore landed one multibyte surplus
- * off, and `codeAction` shifted the column a SECOND time through
- * `toWirePosition`. Convert once here, at ingest — the one seam between a
- * server answer and every stored reader — so what `storePushAnswer` and the
- * pull stores hold is UTF-16, and the outbound `codeAction` context converts
- * back at its own server boundary ({@link toWireDiagnostics}).
- *
- * The line text is the content content pi-lens SENT for the answered version
- * (`state.documentContentHashes`), not the file on disk: a disk change between
- * didOpen/didChange and the server's answer would otherwise convert wire
- * offsets against bytes the server never analysed. When no content exists
- * for that version, the raw wire range is kept and marked not converted, so
- * outbound conversion never shifts it twice, and one bounded degradation per
- * file records the fallback. UTF-16 servers and empty answers pay nothing.
- */
-const INGESTED_RANGE_CONTENT = Symbol("lsp-ingested-range-content");
-
-/** Reference to the sent-content binding a converted row was measured
- * against. Only the reference rides on the stored row; the binding text
- * stays in `state.documentContentHashes` under its 128-entry/64 MiB bound. */
-interface RangeContentRef {
-	pathKey: string;
-	version: number;
-	hash: string;
-}
-
-type RangeContentMarker = RangeContentRef | null;
-type RangeContentCarrier = { [INGESTED_RANGE_CONTENT]?: RangeContentMarker };
-
-interface SentContentBinding {
-	pathKey: string;
-	version: number;
-	hash: string;
-	text: string;
-}
-
-interface MissingPositionContent {
-	subject: string;
-	reason: string;
-}
-
-function markRangeContent<T>(value: T, marker: RangeContentMarker): T {
-	Object.defineProperty(value, INGESTED_RANGE_CONTENT, {
-		value: marker,
-		enumerable: false,
-		configurable: true,
-	});
-	return value;
-}
-
-function rangeContentOf(value: unknown): RangeContentMarker | undefined {
-	return (value as RangeContentCarrier)[INGESTED_RANGE_CONTENT];
-}
-
-function sentContentBinding(
-	state: LSPClientState,
-	filePath: string,
-	answeredVersion?: number | null,
-): SentContentBinding | undefined {
-	const pathKey = normalizeMapKey(filePath);
-	const sent = state.documentContentHashes.get(pathKey);
-	if (sent?.text === undefined) return undefined;
-	if (answeredVersion != null && sent.version !== answeredVersion)
-		return undefined;
-	return {
-		pathKey,
-		version: sent.version,
-		hash: sent.hash,
-		text: sent.text,
-	};
-}
-
-function bindingTextOf(
-	state: LSPClientState,
-	ref: RangeContentRef,
-): string | undefined {
-	const sent = state.documentContentHashes.get(ref.pathKey);
-	if (sent?.text === undefined) return undefined;
-	if (sent.hash !== ref.hash) return undefined;
-	return sent.text;
-}
-
-function recordMissingPositionContent(
-	missing: readonly MissingPositionContent[],
-): void {
-	for (const entry of missing) {
-		recordDegradationOnce({
-			kind: "lsp-position-content-missing",
-			subject: entry.subject,
-			reason: entry.reason,
-		});
-	}
-}
-
-function recordOutboundMissingContent(subject: string): void {
-	recordDegradationOnce({
-		kind: "lsp-position-content-missing",
-		subject,
-		reason:
-			"no retained sent-content binding for the outbound position; keeping raw offsets",
-	});
-}
-
-type CharacterDirection = "toUtf16" | "toEncoding";
-
-/** Convert one position against `content`'s LSP line text. The same reader
- * and function serve inbound and outbound conversions, so CRLF, bare-CR and
- * the negotiated encoding behave identically in both directions. */
-function convertPosition(
-	encoding: PositionEncoding,
-	content: string,
-	position: { line: number; character: number },
-	direction: CharacterDirection,
-): { line: number; character: number } {
-	const lineText = lspLineTextAt(content, position.line);
-	return {
-		line: position.line,
-		character:
-			direction === "toUtf16"
-				? characterOffsetFromEncoding(encoding, lineText, position.character)
-				: convertCharacterOffset(encoding, lineText, position.character),
-	};
-}
-
-function convertRange(
-	encoding: PositionEncoding,
-	content: string,
-	range: LSPDiagnostic["range"],
-	direction: CharacterDirection,
-): LSPDiagnostic["range"] {
-	return {
-		start: convertPosition(encoding, content, range.start, direction),
-		end: convertPosition(encoding, content, range.end, direction),
-	};
-}
-
-function sentRangeRef(binding: SentContentBinding): RangeContentRef {
-	return {
-		pathKey: binding.pathKey,
-		version: binding.version,
-		hash: binding.hash,
-	};
-}
-
-function ingestRelatedInformation(
-	state: LSPClientState,
-	primaryBinding: SentContentBinding,
-	diagnostics: NonNullable<LSPDiagnostic["relatedInformation"]>,
-	missing: MissingPositionContent[],
-): NonNullable<LSPDiagnostic["relatedInformation"]> {
-	return diagnostics.map((info) => {
-		const relatedPath = uriToPath(info.location.uri);
-		const relatedBinding =
-			normalizeMapKey(relatedPath) === primaryBinding.pathKey
-				? primaryBinding
-				: sentContentBinding(state, relatedPath);
-		if (relatedBinding === undefined) {
-			missing.push({
-				subject: relatedPath,
-				reason:
-					"relatedInformation has no sent-content content; keeping raw server offsets",
-			});
-			return markRangeContent({ ...info }, null);
-		}
-		return markRangeContent(
-			{
-				...info,
-				location: {
-					...info.location,
-					range: convertRange(
-						state.positionEncoding,
-						relatedBinding.text,
-						info.location.range,
-						"toUtf16",
-					),
-				},
-			},
-			sentRangeRef(relatedBinding),
-		);
-	});
-}
-
-interface IngestedDiagnostics {
-	diagnostics: LSPDiagnostic[];
-	missing: MissingPositionContent[];
-}
-
-function ingestLspDiagnostics(
-	state: LSPClientState,
-	filePath: string,
-	diagnostics: LSPDiagnostic[],
-	answeredVersion?: number | null,
-): IngestedDiagnostics {
-	const normalized = normalizeLspDiagnostics(diagnostics);
-	if (state.positionEncoding === "utf-16" || normalized.length === 0)
-		return { diagnostics: normalized, missing: [] };
-	const binding = sentContentBinding(state, filePath, answeredVersion);
-	if (binding === undefined) {
-		return {
-			diagnostics: normalized.map((diagnostic) =>
-				markRangeContent(diagnostic, null),
-			),
-			missing: [
-				{
-					subject: filePath,
-					reason:
-						"no sent-content content for the answered version; keeping raw server offsets",
-				},
-			],
-		};
-	}
-	const missing: MissingPositionContent[] = [];
-	const converted = normalized.map((diagnostic) => {
-		const next: LSPDiagnostic = {
-			...diagnostic,
-			range: convertRange(
-				state.positionEncoding,
-				binding.text,
-				diagnostic.range,
-				"toUtf16",
-			),
-		};
-		if (diagnostic.relatedInformation !== undefined) {
-			next.relatedInformation = ingestRelatedInformation(
-				state,
-				binding,
-				diagnostic.relatedInformation,
-				missing,
-			);
-		}
-		return markRangeContent(next, sentRangeRef(binding));
-	});
-	return { diagnostics: converted, missing };
-}
-
 /**
  * #6233: a converted row stores a reference to the sent-content binding it
  * was converted from, never the text itself, so the binding map's
@@ -2743,34 +2479,6 @@ function codeActionWireRange(
 			"toEncoding",
 		),
 		end: convertPosition(state.positionEncoding, content, rawEnd, "toEncoding"),
-	};
-}
-
-function ingestHoverResult(
-	state: LSPClientState,
-	filePath: string,
-	hover: LSPHover,
-): LSPHover {
-	if (state.positionEncoding === "utf-16" || hover.range === undefined)
-		return hover;
-	const binding = sentContentBinding(state, filePath);
-	if (binding === undefined) {
-		recordDegradationOnce({
-			kind: "lsp-position-content-missing",
-			subject: filePath,
-			reason:
-				"hover range has no sent-content content; keeping raw server offsets",
-		});
-		return hover;
-	}
-	return {
-		...hover,
-		range: convertRange(
-			state.positionEncoding,
-			binding.text,
-			hover.range,
-			"toUtf16",
-		),
 	};
 }
 
