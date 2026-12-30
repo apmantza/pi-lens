@@ -26,6 +26,7 @@ import {
 	type ForwardImports,
 } from "./blocker-freshness.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { freshnessFromMtime } from "./freshness.js";
 import { detectFileKind } from "./file-kinds.js";
 import { reexportsFrom } from "./lsp/created-import-targets.js";
 import { judgeDependencyScope } from "./lsp/dependency-scope.js";
@@ -46,6 +47,7 @@ import { resolveTreeSitterLanguage } from "./tree-sitter-shared.js";
 import {
 	listWidgetCheckedFiles,
 	markWidgetFileDependencyGone,
+	widgetAnswerOf,
 } from "./widget-state.js";
 
 /** One path a delete named, and the files pi-lens knew at or under it. */
@@ -60,8 +62,10 @@ export interface GonePath {
  * Where the bytes a finding is about may be now: each arrived file, or file at
  * the same place under an arrived folder, that holds them. The recorded hash
  * decides, so `cp` then `rm` is found as `mv` is. Two moved files with the same
- * bytes cannot be told apart, so each destination is named. `undefined`:
- * another change took this file away, and equal bytes are no move of it.
+ * bytes cannot be told apart, so each destination is named. A file of another
+ * language takes no finding, nor does one whose present bytes a check has found
+ * clean (#6746). `undefined`: another change took this file away, and equal
+ * bytes are no move of it.
  */
 export function movedToAmong(
 	arrived: readonly string[],
@@ -74,6 +78,7 @@ export function movedToAmong(
 			.find((relative) => relative !== undefined);
 		if (inside === undefined) return undefined;
 		if (recordedHash === undefined) return [];
+		const kind = detectFileKind(filePath);
 		const places = new Set<string>();
 		for (const place of arrived)
 			for (const candidate of [place, path.join(place, inside)])
@@ -81,6 +86,8 @@ export function movedToAmong(
 					const stat = nodeFs.statSync(candidate);
 					if (
 						stat.isFile() &&
+						detectFileKind(candidate) === kind &&
+						answerForPresentBytes(candidate, stat)?.clean !== true &&
 						(recordedSize === undefined || stat.size === recordedSize) &&
 						hashContentBytes(nodeFs.readFileSync(candidate)) === recordedHash
 					)
@@ -92,6 +99,20 @@ export function movedToAmong(
 	};
 }
 
+/** The widget's answer for `file`, unless the file changed after it. */
+function answerForPresentBytes(
+	file: string,
+	{ ctimeMs }: nodeFs.Stats,
+): { clean: boolean } | undefined {
+	const answer = widgetAnswerOf(file);
+	// ctime: a rename keeps the mtime and moves this one.
+	return answer &&
+		freshnessFromMtime({ mtimeMs: ctimeMs, referenceMs: answer.atMs })
+			.verdict === "fresh"
+		? answer
+		: undefined;
+}
+
 /**
  * #6746: the files of `created` that may be a blocked file moved and edited:
  * its language, on disk since the verdict, and not checked since. An older
@@ -100,15 +121,16 @@ export function movedToAmong(
 export function uncheckedAmong(
 	created: readonly string[],
 ): (blocked: InlineBlockerRecord) => string[] {
-	const checked = new Set(listWidgetCheckedFiles().map(normalizeMapKey));
 	return ({ filePath, recordedAtMs = 0 }) => {
 		const kind = detectFileKind(filePath);
 		return created.filter((file) => {
-			if (detectFileKind(file) !== kind || checked.has(normalizeMapKey(file)))
-				return false;
+			if (detectFileKind(file) !== kind) return false;
 			const stat = nodeFs.statSync(file, { throwIfNoEntry: false });
-			// ctime: a rename keeps the mtime and moves this one.
-			return stat?.isFile() === true && stat.ctimeMs >= recordedAtMs;
+			return (
+				stat !== undefined &&
+				stat.ctimeMs >= recordedAtMs &&
+				answerForPresentBytes(file, stat) === undefined
+			);
 		});
 	};
 }

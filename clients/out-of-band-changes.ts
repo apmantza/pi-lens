@@ -2577,10 +2577,10 @@ async function publishGoneFrom(
 				arrived: [...destinations],
 				uncarried: (blocked) => {
 					// Nothing can be committed outside a checkout.
-					if (!checkout) return undefined;
+					if (!checkout) return "deleted";
 					if (!arrivals) return "unknown";
 					const files = unchecked(blocked);
-					return files.length > 0 ? { unchecked: files } : undefined;
+					return files.length > 0 ? { unchecked: files } : "deleted";
 				},
 			},
 		},

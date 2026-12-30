@@ -147,7 +147,7 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 						gone: from === 0 ? paths : [],
 						arrived: args.arrived ?? [],
 						// The agent deleted it: nothing is left to check.
-						uncarried: () => undefined,
+						uncarried: () => "deleted",
 					},
 					...(args.lsp === false
 						? {}

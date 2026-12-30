@@ -103,10 +103,10 @@ export interface DiskRecordEvidence {
 	arrived?: readonly string[];
 	/**
 	 * For a gone file whose bytes are at no arrived path: what the commit gate
-	 * has to say about it, `undefined` for nothing. Omitted by a publisher that
-	 * does not know, whose records wait for `publishGoneBlockedFiles`.
+	 * has to say about it. Omitted by a publisher that does not know, whose
+	 * records wait for `publishGoneBlockedFiles`.
 	 */
-	uncarried?: (blocked: InlineBlockerRecord) => FileGone | undefined;
+	uncarried?: (blocked: InlineBlockerRecord) => FileGone;
 }
 
 /** A path's typed change, in the detector's own spelling. */

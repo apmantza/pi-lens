@@ -286,6 +286,7 @@ const attempt = async (
 	opts: {
 		run?: RuntimeCoordinator;
 		sessionId?: string;
+		unguarded?: boolean;
 	} = {},
 ): Promise<{ block?: boolean; reason?: string }> =>
 	((await runHandlerExpectingNoThrow(() =>
@@ -295,7 +296,7 @@ const attempt = async (
 				toolCallId: `c${++calls}`,
 				input: { command },
 			},
-			getFlag: (name: string) => name === "lens-guard",
+			getFlag: (name: string) => name === "lens-guard" && !opts.unguarded,
 			dbg: () => {},
 			runtime: opts.run ?? runtime,
 			cacheManager: new CacheManager(false),
@@ -1203,6 +1204,9 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		fs.renameSync(at(from), at(to));
 	};
 
+	/** As the gate prints a project path. */
+	const native = (name: string) => name.split("/").join(path.sep);
+
 	it("mv: the block holds at the new path, and importers are not checked", async () => {
 		blocked("src/bad.ts", "bad();\n");
 		const app = clean("app.ts", 'import "./src/bad";\n');
@@ -1246,8 +1250,10 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 
 		const { block, reason } = await attempt();
 		expect(block).toBe(true);
-		expect(reason).toContain("src/bad.ts disappeared");
-		expect(reason).toContain("one of which may be it: src/moved.ts. ");
+		expect(reason).toContain(`${native("src/bad.ts")} disappeared`);
+		expect(reason).toContain(
+			`one of which may be it: ${native("src/moved.ts")}. `,
+		);
 		expect((await attempt()).block).not.toBe(true);
 	});
 
@@ -1412,7 +1418,7 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		// The carried record has its own one refusal left.
 		write("src/moved.ts", "bad(1);\n");
 		expect((await attempt()).reason).toContain(
-			"src/moved.ts changed outside pi-lens",
+			`${native("src/moved.ts")} changed outside pi-lens`,
 		);
 	});
 
@@ -1443,7 +1449,7 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		move("src/bad.ts", "src/moved.ts");
 		write("src/bad.ts", "export const fresh = 1;\n");
 		expect((await attempt()).reason).toContain(
-			"src/bad.ts changed outside pi-lens",
+			`${native("src/bad.ts")} changed outside pi-lens`,
 		);
 	});
 
@@ -1531,4 +1537,352 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 			{ diagnostics: [{ message: "bad call" }] },
 		]);
 	});
+
+	// Recurrence (r2 review R1): "deleted" dropped the record, so a file that
+	// came back with the same error was committed.
+	it("a file away on another branch blocks again when its branch is back", async () => {
+		write("here.ts");
+		gitInit();
+		git("checkout", "-qb", "feat");
+		blocked("src/bad.ts", "bad();\n");
+		git("add", "-A");
+		git("commit", "-qm", "feat");
+		await attempt("git status");
+		git("checkout", "-q", "-");
+		expect((await attempt()).block).not.toBe(true);
+		expect(blockedFiles()).toEqual([]);
+		git("checkout", "-q", "feat");
+		expect((await attempt("git push")).reason).toContain("bad call");
+	});
+
+	it("a file stashed and popped by another program blocks again", async () => {
+		write("here.ts");
+		gitInit();
+		blocked("src/bad.ts", "bad();\n");
+		git("stash", "-qu");
+		await attempt("ls");
+		expect((await attempt()).block).not.toBe(true);
+		git("stash", "pop", "-q");
+		expect((await attempt()).reason).toContain("bad call");
+	});
+
+	it("a file the agent deleted and restored blocks again", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		gitInit();
+		await bash("rm src/bad.ts");
+		expect((await attempt()).block).not.toBe(true);
+		git("checkout", "-q", "--", "src/bad.ts");
+		expect((await attempt()).reason).toContain("bad call");
+	});
+
+	// Recurrence (R3): the refusal spent on the absence outlived it.
+	it.each([
+		["other bytes", "bad(2);\n", "changed outside pi-lens"],
+		["the same bytes", "bad();\n", "bad call"],
+	])(
+		"a file that comes back with %s after a refusal is judged afresh",
+		async (_name, text, said) => {
+			blocked("src/bad.ts", "bad();\n", "lsp", taken);
+			gitInit();
+			move("src/bad.ts", "src/moved.ts");
+			write("src/moved.ts", "bad(1);\n");
+			expect((await attempt()).reason).toContain("disappeared");
+			expect((await attempt()).block).not.toBe(true);
+			fs.rmSync(at("src/moved.ts"));
+			write("src/bad.ts", text);
+			expect((await attempt()).reason).toContain(said);
+		},
+	);
+
+	it("a second move after a return is refused afresh", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", taken);
+		gitInit();
+		move("src/bad.ts", "src/moved.ts");
+		write("src/moved.ts", "bad(1);\n");
+		await attempt();
+		write("src/bad.ts", "bad();\n");
+		await attempt("ls");
+		move("src/bad.ts", "src/again.ts");
+		write("src/again.ts", "bad(2);\n");
+		expect((await attempt()).reason).toContain("disappeared");
+	});
+
+	it("moved twice: the block follows", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		gitInit();
+		move("src/bad.ts", "src/one.ts");
+		await attempt("ls");
+		move("src/one.ts", "src/two.ts");
+		expect((await attempt()).reason).toContain("bad call");
+		expect(blockedFiles()).toEqual([path.join("src", "two.ts")]);
+	});
+
+	// Recurrence (CR1): two refused commits dropped the record, and the answer
+	// that would have placed it found nothing to carry.
+	it("git answers after both gates: the record is still there to carry", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		gitInit();
+		move("src/bad.ts", "src/moved.ts");
+		expect(commit().block).toBe(true);
+		expect(commit().block).toBe(false);
+		expect((await attempt()).reason).toContain("bad call");
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"a git slower than two commit attempts still carries the block",
+		async () => {
+			blocked("src/bad.ts", "bad();\n");
+			gitInit();
+			move("src/bad.ts", "src/moved.ts");
+			const bin = setupTestEnvironment("pi-lens-6746-git-");
+			const answer = path.join(bin.tmpDir, "answer");
+			const real = execFileSync("sh", ["-c", "command -v git"])
+				.toString()
+				.trim();
+			fs.writeFileSync(
+				path.join(bin.tmpDir, "git"),
+				[
+					"#!/bin/sh",
+					'case " $* " in *" status "*)',
+					// The look's own read is the first; the write baseline reads too.
+					`	mkdir "${answer}.asked" 2>/dev/null && while [ ! -e "${answer}" ]; do sleep 0.05; done ;;`,
+					"esac",
+					`exec "${real}" "$@"`,
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", `${bin.tmpDir}${path.delimiter}${process.env.PATH}`);
+			try {
+				expect((await attempt()).reason).toContain(
+					"git has not said whether it was moved",
+				);
+				expect((await attempt()).block).not.toBe(true);
+				fs.writeFileSync(answer, "");
+				await expect.poll(blockedFiles).toEqual([path.join("src", "moved.ts")]);
+				expect((await attempt()).reason).toContain("bad call");
+			} finally {
+				vi.unstubAllEnvs();
+				bin.cleanup();
+			}
+		},
+	);
+
+	it("a hidden record is in no count, no status and no turn-end pass", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		gitInit();
+		runtime.blockers.applyInlineBlockerPolicyVerdicts([at("src/bad.ts")]);
+		fs.rmSync(at("src/bad.ts"));
+		await attempt();
+		expect(blockedFiles()).toEqual([]);
+		expect(runtime.gitGuardStatus().hasBlockers).toBe(false);
+		// The pass saw no blocker, so it has no verdict on this one.
+		expect(runtime.blockers.applyInlineBlockerPolicyVerdicts([])).toBe(0);
+		expect(runtime.blockers.consumeInlineBlockers()).toEqual([]);
+		write("src/bad.ts", "bad();\n");
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
+			{ policySuppressed: true },
+		]);
+		expect(runtime.blockers.consumeInlineBlockers()).toHaveLength(1);
+		expect(runtime.blockers.peekInlineBlockers()).toEqual([]);
+	});
+
+	// Recurrence (R4): equal bytes alone carried a finding to a file no finding
+	// can be about, or to one a check had found clean.
+	it.each([
+		["a file of another language", () => write("bad.txt", "bad();\n")],
+		["a twin checked clean", () => clean("twin.ts", "bad();\n")],
+	])(
+		"rm beside %s with the same bytes holds no commit",
+		async (_name, twin) => {
+			blocked("src/bad.ts", "bad();\n", "lsp", taken);
+			gitInit();
+			twin();
+			fs.rmSync(at("src/bad.ts"));
+			expect((await attempt()).block).not.toBe(true);
+			expect(blockedFiles()).toEqual([]);
+		},
+	);
+
+	it.each([
+		["a finished check", undefined],
+		["a check that did not finish", { reason: "no server answered" }],
+	])(
+		"mv onto a file whose clean row is from %s keeps the block",
+		async (_name, unchecked) => {
+			blocked("src/bad.ts", "bad();\n");
+			const twin = write("twin.ts");
+			gitInit();
+			const settle = () => new Promise((done) => setTimeout(done, 80));
+			if (unchecked) {
+				move("src/bad.ts", "twin.ts");
+				await settle();
+			}
+			recordDiagnostics(twin, [], undefined, undefined, unchecked);
+			if (!unchecked) {
+				await settle();
+				move("src/bad.ts", "twin.ts");
+			}
+			expect((await attempt()).reason).toContain("bad call");
+		},
+	);
+
+	// R7: the refusal is spent for every file, so it says how many it is about.
+	it("a refusal about more than three files names three and counts the rest", async () => {
+		const names = ["a", "b", "c", "d", "e"].map((name) => `src/${name}.ts`);
+		for (const name of names) blocked(name, `bad("${name}");\n`, "lsp", taken);
+		gitInit();
+		fs.rmSync(at("src"), { recursive: true });
+		write("new.ts");
+		const { reason } = await attempt();
+		expect(reason?.match(/ disappeared after /g)).toHaveLength(3);
+		expect(reason).toContain(
+			"The same holds for 2 more files with a recorded blocker.",
+		);
+		expect((await attempt()).block).not.toBe(true);
+	});
+
+	const resumed = (): RuntimeCoordinator => {
+		const run = new RuntimeCoordinator();
+		run.projectRoot = root;
+		return run;
+	};
+	const answersOf = async (
+		run: RuntimeCoordinator,
+		times: number,
+		command = "git commit -m x",
+	) => {
+		const reasons: Array<string | undefined> = [];
+		for (let i = 0; i < times; i += 1)
+			reasons.push(
+				(await attempt(command, { run, sessionId: "s-6746" })).reason,
+			);
+		return reasons;
+	};
+	const sessionId = "s-6746";
+
+	// Recurrence (CR3): every file the record names was adopted as blocked.
+	it("resumed: a clean file of the stored record is no blocker", async () => {
+		blocked("app.ts", "bad();\n", "lsp", { sessionId });
+		clean("notes.ts", "export {};\n");
+		store(sessionId);
+		const cache = new CacheManager(false);
+		const record = cache.readCache<Record<string, unknown>>(
+			"turn-end-findings",
+			root,
+		)?.data;
+		cache.writeCache(
+			"turn-end-findings",
+			{ ...record, blockingFiles: [at("app.ts"), at("notes.ts")] },
+			root,
+		);
+		gitInit();
+		move("notes.ts", "moved-notes.ts");
+		write("moved-notes.ts", "export const x = 2;\n");
+		const run = resumed();
+		await answersOf(run, 1);
+		expect(run.blockers.peekInlineBlockers()).toEqual([]);
+	});
+
+	it("resumed: a carried section is adopted under its own session", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId: "other" });
+		store("other");
+		blocked("app.ts", "bad(3);\n", "lsp", { sessionId });
+		store(sessionId);
+		gitInit();
+		move("src/bad.ts", "src/moved.ts");
+		const run = resumed();
+		expect((await answersOf(run, 1))[0]).toBeDefined();
+		expect(
+			run.blockers
+				.peekInlineBlockers()
+				.map((record) => [path.basename(record.filePath), record.session]),
+		).toEqual([["moved.ts", "other"]]);
+	});
+
+	it("resumed: the file comes back with the same bytes and blocks", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
+		store(sessionId);
+		gitInit();
+		fs.rmSync(at("src/bad.ts"));
+		const run = resumed();
+		expect(await answersOf(run, 1)).toEqual([undefined]);
+		write("src/bad.ts", "bad();\n");
+		expect((await answersOf(run, 1))[0]).toContain("held a blocker");
+	});
+
+	it("resumed without --lens-guard: the stored record is not adopted", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
+		store(sessionId);
+		gitInit();
+		fs.rmSync(at("src/bad.ts"));
+		const run = resumed();
+		await attempt("git commit -m x", { run, sessionId, unguarded: true });
+		expect(run.blockers.peekInlineBlockers()).toEqual([]);
+	});
+
+	// Recurrence (R2): a change outside the project does not move its sequence,
+	// so the stored copy was adopted, and refused for, at every commit.
+	it.each(["edited", "moved and checked"])(
+		"resumed: a file of another checkout, %s, is adopted once and named",
+		async (how) => {
+			const away = setupTestEnvironment("pi-lens-6746-away-");
+			try {
+				const inAway = (name: string) =>
+					path.relative(root, path.join(away.tmpDir, name));
+				blocked(inAway("bad.ts"), "bad();\n", "lsp", { sessionId });
+				store(sessionId);
+				write("here.ts");
+				gitInit();
+				git("-C", away.tmpDir, "init", "-q");
+				const stored = Date.now();
+				while (fs.statSync(write("tick.md")).ctimeMs <= stored);
+				move(inAway("bad.ts"), inAway("new.ts"));
+				const command = `git -C '${away.tmpDir}' commit -m x`;
+				const run = resumed();
+				if (how === "edited") {
+					write(inAway("new.ts"), "bad(1);\n");
+					const reasons = await answersOf(run, 3, command);
+					expect(reasons[0]).toContain(path.join(away.tmpDir, "bad.ts"));
+					expect(reasons[0]).toContain(path.join(away.tmpDir, "new.ts"));
+					expect(reasons.slice(1).join()).not.toContain("disappeared");
+				} else {
+					expect((await answersOf(run, 1, command))[0]).toContain(
+						"held a blocker",
+					);
+					run.blockers.clearInlineBlockers(at(inAway("new.ts")));
+					await answersOf(run, 1, command);
+				}
+				expect(run.blockers.getInlineBlockersSnapshot()).toEqual([]);
+			} finally {
+				away.cleanup();
+			}
+		},
+	);
+
+	// An adopted record names no runner, so no runner's answer covers it.
+	it.each([true, false])(
+		"resumed: a run that checked the whole file (%s) settles a carried blocker",
+		async (wholeFile) => {
+			blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
+			store(sessionId);
+			gitInit();
+			move("src/bad.ts", "src/moved.ts");
+			const run = resumed();
+			await answersOf(run, 1);
+			expect(
+				run.blockers.clearInlineBlockers(
+					at("src/moved.ts"),
+					undefined,
+					undefined,
+					{
+						authored: true,
+						sha256: hashContentBytes(Buffer.from("bad();\n")),
+						answered: ["lsp"],
+						wholeFile,
+					},
+				),
+			).toBe(wholeFile);
+		},
+	);
 });
