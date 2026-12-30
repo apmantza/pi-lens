@@ -919,4 +919,22 @@ describe("a layer's workspaces at its end (#6475)", () => {
 			{ serverId: "swift", exitCode: null, exitSignal: "SIGABRT", root: "/ws" },
 		]);
 	});
+
+	// Recurrence: a death written just before a log rollover was lost (#6705).
+	it("reads the rolled log too", () => {
+		const log = path.join(freshTmpDir("exits-rolled"), "latency.log");
+		const entry = (serverId: string) =>
+			JSON.stringify({
+				ts: "2026-01-03T00:00:00.000Z",
+				phase: "lsp_server_unexpected_exit",
+				filePath: "/ws",
+				metadata: { serverId, exitCode: 1, exitSignal: null },
+			});
+		fs.writeFileSync(`${log}.1`, `${entry("before")}\n`);
+		fs.writeFileSync(log, `${entry("after")}\n`);
+		expect(unexpectedServerExits(log, 0).map((exit) => exit.serverId)).toEqual([
+			"before",
+			"after",
+		]);
+	});
 });

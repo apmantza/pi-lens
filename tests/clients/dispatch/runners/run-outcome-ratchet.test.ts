@@ -1821,6 +1821,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller reports the last pass unreadable and exits 2; #3801 [open-sites:1]",
 	"scripts/lib/astgrep-self-scan.mjs":
 		"safeSpawn reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/lib/drive-late-delivery.mjs":
+		"execFile reads stdout for the child's one result line, and a child that printed none (nonzero exit, signal, timeout or spawn error) resolves a failure record that the verdict reads as a failed attempt; #6475 [open-sites:1]",
 	"scripts/lib/git-fixture-env.mjs":
 		"execFileSync, execSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:2]",
 	"scripts/lib/knip-runner.mjs":

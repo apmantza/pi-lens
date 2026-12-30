@@ -242,6 +242,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"evaluated_floor",
 			"save_verdict",
 			"lsp_budgets",
+			"lsp_late_delivery",
 		]) {
 			expect(smokeJob.outputs?.[id]).toBe(`\${{ steps.${id}.outcome }}`);
 		}
@@ -268,6 +269,9 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		);
 		expect(findStep(workflow, "LSP save verdict").id).toBe("save_verdict");
 		expect(findStep(workflow, "LSP production budgets").id).toBe("lsp_budgets");
+		expect(findStep(workflow, "LSP late delivery").id).toBe(
+			"lsp_late_delivery",
+		);
 	});
 
 	// #2723 review F3: disambiguates "the job failed before the six
@@ -584,6 +588,7 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		["Live LSP suites", "LIVE_SUITES_LOG"],
 		// #6163/#6164 F3: gating production-budget layer.
 		["LSP production budgets", "LSP_BUDGETS_LOG"],
+		["LSP late delivery", "LSP_LATE_DELIVERY_LOG"],
 	])("%s's tee target matches env.%s", (stepName, envVar) => {
 		const step = findStep(workflow, stepName);
 		const fromTee = teeLogFilename(step.run as string);

@@ -92,6 +92,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "skipped",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_LATE_DELIVERY_OUTCOME: "skipped",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -137,6 +139,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 			LSP_BUDGETS_OUTCOME: "success",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
+			LSP_LATE_DELIVERY_OUTCOME: "success",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", CLEAN),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **LSP evaluated floor**");
@@ -174,6 +178,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				...ok("EVALUATED_FLOOR"),
 				...ok("SAVE_VERDICT"),
 				...ok("LSP_BUDGETS"),
+				...ok("LSP_LATE_DELIVERY"),
 				...ok(other),
 				[`${failed}_OUTCOME`]: "failure",
 				[`${failed}_LOG`]: writeLog(
@@ -211,6 +216,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("EVALUATED_FLOOR"),
 			...ok("SAVE_VERDICT"),
 			...ok("LSP_BUDGETS"),
+			...ok("LSP_LATE_DELIVERY"),
 			LIVE_SUITES_OUTCOME: "failure",
 			LIVE_SUITES_LOG: writeLog(
 				dir,
@@ -259,6 +265,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("EVALUATED_FLOOR"),
 			...ok("SAVE_VERDICT"),
 			...ok("LSP_BUDGETS"),
+			...ok("LSP_LATE_DELIVERY"),
 			LIVE_SUITES_OUTCOME: "failure",
 			LIVE_SUITES_LOG: writeLog(
 				dir,
@@ -308,6 +315,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			),
 			LSP_BUDGETS_OUTCOME: "success",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
+			LSP_LATE_DELIVERY_OUTCOME: "success",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", CLEAN),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **LSP save verdict**");
@@ -349,6 +358,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("SAVE_VERDICT"),
 			LSP_BUDGETS_OUTCOME: "failure",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", budgetsLog),
+			LSP_LATE_DELIVERY_OUTCOME: "skipped",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 			JOB_STATUS: "failure",
 		});
 		expect(out).toContain("action=file-or-refresh");
@@ -417,6 +428,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "success",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
+			LSP_LATE_DELIVERY_OUTCOME: "success",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", CLEAN),
 			RESOLUTION_LAYER_OUTCOME: "success",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -479,6 +492,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "skipped",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_LATE_DELIVERY_OUTCOME: "skipped",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -531,6 +546,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 			LSP_BUDGETS_OUTCOME: "success",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
+			LSP_LATE_DELIVERY_OUTCOME: "success",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", CLEAN),
 			RESOLUTION_LAYER_OUTCOME: "success",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -572,6 +589,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "skipped",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_LATE_DELIVERY_OUTCOME: "skipped",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "failure",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -617,6 +636,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "skipped",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_LATE_DELIVERY_OUTCOME: "skipped",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -658,6 +679,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 			LSP_BUDGETS_OUTCOME: "skipped",
 			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+			LSP_LATE_DELIVERY_OUTCOME: "skipped",
+			LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -778,6 +801,8 @@ const RED_ENV = (dir: string) => ({
 	SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
 	LSP_BUDGETS_OUTCOME: "skipped",
 	LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
+	LSP_LATE_DELIVERY_OUTCOME: "skipped",
+	LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", ""),
 	RESOLUTION_LAYER_OUTCOME: "skipped",
 	RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 });
@@ -825,6 +850,8 @@ const GREEN_ENV = (dir: string) => ({
 	SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", CLEAN),
 	LSP_BUDGETS_OUTCOME: "success",
 	LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", CLEAN),
+	LSP_LATE_DELIVERY_OUTCOME: "success",
+	LSP_LATE_DELIVERY_LOG: writeLog(dir, "late.log", CLEAN),
 	RESOLUTION_LAYER_OUTCOME: "success",
 	RESOLUTION_LAYER_LOG: writeLog(
 		dir,
