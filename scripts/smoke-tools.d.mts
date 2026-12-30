@@ -38,6 +38,13 @@ export function formatGateCensus(
 	langs?: string[],
 ): string;
 
+export interface OutsideDependencyKit {
+	files: Record<string, string>;
+	main: string;
+	changed: { file: string; text: string };
+	reportsChange: (text: string) => boolean;
+}
+
 export interface LspFixture {
 	lang: string;
 	dir: string;
@@ -86,6 +93,10 @@ export interface LspFixture {
 		cleanText: string;
 		createdModule?: CreatedModuleWitness;
 		deletedModule?: DeletedModuleKit;
+		/** #6665: a row whose recreated-module pair is not its deleted one. */
+		recreatedModule?: DeletedModuleKit;
+		/** #6671: a project with a dependency folder beside it. */
+		outsideDependency?: OutsideDependencyKit;
 		watchedControlText?: string;
 		conformanceCleanText?: string;
 		rangedChanges?: boolean;
@@ -267,7 +278,9 @@ export function classifyOfficialDockerGateResult(
 export interface CreatedModuleWitness {
 	ext: string;
 	importerText: (name: string) => string;
-	moduleText: string;
+	moduleText: string | ((name: string) => string);
+	/** The workspace folder for the pair, when not the row file's own. */
+	dir?: string;
 	reportsMissing: (text: string, name: string) => boolean;
 }
 /** #6541: a module the agent deletes and the file that uses it. */
