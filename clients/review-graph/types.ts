@@ -1,3 +1,5 @@
+import type { ResolverProjectFiles } from "./resolver-project-files.js";
+
 type ReviewGraphNodeKind = "file" | "symbol" | "module" | "external";
 export type ReviewGraphEdgeKind =
 	| "contains"
@@ -93,6 +95,7 @@ export interface ReviewGraph {
 	fileNodes: Map<string, string>;
 	symbolNodesByFile: Map<string, string[]>;
 	changedSymbolsByFile: Map<string, string[]>;
+	resolverProjectFiles?: ResolverProjectFiles | undefined;
 	/**
 	 * On-disk persistence coverage. Present on graphs hydrated from a snapshot
 	 * written by the capped persistence path. A partial graph is useful for

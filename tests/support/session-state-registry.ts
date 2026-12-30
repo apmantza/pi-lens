@@ -2421,6 +2421,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"#6444: the scan flags PACKAGE_IMPORT_CONDITIONS, an import-time Set of Node/tsc condition names; it is never written after module evaluation, so resetting it at session_start would be meaningless",
 	},
+	"review-graph/resolver-project-files.ts": {
+		ownerKey: "process-wide: state keyed by the active review graph build",
+		reason:
+			"resolver inputs belong to one graph build; each fingerprint is weakly keyed by that graph's input map and needs no session reset",
+	},
 	"review-graph/shared-extraction-ir.ts": {
 		ownerKey: "project",
 		reason:
@@ -3004,6 +3009,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6444: PACKAGE_IMPORT_CONDITIONS is an import-time Set lookup table, never
 	// written after module evaluation (SWEEP_HEURISTIC_LIMITS item 5).
 	"review-graph/import-resolvers.ts": 1,
+	"review-graph/resolver-project-files.ts": 1,
 	"review-graph/shared-extraction-ir.ts": 1,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.

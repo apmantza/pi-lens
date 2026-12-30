@@ -408,6 +408,7 @@ function walkToNearestMatch(
 	matches: (markers: DirectoryMarkers) => boolean,
 	capMetadata: Record<string, unknown>,
 	homeDir: string,
+	onDirectory?: (dir: string) => void,
 ): string | undefined {
 	const key = walkCacheKey(startDir, cacheSuffix);
 	const cached = walkCache.get(key);
@@ -420,6 +421,7 @@ function walkToNearestMatch(
 					safeDirMtimeMs(startDirMtime.dir) === startDirMtime.mtimeMs
 				: dirMtimesStillFresh(cached.dirMtimes);
 		if (isFresh) {
+			if (onDirectory) for (const { dir } of cached.dirMtimes) onDirectory(dir);
 			touchWalk(key, cached);
 			return cached.dir;
 		}
@@ -440,6 +442,7 @@ function walkToNearestMatch(
 			});
 			break;
 		}
+		onDirectory?.(dir);
 		const markers = getDirectoryMarkers(dir);
 		dirMtimes.push({ dir, mtimeMs: markers.dirMtimeMs });
 		if (matches(markers)) {
@@ -494,6 +497,7 @@ export function findNearestDirWithMarker(
 		"dir" | "dirMtimeMs" | "entryNames" | "entryFileNames"
 	>,
 	homeDir: string = os.homedir(),
+	onDirectory?: (dir: string) => void,
 ): string | undefined {
 	return walkToNearestMatch(
 		startDir,
@@ -501,6 +505,7 @@ export function findNearestDirWithMarker(
 		(markers) => Boolean(markers[markerKey]),
 		{ markerKey },
 		homeDir,
+		onDirectory,
 	);
 }
 
@@ -622,8 +627,14 @@ export function findPiLensConfigMarkerInDir(
 export function findGoverningTsconfigDir(
 	startDir: string,
 	homeDir: string = os.homedir(),
+	onDirectory?: (dir: string) => void,
 ): string | undefined {
-	return findNearestDirWithMarker(startDir, "tsconfigPath", homeDir);
+	return findNearestDirWithMarker(
+		startDir,
+		"tsconfigPath",
+		homeDir,
+		onDirectory,
+	);
 }
 
 export interface WorkspaceManifestMarkers {

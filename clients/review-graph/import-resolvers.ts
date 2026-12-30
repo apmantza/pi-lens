@@ -24,10 +24,13 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { readBoundedFile } from "../bounded-file-read.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { load as loadYaml } from "../deps/js-yaml.js";
-import { readProjectJson } from "../json-cache-read.js";
+import {
+	observeResolverProjectFile,
+	readResolverJson,
+	readResolverText,
+} from "./resolver-project-files.js";
 import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
 	aliasedImportTargets,
@@ -113,7 +116,7 @@ function resolveRelative(
 /** The `name` of a pubspec.yaml, or undefined when it cannot be read. */
 function pubspecName(manifestPath: string): string | undefined {
 	try {
-		const read = readBoundedFile(manifestPath);
+		const read = readResolverText(manifestPath);
 		if (read.kind !== "ok") throw new Error(read.kind);
 		return (loadYaml(read.text) as { name?: string } | null)?.name;
 	} catch (err) {
@@ -134,7 +137,7 @@ function resolveDartPackage(
 ): string[] {
 	const [name, ...rest] = source.slice("package:".length).split("/");
 	for (const dir of walkUpDirs(path.dirname(filePath))) {
-		const manifest = path.join(dir, "pubspec.yaml");
+		const manifest = observeResolverProjectFile(path.join(dir, "pubspec.yaml"));
 		if (!isFile(manifest)) {
 			// Only an absent manifest lets the walk go on (#6706); what is there
 			// but is no file fails the read below, on the record.
@@ -302,7 +305,7 @@ function pickExportsMain(exportsField: unknown): string | undefined {
 function workspaceEntryCandidates(pkgRoot: string): string[] {
 	let main: string | undefined;
 	// A missing or unreadable package.json falls through to index candidates.
-	const read = readProjectJson<{
+	const read = readResolverJson<{
 		main?: string;
 		module?: string;
 		exports?: unknown;
@@ -436,9 +439,11 @@ function findPackageImportsScope(
 ): PackageImportsScope | undefined {
 	for (const dir of walkUpDirs(importerDir)) {
 		if (!isWithin(cwd, dir)) break;
-		const manifestPath = path.join(dir, "package.json");
+		const manifestPath = observeResolverProjectFile(
+			path.join(dir, "package.json"),
+		);
 		if (!isFile(manifestPath)) continue;
-		const read = readProjectJson<{ imports?: unknown } | null>(manifestPath);
+		const read = readResolverJson<{ imports?: unknown } | null>(manifestPath);
 		if (read.kind !== "ok" || !read.value) return undefined;
 		const imports = read.value.imports;
 		if (!imports || typeof imports !== "object") return undefined;
@@ -810,7 +815,7 @@ function findGoModule(
 	for (const dir of walkUpDirs(start, { spelling: true })) {
 		if (dir !== start && !isWithin(cwd, dir)) break;
 		// No go.mod here, or none that names a module: keep climbing.
-		const m = readBoundedFile(path.join(dir, "go.mod")).text?.match(
+		const m = readResolverText(path.join(dir, "go.mod")).text?.match(
 			/^[^\S\n\r\u2028\u2029]*module\s+(\S+)/m,
 		);
 		if (m) return { moduleDir: dir, modulePath: m[1] };

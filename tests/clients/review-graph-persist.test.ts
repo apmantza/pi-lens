@@ -71,6 +71,130 @@ function cachePathFor(cwd: string): string {
 	return path.join(getProjectDataDir(cwd), "cache", "review-graph.json.gz");
 }
 
+const resolverProjectFileCases: ReadonlyArray<{
+	language: string;
+	importer: string;
+	importSource: string;
+	exporter: string;
+	exportSource: string;
+	manifest: string;
+	valid: string;
+	invalid: string;
+	initial?: Readonly<Record<string, string>>;
+}> = [
+	{
+		language: "Dart",
+		importer: "lib/a.dart",
+		importSource: "import 'package:demo/b.dart';\nint a() => b();\n",
+		exporter: "lib/b.dart",
+		exportSource: "int b() => 1;\n",
+		manifest: "pubspec.yaml",
+		valid: "name: demo\n",
+		invalid: "name: other\n",
+	},
+	{
+		language: "Go",
+		importer: "a.go",
+		importSource:
+			'package app\nimport "example.com/demo/value"\nvar A = value.B\n',
+		exporter: "value/b.go",
+		exportSource: "package value\nconst B = 1\n",
+		manifest: "go.mod",
+		valid: "module example.com/demo\n",
+		invalid: "module example.com/other\n",
+	},
+	{
+		language: "TypeScript",
+		importer: "src/a.ts",
+		importSource: 'import { b } from "@value";\nexport const a = b;\n',
+		exporter: "src/b.ts",
+		exportSource: "export const b = 1;\n",
+		manifest: "tsconfig.json",
+		valid: '{"compilerOptions":{"paths":{"@value":["./src/b.ts"]}}}',
+		invalid: '{"compilerOptions":{"paths":{"@other":["./src/b.ts"]}}}',
+	},
+	{
+		language: "TypeScript with inherited paths",
+		importer: "src/a.ts",
+		importSource: 'import { b } from "@value";\nexport const a = b;\n',
+		exporter: "src/b.ts",
+		exportSource: "export const b = 1;\n",
+		initial: { "tsconfig.json": '{"extends":"./aliases.json"}' },
+		manifest: "aliases.json",
+		valid: '{"compilerOptions":{"paths":{"@value":["./src/b.ts"]}}}',
+		invalid: '{"compilerOptions":{"paths":{"@other":["./src/b.ts"]}}}',
+	},
+	{
+		language: "TypeScript with a new workspace member",
+		importer: "src/a.ts",
+		importSource: 'import { b } from "@scope/example";\nexport const a = b;\n',
+		exporter: "src/b.ts",
+		exportSource: "export const b = 1;\n",
+		initial: { "package.json": '{"workspaces":["packages/*"]}' },
+		manifest: "packages/example/package.json",
+		valid: '{"name":"@scope/example","main":"../../src/b.ts"}',
+		invalid: '{"name":"@scope/other","main":"../../src/b.ts"}',
+	},
+];
+
+for (const tier of ["memory", "disk", "sequence"] as const) {
+	describe(`project-file edits refresh ${tier} imports (#6726)`, () => {
+		it.each(resolverProjectFileCases)(
+			"refreshes $language edges without editing the importer",
+			async (row) => {
+				const { tmpDir } = makeEnv();
+				for (const [file, content] of Object.entries(row.initial ?? {})) {
+					createTempFile(tmpDir, file, content);
+				}
+				const importer = createTempFile(tmpDir, row.importer, row.importSource);
+				const exporter = createTempFile(tmpDir, row.exporter, row.exportSource);
+				const manifest = path.join(tmpDir, row.manifest);
+				let seq = 0;
+				const hint: GraphSeqHint | undefined =
+					tier === "sequence"
+						? {
+								projectSeq: () => seq,
+								getFilesChangedSince: () => [manifest],
+							}
+						: undefined;
+				const check = async (present: boolean) => {
+					const graph = await buildOrUpdateGraph(
+						tmpDir,
+						[exporter],
+						new FactStore(),
+						hint,
+					);
+					const imports =
+						graph.edgesByFrom.get(graph.fileNodes.get(importer) ?? "") ?? [];
+					expect(
+						imports.some(
+							(edge) =>
+								edge.kind === "imports" &&
+								edge.to === graph.fileNodes.get(exporter),
+						),
+					).toBe(present);
+					if (tier === "disk") {
+						flushReviewGraphPersistsForTests();
+						await waitForReviewGraphPersistsForTests();
+						expect(fs.existsSync(cachePathFor(tmpDir))).toBe(true);
+						clearReviewGraphWorkspaceCache(tmpDir);
+					}
+					seq++;
+				};
+				await check(false);
+				createTempFile(tmpDir, row.manifest, row.valid);
+				await check(true);
+				fs.writeFileSync(manifest, row.invalid);
+				await check(false);
+				fs.writeFileSync(manifest, row.valid);
+				await check(true);
+				fs.unlinkSync(manifest);
+				await check(false);
+			},
+		);
+	});
+}
+
 /**
  * Wait for the graph persist to land on disk. Shape 86 (#4865): this was a
  * 20 x 25 ms turn count that holds idle and runs out under CPU load; the same

@@ -7,8 +7,6 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { readBoundedFile } from "../bounded-file-read.js";
-import { readProjectJson } from "../json-cache-read.js";
 import {
 	hasCargoWorkspaceTable,
 	readCargoDependencyNames,
@@ -23,6 +21,17 @@ import {
 import { isWithinForm, normalizeMapKey, toPosix } from "../path-utils.js";
 import { isJstsFactFile } from "../file-kinds.js";
 import { getWorkspaceManifestMarkers } from "../workspace-topology.js";
+import {
+	hasWorkspaceManifest,
+	includeResolverProjectFiles,
+	observeResolverProjectFile,
+	readResolverJson,
+	readResolverText,
+	readResolverWorkspaceMembers,
+	type ResolverInputStamp,
+	type ResolverProjectFiles,
+	withResolverProjectFiles,
+} from "./resolver-project-files.js";
 
 export interface WorkspaceModule {
 	name: string;
@@ -41,9 +50,6 @@ export interface ModuleGraph {
 }
 
 type WorkspaceType = "pnpm" | "npm" | "cargo" | "go";
-
-// Cap on candidate sub-directories probed per workspace glob level (#262).
-const MAX_WORKSPACE_CANDIDATES = 5_000;
 
 type PackageJson = {
 	name?: string;
@@ -70,7 +76,7 @@ const SOURCE_EXTS = new Set([
 ]);
 
 function readJsonSafe(filePath: string): PackageJson | undefined {
-	const read = readProjectJson<PackageJson>(filePath);
+	const read = readResolverJson<PackageJson>(filePath);
 	return read.kind === "ok" ? read.value : undefined;
 }
 
@@ -88,7 +94,7 @@ function detectWorkspaceType(cwd: string): WorkspaceType | null {
 	if (markers.hasPnpmWorkspaceYaml) return "pnpm";
 	if (markers.hasGoWork) return "go";
 	if (markers.hasCargoToml) {
-		const content = readBoundedFile(path.join(cwd, "Cargo.toml")).text;
+		const content = readResolverText(path.join(cwd, "Cargo.toml")).text;
 		// The shared presence check (#2498) — see its own doc comment in
 		// cargo-manifest.ts for why a bare `.includes`/regex reimplementation
 		// of this test is wrong (comment/sentinel handling).
@@ -125,44 +131,13 @@ function expandWorkspacePattern(cwd: string, pattern: string): string[] {
 	const starIndex = normalized.indexOf("*");
 	if (starIndex === -1) {
 		const root = path.resolve(cwd, normalized);
-		return fs.existsSync(path.join(root, "package.json")) ||
-			fs.existsSync(path.join(root, "Cargo.toml")) ||
-			fs.existsSync(path.join(root, "go.mod"))
-			? [root]
-			: [];
+		return hasWorkspaceManifest(root) ? [root] : [];
 	}
 
 	// Support the common workspace forms: packages/* and apps/*.
 	const prefix = normalized.slice(0, starIndex).replace(/\/$/, "");
 	const baseDir = path.resolve(cwd, prefix || ".");
-	let entries: fs.Dirent[] = [];
-	try {
-		entries = fs.readdirSync(baseDir, { withFileTypes: true });
-	} catch {
-		return [];
-	}
-	const ignoreMatcher = getProjectIgnoreMatcher(cwd);
-	return (
-		entries
-			.filter((entry) => {
-				const fullPath = path.join(baseDir, entry.name);
-				return (
-					entry.isDirectory() &&
-					!isExcludedDirName(entry.name) &&
-					!ignoreMatcher.isIgnored(fullPath, true)
-				);
-			})
-			// Bound the manifest-probe fan-out so a pathological single directory
-			// can't trigger an unbounded existsSync sweep (#262).
-			.slice(0, MAX_WORKSPACE_CANDIDATES)
-			.map((entry) => path.join(baseDir, entry.name))
-			.filter(
-				(root) =>
-					fs.existsSync(path.join(root, "package.json")) ||
-					fs.existsSync(path.join(root, "Cargo.toml")) ||
-					fs.existsSync(path.join(root, "go.mod")),
-			)
-	);
+	return readResolverWorkspaceMembers(cwd, baseDir);
 }
 
 function depsFromPackageJson(pkgJson: PackageJson): string[] {
@@ -213,7 +188,7 @@ function moduleFromPackageJson(
 }
 
 function scanPnpmModules(cwd: string): WorkspaceModule[] {
-	const content = readBoundedFile(path.join(cwd, "pnpm-workspace.yaml")).text;
+	const content = readResolverText(path.join(cwd, "pnpm-workspace.yaml")).text;
 	if (content === undefined) return [];
 	return extractYamlList(content, "packages")
 		.flatMap((pattern) => expandWorkspacePattern(cwd, pattern))
@@ -233,13 +208,13 @@ function scanNpmModules(cwd: string): WorkspaceModule[] {
 }
 
 function scanCargoModules(cwd: string): WorkspaceModule[] {
-	const rootToml = readBoundedFile(path.join(cwd, "Cargo.toml")).text;
+	const rootToml = readResolverText(path.join(cwd, "Cargo.toml")).text;
 	if (rootToml === undefined) return [];
 
 	const modules: WorkspaceModule[] = [];
 	for (const member of readCargoWorkspaceMembers(rootToml)) {
 		const pkgRoot = path.resolve(cwd, member);
-		const memberToml = readBoundedFile(path.join(pkgRoot, "Cargo.toml")).text;
+		const memberToml = readResolverText(path.join(pkgRoot, "Cargo.toml")).text;
 		if (memberToml === undefined) continue;
 		const name = readCargoPackageName(memberToml);
 		if (!name) continue;
@@ -256,16 +231,13 @@ function scanCargoModules(cwd: string): WorkspaceModule[] {
 }
 
 function scanGoModules(cwd: string): WorkspaceModule[] {
-	const content = readBoundedFile(path.join(cwd, "go.work")).text;
+	const content = readResolverText(path.join(cwd, "go.work")).text;
 	if (content === undefined) return [];
-	const dirs = [...content.matchAll(/(?:^|\s)(\.\/?[^\s)]+)/gm)].map(
-		(m) => m[1],
-	);
-
 	const modules: WorkspaceModule[] = [];
-	for (const dir of dirs) {
+	for (const [, dir] of content.matchAll(/(?:^|\s)(\.\/?[^\s)]+)/gm)) {
+		if (!dir) continue;
 		const pkgRoot = path.resolve(cwd, dir);
-		const name = readBoundedFile(path.join(pkgRoot, "go.mod")).text?.match(
+		const name = readResolverText(path.join(pkgRoot, "go.mod")).text?.match(
 			/^module\s+(\S+)/m,
 		)?.[1];
 		if (!name) continue;
@@ -307,35 +279,54 @@ function buildDependents(modules: WorkspaceModule[]): Map<string, string[]> {
 	return dependents;
 }
 
-let _moduleGraphCache: { cwd: string; graph: ModuleGraph } | null = null;
+let _moduleGraphCache: {
+	cwd: string;
+	graph: ModuleGraph;
+	files: ResolverProjectFiles;
+} | null = null;
+
+function scanWorkspaceModules(
+	cwd: string,
+	type: WorkspaceType,
+): WorkspaceModule[] {
+	switch (type) {
+		case "pnpm":
+			return scanPnpmModules(cwd);
+		case "npm":
+			return scanNpmModules(cwd);
+		case "cargo":
+			return scanCargoModules(cwd);
+		case "go":
+			return scanGoModules(cwd);
+	}
+}
 
 /**
  * Build a module-level dependency graph for the workspace at cwd.
  * Cached per session (cleared when cwd changes).
  */
 export function buildModuleGraph(cwd: string): ModuleGraph | null {
+	for (const name of [
+		"pnpm-workspace.yaml",
+		"go.work",
+		"Cargo.toml",
+		"package.json",
+	]) {
+		observeResolverProjectFile(path.join(cwd, name));
+	}
 	if (_moduleGraphCache && _moduleGraphCache.cwd === cwd) {
+		includeResolverProjectFiles(_moduleGraphCache.files);
 		return _moduleGraphCache.graph;
 	}
 
 	const type = detectWorkspaceType(cwd);
 	if (!type) return null;
 
-	let modules: WorkspaceModule[] = [];
-	switch (type) {
-		case "pnpm":
-			modules = scanPnpmModules(cwd);
-			break;
-		case "npm":
-			modules = scanNpmModules(cwd);
-			break;
-		case "cargo":
-			modules = scanCargoModules(cwd);
-			break;
-		case "go":
-			modules = scanGoModules(cwd);
-			break;
-	}
+	const files = new Map<string, ResolverInputStamp>();
+	const modules = withResolverProjectFiles(files, () =>
+		scanWorkspaceModules(cwd, type),
+	);
+	includeResolverProjectFiles(files);
 
 	if (modules.length === 0) return null;
 
@@ -346,7 +337,7 @@ export function buildModuleGraph(cwd: string): ModuleGraph | null {
 		dependents: buildDependents(modules),
 	};
 
-	_moduleGraphCache = { cwd, graph };
+	_moduleGraphCache = { cwd, graph, files };
 	return graph;
 }
 
