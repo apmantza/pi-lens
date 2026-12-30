@@ -2506,23 +2506,21 @@ export function publishGoneBlockedFiles(
 	projectRoot: string,
 	runtime: DiskChangeRuntime,
 ): Promise<void> {
-	if (!runtime.blockers?.unaskedMissingBlockers().length)
-		return Promise.resolve();
 	return goneBlockedLooks.run(
 		`${normalizeMapKey(projectRoot)}:${runtime.sessionGeneration ?? 0}`,
 		async () => {
 			const byCheckout = new Map<string | undefined, InlineBlockerRecord[]>();
-			for (const record of runtime.blockers?.unaskedMissingBlockers() ?? []) {
+			for (const blocker of runtime.blockers?.unaskedMissingBlockers() ?? []) {
 				const checkout = resolveGitCheckout(
-					dirname(record.filePath),
+					dirname(blocker.filePath),
 				)?.spelledRoot;
 				const group = byCheckout.get(checkout);
-				if (group) group.push(record);
-				else byCheckout.set(checkout, [record]);
+				if (group) group.push(blocker);
+				else byCheckout.set(checkout, [blocker]);
 			}
 			await Promise.all(
-				[...byCheckout].map(([checkout, records]) =>
-					publishGoneFrom(checkout, records, projectRoot, runtime),
+				[...byCheckout].map(([checkout, blockers]) =>
+					publishGoneFrom(checkout, blockers, projectRoot, runtime),
 				),
 			);
 		},
@@ -2531,14 +2529,14 @@ export function publishGoneBlockedFiles(
 
 async function publishGoneFrom(
 	checkout: string | undefined,
-	records: readonly InlineBlockerRecord[],
+	blockers: readonly InlineBlockerRecord[],
 	projectRoot: string,
 	runtime: DiskChangeRuntime,
 ): Promise<void> {
 	const started = Date.now();
 	const arrivals = checkout ? await listGitArrivals(checkout) : undefined;
 	if (!arrivals)
-		for (const { filePath } of records)
+		for (const { filePath } of blockers)
 			recordDegradationOnce({
 				kind: "gone-blocker-unplaced",
 				subject: normalizeMapKey(filePath),
@@ -2546,11 +2544,11 @@ async function publishGoneFrom(
 					? "a file with a blocker left the disk and git status could not be read, so whether it was moved is not known; the commit gate says so once"
 					: "a file with a blocker left the disk outside a git checkout, so whether it was moved is not known",
 			});
-	const gone = records.map(({ filePath }) => filePath);
+	const gone = blockers.map(({ filePath }) => filePath);
 	const arrived = arrivals?.changed ?? [];
 	const movedTo = movedToAmong(arrived, gone);
 	const destinations = new Set(
-		records.flatMap((record) => movedTo(record) ?? []),
+		blockers.flatMap((blocker) => movedTo(blocker) ?? []),
 	);
 	const unchecked = uncheckedAmong(arrivals?.created ?? []);
 	// The project's own root resolves its aliases; a checkout nested in it, or

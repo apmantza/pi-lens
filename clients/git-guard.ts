@@ -3292,18 +3292,20 @@ export function adoptMissingRecordBlockers(
 	cacheManager: CacheManager,
 	cwd: string,
 ): void {
-	const record = cacheRecord(cacheManager, cwd);
-	if (!record || record.projectSeqEnd !== runtime.projectSeq) return;
-	for (const file of record.blockingFiles ?? []) {
+	const stored = cacheRecord(cacheManager, cwd);
+	if (!stored || stored.projectSeqEnd !== runtime.projectSeq) return;
+	for (const file of stored.blockingFiles ?? []) {
 		const filePath = resolveGuardPath(file, cwd);
 		if (currentFileFingerprint(filePath) !== "missing") continue;
 		const adopted = {
 			filePath,
 			summary: `${shownLatchFile(filePath, cwd)} held a blocker when it was last checked`,
-			recordedHash: record.fileContentHashes[guardPathKey(filePath, cwd)],
-			recordedAtMs: record.blockerWrittenAt,
+			recordedHash: stored.fileContentHashes[guardPathKey(filePath, cwd)],
+			...(stored.blockerWrittenAt === undefined
+				? {}
+				: { recordedAtMs: stored.blockerWrittenAt }),
 		};
-		runtime.blockers.adoptMissingBlocker(adopted, record.sessionId);
+		runtime.blockers.adoptMissingBlocker(adopted, stored.sessionId);
 	}
 }
 

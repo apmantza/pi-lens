@@ -1316,7 +1316,7 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 			const app = clean(inAway("app.ts"), 'import "./bad";\n');
 			write("here.ts");
 			gitInit();
-			execFileSync("git", ["init", "-q"], { cwd: away.tmpDir });
+			git("-C", away.tmpDir, "init", "-q");
 			fs.rmSync(path.join(away.tmpDir, "bad.ts"));
 			write(inAway("new.ts"));
 			const before = runtime.projectSeq;

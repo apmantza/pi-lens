@@ -583,6 +583,20 @@ export async function handleToolCall(
 	}
 }
 
+/** #6746: the look for missing blocked files, within the read-only budget. */
+async function lookForGoneBlockedFiles(
+	root: string,
+	runtime: RuntimeCoordinator,
+	signal: AbortSignal | undefined,
+): Promise<void> {
+	await bounded(publishGoneBlockedFiles(root, runtime), {
+		ms: HOOK_WALL_BUDGET_MS.tool_result_read_only,
+		signal,
+		hook: "tool_call",
+		label: "gone-blocked-files",
+	});
+}
+
 async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	const {
 		event,
@@ -711,13 +725,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 			cacheManager,
 			ctx.cwd ?? runtime.projectRoot,
 		);
-	if (headRoot)
-		await bounded(publishGoneBlockedFiles(headRoot, runtime), {
-			ms: HOOK_WALL_BUDGET_MS.tool_result_read_only,
-			signal: ctx.signal,
-			hook: "tool_call",
-			label: "gone-blocked-files",
-		});
+	if (headRoot) await lookForGoneBlockedFiles(headRoot, runtime, ctx.signal);
 	// #5553: every writer but a classified host `write` or `edit` that names a
 	// file it is about to change takes the pre-edit seed here, before the write
 	// and before the baselines below, so the files a capture may create (a

@@ -363,7 +363,7 @@ export interface InlineBlockerRecord {
 	 * since (`retireInlineBlockersChangedOnDisk`). The next gate that finds it
 	 * still changed retires the record. A re-arm or a new verdict drops it.
 	 */
-	outsideChangeRefused?: true;
+	outsideChangeRefused?: true | undefined;
 	/**
 	 * #6541: the absolute path of the deleted file this record's file imports
 	 * ({@link BlockerLedger.markImportGone}). While that path is missing, the
@@ -1285,17 +1285,17 @@ export class BlockerLedger {
 				settled.set(from, fileGone && { ...blocked, fileGone });
 			}
 		}
-		this.rebuildInlineBlockers((from, record) =>
-			settled.has(from) ? settled.get(from) : record,
+		this.rebuildInlineBlockers((from, blocker) =>
+			settled.has(from) ? settled.get(from) : blocker,
 		);
 	}
 
 	/** #6746: records whose own file is missing and nobody asked git about yet. */
 	unaskedMissingBlockers(): InlineBlockerRecord[] {
 		return this.peekInlineBlockers().filter(
-			(record) =>
-				record.fileGone === undefined &&
-				statFindingPath(record.filePath).state === "missing",
+			(blocker) =>
+				blocker.fileGone === undefined &&
+				statFindingPath(blocker.filePath).state === "missing",
 		);
 	}
 
@@ -1304,19 +1304,19 @@ export class BlockerLedger {
 	 * It takes the same steps as a record of this process.
 	 */
 	adoptMissingBlocker(
-		record: Omit<InlineBlockerRecord, "session">,
+		blocker: Omit<InlineBlockerRecord, "session">,
 		sessionId: string | undefined,
 	): void {
 		// Both keys read now: on Windows the map's own key is of the live file.
-		const key = normalizeMapKey(record.filePath);
+		const key = normalizeMapKey(blocker.filePath);
 		if (
 			this.peekInlineBlockers().some(
 				({ filePath }) => normalizeMapKey(filePath) === key,
 			)
 		)
 			return;
-		this._pendingInlineBlockers.set(record.filePath, {
-			...record,
+		this._pendingInlineBlockers.set(blocker.filePath, {
+			...blocker,
 			...this.ctx.recordSession(sessionId),
 		});
 	}
@@ -1333,13 +1333,13 @@ export class BlockerLedger {
 	private rebuildInlineBlockers(
 		next: (
 			displayPath: string,
-			record: InlineBlockerRecord,
+			blocker: InlineBlockerRecord,
 		) => InlineBlockerRecord | undefined,
 	): void {
 		const entries = [...this._pendingInlineBlockers.entries()];
 		this._pendingInlineBlockers.clear();
-		for (const [displayPath, record] of entries) {
-			const kept = next(displayPath, record);
+		for (const [displayPath, blocker] of entries) {
+			const kept = next(displayPath, blocker);
 			if (kept) this._pendingInlineBlockers.set(displayPath, kept);
 		}
 	}
@@ -1931,10 +1931,10 @@ export class BlockerLedger {
 		inScope: ((filePath: string) => boolean) | undefined,
 	): RefusedBlocker[] {
 		const refused: RefusedBlocker[] = [];
-		this.rebuildInlineBlockers((filePath, record) => {
-			if (statFindingPath(filePath).state !== "missing") return record;
-			if (inScope && !inScope(filePath)) return record;
-			if (record.policySuppressed || record.outsideChangeRefused) {
+		this.rebuildInlineBlockers((filePath, blocker) => {
+			if (statFindingPath(filePath).state !== "missing") return blocker;
+			if (inScope && !inScope(filePath)) return blocker;
+			if (blocker.policySuppressed || blocker.outsideChangeRefused) {
 				recordDegradationOnce({
 					kind: "inline-blocker-file-changed",
 					subject: normalizeMapKey(filePath),
@@ -1943,8 +1943,8 @@ export class BlockerLedger {
 				});
 				return undefined;
 			}
-			refused.push({ filePath, fileGone: record.fileGone ?? "unknown" });
-			return { ...record, outsideChangeRefused: true };
+			refused.push({ filePath, fileGone: blocker.fileGone ?? "unknown" });
+			return { ...blocker, outsideChangeRefused: true };
 		});
 		return refused;
 	}
@@ -2080,14 +2080,14 @@ export class BlockerLedger {
 		sessionId: string | undefined;
 	}): InlineBlockerRecord[] {
 		const present: InlineBlockerRecord[] = [];
-		this.rebuildInlineBlockers((filePath, record) => {
+		this.rebuildInlineBlockers((filePath, blocker) => {
 			const { state } = statFindingPath(filePath);
-			if (state === "missing") return record;
+			if (state === "missing") return blocker;
 			if (state === "unknown") recordBlockerFreshnessUnknown(filePath);
 			// The file is back: what git said of its absence is over.
-			const live = record.fileGone
-				? { ...record, fileGone: undefined }
-				: record;
+			const live = blocker.fileGone
+				? { ...blocker, fileGone: undefined }
+				: blocker;
 			present.push(live);
 			return live;
 		});
