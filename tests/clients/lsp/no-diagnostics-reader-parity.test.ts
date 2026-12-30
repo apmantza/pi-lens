@@ -237,9 +237,6 @@ function makeClient(
 				landWrite(filePath, content);
 				return Promise.resolve();
 			}),
-			change: vi.fn(async (filePath: string, content: string) => {
-				landWrite(filePath, content);
-			}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),

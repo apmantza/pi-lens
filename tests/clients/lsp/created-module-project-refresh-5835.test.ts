@@ -722,7 +722,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 		// The change's echo (an empty answer stamped version 0) reaches the client
 		// before the document-symbol reply, since the server answers in order. The
 		// version-1 answer stays held, so no current answer follows the echo.
-		await client!.notify.change(importer, importing("./utils"));
+		await client!.notify.open(importer, importing("./utils"), "typescript");
 		await client!.documentSymbol(importer);
 		expect(wire()).toContain("echo v0");
 

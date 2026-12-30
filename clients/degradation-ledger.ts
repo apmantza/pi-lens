@@ -1544,7 +1544,7 @@ export type DegradationKind =
 	 */
 	| "lsp-project-stamp-unknown"
 	/**
-	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
+	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every
 	 * pull timeout emits a detailed `lsp_pull_diagnostic_timeout` latency.log
 	 * record already, but until now that record counted nothing in the
@@ -1555,7 +1555,7 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-diagnostic-timeout"
 	/**
-	 * `lsp-pull-failed`: A `textDocument/diagnostic` or `workspace/diagnostic` pull failed: a
+	 * `lsp-pull-failed`: A `textDocument/diagnostic` pull failed: a
 	 * timeout, an error reply, an empty reply, or a refusal (-32601, method not
 	 * found) (#6014). A refused document pull also makes the server push-only
 	 * for the session. One `lsp_pull_failed` record per server and method per
@@ -1563,7 +1563,7 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-failed"
 	/**
-	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
+	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` pull's per-request
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
 	 * so it is discarded — this kind is the only trace that it ever landed.
@@ -1591,7 +1591,7 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-late-rejection"
 	/**
-	 * `lsp-pull-skipped-budget-exhausted`: A `textDocument/diagnostic` or `workspace/diagnostic` pull was SKIPPED
+	 * `lsp-pull-skipped-budget-exhausted`: A `textDocument/diagnostic` pull was SKIPPED
 	 * outright because the caller's budget was already exhausted (#1773,
 	 * review round). Not dispatched, so it is not an LSP-side degradation the
 	 * way `lsp-pull-diagnostic-timeout` is — the server never saw the

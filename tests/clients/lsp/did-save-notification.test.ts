@@ -38,7 +38,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	killProcessTree,
 	createLSPClient,
-	handleNotifyChange,
 	handleNotifyOpen,
 	handleNotifySave,
 	sentContentFor,
@@ -350,7 +349,12 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 			true,
 			true,
 		);
-		const superseding = handleNotifyChange(state, TEST_FILE, "const x = 2;\n");
+		const superseding = handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 2;\n",
+			"typescript",
+		);
 		await Promise.all([saved, superseding]);
 		expect(sentMethods(state)).toEqual([
 			"textDocument/didOpen",
@@ -392,10 +396,11 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 				true,
 				true,
 			);
-			const superseding = handleNotifyChange(
+			const superseding = handleNotifyOpen(
 				state,
 				TEST_FILE,
 				"const x = 2;\n",
+				"typescript",
 			);
 			await Promise.all([saved, superseding]);
 			expect(sentMethods(state)).toEqual(expected);
@@ -404,8 +409,8 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 
 	it("sends no didSave after a change that carries no save", async () => {
 		state.saveOptions = { includeText: false };
-		await handleNotifyChange(state, TEST_FILE, "const x = 1;\n");
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;\n");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 1;\n", "typescript");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;\n", "typescript");
 		expect(sentMethods(state)).toEqual([
 			"textDocument/didOpen",
 			"textDocument/didChange",

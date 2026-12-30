@@ -10,9 +10,9 @@ import type { SpawnedServer } from "../client-registry.js";
 import type { LSPTouchClientScope } from "../index.js";
 import type { LSPCapabilitySnapshot } from "./capability-snapshot.js";
 import {
+	classifyCascadeWaitTier,
 	classifyServerWaitTier,
 	judgeSilence,
-	resolvePrimaryServerForWaitPolicy,
 	type SilentServer,
 } from "./classification.js";
 import { getStrategy } from "./strategies.js";
@@ -82,19 +82,13 @@ const SCOPE_RULES: Record<LSPTouchClientScope, ScopeRule> = {
 		outstanding: ({ client }) =>
 			getStrategy(client.serverId, client.getLaunchVariant?.())
 				.silentOnClean === true,
-		silentWhenClean: (_entry, _capabilities, snapshots, touch) => {
-			const serving = resolvePrimaryServerForWaitPolicy(
+		silentWhenClean: (_entry, _capabilities, snapshots, touch) =>
+			classifyCascadeWaitTier(
+				// Its service argument is for call-site typing; nothing reads it.
+				{ getCapabilitySnapshots: touch.snapshots },
 				touch.filePath,
 				snapshots,
-			);
-			return (
-				serving !== undefined &&
-				classifyServerWaitTier(
-					serving.serverId,
-					capabilitiesOf(serving.serverId, snapshots),
-				) === "tier3-silent"
-			);
-		},
+			) === "tier3-silent",
 	},
 };
 

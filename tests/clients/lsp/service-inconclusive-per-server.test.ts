@@ -208,7 +208,6 @@ function makeClient(
 					}, options.notifyDelayMs),
 				);
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),

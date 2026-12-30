@@ -226,6 +226,26 @@ describe("silence gate: the cells that differ by scope", () => {
 		},
 	);
 
+	// Drift it catches: a scope rule that drops its tier refusal, so the silence
+	// of a server that can still be asked (pull mode) reads clean.
+	it.each(SCOPES)(
+		"%s: a pull-mode server's silence is refused for its tier",
+		async (scope) => {
+			const client = silentClient("marksman", tmp);
+			client.getWorkspaceDiagnosticsSupport = () => ({
+				advertised: true,
+				mode: "pull" as "push-only",
+				diagnosticProviderKind: "static",
+			});
+			const { clean, rows, refused } = await judgeEdit(scope, [client]);
+			expect({ clean, rows, refused }).toEqual({
+				clean: false,
+				rows: [],
+				refused: ["marksman:tier"],
+			});
+		},
+	);
+
 	// Drift it catches: reading the file's first server for every server of a
 	// sweep, so an answered YAML server decides for a silent marksman.
 	it("all: each server is judged on its own capabilities, not the file's", async () => {

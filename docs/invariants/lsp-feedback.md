@@ -27,6 +27,9 @@
   `primaryUnavailableCause`). `clients/dispatch/types.ts` owns the clean
   verdict (`cleanVerdict`, `checkedVerdict`). Keep this policy in its owning
   modules, never encoded as a specification deviation.
+- **File size.** `.oxlintrc.json` caps the code lines of `clients/lsp/client.ts`
+  and `clients/lsp/index.ts`; a change that takes lines out of either lowers
+  its cap in the same PR, and one that needs more moves something out first.
 - **Correctness.** A verdict (clean, blocker, inconclusive, unavailable)
   describes the bytes the agent last wrote, or says it cannot. Read a stored
   answer through `readStoredAnswer` (`clients/lsp/diagnostic-evidence.ts`). A

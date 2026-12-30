@@ -22,7 +22,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	closeDocument,
 	diagnosticsVersionForPath,
-	handleNotifyChange,
 	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -90,12 +89,12 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		const close = gatedPromise<void>();
 		const order = recordWire(state, { didChange: change, didClose: close });
 
-		const first = handleNotifyChange(state, FILE, "v1"); // in flight
+		const first = handleNotifyOpen(state, FILE, "v1", "typescript"); // in flight
 		await waitFor(
 			() => order.length,
 			(n) => n === 1,
 		);
-		const second = handleNotifyChange(state, FILE, "v2"); // queued
+		const second = handleNotifyOpen(state, FILE, "v2", "typescript"); // queued
 		const closing = closeDocument(state, FILE); // rename's close
 		change.resolve();
 		await first;
@@ -111,12 +110,12 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		const change = gatedPromise<void>();
 		const order = recordWire(state, { didChange: change });
 
-		const first = handleNotifyChange(state, FILE, "v1");
+		const first = handleNotifyOpen(state, FILE, "v1", "typescript");
 		await waitFor(
 			() => order.length,
 			(n) => n === 1,
 		);
-		const second = handleNotifyChange(state, FILE, "v2");
+		const second = handleNotifyOpen(state, FILE, "v2", "typescript");
 		const closing = closeDocument(state, FILE);
 		change.resolve();
 		await Promise.all([first, second, closing]);
@@ -187,7 +186,9 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		await closeDocument(state, FILE);
 		fs.renameSync(FILE, path.join(tmpDir, "new.ts"));
 
-		await expect(handleNotifyChange(state, FILE, "v0")).resolves.toBe(false);
+		await expect(
+			handleNotifyOpen(state, FILE, "v0", "typescript"),
+		).resolves.toBe(false);
 
 		expect(order).toEqual(["didClose"]);
 		expect(state.openDocuments.has(KEY)).toBe(false);
@@ -240,7 +241,9 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		)?.[1] as Publish;
 		await closeDocument(state, FILE);
 
-		await expect(handleNotifyChange(state, FILE, "v2")).resolves.toBe(true);
+		await expect(
+			handleNotifyOpen(state, FILE, "v2", "typescript"),
+		).resolves.toBe(true);
 		expect(order).toEqual(["didClose", "didOpen"]);
 
 		vi.useFakeTimers();

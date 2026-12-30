@@ -363,7 +363,11 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 					: real(method, params)) as never);
 			await openFile(dir, "a.gleam");
 			if (lost === "textDocument/didChange") {
-				await client!.notify.change(path.join(dir, "a.gleam"), "y\n");
+				await client!.notify.open(
+					path.join(dir, "a.gleam"),
+					"y\n",
+					"typescript",
+				);
 			}
 			if (lost === "reopen") await openFile(dir, "a.gleam");
 			if (lost === "closed") {

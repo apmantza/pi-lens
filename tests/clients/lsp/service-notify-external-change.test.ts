@@ -63,7 +63,6 @@ function makeClient(root = "C:/repo") {
 			announceReturned: vi.fn(),
 			flushWatched: vi.fn(),
 			open: vi.fn(async (..._args: unknown[]) => {}),
-			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
 		},
 		waitForDiagnostics: vi.fn(async () => undefined),

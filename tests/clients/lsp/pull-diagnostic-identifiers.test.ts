@@ -42,7 +42,7 @@ import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
-	handleNotifyChange,
+	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
 	pullDiagnosticSources,
@@ -467,7 +467,7 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 
 	// #6259 review Zi: the caller-side witness for the shared resync clear.
 	// It reads only the wire (no state field), so the same case runs on the
-	// pre-#6234 client: a didChange through `handleNotifyChange` resyncs, and
+	// pre-#6234 client: a didChange through the notify path resyncs, and
 	// the next pull of the bare and the named source echoes no basis. A clear
 	// that kept the named id makes the named pull echo "syntax-1".
 	it("after a didChange resync, no source's next pull echoes a previousResultId", async () => {
@@ -486,7 +486,7 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 		});
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
 
-		await handleNotifyChange(state, TEST_FILE, "changed");
+		await handleNotifyOpen(state, TEST_FILE, "changed", "typescript");
 
 		const echoed = new Map<string, unknown>();
 		installSendRequest(state, async (method, params) => {

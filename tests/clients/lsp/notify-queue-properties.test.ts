@@ -12,7 +12,7 @@
  * them re-applied as a mutation of the built client; the #3530 PR body quotes
  * the shrunk counterexamples.
  *
- * Production chain: the REAL `handleNotifyOpen` / `handleNotifyChange` /
+ * Production chain: the REAL `handleNotifyOpen` /
  * `closeDocument` over `createMockState`. Two awaits are handed to the
  * scheduler: the JSON-RPC `sendNotification` (the process boundary) and the
  * `access` / `stat` existence probes (the file system; `closedAndGone` and the
@@ -51,7 +51,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 import {
 	closeDocument,
-	handleNotifyChange,
 	handleNotifyOpen,
 	handleNotifySave,
 } from "../../../clients/lsp/client.js";
@@ -74,7 +73,6 @@ const PROPERTY_TIMEOUT_MS = 15_000;
 
 type Command =
 	| { t: "open"; stamp: number | undefined; saved: boolean; silent: boolean }
-	| { t: "change" }
 	// #3405 r1: `notify.save`, a save with no content push.
 	| { t: "save" }
 	| { t: "close" }
@@ -93,7 +91,6 @@ const commandArb: fc.Arbitrary<Command> = fc.oneof(
 			silent: fc.boolean(),
 		}),
 	},
-	{ weight: 2, arbitrary: fc.constant({ t: "change" as const }) },
 	{ weight: 1, arbitrary: fc.constant({ t: "save" as const }) },
 	{ weight: 2, arbitrary: fc.constant({ t: "close" as const }) },
 	{ weight: 1, arbitrary: fc.constant({ t: "gone" as const }) },
@@ -110,7 +107,6 @@ const scenarioArb = fc.record({
 
 interface Touch {
 	id: number;
-	kind: "open" | "change";
 	/** Unique per touch, so a wire message names the touch it came from. */
 	content: string;
 	/** Unique across the run: generated value * 100 + command index. */
@@ -240,38 +236,32 @@ async function execute(
 	}) as never);
 
 	const issueTouch = (command: Command, index: number) => {
-		if (command.t !== "open" && command.t !== "change") return;
+		if (command.t !== "open") return;
 		const touch: Touch = {
 			id: index,
-			kind: command.t,
 			content: `c${index}`,
 			stamp:
-				command.t === "open" && command.stamp !== undefined
-					? command.stamp * 100 + index
-					: undefined,
-			saved: command.t === "open" && command.saved,
+				command.stamp !== undefined ? command.stamp * 100 + index : undefined,
+			saved: command.saved,
 			issuedAt: run.log.length,
 		};
 		run.touches.push(touch);
 		note(
-			`issue ${command.t} ${touch.content}` +
+			`issue open ${touch.content}` +
 				(touch.stamp !== undefined ? ` read=${touch.stamp}` : "") +
 				(touch.saved ? " saved" : "") +
-				(command.t === "open" && command.silent ? " silent" : ""),
+				(command.silent ? " silent" : ""),
 		);
-		const pending =
-			command.t === "open"
-				? handleNotifyOpen(
-						state,
-						FILE,
-						touch.content,
-						"typescript",
-						false,
-						command.silent,
-						touch.saved,
-						touch.stamp,
-					)
-				: handleNotifyChange(state, FILE, touch.content);
+		const pending = handleNotifyOpen(
+			state,
+			FILE,
+			touch.content,
+			"typescript",
+			false,
+			command.silent,
+			touch.saved,
+			touch.stamp,
+		);
 		void pending.then(
 			(sent) => {
 				touch.result = sent;
@@ -331,8 +321,7 @@ async function execute(
 		commands.map((command, index) => ({
 			label: `cmd${index}`,
 			builder: async () => {
-				if (command.t === "open" || command.t === "change")
-					issueTouch(command, index);
+				if (command.t === "open") issueTouch(command, index);
 				else if (command.t === "save") issueSave(index);
 				else if (command.t === "close") issueClose(index);
 				else if (command.t === "gone") {
@@ -537,7 +526,7 @@ function queuedCloseSent(run: Run): string[] {
  * and no didSave goes out for a document the server does not hold. The save
  * is owed only while nothing legitimately ends it: a live client, no close
  * after it or pending when it was issued, a document on the server at the
- * end, and a file there from the save on. A `change` does not end it: a save
+ * end, and a file there from the save on. An unstamped touch does not end it: a save
  * that rides on a change's run goes out for the document the change left the
  * server holding (#3545). The last two are separate cases:
  * - A saved read older than one the queue already ran is dropped. When that
@@ -723,14 +712,11 @@ describe("#3530 — notify queue properties over scheduled interleavings", () =>
 					: [`server holds ${doc.open ? doc.content : "nothing"}, not c1`];
 			}));
 
-		it("F3 (#3545): a stale saved read kept out behind a pending change still sends didSave", async () =>
-			await replay(
-				[open(0), open(3), { t: "change" }, open(2, true)],
-				true,
-				(run) =>
-					run.wire.some((m) => m.method === "didSave")
-						? []
-						: ["no didSave for the save of c3"],
+		it("F3 (#3545): a stale saved read kept out behind a pending unstamped touch still sends didSave", async () =>
+			await replay([open(0), open(3), open(), open(2, true)], true, (run) =>
+				run.wire.some((m) => m.method === "didSave")
+					? []
+					: ["no didSave for the save of c3"],
 			));
 	});
 });

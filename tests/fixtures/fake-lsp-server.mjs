@@ -1528,7 +1528,6 @@ function cancelPullAfterLoading() {
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
-let wireWorkspacePulls = 0;
 let firstPulledUri;
 const WIRE_FINDING = {
 	severity: 1,
@@ -2054,8 +2053,7 @@ function handle(raw) {
 						: {
 								diagnosticProvider: {
 									interFileDependencies: false,
-									workspaceDiagnostics:
-										process.env.FAKE_LSP_WORKSPACE_DIAGNOSTICS === "1",
+									workspaceDiagnostics: false,
 								},
 							}),
 				},
@@ -2982,67 +2980,6 @@ function handle(raw) {
 		sendPullResponse();
 		if (PULL_PUSH_AFTER_RESPONSE) sendPullPush(uri);
 		sendPullCompletion();
-		return;
-	}
-
-	// Programmable project-wide pull for real-wire workspace sweep tests.
-	if (data.method === "workspace/diagnostic") {
-		if (Array.isArray(WIRE_SCRIPT.workspacePulls)) {
-			const answer =
-				WIRE_SCRIPT.workspacePulls[
-					Math.min(wireWorkspacePulls, WIRE_SCRIPT.workspacePulls.length - 1)
-				];
-			wireWorkspacePulls += 1;
-			const words = answer.split("+").filter((word) => !sendWireSignal(word));
-			if (isServerCancelledAnswer(words)) {
-				sendServerCancelledAnswer(data.id, words);
-				return;
-			}
-			if (words.includes("finding")) {
-				const uri = process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI;
-				send({
-					jsonrpc: "2.0",
-					id: data.id,
-					result: {
-						items: uri
-							? [{ uri, kind: "full", items: [WIRE_FINDING] }]
-							: [],
-					},
-				});
-				return;
-			}
-			send({ jsonrpc: "2.0", id: data.id, result: { items: [] } });
-			return;
-		}
-		const reply = () => {
-			if (process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_ERROR === "1") {
-				send({
-					jsonrpc: "2.0",
-					id: data.id,
-					error: { code: -32603, message: "fake workspace pull failed" },
-				});
-				return;
-			}
-			const uri = process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI;
-			// #4528 r1 F3: the closed-file-cache profile answers a project-wide
-			// pull from the views it holds, one full report per open document.
-			const items = CLOSED_FILE_CACHE
-				? [...openDocuments.keys()].map((open) => ({
-						uri: open,
-						kind: "full",
-						items: checkerDiagnostics(open),
-					}))
-				: uri
-					? [{ uri, kind: "full", items: [] }]
-					: [];
-			send({ jsonrpc: "2.0", id: data.id, result: { items } });
-		};
-		const delay = Number.parseInt(
-			process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_DELAY_MS ?? "0",
-			10,
-		);
-		if (delay > 0) setTimeout(reply, delay);
-		else reply();
 		return;
 	}
 

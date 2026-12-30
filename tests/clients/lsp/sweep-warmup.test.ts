@@ -1300,35 +1300,6 @@ describe("an LSP wait knob set to thirty days is armed at the timer ceiling (#49
 		expectClamped(delays);
 	});
 
-	it("PI_LENS_LSP_WORKSPACE_PULL_MS hands the client a pull budget at the ceiling", async () => {
-		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "1");
-		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL_MS", THIRTY_DAYS);
-		fs.writeFileSync(path.join(tmp, "a.ts"), "const z = 1;\n");
-		const tsServer = makeTsServer(tmp);
-		getServersForFileWithConfig.mockImplementation((fp: string) =>
-			fp.endsWith(".ts") ? [tsServer] : [],
-		);
-		const pullBudgets: number[] = [];
-		createLSPClient.mockResolvedValue({
-			...makeFakeClient(tmp).client,
-			getWorkspaceDiagnosticsSupport: () => ({
-				advertised: true,
-				mode: "pull" as const,
-				diagnosticProviderKind: "workspace",
-				workspaceDiagnostics: true,
-			}),
-			requestWorkspaceDiagnostics: vi.fn(async (ms: number) => {
-				pullBudgets.push(ms);
-				return [];
-			}),
-		});
-		const service = await newService();
-
-		await service.runWorkspaceDiagnostics(tmp);
-
-		expect(pullBudgets).toEqual([MAX_TIMER_DELAY_MS]);
-	});
-
 	it("PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS paces the warm-up retry at the ceiling", async () => {
 		vi.stubEnv("PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS", THIRTY_DAYS);
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "50");

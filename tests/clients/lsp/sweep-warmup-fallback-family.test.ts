@@ -130,7 +130,6 @@ function makeClient(serverId: string, root: string) {
 		notify: {
 			announceCreated: () => undefined,
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		getDiagnostics: vi.fn(() => []),
 		getAllDiagnostics: vi.fn(() => new Map()),
