@@ -27,6 +27,7 @@ import { isTestMode } from "./env-utils.js";
 import { getGlobalPiLensLogDir } from "./probe-home-state.js";
 import { getMaxLogSizeMB } from "./log-rotation-limits.js";
 import { createNdjsonLogger } from "./ndjson-logger.js";
+import { getProcessSingleton } from "./process-singletons.js";
 import { getTurnId } from "./turn-context.js";
 
 export const EXTENSION_LOG_FILE = path.join(
@@ -146,11 +147,64 @@ type ConsoleMethod = (typeof CONSOLE_METHODS)[number];
 
 type ConsoleFn = (...args: unknown[]) => void;
 
+/**
+ * The one console guard of the process (#6749). Every `/reload` evaluates this
+ * module again; a guard per copy wrapped the previous copy's wrapper, so the
+ * console held every copy ever loaded. The first user builds the wrappers and
+ * its log is their sink (every copy appends to the same file); a later copy
+ * adopts them. Nothing here may hold a reference to a later copy, so its share
+ * is two counts, and the store carries `true`, never a function.
+ */
+interface ConsoleGuard {
+	/** Copies that installed the guard; the last to leave restores. */
+	users: number;
+	/** Copies whose module-evaluation window is open (0 or 1 in practice). */
+	moduleLoadWindows: number;
+	/** The capture window every copy shares, so any copy's window captures. */
+	storage: AsyncLocalStorage<true> | undefined;
+	/** What is on `console` now, and what an exact restore puts back. */
+	readonly patches: Map<
+		ConsoleMethod,
+		{ original: ConsoleFn; replacement: ConsoleFn }
+	>;
+	/** The first user's {@link wrapConsoleMethod}. */
+	wrap: typeof wrapConsoleMethod;
+}
+
+const consoleGuard = getProcessSingleton(
+	"console-guard",
+	1,
+	(): ConsoleGuard => ({
+		users: 0,
+		moduleLoadWindows: 0,
+		storage: undefined,
+		patches: new Map(),
+		wrap: wrapConsoleMethod,
+	}),
+);
+
+/** The dispatcher that stands in for `original` on `console` (#1434). */
+function wrapConsoleMethod(
+	method: ConsoleMethod,
+	original: ConsoleFn,
+): ConsoleFn {
+	return (...args) => {
+		if (!isConsoleCaptureActive()) {
+			original.apply(console, args);
+			return;
+		}
+		logExtension({
+			subsystem: "console",
+			level:
+				method === "warn" ? "warn" : method === "error" ? "error" : "debug",
+			message: formatConsoleArgs(args),
+			metadata: { method },
+		});
+	};
+}
+
+/** Whether THIS copy is one of the guard's users. */
 let consoleGuardInstalled = false;
-/** The console methods captured before the patch, for an exact restore. */
-const originalConsoleMethods = new Map<ConsoleMethod, ConsoleFn>();
-/** The replacements this module installed, so uninstall never clobbers a later patch. */
-const installedConsoleMethods = new Map<ConsoleMethod, ConsoleFn>();
 
 /**
  * The async capture window (#1434).
@@ -173,33 +227,33 @@ const installedConsoleMethods = new Map<ConsoleMethod, ConsoleFn>();
  * `installConsoleGuard()` has actually installed (never under the kill switch
  * or test mode, since `consoleGuardInstalled` stays false in both).
  */
-let consoleCaptureStorage: AsyncLocalStorage<true> | undefined;
-
 function getConsoleCaptureStorage(): AsyncLocalStorage<true> | undefined {
 	if (!consoleGuardInstalled) return undefined;
-	if (consoleCaptureStorage === undefined) {
-		consoleCaptureStorage = new AsyncLocalStorage<true>();
-	}
-	return consoleCaptureStorage;
+	consoleGuard.storage ??= new AsyncLocalStorage<true>();
+	return consoleGuard.storage;
 }
 
 /**
  * Module evaluation is the one window `AsyncLocalStorage` cannot wrap: the
  * module graph is evaluated by the loader, not by a pi-lens call. It is
  * synchronous, so a plain flag is enough (#1333's original concern — a
- * transitively loaded dependency writing during its own init).
+ * transitively loaded dependency writing during its own init). This copy's flag;
+ * the guard counts the open ones.
  */
 let moduleLoadWindowOpen = false;
 
 /**
  * True while pi-lens owns execution, so console writes belong in the log.
  *
- * `consoleCaptureStorage` may not have been constructed yet (S1b) — that state
+ * `consoleGuard.storage` may not have been constructed yet (S1b) — that state
  * means "no window was ever opened through `runInConsoleCaptureWindow`", i.e.
  * the same as an empty store, so it reads as "no window" rather than throwing.
  */
 export function isConsoleCaptureActive(): boolean {
-	return moduleLoadWindowOpen || consoleCaptureStorage?.getStore() === true;
+	return (
+		consoleGuard.moduleLoadWindows > 0 ||
+		consoleGuard.storage?.getStore() === true
+	);
 }
 
 /**
@@ -216,15 +270,16 @@ export function isConsoleCaptureActive(): boolean {
 export function openModuleLoadConsoleWindow(): void {
 	if (moduleLoadWindowOpen) return;
 	moduleLoadWindowOpen = true;
-	const backstop = setImmediate(() => {
-		moduleLoadWindowOpen = false;
-	});
+	consoleGuard.moduleLoadWindows += 1;
+	const backstop = setImmediate(closeModuleLoadConsoleWindow);
 	backstop.unref?.();
 }
 
 /** Close the module-evaluation window. Idempotent. */
 export function closeModuleLoadConsoleWindow(): void {
+	if (!moduleLoadWindowOpen) return;
 	moduleLoadWindowOpen = false;
+	consoleGuard.moduleLoadWindows -= 1;
 }
 
 /**
@@ -520,71 +575,65 @@ function formatConsoleArgs(args: unknown[]): string {
  * with real schemas. Idempotent, and inert under test mode (vitest owns the
  * console) and under `PI_LENS_CONSOLE_GUARD=0`.
  *
- * Returns true when the patch was applied by this call.
+ * One patch per process: a second copy adopts the wrappers it finds. It patches
+ * only a method that is not currently ours, which is the first install, a method
+ * another extension replaced since, or one an older pi-lens build (before
+ * #6749) wrapped by itself; that wrapper stays below ours and passes through.
+ *
+ * Returns true when this call made this copy a user of the guard.
  */
 export function installConsoleGuard(): boolean {
 	if (consoleGuardInstalled) return false;
 	if (isTestMode()) return false;
 	if (process.env.PI_LENS_CONSOLE_GUARD === "0") return false;
 	consoleGuardInstalled = true;
+	if (consoleGuard.users === 0) consoleGuard.wrap = wrapConsoleMethod;
+	consoleGuard.users += 1;
 	// SAFETY: re-views `console` as a string-keyed record so the loop below can
 	// read and replace methods by name. `ConsoleMethod` is the union of keys
-	// that exist on `Console`, and each read is guarded by `typeof original ===
+	// that exist on `Console`, and each read is guarded by `typeof current ===
 	// "function"` before use, so a host whose console lacks a method is skipped
 	// rather than patched with undefined.
 	const target = console as unknown as Record<ConsoleMethod, unknown>;
 	for (const method of CONSOLE_METHODS) {
-		const original = target[method];
-		if (typeof original !== "function") continue;
-		const originalFn = original as ConsoleFn;
-		originalConsoleMethods.set(method, originalFn);
-		const replacement: ConsoleFn = (...args: unknown[]): void => {
-			if (!isConsoleCaptureActive()) {
-				originalFn.apply(console, args);
-				return;
-			}
-			logExtension({
-				subsystem: "console",
-				level:
-					method === "warn" ? "warn" : method === "error" ? "error" : "debug",
-				message: formatConsoleArgs(args),
-				metadata: { method },
-			});
-		};
-		installedConsoleMethods.set(method, replacement);
+		const current = target[method];
+		if (typeof current !== "function") continue;
+		if (current === consoleGuard.patches.get(method)?.replacement) continue;
+		const original = current as ConsoleFn;
+		const replacement = consoleGuard.wrap(method, original);
+		consoleGuard.patches.set(method, { original, replacement });
 		target[method] = replacement;
 	}
 	return true;
 }
 
 /**
- * Restore the exact console methods captured at install time.
+ * Restore the exact console methods captured at install time, once no other live
+ * copy still uses the guard.
  *
  * A method someone else patched after us is left alone — restoring it would
- * clobber their replacement. Returns true when this call uninstalled.
+ * clobber their replacement. Returns true when this copy was a user.
  */
 export function uninstallConsoleGuard(): boolean {
 	if (!consoleGuardInstalled) return false;
 	consoleGuardInstalled = false;
-	// SAFETY: same re-view as `installConsoleGuard`. Only keys this module
-	// recorded in `originalConsoleMethods` at install time are written back,
-	// and only when the current value is still the replacement this module
-	// installed, so a method someone else patched afterwards is left alone.
+	consoleGuard.users -= 1;
+	if (consoleGuard.users > 0) return true;
+	// SAFETY: same re-view as `installConsoleGuard`. Only keys the guard
+	// recorded at install time are written back, and only when the current
+	// value is still the guard's replacement, so a method someone else patched
+	// afterwards is left alone.
 	const target = console as unknown as Record<ConsoleMethod, unknown>;
-	for (const [method, original] of originalConsoleMethods) {
-		if (target[method] === installedConsoleMethods.get(method)) {
-			target[method] = original;
-		}
+	for (const [method, { original, replacement }] of consoleGuard.patches) {
+		if (target[method] === replacement) target[method] = original;
 	}
-	originalConsoleMethods.clear();
-	installedConsoleMethods.clear();
+	consoleGuard.patches.clear();
 	return true;
 }
 
 /** Test-only: uninstall the guard and close every open capture window. */
 export function _resetConsoleGuardForTests(): void {
 	uninstallConsoleGuard();
-	consoleGuardInstalled = false;
-	consoleCaptureStorage = undefined;
-	moduleLoadWindowOpen = false;
+	closeModuleLoadConsoleWindow();
+	consoleGuard.storage = undefined;
 }

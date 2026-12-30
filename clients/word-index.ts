@@ -55,6 +55,7 @@ import {
 	WordPostingList,
 } from "./word-index-store.js";
 import { logLatency } from "./latency-logger.js";
+import { setIdleTimer } from "./module-copy-hooks.js";
 import { logWordIndex } from "./word-index-logger.js";
 
 /**
@@ -2033,12 +2034,10 @@ function retainSerializedWordIndex(
 	if (prior) clearTimeout(prior.backstopTimer);
 	serializedWordIndexCaches.set(index, entry);
 	const ref = new WeakRef(index);
-	const timer = setTimeout(() => {
+	entry.backstopTimer = setIdleTimer(() => {
 		const target = ref.deref();
 		if (target) releaseWordIndexMemo(target, "backstop");
 	}, wordIndexMemoBackstopMs());
-	timer.unref?.();
-	entry.backstopTimer = timer;
 }
 
 /**

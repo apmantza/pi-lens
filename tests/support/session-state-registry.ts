@@ -1976,7 +1976,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"extension-log.ts": {
 		ownerKey:
-			"process-wide: the console method guard is installed on this process's console",
+			"process-wide: one console guard per process, shared by every module copy (`console-guard` singleton, #6749)",
 		reason: "console-method guard installation",
 	},
 	"file-kinds.ts": {
@@ -2234,6 +2234,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: frozen per-language node-kind tables built at import and only read",
 		reason:
 			"#5036 F1, moved here by #5086: the language tables are module objects whose members are Sets of tree-sitter node-kind names; nothing writes them after load, so a session boundary cannot change them",
+	},
+	"module-copy-hooks.ts": {
+		ownerKey:
+			"process-wide: the exit and idle-timer callbacks of one module copy, held for as long as that copy lives",
+		reason:
+			"#6749: clearing the exit callbacks at session_start would lose the flush of a write still pending from the session before, and a timer's entry goes with its timer",
 	},
 	"module-report-lsp.ts": {
 		ownerKey:
@@ -2689,7 +2695,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"env-utils.ts": 1,
 	"ephemeral-root.ts": 1,
 	"event-loop-hold.ts": 0,
-	"extension-log.ts": 2,
+	// #6749: 2 -> 0, the captured and installed console methods are one record in
+	// the `console-guard` process singleton.
+	"extension-log.ts": 0,
 	"file-kinds.ts": 2,
 	"file-time.ts": 1,
 	// #2874: the live scan sees settledDataDirs plus the two project-ignore
@@ -2872,10 +2880,12 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// any export shape" predicate. See this file's EXEMPT_SESSION_STATE_FILES
 	// entry above. #5394: 4 -> 5 for `inspectedConfigFingerprints` (BoundedLruCache).
 	"mcp/session.ts": 5,
+	"memory-sampler.ts": 0,
 	// #5086: the frozen node-kind tables moved here from complexity-client.ts,
 	// which pinned 24. #5087: 20 -> 24, each table's `containers` set (the
 	// classes and impls that own a function key), frozen like the others.
 	"metrics/function-metrics.ts": 24,
+	"module-copy-hooks.ts": 2,
 	// #5036 N1: `NO_LSP.byName` (a member of the module-level `NO_LSP` literal).
 	"module-report-lsp.ts": 1,
 	"module-report.ts": 3,

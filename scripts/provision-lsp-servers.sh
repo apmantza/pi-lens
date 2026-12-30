@@ -107,7 +107,8 @@ install_elixir() {
     bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f)"
   unzip -q -o "$file" -d "$ELIXIR"
   chmod +x "$ELIXIR/language_server.sh" "$ELIXIR/launch.sh"
-  echo "" | MIX_INSTALL_DIR="$ELIXIR/mix-installs" elixir "$ELIXIR/quiet_install.exs"
+  # No pipe: an elixir that ends before it reads would fail the install (141).
+  MIX_INSTALL_DIR="$ELIXIR/mix-installs" elixir "$ELIXIR/quiet_install.exs" <<<""
 }
 publish_elixir() {
   local version runtime

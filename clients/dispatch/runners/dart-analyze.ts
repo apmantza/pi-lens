@@ -1,3 +1,4 @@
+import { findNearestConfigFile } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -8,6 +9,7 @@ import {
 	entriesOnly,
 	finishParsedRun,
 	parseToolRun,
+	secondAnswer,
 } from "./utils/tool-failure.js";
 import type {
 	Diagnostic,
@@ -15,8 +17,9 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { PRIORITY } from "../priorities.js";
-import { semanticFor } from "../types.js";
+import { semanticFor, skipped } from "../types.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
@@ -165,6 +168,8 @@ function parseDartMachineOutput(
 	return diagnostics;
 }
 
+const DART_OPTIONS_FILE = "analysis_options.yaml";
+
 const dartAnalyzeRunner: RunnerDefinition = {
 	id: "dart-analyze",
 	appliesTo: ["dart"],
@@ -220,7 +225,45 @@ const dartAnalyzeRunner: RunnerDefinition = {
 			(out) => entriesOnly(parseDartMachineOutput(out, ctx.filePath, cwd)),
 		);
 		if (parsed.skipped) return parsed.skipped;
+		// #6735: a one-file run is silent about a broken analysis_options.yaml,
+		// and `dart analyze <that file>` reports it. Asked only after an empty
+		// run: findings prove the file was analysed. A missing include or an
+		// unknown lint leaves the rest in force, so only a parse error counts.
+		let rejectedConfig: { file: string; detail: string } | undefined;
+		const options = findNearestConfigFile(
+			path.dirname(absPath),
+			DART_OPTIONS_FILE,
+		);
+		if (
+			dartAvailable &&
+			options &&
+			parsed.diagnostics.length === 0 &&
+			classifyRunOutcome({ result }).status === 0
+		) {
+			const question = await readOnlyCheckInvocation({
+				tool: "dart-analyze",
+				command: cmd,
+				cwd,
+				args: ["analyze", "--format=machine", options],
+			});
+			const answer = secondAnswer(
+				"dart-analyze",
+				await safeSpawnAsync(question.command, question.args, {
+					cwd,
+					timeout: 30000,
+					cooldown: false,
+				}),
+				(answer) => classifyRunOutcome({ result: answer }).kind === "ran",
+			);
+			if (!answer) return skipped("read-unconfirmed");
+			for (const line of `${answer.stdout}\n${answer.stderr}`.split("\n")) {
+				const [, , code, file, , , , ...message] = line.split("|");
+				if (code === "PARSE_ERROR" && file && pathsEqual(file, options))
+					rejectedConfig = { file: options, detail: message.join("|").trim() };
+			}
+		}
 		return finishParsedRun({
+			rejectedConfig,
 			tool: "dart-analyze",
 			ctx,
 			result,

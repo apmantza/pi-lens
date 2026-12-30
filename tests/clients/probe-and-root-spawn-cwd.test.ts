@@ -107,7 +107,8 @@ beforeEach(() => {
 		// clean run); empty output is no cargo report (#6205 F11).
 		if (args?.includes("--message-format=json"))
 			return {
-				stdout: '{"reason":"build-finished","success":true}\n',
+				stdout:
+					'{"reason":"compiler-artifact"}\n{"reason":"build-finished","success":true}\n',
 				stderr: "",
 				status: 0,
 			};

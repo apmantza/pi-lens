@@ -50,6 +50,7 @@ import {
 	type AnalysisRootMode,
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
+import { setIdleTimer } from "../module-copy-hooks.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
 import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
@@ -1047,12 +1048,11 @@ function touchReverseDepsEntry(
 	entry.idleTimer = undefined;
 	if (!armIdleTimer) return;
 	const stamp = entry.lastUsedAt;
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		if (reverseDepsIndexCache.get(key) !== entry || entry.lastUsedAt !== stamp)
 			return;
 		deleteReverseDepsEntry(key);
 	}, reverseDepsIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 function setReverseDepsEntry(

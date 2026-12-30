@@ -360,3 +360,129 @@ describe("console guard capture windows (#1434)", () => {
 		sink.uninstallConsoleGuard();
 	});
 });
+
+/**
+ * Recurrence this prevents (#6749): each `/reload` wrapped the previous copy's
+ * console wrapper, so the console held every copy ever loaded. The shared guard
+ * must not take the capture from a parent whose in-process subagent loads the
+ * extension a second time.
+ */
+describe("one console guard for every module copy (#6749)", () => {
+	type Sink = Awaited<ReturnType<typeof loadSink>>;
+	const host = console.log;
+	let seen: unknown[][];
+
+	function captured(sink: Sink): unknown[] {
+		return readLines(sink.getExtensionLogPath())
+			.filter((line) => line.subsystem === "console")
+			.map((line) => line.message);
+	}
+
+	beforeEach(() => {
+		seen = [];
+		console.log = (...args: unknown[]): void => void seen.push(args);
+	});
+
+	afterEach(() => {
+		console.log = host;
+	});
+
+	it("adopts the wrappers it finds, and captures in the window of either copy", async () => {
+		const parent = await loadSink();
+		parent.installConsoleGuard();
+		const wrapper = console.log;
+		const child = await loadSink();
+		expect(child.installConsoleGuard()).toBe(true);
+		expect(console.log).toBe(wrapper);
+
+		parent.runInConsoleCaptureWindow(() => console.log("parent"));
+		child.runInConsoleCaptureWindow(() => console.log("child"));
+		console.log("host");
+		await parent.flushExtensionLog();
+
+		expect(captured(parent)).toEqual(["parent", "child"]);
+		expect(seen).toEqual([["host"]]);
+		child.uninstallConsoleGuard();
+		parent.uninstallConsoleGuard();
+	});
+
+	it("keeps the parent's guard when the child leaves, and restores with the last", async () => {
+		const original = console.log;
+		const parent = await loadSink();
+		parent.installConsoleGuard();
+		const child = await loadSink();
+		child.installConsoleGuard();
+
+		child.uninstallConsoleGuard();
+		parent.runInConsoleCaptureWindow(() => console.log("still captured"));
+		await parent.flushExtensionLog();
+		expect(seen).toEqual([]);
+
+		parent.uninstallConsoleGuard();
+		expect(console.log).toBe(original);
+	});
+
+	it("keeps the parent's module window open when the child closes its own", async () => {
+		const parent = await loadSink();
+		const child = await loadSink();
+		parent.openModuleLoadConsoleWindow();
+		child.openModuleLoadConsoleWindow();
+		child.closeModuleLoadConsoleWindow();
+		expect(parent.isConsoleCaptureActive()).toBe(true);
+		parent.closeModuleLoadConsoleWindow();
+		expect(child.isConsoleCaptureActive()).toBe(false);
+	});
+
+	it("captures what a later copy prints while it loads", async () => {
+		const parent = await loadSink();
+		parent.installConsoleGuard();
+		const child = await loadSink();
+		child.installConsoleGuard();
+		child.openModuleLoadConsoleWindow();
+		console.log("dependency init noise");
+		child.closeModuleLoadConsoleWindow();
+		console.log("host");
+		await parent.flushExtensionLog();
+
+		expect(captured(parent)).toEqual(["dependency init noise"]);
+		expect(seen).toEqual([["host"]]);
+		child.uninstallConsoleGuard();
+		parent.uninstallConsoleGuard();
+	});
+
+	it("leaves an older build's wrapper below its own, passed through once", async () => {
+		const below = console.log;
+		// A build before #6749: its own wrapper, its own window, now closed.
+		const older = (...args: unknown[]): void => below(...args);
+		console.log = older;
+		const sink = await loadSink();
+		sink.installConsoleGuard();
+
+		sink.runInConsoleCaptureWindow(() => console.log("captured"));
+		console.log("host");
+		await sink.flushExtensionLog();
+
+		expect(seen).toEqual([["host"]]);
+		expect(captured(sink)).toEqual(["captured"]);
+		sink.uninstallConsoleGuard();
+		expect(console.log).toBe(older);
+	});
+
+	it("leaves a method another extension patched since, at the last uninstall", async () => {
+		const sink = await loadSink();
+		sink.installConsoleGuard();
+		const foreign = (): void => {};
+		console.log = foreign;
+		const child = await loadSink();
+		child.installConsoleGuard();
+		child.runInConsoleCaptureWindow(() => console.log("captured"));
+		await child.flushExtensionLog();
+		expect(captured(child)).toEqual(["captured"]);
+		const last = (): void => {};
+		console.log = last;
+
+		child.uninstallConsoleGuard();
+		sink.uninstallConsoleGuard();
+		expect(console.log).toBe(last);
+	});
+});
