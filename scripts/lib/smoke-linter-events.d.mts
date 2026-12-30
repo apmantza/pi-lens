@@ -14,6 +14,7 @@ export interface Expected {
 	line: number;
 	rule?: string;
 	severity?: "error" | "warning" | "info" | "hint";
+	advisory?: string;
 	source: string;
 }
 export type AboveSpec =
@@ -30,7 +31,7 @@ export interface LinterSpec {
 	planted: Expected;
 	otherPlanted?: Record<string, Expected>;
 	above: AboveSpec;
-	awkward?: { at: string; setup?: string };
+	awkward?: { at: string; setup?: string | string[] };
 	row: string;
 	rule?: string;
 	alsoPlanted?: Record<

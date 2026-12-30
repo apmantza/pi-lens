@@ -440,13 +440,14 @@ export const LINTER_EVENTS = {
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"go-vet": {
-		awkward: { at: "-bad.go" },
+		// Go itself refuses a leading dash, and a space or bracket in a
+		// package path: "invalid input file name", "malformed import path".
+		awkward: { at: "bad.go" },
 		above: { none: "go vet reads no configuration file" },
 		planted: {
 			line: 8,
-			severity: "error",
 			source:
-				"`go vet`: `vet: ./bad.go:8:21`, a type error that fails the build",
+				"`go vet`: `vet: ./bad.go:8:21`, a type error that fails the build; `go vet` prints no level",
 		},
 		row: "go",
 		fixed: {
@@ -596,6 +597,8 @@ export const LINTER_EVENTS = {
 		planted: {
 			line: 3,
 			severity: "error",
+			advisory:
+				"zig-check.ts: a single-file compile has no build.zig context, so it cannot prove a blocker",
 			source: "`zig ast-check`: `bad.zig:3:11: error`",
 		},
 		row: "zig",
@@ -612,6 +615,8 @@ export const LINTER_EVENTS = {
 		planted: {
 			line: 4,
 			severity: "error",
+			advisory:
+				"javac.ts: a single-file run has no project classpath, so it cannot prove a blocker",
 			source: "`javac`: `Bad.java:4: error`",
 		},
 		row: "java",
@@ -889,6 +894,8 @@ export const LINTER_EVENTS = {
 		planted: {
 			line: 2,
 			severity: "error",
+			advisory:
+				"cpp-check.ts: a syntax check has no compile database, so it cannot prove a blocker",
 			source: "`g++ -fsyntax-only`: `main.cpp:2:17: error`",
 		},
 		row: "cpp-check",
@@ -1027,7 +1034,9 @@ export const LINTER_EVENTS = {
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"golangci-lint": {
-		awkward: { at: "-bad.go" },
+		// Go itself refuses a leading dash, and a space or bracket in a
+		// package path: "invalid input file name", "malformed import path".
+		awkward: { at: "bad.go" },
 		above: {
 			control: { ".golangci.yml": 'version: "2"\n' },
 			file: "pkg/bad.go",
@@ -1276,7 +1285,7 @@ export const LINTER_EVENTS = {
 	spotbugs: {
 		awkward: {
 			at: "[1] sub dir/Bad.java",
-			setup: 'javac -d target/classes "[1] sub dir/Bad.java"',
+			setup: ["javac", "-d", "target/classes", "[1] sub dir/Bad.java"],
 		},
 		above: { none: "pi-lens passes SpotBugs no configuration file" },
 		planted: {
@@ -1439,6 +1448,17 @@ export const DECLARED_SKIPS = {
  * `<linter>/planted:<row>`. A listed event that passes reds as stale.
  */
 export const KNOWN_DEFECTS = {
+	"fish-indent/awkward": 6475,
+	"fish-indent/planted": 6475,
+	"helm-render/awkward": 6475,
+	"markdownlint/awkward": 6475,
+	"markdownlint/planted": 6475,
+	"rust-clippy/above": 6475,
+	"shfmt/awkward": 6475,
+	"shfmt/planted": 6475,
+	"sqlfluff/awkward": 6475,
+	"sqlfluff/planted": 6475,
+	"trivy-config/awkward": 6475,
 	"psscriptanalyzer/broken": 6735,
 	"swiftlint/broken": 6735,
 };
@@ -1458,7 +1478,12 @@ export const NOT_LINTERS = {
  * Folders a tool keeps its own cache in, matched by exact name, per linter. Any
  * other added, removed or rewritten file is a change to the project.
  */
-export const CACHE_FOLDERS = {};
+export const CACHE_FOLDERS = {
+	"ruff-lint": {
+		".ruff_cache": "ruff's lint cache, written beside the config",
+	},
+	"rust-clippy": { target: "cargo's build directory" },
+};
 
 /** The paths of two snapshots (path to content digest) that differ. */
 export function changedPaths(before, after, linter, allowed = []) {
@@ -1507,14 +1532,16 @@ const told = (d) =>
 	`${d.rule ?? "?"}:${d.line ?? "?"} ${d.severity ?? "?"}/${d.semantic ?? "?"}`;
 
 /**
- * Whether one finding is the expected one. Only an `error` blocks (#5412). A
- * tool with no levels gets its line compared and nothing else.
+ * Whether one finding is the expected one. Only an `error` blocks (#5412),
+ * unless the row's `advisory` says why this linter never blocks. A tool with no
+ * levels gets its line compared and nothing else.
  */
 const meets = (d, expected) =>
 	(expected.line === undefined || d.line === expected.line) &&
 	(expected.severity === undefined ||
 		(d.severity === expected.severity &&
-			(d.semantic === "blocking") === (expected.severity === "error")));
+			(d.semantic === "blocking") ===
+				(expected.severity === "error" && !expected.advisory)));
 
 /**
  * The planted finding of a linted observation, at its line and severity. `off`

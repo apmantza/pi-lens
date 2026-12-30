@@ -760,3 +760,6 @@ export function dispatchRow(
 	inspect: (result: never, workspace: string) => unknown,
 	options?: { lsp?: boolean },
 ): Promise<unknown>;
+
+/** Every path under `dir` with a digest of its bytes (a link: its target). */
+export function snapshotTree(dir: string): Map<string, string>;

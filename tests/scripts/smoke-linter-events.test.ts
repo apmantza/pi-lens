@@ -13,17 +13,24 @@ import { shouldAutoInstallTool } from "../../clients/tool-policy.js";
 import { parseOptions, UsageError } from "../../scripts/lib/local-nightly.mjs";
 import { absentEnv } from "../../scripts/lib/smoke-absent.mjs";
 import {
+	CACHE_FOLDERS,
+	changedPaths,
 	DECLARED_SKIPS,
 	declare,
 	judgeAutofix,
 	judgeEvent,
+	judgeFolder,
 	KNOWN_DEFECTS,
 	LINTER_EVENTS,
 	linterNames,
 	NOT_LINTERS,
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
-import { AUTOFIX_FIXTURES, FIXTURES } from "../../scripts/smoke-tools.mjs";
+import {
+	AUTOFIX_FIXTURES,
+	FIXTURES,
+	snapshotTree,
+} from "../../scripts/smoke-tools.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 
 const clean: Observation = { status: "succeeded", diagnostics: [] };
@@ -311,4 +318,176 @@ describe("the absent event", () => {
 			}
 		},
 	);
+});
+
+// #6475: a linter check that passes because the tool ran, while the line, the
+// severity, the project folder or the root config was wrong.
+describe("the planted, awkward and above events", () => {
+	const finding = {
+		rule: "F401",
+		line: 3,
+		severity: "error",
+		semantic: "blocking",
+	} as const;
+	const told = (...diagnostics: object[]): Observation => ({
+		status: "failed",
+		failureKind: "blocking_diagnostics",
+		diagnostics: diagnostics as Observation["diagnostics"],
+	});
+	const expected = { line: 3, severity: "error" } as const;
+	const off = { rule: "E501" };
+
+	const cells: [string, Observation | undefined, string][] = [
+		["right", told(finding), "ok"],
+		["wrong severity", told({ ...finding, severity: "warning" }), "wrong"],
+		[
+			"an error that does not block",
+			told({ ...finding, semantic: "warning" }),
+			"wrong",
+		],
+		["wrong line", told({ ...finding, line: 1 }), "wrong"],
+		["finding lost", clean, "wrong"],
+		["config ignored", told(finding, { ...finding, rule: "E501" }), "wrong"],
+		["linter skipped", absent, "skip"],
+		["linter crashed", crashed, "skip"],
+		["no answer", undefined, "skip"],
+		["tool refused the run", refused, "wrong"],
+	];
+	describe.each(["planted", "awkward", "above"])("%s", (event) => {
+		it.each(cells)("%s", (_cell, seen, kind) => {
+			expect(
+				judgeEvent(event, seen, { rule: "F401", expected, off }).kind,
+			).toBe(kind);
+		});
+	});
+
+	it.each([
+		["a warning that does not block", "warning", "warning", "ok"],
+		["a warning that blocks", "warning", "blocking", "wrong"],
+	] as const)("%s", (_name, severity, semantic, kind) => {
+		const judged = judgeEvent(
+			"planted",
+			told({ rule: "F401", line: 3, severity, semantic }),
+			{ expected: { line: 3, severity } },
+		);
+		expect(judged.kind).toBe(kind);
+	});
+
+	it.each([
+		["warning", "ok"],
+		["blocking", "wrong"],
+	] as const)("an advisory error told as %s is %s", (semantic, kind) => {
+		const judged = judgeEvent("planted", told({ ...finding, semantic }), {
+			expected: { ...expected, advisory: "no project context" },
+		});
+		expect(judged.kind).toBe(kind);
+	});
+
+	it("compares only the line for a tool with no levels", () => {
+		const judged = judgeEvent(
+			"planted",
+			told({ ...finding, severity: "warning", semantic: "warning" }),
+			{ expected: { line: 3 } },
+		);
+		expect(judged.kind).toBe("ok");
+	});
+
+	it("takes the expected rule over the row's", () => {
+		const judged = judgeEvent("planted", told({ ...finding, rule: "KSV" }), {
+			rule: "F401",
+			expected: { ...expected, rule: "KSV" },
+		});
+		expect(judged.kind).toBe("ok");
+	});
+
+	it("reads a turned-off line as the root config being ignored", () => {
+		const judged = judgeEvent("above", told(finding, { ...finding, line: 9 }), {
+			expected,
+			off: { line: 9 },
+		});
+		expect(judged.kind).toBe("wrong");
+	});
+
+	it("proves nothing above a root config the rule was not told without", () => {
+		const judged = judgeEvent("above", told(finding), {
+			expected,
+			proven: false,
+		});
+		expect(judged.kind).toBe("skip");
+	});
+
+	// A row added without a stated line or a root config would be asked nothing.
+	it("is declared for every linter, with a source", () => {
+		for (const [name, spec] of Object.entries(LINTER_EVENTS)) {
+			const planted = [
+				spec.planted,
+				...Object.values(spec.otherPlanted ?? {}),
+				...Object.values(spec.alsoPlanted ?? {}).map((row) => row.planted),
+			];
+			for (const row of planted) {
+				expect(row.line, name).toBeGreaterThan(0);
+				expect(row.source, name).not.toBe("");
+			}
+			if ("none" in spec.above) expect(spec.above.none, name).not.toBe("");
+			else expect(spec.above.from, name).not.toBe("");
+		}
+	});
+});
+
+describe("the folder event", () => {
+	const tree = () =>
+		new Map([
+			["a.py", "1"],
+			["b.py", "2"],
+		]);
+
+	it.each([
+		["right", tree(), []],
+		["file changed", tree().set("b.py", "3"), ["rewritten b.py"]],
+		["file added", tree().set("c.py", "3"), ["added c.py"]],
+		["file removed", new Map([["a.py", "1"]]), ["removed b.py"]],
+	])("%s", (_cell, after, changes) => {
+		expect(changedPaths(tree(), after, "ruff-lint")).toEqual(changes);
+		expect(judgeFolder(changes).kind).toBe(changes.length ? "wrong" : "ok");
+	});
+
+	it("lets autofix change only its file", () => {
+		const after = tree().set("a.py", "9").set("b.py", "9");
+		expect(changedPaths(tree(), after, "ruff-lint", ["a.py"])).toEqual([
+			"rewritten b.py",
+		]);
+	});
+
+	// A cache allowed for one linter is a written file from any other.
+	it("allows a cache folder by its exact name and for its linter only", () => {
+		const after = tree().set("x/.ruff_cache/0", "1");
+		expect(changedPaths(tree(), after, "ruff-lint")).toEqual([]);
+		expect(changedPaths(tree(), after, "mypy")).toEqual([
+			"added x/.ruff_cache/0",
+		]);
+		expect(
+			changedPaths(tree(), tree().set("my.ruff_cache/0", "1"), "ruff-lint"),
+		).toEqual(["added my.ruff_cache/0"]);
+		for (const [name, folders] of Object.entries(CACHE_FOLDERS)) {
+			expect(linterNames()).toContain(name);
+			for (const reason of Object.values(folders)) expect(reason).not.toBe("");
+		}
+	});
+
+	it("sees a rewritten file and an added empty folder", () => {
+		const env = setupTestEnvironment("pi-lens-tree-");
+		try {
+			const file = path.join(env.tmpDir, "a.txt");
+			fs.writeFileSync(file, "one");
+			const before = snapshotTree(env.tmpDir);
+			fs.writeFileSync(file, "two");
+			fs.mkdirSync(path.join(env.tmpDir, "d"));
+			expect(changedPaths(before, snapshotTree(env.tmpDir), "mypy")).toEqual([
+				"rewritten a.txt",
+				"added d/",
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
 });
