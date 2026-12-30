@@ -31,6 +31,7 @@ import clippyRunner from "../../../clients/dispatch/runners/rust-clippy.js";
 import taploRunner from "../../../clients/dispatch/runners/taplo.js";
 import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
 import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
+import { formatFile, taploFormatter } from "../../../clients/formatters.js";
 import { resetSpawnTimeoutCooldowns } from "../../../clients/spawn-timeout-cooldown.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
@@ -236,6 +237,32 @@ describe.skipIf(process.platform === "win32")(
 				]);
 				const { row } = await dispatch(write("a.toml", "a = 1\n"), taploRunner);
 				expect(row?.skipReason).toBe(reason);
+				expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(
+					2,
+				);
+			},
+		);
+
+		it.each([
+			["", "skipped", "taplo: did not say whether it read the file"],
+			["found files total=1 excluded=1", "skipped", "taplo: read no file"],
+			["found files total=1 excluded=0", "unchanged", undefined],
+		])(
+			"taplo fmt whose second answer is '%s' is %s",
+			async (second, outcome, error) => {
+				const runs = path.join(env.tmpDir, "fmt-runs");
+				stub("taplo", [
+					`  *) echo x >> '${runs}'; [ $(wc -l < '${runs}') -gt 1 ] && echo '${second}' >&2; exit 0 ;;`,
+				]);
+				// The command resolution is the host boundary here; the rest is real.
+				write("taplo.toml", "");
+				const formatter = {
+					...taploFormatter,
+					resolveCommand: async () => [path.join(stubDir, "taplo"), "fmt"],
+				};
+				const result = await formatFile(write("a.toml", "a = 1\n"), formatter);
+				expect(result.outcome).toBe(outcome);
+				expect(result.error).toBe(error);
 				expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(
 					2,
 				);
