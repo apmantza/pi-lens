@@ -357,7 +357,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :193, :207
 	"clients/dispatch/dispatcher.ts": {
 		silent: 6,
-		sites: "3c8156751cbc1de0",
+		sites: "e88c067ba98d90a9",
 		reason: PRE_RULE,
 	}, // :229, :235, :1201, :1927, :1935, :2192 (#5410 removed the hasTool probe's catch)
 	"clients/dispatch/facts/file-content.ts": {

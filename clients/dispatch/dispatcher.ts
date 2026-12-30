@@ -2316,6 +2316,30 @@ export async function dispatchForFile(
 	 */
 	options?: { dedupeCoverageNotice?: boolean },
 ): Promise<DispatchResult> {
+	// #6734: released when the dispatch ends, returned or thrown.
+	const held: Array<() => void> = [];
+	try {
+		return await dispatchHeld(
+			held,
+			ctx,
+			groups,
+			registry,
+			onRunnerResult,
+			options,
+		);
+	} finally {
+		for (const release of held) release();
+	}
+}
+
+async function dispatchHeld(
+	held: Array<() => void>,
+	ctx: DispatchContext,
+	groups: RunnerGroup[],
+	registry: RunnerRegistryContract,
+	onRunnerResult?: RunnerResultSink,
+	options?: { dedupeCoverageNotice?: boolean },
+): Promise<DispatchResult> {
 	const _overallStart = Date.now();
 	const attributeGenerated = isAttributeGeneratedFile(ctx);
 	if (attributeGenerated) {
@@ -2335,10 +2359,12 @@ export async function dispatchForFile(
 	// one the write found.
 	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
 	if (ctx.writeIndex !== undefined)
-		rememberLateDelta(
-			ctx,
-			place,
-			hasPendingAuxiliaryCoverage(ctx.filePath, "ast-grep"),
+		held.push(
+			rememberLateDelta(
+				ctx,
+				place,
+				hasPendingAuxiliaryCoverage(ctx.filePath, "ast-grep"),
+			),
 		);
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
