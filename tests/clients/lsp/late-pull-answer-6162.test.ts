@@ -160,7 +160,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 
 	async function turnEnd(
 		edits = true,
-		started?: { knip: () => unknown; madge: () => unknown },
+		started?: Record<"knip" | "madge" | "dead", () => unknown>,
 	) {
 		// An edit of its own, so this turn end does not depend on the quiet one.
 		if (edits)
@@ -193,7 +193,9 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 					};
 				},
 			},
-			deadCodeClients: [],
+			deadCodeClients: started
+				? [{ id: "dead", detect: () => started.dead() }]
+				: [],
 			depChecker: {
 				ensureAvailable: async () => (await started?.madge()) === true,
 			},
@@ -245,6 +247,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		const started = {
 			knip: vi.fn(async () => false),
 			madge: vi.fn(async () => false),
+			dead: vi.fn(() => false),
 			reopen: vi.spyOn(service, "reconcilePendingPrimaryOpen"),
 			touch: vi.spyOn(service, "touchFile"),
 		};
