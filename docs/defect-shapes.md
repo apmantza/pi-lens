@@ -920,9 +920,9 @@ file-scoped worklist and receives no project-wide scanner output.
     hand-rolled slots that adopted any value under their key (spawn-timeout
     cooldown, opaque baseline store, probe-home memo, safe-spawn lifetime
     registry), which now share the seam's family version and its one bounded
-    reset record. #6749 folded the console guard and the GC observer onto it
-    too, and exit flushes and idle timers onto `clients/module-copy-hooks.ts`: one
-    hook per copy kept every copy a `/reload` replaced. The rest stay distributed:
+    reset record; the console guard and the GC observer use it too. Exit
+    flushes and idle timers go through `clients/module-copy-hooks.ts`, because a
+    hook per copy keeps every copy a `/reload` replaces. The rest stay distributed:
     the cross-build bridges (the key is the API), the NDJSON logger (its own
     legacy-adopting protocol), the background-write-drain registry (a test reset
     must not drop a loaded copy's registration), class brands and platform reads. The `__piLens*` flags in `handleSessionStart` are the one
