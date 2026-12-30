@@ -65,6 +65,6 @@ describe("styluaFormatter — project-local binary resolution (#1731)", () => {
 			filePath,
 			env.tmpDir,
 		);
-		expect(resolved).toEqual([shim, filePath]);
+		expect(resolved).toEqual([shim, "--respect-ignores", filePath]);
 	});
 });

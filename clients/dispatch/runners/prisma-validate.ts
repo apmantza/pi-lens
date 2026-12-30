@@ -9,8 +9,10 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import { findGlobalBinary } from "../../package-manager.js";
-import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { getIsolatedNpxSpawnOptions } from "../../tool-probe.js";
+import {
+	resolveToolCommandWithInstallFallback,
+	toolAbsentSkip,
+} from "./utils/runner-helpers.js";
 import {
 	faultIfCutShort,
 	finishParsedRun,
@@ -62,18 +64,15 @@ function parsePrismaValidateOutput(
 
 /**
  * The command that runs prisma for `cwd`: the registry ladder (the project's
- * own copy from `cwd` to the trusted root, then PATH with a version check, the verdict held
- * in the shared latch, #5410), then a package manager's global bin dir, then
- * the cache-only `npx --no prisma`, which never downloads.
+ * own copy from `cwd` to the trusted root, then PATH with a version check, the
+ * verdict held in the shared latch, #5410), then a package manager's global bin
+ * dir. No copy found is `undefined` (#6744).
  */
-async function resolvePrisma(
-	cwd: string,
-): Promise<{ cmd: string; args: string[] }> {
-	const resolved = await resolveToolCommandWithInstallFallback(cwd, "prisma");
-	if (resolved) return { cmd: resolved, args: [] };
-	const globalBin = await findGlobalBinary("prisma", ".cmd", cwd);
-	if (globalBin) return { cmd: globalBin, args: [] };
-	return { cmd: "npx", args: ["--no", "prisma"] };
+async function resolvePrisma(cwd: string): Promise<string | undefined> {
+	return (
+		(await resolveToolCommandWithInstallFallback(cwd, "prisma")) ??
+		(await findGlobalBinary("prisma", ".cmd", cwd))
+	);
 }
 
 const prismaValidateRunner: RunnerDefinition = {
@@ -84,18 +83,13 @@ const prismaValidateRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "prisma-validate");
-		const resolved = await resolvePrisma(cwd);
+		const cmd = await resolvePrisma(cwd);
+		if (!cmd) return toolAbsentSkip(cwd, { id: "prisma" });
 		const absPath = path.resolve(cwd, ctx.filePath);
 		const result = await safeSpawnAsync(
-			resolved.cmd,
-			[...resolved.args, "validate", "--schema", absPath],
-			{
-				timeout: 20000,
-				// ONE neutral-cwd seam for npx fallbacks (#4193, #4268 acceptance 3),
-				// an override of the resolver's project cwd that the scan can still see.
-				cwd,
-				...(resolved.cmd === "npx" ? getIsolatedNpxSpawnOptions() : {}),
-			},
+			cmd,
+			["validate", "--schema", absPath],
+			{ timeout: 20000, cwd },
 		);
 
 		if (result.status === 0) {
@@ -134,8 +128,7 @@ const prismaValidateRunner: RunnerDefinition = {
 			ctx,
 			result,
 			// #3781: only prisma's own validation report is findings. Any other
-			// nonzero output (npm's E404 when `npx --no prisma` has nothing to
-			// run) is a tool that never validated, and goes to the shared
+			// nonzero output is a tool that never validated, and goes to the shared
 			// parse-error arm instead of becoming a blocking "schema" finding.
 			diagnostics: findings,
 			statusIsVerdict: true,

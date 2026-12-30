@@ -41,6 +41,9 @@ import {
 // unreadable (#6216). `range` is omitted when pyright has no location (#1802).
 const PYRIGHT_REPORT = {
 	fields: {
+		summary: {
+			optional: { fields: { filesAnalyzed: { optional: "number" } } },
+		},
 		generalDiagnostics: {
 			list: {
 				fields: {
@@ -113,6 +116,9 @@ const pyrightRunner: RunnerDefinition = {
 		// on every run (fixture pyright/real, clean run), so `finishParsedRun`
 		// reads each of them as a parse error at a nonzero exit and as not
 		// checked (with its record) at exit 0.
+		// #6741: a file the config's `exclude` covers is reported by
+		// `summary.filesAnalyzed: 0` alone; its diagnostics read like a clean run.
+		let analysed: boolean | undefined;
 		const read = readReport(result.stdout || "", (out, sink) => {
 			const data = sink.json(out.trim(), PYRIGHT_REPORT);
 			if (!data) {
@@ -123,6 +129,7 @@ const pyrightRunner: RunnerDefinition = {
 				});
 				return null;
 			}
+			analysed = data.summary?.filesAnalyzed !== 0;
 			const diagnostics = parsePyrightOutput(data, ctx.filePath);
 			// A pyright document with its `generalDiagnostics` array, empty here.
 			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
@@ -134,6 +141,7 @@ const pyrightRunner: RunnerDefinition = {
 			result,
 			diagnostics: read.diagnostics,
 			report: read.report,
+			analysed,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

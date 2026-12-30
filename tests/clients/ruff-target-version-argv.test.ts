@@ -81,9 +81,9 @@ function preCheckConfigArgs(call: SpawnCall, filePath: string): string[] {
 /** The fix pass's config slice: everything between its mode flag and the file. */
 function fixConfigArgs(call: SpawnCall, filePath: string): string[] {
 	const args = [...call.args];
-	expect(args.slice(0, 2)).toEqual(["check", "--fix"]);
+	expect(args.slice(0, 3)).toEqual(["check", "--fix", "--force-exclude"]);
 	expect(args.at(-1)).toBe(filePath);
-	return args.slice(2, -1);
+	return args.slice(3, -1);
 }
 
 beforeEach(() => {

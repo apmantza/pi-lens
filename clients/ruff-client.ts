@@ -179,7 +179,7 @@ export class RuffClient {
 
 			const fix = await safeSpawnAsync(
 				resolvedRuffCommand,
-				["check", "--fix", ...configArgs, absolutePath],
+				["check", "--fix", "--force-exclude", ...configArgs, absolutePath],
 				{ timeout: 15000, cwd: ruffCwd },
 			);
 

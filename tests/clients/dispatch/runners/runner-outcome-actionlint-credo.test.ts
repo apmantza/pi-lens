@@ -65,6 +65,14 @@ async function dispatchOutcome(
 			);
 		safeSpawnAsync.mockImplementation(
 			async (_command: string, args: string[]) => {
+				// #6741: credo's second question, before it says clean.
+				if (args[1] === "info")
+					return {
+						error: null,
+						status: 0,
+						stdout: '{"config":{"files":["lib/example.ex"]}}',
+						stderr: "",
+					};
 				if (!args.includes("--version")) return result;
 				return toolAvailable
 					? { error: null, status: 0, stdout: "credo 1.7", stderr: "" }

@@ -1202,7 +1202,9 @@ export const oxfmtFormatter: FormatterInfo = {
 
 export const ruffFormatter: FormatterInfo = {
 	name: "ruff",
-	command: ["ruff", "format", "$FILE"],
+	// --force-exclude: a file named here is rewritten past ruff's `exclude`
+	// without it (#6741). The other flags below of the same kind say the same.
+	command: ["ruff", "format", "--force-exclude", "$FILE"],
 	extensions: [".py", ".pyi"],
 	// Strict (the #1337 default): `ruff format` exits 0 on a successful in-place
 	// rewrite and 2 on argument rejection / syntax error (verified, ruff 0.x:
@@ -1211,7 +1213,7 @@ export const ruffFormatter: FormatterInfo = {
 	async resolveCommand(filePath, cwd) {
 		const styleArgs = await indentationArgs(filePath, "ruff", cwd);
 		if (styleArgs === null) return SKIP_FORMATTING;
-		const args = ["format", ...styleArgs];
+		const args = ["format", "--force-exclude", ...styleArgs];
 		const found = await resolveFormatterToolCommand("ruff", filePath);
 		if (found.command) return [found.command, ...args, filePath];
 		if (!shouldAutoInstallTool("ruff")) return null;
@@ -1447,7 +1449,7 @@ export const ktfmtFormatter: FormatterInfo = {
 
 export const rubocopFormatter: FormatterInfo = {
 	name: "rubocop",
-	command: ["rubocop", "-a", "--no-color", "$FILE"],
+	command: ["rubocop", "-a", "--no-color", "--force-exclusion", "$FILE"],
 	extensions: [".rb", ".rake", ".gemspec", ".ru"],
 	lenientExitCode:
 		"lint-autofix: `rubocop -a` exits 1 whenever ANY offense remains after it " +
@@ -1458,7 +1460,15 @@ export const rubocopFormatter: FormatterInfo = {
 	lenientStatuses: [1],
 	async resolveCommand(filePath, cwd) {
 		if (await canUseBundleExec(cwd))
-			return ["bundle", "exec", "rubocop", "-a", "--no-color", filePath];
+			return [
+				"bundle",
+				"exec",
+				"rubocop",
+				"-a",
+				"--no-color",
+				"--force-exclusion",
+				filePath,
+			];
 		return null;
 	},
 	async detect(cwd: string, options?: FormatterDetectOptions) {
@@ -1471,7 +1481,7 @@ export const rubocopFormatter: FormatterInfo = {
 
 export const standardrbFormatter: FormatterInfo = {
 	name: "standardrb",
-	command: ["standardrb", "--fix", "$FILE"],
+	command: ["standardrb", "--fix", "--force-exclusion", "$FILE"],
 	extensions: [".rb", ".rake"],
 	lenientExitCode:
 		"lint-autofix: standardrb is a RuboCop wrapper and inherits its exit " +
@@ -1479,7 +1489,14 @@ export const standardrbFormatter: FormatterInfo = {
 	lenientStatuses: [1],
 	async resolveCommand(filePath, cwd) {
 		if (await canUseBundleExec(cwd))
-			return ["bundle", "exec", "standardrb", "--fix", filePath];
+			return [
+				"bundle",
+				"exec",
+				"standardrb",
+				"--fix",
+				"--force-exclusion",
+				filePath,
+			];
 		return null;
 	},
 	async detect(cwd: string, options?: FormatterDetectOptions) {
@@ -1538,7 +1555,7 @@ export const terragruntHclFormatter: FormatterInfo = {
 
 export const phpCsFixerFormatter: FormatterInfo = {
 	name: "php-cs-fixer",
-	command: ["php-cs-fixer", "fix", "$FILE"],
+	command: ["php-cs-fixer", "fix", "--path-mode=intersection", "$FILE"],
 	extensions: [".php"],
 	// #2472: php-cs-fixer does NOT walk up parent directories looking for its
 	// own config the way prettier/biome/eslint do (verified against upstream
@@ -1571,9 +1588,10 @@ export const phpCsFixerFormatter: FormatterInfo = {
 		// state instead so `formatFile` skips the wasted spawn.
 		const resolved = managed[0];
 		if (!resolved) return FORMATTER_UNAVAILABLE;
+		const fix = [resolved, "fix", "--path-mode=intersection"];
 		return configPath
-			? [resolved, "fix", "--config", configPath, filePath]
-			: [resolved, "fix", filePath];
+			? [...fix, "--config", configPath, filePath]
+			: [...fix, filePath];
 	},
 	detect: managedToolDetect(
 		"php-cs-fixer",
@@ -1645,10 +1663,12 @@ export const swiftformatFormatter: FormatterInfo = {
 
 export const styluaFormatter: FormatterInfo = {
 	name: "stylua",
-	command: ["stylua", "$FILE"],
+	command: ["stylua", "--respect-ignores", "$FILE"],
 	extensions: [".lua"],
-	resolveCommand: managedFormatterResolver("stylua", [], (binary, cwd) =>
-		localBinPath(findLocalBinUpwards(binary, cwd)),
+	resolveCommand: managedFormatterResolver(
+		"stylua",
+		["--respect-ignores"],
+		(binary, cwd) => localBinPath(findLocalBinUpwards(binary, cwd)),
 	),
 	detect: managedToolDetect(
 		"stylua",
