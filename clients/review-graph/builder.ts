@@ -93,6 +93,7 @@ import {
 	symbolExtractionGrammar,
 	TreeSitterSymbolExtractor,
 } from "../tree-sitter-symbol-extractor.js";
+import { isSfcFile, readSfcScript } from "../sfc-script.js";
 import { withTreeSitterRoot } from "../tree-sitter-shared.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import {
@@ -169,7 +170,9 @@ import {
 // upgrade would keep the reported missing dependent until a full rebuild.
 // v11 (#6617): an incremental update hashed one read of a file and parsed a
 // second, so a stored v10 graph can lack a file's imports under its real hash.
-export const REVIEW_GRAPH_VERSION = "v11";
+// v12 (#6706): .vue script blocks and Dart own-package imports now give
+// edges; a v11 snapshot would keep the missing importers for unchanged files.
+export const REVIEW_GRAPH_VERSION = "v12";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -3944,8 +3947,24 @@ async function ensureReviewGraphFacts(
 	facts: FactStore,
 	contentOverride: string | null,
 ): Promise<void> {
-	const ctx = makeCtx(filePath, cwd, facts);
-	facts.setFileFact(filePath, "file.content", contentOverride);
+	// #6706: a .vue file is read as its script blocks, by the same
+	// providers as a .ts file. An unparsed one stays "unavailable".
+	const sfc = isSfcFile(filePath);
+	const script =
+		sfc && contentOverride !== null
+			? await readSfcScript(filePath, contentOverride)
+			: undefined;
+	const parsePath = script?.parsePath ?? filePath;
+	// The providers pick the grammar by extension, so a script is filed under
+	// `x.vue.ts`. That is no file: its facts go to a store of its own, and only
+	// the copies under `filePath` reach `facts`.
+	const parseStore = sfc ? new FactStore("review-graph-sfc") : facts;
+	const ctx = makeCtx(parsePath, cwd, parseStore);
+	parseStore.setFileFact(
+		parsePath,
+		"file.content",
+		sfc ? (script?.text ?? null) : contentOverride,
+	);
 	// The import/function fact providers parse via the shared tree-sitter client
 	// (#419/#402 — no `typescript` compiler). Loaded on demand + run here so
 	// file.imports / file.reexports / file.functionSummaries are populated before
@@ -3960,8 +3979,20 @@ async function ensureReviewGraphFacts(
 			]);
 		// Both providers are async (tree-sitter parse) — await so the facts are
 		// populated before the graph reads them.
-		await importFactProvider.run(ctx, facts);
-		await functionFactProvider.run(ctx, facts);
+		await importFactProvider.run(ctx, parseStore);
+		await functionFactProvider.run(ctx, parseStore);
+		if (parseStore !== facts) {
+			for (const key of [
+				...importFactProvider.provides,
+				...functionFactProvider.provides,
+			]) {
+				facts.setFileFact(
+					filePath,
+					key,
+					parseStore.getFileFact(parsePath, key),
+				);
+			}
+		}
 		// pi-lens-ignore: missing-error-propagation
 	} catch (err) {
 		logReviewGraph({
@@ -3971,6 +4002,8 @@ async function ensureReviewGraphFacts(
 			error: (err as Error)?.message ?? String(err),
 		});
 	}
+	// The graph's own readers (line count, export test) want the file's bytes.
+	facts.setFileFact(filePath, "file.content", contentOverride);
 }
 
 function addJsTsFile(
@@ -5254,6 +5287,24 @@ async function updateGraphFiles(
 	}));
 }
 
+/**
+ * #6706: a constructor carries its class's name (C#, Java, C++, Dart), so the
+ * two are one answer to that name, not two candidates: keep the class. Classes
+ * of one name, in one file or in several, stay separate candidates.
+ */
+function withoutConstructors(graph: ReviewGraph, ids: string[]): string[] {
+	const classFiles = new Set<string | undefined>();
+	for (const id of ids) {
+		const node = graph.nodes.get(id);
+		if (node?.symbolKind === "class") classFiles.add(node.filePath);
+	}
+	if (classFiles.size === 0) return ids;
+	return ids.filter((id) => {
+		const node = graph.nodes.get(id);
+		return node?.symbolKind !== "function" || !classFiles.has(node.filePath);
+	});
+}
+
 function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 	const symbolNameToIds = new Map<string, string[]>();
 	for (const node of graph.nodes.values()) {
@@ -5262,6 +5313,10 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 		const ids = symbolNameToIds.get(node.symbolName) ?? [];
 		ids.push(node.id);
 		symbolNameToIds.set(node.symbolName, ids);
+	}
+	for (const [name, ids] of symbolNameToIds) {
+		if (ids.length > 1)
+			symbolNameToIds.set(name, withoutConstructors(graph, ids));
 	}
 
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold

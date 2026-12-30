@@ -285,6 +285,7 @@ jobs:
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
       lsp_gate: ${{ steps.lsp_gate.outcome }}
       lsp_cascade: ${{ steps.lsp_cascade.outcome }}
+      lsp_cascade_second: ${{ steps.lsp_cascade_second.outcome }}
       live_suites: ${{ steps.live_suites.outcome }}
       lens_full: ${{ steps.lens_full.outcome }}
       format_layer: ${{ steps.format_layer.outcome }}
@@ -914,15 +915,13 @@ jobs:
       # as tests/fixtures/lsp-cascade/measurements.json. The step reads the handshake census above
       # (same PI_LENS_HOME), so a server that never handshook is a warning, not
       # a red. Up to two unavailable servers (`skip`, a warning) are allowed:
-      # `--min-pass=5` (of seven rows: typescript7, rust, go, python, java,
-      # csharp, svelte) reds the night when fewer than five are a pass or a
-      # known defect. A fixture may declare a known defect (`known-defect`,
-      # its own state, counted as work done; csharp and svelte do, #6706), so
-      # the floor is above those two rows and still asks three of the five
-      # working servers. A server that answers and shows exactly the declared
-      # skip is that row, and any other outcome, or a cascade that concludes,
-      # is a red row. A jdtls that is not provisioned (empty JDTLS_PATH) is a
-      # `skip`.
+      # `--min-pass=3` (of the five rows of this step: typescript7, rust, go,
+      # python, java) reds the night when fewer than three are a pass or a
+      # known defect. A fixture may declare a known defect (`known-defect`, its
+      # own state, counted as work done). A server that answers and shows
+      # exactly the declared skip is that row, and any other outcome, or a
+      # cascade that concludes, is a red row. A jdtls that is not provisioned
+      # (empty JDTLS_PATH) is a `skip`.
       - name: LSP cascade layer (edit an exporter, importers conclude)
         id: lsp_cascade
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
@@ -932,13 +931,34 @@ jobs:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lsp-cascade --install --verbose --min-pass=5 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"
+          node scripts/smoke-tools.mjs --lsp-cascade --cascade-step=1 --install --verbose --min-pass=3 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: lsp-cascade-times
           path: ${{ runner.temp }}/tool-smoke-lsp-cascade-times.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
+
+      # #6706: the rows of `CASCADE_FIXTURES` with `step: 2`, under their own
+      # time cap so that neither step's worst case eats the other's.
+      # `--min-pass=2` (of csharp, svelte, vue; svelte declares a known defect)
+      # still asks for one working server.
+      - name: Second LSP cascade layer (C#, Svelte, Vue importers conclude)
+        id: lsp_cascade_second
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        timeout-minutes: 16
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --lsp-cascade --cascade-step=2 --install --verbose --min-pass=2 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-second-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade-second.log"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lsp-cascade-times-second
+          path: ${{ runner.temp }}/tool-smoke-lsp-cascade-second-times.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 90
@@ -1121,7 +1141,7 @@ jobs:
       # step runs under `!cancelled()`. Skipped on an exact hit and on cancel.
       # A save problem never reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_cascade_second.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:
@@ -1504,8 +1524,8 @@ jobs:
       # independent notifier scoped to the job's actual pass/fail verdict,
       # placed last and gated on `if: always()` so it runs on every outcome,
       # mirroring install-smoke.yml's `Notify install drift` step. Reads the
-      # ten gating layers' outcomes + captured logs (the only ten steps
-      # above without `continue-on-error`, so the only ten whose outcome
+      # eleven gating layers' outcomes + captured logs (the only eleven steps
+      # above without `continue-on-error`, so the only eleven whose outcome
       # can turn the job red) — see scripts/lib/tool-smoke-drift.mjs's module
       # doc. GITHUB_TOKEN is inherited from this job's own env (`issues:
       # write` already granted at job level, #529/#594). Best-effort:
@@ -1523,6 +1543,8 @@ jobs:
           LSP_GATE_LOG: ${{ runner.temp }}/tool-smoke-lsp-gate.log
           LSP_CASCADE_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_cascade }}
           LSP_CASCADE_LOG: ${{ runner.temp }}/tool-smoke-lsp-cascade.log
+          LSP_CASCADE_SECOND_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_cascade_second }}
+          LSP_CASCADE_SECOND_LOG: ${{ runner.temp }}/tool-smoke-lsp-cascade-second.log
           LIVE_SUITES_OUTCOME: ${{ needs.tool-smoke.outputs.live_suites }}
           LIVE_SUITES_LOG: ${{ runner.temp }}/tool-smoke-live-suites.log
           LENS_FULL_OUTCOME: ${{ needs.tool-smoke.outputs.lens_full }}

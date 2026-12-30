@@ -44,7 +44,9 @@ describe("tool-smoke.yml carries the live cascade lane (#1712)", () => {
 	it("runs the cascade layer, installing servers, as a gating step", () => {
 		// Recurrence: #4495 shipped the live cascade test behind
 		// PI_LENS_INTEGRATION=1, which CI never sets, so nothing ran it.
-		expect(cascade.run).toMatch(/smoke-tools\.mjs --lsp-cascade --install\b/);
+		expect(cascade.run).toMatch(
+			/smoke-tools\.mjs --lsp-cascade --cascade-step=1 --install\b/,
+		);
 		// A continue-on-error would let a server that never concludes pass the job.
 		expect(cascade["continue-on-error"]).not.toBe(true);
 	});
@@ -137,54 +139,89 @@ describe("tool-smoke.yml carries the live cascade lane (#1712)", () => {
 		}
 	});
 
-	it("keeps the exit status of node through the tee", () => {
-		expect(cascade.run).toMatch(/^\s*set -o pipefail\s*$/m);
+	// #6706: the rows are split over two steps, each with its own cap.
+	const lanes = [
+		{ id: "lsp_cascade", step: 1 },
+		{ id: "lsp_cascade_second", step: 2 },
+	].map(({ id, step }) => ({
+		id,
+		step,
+		at: at(id),
+		run: steps[at(id)],
+		rows: CASCADE_FIXTURES.filter((f) => (f.step ?? 1) === step),
+	}));
+	const stepCap = (lane: (typeof lanes)[number]) =>
+		(lane.run["timeout-minutes"] ?? Infinity) * 60_000;
+
+	it("gives every fixture one step that runs it", () => {
+		expect(lanes.flatMap((lane) => lane.rows)).toHaveLength(
+			CASCADE_FIXTURES.length,
+		);
+		for (const lane of lanes) {
+			expect(lane.rows.length).toBeGreaterThan(0);
+			expect(lane.run.run).toContain(
+				`--lsp-cascade --cascade-step=${lane.step} --install`,
+			);
+			expect(lane.run.run).toMatch(/^\s*set -o pipefail\s*$/m);
+			expect(lane.run["continue-on-error"]).not.toBe(true);
+		}
+		// The second runs directly after the first's upload.
+		expect(lanes[1].at).toBe(lanes[0].at + 2);
 	});
 
-	it("floors the pass count so an all-unavailable night cannot read green, below the population", () => {
+	it("floors each step's pass count below its rows and above its declared defects", () => {
 		// Recurrence: #4514, a layer that evaluated nothing read green for days.
 		// And #5021 review F2: a floor equal to the fixture population (4 of 4)
 		// reds one unavailable server with "installs nothing", though the step
 		// comment promises a warning for a server that never handshook.
-		const floor = Number(/--min-pass=(\d+)\b/.exec(cascade.run ?? "")?.[1]);
-		expect(floor).toBeGreaterThanOrEqual(1);
-		expect(floor).toBeLessThan(CASCADE_FIXTURES.length);
+		for (const lane of lanes) {
+			const floor = Number(/--min-pass=(\d+)\b/.exec(lane.run.run ?? "")?.[1]);
+			const declared = lane.rows.filter((f) => f.expectDefect).length;
+			expect(floor).toBeGreaterThan(declared);
+			expect(floor).toBeLessThan(lane.rows.length);
+		}
 	});
 
-	it("uploads the file the lane writes as its time-to-conclusive telemetry", () => {
-		const written = /--times-out="\$RUNNER_TEMP\/([^"]+)"/.exec(
-			cascade.run ?? "",
-		)?.[1];
-		expect(written).toBeTruthy();
-		const upload = steps[at("lsp_cascade") + 1];
-		expect(upload.uses).toContain("actions/upload-artifact@");
-		expect(upload.if).toBe("always()");
-		expect(upload.with?.path).toBe(`\${{ runner.temp }}/${written}`);
+	it("uploads the file each step writes as its time-to-conclusive telemetry", () => {
+		const written = lanes.map((lane) => {
+			const file = /--times-out="\$RUNNER_TEMP\/([^"]+)"/.exec(
+				lane.run.run ?? "",
+			)?.[1];
+			expect(file).toBeTruthy();
+			const upload = steps[lane.at + 1];
+			expect(upload.uses).toContain("actions/upload-artifact@");
+			expect(upload.if).toBe("always()");
+			expect(upload.with?.path).toBe(`\${{ runner.temp }}/${file}`);
+			return file;
+		});
+		expect(new Set(written).size).toBe(lanes.length);
 	});
 
-	it("bounds the lane below the job cap with the worst case of every fixture inside it", () => {
+	it("bounds each step by the worst case of every fixture inside it", () => {
 		// Recurrence: #3123, a hang costing the GitHub default. The worst case is
 		// each fixture's warm-up plus its conclusive deadline, and for a fixture
 		// with a rename phase two more conclusive deadlines (the restored
 		// exporter's baseline, then the importers after the move); a 5-minute
 		// margin covers installs the tool-tree cache did not restore.
-		const stepCap = (cascade["timeout-minutes"] ?? Infinity) * 60_000;
-		const jobCap =
-			(workflow.jobs["tool-smoke"]["timeout-minutes"] ?? 0) * 60_000;
 		// The large project (#6627): its warm-up, then its edits, each with the
 		// edit's own touch and one cascade (about 5 s each at most).
 		const largePhaseMs =
 			LARGE_WARM_DEADLINE_MS + LARGE_SETTLE_MS + LARGE_EDITS.length * 10_000;
-		const worst = CASCADE_FIXTURES.reduce(
-			(sum, f) =>
-				sum +
-				(f.warmDeadlineMs ?? CASCADE_WARM_DEADLINE_MS) +
-				(f.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS) *
-					(1 + (f.rename ? CASCADE_RENAME_EXTRA_DEADLINES : 0)) +
-				(f.large ? largePhaseMs : 0),
-			0,
-		);
-		expect(stepCap).toBeLessThan(jobCap);
-		expect(worst + 5 * 60_000).toBeLessThanOrEqual(stepCap);
+		for (const lane of lanes) {
+			const worst = lane.rows.reduce(
+				(sum, f) =>
+					sum +
+					(f.warmDeadlineMs ?? CASCADE_WARM_DEADLINE_MS) +
+					(f.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS) *
+						(1 + (f.rename ? CASCADE_RENAME_EXTRA_DEADLINES : 0)) +
+					(f.large ? largePhaseMs : 0),
+				0,
+			);
+			expect(worst + 5 * 60_000, lane.id).toBeLessThanOrEqual(stepCap(lane));
+		}
+		// Both steps at their caps still leave the job time for the rest.
+		const jobCap =
+			(workflow.jobs["tool-smoke"]["timeout-minutes"] ?? 0) * 60_000;
+		expect(stepCap(lanes[0]) + stepCap(lanes[1])).toBeLessThan(jobCap);
 	});
 });

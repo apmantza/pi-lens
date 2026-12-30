@@ -5676,6 +5676,7 @@ describe("computeCascadeForFile", () => {
 			between: (service: Record<string, unknown>) => void = () => {},
 			options: Record<string, unknown> = {},
 			lost: string[] = ["lost.py"],
+			stalled: string[] = [],
 		) {
 			const sent = new Map<string, number>();
 			const service: Record<string, unknown> = makeLspServiceDouble({});
@@ -5688,6 +5689,13 @@ describe("computeCascadeForFile", () => {
 					if (!opts.resendUnchanged) return reused([], true);
 					const name = path.basename(file);
 					sent.set(name, (sent.get(name) ?? 0) + 1);
+					if (stalled.includes(name))
+						return {
+							diags: [],
+							inconclusive: true,
+							inconclusiveReason: "notify-write",
+							inconclusiveServerIds: ["double"],
+						};
 					if (!lost.includes(name) || sent.get(name) !== 1)
 						return { diags: [], confirmation: "confirmed" };
 					between(service);
@@ -5817,27 +5825,10 @@ describe("computeCascadeForFile", () => {
 		// that answered nothing was asked a second time.
 		it("does not count a stalled write as an answer", () =>
 			withEnv(async (env) => {
-				const { sent, run } = await reaskRun(env, (service) => {
-					const lostTouch = service.touchFile as (
-						...args: unknown[]
-					) => Promise<unknown>;
-					service.touchFile = async (...args: unknown[]) => {
-						const answer = await lostTouch(...args);
-						const [file, , opts] = args as [
-							string,
-							string,
-							{ resendUnchanged?: boolean },
-						];
-						return path.basename(file) === "kept.py" && opts.resendUnchanged
-							? {
-									diags: [],
-									inconclusive: true,
-									inconclusiveReason: "notify-write",
-									inconclusiveServerIds: ["double"],
-								}
-							: answer;
-					};
-				});
+				// Stalls whichever neighbour is asked first (#6725 review N2).
+				const { sent, run } = await reaskRun(env, undefined, {}, undefined, [
+					"kept.py",
+				]);
 
 				expect(Object.fromEntries(sent)).toEqual({
 					"lost.py": 1,

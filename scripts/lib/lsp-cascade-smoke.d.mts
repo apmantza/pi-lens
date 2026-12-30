@@ -34,6 +34,8 @@ export interface CascadeFixture {
 	provisionedBy?: string;
 	warmDeadlineMs?: number;
 	conclusiveDeadlineMs?: number;
+	/** The nightly's cascade step that runs this row; 1 when unset. */
+	step?: number;
 	serverHint?: string;
 }
 
