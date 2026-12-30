@@ -193,7 +193,6 @@ async function setup(
 					silent,
 					saved,
 				),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),

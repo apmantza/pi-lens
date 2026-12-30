@@ -61,7 +61,6 @@ function makeFakeClient(serverId: string) {
 		}),
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		die(at: number, intentional: boolean) {
 			fake.exitedAt = at;

@@ -671,12 +671,6 @@ export interface LSPClientInfo {
 			/** #6660: this open carries a path the service saw return; announce it directly. */
 			returned?: boolean,
 		): Promise<boolean | void | NotifyDelivery>;
-		change(
-			filePath: string,
-			content: string,
-			/** #2066: as `open` — the caller's fingerprint of these same bytes. */
-			contentHash?: string,
-		): Promise<boolean | void>;
 		/**
 		 * #3405: send `textDocument/didSave` for the bytes this client last sent
 		 * for `filePath`, with no content push. For a touch whose push the
@@ -7347,8 +7341,7 @@ async function sendSaveAfterContent(
 }
 
 /**
- * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
- * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
+ * The didChange send of an open document (`handleNotifyOpenOnce`): the fenced notification, the local mirror
  * of what was sent, then the save the entry carries. Resolves `true` only when
  * the notification left the process; the mirror (#1669 review F7) and the save
  * (#3545) both wait on that, so a send that never left records nothing and
@@ -8023,131 +8016,6 @@ export function handleNotifyOpen(
 		heldSendStands,
 		returned,
 	).then((result) => result.content);
-}
-
-/**
- * #3543: resolves `true` only when the content went on the wire.
- *
- * #3545: `saved` is a save this entry carries for a touch it replaced, or
- * for an older saved read kept out behind it. The save happened, so it goes
- * out for the bytes this run left the server holding, as the open path does.
- */
-async function handleNotifyChangeOnce(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	normalizedPath: string,
-	coalescedCount = 0,
-	saved = false,
-	contentHash?: string,
-): Promise<NotifyDelivery> {
-	if (!isClientAlive(state)) return { content: false, save: "none" };
-	const uri = documentUri(state, filePath, normalizedPath);
-
-	if (!state.openDocuments.has(normalizedPath)) {
-		if (await closedAndGone(state, filePath, normalizedPath))
-			return { content: false, save: "none" };
-		// Safety fallback: keep protocol ordering valid even if caller sends
-		// didChange before first didOpen for this document.
-		const fallbackOpenSent = await sendFenced(
-			state,
-			normalizedPath,
-			uri,
-			"textDocument/didOpen",
-			{
-				textDocument: {
-					uri,
-					languageId: "plaintext",
-					version: 0,
-					text: content,
-				},
-			},
-		);
-		state.documentVersions.set(normalizedPath, 0);
-		state.documentOpenedAt.set(normalizedPath, Date.now());
-		state.diagnosticPublicationCounts.set(normalizedPath, 0);
-		if (fallbackOpenSent)
-			recordSentContent(
-				state,
-				normalizedPath,
-				0,
-				content,
-				coalescedCount,
-				contentHash,
-			);
-		state.openDocuments.add(normalizedPath);
-		// #3549: a re-open, like the main didOpen's. Left set, the publish
-		// handler dropped every later answer for the path.
-		state.closedDocuments?.delete(normalizedPath);
-		state.openDocumentUris?.set(normalizedPath, uri);
-		enforceOpenDocumentCap(state);
-		const save = fallbackOpenSent
-			? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
-			: "none";
-		return { content: fallbackOpenSent, save };
-	}
-
-	const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
-	state.documentVersions.set(normalizedPath, version);
-	noteDocumentSent(state, normalizedPath);
-	// Clear stale diagnostics before sending new content so waitForDiagnostics
-	// doesn't return immediately with the previous edit's results.
-	clearDiagnosticsForPath(state, normalizedPath);
-	return sendDocumentChange(
-		state,
-		normalizedPath,
-		uri,
-		version,
-		content,
-		coalescedCount,
-		saved,
-		contentHash,
-	);
-}
-
-/**
- * #2113: serialize the read/build/send/record transaction per document. The
- * content-change payload must be built against the content recorded by the
- * preceding send for this path; unrelated paths retain parallel sends.
- */
-function handleNotifyChangeDelivery(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
-	contentHash?: string,
-): Promise<NotifyDelivery> {
-	// #3543: the queued run makes the dead-client check and resolves false.
-	const normalizedPath = normalizeMapKey(filePath);
-	const wire = toWireDocument(state, content, contentHash);
-	// #3405: no `saved` argument: no caller declares a save through the change
-	// path, so a change never originates one. #3545: it still sends the save its entry inherited.
-	return enqueueDocumentNotify(
-		state,
-		normalizedPath,
-		(coalescedCount, queuedSaved) =>
-			handleNotifyChangeOnce(
-				state,
-				filePath,
-				wire.text,
-				normalizedPath,
-				coalescedCount,
-				queuedSaved,
-				wire.contentHash,
-			),
-	);
-}
-
-export function handleNotifyChange(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
-	contentHash?: string,
-): Promise<boolean> {
-	return handleNotifyChangeDelivery(state, filePath, content, contentHash).then(
-		(result) => result.content,
-	);
 }
 
 /**
@@ -10002,9 +9870,6 @@ export async function createLSPClient(options: {
 				);
 				if (!saved) return delivery.content;
 				return delivery.content ? delivery : false;
-			},
-			async change(filePath, content, contentHash) {
-				return handleNotifyChange(state, filePath, content, contentHash);
 			},
 			async save(filePath, onlyIfOwed, text) {
 				return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text);

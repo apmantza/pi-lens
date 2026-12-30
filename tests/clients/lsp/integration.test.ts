@@ -1522,7 +1522,7 @@ describe("LSP Client Integration — stale navigation drop (#276)", () => {
 	beforeEach(async () => {
 		filePath = path.join(process.cwd(), "stale-nav.ts");
 		// The fake holds its definition reply for 300ms so we can land a
-		// notify.change (which bumps the client's documentVersions) mid-request.
+		// notify.open (which bumps the client's documentVersions) mid-request.
 		proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
 			env: { ...process.env, FAKE_LSP_DEFINITION_DELAY_MS: "300" },
@@ -1560,7 +1560,11 @@ describe("LSP Client Integration — stale navigation drop (#276)", () => {
 		// it replies.
 		const pending = client!.definition(filePath, 0, 6);
 		await settle();
-		await client!.notify.change(filePath, "const x = 2;\nconst y = 3;");
+		await client!.notify.open(
+			filePath,
+			"const x = 2;\nconst y = 3;",
+			"typescript",
+		);
 		const locations = await pending;
 		// The in-flight result referred to the pre-edit document → dropped.
 		expect(locations).toEqual([]);
@@ -1578,7 +1582,11 @@ describe("LSP Client Integration — stale navigation drop (#276)", () => {
 		await client!.notify.open(filePath, "const x = 1;", "typescript");
 		const pending = client!.definition(filePath, 0, 6);
 		await settle();
-		await client!.notify.change(filePath, "const x = 2;\nconst y = 3;");
+		await client!.notify.open(
+			filePath,
+			"const x = 2;\nconst y = 3;",
+			"typescript",
+		);
 		const locations = await pending;
 		// Kill-switch off → the (now-stale) result is still returned.
 		expect(locations.length).toBeGreaterThanOrEqual(1);

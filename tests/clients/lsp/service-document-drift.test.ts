@@ -117,7 +117,6 @@ function makeClient(
 					hash: hashDiagnosticContent(content),
 				});
 			}),
-			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
 		},
 		waitForDiagnostics: vi.fn(async () => undefined),

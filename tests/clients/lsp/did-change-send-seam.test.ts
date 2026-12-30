@@ -2,14 +2,12 @@
  * The didChange send seam of `clients/lsp/client.ts`: a content notification, the
  * local mirror of what was sent, and the save it carries.
  *
- * Recurrence this file prevents: `handleNotifyOpenOnce` (a re-open of an open
- * document) and `handleNotifyChangeOnce` each kept a byte-identical copy of
- * "send didChange fenced, mirror it only once it left the process (#1669 F7),
- * then follow with the save the entry carries (#3545)". A fix to one copy (the
- * #3545 save inheritance reached the change runner a round after the open one)
- * left the other on the old behaviour. Both callers now go through one seam, and
- * each case below drives BOTH callers through it, so a break in the seam reds
- * the pair, and a divergence between the callers reds one of them.
+ * Recurrence this file prevents: two resync runners each kept a
+ * byte-identical copy of "send didChange fenced, mirror it only once it left
+ * the process (#1669 F7), then follow with the save the entry carries
+ * (#3545)", and the #3545 save inheritance reached one a round after the
+ * other. Each case below drives a plain resync and one that replaces a saved
+ * touch in the queue, so both save origins cross the seam.
  *
  * Screens: the only double is `state.connection`, the JSON-RPC transport (the true
  * process boundary); the notify queue, the fence, the mirror and the save gate
@@ -23,7 +21,6 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-	handleNotifyChange,
 	handleNotifyOpen,
 	sentContentFor,
 	type LSPClientState,
@@ -41,7 +38,7 @@ type Caller = (
 	saved: boolean,
 ) => Promise<unknown>;
 
-/** The two former copies of the seam, each reached through its public entry. */
+/** The two ways a save reaches the seam. */
 const CALLERS: ReadonlyArray<readonly [string, Caller]> = [
 	[
 		"handleNotifyOpen on an open document",
@@ -57,11 +54,10 @@ const CALLERS: ReadonlyArray<readonly [string, Caller]> = [
 			),
 	],
 	[
-		"handleNotifyChange on an open document",
+		"a resync that replaces a saved touch in the queue",
 		async (state, content, saved) => {
-			// handleNotifyChange declares no save of its own (#3405); it sends the
-			// one its entry inherited (#3545), so a save is a saved touch that the
-			// change replaces in the queue.
+			// The replacing touch declares no save of its own; it sends the one
+			// its entry inherited (#3545).
 			const inherited = saved
 				? handleNotifyOpen(
 						state,
@@ -73,7 +69,7 @@ const CALLERS: ReadonlyArray<readonly [string, Caller]> = [
 						true,
 					)
 				: Promise.resolve(true);
-			const change = handleNotifyChange(state, TEST_FILE, content);
+			const change = handleNotifyOpen(state, TEST_FILE, content, "typescript");
 			return Promise.all([inherited, change]);
 		},
 	],

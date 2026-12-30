@@ -1,7 +1,7 @@
 /**
  * LSP Client Internals Tests
  *
- * Tests clientWaitForDiagnostics, handleNotifyOpen, and handleNotifyChange
+ * Tests clientWaitForDiagnostics, and handleNotifyOpen
  * directly with mock LSPClientState to avoid spawning real language servers.
  */
 
@@ -48,7 +48,6 @@ import {
 	closeDocument,
 	diagnosticsVersionForPath,
 	normalizeClientWorkspaceEdit,
-	handleNotifyChange,
 	handleNotifyExternalChange,
 	navRequest,
 	resolveConfigurationSection,
@@ -641,18 +640,24 @@ describe("clientShutdown", () => {
 		);
 
 		try {
-			const first = handleNotifyChange(state, TEST_FILE, "v1");
+			const first = handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
 			await waitFor(
 				() => didChangeCalls,
 				(calls) => calls === 1,
 			);
 			let pendingSettled = 0;
-			const second = handleNotifyChange(state, TEST_FILE, "v2").finally(
-				() => pendingSettled++,
-			);
-			const newest = handleNotifyChange(state, TEST_FILE, "v3").finally(
-				() => pendingSettled++,
-			);
+			const second = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v2",
+				"typescript",
+			).finally(() => pendingSettled++);
+			const newest = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v3",
+				"typescript",
+			).finally(() => pendingSettled++);
 
 			await clientShutdown(state, { fast: true });
 			expect(state.notifyChangeQueues.size).toBe(0);
@@ -833,7 +838,7 @@ describe("handleNotifyOpen", () => {
 		// document has none, so it is one addressable line to BOTH records.
 		expect(sendCall?.[0].metadata.contentLineCount).toBe(1);
 
-		await handleNotifyChange(state, TEST_FILE, "a\rb\rd");
+		await handleNotifyOpen(state, TEST_FILE, "a\rb\rd", "typescript");
 
 		const didChange = [
 			...vi.mocked(state.connection.sendNotification).mock.calls,
@@ -896,7 +901,7 @@ describe("handleNotifyOpen", () => {
 			let doc = sequence % 5 === 0 ? "" : randomText(pool);
 			for (let step = 0; step < 25; step++) {
 				logLatencyMock.mockClear();
-				await handleNotifyChange(state, TEST_FILE, doc);
+				await handleNotifyOpen(state, TEST_FILE, doc, "typescript");
 
 				const lines = doc.split(/\r\n|\r|\n/);
 				const lastLineLength = lines[lines.length - 1].length;
@@ -1345,7 +1350,7 @@ describe("#3543 — a touch resolves true only when its content was sent", () =>
 		const touch =
 			row.via === "open"
 				? handleNotifyOpen(state, TEST_FILE, "v1", "typescript", false, true)
-				: handleNotifyChange(state, TEST_FILE, "v1");
+				: handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
 		// The queue starts its run on a microtask: this death lands first.
 		if (row.deadBeforeRun) state.isConnected = false;
 
@@ -1431,13 +1436,13 @@ describe("handleNotifyExternalChange (#1668)", () => {
 	});
 });
 
-describe("handleNotifyChange", () => {
+describe("handleNotifyOpen on an open document", () => {
 	it("sends didChange when document is open", async () => {
 		const state = createMockState();
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const didChangeCall = calls.find((c) => c[0] === "textDocument/didChange");
@@ -1445,10 +1450,10 @@ describe("handleNotifyChange", () => {
 		expect(state.documentVersions.get(TEST_KEY)).toBe(1);
 	});
 
-	it("falls back to didOpen when document not yet open", async () => {
+	it("sends didOpen when document not yet open", async () => {
 		const state = createMockState();
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const didOpenCall = calls.find((c) => c[0] === "textDocument/didOpen");
@@ -1481,7 +1486,7 @@ describe("handleNotifyChange", () => {
 			},
 		]);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
 		expect(state.evidence.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
@@ -1489,7 +1494,7 @@ describe("handleNotifyChange", () => {
 
 	it("does nothing when client is not alive", async () => {
 		const state = createMockState({ isConnected: false });
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		expect(state.connection.sendNotification).not.toHaveBeenCalled();
 	});
@@ -1506,15 +1511,24 @@ describe("handleNotifyChange", () => {
 
 		try {
 			let settled = 0;
-			const first = handleNotifyChange(state, TEST_FILE, "v1").finally(
-				() => settled++,
-			);
-			const second = handleNotifyChange(state, TEST_FILE, "v2").finally(
-				() => settled++,
-			);
-			const newest = handleNotifyChange(state, TEST_FILE, "v3").finally(
-				() => settled++,
-			);
+			const first = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v1",
+				"typescript",
+			).finally(() => settled++);
+			const second = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v2",
+				"typescript",
+			).finally(() => settled++);
+			const newest = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v3",
+				"typescript",
+			).finally(() => settled++);
 			await Promise.resolve();
 
 			const writes = vi
@@ -1562,12 +1576,12 @@ describe("handleNotifyChange", () => {
 		);
 
 		try {
-			const first = handleNotifyChange(state, TEST_FILE, "v1");
+			const first = handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
 			await waitFor(
 				() => didChangeCalls,
 				(calls) => calls === 1,
 			);
-			const newer = handleNotifyChange(state, TEST_FILE, "v2");
+			const newer = handleNotifyOpen(state, TEST_FILE, "v2", "typescript");
 			firstWrite.resolve();
 
 			await expect(first).rejects.toThrow("first didChange failed");
@@ -1591,10 +1605,10 @@ describe("handleNotifyChange", () => {
 		state.documentVersions.set(TEST_KEY, 0);
 		state.documentVersions.set(normalizeMapKey(otherFile), 0);
 
-		const a1 = handleNotifyChange(state, TEST_FILE, "a1");
-		const a2 = handleNotifyChange(state, TEST_FILE, "a2");
-		const b1 = handleNotifyChange(state, otherFile, "b1");
-		const b2 = handleNotifyChange(state, otherFile, "b2");
+		const a1 = handleNotifyOpen(state, TEST_FILE, "a1", "typescript");
+		const a2 = handleNotifyOpen(state, TEST_FILE, "a2", "typescript");
+		const b1 = handleNotifyOpen(state, otherFile, "b1", "typescript");
+		const b2 = handleNotifyOpen(state, otherFile, "b2", "typescript");
 		await Promise.all([a1, a2, b1, b2]);
 
 		const writes = vi
@@ -2061,7 +2075,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		// fingerprinting the exact payload text at send time (never a disk read).
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 1);
-		await handleNotifyChange(state, TEST_FILE, content);
+		await handleNotifyOpen(state, TEST_FILE, content, "typescript");
 		expect(state.documentContentHashes.get(TEST_KEY)).toEqual({
 			version: 2,
 			hash: hashDiagnosticContent(content),
@@ -2737,7 +2751,7 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		expect(state.evidence.pullResultIds.get(TEST_KEY)).toBe("r1");
 
 		// A resync (didChange) clears diagnostic state for the path.
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;\n");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;\n", "typescript");
 
 		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
 		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);

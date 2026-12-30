@@ -140,7 +140,6 @@ describe("LSPService race hardening", () => {
 						}),
 						notify: {
 							open: vi.fn(async () => undefined),
-							change: vi.fn(async () => undefined),
 						},
 						shutdown: vi.fn(async () => {
 							if (serverId === "victim") await victimShutdown.promise;

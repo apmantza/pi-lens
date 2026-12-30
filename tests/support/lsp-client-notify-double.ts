@@ -25,7 +25,6 @@ export function makeClientNotifyDouble(
 ): ClientNotifyDouble {
 	return {
 		open: vi.fn<ClientNotify["open"]>(async () => undefined),
-		change: vi.fn<ClientNotify["change"]>(async () => undefined),
 		save: vi.fn<NonNullable<ClientNotify["save"]>>(async () => true),
 		watchedFileChange: vi.fn<ClientNotify["watchedFileChange"]>(),
 		flushWatched: vi.fn<NonNullable<ClientNotify["flushWatched"]>>(),

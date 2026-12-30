@@ -410,7 +410,11 @@ describe("a pushed finding stays unwithdrawn until the server withdraws it (#577
 				);
 				expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(true);
 				// The fixture publishes only on didOpen, so the change is never answered.
-				await ctx.client.notify.change(ctx.file, "function greet() { }\n");
+				await ctx.client.notify.open(
+					ctx.file,
+					"function greet() { }\n",
+					"typescript",
+				);
 				await ctx.barrier();
 				expect(ctx.client.getDiagnostics(ctx.file)).toEqual([]);
 				expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(true);
@@ -453,7 +457,11 @@ describe("a pushed finding stays unwithdrawn until the server withdraws it (#577
 					expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(true),
 				);
 				// didChange answers with the sequence alone: one empty push.
-				await ctx.client.notify.change(ctx.file, "function greet() { }\n");
+				await ctx.client.notify.open(
+					ctx.file,
+					"function greet() { }\n",
+					"typescript",
+				);
 				await until(() =>
 					expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(false),
 				);

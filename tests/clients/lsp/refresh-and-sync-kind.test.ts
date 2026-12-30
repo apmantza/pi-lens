@@ -19,7 +19,6 @@ import {
 	closeDocument,
 	createLSPClient,
 	getLspDocumentTextRetentionSnapshot,
-	handleNotifyChange,
 	handleNotifyOpen,
 	setupIncomingHandlers,
 	type LSPClientState,
@@ -154,9 +153,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			{ calls: 1 },
 		);
 		try {
-			const first = handleNotifyChange(state, TEST_FILE, "first");
+			const first = handleNotifyOpen(state, TEST_FILE, "first", "typescript");
 			await suspension.admitted;
-			const second = handleNotifyChange(state, TEST_FILE, "second");
+			const second = handleNotifyOpen(state, TEST_FILE, "second", "typescript");
 			suspension.release();
 			await Promise.all([first, second]);
 
@@ -202,7 +201,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			text: "newer content",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "stale content");
+		await handleNotifyOpen(state, TEST_FILE, "stale content", "typescript");
 
 		expect(state.documentContentHashes.get(TEST_KEY)).toMatchObject({
 			version: 2,
@@ -215,7 +214,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toEqual([{ text: "const y = 2;" }]);
@@ -226,7 +225,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toEqual([{ text: "const y = 2;" }]);
@@ -243,7 +242,12 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			text: "const x = 1;\nconst y = 1;",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "const x = 1;\nconst y = 2;");
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\nconst y = 2;",
+			"typescript",
+		);
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toHaveLength(1);
@@ -261,7 +265,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.documentVersions.set(TEST_KEY, 0);
 		// No prior documentContentHashes entry for this path.
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toEqual([{ text: "const y = 2;" }]);
@@ -315,7 +319,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			text: "line0\rline1",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "line0\rline2");
+		await handleNotifyOpen(state, TEST_FILE, "line0\rline2", "typescript");
 
 		const params = lastDidChangeParams(state);
 		const [change] = params.contentChanges;
@@ -334,7 +338,12 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		for (const filePath of paths) {
 			const key = normalizeMapKey(filePath);
 			incremental.openDocuments.add(key);
-			await handleNotifyChange(incremental, filePath, `text-${filePath}`);
+			await handleNotifyOpen(
+				incremental,
+				filePath,
+				`text-${filePath}`,
+				"typescript",
+			);
 		}
 		const textEntries = () =>
 			[...incremental.documentContentHashes.values()].filter(
@@ -363,7 +372,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		for (const filePath of paths.slice(0, 3)) {
 			const key = normalizeMapKey(filePath);
 			full.openDocuments.add(key);
-			await handleNotifyChange(full, filePath, `text-${filePath}`);
+			await handleNotifyOpen(full, filePath, `text-${filePath}`, "typescript");
 		}
 		expect(
 			[...full.documentContentHashes.values()].filter(
@@ -388,9 +397,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const key = normalizeMapKey(TEST_FILE);
 		state.openDocuments.add(key);
 		now.mockReturnValue(1000);
-		await handleNotifyChange(state, TEST_FILE, "first\n");
+		await handleNotifyOpen(state, TEST_FILE, "first\n", "typescript");
 		now.mockReturnValue(2000);
-		await handleNotifyChange(state, TEST_FILE, "second\n");
+		await handleNotifyOpen(state, TEST_FILE, "second\n", "typescript");
 		const firstHash = hashDiagnosticContent("first\n");
 		expect(state.documentContentHashes.get(key)).toMatchObject({
 			openedAtMs: 1000,
@@ -398,7 +407,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			changedAtMs: 2000,
 		});
 		now.mockReturnValue(3000);
-		await handleNotifyChange(state, TEST_FILE, "second\n");
+		await handleNotifyOpen(state, TEST_FILE, "second\n", "typescript");
 		expect(state.documentContentHashes.get(key)).toMatchObject({
 			openedAtMs: 1000,
 			openedHash: firstHash,
@@ -414,7 +423,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		) {
 			const filePath = `/project/evict-3827-${index}.ts`;
 			state.openDocuments.add(normalizeMapKey(filePath));
-			await handleNotifyChange(state, filePath, `text-${index}`);
+			await handleNotifyOpen(state, filePath, `text-${index}`, "typescript");
 		}
 		const evicted = state.documentContentHashes.get(key);
 		expect(evicted?.text).toBeUndefined();
@@ -444,8 +453,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(normalizeMapKey(pathA));
 		state.openDocuments.add(normalizeMapKey(pathB));
 
-		await handleNotifyChange(state, pathA, bigA);
-		await handleNotifyChange(state, pathB, bigB);
+		await handleNotifyOpen(state, pathA, bigA, "typescript");
+		await handleNotifyOpen(state, pathB, bigB, "typescript");
 
 		const textEntries = [...state.documentContentHashes.entries()].filter(
 			([, binding]) => binding.text !== undefined,
@@ -468,7 +477,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		);
 		for (const filePath of paths) {
 			state.openDocuments.add(normalizeMapKey(filePath));
-			await handleNotifyChange(state, filePath, `text-${filePath}`);
+			await handleNotifyOpen(state, filePath, `text-${filePath}`, "typescript");
 		}
 		// Filled exactly to the cap — no eviction has happened yet.
 		const hasText = (filePath: string) =>
@@ -478,12 +487,17 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		expect(hasText(paths[1])).toBe(true);
 
 		// Re-touch the OLDEST path — under LRU this moves it to the newest end.
-		await handleNotifyChange(state, paths[0], `text-${paths[0]}-v2`);
+		await handleNotifyOpen(
+			state,
+			paths[0],
+			`text-${paths[0]}-v2`,
+			"typescript",
+		);
 		// One brand-new path pushes entries one past the cap, forcing exactly
 		// one eviction.
 		const extraPath = "/project/lru-extra.ts";
 		state.openDocuments.add(normalizeMapKey(extraPath));
-		await handleNotifyChange(state, extraPath, `text-${extraPath}`);
+		await handleNotifyOpen(state, extraPath, `text-${extraPath}`, "typescript");
 
 		// FIFO (the delete-before-set removed) would evict paths[0] — it was
 		// the first ever inserted and never gets a recency reinsert.  LRU
@@ -497,8 +511,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		await handleNotifyChange(state, TEST_FILE, "before\ncontent");
-		await handleNotifyChange(state, TEST_FILE, "after\ncontent");
+		await handleNotifyOpen(state, TEST_FILE, "before\ncontent", "typescript");
+		await handleNotifyOpen(state, TEST_FILE, "after\ncontent", "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const change = calls.filter(
 			(call) => call[0] === "textDocument/didChange",
@@ -629,14 +643,14 @@ describe("#3601: when a send last changed a document's bytes", () => {
 		const clock = vi.spyOn(Date, "now");
 		try {
 			clock.mockReturnValue(1_000);
-			await handleNotifyChange(state, TEST_FILE, "const a = 1;\n");
+			await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "typescript");
 			clock.mockReturnValue(2_000);
-			await handleNotifyChange(state, TEST_FILE, "const a = 1;\n");
+			await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "typescript");
 			expect(state.documentContentHashes.get(TEST_KEY)?.changedAtMs).toBe(
 				1_000,
 			);
 			clock.mockReturnValue(3_000);
-			await handleNotifyChange(state, TEST_FILE, "const a = 2;\n");
+			await handleNotifyOpen(state, TEST_FILE, "const a = 2;\n", "typescript");
 			expect(state.documentContentHashes.get(TEST_KEY)?.changedAtMs).toBe(
 				3_000,
 			);
@@ -655,7 +669,7 @@ describe("#3601: when a send last changed a document's bytes", () => {
 		try {
 			for (const filePath of paths) {
 				state.openDocuments.add(normalizeMapKey(filePath));
-				await handleNotifyChange(state, filePath, "x\n");
+				await handleNotifyOpen(state, filePath, "x\n", "typescript");
 			}
 		} finally {
 			clock.mockRestore();
@@ -750,7 +764,7 @@ describe("#2066 one JS document pass per send", () => {
 			hash: "irrelevant",
 			text: testCase.previous,
 		});
-		await handleNotifyChange(state, TEST_FILE, NEXT_CONTENT);
+		await handleNotifyOpen(state, TEST_FILE, NEXT_CONTENT, "typescript");
 		return lastDidChangeParams(state).contentChanges[0].range;
 	}
 
@@ -764,8 +778,8 @@ describe("#2066 one JS document pass per send", () => {
 		});
 		// First call takes the not-yet-open fallback didOpen, which records the
 		// content exactly as production's own first send does.
-		await handleNotifyChange(state, TEST_FILE, testCase.previous);
-		await handleNotifyChange(state, TEST_FILE, NEXT_CONTENT);
+		await handleNotifyOpen(state, TEST_FILE, testCase.previous, "typescript");
+		await handleNotifyOpen(state, TEST_FILE, NEXT_CONTENT, "typescript");
 		return lastDidChangeParams(state).contentChanges[0].range;
 	}
 
@@ -791,7 +805,7 @@ describe("#2066 one JS document pass per send", () => {
 		);
 		for (const filePath of paths) {
 			state.openDocuments.add(normalizeMapKey(filePath));
-			await handleNotifyChange(state, filePath, "a\r\nb\n");
+			await handleNotifyOpen(state, filePath, "a\r\nb\n", "typescript");
 		}
 
 		const newest = state.documentContentHashes.get(
@@ -818,9 +832,9 @@ describe("#2066 one JS document pass per send", () => {
 		next: string,
 	): Promise<{ passes: number; probe: DocumentScanProbe }> {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(state, TEST_FILE, previous);
+		await handleNotifyOpen(state, TEST_FILE, previous, "typescript");
 		const probe = await measureDocumentScans(1024, async () => {
-			await handleNotifyChange(state, TEST_FILE, next);
+			await handleNotifyOpen(state, TEST_FILE, next, "typescript");
 		});
 		return {
 			passes: (probe.charCodeAtVisits + probe.splitReceiverChars) / next.length,
@@ -921,8 +935,8 @@ describe("#2066 one JS document pass per send", () => {
 		const first = "alpha\nbeta\ngamma\n";
 		const second = `${first}delta\n`;
 		exceedsLspSyncLimits(first);
-		await handleNotifyChange(state, TEST_FILE, first);
-		await handleNotifyChange(state, TEST_FILE, second);
+		await handleNotifyOpen(state, TEST_FILE, first, "typescript");
+		await handleNotifyOpen(state, TEST_FILE, second, "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const change = calls.filter(
 			(call) => call[0] === "textDocument/didChange",
@@ -951,8 +965,8 @@ describe("#2066 one JS document pass per send", () => {
 		// still the terminator loop's answer, or the range ends inside the document.
 		const mixed = "alpha\r\nbeta\rgamma\n";
 		exceedsLspSyncLimits(mixed);
-		await handleNotifyChange(state, TEST_FILE, mixed);
-		await handleNotifyChange(state, TEST_FILE, `${mixed}delta\n`);
+		await handleNotifyOpen(state, TEST_FILE, mixed, "typescript");
+		await handleNotifyOpen(state, TEST_FILE, `${mixed}delta\n`, "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const change = calls.filter(
 			(call) => call[0] === "textDocument/didChange",
@@ -974,10 +988,10 @@ describe("#2066 one JS document pass per send", () => {
 
 	it("reuses the sync bound's LF walk for a send of the same bytes", async () => {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(state, TEST_FILE, DOCUMENT);
+		await handleNotifyOpen(state, TEST_FILE, DOCUMENT, "typescript");
 		const probe = await measureDocumentScans(1024, async () => {
 			exceedsLspSyncLimits(DOCUMENT);
-			await handleNotifyChange(state, TEST_FILE, DOCUMENT);
+			await handleNotifyOpen(state, TEST_FILE, DOCUMENT, "typescript");
 		});
 		// Bound check: every `\n` once, then the miss that ends it. Send: none.
 		expect(probe.lfIndexOfCalls).toBe(NEWLINES + 1);
@@ -990,10 +1004,10 @@ describe("#2066 one JS document pass per send", () => {
 		// check's document would be the OTHER document's answer.
 		const edited = DOCUMENT.replace("value = 1", "value = 2");
 		expect(edited).toHaveLength(DOCUMENT.length);
-		await handleNotifyChange(state, TEST_FILE, DOCUMENT);
+		await handleNotifyOpen(state, TEST_FILE, DOCUMENT, "typescript");
 		const probe = await measureDocumentScans(1024, async () => {
 			exceedsLspSyncLimits(DOCUMENT);
-			await handleNotifyChange(state, TEST_FILE, edited);
+			await handleNotifyOpen(state, TEST_FILE, edited, "typescript");
 		});
 		// Two walks: the bound check's, then this send's own.
 		expect(probe.lfIndexOfCalls).toBe(2 * (NEWLINES + 1));
@@ -1029,10 +1043,15 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 	// walk did not happen.
 	it("stores the caller's fingerprint instead of hashing the document again", async () => {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(
+		await handleNotifyOpen(
 			state,
 			TEST_FILE,
 			"const x = 1;",
+			"typescript",
+			false,
+			false,
+			false,
+			undefined,
 			"fingerprint-from-the-touch",
 		);
 		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
@@ -1042,7 +1061,7 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 
 	it("hashes for itself when the caller has no fingerprint", async () => {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(state, TEST_FILE, "const x = 1;");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 1;", "typescript");
 		// Fail-closed direction: a caller that cannot state the fingerprint of
 		// these bytes (a cascade read, a client double) gets the
 		// real #1095 digest, never a value borrowed from another send.
@@ -1065,10 +1084,15 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 	it("keeps the caller's fingerprint on the didChange of an already-open document", async () => {
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
-		await handleNotifyChange(
+		await handleNotifyOpen(
 			state,
 			TEST_FILE,
 			"const x = 1;",
+			"typescript",
+			false,
+			false,
+			false,
+			undefined,
 			"fingerprint-from-the-did-change",
 		);
 		// The dominant send (#2066: 579 of 1 083 in the reporter's sample).
@@ -1160,7 +1184,7 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 			Promise.reject(new Error("stream destroyed")),
 		);
 
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;", "typescript");
 
 		// Pre-fix, `recordSentContent` ran unconditionally after the send
 		// attempt: this would read `{ version: 1, text: "const x = 2;" }` even
@@ -1181,7 +1205,7 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 			text: "const x = 1;",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;", "typescript");
 
 		const recorded = state.documentContentHashes.get(TEST_KEY);
 		expect(recorded?.version).toBe(1);
@@ -1824,7 +1848,7 @@ describe("createWorkspaceDiagnosticsCacheContext.lookup() honors a mid-sweep cle
 	});
 });
 
-// #1669 review F5: every other test in this file drives `handleNotifyChange`
+// #1669 review F5: every other test in this file drives `handleNotifyOpen`
 // against a HAND-BUILT `LSPClientState` with `syncKind` set directly by the
 // test — none of them exercise the real seam that sets it in production,
 // `state.syncKind = negotiateSyncKind(initResult.capabilities)` inside
@@ -1864,7 +1888,11 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 
 			const filePath = path.join(os.tmpdir(), "pi-lens-sync-kind-real-init.ts");
 			await client.notify.open(filePath, "const x = 1;\n", "typescript");
-			await client.notify.change(filePath, "const x = 1;\nconst y = 2;\n");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\nconst y = 2;\n",
+				"typescript",
+			);
 
 			await vi.waitFor(() => {
 				expect(received.length).toBeGreaterThan(0);
@@ -1929,7 +1957,11 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 				"pi-lens-sync-kind-real-init-full.ts",
 			);
 			await client.notify.open(filePath, "const x = 1;\n", "typescript");
-			await client.notify.change(filePath, "const x = 1;\nconst y = 2;\n");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\nconst y = 2;\n",
+				"typescript",
+			);
 
 			await vi.waitFor(() => {
 				expect(received.length).toBeGreaterThan(0);
@@ -1987,7 +2019,11 @@ describe("#2065 fix round 1 F1: a crashed client deregisters from activeLspClien
 		try {
 			const filePath = path.join(os.tmpdir(), "pi-lens-crash-leak.ts");
 			await client.notify.open(filePath, "const x = 1;\n", "typescript");
-			await client.notify.change(filePath, "const x = 1;\nconst y = 2;\n");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\nconst y = 2;\n",
+				"typescript",
+			);
 
 			const withClient = getLspDocumentTextRetentionSnapshot();
 			expect(withClient.clients).toBe(before.clients + 1);

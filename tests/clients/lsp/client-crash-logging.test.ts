@@ -303,7 +303,7 @@ if (${JSON.stringify(mode)} === "ignorable") {
 			false,
 			true,
 		);
-		await client.notify.change(filePath, "const changed = true;");
+		await client.notify.open(filePath, "const changed = true;", "typescript");
 		await client.waitForDiagnostics(filePath, 1_000, { pullOnly: true });
 		expect(client.isDocumentOpen(filePath)).toBe(true);
 		expect(client.getDiagnostics(filePath)).toHaveLength(1);

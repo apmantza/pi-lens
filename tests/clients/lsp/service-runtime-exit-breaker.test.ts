@@ -67,7 +67,6 @@ function makeFakeClient(serverId: string) {
 		notify: {
 			announceCreated: () => undefined,
 			open: vi.fn().mockResolvedValue(undefined),
-			change: vi.fn().mockResolvedValue(undefined),
 		},
 		/** Unexpected crash: dies at `at` (defaults to now), never called shutdown(). */
 		die(at: number = Date.now()) {

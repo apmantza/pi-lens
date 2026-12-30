@@ -81,7 +81,6 @@ function makeClient(serverId: string) {
 		checkAlive: () => undefined,
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 			announceCreated: vi.fn(),
 		},
 		getDiagnostics: vi.fn(() => []),

@@ -264,8 +264,7 @@ How the code realises it (`clients/lsp/client.ts` `sendFenced`,
   carries `droppedPublishes` (written on a timeout, and on any end that
   dropped something).
 - The fence is armed at the first send after the clear on the open
-  document's `didChange`, the first `didOpen`, and the change path's fallback
-  `didOpen` and `didChange`. Only the first is modelled. The `reopenOnResync`
+  document's `didChange` and the first `didOpen`. Only the first is modelled. The `reopenOnResync`
   close + reopen is not fenced: only opengrep uses it, and opengrep is not
   marked.
 

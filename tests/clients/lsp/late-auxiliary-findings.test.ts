@@ -72,7 +72,6 @@ import {
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	closeDocument,
-	handleNotifyChange,
 	handleNotifyOpen,
 	publicationCountsForPath,
 	setupIncomingHandlers,
@@ -1432,7 +1431,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			// The didChange fallback open starts a lifetime too.
 			scanner.receive(other, []);
 			vi.advanceTimersByTime(300);
-			await handleNotifyChange(scanner.state, other, "x");
+			await handleNotifyOpen(scanner.state, other, "x", "typescript");
 			expect(counts(other)).toEqual({ sent: 1, published: 0 });
 		} finally {
 			vi.useRealTimers();

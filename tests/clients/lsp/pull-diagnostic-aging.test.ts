@@ -206,11 +206,12 @@ describe("#6627 a pull that ran out of time", () => {
 	it.each<[string, (server: Armed) => Promise<unknown>]>([
 		[
 			"the file's own text",
-			({ client, file }) => client.notify.change(file, "v2\n"),
+			({ client, file }) => client.notify.open(file, "v2\n", "typescript"),
 		],
 		[
 			"another file's text",
-			({ client, exporter }) => client.notify.change(exporter, "v2\n"),
+			({ client, exporter }) =>
+				client.notify.open(exporter, "v2\n", "typescript"),
 		],
 		["a closed file", ({ client, exporter }) => client.closeDocument(exporter)],
 		[
@@ -257,7 +258,7 @@ describe("#6627 a pull that ran out of time", () => {
 		const server = await armPullServer([]);
 		await server.ask();
 		for (let i = 0; i < 3; i += 1) {
-			await server.client.notify.change(server.file, "v1\n");
+			await server.client.notify.open(server.file, "v1\n", "typescript");
 			const { result, ms } = await server.ask();
 			expect(result).toBe("deadline-expired");
 			expect(ms).toBeLessThan(BUDGET_MS / 2);
@@ -270,7 +271,7 @@ describe("#6627 a pull that ran out of time", () => {
 	it("leaves at most two open, however often the content changes", async () => {
 		const server = await armPullServer([]);
 		for (let i = 0; i < 5; i += 1) {
-			await server.client.notify.change(server.file, `edit ${i}\n`);
+			await server.client.notify.open(server.file, `edit ${i}\n`, "typescript");
 			const { ms } = await server.ask();
 			if (i >= 2) expect(ms).toBeLessThan(BUDGET_MS / 2);
 		}
@@ -287,7 +288,7 @@ describe("#6627 a pull that ran out of time", () => {
 			Promise.resolve(CLEAN),
 		]);
 		await server.ask();
-		await server.client.notify.change(server.file, "v2\n");
+		await server.client.notify.open(server.file, "v2\n", "typescript");
 		expect((await server.ask()).result).toBe("answered");
 		late(FINDING);
 		await server.drained();
@@ -323,7 +324,7 @@ describe("#6627 a pull that ran out of time", () => {
 	it("does not wait after a readiness wait when nothing may go out", async () => {
 		const server = await armPullServer([]);
 		for (const text of ["v2\n", "v3\n"]) {
-			await server.client.notify.change(server.file, text);
+			await server.client.notify.open(server.file, text, "typescript");
 			await server.ask();
 		}
 		const announce = async (quiescent: boolean) => {
