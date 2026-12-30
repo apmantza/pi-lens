@@ -58,9 +58,8 @@ installKillGuard();
 // #6749: open the drain registry (`clients/background-write-drains.ts`) before
 // any module with a deferred writer loads. Real hosts never open
 // it, so no product code registers there.
-Object.assign(globalThis, {
-	[Symbol.for("pi-lens.background-write-drains.v3")]: new Map(),
-});
+const drainHost = globalThis as Record<symbol, unknown>;
+drainHost[Symbol.for("pi-lens.background-write-drains.v3")] = new Map();
 
 // The review-graph persist is debounced in production (#260 circuit-breaker) so
 // a burst of edits collapses to one write. In tests that would race disk-snapshot
