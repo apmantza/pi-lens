@@ -197,6 +197,7 @@ import {
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
+	pullSentSince,
 	pullSourceDiagnostics,
 	pullSourceKey,
 	readingAnswers,
@@ -772,6 +773,8 @@ export interface LSPClientInfo {
 	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
 	 *  that predates it keeps the stamp rule. */
 	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
+	/** #6162: the serial of the path's latest stored answer, about any bytes. */
+	getAnswerSerial?(filePath: string): number | undefined;
 	/** #6417: see {@link noteSilenceReadClean}. Optional as above. */
 	noteSilenceReadClean?(filePath: string): void;
 	/** #5775: whether this server pushed findings for the path that it has not
@@ -10181,6 +10184,11 @@ export async function createLSPClient(options: {
 			return publicationCountsForPath(state, normalizeMapKey(filePath));
 		},
 
+		getAnswerSerial(filePath) {
+			return state.evidence.sendLedgers.get(normalizeMapKey(filePath))
+				?.answerSerial;
+		},
+
 		getAnswerBacklogForPath(filePath) {
 			return answerBacklogForPath(state, normalizeMapKey(filePath));
 		},
@@ -10360,16 +10368,15 @@ export async function createLSPClient(options: {
 
 		async requestDocumentPull(filePath, budgetMs, abortSignal) {
 			if (state.serverStatus?.quiescent === false) return false;
-			const outcome = await pullDiagnosticsWhenReady(
+			const before = state.evidence.lastPullRequestSequence ?? 0;
+			await pullDiagnosticsWhenReady(
 				state,
 				filePath,
 				budgetMs,
 				Date.now() + budgetMs,
 				abortSignal,
 			);
-			// Counted as asked, so a server that never settles is asked twice too.
-			if (outcome === PULL_UNSETTLED) return true;
-			return !(outcome.status === "unavailable" && outcome.unsent);
+			return pullSentSince(state, normalizeMapKey(filePath), before);
 		},
 
 		async waitForDiagnostics(

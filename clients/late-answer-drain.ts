@@ -98,6 +98,8 @@ export interface LateAnswerEntry {
 	/** #6162: the server can be requested for its answer, about the bytes it
 	 *  holds with this hash. */
 	requestableHash?: string | undefined;
+	/** #6162: which answer about the file was the server's latest. */
+	answerSerial?: number | undefined;
 	/** #6417: it was asked and gave none, so its answer concludes nothing. */
 	unconfirmed?: boolean;
 	sentAtMs?: number | undefined;
@@ -822,8 +824,10 @@ async function requestOwedAnswers(
 			const entry = answers.get(serverId);
 			const hash = entry?.requestableHash;
 			const key = lateRequestKey(filePath, serverId);
-			const unanswered = (publishedAt = entry?.publishedAt) =>
-				hash === undefined ? 0 : lateRequestsSent(key, hash, publishedAt);
+			const unanswered = (read = entry) =>
+				hash === undefined
+					? 0
+					: lateRequestsSent(key, hash, read?.answerSerial);
 			if (
 				hash === undefined ||
 				args.requested?.has(key) ||
@@ -834,7 +838,7 @@ async function requestOwedAnswers(
 			const bytes = readBytes(filePath);
 			if (!bytes || hashContentBytes(bytes) !== hash) return;
 			// Counted before the send, so a concurrent reader sees it.
-			setLateRequestsSent(key, hash, unanswered() + 1);
+			setLateRequestsSent(key, hash, unanswered() + 1, entry?.answerSerial);
 			const sent = await service.confirmCachedAnswer(
 				filePath,
 				serverId,
@@ -842,7 +846,7 @@ async function requestOwedAnswers(
 				args.signal,
 			);
 			if (sent !== "requested") {
-				setLateRequestsSent(key, hash, unanswered() - 1);
+				setLateRequestsSent(key, hash, unanswered() - 1, entry?.answerSerial);
 				return;
 			}
 			args.requested?.add(key);
@@ -853,7 +857,7 @@ async function requestOwedAnswers(
 				)
 			).get(serverId);
 			if (reread) answers.set(serverId, reread);
-			if (unanswered(reread?.publishedAt) >= MAX_UNANSWERED_LATE_REQUESTS)
+			if (unanswered(reread) >= MAX_UNANSWERED_LATE_REQUESTS)
 				recordDegradationOnce({
 					kind: "late-answer-unconfirmed",
 					subject: `${serverId}:${normalizeMapKey(filePath)}`,

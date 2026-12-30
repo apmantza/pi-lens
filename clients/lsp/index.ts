@@ -3030,6 +3030,8 @@ export class LSPService {
 				/** #6162: {@link confirmCachedAnswer} can request the answer,
 				 *  about the held bytes with this hash. */
 				requestableHash?: string | undefined;
+				/** #6162: {@link LSPClientInfo.getAnswerSerial}. */
+				answerSerial?: number | undefined;
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
@@ -3056,6 +3058,7 @@ export class LSPService {
 				aboutHash?: string | undefined;
 				confirmable?: boolean;
 				requestableHash?: string | undefined;
+				answerSerial?: number | undefined;
 				sentAtMs?: number | undefined;
 				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
@@ -3160,6 +3163,7 @@ export class LSPService {
 				// #6162: by negotiated capability, never by server id.
 				...(client.getWorkspaceDiagnosticsSupport?.().mode === "pull" && {
 					requestableHash: sent?.hash,
+					answerSerial: client.getAnswerSerial?.(filePath),
 				}),
 				aboutHash:
 					backlog?.currentAnswer !== true || confirmable

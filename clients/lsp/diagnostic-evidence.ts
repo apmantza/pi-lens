@@ -506,6 +506,20 @@ export function claimPullRequestSequence(
 	return next;
 }
 
+/** #6162: did a pull for this path go out after the claim `since`? Read from the
+ *  claims, because the outcome of a round that asked twice names only the last. */
+export function pullSentSince(
+	state: LSPClientState,
+	normalizedPath: string,
+	since: number,
+): boolean {
+	const prefix = `${normalizedPath}${PULL_SOURCE_KEY_SEPARATOR}`;
+	return [...(dataOf(state).pullRequestSequences ?? [])].some(
+		([key, sequence]) =>
+			sequence > since && (key === normalizedPath || key.startsWith(prefix)),
+	);
+}
+
 export function isNewestPullRequest(
 	state: LSPClientState,
 	sourceKey: string,
@@ -570,7 +584,13 @@ export function bumpDiagnosticsVersion(
 		normalizedPath,
 		dataOf(state).diagnosticsVersion,
 	);
+	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
+	if (ledger) ledger.answerSerial = ++lastAnswerSerial;
 }
+
+/** #6162: one serial per stored answer in this process, so a restarted server's
+ *  first answer is newer than its predecessor's last. */
+let lastAnswerSerial = 0;
 
 /** #6230 L2: the per-path send ledger. The send ordinal is the sole identity
  *  of a version-less publication; arrivals pair to owed sends in order. */
@@ -605,6 +625,8 @@ export interface PathSendLedger {
 	owedSince?: number;
 	/** When the latest publication arrived. */
 	lastPublishedAt?: number;
+	/** #6162: which stored answer was this path's latest. A send keeps it. */
+	answerSerial?: number;
 	/** #6524: a publication arrived since the latest send. */
 	publishedSinceSend?: boolean;
 	/** #6524: a clear no send of this file explains arrived since the latest

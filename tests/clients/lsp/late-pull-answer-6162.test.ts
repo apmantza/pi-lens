@@ -434,6 +434,43 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(requests()).toBe(4);
 	}, 30_000);
 
+	// Recurrence (#6717 bot review): the next send cleared the answer's time, so
+	// the old count held again once the file was changed back.
+	it("an answer after the limit counts once the file is changed back", async () => {
+		register({
+			...silentFrom(1),
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:0",
+			FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: "4000",
+		});
+		await write(BROKEN);
+		await turns(2);
+		expect(unconfirmed()).toBe(1);
+		await sleep(3000);
+		await write(BROKEN + "let b = 2;\n");
+		await write(BROKEN);
+		// The write's own request is still closing.
+		await sleep(100);
+		const before = requests();
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(before + 1);
+	}, 30_000);
+
+	// Recurrence (#6717 bot review): a client that owes a refresh reported a
+	// request it never sent, which spent one of the two.
+	it("a request cancelled while a refresh is owed reports none", async () => {
+		register({ FAKE_LSP_REFRESH_GATE_MS: "never" }, "swift");
+		await write(CLEAN);
+		const before = requests();
+		const sent = await service.confirmCachedAnswer(
+			main,
+			"swift",
+			Date.now() + 750,
+			AbortSignal.abort(),
+		);
+		expect(sent).toBeUndefined();
+		expect(requests()).toBe(before);
+	}, 30_000);
+
 	it("a new session asks again about the same bytes", async () => {
 		register(silentFrom(1));
 		await write(BROKEN);
