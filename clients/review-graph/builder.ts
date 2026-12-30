@@ -5317,19 +5317,31 @@ async function updateGraphFiles(
 
 /**
  * #6706: a constructor carries its class's name (C#, Java, C++, Dart), so the
- * two are one answer to that name, not two candidates: keep the class. Classes
- * of one name, in one file or in several, stay separate candidates.
+ * two are one answer to that name, not two candidates: keep the class. A
+ * constructor lies within its class's lines; a free function of that name
+ * outside them (legal C++) stays a candidate, and so do two classes of one name.
  */
 function withoutConstructors(graph: ReviewGraph, ids: string[]): string[] {
-	const classFiles = new Set<string | undefined>();
+	const linesOf = (node: ReviewGraphNode): [number, number] => {
+		const start = Number(node.metadata?.line);
+		return [start, Number(node.metadata?.endLine ?? start)];
+	};
+	const classLines = new Map<string | undefined, Array<[number, number]>>();
 	for (const id of ids) {
 		const node = graph.nodes.get(id);
-		if (node?.symbolKind === "class") classFiles.add(node.filePath);
+		if (node?.symbolKind !== "class") continue;
+		const inFile = classLines.get(node.filePath) ?? [];
+		inFile.push(linesOf(node));
+		classLines.set(node.filePath, inFile);
 	}
-	if (classFiles.size === 0) return ids;
+	if (classLines.size === 0) return ids;
 	return ids.filter((id) => {
 		const node = graph.nodes.get(id);
-		return node?.symbolKind !== "function" || !classFiles.has(node.filePath);
+		if (node?.symbolKind !== "function") return true;
+		const [start, end] = linesOf(node);
+		return !classLines
+			.get(node.filePath)
+			?.some(([from, to]) => from <= start && end <= to);
 	});
 }
 

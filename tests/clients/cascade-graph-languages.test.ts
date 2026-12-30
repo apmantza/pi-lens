@@ -482,6 +482,14 @@ describe("a class that declares its constructor is still one name (#6706)", () =
 			[],
 		],
 		[
+			"C++, a function of the name beside the class stays ambiguous",
+			{
+				"a.cpp": "class Box {};\nvoid Box() {}\n",
+				"b.cpp": "void f() { Box(); }\n",
+			},
+			[],
+		],
+		[
 			"C++, a function of the name in another file stays ambiguous",
 			{
 				"a.cpp": "class Box { public: Box() {} };\n",
