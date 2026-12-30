@@ -4418,7 +4418,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	// Recurrence (#6734): a late blocker that joined a stale record was in
 	// neither the replay nor the advisory of the turn that received it.
 	describe("a late blocker on a file whose record is stale", () => {
-		async function told(message: string): Promise<string> {
+		async function told(message: string, stale = true): Promise<string> {
 			fs.writeFileSync(file, FIXED);
 			const past = new Date(Date.now() - 60_000);
 			fs.utimesSync(file, past, past);
@@ -4442,7 +4442,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				{ recordedAtMs: Date.now() - 1_000 },
 				"s6417",
 			);
-			runtime.blockers.markInlineBlockerStale(file);
+			if (stale) runtime.blockers.markInlineBlockerStale(file);
 			markPendingAuxiliaryCoverage(
 				file,
 				["ast-grep"],
@@ -4492,6 +4492,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 		it("names the new error in that turn's message", async () => {
 			expect((await told("NEW-ERR")).split("NEW-ERR")).toHaveLength(2);
+		});
+
+		it("tells a new error on a live record once", async () => {
+			const out = await told("NEW-ERR", false);
+			expect(out.split("NEW-ERR")).toHaveLength(2);
 		});
 
 		it("tells an error the stale replay already names once", async () => {
