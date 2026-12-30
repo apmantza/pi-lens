@@ -176,7 +176,7 @@ async function neighbours(pair: Pair): Promise<string[]> {
 		const graph = await buildOrUpdateGraph(dir, [exporter], new FactStore("t"));
 		const found = computeImpactCascade(graph, exporter).neighborFiles;
 		return pair.sorted === false
-			? found.map((f) => path.relative(dir, f))
+			? found.map((f) => path.relative(dir, f).replaceAll("\\", "/"))
 			: names(dir, found);
 	} finally {
 		env.cleanup();
