@@ -358,6 +358,7 @@ const SYMBOL_QUERIES: Record<string, { defs: string; refs: string }> = {
       (base_list (identifier) @typeIdent)
       (base_list (qualified_name (identifier) @typeIdent .))
       (base_list (generic_name (identifier) @typeIdent))
+      (base_list (qualified_name (generic_name (identifier) @typeIdent) .))
       (base_list (primary_constructor_base_type (identifier) @typeIdent))
 
       (invocation_expression
@@ -369,6 +370,15 @@ const SYMBOL_QUERIES: Record<string, { defs: string; refs: string }> = {
 
       (object_creation_expression
         type: (identifier) @newIdent) @newRef
+
+      (object_creation_expression
+        type: (qualified_name (identifier) @newIdent .)) @newRef
+
+      (object_creation_expression
+        type: (generic_name (identifier) @newIdent)) @newRef
+
+      (object_creation_expression
+        type: (qualified_name (generic_name (identifier) @newIdent) .)) @newRef
     `,
 	},
 	php: {

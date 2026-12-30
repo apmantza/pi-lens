@@ -399,7 +399,11 @@ describe("C# base lists and records are references (#6706)", () => {
 		["class Base<T> {}", "class D : Base<int> {}"],
 		["class Base {}", "class D : App.Base {}"],
 		["record Base(int X);", "record D(int Y) : Base(Y);"],
+		["class Base<T> {}", "class D : App.Base<int> {}"],
 		["record Rec(int X);", "class U { object o = new Rec(1); }"],
+		["class Box {}", "class U { object o = new App.Box(); }"],
+		["class Box<T> {}", "class U { object o = new Box<int>(); }"],
+		["class Box<T> {}", "class U { object o = new App.Box<int>(); }"],
 	])("%s is used by %s", async (declared, use) => {
 		expect(
 			await neighbours({
