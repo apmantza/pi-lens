@@ -386,13 +386,10 @@ describe("#5950 grid row 1: tool runner blocker, renamed", () => {
 		GRID_TIMEOUT_MS,
 	);
 
-	// ACCEPTED RESIDUAL (#4535, #3226): an unobserved rename is a delete of the
-	// old path and an unobserved write of the new one, and an unauthored first
-	// look never births a blocker. Pinned so the day #4535 publishes disk
-	// changes, this cell flips on purpose: today every reader is silent while
-	// the renamed file still holds the statement.
+	// #6746: a rename by another program keeps its blocker at the new path. Until
+	// then this cell pinned silence as the accepted residual of #4535.
 	it(
-		"X7 renamed outside pi: accepted residual #4535, every reader is silent",
+		"X7 renamed outside pi: the gate and the session read block on the new path",
 		async () => {
 			const { proj, target, handle } = await raisedSession(
 				fixture.root,
@@ -403,7 +400,10 @@ describe("#5950 grid row 1: tool runner blocker, renamed", () => {
 			fs.renameSync(target, renamed);
 			await handle.prompt("check");
 			expect(holdsDebugger(renamed)).toBe(true);
-			expectAgreement(readout(handle, proj), "clear");
+			const out = readout(handle, proj);
+			// The footer draws finished checks, and none has read the new path yet.
+			expect(out).toMatchObject({ gate: "blocking", session: "blocking" });
+			expect(out.sessionText).toContain(path.join("src", "renamed.ts"));
 		},
 		GRID_TIMEOUT_MS,
 	);
