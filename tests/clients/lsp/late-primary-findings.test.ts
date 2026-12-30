@@ -3270,7 +3270,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 						},
 					}),
 				},
-				getFlag: (name: string) => noDelta && name === "no-delta",
+				getFlag: (name: string) =>
+					name === "lens-guard" || (noDelta && name === "no-delta"),
 				dbg: () => {},
 				runtime,
 				cacheManager,
@@ -3411,6 +3412,29 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			),
 		).toBe(true);
 	}
+
+	// Recurrence (#6734): the report read a primary's late error as holding the
+	// commit after an on-time fix in the same turn.
+	it("releases the commit in the same turn when a primary's late error is fixed on time", async () => {
+		serve([
+			{ when: "'x'", atMs: 50, messages: ["ERR-ONE"] },
+			{ when: "'yy'", atMs: LATE_MS, messages: ["ERR-TWO"] },
+			{ when: "= 2", atMs: 5, messages: [] },
+		]);
+		fs.writeFileSync(file, BROKEN);
+		expect(await clocked(service.getClientForFile(file))).toBeDefined();
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
+		expect(await edit(BROKEN)).toContain("ERR-ONE");
+		vi.unstubAllEnvs();
+		fakeClock();
+		await edit("export const a: number = 'yy';\n");
+		await published();
+		expect(await commitBlocked()).toBe(true);
+		expect(rows()).toEqual(["typescript/typescript: ERR-TWO"]);
+		await edit(FIXED);
+		expect(rows()).toEqual([]);
+		expect(await commitBlocked()).toBe(false);
+	}, 40_000);
 
 	// Recurrence (#6634): Expert answered an edit during its engine's start with
 	// an empty publish after 1 ms. It read confirmed clean, so nothing was owed
@@ -4391,6 +4415,90 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		});
 	});
 
+	// Recurrence (#6734): a late blocker that joined a stale record was in
+	// neither the replay nor the advisory of the turn that received it.
+	describe("a late blocker on a file whose record is stale", () => {
+		async function told(message: string): Promise<string> {
+			fs.writeFileSync(file, FIXED);
+			const past = new Date(Date.now() - 60_000);
+			fs.utimesSync(file, past, past);
+			runtime.blockers.recordDeferredInlineBlockers(
+				file,
+				[
+					{
+						id: "ast-grep:no-eval:1",
+						rule: "ast-grep:no-eval",
+						message: "OLD-ERR",
+						filePath: file,
+						line: 1,
+						column: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "ast-grep",
+						runnerId: "lsp",
+						serverId: "ast-grep",
+					} as Diagnostic,
+				],
+				{ recordedAtMs: Date.now() - 1_000 },
+				"s6417",
+			);
+			runtime.blockers.markInlineBlockerStale(file);
+			markPendingAuxiliaryCoverage(
+				file,
+				["ast-grep"],
+				Date.now() - 500,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				"s6417",
+			);
+			let silentReads = 1;
+			await installLspServiceDouble({
+				readCachedDiagnosticsForServers: async () =>
+					silentReads-- > 0
+						? new Map()
+						: new Map([
+								[
+									"ast-grep",
+									{
+										diags: [
+											{
+												severity: 1,
+												message,
+												code: "no-eval",
+												source: "ast-grep",
+												range: {
+													start: { line: 0, character: 0 },
+													end: { line: 0, character: 1 },
+												},
+											},
+										],
+										publishedAt: Date.now(),
+									},
+								],
+							]),
+			});
+			getLSPService();
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"s6417",
+			);
+			return await turnEnd();
+		}
+
+		it("names the new error in that turn's message", async () => {
+			expect((await told("NEW-ERR")).split("NEW-ERR")).toHaveLength(2);
+		});
+
+		it("tells an error the stale replay already names once", async () => {
+			expect((await told("OLD-ERR")).split("OLD-ERR")).toHaveLength(2);
+		});
+	});
+
 	describe("what a late clean answer must not retire", () => {
 		const hash = (text: string) =>
 			createHash("sha256").update(text).digest("hex");
@@ -4497,11 +4605,15 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			"ast-grep": "ast-grep",
 			opengrep: "Semgrep",
 		};
-		function serveAux(auxId: string, steps: ReplayStep[]) {
+		function serveAux(
+			auxId: string,
+			steps: ReplayStep[],
+			primary: ReplayStep[] = [{ when: "const", atMs: 5, messages: [] }],
+		) {
 			const specs = [
 				{
 					id: "typescript",
-					steps: [{ when: "const", atMs: 5, messages: [] }],
+					steps: primary,
 					source: "typescript",
 				},
 				{
@@ -4538,8 +4650,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				(d) => d.serverId + ": " + d.message,
 			);
 		/** Spawn both, then fake the clock the late answers run on. */
-		async function start(auxId: string, steps: ReplayStep[]) {
-			serveAux(auxId, steps);
+		async function start(
+			auxId: string,
+			steps: ReplayStep[],
+			primary?: ReplayStep[],
+		) {
+			serveAux(auxId, steps, primary);
 			fs.writeFileSync(file, "export const a = 0;\n");
 			expect(await clocked(service.getClientForFile(file))).toBeDefined();
 			await warmPipeline();
@@ -4735,6 +4851,99 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			const told = await turnEnd();
 			expect(told.split("ERR-ONE")).toHaveLength(2);
 			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+		});
+
+		// Recurrence (#6734): the rig's write ran with `--lens-guard` off, so it
+		// never re-wrote the record the late error had made, and the commit read a
+		// stale one. With the flag on, the write itself releases the commit.
+		it("releases the commit in the same turn when a late error is fixed on time", async () => {
+			await start("ast-grep", [
+				late("'x'", ["ERR-ONE"]),
+				{ when: "= 2", atMs: 5, messages: [] },
+			]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			await edit(FIXED);
+			expect(auxRows()).toEqual([]);
+			expect(await commitBlocked()).toBe(false);
+		});
+
+		it("keeps the commit refused after another file is written", async () => {
+			await start("ast-grep", [late("'x'", ["ERR-ONE"])]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			const other = path.join(env.tmpDir, "other.ts");
+			const own = file;
+			file = other;
+			await edit("export const o = 1;\n");
+			file = own;
+			expect(await commitBlocked()).toBe(true);
+		});
+
+		it("keeps the commit refused while the file still holds a second error", async () => {
+			await start("ast-grep", [
+				late("'x'", ["ERR-ONE", "ERR-TWO"]),
+				{ when: "= 3", atMs: 5, messages: ["ERR-TWO"] },
+			]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			await edit("export const a: number = 3;\n");
+			expect(await commitBlocked()).toBe(true);
+		});
+
+		// #6734 acceptance 4: the refusal says to write the affected files again.
+		// A resumed session holds the record and no row, and another write moved
+		// the sequence.
+		it("releases a sequence mismatch when the message is followed", async () => {
+			await start("ast-grep", [
+				late("'x'", ["ERR-ONE"]),
+				{ when: "= 2", atMs: 5, messages: [] },
+			]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.setTelemetryIdentity({ sessionId: "s6417" });
+			runtime.beginTurn();
+			runtime.bumpFileSeq(path.join(env.tmpDir, "elsewhere.ts"));
+			const refusal = evaluateGitGuard(runtime, cacheManager, env.tmpDir);
+			expect(refusal.reason).toContain("(project_sequence_mismatch)");
+			expect(refusal.reason).toContain("Write the affected files again");
+			await edit(FIXED);
+			expect(await commitBlocked()).toBe(false);
+		});
+
+		// Recurrence (#6734): a second write that started before the first one's
+		// check ended replaced the lines, so the first write's error read as
+		// outside the edit.
+		it("counts the lines of a write whose check has not ended", async () => {
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".pi-lens.json"),
+				JSON.stringify({ dispatch: { disabledRunners: ["ast-grep-napi"] } }),
+			);
+			await start("ast-grep", [spanned(0)]);
+			const first = edit(lines("7"), [1]);
+			const second = edit(lines("8"), [2]);
+			await Promise.all([first, second]);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+		});
+
+		it("does not count the lines of a write whose check ended", async () => {
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".pi-lens.json"),
+				JSON.stringify({ dispatch: { disabledRunners: ["ast-grep-napi"] } }),
+			);
+			await start("ast-grep", [spanned(0)]);
+			await edit(lines("7"), [1]);
+			await published();
+			await edit(lines("8"), [2]);
+			await release();
+			expect(await commitBlocked()).toBe(false);
 		});
 
 		it("retires a late row on a later on-time clean answer", async () => {

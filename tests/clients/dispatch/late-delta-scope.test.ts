@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
 	changedLinesFor,
 	lateDeltaAnswer,
+	resetLateDelta,
 	rememberLateDelta,
 } from "../../../clients/dispatch/late-delta.js";
 import type { DispatchContext } from "../../../clients/dispatch/types.js";
@@ -29,7 +30,11 @@ function writer() {
 				modifiedRanges,
 				facts: { getFileFact: () => content },
 			} as unknown as DispatchContext;
-			rememberLateDelta(ctx, lateDeltaAnswer(ctx, "lsp", "key"), joinEarlier);
+			return rememberLateDelta(
+				ctx,
+				lateDeltaAnswer(ctx, "lsp", "key"),
+				joinEarlier,
+			);
 		},
 	};
 }
@@ -59,5 +64,51 @@ describe("changedLinesFor (#3897)", () => {
 		const file = writer();
 		file.write(FIRST, [{ start: 2, end: 2 }]);
 		expect(changedLinesFor(file.filePath, "a\nb\nC\nd\n")).toBeUndefined();
+	});
+
+	// Recurrence (#6734): the comparison ignored whitespace, so an edit from
+	// "pass word" to "password" outside pi-lens kept the old lines.
+	it.each([
+		["a space removed inside a line", "a\nb\nc d\n", "a\nb\ncd\n"],
+		["trailing space added", FIRST, "a\nb \nc\nd\n"],
+		["indentation changed", FIRST, "a\n\tb\nc\nd\n"],
+	])("is unknown after %s", (_name, before, after) => {
+		const file = writer();
+		file.write(before, [{ start: 2, end: 2 }]);
+		expect(changedLinesFor(file.filePath, after)).toBeUndefined();
+	});
+
+	it("keeps the lines across line endings and a BOM", () => {
+		const file = writer();
+		file.write(FIRST, [{ start: 2, end: 2 }]);
+		expect(
+			changedLinesFor(file.filePath, "\uFEFF" + FIRST.replaceAll("\n", "\r\n")),
+		).toEqual([{ start: 2, end: 2 }]);
+	});
+
+	// Recurrence (#6734): a joined write whose earlier entry left the 256-file
+	// store kept only its own lines.
+	it("is unknown when the earlier entry left the store", () => {
+		resetLateDelta();
+		const file = writer();
+		file.write(FIRST, [{ start: 2, end: 2 }]);
+		for (let i = 0; i < 256; i += 1) writer().write(FIRST, undefined);
+		file.write(FIRST, [{ start: 3, end: 3 }], true);
+		expect(changedLinesFor(file.filePath, FIRST)).toBeUndefined();
+	});
+
+	it("joins an unfinished dispatch's lines, and no ended one's", () => {
+		const file = writer();
+		const end = file.write(FIRST, [{ start: 1, end: 1 }]);
+		const endSecond = file.write(FIRST, [{ start: 2, end: 2 }]);
+		expect(changedLinesFor(file.filePath, FIRST)).toEqual([
+			{ start: 1, end: 2 },
+		]);
+		end();
+		endSecond();
+		file.write(FIRST, [{ start: 4, end: 4 }]);
+		expect(changedLinesFor(file.filePath, FIRST)).toEqual([
+			{ start: 4, end: 4 },
+		]);
 	});
 });
