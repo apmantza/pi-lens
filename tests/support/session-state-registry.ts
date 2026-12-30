@@ -2887,7 +2887,12 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// about a session, so nothing resets it. A weak map: it goes with its client.
 	// #6706: 13 -> 14, `watchedAnnouncementHashes`, a bounded field of the
 	// service like its sibling map: it goes with the service.
-	"lsp/index.ts": 14,
+	// #6758: 14 -> 10, the changed-file maps moved to lsp/file-changes.ts.
+	"lsp/index.ts": 10,
+	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
+	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
+	// they go with the service.
+	"lsp/file-changes.ts": 4,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

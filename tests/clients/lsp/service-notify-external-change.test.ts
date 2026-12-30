@@ -323,8 +323,10 @@ describe("LSPService.notifyExternalFileChange (#1668)", () => {
 			await announce(`C:/repo/packages/${index}.ts`, String(index));
 		}
 		const hashes = (
-			service as unknown as { siblingAnnouncementHashes: { size: number } }
-		).siblingAnnouncementHashes;
+			service as unknown as {
+				fileChanges: { siblingAnnouncementHashes: { size: number } };
+			}
+		).fileChanges.siblingAnnouncementHashes;
 		expect(hashes.size).toBe(1024);
 	});
 });
@@ -383,14 +385,16 @@ describe("LSPService.notifyOutOfBandFileChanges manifest routing (#5501)", () =>
 		getServersForFileWithConfig.mockReturnValue([server]);
 		const internals = service as unknown as {
 			state: { clients: Map<string, unknown> };
-			unheldStamps: Map<string, { size: number; mtimeMs: number }>;
-			stampGone(key: string): void;
+			fileChanges: {
+				unheldStamps: Map<string, { size: number; mtimeMs: number }>;
+				stampGone(key: string): void;
+			};
 		};
 		const first = "C:/repo/first.ts";
 		const second = "C:/repo/second.ts";
 		internals.state.clients.set("typescript:c:/repo", client);
-		internals.stampGone(normalizeMapKey(first));
-		internals.stampGone(normalizeMapKey(second));
+		internals.fileChanges.stampGone(normalizeMapKey(first));
+		internals.fileChanges.stampGone(normalizeMapKey(second));
 		const statSync = fs.statSync.bind(fs);
 		let refuseSecond = true;
 		const spy = vi.spyOn(fs, "statSync").mockImplementation(((
@@ -412,7 +416,9 @@ describe("LSPService.notifyOutOfBandFileChanges manifest routing (#5501)", () =>
 				]),
 			).not.toThrow();
 			expect(client.notify.announceReturned).toHaveBeenCalledWith([first]);
-			expect(internals.unheldStamps.get(normalizeMapKey(second))).toEqual({
+			expect(
+				internals.fileChanges.unheldStamps.get(normalizeMapKey(second)),
+			).toEqual({
 				size: -1,
 				mtimeMs: 0,
 			});
@@ -477,8 +483,10 @@ describe("a gone path whose stat throws (#6665 r4)", () => {
 	function internalsOf(service: unknown) {
 		return service as unknown as {
 			state: { clients: Map<string, unknown> };
-			unheldStamps: Map<string, { size: number; mtimeMs: number }>;
-			stampGone(key: string): void;
+			fileChanges: {
+				unheldStamps: Map<string, { size: number; mtimeMs: number }>;
+				stampGone(key: string): void;
+			};
 		};
 	}
 
@@ -494,7 +502,7 @@ describe("a gone path whose stat throws (#6665 r4)", () => {
 		const second = path.join(root, "second.ts");
 		fs.writeFileSync(second, "export const b = 1;\n");
 		internals.state.clients.set(`typescript:${normalizeMapKey(root)}`, client);
-		internals.stampGone(normalizeMapKey(blocked.file));
+		internals.fileChanges.stampGone(normalizeMapKey(blocked.file));
 		expect(() =>
 			fs.statSync(blocked.file, { throwIfNoEntry: false }),
 		).toThrow();
@@ -506,9 +514,9 @@ describe("a gone path whose stat throws (#6665 r4)", () => {
 			await service.notifyExternalFileChange(second, 2);
 			expect(client.notify.watchedFileChange).toHaveBeenCalledWith(second, 2);
 			expect(client.notify.announceReturned).not.toHaveBeenCalled();
-			expect(internals.unheldStamps.get(normalizeMapKey(blocked.file))).toEqual(
-				{ size: -1, mtimeMs: 0 },
-			);
+			expect(
+				internals.fileChanges.unheldStamps.get(normalizeMapKey(blocked.file)),
+			).toEqual({ size: -1, mtimeMs: 0 });
 			blocked.makeReadable();
 			await service.notifyExternalFileChange(blocked.file, 2);
 			expect(client.notify.announceReturned).toHaveBeenCalledWith([
@@ -529,7 +537,7 @@ describe("a gone path whose stat throws (#6665 r4)", () => {
 		const internals = internalsOf(service);
 		const blocked = blockedPath(root, "touch.ts");
 		internals.state.clients.set(`typescript:${normalizeMapKey(root)}`, client);
-		internals.stampGone(normalizeMapKey(blocked.file));
+		internals.fileChanges.stampGone(normalizeMapKey(blocked.file));
 		expect(() =>
 			fs.statSync(blocked.file, { throwIfNoEntry: false }),
 		).toThrow();
@@ -544,9 +552,9 @@ describe("a gone path whose stat throws (#6665 r4)", () => {
 			expect(client.notify.open.mock.calls[0]?.[0]).toBe(blocked.file);
 			expect(client.notify.open.mock.calls[0]?.[1]).toBe(content);
 			expect(client.getDiagnostics).toHaveBeenCalledWith(blocked.file);
-			expect(internals.unheldStamps.get(normalizeMapKey(blocked.file))).toEqual(
-				{ size: -1, mtimeMs: 0 },
-			);
+			expect(
+				internals.fileChanges.unheldStamps.get(normalizeMapKey(blocked.file)),
+			).toEqual({ size: -1, mtimeMs: 0 });
 			blocked.makeReadable();
 			client.notify.announceReturned.mockClear();
 			await service.touchFile(blocked.file, "export const a = 2;\n", {
