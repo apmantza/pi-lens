@@ -67,6 +67,17 @@ const PROBE_OVERRIDES = {
 	"cue-vet": [{ command: "cue", argv: ["version"] }],
 	"go-vet": [{ command: "go", argv: ["version"] }],
 	"zig-check": [{ command: "zig", argv: ["version"] }],
+	"elixir-check": [
+		{ command: "mix", argv: ["--version"] },
+		// Asked after an empty compile (#6735).
+		{
+			command: "mix",
+			argv: [
+				"eval",
+				'IO.puts(Enum.join(Mix.Project.config()[:elixirc_paths], "\\n"))',
+			],
+		},
+	],
 	"rust-clippy": [
 		// The runner resolves the PATH candidate by spawning `cargo --version`
 		// before it asks clippy anything (clients/rust-client.ts), and a host

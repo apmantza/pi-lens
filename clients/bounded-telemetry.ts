@@ -71,6 +71,7 @@ export const BOUNDED_TELEMETRY_PHASES = [
 	"lsp_pull_diagnostic_timeout",
 	/** #1713: that abandoned pull answered anyway, too late to serve anyone. */
 	"lsp_pull_late_answer_discarded",
+	"lsp_pull_late_answer_stored",
 	/** #1773: a pull skipped outright because the caller's budget was already
 	 *  exhausted — never dispatched, so it must not be confused with a genuine
 	 *  timeout. */

@@ -53,6 +53,10 @@ const RUNNERS_ROOT = path.join(REPO_ROOT, "clients/dispatch/runners");
  */
 const MEMBERS: Readonly<Record<string, string>> = {
 	"htmlhint.ts": "not config: reads the edited file's content",
+	"ktlint.ts":
+		"not config: reads the .editorconfig text for the word ktlint, on the presence seam's climb: whether a second question is worth a spawn (#6735)",
+	"utils/tool-failure.ts":
+		"not config: hashes the config file a tool named, so a changed one is told again (#6735)",
 	"javac.ts":
 		"not config: creates and removes the compile output folder under the scanner temp root (#6584); its descriptor question stays on the seam",
 	"lsp.ts":

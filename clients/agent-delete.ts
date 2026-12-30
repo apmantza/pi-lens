@@ -11,19 +11,20 @@
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
-import type { BlockerLedger, InlineBlockerRecord } from "./blocker-ledger.js";
 import { extractDeletedPathsFromCommand } from "./bash-file-access.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
-import { hashContentBytes } from "./content-stamp.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { ensureDiskChangeSubscribers } from "./disk-change-subscribers.js";
+import {
+	ensureDiskChangeSubscribers,
+	MOVED_RECORDS_CONSUMER,
+} from "./disk-change-subscribers.js";
 import {
 	DISK_CHANGE_MAX_RECORDED_PATHS,
 	type DiskChangeRuntime,
 	publishDiskChange,
 } from "./disk-changes.js";
 import { isReadableSourceFile } from "./file-kinds.js";
-import { type GonePath, markImportersOfGone } from "./gone-importers.js";
+import type { GoneImportersResult, GonePath } from "./gone-importers.js";
 import { logLatency } from "./latency-logger.js";
 import type { LspCapabilities } from "./lsp/capabilities.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
@@ -31,13 +32,10 @@ import {
 	isWithinForm,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
-	relativeInside,
 } from "./path-utils.js";
 
 /** What a delete needs of the session runtime. */
-export interface AgentDeleteRuntime extends DiskChangeRuntime {
-	readonly blockers?: BlockerLedger;
-}
+export type AgentDeleteRuntime = DiskChangeRuntime;
 
 /** The read guard's part: what the agent read or wrote, and dropping it. */
 export interface AgentDeleteReadGuard {
@@ -111,41 +109,6 @@ function knownFilesUnder(
 }
 
 /**
- * Where the bytes a finding is about may be now: each arrived file, or file at
- * the same place under an arrived folder, that holds them. The recorded hash
- * decides, so `cp` then `rm` is found as `mv` is. Two moved files with the same
- * bytes cannot be told apart, so each destination is named.
- */
-function movedToAmong(
-	arrived: readonly string[],
-	gone: readonly string[],
-): (blocked: InlineBlockerRecord) => string[] {
-	return ({ filePath, recordedHash, recordedSize }) => {
-		if (recordedHash === undefined) return [];
-		const key = normalizeMapKey(filePath);
-		const inside =
-			gone
-				.map((dir) => relativeInside(normalizeMapKey(dir), key))
-				.find((relative) => relative !== undefined) ?? "";
-		const places = new Set<string>();
-		for (const place of arrived)
-			for (const candidate of [place, path.join(place, inside)])
-				try {
-					const stat = nodeFs.statSync(candidate);
-					if (
-						stat.isFile() &&
-						stat.size === recordedSize &&
-						hashContentBytes(nodeFs.readFileSync(candidate)) === recordedHash
-					)
-						places.add(candidate);
-				} catch {
-					// none: not this one, it is gone again or not readable.
-				}
-		return [...places];
-	};
-}
-
-/**
  * Publish deletes the caller confirmed. Awaited by every route: the footer
  * draws synchronously and the next command may be a commit, so the importers
  * are marked before this returns. Never throws.
@@ -155,11 +118,6 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 	const started = Date.now();
 	try {
 		ensureDiskChangeSubscribers();
-		// First: any read of the ledger drops the record of a missing file.
-		if (args.arrived?.length)
-			args.runtime?.blockers?.carryMovedBlockers(
-				movedToAmong(args.arrived, args.gone),
-			);
 		const paths = knownFilesUnder(args.gone, args.root, args.readGuard);
 		// A path that is back keeps what was read of it since: the bridge forgot
 		// it when it was told, and this can run after its next record.
@@ -170,19 +128,25 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 			for (const file of files) forget(file);
 			if (!files.includes(filePath)) forget(filePath);
 		}
+		let importers: GoneImportersResult | undefined;
 		for (
 			let from = 0;
 			from < paths.length;
 			from += DISK_CHANGE_MAX_RECORDED_PATHS
 		) {
 			const chunk = paths.slice(from, from + DISK_CHANGE_MAX_RECORDED_PATHS);
-			await publishDiskChange(
+			const published = await publishDiskChange(
 				{
 					root: args.root,
 					origin: "agent-delete",
 					sources: [args.source],
 					kind: "observed",
 					paths: chunk.map(({ filePath }) => filePath),
+					// #6746: the whole delete, once: a pairing does not fit a chunk.
+					records: {
+						gone: from === 0 ? paths : [],
+						arrived: args.arrived ?? [],
+					},
 					...(args.lsp === false
 						? {}
 						: {
@@ -196,12 +160,10 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 				},
 				args.runtime,
 			);
+			importers ??= published.results.get(MOVED_RECORDS_CONSUMER) as
+				| GoneImportersResult
+				| undefined;
 		}
-		const { marked, judged } = await markImportersOfGone(
-			args.root,
-			paths,
-			args.runtime?.blockers,
-		);
 		logLatency({
 			type: "phase",
 			phase: "agent_delete_published",
@@ -211,8 +173,8 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 			metadata: {
 				gone: paths.length,
 				files: paths.reduce((sum, { files }) => sum + files.length, 0),
-				importersMarked: marked,
-				filesJudged: judged,
+				importersMarked: importers?.marked ?? 0,
+				filesJudged: importers?.judged ?? 0,
 			},
 		});
 	} catch (cause) {

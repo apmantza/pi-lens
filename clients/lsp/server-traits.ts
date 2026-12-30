@@ -241,6 +241,16 @@ export type LspCreatedFileNotice = "send" | "leaves-stale";
 /** The spec's behaviour: a server that asked for the message gets it. */
 export const DEFAULT_CREATED_FILE_NOTICE: LspCreatedFileNotice = "send";
 
+/**
+ * #6162: what becomes of a document pull that passes our time limit.
+ * `"cancel"` = measured: the server answers a pull left open from the text
+ * before the edit and keeps that empty answer, so the next pull is empty too.
+ */
+export type LspTimedOutPull = "leave-open" | "cancel";
+
+/** The spec's behaviour: the request stays open and its late reply is read. */
+export const DEFAULT_TIMED_OUT_PULL: LspTimedOutPull = "leave-open";
+
 /** The trait fields a server definition may declare. */
 export interface LspServerTraitDeclaration {
 	/** #1488 lifecycle class. Required: `LSPServerInfo.role` is non-optional. */
@@ -257,6 +267,8 @@ export interface LspServerTraitDeclaration {
 	readonly resendRecheck?: LspResendRecheck | undefined;
 	/** #6712. Omit for {@link DEFAULT_CREATED_FILE_NOTICE}. */
 	readonly createdFileNotice?: LspCreatedFileNotice | undefined;
+	/** #6162. Omit for {@link DEFAULT_TIMED_OUT_PULL}. */
+	readonly timedOutPull?: LspTimedOutPull | undefined;
 }
 
 /** The total trait record every consumer reads: no field is optional. */
@@ -266,6 +278,7 @@ export interface LspServerTraits {
 	readonly replyOrdering: LspReplyOrdering;
 	readonly resendRecheck: LspResendRecheck;
 	readonly createdFileNotice: LspCreatedFileNotice;
+	readonly timedOutPull: LspTimedOutPull;
 }
 
 /**
@@ -306,7 +319,7 @@ export const DEFAULT_REPLY_ORDERING: LspReplyOrdering = "unmeasured";
  * `tests/config/lsp-first-publish-census.test.ts`. Copying a value into a
  * second table would give it a second source of truth with no second
  * measurement behind it. `role`, `notifyInflightLimit`, `replyOrdering`,
- * `resendRecheck` and `createdFileNotice` are declared here instead because they are policy the maintainer states, not
+ * `resendRecheck`, `createdFileNotice` and `timedOutPull` are declared here instead because they are policy the maintainer states, not
  * behaviour a probe re-measures.
  */
 export const STRATEGY_TABLE_TRAITS = [
@@ -350,6 +363,7 @@ export function serverTraits(
 			resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
 			createdFileNotice:
 				declaration.createdFileNotice ?? DEFAULT_CREATED_FILE_NOTICE,
+			timedOutPull: declaration.timedOutPull ?? DEFAULT_TIMED_OUT_PULL,
 		};
 	}
 	return {
@@ -362,6 +376,7 @@ export function serverTraits(
 		resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
 		createdFileNotice:
 			declaration.createdFileNotice ?? DEFAULT_CREATED_FILE_NOTICE,
+		timedOutPull: declaration.timedOutPull ?? DEFAULT_TIMED_OUT_PULL,
 	};
 }
 

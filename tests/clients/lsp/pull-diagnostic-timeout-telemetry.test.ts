@@ -83,6 +83,8 @@ function installSendRequest(
 
 const timeoutEvents = () =>
 	latencyEvents.filter((e) => e.phase === "lsp_pull_diagnostic_timeout");
+const storedEvents = () =>
+	latencyEvents.filter((e) => e.phase === "lsp_pull_late_answer_stored");
 const discardedEvents = () =>
 	latencyEvents.filter((e) => e.phase === "lsp_pull_late_answer_discarded");
 
@@ -219,7 +221,7 @@ describe("#1713 a late pull answer after abandonment is a bounded, traced discar
 		).toBeUndefined();
 	});
 
-	it("fires exactly one discarded record, via the degradation ledger with identity preserved", async () => {
+	it("fires exactly one stored record, via the degradation ledger with identity preserved", async () => {
 		const state = pullState();
 		installSendRequest(state, async (method) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -228,21 +230,21 @@ describe("#1713 a late pull answer after abandonment is a bounded, traced discar
 		});
 
 		await clientWaitForDiagnostics(state, TEST_FILE, 20, { pullOnly: true });
-		expect(discardedEvents()).toHaveLength(0); // not discarded yet — still in flight
+		expect(storedEvents()).toHaveLength(0); // not stored yet — still in flight
 
 		await wait(120); // let the abandoned request settle
 
-		expect(discardedEvents()).toHaveLength(1);
-		expect(discardedEvents()[0].filePath).toBe(TEST_KEY);
-		expect(discardedEvents()[0].metadata).toMatchObject({ identifier: "bare" });
+		expect(storedEvents()).toHaveLength(1);
+		expect(storedEvents()[0].filePath).toBe(TEST_KEY);
+		expect(storedEvents()[0].metadata).toMatchObject({ identifier: "bare" });
 
 		const ledger = getDegradationSummary();
-		const group = ledger.find((g) => g.kind === "lsp-pull-late-answer");
+		const group = ledger.find((g) => g.kind === "lsp-pull-late-answer-stored");
 		expect(group).toBeDefined();
 		expect(group?.count).toBe(1);
-		expect(group?.latestReasons[0]?.subject).toBe(TEST_KEY);
+		expect(group?.latestReasons[0]?.subject).toBe(`typescript::${TEST_KEY}`);
 		expect(group?.latestReasons[0]?.reason).toMatch(
-			/^late pull answer discarded after \d+ms/,
+			/^late pull answer stored after \d+ms/,
 		);
 	});
 
@@ -282,11 +284,11 @@ describe("#1713 a late pull answer after abandonment is a bounded, traced discar
 		await wait(120);
 
 		// Two genuinely separate abandoned-then-answered requests for the SAME
-		// file → two independent discard records, not collapsed into one and
+		// file → two independent records, not collapsed into one and
 		// not suppressed on the second occurrence.
-		expect(discardedEvents()).toHaveLength(2);
+		expect(storedEvents()).toHaveLength(2);
 		const group = getDegradationSummary().find(
-			(g) => g.kind === "lsp-pull-late-answer",
+			(g) => g.kind === "lsp-pull-late-answer-stored",
 		);
 		expect(group?.count).toBe(2);
 	});

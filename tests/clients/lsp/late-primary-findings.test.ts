@@ -3587,6 +3587,24 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		30_000,
 	);
 
+	// #6162: a turn that edited nothing reads what is stored and sends nothing,
+	// the proof request included. The unproven answer retires no row.
+	it("a quiet turn asks for no proof, and the recorded error stays", async () => {
+		await errorThenLateAnswer([], true, [], { refused: true });
+		await published();
+		const ask = vi.spyOn(service, "confirmCachedAnswer");
+		cacheManager.clearTurnState(
+			env.tmpDir,
+			{ kind: "pi", id: runtime.telemetrySessionId },
+			runtime.telemetrySessionId,
+		);
+		runtime.beginTurn();
+		await turnEnd();
+		expect(ask).not.toHaveBeenCalled();
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(await commitBlocked()).toBe(true);
+	}, 30_000);
+
 	it("a sync ask the server refuses keeps the row, and the next reader asks again", async () => {
 		await errorThenLateAnswer([], true, [], { refused: true });
 		await published();

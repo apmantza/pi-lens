@@ -413,8 +413,29 @@ describe.skipIf(process.platform === "win32")(
 					write("tests/it.rs", "fn a() {}\n"),
 					clippyRunner,
 				);
-				expect(row?.skipReason).toBe("not-compiled");
+				expect(row?.skipReason).toBe("not-tried");
 				expect(cargoRuns()).toHaveLength(1);
+			} finally {
+				vi.mocked(Date.now).mockRestore();
+			}
+		});
+
+		// Recurrence (#6735 round 2): `not-tried` beside a clean server said nothing.
+		it("clippy says it had no time left, once, also beside a clean server", async () => {
+			cargo({ sources: ["src/lib.rs"] });
+			const realNow = Date.now.bind(Date);
+			const ran = path.join(env.tmpDir, "cargo-args");
+			vi.spyOn(Date, "now").mockImplementation(
+				() => realNow() + (fs.existsSync(ran) ? 58_000 : 0),
+			);
+			const file = write("tests/it.rs", "fn a() {}\n");
+			try {
+				const first = await dispatchBesideLsp(file);
+				fs.rmSync(ran);
+				const second = await dispatchBesideLsp(file);
+				expect(first.row?.skipReason).toBe("not-tried");
+				expect(first.result.output).toContain("no time left to check it");
+				expect(second.result.output).not.toContain("no time left");
 			} finally {
 				vi.mocked(Date.now).mockRestore();
 			}
@@ -591,8 +612,18 @@ describe.skipIf(process.platform === "win32")(
 					timeout: 10_000,
 				});
 				await vi.advanceTimersByTimeAsync(16_000);
-				const { output } = await pending;
+				const { output, warnings } = await pending;
 				expect(output).toContain("one background retry is pending");
+				// #6162: a "not checked" notice is no code-quality warning.
+				const notice = warnings.filter((d) =>
+					d.id.startsWith("withheld-compile:"),
+				);
+				expect(notice).toHaveLength(1);
+				const { recordFromCodeQualityDiagnostic } =
+					await import("../../../clients/code-quality-warnings.js");
+				expect(recordFromCodeQualityDiagnostic(notice[0]!, env.tmpDir)).toBe(
+					undefined,
+				);
 				expect(output).not.toContain("so it is paused");
 			} finally {
 				// The reserved retry runs the stub again; end it too.

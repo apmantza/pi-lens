@@ -2944,6 +2944,15 @@ function handle(raw) {
 			pullCount >= Number(process.env.FAKE_LSP_SILENT_PULL_FROM ?? Infinity) &&
 			pullCount <= Number(process.env.FAKE_LSP_SILENT_PULL_TO ?? Infinity)
 		) {
+			// `FAKE_LSP_SILENT_PULL_ERROR=1`: such a pull is closed with an error
+			// instead, so no request stays open.
+			if (process.env.FAKE_LSP_SILENT_PULL_ERROR === "1") {
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					error: { code: -32603, message: "fake pull failed" },
+				});
+			}
 			return;
 		}
 		// #6162: a server that is late once: only one document pull waits, the
@@ -2953,6 +2962,16 @@ function handle(raw) {
 		if (firstPullDelayMs > 0 && pullCount === delayedPull) {
 			delayedOnePull = true;
 			setTimeout(sendPullResponse, firstPullDelayMs).unref?.();
+			return;
+		}
+		// #6162: one pull is held until the test creates the file.
+		if (pullCount === Number(process.env.FAKE_LSP_HOLD_PULL_NUMBER ?? 0)) {
+			const held = setInterval(() => {
+				if (!fs.existsSync(process.env.FAKE_LSP_HOLD_PULL_UNTIL_FILE)) return;
+				clearInterval(held);
+				sendPullResponse();
+			}, 20);
+			held.unref?.();
 			return;
 		}
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {

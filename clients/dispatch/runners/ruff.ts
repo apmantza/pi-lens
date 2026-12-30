@@ -24,7 +24,7 @@ import {
 	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
-	skipUnlessToolRan,
+	secondAnswer,
 	type ReportShape,
 	type ReportSink,
 } from "./utils/tool-failure.js";
@@ -32,7 +32,7 @@ import { parseRuffOutput } from "./utils/diagnostic-parsers.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { hasEntries, semanticFor } from "../types.js";
+import { hasEntries, semanticFor, skipped } from "../types.js";
 
 /**
  * The fields of a ruff violation the parser reads. Every one carries its
@@ -176,13 +176,15 @@ const ruffRunner: RunnerDefinition = {
 			classifyRunOutcome({ result: checkResult }).kind === "ran" &&
 			hasToolConfig("ruff", cwd)
 		) {
-			const listing = await safeSpawnAsync(
-				cmd,
-				["check", "--show-files", ...configArgs, ctx.filePath],
-				{ cwd, timeout: 30000 },
+			const listing = secondAnswer(
+				"ruff",
+				await safeSpawnAsync(
+					cmd,
+					["check", "--show-files", ...configArgs, ctx.filePath],
+					{ cwd, timeout: 30000, cooldown: false },
+				),
 			);
-			const unread = skipUnlessToolRan("ruff", { result: listing });
-			if (unread) return unread;
+			if (!listing) return skipped("read-unconfirmed");
 			analysed = listing.stdout.trim() !== "";
 		}
 		return finishParsedRun({

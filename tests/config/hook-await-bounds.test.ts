@@ -3149,6 +3149,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"standalone-harness case.",
 	},
 
+	"call:clients/runtime-turn.ts#handleTurnEnd:29ba4977~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`storedPeekSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6162 read of stored late answers.",
+	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:2b57f8b9~67c7ff0d": {
 		work: "pure-read",
 		signal:

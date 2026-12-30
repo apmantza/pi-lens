@@ -180,8 +180,14 @@ describe("judging an event", () => {
 		expect(judgeEvent(event, seen, { rule }).kind).toBe(kind);
 	});
 
-	it("takes a silent end only where the row declares it", () => {
-		expect(judgeEvent("broken", stopped, { didNotRun: true }).kind).toBe("ok");
+	// PR #6747 review: a killed tool reads `did-not-run` too, and passed the row.
+	it.each([
+		["ruff exited 2: no such plugin", "ok"],
+		["ruff was killed by SIGTERM", "skip"],
+		[undefined, "skip"],
+	])("takes a stop only with the declared words (%s: %s)", (notRun, kind) => {
+		const context = { didNotRun: "no such plugin", notRun };
+		expect(judgeEvent("broken", stopped, context).kind).toBe(kind);
 	});
 
 	// helm reports a broken chart and a broken template under one id.
