@@ -135,16 +135,7 @@ const pyrightRunner: RunnerDefinition = {
 			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 		});
 
-		// A report with no file count is no proof the file was analysed.
-		if (
-			filesAnalyzed === undefined &&
-			read.report.kind !== "not-a-report" &&
-			!hasEntries(read.diagnostics) &&
-			result.status === 0
-		)
-			return skipped("read-unconfirmed");
-
-		return finishParsedRun({
+		const verdict = finishParsedRun({
 			tool: "pyright",
 			ctx,
 			result,
@@ -159,6 +150,12 @@ const pyrightRunner: RunnerDefinition = {
 				};
 			},
 		});
+		// A clean report with no file count is no proof the file was analysed.
+		return filesAnalyzed === undefined &&
+			verdict.status === "succeeded" &&
+			!hasEntries(verdict.diagnostics)
+			? skipped("read-unconfirmed")
+			: verdict;
 	},
 };
 
