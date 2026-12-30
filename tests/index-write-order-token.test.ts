@@ -46,7 +46,7 @@ vi.mock("../tools/lens-diagnostics.js", async (importOriginal) => {
 		createLensDiagnosticsTool: (
 			...args: Parameters<typeof actual.createLensDiagnosticsTool>
 		) => {
-			captured.reserve = args[4];
+			captured.reserve = args[3];
 			return actual.createLensDiagnosticsTool(...args);
 		},
 	};

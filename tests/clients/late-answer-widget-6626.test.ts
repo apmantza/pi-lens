@@ -254,7 +254,6 @@ async function listed(): Promise<string> {
 		undefined,
 		undefined,
 		undefined,
-		undefined,
 		() => runtime,
 	);
 	const result = await tool.execute(

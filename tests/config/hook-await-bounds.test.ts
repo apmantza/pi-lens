@@ -1402,17 +1402,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"which is 3x the edit budget on its own.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-result.ts#flushDebouncedToolResults:f0b9e5ad~07c5adfc":
-		{
-			family: "hook-await",
-			site: "tool_result_edit",
-			reason:
-				"`flushDebouncedToolResults` joins every debounced pipeline " +
-				"with `Promise.all` and no aggregate bound. It is awaited from " +
-				"agent_end (index.ts:2670) and turn_end (index.ts:2872) as " +
-				"well, so its cost lands in three budgets.",
-			owner: "#2523 slice 2",
-		},
 	"clients/runtime-tool-result.ts#handleToolResult:3558e68d~2dc0b6be": {
 		family: "hook-await",
 		site: "tool_result_edit",
@@ -1931,24 +1920,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`readSessionHeaderId` (#3521, moved by #3612): the parent session " +
 			"file's header line, read only when the hand-off falls back to the " +
 			"parent's sidecar; the same file I/O as the `adoptHandoff` entry.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:69dd02da~0e26f7e0": {
-		family: "hook-await",
-		site: "agent_end",
-		reason:
-			"`flushDebouncedToolResults` — #2523's agent_end entry " +
-			"(index.ts:2670): it re-enters the full pipeline unbounded, and " +
-			"agent_end's measured p90 is 10043ms against a 1000ms budget.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:69dd02da~a84dc9db": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`flushDebouncedToolResults` on the turn_end path: the same " +
-			"unbounded pipeline re-entry as the agent_end copy, under the " +
-			"3000ms turn_end budget.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:6cb74f81~1f6fe236": {
