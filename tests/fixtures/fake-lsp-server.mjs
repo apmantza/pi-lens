@@ -1168,7 +1168,8 @@ function publishSequenceFor(uri) {
 // #6050: replay a recorded publish trace. `FAKE_LSP_REPLAY_TRACE` names a JSON
 // file holding a list of steps; each didOpen or didChange plays the next one for
 // its document and version. A step is a list of `{ atMs, publish: <count> }` and
-// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
+// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`)
+// or `{ atMs, processing: [[startLine, endLine]] }` (Lean's `$/lean/fileProgress`);
 // `version` overrides the event's version and `uri` its document.
 const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
@@ -1183,6 +1184,23 @@ function replayTraceFor(uri, version) {
 					jsonrpc: "2.0",
 					method: "fsharp/documentAnalyzed",
 					params: { textDocument: target },
+				});
+				return;
+			}
+			if (event.processing) {
+				send({
+					jsonrpc: "2.0",
+					method: "$/lean/fileProgress",
+					params: {
+						textDocument: target,
+						processing: event.processing.map(([start, end]) => ({
+							range: {
+								start: { line: start, character: 0 },
+								end: { line: end, character: 0 },
+							},
+							kind: 1,
+						})),
+					},
 				});
 				return;
 			}
