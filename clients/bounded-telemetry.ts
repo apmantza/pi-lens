@@ -105,7 +105,7 @@ export const BOUNDED_TELEMETRY_PHASES = [
 	/**
 	 * #1934: `getWarmClientForFile` found no live client for a file that has at
 	 * least one language server with a resolvable root. Its callers run per
-	 * file (the cascade quiet window, read expansion, `hasWarmLSP`), so it is
+	 * file (the cascade quiet window, read expansion), so it is
 	 * rising-edge per candidate (server, root) set, with the ledger holding the
 	 * exact count.
 	 */
