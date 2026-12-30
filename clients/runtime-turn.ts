@@ -207,6 +207,7 @@ import {
 	absorbLatePrimaryBlockers,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
+	startLateReads,
 	deliveredLateAnswer,
 	judgeLateAnswer,
 	untoldLateFindings,
@@ -2540,6 +2541,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `[stale — re-run to confirm]` advisory instead of re-asserting them at full
 	// authority (#1419 demote-not-drop).
 	const blockerFreshnessStart = Date.now();
+	// #6162: the late absorb and drain below send one request between them.
+	const lateRequested = new Set<string>();
 	// #1790: widen the sweep's population with widget-store rows a cache-served
 	// replay populated without ever touching RuntimeCoordinator's inline-blocker
 	// map — see blocker-freshness.ts's `WidgetSweepBlockerEntry` doc for why this
@@ -2574,11 +2577,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: reconcile late primaries AFTER the sweep, BEFORE the snapshot
-	// (before the sweep the sweep demotes them stale; after the snapshot
-	// they miss the replay and the persisted record). AbsorbSignal aliased
-	// so this bounded() keys apart from the scanner read's registered site.
-	const latePrimaryAbsorb = absorbLatePrimaryBlockers(runtime, cwd, sessionId);
+	// CR J3: absorb late primaries AFTER the sweep (which would demote them), BEFORE
+	// the snapshot. AbsorbSignal keys this bounded() apart from the scanner's.
+	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
+		runtime,
+		cwd,
+		sessionId,
+		lateRequested,
+	);
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
 		ms: HOOK_WALL_BUDGET_MS.turn_end,
@@ -2588,9 +2594,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	});
 
 	/**
-	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and
-	 * the late-primary drain when it changes a file's record after that snapshot
-	 * (#6094 r13 E8).
+	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and the
+	 * late-primary drain when it changes a record after that snapshot (#6094 r13 E8).
 	 */
 	const pushLiveReplayPart = (
 		blocker: InlineBlockerRecord,
@@ -6743,18 +6748,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 		try {
 			const service = getLSPService();
+			const reads = startLateReads(byFile, (filePath, filePairs) =>
+				readLateAnswers({
+					service,
+					runtime,
+					filePath,
+					pairs: filePairs,
+					sessionId: drainSessionId,
+					confirmBy: lateConfirmBy,
+					signal: deps.signal,
+					requested: lateRequested,
+				}),
+			);
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
 				try {
-					cached = await readLateAnswers({
-						service,
-						runtime,
-						filePath: lateAuxPath,
-						pairs,
-						sessionId: drainSessionId,
-						confirmBy: lateConfirmBy,
-						signal: deps.signal,
-					});
+					cached = await (reads.get(lateAuxPath) as Promise<typeof cached>);
 				} catch {
 					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
 					// tells us nothing about the pair's content, so treat it like the

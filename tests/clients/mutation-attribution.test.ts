@@ -242,6 +242,24 @@ describe("#2430 item 2 — persistence across sessions", () => {
 		}
 	});
 
+	// #6721: written out, not read from the production table, so a name that
+	// leaves the table reds here.
+	it.each([
+		"read",
+		"grep",
+		"find",
+		"ls",
+		"write",
+		"edit",
+		"bash",
+		"powershell",
+	])("never learns or watches pi's built-in %s", (toolName) => {
+		expect(shouldArmObservationForTool(toolName)).toBe(false);
+		noteObservedMutation(toolName, undefined);
+		expect(lookupLearnedMutatingTool(toolName)).toBeUndefined();
+		expect(shouldArmObservationForTool(toolName)).toBe(false);
+	});
+
 	it("keeps MCP-only registry names available for third-party learning", () => {
 		expect(shouldArmObservationForTool("rebuild")).toBe(true);
 		noteObservedMutation("rebuild", undefined);
