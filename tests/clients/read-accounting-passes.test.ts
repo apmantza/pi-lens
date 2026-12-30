@@ -360,6 +360,62 @@ describe("read accounting reads a file once per hook (#1649)", () => {
 		expect(runtime.readGuard.getReadHistory(file)).toEqual([]);
 	});
 
+	const clipped = { truncation: { truncated: true, outputLines: 20 } };
+
+	it.each([
+		["cat", "cat dist/bundle.js"],
+		["tail", "tail -n 50 dist/bundle.js"],
+		["sed", "sed -n 1,50p dist/bundle.js"],
+	])(
+		"does not read an ignored file a clipped %s viewed",
+		async (_v, command) => {
+			const file = path.join(root, "dist", "bundle.js");
+			fs.writeFileSync(file, source(200));
+			const runtime = runtimeFor();
+			expect(
+				await bashResult(runtime, file, command, source(20), clipped),
+			).toBe(0);
+			expect(runtime.readGuard.getReadHistory(file)).toEqual([]);
+		},
+	);
+
+	it.each([
+		"cat src/a.ts node_modules/pkg/index.js",
+		"cat node_modules/pkg/index.js src/a.ts",
+		"cat src/a.ts; tail -n 5 dist/bundle.js",
+		"cat src/a.ts; sed -n 300,400p dist/bundle.js",
+	])("credits nothing of a tracked file from a clipped %s", async (command) => {
+		const tracked = path.join(root, "src", "a.ts");
+		const vendor = path.join(root, "node_modules", "pkg", "index.js");
+		const ignored = path.join(root, "dist", "bundle.js");
+		for (const file of [tracked, vendor, ignored])
+			fs.writeFileSync(file, source(200));
+		const runtime = runtimeFor();
+		const skipped = command.includes("pkg") ? vendor : ignored;
+		expect(
+			await bashResult(runtime, skipped, command, source(20), clipped),
+		).toBe(0);
+		expect(runtime.readGuard.getReadHistory(tracked)).toEqual([]);
+	});
+
+	it.each([
+		"cat src/a.ts; sed -n 9,3p dist/bundle.js",
+		"cat src/a.ts; cat dist/missing.js",
+	])(
+		"still credits the tracked file when %s shows nothing else",
+		async (command) => {
+			const tracked = path.join(root, "src", "a.ts");
+			fs.writeFileSync(tracked, source(200));
+			fs.writeFileSync(path.join(root, "dist", "bundle.js"), source(200));
+			const runtime = runtimeFor();
+			await bashResult(runtime, tracked, command, source(20), clipped);
+			expect(runtime.readGuard.getReadHistory(tracked).at(-1)).toMatchObject({
+				effectiveOffset: 181,
+				effectiveLimit: 20,
+			});
+		},
+	);
+
 	it("takes no capture of a bash view past the hash bound", async () => {
 		// The released capture returned before reading for a span over
 		// READ_HASH_MAX_LINES (3000); a scan window capped at that bound must

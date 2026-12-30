@@ -221,7 +221,7 @@ export function computeRuleFilesFingerprint(ruleFiles: string[]): string {
 		if (!fs.existsSync(resolved)) continue;
 		const stat = fs.statSync(resolved);
 		hash.update(`${file}:${stat.mtimeMs}:${stat.size}`);
-		if (relativeInside(BUNDLED_QUERIES_ROOT, resolved) === undefined) {
+		if (!isBundledQueryFile(resolved)) {
 			hash.update(fs.readFileSync(resolved));
 		}
 	}
@@ -332,6 +332,11 @@ function str(value: unknown): string | undefined {
 		typeof value === "boolean"
 		? String(value)
 		: undefined;
+}
+
+/** Is this a rule file pi-lens ships, not a user's or a project's? */
+export function isBundledQueryFile(filePath: string): boolean {
+	return relativeInside(BUNDLED_QUERIES_ROOT, filePath) !== undefined;
 }
 
 export function isDisabledQueryFilePath(filePath: string): boolean {

@@ -46,6 +46,7 @@
  * Usage:
  *   node scripts/smoke-tools.mjs [lang ...] [--step2] [--tier1] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp [lang ...] [--install] [--verbose]
+ *   node scripts/smoke-tools.mjs --lsp-late-delivery [lang ...] [--parallel=N] (#6475: what the agent reads)
  *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--cascade-step=N] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
@@ -86,6 +87,7 @@ import {
 	parseOwnerRepoFromGitRemote,
 } from "./lib/github-rest.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { driveLateDelivery } from "./lib/drive-late-delivery.mjs";
 import {
 	CASCADE_CONCLUSIVE_DEADLINE_MS,
 	CASCADE_FIXTURES,
@@ -168,6 +170,7 @@ import {
 	linterNames,
 	readsClean,
 } from "./lib/smoke-linter-events.mjs";
+import { absentEnv } from "./lib/smoke-absent.mjs";
 import {
 	evaluateTestRunnerRow,
 	TEST_RUNNER_ROWS,
@@ -1013,7 +1016,8 @@ const RUST_OUTSIDE_DEPENDENCY = {
 		file: "dep/src/lib.rs",
 		text: "pub fn value() -> bool {\n    true\n}\n",
 	},
-	reportsChange: (text) => /mismatched|expected .*u32/i.test(text),
+	reportsChange: (text) =>
+		text.includes("mismatched types") || text.includes("expected u32"),
 };
 
 const TS_OUTSIDE_DEPENDENCY = {
@@ -1522,6 +1526,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "shell",
 		finding: {
+			severity: "hint",
 			server: "bash",
 			line: 6,
 			message: "Double quote to prevent globbing and word splitting.",
@@ -1609,6 +1614,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "html",
 		finding: {
+			severity: "warning",
 			server: "html",
 			line: 9,
 			message: "Unknown property: 'colr'",
@@ -1668,6 +1674,8 @@ const LSP_FIXTURES = [
 		// binary is provisioned by the nightly workflow, not the installer registry.
 		lang: "dockerfile-official",
 		finding: {
+			told: "JSON arguments recommended for ENTRYPOINT/CMD",
+			severity: "warning",
 			server: "docker-official",
 			line: 2,
 			code: "JSONArgsRecommended",
@@ -1762,6 +1770,7 @@ const LSP_FIXTURES = [
 		// also exercises marksman's cross-file check, not just the handshake.
 		lang: "markdown",
 		finding: {
+			severity: "warning",
 			server: "marksman",
 			line: 7,
 			message: "Link to non-existent document './does-not-exist.md'",
@@ -1969,6 +1978,7 @@ const LSP_FIXTURES = [
 		// the nightly ubuntu image); installs the bundle via the archive strategy.
 		lang: "powershell",
 		finding: {
+			severity: "warning",
 			server: "powershell",
 			line: 3,
 			message: "The variable 'unused' is assigned but never used.",
@@ -2150,6 +2160,7 @@ const LSP_FIXTURES = [
 		// finding and a type mismatch is not.
 		lang: "groovy",
 		finding: {
+			severity: "warning",
 			server: "groovy",
 			line: 2,
 			message: "unable to resolve class MissingTemplate",
@@ -2429,8 +2440,10 @@ const LSP_FIXTURES = [
 	{
 		lang: "lua",
 		finding: {
+			severity: "warning",
 			server: "lua",
 			line: 5,
+			code: "undefined-global",
 			message: "Undefined global `undefined_global_for_gate`.",
 		},
 		phases: {
@@ -3020,6 +3033,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "typos",
 		finding: {
+			severity: "hint",
 			server: "typos",
 			line: 3,
 			message: "`recieve` should be `receive`", // spellchecker:disable-line
@@ -3044,6 +3058,8 @@ const LSP_FIXTURES = [
 	{
 		lang: "fallow",
 		finding: {
+			// fallow publishes unused code as an LSP hint.
+			severity: "hint",
 			server: "fallow",
 			line: 4,
 			message: "Export 'unusedExport' is unused",
@@ -3058,6 +3074,9 @@ const LSP_FIXTURES = [
 		tools: ["fallow-lsp"],
 		auxiliaryServerIds: ["fallow"],
 		auxiliarySourceMatch: "fallow",
+		// The late-delivery layer turns it on as a user does: the flag (the
+		// config key is global-scope, so a project file cannot set it).
+		lateFlags: ["lens-fallow"],
 		gitInit: true,
 	},
 	// ast-grep no-sgconfig BASELINE (#239 Phase 2). NO sgconfig in the fixture, so
@@ -3068,6 +3087,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "ast-grep-baseline",
 		finding: {
+			severity: "warning",
 			server: "ast-grep",
 			line: 5,
 			message: ".sort()/.toSorted() without a compare function",
@@ -3684,6 +3704,8 @@ function parseArgs(argv) {
 	let lspGate = false;
 	let opengrepEdits = false;
 	let lspCascade = false;
+	let lspLateDelivery = false;
+	let parallel;
 	let cascadeStep = null;
 	let timesOut = null;
 	let lensFull = false;
@@ -3708,6 +3730,9 @@ function parseArgs(argv) {
 		else if (arg === "--lsp-gate") lspGate = true;
 		else if (arg === "--opengrep-edits") opengrepEdits = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
+		else if (arg === "--lsp-late-delivery") lspLateDelivery = true;
+		else if (arg.startsWith("--parallel="))
+			parallel = Number.parseInt(arg.slice("--parallel=".length), 10);
 		else if (arg.startsWith("--cascade-step="))
 			cascadeStep = Number(arg.slice("--cascade-step=".length));
 		else if (arg.startsWith("--times-out="))
@@ -3740,6 +3765,8 @@ function parseArgs(argv) {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		lspLateDelivery,
+		parallel,
 		cascadeStep,
 		timesOut,
 		lensFull,
@@ -4419,6 +4446,8 @@ const ICON = {
 	"setup-failed": "✗",
 	// The server reports no diagnostics, so there is no finding to judge (#6475).
 	"no-diagnostics": "∅",
+	// The finding was in the write's own result: late delivery was not seen.
+	inline: "↵",
 };
 
 const pad = (s, n) => String(s).padEnd(n);
@@ -4501,19 +4530,21 @@ export function report(
 		"setup-failed": 0,
 		"no-diagnostics": 0,
 		late: 0,
+		inline: 0,
 	};
 	// A state this summary does not know is a failure (#6475).
 	for (const r of rows)
 		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}${counts.inline ? ` · ${counts.inline} inline (never late, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
 		counts["setup-failed"] === 0 &&
 		counts["known-defect"] === 0 &&
 		counts.late === 0 &&
+		counts.inline === 0 &&
 		counts.skip > 0;
 	console.log(`\n${skippedOnly ? "SKIPPED: " : ""}${summary}`);
 	console.log(
@@ -7141,6 +7172,189 @@ function classifyBudgetUnavailability({
 	return null;
 }
 
+/** Servers driven at once; attempts of one server stay in order. */
+const LATE_DELIVERY_PARALLEL = 2;
+
+/**
+ * Late-delivery layer (#6475, #6171 R4): for each server, a real pi session
+ * edits the seeded file and the row judges what the agent reads when the answer
+ * is late (`scripts/lib/drive-late-delivery.mjs`). A fixture whose answer was
+ * in the write's own result after both attempts is `inline`, never a pass. The
+ * rows come from the budget layer's population and the handshake census.
+ */
+export async function runLspLateDelivery({
+	langs = [],
+	install,
+	verbose,
+	minPass = null,
+	parallel = LATE_DELIVERY_PARALLEL,
+	timesOut = null,
+	deps,
+} = {}) {
+	let initLSPConfig = deps?.initLSPConfig;
+	let ensureTool = deps?.ensureTool;
+	let getInstallAttempt = deps?.getInstallAttempt;
+	if (!deps) {
+		const lspEntry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
+		if (!fs.existsSync(lspEntry)) {
+			console.error(
+				`dist build missing: ${lspEntry}\nRun \`npm run build:dist\` first.`,
+			);
+			usageExit();
+		}
+		await loadCommandPathModule();
+		await adoptFixtureProjectTrust({ repoRoot });
+		({ initLSPConfig } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "config.js"))
+				.href
+		));
+		({ ensureTool, getInstallAttempt } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "installer", "index.js"),
+			).href
+		));
+	}
+	const population = deps?.population ?? productionBudgetPopulation();
+	const selected = population.filter(
+		(f) => !langs.length || langs.includes(f.lang),
+	);
+	if (selected.length === 0) {
+		console.error(`No late-delivery fixture matched: ${langs.join(", ")}`);
+		return 1;
+	}
+	const census = deps?.census ?? readHandshakeCensus();
+	const rows = liveRows();
+	const times = [];
+	// Before the pool: two fixtures may share a tool, and installs do not.
+	for (const fx of selected) {
+		await ensureFixtureTools(
+			fx.tools ?? [],
+			install
+				? ensureTool
+				: (toolId) => ensureTool?.(toolId, { allowInstall: false }),
+			getInstallAttempt,
+			(toolId, resolved) =>
+				verbose &&
+				console.error(
+					`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
+				),
+		);
+	}
+	const drive = deps?.driveLateDelivery ?? driveLateDelivery;
+	const judge = async (fx) => {
+		const startedAt = Date.now();
+		const push = (state, detail) => {
+			const tookMs = Date.now() - startedAt;
+			times.push({ lang: fx.lang, state, ms: tookMs });
+			rows.push({
+				lang: fx.lang,
+				runner: fx.serverHint,
+				state,
+				detail: `late-delivery: ${detail}`,
+				diags: 0,
+				tookMs,
+			});
+		};
+		// `told`: the words production prints, where `message` is a rule code.
+		const wanted = fx.finding?.told ?? fx.finding?.message ?? fx.finding?.code;
+		// First: a server with no diagnostics never has a `pass` row either.
+		if (fx.noDiagnostics || !wanted) {
+			push("no-diagnostics", "no seeded finding to deliver");
+			return;
+		}
+		if (census[fx.lang]?.state !== "pass") {
+			push("skip", "unavailable (handshake did not complete)");
+			return;
+		}
+		let setupFailed;
+		try {
+			const result = await drive({
+				repoRoot,
+				dirtyText: fs.readFileSync(
+					path.join(repoRoot, fx.dir, fx.file),
+					"utf8",
+				),
+				cleanText: fx.kit?.cleanText,
+				wanted,
+				severity: fx.finding?.severity,
+				code: fx.finding?.code,
+				auxiliaryServerId: fx.auxiliaryServerIds?.[0],
+				flags: fx.lateFlags,
+				prepare: async () => {
+					const made = await (
+						deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace
+					)(fx, {
+						initLSPConfig,
+						repoRoot,
+						tmpPrefix: "pi-lens-smoke-late-",
+					});
+					if (fx.setup) {
+						const setup = runFixtureSetup(fx.setup, made.workspace, verbose);
+						if (!setup.ok) {
+							setupFailed = setup.detail;
+							await made.cleanup?.();
+							throw new Error(setup.detail);
+						}
+					}
+					return {
+						workspace: made.workspace,
+						file: made.absFile,
+						cleanup: made.cleanup,
+					};
+				},
+			});
+			push(result.state, result.detail);
+			if (result.state !== "fail") return;
+			for (const attempt of result.attempts) {
+				const read = (attempt.record.messages ?? []).map((m) => [
+					m.role,
+					m.tool ?? m.customType ?? "",
+					String(m.text).slice(0, 600),
+				]);
+				console.log(
+					`LSP_LATE_DELIVERY ${fx.lang} ${attempt.mode} ${JSON.stringify(read)}`,
+				);
+				for (const error of attempt.record.errors ?? [])
+					console.log(
+						`LSP_LATE_DELIVERY ${fx.lang} ${attempt.mode} extension error: ${error}`,
+					);
+			}
+		} catch (err) {
+			if (setupFailed !== undefined) push("setup-failed", setupFailed);
+			else push("fail", `driver error: ${err?.message ?? err}`);
+		}
+	};
+	const queue = tracked(selected);
+	await Promise.all(
+		Array.from({ length: parallel || 1 }, async () => {
+			for (const fx of queue) await judge(fx);
+		}),
+	);
+	const failures = report(
+		rows,
+		"LSP late delivery (what the agent reads when the answer is late)",
+		{ failOnSkipOnly: true, expected: asked(langs, selected, population) },
+	);
+	if (timesOut)
+		fs.writeFileSync(timesOut, `${JSON.stringify(times, null, 2)}\n`);
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return failures + (floorBreach ? 1 : 0);
+}
+
+/** The handshake layer's verdicts, from `PI_LENS_HOME`; none admits no row. */
+function readHandshakeCensus() {
+	const home = process.env.PI_LENS_HOME;
+	if (!home) return {};
+	try {
+		return JSON.parse(
+			fs.readFileSync(path.join(home, "lsp-handshake-census.json"), "utf8"),
+		);
+	} catch {
+		return {};
+	}
+}
+
 /**
  * Production-budget layer (#6163): for each fixture, warm the server under
  * the generous handshake budgets, then judge it at production budgets —
@@ -8235,7 +8449,14 @@ export async function runLspBudgets({
 						Promise.race([
 							sweepTool.execute(
 								`smoke-lsp-budgets-${fx.lang}`,
-								{ mode: "full", refreshRunners: "cheap", paths: [absFile] },
+								{
+									mode: "full",
+									refreshRunners: "cheap",
+									paths: [absFile],
+									// The default lists helper findings as counts per rule;
+									// this row looks for the planted one by line.
+									auxiliary: "full",
+								},
 								undefined,
 								null,
 								{ cwd: workspace },
@@ -9483,7 +9704,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
  * One row's real dispatch: a copy of the fixture, `files` written over it (a
  * linter event's overlay), then `inspect` while the copy exists.
  */
-async function dispatchRow(
+export async function dispatchRow(
 	dispatchLintDetailed,
 	fixture,
 	files,
@@ -9629,6 +9850,30 @@ async function autofixRow(
 	}
 }
 
+/** One linter's `absent` event: its row in a process that cannot find it. */
+async function observeAbsent(linter, hidden) {
+	const root = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	try {
+		const { mergeWindowsEnvironment } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "safe-spawn.js"))
+				.href
+		);
+		const out = path.join(root, "seen.json");
+		execFileSync(
+			process.execPath,
+			[path.join(repoRoot, "scripts", "smoke-absent-child.mjs"), linter, out],
+			{
+				env: absentEnv(process.env, hidden, root, mergeWindowsEnvironment),
+				stdio: ["ignore", "ignore", "pipe"],
+				timeout: 120_000,
+			},
+		);
+		return JSON.parse(fs.readFileSync(out, "utf8"));
+	} finally {
+		safeRm(root);
+	}
+}
+
 /**
  * The linter layer (#6475): every linter with a row through the shared events
  * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
@@ -9731,6 +9976,20 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 					rule: spec.rule,
 					didNotRun: spec[event].didNotRun,
 					sameRule: spec[event].sameRule,
+				});
+			}
+		}
+		if (spec.absent.hide) {
+			expected.push({ lang: linter, runner: "absent" });
+			try {
+				const seen = await observeAbsent(linter, spec.absent.hide);
+				if (verbose)
+					console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
+				push("absent", judgeEvent("absent", seen));
+			} catch (err) {
+				push("absent", {
+					kind: "threw",
+					detail: `absent run threw: ${err?.message ?? err}`,
 				});
 			}
 		}
@@ -10006,6 +10265,8 @@ async function main() {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		lspLateDelivery,
+		parallel,
 		cascadeStep,
 		timesOut,
 		lensFull,
@@ -10050,6 +10311,18 @@ async function main() {
 
 	if (lspBudgets) {
 		return (await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0;
+	}
+
+	if (lspLateDelivery) {
+		const failures = await runLspLateDelivery({
+			langs,
+			install,
+			verbose,
+			minPass,
+			parallel,
+			timesOut,
+		});
+		return failures > 0 ? 1 : 0;
 	}
 
 	if (opengrepEdits) {

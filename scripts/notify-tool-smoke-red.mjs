@@ -32,6 +32,7 @@
  *   LSP_CASCADE_SECOND_OUTCOME / LSP_CASCADE_SECOND_LOG
  *   LIVE_SUITES_OUTCOME / LIVE_SUITES_LOG
  *   LENS_FULL_OUTCOME / LENS_FULL_LOG
+ *   LSP_LATE_DELIVERY_OUTCOME / LSP_LATE_DELIVERY_LOG
  *   FORMAT_LAYER_OUTCOME / FORMAT_LAYER_LOG
  *   RESOLUTION_LAYER_OUTCOME / RESOLUTION_LAYER_LOG
  *   EVALUATED_FLOOR_OUTCOME / EVALUATED_FLOOR_LOG
@@ -110,6 +111,7 @@ const LAYERS = /** @type {const} */ ([
 	// #6163/#6164 F3: production-budget gate — no `continue-on-error`, so a
 	// budget-only red night must file under its own layer name with its rows.
 	["LSP_BUDGETS_OUTCOME", "LSP_BUDGETS_LOG", "LSP production budgets"],
+	["LSP_LATE_DELIVERY_OUTCOME", "LSP_LATE_DELIVERY_LOG", "LSP late delivery"],
 ]);
 
 const argv = process.argv.slice(2);

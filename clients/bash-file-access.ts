@@ -36,6 +36,9 @@ export interface ReadSpan {
 	offset: number;
 	/** Number of lines read. */
 	limit: number;
+	/** The file is not recordable and its lines were never counted (#1649):
+	 *  `offset` and `limit` say only that the command showed something. */
+	uncounted?: true;
 }
 
 /** Small conservative shell lexer shared by command-analysis consumers. */
@@ -1682,13 +1685,16 @@ function extractRedirectTargets(
  *   sed -n 'A,Bp' FILE        → lines A..B
  *
  * #1649: `isRecordable` drops a file before its lines are counted, so a view
- * of a vendor or ignored file pays no read. Each file is counted once per
- * command (`head` and `tail` resolve a file twice).
+ * of a vendor or ignored file pays no read. With `keepUncounted` that file
+ * still yields its span, marked `uncounted`, for a caller that needs to know
+ * how many files the command showed. Each file is counted once per command
+ * (`head` and `tail` resolve a file twice).
  */
 export function extractReadPathsFromCommand(
 	command: string,
 	cwd: string,
 	isRecordable?: (abs: string) => boolean,
+	keepUncounted = false,
 ): ReadSpan[] {
 	const spans: ReadSpan[] = [];
 	const seen = new Set<string>();
@@ -1696,7 +1702,7 @@ export function extractReadPathsFromCommand(
 
 	const resolveFile = (
 		token: ShellOperand,
-	): { abs: string; total: number } | null => {
+	): { abs: string; total: number; uncounted?: true } | null => {
 		const abs = resolveCandidate(token, cwd);
 		if (!abs) return null;
 		try {
@@ -1704,7 +1710,12 @@ export function extractReadPathsFromCommand(
 		} catch {
 			return null;
 		}
-		if (isRecordable && !isRecordable(abs)) return null;
+		if (isRecordable && !isRecordable(abs)) {
+			// An unbounded total: every view that asks for a line shows one.
+			return keepUncounted
+				? { abs, total: Number.MAX_SAFE_INTEGER, uncounted: true }
+				: null;
+		}
 		let total = totals.get(abs);
 		if (total === undefined) {
 			total = countFileLines(abs);
@@ -1722,7 +1733,12 @@ export function extractReadPathsFromCommand(
 		const key = `${file.abs}:${offset}:${limit}`;
 		if (seen.has(key)) return;
 		seen.add(key);
-		spans.push({ filePath: file.abs, offset, limit });
+		spans.push({
+			filePath: file.abs,
+			offset,
+			limit,
+			...(file.uncounted && { uncounted: true }),
+		});
 	};
 
 	for (const range of tokenizeShellCommandWithRanges(command)) {

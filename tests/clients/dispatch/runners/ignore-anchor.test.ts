@@ -981,6 +981,12 @@ describe("credo runner", () => {
 		status: 0,
 	};
 
+	const LISTED = {
+		stdout: JSON.stringify({ config: { files: ["lib/a.ex"] } }),
+		stderr: "",
+		status: 0,
+	};
+
 	async function runCredo(root: string) {
 		const runner = (
 			await import("../../../../clients/dispatch/runners/credo.js")
@@ -1013,6 +1019,8 @@ describe("credo runner", () => {
 				if (args.includes("--version"))
 					return { stdout: "Credo 1.7.19", stderr: "", status: 0 };
 				runs.push({ args, env: options.env });
+				if (args[1] === "info" && !(refuse && args.includes("--config-file")))
+					return LISTED;
 				const at = args.indexOf("--config-file");
 				if (at >= 0) {
 					overlay.text = fs.readFileSync(args[at + 1], "utf8");
@@ -1040,7 +1048,9 @@ describe("credo runner", () => {
 
 			const result = await runCredo(env.tmpDir);
 
-			expect(runs).toHaveLength(1);
+			// The run, then `credo info` on the same config and environment (#6741).
+			expect(runs.map((run) => run.args[1])).toEqual(["--format", "info"]);
+			expect(runs[1].env).toEqual(runs[0].env);
 			expect(runs[0].args).toContain("--config-file");
 			expect(runs[0].args.at(-1)).toBe(path.join(env.tmpDir, "lib/a.ex"));
 			expect(overlay.env).toMatchObject({
@@ -1069,8 +1079,13 @@ describe("credo runner", () => {
 
 			const result = await runCredo(env.tmpDir);
 
-			expect(runs).toHaveLength(2);
+			expect(runs.map((run) => run.args[1])).toEqual([
+				"--format",
+				"--format",
+				"info",
+			]);
 			expect(runs[1].args).not.toContain("--config-file");
+			expect(runs[2].args).not.toContain("--config-file");
 			expect(result.status).toBe("succeeded");
 			expect(result.inconclusive).toBe(true);
 			expect(
@@ -1099,7 +1114,8 @@ describe("credo runner", () => {
 				async (_cmd: string, args: string[] = []) => {
 					if (args.includes("--version"))
 						return { stdout: "Credo 1.7.19", stderr: "", status: 0 };
-					runs.push(args);
+					// Not the `credo info` question a clean run is followed by.
+					if (args[1] !== "info") runs.push(args);
 					return answer;
 				},
 			);

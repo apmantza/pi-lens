@@ -16,11 +16,14 @@ import {
 	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	readReport,
 	type ReportAnswer,
 	type ReportShape,
 	type ReportSink,
+	secondAnswer,
 } from "./utils/tool-failure.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 
 const CREDO_PROBE_BUDGET_MS = 10_000;
 
@@ -92,6 +95,23 @@ export function parseCredoJson(
 	}));
 	// An object whose `issues` is an array: credo's report, holding nothing.
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+}
+
+/** `credo info --verbose --format json`: the files a run would read. */
+const CREDO_INFO_REPORT = {
+	fields: { config: { fields: { files: { list: "string" } } } },
+} as const satisfies ReportShape;
+
+/** How many files that answer lists; `undefined` when it is no answer. */
+function listedFileCount(stdout: string): number | undefined {
+	let count: number | undefined;
+	readReport(stdout, (out, sink) => {
+		const data = sink.json(out.trim(), CREDO_INFO_REPORT);
+		if (!data) return null;
+		count = data.config.files.length;
+		return EMPTY_REPORT;
+	});
+	return count;
 }
 
 /**
@@ -269,26 +289,42 @@ const credoRunner: RunnerDefinition = {
 		}
 
 		const absPath = path.resolve(cwd, ctx.filePath);
-		const spawnCredo = (config: readonly string[], env?: NodeJS.ProcessEnv) =>
+		const spawnCredo = (
+			config: readonly string[],
+			env?: NodeJS.ProcessEnv,
+			question: readonly string[] = [],
+		) =>
 			safeSpawnAsync(
 				"mix",
-				["credo", "--format", "json", "--strict", ...config, absPath],
-				{ timeout: 30000, cwd, ...(env ? { env } : {}) },
+				[
+					"credo",
+					...question,
+					"--format",
+					"json",
+					...(question.length > 0 ? [] : ["--strict"]),
+					...config,
+					absPath,
+				],
+				{
+					timeout: 30000,
+					cwd,
+					...(env ? { env } : {}),
+					...(question.length > 0 ? { cooldown: false } : {}),
+				},
 			);
 		// #5594: credo runs on the project's own config with its `files.excluded`
 		// regexes read from the project root (`CREDO_ANCHOR_OVERLAY`). When the
 		// overlay refuses, credo runs on the config as it stands and `finish`
 		// withholds a clean answer.
-		const anchoredRun = await withOverlayFile(
-			"credo",
-			"anchor.exs",
-			CREDO_ANCHOR_OVERLAY,
-			(file) =>
-				spawnCredo(["--config-file", file], {
-					PI_LENS_ANCHOR_ROOT: cwd,
-					PI_LENS_ANCHOR_TARGET: absPath,
-				}),
-		);
+		const spawnAnchored = (question: readonly string[] = []) =>
+			withOverlayFile("credo", "anchor.exs", CREDO_ANCHOR_OVERLAY, (file) =>
+				spawnCredo(
+					["--config-file", file],
+					{ PI_LENS_ANCHOR_ROOT: cwd, PI_LENS_ANCHOR_TARGET: absPath },
+					question,
+				),
+			);
+		const anchoredRun = await spawnAnchored();
 		const refusal = CREDO_UNANCHORED_REFUSAL.exec(anchoredRun.stderr ?? "");
 		const result = refusal ? await spawnCredo([]) : anchoredRun;
 		const finish = (verdict: RunnerVerdict): RunnerVerdict =>
@@ -321,6 +357,25 @@ const credoRunner: RunnerDefinition = {
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
+		// #6741: an excluded file answers `"issues": []` like a clean one. `credo
+		// info` on the same config lists the files a run would read.
+		let analysed: boolean | undefined;
+		if (
+			parsed.diagnostics.length === 0 &&
+			parsed.report.kind !== "not-a-report" &&
+			classifyRunOutcome({ result }).status === 0
+		) {
+			const question = ["info", "--verbose"];
+			const info = secondAnswer(
+				"credo",
+				refusal
+					? await spawnCredo([], undefined, question)
+					: await spawnAnchored(question),
+			);
+			const count = info && listedFileCount(info.stdout);
+			if (count === undefined) return finish(skipped("read-unconfirmed"));
+			analysed = count > 0;
+		}
 		return finish(
 			finishParsedRun({
 				tool: "credo",
@@ -328,6 +383,7 @@ const credoRunner: RunnerDefinition = {
 				result,
 				diagnostics: parsed.diagnostics,
 				report: parsed.report,
+				analysed,
 			}),
 		);
 	},

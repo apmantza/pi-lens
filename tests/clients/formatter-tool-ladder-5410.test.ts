@@ -685,6 +685,7 @@ describe("reviewed ladder preservation (#5783)", () => {
 		expect(await styluaFormatter.detect(child)).toBe(true);
 		expect(await styluaFormatter.resolveCommand?.(file, child)).toEqual([
 			shim,
+			"--respect-ignores",
 			file,
 		]);
 		expect(spawnCalls.some((call) => call.cmd === shim)).toBe(false);

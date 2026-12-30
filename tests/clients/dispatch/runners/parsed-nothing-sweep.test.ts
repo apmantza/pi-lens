@@ -118,6 +118,12 @@ const EXEMPT: Record<string, string> = {
 	"spotbugs.ts":
 		"consults classifyRunOutcome with reportMissing for the missing-report arm " +
 		"only; the complete BugCollection path still decides its own report reading.",
+	"credo.ts":
+		"consults classifyRunOutcome for the second spawn only, `credo info` " +
+		"before a clean answer (#6741); the lint spawn goes through parseToolRun.",
+	"spellcheck.ts":
+		"consults classifyRunOutcome to ask `typos --files` only after a run that " +
+		"ran and found nothing (#6741); the lint spawn goes through parseToolRun.",
 	"prisma-validate.ts":
 		"consults the primitive only to skip a run that produced no findings and " +
 		"no output (#5411); finishParsedRun alone would call blank output clean. " +
@@ -194,7 +200,14 @@ describe("parsed-nothing sweep (#1948)", () => {
 
 	// Recurrence (#6735): an exemption for a second spawn must not let the
 	// runner drop the #1948 gate on its first one.
-	it.each(["dart-analyze.ts", "elixir-check.ts", "ktlint.ts", "taplo.ts"])(
+	it.each([
+		"credo.ts",
+		"dart-analyze.ts",
+		"elixir-check.ts",
+		"ktlint.ts",
+		"spellcheck.ts",
+		"taplo.ts",
+	])(
 		"%s is exempt for its second spawn and still calls parseToolRun",
 		(name) => {
 			// ktlint passes a type argument.
