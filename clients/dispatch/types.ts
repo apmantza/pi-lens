@@ -826,7 +826,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"probe-incomplete": "its availability probe did not finish",
 	// The binary may be a runtime the tool needs (Java for SpotBugs), not the
 	// tool itself, so the phrase does not say the tool was found.
-	"probe-rejected": "a binary it runs was found but rejected its version probe",
+	"probe-rejected": "a binary it runs was found but refused to run",
 	"trust-refused":
 		"it can run the project's own code, and pi has not trusted the project",
 	"runtime-missing": "a runtime it needs is not installed",
