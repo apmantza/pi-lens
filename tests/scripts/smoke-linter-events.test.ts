@@ -335,14 +335,18 @@ describe("the absent event", () => {
 // it off PATH did not hide it and the `absent` row ran it.
 describe("a hidden command, spawned by its full path", () => {
 	it.each([
-		["node", "ENOENT ENOENT ENOENT"],
-		["go", "ran ran ran"],
+		["node", "ENOENT ENOENT ENOENT false true"],
+		["go", "ran ran ran true true"],
 	])("with %s hidden reads %s", (hidden, expected) => {
 		const lib = pathToFileURL(
 			path.resolve("scripts/lib/smoke-absent.mjs"),
 		).href;
+		const env = setupTestEnvironment("pi-lens-hidden-");
+		const named = path.join(env.tmpDir, hidden);
+		fs.mkdirSync(named);
 		const code = `
 			import { spawn, spawnSync, execFileSync } from "node:child_process";
+			import { existsSync } from "node:fs";
 			import { hideSpawns } from ${JSON.stringify(lib)};
 			hideSpawns([${JSON.stringify(hidden)}]);
 			const node = process.execPath;
@@ -354,13 +358,15 @@ describe("a hidden command, spawned by its full path", () => {
 					.on("error", (e) => done(e.code))
 					.on("exit", () => done("ran"));
 			});
-			process.stdout.write([sync, file, async].join(" "));
+			const dir = ${JSON.stringify(named)};
+			process.stdout.write([sync, file, async, existsSync(node), existsSync(dir)].join(" "));
 		`;
 		const out = spawnSync(
 			process.execPath,
 			["--input-type=module", "-e", code],
 			{ encoding: "utf8" },
 		);
+		env.cleanup();
 		expect(out.stdout).toBe(expected);
 	});
 });

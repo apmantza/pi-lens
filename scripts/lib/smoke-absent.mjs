@@ -18,15 +18,19 @@ import path from "node:path";
 export function hideSpawns(hidden) {
 	const names = new Set(hidden);
 	const gone = path.join(path.sep, "pi-lens-hidden-command");
+	const hides = (command) => {
+		const name = path.basename(String(command)).toLowerCase();
+		return names.has(name.replace(/\.(exe|cmd|bat)$/, ""));
+	};
+	// A client may take a file it finds for an installed tool without running
+	// it (the toolchain sweep does). A directory of that name is no command.
+	const exists = fs.existsSync;
+	fs.existsSync = (target) =>
+		exists(target) && !(hides(target) && fs.statSync(target).isFile());
 	for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
 		const real = childProcess[method];
-		childProcess[method] = (command, ...rest) => {
-			const name = path.basename(String(command)).toLowerCase();
-			return real(
-				names.has(name.replace(/\.(exe|cmd|bat)$/, "")) ? gone : command,
-				...rest,
-			);
-		};
+		childProcess[method] = (command, ...rest) =>
+			real(hides(command) ? gone : command, ...rest);
 	}
 	syncBuiltinESMExports();
 }
