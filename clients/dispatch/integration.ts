@@ -2272,8 +2272,7 @@ export async function computeCascadeForFile(
 		/** This run has the neighbour's answer to the edit. */
 		const noteObserved = (neighborPath: string): void => {
 			observedPaths.push(neighborPath);
-			if (sessionOwner?.scope.isLive() !== false)
-				dependentAnswered(neighborPath, editSentAt, options.sessionId);
+			dependentAnswered(neighborPath, editSentAt, options.sessionId);
 		};
 		// #4485: selected neighbours the run does not cover, by the server asked
 		// and by WHY (`CascadeRun.unconfirmed`).

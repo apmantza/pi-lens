@@ -636,15 +636,17 @@ const times = (text: string | undefined, part: string) =>
 	(text ?? "").split(part).length - 1;
 
 it("tells one error once when two edits asked about the same dependent (#6745)", async () => {
-	const { change, say, endTurn, settle } = await lateDependent();
+	const { change, say, endTurn, settle, commit } = await lateDependent();
 	await change(AFTER);
 	await say(BROKEN);
 	// The second question must not make the untold error old news.
 	await change(AFTER_AGAIN);
 	expect(times(await endTurn(), ERROR)).toBe(1);
 	expect(await settle()).toBeUndefined();
-	// It answers the first edit, and the second one may have repaired it.
+	// It answers the first edit, and the second one may have repaired it: the
+	// text says so, and the commit still waits for the next answer.
 	expect(await endTurn()).toContain(STALE_LINE_MARKER);
+	expect(await commit()).toBe(true);
 });
 
 it("keeps an error current that answers the second of two edits (#6745)", async () => {

@@ -946,6 +946,7 @@ export function dependentAnswered(
 		([, pair]) =>
 			pair.role === "primary" &&
 			(pair.sessionId ?? sessionId) === sessionId &&
+			questionAskedAt(pair) < askedAtMs &&
 			normalizeEphemeralMapKey(pair.filePath) === file,
 	);
 	for (const [key, pair] of asked)

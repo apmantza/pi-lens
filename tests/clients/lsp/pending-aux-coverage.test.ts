@@ -39,7 +39,9 @@ import {
 	resetPendingAuxiliaryCoverage,
 	isForeignDrainedPair,
 	keepSettledPrimaryPair,
+	dependentAnswered,
 	oweDependentAnswer,
+	questionAskedAt,
 	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
@@ -940,6 +942,40 @@ describe("the answer a dependent's server owes (#6745)", () => {
 		expect(pairs()).toMatchObject([
 			{ markedAtMs: 100, lastRearmedAtMs: 900, rearmCount: 0 },
 		]);
+	});
+
+	// Recurrence (#6769 review F2): a mark for newer text kept the older second
+	// question, so an error about that text read as older than the text.
+	it("a newer mark is the question, not an older second question", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 900, "s1", 50);
+		expect(questionAskedAt(pairs()[0]!, 500)).toBe(100);
+		expect(questionAskedAt(pairs()[0]!, 950)).toBe(900);
+		markPendingLatePrimaryCoverage(DEPENDENT, ["gopls"], 2_000);
+		expect(pairs()).toHaveLength(1);
+		expect(questionAskedAt(pairs()[0]!, 2_500)).toBe(2_000);
+		expect(questionAskedAt(pairs()[0]!)).toBe(2_000);
+	});
+
+	// Recurrence (#6769 review F2): an edit whose cascade was answered in time
+	// left the pair at the older question.
+	it("an answer in time moves the question of this session's pair only", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s2", 50);
+		dependentAnswered(DEPENDENT, 900, "s1");
+		// A slower cascade of an earlier edit ends after it.
+		dependentAnswered(DEPENDENT, 500, "s1");
+		dependentAnswered("/p/none.go", 900, "s1");
+		const asked = pairs().map((pair) => [
+			pair.sessionId,
+			questionAskedAt(pair),
+		]);
+		expect(new Map(asked as [string, number][])).toEqual(
+			new Map([
+				["s1", 900],
+				["s2", 100],
+			]),
+		);
 	});
 
 	it("asks anew once the dependent's own text changed", () => {

@@ -881,6 +881,52 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	// Recurrence (#6745): an answer to the first of two questions was dated by
+	// the second, so a change between them did not count.
+	it.each([
+		{ answers: "first", publishedAgoMs: 1_500, holds: false },
+		{ answers: "second", publishedAgoMs: 100, holds: true },
+	])(
+		"an answer to the $answers of two questions is dated by that question (#6745)",
+		async ({ publishedAgoMs, holds }) => {
+			const env = setupTestEnvironment("pi-lens-late-two-questions-") as any;
+			try {
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				const file = path.join(env.tmpDir, "main.rs");
+				fs.writeFileSync(file, "fn main() {}\n");
+				const now = Date.now();
+				const changed = new Date(now - 2_000);
+				fs.utimesSync(file, changed, changed);
+				oweDependentAnswer(file, "rust", now - 3_000, "s2q");
+				oweDependentAnswer(file, "rust", now - 1_000, "s2q");
+				const range = {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 2 },
+				};
+				readCachedDiagnosticsForServers.mockImplementation(
+					async () =>
+						new Map([
+							[
+								"rust",
+								{
+									diags: [{ severity: 1, message: "late error", range }],
+									publishedAt: now - publishedAgoMs,
+								},
+							],
+						]),
+				);
+				getLSPService();
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir, "s2q");
+				expect(
+					evaluateGitGuard(runtime, new CacheManager(false), env.tmpDir).block,
+				).toBe(holds);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("the tool_call commit path absorbs the late primary error before the guard (#6094)", async () => {
 		const env = setupTestEnvironment("pi-lens-late-primary-toolcall-") as any;
 		try {
@@ -3581,7 +3627,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			expect(rows()).toEqual([]);
 			const text = await turnEnd();
 			expect(text).not.toContain("STOP");
-			if (inTime) expect(text).not.toContain("node:crypto");
+			// Told in time, so it is not said again, nor counted as a new note.
+			if (inTime) expect(text).not.toContain("typescript on main.ts");
 		},
 		40_000,
 	);
