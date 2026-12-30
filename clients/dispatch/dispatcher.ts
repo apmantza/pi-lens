@@ -165,6 +165,7 @@ import type {
 	DispatchResult,
 	OutputSemantic,
 	PiAgentAPI,
+	RejectedConfig,
 	RunnerDefinition,
 	RunnerGroup,
 	RunnerLane,
@@ -830,6 +831,8 @@ export interface RunnerLatency {
 	withheldNotice?: string;
 	/** #6733: the runner's own `spawnTimedOut`. */
 	spawnTimedOut?: true;
+	/** #6735: the tool refused its config; the coverage notice names it. */
+	rejectedConfig?: RejectedConfig;
 }
 
 export interface DispatchLatencyReport {
@@ -1387,8 +1390,28 @@ function buildCoverageNotice(
 		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
 		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
 	}
-	if (unsaid.length === 0) return result;
-	const line = `${unsaid.join("; ")}. It did not check this file (not a clean result).`;
+	const lines =
+		unsaid.length > 0
+			? [
+					`${unsaid.join("; ")}. It did not check this file (not a clean result).`,
+				]
+			: [];
+	for (const row of runnerLatencies) {
+		const rejected = row.rejectedConfig;
+		if (!rejected) continue;
+		const key = `${ctx.sessionId ?? ""}\0config:${row.runnerId}:${rejected.key}`;
+		if (dedupe && coverageNoticeSeen.has(key)) continue;
+		if (dedupe) coverageNoticeSeen.add(key);
+		const effect =
+			row.status === "skipped"
+				? "It did not check this file (not a clean result)."
+				: "It ran on its default settings.";
+		lines.push(
+			`${row.runnerId} rejected ${rejected.file ?? "its config"}: "${rejected.detail}". ${effect}`,
+		);
+	}
+	if (lines.length === 0) return result;
+	const line = lines.join(" ");
 	return {
 		...result,
 		notice: result.notice
@@ -2161,6 +2184,9 @@ async function runGroup(
 				disabledPrimaryServerIds: result.disabledPrimaryServerIds,
 			}),
 			...(result.spawnTimedOut && { spawnTimedOut: true as const }),
+			...(result.rejectedConfig && {
+				rejectedConfig: result.rejectedConfig,
+			}),
 			...(result.withheldNotice !== undefined && {
 				withheldNotice: result.withheldNotice,
 			}),

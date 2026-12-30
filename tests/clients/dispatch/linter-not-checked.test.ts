@@ -413,7 +413,7 @@ describe.skipIf(process.platform === "win32")(
 					write("tests/it.rs", "fn a() {}\n"),
 					clippyRunner,
 				);
-				expect(row?.skipReason).toBe("not-compiled");
+				expect(row?.skipReason).toBe("not-tried");
 				expect(cargoRuns()).toHaveLength(1);
 			} finally {
 				vi.mocked(Date.now).mockRestore();

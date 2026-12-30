@@ -26,6 +26,7 @@ import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	faultIfCutShort,
+	finishParsedRun,
 	readReport,
 	type ReportAnswer,
 	type ReportShape,
@@ -50,6 +51,8 @@ let clippyProbeRevision = 0;
 const CLIPPY_BUDGET_MS = 60_000;
 /** Less than this left, and the test build is not started. */
 const CLIPPY_WIDEN_MIN_MS = 5_000;
+/** The files clippy reads its own configuration from. */
+const CLIPPY_CONFIG_FILES = new Set(["clippy.toml", ".clippy.toml"]);
 
 const makeClippyProbe = (cargoExe: string, flightKeyComponent = cargoExe) =>
 	createCwdCachedProbe(
@@ -122,7 +125,11 @@ const rustClippyRunner: RunnerDefinition = {
 		}
 
 		/** One `cargo clippy` run, read down to the edited file's findings. */
-		const runClippy = async (targets: readonly string[], timeout: number) => {
+		const runClippy = async (
+			targets: readonly string[],
+			timeout: number,
+			cooldown?: false,
+		) => {
 			const invocation = await readOnlyCheckInvocation({
 				tool: "rust-clippy",
 				command: cargoExe,
@@ -132,6 +139,7 @@ const rustClippyRunner: RunnerDefinition = {
 			const result = await safeSpawnAsync(invocation.command, invocation.args, {
 				timeout,
 				cwd: cargoDir,
+				...(cooldown === false && { cooldown }),
 			});
 
 			// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
@@ -194,11 +202,20 @@ const rustClippyRunner: RunnerDefinition = {
 		// file a successful plain run did not compile.
 		const widened =
 			pass.outcome.status === 0 &&
+			pass.report.kind !== "not-a-report" &&
 			!compiledFile(pass.artifacts, absEdited, true);
 		if (widened) {
 			const left = CLIPPY_BUDGET_MS - (Date.now() - started);
-			if (left < CLIPPY_WIDEN_MIN_MS) return skipped("not-compiled");
-			pass = await runClippy(["--all-targets"], left);
+			// #6735: the test build's own timeout pauses nothing. A slow crate is
+			// remembered instead, and the plain run keeps working.
+			const slow = `session.clippyWideTimedOut:${cargoDir}`;
+			if (left < CLIPPY_WIDEN_MIN_MS || ctx.facts.hasSessionFact(slow))
+				return skipped("not-tried");
+			pass = await runClippy(["--all-targets"], left, false);
+			if (pass.result.failure === "timeout") {
+				ctx.facts.setSessionFact(slow, true);
+				if (pass.diagnostics.length === 0) return skipped("not-tried");
+			}
 		}
 		const { result, raw, artifacts, report, diagnostics, outcome } = pass;
 		const allDiagnostics = pass.allDiagnostics;
@@ -209,6 +226,29 @@ const rustClippyRunner: RunnerDefinition = {
 			: diagnostics.length > 0
 				? "warning"
 				: "none";
+
+		// #6735: a clippy.toml clippy cannot read fails the run with a
+		// `compiler-message` whose span is that file.
+		const refused =
+			outcome.status === 0
+				? undefined
+				: allDiagnostics.find(
+						(d) =>
+							d.severity === "error" &&
+							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
+					);
+		if (refused)
+			return finishParsedRun({
+				tool: "rust-clippy",
+				ctx,
+				result,
+				diagnostics,
+				report,
+				rejectedConfig: {
+					file: resolve(cargoDir, refused.filePath),
+					detail: refused.message,
+				},
+			});
 
 		// The shared outcome owner classifies every run: a timeout, signal or
 		// spawn error is `did-not-run`, findings kept as `failed/did-not-run`,
@@ -281,7 +321,8 @@ function depInfoOf(built: string): string | undefined {
  * each artifact cargo names, a cached unit's included. Its relative paths are
  * relative to the workspace root, which is what is left of the unit's root
  * source once the entry that names it is taken off. With no dep-info to read,
- * a successful run is taken at its word and a failed one is not.
+ * a successful run that built something is taken at its word, and a failed one
+ * is not.
  */
 function compiledFile(
 	artifacts: readonly CargoArtifact[],
@@ -315,7 +356,9 @@ function compiledFile(
 				return true;
 		}
 	}
-	return !read && succeeded;
+	// #6735: a run that built nothing (an unmet `required-features`) compiled
+	// no file.
+	return !read && succeeded && artifacts.length > 0;
 }
 
 /**

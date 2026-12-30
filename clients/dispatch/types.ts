@@ -672,6 +672,8 @@ export const RUNNER_SKIP_REASONS = [
 	"paused-after-timeout",
 	"not-compiled",
 	"build-failed",
+	"config-rejected",
+	"not-tried",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -756,6 +758,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"not-compiled":
 		"no compiled target includes this file (a `mod` line is missing, or a `cfg` or feature leaves it out here)",
 	"build-failed": "the build failed before this file was checked",
+	"config-rejected": "its config was rejected",
+	"not-tried": "there was no time left to check it",
 };
 
 /**
@@ -950,6 +954,8 @@ export interface RunnerResult {
 	 * clean edit, so the dispatcher renders this inline beside the blocker output.
 	 */
 	withheldNotice?: string;
+	/** #6735: the tool rejected its config; set by `finishParsedRun` only. */
+	rejectedConfig?: RejectedConfig;
 	/** #6733: the run's own spawn timed out and left no usable result. */
 	spawnTimedOut?: true;
 	/**
@@ -961,6 +967,16 @@ export interface RunnerResult {
 	inconclusive?: boolean;
 	/** Why the LSP touch could not confirm its answer, carried from the touch. */
 	inconclusiveReason?: TouchInconclusiveReason;
+}
+
+/** A config the tool itself refused (#6735): the facts the notice is built from. */
+export interface RejectedConfig {
+	/** The config file, only when the tool named it or pi-lens passed it. */
+	file?: string;
+	/** The tool's own first line about it. */
+	detail: string;
+	/** Identity of the config's content, so a changed file is told again. */
+	key: string;
 }
 
 /**

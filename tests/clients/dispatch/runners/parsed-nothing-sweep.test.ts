@@ -61,6 +61,15 @@ const EXEMPT: Record<string, string> = {
 	"yamllint.ts":
 		"skipUnlessToolRan judges only the second `--list-files` spawn, which " +
 		"has no findings to parse; the lint run goes through parseToolRun (#6733)",
+	"dart-analyze.ts":
+		"classifyRunOutcome gates only the second question about analysis_options.yaml; " +
+		"the file's run goes through parseToolRun (#6735)",
+	"elixir-check.ts":
+		"skipUnlessToolRan judges only the second `mix eval` spawn, which has " +
+		"no findings to parse; the compile goes through parseToolRun (#6735)",
+	"ktlint.ts":
+		"skipUnlessToolRan judges only the second `--log-level=debug` spawn, " +
+		"which is read for one literal; the lint run goes through parseToolRun (#6735)",
 	"go-vet.ts":
 		"go vet exits nonzero for a SIBLING file's problem, then this runner " +
 		"filters the output down to the edited file. Zero parsed diagnostics " +

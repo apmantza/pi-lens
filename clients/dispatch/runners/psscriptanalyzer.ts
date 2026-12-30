@@ -26,6 +26,7 @@ import {
 } from "../types.js";
 import {
 	EMPTY_REPORT,
+	finishParsedRun,
 	readReport,
 	type ReportAnswer,
 	type ReportShape,
@@ -49,7 +50,13 @@ import { semanticFor } from "../types.js";
 const PS_SCRIPT = `
 param([string]$FilePath)
 Import-Module PSScriptAnalyzer -ErrorAction Stop
-$results = @(Invoke-ScriptAnalyzer -Path $FilePath | Select-Object RuleName,@{N='Severity';E={$_.Severity.ToString()}},Line,Column,Message)
+try {
+  $results = @(Invoke-ScriptAnalyzer -Path $FilePath | Select-Object RuleName,@{N='Severity';E={$_.Severity.ToString()}},Line,Column,Message)
+} catch {
+  if ($_.FullyQualifiedErrorId -notlike 'SETTINGS_ERROR,*') { throw }
+  Write-Output (ConvertTo-Json -Compress @{ SettingsError = $_.Exception.Message })
+  exit 0
+}
 if ($results.Count -eq 0) { Write-Output '[]'; exit 0 }
 $results | ConvertTo-Json -Depth 3 -Compress
 `.trim();
@@ -390,6 +397,11 @@ const PS_RESULT = {
 	},
 } as const satisfies ReportShape;
 
+/** `PS_SCRIPT`'s record for a settings file the module refused (#6735). */
+const PS_SETTINGS_REFUSED = {
+	fields: { SettingsError: "nonempty" },
+} as const satisfies ReportShape;
+
 /**
  * `null` means "unreadable" (#1598): empty stdout, or stdout that is no
  * `PS_SCRIPT` report. `PS_SCRIPT` writes either the literal `[]` marker or a
@@ -431,6 +443,15 @@ export function parsePSAnalyzerOutput(
 		};
 	});
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+}
+
+function readReportObject(stdout: string): string | undefined {
+	let message: string | undefined;
+	readReport(stdout, (out, sink) => {
+		message = sink.json(out.trim(), PS_SETTINGS_REFUSED)?.SettingsError;
+		return null;
+	});
+	return message;
 }
 
 const psScriptAnalyzerRunner: RunnerDefinition = {
@@ -594,6 +615,17 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 					hostStallMs,
 				});
 			}
+
+			const refused = readReportObject(result.stdout);
+			if (refused)
+				return finishParsedRun({
+					tool: "psscriptanalyzer",
+					ctx,
+					result,
+					diagnostics: [],
+					report: readReport(result.stdout, () => null).report,
+					rejectedConfig: { detail: refused },
+				});
 
 			const { diagnostics, report } = readReport(result.stdout, (out, sink) =>
 				parsePSAnalyzerOutput(out, ctx.filePath, sink),

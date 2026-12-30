@@ -1,7 +1,7 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
+import { findNearestContaining, pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -73,6 +73,21 @@ function parseHtmlhintOutput(
 	return diagnostics;
 }
 
+/** htmlhint's own line for a `.htmlhintrc` it cannot read; it then lints with its defaults. */
+const HTMLHINT_CONFIG_REFUSED = "Config could not be parsed: ";
+
+function refusedHtmlhintConfig(
+	output: string,
+): { file: string; detail: string } | undefined {
+	const line = output
+		.split("\n")
+		.map((raw) => raw.trim())
+		.find((raw) => raw.startsWith(HTMLHINT_CONFIG_REFUSED));
+	return line
+		? { file: line.slice(HTMLHINT_CONFIG_REFUSED.length), detail: line }
+		: undefined;
+}
+
 const htmlhintRunner: RunnerDefinition = {
 	id: "htmlhint",
 	appliesTo: ["html"],
@@ -103,9 +118,14 @@ const htmlhintRunner: RunnerDefinition = {
 		// Stdin takes the text, so no name can match; the report then says "stdin".
 		const viaStdin = GLOB_TARGET.test(absPath);
 		const target = viaStdin ? "stdin" : absPath;
+		// #6735: htmlhint reads `.htmlhintrc` only when no `--rules` is passed, so
+		// a project that has one is linted by its own rules.
+		const ownConfig = findNearestContaining(path.dirname(absPath), [
+			".htmlhintrc",
+		]);
 		const result = await safeSpawnAsync(
 			cmd,
-			["--rules", rulesArg, "--format", "unix", target],
+			[...(ownConfig ? [] : ["--rules", rulesArg]), "--format", "unix", target],
 			{
 				cwd,
 				...(viaStdin && { input: await fs.readFile(absPath, "utf8") }),
@@ -136,6 +156,7 @@ const htmlhintRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
+			rejectedConfig: refusedHtmlhintConfig(output),
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

@@ -2,12 +2,13 @@ import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectDataDir } from "../../file-utils.js";
-import { pathsEqual } from "../../path-utils.js";
+import { pathsEqual, relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { PRIORITY } from "../priorities.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import type {
 	Diagnostic,
 	DispatchContext,
@@ -19,6 +20,7 @@ import {
 	entriesOnly,
 	finishParsedRun,
 	parseToolRun,
+	skipUnlessToolRan,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -159,6 +161,26 @@ function parseElixirOutput(
 	return diagnostics;
 }
 
+/** The stack frame that says `mix.exs` itself failed to load. */
+const MIX_EXS_LOAD_FRAME = "Mix.CLI.load_mix_exs/1";
+
+/** Whether a mix compile reads `file`, given the project's own `elixirc_paths`. */
+function mixCompiles(
+	cwd: string,
+	file: string,
+	compiledPaths: readonly string[],
+): boolean {
+	const name = path.basename(file);
+	if (name === "mix.exs" || relativeInside(cwd, file) === "config/config.exs")
+		return true;
+	return (
+		file.endsWith(".ex") &&
+		compiledPaths.some(
+			(dir) => relativeInside(path.resolve(cwd, dir), file) !== undefined,
+		)
+	);
+}
+
 const elixirCheckRunner: RunnerDefinition = {
 	id: "elixir-check",
 	appliesTo: ["elixir"],
@@ -227,7 +249,44 @@ const elixirCheckRunner: RunnerDefinition = {
 				),
 		);
 		if (parsed.skipped) return parsed.skipped;
+
+		const stack = raw.split("\n");
+		const rejectedConfig =
+			hasProjectContext &&
+			classifyRunOutcome({ result }).status !== 0 &&
+			parsed.diagnostics.length === 0 &&
+			stack.some((line) => line.trim().endsWith(MIX_EXS_LOAD_FRAME))
+				? {
+						file: path.join(cwd, "mix.exs"),
+						detail:
+							stack.find((line) => line.startsWith("** (")) ?? "mix.exs failed",
+					}
+				: undefined;
+
+		// #6735: exit 0 says the compiled paths compiled, nothing about a file
+		// outside them. mix names them; they are not guessed.
+		let analysed: boolean | undefined;
+		if (
+			hasProjectContext &&
+			classifyRunOutcome({ result }).status === 0 &&
+			parsed.diagnostics.length === 0
+		) {
+			const asked = await safeSpawnAsync(
+				command,
+				[
+					"eval",
+					'IO.puts(Enum.join(Mix.Project.config()[:elixirc_paths], "\\n"))',
+				],
+				{ cwd, timeout: 30000 },
+			);
+			const unread = skipUnlessToolRan("elixir-check", { result: asked });
+			if (unread) return unread;
+			const paths = asked.stdout.split("\n").filter((line) => line.trim());
+			analysed = mixCompiles(cwd, absPath, paths);
+		}
 		return finishParsedRun({
+			analysed,
+			rejectedConfig,
 			tool: "elixir-check",
 			// #5258 known-good form: a compile: exit 0 is "it compiled"; its clean run prints `Compiling...` lines (fixture elixir-check/real).
 			statusIsVerdict: true,

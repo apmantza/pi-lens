@@ -1307,7 +1307,8 @@ describe.skipIf(POSIX_ONLY)(
 					spans: [{ file_name: file, line_start: 1, column_start: 1 }],
 				},
 			});
-		const FINISHED = json({ reason: "build-finished", success: true });
+		// A successful build names what it compiled (#6735).
+		const FINISHED = `${json({ reason: "compiler-artifact" })}\n${json({ reason: "build-finished", success: true })}`;
 		async function clippy(lines: string[]) {
 			fs.mkdirSync(path.join(env.tmpDir, "crate/src"), { recursive: true });
 			fs.writeFileSync(path.join(env.tmpDir, "crate/src/b.rs"), "fn b() {}\n");

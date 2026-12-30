@@ -149,6 +149,27 @@ export function parseTaploOutput(
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
+/** taplo 0.10's tracing lines for the config it found and then refused. */
+const TAPLO_CONFIG_FOUND =
+	'INFO taplo:load_config: found configuration file path="';
+const TAPLO_CONFIG_REFUSED =
+	"WARN taplo:load_config: invalid configuration file error=";
+
+function refusedTaploConfig(
+	stderr: string,
+): { file?: string; detail: string } | undefined {
+	const lines = stripAnsi(stderr)
+		.split("\n")
+		.map((line) => line.trim());
+	const refused = lines.find((line) => line.startsWith(TAPLO_CONFIG_REFUSED));
+	if (!refused) return undefined;
+	const found = lines.find((line) => line.startsWith(TAPLO_CONFIG_FOUND));
+	return {
+		...(found && { file: found.slice(TAPLO_CONFIG_FOUND.length, -1) }),
+		detail: refused.slice(TAPLO_CONFIG_REFUSED.length),
+	};
+}
+
 const taploRunner: RunnerDefinition = {
 	id: "taplo",
 	appliesTo: ["toml"],
@@ -243,6 +264,7 @@ const taploRunner: RunnerDefinition = {
 			report: run.report,
 			// #6558: a clean verdict from a run that read nothing is not a clean file.
 			analysed: !taploReadNoFile(absPath, raw),
+			rejectedConfig: refusedTaploConfig(result.stderr ?? ""),
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

@@ -178,6 +178,9 @@ describe("oxlint runner", () => {
 			"paused-after-timeout",
 			"not-compiled",
 			"build-failed",
+			// #6735: the tool refused its config; no time was left to check.
+			"config-rejected",
+			"not-tried",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",
