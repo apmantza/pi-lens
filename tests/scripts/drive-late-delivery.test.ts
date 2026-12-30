@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	type CodeQualityWarningsReport,
 	formatCodeQualityWarningsAdvisory,
@@ -31,6 +32,14 @@ const finding: LateMessage = {
 	customType: "pilens:finding",
 	text: `bad.py:2:14 ${WANTED}`,
 };
+// The first load of the built product takes seconds on a busy runner; no test
+// should pay for it inside its own time limit.
+beforeAll(async () => {
+	for (const name of ["dispatch/auxiliary-lsp", "transcript-delivery"]) {
+		const built = path.join(ROOT, "dist", "clients", `${name}.js`);
+		if (fs.existsSync(built)) await import(pathToFileURL(built).href);
+	}
+}, 60_000);
 const tmpDirs: string[] = [];
 afterEach(() => {
 	for (const dir of tmpDirs.splice(0))
