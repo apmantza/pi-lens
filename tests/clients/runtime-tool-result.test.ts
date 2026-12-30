@@ -2603,7 +2603,6 @@ describe("bash grep searchReads registration", () => {
 					},
 					content: [],
 				},
-				_bypassDebounce: true,
 				getFlag: () => false,
 				dbg: () => {},
 				runtime,
@@ -3673,7 +3672,6 @@ it("keeps an external change during native analysis bootstrap outside the bindin
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		expect(requestBootstrapClients).toHaveBeenCalled();
 		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
@@ -3746,7 +3744,6 @@ it("keeps bootstrap-external bytes out of a binding the write already replaced",
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		expect(requestBootstrapClients).toHaveBeenCalled();
 		expect(runtime.readGuard.contentMatchesLastRead(filePath)).toBe(false);
@@ -3828,7 +3825,6 @@ it("keeps a retargeted write's pre-image out of the executed file's binding", as
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		// P1's named record: the retarget is legible, never silent.
 		expect(logLatency).toHaveBeenCalledWith(
@@ -3898,7 +3894,6 @@ it("still refreshes a binding whose native write executed on the attributed path
 			resetLSPService: () => {},
 			agentBehaviorRecord: () => [],
 			formatBehaviorWarnings: () => "",
-			_bypassDebounce: true,
 		} as any);
 		// The own pre-image matched, so the binding refreshed to the written
 		// bytes and the next range-free edit is allowed.
