@@ -100,7 +100,6 @@ import {
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	isGone,
-	isUnderDir,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	outsideWirePath,
@@ -144,7 +143,6 @@ import {
 } from "./diagnostic-binding.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { lspLanguageIdForFile } from "./language-id.js";
-import { serverIdsForConfigFile } from "./server-config-files.js";
 import {
 	isLspRequestTimeoutError,
 	type LspRequestTimeoutError,
@@ -189,7 +187,12 @@ import {
 	type LSPClientAcquisitionOutcome,
 	type SpawnedServer,
 } from "./client-registry.js";
-import { FileChanges, GONE_STAMP, type ClosedFile } from "./file-changes.js";
+import {
+	documentIsOpenOn,
+	FileChanges,
+	GONE_STAMP,
+	type ClosedFile,
+} from "./file-changes.js";
 export type { ClosedFile };
 export {
 	getLspClientCeiling,
@@ -483,17 +486,6 @@ async function runRenameNotify(
 function lastPushSavedOn(client: LSPClientInfo, filePath: string): boolean {
 	const sent = client.getSentContent?.(filePath);
 	return sent !== undefined && sent.savedHash === sent.hash;
-}
-
-function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
-	const probe = (client as { isDocumentOpen?: (path: string) => boolean })
-		.isDocumentOpen;
-	if (typeof probe !== "function") return false;
-	try {
-		return probe.call(client, filePath) === true;
-	} catch {
-		return false;
-	}
 }
 
 /**
@@ -1014,48 +1006,13 @@ function latestChangeMs(filePath: string): number | undefined {
 	}
 }
 
-/** A path spelled the way `client` registered the outside folder it is under. */
-function outsideSpellingFor(
-	client: LSPClientInfo,
-	filePath: string,
-): { filePath: string; outside: boolean } {
-	const roots = registeredOutsideRoots({
-		outsideRoots: client.watchedFileRoots?.() ?? [],
-	}).filter((root) => root.unreadable === undefined);
-	if (roots.length === 0) return { filePath, outside: false };
-	const clientKey = normalizeMapKey(client.root);
-	const key = normalizeMapKey(filePath);
-	if (key === clientKey || key.startsWith(`${clientKey}/`))
-		return { filePath, outside: false };
-	let best: { key: string; registeredDir: string } | undefined;
-	const boundsCache: { value?: OutsideFolderBounds } = {};
-	for (const root of roots) {
-		const decision = admitOutsideFolder(
-			root.registeredDir,
-			client.root,
-			boundsCache,
-		);
-		if (decision.kind !== "admit") continue;
-		const rootKey = normalizeMapKey(decision.realDir);
-		if (key !== rootKey && !key.startsWith(`${rootKey}/`)) continue;
-		if (best === undefined || rootKey.length > best.key.length)
-			best = { key: rootKey, registeredDir: root.registeredDir };
-	}
-	if (best === undefined) return { filePath, outside: false };
-	const relative = key === best.key ? "" : key.slice(best.key.length + 1);
-	return {
-		filePath: outsideWirePath(best.registeredDir, best.key, relative),
-		outside: true,
-	};
-}
-
 export class LSPService {
 	/** File reads in flight while closed files are compared by their bytes. */
 	private static readonly CLOSED_FILE_READS = 16;
 	/** Bytes one closed-file pass reads; the rest is compared by stat alone. */
 	private static readonly CLOSED_FILE_READ_BUDGET = 64 * 1024 * 1024;
 	private state: LSPState;
-	private readonly fileChanges = new FileChanges();
+	private readonly fileChanges: FileChanges;
 	/**
 	 * One first-contact diagnostic wait per custom server in this service
 	 * generation. Concurrent touches share the probe; a hook cutoff never arms
@@ -1224,6 +1181,17 @@ export class LSPService {
 			diagnosticsPublished: new Set(),
 			diagnosticsUnsupported: new Set(),
 		};
+		this.fileChanges = new FileChanges({
+			clients: () => this.state.clients,
+			launchedAt: (key) =>
+				this.clientRegistry.clientLaunchStartedAt.get(key) ?? 0,
+			checkDestroyed: () => this.checkDestroyed(),
+			resolveServerRoot: (server, filePath) =>
+				this.clientRegistry.resolveServerRoot(server, filePath),
+			activeClientsForCwd: (root) => this.activeClientsForCwd(root),
+			serversWithLiveReaderRoots: (filePath) =>
+				this.serversWithLiveReaderRoots(filePath),
+		});
 		this.workspaceSweep = new WorkspaceSweep({
 			checkDestroyed: () => this.checkDestroyed(),
 			demonstratedReadyKeyFor: (server, filePath) =>
@@ -1307,7 +1275,7 @@ export class LSPService {
 				contentHash
 		) {
 			this.announceCreatedFiles([filePath]);
-			if (this.tellWatchers(filePath, FILE_CHANGED)) {
+			if (this.fileChanges.tellWatchers(filePath, FILE_CHANGED)) {
 				this.fileChanges.watchedAnnouncementHashes.set(
 					normalizedPath,
 					contentHash,
@@ -1329,7 +1297,7 @@ export class LSPService {
 				this.clientRegistry.resolveServerRoot(server, filePath).then((root) => {
 					if (!root) return false;
 					const ownKey = `${server.id}:${normalizeMapKey(root)}`;
-					return this.notifyLiveClientsForServer(
+					return this.fileChanges.notifyLiveClientsForServer(
 						server.id,
 						filePath,
 						2,
@@ -1372,120 +1340,6 @@ export class LSPService {
 		for (const key of this.state.clients.keys())
 			if (key.startsWith(prefix)) return true;
 		return false;
-	}
-
-	/** #6706: the servers that handle `filePath`, by its type or config name. */
-	private servingServerIds(filePath: string): ReadonlySet<string> {
-		// #4532 gap 12: a config file a server reads once is routed by name
-		// (its extension names a JSON or TOML server, never pyright), and still
-		// reaches the servers its extension names (format clients, auxiliaries).
-		return new Set([
-			...(serverIdsForConfigFile(filePath) ?? []),
-			...getServersForFileWithConfig(filePath).map((server) => server.id),
-		]);
-	}
-
-	/**
-	 * #6706: the one question every changed-file route asks: is this client told
-	 * of `filePath`? Yes when its server handles the file (`serving`), or when a
-	 * primary's registered watcher that is not a catch-all covers it. Liveness
-	 * is the caller's check; nothing here spawns.
-	 */
-	private clientIsTold(
-		key: string,
-		client: LSPClientInfo,
-		filePath: string,
-		serving: ReadonlySet<string>,
-		type?: number,
-	): boolean {
-		for (const serverId of serving)
-			if (key.startsWith(`${serverId}:`)) return true;
-		return this.watcherIsOwed(client, filePath, type);
-	}
-
-	/** #6706: the watched half of {@link clientIsTold}. */
-	private watcherIsOwed(
-		client: LSPClientInfo,
-		filePath: string,
-		type?: number,
-	): boolean {
-		return (
-			client.watchedFileOwes?.(filePath, type) === true &&
-			!isAuxiliary(getServerById(client.serverId))
-		);
-	}
-
-	/**
-	 * #6706: {@link clientIsTold} for a file that appeared, born or returned: its
-	 * handler, or a watcher that accepts Created or Changed.
-	 */
-	private clientIsToldOfAppeared(
-		key: string,
-		client: LSPClientInfo,
-		filePath: string,
-		serving: ReadonlySet<string>,
-	): boolean {
-		return (
-			this.clientIsTold(key, client, filePath, serving, FILE_CREATED) ||
-			this.clientIsTold(key, client, filePath, serving, FILE_CHANGED)
-		);
-	}
-
-	/**
-	 * #6706: queue the notice on each live client that watches `filePath` without
-	 * handling it. Such a server can answer differently for its own files now, so
-	 * its stored answers are asked again. Answers whether any client was told.
-	 */
-	private tellWatchers(filePath: string, type: number): boolean {
-		this.fileChanges.watchedAnnouncementHashes.delete(
-			normalizeMapKey(filePath),
-		);
-		const serving = this.servingServerIds(filePath);
-		let told = false;
-		for (const [key, client] of this.state.clients) {
-			if (!client.isAlive()) continue;
-			if ([...serving].some((id) => key.startsWith(`${id}:`))) continue;
-			if (!this.watcherIsOwed(client, filePath, type)) continue;
-			client.notify.watchedFileChange(
-				outsideSpellingFor(client, filePath).filePath,
-				type,
-				true,
-			);
-			noteWorkspaceFileCreated(client.serverId, client.root, [
-				normalizeMapKey(filePath),
-			]);
-			told = true;
-		}
-		return told;
-	}
-
-	private notifyLiveClientsForServer(
-		serverId: string,
-		filePath: string,
-		type: number,
-		ownKey: string,
-		includeOwn: boolean,
-	): boolean {
-		let notified = false;
-		const prefix = `${serverId}:`;
-		for (const [key, client] of this.state.clients) {
-			if (
-				!key.startsWith(prefix) ||
-				(!includeOwn && key === ownKey) ||
-				!client.isAlive()
-			) {
-				continue;
-			}
-			const spelled = outsideSpellingFor(client, filePath);
-			client.notify.watchedFileChange(spelled.filePath, type);
-			// A change under an outside folder can alter any project file the
-			// server answers for: refuse the root's stored answers as the
-			// root-walk path does.
-			if (spelled.outside)
-				noteWorkspaceFilesChangedOnDisk(client.root, [client.root], Date.now());
-			notified = true;
-		}
-		return notified;
 	}
 
 	/** Owner: {@link FileChanges.getStampedPaths}. */
@@ -3404,7 +3258,7 @@ export class LSPService {
 			type !== FILE_DELETED &&
 			this.fileChanges.takeReturned(filePath) === "returned"
 		) {
-			this.deliverReturnedPaths([filePath]);
+			this.fileChanges.deliverReturnedPaths([filePath]);
 			return;
 		}
 		for (const server of this.serversWithLiveReaderRoots(filePath)) {
@@ -3413,7 +3267,7 @@ export class LSPService {
 				filePath,
 			);
 			if (!root) continue;
-			this.notifyLiveClientsForServer(
+			this.fileChanges.notifyLiveClientsForServer(
 				server.id,
 				filePath,
 				type,
@@ -3421,29 +3275,13 @@ export class LSPService {
 				true,
 			);
 		}
-		this.tellWatchers(filePath, type);
+		this.fileChanges.tellWatchers(filePath, type);
 		// #4535: this event is the one its servers get, so the next look has
 		// nothing left to send.
 		if (type === FILE_DELETED) {
-			this.refuseAnswersOver([filePath], Date.now());
+			this.fileChanges.refuseAnswersOver([filePath], Date.now());
 			this.fileChanges.noteUnheldSent(filePath);
 		}
-	}
-
-	/**
-	 * #4535: refuse every stored answer of the servers that may have read one of
-	 * `filePaths`. Its importers are not known, so the whole root is named, once
-	 * per client however many files went (#6541).
-	 */
-	private refuseAnswersOver(filePaths: readonly string[], at: number): void {
-		const roots = new Set<string>();
-		for (const filePath of filePaths)
-			for (const { root } of this.liveClientsOf(
-				getServersForFileWithConfig(filePath),
-				filePath,
-			))
-				if (!roots.has(root) && isUnderDir(filePath, root)) roots.add(root);
-		for (const root of roots) noteWorkspaceFilesChangedOnDisk(root, [root], at);
 	}
 
 	/**
@@ -3454,7 +3292,7 @@ export class LSPService {
 	 */
 	sendDeletedFiles(filePaths: readonly string[]): void {
 		if (this.checkDestroyed() || filePaths.length === 0) return;
-		this.refuseAnswersOver(filePaths, Date.now());
+		this.fileChanges.refuseAnswersOver(filePaths, Date.now());
 		this.notifyOutOfBandFileChanges(
 			filePaths.map((filePath) => ({ filePath, type: FILE_DELETED })),
 		);
@@ -3515,69 +3353,21 @@ export class LSPService {
 				}
 				if (outcome === "unreadable") continue;
 			}
-			for (const serverId of this.servingServerIds(filePath))
-				this.notifyLiveClientsForServer(serverId, filePath, type, "", true);
-			this.tellWatchers(filePath, type);
+			for (const serverId of this.fileChanges.servingServerIds(filePath))
+				this.fileChanges.notifyLiveClientsForServer(
+					serverId,
+					filePath,
+					type,
+					"",
+					true,
+				);
+			this.fileChanges.tellWatchers(filePath, type);
 			this.fileChanges.noteUnheldSent(filePath);
 		}
-		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
+		if (returned.length > 0)
+			this.fileChanges.deliverReturnedPaths(returned, at);
 		for (const client of this.state.clients.values())
 			if (client.isAlive()) client.notify.flushWatched?.();
-	}
-
-	/**
-	 * #6660: send one watched-files return event per live client for paths
-	 * whose {@link unheldStamps} record just left {@link GONE_STAMP}. Each
-	 * client clears its old announced mark and queues Created (or Changed for
-	 * a watcher that does not accept Create). Also records the disk change for
-	 * every live root and the phase row a changed path records.
-	 */
-	private deliverReturnedPaths(
-		filePaths: readonly string[],
-		at = Date.now(),
-	): Set<LSPClientInfo> {
-		const delivered = new Set<LSPClientInfo>();
-		const unique = new Map<string, string>();
-		for (const filePath of filePaths) {
-			const key = normalizeMapKey(filePath);
-			if (!unique.has(key)) unique.set(key, filePath);
-		}
-		const paths = [...unique.values()];
-		const byClient = new Map<LSPClientInfo, string[]>();
-		const byRoot = new Map<string, string[]>();
-		for (const filePath of paths) {
-			const key = normalizeMapKey(filePath);
-			const serving = this.servingServerIds(filePath);
-			for (const [clientKey, client] of this.state.clients) {
-				if (!client.isAlive()) continue;
-				if (!this.clientIsToldOfAppeared(clientKey, client, filePath, serving))
-					continue;
-				const roots = byRoot.get(client.root) ?? [];
-				roots.push(key);
-				byRoot.set(client.root, roots);
-				const list = byClient.get(client) ?? [];
-				list.push(outsideSpellingFor(client, filePath).filePath);
-				byClient.set(client, list);
-			}
-		}
-		for (const [root, keys] of byRoot)
-			noteWorkspaceFilesChangedOnDisk(root, keys, at);
-		for (const [client, clientPaths] of byClient) {
-			delivered.add(client);
-			client.notify.announceReturned(clientPaths);
-		}
-		logLatency({
-			type: "phase",
-			phase: "lsp_unheld_dependency_changed",
-			filePath: paths[0] ?? "",
-			durationMs: Date.now() - at,
-			result: `changed:${paths.length}`,
-			metadata: {
-				changed: paths.length,
-				paths: paths.slice(0, 5),
-			},
-		});
-		return delivered;
 	}
 
 	/**
@@ -3702,15 +3492,28 @@ export class LSPService {
 			});
 		}
 		if (returned.size > 0)
-			this.deliverReturnedPaths([...returned.values()], at);
+			this.fileChanges.deliverReturnedPaths([...returned.values()], at);
 		for (const [key, client] of this.state.clients) {
 			if (!client.isAlive()) continue;
 			const entries = present.flatMap((entry) => {
 				const { filePath, serving } = entry;
-				if (!this.clientIsToldOfAppeared(key, client, filePath, serving))
+				if (
+					!this.fileChanges.clientIsToldOfAppeared(
+						key,
+						client,
+						filePath,
+						serving,
+					)
+				)
 					return [];
 				// A watcher that takes no Created hears of a born file as Changed.
-				return this.clientIsTold(key, client, filePath, serving, FILE_CREATED)
+				return this.fileChanges.clientIsTold(
+					key,
+					client,
+					filePath,
+					serving,
+					FILE_CREATED,
+				)
 					? [entry]
 					: [{ ...entry, bornAs: FILE_CHANGED }];
 			});
@@ -3753,7 +3556,7 @@ export class LSPService {
 				continue;
 			}
 			changed.push({ filePath, type: FILE_CHANGED });
-			for (const client of this.liveClientsOf(servers, filePath))
+			for (const client of this.fileChanges.liveClientsOf(servers, filePath))
 				noteWorkspaceFilesChangedOnDisk(client.root, [key], at);
 		}
 		if (changed.length === 0) return;
@@ -3799,7 +3602,7 @@ export class LSPService {
 		// #4926 review F3: held-ness is per client. Skip only when every live
 		// client of the path holds it (or none is live: nothing to tell); one
 		// that reads it closed needs the event.
-		const live = this.liveClientsOf(servers, filePath);
+		const live = this.fileChanges.liveClientsOf(servers, filePath);
 		if (live.every((client) => client.holds)) return "none";
 		const key = normalizeMapKey(filePath);
 		const seen = this.fileChanges.unheldStamps.get(key);
@@ -3878,7 +3681,7 @@ export class LSPService {
 				wants: (filePath, type) =>
 					serves(filePath)
 						? covers(path.basename(filePath))
-						: this.watcherIsOwed(client, filePath, type),
+						: this.fileChanges.watcherIsOwed(client, filePath, type),
 				...(outsideRoots.length > 0 ? { outsideRoots } : {}),
 			});
 		}
@@ -4066,7 +3869,8 @@ export class LSPService {
 				mtimeNew: false,
 			});
 		}
-		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
+		if (returned.length > 0)
+			this.fileChanges.deliverReturnedPaths(returned, at);
 		if (changes.length === 0 || this.checkDestroyed()) return returned.length;
 		const told = new Map<ClosedFileWatcher, typeof changes>();
 		for (const change of changes) {
@@ -4137,30 +3941,6 @@ export class LSPService {
 			},
 		});
 		return changes.length + returned.length;
-	}
-
-	/**
-	 * The live clients of `servers`, each with its root, the launch epoch from
-	 * which that server could read a project file, and whether it holds
-	 * `filePath` open.
-	 */
-	private liveClientsOf(
-		servers: ReadonlyArray<{ id: string }>,
-		filePath: string,
-	): Array<{ root: string; launchedAt: number; holds: boolean }> {
-		const serving = new Set(servers.map((server) => server.id));
-		const live: Array<{ root: string; launchedAt: number; holds: boolean }> =
-			[];
-		for (const [key, client] of this.state.clients) {
-			if (!client.isAlive()) continue;
-			if (!this.clientIsTold(key, client, filePath, serving)) continue;
-			live.push({
-				root: client.root,
-				launchedAt: this.clientRegistry.clientLaunchStartedAt.get(key) ?? 0,
-				holds: documentIsOpenOn(client, filePath),
-			});
-		}
-		return live;
 	}
 
 	/**
@@ -4794,7 +4574,7 @@ export class LSPService {
 		const normalizedPath = normalizeMapKey(filePath);
 		let returnedClients: ReadonlySet<LSPClientInfo> | undefined;
 		if (this.fileChanges.takeReturned(filePath) === "returned") {
-			returnedClients = this.deliverReturnedPaths([filePath]);
+			returnedClients = this.fileChanges.deliverReturnedPaths([filePath]);
 		}
 		if (typeof content === "string" && !returnedClients) {
 			void this.announceToSiblings(
