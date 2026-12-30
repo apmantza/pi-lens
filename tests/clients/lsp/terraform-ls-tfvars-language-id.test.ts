@@ -139,7 +139,7 @@ describe.skipIf(!TERRAFORM_LS)("terraform-ls .tfvars language id", () => {
 			undefined,
 			Date.now(),
 		);
-		await c.notify.change(file, `${text}# touched\n`);
+		await c.notify.open(file, `${text}# touched\n`, "typescript");
 		return baseline;
 	}
 
@@ -184,7 +184,7 @@ describe.skipIf(!TERRAFORM_LS)("terraform-ls .tfvars language id", () => {
 			expect(msgs.join("\n")).toContain("Invalid expression"),
 		);
 		const baseline = lspClient().getDiagnosticsVersionForPath(tfvarsPath);
-		await lspClient().notify.change(tfvarsPath, CLEAN_TFVARS);
+		await lspClient().notify.open(tfvarsPath, CLEAN_TFVARS, "typescript");
 		await untilPublished(tfvarsPath, baseline, (msgs) =>
 			expect(msgs).toEqual([]),
 		);

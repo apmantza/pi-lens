@@ -200,10 +200,6 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 				state.sentContent = hashDiagnosticContent(content);
 				if (state.publishOnOpen) publish([], Date.now());
 			}),
-			change: vi.fn(async (_filePath: string, content: string) => {
-				state.notifies.push("change");
-				state.sentContent = hashDiagnosticContent(content);
-			}),
 			save: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 			announceCreated: () => undefined,

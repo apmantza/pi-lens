@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
-	handleNotifyChange,
 	handleNotifyOpen,
 	publicationCountsForPath,
 	type LSPClientState,
@@ -75,7 +74,7 @@ describe("#6230 L2 send ledger", () => {
 	it("does not let B1's finding settle B2's wait", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyOpen(state, FILE, "b1", "typescript");
 		// B1's finding arrives before send 2 goes out, so it stays bound to
 		// B1's ordinal and cannot settle B2's wait.
 		publish({ uri: URI, diagnostics: [FINDING] });
@@ -128,8 +127,8 @@ describe("#6230 L2 send ledger", () => {
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		// Send 1 is clean-to-clean: the server publishes nothing, so its send
 		// stays owed when send 2 (dirty) goes out.
-		await handleNotifyChange(state, FILE, "clean 1");
-		await handleNotifyChange(state, FILE, "dirty 2");
+		await handleNotifyOpen(state, FILE, "clean 1", "typescript");
+		await handleNotifyOpen(state, FILE, "dirty 2", "typescript");
 		// The publish arriving after send 2 answers send 2, not the older owed
 		// send, and settles the send-2 wait.
 		publish({ uri: URI, diagnostics: [FINDING] });
@@ -167,31 +166,11 @@ describe("#6230 L2 send ledger", () => {
 		expect(await wait).toBe("deadline-expired");
 	});
 
-	it("does not read a pre-send stored answer as clean after a later fallback open", async () => {
-		const { state, publish } = harness();
-		// A server may publish for a path before any send exists (workspace
-		// files). The receipt pairs to ordinal 0; a later send is ordinal 1.
-		publish({ uri: URI, diagnostics: [] });
-		await vi.advanceTimersByTimeAsync(QUIET_MS);
-		expect(publicationCountsForPath(state, KEY).sent).toBe(0);
-		expect(readStoredAnswer(state, KEY)).toMatchObject({
-			kind: "clean",
-			basis: "attributed",
-		});
-		await handleNotifyChange(state, FILE, "b1");
-		expect(publicationCountsForPath(state, KEY).sent).toBe(1);
-		expect(readStoredAnswer(state, KEY)).toMatchObject({
-			kind: "unconfirmed",
-			rule: "PUBLISH_VERSION",
-			reason: "unattributed",
-		});
-	});
-
 	// Recurrence (#6549): the empty answer to an older send arrived after the
 	// latest one and read as its clean answer.
 	describe("an empty set while an older send is owed its answer", () => {
 		const send = (state: LSPClientState, text: string) =>
-			handleNotifyChange(state, FILE, text);
+			handleNotifyOpen(state, FILE, text, "typescript");
 		/** Opened and answered, then `b1` sent and not answered. */
 		async function oneOwed(advertised: string[] = []) {
 			const h = harness();
@@ -290,7 +269,7 @@ describe("#6230 L2 send ledger", () => {
 	it("does not count a receipt against a send made after it arrived", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyOpen(state, FILE, "b1", "typescript");
 		publish({ uri: URI, diagnostics: [] });
 		// The receipt is still in its quiet window when B2 is sent; the
 		// preserveDiagnostics resync keeps that window alive across the send.
@@ -306,8 +285,8 @@ describe("#6230 L2 send ledger", () => {
 	it("caps a receipt at the send sequence present when it arrived", async () => {
 		const { state } = harness();
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
-		await handleNotifyChange(state, FILE, "b2");
+		await handleNotifyOpen(state, FILE, "b1", "typescript");
+		await handleNotifyOpen(state, FILE, "b2", "typescript");
 		expect(publicationCountsForPath(state, KEY).sent).toBe(3);
 		recordPublicationReceipt(state, KEY, undefined, 3);
 		expect(publicationCountsForPath(state, KEY).published).toBe(1);
@@ -319,7 +298,7 @@ describe("#6230 L2 send ledger", () => {
 	it("does not credit a send as lost at the wait budget", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyOpen(state, FILE, "b1", "typescript");
 		const first = clientWaitForDiagnostics(state, FILE, 2_000);
 		await vi.advanceTimersByTimeAsync(2_000);
 		expect(await first).toBe("deadline-expired");
@@ -390,7 +369,7 @@ describe("#6230 L2 send ledger", () => {
 	it("owes recovery only once an out-of-order burst's answer debt reaches zero", async () => {
 		const { state, publish } = harness("opengrep");
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyOpen(state, FILE, "b1", "typescript");
 		// Both sends are owed, and the burst has marked the ledger ambiguous.
 		publish({ uri: URI, diagnostics: [FINDING] });
 		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
@@ -413,7 +392,7 @@ describe("#6230 L2 send ledger", () => {
 	it("does not owe recovery while an ambiguous receipt is still owed", async () => {
 		const { state, publish } = harness("opengrep");
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyOpen(state, FILE, "b1", "typescript");
 		publish({ uri: URI, diagnostics: [FINDING] });
 		await vi.advanceTimersByTimeAsync(OPENGREP_QUIET_MS);
 		expect(answerBacklogForPath(state, KEY)).toEqual({

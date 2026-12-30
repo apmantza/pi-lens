@@ -58,7 +58,6 @@ function makeClient(openDocuments: Set<string>) {
 			open: vi.fn(async (filePath: string) => {
 				openDocuments.add(path.resolve(filePath));
 			}),
-			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
 		},
 		waitForDiagnostics: vi.fn(async () => undefined),

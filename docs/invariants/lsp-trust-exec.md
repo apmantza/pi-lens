@@ -465,8 +465,8 @@
 - Every new LSP server has a smoke fixture or a documented alternate/toolchain
   exemption. Real LSP-spawn tests belong in the `lsp-spawn-heavy` lane.
 - A `fallbackFor` family is one primary for workspace grouping: a selected
-  preferred server and its sequential alternate do not disable the workspace-
-  pull fast path merely because both registry members match the file. Measure
+  preferred server and its sequential alternate are one group even though both
+  registry members match the file. Measure
   the alternate independently; do not attribute the preferred server's
   capabilities or diagnostics to it (#3939).
 

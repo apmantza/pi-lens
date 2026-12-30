@@ -1,6 +1,7 @@
 // lane: windows-vitest — #3277 requires a real Windows filesystem to exercise
 // the case-folding arm; the safe-spawn boundary is mocked, so no Go binary is
 // required by this lane admission.
+import { FILE_SINK } from "../../../support/finding-sink.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -138,9 +139,19 @@ describe("go-vet runner", () => {
 				1,
 			),
 		);
-		const res = await runner.default.run(makeCtx("/m/sub/b.go", "/m"));
-		expect(res.status).toBe("succeeded");
-		expect(res.diagnostics).toHaveLength(0);
+		// The sibling has to exist: a report naming no file is no answer (#6761).
+		const env = setupTestEnvironment("pi-lens-go-vet-sibling-");
+		try {
+			fs.mkdirSync(path.join(env.tmpDir, "sub"));
+			fs.writeFileSync(path.join(env.tmpDir, "sub", "a.go"), "package sub\n");
+			const res = await runner.default.run(
+				makeCtx(path.join(env.tmpDir, "sub", "b.go"), env.tmpDir),
+			);
+			expect(res.status).toBe("succeeded");
+			expect(res.diagnostics).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	it("returns succeeded on a clean package (no output)", async () => {
@@ -226,6 +237,11 @@ async function dispatchGoVet(
 		fs.writeFileSync(path.join(env.tmpDir, "go.mod"), "module demo\n");
 		const filePath = path.join(env.tmpDir, "sub", "b.go");
 		fs.mkdirSync(path.dirname(filePath), { recursive: true });
+		// The case variant is its own file where the filesystem keeps case (#6761).
+		fs.writeFileSync(
+			path.join(path.dirname(filePath), "B.go"),
+			"package sub\n",
+		);
 		fs.writeFileSync(filePath, "package sub\n");
 
 		safeSpawnAsync.mockResolvedValue(goResult(vetOutput, status));
@@ -327,7 +343,12 @@ describe("go vet findings on one position keep distinct identities (#5412)", () 
 	});
 
 	it("gives the two rule-less findings two different ids", () => {
-		const diags = parseGoVetOutput(`${sameSpot}\n`, "/proj/sub/b.go", "/proj");
+		const diags = parseGoVetOutput(
+			`${sameSpot}\n`,
+			"/proj/sub/b.go",
+			"/proj",
+			FILE_SINK,
+		);
 		expect(diags).toHaveLength(2);
 		expect(diags[0]?.id).not.toBe(diags[1]?.id);
 	});

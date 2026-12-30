@@ -792,5 +792,14 @@ export function runLinterEvents(
 			seen: unknown;
 			trees: { before: [string, string][]; after: [string, string][] };
 		}>;
+		autofixed?: (...args: unknown[]) => Promise<{
+			before: string;
+			after: string;
+			result: { attemptedTools: string[]; skipReason?: string };
+			trees: {
+				before: Map<string, string>;
+				after: Map<string, string>;
+			};
+		}>;
 	},
 ): Promise<void>;

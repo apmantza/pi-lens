@@ -73,7 +73,6 @@ function makeClient(delayMs: number, serverId: string) {
 		notify: {
 			announceCreated: () => undefined,
 			open: vi.fn(async () => {}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(

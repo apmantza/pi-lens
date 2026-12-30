@@ -81,7 +81,6 @@ function makeClient(serverId: string) {
 		getDiagnostics: vi.fn(() => []),
 		notify: {
 			open: vi.fn(async () => {}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(async () => {}),

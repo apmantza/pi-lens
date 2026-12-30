@@ -1208,10 +1208,15 @@ describe("JSON runner reported-path attribution (#3304)", () => {
 	};
 
 	it.each([
-		["shellcheck", shellcheckMember],
-		["trivy-config", trivyMember],
-	] as const)("%s keeps its own JSON path", async (_name, member) => {
-		expectAttached(await dispatch(member, cwdRelative(member)), member);
+		["shellcheck", shellcheckMember, cwdRelative(shellcheckMember)],
+		// trivy names its Target from the scanned file's folder, not the cwd (#6761).
+		[
+			"trivy-config",
+			trivyMember,
+			({ argvPath }: Spelling) => path.basename(argvPath),
+		],
+	] as const)("%s keeps its own JSON path", async (_name, member, spell) => {
+		expectAttached(await dispatch(member, spell), member);
 	});
 
 	it.each([

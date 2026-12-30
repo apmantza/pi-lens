@@ -1,7 +1,6 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import {
 	findLocalBinUpwards,
 	isLocalBinTrustRefusal,
@@ -31,6 +30,7 @@ import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 	type ReportAnswer,
 	secondAnswer,
@@ -91,13 +91,13 @@ export function parseTaploOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A located codespan for ANY file is a taplo report; a header with no
 	// location (clap's own failures, #1937 round 2) is not.
 	let located = 0;
 	if (!raw.trim()) return null;
-	const absTarget = path.resolve(cwd, filePath);
 	const lines = stripAnsi(raw ?? "").split(/\r?\n/);
 
 	for (let i = 0; i < lines.length; i++) {
@@ -126,7 +126,7 @@ export function parseTaploOutput(
 			const location = LOCATION_PATTERN.exec(lines[j].trimEnd());
 			if (!location) continue;
 			located += 1;
-			if (!pathsEqual(path.resolve(cwd, location[1]!.trim()), absTarget)) {
+			if (!sink.isTarget(cwd, location[1]!.trim(), filePath)) {
 				continue;
 			}
 			line = Number.parseInt(location[2]!, 10) || 1;
@@ -279,7 +279,7 @@ const taploRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"taplo",
 			{ result, output: raw, exitCodes: TAPLO_EXIT_CODES },
-			(out) => parseTaploOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseTaploOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 

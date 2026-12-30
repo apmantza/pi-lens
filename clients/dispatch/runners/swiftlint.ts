@@ -1,6 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -130,11 +129,10 @@ function parseSwiftLintOutput(
 	const parsed = sink.json(raw, SWIFTLINT_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const item of parsed) {
 		// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
-		if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+		if (item.file && !sink.isTarget(cwd, item.file, filePath)) {
 			continue;
 		}
 

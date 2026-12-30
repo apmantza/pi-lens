@@ -649,6 +649,11 @@ const EXEMPT: Readonly<Record<string, { reason: string; pinnedBy: string }>> = {
 			"the checkout-ownership walks start at the file's `realTarget` and the `realCwd` through `findNearestMarkerRootDetailed` (registered)",
 		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
 	},
+	"clients/dispatch/runners/rust-clippy.ts": {
+		reason:
+			"asks only whether a parent Cargo.toml exists before it asks cargo for the workspace root; cargo names the root, and a missed parent leaves the run unanswered, never clean (#6761)",
+		pinnedBy: "tests/clients/dispatch/runners/rust-clippy-status.test.ts",
+	},
 	"clients/dispatch/runners/utils/read-only-check.ts": {
 		reason:
 			"module-install resolution beside the resolved tool command: the climb starts from the real identity of the command path and its symlinked bin layout is pinned by the locator unit test",

@@ -383,6 +383,8 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it("clippy says the build failed when only the test build errors elsewhere", async () => {
+			// The errored file is real: a finding naming no file is no answer (#6761).
+			write("src/lib.rs", "fn lib() {}\n");
 			cargo(
 				{ sources: ["src/lib.rs"] },
 				{
@@ -485,6 +487,8 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it("clippy says the build failed when it never reached the file", async () => {
+			// The errored file is real: a finding naming no file is no answer (#6761).
+			write("src/lib.rs", "fn lib() {}\n");
 			cargo({
 				sources: ["src/lib.rs"],
 				messages: [message("error", "src/lib.rs")],

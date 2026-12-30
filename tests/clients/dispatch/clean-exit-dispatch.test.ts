@@ -570,6 +570,7 @@ describe.skipIf(POSIX_ONLY)(
 				"tflint",
 				"main.tf",
 				'variable "a" {}\n',
+				{ "other.tf": 'variable "b" {}\n' },
 			);
 			expect(verdictOf(outcome, inconclusive, "tflint")).toBe("clean");
 		});
@@ -1301,6 +1302,8 @@ describe.skipIf(POSIX_ONLY)(
 		// HOME, and the cwd walk never reads a marker at or above HOME.
 		const CARGO_PROJECT = {
 			"crate/Cargo.toml": '[package]\nname = "p"\nversion = "0.1.0"\n',
+			// The crate-mate a finding names is a real file (#6761).
+			"crate/src/b.rs": "fn mate() {}\n",
 		};
 		const message = (file: string, text: unknown) =>
 			json({

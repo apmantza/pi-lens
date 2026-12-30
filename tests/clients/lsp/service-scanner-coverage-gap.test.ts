@@ -166,7 +166,6 @@ function makeClient(
 					}, writeMs);
 				});
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		// A real client resolves this on its OWN timeout and never rejects, so the

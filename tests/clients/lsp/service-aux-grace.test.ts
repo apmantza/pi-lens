@@ -184,7 +184,6 @@ function makeClient(
 		notify: {
 			announceCreated: () => undefined,
 			open: vi.fn(async () => {}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(
@@ -227,7 +226,6 @@ function makeLateBoundClient(content: string, serverId = "opengrep") {
 			open: vi.fn(async () => {
 				published = false;
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(
@@ -306,7 +304,6 @@ function makeVersionlessLateClient(serverId = "opengrep") {
 			open: vi.fn(async () => {
 				published = false;
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(
@@ -346,7 +343,6 @@ function makeWedgeableAux(
 						})
 					: Promise.resolve(),
 			),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 	};
@@ -2458,7 +2454,6 @@ describe('#1533 — silent auxiliary honesty on clientScope "all"', () => {
 				notify: {
 					announceCreated: () => undefined,
 					open: vi.fn(() => new Promise<void>(() => {})),
-					change: vi.fn(async () => {}),
 					close: vi.fn(async () => {}),
 				},
 			};
@@ -2700,7 +2695,6 @@ describe('#1533 — silent auxiliary honesty on clientScope "all"', () => {
 			notify: {
 				announceCreated: () => undefined,
 				open: vi.fn(async () => {}),
-				change: vi.fn(async () => {}),
 				close: vi.fn(async () => {}),
 			},
 		};

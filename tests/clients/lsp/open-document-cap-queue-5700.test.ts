@@ -27,7 +27,6 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	handleNotifyChange,
 	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -101,7 +100,9 @@ describe("#5700 open-document cap: the victim", () => {
 		await open(state, "a.ts");
 		await open(state, "b.ts");
 		// a.ts was opened first, but this edit makes it the most recent.
-		expect(await handleNotifyChange(state, file("a.ts"), "// a2\n")).toBe(true);
+		expect(
+			await handleNotifyOpen(state, file("a.ts"), "// a2\n", "typescript"),
+		).toBe(true);
 		await open(state, "c.ts");
 		await waitFor(
 			() => state.openDocuments.size,
@@ -193,12 +194,22 @@ describe("#5700 open-document cap: the victim", () => {
 		const order = recordWire(state, { didChange: change });
 		await open(state, "a.ts");
 
-		const first = handleNotifyChange(state, file("a.ts"), "// a1\n");
+		const first = handleNotifyOpen(
+			state,
+			file("a.ts"),
+			"// a1\n",
+			"typescript",
+		);
 		await waitFor(
 			() => order.length,
 			(n) => n === 2,
 		);
-		const second = handleNotifyChange(state, file("a.ts"), "// a2\n");
+		const second = handleNotifyOpen(
+			state,
+			file("a.ts"),
+			"// a2\n",
+			"typescript",
+		);
 		// b.ts lands past the cap while a.ts has a send in flight and an edit
 		// queued behind it.
 		await open(state, "b.ts");

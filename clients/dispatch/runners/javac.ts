@@ -2,7 +2,6 @@ import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { logLatency } from "../../latency-logger.js";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { configCeiling, resolveRunnerCwd } from "../../tool-cwd.js";
@@ -18,6 +17,7 @@ import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 } from "./utils/tool-failure.js";
 
@@ -27,10 +27,10 @@ function parseJavacOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 	const lines = raw.split(/\r?\n/);
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const line of lines) {
 		const match = line.match(/^(.*?\.java):(\d+):\s+(error|warning):\s+(.+)$/i); // NOSONAR S8786: one line of javac output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
@@ -44,8 +44,7 @@ function parseJavacOutput(
 		// identity predicate. A bare `===` treats a spelling that differs only in
 		// case (the same file on Windows and on a case-folding POSIX mount) as a
 		// different file and drops every finding for the edited file (#209, #3277).
-		if (!pathsEqual(path.resolve(cwd, reportedFile.trim()), absTarget))
-			continue;
+		if (!sink.isTarget(cwd, reportedFile.trim(), filePath)) continue;
 
 		const severity =
 			severityLabel.toLowerCase() === "error" ? "error" : "warning";
@@ -160,7 +159,8 @@ const javacRunner: RunnerDefinition = {
 				// EXIT TABLE (javac 21 docs https://docs.oracle.com/en/java/javase/21/docs/specs/man/javac.html): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) => entriesOnly(parseJavacOutput(output, ctx.filePath, cwd)),
+			(output, sink) =>
+				entriesOnly(parseJavacOutput(output, ctx.filePath, cwd, sink)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
@@ -170,6 +170,7 @@ const javacRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 			classify: (diagnostics) => ({
 				status: diagnostics.some((d) => d.severity === "error")
 					? "failed"

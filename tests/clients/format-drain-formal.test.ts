@@ -1024,7 +1024,6 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 						saved,
 						readStamp,
 					),
-				change: vi.fn(async () => {}),
 				close: vi.fn(async () => {}),
 			},
 			pingLiveness: vi.fn().mockResolvedValue(true),

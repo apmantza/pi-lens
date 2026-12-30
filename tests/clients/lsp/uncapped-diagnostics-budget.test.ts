@@ -113,7 +113,6 @@ function makeSilentClient(
 		notify: {
 			announceCreated: () => undefined,
 			open: vi.fn(async () => {}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),

@@ -407,7 +407,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 				release = resolve;
 			}),
 		);
-		void server.client.notify.change(server.other, "b: 2\n");
+		void server.client.notify.open(server.other, "b: 2\n", "typescript");
 		await advance(5000);
 
 		await expectSettlesAfter(server.ask(), BUDGET_MS);

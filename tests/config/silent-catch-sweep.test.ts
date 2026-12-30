@@ -668,10 +668,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #6162: the document pull's late-rejection catch moved into
 	// `recordLatePullRejection`, so the total is unchanged.
 	"clients/lsp/client.ts": {
-		silent: 29,
-		sites: "367a78b90393a2ce",
+		silent: 28,
+		sites: "464c4caccac1e307",
 		reason: PRE_RULE,
-	}, // 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
+	}, // 29 -> 28 (#6758): the workspace pull and its catch are deleted.
+	// 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {
 		silent: 1,
 		sites: "051064a1fb42cbcc",
@@ -823,9 +824,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :79
 	// #6236: moved unchanged from clients/lsp/index.ts with WorkspaceSweep
 	// (30 -> 20 in index.ts, 10 here; net total unchanged).
+	// 10 -> 8 (#6758): the workspace pull's two catches are deleted.
 	"clients/lsp/workspace-sweep.ts": {
-		silent: 10,
-		sites: "c3988905ad9a806f",
+		silent: 8,
+		sites: "1fb5577e5f5e35ac",
 		reason: PRE_RULE,
 	},
 	"clients/mcp/analyze.ts": {

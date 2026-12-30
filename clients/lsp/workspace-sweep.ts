@@ -2,8 +2,8 @@
  * Workspace diagnostics sweep (#6236, the second LSPService split).
  *
  * Owns `ensureWarmForSweep`, `runWorkspaceDiagnostics` (including its pre-open
- * pass, cache lookup/write-back, warm-attach routing, per-server group worker
- * pool, and `workspace/diagnostic` pull fast path), `collectWorkspaceDiagnosticFiles`,
+ * pass, cache lookup/write-back, warm-attach routing, and per-server group
+ * worker pool), `collectWorkspaceDiagnosticFiles`,
  * and `SweepIndexGate`. Reaches `LSPService` only through the narrow
  * {@link WorkspaceSweepHost} interface and imports nothing from `./index.js`.
  */
@@ -198,9 +198,7 @@ export interface LSPWorkspaceDiagnosticResult {
 	 * (#571). An auxiliary-only gap is represented separately by
 	 * `unconfirmedServerIds`: answering lanes remain usable, while cache and
 	 * state-replacement consumers still require full coverage. Absent/false
-	 * means the primary check completed within budget; workspace-pull results are
-	 * always confirmed (a pull either returns a real report or the caller
-	 * falls back to per-file, never a silent empty default).
+	 * means the primary check completed within budget.
 	 */
 	timedOut?: boolean;
 	/**
@@ -241,7 +239,7 @@ export interface LSPWorkspaceDiagnosticResult {
 	 * #1093: wall-clock time (ms) these diagnostics were actually OBSERVED. For
 	 * a result served from the workspace-diagnostics cache (a replay of an older
 	 * scan) it is that entry's `scannedAt`; for a fresh result (#3573) it is the
-	 * stamp taken before the sweep read the file (a pull: before its request).
+	 * stamp taken before the sweep read the file.
 	 * Callers reconciling this into the footer widget must pass it as the
 	 * `observedAt` stamp so a cache-hit replay doesn't re-arm the mtime-staleness
 	 * gate (`reconcileStaleWidgetFiles`) and keep a resolved finding on screen
@@ -251,15 +249,10 @@ export interface LSPWorkspaceDiagnosticResult {
 	observedAt?: number | undefined;
 	/**
 	 * #1104: sha256 of the file bytes this result's diagnostics were computed
-	 * against, when known — from the pull path's server-answered `resultId`
-	 * flow (a "full" `workspace/diagnostic`/`textDocument/diagnostic` report is
-	 * bound to the content pi-lens last sent the server (#3505 b); an
-	 * "unchanged" report inherits the prior fingerprint) or, for a per-file
-	 * touch, the SAME `contentHash` the #1095 push-path binding records. Absent
-	 * means "no hash available" (never fabricated) — the cache-record site below
-	 * then honestly stores no contentHash and a later `lookup()`'s binding reads
-	 * "unknown", exactly the pre-#1104 behavior for that entry. A workspace
-	 * pull answer without one is not recorded at all (#3505 b).
+	 * against, when known: the SAME `contentHash` the #1095 push-path binding
+	 * records for the file's touch. Absent means "no hash available" (never
+	 * fabricated): the cache-record site below then stores no contentHash and a
+	 * later `lookup()`'s binding reads "unknown".
 	 */
 	contentHash?: string;
 	/**
@@ -344,17 +337,6 @@ const WORKSPACE_SWEEP_PREOPEN_CHUNK_SIZE = positiveIntEnv(
 // gitleaks. The per-edit real-time LSP path (clientScope "primary"/
 // "with-auxiliary") is untouched by this — opengrep still attaches there.
 export { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS };
-
-// Budget for one project-wide `workspace/diagnostic` pull (#387 Item 2). Larger
-// than a per-file wait — it's a single request but scans the whole program —
-// yet bounded so a hung server still falls back to the per-file path.
-function workspacePullBudgetMs(): number {
-	return positiveIntEnv(
-		"PI_LENS_LSP_WORKSPACE_PULL_MS",
-		30_000,
-		MAX_TIMER_DELAY_MS,
-	);
-}
 
 // Hard cap on the workspace-diagnostics walk. Even though this is an explicit,
 // user-invoked project-wide tool, the walk must be bounded so a misrooted run
@@ -1151,10 +1133,6 @@ export class WorkspaceSweep {
 				const dependenciesConfirmed =
 					await touchScopedOpenDependencies(filePath);
 				if (dependenciesConfirmed) {
-					// #6418: a pull that re-answers this cached file clean records it
-					// under the scope this lookup served, never a key recomputed after a
-					// mid-sweep config flip.
-					scopeKeyAtTouch.set(normalizeMapKey(filePath), lookupScopeKey);
 					cachedResults.push({
 						filePath,
 						diagnostics: cached.diagnostics,
@@ -1176,32 +1154,6 @@ export class WorkspaceSweep {
 		if (cachedResults.length > 0) {
 			options.onProgress?.(completed, files.length);
 		}
-		// #1782: which files this sweep is REPLAYING from cache, and which of those
-		// a workspace pull then explicitly re-answered clean. A project-wide pull
-		// report names files far beyond the group that asked for it; an explicit
-		// zero-diagnostic answer for a replayed file is authoritative and must
-		// supersede the replay, in the sweep's result list AND on disk. Without
-		// this, a server that re-checked a file and found it clean could not
-		// dislodge the stale entry by any means available to a user — the
-		// 2026-08-20 dogfood's 23:07 record.
-		const cacheServedKeys = new Set(
-			cachedResults.map((result) => normalizeMapKey(result.filePath)),
-		);
-		const cachedDiagnosticsByKey = new Map(
-			cachedResults.map((result) => [
-				normalizeMapKey(result.filePath),
-				result.diagnostics,
-			]),
-		);
-		const supersededCacheKeys = new Set<string>();
-		// #6434: cached extraClean entries whose pull-server findings this sweep
-		// clears are dropped through the record loop's forget path instead of
-		// rewritten under a partial-scope key no cache lookup reads.
-		const forgottenExtraCleanKeys = new Set<string>();
-		// #3505 (b): files a workspace pull answered this sweep. Their answer is
-		// persisted only when it is bound to bytes pi-lens sent (see the record
-		// loop below).
-		const pullAnsweredFiles = new Set<string>();
 		// Per-file scan mtime captured as each file completes below, so a
 		// confirmed fresh result can be written back into the cache with the
 		// mtime it was ACTUALLY scanned at (not re-stat'd after the fact, which
@@ -1253,14 +1205,6 @@ export class WorkspaceSweep {
 		// workspace-index build. Scoped to this one call (never stored on the
 		// service), so it can't leak into a later sweep or a per-edit touch.
 		const sweepIndexGate = createSweepIndexGate();
-		// Opt-in project-wide pull: one `workspace/diagnostic` per server instead of
-		// N per-file opens (#387 Item 2). Gated off by default — a cold server can
-		// answer with an empty/partial report that reads as a false "all clean", and
-		// the pull covers only the primary server (files with auxiliary scanners
-		// would lose those). Enabled per group only when the server advertises it and
-		// no file in the group has an auxiliary; any miss falls back to per-file.
-		const workspacePullEnabled = process.env.PI_LENS_LSP_WORKSPACE_PULL === "1";
-
 		// Start marker: without this a hang leaves no trace that the sweep even
 		// began (the completion log below never fires). Per-file `lsp_touch_file`
 		// phases + these heartbeats let a hang be bracketed to a file/time.
@@ -1302,14 +1246,10 @@ export class WorkspaceSweep {
 		// `didChange` branch and enqueues nothing further. Content read here
 		// is cached so `processFile` doesn't re-read the same file from disk.
 		//
-		// Only used on the per-file fallback path — a group whose
-		// `workspace/diagnostic` pull (#387 Item 2) succeeds never opens
-		// per-file documents at all, so pre-opening ahead of a pull attempt
-		// would be pure waste (and would break that path's "no per-file
-		// opens" guarantee). Called from inside each group's own serial loop
-		// (below), so it inherits the SAME #387 shape: one in-flight open at
-		// a time per server, parallel across distinct servers via the
-		// existing group-worker pool.
+		// Called from inside each group's own serial loop (below), so it
+		// inherits the SAME #387 shape: one in-flight open at a time per
+		// server, parallel across distinct servers via the existing
+		// group-worker pool.
 		const contentCache = new Map<string, string>();
 		const preOpenGroupFiles = async (
 			groupFiles: readonly string[],
@@ -1773,84 +1713,11 @@ export class WorkspaceSweep {
 						markServiceDestroyed(group.files);
 						return;
 					}
-					// Fast path: one project-wide pull for the whole group (opt-in).
-					if (!isWarmAttached() && workspacePullEnabled && !group.multiServer) {
-						// #3505: the server reads the files after this instant.
-						const pullStartedAt = Date.now();
-						const pulled = await this.tryWorkspacePull(
-							group.files,
-							perFileMs,
-							cacheServedKeys,
-						);
-						if (pulled) {
-							// #6434: the pull covers only its own server. A cached file whose
-							// findings include any server outside that set is not answered by
-							// this pull: keep its replay and entry, so an auxiliary finding
-							// survives a primary-only pull. A cached file already clean on
-							// that set keeps its sweep-scope replay untouched, so the next
-							// sweep still reads it. A cached entry whose only findings came
-							// from the pull's server is cleared below: supersede its replay
-							// for this sweep and drop the stale entry through the record
-							// loop's forget path rather than writing a partial-scope key no
-							// cache lookup reads.
-							const clearedExtraClean: LSPWorkspaceDiagnosticResult[] = [];
-							for (const clean of pulled.extraClean) {
-								// Every extraClean key came from cacheServedKeys, so its
-								// cached diagnostics are present in this map.
-								const key = normalizeMapKey(clean.filePath);
-								const cachedDiagnostics = cachedDiagnosticsByKey.get(key)!;
-								if (
-									cachedDiagnostics.some(
-										(diagnostic) => diagnostic.serverId !== pulled.pullServerId,
-									)
-								) {
-									continue;
-								}
-								if (cachedDiagnostics.length === 0) continue;
-								supersededCacheKeys.add(key);
-								forgottenExtraCleanKeys.add(key);
-								clearedExtraClean.push(clean);
-							}
-							// #1782: an explicit zero-diagnostic answer for a file this
-							// sweep served from cache SUPERSEDES that cached replay. Route
-							// it through the same result list every other answer uses, so
-							// the footer reconcile in `tools/lens-diagnostics.ts` clears
-							// the widget rows — no second eviction path to keep in step.
-							for (const result of [...pulled.results, ...clearedExtraClean]) {
-								results.push({
-									...result,
-									writeIndex: writeIndexByPath.get(
-										normalizeMapKey(result.filePath),
-									),
-								});
-								pullAnsweredFiles.add(result.filePath);
-								// #671: a pull result is always confirmed (see
-								// `tryWorkspacePull`'s doc comment), so it's cache-eligible
-								// too — best-effort stat since the pull already resolved the
-								// diagnostics for this file some time ago.
-								try {
-									const pullStat = nodeFs.statSync(result.filePath);
-									scannedMtimeByFile.set(result.filePath, pullStat.mtimeMs);
-									scannedSizeByFile.set(result.filePath, pullStat.size);
-									scannedAtByFile.set(result.filePath, pullStartedAt);
-								} catch {
-									// Not cache-eligible without a confirmed mtime.
-								}
-							}
-							completed += group.files.length;
-							options.onProgress?.(completed, files.length);
-							return;
-						}
-					}
 					// #667: warm-check before this group's own per-file loop starts —
 					// cheap/no-op when the group's primary server already demonstrated
 					// readiness (from an earlier sweep, or an earlier group sharing the
 					// same server root, this session); pays one deliberate warm-up round
-					// trip against the group's first file only when genuinely cold. Not
-					// needed above the pull fast path: a `workspace/diagnostic` pull
-					// already covers the WHOLE group with its own generous per-server
-					// budget in one shot — the per-file "first N files eat individual
-					// timeouts" failure mode this fixes doesn't apply there.
+					// trip against the group's first file only when genuinely cold.
 					const first = group.files[0];
 					if (first && !isWarmAttached()) {
 						const warmup = await this.runWarmupForSweep(first, { signal });
@@ -1994,17 +1861,6 @@ export class WorkspaceSweep {
 				results.flatMap((result) => result.unconfirmedServerIds ?? []),
 			),
 		].sort((a, b) => Number(a > b) - Number(a < b));
-		// #3505 (b): pull answers not bound to bytes pi-lens sent. The record
-		// loop below delivers but does not cache them (and drops the entry each
-		// supersedes), so a pull sweep that caches nothing says so here.
-		let pullUnbound = 0;
-		for (const result of results) {
-			if (
-				pullAnsweredFiles.has(result.filePath) &&
-				result.contentHash === undefined
-			)
-				pullUnbound += 1;
-		}
 		logLatency({
 			type: "phase",
 			phase: "lsp_workspace_diagnostics",
@@ -2023,7 +1879,6 @@ export class WorkspaceSweep {
 				timedOutFiles,
 				unconfirmedByReason,
 				partiallyCoveredFiles,
-				pullUnbound,
 				...(unconfirmedServerIds.length > 0 && { unconfirmedServerIds }),
 				aborted: signal?.aborted ?? false,
 			},
@@ -2062,31 +1917,10 @@ export class WorkspaceSweep {
 			) {
 				continue;
 			}
-			// #3505 (b): a pull answer is persisted only when it is bound to the
-			// bytes pi-lens sent the server. Its stat is taken after the answer, so
-			// without that binding a write that landed while the server answered
-			// is recorded as the entry's own state and the pre-edit verdict is
-			// served from cache. The answer still reaches this sweep's results;
-			// the entry it supersedes (#1782) is dropped rather than replayed.
-			// #6434: a pull-cleared extraClean entry is dropped the same way, so a
-			// partial-scope clean answer never claims the sweep all-scope key and
-			// the next sweep re-establishes the entry with a full touch.
-			if (
-				forgottenExtraCleanKeys.has(normalizeMapKey(result.filePath)) ||
-				(pullAnsweredFiles.has(result.filePath) &&
-					result.contentHash === undefined)
-			) {
-				workspaceDiagnosticsCacheCtx.forget(result.filePath);
-				continue;
-			}
-			// #1104: thread the per-result `contentHash` (from either the
-			// `tryWorkspacePull` fast path or a per-file touch's own #1095 binding)
-			// into the cache entry — previously this call never passed one, so
-			// every pull-served entry read binding "unknown" forever and the #1095
-			// P2-1 service-sweep binding gate above (`cached.binding.
-			// boundToCurrentDisk !== false`) could never demote a pull-cached
-			// entry. Absent `contentHash` (no binding was available) behaves
-			// exactly as before.
+			// #1104: thread the per-result `contentHash` (a touch's own #1095
+			// binding) into the cache entry, so the #1095 P2-1 service-sweep
+			// binding gate above can demote it. Absent `contentHash` (no binding
+			// was available) reads "unknown".
 			workspaceDiagnosticsCacheCtx.record(
 				result.filePath,
 				scopeKeyAtTouch.get(normalizeMapKey(result.filePath)) ??
@@ -2100,16 +1934,6 @@ export class WorkspaceSweep {
 		}
 		workspaceDiagnosticsCacheCtx.persist();
 
-		// #1782: drop every cached replay a pull answered clean — returning both
-		// would hand the footer reconcile two contradictory results for one file,
-		// and the stale one could win on ordering.
-		const servedCacheResults =
-			supersededCacheKeys.size === 0
-				? cachedResults
-				: cachedResults.filter(
-						(result) =>
-							!supersededCacheKeys.has(normalizeMapKey(result.filePath)),
-					);
 		// #3573: a fresh result is observed at its read, the same stamp its cache
 		// entry carries, so a write that landed while the sweep was still
 		// analysing the file is newer than the widget row it reconciles into.
@@ -2117,130 +1941,6 @@ export class WorkspaceSweep {
 			...result,
 			observedAt: scannedAtByFile.get(result.filePath),
 		}));
-		return [...servedCacheResults, ...freshResults].filter(Boolean);
-	}
-
-	/**
-	 * #387 Item 2: one `workspace/diagnostic` pull covering a whole server group,
-	 * instead of N per-file opens. Returns per-file results (files absent from the
-	 * report are reported clean), or `undefined` when the server doesn't advertise
-	 * workspace pull / the pull fails — the caller then falls back to per-file.
-	 *
-	 * #1782: the report is project-wide, so it routinely names files this group
-	 * never asked about — including files this sweep already served from the
-	 * cache. Those answers used to be dropped on the floor: the mapping below
-	 * only ever looked up `groupFiles`. That is how a server can explicitly
-	 * re-answer a file with ZERO diagnostics while the cache and the widget keep
-	 * rendering its stale blockers, which is what the 2026-08-20 dogfood recorded
-	 * at 23:07. `reanswerFor` opts a caller into those extra answers: pass the
-	 * normalized keys of files served from cache, and any of them the report
-	 * explicitly names with zero diagnostics comes back in `extraClean` as a
-	 * confirmed clean result.
-	 *
-	 * Only an EXPLICIT zero-diagnostic entry qualifies. Absence from the report
-	 * reads as clean for `groupFiles`, which this sweep did ask about, but it is
-	 * genuinely UNKNOWN for a file nobody asked about — a server may report only
-	 * what it re-checked.
-	 */
-	private async tryWorkspacePull(
-		groupFiles: string[],
-		perFileMs: number,
-		reanswerFor?: ReadonlySet<string>,
-	): Promise<
-		| {
-				results: LSPWorkspaceDiagnosticResult[];
-				extraClean: LSPWorkspaceDiagnosticResult[];
-				pullServerId: string;
-		  }
-		| undefined
-	> {
-		try {
-			const first = groupFiles[0];
-			if (!first) return undefined;
-			const spawned = await this.host.getClientForFile(first, perFileMs);
-			if (!spawned) return undefined;
-			const pullServerId = spawned.client.serverId;
-			if (
-				!spawned.client.getWorkspaceDiagnosticsSupport().workspaceDiagnostics
-			) {
-				return undefined;
-			}
-			const report = await spawned.client.requestWorkspaceDiagnostics(
-				Math.max(perFileMs, workspacePullBudgetMs()),
-			);
-			if (!report) return undefined;
-			// Last-wins per file: the report builder does not dedup, so a server
-			// naming the same URI twice appears twice in `report` (#1786 review F2).
-			const byPath = new Map<
-				string,
-				{
-					filePath: string;
-					diagnostics: LSPDiagnostic[];
-					contentHash?: string;
-				}
-			>();
-			for (const entry of report) {
-				byPath.set(normalizeMapKey(entry.filePath), entry);
-			}
-			const results = groupFiles.map((filePath) => {
-				const entry = byPath.get(normalizeMapKey(filePath));
-				const diagnostics = entry?.diagnostics ?? [];
-				// A pull that got here returned a real workspace/diagnostic report
-				// (see the `!report` guard above) — always confirmed, unlike a
-				// per-file touchFile default-empty on timeout.
-				// #1104: `contentHash` comes straight from the client's pull layer —
-				// a file absent from the report (reported "clean" here) carries none,
-				// same honest "unknown" the record site already applies for it.
-				return {
-					filePath,
-					diagnostics,
-					count: diagnostics.length,
-					timedOut: false,
-					contentHash: entry?.contentHash,
-				};
-			});
-			// #1782: harvest explicit clean answers for files this group never asked
-			// about but the caller is serving from cache. Same confirmed status as
-			// the mapping above — it is the same report.
-			//
-			// #1786 review F2: iterate `byPath`, not `report`. The report BUILDER
-			// (`clients/lsp/client.ts`'s `requestWorkspaceDiagnostics`) pushes one
-			// output entry per report item with no dedup, so a server that names the
-			// same URI twice yields two entries for one file. Walking the raw list
-			// would emit two results for one file — breaking the caller's
-			// one-result-per-file invariant — and would let a zero-diagnostic
-			// duplicate evict a cached blocker that the SAME report also reports as
-			// still failing. `byPath` is last-wins and unique per file, and
-			// `withFindings` refuses eviction whenever ANY entry for that file
-			// reports findings, whatever the order. Refusing costs a stale entry one
-			// more sweep; evicting on a contradicted answer discards a live blocker.
-			const extraClean: LSPWorkspaceDiagnosticResult[] = [];
-			if (reanswerFor && reanswerFor.size > 0) {
-				const asked = new Set(groupFiles.map((f) => normalizeMapKey(f)));
-				const withFindings = new Set<string>();
-				for (const entry of report) {
-					if (entry.diagnostics.length > 0) {
-						withFindings.add(normalizeMapKey(entry.filePath));
-					}
-				}
-				for (const [key, entry] of byPath) {
-					// The membership filter is load-bearing: a report names files far
-					// beyond this sweep, and a file nobody asked about and nothing is
-					// replaying has no business entering the sweep's results.
-					if (asked.has(key) || !reanswerFor.has(key)) continue;
-					if (entry.diagnostics.length > 0 || withFindings.has(key)) continue;
-					extraClean.push({
-						filePath: entry.filePath,
-						diagnostics: [],
-						count: 0,
-						timedOut: false,
-						contentHash: entry.contentHash,
-					});
-				}
-			}
-			return { results, extraClean, pullServerId };
-		} catch {
-			return undefined;
-		}
+		return [...cachedResults, ...freshResults].filter(Boolean);
 	}
 }

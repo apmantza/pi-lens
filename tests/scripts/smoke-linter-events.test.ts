@@ -510,10 +510,10 @@ describe("the folder event", () => {
 
 	// A cache allowed for one linter is a written file from any other.
 	it("allows a cache folder by its exact name and for its linter only", () => {
-		const after = tree().set("x/.ruff_cache/0", "1");
+		const after = tree().set(".ruff_cache/0", "1");
 		expect(changedPaths(tree(), after, "ruff-lint")).toEqual([]);
 		expect(changedPaths(tree(), after, "yamllint")).toEqual([
-			"added x/.ruff_cache/0",
+			"added .ruff_cache/0",
 		]);
 		expect(
 			changedPaths(tree(), tree().set("my.ruff_cache/0", "1"), "ruff-lint"),
@@ -546,7 +546,10 @@ describe("the folder event", () => {
 // linter that found nothing stayed green.
 describe("a known defect", () => {
 	const known = {
-		"a/planted": { issue: 7, got: { line: 1, severity: "warning" } },
+		"a/planted": {
+			issue: 7,
+			got: { line: 1, severity: "warning", blocking: false },
+		},
 		"a/awkward": { issue: 7, got: "clean" as const },
 		"a/above": { issue: 7, got: "clean" as const },
 	};
@@ -565,6 +568,13 @@ describe("a known defect", () => {
 		status: "succeeded",
 		diagnostics: [...at(1).diagnostics, ...at(2).diagnostics],
 	};
+	const blocking: Observation = {
+		status: "succeeded",
+		diagnostics: at(1).diagnostics.map((d) => ({
+			...d,
+			semantic: "blocking",
+		})),
+	};
 	// Only another rule told: that is not "no finding".
 	const otherRule: Observation = {
 		status: "succeeded",
@@ -575,6 +585,7 @@ describe("a known defect", () => {
 		["planted", "its line", at(1), "known-defect"],
 		["planted", "another line", at(2), "fail"],
 		["planted", "another severity", at(1, "error"), "fail"],
+		["planted", "a blocking one", blocking, "fail"],
 		["planted", "no finding", clean, "fail"],
 		["planted", "an absent tool", absent, "fail"],
 		["planted", "no run", undefined, "fail"],
@@ -644,6 +655,67 @@ describe("the folder row of a linter's runs", () => {
 
 	it("does not pass a folder nothing was compared in", () => {
 		expect(judgeFolder([], 0).kind).toBe("skip");
+	});
+});
+
+// #6762 recurrence: dropping the `absent` or `autofix` run's note() left every
+// test green, so a write on either run went unreported.
+describe("the folder row of the absent and autofix runs", () => {
+	const folder = async (written: "absent" | "autofix") => {
+		const rows: Parameters<typeof runLinterEvents>[1]["rows"] = [];
+		await runLinterEvents("rust-clippy", {
+			dispatchLintDetailed: async () => ({ runners: [] }),
+			ledger: {
+				resetDegradationLedger: () => {},
+				getDegradationSummary: () => [],
+			},
+			rows,
+			expected: [],
+			absent: async () => ({
+				seen: undefined,
+				trees: {
+					before: [],
+					after: written === "absent" ? [["PLANTED", "1"]] : [],
+				},
+			}),
+			autofix: {},
+			autofixed: async () => ({
+				before: "",
+				after: "",
+				result: { attemptedTools: [] },
+				trees: {
+					before: new Map(),
+					after: new Map(written === "autofix" ? [["PLANTED", "1"]] : []),
+				},
+			}),
+		});
+		return rows.find((r) => r.runner === "folder");
+	};
+
+	it.each(["absent", "autofix"] as const)(
+		"reds a file written on the %s run",
+		async (written) => {
+			const row = await folder(written);
+			expect(row?.state).toBe("fail");
+			expect(row?.detail).toContain("added PLANTED (".concat(written, ")"));
+		},
+	);
+});
+
+// Matched by name at any depth, `Cargo.lock` hid a rewritten committed lock
+// file of a nested crate (#6762).
+describe("a tool's cache place", () => {
+	it("is where the tool writes, not the name at any depth", () => {
+		const after = new Map([
+			["Cargo.lock", "1"],
+			["target/debug/x", "1"],
+			["vendor/dep/Cargo.lock", "1"],
+			["src/target/x", "1"],
+		]);
+		expect(changedPaths(new Map(), after, "rust-clippy")).toEqual([
+			"added src/target/x",
+			"added vendor/dep/Cargo.lock",
+		]);
 	});
 });
 

@@ -2718,11 +2718,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// 2026-11-19 (#5702): the deferred retention sweep joins no awaitable from
 	// the hook (a setImmediate plus an async sweep), so the wiring pin and the
 	// phase-record read-back join it with real-time waits.
-	"ungoverned-wait-for:clients/head-move-resync-4476.test.ts": {
-		detector: "ungoverned-wait-for",
-		reason:
-			"the restart's spawn-gate window is between real server processes: one server's shutdown, the cache clock, and a restart that ends after the bounded tool_call hook returns expose no awaitable, so vi.waitFor joins them",
-	},
 	"ungoverned-wait-for:clients/late-answer-drain-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:

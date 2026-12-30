@@ -112,7 +112,6 @@ function makeClient(
 		notify: {
 			announceCreated: () => undefined,
 			open: recorded,
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),
