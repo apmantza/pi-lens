@@ -1656,6 +1656,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The knip lane (`clients/turn-end/lanes/knip.ts`). Each scan runs under `awaitScan` (registered in BOUNDED_CALL_SITES). Its other wait is the project-code admission: the host SDK load in `readAdoptedProjectTrust`, under bounded() there (500 ms, registered in BOUNDED_CALL_SITES, refused when it fires), and the turn keeps the answer, so a root is asked once.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-turn.ts#composeTurnEnd:35bde13a~ebae68ae": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"`sweepRecordedBlockers` (`clients/turn-end/blockers.ts`): its wait is " +
+			"`sweepInlineBlockerFreshness` — #2523's turn_end list: unconditional, " +
+			"no `signal` parameter, uncapped population.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#composeTurnEnd:3bc6dd13~bff396df": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1766,15 +1775,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"double-count one budget, and on the second consumer of a store it " +
 			"would bound a promise that has already settled.",
 		owner: "#3274",
-	},
-	"clients/runtime-turn.ts#composeTurnEnd:fde4167d~c3e1d7c1": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`sweepInlineBlockerFreshness` — #2523's turn_end list " +
-			"(runtime-turn.ts:789): unconditional, no `signal` parameter, " +
-			"uncapped population.",
-		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:8d986f3f~de80458b": {
 		family: "hook-await",
@@ -2624,6 +2624,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/tool-definition.ts",
 	"clients/tree-sitter-shared.ts",
 	"clients/trivy-client.ts",
+	"clients/turn-end/blockers.ts",
 	"clients/turn-end/lanes/dead-code.ts",
 	"clients/turn-end/lanes/govulncheck.ts",
 	"clients/turn-end/lanes/knip.ts",
@@ -3173,16 +3174,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"where the wall-clock half still bounds the drain. The drain is the " +
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
 	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:cce1d054~67c7ff0d": {
-		work: "outlives:late-primary absorb recording (a cut absorb may still record blockers, retire rows and clear pairs after the bound releases; the drain re-probe does not make it read-only)",
-		signal:
-			"`absorbSignal` is the live `turn_end` ctx.signal from " +
-			"`TurnEndDeps.signal`, aliased so this site keys apart from the " +
-			"scanner-cache read's registered site; optional only in direct " +
-			"unit harnesses, where the turn_end wall budget still bounds the " +
-			"#6094 late-primary absorb. The lane re-probes at drain if the " +
-			"absorb is abandoned, so an expiry here loses no answer.",
-	},
 
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {
 		work: "outlives:registered session handler (the guard walls the host's wait, the handler owns its own tail)",
@@ -3203,6 +3194,16 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"not read it yet and ends on its own runner timeouts. Either way the " +
 			"commit refuses, and only `gateStagedDelta` records " +
 			"`staged-delta-degraded`, so abandoned work records nothing.",
+	},
+	"call:clients/turn-end/blockers.ts#sweepRecordedBlockers:cce1d054~67c7ff0d": {
+		work: "outlives:late-primary absorb recording (a cut absorb may still record blockers, retire rows and clear pairs after the bound releases; the drain re-probe does not make it read-only)",
+		signal:
+			"`absorbSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart from the " +
+			"scanner-cache read's registered site; optional only in direct " +
+			"unit harnesses, where the turn_end wall budget still bounds the " +
+			"#6094 late-primary absorb. The lane re-probes at drain if the " +
+			"absorb is abandoned, so an expiry here loses no answer.",
 	},
 	"call:clients/turn-end/lanes/madge.ts#checkTurnEndCircularImports:deca3270~67c7ff0d":
 		{
@@ -3438,6 +3439,7 @@ function exemptionReasons(): Record<string, string> {
  * reds. Bound the await, or raise the number in the diff that says why.
  */
 const TURN_END_UNBOUNDED_AWAITS: Readonly<Record<string, number>> = {
+	"clients/turn-end/blockers.ts": 1,
 	"clients/turn-end/lanes/dead-code.ts": 4,
 	"clients/turn-end/lanes/govulncheck.ts": 1,
 	"clients/turn-end/lanes/knip.ts": 3,

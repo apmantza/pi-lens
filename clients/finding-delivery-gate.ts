@@ -752,18 +752,15 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["gateFindingsByPathFreshness"],
 		["scannerGates.govulncheck"],
 	),
-	// Two tagged seams (the stale and live render branches below the same
-	// `sweepInlineBlockerFreshness` call) legitimately share one evidence
-	// occurrence — evidenceMin: 2 tells the exclusive-assignment check both
-	// are expected claimants, not a rogue seam contesting the real one.
+	// Two tagged seams (the demoted and live push below the one call of the
+	// blocker sweeps) legitimately share one evidence occurrence — evidenceMin: 2 tells the exclusive-assignment check both
+	// are expected claimants. That the sweeps run inside the call is pinned in
+	// `tests/clients/finding-delivery-gate.test.ts`.
 	"runtime-turn:unresolved-inline-blocker": gated(
 		RUNTIME_TURN_FILE,
 		"Turn-end re-surfaced unresolved inline blockers.",
-		["sweepInlineBlockerFreshness"],
-		// #1790: the call now passes `additionalEntries` (widget-store rows) as a
-		// third argument, so the literal is the call's opening rather than the
-		// whole single-line invocation.
-		["sweepInlineBlockerFreshness(runtime, cwd, {"],
+		["sweepRecordedBlockers"],
+		["sweepRecordedBlockers({"],
 		{ evidenceMin: 2 },
 	),
 	// The same shared gate call and the same two stores as the live secrets
