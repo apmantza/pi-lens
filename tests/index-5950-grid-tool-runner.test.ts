@@ -403,7 +403,7 @@ describe("#5950 grid row 1: tool runner blocker, renamed", () => {
 			const out = readout(handle, proj);
 			// The footer draws finished checks, and none has read the new path yet.
 			expect(out).toMatchObject({ gate: "blocking", session: "blocking" });
-			expect(out.sessionText).toContain("src/renamed.ts");
+			expect(out.sessionText).toContain(path.join("src", "renamed.ts"));
 		},
 		GRID_TIMEOUT_MS,
 	);
