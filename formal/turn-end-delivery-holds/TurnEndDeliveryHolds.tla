@@ -8,8 +8,8 @@ every hold ONCE, after the cap, against what the message kept
 One part per item; three hold shapes and six items:
  - peek-then-commit (items 1 and 6): the producer leaves its state alone at
    compose and `onDelivered` commits it. Item 1 is the dependency-drift
-   count (countDriftDeliveryOnDelivery, skipOnSuppressed); item 6 is the
-   past-EOF retirement (retirePastEofOnDelivery), which settles as delivered
+   count (turn-end/blockers.ts, skipOnSuppressed); item 6 is the
+   past-EOF retirement (same file), which settles as delivered
    even on a suppressed turn;
  - drain-then-restore (items 2 and 3): the producer's state is drained at
    compose and `onHeld` puts it back. Item 2 is the late auxiliary pair,
