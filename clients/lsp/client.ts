@@ -1663,7 +1663,6 @@ export interface LSPClientState {
 	transport?: WrappedTransport;
 	/** #6506: per path, the document version no publish will answer. */
 	notCoveredVersions?: Map<string, number>;
-	lastError: Error | undefined;
 	readonly connection: MessageConnection;
 	/** #6234: what the server answered for each file and how current it is.
 	 *  Written only through the named operations in
@@ -4404,8 +4403,7 @@ function setupConnectionLifecycle(
 	state: LSPClientState,
 	recentStderr: (lines?: number) => string,
 ): void {
-	state.connection.onError(([error]: [Error, ...unknown[]]) => {
-		state.lastError = error instanceof Error ? error : new Error(String(error));
+	state.connection.onError(() => {
 		state.isConnected = false;
 		state.isDestroyed = true;
 		markExitedIfUnset(state);
@@ -8492,9 +8490,8 @@ function handleNotifyChangeDelivery(
 	// #3543: the queued run makes the dead-client check and resolves false.
 	const normalizedPath = normalizeMapKey(filePath);
 	const wire = toWireDocument(state, content, contentHash);
-	// #3405: no `saved` argument — `LSPService.updateFile` is this path's only
-	// entry point and no caller declares a save through it, so a change never
-	// originates one. #3545: it still sends the save its entry inherited.
+	// #3405: no `saved` argument: no caller declares a save through the change
+	// path, so a change never originates one. #3545: it still sends the save its entry inherited.
 	return enqueueDocumentNotify(
 		state,
 		normalizedPath,
@@ -10001,7 +9998,6 @@ export async function createLSPClient(options: {
 		shutdownOptions: undefined,
 		exitedAt: undefined,
 		connectionDisposed: false,
-		lastError: undefined,
 		connection,
 		...(transport !== undefined && { transport }),
 		get evidence() {

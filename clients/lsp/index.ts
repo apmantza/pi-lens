@@ -346,7 +346,6 @@ export interface LSPState {
 	 * only `client-registry.ts` writes them.
 	 */
 	clients: Map<string, LSPClientInfo>; // key: "serverId:root"
-	servers: Map<string, LSPServerInfo>;
 	broken: Map<string, number>; // servers that failed to initialize with retry-at timestamp
 	inFlight: Map<string, Promise<SpawnedServer | undefined>>; // prevent duplicate spawns
 	clientSpawnedAt: Map<string, number>; // key: "serverId:root" → epoch ms of last successful spawn
@@ -1267,7 +1266,6 @@ export class LSPService {
 		this.notifyPacer = new AuxNotifyPacer(this.clientRegistry);
 		this.state = {
 			clients: this.clientRegistry.clients,
-			servers: new Map(),
 			broken: this.clientRegistry.broken,
 			inFlight: this.clientRegistry.inFlight,
 			clientSpawnedAt: this.clientRegistry.clientSpawnedAt,
@@ -4869,16 +4867,6 @@ export class LSPService {
 					startedAt,
 				);
 			},
-		);
-	}
-
-	/**
-	 * Update file content (sends textDocument/didChange)
-	 */
-	async updateFile(filePath: string, content: string): Promise<void> {
-		if (this.checkDestroyed()) return;
-		await this.withClientForFileUse(filePath, undefined, undefined, (spawned) =>
-			spawned.client.notify.change(filePath, content),
 		);
 	}
 
@@ -9135,54 +9123,56 @@ export class LSPService {
 	}
 
 	/**
-	 * Navigation: go to definition
+	 * One navigation request to the file's server. `noClient` is the answer when
+	 * none runs; a server that does not advertise the operation throws
+	 * `__UNSUPPORTED__`, which callers match.
 	 */
-	async definition(filePath: string, line: number, character: number) {
+	private async navigate<T>(
+		filePath: string,
+		operation: keyof LSPOperationSupport | "prepareCallHierarchy",
+		noClient: T,
+		ask: (client: LSPClientInfo) => Promise<T>,
+	): Promise<T> {
 		const spawned = await this.getClientForFile(
 			filePath,
 			NAV_CLIENT_WAIT_TIMEOUT_MS,
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().definition) {
+		if (!spawned) return noClient;
+		const capability =
+			operation === "prepareCallHierarchy" ? "callHierarchy" : operation;
+		if (!spawned.client.getOperationSupport()[capability]) {
 			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for definition",
+				`__UNSUPPORTED__ Active LSP server does not advertise support for ${operation}`,
 			);
 		}
-		return spawned.client.definition(filePath, line, character);
+		return ask(spawned.client);
+	}
+
+	/**
+	 * Navigation: go to definition
+	 */
+	async definition(filePath: string, line: number, character: number) {
+		return this.navigate(filePath, "definition", [], (client) =>
+			client.definition(filePath, line, character),
+		);
 	}
 
 	/**
 	 * Navigation: go to the type definition of the symbol at a position
 	 */
 	async typeDefinition(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "typeDefinition", [], (client) =>
+			client.typeDefinition(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().typeDefinition) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for typeDefinition",
-			);
-		}
-		return spawned.client.typeDefinition(filePath, line, character);
 	}
 
 	/**
 	 * Navigation: go to the declaration of the symbol at a position
 	 */
 	async declaration(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "declaration", [], (client) =>
+			client.declaration(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().declaration) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for declaration",
-			);
-		}
-		return spawned.client.declaration(filePath, line, character);
 	}
 
 	/**
@@ -9194,21 +9184,8 @@ export class LSPService {
 		character: number,
 		includeDeclaration = true,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
-		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().references) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for references",
-			);
-		}
-		return spawned.client.references(
-			filePath,
-			line,
-			character,
-			includeDeclaration,
+		return this.navigate(filePath, "references", [], (client) =>
+			client.references(filePath, line, character, includeDeclaration),
 		);
 	}
 
@@ -9216,51 +9193,27 @@ export class LSPService {
 	 * Navigation: hover info
 	 */
 	async hover(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "hover", null, (client) =>
+			client.hover(filePath, line, character),
 		);
-		if (!spawned) return null;
-		if (!spawned.client.getOperationSupport().hover) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for hover",
-			);
-		}
-		return spawned.client.hover(filePath, line, character);
 	}
 
 	/**
 	 * Navigation: signature help at cursor position
 	 */
 	async signatureHelp(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "signatureHelp", null, (client) =>
+			client.signatureHelp(filePath, line, character),
 		);
-		if (!spawned) return null;
-		if (!spawned.client.getOperationSupport().signatureHelp) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for signatureHelp",
-			);
-		}
-		return spawned.client.signatureHelp(filePath, line, character);
 	}
 
 	/**
 	 * Navigation: symbols in document
 	 */
 	async documentSymbol(filePath: string) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "documentSymbol", [], (client) =>
+			client.documentSymbol(filePath),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().documentSymbol) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for documentSymbol",
-			);
-		}
-		return spawned.client.documentSymbol(filePath);
 	}
 
 	/**
@@ -9597,7 +9550,6 @@ export class LSPService {
 				root: client.root,
 				operationSupport: client.getOperationSupport(),
 				workspaceDiagnosticsSupport: client.getWorkspaceDiagnosticsSupport(),
-				customServer: this.state.servers.get(serverId)?.custom,
 				diagnosticsPublished: this.state.diagnosticsPublished.has(serverId),
 				diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(serverId),
 				advertisedCommands: client.getAdvertisedCommands(),
@@ -9648,24 +9600,10 @@ export class LSPService {
 		endLine: number,
 		endCharacter: number,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
-		);
 		// #5554 r2 F6: no client to ask (none for the file, or the service is
 		// destroyed) is no answer, never an empty list of actions.
-		if (!spawned) return undefined;
-		if (!spawned.client.getOperationSupport().codeAction) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for codeAction",
-			);
-		}
-		return spawned.client.codeAction(
-			filePath,
-			line,
-			character,
-			endLine,
-			endCharacter,
+		return this.navigate(filePath, "codeAction", undefined, (client) =>
+			client.codeAction(filePath, line, character, endLine, endCharacter),
 		);
 	}
 
@@ -9678,17 +9616,9 @@ export class LSPService {
 		character: number,
 		newName: string,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "rename", null, (client) =>
+			client.rename(filePath, line, character, newName),
 		);
-		if (!spawned) return null;
-		if (!spawned.client.getOperationSupport().rename) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for rename",
-			);
-		}
-		return spawned.client.rename(filePath, line, character, newName);
 	}
 
 	async renameFile(
@@ -10105,17 +10035,9 @@ export class LSPService {
 	 * Navigation: go to implementation
 	 */
 	async implementation(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "implementation", [], (client) =>
+			client.implementation(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().implementation) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for implementation",
-			);
-		}
-		return spawned.client.implementation(filePath, line, character);
 	}
 
 	/**
@@ -10126,17 +10048,9 @@ export class LSPService {
 		line: number,
 		character: number,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "prepareCallHierarchy", [], (client) =>
+			client.prepareCallHierarchy(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().callHierarchy) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for prepareCallHierarchy",
-			);
-		}
-		return spawned.client.prepareCallHierarchy(filePath, line, character);
 	}
 
 	/**
@@ -10390,18 +10304,9 @@ export class LSPService {
 	}
 
 	/**
-	 * Check whether an LSP client is already alive for a file.
-	 * Lightweight — does not spawn or wait for a client.
-	 */
-	async hasWarmLSP(filePath: string): Promise<boolean> {
-		const spawned = await this.getWarmClientForFile(filePath);
-		return Boolean(spawned);
-	}
-
-	/**
 	 * Check if LSP is available for a file.
-	 * May spawn a client; prefer supportsLSP()/hasWarmLSP() when you only need
-	 * a capability or warm-state check.
+	 * May spawn a client; prefer supportsLSP()/getWarmClientForFile() when you
+	 * only need a capability or warm-state check.
 	 */
 	async hasLSP(filePath: string): Promise<boolean> {
 		const spawned = await this.getClientForFile(filePath);

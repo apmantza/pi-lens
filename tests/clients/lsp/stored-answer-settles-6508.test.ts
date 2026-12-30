@@ -1686,7 +1686,7 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 	// through any other sender left the answer from before it.
 	it.each<[string, (file: string, text: string) => Promise<unknown>]>([
 		["openFile", (file, text) => service.openFile(file, text)],
-		["updateFile", (file, text) => service.updateFile(file, text)],
+		["touchFile", (file, text) => service.touchFile(file, text)],
 		[
 			"a drift pass",
 			(file, text) => {
