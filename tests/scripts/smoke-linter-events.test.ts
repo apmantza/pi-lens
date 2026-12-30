@@ -561,6 +561,16 @@ describe("a known defect", () => {
 			skips: {},
 		}).state;
 
+	const twoLines: Observation = {
+		status: "succeeded",
+		diagnostics: [...at(1).diagnostics, ...at(2).diagnostics],
+	};
+	// Only another rule told: that is not "no finding".
+	const otherRule: Observation = {
+		status: "succeeded",
+		diagnostics: [{ rule: "X", line: 4, semantic: "warning" }],
+	};
+
 	it.each([
 		["planted", at(1), "known-defect"],
 		["planted", at(2), "fail"],
@@ -569,9 +579,11 @@ describe("a known defect", () => {
 		["planted", absent, "fail"],
 		["planted", undefined, "fail"],
 		["planted", at(4), "fail"],
+		["planted", twoLines, "fail"],
 		["awkward", clean, "known-defect"],
 		["awkward", at(1), "fail"],
 		["awkward", crashed, "fail"],
+		["awkward", otherRule, "fail"],
 		["awkward", skippedWith("probe-rejected"), "fail"],
 	] as const)("%s on %o is %s", (event, seen, expectedState) => {
 		expect(state(event, seen)).toBe(expectedState);
