@@ -41,6 +41,7 @@ import {
 	type OutsideFolderBounds,
 } from "../out-of-band-changes.js";
 import type { LSPClientInfo } from "./client.js";
+import type { ClientRegistry } from "./client-registry.js";
 import { hashDiagnosticContent } from "./diagnostic-binding.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { serverIdsForConfigFile } from "./server-config-files.js";
@@ -116,12 +117,8 @@ function outsideSpellingFor(
 /** The reads of the owning service that the changed-file records need. */
 export interface FileChangesHost {
 	clients(): ReadonlyMap<string, LSPClientInfo>;
-	launchedAt(key: string): number;
+	registry: Pick<ClientRegistry, "clientLaunchStartedAt" | "resolveServerRoot">;
 	checkDestroyed(): boolean;
-	resolveServerRoot(
-		server: LSPServerInfo,
-		filePath: string,
-	): Promise<string | undefined>;
 	activeClientsForCwd(root: string): ReadonlyArray<{ client: LSPClientInfo }>;
 	serversWithLiveReaderRoots(filePath: string): LSPServerInfo[];
 }
@@ -516,7 +513,7 @@ export class FileChanges {
 			if (!this.clientIsTold(key, client, filePath, serving)) continue;
 			live.push({
 				root: client.root,
-				launchedAt: this.host.launchedAt(key),
+				launchedAt: this.host.registry.clientLaunchStartedAt.get(key) ?? 0,
 				holds: documentIsOpenOn(client, filePath),
 			});
 		}
@@ -545,7 +542,7 @@ export class FileChanges {
 			return;
 		}
 		for (const server of this.host.serversWithLiveReaderRoots(filePath)) {
-			const root = await this.host.resolveServerRoot(server, filePath);
+			const root = await this.host.registry.resolveServerRoot(server, filePath);
 			if (!root) continue;
 			this.notifyLiveClientsForServer(
 				server.id,
@@ -654,10 +651,10 @@ export class FileChanges {
 		contentHash: string,
 		saved: boolean,
 	): ReadonlySet<LSPClientInfo> | undefined {
-		let returnedClients: ReadonlySet<LSPClientInfo> | undefined;
-		if (this.takeReturned(filePath) === "returned") {
-			returnedClients = this.deliverReturnedPaths([filePath]);
-		}
+		const returnedClients =
+			this.takeReturned(filePath) === "returned"
+				? this.deliverReturnedPaths([filePath])
+				: undefined;
 		if (typeof content === "string" && !returnedClients) {
 			void this.announceToSiblings(filePath, content, contentHash, saved).catch(
 				(cause: unknown) => {
@@ -712,7 +709,7 @@ export class FileChanges {
 		this.announceCreatedFiles([filePath]);
 		return Promise.all(
 			this.host.serversWithLiveReaderRoots(filePath).map((server) =>
-				this.host.resolveServerRoot(server, filePath).then((root) => {
+				this.host.registry.resolveServerRoot(server, filePath).then((root) => {
 					if (!root) return false;
 					const ownKey = `${server.id}:${normalizeMapKey(root)}`;
 					return this.notifyLiveClientsForServer(
@@ -991,7 +988,7 @@ export class FileChanges {
 			watchers.push({
 				client,
 				root: normalizeMapKey(client.root),
-				launchedAt: this.host.launchedAt(key),
+				launchedAt: this.host.registry.clientLaunchStartedAt.get(key) ?? 0,
 				serves,
 				wants: (filePath, type) =>
 					serves(filePath)

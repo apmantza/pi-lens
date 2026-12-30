@@ -170,7 +170,6 @@ import {
 	type ClosedFile,
 	type ClosedFileWatcher,
 } from "./file-changes.js";
-export type { ClosedFile, ClosedFileWatcher };
 export {
 	getLspClientCeiling,
 	getLspIdleEvictMs,
@@ -1114,11 +1113,8 @@ export class LSPService {
 		};
 		this.fileChanges = new FileChanges({
 			clients: () => this.state.clients,
-			launchedAt: (key) =>
-				this.clientRegistry.clientLaunchStartedAt.get(key) ?? 0,
+			registry: this.clientRegistry,
 			checkDestroyed: () => this.checkDestroyed(),
-			resolveServerRoot: (server, filePath) =>
-				this.clientRegistry.resolveServerRoot(server, filePath),
 			activeClientsForCwd: (root) => this.activeClientsForCwd(root),
 			serversWithLiveReaderRoots: (filePath) =>
 				this.serversWithLiveReaderRoots(filePath),
