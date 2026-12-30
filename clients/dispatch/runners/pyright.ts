@@ -27,7 +27,7 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, hasEntries, semanticFor } from "../types.js";
+import { faultSkip, hasEntries, semanticFor, skipped } from "../types.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -41,6 +41,9 @@ import {
 // unreadable (#6216). `range` is omitted when pyright has no location (#1802).
 const PYRIGHT_REPORT = {
 	fields: {
+		summary: {
+			optional: { fields: { filesAnalyzed: { optional: "number" } } },
+		},
 		generalDiagnostics: {
 			list: {
 				fields: {
@@ -113,6 +116,9 @@ const pyrightRunner: RunnerDefinition = {
 		// on every run (fixture pyright/real, clean run), so `finishParsedRun`
 		// reads each of them as a parse error at a nonzero exit and as not
 		// checked (with its record) at exit 0.
+		// #6741: a file the config's `exclude` covers is reported by
+		// `summary.filesAnalyzed: 0` alone; its diagnostics read like a clean run.
+		let filesAnalyzed: number | undefined;
 		const read = readReport(result.stdout || "", (out, sink) => {
 			const data = sink.json(out.trim(), PYRIGHT_REPORT);
 			if (!data) {
@@ -123,17 +129,19 @@ const pyrightRunner: RunnerDefinition = {
 				});
 				return null;
 			}
+			filesAnalyzed = data.summary?.filesAnalyzed ?? undefined;
 			const diagnostics = parsePyrightOutput(data, ctx.filePath);
 			// A pyright document with its `generalDiagnostics` array, empty here.
 			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 		});
 
-		return finishParsedRun({
+		const verdict = finishParsedRun({
 			tool: "pyright",
 			ctx,
 			result,
 			diagnostics: read.diagnostics,
 			report: read.report,
+			analysed: filesAnalyzed === 0 ? false : undefined,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {
@@ -142,6 +150,12 @@ const pyrightRunner: RunnerDefinition = {
 				};
 			},
 		});
+		// A clean report with no file count is no proof the file was analysed.
+		return filesAnalyzed === undefined &&
+			verdict.status === "succeeded" &&
+			!hasEntries(verdict.diagnostics)
+			? skipped("read-unconfirmed")
+			: verdict;
 	},
 };
 

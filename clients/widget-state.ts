@@ -30,12 +30,13 @@ import { PAST_EOF_STALE_MARKER } from "./diagnostic-line-freshness.js";
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { FormatterOutcomeKind } from "./formatters.js";
 import {
-	anchorsForDiagnostic,
 	cachedAnchorMarks,
 	getDisposition,
 	registerWidgetDispositionReconciler,
-	strictAnchorSpan,
 	strictAnchorSpansIn,
+	strictSpans,
+	type StrictSpans,
+	weakAnchorForDiagnostic,
 	type CachedAnchorMarks,
 	type Disposition,
 	type DispositionMarkTarget,
@@ -640,6 +641,7 @@ function groupDispositions(
 	cwd: string,
 	anchor: string,
 	content: string,
+	spans?: StrictSpans,
 ): Map<WidgetDiagnostic, DispositionMatch> {
 	if (group.some((row) => row.messageFlattened === true)) {
 		recordDegradationOnce({
@@ -653,6 +655,7 @@ function groupDispositions(
 		cwd,
 		filePath: anchor,
 		content,
+		spans,
 		identities: renderedDispositionIdentities,
 	});
 }
@@ -682,8 +685,7 @@ export function countWidgetRowsNamedBy(
 	const own = rows.filter((row) => (row.citedFile ?? filePath) === filePath);
 	if (disposition === "flagged") {
 		return own.filter(
-			(row) =>
-				anchorsForDiagnostic(cwd, filePath, row, content).weak === markAnchor,
+			(row) => weakAnchorForDiagnostic(cwd, filePath, row) === markAnchor,
 		).length;
 	}
 	let named = 0;
@@ -779,9 +781,20 @@ export function reconcileWidgetDisposition(
 	const keep = (found: Map<WidgetDiagnostic, DispositionMatch>): void => {
 		for (const [row, match] of found) matched.set(row, match);
 	};
+	// #1649: one split per anchor file, shared by the filter and the span stamp.
+	const spansByAnchor = new Map<string, StrictSpans>();
+	const filterGroup = (
+		anchor: string,
+		group: WidgetDiagnostic[],
+		anchorContent: string,
+	): void => {
+		const spans = strictSpans(anchorContent);
+		spansByAnchor.set(anchor, spans);
+		keep(groupDispositions(group, cwd, anchor, anchorContent, spans));
+	};
 	for (const [anchor, group] of groups) {
 		if (anchor === target.filePath) {
-			keep(groupDispositions(group, cwd, anchor, source));
+			filterGroup(anchor, group, source);
 			continue;
 		}
 		const decision = citedAnchorMarks(anchor, group);
@@ -794,27 +807,24 @@ export function reconcileWidgetDisposition(
 		// Skipping the pass here instead was tried and is not the enforcement:
 		// neutering that `continue` left every test green, because a row the
 		// filter dropped is kept live by the lookup guard anyway (#5044 r2).
-		const anchorContent = decision.marks === "strict" ? decision.content : "";
-		keep(groupDispositions(group, cwd, anchor, anchorContent));
+		filterGroup(
+			anchor,
+			group,
+			decision.marks === "strict" ? decision.content : "",
+		);
 	}
 	const normalized: WidgetDiagnostic[] = current.flatMap((diagnostic) => {
 		const anchor = diagnostic.citedFile ?? target.filePath;
 		const decision =
 			anchor === target.filePath ? undefined : citedMarks.get(anchor);
 		const refused = decision?.marks === "refused";
-		const anchorContent =
-			decision === undefined
-				? source
-				: decision.marks === "strict"
-					? decision.content
-					: "";
 		const entry = refused ? undefined : matched.get(diagnostic);
 		if (
 			entry?.disposition === "false-positive" ||
 			entry?.disposition === "suppress"
 		) {
 			// #3183: stamp the strict anchor's own SPAN so the row's lifetime can
-			// later ask the mark instead of the file's mtime. `anchorContent` is
+			// later ask the mark instead of the file's mtime. `spansByAnchor` holds
 			// the content the anchors above were derived from, so the span is the
 			// one the mark itself binds to. Only the STRICT arm has a span — a weak
 			// `suppress` mark hashes no line — and re-tagging always re-derives it,
@@ -826,7 +836,7 @@ export function reconcileWidgetDisposition(
 			const { anchorSpan: _previousSpan, ...base } = diagnostic;
 			const span =
 				entry.disposition === "false-positive"
-					? strictAnchorSpan(anchorContent, diagnostic.line)
+					? spansByAnchor.get(anchor)?.at(diagnostic.line)
 					: undefined;
 			return [
 				{
@@ -857,10 +867,8 @@ export function reconcileWidgetDisposition(
 		// on the row's own WEAK anchor, as `lens_diagnostics` does.
 		const flagged =
 			!refused &&
-			getDisposition(
-				cwd,
-				anchorsForDiagnostic(cwd, anchor, diagnostic, anchorContent).weak,
-			)?.disposition === "flagged";
+			getDisposition(cwd, weakAnchorForDiagnostic(cwd, anchor, diagnostic))
+				?.disposition === "flagged";
 		return flagged ? [{ ...baseDiagnostic, flagged: true }] : [baseDiagnostic];
 	});
 	const rec = getOrCreate(target.filePath);
@@ -1849,8 +1857,7 @@ function retainSuppressedRows(
 	)
 		? readContentOrUndefined(filePath)
 		: undefined;
-	const spans =
-		content === undefined ? undefined : strictAnchorSpansIn(content);
+	const spans = content === undefined ? undefined : strictSpans(content);
 	const retained = tagged.filter((d) => {
 		const collisions = reported.get(retentionIdentity(d));
 		// Nothing re-reported this finding, so retention rule 2 has nothing to say.
@@ -1863,14 +1870,12 @@ function retainSuppressedRows(
 		// The mark stopped applying — its line is gone from the file — so the
 		// colliding finding IS this one, re-reported now that the filter no longer
 		// drops it (retirement rule 2, and the same verdict the sweep reaches).
-		if (!spans.has(d.anchorSpan)) return false;
+		if (!spans.all().has(d.anchorSpan)) return false;
 		// The mark still applies. Only a collision sitting ON the marked line is
 		// the same finding (its line number may have shifted under an edit — #3158
 		// round 2 F2); any other is a DIFFERENT occurrence this strict anchor never
 		// covered, and replacing the row with it loses a live mark (#3183).
-		return !collisions.some(
-			(i) => strictAnchorSpan(content, i.line) === d.anchorSpan,
-		);
+		return !collisions.some((i) => spans.at(i.line) === d.anchorSpan);
 	});
 	if (retained.length > MAX_RETAINED_SUPPRESSED_PER_FILE) {
 		// Freshest observations win the cap. One record per FILE, never one per

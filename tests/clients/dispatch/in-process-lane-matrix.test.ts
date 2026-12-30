@@ -171,19 +171,21 @@ describe("tree-sitter lane", () => {
 	// Recurrence: #6272 F6, no tree-sitter cell pinned a finding beside an
 	// unfinished run (dropping the `inconclusive` marker left every tree-sitter
 	// suite green); #6272 CR3, a rule lost to a compile trap read as a complete
-	// run. The eval rule's probe traps; the debugger rule still matches.
+	// run. The eval rule traps joined with the others (the first compile) and
+	// alone (its probe); the debugger rule still matches.
 	it("partial: a finding beside a rule lost to a trap is kept and the run is inconclusive", async () => {
 		_resetSharedTreeSitterClientForTests();
 		const { Query } = await loadWebTreeSitter();
 		const real = Query.prototype.patternCount;
+		let compiles = 0;
 		vi.spyOn(Query.prototype, "patternCount").mockImplementation(function (
 			this: InstanceType<typeof Query>,
 		) {
+			compiles++;
 			const names = this.captureNames;
 			if (
-				names.length === 2 &&
-				names.includes("FUNC") &&
-				names.includes("ARGS")
+				compiles === 1 ||
+				(names.length === 2 && names.includes("FUNC") && names.includes("ARGS"))
 			)
 				throw new (
 					globalThis as unknown as {

@@ -103,6 +103,7 @@ describe("phpCsFixerFormatter — ancestor config carriage (#2472)", () => {
 		expect(resolved).toEqual([
 			vendorBin,
 			"fix",
+			"--path-mode=intersection",
 			"--config",
 			configPath,
 			filePath,
@@ -120,7 +121,12 @@ describe("phpCsFixerFormatter — ancestor config carriage (#2472)", () => {
 			tmpDir,
 		);
 
-		expect(resolved).toEqual([vendorBin, "fix", filePath]);
+		expect(resolved).toEqual([
+			vendorBin,
+			"fix",
+			"--path-mode=intersection",
+			filePath,
+		]);
 	});
 
 	it("prefers .php-cs-fixer.php over .php-cs-fixer.dist.php in the same directory (AC3, matches upstream computeConfigFiles() precedence)", () => {
@@ -155,6 +161,7 @@ describe("phpCsFixerFormatter — ancestor config carriage (#2472)", () => {
 		expect(resolved).toEqual([
 			vendorBin,
 			"fix",
+			"--path-mode=intersection",
 			"--config",
 			configPath,
 			filePath,

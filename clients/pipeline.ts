@@ -883,7 +883,9 @@ async function tryRubocopFix(
 	return detectFileChangedAfterCommand(
 		filePath,
 		resolved.cmd,
-		[...resolved.args, "-a", "--no-color", filePath],
+		// --force-exclusion: a file named here is corrected past the config's
+		// `AllCops.Exclude` without it (#6741).
+		[...resolved.args, "-a", "--no-color", "--force-exclusion", filePath],
 		cwd,
 	);
 }

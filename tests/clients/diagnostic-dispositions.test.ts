@@ -1660,3 +1660,94 @@ describe("stored disposition rows property (#4928)", () => {
 		);
 	});
 });
+
+describe("disposition anchors split a file once per filter call (#1649)", () => {
+	// Golden ids derived on the released per-call derivation (90d921a6d) for
+	// cwd "/proj" and file "/proj/a.ts". A saved mark is keyed by them.
+	const WEAK = "ddw:297f87e1b949";
+	const NO_LINE = "dd:db7bdb9f524d";
+	const HASHED = ["dd:9b5debbbd24f", "dd:8be502df1a25", "dd:8506466709dc"];
+	const LINES = [undefined, 0, 1, 2, 3, 4, 99, 1.5];
+
+	it.each([
+		["LF", "alpha\n  beta  \ngamma\n", HASHED],
+		["CRLF", "alpha\r\n  beta  \r\ngamma\r\n", HASHED],
+		["no trailing newline", "alpha\n  beta  \ngamma", HASHED],
+		["empty content", "", []],
+		["absent content", undefined, []],
+	])("keeps every anchor id for %s", (_label, content, hashed) => {
+		for (const line of LINES) {
+			const anchors = anchorsForDiagnostic(
+				"/proj",
+				"/proj/a.ts",
+				{ tool: "eslint", rule: "no-bad", message: "bad call", line },
+				content as string,
+			);
+			const at = line === undefined ? -1 : [1, 2, 3].indexOf(line);
+			expect([line, anchors.strict, anchors.weak]).toEqual([
+				line,
+				hashed[at] ?? NO_LINE,
+				WEAK,
+			]);
+		}
+	});
+
+	it("splits once however many findings and message spellings it filters", () => {
+		const content = Array.from({ length: 30 }, (_, i) => `bad${i}();`).join(
+			"\n",
+		);
+		const findings = Array.from({ length: 20 }, (_, i) => ({
+			tool: "eslint",
+			rule: "no-bad",
+			message: "bad call",
+			rawMessage: "bad call\nwith detail",
+			line: i + 1,
+		}));
+		markDisposition(
+			cwd(),
+			{ cwd: cwd(), filePath: filePath(), ...findings[4], content },
+			"false-positive",
+		);
+		let kept: unknown[] = [];
+		expect(
+			splitsOf(content, () => {
+				kept = applyDispositions(findings, cwd(), filePath(), content);
+			}),
+		).toBe(1);
+		expect(kept).toEqual(findings.filter((_, i) => i !== 4));
+	});
+
+	it("does not split for findings that name no line", () => {
+		const content = "bad();\n";
+		const finding = { tool: "eslint", rule: "no-bad", message: "bad call" };
+		markDisposition(
+			cwd(),
+			{ cwd: cwd(), filePath: filePath(), ...finding, content },
+			"false-positive",
+		);
+		expect(
+			splitsOf(content, () => {
+				applyDispositions([finding, finding], cwd(), filePath(), content);
+			}),
+		).toBe(0);
+	});
+});
+
+/** Counts `split` calls on exactly this text while `run` runs (#1649). */
+function splitsOf(text: string, run: () => void): number {
+	const real = String.prototype.split;
+	let count = 0;
+	const spy = vi.spyOn(String.prototype, "split").mockImplementation(function (
+		this: string,
+		...args: unknown[]
+	) {
+		if (String(this) === text) count += 1;
+		return real.apply(this, args as never) as string[];
+	});
+	try {
+		run();
+	} finally {
+		spy.mockRestore();
+	}
+	return count;
+}

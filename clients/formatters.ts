@@ -9,7 +9,10 @@
  * Inspired by OpenCode's formatter.ts pattern
  */
 
-import { classifyRunOutcome } from "./dispatch/runners/utils/spawn-outcome.js";
+import {
+	classifyRunOutcome,
+	processCutShort,
+} from "./dispatch/runners/utils/spawn-outcome.js";
 import { logExtension } from "./extension-log.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs/promises";
@@ -190,6 +193,13 @@ export interface FormatterInfo {
 		filePath: string,
 		cwd: string,
 	): Promise<ResolvedFormatterCommand>;
+	/**
+	 * The argument of `command` that makes the tool honour the project's
+	 * excludes. Some versions and configs refuse it, so a run with it that
+	 * completes and fails is run once more without it, and that answer counts
+	 * (#6741). An excluded file exits 0 with it and is never run again.
+	 */
+	excludeArg?: string;
 	/**
 	 * True when an exit-0 run's stderr says it read no file (#6558); `undefined`
 	 * when it does not say, which asks the formatter once more (#6735).
@@ -1202,7 +1212,10 @@ export const oxfmtFormatter: FormatterInfo = {
 
 export const ruffFormatter: FormatterInfo = {
 	name: "ruff",
-	command: ["ruff", "format", "$FILE"],
+	// --force-exclude: a file named here is rewritten past ruff's `exclude`
+	// without it (#6741). The other flags below of the same kind say the same.
+	command: ["ruff", "format", "--force-exclude", "$FILE"],
+	excludeArg: "--force-exclude",
 	extensions: [".py", ".pyi"],
 	// Strict (the #1337 default): `ruff format` exits 0 on a successful in-place
 	// rewrite and 2 on argument rejection / syntax error (verified, ruff 0.x:
@@ -1211,7 +1224,7 @@ export const ruffFormatter: FormatterInfo = {
 	async resolveCommand(filePath, cwd) {
 		const styleArgs = await indentationArgs(filePath, "ruff", cwd);
 		if (styleArgs === null) return SKIP_FORMATTING;
-		const args = ["format", ...styleArgs];
+		const args = ["format", "--force-exclude", ...styleArgs];
 		const found = await resolveFormatterToolCommand("ruff", filePath);
 		if (found.command) return [found.command, ...args, filePath];
 		if (!shouldAutoInstallTool("ruff")) return null;
@@ -1447,7 +1460,7 @@ export const ktfmtFormatter: FormatterInfo = {
 
 export const rubocopFormatter: FormatterInfo = {
 	name: "rubocop",
-	command: ["rubocop", "-a", "--no-color", "$FILE"],
+	command: ["rubocop", "-a", "--no-color", "--force-exclusion", "$FILE"],
 	extensions: [".rb", ".rake", ".gemspec", ".ru"],
 	lenientExitCode:
 		"lint-autofix: `rubocop -a` exits 1 whenever ANY offense remains after it " +
@@ -1458,7 +1471,15 @@ export const rubocopFormatter: FormatterInfo = {
 	lenientStatuses: [1],
 	async resolveCommand(filePath, cwd) {
 		if (await canUseBundleExec(cwd))
-			return ["bundle", "exec", "rubocop", "-a", "--no-color", filePath];
+			return [
+				"bundle",
+				"exec",
+				"rubocop",
+				"-a",
+				"--no-color",
+				"--force-exclusion",
+				filePath,
+			];
 		return null;
 	},
 	async detect(cwd: string, options?: FormatterDetectOptions) {
@@ -1471,7 +1492,7 @@ export const rubocopFormatter: FormatterInfo = {
 
 export const standardrbFormatter: FormatterInfo = {
 	name: "standardrb",
-	command: ["standardrb", "--fix", "$FILE"],
+	command: ["standardrb", "--fix", "--force-exclusion", "$FILE"],
 	extensions: [".rb", ".rake"],
 	lenientExitCode:
 		"lint-autofix: standardrb is a RuboCop wrapper and inherits its exit " +
@@ -1479,7 +1500,14 @@ export const standardrbFormatter: FormatterInfo = {
 	lenientStatuses: [1],
 	async resolveCommand(filePath, cwd) {
 		if (await canUseBundleExec(cwd))
-			return ["bundle", "exec", "standardrb", "--fix", filePath];
+			return [
+				"bundle",
+				"exec",
+				"standardrb",
+				"--fix",
+				"--force-exclusion",
+				filePath,
+			];
 		return null;
 	},
 	async detect(cwd: string, options?: FormatterDetectOptions) {
@@ -1538,7 +1566,8 @@ export const terragruntHclFormatter: FormatterInfo = {
 
 export const phpCsFixerFormatter: FormatterInfo = {
 	name: "php-cs-fixer",
-	command: ["php-cs-fixer", "fix", "$FILE"],
+	command: ["php-cs-fixer", "fix", "--path-mode=intersection", "$FILE"],
+	excludeArg: "--path-mode=intersection",
 	extensions: [".php"],
 	// #2472: php-cs-fixer does NOT walk up parent directories looking for its
 	// own config the way prettier/biome/eslint do (verified against upstream
@@ -1571,9 +1600,10 @@ export const phpCsFixerFormatter: FormatterInfo = {
 		// state instead so `formatFile` skips the wasted spawn.
 		const resolved = managed[0];
 		if (!resolved) return FORMATTER_UNAVAILABLE;
+		const fix = [resolved, "fix", "--path-mode=intersection"];
 		return configPath
-			? [resolved, "fix", "--config", configPath, filePath]
-			: [resolved, "fix", filePath];
+			? [...fix, "--config", configPath, filePath]
+			: [...fix, filePath];
 	},
 	detect: managedToolDetect(
 		"php-cs-fixer",
@@ -1645,10 +1675,13 @@ export const swiftformatFormatter: FormatterInfo = {
 
 export const styluaFormatter: FormatterInfo = {
 	name: "stylua",
-	command: ["stylua", "$FILE"],
+	command: ["stylua", "--respect-ignores", "$FILE"],
+	excludeArg: "--respect-ignores",
 	extensions: [".lua"],
-	resolveCommand: managedFormatterResolver("stylua", [], (binary, cwd) =>
-		localBinPath(findLocalBinUpwards(binary, cwd)),
+	resolveCommand: managedFormatterResolver(
+		"stylua",
+		["--respect-ignores"],
+		(binary, cwd) => localBinPath(findLocalBinUpwards(binary, cwd)),
 	),
 	detect: managedToolDetect(
 		"stylua",
@@ -2667,8 +2700,12 @@ export async function formatFile(
 			// Run formatter without blocking the event loop. An unresolved npx/bunx
 			// fallback is the ONLY case that gets the neutral pi-lens-owned cwd
 			// (#4268 acceptance 3); a resolved binary keeps the project cwd.
-			const spawn = () =>
-				safeSpawnAsync(cmd[0], cmd.slice(1), {
+			const okStatuses =
+				formatter.lenientExitCode === undefined
+					? [0]
+					: [0, ...(formatter.lenientStatuses ?? [])];
+			const spawn = (args = cmd.slice(1)) =>
+				safeSpawnAsync(cmd[0], args, {
 					timeout: 15000,
 					cwd: formatterCwd,
 					cooldown: {
@@ -2684,6 +2721,24 @@ export async function formatFile(
 						: {}),
 				});
 			let spawned = await spawn();
+			const excludeArg = formatter.excludeArg;
+			// A timeout, abort or missing tool is cut short: no second run.
+			if (
+				excludeArg &&
+				!processCutShort(spawned) &&
+				!okStatuses.includes(spawned.status as number)
+			) {
+				spawned = await spawn(cmd.slice(1).filter((arg) => arg !== excludeArg));
+				if (
+					!processCutShort(spawned) &&
+					okStatuses.includes(spawned.status as number)
+				)
+					recordDegradationOnce({
+						kind: "formatter-skip",
+						subject: `formatter:${formatter.name}`,
+						reason: `the run with ${excludeArg} failed; formatted without it`,
+					});
+			}
 			if (
 				formatter.readNoFile &&
 				classifyRunOutcome({ result: spawned }).status === 0 &&
@@ -2692,7 +2747,7 @@ export async function formatFile(
 				(await fs.readFile(absolutePath, "utf-8")) === before
 			)
 				spawned = await spawn();
-			return { before, spawned };
+			return { before, spawned, okStatuses };
 		})();
 		holdFlight(formatterFlightKey, turn);
 		const ran = await turn;
@@ -2709,7 +2764,7 @@ export async function formatFile(
 				error: `${formatter.name}: spawn timeout cooldown is active`,
 			};
 		}
-		const { before: contentBefore, spawned: result } = ran;
+		const { before: contentBefore, spawned: result, okStatuses } = ran;
 
 		if (result.spawnFailure?.kind === "trust-refused")
 			return refusedFormatter();
@@ -2750,9 +2805,7 @@ export async function formatFile(
 			contentBefore,
 			contentAfter,
 			result,
-			formatter.lenientExitCode === undefined
-				? [0]
-				: [0, ...(formatter.lenientStatuses ?? [])],
+			okStatuses,
 		);
 		if (!success) {
 			return {

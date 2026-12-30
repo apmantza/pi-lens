@@ -10,12 +10,16 @@
  *   ignored  a file the tool's own ignore setting excludes never reads clean
  *   broken   a broken config never reads checked and clean
  *   autofix  the finding is gone and the rest of the file is byte-identical
+ *   absent   with the tool not findable, the runner says `not-installed`
  *
  * An event a tool cannot have is `{ none: "<reason>" }`. An event is otherwise
  * `{ files: { "<path in the row's directory>": "<content>" } }`, written over a
  * copy of the fixture; `ignored` and `broken` pair their config with a file.
  * The file of a `broken` row must read clean under the tool's own defaults, or
- * a dropped config looks like an answer.
+ * a dropped config looks like an answer. `absent` is `{ hide: [<command>] }`
+ * for every linter pi-lens does not install itself: the commands the runner
+ * would find it by, or for a linter reached through a runtime (`go vet`,
+ * `cargo clippy`, `dotnet`, `mix credo`) the runtime.
  */
 
 /** Step 2 adds a linter by adding one entry here and one fixture row. */
@@ -33,6 +37,7 @@ export const LINTER_EVENTS = {
 				".yamllint": "rules: [unclosed\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"ruff-lint": {
@@ -52,6 +57,7 @@ export const LINTER_EVENTS = {
 				"ruff.toml": "[lint\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "python" },
 	},
 	"helm-lint": {
@@ -75,6 +81,7 @@ export const LINTER_EVENTS = {
 			// helm has one id for every finding, the broken chart's too.
 			sameRule: true,
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	oxlint: {
@@ -88,6 +95,7 @@ export const LINTER_EVENTS = {
 				".oxlintrc.json": "{ broken\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "js-oxlint" },
 	},
 	markdownlint: {
@@ -107,6 +115,7 @@ export const LINTER_EVENTS = {
 				".markdownlint-cli2.jsonc": "{ broken\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "markdown" },
 	},
 	shellcheck: {
@@ -122,6 +131,7 @@ export const LINTER_EVENTS = {
 				".shellcheckrc": "disable=not-a-code\nbroken line\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	shfmt: {
@@ -139,6 +149,7 @@ export const LINTER_EVENTS = {
 		broken: {
 			none: "a line of .editorconfig that does not parse is skipped without a word",
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	stylelint: {
@@ -152,6 +163,7 @@ export const LINTER_EVENTS = {
 				".stylelintrc.json": "{ broken\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "css" },
 	},
 	htmlhint: {
@@ -171,6 +183,7 @@ export const LINTER_EVENTS = {
 				".htmlhintrc": "{ broken\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	taplo: {
@@ -184,6 +197,7 @@ export const LINTER_EVENTS = {
 				"taplo.toml": "exclude = [\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	sqlfluff: {
@@ -197,6 +211,7 @@ export const LINTER_EVENTS = {
 				".sqlfluff": "[sqlfluff\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "sql" },
 	},
 	hadolint: {
@@ -210,6 +225,7 @@ export const LINTER_EVENTS = {
 				".hadolint.yaml": "ignored: [\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	tflint: {
@@ -229,6 +245,7 @@ export const LINTER_EVENTS = {
 				".tflint.hcl": "plugin {\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"go-vet": {
@@ -249,6 +266,7 @@ export const LINTER_EVENTS = {
 			// go vet exits 1 with prose and no diagnostic line.
 			didNotRun: "exited 1 with no output: go: errors parsing go.mod",
 		},
+		absent: { hide: ["go"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	psscriptanalyzer: {
@@ -261,6 +279,7 @@ export const LINTER_EVENTS = {
 				"PSScriptAnalyzerSettings.psd1": "@{\n",
 			},
 		},
+		absent: { hide: ["pwsh", "powershell"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"rust-clippy": {
@@ -286,6 +305,7 @@ export const LINTER_EVENTS = {
 				"clippy.toml": "too-many-arguments-threshold =\n",
 			},
 		},
+		absent: { hide: ["cargo"] },
 		autofix: { row: "rust" },
 	},
 	"dotnet-build": {
@@ -310,6 +330,7 @@ export const LINTER_EVENTS = {
 				"toolsmoke.csproj": '<Project Sdk="Microsoft.NET.Sdk">\n',
 			},
 		},
+		absent: { hide: ["dotnet"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"zig-check": {
@@ -318,6 +339,7 @@ export const LINTER_EVENTS = {
 		fixed: { files: { "bad.zig": "pub fn main() void {}\n" } },
 		ignored: { none: "zig has no setting that excludes a file" },
 		broken: { none: "zig reads no configuration file" },
+		absent: { hide: ["zig"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	javac: {
@@ -331,6 +353,7 @@ export const LINTER_EVENTS = {
 		},
 		ignored: { none: "javac has no setting that excludes a file" },
 		broken: { none: "javac reads no configuration file" },
+		absent: { hide: ["javac"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"dart-analyze": {
@@ -348,6 +371,7 @@ export const LINTER_EVENTS = {
 				"analysis_options.yaml": "analyzer: [\n",
 			},
 		},
+		absent: { hide: ["dart"] },
 		autofix: { row: "dart" },
 	},
 	"php-lint": {
@@ -356,6 +380,7 @@ export const LINTER_EVENTS = {
 		fixed: { files: { "syntax-error.php": '<?php\necho "ok";\n' } },
 		ignored: { none: "php -l has no setting that excludes a file" },
 		broken: { none: "php -l reads no project configuration" },
+		absent: { hide: ["php"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	rubocop: {
@@ -371,6 +396,7 @@ export const LINTER_EVENTS = {
 				".rubocop.yml": "AllCops: [\n",
 			},
 		},
+		absent: { hide: ["rubocop", "bundle"] },
 		autofix: { row: "ruby" },
 	},
 	ktlint: {
@@ -394,6 +420,7 @@ export const LINTER_EVENTS = {
 				".editorconfig": "root = true\n\n[*.kt\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "kotlin-ktlint" },
 	},
 	"gleam-check": {
@@ -407,6 +434,7 @@ export const LINTER_EVENTS = {
 				"gleam.toml": "name = \n",
 			},
 		},
+		absent: { hide: ["gleam"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"cue-vet": {
@@ -420,6 +448,7 @@ export const LINTER_EVENTS = {
 				"cue.mod/module.cue": "module: [\n",
 			},
 		},
+		absent: { hide: ["cue"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"elixir-check": {
@@ -437,6 +466,7 @@ export const LINTER_EVENTS = {
 				"mix.exs": "defmodule Smoke.MixProject do\n",
 			},
 		},
+		absent: { hide: ["mix", "elixirc"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	actionlint: {
@@ -456,6 +486,7 @@ export const LINTER_EVENTS = {
 				".github/actionlint.yaml": "self-hosted-runner: [\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"biome-check-json": {
@@ -473,6 +504,7 @@ export const LINTER_EVENTS = {
 				"biome.json": "{ broken\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "javascript" },
 	},
 	"cpp-check": {
@@ -485,6 +517,7 @@ export const LINTER_EVENTS = {
 			none: "the compiler syntax check has no setting that excludes a file",
 		},
 		broken: { none: "the compiler syntax check reads no configuration file" },
+		absent: { hide: ["clang", "gcc", "cc", "clang++", "g++", "c++", "cl"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	credo: {
@@ -509,6 +542,7 @@ export const LINTER_EVENTS = {
 				".credo.exs": "%{configs: [\n",
 			},
 		},
+		absent: { hide: ["mix"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	detekt: {
@@ -524,6 +558,7 @@ export const LINTER_EVENTS = {
 				"detekt.yml": "style: [\n",
 			},
 		},
+		absent: { hide: ["detekt"] },
 		autofix: {
 			none: "detekt's autofix needs the detekt-formatting plugin, which the nightly does not install",
 		},
@@ -544,6 +579,7 @@ export const LINTER_EVENTS = {
 				"eslint.config.js": "module.exports = [\n",
 			},
 		},
+		absent: { hide: ["eslint"] },
 		autofix: { row: "javascript-eslint" },
 	},
 	"fish-indent": {
@@ -552,6 +588,7 @@ export const LINTER_EVENTS = {
 		fixed: { files: { "unformatted.fish": "if true\n    echo hi\nend\n" } },
 		ignored: { none: "fish_indent has no setting that excludes a file" },
 		broken: { none: "fish_indent reads no configuration file" },
+		absent: { hide: ["fish_indent"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"golangci-lint": {
@@ -576,6 +613,7 @@ export const LINTER_EVENTS = {
 				".golangci.yml": "version: [\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { row: "go" },
 	},
 	"helm-render": {
@@ -596,6 +634,7 @@ export const LINTER_EVENTS = {
 			},
 			sameRule: true,
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	mypy: {
@@ -617,6 +656,7 @@ export const LINTER_EVENTS = {
 			// mypy stops before checking.
 			didNotRun: 'Error importing plugin "no_such_plugin"',
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	phpstan: {
@@ -645,6 +685,7 @@ export const LINTER_EVENTS = {
 			},
 			didNotRun: "exited 1 with no output: Note: Using configuration file",
 		},
+		absent: { hide: ["phpstan"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"prisma-validate": {
@@ -666,6 +707,7 @@ export const LINTER_EVENTS = {
 				"prisma.config.ts": "export default {\n",
 			},
 		},
+		absent: { hide: ["prisma"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	pyright: {
@@ -685,6 +727,7 @@ export const LINTER_EVENTS = {
 				"pyrightconfig.json": "{ broken\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	spellcheck: {
@@ -702,6 +745,7 @@ export const LINTER_EVENTS = {
 				"_typos.toml": "[files\n",
 			},
 		},
+		absent: { hide: ["typos"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	spotbugs: {
@@ -717,6 +761,7 @@ export const LINTER_EVENTS = {
 			none: "pi-lens passes SpotBugs no setting that excludes a class",
 		},
 		broken: { none: "pi-lens passes SpotBugs no configuration file" },
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	swiftlint: {
@@ -730,6 +775,7 @@ export const LINTER_EVENTS = {
 				".swiftlint.yml": "disabled_rules: [\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	terragrunt: {
@@ -743,6 +789,7 @@ export const LINTER_EVENTS = {
 		broken: {
 			none: "terragrunt reads no configuration beside the file it validates",
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	"trivy-config": {
@@ -763,6 +810,7 @@ export const LINTER_EVENTS = {
 				"trivy.yaml": "scan: [\n",
 			},
 		},
+		absent: { none: "pi-lens installs the tool itself" },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 	vale: {
@@ -784,6 +832,7 @@ export const LINTER_EVENTS = {
 			},
 			didNotRun: "exited 2 with no output: {",
 		},
+		absent: { hide: ["vale"] },
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
 };
@@ -807,10 +856,6 @@ export const DECLARED_SKIPS = {
 export const KNOWN_DEFECTS = {
 	"psscriptanalyzer/broken": 6735,
 	"swiftlint/broken": 6735,
-	"credo/ignored": 6741,
-	"golangci-lint/ignored": 6741,
-	"pyright/ignored": 6741,
-	"trivy-config/ignored": 6741,
 };
 
 /**
@@ -899,6 +944,16 @@ export function judgeEvent(
 	{ rule, proven = true, didNotRun, notRun, sameRule = false } = {},
 ) {
 	const said = describeObservation(seen);
+	// absent: no tool answers, so the one right verdict is named outright.
+	if (event === "absent") {
+		if (!seen) return verdict("skip", said);
+		return seen.status === "skipped" &&
+			seen.skipReason === "not-installed" &&
+			!seen.skipFault &&
+			seen.diagnostics.length === 0
+			? verdict("ok", said)
+			: verdict("wrong", `expected skipped (not-installed); got ${said}`);
+	}
 	if (!answered(seen, didNotRun, notRun))
 		return verdict("skip", notRun ? `${said}: ${notRun}` : said);
 	const linted =

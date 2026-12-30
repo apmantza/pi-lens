@@ -2258,6 +2258,12 @@ describe("the retry of a PATH-resolved linter (#6520 F12)", () => {
 			else
 				setImmediate(() => {
 					if (lint) child.stdout.emit("data", Buffer.from(linter.clean));
+					// #6741: credo's second question, before it says clean.
+					if (args[1] === "info")
+						child.stdout.emit(
+							"data",
+							Buffer.from('{"config":{"files":["a.ex"]}}'),
+						);
 					exit(0, null);
 				});
 			return child;

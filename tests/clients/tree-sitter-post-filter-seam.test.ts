@@ -119,25 +119,32 @@ async function diagnosedFilters(): Promise<
 }
 
 describe("post-filter reporters wired through the client (#277)", () => {
-	it("drops an unimplemented post_filter's match and warns once per client", async () => {
-		const client = new TreeSitterClient();
-		const file = pythonFile();
-		const rule = ruleWith("no_such_post_filter");
+	it.each([
+		"no_such_post_filter",
+		// Every object inherits a `constructor`, so a bare table read finds one.
+		"constructor",
+	])(
+		"drops the match of an unimplemented post_filter %s and warns once per client",
+		async (name) => {
+			const client = new TreeSitterClient();
+			const file = pythonFile();
+			const rule = ruleWith(name);
+			// The reason tells this reporter from the fail-open one.
+			const missing = {
+				postFilter: name,
+				reason: expect.stringContaining("is not implemented"),
+			};
 
-		expect(await client.runQueryOnFile(rule, file, "python")).toEqual([]);
-		expect(await client.runQueryOnFile(rule, file, "python")).toEqual([]);
-		expect((await diagnosedFilters()).map((row) => row.postFilter)).toEqual([
-			"no_such_post_filter",
-		]);
+			expect(await client.runQueryOnFile(rule, file, "python")).toEqual([]);
+			expect(await client.runQueryOnFile(rule, file, "python")).toEqual([]);
+			expect(await diagnosedFilters()).toEqual([missing]);
 
-		// The latch belongs to the client instance, not to the module.
-		const other = new TreeSitterClient();
-		expect(await other.runQueryOnFile(rule, file, "python")).toEqual([]);
-		expect((await diagnosedFilters()).map((row) => row.postFilter)).toEqual([
-			"no_such_post_filter",
-			"no_such_post_filter",
-		]);
-	});
+			// The latch belongs to the client instance, not to the module.
+			const other = new TreeSitterClient();
+			expect(await other.runQueryOnFile(rule, file, "python")).toEqual([]);
+			expect(await diagnosedFilters()).toEqual([missing, missing]);
+		},
+	);
 
 	it("keeps the match of a filter that fails open and warns once", async () => {
 		const client = new TreeSitterClient();

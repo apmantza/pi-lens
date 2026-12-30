@@ -71,7 +71,13 @@ describe("formatFile — php-cs-fixer ancestor config carriage (#2472)", () => {
 			// The load-bearing assertion: removing the --config carriage from the
 			// fix drops "--config" and configPath from `args` and this goes red.
 			expect(cmd).toBe(vendorBin);
-			expect(args).toEqual(["fix", "--config", configPath, filePath]);
+			expect(args).toEqual([
+				"fix",
+				"--path-mode=intersection",
+				"--config",
+				configPath,
+				filePath,
+			]);
 			// Formatter children run from the nearest project root. php-cs-fixer's
 			// explicit --config keeps its ancestor config selection independent of
 			// that cwd; its .php-cs-fixer.cache therefore lands at the project root,

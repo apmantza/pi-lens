@@ -868,7 +868,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/dispatch/runners/credo.ts#safeSpawnAsync": {
 			sites: 1,
 			pins: [
-				`"mix" ["credo", "--format", "json", "--strict", ...config, absPath] {timeout: 30000, cwd, ...(env ? {env} : {})}`,
+				`"mix" ["credo", ...question, "--format", "json", ...(question.length > 0 ? [] : ["--strict"]), ...config, absPath] {timeout: 30000, cwd, ...(env ? {env} : {}), ...(question.length > 0 ? {cooldown: false} : {})}`,
 			],
 		},
 		"clients/metrics/complexity-baseline.ts#safeSpawnAsync": {
@@ -976,7 +976,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/dispatch/runners/rust-clippy.ts#safeSpawnAsync": 2,
 		"clients/dispatch/runners/shellcheck.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/shfmt.ts#safeSpawnAsync": 1,
-		"clients/dispatch/runners/spellcheck.ts#safeSpawnAsync": 1,
+		"clients/dispatch/runners/spellcheck.ts#safeSpawnAsync": 2,
 		"clients/dispatch/runners/spotbugs.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/sqlfluff.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/stylelint.ts#safeSpawnAsync": 1,

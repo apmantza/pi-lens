@@ -88,7 +88,11 @@ const { safeSpawnAsync, spawnCalls, shim } = vi.hoisted(() => {
 			if (args.length === 1 && /^-{0,2}version$/.test(String(args[0]))) {
 				return { error: null, status: 2, stdout: "", stderr: "bad flag" };
 			}
-			return { error: null, status: 0, stdout: shim.cleanStdout, stderr: "" };
+			// #6741: `typos --files` names the file typos would read.
+			const stdout = args.includes("--files")
+				? "README.md\n"
+				: shim.cleanStdout;
+			return { error: null, status: 0, stdout, stderr: "" };
 		},
 	);
 	return { safeSpawnAsync, spawnCalls, shim };
@@ -293,11 +297,13 @@ describe.each(CELLS)(
 			const first = await run();
 			expect(first.status).toBe("succeeded");
 			expect(probeSpawns()).toHaveLength(1);
-			expect(workSpawns()).toHaveLength(1);
+			// typos is also asked whether it read a clean file (#6741).
+			const perRun = cell.id === "typos" ? 2 : 1;
+			expect(workSpawns()).toHaveLength(perRun);
 			const second = await run();
 			expect(second.status).toBe("succeeded");
 			expect(probeSpawns()).toHaveLength(1);
-			expect(workSpawns()).toHaveLength(2);
+			expect(workSpawns()).toHaveLength(2 * perRun);
 		});
 
 		// Characterization. Recurrence: a binary whose version probe fails is
@@ -336,7 +342,10 @@ describe.each(CELLS)(
 			setProjectTrustState("trusted");
 			const admitted = await run();
 			expect(admitted.status).toBe("succeeded");
-			expect(workSpawns().map((call) => call.cmd)).toEqual([bin]);
+			// typos runs, then is asked whether it read the file (#6741).
+			expect(workSpawns().map((call) => call.cmd)).toEqual(
+				Array(cell.id === "typos" ? 2 : 1).fill(bin),
+			);
 		});
 
 		// The registry row's `windowsExt`, copied from the old checker's `.exe`. A
@@ -350,7 +359,10 @@ describe.each(CELLS)(
 			fs.writeFileSync(bin, "x");
 			const result = await asPlatform("win32", run);
 			expect(result.status).toBe("succeeded");
-			expect(workSpawns().map((call) => call.cmd)).toEqual([bin]);
+			// typos runs, then is asked whether it read the file (#6741).
+			expect(workSpawns().map((call) => call.cmd)).toEqual(
+				Array(cell.id === "typos" ? 2 : 1).fill(bin),
+			);
 		});
 
 		it("win32 finds a venv Scripts <tool>.exe", async () => {
@@ -360,7 +372,10 @@ describe.each(CELLS)(
 			fs.writeFileSync(bin, "x");
 			const result = await asPlatform("win32", run);
 			expect(result.status).toBe("succeeded");
-			expect(workSpawns().map((call) => call.cmd)).toEqual([bin]);
+			// typos runs, then is asked whether it read the file (#6741).
+			expect(workSpawns().map((call) => call.cmd)).toEqual(
+				Array(cell.id === "typos" ? 2 : 1).fill(bin),
+			);
 		});
 	},
 );

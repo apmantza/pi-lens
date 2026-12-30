@@ -482,7 +482,9 @@ describe("credo runner: a stalled probe does not disable the runner (#1494)", ()
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
 			args.includes("--version")
 				? okResult()
-				: okResult(JSON.stringify({ issues: [] })),
+				: args[1] === "info"
+					? okResult(JSON.stringify({ config: { files: ["a.ex"] } }))
+					: okResult(JSON.stringify({ issues: [] })),
 		);
 		expect((await runner.run(ctx)).status).toBe("succeeded");
 		expect(versionProbeCalls()).toHaveLength(1);

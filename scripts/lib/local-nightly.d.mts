@@ -33,6 +33,7 @@ export type Outcome =
 	| "known-defect"
 	| "no-diagnostics"
 	| "late"
+	| "inline"
 	| "fail"
 	| "not-run";
 export function outcomeOf(row: { state: string; noRow?: boolean }): Outcome;
@@ -50,6 +51,7 @@ export interface TalliedRow {
 	/** Rows whose server reports no diagnostics (#6475). */
 	none: number;
 	late: number;
+	inline: number;
 	tookMs?: number;
 	detail: string;
 }

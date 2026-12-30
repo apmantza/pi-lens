@@ -71,6 +71,7 @@ import {
 	type TreeSitterNode,
 } from "./tree-sitter-post-filters.js";
 import {
+	isBundledQueryFile,
 	type TreeSitterQuery,
 	TreeSitterQueryLoader,
 } from "./tree-sitter-query-loader.js";
@@ -267,6 +268,70 @@ interface QueryBatch {
 	users: number;
 	retired: boolean;
 	disposed: boolean;
+}
+
+type BatchRules = Pick<
+	QueryBatch,
+	"entries" | "ownerOfPattern" | "faultedRules"
+>;
+
+/** The rules of a batch that compile alone, and what the others were lost to. */
+interface ProbedRules extends BatchRules {
+	/** One query text per entry, in entry order. */
+	sources: string[];
+	/** A rule was lost to a wasm trap, so the build must not be cached (#3707). */
+	trapped: boolean;
+	/** The wasm runtime died while probing. */
+	aborted: boolean;
+}
+
+function queryBatchEntry(queryDef: TreeSitterQuery): QueryBatchEntry {
+	return {
+		queryDef,
+		metavars: queryDef.metavars ?? [],
+		postFilter: queryDef.post_filter,
+		postFilterParams: queryDef.post_filter_params,
+	};
+}
+
+function newQueryBatch(
+	key: string,
+	// biome-ignore lint/suspicious/noExplicitAny: compiled web-tree-sitter Query
+	query: any,
+	rules: BatchRules,
+): QueryBatch {
+	return {
+		query,
+		entries: rules.entries,
+		ownerOfPattern: rules.ownerOfPattern,
+		key,
+		faultedRules: rules.faultedRules,
+		users: 0,
+		retired: false,
+		disposed: false,
+	};
+}
+
+/**
+ * patternIndex → index of the source it came from, for `sources` joined by one
+ * newline. web-tree-sitter reports a pattern's start in UTF-8 bytes.
+ */
+function patternOwners(
+	query: {
+		patternCount(): number;
+		startIndexForPattern(patternIndex: number): number;
+	},
+	sources: readonly string[],
+): number[] {
+	let end = 0;
+	const ends = sources.map((source) => {
+		end += Buffer.byteLength(source) + 1;
+		return end;
+	});
+	return Array.from({ length: query.patternCount() }, (_, i) => {
+		const start = query.startIndexForPattern(i);
+		return ends.findIndex((sourceEnd) => start < sourceEnd);
+	});
 }
 
 /**
@@ -2776,77 +2841,57 @@ export class TreeSitterClient {
 		// its cached result is permanent either way.
 		const batchInput = wasmQueryInput(cacheKey);
 
-		let faultedRules = 0;
 		const build = async (): Promise<QueryBatch | null> => {
 			if (this.wasmInputTraps(batchInput) > 1) return null;
 			const Query = (await loadWebTreeSitter()).Query;
 
-			const entries: QueryBatchEntry[] = [];
-			const sources: string[] = [];
-			const ownerOfPattern: number[] = [];
-			for (const queryDef of queryDefs) {
-				let patternCount: number;
-				const probeInput = wasmQueryInput(
-					this.getQueryCacheKey(
-						`raw:${queryDef.id}:${queryDef.query}`,
-						languageId,
-					),
-				);
-				if (this.wasmInputTraps(probeInput) > 1) {
-					this.dbg(`Batch: skipping ${queryDef.id}, its compile trapped twice`);
-					faultedRules++;
-					continue;
-				}
+			// Shipped rules skip the per-rule probe (#5260): it costs more than the
+			// combined compile, and a one-shot process (the Claude Code edit hook)
+			// pays it on every edit. `tree-sitter-rule-compile-guard.test.ts`
+			// compiles each of them alone instead. Offsets cannot replace that: a
+			// rule may borrow a neighbour's capture and compile only when joined.
+			// Once an input has trapped, the probes name the rule and decay its
+			// entry, so they run again.
+			if (
+				this.trappedInputs.size === 0 &&
+				queryDefs.every((queryDef) => isBundledQueryFile(queryDef.filePath))
+			) {
 				try {
+					const sources = queryDefs.map((queryDef) => queryDef.query);
 					// biome-ignore lint/suspicious/noExplicitAny: Language type compatibility
-					const probe = new Query(language as any, queryDef.query);
-					patternCount = probe.patternCount();
-					probe.delete?.();
-					this.clearWasmInput(probeInput, true);
+					const query = new Query(language as any, sources.join("\n"));
+					return newQueryBatch(cacheKey, query, {
+						entries: queryDefs.map(queryBatchEntry),
+						ownerOfPattern: patternOwners(query, sources),
+						faultedRules: 0,
+					});
 				} catch (err) {
-					if (this.reportWasmAbort(err, probeInput)) return null;
-					if (classifyTreeSitterWasmError(err) === "trap") {
-						trapped = true;
-						faultedRules++;
-					}
-					// A rule that can't compile against THIS grammar is simply not
-					// applicable here (e.g. a `type_annotation` pattern on javascript).
-					this.dbg(`Batch: skipping ${queryDef.id} for ${languageId}: ${err}`);
-					this.reportQueryCompileFailure(queryDef.id, languageId, err);
-					continue;
+					// none: the probes below compile each rule and report the one at fault.
+					if (this.reportWasmAbort(err, batchInput)) return null;
+					this.dbg(`Batch: probing each rule for ${languageId}: ${err}`);
 				}
-				const owner = entries.length;
-				entries.push({
-					queryDef,
-					metavars: queryDef.metavars ?? [],
-					postFilter: queryDef.post_filter,
-					postFilterParams: queryDef.post_filter_params,
-				});
-				sources.push(queryDef.query);
-				for (let i = 0; i < patternCount; i++) ownerOfPattern.push(owner);
 			}
-			if (entries.length === 0) return null;
+
+			const probed = this.probeBatchRules(
+				Query,
+				language,
+				queryDefs,
+				languageId,
+			);
+			trapped = probed.trapped;
+			if (probed.aborted || probed.entries.length === 0) return null;
 
 			try {
 				// biome-ignore lint/suspicious/noExplicitAny: Language type compatibility
-				const query = new Query(language as any, sources.join("\n"));
-				if (query.patternCount() !== ownerOfPattern.length) {
+				const query = new Query(language as any, probed.sources.join("\n"));
+				if (query.patternCount() !== probed.ownerOfPattern.length) {
 					this.dbg(
-						`Batch pattern count mismatch for ${languageId} (${query.patternCount()} vs ${ownerOfPattern.length}) — falling back`,
+						`Batch pattern count mismatch for ${languageId} (${query.patternCount()} vs ${probed.ownerOfPattern.length}) — falling back`,
 					);
 					return null;
 				}
 				this.clearWasmInput(batchInput, true);
-				return {
-					query,
-					entries,
-					ownerOfPattern,
-					key: cacheKey,
-					faultedRules,
-					users: 0,
-					retired: false,
-					disposed: false,
-				};
+				return newQueryBatch(cacheKey, query, probed);
 			} catch (err) {
 				if (this.reportWasmAbort(err, batchInput)) return null;
 				if (classifyTreeSitterWasmError(err) === "trap") trapped = true;
@@ -2872,6 +2917,66 @@ export class TreeSitterClient {
 			this.retireQueryBatch(batch);
 		}
 		return batch;
+	}
+
+	/**
+	 * Compile each rule on its own, so a rule that cannot compile here is named
+	 * and left out instead of failing the combined compile.
+	 */
+	private probeBatchRules(
+		// biome-ignore lint/suspicious/noExplicitAny: Query constructor from web-tree-sitter
+		Query: any,
+		language: unknown,
+		queryDefs: TreeSitterQuery[],
+		languageId: string,
+	): ProbedRules {
+		const probed: ProbedRules = {
+			entries: [],
+			sources: [],
+			ownerOfPattern: [],
+			faultedRules: 0,
+			trapped: false,
+			aborted: false,
+		};
+		for (const queryDef of queryDefs) {
+			let patternCount: number;
+			const probeInput = wasmQueryInput(
+				this.getQueryCacheKey(
+					`raw:${queryDef.id}:${queryDef.query}`,
+					languageId,
+				),
+			);
+			if (this.wasmInputTraps(probeInput) > 1) {
+				this.dbg(`Batch: skipping ${queryDef.id}, its compile trapped twice`);
+				probed.faultedRules++;
+				continue;
+			}
+			try {
+				const probe = new Query(language, queryDef.query);
+				patternCount = probe.patternCount();
+				probe.delete?.();
+				this.clearWasmInput(probeInput, true);
+			} catch (err) {
+				if (this.reportWasmAbort(err, probeInput)) {
+					probed.aborted = true;
+					return probed;
+				}
+				if (classifyTreeSitterWasmError(err) === "trap") {
+					probed.trapped = true;
+					probed.faultedRules++;
+				}
+				// A rule that can't compile against THIS grammar is simply not
+				// applicable here (e.g. a `type_annotation` pattern on javascript).
+				this.dbg(`Batch: skipping ${queryDef.id} for ${languageId}: ${err}`);
+				this.reportQueryCompileFailure(queryDef.id, languageId, err);
+				continue;
+			}
+			const owner = probed.entries.length;
+			probed.entries.push(queryBatchEntry(queryDef));
+			probed.sources.push(queryDef.query);
+			for (let i = 0; i < patternCount; i++) probed.ownerOfPattern.push(owner);
+		}
+		return probed;
 	}
 
 	/**

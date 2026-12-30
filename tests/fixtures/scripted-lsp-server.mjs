@@ -61,10 +61,11 @@ function control() {
 	}
 }
 
-function diagnostic({ severity, message, line = 0 }) {
+function diagnostic({ severity, message, line = 0, code }) {
 	return {
 		severity,
 		message,
+		...(code !== undefined && { code }),
 		source: "scripted",
 		range: { start: { line, character: 0 }, end: { line, character: 1 } },
 	};

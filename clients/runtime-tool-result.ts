@@ -3833,22 +3833,22 @@ export async function handleToolResult(
 					? truncation.outputLines
 					: undefined;
 			const clipped = clippedLines !== undefined;
-			// #1649: an unclipped view drops vendor and ignored files before their
-			// lines are counted. A clipped one keeps every span: the multi-span
-			// check below must still see a file the loop then skips, or
-			// `cat a.ts vendor.js` would credit lines of a.ts pi never showed.
+			// #1649: vendor and ignored files are never counted. A clipped view
+			// still keeps their spans: the multi-span check below must see a file
+			// the loop then skips, or `cat a.ts vendor.js` would credit lines of
+			// a.ts pi never showed.
 			const parsedSpans = extractReadPathsFromCommand(
 				command,
 				workspaceRoot,
-				clipped
-					? undefined
-					: (candidate) => isRecordableProjectPath(candidate, workspaceRoot),
+				(candidate) => isRecordableProjectPath(candidate, workspaceRoot),
+				clipped,
 			);
 			let spans = parsedSpans;
 			if (clipped) {
 				if (parsedSpans.length === 1) {
 					const span = parsedSpans[0];
-					if (span) {
+					// An uncounted span has no tail to place; the loop drops it.
+					if (span && !span.uncounted) {
 						// countFileLines intentionally preserves the split-based guard
 						// convention, where a trailing newline contributes an empty final
 						// element. The host's output line count does not include that

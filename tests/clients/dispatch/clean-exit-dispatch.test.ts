@@ -117,6 +117,8 @@ function plantShim(
 		"#!/bin/sh",
 		'case "$1" in --version|-v|version) echo "shim 1.0.0"; exit 0;; esac',
 		...probeGuard,
+		// #6741: the second question the credo runner asks before it says clean.
+		`case "$1 $2" in "credo info") echo '{"config":{"files":["lib/a.ex"]}}'; exit 0;; esac`,
 		...heredoc(body, ""),
 		...heredoc(options.stderr ?? "", ">&2 "),
 		`exit ${options.exit ?? 0}`,
