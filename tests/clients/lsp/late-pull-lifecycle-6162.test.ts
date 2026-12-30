@@ -6,7 +6,7 @@
 import { EventEmitter } from "node:events";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createMessageConnection,
 	StreamMessageReader,
@@ -32,7 +32,9 @@ const FINDING = {
 };
 
 let cleanup: (() => Promise<void>) | undefined;
+afterAll(() => vi.unstubAllEnvs());
 afterEach(async () => {
+	vi.useRealTimers();
 	await cleanup?.();
 	cleanup = undefined;
 });
@@ -89,17 +91,29 @@ async function openedPull() {
 	const file = path.join(env.tmpDir, "main.ts");
 	await client.notify.open(file, "v1\n", "typescript");
 	client.notify.flushWatched?.();
+	// The waits run on a fake clock, the wire on the real loop between its
+	// steps, so no wait here depends on the machine's load.
 	cleanup = async () => {
 		await client.shutdown().catch(() => undefined);
 		peer.dispose();
 		env.cleanup();
 	};
-	await client.requestDocumentPull?.(file, 100);
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 	/** Let the wire and the store take what was sent. */
 	const drain = async () => {
 		await peer.sendRequest("workspace/configuration", { items: [] });
-		await new Promise((r) => setTimeout(r, 50));
+		await vi.advanceTimersByTimeAsync(5);
 	};
+	/** Run `work` to its end, stepping the wire and the clock together. */
+	const run = async <T>(work: Promise<T> | undefined) => {
+		let done = false;
+		const running = Promise.resolve(work).finally(() => {
+			done = true;
+		});
+		while (!done) await drain();
+		return running;
+	};
+	await run(client.requestDocumentPull?.(file, 100));
 	await drain();
 	expect(seen).toEqual({ pulls: 1, cancels: 0 });
 	const answer = async (items: unknown[]) => {
@@ -108,7 +122,7 @@ async function openedPull() {
 	};
 	const stored = () =>
 		client.getAllDiagnostics().get(normalizeMapKey(file))?.diags;
-	return { client, peer, file, seen, answer, drain, stored };
+	return { client, peer, file, seen, answer, drain, run, stored };
 }
 
 describe("a pull left open past its limit (#6162)", () => {
@@ -157,9 +171,13 @@ describe("a pull left open past its limit (#6162)", () => {
 		const pull = await openedPull();
 		await pull.client.notify.change(pull.file, "v1\n");
 		await pull.drain();
-		const repeat = pull.client.requestDocumentPull?.(pull.file, 30_000);
-		const waited = new Promise((r) => setTimeout(r, 4_000, "still waiting"));
-		expect(await Promise.race([repeat, waited])).toBe(false);
+		let ended: boolean | undefined;
+		void pull.client.requestDocumentPull?.(pull.file, 30_000).then((asked) => {
+			ended = asked;
+		});
+		// A few steps of the fake clock, far short of the ask's own limit.
+		for (let i = 0; i < 5; i += 1) await pull.drain();
+		expect(ended).toBe(false);
 	}, 30_000);
 
 	it("is cancelled when the file closes", async () => {
@@ -171,16 +189,17 @@ describe("a pull left open past its limit (#6162)", () => {
 
 	it("is cancelled when the client shuts down", async () => {
 		const pull = await openedPull();
+		vi.useRealTimers();
 		await pull.client.shutdown();
-		await vi.waitFor(() => expect(pull.seen.cancels).toBe(1));
+		expect(pull.seen.cancels).toBe(1);
 	});
 
 	it("is cancelled at the ceiling, and a new ask goes out", async () => {
 		const pull = await openedPull();
-		await new Promise((r) => setTimeout(r, CEILING_MS + 200));
+		await vi.advanceTimersByTimeAsync(CEILING_MS + 200);
 		await pull.drain();
 		expect(pull.seen.cancels).toBe(1);
-		await pull.client.requestDocumentPull?.(pull.file, 100);
+		await pull.run(pull.client.requestDocumentPull?.(pull.file, 100));
 		expect(pull.seen.pulls).toBe(2);
 	}, 30_000);
 });
