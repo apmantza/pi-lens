@@ -160,6 +160,9 @@ describe("oxlint runner", () => {
 			// config the project lacks, or the project's policy picks another tool.
 			"not-installed",
 			"install-disabled",
+			// #5310: a child-row check's package is absent beside the command and
+			// from the managed tools tree; the runner skips instead of writing.
+			"read-only-check-unavailable",
 			"not-configured",
 			"not-preferred",
 			// `languages.<id>.lint` (#195): the operator listed other linters for

@@ -48,6 +48,7 @@ import {
 	type ActionableWarningsReport,
 } from "../../clients/actionable-warnings.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
 import { getAmbientAbortSignal } from "../../clients/safe-spawn.js";
 import { LSPService } from "../../clients/lsp/index.js";
 import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
@@ -177,7 +178,9 @@ describe("persistent reverify (#3170)", () => {
 		resetProjectLensConfigCache();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// A queued history row recreates the directory if it lands after the sweep.
+		await flushAllNdjsonWriters();
 		if (previousDataDir === undefined) {
 			delete process.env.PILENS_DATA_DIR;
 		} else {
@@ -642,10 +645,12 @@ describe("persistent reverify (#3170)", () => {
 		const cacheManager = new CacheManager(false);
 		cacheManager.writeCache("actionable-warnings", carried, cwd);
 		const historyPath = getActionableWarningsHistoryPath(cwd);
-		const historyLineCount = () =>
-			fs.existsSync(historyPath)
+		const historyLineCount = async () => {
+			await flushAllNdjsonWriters();
+			return fs.existsSync(historyPath)
 				? fs.readFileSync(historyPath, "utf8").trimEnd().split("\n").length
 				: 0;
+		};
 		const failReverifyAndPublish = async () => {
 			const result = await runPersistentReverify({
 				report: carried,
@@ -662,7 +667,7 @@ describe("persistent reverify (#3170)", () => {
 		};
 
 		await failReverifyAndPublish();
-		const firstTurnLines = historyLineCount();
+		const firstTurnLines = await historyLineCount();
 		const persisted = cacheManager.readCache("actionable-warnings", cwd)
 			?.data as ActionableWarningsReport;
 		const persistedFile = persisted.files.find(
@@ -674,7 +679,7 @@ describe("persistent reverify (#3170)", () => {
 		);
 
 		await failReverifyAndPublish();
-		const secondTurnLines = historyLineCount();
+		const secondTurnLines = await historyLineCount();
 		expect(secondTurnLines).toBe(firstTurnLines);
 		expect(secondTurnLines).toBe(0);
 
@@ -693,7 +698,7 @@ describe("persistent reverify (#3170)", () => {
 			{ ...carried, files: fresh.replacementFiles },
 			{ origin: "in-band" },
 		);
-		expect(historyLineCount()).toBe(secondTurnLines + 1);
+		expect(await historyLineCount()).toBe(secondTurnLines + 1);
 	});
 
 	it("F1: the latent module transition clears the incomplete marker", async () => {
@@ -704,10 +709,12 @@ describe("persistent reverify (#3170)", () => {
 		const cacheManager = new CacheManager(false);
 		cacheManager.writeCache("actionable-warnings", carried, cwd);
 		const historyPath = getActionableWarningsHistoryPath(cwd);
-		const historyLineCount = () =>
-			fs.existsSync(historyPath)
+		const historyLineCount = async () => {
+			await flushAllNdjsonWriters();
+			return fs.existsSync(historyPath)
 				? fs.readFileSync(historyPath, "utf8").trimEnd().split("\n").length
 				: 0;
+		};
 
 		const incomplete = await runPersistentReverify({
 			report: carried,
@@ -715,7 +722,7 @@ describe("persistent reverify (#3170)", () => {
 			lspService: makeService("throw"),
 		});
 		expect(incomplete.replacementFiles[0]?.reVerifyIncomplete).toBe(true);
-		expect(historyLineCount()).toBe(0);
+		expect(await historyLineCount()).toBe(0);
 
 		const confirmed = await runPersistentReverify({
 			// The real in-band publisher clears the deferred carry marker after
@@ -740,7 +747,7 @@ describe("persistent reverify (#3170)", () => {
 		const confirmedFile = afterConfirmed.files[0];
 		expect(confirmedFile?.reVerified).toBe(true);
 		expect(confirmedFile?.reVerifyIncomplete).toBeUndefined();
-		expect(historyLineCount()).toBe(1);
+		expect(await historyLineCount()).toBe(1);
 		expect(formatActionableWarningsAdvisory(afterConfirmed, cwd)).not.toContain(
 			"(re-verify incomplete)",
 		);

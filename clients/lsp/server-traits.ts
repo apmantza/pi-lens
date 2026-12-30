@@ -188,9 +188,10 @@ export type LspReplyOrdering =
  * (+260..265 ms), and one sent with nothing pending 3/3.
  *
  * #5675: the cascade's one re-send of a dependent whose only answer predates
- * the edit (`resendUnchanged`, clients/lsp/index.ts) reads the same trait, so a
- * `rechecks` server is asked again and every other one is left as it was.
- * jdtls 1.63.0 is one (JavaServer carries the measurement).
+ * the edit (`resendUnchanged`, clients/lsp/index.ts) reads this trait through
+ * {@link answersUnchangedResend}: a `rechecks` or `when-forced` server is asked
+ * again and every other one is left as it was. jdtls 1.63.0 is one
+ * `rechecks` server (JavaServer carries the measurement).
  *
  * `"silent"` (#6574) = it publishes nothing when a clean document's bytes come
  * again, and it checks its open documents itself after a watched-file event.
@@ -204,7 +205,10 @@ export type LspReplyOrdering =
  *
  * `"when-forced"` (#6574) = it publishes nothing for the same bytes while no
  * file it includes changed, unless the didChange carries clangd's `forceRebuild`
- * and `wantDiagnostics`. The client adds both to each re-send of the same bytes.
+ * and `wantDiagnostics`. The client adds both to each re-send of the same bytes,
+ * so the cascade asks it again (#6708). The bash-write phase does not: each of
+ * its documents is saved, which makes clangd re-check its dependents (#4535),
+ * and a forced rebuild per document would add a build for nothing.
  *
  * `"unmeasured"` = the default: the bash-write phase and the cascade send no
  * unchanged bytes again. After a file is created or changed elsewhere
@@ -218,8 +222,24 @@ export type LspResendRecheck =
 	| "when-forced"
 	| "unmeasured";
 
+/** Does sending a server the bytes it already holds get an answer? */
+export function answersUnchangedResend(trait: LspResendRecheck): boolean {
+	return trait === "rechecks" || trait === "when-forced";
+}
+
 /** The fail-safe default: an answer older than a change is not kept. */
 export const DEFAULT_RESEND_RECHECK: LspResendRecheck = "unmeasured";
+
+/**
+ * #6712: what a server's handling of `workspace/didCreateFiles` does.
+ * `"leaves-stale"` = measured: after the message its answers for other files do
+ * not follow the new file, so pi-lens does not send it. The watched-files
+ * Created event still goes.
+ */
+export type LspCreatedFileNotice = "send" | "leaves-stale";
+
+/** The spec's behaviour: a server that asked for the message gets it. */
+export const DEFAULT_CREATED_FILE_NOTICE: LspCreatedFileNotice = "send";
 
 /** The trait fields a server definition may declare. */
 export interface LspServerTraitDeclaration {
@@ -235,6 +255,8 @@ export interface LspServerTraitDeclaration {
 	readonly replyOrdering?: LspReplyOrdering | undefined;
 	/** #4782 unchanged-bytes re-check. Omit for {@link DEFAULT_RESEND_RECHECK}. */
 	readonly resendRecheck?: LspResendRecheck | undefined;
+	/** #6712. Omit for {@link DEFAULT_CREATED_FILE_NOTICE}. */
+	readonly createdFileNotice?: LspCreatedFileNotice | undefined;
 }
 
 /** The total trait record every consumer reads: no field is optional. */
@@ -243,6 +265,7 @@ export interface LspServerTraits {
 	readonly notifyInflightLimit: number;
 	readonly replyOrdering: LspReplyOrdering;
 	readonly resendRecheck: LspResendRecheck;
+	readonly createdFileNotice: LspCreatedFileNotice;
 }
 
 /**
@@ -282,8 +305,8 @@ export const DEFAULT_REPLY_ORDERING: LspReplyOrdering = "unmeasured";
  * (`scripts/probe-clean-signal.mjs`), `emptyFirstPublish` by
  * `tests/config/lsp-first-publish-census.test.ts`. Copying a value into a
  * second table would give it a second source of truth with no second
- * measurement behind it. `role`, `notifyInflightLimit`, `replyOrdering` and
- * `resendRecheck` are declared here instead because they are policy the maintainer states, not
+ * measurement behind it. `role`, `notifyInflightLimit`, `replyOrdering`,
+ * `resendRecheck` and `createdFileNotice` are declared here instead because they are policy the maintainer states, not
  * behaviour a probe re-measures.
  */
 export const STRATEGY_TABLE_TRAITS = [
@@ -325,6 +348,8 @@ export function serverTraits(
 			notifyInflightLimit: Math.floor(declaredLimit),
 			replyOrdering: declaration.replyOrdering ?? DEFAULT_REPLY_ORDERING,
 			resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
+			createdFileNotice:
+				declaration.createdFileNotice ?? DEFAULT_CREATED_FILE_NOTICE,
 		};
 	}
 	return {
@@ -335,6 +360,8 @@ export function serverTraits(
 		),
 		replyOrdering: declaration.replyOrdering ?? DEFAULT_REPLY_ORDERING,
 		resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
+		createdFileNotice:
+			declaration.createdFileNotice ?? DEFAULT_CREATED_FILE_NOTICE,
 	};
 }
 

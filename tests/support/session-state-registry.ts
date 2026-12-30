@@ -1204,7 +1204,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9); lateRequests Map of late request counts per file and server (#6162)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -1495,7 +1495,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "runner-helpers:correctedAvailabilityByCwd",
 		module: "dispatch/runners/utils/runner-helpers.ts",
 		state:
-			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallInFlightByCwd",
+			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallFlight",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2222,6 +2222,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the resolved JVM location is a fact about this machine",
 		reason: "resolved JVM location; a session boundary cannot move it",
 	},
+	"lsp/launch.ts": {
+		ownerKey:
+			"process-wide: keyed by project root and tagged with the degradation ledger generation",
+		reason:
+			"refusedRoots: the refusal sentences of the ledger generation; a new generation reads none and replaces the map on its first refusal, bounded like the ledger entries",
+	},
 	"lsp/opengrep-private-root.ts": {
 		ownerKey:
 			"process-wide: the private folders this OS process still has to remove at exit",
@@ -2725,7 +2731,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5410: 7 -> 8, then 8 -> 7 when `uncorrectedEmissionsByCwd` went with the
 	// compensating-row branch it fed. `toolBinaryCheckers`, one resolver checker per registry
 	// tool id; its per-cwd latches clear at the same generation bump.
-	"dispatch/runners/utils/runner-helpers.ts": 7,
+	// #5097: 7 -> 6, the per-cwd install map became a createSingleFlight instance.
+	"dispatch/runners/utils/runner-helpers.ts": 6,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
 	"disposition-publish.ts": 0,
 	"env-utils.ts": 1,
@@ -2799,7 +2806,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// getProcessSingleton, so the scan sees no module-scope container; the
 	// getProcessSingleton SIGNAL flags the file.
 	"host-version.ts": 0,
-	"installer/index.ts": 13,
+	// #5097: 13 -> 12, the ensure map became a createSingleFlight instance.
+	"installer/index.ts": 12,
 	"instance-registry-lock.ts": 0,
 	"instance-registry-tail.ts": 0,
 	"instance-registry.ts": 0,
@@ -2868,8 +2876,11 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
 	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
+	// #6162 added `lateRequests`, the bounded per-file-and-server request count
+	// (4 → 5), cleared by the same reset.
+	"lsp/launch.ts": 1,
 	"lsp/opengrep-private-root.ts": 1,
-	"lsp/pending-aux-coverage.ts": 4,
+	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the

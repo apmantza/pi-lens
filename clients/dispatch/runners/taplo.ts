@@ -8,6 +8,7 @@ import {
 } from "../../package-manager.js";
 import { stripAnsi } from "../../sanitize.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
+import { taploFileArg, taploReadNoFile } from "../../taplo-file-arg.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -209,7 +210,7 @@ const taploRunner: RunnerDefinition = {
 		// keeps ANSI escapes out of the bytes the parser reads.
 		const result = await safeSpawnAsync(
 			cmd,
-			["check", "--colors", "never", absPath],
+			["check", "--colors", "never", taploFileArg(absPath)],
 			{ cwd, timeout: 15000 },
 		);
 
@@ -232,7 +233,7 @@ const taploRunner: RunnerDefinition = {
 		);
 		if (run.skipped) return run.skipped;
 
-		return finishParsedRun({
+		const verdict = finishParsedRun({
 			tool: "taplo",
 			// #5258 known-good form: its clean run prints tracing `INFO` lines on stderr (fixture taplo/real).
 			statusIsVerdict: true,
@@ -242,6 +243,16 @@ const taploRunner: RunnerDefinition = {
 			report: run.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
+		// #6558: a clean verdict from a run that read nothing is not a clean file.
+		if (verdict.status === "succeeded" && taploReadNoFile(absPath, raw)) {
+			return {
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+				skipReason: "no-files-matched",
+			};
+		}
+		return verdict;
 	},
 };
 

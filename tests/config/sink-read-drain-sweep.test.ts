@@ -86,7 +86,8 @@
  *   is a loud false positive, never a silent pass.
  * - Sinks with no path evidence. `clients/diagnostic-logger.ts` exports no
  *   path symbol, no `flush*`, and builds a dated file name, so no read of it
- *   can match: it is pinned in `BLIND_SINKS`, and a new blind sink reds the
+ *   can match: it is pinned in `BLIND_SINKS` (with
+ *   `clients/warning-history-log.ts`, whose callers pass the path), and a new blind sink reds the
  *   "every blind sink is named" case. Seven sinks are basename-only with no
  *   flush export (actionable-warnings, ast-grep-tools, bus-events, cascade,
  *   dead-code, dispositions, word-index): a read is seen only through a
@@ -187,6 +188,8 @@ const GLOBAL_DRAINS = ["flushAllNdjsonWriters"];
 const BLIND_SINKS: Record<string, string> = {
 	"clients/diagnostic-logger.ts":
 		"dated file name (logs/<date>.jsonl) and an instance `.flush()`; its one reader, tests/index-3190-inline-blocker-deleted-path-witness.test.ts, drains by hand",
+	"clients/warning-history-log.ts":
+		"per-project path the caller passes in; its readers in actionable-warnings-history, code-quality-warnings and persistent-reverify tests drain with flushAllNdjsonWriters()",
 };
 
 const LOG_ROOT_SYMBOLS = [
@@ -1208,7 +1211,9 @@ describe("sink reads drain first (#4381)", () => {
 		() => {
 			// A sink that moves to another root would make the basename evidence
 			// above silently stop matching its in-process reads.
+			// A blind sink has no basename evidence to lose; its own case names it.
 			const unrooted = discoverSinkModules()
+				.filter(({ module }) => !Object.hasOwn(BLIND_SINKS, module))
 				.filter(
 					({ source }) =>
 						!LOG_ROOT_SYMBOLS.some((symbol) =>

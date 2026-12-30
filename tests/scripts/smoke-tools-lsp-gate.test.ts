@@ -579,6 +579,53 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		},
 	);
 
+	// #6475: a language whose importer names a symbol needs the module built
+	// from the same per-case name. Only the known-red gopls cell uses the
+	// function form, so a break in it would read as that known defect.
+	it("writes each case's module from its own name when the kit builds it", async () => {
+		const workspace = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-created-witness-"),
+		);
+		tempHomes.push(workspace);
+		const written = new Map<string, string>();
+		const execute = vi.fn(async (_id: string, params: { path: string }) => {
+			const source = fs.readFileSync(params.path, "utf8");
+			const name = /import (\w+)/.exec(source)?.[1] ?? "";
+			const module = path.join(path.dirname(params.path), `${name}.py`);
+			if (!fs.existsSync(module))
+				return {
+					content: [{ text: `Import "${name}" could not be resolved` }],
+				};
+			written.set(name, fs.readFileSync(module, "utf8"));
+			return { content: [{ text: "ok" }] };
+		});
+		const kit = (
+			python as unknown as { kit: { createdModule: Record<string, unknown> } }
+		).kit;
+		await runCreatedModuleWitness(
+			{
+				...python,
+				kit: {
+					createdModule: {
+						...kit.createdModule,
+						moduleText: (name: string) => `VALUE = "${name}"\n`,
+					},
+				},
+			} as never,
+			{
+				workspace,
+				execute,
+				edit: async (file: string, content: string) =>
+					fs.writeFileSync(file, content),
+				...POLL,
+			},
+		);
+		expect([...written]).toEqual(
+			[...written.keys()].map((name) => [name, `VALUE = "${name}"\n`]),
+		);
+		expect(written.size).toBe(2);
+	});
+
 	it("reds a case whose importer still reports the created module", async () => {
 		const { rows } = await witness(() => true);
 		expect(rows.map((row) => row.state)).toEqual(["fail", "fail"]);
@@ -647,17 +694,17 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		expect(output.join("\n")).toContain("LSP created-module witness");
 		expect(output.join("\n")).toContain("pyright createdModule");
 		// Every row after `appears` stays red: the scripted server reports a
-		// finding for every file and every import missing. 12 = the 5 grid
+		// finding for every file and every import missing. 13 = the 6 grid
 		// phases python runs (#5949: fixToClean, repeatWriteSilent,
-		// createdModule over both creation cases, secondProject,
-		// confirmedClean) + 3 born-after-start config rows
+		// createdModule over both creation cases, recreatedModule,
+		// secondProject, confirmedClean) + 3 born-after-start config rows
 		// (`runBornAfterStartConfigWitness`: config file, root marker, root
 		// marker with no ancestor marker, added by #4532's gap 14) + 1
 		// lockfile-less venv install row (`runVenvInstallWitness`, #4532 gap 3)
 		// + 3 stored-answer rows (`runStoredReplayWitness`, #6547).
 		expect(output.join("\n")).toContain("born after start (config file)");
 		expect(output.join("\n")).toContain("venv install (no lockfile)");
-		expect(failures).toBe(12);
+		expect(failures).toBe(13);
 	});
 
 	// Recurrence: the one-call witness red-flaked locally (2 of 5 pyright runs

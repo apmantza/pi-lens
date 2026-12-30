@@ -211,6 +211,7 @@ import {
 	resetLspLaunchAvailabilityGeneration,
 } from "./server.js";
 import {
+	answersUnchangedResend,
 	isAuxiliary,
 	type LspLaunchVariant,
 	serverTraits,
@@ -798,9 +799,9 @@ export interface LSPTouchFileOptions {
 	 * answer predates the edit: such a server republishes a dependent when its
 	 * own model changes, not when asked, and a re-sent document is the only
 	 * request it takes. Honoured per server, and only for a server declared
-	 * `resendRecheck: "rechecks"` (#4782): one that publishes nothing for
-	 * unchanged bytes would lose its cached answer with none coming. Honoured by a
-	 * touch that waits for diagnostics only; the whole-call skip of a
+	 * `resendRecheck` `rechecks` or `when-forced` (#4782, #6708): another may publish nothing for
+	 * unchanged bytes, and would lose its cached answer with none coming.
+	 * Honoured by a touch that waits for diagnostics only; the whole-call skip of a
 	 * `diagnostics: "none"` touch does not read it.
 	 */
 	resendUnchanged?: boolean;
@@ -3027,6 +3028,11 @@ export class LSPService {
 				aboutHash?: string | undefined;
 				/** #6417: {@link confirmCachedAnswer} can prove it. */
 				confirmable?: boolean;
+				/** #6162: {@link confirmCachedAnswer} can request the answer,
+				 *  about the held bytes with this hash. */
+				requestableHash?: string | undefined;
+				/** #6162: {@link LSPClientInfo.getAnswerSerial}. */
+				answerSerial?: number | undefined;
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
@@ -3052,6 +3058,8 @@ export class LSPService {
 				unattributed?: boolean;
 				aboutHash?: string | undefined;
 				confirmable?: boolean;
+				requestableHash?: string | undefined;
+				answerSerial?: number | undefined;
 				sentAtMs?: number | undefined;
 				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
@@ -3153,6 +3161,11 @@ export class LSPService {
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
 				...(confirmable && { confirmable }),
+				// #6162: by negotiated capability, never by server id.
+				...(client.getWorkspaceDiagnosticsSupport?.().mode === "pull" && {
+					requestableHash: sent?.hash,
+					answerSerial: client.getAnswerSerial?.(filePath),
+				}),
 				aboutHash:
 					backlog?.currentAnswer !== true || confirmable
 						? undefined
@@ -3189,12 +3202,19 @@ export class LSPService {
 	}
 
 	/**
-	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
-	 * where its publication names neither the bytes nor what was checked.
-	 * `undefined` when it did not answer, or when the text it holds may have
-	 * changed around the ask. The caller compares `aboutHash` with
-	 * the disk after this returns, so a file that changed meanwhile keeps its
-	 * rows. Never spawns, never sends the document.
+	 * Ask the client that holds the document for its server's verdict on the
+	 * bytes it holds. Never spawns, never sends the document, and asks nothing
+	 * while a send is queued or running.
+	 *
+	 * #6162: a server with document pull gets one `textDocument/diagnostic`.
+	 * The answer is stored by the client's own pull path, so the caller reads it
+	 * from the cache; `"requested"` says a request went out.
+	 *
+	 * #6417: otherwise tsserver is asked, where its publication names neither the
+	 * bytes nor what was checked, and its findings are returned. `undefined`
+	 * when it did not answer, or when the text it holds may have changed around
+	 * the ask. The caller compares `aboutHash` with the disk after this returns,
+	 * so a file that changed meanwhile keeps its rows.
 	 */
 	async confirmCachedAnswer(
 		filePath: string,
@@ -3206,12 +3226,21 @@ export class LSPService {
 				diags: import("./client.js").LSPDiagnostic[];
 				aboutHash: string;
 		  }
+		| "requested"
 		| undefined
 	> {
 		if (this.checkDestroyed()) return undefined;
 		const client = this.clientHolding(filePath, serverId)?.[1];
 		const aboutHash = heldSendOn(client, filePath)?.hash;
 		if (!client || aboutHash === undefined) return undefined;
+		if (client.getWorkspaceDiagnosticsSupport?.().mode === "pull") {
+			const sent = await client.requestDocumentPull?.(
+				filePath,
+				deadlineAt - Date.now(),
+				abortSignal,
+			);
+			return sent ? "requested" : undefined;
+		}
 		const diags = await attemptTsserverSyncDiagnostics(
 			filePath,
 			tsserverSyncChannel(client, deadlineAt, abortSignal),
@@ -5068,7 +5097,7 @@ export class LSPService {
 			const sendDecidedAt = Date.now();
 			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
 				options.resendUnchanged === true &&
-				serverTraits(entry.info).resendRecheck === "rechecks";
+				answersUnchangedResend(serverTraits(entry.info).resendRecheck);
 			const sendsUnderWay = new Set(
 				spawned
 					.map((entry) => entry.client)
@@ -7263,8 +7292,8 @@ export class LSPService {
 								filePath,
 								snapshots,
 							);
-							// `classifyCascadeLaneTier` answers about THE file's primary
-							// (`getServersForFileWithConfig`'s first non-auxiliary entry), so the
+							// `classifyCascadeLaneTier` answers about the server serving
+							// the file (`resolvePrimaryServerForWaitPolicy`, #6709), so the
 							// verdict describes that one server. This path was measured to spawn
 							// exactly one non-auxiliary server per file, so the id check below is
 							// defensive rather than load-bearing — but a second outstanding server
@@ -8255,7 +8284,9 @@ export class LSPService {
 						reusedAnswer = {
 							serverId: entry.info.id,
 							publishedAt,
-							...(serverTraits(entry.info).resendRecheck === "rechecks" && {
+							...(answersUnchangedResend(
+								serverTraits(entry.info).resendRecheck,
+							) && {
 								rechecks: true as const,
 							}),
 						};
@@ -9350,7 +9381,13 @@ export class LSPService {
 				const client = this.state.clients.get(
 					`${server.id}:${normalizeMapKey(root)}`,
 				);
-				if (!client?.isAlive()) continue;
+				// #6709: a live client that declines this document does not serve it,
+				// as in `getWarmClientForFile` (#5957).
+				if (
+					!client?.isAlive() ||
+					!this.clientRegistry.servesDocument(server, filePath, client)
+				)
+					continue;
 				snapshots.push({
 					serverId: server.id,
 					root,

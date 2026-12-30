@@ -17,6 +17,7 @@ import type {
 	PolicySkipReason,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -170,7 +171,13 @@ const ktlintRunner: RunnerDefinition = {
 		if (!cmd) return toolAbsentSkip(cwd, { id: "ktlint" });
 
 		const absPath = path.resolve(cwd, ctx.filePath);
-		const result = await safeSpawnAsync(cmd, ["--reporter=json", absPath], {
+		const invocation = await readOnlyCheckInvocation({
+			tool: "ktlint",
+			command: cmd,
+			cwd,
+			args: ["--reporter=json", absPath],
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			cwd,
 			timeout: 30000,
 		});

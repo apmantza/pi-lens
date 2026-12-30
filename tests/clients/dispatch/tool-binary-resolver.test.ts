@@ -246,6 +246,14 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		);
 		fs.writeFileSync(shim, "#!/bin/sh\n");
 		fs.chmodSync(shim, 0o755);
+		const pkg = path.join(project.tmpDir, "node_modules", "stylelint");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(pkg, "package.json"),
+			JSON.stringify({ name: "stylelint", exports: { ".": "./entry.mjs" } }),
+		);
+		const entry = path.join(pkg, "entry.mjs");
+		fs.writeFileSync(entry, "export {};\n");
 		const file = path.join(project.tmpDir, "site.css");
 		fs.writeFileSync(file, "a { color: red; }\n");
 		const registry = new RunnerRegistry();
@@ -259,7 +267,12 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		);
 		expect(
 			spawnCalls.filter((call) => call.cmd === shim).map((c) => c.args[0]),
-		).toEqual(["--version", "--formatter"]);
+		).toEqual(["--version"]);
+		expect(
+			spawnCalls.some(
+				(call) => call.cmd === process.execPath && call.args.includes(entry),
+			),
+		).toBe(true);
 	});
 
 	// #5437 review F1: folding the double probe onto one resolver dropped the

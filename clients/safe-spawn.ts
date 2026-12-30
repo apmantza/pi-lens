@@ -473,7 +473,7 @@ export interface SafeSpawnOptions {
 	/** Match output chunks before output-cap truncation can discard them. */
 	matchWhileStreaming?: RegExp;
 	/** Optional stdin payload. Supplying it always writes and closes stdin. */
-	input?: string;
+	input?: string | Buffer;
 	/**
 	 * Who pays when this spawn times out (#5413). A timeout of the spawn's own
 	 * budget arms the spawn-timeout cooldown for this identity. Omitted, the
@@ -2083,10 +2083,12 @@ function judgeSpawn(
 		};
 	}
 	const identity = options?.cooldown || spawnCooldownScope.getStore();
+	const tool =
+		identity?.tool ?? options?.resourceLabel ?? basenameForShape(command);
+	const root = unadmittedSpawnRoot();
 	recordDegradationOnce({
 		kind: "trust-refusal",
-		subject:
-			identity?.tool ?? options?.resourceLabel ?? basenameForShape(command),
+		subject: root === undefined ? tool : `${tool}:${realpathOrResolve(root)}`,
 		reason: PROJECT_CODE_REFUSED,
 	});
 	return {

@@ -9,9 +9,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 const [kind, tempRoot] = process.argv.slice(2);
-if ((kind !== "project-snapshot" && kind !== "review-graph") || !tempRoot) {
+const KINDS = ["project-snapshot", "review-graph", "warning-history"];
+if (!KINDS.includes(kind) || !tempRoot) {
 	throw new Error(
-		"usage: persistence-worker-exit-child.mjs <project-snapshot|review-graph> <temp-root>",
+		`usage: persistence-worker-exit-child.mjs <${KINDS.join("|")}> <temp-root>`,
 	);
 }
 
@@ -43,6 +44,28 @@ if (kind === "project-snapshot") {
 	process.stdout.write(
 		`snapshot-path:${snapshot.getProjectSnapshotPath(projectRoot)}\n`,
 	);
+} else if (kind === "warning-history") {
+	const warnings = await import("../../clients/actionable-warnings.js");
+	const filePath = path.join(projectRoot, "a.ts");
+	const warning = (id) => ({
+		id,
+		filePath,
+		displayPath: "a.ts",
+		severity: "warning",
+		tool: "t",
+		message: id,
+		actions: [],
+		suppressed: false,
+		origin: "dispatch",
+	});
+	warnings.appendActionableWarningsHistory(projectRoot, {
+		generatedAt: new Date().toISOString(),
+		sessionId: "exit",
+		turnIndex: 1,
+		files: [{ filePath, warnings: [warning("aw:first"), warning("aw:last")] }],
+	});
+	// Same tick as the append: only the logger's exit flush can write the rows.
+	process.exit(0);
 } else {
 	process.env.PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS = "0";
 	const sourcePath = path.join(projectRoot, "source.ts");

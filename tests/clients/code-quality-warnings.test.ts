@@ -9,6 +9,8 @@ import {
 	getCodeQualityWarningsHistoryPath,
 	recordFromCodeQualityDiagnostic,
 } from "../../clients/code-quality-warnings.js";
+import { getMaxLogSizeMB } from "../../clients/log-rotation-limits.js";
+import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
@@ -98,7 +100,7 @@ describe("code quality warnings", () => {
 		);
 	});
 
-	it("appends warnings to a project history jsonl", () => {
+	it("queues warnings to a project history jsonl and rotates it at the threshold (#6382)", async () => {
 		const env = setupTestEnvironment("code-quality-history-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
@@ -116,10 +118,17 @@ describe("code quality warnings", () => {
 				warnings: [warning!],
 			});
 
-			appendCodeQualityWarningsHistory(cwd, report);
-			appendCodeQualityWarningsHistory(cwd, report);
-
 			const historyPath = getCodeQualityWarningsHistoryPath(cwd);
+			const full = getMaxLogSizeMB() * 1024 * 1024;
+			fs.mkdirSync(path.dirname(historyPath), { recursive: true });
+			fs.writeFileSync(historyPath, "");
+			fs.truncateSync(historyPath, full);
+
+			appendCodeQualityWarningsHistory(cwd, report);
+			appendCodeQualityWarningsHistory(cwd, report);
+			expect(fs.statSync(historyPath).size).toBe(full);
+			await flushAllNdjsonWriters();
+			expect(fs.statSync(`${historyPath}.1`).size).toBe(full);
 			const entries = fs
 				.readFileSync(historyPath, "utf8")
 				.trim()
@@ -139,6 +148,7 @@ describe("code quality warnings", () => {
 				warningId: warning!.id,
 			});
 		} finally {
+			await flushAllNdjsonWriters();
 			if (previousDataDir === undefined) {
 				delete process.env.PILENS_DATA_DIR;
 			} else {

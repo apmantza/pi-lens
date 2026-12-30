@@ -304,6 +304,11 @@ export interface DispatchResult {
 	 */
 	heldBackNotes?: Diagnostic[];
 	/**
+	 * #6636: how many held warnings the delta could not call new or old. The
+	 * write's status line is not "clean" over them.
+	 */
+	unknownWarnings?: number;
+	/**
 	 * #4483: blocking linter findings the file already held before its first
 	 * edit this session (the pre-edit seed, clients/dispatch/pre-edit-seed.ts).
 	 * They are in neither `blockers` nor `heldBackBlockers`: they never STOP,
@@ -614,8 +619,11 @@ export interface RunnerDefinition {
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
  * `trust-refused` (it is the project's own binary, or it can run the
- * project's code, and pi has not trusted the project)
- * and `runtime-missing` (a runtime it needs, such as Java, is absent).
+ * project's code, and pi has not trusted the project),
+ * `runtime-missing` (a runtime it needs, such as Java, is absent)
+ * and `read-only-check-unavailable` (#5310: a `child`-row check's package is
+ * not beside the command or in the managed tools tree, so the runner skips
+ * instead of running the plain command that could write).
  * `outside-project-root` (#6105) is the language server's: the touch declined a
  * file outside every registered session root and asked no server
  * (`TouchFileResult.skipReason`). None of them is a verdict on the file
@@ -629,6 +637,7 @@ export const RUNNER_SKIP_REASONS = [
 	"not-enabled",
 	"not-installed",
 	"install-disabled",
+	"read-only-check-unavailable",
 	"not-configured",
 	"not-preferred",
 	"not-configured-for-language",
@@ -679,6 +688,7 @@ export const VERDICT_SKIP_REASONS: readonly RunnerSkipReason[] = [
 export const TOOL_UNUSABLE_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"not-installed",
 	"install-disabled",
+	"read-only-check-unavailable",
 	"probe-incomplete",
 	"probe-rejected",
 	"trust-refused",
@@ -700,6 +710,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"not-installed": "not installed",
 	"install-disabled":
 		"not installed, and the managed install is off (PI_LENS_DISABLE_TOOL_INSTALL=1)",
+	"read-only-check-unavailable":
+		"its read-only check package is missing beside the command and in the managed tools tree",
 	"not-configured": "not configured",
 	"not-preferred": "the project's lint policy prefers another tool",
 	"not-configured-for-language":
@@ -1189,12 +1201,13 @@ export function reachedNoVerdict(
  * rule found the file checked (`coverage`; #4733 r2: it is unset when a
  * defined primary group never ran), no verdict covers only the
  * edit (`editScopedRunnerIds`), at least one runner ran and answered, and
- * every runner that reached no verdict either skipped or is a collect-later
- * run still in flight (its answer joins this session's own blocker map when
- * it settles). Refused: everything else, a runner that failed or broke part
- * way above all, and a no-verdict runner with no latency row. A skip carries
- * no marker of why it skipped, so one that could not read the file (a size
- * cap, an aborted WASM runtime) is admitted with the not-configured ones.
+ * every runner that reached no verdict either skipped without the
+ * `inconclusive` flag or is a collect-later run still in flight (its answer
+ * joins this session's own blocker map when it settles). Refused: everything else, a runner that failed or broke part
+ * way above all, a skip flagged `inconclusive` (a cancelled run), and a
+ * no-verdict runner with no latency row. An unflagged skip is admitted
+ * whatever stopped it, so one that could not read the file (a size cap, an
+ * aborted WASM runtime) counts with the not-configured ones.
  */
 export function checkedWholeFile(
 	result: Pick<
@@ -1211,15 +1224,16 @@ export function checkedWholeFile(
 	}
 	const noVerdict = new Set(result.inconclusiveSources?.runnerIds);
 	const runners = result.latencyReport?.runners ?? [];
-	const outcomeOf = new Map(
-		runners.map((runner) => [runner.runnerId, runner.status]),
-	);
-	const skippedOrInFlight = new Set<string | undefined>(["skipped", "pending"]);
+	const rowOf = new Map(runners.map((runner) => [runner.runnerId, runner]));
 	return (
-		[...outcomeOf.values()].includes("succeeded") &&
-		[...noVerdict].every((runnerId) =>
-			skippedOrInFlight.has(outcomeOf.get(runnerId)),
-		)
+		[...rowOf.values()].some((row) => row.status === "succeeded") &&
+		[...noVerdict].every((runnerId) => {
+			const row = rowOf.get(runnerId);
+			return (
+				row?.status === "pending" ||
+				(row?.status === "skipped" && row.inconclusive !== true)
+			);
+		})
 	);
 }
 

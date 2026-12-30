@@ -408,6 +408,7 @@
    "\"summary\"",
    "\"rest\"",
    "\"fileErrors\"",
+   "` ${refused}.`",
    "\"all\"",
    "`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${toDisplayPath(group.declared.file)}`",
    "`${declared.file}\\0${declared.source}\\0${declared.major}.${declared.minor}`",
@@ -1077,7 +1078,8 @@
    },
    "`L${first.line}: `",
    "` (+${count - 1} more)`",
-   "`\\u26a0 ${langLabel}: ${count} new warning${count === 1 ? \"\" : \"s\"}, no blockers · ${elapsed}ms\\n ${label}${line}${message}${more}`",
+   "`\\u26a0 ${langLabel}: ${count} new warning${count === 1 ? \"\" : \"s\"}, no blockers · ${elapsed}ms\\n ${label}${line}${message}${more}${unknown && `\\n ${unknown}`}`",
+   "`\\u26a0 ${langLabel}: no blockers · ${elapsed}ms\\n ${unknown}`",
    "`\\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`",
    "`\\u26a0 ${langLabel} unconfirmed, for the same reason as before.`",
    "` ... and ${blockers.length - shown.length} more\\n`",
@@ -1085,7 +1087,9 @@
    "`Fix ${one ? \"it\" : \"them\"} too; ${does}`",
    "`ℹ ${listedBefore.length} error${one ? \" was\" : \"s were\"} already in ${about.file} before this session's first edit. ${request} not block.\\n${errorRows(listedBefore, owner)}`",
    "`ℹ ${listedOpen.length} error${one ? \"\" : \"s\"} in ${about.file} ${one ? \"does\" : \"do\"} not block:\\n${errorRows(rows, owner)}`",
-   "`ℹ ${split.repeatedLine}`"
+   "`ℹ ${split.repeatedLine}`",
+   "\"trust-refusal\"",
+   "`${toolName}:${realpathOrResolve(root)}`"
   ],
   "neutral": [
    "\"phase\"",

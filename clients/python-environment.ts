@@ -230,11 +230,17 @@ const FOUND_FROM_ANY_ROOT = new Set<PythonEnvironmentSource>([
 	"conda",
 ]);
 
-/** True when a project-sourced interpreter may not be used: trust is not `trusted`. */
-function projectSourceRefused(source: PythonEnvironmentSource): boolean {
+/**
+ * True when a project-sourced interpreter may not be used: the session's trust
+ * is not `trusted`, or the root asking may not run its own code.
+ */
+function projectSourceRefused(
+	source: PythonEnvironmentSource,
+	projectCodeAllowed?: boolean | undefined,
+): boolean {
 	return (
 		PROJECT_SOURCED_PYTHON_SOURCES.has(source) &&
-		getProjectTrustState() !== "trusted"
+		(projectCodeAllowed === false || getProjectTrustState() !== "trusted")
 	);
 }
 
@@ -372,7 +378,10 @@ async function pythonEnvironmentCandidates(
  * project-sourced candidates without touching the project, and records no
  * degradation: the answer is a probe, not a resolution.
  */
-export async function hasProjectVenv(nested: string): Promise<boolean> {
+export async function hasProjectVenv(
+	nested: string,
+	projectCodeAllowed?: boolean,
+): Promise<boolean> {
 	const owner = realpathOrResolve(nested);
 	for (const candidate of await pythonEnvironmentCandidates(
 		nested,
@@ -381,7 +390,7 @@ export async function hasProjectVenv(nested: string): Promise<boolean> {
 	)) {
 		if (FOUND_FROM_ANY_ROOT.has(candidate.source)) continue;
 		if (relativeInside(owner, candidate.root) === undefined) continue;
-		if (projectSourceRefused(candidate.source)) continue;
+		if (projectSourceRefused(candidate.source, projectCodeAllowed)) continue;
 		if (await interpreterIn(candidate.root)) return true;
 	}
 	return false;
@@ -394,7 +403,10 @@ export async function hasProjectVenv(nested: string): Promise<boolean> {
 export async function detectPythonEnvironment(
 	projectRoot: string,
 	homeDir: string = os.homedir(),
-	options: { allowAmbient?: boolean } = {},
+	options: {
+		allowAmbient?: boolean;
+		projectCodeAllowed?: boolean | undefined;
+	} = {},
 ): Promise<PythonEnvironment | undefined> {
 	for (const candidate of await pythonEnvironmentCandidates(
 		projectRoot,
@@ -407,12 +419,15 @@ export async function detectPythonEnvironment(
 		// global interpreter, while an explicitly exported `VIRTUAL_ENV`,
 		// `CONDA_PREFIX` or `UV_PROJECT_ENVIRONMENT` remains the user's own
 		// choice. Explicit untrusted always refuses.
-		if (projectSourceRefused(candidate.source)) {
+		if (projectSourceRefused(candidate.source, options.projectCodeAllowed)) {
 			if (
 				recordDegradationOnce({
 					kind: "trust-refusal",
 					subject: `python-environment:${candidate.root}`,
-					reason: `project Python environment refused: pi project trust is ${getProjectTrustState()}`,
+					reason:
+						options.projectCodeAllowed === false
+							? "project Python environment refused: the root is not admitted for project code"
+							: `project Python environment refused: pi project trust is ${getProjectTrustState()}`,
 				})
 			) {
 				logExtension({

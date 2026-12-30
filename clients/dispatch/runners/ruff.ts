@@ -26,6 +26,7 @@ import {
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { parseRuffOutput } from "./utils/diagnostic-parsers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { hasEntries, semanticFor } from "../types.js";
@@ -116,15 +117,12 @@ const ruffRunner: RunnerDefinition = {
 		const configArgs = ruffConfigArgs(cwd);
 
 		// Step 1: Capture diagnostics (before fixing) — teaching signal for the agent.
-		// `--no-fix --no-fix-only` (#5119): a project `fix = true` or
-		// `fix-only = true` would otherwise make this diagnostics-only pass
-		// rewrite the file; `--no-fix` alone leaves `fix-only = true` writing.
-		const checkResult = await safeSpawnAsync(
-			cmd,
-			[
+		const invocation = await readOnlyCheckInvocation({
+			tool: "ruff",
+			command: cmd,
+			cwd,
+			args: [
 				"check",
-				"--no-fix",
-				"--no-fix-only",
 				"--output-format",
 				"json",
 				...configArgs,
@@ -134,6 +132,10 @@ const ruffRunner: RunnerDefinition = {
 					? [ctx.filePath]
 					: ["--stdin-filename", ctx.filePath, "-"]),
 			],
+		});
+		const checkResult = await safeSpawnAsync(
+			invocation.command,
+			invocation.args,
 			{
 				cwd,
 				timeout: 30000,

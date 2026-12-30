@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../clients/interleaving-kit.js";
 import { gatedPromise } from "../support/fault-injection.js";
 import {
 	removeTempDirSync,
@@ -2610,6 +2611,12 @@ describe("lsp_diagnostics tool", () => {
 					null,
 					{ cwd: tmpDir },
 				);
+				// Recurrence (#4909): with both started at once, the newer touch could
+				// arrive first, and `await newer` then waited on the old one for ever.
+				await waitFor(
+					() => pending.length,
+					(count) => count === 1,
+				);
 				const newer = tool.execute(
 					"diag-new",
 					{ path: file, severity: "all", waitMs: 1000, serverScope: "primary" },
@@ -2617,7 +2624,10 @@ describe("lsp_diagnostics tool", () => {
 					null,
 					{ cwd: tmpDir },
 				);
-				await vi.waitFor(() => expect(pending).toHaveLength(2));
+				await waitFor(
+					() => pending.length,
+					(count) => count === 2,
+				);
 
 				// The newer clean result settles first. It is affirmative here (the
 				// test server is not the silent tier), so it may reconcile. The old

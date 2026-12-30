@@ -28,9 +28,14 @@ export function readinessFromRows(
 
 export function describeReadiness(readiness: Readiness): string;
 
+/** A place in the latency log, only to hand back to `since`. */
+export interface LogMark {
+	size: number;
+}
+
 export interface EditRows {
-	mark(): Promise<number>;
-	since(mark: number, file?: string): Promise<any[]>;
+	mark(): Promise<LogMark>;
+	since(mark: LogMark, file?: string): Promise<any[]>;
 }
 
 export function primaryFromRows(

@@ -12,11 +12,12 @@
  * review-graph-logger, sessionstart-logger) shipped exactly that way while
  * this file only asserted the import.
  *
- * The negative half — no `clients/*.ts` file does a raw `fs.appendFile(Sync)`
- * bypassing the shared seam — is already covered by
- * `tests/clients/atomic-write-sweep.test.ts` (`ndjson-logger.ts` is the ONLY
- * reviewed exemption for the append-only-NDJSON shape); this test does not
- * duplicate that scan.
+ * The negative half is the append census at the end (#6382):
+ * `tests/clients/atomic-write-sweep.test.ts` clears whole files, so a second
+ * append in an exempt file passed it, and two warning histories appended
+ * synchronously with no bound. The census registers each append site. It reads
+ * the append NAMES in any position (call, import, alias, destructure, string),
+ * a computed member on an `fs` binding, and a literal append flag.
  *
  * The population is DERIVED from disk at test-run time (mechanical, not
  * hand-maintained) so a new `*-logger.ts` module is covered automatically —
@@ -32,11 +33,84 @@ import { repoRoot } from "../support/atomic-write-scan.js";
 import { clientSourceFiles } from "../support/session-state-scan.js";
 import {
 	assertNonEmptyScan,
+	auditRegistry,
 	codeMatches,
+	lineOf,
+	listSourceFiles,
 	matchingCloseIndex,
+	relativePosix,
+	stableOccurrenceKey,
 	stripSource,
 } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+
+/**
+ * Loggers that write inside one project's data directory, not the machine log
+ * directory. The #2516 redirect protects `~/.pi-lens`; these take a path the
+ * caller built with `getProjectDataDir`.
+ */
+const PROJECT_DATA_LOGGERS: Readonly<Record<string, string>> = {
+	"warning-history-log.ts":
+		"per-project warning history: callers pass a getProjectDataDir path, and PILENS_DATA_DIR relocates it",
+};
+
+/** Every reviewed append outside the shared writer, and why it stays. */
+const APPEND_SITES: Readonly<Record<string, string>> = {
+	"clients/ndjson-logger.ts#writeQueueItemSync:2f712152":
+		"the shared writer itself: the exit flush has to be synchronous",
+	"clients/ndjson-logger.ts#writeQueueItemAsync:59d1908f":
+		"the shared writer itself: the replay after a sync flush",
+	"clients/ndjson-logger.ts#drainLoop:59d1908f":
+		"the shared writer itself: the queued batch append",
+	"clients/fix-worklog.ts#appendToWorklog:c97b3cde":
+		"accepted in #6382: the worklog is a repair record that readWorklog reads back whole, and rotation would drop old repairs from it",
+	"clients/project-changes.ts#appendProjectChange:cd904480":
+		"the change log is sequence state, not a log: no production caller, tests only",
+	"clients/project-changes.ts#appendProjectChangesAllocated:307209a6":
+		"the change log is sequence state: the append runs inside withGenerationLockSync, so a queued write would let two processes allocate one seq",
+	"clients/lsp/launch.ts#logSessionStart:87e0984c":
+		"crash-adjacent: a hard launch failure would discard a queued line, so this one stays synchronous",
+	"clients/dispatch/integration.ts#ensureSeedCopyExcluded:c48a2c27":
+		"not a log: one pattern line in git's info/exclude, once per repository, and it must be there before the seed copy is written",
+	"clients/dispatch/facts/try-catch-facts.ts#FS_PATTERN:87f79bde":
+		"data, not a write: the regex a rule matches fs calls with",
+	"clients/dispatch/rules/unsafe-boundary.ts#IO_EXACT_CALLEES:e523bac9":
+		"data, not a write: the callee names a rule treats as I/O",
+};
+
+const APPEND_NEEDLES = [
+	/\bappendFile(?:Sync)?\b/g,
+	/\bO_APPEND\b/g,
+	/\bflags?["']?\s*:\s*["'`]a/g,
+	/\bopen(?:Sync)?\s*\([^;]*?,\s*["'`]a/g,
+];
+const FS_BINDING =
+	/\bimport\s+(?:\w+\s*,\s*)?(?:\*\s+as\s+)?(\w+)\s+from\s*["'](?:node:)?fs(?:\/promises)?["']/g;
+
+/** Every spelling of an append write in one source, keyed by its content. */
+function appendSites(
+	file: string,
+	source: string,
+): Array<{ key: string; detail: string }> {
+	const code = stripSource(source, { strings: "keep" });
+	const needles = [...APPEND_NEEDLES];
+	for (const [, name] of code.matchAll(FS_BINDING))
+		needles.push(
+			new RegExp(`\\b${name}(?:\\.promises)?\\s*(?:\\?\\.)?\\[`, "g"),
+		);
+	const found = new Set(
+		needles.flatMap((needle) =>
+			[...code.matchAll(needle)].map((match) => lineOf(code, match.index)),
+		),
+	);
+	const lines = source.split("\n");
+	return [...found]
+		.sort((a, b) => a - b)
+		.map((line) => ({
+			key: stableOccurrenceKey(file, lines, line - 1),
+			detail: `${file}:${line}`,
+		}));
+}
 
 const CREATE_LOGGER_IMPORT =
 	/import\s*\{[^}]*\bcreateNdjsonLogger\b[^}]*\}\s*from\s*["']\.\/ndjson-logger\.js["']/;
@@ -229,6 +303,7 @@ describe("NDJSON writer conformance (#2505)", () => {
 			// RIGHT one positively, so the only way into this population is through
 			// the seam that carries the redirect.
 			const noResolver = sources
+				.filter(({ file }) => !Object.hasOwn(PROJECT_DATA_LOGGERS, file))
 				.filter(
 					({ source }) =>
 						!/\bgetGlobalPiLensLogDir\s*\(/.test(
@@ -240,6 +315,63 @@ describe("NDJSON writer conformance (#2505)", () => {
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
+
+	it(
+		"every append write in shipped source is the shared writer or a reviewed site (#6382)",
+		() => {
+			const files = [
+				...["clients", "tools", "mcp"].flatMap((root) =>
+					listSourceFiles(path.join(repoRoot, root), { skipTests: true }),
+				),
+				path.join(repoRoot, "index.ts"),
+			];
+			const audit = auditRegistry({
+				sweepName: "append-write census",
+				flagged: files.flatMap((file) =>
+					appendSites(
+						relativePosix(repoRoot, file),
+						fs.readFileSync(file, "utf8"),
+					),
+				),
+				registered: [],
+				exemptions: APPEND_SITES,
+				minFlagged: 8,
+				scannedCount: files.length,
+				minScanned: 400,
+				remediation:
+					"Write log rows through createNdjsonLogger (clients/ndjson-logger.ts). " +
+					"Register the site in APPEND_SITES only when a queued write is wrong for it, and say why.",
+			});
+			expect(audit.problems).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it.each([
+		["a direct call", 'fs.appendFileSync(p, "row");'],
+		["a promise call", 'await fs.promises.appendFile(p, "row");'],
+		["a renamed import", 'import { appendFileSync as w } from "node:fs";'],
+		["an alias", "const w = fs.appendFileSync;"],
+		["a destructure", "const { appendFileSync: w } = fs;"],
+		["a bracket name", 'fs["appendFileSync"](p, "row");'],
+		["a computed member", 'fs[name](p, "row");'],
+		["a computed optional member", 'fs.promises?.[name](p, "row");'],
+		["an append flag", 'fs.writeFileSync(p, "row", { flag: "a" });'],
+		["an append stream", 'fs.createWriteStream(p, { flags: "a+" });'],
+		["an append open", 'fs.openSync(path.join(p, "x"), "a");'],
+		["an append constant", "fs.openSync(p, fs.constants.O_APPEND);"],
+	])("the append census flags %s", (_form, line) => {
+		const source = `import * as fs from "node:fs";\n${line}\n`;
+		expect(appendSites("planted.ts", source).map((s) => s.detail)).toEqual([
+			"planted.ts:2",
+		]);
+	});
+
+	it("the append census ignores a comment and a plain write", () => {
+		const source =
+			'import * as fs from "node:fs";\n// fs.appendFileSync(p)\nfs.writeFileSync(p, "row");\n';
+		expect(appendSites("planted.ts", source)).toEqual([]);
+	});
 
 	it("does not count a commented-out logger import", () => {
 		expect(

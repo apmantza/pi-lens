@@ -890,6 +890,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
+	"raw-timer-wait:clients/lsp/late-pull-answer-6162.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#6162: the sleep lets the real child send its delayed reply; no fake clock drives a child's timer",
+	},
 	"raw-timer-wait:clients/lsp/no-diagnostics-reader-parity.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -1104,7 +1109,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/cascade-retouch-push-only-5675.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the subject is whether the cascade re-sends a dependent to a push-only server whose only answer predates the edit, read off the didChange frames a spawned jdtls-shaped stdio server receives and the publications they cause; an in-process client double answers only what it was told",
+			"the subject is whether the cascade re-sends a dependent to a push-only server whose only answer predates the edit, read off the didChange frames a spawned jdtls-shaped stdio server receives and the publications they cause; an in-process client double answers only what it was told. #6709 adds one: which live server the real service names and what a silent one records",
 	},
 	"real-process-spawn:clients/config-diagnostic-codes.test.ts": {
 		detector: "real-process-spawn",
@@ -1136,6 +1141,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"a real ast-grep child applies ignore rules through its own file matcher",
+	},
+	// #5310: each row runs a real linter through its production runner; the
+	// read-only property lives in the tool's own config loader and fixer, which
+	// no doubled spawn exercises, and the skip probe asks cargo clippy --version
+	// in the test environment.
+	"real-process-spawn:clients/dispatch/runners/read-only-check-real.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"real linters prove a diagnostics pass leaves bytes untouched and still finds issues under project fix config; a fake spawn cannot exercise each tool's config loader or the cargo clippy probe",
 	},
 	// 2026-11-15 (#5621): the cells run the real ruff and eslint on given bytes
 	// and ask the real biome and oxlint CLIs whether they lint stdin at all; a
@@ -1366,6 +1380,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6094: the $/progress begin, the empty pull and the late flycheck publish arrive over a real fixture-server stdio stream in that order; a stub cannot send that sequence, and the verdict under test is decided by it.",
 	},
+	"real-process-spawn:clients/lsp/late-pull-answer-6162.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6162: the defect is a late reply to a cancelled request followed by a second request, an order only a real child over stdio produces",
+	},
 	"real-process-spawn:clients/lsp/lean-real-smoke.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1574,7 +1593,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/per-edit-project-code-admission.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the claim is that no tool starts in an untrusted project; only a real child that records its own start shows what the spawn gate let through",
+			"the claim is that no tool starts in an untrusted or refused second project; only a real child that records its own start shows what the spawn gate let through",
 	},
 	"real-process-spawn:clients/project-data-dir-slug.test.ts": {
 		detector: "real-process-spawn",
@@ -2563,6 +2582,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the sweep must outlast the 10 s heartbeat gate and the drift resync must land, neither of which a real server can be told to do on demand",
 		},
+	// 2026-12-29 (#6550): a trust read that outlives the client it was asked for.
+	"service-double:clients/lsp/adopted-root-trust-5469.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand",
+	},
 	"service-double:clients/lsp/cascade-tier-backlog.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:

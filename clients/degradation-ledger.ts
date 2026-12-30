@@ -324,7 +324,8 @@ export type DegradationKind =
 	 * exporter edit does not need a new kind to be visible. #5675: the cascade
 	 * now re-sends the document once first; the record is still written when
 	 * that re-touch left the answer pre-edit or did not conclude, and its reason
-	 * says so.
+	 * says so. #6708: also counted when the capability read that says whether a
+	 * server can be asked again fails.
 	 */
 	| "cascade-pre-edit-answer"
 	/**
@@ -1081,8 +1082,10 @@ export type DegradationKind =
 	| "kill-ownership-unverifiable"
 	/**
 	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
-	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
-	 * file per session; subject is `<serverId>:<normalized path>`.
+	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
+	 * server answered none of the requests for a late answer, so the file stays
+	 * unanswered until it changes. Once per file and server per session; subject
+	 * is `<serverId>:<normalized path>`.
 	 */
 	| "late-answer-unconfirmed"
 	/**
@@ -1816,13 +1819,6 @@ export type DegradationKind =
 	 * version is the newest the tool's declared range permits.
 	 */
 	| "managed-tool-refresh"
-	/**
-	 * `markdownlint-api-unavailable`: #5119: the markdownlint runner could not lint through markdownlint-cli2's
-	 * exported `main` (module not found beside the command, or it did not load),
-	 * so it spawned the CLI, where a project `"fix": true` can still rewrite the
-	 * file. Subject is the resolved command; once per session.
-	 */
-	| "markdownlint-api-unavailable"
 	/** `mcp-complete-result-budget-exceeded`: A complete MCP result exceeded the hard input budget (#2848). */
 	| "mcp-complete-result-budget-exceeded"
 	/**

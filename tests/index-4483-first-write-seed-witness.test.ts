@@ -279,6 +279,7 @@ import {
 	getLatencyLogPath,
 } from "../clients/latency-logger.js";
 import { CacheManager } from "../clients/cache-manager.js";
+import { withoutUnknownNotes } from "../clients/dispatch/earlier-look.js";
 import { exportWidgetState } from "../clients/widget-state.js";
 import {
 	observeRunnerLatency,
@@ -1359,6 +1360,9 @@ function slowShellcheck(): void {
 
 const cannotTell = (n: number) =>
 	`pi-lens cannot tell whether ${n} more note${n === 1 ? " is" : "s are"} new; not listed.`;
+/** #6636: with no finding listed above it, the count has no "more". */
+const cannotTellAlone = (n: number) =>
+	`pi-lens cannot tell whether ${n} note${n === 1 ? " is" : "s are"} new; not listed.`;
 
 /**
  * #6625: the rows of a run that answers at turn end obey delta. Recurrence it
@@ -1410,7 +1414,7 @@ describe("#6625 late linter rows obey delta", () => {
 		const out = await s.turnEnd();
 		expect(out).not.toContain("[SC2086]");
 		expect(out).not.toContain("[SC2016]");
-		expect(out).toContain(cannotTell(2));
+		expect(out).toContain(cannotTellAlone(2));
 		await s.end();
 	});
 
@@ -1839,7 +1843,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.edit("echo c", "echo d");
 		late(s.target);
 		const out = await s.turnEnd();
-		expect(out).toContain(cannotTell(1));
+		expect(out).toContain(cannotTellAlone(1));
 		expect(out).not.toContain("see docs");
 		await s.end();
 	});
@@ -2082,7 +2086,10 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			await s.edit("#!/bin/sh", `#!/bin/sh\necho m${n}`);
 		}
 		expect(told).toEqual(Array.from({ length: 12 }, (_, i) => i + 18));
-		expect(all).toContain(cannotTell(42));
+		// The first turn lists four rows, so its count is "more"; the last lists
+		// none, so its count has no "more" (#6636).
+		expect(all).toContain(cannotTell(38));
+		expect(all).toContain(cannotTellAlone(42));
 		await s.end();
 	});
 
@@ -2225,7 +2232,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.edit("echo a", "echo c");
 		late(s.target);
 		expect(await s.idle()).toBe("");
-		expect(await s.turnEnd()).toContain(cannotTell(1));
+		expect(await s.turnEnd()).toContain(cannotTellAlone(1));
 		await s.end();
 	});
 
@@ -2846,5 +2853,89 @@ describe("#6636 a file's old warnings are not told as new", () => {
 
 		expect((await readers(s)).told).toEqual([...SH_OLD].sort());
 		await s.end();
+	});
+});
+
+/**
+ * #6636: a write's line never says "clean" over a warning it could not call old
+ * or new. Recurrence it prevents: "✓ Shell clean" while the run held a warning
+ * back as unknown, which the late message called "cannot tell".
+ */
+describe("#6636: a held warning of unknown newness is named on the write", () => {
+	const line = "pi-lens cannot tell whether 1 more note is new; not listed.";
+	// Nothing else is listed above it, so there is no "more" to count against.
+	const lineAlone = "pi-lens cannot tell whether 1 note is new; not listed.";
+
+	async function firstWrite(name: string, before: string, after: string) {
+		boundary.lsp.enabled = true;
+		const s = await openSession(name, "scripts/" + name + ".sh", before);
+		const out = await s.write(after);
+		await s.end();
+		return out;
+	}
+
+	it("a warning nobody can place: not clean, and counted", async () => {
+		const out = await firstWrite(
+			"unknown-one",
+			"#!/bin/sh\necho a # WARN_CALL\n",
+			"#!/bin/sh\necho b # WARN_CALL\n",
+		);
+		expect(out).not.toContain("clean");
+		expect(out).toContain("Shell: no blockers");
+		expect(out).toContain(lineAlone);
+		expect(out).not.toContain("more note");
+	});
+
+	// A row the write's place calls old is dropped as old, not as unknown.
+	it("a row placed old is not among the unknown ones", () => {
+		const row = (line: number) => ({ line }) as never;
+		const marks = ["old", "unknown", undefined] as const;
+		const split = withoutUnknownNotes(
+			[row(1), row(2), row(3)],
+			() => true,
+			((result: { diagnostics: object[] }) => ({
+				...result,
+				diagnostics: result.diagnostics.map((d, i) => ({
+					...d,
+					lateDelta: marks[i],
+				})),
+			})) as never,
+			undefined,
+		);
+		expect(split).toEqual({ kept: [row(3)], unknown: [row(2)] });
+	});
+
+	it("a warning known old: still clean", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"known-old",
+			"scripts/known-old.sh",
+			"#!/bin/sh\nWARN_SH\necho a\n",
+		);
+		const out = await s.edit("echo a", "echo b");
+		await s.end();
+		expect(out).toContain("Shell clean");
+		expect(out).not.toContain("cannot tell");
+	});
+
+	it("an info row of unknown newness is not counted", async () => {
+		boundary.sh.failNext = true;
+		const out = await firstWrite(
+			"unknown-info",
+			"#!/bin/sh\nINFO_SH\n",
+			"#!/bin/sh\nINFO_SH\necho b\n",
+		);
+		expect(out).toContain("Shell clean");
+		expect(out).not.toContain("cannot tell");
+	});
+
+	it("a new warning beside an unknown one: both named", async () => {
+		const out = await firstWrite(
+			"unknown-and-new",
+			"#!/bin/sh\necho a # WARN_CALL\n",
+			"#!/bin/sh\necho a # WARN_CALL\nWARN_SH\n",
+		);
+		expect(out).toContain("1 new warning, no blockers");
+		expect(out).toContain(line);
 	});
 });
