@@ -55,10 +55,14 @@ import { setupTestEnvironment } from "./test-utils.js";
 import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+	lateFindingsMessage,
 	noteLateAnswer,
 	readTranscript,
 	toldRow,
+	type ToldRow,
 } from "../../clients/transcript-delivery.js";
+import { lateAnswerBlockers } from "../../clients/open-blockers.js";
+import { createTranscriptEntries } from "../../clients/turn-finding-entries.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -3240,5 +3244,110 @@ describe("#6644 a late primary answer obeys the same delta rule", () => {
 		);
 		const text = await collectSettledLateAnswers({ ...args, transcript });
 		expect(text).toContain("ERR-BACK-6645");
+	});
+});
+
+describe("#6722 a late primary error is told once under the commit gate", () => {
+	// RECURRENCE GUARDED: the settle drain's gate resync left the record as a
+	// waiting turn-end message, so Lean's error came in the late entry and again
+	// at the next turn end.
+	const settleLate = async (args: ReturnType<typeof fixture>) => {
+		const mark = Date.now() - 2000;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"lean",
+						{
+							diags: [
+								{
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 4 },
+									},
+									message: "Type mismatch\n  has type\n    String",
+									severity: 1,
+									source: "Lean 4",
+								},
+							],
+							publishedAt: mark + 1000,
+						},
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["lean"],
+			mark,
+			undefined,
+			args.sessionId,
+		);
+		const session = SessionManager.inMemory(args.cwd);
+		const reader = () => ({
+			cwd: args.cwd,
+			sessionId: args.sessionId,
+			scope: args.runtime.sessionScope,
+			transcript: readTranscript(session),
+		});
+		const toldBy = lateAnswerBlockers(args.runtime, reader());
+		const rows: ToldRow[] = [];
+		const content = await collectSettledLateAnswers({
+			...args,
+			lensGuardEnabled: true,
+			transcript: reader().transcript,
+			rows,
+		});
+		const message = lateFindingsMessage(
+			content ?? "",
+			toldBy(content ?? ""),
+			rows,
+		);
+		session.appendCustomMessageEntry(
+			message.customType,
+			message.content,
+			message.display,
+			message.details,
+		);
+		const next = createTranscriptEntries({
+			runtime: args.runtime,
+			cacheManager: args.cacheManager,
+			testRunnerOwnerId: "none",
+			isShown: () => false,
+		}).draft(reader());
+		return { content, next };
+	};
+	const gate = (args: ReturnType<typeof fixture>) =>
+		evaluateGitGuard(
+			args.runtime,
+			args.cacheManager,
+			args.cwd,
+			"pi",
+			args.sessionId,
+		).block;
+
+	it("drafts no second message, and the gate holds", async () => {
+		const args = fixture();
+		const { content, next } = await settleLate(args);
+		expect(content).toContain("Type mismatch");
+		expect(next).toBeUndefined();
+		expect(gate(args)).toBe(true);
+	});
+
+	it("keeps a turn-end message that was already waiting", async () => {
+		const args = fixture();
+		const other = path.join(args.cwd, "other.py");
+		fs.writeFileSync(other, "x = 1\n");
+		args.runtime.setTelemetryIdentity({ sessionId: args.sessionId });
+		args.runtime.blockers.recordInlineBlockers(
+			other,
+			"earlier error",
+			args.runtime.nextWriteIndex(),
+			["eslint"],
+			[1],
+		);
+		syncGitGuardRecord(args.runtime, args.cacheManager, args.cwd, other);
+		const { next } = await settleLate(args);
+		expect(next?.content).toContain("earlier error");
+		expect(gate(args)).toBe(true);
 	});
 });

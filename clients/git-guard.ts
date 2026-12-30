@@ -2756,6 +2756,8 @@ export function resyncGitGuardAfterRetire(args: {
 	analysisRootMode?: AnalysisRootMode;
 	/** #5052 r2: the commit gate's checkout scope (see `syncGitGuardRecord`). */
 	inCheckout?: ((filePath: string) => boolean) | undefined;
+	/** See `syncGitGuardRecord`. */
+	stagesNoMessage?: boolean;
 }): void {
 	if (args.lensGuardEnabled) {
 		syncGitGuardRecord(
@@ -2767,6 +2769,7 @@ export function resyncGitGuardAfterRetire(args: {
 			undefined,
 			args.owner,
 			args.inCheckout,
+			args.stagesNoMessage,
 		);
 	}
 }
@@ -2800,6 +2803,13 @@ export function syncGitGuardRecord(
 	 * commit. Omitted, every blocker of the session counts.
 	 */
 	inCheckout?: (filePath: string) => boolean,
+	/**
+	 * #6722: the caller tells these blockers itself, so this write updates the
+	 * gate's state and queues no turn-end message. A message already waiting
+	 * stays waiting; a blocker the caller left out is still owed by the
+	 * open-blockers reminder.
+	 */
+	stagesNoMessage = false,
 ): void {
 	if (!canWriteAnalysisRoot(analysisRootMode)) return;
 	// #3248: a record the turn-end policy fully suppressed is not a blocker the
@@ -3007,7 +3017,9 @@ export function syncGitGuardRecord(
 		projectSeqEnd: runtime.projectSeq,
 		fileSeqByPath,
 		fileContentHashes: {},
-		consumed: owner !== me && existing?.consumed === true,
+		consumed: stagesNoMessage
+			? !existing || existing.consumed === true
+			: owner !== me && existing?.consumed === true,
 		testFailures: existing?.testFailures,
 		testFailureContent: existing?.testFailureContent,
 		testFailureFiles: existing?.testFailureFiles,

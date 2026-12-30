@@ -1275,6 +1275,8 @@ export async function collectSettledLateAnswers(args: {
 							analysisRootMode: classifyAnalysisRoot(pair.filePath, args.cwd)
 								.mode,
 							inCheckout,
+							// #6722: this drain's own message tells them.
+							stagesNoMessage: true,
 						});
 					}
 				}
