@@ -1808,6 +1808,9 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		const run = resumed();
 		expect(await answersOf(run, 1)).toEqual([undefined]);
 		write("src/bad.ts", "bad();\n");
+		// Later than the record, so its bytes are compared.
+		const later = Date.now() / 1000 + 60;
+		fs.utimesSync(at("src/bad.ts"), later, later);
 		expect((await answersOf(run, 1))[0]).toContain("held a blocker");
 	});
 
