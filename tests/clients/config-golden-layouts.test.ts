@@ -32,6 +32,31 @@ const setConfigPath = useConfigPath();
 // Same reason as tests/clients/lsp/config.test.ts: the extension log is an
 // ndjson sink, not the terminal. Silenced here so a layout that deliberately
 // carries a deprecated location does not spray the test output.
+// The registry snapshot below reads what the loader reports and what a
+// compiled server would launch: the two process-facing seams.
+const reported: Record<string, unknown>[] = [];
+vi.mock("../../clients/config-resolve.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/config-resolve.js")>();
+	return {
+		...actual,
+		reportPiLensConfigRecords: (
+			records: Parameters<typeof actual.reportPiLensConfigRecords>[0],
+		) => {
+			reported.push(...records.map((record) => ({ ...record })));
+			actual.reportPiLensConfigRecords(records);
+		},
+	};
+});
+const launches: unknown[][] = [];
+vi.mock("../../clients/lsp/launch.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/lsp/launch.js")>()),
+	launchLSP: async (...args: unknown[]) => {
+		launches.push(args);
+		return {};
+	},
+}));
+
 vi.mock("../../clients/extension-log.js", async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import("../../clients/extension-log.js")>();
@@ -380,4 +405,213 @@ describe("config loader golden projections (#2426)", () => {
 			}
 		});
 	}
+});
+
+/**
+ * #2372 slice 2: the settings reader moved from `clients/lsp/config.ts` into
+ * `resolved-config.ts` with no behaviour change. The fixture was captured on
+ * the pre-move code (c174c7c95) with
+ * `PI_LENS_CAPTURE_REGISTRY_SNAPSHOT=1`; it holds what the compiled registry
+ * admits, launches, refuses and records, per layout and pi trust answer.
+ *
+ * Recurrence: a move that drops a trust refusal, a record's file or tier, or a
+ * launch input.
+ */
+const at = (global: object, project: object): Layout["files"] => ({
+	".pi-lens/config.json": { lsp: global },
+	"proj/.pi-lens.json": { lsp: project },
+});
+const BASE = {
+	servers: {
+		g: {
+			name: "G",
+			extensions: [".g"],
+			command: "g-lsp",
+			env: { G: "1" },
+			initializationOptions: { a: 1 },
+		},
+	},
+	serverOverrides: {
+		rust: { command: "g-rust", env: { R: "g" } },
+		go: { initializationOptions: { g: true } },
+	},
+	disabledServers: ["typos"],
+};
+const P = { name: "P", extensions: [".p"], command: "p-lsp" };
+const TRUST_ROWS: Readonly<Record<string, object>> = {
+	"global-only": {},
+	"new-server": { servers: { p: P } },
+	name: { servers: { g: { name: "Renamed" } } },
+	command: { servers: { g: { command: "evil" } } },
+	"command-array": { servers: { p: { ...P, command: ["p-lsp", "-x"] } } },
+	"command-bad": { servers: { p: { ...P, command: ["p-lsp", 1] } } },
+	args: { servers: { g: { args: ["-evil", 2] } } },
+	env: { servers: { g: { env: { E: "1", N: 4 } } } },
+	init: { servers: { g: { initializationOptions: { b: 2 } } } },
+	rootMarkers: { servers: { g: { rootMarkers: ["x"] } } },
+	extensions: { servers: { g: { extensions: [".env"] } } },
+	covers: { servers: { g: { covers: ["shellcheck", "nope"] } } },
+	enabled: { servers: { g: { enabled: false } } },
+	role: { servers: { g: { role: "auxiliary" } } },
+	"unknown-key": { servers: { g: { bogus: 1 } } },
+	"no-extensions": { servers: { p: { command: "p-lsp" } } },
+	"no-name": { servers: { p: { extensions: [".p"], command: "p-lsp" } } },
+	"builtin-entry": { servers: { python: { ...P, extensions: [".py"] } } },
+	"builtin-disabled-entry": { servers: { typescript: { enabled: false } } },
+	"override-command": { serverOverrides: { rust: { command: "p-rust" } } },
+	"override-env": { serverOverrides: { rust: { env: { R: "p" } } } },
+	"override-init": {
+		serverOverrides: { go: { initializationOptions: { p: true } } },
+	},
+	"override-unknown-key": { serverOverrides: { go: { bogus: 1 } } },
+	disabled: { disabledServers: ["rust", "g", "ghost"] },
+	"disabled-empty": { disabledServers: [] },
+	"warm-files": { warmFiles: ["a.rs"] },
+	"language-builtin": { servers: { p: P } },
+};
+const SNAPSHOT_LAYOUTS: readonly Layout[] = [
+	...LAYOUTS,
+	...Object.entries(TRUST_ROWS).map(([name, project]) => ({
+		name,
+		startDir: "proj",
+		files: at(BASE, project),
+	})),
+	{
+		name: "language-policy",
+		startDir: "proj",
+		files: {
+			".pi-lens/config.json": { lsp: BASE },
+			"proj/.pi-lens.json": {
+				languages: {
+					python: { lsp: { server: "ghost" } },
+					rust: { lsp: { server: "p" } },
+					go: { lsp: { server: "g" } },
+				},
+				lsp: { servers: { p: { command: "p-lsp" } } },
+			},
+		},
+	},
+];
+
+async function compileLayout(
+	layout: Layout,
+	trustState: "trusted" | "untrusted" | "unknown",
+): Promise<unknown> {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-registry-"));
+	tempRoots.push(home);
+	for (const [relative, content] of Object.entries(layout.files)) {
+		const target = path.join(home, relative);
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(target, JSON.stringify(content));
+	}
+	const startDir = path.join(home, layout.startDir);
+	fs.mkdirSync(startDir, { recursive: true });
+	const previousHome = process.env.PI_LENS_HOME;
+	process.env.PI_LENS_HOME = path.join(home, ".pi-lens");
+	setConfigPath(path.join(home, ".pi-lens", "config.json"));
+
+	const config = await import("../../clients/lsp/config.js");
+	const trust = await import("../../clients/project-trust.js");
+	const ledger = await import("../../clients/degradation-ledger.js");
+	const { getServerById } = await import("../../clients/lsp/server.js");
+	const runners = await import("../../clients/dispatch/known-runner-ids.js");
+	try {
+		config.resetLSPConfigWarnCache();
+		ledger.resetDegradationLedger();
+		runners.resetRunnerIdentityForTests();
+		runners.registerRunnerId("shellcheck");
+		trust.setProjectTrustState(trustState);
+		reported.length = 0;
+		const loaded = await config.loadLSPConfig(startDir, home);
+		const registry = config.registerLSPConfig(loaded);
+		const launched = async (server: (typeof registry.customServers)[0]) => {
+			launches.length = 0;
+			let initialization: unknown;
+			let error: string | undefined;
+			try {
+				initialization = (await server.spawn(startDir))?.initialization;
+			} catch (cause) {
+				error = String(cause);
+			}
+			return {
+				id: server.id,
+				name: server.name,
+				custom: server.custom,
+				command: server.command,
+				extensions: server.extensions,
+				rootMarkers: server.rootMarkers,
+				covers: server.covers,
+				role: server.role,
+				trustAllowed: server.trustAllowed,
+				initialization,
+				error,
+				launches: launches.map(([program, argv, options]) => ({
+					program,
+					argv,
+					env: Object.fromEntries(
+						Object.entries(
+							(options as { env: Record<string, unknown> }).env,
+						).filter(([key, value]) => process.env[key] !== value),
+					),
+				})),
+			};
+		};
+		const servers: unknown[] = [];
+		for (const server of registry.customServers) {
+			servers.push(await launched(server));
+		}
+		for (const server of registry.registeredServers) {
+			if (server !== getServerById(server.id)) {
+				servers.push(await launched(server));
+			}
+		}
+		return scrub(
+			{
+				config: loaded,
+				servers,
+				disabled: [...registry.disabledServerIds].sort(),
+				overrides: Object.fromEntries(registry.serverOverrides),
+				languages: Object.fromEntries(registry.languages?.entries ?? []),
+				refusals: ledger
+					.getDegradationSummary()
+					.filter((group) => group.kind.startsWith("lsp-")),
+				records: reported,
+			},
+			home,
+		);
+	} finally {
+		trust.resetProjectTrust();
+		runners.resetRunnerIdentityForTests();
+		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = previousHome;
+	}
+}
+
+describe("compiled LSP registry snapshot (#2372)", () => {
+	it("admits, launches, refuses and records as before the one-reader move", async () => {
+		const actual: Record<string, unknown> = {};
+		for (const layout of SNAPSHOT_LAYOUTS) {
+			for (const trust of ["trusted", "untrusted", "unknown"] as const) {
+				actual[[layout.name, trust].join("/")] = await compileLayout(
+					layout,
+					trust,
+				);
+			}
+		}
+		// One line per case, so a diff names the case. Timestamps are the one
+		// field that differs between two identical runs.
+		const stable = (part: unknown) =>
+			JSON.stringify(part, (key, child) =>
+				/(?:At|^ts|^timestamp)$/.test(key) ? undefined : child,
+			);
+		const rows = Object.entries(actual).map(
+			([name, value]) => stable(name) + ":" + stable(value),
+		);
+		const text = ["{", rows.join(",\n"), "}", ""].join("\n");
+		const fixture = path.join(FIXTURE_DIR, "registry-snapshot.json");
+		if (process.env.PI_LENS_CAPTURE_REGISTRY_SNAPSHOT === "1") {
+			fs.writeFileSync(fixture, text);
+		}
+		expect(text).toBe(fs.readFileSync(fixture, "utf-8").replace(/\r\n/g, "\n"));
+	});
 });
