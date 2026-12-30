@@ -92,7 +92,7 @@ function madgeRunFailed(result: SpawnResult): boolean {
 	return (
 		skipUnlessToolRan("madge", {
 			result,
-			exitCodes: { ran: result.stdout?.trim() ? [1] : [] },
+			exitCodes: { ran: [1] },
 		}) !== null
 	);
 }
