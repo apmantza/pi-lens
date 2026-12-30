@@ -452,10 +452,6 @@ export const DECLARED_SKIPS = {
  * `<linter>/planted:<row>`. A listed event that passes reds as stale.
  */
 export const KNOWN_DEFECTS = {
-	"yamllint/ignored": 6733,
-	"sqlfluff/ignored": 6733,
-	"rust-clippy/planted:test-target": 6733,
-	"rust-clippy/broken": 6735,
 	"cue-vet/broken": 6735,
 	"htmlhint/broken": 6735,
 	"dart-analyze/broken": 6735,
@@ -463,6 +459,7 @@ export const KNOWN_DEFECTS = {
 	"hadolint/broken": 6735,
 	"taplo/broken": 6735,
 	"ktlint/ignored": 6735,
+	"psscriptanalyzer/broken": 6735,
 };
 
 /** The linter names `--linters=` takes. */
