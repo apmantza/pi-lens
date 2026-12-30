@@ -182,6 +182,7 @@ import {
 	unsentClearVerdict,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
+	movedSinceSerial,
 	openPullToJoin,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
@@ -220,6 +221,7 @@ import {
 	stampPullAnswer,
 	storePullSourceDiagnostics,
 	storePushAnswer,
+	takeAnswerSerial,
 	storeRelatedPullAnswer,
 	takePendingReceipt,
 	noteServerTold,
@@ -4899,6 +4901,7 @@ async function pullDiagnosticSource(
 	// while the request is in flight bumps it, and every write below is dropped
 	// rather than resurrecting state the resync cleared.
 	const generation = pullGenerationFor(state, normalizedPath);
+	const sentSerial = takeAnswerSerial();
 	// #1667: claim the newest-request slot for THIS source. Two fan-outs can
 	// overlap for the same file with no resync between them (`ensureWarmForSweep`
 	// touches, then the real touch follows ~60ms later), so the generation check
@@ -4932,6 +4935,7 @@ async function pullDiagnosticSource(
 		identifier,
 		sourceKey,
 		generation,
+		sentSerial,
 		requestSequence,
 		round,
 	};
@@ -4973,13 +4977,19 @@ async function pullDiagnosticSource(
 	if (pullOutcome.status === "failed") {
 		const { attempt, error } = pullOutcome;
 		if (isPullTimeoutError(error, attempt.effectiveTimeoutMs)) {
+			// #6162: its document moved while it was on the wire, before there was
+			// an open pull to cancel; its reply could not be stored.
+			const keep =
+				keepOpenOnTimeout &&
+				pullGenerationFor(state, normalizedPath) === generation;
+			if (keepOpenOnTimeout && !keep) attempt.settlement.cancelWire?.();
 			trackAbandonedPullRequest(
 				state,
 				sourceKey,
-				storeLatePullReply(state, asked, attempt, keepOpenOnTimeout),
+				storeLatePullReply(state, asked, attempt, keep),
 				told,
 				// A cancelled pull is nothing to wait on, only a backlog to count.
-				keepOpenOnTimeout
+				keep
 					? {
 							generation,
 							cancel: () => attempt.settlement.cancelWire?.(),
@@ -5028,6 +5038,7 @@ type PullAsked = {
 	identifier: string | undefined;
 	sourceKey: string;
 	generation: number;
+	sentSerial: number;
 	requestSequence: number;
 	round: PullRound | undefined;
 };
@@ -5107,6 +5118,10 @@ function storePullReport(
 			)) {
 				const relatedPath = uriToPath(relatedUri);
 				const relatedNormalized = normalizeMapKey(relatedPath);
+				// #6162: a report about another document than the asked one never
+				// overwrites what that document got since the request was sent.
+				if (movedSinceSerial(state, relatedNormalized, asked.sentSerial))
+					continue;
 				// #6104: the primary report's own rule. An empty report whose request
 				// did not stay settled is no answer, so it replaces nothing: neither a
 				// finding nor an answer given since (#6073).
@@ -5203,6 +5218,7 @@ function storeLatePullReply(
 				: undefined;
 			recordLatePullAnswer({
 				stored: outcome !== undefined,
+				server: state.serverId,
 				scope: asked.normalizedPath,
 				identifier: asked.identifier,
 				subject: asked.sourceKey,
@@ -5226,6 +5242,7 @@ function storeLatePullReply(
 /** #1713/#6162: every late reply leaves one record, counted per source. */
 function recordLatePullAnswer(args: {
 	stored: boolean;
+	server: string;
 	scope: string;
 	identifier: string | undefined;
 	subject: string;
@@ -5235,8 +5252,9 @@ function recordLatePullAnswer(args: {
 		type: "phase" as const,
 		filePath: args.scope,
 		durationMs: args.elapsedMs,
-		metadata: { identifier: args.identifier ?? "bare" },
+		metadata: { server: args.server, identifier: args.identifier ?? "bare" },
 	};
+	const subject = `${args.server}::${args.subject}`;
 	const ledger = (ledgerKind: DegradationKind, what: string) => ({
 		ledgerKind,
 		reason: `late pull answer ${what} after ${args.elapsedMs}ms`,
@@ -5244,14 +5262,14 @@ function recordLatePullAnswer(args: {
 	if (args.stored)
 		emitBounded(
 			"lsp_pull_late_answer_stored",
-			args.subject,
+			subject,
 			entry,
 			ledger("lsp-pull-late-answer-stored", "stored"),
 		);
 	else
 		emitBounded(
 			"lsp_pull_late_answer_discarded",
-			args.subject,
+			subject,
 			entry,
 			ledger("lsp-pull-late-answer", "discarded"),
 		);
@@ -5353,6 +5371,7 @@ function armLateAnswerTelemetry(args: {
 			try {
 				recordLatePullAnswer({
 					stored: false,
+					server: args.server,
 					scope: args.scope,
 					identifier: args.identifier,
 					subject: args.subject,

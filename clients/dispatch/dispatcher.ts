@@ -3062,7 +3062,9 @@ async function dispatchHeld(
 		...(coverageNotice
 			? [{ ...coverageNotice, coverageNotice: true as const }]
 			: []),
-		...(withheldNotice ? [withheldNotice] : []),
+		...(withheldNotice
+			? [{ ...withheldNotice, coverageNotice: true as const }]
+			: []),
 	];
 	if (inlineNotices.length > 0) {
 		output += formatDiagnostics(inlineNotices, "warning", inlineNotices.length);

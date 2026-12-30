@@ -492,16 +492,32 @@ export function pullGenerationFor(
 	return dataOf(state).pullGenerations?.get(normalizedPath) ?? 0;
 }
 
+/** #6162: a place in the one order of sends, answers and resyncs. */
+export function takeAnswerSerial(): number {
+	return ++answerSerials.last;
+}
+
+/** #6162: whether a report sent at `sentSerial` is too old for a path it did
+ *  not ask about: the path was resynced or closed since, or has a newer answer. */
+export function movedSinceSerial(
+	state: LSPClientState,
+	normalizedPath: string,
+	sentSerial: number,
+): boolean {
+	const answered = dataOf(state).sendLedgers?.get(normalizedPath)?.answerSerial;
+	return (
+		pullGenerationFor(state, normalizedPath) > sentSerial ||
+		(answered ?? 0) > sentSerial
+	);
+}
+
 function bumpPullGeneration(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
 	const evidence = dataOf(state);
 	if (!evidence.pullGenerations) evidence.pullGenerations = new Map();
-	evidence.pullGenerations.set(
-		normalizedPath,
-		(evidence.pullGenerations.get(normalizedPath) ?? 0) + 1,
-	);
+	evidence.pullGenerations.set(normalizedPath, takeAnswerSerial());
 }
 
 /** #1667: claim the newest-request slot for a source and return the claim.
@@ -1420,18 +1436,24 @@ export function trackAbandonedPullRequest(
 	const evidence = dataOf(state);
 	evidence.abandonedPullRequests ??= new Map();
 	const open = evidence.abandonedPullRequests;
-	const pull: AbandonedPull = { told, request, ...(kept && { open: kept }) };
+	const pull: { -readonly [K in keyof AbandonedPull]: AbandonedPull[K] } = {
+		told,
+		request,
+		...(kept && { open: kept }),
+	};
 	open.set(sourceKey, [...(open.get(sourceKey) ?? []), pull]);
 	const release = () => {
 		const left = (open.get(sourceKey) ?? []).filter((one) => one !== pull);
 		if (left.length > 0) open.set(sourceKey, left);
 		else open.delete(sourceKey);
 	};
+	// The ceiling only asks. A server that ends the request frees the slot; one
+	// that never does stays counted, and nothing waits on it any more.
 	const ceiling =
 		kept &&
 		setTimeout(() => {
 			kept.cancel();
-			release();
+			delete pull.open;
 		}, kept.ceilingMs);
 	ceiling?.unref?.();
 	const settled = () => {

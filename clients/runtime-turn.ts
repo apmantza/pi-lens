@@ -1997,20 +1997,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6560: a blocker of an unchanged file whose import changed is checked
 	// again first, so the drain below settles the answer in this turn.
 	const recheckSignal = deps.signal;
-	await bounded(
-		recheckBlockersOfChangedImports(runtime, cwd, {
-			pi: { getFlag },
-			sessionId,
-			deliverySessionId,
-			sessionGeneration: holdScope,
-		}),
-		{
-			ms: IMPORT_RECHECK_WAIT_MS,
-			signal: recheckSignal,
-			hook: "turn_end",
-			label: "recheckBlockersOfChangedImports",
-		},
-	);
+	// #6162: a stored-only turn starts no tool and sends no server request.
+	if (!storedLateOnly)
+		await bounded(
+			recheckBlockersOfChangedImports(runtime, cwd, {
+				pi: { getFlag },
+				sessionId,
+				deliverySessionId,
+				sessionGeneration: holdScope,
+			}),
+			{
+				ms: IMPORT_RECHECK_WAIT_MS,
+				signal: recheckSignal,
+				hook: "turn_end",
+				label: "recheckBlockersOfChangedImports",
+			},
+		);
 	// Turn-end delivery is deliberately non-blocking. Collect already-settled
 	// results and requeue the rest; the edit path already paid the deferral
 	// decision, so another 2s wait would charge every turn while a runner is
@@ -4162,7 +4164,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			durationMs: Date.now() - startedAt,
 			metadata,
 		});
-	if (runtime.isStartupScanInFlight("knip")) {
+	if (storedLateOnly) {
+		dbg("turn_end: skipping knip (stored late answers only)");
+	} else if (runtime.isStartupScanInFlight("knip")) {
 		dbg("turn_end: skipping knip (startup scan still in flight)");
 		logKnipRow(cwd, Date.now(), { skipped: true });
 	} else {
@@ -4454,7 +4458,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		try {
 			// #4168 F1: the entry scope, never one read after the knip await.
 			const lateScans = lateDeadCodeScansOf(turnScope);
-			for (const client of deadCodeClients) {
+			for (const client of storedLateOnly ? [] : deadCodeClients) {
 				if (!client.detect(cwd)) {
 					reasons.push(`${client.id}:not_detected`);
 					continue;
@@ -4973,6 +4977,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `lens_diagnostics` extractor. Enabled with `--lens-turn-end-madge` /
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
+		!storedLateOnly &&
 		getFlag("lens-turn-end-madge") &&
 		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
@@ -6262,7 +6267,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	}
 	let reverify: PersistentReverifyResult | undefined;
-	if (getFlag("lens-actionable-warnings")) {
+	if (!storedLateOnly && getFlag("lens-actionable-warnings")) {
 		// #3170: re-verify carried deferred findings before the advisory
 		// assembles — a finding whose file is unchanged re-serves from the
 		// persisted report without ever being re-observed; root-cause-fixed-
@@ -6903,6 +6908,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						const recoveryContent = readLateAuxContent();
 						const recoveryReadStamp = lateAuxContentReadStamp;
 						if (
+							!storedLateOnly &&
 							recoveryContent !== undefined &&
 							recoveryReadStamp !== undefined
 						) {
@@ -6949,7 +6955,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// empty probe: the scanner is demonstrably alive, just slow.
 						const settled = settleLateAux(pair);
 						countLateAuxSettlement(settled);
-						if (isPrimaryPair && (settled === "rearmed" || settled === "kept"))
+						if (
+							!storedLateOnly &&
+							isPrimaryPair &&
+							(settled === "rearmed" || settled === "kept")
+						)
 							void service.reconcilePendingPrimaryOpen(
 								lateAuxPath,
 								pair.serverId,

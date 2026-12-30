@@ -5,10 +5,12 @@
  */
 import { EventEmitter } from "node:events";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createMessageConnection,
+	ResponseError,
 	StreamMessageReader,
 	StreamMessageWriter,
 } from "vscode-jsonrpc/node";
@@ -39,8 +41,20 @@ afterEach(async () => {
 	cleanup = undefined;
 });
 
-/** One open document whose first pull has passed its limit and is unanswered. */
-async function openedPull(timedOutPull?: "cancel") {
+type Opening = {
+	/** The server answers a cancel by ending the request, as the spec asks. */
+	honoursCancel?: boolean;
+	/** Runs while the first pull is on the wire, before its limit. */
+	beforeLimit?: (
+		client: Awaited<ReturnType<typeof createLSPClient>>,
+		file: string,
+		answer: (items: unknown[], related?: unknown[]) => Promise<void>,
+	) => Promise<unknown>;
+};
+
+/** One open document whose first pull has passed its limit and is unanswered.
+ *  A second document, `other.ts`, is answered at once with its own finding. */
+async function openedPull(timedOutPull?: "cancel", opening: Opening = {}) {
 	const env = setupTestEnvironment("pi-lens-6162-open-");
 	const toServer = new PassThrough();
 	const toClient = new PassThrough();
@@ -59,12 +73,25 @@ async function openedPull(timedOutPull?: "cancel") {
 			},
 		},
 	}));
-	peer.onRequest("textDocument/diagnostic", (_params, token) => {
+	peer.onRequest("textDocument/diagnostic", (params, token) => {
+		if (
+			(params as { textDocument: { uri: string } }).textDocument.uri.endsWith(
+				"other.ts",
+			)
+		)
+			return {
+				kind: "full",
+				resultId: "other-own",
+				items: [{ ...FINDING, message: "own answer" }],
+			};
 		seen.pulls += 1;
+		const cancelled = gatedPromise<unknown>();
 		token.onCancellationRequested(() => {
 			seen.cancels += 1;
+			if (opening.honoursCancel)
+				cancelled.resolve(new ResponseError(-32800, "cancelled"));
 		});
-		return reply.promise;
+		return Promise.race([reply.promise, cancelled.promise]);
 	});
 	peer.onRequest("shutdown", () => null);
 	const child = Object.assign(new EventEmitter(), {
@@ -91,6 +118,8 @@ async function openedPull(timedOutPull?: "cancel") {
 	});
 	const file = path.join(env.tmpDir, "main.ts");
 	await client.notify.open(file, "v1\n", "typescript");
+	const other = path.join(env.tmpDir, "other.ts");
+	await client.notify.open(other, "w1\n", "typescript");
 	client.notify.flushWatched?.();
 	// The waits run on a fake clock, the wire on the real loop between its
 	// steps, so no wait here depends on the machine's load.
@@ -114,16 +143,43 @@ async function openedPull(timedOutPull?: "cancel") {
 		while (!done) await drain();
 		return running;
 	};
-	await run(client.requestDocumentPull?.(file, 100));
-	await drain();
-	expect(seen).toEqual({ pulls: 1, cancels: timedOutPull ? 1 : 0 });
-	const answer = async (items: unknown[]) => {
-		reply.resolve({ kind: "full", items });
+	const answer = async (items: unknown[], related?: unknown[]) => {
+		reply.resolve({
+			kind: "full",
+			items,
+			...(related && {
+				relatedDocuments: {
+					[pathToFileURL(other).href]: {
+						kind: "full",
+						resultId: "from-main",
+						items: related,
+					},
+				},
+			}),
+		});
 		await drain();
 	};
+	const related = () =>
+		client.getAllDiagnostics().get(normalizeMapKey(other))?.diags;
+	const first = client.requestDocumentPull?.(file, 100);
+	await drain();
+	await run(opening.beforeLimit?.(client, file, answer));
+	await run(first);
+	await drain();
 	const stored = () =>
 		client.getAllDiagnostics().get(normalizeMapKey(file))?.diags;
-	return { client, peer, file, seen, answer, drain, run, stored };
+	return {
+		client,
+		peer,
+		file,
+		other,
+		seen,
+		answer,
+		drain,
+		run,
+		stored,
+		related,
+	};
 }
 
 describe("a pull left open past its limit (#6162)", () => {
@@ -204,11 +260,82 @@ describe("a pull left open past its limit (#6162)", () => {
 	});
 
 	it("is cancelled at the ceiling, and a new ask goes out", async () => {
-		const pull = await openedPull();
+		const pull = await openedPull(undefined, { honoursCancel: true });
 		await vi.advanceTimersByTimeAsync(CEILING_MS + 200);
 		await pull.drain();
 		expect(pull.seen.cancels).toBe(1);
 		await pull.run(pull.client.requestDocumentPull?.(pull.file, 100));
 		expect(pull.seen.pulls).toBe(2);
 	}, 30_000);
+
+	// The ceiling only asks: a server that never ends the request still holds
+	// one of the source's two slots, or every ceiling would add another.
+	it("stays counted after the ceiling when the server ignores the cancel", async () => {
+		const pull = await openedPull();
+		await pull.run(pull.client.notify.change(pull.file, "v2\n"));
+		await pull.run(pull.client.requestDocumentPull?.(pull.file, 100));
+		await vi.advanceTimersByTimeAsync(CEILING_MS + 200);
+		await pull.drain();
+		await pull.run(pull.client.notify.change(pull.file, "v3\n"));
+		await pull.run(pull.client.requestDocumentPull?.(pull.file, 100));
+		expect(pull.seen.pulls).toBe(2);
+	}, 30_000);
+
+	// Its text moved before the limit, when no open pull existed to cancel.
+	it("is cancelled at our limit when the text moved while it was on the wire", async () => {
+		const pull = await openedPull(undefined, {
+			beforeLimit: (client, file) => client.notify.change(file, "v2\n"),
+		});
+		expect(pull.seen.cancels).toBe(1);
+		await pull.answer([FINDING]);
+		expect(pull.stored() ?? []).toEqual([]);
+	});
+
+	const OLD = { ...FINDING, message: "old related finding" };
+	const messages = (diags: { message: string }[] | undefined) =>
+		(diags ?? []).map((d) => d.message);
+
+	it("stores a related report about a document that did not move", async () => {
+		const pull = await openedPull();
+		await pull.answer([FINDING], [OLD]);
+		expect(messages(pull.related())).toEqual(["old related finding"]);
+	});
+
+	it.each([
+		[
+			"changed",
+			(p: Awaited<ReturnType<typeof openedPull>>) =>
+				p.client.notify.change(p.other, "w2\n"),
+		],
+		[
+			"closed",
+			(p: Awaited<ReturnType<typeof openedPull>>) =>
+				p.client.closeDocument(p.other),
+		],
+		[
+			"answered by its own newer request",
+			(p: Awaited<ReturnType<typeof openedPull>>) =>
+				p.client.requestDocumentPull!(p.other, 100),
+		],
+	])("leaves a related document that was %s alone", async (name, move) => {
+		const pull = await openedPull();
+		await pull.run(move(pull) as Promise<unknown>);
+		await pull.answer([FINDING], [OLD]);
+		expect(messages(pull.related())).toEqual(
+			name.startsWith("answered") ? ["own answer"] : [],
+		);
+		expect(pull.stored()).toHaveLength(1);
+	});
+
+	it("applies the same rule to a related report that arrives in time", async () => {
+		const pull = await openedPull(undefined, {
+			beforeLimit: async (client, file, answer) => {
+				const other = path.join(path.dirname(file), "other.ts");
+				await client.notify.change(other, "w2\n");
+				await answer([FINDING], [OLD]);
+			},
+		});
+		expect(pull.stored()).toHaveLength(1);
+		expect(pull.related() ?? []).toEqual([]);
+	});
 });

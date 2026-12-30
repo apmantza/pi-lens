@@ -2964,6 +2964,16 @@ function handle(raw) {
 			setTimeout(sendPullResponse, firstPullDelayMs).unref?.();
 			return;
 		}
+		// #6162: one pull is held until the test creates the file.
+		if (pullCount === Number(process.env.FAKE_LSP_HOLD_PULL_NUMBER ?? 0)) {
+			const held = setInterval(() => {
+				if (!fs.existsSync(process.env.FAKE_LSP_HOLD_PULL_UNTIL_FILE)) return;
+				clearInterval(held);
+				sendPullResponse();
+			}, 20);
+			held.unref?.();
+			return;
+		}
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {
 			setTimeout(sendPullResponse, DELAY_AFTER_FIRST_PULL_MS).unref?.();
 			return;

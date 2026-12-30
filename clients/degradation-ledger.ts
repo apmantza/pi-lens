@@ -1566,7 +1566,8 @@ export type DegradationKind =
 	| "lsp-pull-late-answer"
 	/**
 	 * `lsp-pull-late-answer-stored`: a `textDocument/diagnostic` reply passed its
-	 * time limit and was stored (#6162); subject is the pull source key.
+	 * time limit and was stored (#6162); subject is the server id and pull source
+	 * key.
 	 */
 	| "lsp-pull-late-answer-stored"
 	/**

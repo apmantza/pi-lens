@@ -29,6 +29,8 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
+	drainPendingAuxiliaryCoverage,
+	keepCutPair,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	peekPendingLatePrimaryCoverage,
@@ -144,7 +146,10 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	const rows = () => runtime.blockers.getInlineBlockerDiagnostics(file) ?? [];
 
-	async function turnEnd(edits = true) {
+	async function turnEnd(
+		edits = true,
+		started?: { knip: () => unknown; madge: () => unknown },
+	) {
 		// An edit of its own, so this turn end does not depend on the quiet one.
 		if (edits)
 			cacheManager.addModifiedRange(
@@ -156,23 +161,30 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 			);
 		await handleTurnEnd({
 			ctxCwd: tmp,
-			getFlag: () => false,
+			getFlag: (name: string) =>
+				started !== undefined &&
+				(name === "lens-turn-end-madge" || name === "lens-actionable-warnings"),
 			dbg: () => {},
 			runtime,
 			cacheManager,
 			knipClient: {
 				ensureAvailable: async () => false,
-				analyze: async () => ({
-					success: true,
-					issues: [],
-					unusedExports: [],
-					unusedFiles: [],
-					unusedDeps: [],
-					summary: "skipped",
-				}),
+				analyze: async () => {
+					await started?.knip();
+					return {
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						summary: "skipped",
+					};
+				},
 			},
 			deadCodeClients: [],
-			depChecker: { ensureAvailable: async () => false },
+			depChecker: {
+				ensureAvailable: async () => (await started?.madge()) === true,
+			},
 			testRunnerClient: { getTestRunTarget: () => null },
 			resetLSPService: () => {},
 			resetFormatService: () => {},
@@ -216,11 +228,46 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await sleep(1200);
 		runtime.beginTurn();
 		const before = requests();
-		const content = await turnEnd(false);
+		const started = {
+			knip: vi.fn(async () => false),
+			madge: vi.fn(async () => false),
+			reopen: vi.spyOn(service, "reconcilePendingPrimaryOpen"),
+			touch: vi.spyOn(service, "touchFile"),
+		};
+		cacheManager.writeCache(
+			"actionable-warnings",
+			{ files: [{ filePath: main, origin: "deferred", warnings: [] }] },
+			tmp,
+		);
+		const content = await turnEnd(false, started);
 		expect(content.split("actual diagnostic").length - 1).toBe(1);
 		expect(requests()).toBe(before);
+		// Nothing else starts a tool or sends a request on that turn either.
+		for (const spy of Object.values(started))
+			expect(spy).not.toHaveBeenCalled();
 		// Read once: the next quiet turn returns early again.
 		expect(await hasStoredLateAnswer()).toBe(false);
+	}, 30_000);
+
+	it("the stored-answer record names the server", async () => {
+		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" });
+		await write(BROKEN);
+		await sleep(1200);
+		const group = getDegradationSummary().find(
+			(one) => one.kind === "lsp-pull-late-answer-stored",
+		);
+		expect(group?.latestReasons[0]?.subject).toMatch(/^request-only::/);
+	}, 30_000);
+
+	// Recurrence (#6740 review): a pair whose rows the message cap cut has told
+	// keys, so it read as told and no quiet turn came back for the rest.
+	it("an answer cut by the message cap is still owed to a quiet turn", async () => {
+		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" });
+		await write(BROKEN);
+		await sleep(1200);
+		const [pair] = drainPendingAuxiliaryCoverage();
+		expect(keepCutPair(pair!, [])).toBe(true);
+		expect(await hasStoredLateAnswer()).toBe(true);
 	}, 30_000);
 
 	it("the commit gate reads the late answer and records the blocker", async () => {
@@ -337,20 +384,27 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	}, 30_000);
 
 	it("readers wait on the open request and send nothing", async () => {
+		const release = path.join(tmp, "release");
 		register({
-			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "3000",
+			FAKE_LSP_SILENT_PULL_FROM: "1",
+			FAKE_LSP_SILENT_PULL_TO: "1",
+			FAKE_LSP_HOLD_PULL_NUMBER: "2",
+			FAKE_LSP_HOLD_PULL_UNTIL_FILE: release,
 		});
 		await write(BROKEN);
 		await sleep(100);
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		// The write's created-file notice makes the first read a new question.
 		expect(requests()).toBe(2);
-		for (let i = 0; i < 2; i++) await absorbLatePrimaryBlockers(runtime, tmp);
-		expect(requests()).toBe(2);
-		await sleep(2500);
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(requests()).toBe(2);
-		expect(rows()).toHaveLength(1);
+		// The reply is released while a reader waits: only a reader that joined
+		// the open request has it when it returns.
+		const reader = absorbLatePrimaryBlockers(runtime, tmp);
+		await sleep(150);
+		fs.writeFileSync(release, "");
+		expect((await reader).recorded).toBe(1);
+		expect(requests()).toBe(2);
 	}, 30_000);
 
 	it("a request cancelled before its send reports none", async () => {

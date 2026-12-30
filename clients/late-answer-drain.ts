@@ -783,13 +783,16 @@ export async function readLateAnswers(args: {
 			!holdsRecordedRow(args.runtime, pair, args.sessionId)
 		)
 			continue;
-		const confirmed = await service.confirmCachedAnswer(
-			filePath,
-			pair.serverId,
-			args.confirmBy,
-			args.signal,
-		);
-		if (!confirmed || confirmed === "requested") {
+		// A stored-only read sends nothing, so its answer stays unconfirmed.
+		const confirmed = args.storedOnly
+			? undefined
+			: await service.confirmCachedAnswer(
+					filePath,
+					pair.serverId,
+					args.confirmBy,
+					args.signal,
+				);
+		if (!args.storedOnly && (!confirmed || confirmed === "requested")) {
 			// #6597: the reply may have shown that there is nothing to ask this
 			// server for. Its publication then decides, as in every later read.
 			const reread = (await read([pair.serverId])).get(pair.serverId);
@@ -1580,7 +1583,9 @@ export async function collectSettledLateAnswers(args: {
  * no owed pair it costs one map walk.
  */
 export async function hasStoredLateAnswer(): Promise<boolean> {
-	const pairs = peekLatePrimaryPairsToSettle().filter(owesAnswer);
+	const pairs = peekLatePrimaryPairsToSettle().filter(
+		(pair) => !pair.noAnswerDue,
+	);
 	if (pairs.length === 0) return false;
 	const service = peekOwnedLspService<LateAnswerService>();
 	if (!service) return false;
