@@ -42,7 +42,7 @@
  *
  * A file can be open on several servers at once: the primary language server
  * plus the cross-cutting auxiliary scanners. One record per file therefore
- * means one claim about ALL of them. `LSPService.recordFullyCoveredSync` only
+ * means one claim about ALL of them. {@link DocumentDriftSync.recordFullyCoveredSync} only
  * stamps when every server that currently holds the document was targeted by
  * the sync AND every one of those writes landed. A primary-only touch while an
  * auxiliary holds the document writes nothing, and neither does a touch where
@@ -93,6 +93,13 @@ import { hashContentBytes } from "../content-stamp.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeMapKey } from "../path-utils.js";
 import { createSingleFlight, type SingleFlight } from "../single-flight.js";
+import { publishDiskChangeChunked } from "../disk-changes.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
+import { logLatency } from "../latency-logger.js";
+import type { LSPClientInfo } from "./client.js";
+import type { ClientRegistry, SpawnedServer } from "./client-registry.js";
+import { documentIsOpenOn } from "./file-changes.js";
+import type { LSPServerInfo } from "./server.js";
 
 /**
  * Whole-content fingerprint, shared by the touch debounce and this module's
@@ -376,7 +383,7 @@ export class DocumentDriftTracker {
 	 * Record content that landed on EVERY server holding this document.
 	 *
 	 * The caller owns that coverage judgement — see
-	 * `LSPService.recordFullyCoveredSync`. `now` is the moment the sync STARTED,
+	 * {@link DocumentDriftSync.recordFullyCoveredSync}. `now` is the moment the sync STARTED,
 	 * not the moment its write landed; see {@link SyncedDocumentRecord.syncedAt}.
 	 */
 	recordSynced(
@@ -835,4 +842,238 @@ async function defaultStat(
 
 async function defaultRead(filePath: string): Promise<string> {
 	return nodeFs.promises.readFile(filePath, "utf-8");
+}
+
+/**
+ * #4535 CR1/CR2: whether the last push of `filePath` that landed on `client`
+ * carried a save of those bytes. clangd and Pyrefly re-check a file's
+ * dependents on a save and never on a bare change, so only then did the
+ * client learn the change from its open-document sync. A closed document has
+ * no record, so this is false for it.
+ */
+export function lastPushSavedOn(
+	client: LSPClientInfo,
+	filePath: string,
+): boolean {
+	const sent = client.getSentContent?.(filePath);
+	return sent !== undefined && sent.savedHash === sent.hash;
+}
+
+/** What the service lends {@link DocumentDriftSync}. */
+export interface DocumentDriftHost {
+	clients(): ReadonlyMap<string, LSPClientInfo>;
+	registry: Pick<ClientRegistry, "resolveServerRoot">;
+	serversWithLiveReaderRoots(filePath: string): LSPServerInfo[];
+}
+
+/**
+ * The owner of "does an open document still match what is on disk": the drift
+ * records of one service generation and every decision that reads them.
+ */
+export class DocumentDriftSync {
+	constructor(private readonly host: DocumentDriftHost) {}
+
+	/**
+	 * #1783: what content actually landed on a language server, per document.
+	 * The drift sweep compares disk (size, mtime) against these records and
+	 * resynchronizes anything an untracked edit moved behind the server's back.
+	 * See `document-drift.ts` for the key design and the pacing rules.
+	 *
+	 * #4503: the tracker is told which documents a live server still holds, so
+	 * its cap never evicts the record of one — that record is the only thing
+	 * comparing the server's stale view against disk. The same answer feeds the
+	 * per-pass drop, from this one wiring point, so eviction and the sweep can
+	 * never disagree.
+	 */
+	private readonly tracker = new DocumentDriftTracker({
+		holdsDocument: (filePath) => this.hasLiveClientHoldingDocument(filePath),
+		onCapOverflow: ({ tracked, cap }) => {
+			// Bounded: at most one row per session, emitted when the tracked set
+			// first stands above the cap because every record is still held.
+			logLatency({
+				type: "phase",
+				phase: "lsp_document_drift_cap",
+				filePath: "",
+				durationMs: 0,
+				metadata: { tracked, cap },
+			});
+		},
+	});
+
+	peek(filePath: string): SyncedDocumentRecord | undefined {
+		return this.tracker.peek(filePath);
+	}
+
+	forget(filePath: string): void {
+		this.tracker.forget(filePath);
+	}
+
+	enqueueResync(
+		filePaths: readonly string[],
+		options?: { saved?: boolean },
+	): void {
+		this.tracker.enqueueResync(filePaths, options);
+	}
+
+	get pendingResyncCount(): number {
+		return this.tracker.pendingResyncCount;
+	}
+
+	get size(): number {
+		return this.tracker.size;
+	}
+
+	sweep(
+		deps: DriftSweepDeps,
+		options: DriftSweepOptions,
+	): Promise<DriftSweepResult> {
+		return this.tracker.sweep(deps, options);
+	}
+
+	clear(): void {
+		this.tracker.clear();
+	}
+
+	/**
+	 * #4535 D5: the drift heartbeat's publish. A pass found these held
+	 * documents changed on disk and resynced them, a change pi-lens did not
+	 * author, so it goes out as one `drift-heartbeat` change per root of the
+	 * live clients holding it. The LSP consumer is not delivered this origin
+	 * (the pass IS the resync); the diagnostics cache is, and refuses the
+	 * entries scanned before the publish whose dependency scope holds a
+	 * changed path.
+	 *
+	 * The subscribers module is imported lazily: a static edge would close the
+	 * cycle `lsp/index -> disk-change-subscribers -> lsp/capabilities ->
+	 * lsp/index`. Registering here keeps one registration path
+	 * (`ensureDiskChangeSubscribers`) for the pi host and the MCP host alike,
+	 * and a pass that runs before any other detector still reaches the cache.
+	 * No runtime: the service holds none, so the publish allocates no sequence.
+	 *
+	 * The pass awaits this, so a caller that awaits the sweep before it reads
+	 * (the MCP route's forced full pass) reads a cache that already refused the
+	 * stale entries. It never rejects: a publish that fails costs the cache its
+	 * refusal, never the pass its result (a HEAD move's drift answer awaits the
+	 * same pass), and is recorded once.
+	 */
+	async publishHeartbeat(filePaths: readonly string[]): Promise<void> {
+		const byRoot = new Map<string, Set<string>>();
+		for (const filePath of filePaths) {
+			for (const client of this.liveHolders(filePath)) {
+				const paths = byRoot.get(client.root) ?? new Set<string>();
+				paths.add(filePath);
+				byRoot.set(client.root, paths);
+			}
+		}
+		try {
+			const { ensureDiskChangeSubscribers } =
+				await import("../disk-change-subscribers.js");
+			ensureDiskChangeSubscribers();
+			for (const [root, paths] of byRoot)
+				await publishDiskChangeChunked({
+					root,
+					origin: "drift-heartbeat",
+					kind: "observed",
+					paths: [...paths],
+				});
+		} catch (cause) {
+			recordDegradationOnce({
+				kind: "disk-change-heartbeat-publish-failed",
+				subject: "drift-heartbeat",
+				reason: `a drift pass found ${filePaths.length} document(s) changed on disk and could not publish them, so the diagnostics cache was not told: ${cause instanceof Error ? cause.message : String(cause)}`,
+			});
+		}
+	}
+
+	/**
+	 * #1783: does any LIVE client already hold this document open? A record for
+	 * a document no server holds is dropped rather than resynced, so the drift
+	 * backstop can never spawn a server just to correct a view nobody has.
+	 */
+	hasLiveClientHoldingDocument(filePath: string): boolean {
+		return this.liveHolders(filePath).length > 0;
+	}
+
+	private liveHolders(filePath: string): LSPClientInfo[] {
+		return [...this.host.clients().values()].filter(
+			(client) => client.isAlive() && documentIsOpenOn(client, filePath),
+		);
+	}
+
+	everyHolderHas(
+		filePath: string,
+		contentHash: string,
+		saved: boolean,
+	): boolean {
+		const holders = this.liveHolders(filePath);
+		return (
+			holders.length > 0 &&
+			holders.every(
+				(client) =>
+					client.getSentContent?.(filePath)?.hash === contentHash &&
+					client.hasNotifyInFlight?.(filePath) === false &&
+					(!saved ||
+						client.getSaveOptions?.() === undefined ||
+						lastPushSavedOn(client, filePath)),
+			)
+		);
+	}
+
+	/**
+	 * #1783: server ids for this file whose client is NOT currently holding the
+	 * document open — the exclusion set the drift resync passes to
+	 * `clientScope:"all"`.
+	 *
+	 * This is what keeps "resync every server that holds it" and "never spawn"
+	 * compatible. `getClientsForFile` filters by this set BEFORE
+	 * `ensureClientForServer`, so an excluded server is never reached, and every
+	 * remaining server already has a live client that returns from the cache.
+	 * Without it, `clientScope:"all"` would spawn the file's other servers, and
+	 * `clientScope:"primary"` would leave an auxiliary's view stale while the
+	 * record claimed the file was back in sync.
+	 */
+	async serverIdsNotHoldingDocument(filePath: string): Promise<Set<string>> {
+		const exclude = new Set<string>();
+		for (const server of this.host.serversWithLiveReaderRoots(filePath)) {
+			const root = await this.host.registry.resolveServerRoot(server, filePath);
+			const existing = root
+				? this.host.clients().get(`${server.id}:${normalizeMapKey(root)}`)
+				: undefined;
+			if (existing?.isAlive() && documentIsOpenOn(existing, filePath)) continue;
+			exclude.add(server.id);
+		}
+		return exclude;
+	}
+
+	/**
+	 * #1783: stamp the drift record only when this touch reached EVERY server
+	 * that currently holds the document, and every one of those writes landed.
+	 *
+	 * `at` is the touch's START time, not the moment the write landed. The write
+	 * can take up to the notify budget, and an untracked edit inside that window
+	 * would otherwise be stamped as already-synchronized and become invisible
+	 * (the mtime half of the key compares against this timestamp). Starting the
+	 * clock at the touch — within a millisecond or two of the caller's read —
+	 * narrows that blind window to the caller's own read-to-touch gap.
+	 */
+	recordFullyCoveredSync(
+		filePath: string,
+		content: string,
+		targeted: readonly SpawnedServer[],
+		allWritesLanded: boolean,
+		at: number,
+		contentFingerprint?: () => string,
+	): void {
+		if (!allWritesLanded || targeted.length === 0) return;
+		const targetedClients = new Set(targeted.map((entry) => entry.client));
+		// A live client outside this touch's scope still holds the document, so
+		// its view is NOT covered by this content. Recording here would claim it.
+		if (this.liveHolders(filePath).some((c) => !targetedClients.has(c))) return;
+		this.tracker.recordSynced(
+			filePath,
+			content,
+			at,
+			contentFingerprint?.() ?? fingerprintDocumentContent(content),
+		);
+	}
 }
