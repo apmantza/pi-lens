@@ -125,4 +125,4 @@ This runs pi-lens inside the official standalone pi, where `process.execPath` is
 
 Set `TMPDIR` to a folder on disk: the download cache and the scratch are under it. The run prints the scratch path and removes the scratch when it ends, also when it is red or interrupted; `--keep` keeps it. Every home, data and agent folder is inside the scratch.
 
-A `KNOWN-DEFECT` row is a wrong answer that is recorded and not yet fixed. It turns red when the answer changes, so that the row is updated. On 2026-12-31 the three such rows are about a machine without Node: a false clean, skipped linters that are not named, and language servers that do not say Node is missing.
+A `KNOWN-DEFECT` row is a wrong answer that is recorded and not yet fixed. It turns red when the answer changes, so that the row is updated. There is none now.

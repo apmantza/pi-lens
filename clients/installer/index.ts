@@ -47,7 +47,7 @@
  * - GitHub releases (platform-specific binaries → ~/.pi-lens/bin/)
  */
 
-import { hostNodeDir } from "../node-runtime.js";
+import { hostNodeDir, nodeProgram } from "../node-runtime.js";
 import {
 	existsSync,
 	readFileSync,
@@ -3694,6 +3694,15 @@ const lastResolveTransient = new Map<string, boolean>();
 const lastInstallResolutionId = new Map<string, string>();
 
 /**
+ * #6794: without Node an npm tool cannot be installed, verified or run. Asked
+ * for its effect: a server start that came here empty-handed hears it
+ * (`startNotingNode`).
+ */
+function askForNode(toolId: string, found: string | undefined): void {
+	if (!found && getToolInstallStrategy(toolId) === "npm") nodeProgram();
+}
+
+/**
  * True when the tool path `getToolPath` most recently returned for `toolId`
  * was selected after a candidate tier failed transiently — a stalled or
  * unspawnable probe, never a clean "not found". Such a selection may be a
@@ -3724,6 +3733,7 @@ export async function getToolPath(
 		opts?.storeOnly === true,
 	);
 	lastResolveTransient.set(toolId, sawTransient);
+	askForNode(toolId, result);
 	return result;
 }
 

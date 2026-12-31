@@ -339,6 +339,7 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
 const CENSUS_FILES = [
 	"tools/lens-diagnostics.ts",
 	"tools/lsp-diagnostics.ts",
+	"tools/unconfirmed-reasons.ts",
 	"index.ts",
 	"clients/widget-state.ts",
 	"mcp/analyze-cli.ts",
