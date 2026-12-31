@@ -293,10 +293,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :292, :379
 	"clients/dead-code-client.ts": {
-		silent: 2,
-		sites: "f840b5b2c186908a",
+		silent: 1,
+		sites: "0e5c090f273cc987",
 		reason: PRE_RULE,
-	}, // :176, :490
+	}, // :474
 	"clients/deadline-utils.ts": {
 		silent: 4,
 		sites: "527a9da9efcb02ca",
@@ -531,10 +531,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :164, :274, :303, :325, :506
 	"clients/govulncheck-client.ts": {
-		silent: 4,
-		sites: "c77d04675e7b8bc9",
+		silent: 3,
+		sites: "ab7446856da8d97c",
+		// `readJsonValues`' catch returns null, which `runScan` records (#6772).
 		reason: PRE_RULE,
-	}, // :132, :535, :663, :706
+	}, // :146, :546, :678
 	"clients/grammar-source.ts": {
 		silent: 5,
 		sites: "e0661a6c65e4f11e",

@@ -419,6 +419,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the inline_blocker_policy row goes through logLatency; turn_end logs more phases after it than the five the getRecentLoggedPhases ring keeps, and test mode skips the file sink, so a passed-through spy is the only reader",
 		},
+	// 2026-12-30 (#6772): the budget a source walk runs out of is 200k
+	// directory entries, too large to build as a fixture.
+	"in-process-mock:clients/dependency-checker-scan-project-cycles.test.ts::clients/source-filter":
+		{
+			detector: "in-process-mock",
+			reason:
+				"a walk cut short at 200k entries is no fixture; the walk is real in every other case",
+		},
 	// 2026-10-21 (#4638 review): the behaviour under test is the post-write
 	// runner admission of a server answer, so the capability seam hands it a
 	// doubled service and everything downstream of the runner stays production.
