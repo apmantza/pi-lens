@@ -1,3 +1,5 @@
+import { startNotingNode } from "../node-runtime.js";
+import { noteServerLacksNode } from "./diagnostic-binding.js";
 import { getTurnId } from "../turn-context.js";
 /**
  * ClientRegistry: LSP client identity and lifecycle, extracted from
@@ -1770,11 +1772,15 @@ export class ClientRegistry {
 					getProjectTrustState() === "unknown");
 			let spawned: LSPSpawnResult | undefined =
 				await withLspProjectCodePermission(projectCodeAllowed, () =>
-					server.spawn(root, {
-						allowInstall,
-						projectCodeAllowed,
-						sessionRoot: this.sessionCwd ?? process.cwd(),
-					}),
+					startNotingNode(
+						() =>
+							server.spawn(root, {
+								allowInstall,
+								projectCodeAllowed,
+								sessionRoot: this.sessionCwd ?? process.cwd(),
+							}),
+						(lacked) => noteServerLacksNode(server.id, lacked),
+					),
 				);
 
 			// The service was shut down while a launch was in flight. End the raw
