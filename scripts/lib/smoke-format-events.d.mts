@@ -1,8 +1,4 @@
 export const DECLARED_FORMAT_SKIPS: Record<string, string>;
-export const FORMAT_KNOWN_DEFECTS: Record<
-	string,
-	{ issue: number; got: string }
->;
 export function classifyFormatRow(
 	target: {
 		changed?: boolean;
@@ -16,10 +12,7 @@ export function settleRow(
 	row: string,
 	layer: "format" | "autofix",
 	verdict: { status: string; detail: string },
-	tables?: {
-		skips?: Record<string, string>;
-		known?: Record<string, { issue: number; got: string }>;
-	},
+	tables?: { skips?: Record<string, string> },
 ): { state: string; detail: string };
 export function classifyAutofixRow(
 	row: {

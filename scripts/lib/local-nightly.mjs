@@ -46,6 +46,17 @@ const number = (name, value, { min, integer }) => {
 	return n;
 };
 
+/**
+ * The names a layer flag asks for; none means all. `all` stands alone, so a
+ * name beside it is refused instead of dropped.
+ */
+function askedNames(flag, v) {
+	const names = v.split(",");
+	if (!names.includes("all")) return names;
+	if (names.length > 1) throw new UsageError(`${flag} takes all or names`);
+	return [];
+}
+
 const OPTIONS = {
 	"--repeat": (o, v) => {
 		o.repeat = number("--repeat", v, { min: 1, integer: true });
@@ -78,26 +89,22 @@ const OPTIONS = {
 		o.refresh = v;
 	},
 	"--linters": (o, v) => {
-		const names = v.split(",");
 		const valid = nightlyNames();
-		const unknown = names.filter((n) => n !== "all" && !valid.includes(n));
+		const unknown = v
+			.split(",")
+			.filter((n) => n !== "all" && !valid.includes(n));
 		if (unknown.length > 0)
 			throw new UsageError(
 				`no linter is named ${unknown.map((n) => `"${n}"`).join(", ")}; --linters takes all or ${valid.join(", ")}`,
 			);
-		o.linters = names.includes("all") ? [] : names;
+		o.linters = askedNames("--linters", v);
 	},
 	// The names are the harness's own rows, so the plan refuses an unknown one.
 	...Object.fromEntries(
 		Object.entries(TABLE_LAYERS).map(([flag, layer]) => [
 			flag,
 			(o, v) => {
-				const names = v.split(",");
-				o.tables.push({
-					flag,
-					layer,
-					names: names.includes("all") ? [] : names,
-				});
+				o.tables.push({ flag, layer, names: askedNames(flag, v) });
 			},
 		]),
 	),

@@ -13,9 +13,6 @@ export const DECLARED_FORMAT_SKIPS = {
 	powershell: "the local image has pwsh without the PSScriptAnalyzer module",
 };
 
-/** Wrong answers the nightly knows, keyed `<row>/<layer>`. */
-export const FORMAT_KNOWN_DEFECTS = {};
-
 /** pi-lens's words for a tool the project never chose (#3005). */
 const DECLINED = "project tool agreement could not be established";
 
@@ -75,17 +72,16 @@ export function classifyFormatRow(target, fx) {
 
 const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
 
-/** The row state of a verdict, after the declared skips and known defects. */
+/** The row state of a verdict, after the declared skips. */
 export function settleRow(
 	row,
 	layer,
 	{ status, detail },
-	{
-		skips = process.env.GITHUB_ACTIONS ? {} : DECLARED_FORMAT_SKIPS,
-		known = FORMAT_KNOWN_DEFECTS,
-	} = {},
+	{ skips = process.env.GITHUB_ACTIONS ? {} : DECLARED_FORMAT_SKIPS } = {},
 ) {
-	return declare(row, layer, { kind: KINDS[status], detail }, { skips, known });
+	// No format or autofix row lists a known defect; the linters' table is theirs.
+	const tables = { skips, known: {} };
+	return declare(row, layer, { kind: KINDS[status], detail }, tables);
 }
 
 /** One autofix row's verdict: the tool must be selected and apply its fix. */

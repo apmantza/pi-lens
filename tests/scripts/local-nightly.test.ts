@@ -260,6 +260,10 @@ describe("local nightly options", () => {
 		// #6475: a second alone layer would be dropped without a word.
 		[["--formatters=all", "--autofix=all"]],
 		[["go", "--formatters=all"]],
+		// #6475: `all` beside another name silently dropped that name.
+		[["--formatters=all,typo"]],
+		[["--autofix=all,"]],
+		[["--linters=all,"]],
 	])("refuses %j", (argv) => {
 		expect(() => parseOptions(argv)).toThrow(UsageError);
 	});

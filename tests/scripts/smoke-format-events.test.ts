@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	classifyAutofixRow,
 	classifyFormatRow,
@@ -21,16 +21,16 @@ describe("format and autofix verdicts (#6475)", () => {
 		).toBe("skip");
 	});
 
-	// Recurrence: a known wrong answer must red once the product is right.
-	it("reds a known defect that now passes", () => {
-		const known = { "x/format": { issue: 1, got: "clean" } };
-		const row = settleRow(
-			"x",
-			"format",
-			{ status: "pass", detail: "ok" },
-			{ known },
-		);
-		expect(row.state).toBe("fail");
+	// Recurrence: a local-image excuse reaching GitHub's runner reads a missing
+	// tool as green there.
+	it.each([
+		["true", "fail"],
+		["", "skip"],
+	])("with GITHUB_ACTIONS=%j a local skip reads %s", (value, state) => {
+		vi.stubEnv("GITHUB_ACTIONS", value);
+		const skip = { status: "skip", detail: "tool not installed" };
+		expect(settleRow("powershell", "format", skip).state).toBe(state);
+		vi.unstubAllEnvs();
 	});
 
 	// Recurrence: an autofix row that applied nothing, or the wrong bytes.
