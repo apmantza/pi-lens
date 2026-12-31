@@ -5300,6 +5300,10 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		expect(await s.commitBlocked()).toBe(true);
 		// One problem, one row: the server's held-back copy is that blocker.
 		expect(getFileDiagnostics(s.target)).toHaveLength(1);
+		// Every check answered, so only the listed row itself can say who holds it.
+		expect(await s.sessionDiagnostics()).toContain(
+			" is silent; typescript still reports it) [",
+		);
 		expect(await s.write(c.silenced + "\nexport const b = 2;\n")).not.toContain(
 			"🔴 STOP",
 		);
