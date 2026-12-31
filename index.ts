@@ -79,7 +79,6 @@ import {
 	getFailedLspServerIds,
 	getSessionLanguages,
 	getWidgetSummary,
-	reconcileCascadeNeighborLspErrors,
 	renderWidget,
 	scheduleStaleReconcile,
 	setRenderCallback,
@@ -206,18 +205,8 @@ import {
 	readCrossProcessTouchesForSessionStart,
 	readCrossProcessTouchesForTurnStart,
 } from "./clients/recent-touches.js";
-import { registerCascadeTierReconcileTask } from "./clients/lsp/cascade-tier.js";
-import {
-	buildResolvedFoundCascadeRun,
-	forgetCascadePendingNeighbor,
-	PRIMARY_SERVER_SOURCES,
-} from "./clients/cascade-format.js";
 import { initLSPConfig } from "./clients/lsp/config.js";
-import {
-	getLSPService,
-	peekLSPService,
-	resetLSPService,
-} from "./clients/lsp/capabilities.js";
+import { getLSPService, resetLSPService } from "./clients/lsp/capabilities.js";
 import { shouldInitializeSessionRoot } from "./clients/lsp/session-roots.js";
 import { warmLspService } from "./clients/lsp-lazy.js";
 import {
@@ -735,7 +724,7 @@ const cacheManager = new CacheManager();
 // #484: the quiet-window task registry (clients/quiet-window.ts `_tasks`) is
 // module-level and survives factory re-activation in the same process (#473
 // in-process subagent re-binds, reload). Register the turn-summary emit task
-// ONCE (flag below, same pattern as registerCascadeTierReconcileTask) and
+// ONCE (flag below) and
 // have it read the CURRENT activation's pi/flag closures through this
 // holder, refreshed on every activation — never a stale captured `pi`.
 let _bridgeGetFlag:
@@ -4587,52 +4576,6 @@ function activateExtension(
 			deliverStagedTestRunnerFindings(quietContext);
 		});
 	}
-	// #458: reconcile any cascade-lane Tier-3 touches that skipped their
-	// in-lane wait (clients/lsp/cascade-tier.ts) in the same quiet window.
-	// #1023: re-inject a cold-snapshot neighbor whose error resolved after the
-	// turn ended through the SAME turn-end cascade seam (append a CascadeRun the
-	// next turn_end merges), reusing the existing neighbor→turn-end formatting —
-	// previously this outcome was logs-only, a silent under-report (#533).
-	registerCascadeTierReconcileTask(() => peekLSPService(), {
-		// #4495 round 3: the whole neighbour goes through, so its read bound
-		// (`touchedAt`) reaches the run with its publish stamp.
-		onResolvedFound: (neighbor) => {
-			const run = buildResolvedFoundCascadeRun(runtime.projectRoot, neighbor);
-			// #1443: the appended run outlives this turn's consumption —
-			// `beginTurn` carries it into the next turn_end exactly once instead
-			// of wiping it (which used to dead-end this whole delivery path).
-			// #6296 F1/F4: the run belongs to the scope that dispatched the
-			// touch, never the coordinator while that owner is live.
-			if (run && neighbor.owner && neighbor.ownerCell)
-				runtime.appendCascadeRun(run, {
-					scope: neighbor.owner,
-					cell: neighbor.ownerCell,
-				});
-			else if (run) runtime.appendCascadeRun(run, neighbor.owner);
-		},
-		// #1444 (issue impact #2): the mirror case — the neighbour published
-		// CLEAN after the skipped in-lane wait. The in-lane path reconciles that
-		// into the footer (`reconcileCascadeNeighborLspErrors`, the #1093 seam);
-		// the skipped path never could, so a fixed neighbour kept showing its old
-		// errors. Errors-only MERGE, so a live warning/biome finding survives; no
-		// write token exists at quiet-window time (the run is idle, nothing is
-		// racing this write), and `publishedAt` stamps the real observation time.
-		// Scope caveat: the touch was `clientScope: "primary"`, so this clears the
-		// LSP-error entries of a multi-primary-server file on one server's clean —
-		// the same errors-only tradeoff the in-lane reconcile documents.
-		// #4487: the same clean also clears the neighbour's pending cascade
-		// errors, when it is newer than the observation that recorded them.
-		onResolvedClean: ({ filePath, publishedAt }) => {
-			reconcileCascadeNeighborLspErrors(filePath, [], undefined, publishedAt);
-			// The touch was primary-scope: only the rows the primary server
-			// raised (#5804 sweep).
-			forgetCascadePendingNeighbor(
-				filePath,
-				publishedAt,
-				PRIMARY_SERVER_SOURCES,
-			);
-		},
-	});
 	// #484: emit the opt-in run summary entry HERE, not at turn_end. The SDK's
 	// sendCustomMessage STEERS the live model conversation when the session
 	// isStreaming, and turn_end can fire mid-stream; at agent_settled the

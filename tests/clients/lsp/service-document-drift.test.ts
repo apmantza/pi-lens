@@ -214,6 +214,30 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		expect(lastOpen[5]).toBe(true);
 	});
 
+	// Recurrence #1618: a service that is shutting down sent text to clients it
+	// was closing. The document still counts as held until the close finishes.
+	it("sends nothing after a head move or a Git change while the service shuts down", async () => {
+		const { service, client } = await primeService();
+		await bulkEditOnDisk();
+		let finishClose = () => {};
+		client.shutdown.mockReturnValue(
+			new Promise<void>((resolve) => {
+				finishClose = resolve;
+			}),
+		);
+		const closing = service.shutdown();
+
+		expect(await service.resyncHeldPrimaries([file], 50)).toEqual({
+			sent: 0,
+			drained: true,
+		});
+		expect([...(await service.resyncGitChangedFiles([file]))]).toEqual([]);
+
+		expect(client.received).toEqual([ORIGINAL]);
+		finishClose();
+		await closing;
+	});
+
 	it("resynchronizes an open document from the recovered Git-change seam", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();

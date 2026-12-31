@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	lateDeliveryPopulation,
 	productionBudgetPopulation,
 	runLspLateDelivery,
 } from "../../scripts/smoke-tools.mjs";
@@ -174,5 +175,28 @@ describe("runLspLateDelivery", () => {
 			"warning:JSON arguments",
 		]);
 		expect(seen.get("hint:Export 'unused")).toEqual(["lens-fallow"]);
+	});
+
+	// Recurrence (#6745): no row covered an error the edit caused in another file.
+	it("drives a broken export and the importer that must show it", async () => {
+		const seen: Record<string, unknown>[] = [];
+		await runLspLateDelivery({
+			deps: {
+				population: lateDeliveryPopulation().filter((f) => f.dependent),
+				census,
+				driveLateDelivery: async (options: Record<string, unknown>) => {
+					seen.push(options);
+					return { state: "pass", detail: "ok", attempts: [] };
+				},
+			},
+		});
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toMatchObject({
+			dependent: "app/app.go",
+			wanted: "cannot use",
+		});
+		expect(seen[0].cleanText).toContain("func Foo(x int) int");
+		expect(seen[0].dirtyText).toContain("func Foo(x string) string");
+		expect(printed).toContain("dependent file, push server");
 	});
 });

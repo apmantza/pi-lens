@@ -461,6 +461,10 @@ export function runLspBudgets(options?: {
 	verbose?: boolean;
 	deps?: unknown;
 }): Promise<number>;
+/** The late-delivery layer's fixtures: the budget layer's and the dependents. */
+export function lateDeliveryPopulation(): (ReturnType<
+	typeof productionBudgetPopulation
+>[number] & { dirtyText?: string; dependent?: string })[];
 /** Run the late-delivery layer (#6475), optionally with test seams. */
 export function runLspLateDelivery(options?: {
 	langs?: string[];

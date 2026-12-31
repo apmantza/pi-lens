@@ -15,6 +15,10 @@ import {
 } from "./transcript-delivery.js";
 import { classifyAnalysisRoot } from "./analysis-root.js";
 import type { CacheManager } from "./cache-manager.js";
+import {
+	forgetCascadePendingNeighbor,
+	PRIMARY_SERVER_SOURCES,
+} from "./cascade-format.js";
 import { checkoutInScopeAt, resyncGitGuardAfterRetire } from "./git-guard.js";
 import { gateFindingsByPathFreshness } from "./advisory-provenance.js";
 import { applyPushedFindingPolicy } from "./dispatch/finding-policy.js";
@@ -25,12 +29,15 @@ import {
 } from "./dispatch/utils/lsp-diagnostics.js";
 import { testGateRole } from "./file-role.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
+import { demoteEnvironmentGapDiagnostics } from "./lsp/environment-gap.js";
 import {
 	type DeliveredLateAnswer,
 	type PendingAuxCoverageEntry,
 	consumeSettledPendingPair,
 	hasDeliveredAnswer,
 	hasNewerLatePublication,
+	isForeignDrainedPair,
+	questionAskedAt,
 	peekLatePrimaryPairsToSettle,
 	isStoredPendingAuxiliaryPair,
 	isAuxBacklogPublished,
@@ -134,7 +141,11 @@ export type LateAnswerVerdict =
 	| { kind: "demoted" }
 	| { kind: "recover" }
 	| { kind: "waiting"; partial: boolean }
-	| { kind: "clean"; aboutHash?: string | undefined }
+	| {
+			kind: "clean";
+			aboutHash?: string | undefined;
+			publishedAt?: number | undefined;
+	  }
 	| { kind: "unconfirmed" }
 	| LateAnswerJudged;
 
@@ -150,6 +161,7 @@ interface LateAnswerFindings {
 	stale: number;
 	partial: boolean;
 	aboutHash?: string | undefined;
+	publishedAt?: number | undefined;
 	/** #6094: found before the last edit, with nothing published since. */
 	carried?: boolean;
 	/**
@@ -212,7 +224,7 @@ function recordJudgedAnswer(
 		pair.serverId,
 		verdict.kind === "answered" && !aboutOther ? verdict.kept : [],
 		{
-			readAtMs: pair.markedAtMs,
+			readAtMs: questionAskedAt(pair, entry?.publishedAt),
 			proven:
 				diskHash !== undefined &&
 				answer !== undefined &&
@@ -243,7 +255,7 @@ function judgeAnswer(args: {
 		// later mark belongs to the missing generation.
 		return !isPrimaryPair &&
 			entry.demotedAt !== undefined &&
-			pair.markedAtMs <= entry.demotedAt
+			questionAskedAt(pair) <= entry.demotedAt
 			? { kind: "demoted" }
 			: { kind: "gone" };
 	}
@@ -266,14 +278,20 @@ function judgeAnswer(args: {
 	if (entry.diags.length === 0)
 		return entry.confirmable === true && entry.aboutHash === undefined
 			? { kind: "unconfirmed" }
-			: { kind: "clean", aboutHash: entry.aboutHash };
+			: {
+					kind: "clean",
+					aboutHash: entry.aboutHash,
+					publishedAt: entry.publishedAt,
+				};
 	return {
 		...judgeLateFindings({
 			...args,
 			diags: entry.diags,
+			publishedAt: entry.publishedAt,
 			partial: partial || entry.unconfirmed === true,
 		}),
 		aboutHash: entry.aboutHash,
+		publishedAt: entry.publishedAt,
 	};
 }
 
@@ -334,7 +352,8 @@ function latePrimaryAnswerUnsettled(
 	const { progressBeginGraceMs: grace, workDoneProgress } = getStrategy(
 		pair.serverId,
 	);
-	if (grace !== undefined && Date.now() - pair.markedAtMs < grace) return true;
+	if (grace !== undefined && Date.now() - questionAskedAt(pair) < grace)
+		return true;
 	return (
 		workDoneProgress === true &&
 		entry.diags.length === 0 &&
@@ -346,13 +365,18 @@ function latePrimaryAnswerUnsettled(
 function judgeLateFindings(args: {
 	pair: PendingAuxCoverageEntry;
 	diags: LSPDiagnostic[];
+	publishedAt?: number | undefined;
 	cwd: string;
 	readContent: () => string | undefined;
 	quiet?: boolean;
 	partial: boolean;
 }): LateAnswerJudged {
-	const { pair, diags: rawDiags, cwd, readContent, partial } = args;
+	const { pair, cwd, readContent, partial } = args;
 	const isPrimaryPair = pair.role === "primary";
+	// #4532: a missing install blocks no more here than in time.
+	const rawDiags = isPrimaryPair
+		? demoteEnvironmentGapDiagnostics(args.diags, { filePath: pair.filePath })
+		: args.diags;
 	const nothing = (missing: number, stale: number, auxSuppressed: number) => ({
 		kind: stale > 0 ? ("stale" as const) : ("answered" as const),
 		live: 0,
@@ -391,7 +415,7 @@ function judgeLateFindings(args: {
 		sources: {
 			[source]: {
 				findings: retained,
-				scannedAt: pair.markedAtMs,
+				scannedAt: questionAskedAt(pair, args.publishedAt),
 				citedPath: () => pair.filePath,
 			},
 		},
@@ -659,11 +683,12 @@ export function reconcileLateAnswer(
 	pair: PendingAuxCoverageEntry,
 	answer: Pick<
 		LateAnswerFindings,
-		"kept" | "partial" | "aboutHash" | "outOfEditScope"
+		"kept" | "partial" | "aboutHash" | "publishedAt" | "outOfEditScope"
 	>,
 	sessionId?: string,
 ): { recorded: number; retired: number } {
-	const { filePath, serverId, markedAtMs } = pair;
+	const { filePath, serverId } = pair;
+	const markedAtMs = questionAskedAt(pair, answer.publishedAt);
 	const { kept } = answer;
 	const bytes = readBytes(filePath);
 	const recorded = recordLateAnswerBlockers(
@@ -677,6 +702,14 @@ export function reconcileLateAnswer(
 	);
 	const diskHash = bytes ? hashContentBytes(bytes) : undefined;
 	if (!mayRetireRecorded(answer, diskHash)) return { recorded, retired: 0 };
+	// #6745: it retires the error an earlier cascade told of this file too.
+	// One it reports again is on the blocker record now.
+	if (pair.role === "primary")
+		forgetCascadePendingNeighbor(
+			filePath,
+			answer.publishedAt,
+			PRIMARY_SERVER_SOURCES,
+		);
 	// CR: a conclusive current answer reconciles every row this server
 	// recorded — a warning-only repair retires errors it no longer reports
 	// instead of leaving them latched forever.
@@ -998,7 +1031,7 @@ export async function absorbLatePrimaryBlockers(
 				pair,
 				verdict.kind === "answered"
 					? verdict
-					: { kept: [], partial: false, aboutHash: verdict.aboutHash },
+					: { kept: [], partial: false, ...verdict },
 				sessionId,
 			);
 			recorded += outcome.recorded;
@@ -1018,6 +1051,7 @@ export async function absorbLatePrimaryBlockers(
 				keepSettledPrimaryPair(pair, {
 					publishedAtMs: entry?.publishedAt,
 					keys: [],
+					clean: true,
 				})
 			) {
 				// #6645 r5: a clean primary answer is a finished boundary for its
@@ -1401,7 +1435,7 @@ export async function collectSettledLateAnswers(args: {
 						pair,
 						answer.kind === "answered"
 							? answer
-							: { kept, partial: false, aboutHash: answer.aboutHash },
+							: { kept, partial: false, ...answer },
 						args.sessionId,
 					);
 
@@ -1546,7 +1580,11 @@ export async function collectSettledLateAnswers(args: {
 			// answer it read, an empty one too, so only a newer publication is
 			// told (#6094).
 			if (answer.kind === "clean" || answer.kind === "unconfirmed")
-				keepSettledPrimaryPair(pair, { publishedAtMs: publishedAt, keys: [] });
+				keepSettledPrimaryPair(pair, {
+					publishedAtMs: publishedAt,
+					keys: [],
+					clean: answer.kind === "clean",
+				});
 			else if (answer.kind === "answered" && answer.kept.length > 0)
 				keepSettledPrimaryPair(pair, deliveredLateAnswer(publishedAt, answer));
 		}
@@ -1577,14 +1615,65 @@ export async function collectSettledLateAnswers(args: {
 	});
 }
 
+/** One file and the server that was asked about it. */
+export const dependentKey = (serverId: string, filePath: string): string =>
+	JSON.stringify([serverId, normalizeMapKey(filePath)]);
+
 /**
- * #6162: is a stored answer waiting for a file that is owed one? A turn that
- * edited nothing returns early unless it is. Reads the client's cache only; with
- * no owed pair it costs one map walk.
+ * #6745: the files, by {@link dependentKey}, whose server has answered since
+ * it was last asked. Only a whole answer about the bytes on disk counts, by the
+ * rule that lets one retire a blocker.
+ * A reader that took the answer already does not hide it.
  */
-export async function hasStoredLateAnswer(): Promise<boolean> {
+export async function dependentsAnsweredSince(
+	cwd: string,
+	sessionId: string | undefined,
+): Promise<Set<string>> {
+	const answered = new Set<string>();
+	const service = peekOwnedLspService<LateAnswerService>();
+	if (!service) return answered;
+	await Promise.all(
+		peekLatePrimaryPairsToSettle().map(async (pair) => {
+			if ((pair.sessionId ?? sessionId) !== sessionId) return;
+			const entry = (
+				await service.readCachedDiagnosticsForServers(
+					pair.filePath,
+					new Set([pair.serverId]),
+				)
+			).get(pair.serverId);
+			if (!((entry?.publishedAt ?? 0) > questionAskedAt(pair))) return;
+			const bytes = readBytes(pair.filePath);
+			const { deliveredAnswerAtMs: _told, ...untold } = pair;
+			const verdict = judgeAnswer({
+				pair: untold,
+				entry,
+				cwd,
+				readContent: () => bytes?.toString("utf-8"),
+				quiet: true,
+			});
+			if (
+				(verdict.kind === "clean" || verdict.kind === "answered") &&
+				mayRetireRecorded(
+					{ partial: false, ...verdict },
+					bytes && hashContentBytes(bytes),
+				)
+			)
+				answered.add(dependentKey(pair.serverId, pair.filePath));
+		}),
+	);
+	return answered;
+}
+
+/**
+ * #6162, #6745: is a stored answer waiting that this session could tell? A turn
+ * that edited nothing returns early unless one is. Reads the client's cache
+ * only; with no pair it costs one map walk.
+ */
+export async function hasStoredLateAnswer(
+	sessionId: string | undefined,
+): Promise<boolean> {
 	const pairs = peekLatePrimaryPairsToSettle().filter(
-		(pair) => !pair.noAnswerDue,
+		(pair) => !isForeignDrainedPair(pair, sessionId),
 	);
 	if (pairs.length === 0) return false;
 	const service = peekOwnedLspService<LateAnswerService>();

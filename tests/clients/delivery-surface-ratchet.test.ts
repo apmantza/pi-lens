@@ -360,8 +360,6 @@ const OWN_CLAIM_CEILING = 34;
 const CENSUS_EXEMPT: Record<string, string> = {
 	"clients/agent-behavior-client.ts": "renders only the thrashing finding",
 	"clients/agent-nudge.ts": "a context nudge; renders no check verdict",
-	"clients/cascade-format.ts":
-		"cascade findings and gaps; its clean wording is negation only, and cascade results are reported clean by runtime-turn.ts",
 	"clients/dispatch/integration.ts":
 		"in-lane cascade findings; its `clean` is a CascadeSkipReason value for the cascade record",
 	"clients/git-guard.ts":
