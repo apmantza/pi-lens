@@ -10,8 +10,10 @@ import {
 } from "../config-core/provenance.js";
 import {
 	lspSectionOf,
+	lspSectionOfDocument,
 	type PiLensConfigResolution,
 } from "../config-resolve.js";
+import { lspEntryFields } from "../config-schema.js";
 import {
 	isKnownRunnerId,
 	runnerIdentityPopulated,
@@ -150,10 +152,23 @@ export interface LspConfigProblems {
 	 * its provenance pointer lives.
 	 */
 	readonly unknownDisabled: { readonly id: string; readonly index: number }[];
+	/** Parts of a server entry that do nothing, or lost to another spelling. */
+	readonly ignored: IgnoredEntrySetting[];
+}
+
+/** One setting of a server entry the user wrote and pi-lens does not use. */
+export interface IgnoredEntrySetting {
+	readonly code: "PILENS_CFG_0004" | "PILENS_CFG_0005";
+	/** Pointer of the ignored setting; names fields and ids, never a value. */
+	readonly key: string;
+	/** The file that wrote it, when it is not the pointer's provenance. */
+	readonly file?: string;
+	readonly tier?: Provenance["tier"];
+	readonly reason: string;
 }
 
 export function newLspConfigProblems(): LspConfigProblems {
-	return { refusals: [], unvalidated: [], unknownDisabled: [] };
+	return { refusals: [], unvalidated: [], unknownDisabled: [], ignored: [] };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -222,22 +237,14 @@ function coversValidatedServers(
  * a server the operator turned off, and it goes into the collector for the
  * funnel to report. The resolver's deny union already folds duplicate members
  * (`resolveArrayDeny`), so each unknown id reaches here once.
- *
- * A non-string member is kept as it always was. The schema does not type the
- * items of `lsp.disabledServers` (`LSP_KEY_TYPES` is `array`), and such a member
- * matches no server either way.
  */
 function knownDisabledServerIds(
-	members: readonly unknown[],
+	members: readonly string[],
 	declared: Record<string, unknown> | undefined,
 	problems: LspConfigProblems | undefined,
-): unknown[] {
-	const kept: unknown[] = [];
+): string[] {
+	const kept: string[] = [];
 	members.forEach((member, index) => {
-		if (typeof member !== "string") {
-			kept.push(member);
-			return;
-		}
 		if (
 			getServerById(member) !== undefined ||
 			(declared !== undefined && Object.hasOwn(declared, member))
@@ -280,6 +287,30 @@ interface Spelling {
 	readonly pointer: string;
 }
 
+/** The leaves of an object written nearer than `floor`. */
+function nearerThan(
+	resolution: LspResolution,
+	{ fields, pointer }: Spelling,
+	floor: number,
+): Record<string, unknown> {
+	const kept: [string, unknown][] = [];
+	for (const [key, value] of Object.entries(fields)) {
+		const at = `${pointer}/${key}`;
+		const object = asRecord(value);
+		if (object) {
+			const inner = nearerThan(
+				resolution,
+				{ fields: object, pointer: at },
+				floor,
+			);
+			if (Object.keys(inner).length > 0) kept.push([key, inner]);
+		} else if (nearness(resolution, at) > floor) {
+			kept.push([key, value]);
+		}
+	}
+	return Object.fromEntries(kept);
+}
+
 /**
  * Two spellings of one launcher, merged key by key as `merge()` merges two
  * tiers: objects recursively, else the nearer source. Within one file
@@ -302,8 +333,20 @@ function mergeSpellings(
 				{ fields: left, pointer: at },
 				{ fields: right, pointer: overrideAt },
 			);
-		} else if (nearness(resolution, at) > nearness(resolution, overrideAt)) {
-			merged[key] = mine;
+		} else if (Object.hasOwn(override.fields, key)) {
+			// One side is not an object. It replaces what farther files wrote,
+			// also the leaves under the nearer object.
+			const mineWins =
+				nearness(resolution, at) > nearness(resolution, overrideAt);
+			const value = mineWins ? mine : override.fields[key];
+			const object = asRecord(value);
+			merged[key] = object
+				? nearerThan(
+						resolution,
+						{ fields: object, pointer: mineWins ? at : overrideAt },
+						nearness(resolution, mineWins ? overrideAt : at),
+					)
+				: value;
 		}
 	}
 	return merged;
@@ -326,6 +369,154 @@ function launcherFields(
 			([, value]) => value !== undefined,
 		),
 	);
+}
+
+/** The fields of a built-in's `lsp.servers` entry that act on it. */
+const BUILTIN_ENTRY_FIELDS: ReadonlySet<string> = new Set([
+	"enabled",
+	"command",
+	"args",
+	"env",
+	"initializationOptions",
+]);
+
+/** The fields of a server entry, in either spelling, that do nothing (#2372). */
+function reportUnusedSettings(
+	section: Record<string, unknown>,
+	problems: LspConfigProblems,
+): void {
+	const note = (key: string, reason: string) =>
+		problems.ignored.push({ code: "PILENS_CFG_0004", key, reason });
+	const fields = new Set(lspEntryFields("servers"));
+	for (const [id, raw] of Object.entries(asRecord(section.servers) ?? {})) {
+		const entry = asRecord(raw);
+		if (!entry) continue;
+		const builtin = getServerById(id) !== undefined;
+		const name = `lsp.servers.${id}`;
+		const keys = Object.keys(entry);
+		for (const key of keys) {
+			const at = `${SERVERS_POINTER}/${id}/${key}`;
+			if (!fields.has(key))
+				note(at, `${name}.${key} is not a recognized setting; ignored`);
+			else if (builtin && !BUILTIN_ENTRY_FIELDS.has(key))
+				note(at, `${name}.${key} has no effect on a built-in server`);
+			else if (builtin && key === "args" && entry.command === undefined)
+				note(at, `${name}.args has no effect without ${name}.command`);
+		}
+		// An entry the schema refused is empty here and has its own record.
+		if (!builtin && keys.length > 0 && !Array.isArray(entry.extensions))
+			note(
+				`${SERVERS_POINTER}/${id}`,
+				`${name} is not a built-in server and lists no extensions; no server is started`,
+			);
+	}
+	const overrideFields = new Set(lspEntryFields("serverOverrides"));
+	for (const [id, raw] of Object.entries(
+		asRecord(section.serverOverrides) ?? {},
+	)) {
+		const at = `${OVERRIDES_POINTER}/${id}`;
+		const name = `lsp.serverOverrides.${id}`;
+		if (getServerById(id) === undefined) {
+			note(at, `${name} names no built-in server; ignored`);
+			continue;
+		}
+		for (const key of Object.keys(asRecord(raw) ?? {})) {
+			if (overrideFields.has(key)) continue;
+			note(
+				`${at}/${key}`,
+				key === "enabled"
+					? `${name}.enabled is not supported; use lsp.servers.${id}.enabled`
+					: `${name}.${key} is not a recognized setting; ignored`,
+			);
+		}
+	}
+}
+
+/** One file's value for one leaf of one server, in one spelling. */
+interface Written {
+	readonly value: string;
+	readonly file: string;
+	readonly tier: Provenance["tier"];
+	readonly legacy: boolean;
+	readonly spelling: "servers" | "serverOverrides";
+	readonly id: string;
+	readonly field: string;
+	readonly rank: number;
+}
+
+function leaves(value: unknown, path: string[]): [string, string][] {
+	const object = asRecord(value);
+	return object
+		? Object.entries(object).flatMap(([key, child]) =>
+				leaves(child, [...path, key]),
+			)
+		: [[JSON.stringify(path), JSON.stringify(value)]];
+}
+
+/**
+ * A setting that lost to the other spelling, or to or from a legacy file
+ * (#2372). Precedence is the merge's: the nearer file, and inside one file
+ * `serverOverrides`. Project over global in one spelling is ordinary layering
+ * and is not reported.
+ */
+function reportCollisions(
+	resolution: LspResolution,
+	problems: LspConfigProblems,
+): void {
+	const written = new Map<string, Written[]>();
+	const { documents } = resolution;
+	documents.forEach((document, place) => {
+		const section = lspSectionOfDocument(document);
+		for (const spelling of ["servers", "serverOverrides"] as const) {
+			for (const [id, raw] of Object.entries(
+				asRecord(section[spelling]) ?? {},
+			)) {
+				const entry = asRecord(raw);
+				const builtin = getServerById(id) !== undefined;
+				if (!entry || (!builtin && spelling === "serverOverrides")) continue;
+				const fields =
+					builtin && spelling === "servers" ? launcherFields(entry) : entry;
+				for (const [path, value] of leaves(fields, [])) {
+					const at = `${id}\0${path}`;
+					const list = written.get(at) ?? [];
+					list.push({
+						value,
+						file: document.file,
+						tier: document.tier,
+						legacy: document.location.legacy,
+						spelling,
+						id,
+						field: (JSON.parse(path) as string[])[0],
+						rank:
+							(tierPrecedence(document.tier) * (documents.length + 1) + place) *
+								2 +
+							(spelling === "serverOverrides" ? 1 : 0),
+					});
+					written.set(at, list);
+				}
+			}
+		}
+	});
+	const seen = new Set<string>();
+	for (const list of written.values()) {
+		const winner = list.reduce((a, b) => (b.rank > a.rank ? b : a));
+		for (const loser of list) {
+			if (loser === winner || loser.value === winner.value) continue;
+			const spelled = loser.spelling !== winner.spelling;
+			if (!spelled && !loser.legacy && !winner.legacy) continue;
+			const name = `lsp.${loser.spelling}.${loser.id}.${loser.field}`;
+			const key = `/lsp/${loser.spelling}/${loser.id}/${loser.field}`;
+			if (seen.has(`${loser.file}\0${key}`)) continue;
+			seen.add(`${loser.file}\0${key}`);
+			problems.ignored.push({
+				code: "PILENS_CFG_0005",
+				key,
+				file: loser.file,
+				tier: loser.tier,
+				reason: `${name} is overridden by lsp.${winner.spelling}.${winner.id}.${winner.field} in ${winner.file}`,
+			});
+		}
+	}
 }
 
 /**
@@ -376,8 +567,12 @@ export function resolveLspConfig(
 	const builtinFields: Record<string, readonly string[]> = {};
 	const writtenOverrides = asRecord(section.serverOverrides);
 	const overrides = { ...writtenOverrides };
-	const denied: unknown[] = Array.isArray(section.disabledServers)
-		? knownDisabledServerIds(section.disabledServers, servers, problems)
+	const denied: string[] = Array.isArray(section.disabledServers)
+		? knownDisabledServerIds(
+				section.disabledServers as string[],
+				servers,
+				problems,
+			)
 		: [];
 	for (const [id, raw] of Object.entries(servers ?? {})) {
 		const entry = asRecord(raw);
@@ -396,6 +591,10 @@ export function resolveLspConfig(
 			},
 		);
 	}
+	if (problems) {
+		reportUnusedSettings(section, problems);
+		reportCollisions(resolution, problems);
+	}
 	if (servers) config.servers = coversValidatedServers(custom, problems);
 	if (Object.keys(builtinFields).length > 0) {
 		config.builtinServerFields = builtinFields;
@@ -404,7 +603,7 @@ export function resolveLspConfig(
 		config.serverOverrides = overrides as Record<string, ServerInitOverride>;
 	}
 	if (Array.isArray(section.disabledServers) || denied.length > 0) {
-		config.disabledServers = denied as string[];
+		config.disabledServers = denied;
 	}
 	if (Array.isArray(section.warmFiles)) {
 		config.warmFiles = section.warmFiles as string[];

@@ -676,6 +676,21 @@ export function resolveOnePiLensConfigDocument(
  * is the one thing `config-core` cannot know: which of the caller's documents
  * is the anchor.
  */
+/**
+ * One document's own `lsp` section, spelled and validated as the merge sees it
+ * (legacy root keys under `lsp`). The document's records are the resolution's
+ * to report, not this read's.
+ */
+export function lspSectionOfDocument(
+	document: ConfigDocument,
+): Record<string, unknown> {
+	const { resolved } = resolveConfig<Record<string, unknown>>({
+		sources: configSources([document]),
+		schema: PI_LENS_CONFIG_SCHEMA,
+	});
+	return lspSectionOf(resolved.value ?? {});
+}
+
 function documentAnchor(
 	documents: readonly ConfigDocument[],
 ): RecordAnchor | undefined {
