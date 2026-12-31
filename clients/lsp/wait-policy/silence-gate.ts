@@ -23,23 +23,23 @@ const capabilitiesOf = (id: string, snapshots: Snapshots) =>
 	snapshots.find(({ serverId }) => serverId === id);
 
 /** What the gate reads of the touch whose wait lapsed. */
-export interface LapsedTouch {
+export interface LapsedTouch<Entry extends SpawnedServer> {
 	clientScope: LSPTouchClientScope;
 	filePath: string;
 	/** The touch's non-auxiliary servers. */
-	primaries: readonly SpawnedServer[];
+	primaries: readonly Entry[];
 	/** The server's store holds an answer for the file from after the send. */
-	answered: (entry: SpawnedServer) => boolean;
+	answered: (entry: Entry) => boolean;
 	/** The queue dropped the send (#3481), so the server lacks these bytes. */
-	superseded: (entry: SpawnedServer) => boolean;
+	superseded: (entry: Entry) => boolean;
 	/** The server can be asked and did not answer (#6547). */
-	onlyAskSettles: (entry: SpawnedServer) => boolean;
+	onlyAskSettles: (entry: Entry) => boolean;
 	snapshots: () => Promise<Snapshots>;
 	/** The cascade lane's tier for the file: `command-pull` when it can be asked. */
 	cascadeTier: (snapshots: Snapshots) => string;
 	/** The facts `judgeSilence` reads, given the tier this gate decided. */
 	silentServerOf: (
-		entry: SpawnedServer,
+		entry: Entry,
 		tier3Silent: boolean,
 		capabilities: LSPCapabilitySnapshot | undefined,
 	) => SilentServer;
@@ -48,13 +48,16 @@ export interface LapsedTouch {
 /** Where the scopes differ; `judgeSilence` holds everything they share. */
 interface ScopeRule {
 	/** The servers whose silence is in question. None: the gate confirms nothing. */
-	outstanding: (entry: SpawnedServer, touch: LapsedTouch) => boolean;
+	outstanding: <Entry extends SpawnedServer>(
+		entry: Entry,
+		touch: LapsedTouch<Entry>,
+	) => boolean;
 	/** Whether silence is how this server reports a clean file. */
-	silentWhenClean: (
-		entry: SpawnedServer,
+	silentWhenClean: <Entry extends SpawnedServer>(
+		entry: Entry,
 		capabilities: LSPCapabilitySnapshot | undefined,
 		snapshots: Snapshots,
-		touch: LapsedTouch,
+		touch: LapsedTouch<Entry>,
 	) => boolean;
 }
 
@@ -96,8 +99,8 @@ const SCOPE_RULES: Record<LSPTouchClientScope, ScopeRule> = {
  * The ids of the servers whose silence reads clean, or `undefined` when the
  * touch stays inconclusive. A check that throws confirms nothing.
  */
-export async function confirmSilence(
-	touch: LapsedTouch,
+export async function confirmSilence<Entry extends SpawnedServer>(
+	touch: LapsedTouch<Entry>,
 ): Promise<string[] | undefined> {
 	const rule = SCOPE_RULES[touch.clientScope];
 	try {
