@@ -1,7 +1,7 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
-import path, { delimiter } from "node:path";
+import { delimiter } from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -18,6 +18,7 @@ import {
 	readReportLines,
 	type ReportAnswer,
 	REPORT_LINE,
+	reportedPath,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -63,12 +64,7 @@ export function parseMypyOutput(
 		if (level === "note") return REPORT_LINE; // skip contextual notes
 		const severity = level === "error" ? "error" : "warning";
 		const rule = errorCode ?? "mypy";
-		const filePath =
-			file && file.trim()
-				? path.isAbsolute(file)
-					? file
-					: path.resolve(cwd, file)
-				: fallbackPath;
+		const filePath = reportedPath(cwd, file, fallbackPath);
 		return {
 			id: `mypy-${lineNum}-${rule}`,
 			message: errorCode ? `[${errorCode}] ${message}` : message,

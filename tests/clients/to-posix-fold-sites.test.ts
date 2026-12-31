@@ -17,9 +17,8 @@
  * broken is a vacuous witness and was deleted):
  * - `path.relative(...)` folds, whose output carries a backslash only on win32
  *   (a POSIX literal backslash in a name is already folded upstream by
- *   `normalizeMapKey`): finding-identity.ts `relativeFile`, runner-context.ts
- *   `toRunnerDisplayPath`, cache-manager.ts `toTurnStateKey`, lsp/edits.ts
- *   `relativeToCwd`, lsp/index.ts rename description,
+ *   `normalizeMapKey`): finding-identity.ts `relativeFile`, cache-manager.ts
+ *   `toTurnStateKey`, lsp/edits.ts `relativeToCwd`, lsp/index.ts rename description,
  *   actionable-warnings.ts `legacyActionableWarningId`,
  *   test-runner-client.ts glob path, file-utils.ts `displayProjectDataPath`.
  * - private, no exported route that carries a backslash, or a constant input:
@@ -49,7 +48,6 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isRuleIgnoredForPath } from "../../clients/dispatch/rule-ignores.js";
 import { isGitHubWorkflowFile } from "../../clients/dispatch/runners/actionlint.js";
-import { resolveRunnerPath } from "../../clients/dispatch/runner-context.js";
 import {
 	inferFeatureKind,
 	inferTrustBoundaries,
@@ -111,16 +109,6 @@ describe('toPosix fold sites: former inline `.replace(/\\\\/g, "/")` callers', (
 			"test",
 		);
 		expect(detectFileRole(bs("C:", "proj", "src", "a.ts"))).toBe("source");
-	});
-
-	it("runner path strips a leading cwd basename spelled with a backslash (runner-context.ts)", () => {
-		fs.mkdirSync(path.join(fx, "src"), { recursive: true });
-		fs.writeFileSync(path.join(fx, "src", "a.ts"), "x");
-		const resolved = resolveRunnerPath(
-			fx,
-			bs(path.basename(fx), "src", "a.ts"),
-		);
-		expect(path.relative(fx, resolved)).toBe(path.join("src", "a.ts"));
 	});
 
 	it("rule ignores match a Windows-shaped relative path with a posix glob (rule-ignores.ts)", () => {

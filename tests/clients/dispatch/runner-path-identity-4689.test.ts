@@ -21,6 +21,7 @@
  * symlinks skips visibly.
  */
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveRunnerPath } from "../../../clients/dispatch/runner-context.js";
 import {
@@ -115,6 +116,21 @@ describe("a runner path keys the file's identity (#4689 batch 7)", () => {
 			new FactStore("4689-runner-path"),
 		);
 		expect(dispatched.filePath).toBe(normalizeMapKey(fx.sharedFile));
+	});
+
+	// #6375: the relative half. A tool that ran in `repo` and reports this name
+	// means the shared file; folding the text names a file that does not exist.
+	it("resolves a relative `link/..` name to the file the tool's folder opens", (ctx) => {
+		const fx = createPathIdentityFixture(env.tmpDir);
+		if (fx.skipReason) return ctx.skip(fx.skipReason);
+		const reported = "src/linked/../shared/util.ts";
+		const expected =
+			process.platform === "win32"
+				? path.join(fx.repo, "src", "shared", "util.ts")
+				: fx.sharedFile;
+		expect(resolveRunnerPath(fx.repo, reported)).toBe(
+			normalizeMapKey(expected),
+		);
 	});
 
 	it("records a deferred runner's blocker on the inline record of a `link/..` spelling", async (ctx) => {
