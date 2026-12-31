@@ -509,7 +509,7 @@ const boundary = vi.hoisted(() => {
 	/** #6603: ESLint and Biome are present for its cells only. */
 	const linters = { present: false, severity: 2 };
 	/** #6603: a linter that restates TypeScript's unused value on a line, silent
-	 *  under a disable comment on that line. */
+	 *  under a disable comment on that line, or one for the whole file. */
 	function lintedLines(file: string): { line: number; rule: string }[] {
 		const fs = (
 			process as unknown as {
@@ -523,15 +523,14 @@ const boundary = vi.hoisted(() => {
 			["#unusedMember", "no-unused-vars"],
 			["LONE_ME", "no-debugger"],
 		];
-		return fs
-			.readFileSync(file, "utf8")
-			.split("\n")
-			.flatMap((l, i) => {
-				const rule = l.includes("-disable-line")
+		const text = fs.readFileSync(file, "utf8");
+		return text.split("\n").flatMap((l, i) => {
+			const rule =
+				l.includes("-disable-line") || text.includes("-disable */")
 					? undefined
 					: rules.find(([marker]) => l.includes(marker))?.[1];
-				return rule ? [{ line: i + 1, rule }] : [];
-			});
+			return rule ? [{ line: i + 1, rule }] : [];
+		});
 	}
 	/** shellcheck's JSON: SC1072 on each `BAD_SH` line of the named file. */
 	function shellcheckJson(file: string, text: string) {
@@ -5357,6 +5356,44 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		await s.write("export const ok = 1;\n");
 		expect(await s.commitBlocked()).toBe(false);
 	});
+
+	// Recurrence (#6603 r3): the linter answered the write clean and the server
+	// did not answer it. The linter's old copy still held the row, so the
+	// server's later clean answer did not open the commit.
+	it("releases the server's blocker once both tools have gone silent, one of them late", async () => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		boundary.linters.severity = 1;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+			boundary.linters.severity = 2;
+			boundary.lsp.mode = "answer";
+		});
+		const dir = "p6603-both";
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-both",
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write("ERR_ME();\n")).toContain("🔴 STOP");
+		await s.write("ERR_ME(); // ts-quiet\n");
+		expect(await s.commitReason()).toContain("eslint still reports it");
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		boundary.lsp.mode = "hold";
+		await s.write("ERR_ME(); // ts-quiet\n/* eslint-disable */\n");
+		expect(await s.commitBlocked()).toBe(true);
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+		expect(await s.commitBlocked()).toBe(false);
+	}, 120_000);
 
 	it("records one row when the linter's error takes the server's place", async () => {
 		boundary.lsp.enabled = true;

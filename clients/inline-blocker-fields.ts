@@ -262,18 +262,18 @@ export function stillUnfixedLine(
  */
 export function restatementClause(
 	d: Partial<
-		Pick<
-			Diagnostic,
-			"tool" | "serverId" | "restatedBy" | "awaiting" | "unconfirmedBy"
-		>
+		Pick<Diagnostic, "tool" | "serverId" | "heldBy" | "unconfirmedBy">
 	>,
 ): string | undefined {
 	const name = (id: string | undefined) =>
 		id === undefined || id === "lsp" ? "the language server" : id;
 	const own = d.tool === "lsp" ? name(d.serverId) : (d.tool ?? "its tool");
-	if (d.awaiting !== undefined)
-		return `${own} is silent; waiting for ${d.awaiting.map(name).join(", ")}`;
-	if (d.restatedBy === undefined || d.unconfirmedBy !== undefined)
-		return undefined;
-	return `${own} is silent; ${name(d.restatedBy.serverId ?? d.restatedBy.runnerId)} still reports it`;
+	const repeated = d.heldBy?.find((h) => !h.owes);
+	if (repeated === undefined)
+		return d.heldBy?.length
+			? `${own} is silent; waiting for ${d.heldBy.map((h) => name(h.serverId ?? h.runnerId)).join(", ")}`
+			: undefined;
+	return d.unconfirmedBy === undefined
+		? `${own} is silent; ${name(repeated.serverId ?? repeated.runnerId)} still reports it`
+		: undefined;
 }

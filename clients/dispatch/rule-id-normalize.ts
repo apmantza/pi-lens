@@ -299,12 +299,13 @@ const TRIVY_HADOLINT_PAIRS: ReadonlySet<string> = new Set(
 
 /**
  * Whether two rows, from two tools, state one problem, whichever of them stands.
- * The delta and the recorded-blocker carry ask this (#6603).
+ * The delta and the recorded-blocker carry ask this (#6603). One tool's two rows
+ * of a class are two problems: their messages name them.
  */
 export function reportsSameProblem(a: Diagnostic, b: Diagnostic): boolean {
 	const key = findingClassKey(a);
 	return (
-		(key !== undefined && key === findingClassKey(b)) ||
+		(key !== undefined && a.tool !== b.tool && key === findingClassKey(b)) ||
 		restatesFinding(a, b) ||
 		restatesFinding(b, a)
 	);

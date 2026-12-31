@@ -15,12 +15,13 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { hashFileBytes } from "./content-stamp.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import type { Diagnostic } from "./dispatch/types.js";
+import type { BlockerHolder, Diagnostic } from "./dispatch/types.js";
 import {
 	findingClassKey,
 	mayRestate,
@@ -100,62 +101,6 @@ export function narrowedRecord(
 	};
 }
 
-/** `d` awaiting `ids`: itself when nothing changed, gone when none is left. */
-function withAwaiting(
-	d: Diagnostic,
-	ids: readonly string[],
-): Diagnostic | undefined {
-	if (ids.length === d.awaiting?.length) return d;
-	return ids.length === 0 ? undefined : { ...d, awaiting: ids };
-}
-
-/**
- * #6603: what one answer about the recorded bytes makes of a blocker awaiting
- * it. A copy of the problem confirms it, or takes its place when that copy is
- * recorded itself; an answer without one ends the wait for that source.
- */
-function answerAwaiting(
-	d: Diagnostic,
-	awaiting: readonly string[],
-	run: RowSource & {
-		reported?: readonly Diagnostic[];
-		unconfirmedServerIds?: readonly string[];
-		answeredServerIds?: readonly string[];
-	},
-	recorded: readonly Diagnostic[],
-): Diagnostic | undefined {
-	const may = (id: string) => mayRestate(d, id);
-	const source = run.serverId ?? run.runnerId;
-	const answers = (id: string) =>
-		id === source ||
-		(id === "lsp" && run.serverId !== undefined && may(source));
-	if (run.reported === undefined || !awaiting.some(answers)) return d;
-	const copy = run.reported.find((other) =>
-		reportsSameProblem(d, { ...other, filePath: d.filePath }),
-	);
-	if (copy !== undefined) {
-		if (recorded.some((r) => r !== d && reportsSameProblem(r, d)))
-			return undefined;
-		const { awaiting: _awaiting, ...row } = d;
-		return {
-			...row,
-			...(copy.column !== undefined && { column: copy.column }),
-			restatedBy: copy.serverId
-				? { serverId: copy.serverId }
-				: { runnerId: copy.runnerId ?? source },
-		};
-	}
-	if (
-		run.unconfirmedServerIds?.some(may) ||
-		(run.answeredServerIds !== undefined && !run.answeredServerIds.some(may))
-	)
-		return d;
-	return withAwaiting(
-		d,
-		awaiting.filter((id) => !answers(id)),
-	);
-}
-
 /** Who speaks: a collect-later runner's run, or one language server's answer. */
 export type RowSource =
 	| { runnerId: string; serverId?: undefined }
@@ -167,11 +112,92 @@ export type RowSource =
  * late answer. A server may be named after a runner (`eslint`), so a run never
  * owns the row of a server with its name, nor an answer the runner's.
  */
-export function ownsRow(source: RowSource, row: Diagnostic): boolean {
+export function ownsRow(source: RowSource, row: BlockerHolder): boolean {
 	return source.serverId !== undefined
 		? row.serverId === source.serverId &&
 				(row.runnerId === "lsp" || row.runnerId === source.serverId)
 		: row.runnerId === source.runnerId && row.serverId !== source.runnerId;
+}
+
+/** Is `by`, the tool of `d` or a holder of it, this source? `lsp` with no
+ *  server is a wait for every server that could state the problem. */
+export function speaksFor(
+	source: RowSource,
+	by: BlockerHolder,
+	d: Diagnostic,
+): boolean {
+	return (
+		ownsRow(source, by) ||
+		(source.serverId !== undefined &&
+			by.serverId === undefined &&
+			by.runnerId === "lsp" &&
+			mayRestate(d, source.serverId))
+	);
+}
+
+/** `d` without the "not checked" mark. */
+function checked(d: Diagnostic): Diagnostic {
+	const { unconfirmedBy: _by, recheckRunning: _run, ...row } = d;
+	return row;
+}
+
+/** Is it `d`'s own tool that `unconfirmedBy` names? */
+const ownUnconfirmed = (d: Diagnostic) =>
+	d.unconfirmedBy !== undefined &&
+	d.unconfirmedBy === (d.serverId ?? d.runnerId);
+
+/** One answer about the recorded bytes, as a held blocker reads it. */
+export interface HeldAnswer {
+	/** Every row of it, blocking or not, withheld ones included. */
+	reported: readonly Diagnostic[];
+	/** Did this holder give a verdict in it, or stop owing one? */
+	answered: (holder: BlockerHolder, d: Diagnostic) => boolean;
+}
+
+/**
+ * #6603: what one answer makes of a blocker other tools hold, its own tool
+ * being silent: the row, the row with other holders, or `undefined`, released.
+ * The one place that decides it. A holder's newest answer counts: a copy of the
+ * problem holds, silence lets go. The row also leaves when a row that stands in
+ * the record after this answer (`standing`) is that copy.
+ */
+export function decideHeld(
+	d: Diagnostic,
+	{ reported, answered }: HeldAnswer,
+	standing: readonly Diagnostic[],
+	root: string | undefined,
+): Diagnostic | undefined {
+	if (d.heldBy === undefined) return d;
+	const file = root === undefined ? d.filePath : path.resolve(root, d.filePath);
+	const states = (other: Diagnostic) =>
+		reportsSameProblem(d, { ...other, filePath: d.filePath }) &&
+		!isCrossFileBlocker(other, file, root);
+	const copies = reported.filter(states);
+	if (copies.length > 0 && standing.some(states)) return undefined;
+	const heldBy: BlockerHolder[] = [];
+	const hold = (h: BlockerHolder) => {
+		if (
+			!heldBy.some(
+				(o) => (o.serverId ?? o.runnerId) === (h.serverId ?? h.runnerId),
+			)
+		)
+			heldBy.push(h);
+	};
+	for (const { runnerId, serverId } of copies)
+		hold(serverId === undefined ? { runnerId } : { runnerId: "lsp", serverId });
+	const due = d.heldBy.filter((h) => !answered(h, d));
+	due.forEach(hold);
+	const { heldBy: _held, ...own } = d;
+	if (heldBy.length === 0) return ownUnconfirmed(d) ? own : undefined;
+	const markStands =
+		ownUnconfirmed(d) ||
+		due.some((h) => (h.serverId ?? h.runnerId) === d.unconfirmedBy);
+	const next = {
+		...(markStands ? own : checked(own)),
+		...(copies[0]?.column !== undefined && { column: copies[0].column }),
+		heldBy,
+	};
+	return isDeepStrictEqual(next, d) ? d : next;
 }
 
 /**
@@ -1029,7 +1055,7 @@ export class BlockerLedger {
 			unconfirmedServerIds?: readonly string[];
 			/** A run with no primary verdict speaks only for these servers. */
 			answeredServerIds?: readonly string[];
-			/** #6603: every row of the answer, for the blockers awaiting it. */
+			/** #6603: every row of the answer; without them it settles no held row. */
 			reported?: readonly Diagnostic[];
 		},
 	): number {
@@ -1044,102 +1070,97 @@ export class BlockerLedger {
 			run.markedAtMs < (recorded.importsCheckedAtMs ?? 0)
 		)
 			return 0;
-		const settled = this.settleAwaiting(recorded, (d, awaiting) =>
-			answerAwaiting(d, awaiting, run, recorded.diagnostics ?? []),
-		);
-		const existing = this._pendingInlineBlockers.get(key);
-		if (!existing?.diagnostics) return settled;
-		const unconfirmed = new Set(run.unconfirmedServerIds);
-		const answered = new Set(run.answeredServerIds);
+		const rows = recorded.diagnostics;
+		const { reported } = run;
+		const answered = (by: BlockerHolder, d: Diagnostic) => {
+			const among = (ids: readonly string[]) =>
+				ids.some((id) =>
+					by.serverId === undefined ? mayRestate(d, id) : id === by.serverId,
+				);
+			return (
+				speaksFor(run, by, d) &&
+				!among(run.unconfirmedServerIds ?? []) &&
+				(run.answeredServerIds === undefined || among(run.answeredServerIds))
+			);
+		};
 		// #4484 round 3: the run is about the recorded bytes, so a recorded
 		// blocker's position is its own line. #4509 (N3): except a stale one,
 		// whose line is from older bytes; it matches its identity anywhere.
-		const unanswered = (d: Diagnostic) =>
-			!ownsRow(run, d) ||
-			// #6603: one runner's settled run cannot say the other tool went quiet.
-			d.restatedBy !== undefined ||
-			d.awaiting !== undefined ||
-			(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
-			(run.answeredServerIds !== undefined &&
-				(d.serverId === undefined || !answered.has(d.serverId)));
-		const { kept, retired } = retainRecordedFindings(
-			existing.diagnostics,
-			run.observed,
-			{
-				positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
-				keepUnobserved: unanswered,
-			},
-		);
-		if (retired.length === 0) {
-			// #6560: every row still stands, and one the run answered for is
-			// checked now. The recorded row stays: a late server's copy names
-			// another tool, and would no longer read as the server's own.
-			if (existing.diagnostics.some((d) => d.unconfirmedBy && !unanswered(d)))
-				this._pendingInlineBlockers.set(key, {
-					...existing,
-					diagnostics: existing.diagnostics.map((d) => {
-						if (unanswered(d)) return d;
-						const { unconfirmedBy: _by, recheckRunning: _run, ...row } = d;
-						return row;
-					}),
-				});
-			return settled;
-		}
-		this.keepRows(existing, kept);
-		return settled + retired.length;
-	}
-
-	/** Store what a settle left of a record; an emptied one is resolved. */
-	private keepRows(existing: InlineBlockerRecord, kept: Diagnostic[]): void {
-		if (kept.length === 0) {
-			this.noteResolvedBlockerFile(existing, undefined, false);
-			this._pendingInlineBlockers.delete(existing.filePath);
-			return;
-		}
-		this._pendingInlineBlockers.set(
-			existing.filePath,
-			narrowedRecord(existing, kept, this.ctx.projectRoot()),
+		// #6603: a held row's own silence is no news; its holders decide below.
+		const { kept, retired } = retainRecordedFindings(rows, run.observed, {
+			positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
+			keepUnobserved: (d) => d.heldBy !== undefined || !answered(d, d),
+		});
+		const silent = new Set(kept);
+		// #6560: with nothing retired the recorded rows stay: a late server's copy
+		// names another tool, and would no longer read as the server's own. One the
+		// run answered for is checked now, and one its tool repeats is not held.
+		const after = (retired.length > 0 ? kept : rows).map((d) => {
+			const { heldBy, ...row } = d;
+			const now = heldBy !== undefined && !silent.has(d) ? row : d;
+			const mine = heldBy === undefined ? d.unconfirmedBy : ownUnconfirmed(d);
+			return mine && answered(d, d) ? checked(now) : now;
+		});
+		return this.settleHeld(
+			recorded,
+			after,
+			reported && { reported, answered },
+			false,
 		);
 	}
 
 	/**
-	 * #6603: judge each blocker that awaits another tool's answer. `judge`
-	 * returns the row as it now stands, the same row for no change, or
-	 * `undefined` to retire it. The one write to an awaiting row after the
-	 * pipeline recorded it, so the panel's copy is written here too.
+	 * #6603: the one write of a settled record: `rows` stand, and `answer` then
+	 * decides the held ones against those of them that stand by themselves
+	 * ({@link decideHeld}). Without an answer they stay. An emptied record is
+	 * resolved. The panel's copy of a held row is written here too.
+	 *
+	 * @returns how many rows left the record.
 	 */
-	private settleAwaiting(
+	private settleHeld(
 		existing: InlineBlockerRecord,
-		judge: (
-			d: Diagnostic,
-			awaiting: readonly string[],
-		) => Diagnostic | undefined,
+		rows: readonly Diagnostic[],
+		answer: HeldAnswer | undefined,
+		confirmedClean: boolean,
 	): number {
-		const rows = existing.diagnostics ?? [];
-		const kept = rows.flatMap((d) =>
-			d.awaiting === undefined ? [d] : (judge(d, d.awaiting) ?? []),
+		const before = existing.diagnostics ?? [];
+		const root = this.ctx.projectRoot();
+		const standing = rows.filter((d) => d.heldBy === undefined);
+		const kept = rows.flatMap(
+			(d) => (answer ? decideHeld(d, answer, standing, root) : d) ?? [],
 		);
-		if (kept.length === rows.length && kept.every((d, i) => d === rows[i]))
+		if (kept.length === before.length && kept.every((d, i) => d === before[i]))
 			return 0;
-		this.keepRows(existing, kept);
-		this.ctx.syncWidgetHeldRows(existing.filePath, kept);
-		return rows.length - kept.length;
+		if (kept.length === 0) {
+			this.noteResolvedBlockerFile(existing, undefined, confirmedClean);
+			this._pendingInlineBlockers.delete(existing.filePath);
+		} else
+			this._pendingInlineBlockers.set(
+				existing.filePath,
+				narrowedRecord(existing, kept, root),
+			);
+		if (before.some((d) => d.heldBy !== undefined))
+			this.ctx.syncWidgetHeldRows(existing.filePath, kept);
+		return before.length - kept.length;
 	}
 
 	/**
-	 * #6603: drop every awaited id that no longer owes an answer, so a server
-	 * that never answers cannot hold a commit. Returns the files it released.
+	 * #6603: end every wait that is no longer owed an answer, so a server that
+	 * never answers cannot hold a commit. Returns the files it released.
 	 */
 	releaseUnowed(
-		owes: (filePath: string, d: Diagnostic, id: string) => boolean,
+		owes: (filePath: string, d: Diagnostic, holder: BlockerHolder) => boolean,
 	): { filePath: string; retired: number }[] {
 		return this.peekInlineBlockers().map((entry) => ({
 			filePath: entry.filePath,
-			retired: this.settleAwaiting(entry, (d, awaiting) =>
-				withAwaiting(
-					d,
-					awaiting.filter((id) => owes(entry.filePath, d, id)),
-				),
+			retired: this.settleHeld(
+				entry,
+				entry.diagnostics ?? [],
+				{
+					reported: [],
+					answered: (h, d) => h.owes === true && !owes(entry.filePath, d, h),
+				},
+				false,
 			),
 		}));
 	}
@@ -1827,6 +1848,8 @@ export class BlockerLedger {
 		/** #3540: a `nextWriteOrderToken()` reservation, turn first. */
 		confirmedAtWriteOrder?: number,
 		coveredSources?: readonly string[],
+		/** #6603: the check's rows; without them it releases no held row. */
+		reported?: readonly Diagnostic[],
 	): boolean {
 		const key = filePath;
 		const existing = this._pendingInlineBlockers.get(key);
@@ -1842,12 +1865,9 @@ export class BlockerLedger {
 		// not resolve to "an LSP check can clear it".
 		if (!existing.sources || existing.sources.length === 0) return false;
 		const covered = new Set(coveredSources ?? []);
-		// #6603: a row another tool still reports outlives one tool's clean check.
-		const restated = (d: Diagnostic) =>
-			d.restatedBy !== undefined || d.awaiting !== undefined;
 		if (
 			existing.sources.every((source) => covered.has(source)) &&
-			!existing.diagnostics?.some(restated)
+			!existing.diagnostics?.some((d) => d.heldBy)
 		) {
 			// #3218 criterion 2: this retire is a resolution — name it at turn end.
 			this.noteResolvedBlockerFile(existing, undefined, true);
@@ -1858,23 +1878,23 @@ export class BlockerLedger {
 		// honest per-source split, so the record stands, exactly as before.
 		const diagnostics = existing.diagnostics;
 		if (!diagnostics || diagnostics.length === 0) return false;
-		const kept = diagnostics.filter(
-			(diagnostic) =>
-				restated(diagnostic) || !covered.has(inlineBlockerSourceOf(diagnostic)),
+		const kept = diagnostics.flatMap((d) => {
+			if (!covered.has(inlineBlockerSourceOf(d))) return [d];
+			return d.heldBy ? [ownUnconfirmed(d) ? checked(d) : d] : [];
+		});
+		this.settleHeld(
+			existing,
+			kept,
+			reported && {
+				reported,
+				// A holder that is a server is the language server: no auxiliary's
+				// rule states another tool's problem (`mayRestate`).
+				answered: ({ serverId, runnerId = "" }) =>
+					covered.has(serverId === undefined ? runnerId : "lsp"),
+			},
+			true,
 		);
-		if (kept.length === diagnostics.length) return false;
-		if (kept.length === 0) {
-			this.noteResolvedBlockerFile(existing, undefined, true);
-			this._pendingInlineBlockers.delete(key);
-			return true;
-		}
-		// The derived fields come from the surviving rows, never from the old
-		// record (`narrowedRecord`).
-		this._pendingInlineBlockers.set(
-			key,
-			narrowedRecord(existing, kept, this.ctx.projectRoot()),
-		);
-		return true;
+		return this._pendingInlineBlockers.get(key) !== existing;
 	}
 
 	/**

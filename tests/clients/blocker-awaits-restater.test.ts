@@ -16,19 +16,24 @@ import {
 	mayRestate,
 	reportsSameProblem,
 } from "../../clients/dispatch/rule-id-normalize.js";
-import type { Diagnostic } from "../../clients/dispatch/types.js";
+import type {
+	BlockerHolder,
+	Diagnostic,
+} from "../../clients/dispatch/types.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import {
 	absorbLatePrimaryBlockers,
 	holdsRecordedRow,
 } from "../../clients/late-answer-drain.js";
 import {
+	keepSettledPrimaryPair,
 	markPendingLatePrimaryCoverage,
 	peekLatePrimaryPairsToSettle,
 	readLateAuxRearmTtlMs,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { getOwnedLspService } from "../../clients/lsp/service-singleton.js";
+import { owedRestaters } from "../../clients/owed-restatement.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -38,6 +43,9 @@ import {
 } from "../../clients/widget-state.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
+
+/** A wait for the runner that asks every language server. */
+const LSP: BlockerHolder = { runnerId: "lsp", owes: true };
 
 const row = (over: Partial<Diagnostic>): Diagnostic => ({
 	id: "r",
@@ -171,7 +179,7 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 				),
 		);
 	/** The state the write leaves: a waiting row, and the server's open pair. */
-	const waiting = (kind: keyof typeof CASES, awaiting?: string[]) => {
+	const waiting = (kind: keyof typeof CASES, awaiting?: BlockerHolder[]) => {
 		const c = CASES[kind];
 		const env = setupTestEnvironment("pi-lens-6603-");
 		const file = path.join(env.tmpDir, c.name);
@@ -181,7 +189,9 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		const held = row({
 			...c.row,
 			filePath: file,
-			awaiting: awaiting ?? [c.serverId],
+			heldBy: awaiting ?? [
+				{ runnerId: "lsp", serverId: c.serverId, owes: true },
+			],
 		});
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = env.tmpDir;
@@ -281,23 +291,80 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		},
 	);
 
-	it("one answer ends the wait for its own source only", async () => {
-		const w = waiting("ts", ["typescript", "biome-check-json"]);
+	// Recurrence (PR #6778 V3): the copy was judged once, so the server's later
+	// clean answer about the same bytes left the commit blocked.
+	it("a clean answer after the copy releases it", async () => {
+		const w = waiting("ts");
 		w.mark();
-		const held = () =>
-			w.runtime.blockers.getInlineBlockerDiagnostics(w.file)?.[0]?.awaiting;
-		w.runtime.blockers.retireUnobservedRunnerBlockers(w.file, {
-			serverId: "typescript",
-			observed: [],
-			reported: [],
-			markedAtMs: Date.now(),
-			sha256: hashContentBytes(Buffer.from(w.c.text)),
+		await w.answer([w.c.hint]);
+		expect((await w.commit()).reason).toContain("typescript still reports it");
+		await w.answer([w.c.other]);
+		expect((await w.commit()).block).toBe(false);
+	});
+
+	// Recurrence (PR #6778 V2): the row left because the server's recorded error
+	// stated the problem, and that error left in the same pass.
+	it("the server's error turning into a hint leaves the commit blocked", async () => {
+		const w = waiting("ts");
+		w.runtime.blockers.recordDeferredInlineBlockers(
+			w.file,
+			[
+				row({
+					filePath: w.file,
+					message: "the server's words",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "typescript",
+					rule: "typescript:7027",
+				}),
+			],
+			{ recordedAtMs: Date.now() - 5_000 },
+		);
+		w.mark(Date.now() - 1_000);
+		await w.answer([w.c.hint]);
+		const after = await w.commit();
+		expect(after.block).toBe(true);
+		expect(after.reason).toContain("typescript still reports it");
+	});
+
+	// Recurrence (PR #6778 V4): the wait expired before the stored answer was
+	// read, so the commit opened on a problem the server had already reported.
+	it("a stored answer is read before the wait expires", async () => {
+		const w = waiting("ts");
+		w.mark();
+		await w.answer([w.c.hint]);
+		const later = Date.now() + readLateAuxRearmTtlMs();
+		vi.spyOn(Date, "now").mockReturnValue(later);
+		const after = await w.commit();
+		expect(after.block).toBe(true);
+		expect(after.reason).toContain("typescript still reports it");
+		expect(releasedUnanswered(w.file)).toBe(false);
+	});
+
+	// Recurrence (PR #6778 V8): the filter could go without a red. A server that
+	// answered these bytes owes nothing, though its pair stays in the store.
+	it("a server whose answer was told owes none", () => {
+		const w = waiting("ts");
+		w.mark();
+		const silent = row({ filePath: w.file });
+		expect(owedRestaters(silent, w.file, [])).toEqual([
+			{ runnerId: "lsp", serverId: "typescript", owes: true },
+		]);
+		const pair = peekLatePrimaryPairsToSettle().find(
+			(open) => open.filePath === w.file,
+		);
+		if (!pair) throw new Error("the pair is not in the store");
+		keepSettledPrimaryPair(pair, {
+			publishedAtMs: Date.now(),
+			keys: [],
+			clean: true,
 		});
-		expect(held()).toEqual(["biome-check-json"]);
+		expect(peekLatePrimaryPairsToSettle(true)).toHaveLength(1);
+		expect(owedRestaters(silent, w.file, [])).toEqual([]);
 	});
 
 	it("a run whose own server gave no verdict settles nothing", () => {
-		const w = waiting("ts", ["lsp"]);
+		const w = waiting("ts", [LSP]);
 		const run = {
 			runnerId: "lsp",
 			observed: [],
@@ -315,29 +382,8 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		expect(settle({})).toBe(1);
 	});
 
-	it("its own tool's silence leaves it while the other answer is due", () => {
-		const w = waiting("ts");
-		const own = {
-			runnerId: "eslint",
-			observed: [],
-			reported: [],
-			markedAtMs: Date.now(),
-			sha256: hashContentBytes(Buffer.from(w.c.text)),
-		};
-		expect(w.runtime.blockers.retireUnobservedRunnerBlockers(w.file, own)).toBe(
-			0,
-		);
-		expect(
-			w.runtime.blockers.retireInlineBlockerOnConfirmedClean(
-				w.file,
-				undefined,
-				["eslint"],
-			),
-		).toBe(false);
-	});
-
 	it("a wait on the language-server runner lasts while one server owes", async () => {
-		const w = waiting("ts", ["lsp"]);
+		const w = waiting("ts", [LSP]);
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async () => new Map(),
 		} as never);
@@ -345,32 +391,6 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		expect((await w.commit()).block).toBe(true);
 		await w.answer([w.c.other]);
 		expect((await w.commit()).block).toBe(false);
-	});
-
-	it("a copy recorded as its own blocker takes the waiting row's place", () => {
-		const w = waiting("ts");
-		const copy = row({
-			filePath: w.file,
-			tool: "lsp",
-			runnerId: "lsp",
-			serverId: "typescript",
-			rule: "typescript:7027",
-		});
-		w.runtime.blockers.recordDeferredInlineBlockers(w.file, [copy], {
-			recordedAtMs: Date.now() - 4_000,
-		});
-		w.runtime.blockers.retireUnobservedRunnerBlockers(w.file, {
-			serverId: "typescript",
-			observed: [copy],
-			reported: [copy],
-			markedAtMs: Date.now(),
-			sha256: hashContentBytes(Buffer.from(w.c.text)),
-		});
-		expect(
-			w.runtime.blockers
-				.getInlineBlockerDiagnostics(w.file)
-				?.map((d) => d.tool),
-		).toEqual(["lsp"]);
 	});
 
 	it("a server that never answers holds no commit past its pair", async () => {
@@ -402,9 +422,9 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		expect(holdsRecordedRow(spent.runtime, pair, session)).toBe(true);
 		const later = Date.now() + readLateAuxRearmTtlMs();
 		vi.spyOn(Date, "now").mockReturnValue(later);
-		// A waiting row does not keep a spent pair alive.
-		expect(holdsRecordedRow(spent.runtime, pair, session)).toBe(false);
 		expect((await spent.commit()).block).toBe(false);
+		// The released row does not keep the spent pair alive.
+		expect(holdsRecordedRow(spent.runtime, pair, session)).toBe(false);
 		// The gate opened without an answer, and says so.
 		expect(releasedUnanswered(spent.file)).toBe(true);
 	});

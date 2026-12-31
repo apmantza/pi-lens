@@ -104,6 +104,14 @@ export type OutputSemantic =
 	/** Not applicable / skipped */
 	| "none";
 
+/** #6603: one source that holds a blocker, named as its rows name it. */
+export interface BlockerHolder {
+	runnerId?: string | undefined;
+	serverId?: string | undefined;
+	/** Its answer about these bytes is still due; absent, it repeated the problem. */
+	owes?: true;
+}
+
 export interface Diagnostic {
 	/** Unique identifier for deduplication */
 	id: string;
@@ -213,18 +221,10 @@ export interface Diagnostic {
 	 */
 	positionStale?: true;
 	/**
-	 * #6603: a recorded blocker whose own tool went silent while another tool
-	 * still reports the problem on a row that blocks nothing: that tool. The
-	 * blocker stays until that tool answers without it.
+	 * #6603: a recorded blocker whose own tool went silent: the other tools that
+	 * hold it. `decideHeld` (`blocker-ledger.ts`) alone says when it is released.
 	 */
-	restatedBy?: { runnerId?: string; serverId?: string };
-	/**
-	 * #6603: a recorded blocker whose own tool went silent while these runners or
-	 * servers, which can report the same problem, still owe this write's answer.
-	 * Each answer without it drops its id; the last one retires the blocker, a
-	 * copy turns it into `restatedBy`.
-	 */
-	awaiting?: readonly string[];
+	heldBy?: readonly BlockerHolder[];
 	/**
 	 * #5784: a recorded blocker this write kept because its source gave no
 	 * verdict for it (`carryRecordedBlockers`' `keepUnobserved` arm): the id of

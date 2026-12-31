@@ -638,6 +638,34 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 		);
 	});
 
+	// Recurrence (#6603, PR #6778 V1): the class alone matched one tool's rows,
+	// so renaming an unused variable held the new one back as already known.
+	it("blocks the unused variable a rename leaves, at the old one's place", async () => {
+		const file = path.join(tmpDir, "rename.py");
+		const facts = new FactStore();
+		const write = async (name: string) => {
+			const text = `def f(): ${name} = 1\n`;
+			fs.writeFileSync(file, text);
+			return dispatchIn(facts, file, text, pythonGroups(), [
+				answering(
+					lspRunner,
+					lspAt(
+						file,
+						"reportUnusedVariable",
+						`Variable "${name}" is not accessed`,
+						2,
+					),
+				),
+				absent(pyrightRunner),
+				answering(ruffRunner, []),
+			]);
+		};
+		expect((await write("x")).blockers).toHaveLength(1);
+		expect((await write("y")).blockers.map((d) => d.message)).toEqual([
+			expect.stringContaining('Variable "y" is not accessed'),
+		]);
+	});
+
 	it("keeps an unused value the capture seeded pre-existing though its tool only warned", async () => {
 		// The capture runs with the delta off, so the class raise makes oxlint's
 		// copy a seeded blocker; the edit then holds it as pre-existing.

@@ -403,7 +403,11 @@ export function retireSettledRunnerBlockers(
 			),
 			markedAtMs: pending.markedAtMs,
 			sha256: bytes ? hashContentBytes(bytes) : undefined,
-			reported: pending.result?.diagnostics ?? [],
+			// #6603: a row the run withheld as outside the edit is its answer too.
+			reported: [
+				...(pending.result?.diagnostics ?? []),
+				...obs.outOfEditScope,
+			].map((d) => ({ ...d, runnerId: d.runnerId ?? pending.runnerId })),
 			...(obs.answeredServerIds !== undefined && {
 				answeredServerIds: obs.answeredServerIds,
 			}),

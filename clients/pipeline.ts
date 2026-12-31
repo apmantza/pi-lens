@@ -12,6 +12,7 @@
  *   7. Cascade diagnostics (other files with errors, LSP only)
  */
 
+import { decideHeld, type HeldAnswer } from "./blocker-ledger.js";
 import { owedRestaters } from "./owed-restatement.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import {
@@ -2367,8 +2368,8 @@ function buildEnrichedBlockerOutput(
  * would retire stays while any row of the whole run, held-back ones included,
  * states its problem (`reportsSameProblem`). When that row is itself an
  * observed blocker it takes the record; else the recorded row stays, at that
- * row's place, until its tool answers without it (`restatedBy`). While a tool
- * that can report the problem still owes its answer, the row stays `awaiting` it.
+ * row's place, held by that tool. A tool that can report the problem and still
+ * owes its answer holds it too. `decideHeld` decides both.
  */
 function carryRecordedBlockers(
 	recordedBefore: readonly Diagnostic[],
@@ -2387,6 +2388,7 @@ function carryRecordedBlockers(
 	matchesAnywhere: (prior: Diagnostic, observed: Diagnostic) => boolean,
 	editRanges: readonly { start: number; end: number }[] | undefined,
 	reportedWarnings: readonly Diagnostic[],
+	root: string,
 ): {
 	carried: Diagnostic[];
 	matched: ReadonlySet<Diagnostic>;
@@ -2396,8 +2398,18 @@ function carryRecordedBlockers(
 		return { carried: [], matched: new Set(), reported: new Map() };
 	// Who owes an answer is this write's to say.
 	const prior: readonly Diagnostic[] = recordedBefore.map(
-		({ awaiting: _awaiting, ...d }) => d,
+		({ heldBy, ...d }) => {
+			const repeated = heldBy?.filter((h) => !h.owes);
+			return repeated?.length ? { ...d, heldBy: repeated } : d;
+		},
 	);
+	const wholeRun: readonly Diagnostic[] = [
+		...observed,
+		...(dispatchResult.stillObserved ?? []),
+		...(dispatchResult.heldBackPromoted ?? []),
+		...dispatchResult.diagnostics,
+		...(dispatchResult.heldBackNotes ?? []),
+	];
 	const stillPromoted = recordedFindingsStillReported(
 		prior.flatMap((d) =>
 			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
@@ -2439,6 +2451,11 @@ function carryRecordedBlockers(
 	const noVerdict = (source: { runnerId?: string; serverId?: string }) =>
 		runnerKeeps(source) ||
 		(source.serverId !== undefined && serverIds.has(source.serverId));
+	// #6603: this write as a held blocker reads it.
+	const thisWrite: HeldAnswer = {
+		reported: wholeRun,
+		answered: (holder) => !holder.owes && !noVerdict(holder),
+	};
 	const { kept, retired } = retainRecordedFindings(
 		prior,
 		[...observed, ...stillHeld],
@@ -2447,7 +2464,7 @@ function carryRecordedBlockers(
 			matchesAnywhere,
 			keepUnobserved: (d) =>
 				noVerdict(d) ||
-				(d.restatedBy !== undefined && noVerdict(d.restatedBy)) ||
+				d.heldBy?.some(noVerdict) ||
 				(d.runnerId !== undefined &&
 					editScoped.has(d.runnerId) &&
 					!insideEdit(d)),
@@ -2464,7 +2481,7 @@ function carryRecordedBlockers(
 		// it on its own, so it is marked as running, not as needing a probe.
 		// A marker from an earlier carry is this write's to restate, not keep.
 		const { recheckRunning: _earlier, ...row } = d;
-		const source = d.restatedBy && !noVerdict(d) ? d.restatedBy : d;
+		const source = noVerdict(d) ? d : (d.heldBy?.find(noVerdict) ?? d);
 		const marker = {
 			unconfirmedBy: source.serverId ?? source.runnerId ?? "unknown",
 			...(d.runnerId !== undefined &&
@@ -2478,9 +2495,15 @@ function carryRecordedBlockers(
 			typeof at !== "number"
 				? { ...row, positionStale: true as const, ...marker }
 				: { ...row, line: at, ...marker };
+		// #6603: a holder that did answer this write is heard. The row's marked
+		// source gave no verdict, so it stays.
+		const stands =
+			typeof at === "number"
+				? (decideHeld(carriedRow, thisWrite, [], root) ?? carriedRow)
+				: carriedRow;
 		const copy = copyOf.get(d);
-		if (copy !== undefined) reported.set(carriedRow, copy);
-		return [carriedRow];
+		if (copy !== undefined) reported.set(stands, copy);
+		return [stands];
 	});
 	if (carried.some((d) => !stillHeld.includes(d))) {
 		incrementDegradationCount({
@@ -2490,12 +2513,6 @@ function carryRecordedBlockers(
 				"a recorded blocker's source reached no verdict on this write, so the blocker stays pending (#4484)",
 		});
 	}
-	const wholeRun = [
-		...observed,
-		...stillHeld,
-		...dispatchResult.diagnostics,
-		...(dispatchResult.heldBackNotes ?? []),
-	];
 	// The recorded rows that stand or were taken over.
 	const keptRecorded = new Set(kept);
 	for (const d of retired) {
@@ -2505,34 +2522,25 @@ function carryRecordedBlockers(
 			unconfirmedBy: _unconfirmed,
 			positionStale: _stale,
 			lineHash: _hash,
-			restatedBy: _restated,
+			heldBy = [],
 			...row
 		} = d;
 		// An edited line has no position; the delta compares line numbers too.
 		const here = { ...row, ...(typeof at === "number" && { line: at }) };
-		const copy = wholeRun.find((other) => reportsSameProblem(here, other));
-		if (copy === undefined) {
-			// #6603: silence clears it only once nobody still owes this write an
-			// answer that may repeat it.
-			const awaiting = owedRestaters(here, filePath, [...rechecking]);
-			if (awaiting === undefined) continue;
-			keptRecorded.add(d);
-			carried.push({ ...here, awaiting });
-			continue;
-		}
+		// #6603: silence clears it only once nobody repeats it and nobody still
+		// owes this write an answer that may.
+		const owed = owedRestaters(here, filePath, [...rechecking]);
+		const held = decideHeld(
+			{ ...here, heldBy: [...heldBy, ...owed] },
+			thisWrite,
+			observed,
+			root,
+		);
+		const taker = observed.find((other) => reportsSameProblem(here, other));
+		if (held !== undefined) carried.push(held);
+		else if (taker !== undefined) matched.add(taker);
+		else continue;
 		keptRecorded.add(d);
-		if (observedNow.has(copy)) {
-			matched.add(copy);
-			continue;
-		}
-		carried.push({
-			...here,
-			...(copy.column !== undefined && { column: copy.column }),
-			restatedBy: {
-				...(copy.runnerId !== undefined && { runnerId: copy.runnerId }),
-				...(copy.serverId !== undefined && { serverId: copy.serverId }),
-			},
-		});
 	}
 	// V1 (PR #5909 verify): a recorded row the keepUnobserved path kept is this
 	// same warning, so its stillPromoted push would count it twice. `reported`
@@ -2967,6 +2975,7 @@ async function analysePipeline(
 		ctx.modifiedRanges,
 		// #5910 review (AU5wz): the warnings this run reports.
 		getFlag("lens-warnings-as-errors") === true ? dispatchResult.warnings : [],
+		ctx.projectRoot ?? cwd,
 	);
 	// #4484 round 3 (F4): a held-back blocker no recorded blocker matched was
 	// never delivered (a new error that took a fixed one's line-bound id), so

@@ -448,6 +448,7 @@ export function createLensDiagnosticsTool(
 					? {}
 					: { writeIndex: info.writeIndex }),
 				coveredSources: info.coveredSources,
+				reported: info.reported,
 				lensGuardEnabled: isLensGuardEnabled(),
 			});
 			if (retired) {

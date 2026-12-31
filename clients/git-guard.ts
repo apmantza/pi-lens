@@ -45,6 +45,7 @@ import {
 } from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
 import { gateCountedRecords, type RefusedBlocker } from "./blocker-ledger.js";
+import type { Diagnostic } from "./dispatch/types.js";
 import type { ToldBlocker, ToldRow } from "./transcript-delivery.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
@@ -2720,6 +2721,8 @@ export function retireInlineBlockerAndResyncGuard(args: {
 	filePath: string;
 	writeIndex?: number;
 	coveredSources: readonly string[];
+	/** #6603: the check's rows: one may still state a held blocker's problem. */
+	reported?: readonly Diagnostic[] | undefined;
 	lensGuardEnabled: boolean;
 }): boolean {
 	// #4921: the retired record's section sits in its owner's partition, so
@@ -2729,6 +2732,7 @@ export function retireInlineBlockerAndResyncGuard(args: {
 		args.filePath,
 		args.writeIndex,
 		args.coveredSources,
+		args.reported,
 	);
 	if (!retired) return false;
 	resyncGitGuardAfterRetire({

@@ -1,3 +1,4 @@
+import type { BlockerHolder } from "./dispatch/types.js";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
@@ -1711,8 +1712,7 @@ interface RawWidgetDiagnostic {
 	recheckRunning?: true;
 	serverId?: string;
 	runnerId?: string;
-	restatedBy?: { runnerId?: string; serverId?: string };
-	awaiting?: readonly string[];
+	heldBy?: readonly BlockerHolder[];
 	fixable?: boolean | undefined;
 }
 
