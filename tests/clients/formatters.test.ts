@@ -379,6 +379,68 @@ describe("resolveCommand — a working PATH binary needs no managed lookup (#276
 	);
 });
 
+// Recurrence: gleam has no TOOL_COMMAND_SPECS row, and the managed copy ran
+// ahead of the one on PATH.
+describe("PATH before the managed formatter (#6475)", () => {
+	it.each([
+		["cue", cueFormatter, "main.cue", "#!/bin/sh\necho fake\n"],
+		[
+			"terragrunt",
+			terragruntHclFormatter,
+			"terragrunt.hcl",
+			"#!/bin/sh\necho fake\n",
+		],
+		["gleam", gleamFormatter, "main.gleam", "#!/bin/sh\necho fake\n"],
+		["gleam", gleamFormatter, "main.gleam", "#!/bin/sh\nexit 1\n"],
+	] as const)(
+		"runs the PATH %s over the managed copy",
+		async (toolId, formatter, fileName, script) => {
+			const managed = path.join(tmpDir, "managed-bin", toolId);
+			makeFakeExe(managed);
+			const installer = await import("../../clients/installer/index.js");
+			const spy = vi.spyOn(installer, "getToolPath").mockResolvedValue(managed);
+			try {
+				await withPathShim(toolId, async () => {
+					const shim = path.join(tmpDir, "shims", isWin ? `.cmd` : toolId);
+					if (!isWin) fs.writeFileSync(shim, script);
+					const command = await formatter.resolveCommand?.(
+						fileIn(tmpDir, fileName),
+						tmpDir,
+					);
+					// A tool with a command row runs by name, gleam by path.
+					expect([toolId, shim]).toContain(command?.[0]);
+				});
+			} finally {
+				spy.mockRestore();
+			}
+		},
+	);
+});
+
+// A tool with a row keeps its ladder's verdict: a PATH copy that fails the
+// version check is not asked for a second time.
+it.skipIf(isWin)("runs the managed cue over a broken PATH copy", async () => {
+	const managed = path.join(tmpDir, "managed-bin", "cue");
+	makeFakeExe(managed);
+	const installer = await import("../../clients/installer/index.js");
+	const spy = vi.spyOn(installer, "getToolPath").mockResolvedValue(managed);
+	try {
+		await withPathShim("cue", async () => {
+			fs.writeFileSync(
+				path.join(tmpDir, "shims", "cue"),
+				"#!/bin/sh\nexit 1\n",
+			);
+			const command = await cueFormatter.resolveCommand?.(
+				fileIn(tmpDir, "main.cue"),
+				tmpDir,
+			);
+			expect(command?.[0]).toBe(managed);
+		});
+	} finally {
+		spy.mockRestore();
+	}
+});
+
 // #6475: the Windows nightly installed cue and terragrunt into pi-lens's own
 // bin, which is not on PATH there, and selected no formatter.
 describe("a formatter pi-lens installed, off PATH (#6475)", () => {

@@ -96,6 +96,7 @@ import {
 import {
 	getFormatterPolicyForFile,
 	getSmartDefaultFormatterName,
+	getToolCommandSpec,
 	shouldAutoInstallTool,
 	hasKtfmtConfig,
 	hasKtlintConfig,
@@ -787,7 +788,13 @@ async function resolveManagedFormatterCommand(
 	const local = findLocal && cwd ? await findLocal(toolId, cwd) : null;
 	if (local) return [local, ...args, filePath];
 	const found = await resolveFormatterToolCommand(toolId, filePath);
-	const installed = found.command ?? (await getToolPath(toolId));
+	// A tool with no `TOOL_COMMAND_SPECS` row has no ladder above, so PATH is
+	// asked here: the formatter's version decides the bytes it writes, and a
+	// missing row must not put the managed copy first (#6475).
+	const installed =
+		found.command ??
+		(getToolCommandSpec(toolId) ? null : await which(toolId)) ??
+		(await getToolPath(toolId));
 	return installed ? [installed, ...args, filePath] : ladderMiss(found, toolId);
 }
 
