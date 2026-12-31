@@ -33,6 +33,7 @@ import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	toPosix,
+	resolveUnfolded,
 } from "./path-utils.js";
 import { scanProjectDiagnostics } from "./project-diagnostics/scanner.js";
 import type { ProjectDiagnosticsSnapshot } from "./project-diagnostics/types.js";
@@ -470,7 +471,7 @@ function annotateSymbolSearchHitsWithGraph(
 	graph: ReviewGraph,
 ): void {
 	for (const hit of hits) {
-		const normalized = normalizeMapKey(path.resolve(hit.file));
+		const normalized = normalizeMapKey(resolveUnfolded(hit.file));
 		const fanIn = centrality.get(hit.file) ?? 0;
 		let complexity: number | undefined;
 		for (const symbolId of graph.symbolNodesByFile.get(normalized) ?? []) {
@@ -656,7 +657,7 @@ export async function symbolSearch(
 		centrality = centralityFromReverseDeps(
 			index,
 			snapshot?.reverseDeps,
-			(file) => normalizeMapKey(path.resolve(file)),
+			(file) => normalizeMapKey(resolveUnfolded(file)),
 		);
 		const fileFilter = buildSymbolSearchFileFilter(cwd, options);
 		results = searchWordIndex(index, query, {

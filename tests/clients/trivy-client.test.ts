@@ -13,6 +13,7 @@ import {
 	shouldScanTrivy,
 	TrivyClient,
 } from "../../clients/trivy-client.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import * as safeSpawn from "../../clients/safe-spawn.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -482,7 +483,9 @@ describe("trivy skips for secrets and dependencies (#6772)", () => {
 				for (const dir of ["dist", "build", "vendor"])
 					expect(args).not.toContain(`**/${dir}/**`);
 				expect(args).toContain("**/node_modules/**");
-				expect(result.secrets.map((s) => s.file)).toEqual(["dist/bundle.js"]);
+				expect(result.secrets.map((s) => s.file)).toEqual([
+					normalizeMapKey(path.join(env.tmpDir, "dist", "bundle.js")),
+				]);
 				expect(result.findings.map((f) => f.vulnerabilityId)).toEqual([
 					"CVE-2",
 					"CVE-3",

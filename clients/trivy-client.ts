@@ -41,6 +41,7 @@
  */
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
+import { fromTurnStateKey } from "./cache-manager.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -54,6 +55,7 @@ import {
 	normalizeMapKey,
 	realpathOrResolve,
 	toPosix,
+	resolveUnfolded,
 } from "./path-utils.js";
 import {
 	getScratchTreeDirNames,
@@ -221,7 +223,7 @@ export function trivyEvidenceFiles(
 	const files = new Set<string>();
 	for (const target of targets) {
 		if (target === undefined || target.trim() === "") continue;
-		const resolved = path.resolve(scanRoot, target);
+		const resolved = resolveUnfolded(target, scanRoot);
 		// #4617 review V3: a declaration outside the scan root is not one this
 		// scan read, so it never decides the label.
 		if (!isUnderDir(resolved, scanRoot)) continue;
@@ -477,7 +479,8 @@ export class TrivyClient extends SecurityScanClient<TrivyResult> {
 				const findings = parseTrivyReport(raw).filter(
 					(f) => !inExcludedTree(f.target),
 				);
-				const secrets = parseTrivySecrets(raw);
+				// #6375: trivy names files from `cwd`; only this call knows it.
+				const secrets = anchorTrivySecrets(parseTrivySecrets(raw), cwd);
 				const licenses = parseTrivyLicenses(raw).filter(
 					(l) => !inExcludedTree(l.filePath),
 				);
@@ -505,6 +508,14 @@ export class TrivyClient extends SecurityScanClient<TrivyResult> {
 }
 
 // --- Parser ---
+
+/** #6375: secret files named from `root`; also reads a bare-name record. */
+export function anchorTrivySecrets(
+	secrets: readonly TrivySecretFinding[],
+	root: string,
+): TrivySecretFinding[] {
+	return secrets.map((s) => ({ ...s, file: fromTurnStateKey(root, s.file) }));
+}
 
 function normalizeSeverity(raw: unknown): TrivySeverity {
 	const s = typeof raw === "string" ? raw.toUpperCase() : "";

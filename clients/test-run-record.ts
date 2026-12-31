@@ -18,14 +18,13 @@
  */
 
 import { randomUUID } from "node:crypto";
-import * as path from "node:path";
 import type { CacheManager } from "./cache-manager.js";
 import {
 	boundDeferredTargets,
 	mergeDeferredTargets,
 	TEST_RUNNER_MAX_PERSISTED_TARGETS,
 } from "./deferred-test-targets.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 import type {
 	DeferredTestTarget,
 	TestRunnerFindingsCache,
@@ -85,7 +84,8 @@ export function beginTurnDeferrals(args: {
 		entry.sessionId === args.sessionId;
 	return {
 		isOwn,
-		keyOf: (entry) => normalizeMapKey(path.resolve(args.cwd, entry.testFile)),
+		keyOf: (entry) =>
+			normalizeMapKey(resolveUnfolded(entry.testFile, args.cwd)),
 		held: [],
 		resolvedKeys: new Set(),
 		retired: (args.prior?.retiredTargets ?? []).filter(isOwn),

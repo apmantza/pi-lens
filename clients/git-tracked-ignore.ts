@@ -35,7 +35,11 @@
 import { isAbsolute, join } from "node:path";
 import { isExcludedDirName } from "./file-utils.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
+import {
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
 
@@ -90,7 +94,9 @@ export function parseUntrackedIgnoredOutput(
 	stdout: string,
 	cwd: string,
 ): Set<string> {
-	return parseGitFileIds(stdout, (rel) => normalizeMapKey(join(cwd, rel)));
+	return parseGitFileIds(stdout, (rel) =>
+		normalizeMapKey(resolveUnfolded(rel, cwd)),
+	);
 }
 
 async function fetchUntrackedIgnoredIds(

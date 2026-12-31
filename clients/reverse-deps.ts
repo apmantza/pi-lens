@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 import {
 	loadProjectSnapshot,
 	loadProjectSnapshotWithoutWordIndex,
@@ -105,7 +104,7 @@ export function buildReverseDependencyIndexFromGraph(args: {
 	seq?: number;
 }): ReverseDependencyIndex {
 	const index: ReverseDependencyIndex = {
-		projectRoot: normalizeMapKey(path.resolve(args.cwd)),
+		projectRoot: normalizeMapKey(resolveUnfolded(args.cwd)),
 		generatedAt: new Date().toISOString(),
 		seq: args.seq,
 		imports: {},
@@ -261,7 +260,7 @@ export function getReverseDepsFromIndex(
 	filePath: string,
 ): string[] {
 	return sortedUnique(
-		index.importedBy[normalizeMapKey(path.resolve(filePath))] ?? [],
+		index.importedBy[normalizeMapKey(resolveUnfolded(filePath))] ?? [],
 	);
 }
 
@@ -271,7 +270,7 @@ export function getAffectedFilesFromIndex(
 	depth = 1,
 	maxFiles = 50,
 ): string[] {
-	const start = normalizeMapKey(path.resolve(filePath));
+	const start = normalizeMapKey(resolveUnfolded(filePath));
 	const maxDepth = Math.max(1, Math.floor(depth));
 	const queue: Array<{ filePath: string; depth: number }> = [
 		{ filePath: start, depth: 0 },

@@ -56,7 +56,11 @@
 
 import { relative, resolve } from "node:path";
 import { EXCLUDED_DIRS, getExcludedDirGlobs } from "./file-utils.js";
-import { realpathOrResolve, relativeInside } from "./path-utils.js";
+import {
+	realpathOrResolve,
+	relativeInside,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { listNestedLinkedWorktreeRoots } from "./review-graph/git-identity.js";
 import { escapeRegExp } from "./string-utils.js";
 
@@ -242,7 +246,10 @@ export function isUnderSecretsLaneScratchTree(
 	// the caller spelled through a symlink.
 	const rel =
 		relativeInside(root, absolute) ??
-		relativeInside(realpathOrResolve(root), realpathOrResolve(absolute));
+		relativeInside(
+			realpathOrResolve(root),
+			realpathOrResolve(resolveUnfolded(file, root)),
+		);
 	if (rel === undefined) return false;
 	const names = new Set(
 		SECRETS_LANE_SCRATCH_DIR_NAMES.map((n) => n.toLowerCase()),

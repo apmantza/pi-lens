@@ -53,7 +53,7 @@ import {
 	type TrivySecretFinding,
 } from "../../secret-findings.js";
 import { STALE_LINE_MARKER } from "../../stale-marker.js";
-import type { TrivyResult } from "../../trivy-client.js";
+import { anchorTrivySecrets, type TrivyResult } from "../../trivy-client.js";
 import type { FindingFreshnessSource } from "../../advisory-provenance.js";
 import type {
 	TurnEndLane,
@@ -146,7 +146,7 @@ async function collect(ctx: TurnEndLaneContext): Promise<SecretsLaneSources> {
 			scannedAt: gitleaksData?.scannedAt,
 		},
 		"trivy-secrets": {
-			findings: trivyData?.secrets ?? [],
+			findings: anchorTrivySecrets(trivyData?.secrets ?? [], ctx.cwd),
 			citedPath: (finding) => finding.file,
 			scannedAt: trivyData?.scannedAt,
 		},

@@ -110,6 +110,20 @@ const SCENARIOS: Scenario[] = [
 		createdContent: "def describe():\n    return 1\n",
 		importer: "tools/probe.py",
 	},
+	{
+		// #6814: the package resolves already, so the importer has no
+		// placeholder: the submodule it names is found on its import edge.
+		name: "a Python submodule imported from its package",
+		initial: {
+			"pyproject.toml": '[project]\nname="x"\nversion="0.0.0"\n',
+			"src/fixturepkg/__init__.py": "",
+			"tools/probe.py":
+				"from fixturepkg import new_module\n\nvalue = new_module.describe()\n",
+		},
+		created: "src/fixturepkg/new_module.py",
+		createdContent: "def describe():\n    return 1\n",
+		importer: "tools/probe.py",
+	},
 ];
 
 for (const seqPath of [false, true]) {

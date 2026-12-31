@@ -117,7 +117,11 @@ import {
 	diffFileStats,
 	type FileStatsSnapshot,
 } from "./opaque-mutation-scan.js";
-import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
+import {
+	normalizeMapKey,
+	toProjectRelativePath,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { bounded } from "./deadline-utils.js";
 import type { LedgerHookKey } from "./hook-budgets.js";
@@ -433,7 +437,7 @@ export function _observedMutationStateForTests(): {
 export function noteMutationHandled(filePath: string): void {
 	try {
 		const handled = state().handled;
-		const key = normalizeMapKey(path.resolve(filePath));
+		const key = normalizeMapKey(resolveUnfolded(filePath));
 		// `BoundedSet#add` (#2460) owns the FIFO eviction and hands back what it
 		// dropped, oldest first — `handled` is membership-only, so there is never
 		// more than one entry here, but the array shape keeps this call site
@@ -917,7 +921,7 @@ export async function armObservedMutation(
 		return { armed: false, reason: outcome.reason };
 	}
 
-	const targetKey = normalizeMapKey(path.resolve(args.targetPath));
+	const targetKey = normalizeMapKey(resolveUnfolded(args.targetPath));
 	seedLedger(outcome.value.stats);
 	if (outcome.value.capped) {
 		// A truncated universe is a real coverage gap and it is named here, at
@@ -1571,7 +1575,7 @@ async function scanTrackedIncrementally(
 		const filePath = tracked[(startCursor + steps) % total];
 		let key: string;
 		try {
-			key = normalizeMapKey(path.resolve(filePath));
+			key = normalizeMapKey(resolveUnfolded(filePath));
 		} catch {
 			continue;
 		}

@@ -55,7 +55,11 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isWithinIdentity, normalizeFilePath } from "./path-utils.js";
+import {
+	isWithinIdentity,
+	normalizeFilePath,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { isVitestProcess } from "./env-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 
@@ -308,7 +312,7 @@ function computeProbeHomeDir(cwd: string): string | undefined {
  * agree on a single probe home instead of scattering one per cwd.
  */
 function findAgentWorktreeRoot(cwd: string): string | undefined {
-	const normalized = normalizeFilePath(path.resolve(cwd));
+	const normalized = normalizeFilePath(resolveUnfolded(cwd));
 	const match = /(?:^|\/)\.claude\/worktrees\/[^/]+(?:\/|$)/.exec(normalized);
 	if (!match) return undefined;
 	return normalized.slice(0, match.index + match[0].length).replace(/\/$/, "");

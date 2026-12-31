@@ -37,6 +37,7 @@
 import { filterFindingsByDisposition } from "../../dispatch/finding-policy.js";
 import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
 import {
+	anchorGovulncheck,
 	type GovulncheckFinding,
 	govulncheckProjectFrame,
 	type GovulncheckResult,
@@ -94,7 +95,9 @@ async function collect(
 			// #6772: only what the code calls is turn-end news. A module or package
 			// it merely requires or imports stays in `lens_diagnostics`, and a turn
 			// holding only those renders no section.
-			findings: (data?.findings ?? []).filter(govulncheckProjectFrame),
+			findings: anchorGovulncheck(data?.findings ?? [], ctx.cwd).filter(
+				govulncheckProjectFrame,
+			),
 			scannedAt: data?.scannedAt,
 			citedPath: (finding: GovulncheckFinding) =>
 				govulncheckProjectFrame(finding)?.filename,

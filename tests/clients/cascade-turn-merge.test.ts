@@ -833,7 +833,7 @@ describe("cascade turn-end merge", () => {
 				indeterminate: {
 					reason: "unresolved_reference",
 					detail:
-						"2 file(s) reference a changed symbol by name alone, and several definitions share the name: app.ts, other.ts",
+						"2 file(s) reference a changed symbol by name alone, and nothing proves which definition they mean: app.ts, other.ts",
 					unplacedReferrerCount: 2,
 				},
 			});

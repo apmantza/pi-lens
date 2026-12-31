@@ -60,7 +60,7 @@ export interface BuildIdentity {
 function resolveOwnedCommit(root: string): string {
 	const identity = resolveGitIdentity(root);
 	if (!identity) return "unknown";
-	const normalizedRoot = normalizeFilePath(path.resolve(root));
+	const normalizedRoot = normalizeFilePath(root);
 	if (identity.worktreeRoot !== normalizedRoot) return "unknown";
 	return identity.headCommit.slice(0, 8);
 }
