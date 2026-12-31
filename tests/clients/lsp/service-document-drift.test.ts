@@ -129,6 +129,10 @@ const BULK_EDITED = "export const answer = 42;\nexport const extra = 7;\n";
 /** EXACTLY as long as ORIGINAL: only the mtime half of the key can see it. */
 const SAME_LENGTH_EDIT = "export const answer = 41;\nconst unused = 2;\n";
 
+// The two tests that fill the record cap write one real file per record: over
+// 5 s on a Windows runner, and a timed-out one leaves its folder behind.
+vi.setConfig({ testTimeout: 60_000 });
+
 describe("LSPService disk-drift backstop (#1783)", () => {
 	let dir: string;
 	let file: string;
@@ -195,6 +199,43 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		// read that arrives after it is dropped instead of undoing the heal.
 		const lastOpen = client.notify.open.mock.calls.at(-1) as unknown[];
 		expect(lastOpen[6]).toEqual(expect.any(Number));
+	});
+
+	// Recurrence #4535 F2: bytes a head move changed are the file's saved
+	// state; clangd and Pyrefly re-check a dependent only on didSave.
+	it("pushes a held file to its primary as a save after a head move", async () => {
+		const { service, client } = await primeService();
+		await bulkEditOnDisk();
+
+		await service.resyncHeldPrimaries([file], 5_000);
+
+		expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+		const lastOpen = client.notify.open.mock.calls.at(-1) as unknown[];
+		expect(lastOpen[5]).toBe(true);
+	});
+
+	// Recurrence #1618: a service that is shutting down sent text to clients it
+	// was closing. The document still counts as held until the close finishes.
+	it("sends nothing after a head move or a Git change while the service shuts down", async () => {
+		const { service, client } = await primeService();
+		await bulkEditOnDisk();
+		let finishClose = () => {};
+		client.shutdown.mockReturnValue(
+			new Promise<void>((resolve) => {
+				finishClose = resolve;
+			}),
+		);
+		const closing = service.shutdown();
+
+		expect(await service.resyncHeldPrimaries([file], 50)).toEqual({
+			sent: 0,
+			drained: true,
+		});
+		expect([...(await service.resyncGitChangedFiles([file]))]).toEqual([]);
+
+		expect(client.received).toEqual([ORIGINAL]);
+		finishClose();
+		await closing;
 	});
 
 	it("resynchronizes an open document from the recovered Git-change seam", async () => {
@@ -397,11 +438,16 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		const isJoined = new Promise<void>((resolve) => {
 			joined = resolve;
 		});
-		const sweep = service.sweepDocumentDrift.bind(service);
-		vi.spyOn(service, "sweepDocumentDrift").mockImplementation((options) => {
-			if (options?.force && ++forcedSweeps === 2) joined();
-			return sweep(options);
-		});
+		const { documentDrift } = service as unknown as {
+			documentDrift: Pick<typeof service, "sweepDocumentDrift">;
+		};
+		const sweep = documentDrift.sweepDocumentDrift.bind(documentDrift);
+		vi.spyOn(documentDrift, "sweepDocumentDrift").mockImplementation(
+			(options) => {
+				if (options?.force && ++forcedSweeps === 2) joined();
+				return sweep(options);
+			},
+		);
 		const running = service.sweepDocumentDrift({ force: true });
 		await isParked;
 		const resync = service.resyncGitChangedFiles([late], { saved: true });

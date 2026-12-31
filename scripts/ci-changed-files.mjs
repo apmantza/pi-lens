@@ -319,6 +319,8 @@ export const MACOS_PATHS = [
 	"clients/host-tool-path.ts",
 	"clients/lsp/launch.ts",
 	"clients/lsp/client.ts",
+	// Rename path matching, split out of client.ts (#6758).
+	"clients/lsp/capability-detection.ts",
 ];
 
 /** Label that forces `trust=true` on a PR or its linked issue (#5855). */
