@@ -20,7 +20,7 @@ import type { Diagnostic } from "./dispatch/types.js";
 import { formatDiagnostics } from "./dispatch/utils/format-utils.js";
 import { unconfirmedBlockerNote } from "./finding-delivery-gate.js";
 import { hashText } from "./finding-identity.js";
-import { recordedBlockerText } from "./git-guard.js";
+import { recordedBlockerText, releaseDeletedTestHolds } from "./git-guard.js";
 import {
 	applyInlineBlockerPolicy,
 	type InlineBlockerPolicyOutcome,
@@ -240,8 +240,10 @@ export const recordSections = (
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	{ cwd, sessionId }: { cwd: string; sessionId: string },
-): { text: string; id: string }[] =>
-	recordedBlockerText(
+): { text: string; id: string }[] => {
+	// A hold on a deleted test is not named: it has ended (#6797).
+	releaseDeletedTestHolds(runtime, cacheManager, cwd);
+	return recordedBlockerText(
 		cacheManager,
 		cwd,
 		sessionId,
@@ -253,6 +255,7 @@ export const recordSections = (
 		const text = withoutCapMarker(paragraph);
 		return { text, id: sectionId(text) };
 	});
+};
 
 /**
  * The open blockers of this session that the next request would not replay, or

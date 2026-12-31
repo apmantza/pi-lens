@@ -22,6 +22,7 @@ import {
 	blockerPartitionFields,
 	logCarriedDrops,
 	readTurnEndGuardRecord,
+	releaseDeletedTestHolds,
 	retireSettledGitGuardRecord,
 	writeGitGuardRecord,
 	type BlockerPartition,
@@ -640,6 +641,11 @@ async function composeTurnEnd(
 	// rearm cannot fire early against a session that went back to editing.
 	// #5737 (thread Q): a secondary session re-arms nothing.
 	if (!isSecondarySession) armLspIdleReset();
+	// #6797: before the record is read or retired below.
+	const releasedHolds =
+		getFlag("lens-guard") && !isSecondarySession
+			? releaseDeletedTestHolds(runtime, cacheManager, cwd)
+			: undefined;
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -667,6 +673,7 @@ async function composeTurnEnd(
 		// turn pays no policy pass).
 		const quietSessionId = sessionId ?? runtime.telemetrySessionId;
 		if (
+			releasedHolds === undefined &&
 			pendingRunnerFindingsSize() === 0 &&
 			!runtime.blockers.hasResolvedBlockerFiles() &&
 			runtime.blockers.errorsOlderThanSession(sessionId).length === 0 &&
@@ -722,7 +729,7 @@ async function composeTurnEnd(
 	 * own imperative preamble rather than inheriting that label.
 	 */
 	const staleSecretParts: string[] = [];
-	const advisoryParts: string[] = [];
+	const advisoryParts: string[] = releasedHolds ? [releasedHolds] : [];
 	/**
 	 * #4617: the files each composed part names, keyed by the part's text. A
 	 * no-write turn has no edited file to bind the provenance stamp to, and a
@@ -763,6 +770,7 @@ async function composeTurnEnd(
 	const markCarriedPart = (part: string): void => {
 		filelessParts.set(part, "carried");
 	};
+	if (releasedHolds) markFilelessPart(releasedHolds);
 	/**
 	 * #4617: a lane renders its own sections and knows which findings it printed,
 	 * so it hands back the declaration with the text (`TurnEndLanePart`); this is

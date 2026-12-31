@@ -1885,20 +1885,22 @@ export function blockerPartitionFields(
 }
 
 /**
- * True when the file a section names no longer exists: `ENOENT`/`ENOTDIR`
- * only, so an unreadable file is not gone. A stat, never a read.
+ * The gate's one rule for "this file is gone", for blocker sections and test
+ * holds: the file system says nothing is at the path while the project folder
+ * is there. Any other answer (no access, a folder that is unreachable) is no
+ * proof, so what names the file stays. A stat, never a read.
  */
-function sectionFileGone(section: BlockerSection, cwd: string): boolean {
+function fileGone(filePath: string, cwd: string): boolean {
 	try {
 		return (
-			nodeFs.statSync(resolveGuardPath(section.file, cwd), {
+			nodeFs.statSync(cwd).isDirectory() &&
+			nodeFs.statSync(resolveGuardPath(filePath, cwd), {
 				throwIfNoEntry: false,
 			}) === undefined
 		);
 	} catch {
-		// none: a stat that fails any other way (EACCES, ELOOP) is no proof the
-		// file is gone, so its section stays and the gate keeps refusing on it,
-		// naming the file: the refusal is this failure's record.
+		// none: fail closed, the hold or section stays and the gate refuses on
+		// it: the refusal is this failure's record.
 		return false;
 	}
 }
@@ -2075,7 +2077,7 @@ function carriedTurnEndBlockers(
 		);
 		if (split.unowned) dropped.noFile = true;
 		const live = split.sections.filter(
-			(section) => !sectionFileGone(section, cwd),
+			(section) => !fileGone(section.file, cwd),
 		);
 		if (live.length < split.sections.length) dropped.gone = true;
 		if (live.length === 0) continue;
@@ -2903,7 +2905,7 @@ export function syncGitGuardRecord(
 			speaksForFile ? dropKey : new Set(),
 			(section) => {
 				if (speaksForFile && section.key === editedKey) return true;
-				if (own || !sectionFileGone(section, cwd)) return false;
+				if (own || !fileGone(section.file, cwd)) return false;
 				goneForeign += 1;
 				return true;
 			},
@@ -3160,12 +3162,53 @@ export function recordedBlockerText(
 		: [];
 }
 
+/**
+ * A held test file that is gone from disk can never pass, so its hold ends
+ * (#6797). The record's message then says why, so nobody reads it as a pass.
+ *
+ * @returns that sentence, or `undefined` when no hold ended.
+ */
+export function releaseDeletedTestHolds(
+	runtime: RuntimeCoordinator,
+	cacheManager: CacheManager,
+	cwd: string,
+): string | undefined {
+	const record = cacheRecord(cacheManager, cwd);
+	if (!record?.testFailures) return undefined;
+	const gone = (record.testFailureFiles ?? []).filter((file) =>
+		fileGone(file, cwd),
+	);
+	if (gone.length === 0) return undefined;
+	const note = `[Tests] The commit hold for ${namedFiles(gone, cwd)} ended because the test file was deleted. This is not a pass.`;
+	clearGitGuardTestFailure(cacheManager, cwd, runtime, gone, note);
+	logLatency({
+		type: "phase",
+		toolName: "git-guard",
+		filePath: cwd,
+		phase: "test_hold_released",
+		durationMs: 0,
+		result: "file_gone",
+		metadata: { files: gone.length },
+	});
+	return note;
+}
+
+function namedFiles(files: readonly string[], cwd: string): string {
+	const shown = files
+		.slice(0, MAX_REMEDY_FILES)
+		.map((file) => shownBlockedFile(file, cwd));
+	const more = files.length - shown.length;
+	return `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
 /** A passing test run resolves only its own previous test failures. */
 export function clearGitGuardTestFailure(
 	cacheManager: CacheManager,
 	cwd: string,
 	runtime: RuntimeCoordinator,
 	passedFiles: string[] = [],
+	/** `releaseDeletedTestHolds`' sentence: the files left without passing. */
+	releaseNote?: string,
 ): void {
 	const existing = cacheRecord(cacheManager, cwd);
 	if (!existing?.testFailures) return;
@@ -3179,7 +3222,7 @@ export function clearGitGuardTestFailure(
 		(file) => !passedKeys.has(guardPathKey(file, cwd)),
 	);
 	const blockerContent = existing.blockerContent ?? "";
-	if (!blockerContent && remainingFiles.length === 0) {
+	if (!blockerContent && remainingFiles.length === 0 && !releaseNote) {
 		settleGuardRecord(runtime, cacheManager, cwd, existing);
 		return;
 	}
@@ -3201,15 +3244,26 @@ export function clearGitGuardTestFailure(
 				(testFile) => guardPathKey(testFile, cwd) === guardPathKey(file, cwd),
 			),
 	);
+	// A batch's failure text names no file, so none of it can be kept once one
+	// of its files left: the files still held are named instead.
+	const heldText =
+		remainingFiles.length === 0
+			? undefined
+			: releaseNote
+				? `[Tests] Failing tests still hold the commit: ${namedFiles(remainingFiles, cwd)}. Run them for the details.`
+				: existing.testFailureContent;
 	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		...existing,
-		content: blockerContent,
+		content: releaseNote
+			? [blockerContent, heldText, releaseNote].filter(Boolean).join("\n\n")
+			: blockerContent,
+		// The sentence is news; the old stamp speaks for the deleted file.
+		...(releaseNote ? { consumed: false, provenance: undefined } : {}),
 		rows: undefined,
 		blockerContent,
 		affectedFiles,
 		testFailures: remainingFiles.length > 0,
-		testFailureContent:
-			remainingFiles.length > 0 ? existing.testFailureContent : undefined,
+		testFailureContent: heldText,
 		testFailureFiles: remainingFiles.length > 0 ? remainingFiles : undefined,
 		hasBlockers: !!blockerContent || remainingFiles.length > 0,
 		// #4733 r1 F1: a passing run re-checks its tests, not the stored
@@ -3409,6 +3463,7 @@ export function evaluateGitGuard(
 	// leaves the pre-#3814 answer (the turn-end drain still records it), counted
 	// once rather than refusing every commit on a bug the agent cannot fix.
 	try {
+		releaseDeletedTestHolds(runtime, cacheManager, cwd);
 		const absorbed = absorbSettledRunnerBlockers(runtime, cwd);
 		// The inline path refreshes the persisted record beside the latch at
 		// `tool_result`; a recording at the gate has no turn end to do it, and a
@@ -3564,9 +3619,7 @@ export function evaluateGitGuard(
 	// so bytes back at that path are gated again.
 	const unanswered = runtime.gitGuardUnansweredDispatches.find(
 		(entry) =>
-			(!inScope || inScope(entry.filePath)) &&
-			currentFileFingerprint(resolveGuardPath(entry.filePath, cwd)) !==
-				"missing",
+			(!inScope || inScope(entry.filePath)) && !fileGone(entry.filePath, cwd),
 	);
 	if (unanswered) {
 		const shown = shownLatchFile(unanswered.filePath, cwd);
@@ -3617,10 +3670,7 @@ export function evaluateGitGuard(
 	if (
 		affectedFiles.length > 0 &&
 		onlyDeletesSince(runtime, projectSeqEnd) &&
-		affectedFiles.every(
-			(file) =>
-				currentFileFingerprint(resolveGuardPath(file, cwd)) === "missing",
-		)
+		affectedFiles.every((file) => fileGone(file, cwd))
 	) {
 		logDecision(cwd, "allowed", "affected_files_resolved", {
 			projectSeq: projectSeqEnd,

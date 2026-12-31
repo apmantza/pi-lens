@@ -263,6 +263,12 @@
       "spawn:cmake-format via tests/clients/formatters.test.ts:363"
     ]
   },
+  "clients/git-guard-deleted-test-hold.test.ts": {
+    "reason": "starts real `git` child process(es) (spawn): the commit's `tool_call` path runs the staged-delta check, which is the gate under test; a mocked git would not prove that the whole gate lets the commit through.",
+    "routes": [
+      "spawn:git via async tests/clients/git-guard-deleted-test-hold.test.ts:83"
+    ]
+  },
   "clients/graph-cache.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/graph-cache.test.ts:82), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

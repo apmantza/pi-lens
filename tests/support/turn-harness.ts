@@ -176,7 +176,7 @@ const EMPTY_KNIP: KnipResult = {
 	summary: "skipped",
 } as KnipResult;
 
-interface TurnHarness {
+export interface TurnHarness {
 	/** The scenario's project root (a real temp dir). */
 	cwd: string;
 	clock: ScenarioClock;
@@ -313,7 +313,7 @@ interface TurnHarnessOptions {
  * Build a harness. Callers must call the returned `cleanup` in a `finally`;
  * {@link runTurnScenario} does that for them.
  */
-function createTurnHarness(options: TurnHarnessOptions = {}): {
+export function createTurnHarness(options: TurnHarnessOptions = {}): {
 	harness: TurnHarness;
 	cleanup: () => void;
 } {
