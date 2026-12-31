@@ -5,7 +5,7 @@
  *
  * Moved verbatim out of `clients/lsp/client.ts` (C1a). The functions take the
  * client's `LSPClientState` because several also read its document state
- * (`documentVersions`, `documentContentHashes`) and identity (`serverId`).
+ * (`documentVersions`, `documents`) and identity (`serverId`).
  * This module imports only types from client.ts, so the runtime graph has no
  * cycle (`.dependency-cruiser.cjs` `no-client-cycles`).
  */
@@ -938,6 +938,9 @@ export interface AnswerBacklog {
 	/** #6495: the stored publication reads as an answer for the latest send
 	 *  (clean, or findings bound to it), and no send was written off as lost. */
 	currentAnswer?: true;
+	/** #6704: the stored empty set counts only in this many ms, and no send is
+	 *  owed an answer, so a fresh send makes the next answer count at once. */
+	heldEmptyMs?: number;
 }
 
 function owedSendsForPath(
@@ -1079,9 +1082,11 @@ export function answerBacklogForPath(
 			reading.rule === "PUBLISH_VERSION" &&
 			reading.reason === "unattributed") ||
 		(reading.kind === "finding" && reading.pushBinding === "unattributed");
+	const heldMs = msUntilEmptyAnswerCounts(state, normalizedPath);
 	// A publication still in the debounce replaces the stored one (#6495).
+	const replaced = dataOf(state).pendingDiagnostics.has(normalizedPath);
 	const currentAnswer =
-		!dataOf(state).pendingDiagnostics.has(normalizedPath) &&
+		!replaced &&
 		(reading.kind === "clean" ||
 			(reading.kind === "finding" && reading.pushBinding === "current")) &&
 		dataOf(state).sendLedgers?.get(normalizedPath)?.presumedLost !== true;
@@ -1089,6 +1094,7 @@ export function answerBacklogForPath(
 		owedSends,
 		unattributed,
 		...(currentAnswer && { currentAnswer }),
+		...(heldMs && owedSends === 0 && !replaced && { heldEmptyMs: heldMs }),
 		...(unattributed &&
 			reading.kind === "unconfirmed" && {
 				unattributedAt: diagnosticsPublishedAtForPath(state, normalizedPath),
@@ -1097,10 +1103,7 @@ export function answerBacklogForPath(
 		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
 		// transition waiting can never make.
 		// #6549: an empty set that waiting makes count needs no send.
-		recoveryOwed:
-			unattributed &&
-			owedSends === 0 &&
-			msUntilEmptyAnswerCounts(state, normalizedPath) === undefined,
+		recoveryOwed: unattributed && owedSends === 0 && heldMs === undefined,
 	};
 }
 
@@ -1321,7 +1324,7 @@ export function clearDiagnosticsForPath(
 	dataOf(state).ownNoticeEchoes?.delete(normalizedPath);
 	// #1095: a cleared path must never serve a stale content binding alongside a
 	// later publish — drop it with the diagnostics it described. (The last-sent
-	// `documentContentHashes` record is intentionally retained: it describes what
+	// `documents` record is intentionally retained: it describes what
 	// we sent, which the NEXT publish for that version still needs to bind to.)
 	dataOf(state).diagnosticBindings?.delete(normalizedPath);
 	// #1531: the per-path publication stamp describes diagnostics that no longer
@@ -1696,7 +1699,7 @@ export function storePushAnswer(
 	if (docVersion === undefined) {
 		evidence.diagnosticBindings.delete(normalizedPath);
 	} else {
-		const sent = state.documentContentHashes.get(normalizedPath);
+		const sent = state.documents.sent(normalizedPath);
 		evidence.diagnosticBindings.set(normalizedPath, {
 			version: docVersion,
 			contentHash: sent && sent.version === docVersion ? sent.hash : undefined,
@@ -1816,7 +1819,7 @@ export function stampPullAnswer(
 	bumpDiagnosticsVersion(state, normalizedPath);
 	const evidence = dataOf(state);
 	evidence.diagnosticBindings.set(normalizedPath, {
-		contentHash: state.documentContentHashes.get(normalizedPath)?.hash,
+		contentHash: state.documents.sent(normalizedPath)?.hash,
 	});
 	evidence.pullAnswerVersions ??= new WeakMap();
 	evidence.pullAnswerVersions.set(answer, evidence.diagnosticsVersion);

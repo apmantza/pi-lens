@@ -324,7 +324,9 @@ export type DegradationKind =
 	 * exporter edit does not need a new kind to be visible. #5675: the cascade
 	 * now re-sends the document once first; the record is still written when
 	 * that re-touch left the answer pre-edit or did not conclude, and its reason
-	 * says so. #6708: also counted when the capability read that says whether a
+	 * says so. #6704: an importer asked again because its empty answer was held,
+	 * and still unanswered, is counted here too; the reason names why each ask
+	 * went out. #6708: also counted when the capability read that says whether a
 	 * server can be asked again fails.
 	 */
 	| "cascade-pre-edit-answer"
@@ -1083,7 +1085,9 @@ export type DegradationKind =
 	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
 	 * server answered none of the requests for a late answer, so the file stays
 	 * unanswered until it changes. Once per file and server per session; subject
-	 * is `<serverId>:<normalized path>`.
+	 * is `<serverId>:<normalized path>`. #6603: or no tool answered that could
+	 * still report a blocker its own tool dropped, so it was released; subject is
+	 * `released:<normalized path>`, once per file per session.
 	 */
 	| "late-answer-unconfirmed"
 	/**

@@ -520,7 +520,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/blocker-ledger.ts": 8,
 		"clients/cache-observability.ts": 2,
 		"clients/config-core/merge.ts": 3,
-		"clients/config-core/normalize.ts": 12,
+		"clients/config-core/normalize.ts": 14,
 		"clients/config-core/records.ts": 6,
 		"clients/config-resolve.ts": 16,
 		// 12 -> 11 (#5359 round 2): `incrementDegradationCount` now binds
@@ -716,6 +716,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// #6506: the LSP document `version`, a protocol name, for a version no
 		// publish will answer.
 		"clients/lsp/client.ts": 53,
+		// #6758: the same `version`, on the owner of what a server was sent.
+		"clients/lsp/open-documents.ts": 12,
 		// #6758: the sent-content binding's LSP document `version`, moved with
 		// the range conversions from client.ts.
 		"clients/lsp/position-encoding.ts": 8,
