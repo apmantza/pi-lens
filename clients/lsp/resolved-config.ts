@@ -274,71 +274,60 @@ function nearness(resolution: LspResolution, pointer: string): number {
 	return nearest;
 }
 
+/** One spelling of a launcher: its fields and the pointer they are under. */
+interface Spelling {
+	readonly fields: Record<string, unknown>;
+	readonly pointer: string;
+}
+
 /**
- * One launcher field in both spellings, merged as `merge()` would merge one
- * node: objects key by key, else the nearer source. Within one file
+ * Two spellings of one launcher, merged key by key as `merge()` merges two
+ * tiers: objects recursively, else the nearer source. Within one file
  * `serverOverrides` wins.
  */
 function mergeSpellings(
 	resolution: LspResolution,
-	server: { value: unknown; pointer: string },
-	override: { value: unknown; pointer: string },
-): unknown {
-	if (server.value === undefined) return override.value;
-	if (override.value === undefined) return server.value;
-	const left = asRecord(server.value);
-	const right = asRecord(override.value);
-	if (left && right) {
-		return Object.fromEntries(
-			Object.keys({ ...left, ...right }).map((key) => [
-				key,
-				mergeSpellings(
-					resolution,
-					{ value: left[key], pointer: `${server.pointer}/${key}` },
-					{ value: right[key], pointer: `${override.pointer}/${key}` },
-				),
-			]),
-		);
+	server: Spelling,
+	override: Spelling,
+): Record<string, unknown> {
+	const merged = { ...server.fields, ...override.fields };
+	for (const [key, mine] of Object.entries(server.fields)) {
+		const theirs = override.fields[key];
+		if (!Object.hasOwn(override.fields, key)) continue;
+		const at = `${server.pointer}/${key}`;
+		const overrideAt = `${override.pointer}/${key}`;
+		const left = asRecord(mine);
+		const right = asRecord(theirs);
+		if (left && right) {
+			merged[key] = mergeSpellings(
+				resolution,
+				{ fields: left, pointer: at },
+				{ fields: right, pointer: overrideAt },
+			);
+		} else if (nearness(resolution, at) > nearness(resolution, overrideAt)) {
+			merged[key] = mine;
+		}
 	}
-	return nearness(resolution, server.pointer) >
-		nearness(resolution, override.pointer)
-		? server.value
-		: override.value;
+	return merged;
 }
 
 /**
- * The launcher an `lsp.servers` entry describes, in the override's one-field
- * form. `args` joins this entry's own `command`; alone it has none to join.
+ * The launcher fields of an `lsp.servers` entry, in the override's form: `args`
+ * joins this entry's own `command`, and alone it has none to join.
  */
-function launcherOf({ command, args }: Record<string, unknown>): unknown {
-	if (!Array.isArray(args)) return command;
-	if (typeof command === "string") return [command, ...args];
-	return Array.isArray(command) ? [...command, ...args] : command;
-}
-
-/** `lsp.servers.<built-in id>` folded onto that id's `serverOverrides` entry. */
-function foldBuiltinEntry(
-	resolution: LspResolution,
-	id: string,
+function launcherFields(
 	entry: Record<string, unknown>,
-	override: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-	const folded = { ...override };
-	for (const field of ["command", "env", "initializationOptions"]) {
-		const value = mergeSpellings(
-			resolution,
-			{
-				value: field === "command" ? launcherOf(entry) : entry[field],
-				pointer: `${SERVERS_POINTER}/${id}/${field}`,
-			},
-			{
-				value: override?.[field],
-				pointer: `${OVERRIDES_POINTER}/${id}/${field}`,
-			},
-		);
-		if (value !== undefined) folded[field] = value;
-	}
-	return folded;
+	const { command, args, env, initializationOptions } = entry;
+	const launcher =
+		command !== undefined && Array.isArray(args)
+			? [command, args].flat()
+			: command;
+	return Object.fromEntries(
+		Object.entries({ command: launcher, env, initializationOptions }).filter(
+			([, value]) => value !== undefined,
+		),
+	);
 }
 
 /**
@@ -401,11 +390,13 @@ export function resolveLspConfig(
 			continue;
 		}
 		builtinFields[id] = Object.keys(entry);
-		overrides[id] = foldBuiltinEntry(
+		overrides[id] = mergeSpellings(
 			resolution,
-			id,
-			entry,
-			asRecord(overrides[id]),
+			{ fields: launcherFields(entry), pointer: `${SERVERS_POINTER}/${id}` },
+			{
+				fields: asRecord(overrides[id]) ?? {},
+				pointer: `${OVERRIDES_POINTER}/${id}`,
+			},
 		);
 	}
 	if (servers) config.servers = coversValidatedServers(custom, problems);

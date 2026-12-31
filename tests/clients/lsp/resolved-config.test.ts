@@ -216,7 +216,7 @@ async function session(
 }
 
 const servers = (entries: unknown) => ({ lsp: { servers: entries } });
-const mine = (extra: object = {}) => ({
+const mine = (extra: Record<string, unknown> = {}) => ({
 	mine: { command: ["mine-lsp"], extensions: [".mine"], ...extra },
 });
 
