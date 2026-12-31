@@ -1083,7 +1083,9 @@ export type DegradationKind =
 	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
 	 * server answered none of the requests for a late answer, so the file stays
 	 * unanswered until it changes. Once per file and server per session; subject
-	 * is `<serverId>:<normalized path>`.
+	 * is `<serverId>:<normalized path>`. #6603: or no tool answered that could
+	 * still report a blocker its own tool dropped, so it was released; subject is
+	 * `released:<normalized path>`, once per file per session.
 	 */
 	| "late-answer-unconfirmed"
 	/**

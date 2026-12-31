@@ -36,6 +36,7 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from "vitest";
 import { waitFor } from "./clients/interleaving-kit.js";
@@ -170,6 +171,18 @@ const boundary = vi.hoisted(() => {
 							range,
 						},
 					];
+				// #6603: an unreachable-code error, which a linter rates a warning.
+				if (line.includes("ERR_ME") && !line.includes("ts-quiet"))
+					return [
+						{
+							severity: 1,
+							message: "Unreachable code detected.",
+							code: 7027,
+							source: "ts",
+							serverId: "typescript",
+							range,
+						},
+					];
 				// #5910: a plain warning, which `--lens-warnings-as-errors` promotes.
 				if (line.includes("WARN_ME"))
 					return [
@@ -177,6 +190,18 @@ const boundary = vi.hoisted(() => {
 							severity: 2,
 							message: "Unreachable code detected.",
 							code: 7027,
+							source: "ts",
+							serverId: "typescript",
+							range,
+						},
+					];
+				if (line.includes("#unusedMember"))
+					return [
+						{
+							severity: 2,
+							message:
+								"'#unusedMember' is declared but its value is never read.",
+							code: 6133,
 							source: "ts",
 							serverId: "typescript",
 							range,
@@ -478,7 +503,35 @@ const boundary = vi.hoisted(() => {
 	const isHelm = (c: string) => /(^|[\\/])helm(\.exe)?$/i.test(c);
 	/** Round 8 (P39): shellcheck and the bash server are present too. */
 	const isDoubled = (c: string) =>
-		isHelm(c) || /(^|[\\/])(shellcheck|bash-language-server)(\.exe)?$/i.test(c);
+		isHelm(c) ||
+		/(^|[\\/])(shellcheck|bash-language-server)(\.exe)?$/i.test(c) ||
+		(linters.present && /(^|[\\/])(eslint|biome)(\.exe)?$/i.test(c));
+	/** #6603: ESLint and Biome are present for its cells only. */
+	const linters = { present: false, severity: 2 };
+	/** #6603: a linter that restates TypeScript's unused value on a line, silent
+	 *  under a disable comment on that line, or one for the whole file. */
+	function lintedLines(file: string): { line: number; rule: string }[] {
+		const fs = (
+			process as unknown as {
+				getBuiltinModule: (m: "node:fs") => typeof import("node:fs");
+			}
+		).getBuiltinModule("node:fs");
+		const rules: [string, string][] = [
+			["WARN_ME", "no-unreachable"],
+			["ERR_ME", "no-unreachable"],
+			["unusedVar", "no-unused-vars"],
+			["#unusedMember", "no-unused-vars"],
+			["LONE_ME", "no-debugger"],
+		];
+		const text = fs.readFileSync(file, "utf8");
+		return text.split("\n").flatMap((l, i) => {
+			const rule =
+				l.includes("-disable-line") || text.includes("-disable */")
+					? undefined
+					: rules.find(([marker]) => l.includes(marker))?.[1];
+			return rule ? [{ line: i + 1, rule }] : [];
+		});
+	}
 	/** shellcheck's JSON: SC1072 on each `BAD_SH` line of the named file. */
 	function shellcheckJson(file: string, text: string) {
 		const items = text.split("\n").flatMap((l, i) =>
@@ -537,6 +590,45 @@ const boundary = vi.hoisted(() => {
 				fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "",
 			);
 		}
+		if (
+			linters.present &&
+			/eslint/.test(command) &&
+			args.includes("--format")
+		) {
+			const file = args[args.length - 1] ?? "";
+			const lines = lintedLines(file);
+			return {
+				stdout: JSON.stringify([
+					{
+						filePath: file,
+						messages: lines.map(({ line, rule }) => ({
+							ruleId: rule,
+							severity: linters.severity,
+							message: rule + " on this line.",
+							line,
+							column: 1,
+						})),
+					},
+				]),
+				stderr: "",
+				status: lines.length ? 1 : 0,
+			};
+		}
+		if (linters.present && /biome/.test(command) && args[0] === "lint") {
+			const lines = lintedLines(args[args.length - 1] ?? "");
+			return {
+				stdout: JSON.stringify({
+					diagnostics: lines.map(({ line }) => ({
+						severity: "error",
+						category: "lint/correctness/noUnusedPrivateClassMembers",
+						message: "This private member is unused.",
+						location: { start: { line, column: 1 } },
+					})),
+				}),
+				stderr: "",
+				status: lines.length ? 1 : 0,
+			};
+		}
 		// The fixture's `.git` is an empty directory, which real git answers with
 		// "not a git repository" (the commit gate's staged-delta read, #5553).
 		if (command === "git")
@@ -573,7 +665,7 @@ const boundary = vi.hoisted(() => {
 			status: 0,
 		};
 	}
-	return { lsp, helm, isHelm, isDoubled, run, ag, sh, git };
+	return { lsp, helm, isHelm, isDoubled, run, ag, sh, git, linters };
 });
 
 vi.mock("../clients/safe-spawn.js", async (importOriginal) => ({
@@ -612,7 +704,10 @@ import {
 } from "../clients/cascade-format.js";
 import { getDegradationSummary } from "../clients/degradation-ledger.js";
 import { HOOK_WALL_BUDGET_MS } from "../clients/hook-budgets.js";
-import { exportWidgetState } from "../clients/widget-state.js";
+import {
+	exportWidgetState,
+	getFileDiagnostics,
+} from "../clients/widget-state.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
 import {
 	makeContextWithSystemEvent,
@@ -5151,5 +5246,274 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		}
 		boundary.lsp.mode = "answer";
 		await fixAndDrain(s);
+	}, 120_000);
+});
+
+// Recurrence (#6603): the linter alone went silent on a problem TypeScript
+// still reported on the same line, its row was held back as already known, and
+// the recorded blocker retired: nothing pending, commit gate open.
+describe("#6603: a recorded blocker stands while another tool reports it", () => {
+	const cases = [
+		{
+			name: "eslint",
+			config: "eslint.config.js",
+			bad: "const unusedVar = 1;",
+			silenced: "const unusedVar = 1; // eslint-disable-line",
+		},
+		{
+			name: "biome private member",
+			config: "biome.json",
+			bad: "class A { #unusedMember = 1; }",
+			silenced: "class A { #unusedMember = 1; } // biome-disable-line",
+		},
+		{
+			// Not an unused value: the server's row is held back as a plain note.
+			name: "eslint no-unreachable",
+			config: "eslint.config.js",
+			bad: "const x = WARN_ME;",
+			silenced: "const x = WARN_ME; // eslint-disable-line",
+		},
+	];
+	const silencedCase = (index: number) => async () => {
+		const c = cases[index];
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+			boundary.linters.severity = 2;
+		});
+		const dir = "p6603-" + index;
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, c.config), "{}\n");
+		const s = await openSession(
+			"6603-" + index,
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write(c.bad + "\n")).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const quiet = await s.write(c.silenced + "\n");
+		expect(quiet).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		// One problem, one row: the server's held-back copy is that blocker.
+		expect(getFileDiagnostics(s.target)).toHaveLength(1);
+		// Every check answered, so only the listed row itself can say who holds it.
+		expect(await s.sessionDiagnostics()).toContain(
+			" is silent; typescript still reports it) [",
+		);
+		expect(await s.write(c.silenced + "\nexport const b = 2;\n")).not.toContain(
+			"🔴 STOP",
+		);
+		expect(await s.commitBlocked()).toBe(true);
+		// The server not answering is not the server going quiet.
+		boundary.lsp.mode = "inconclusive";
+		expect(await s.write(c.silenced + "\nexport const b = 3;\n")).toContain(
+			"typescript gave no verdict",
+		);
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.mode = "answer";
+		await s.write("export const ok = 1;\n");
+		expect(await s.commitBlocked()).toBe(false);
+	};
+	it(
+		"keeps it after the eslint rule is silenced, until no tool reports it",
+		silencedCase(0),
+	);
+	it(
+		"keeps it after the biome private member rule is silenced, until no tool reports it",
+		silencedCase(1),
+	);
+	it(
+		"keeps it after the eslint no-unreachable rule is silenced, until no tool reports it",
+		silencedCase(2),
+	);
+
+	// The mirror: the server's row is recorded and the linter still reports it.
+	it("keeps the server's blocker while the linter still reports it as a warning", async () => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		boundary.linters.severity = 1;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+			boundary.linters.severity = 2;
+		});
+		const dir = "p6603-mirror";
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-mirror",
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write("ERR_ME();\n")).toContain("🔴 STOP");
+		const quiet = await s.write("ERR_ME(); // ts-quiet\n");
+		expect(quiet).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.write("export const ok = 1;\n");
+		expect(await s.commitBlocked()).toBe(false);
+	});
+
+	// Recurrence (#6603 r3): the linter answered the write clean and the server
+	// did not answer it. The linter's old copy still held the row, so the
+	// server's later clean answer did not open the commit.
+	it("releases the server's blocker once both tools have gone silent, one of them late", async () => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		boundary.linters.severity = 1;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+			boundary.linters.severity = 2;
+			boundary.lsp.mode = "answer";
+		});
+		const dir = "p6603-both";
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-both",
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write("ERR_ME();\n")).toContain("🔴 STOP");
+		await s.write("ERR_ME(); // ts-quiet\n");
+		expect(await s.commitReason()).toContain("eslint still reports it");
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		boundary.lsp.mode = "hold";
+		await s.write("ERR_ME(); // ts-quiet\n/* eslint-disable */\n");
+		expect(await s.commitBlocked()).toBe(true);
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+		expect(await s.commitBlocked()).toBe(false);
+	}, 120_000);
+
+	it("records one row when the linter's error takes the server's place", async () => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+		});
+		const dir = "p6603-takeover";
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-takeover",
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		boundary.linters.severity = 1;
+		await s.write("ERR_ME();\n");
+		boundary.linters.severity = 2;
+		const quiet = await s.write("ERR_ME(); // ts-quiet\n");
+		expect(quiet).toContain("🔴 STOP — 1 issue(s)");
+		expect(quiet).not.toContain("still unfixed");
+	});
+
+	// Recurrence (#6603 r2): the server answered after the write, so the silent
+	// linter cleared the row, the commit went through, and the server's hint
+	// that would have held it came too late.
+	const ownsLate = async (name: string, bad: string, silenced: string) => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+		});
+		const dir = "p6603-" + name;
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-" + name,
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write(bad + "\n")).toContain("🔴 STOP");
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		boundary.lsp.mode = "hold";
+		onTestFinished(() => {
+			boundary.lsp.mode = "answer";
+		});
+		const quiet = await s.write(silenced + "\n");
+		expect(quiet).not.toContain("🔴 STOP");
+		return { s, quiet };
+	};
+	const answerNow = async () => {
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+	};
+	const DEAD = "const x = WARN_ME;";
+
+	it("waits for the server that may still report it, then says it does", async () => {
+		const { s, quiet } = await ownsLate(
+			"late-hint",
+			DEAD,
+			DEAD + " // eslint-disable-line",
+		);
+		const waiting = "eslint is silent; waiting for the language server";
+		expect(quiet).toContain(waiting);
+		expect(await s.commitReason()).toContain(waiting);
+		// The stored record is what the next request's message is made of.
+		expect(
+			new CacheManager(false).readCache<{ blockerContent?: string }>(
+				"turn-end-findings",
+				tmpDir,
+			)?.data?.blockerContent,
+		).toContain(waiting);
+		expect(await s.sessionDiagnostics()).toContain(waiting);
+		await answerNow();
+		const still = "eslint is silent; typescript still reports it";
+		expect(await s.commitReason()).toContain(still);
+		expect(await s.sessionDiagnostics()).toContain(still);
+		// One problem, one row in the panel.
+		expect(getFileDiagnostics(s.target)).toHaveLength(1);
+		expect(await s.endTurn()).toContain(still);
+	}, 120_000);
+
+	it("names the tool that reports it once the next write has its answer", async () => {
+		const quieted = DEAD + " // eslint-disable-line";
+		const { s, quiet } = await ownsLate("late-then-on-time", DEAD, quieted);
+		expect(quiet).toContain("waiting for the language server");
+		boundary.lsp.mode = "answer";
+		await answerNow();
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 1,
+		});
+		const next = await s.write(quieted + "\n\n");
+		expect(next).toContain("eslint is silent; typescript still reports it");
+		expect(next).not.toContain("waiting for");
+	}, 120_000);
+
+	it("releases it when the server's late answer does not report it", async () => {
+		const { s } = await ownsLate("late-clean", DEAD, "const x = 1;");
+		expect(await s.commitBlocked()).toBe(true);
+		await answerNow();
+		expect(await s.commitBlocked()).toBe(false);
+		expect(getFileDiagnostics(s.target) ?? []).toEqual([]);
+	}, 120_000);
+
+	it("clears a rule no other tool repeats at once, the server late or not", async () => {
+		const { s } = await ownsLate(
+			"own-rule",
+			"LONE_ME();",
+			"LONE_ME(); // eslint-disable-line",
+		);
+		expect(await s.commitBlocked()).toBe(false);
 	}, 120_000);
 });

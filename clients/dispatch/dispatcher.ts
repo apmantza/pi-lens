@@ -98,6 +98,7 @@ import {
 import { laneCopyStandsFor, semanticRank } from "./lane-copies.js";
 import {
 	findingClassKey,
+	reportsSameProblem,
 	restatesFinding,
 	withClassSeverity,
 } from "./rule-id-normalize.js";
@@ -2897,7 +2898,7 @@ async function dispatchHeld(
 			{
 				key: crossLaneKey,
 				lane: (d) => d.tool,
-				restates: (a, b) => restatesFinding(a, b) || restatesFinding(b, a),
+				restates: reportsSameProblem,
 				// #6590: a server finding a lint copy stood for last time is not
 				// new when the linter says nothing this time. A blocking one is,
 				// and so is a lint copy: the pending record names a blocker by
