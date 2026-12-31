@@ -30,6 +30,7 @@ import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const { getServersForFileWithConfig, createLSPClient } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -76,7 +77,7 @@ function makeServer(id: string, ext: string, root: string): TestServer {
 function makeClient(serverId: string, root: string) {
 	const state = createMockState({ root, serverId });
 	const holds = (filePath: string) =>
-		state.openDocuments.has(normalizeMapKey(filePath));
+		openDocumentRecords(state).openDocuments.has(normalizeMapKey(filePath));
 	const client = {
 		serverId,
 		root,
@@ -137,7 +138,7 @@ function makeClient(serverId: string, root: string) {
 		getDiagnostics: (filePath: string) => (holds(filePath) ? [ERROR] : []),
 		getAllDiagnostics: () =>
 			new Map(
-				[...state.openDocuments].map((key) => [
+				[...openDocumentRecords(state).openDocuments].map((key) => [
 					key,
 					{ diags: [ERROR], ts: Date.now() },
 				]),
@@ -174,7 +175,7 @@ function makeTsClient(root: string) {
 			if (!client.isAlive()) {
 				return { executed: false, reason: "lsp client not alive" };
 			}
-			if (client.state.openDocuments.size === 0) {
+			if (openDocumentRecords(client.state).openDocuments.size === 0) {
 				throw new Error("No Project.");
 			}
 			if (fs.readFileSync(file, "utf8") !== CLEAN_TS) {

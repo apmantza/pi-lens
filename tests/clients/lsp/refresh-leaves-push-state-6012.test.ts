@@ -25,6 +25,7 @@ import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { installBusSinkReader } from "../../support/bus-sink-reader.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 // A host path: `/project/app.ts` is rooted but driveless on Windows, where the
 // publish handler's URI round trip yields `D:\project\app.ts` and the key built
@@ -71,9 +72,9 @@ function wire(mode: "pull" | "push-only", serverId = "test-server") {
 	// #6077: these cells pin the replacement pull evidence against the row's
 	// 250 ms hold; the one-shot 400 ms first-answer hold has its own suite.
 	state.firstEmptyAnswerHeld = true;
-	state.openDocuments.add(TEST_KEY);
-	state.openDocumentUris?.set(TEST_KEY, URI);
-	state.documentVersions.set(TEST_KEY, 3);
+	openDocumentRecords(state).openDocuments.add(TEST_KEY);
+	openDocumentRecords(state).openDocumentUris.set(TEST_KEY, URI);
+	openDocumentRecords(state).documentVersions.set(TEST_KEY, 3);
 	setupIncomingHandlers(state, {});
 	const notices = vi.mocked(state.connection.onNotification).mock.calls;
 	const requests = vi.mocked(state.connection.onRequest).mock.calls;
@@ -104,10 +105,10 @@ function wire(mode: "pull" | "push-only", serverId = "test-server") {
 }
 
 async function seedPreviousVersion(state: LSPClientState, publish: Publish) {
-	state.documentVersions.set(TEST_KEY, 2);
+	openDocumentRecords(state).documentVersions.set(TEST_KEY, 2);
 	publish({ uri: URI, version: 2, diagnostics: [] });
 	await vi.advanceTimersByTimeAsync(500);
-	state.documentVersions.set(TEST_KEY, 3);
+	openDocumentRecords(state).documentVersions.set(TEST_KEY, 3);
 }
 
 afterEach(() => {
@@ -854,7 +855,7 @@ describe("replacement pull evidence (#6114)", () => {
 		publish({ uri: URI, version: 3, diagnostics: [finding("retained")] });
 		await vi.advanceTimersByTimeAsync(500);
 		await handleNotifyOpen(state, TEST_FILE, "x = 1;", "typescript", true);
-		expect(state.documentVersions.get(TEST_KEY)).toBe(4);
+		expect(openDocumentRecords(state).documentVersions.get(TEST_KEY)).toBe(4);
 		expect(state.evidence.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
 		send.mockRejectedValueOnce(new Error("no answer"));
 		const wait = clientWaitForDiagnostics(state, TEST_FILE, 500);
@@ -948,7 +949,7 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	// clear, so the erased findings stayed gone until the next publish.
 	it("keeps a push-only server's findings and sends no pull", async () => {
 		const { state, publish, refresh } = wire("push-only");
-		state.documentVersions.set(TEST_KEY, 1);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 1);
 		publish({ uri: URI, version: 1, diagnostics: [finding("kept")] });
 		vi.advanceTimersByTime(5000);
 		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);

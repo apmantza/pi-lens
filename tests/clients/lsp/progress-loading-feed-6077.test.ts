@@ -27,6 +27,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { getServerById } from "../../../clients/lsp/server.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const FILE = "/project/Program.cs";
 const BUDGET = 6_000;
@@ -60,7 +61,7 @@ function pullingState(
 			diagnosticProviderKind: "static",
 		},
 	});
-	state.documentVersions.set(normalizeMapKey(FILE), 1);
+	openDocumentRecords(state).documentVersions.set(normalizeMapKey(FILE), 1);
 	let pulls = 0;
 	state.connection.sendRequest = vi.fn(
 		(method: string, _params: unknown, token: CancelToken) => {
@@ -284,8 +285,8 @@ describe("csharp-ls loading progress (#6077)", () => {
 			return held(n, token);
 		});
 		const key = normalizeMapKey(FILE);
-		state.openDocuments.add(key);
-		state.openDocumentUris?.set(key, `file://${FILE}`);
+		openDocumentRecords(state).openDocuments.add(key);
+		openDocumentRecords(state).openDocumentUris.set(key, `file://${FILE}`);
 		const notifications = new Map<string, (params: unknown) => void>();
 		const requests = new Map<string, (params: unknown) => Promise<unknown>>();
 		state.connection.onNotification = vi.fn(
