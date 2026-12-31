@@ -51,6 +51,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { resetPendingRunnerFindings } from "../../../clients/dispatch/pending-runner-findings.js";
 import { MTIME_DRIFT_TOLERANCE_MS } from "../../../clients/freshness.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
@@ -143,7 +144,12 @@ const { getServersForFileWithConfig } = vi.hoisted(() => ({
 const fakeLsp = (cwd: string, env: Record<string, string>) =>
 	spawnFakeLspServer({ cwd, env: { ...process.env, ...env } });
 
-beforeEach(() => resetLateDelta());
+beforeEach(() => {
+	resetLateDelta();
+	// #6804: a deferred runner an earlier test left keeps a later quiet turn
+	// going, and that turn then asks for proof.
+	resetPendingRunnerFindings();
+});
 
 const DIRTY =
 	"let v = Vec::new();\nlet w = v;\nuse(v);\nfn use(_: Vec<i32>) {}\n";

@@ -1958,6 +1958,8 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					"lsp_silent_clean_confirm",
 				]);
 				const primary = tsPrimary(lapsingWait([]), executeReadOnlyCommand);
+				const readClean = vi.fn();
+				Object.assign(primary, { noteSilenceReadClean: readClean });
 				primary.getAdvertisedCommands = () => advertised;
 				createLSPClient.mockResolvedValue(primary);
 				getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
@@ -1975,7 +1977,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				};
 				await touch("export const a: number = 1;\n");
 				rows.length = 0;
-				return { result: await touch("export const a: number = 2;\n"), rows };
+				readClean.mockClear();
+				const result = await touch("export const a: number = 2;\n");
+				return { result, rows, readClean };
 			}
 
 			// 112 errors in 12 large files read clean this way (a 597-file
@@ -2016,8 +2020,26 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				expect(result?.inconclusive).toBeFalsy();
 			});
 
+			// #6758: the request answered, so the server's silence is no longer what
+			// the file was read from. Marked as read from silence, the pair would
+			// tell a later turn that no answer is due (#6094).
+			it("a clean answer at the end of the wait is not a silence that read clean", async () => {
+				const answer = makeSyncResponse({});
+				let asked = 0;
+				const { result, rows, readClean } = await touchHeldSilent(
+					vi.fn(async (command: string, args: unknown[]) => {
+						if (++asked <= 9) throw new Error("tsserver busy");
+						return answer(command, args);
+					}),
+				);
+				expect(rows.map((row) => row.metadata.mode)).toEqual(["end-of-wait"]);
+				expect(result?.inconclusive).toBeFalsy();
+				expect(result?.diags).toEqual([]);
+				expect(readClean).not.toHaveBeenCalled();
+			});
+
 			it("a server without the command is still read from its silence", async () => {
-				const { result, rows } = await touchHeldSilent(
+				const { result, rows, readClean } = await touchHeldSilent(
 					vi.fn(async () => ({ executed: false })),
 					[],
 				);
@@ -2026,6 +2048,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				]);
 				expect(result?.inconclusive).toBeFalsy();
 				expect(result?.diags).toEqual([]);
+				expect(readClean).toHaveBeenCalledTimes(1);
 			});
 
 			// Recurrence: #6566 review F1. tsserver publishes its syntax verdict
@@ -5204,12 +5227,17 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// timeout, and both auxiliary rows labelled its death "silent". A 15 ms
 	// budget puts every death inside the last 20 ms; the primary dies too, so
 	// no server here lapsed.
+	// #6758: a scanner that does not cover the file answers `not-covered`. No test
+	// saw the touch lose that end, which charged the scanner a timeout and called
+	// it silent.
 	it.each([
-		["with-auxiliary", "aux_grace"],
-		["all", "aggregate"],
+		["with-auxiliary", "aux_grace", "client-died", "died"],
+		["all", "aggregate", "client-died", "died"],
+		["with-auxiliary", "aux_grace", "not-covered", "not_covered"],
+		["all", "aggregate", "not-covered", "not_covered"],
 	] as const)(
-		"an auxiliary that died writes no timeout row and is labelled died (%s)",
-		async (clientScope, waitShape) => {
+		"an auxiliary that ended early writes no timeout row and keeps its label (%s, %s, %s)",
+		async (clientScope, waitShape, end, label) => {
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15");
 			// The auxiliary outcome row stays out of the recent-phase ring
 			// (`LAST_PHASE_EXCLUDED`), so the real logger is wrapped to read it.
@@ -5247,9 +5275,12 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			const auxWire = await inProcessClient("opengrep-aux", root);
 			const primaryWire = await inProcessClient("typescript", root);
 			const auxOutcomes: (PushWaitOutcome | void)[] = [];
+			if (end === "not-covered") {
+				vi.spyOn(auxWire.client, "waitForDiagnostics").mockResolvedValue(end);
+			}
 			const aux = wrapWait(
 				auxWire,
-				{ after: () => auxWire.crash() },
+				end === "client-died" ? { after: () => auxWire.crash() } : {},
 				auxOutcomes,
 			);
 			const primary = wrapWait(
@@ -5276,7 +5307,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				diagnostics: "document",
 				source: "test-5911-r2-aux-death-" + clientScope,
 			});
-			expect(auxOutcomes).toEqual(["client-died"]);
+			expect(auxOutcomes).toEqual([end]);
 			expect(await timeoutRecords()).toEqual({ ledger: [], rows: [] });
 			await waitFor(
 				() => auxRowOutcomes,
@@ -5286,8 +5317,8 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 				(auxRowOutcomes as { serverId: string; outcome: string }[]).map(
 					({ serverId, outcome }) => [serverId, outcome],
 				),
-			).toEqual([["opengrep-aux", "died"]]);
-			if (clientScope === "with-auxiliary") {
+			).toEqual([["opengrep-aux", label]]);
+			if (clientScope === "with-auxiliary" && end === "client-died") {
 				// A death was labelled silent and marked for the next turn's late
 				// delivery; the new label keeps that mark.
 				const { hasPendingAuxiliaryCoverage } =
