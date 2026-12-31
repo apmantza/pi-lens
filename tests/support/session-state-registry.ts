@@ -598,6 +598,18 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		},
 	},
 	{
+		id: "coverage-notice:coverageNoticeSeen",
+		module: "dispatch/coverage-notice.ts",
+		state: "coverageNoticeSeen",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"one process Set keyed by dispatch session id, notice kind and cause; entries for retired sessions clear only at the next full primary session_start (shape 72 member, no open issue)",
+		resetName: "resetCoverageNotices",
+		reason:
+			"A once-per-session coverage notice must be sayable again to the next session's agent; `clearCoverageNoticeState` calls this reset.",
+	},
+	{
 		id: "deferred-lsp-work:handle",
 		module: "deferred-lsp-work.ts",
 		state: "deferredController, deferredWork",
@@ -712,16 +724,16 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"Every one of these is a claim about the tree as this session found it; `sessionFacts`, `preEditCaptureFacts` (#4483) and `stagedDeltaFacts` (#5553) are cleared by a method call inside this same reset, so the reset is the registered seam.",
 	},
 	{
-		id: "dispatcher:coverageNoticeSeen",
+		id: "dispatcher:generatedSkipRecorded",
 		module: "dispatch/dispatcher.ts",
-		state: "coverageNoticeSeen, generatedSkipRecorded",
+		state: "generatedSkipRecorded",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
-			"one process Set keyed by dispatch session id, notice kind and cause; entries for retired sessions clear only at the next full primary session_start (shape 72 member, no open issue)",
+			"one Set of file paths with no session key; it clears only at the next full primary session_start (shape 72 member, no open issue)",
 		resetName: "clearCoverageNoticeState",
 		reason:
-			"A once-per-session coverage notice must be sayable again to the next session's agent; `generatedSkipRecorded` (refs #2346) rides the same reset so a generated file's `dispatch_skipped_generated` record is emitted for the new session's dispatches of that file, not silently withheld because an older session already logged it.",
+			"A generated file's `dispatch_skipped_generated` record (refs #2346) must be emitted for the new session's dispatches of that file, not silently withheld because an older session already logged it.",
 	},
 	{
 		id: "file-utils:pendingDataDirMigrations",
@@ -2656,13 +2668,14 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `slowRunners`; runner-collect-later.test.ts "a session reset drops the
 	// queued rerun..." proves the reset.
 	"dispatch/collect-later-tier.ts": 2,
-	// #2346 added `generatedSkipRecorded` beside `coverageNoticeSeen` (1 → 2);
-	// both are cleared by the same session-start reset seam.
+	// #6758: `coverageNoticeSeen`, moved from dispatcher.ts with the notice.
+	"dispatch/coverage-notice.ts": 1,
+	// #2346 added `generatedSkipRecorded`, cleared by the session-start reset.
 	// #5410: 3 -> 4. `commandCheckers` holds one PATH-only checker per
 	// `hasTool` command (a closed vocabulary); the checkers' per-cwd latches
 	// clear at the availability generation bump resetDispatchAvailabilityState
 	// makes at session_start. (`dispatcherProbeFlights` left with the copy.)
-	"dispatch/dispatcher.ts": 4,
+	"dispatch/dispatcher.ts": 3,
 	"dispatch/fact-store.ts": 5,
 	// #1899 removed the dead `neighborTouchCache` (10 → 9); #2282 removed the
 	// redundant `cascadeDiagnosticBaselines` shadow map (9 → 8).

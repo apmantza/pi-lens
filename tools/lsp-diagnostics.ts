@@ -32,7 +32,6 @@ import {
 	describeRootFallback,
 	type LspRootFallback,
 } from "../clients/lsp/server.js";
-import { getLspLaunchNotFound } from "../clients/lsp/server-launch.js";
 import {
 	resolveLensToolName,
 	type LensToolHost,
@@ -102,7 +101,6 @@ import {
 	combinePrimaryUnavailableCauses,
 	hashDiagnosticContent,
 	PRIMARY_UNAVAILABLE_CAUSE,
-	serverLacksNode,
 	primaryUnavailableCause,
 	touchPrimaryAnswered,
 	touchCoverageGap,
@@ -126,6 +124,10 @@ import {
 	isBlocking,
 	reconcileScanDiagnostics,
 } from "../clients/widget-state.js";
+import {
+	STALE_RISK_REASON,
+	describeUnavailableReason,
+} from "./unconfirmed-reasons.js";
 import { makeProgressReporter } from "./scan-progress.js";
 import {
 	isWarmAttached,
@@ -1086,10 +1088,6 @@ function primaryNoAnswerLine(primaryId: string | undefined): string {
 	);
 }
 
-/** #4535: the reason a file `lookBeforeAnswer` could not vouch for names. */
-export const STALE_RISK_REASON =
-	"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)";
-
 type DiagnosticsCollectionResult = {
 	diagnostics: LSPDiagnostic[];
 	tooLargeReason?: string;
@@ -1465,37 +1463,6 @@ async function collectDiagnosticsForFile(
 		content,
 		binding,
 	};
-}
-
-/**
- * #6051: the launch outcome of a primary whose every candidate path came back
- * `tool-not-found`. The binary is what is missing, so no sentence about a
- * project root may stand in for it.
- */
-function describeLaunchNotFound(
-	serverId: string | undefined,
-): string | undefined {
-	const outcome =
-		serverId === undefined ? undefined : getLspLaunchNotFound(serverId);
-	// Without Node the binary is beside the point: the cause says Node.
-	return outcome === undefined || serverLacksNode(serverId as string)
-		? undefined
-		: `${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(", ")}); install it or put it on PATH`;
-}
-
-/**
- * #4806, #6051: the durable cause named beside "no primary answered". A launch
- * that found no binary wins over the root verdict: the root sentence stays for
- * a server that never ran at all (declined at a project-less root, #4806).
- */
-function describeUnavailableReason(
-	serverId: string | undefined,
-	rootFallback: LspRootFallback | undefined,
-): string | undefined {
-	return (
-		describeLaunchNotFound(serverId) ??
-		(rootFallback && describeRootFallback(rootFallback, false))
-	);
 }
 
 /**
