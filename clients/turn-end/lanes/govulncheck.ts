@@ -80,7 +80,7 @@ export interface GovulncheckLaneKept {
  * #1622 H1: `onMissing: "demote"`, not the default `"drop"`. A Go CVE is
  * pinned by `go.mod`; the traced call site is only where it is reachable
  * FROM, so a deleted trace file means "the line is unusable", never "the
- * vulnerability is gone". `citedPath` reads the first filename frame, which
+ * vulnerability is gone". `citedPath` reads the first main-module frame, which
  * is also the frame `render` prints — the path the verdict is about is the
  * path the agent is shown.
  */
