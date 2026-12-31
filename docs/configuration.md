@@ -43,8 +43,7 @@ to the map id), `enabled` (see
 `rootMarkers`. A `command` is either a bare string (launched with `args`,
 default `["--stdio"]`) or an argv array whose first element is the program;
 the array's remaining elements come before `args`, and no `--stdio` is added to
-it. A `command` that is neither, or an empty or non-string array, fails at
-launch with a message naming the field. These new fields are experimental;
+it. These new fields are experimental;
 reserved role, root-policy, and timing semantics are inert until their planned
 catalog slices land.
 
@@ -82,6 +81,29 @@ for: `{ "python": { "analysis": { "typeCheckingMode": "strict" } } }`. pi-lens
 answers each
 `workspace/configuration` request from that section of the merged options and
 returns `{}` for a section the options do not carry.
+
+#### Values pi-lens does not take
+
+pi-lens checks each file's server entries before it merges the files, and
+names a refused key once per session. It never quotes the value.
+
+- `command` must be a non-empty string, or an array of strings that starts with
+  the program. `args` must be an array of strings. Any other value refuses the
+  whole entry in that file, because a command line with a part missing is a
+  different command. Only `enabled: false` of that entry still applies. The
+  same server in another file is unchanged.
+- In `extensions`, `rootMarkers`, `disabledServers` and `warmFiles` an item
+  that is not a string is dropped and the other items stay. In `env` a value
+  that is not a string is dropped and the other variables stay. An extension
+  without a dot matches a file name, for example `Dockerfile`.
+- Any other value of the wrong type drops that field only.
+- A field that does nothing is named: an unknown one, a field that has no effect
+  on a built-in server, `serverOverrides.<id>.enabled` (use
+  `servers.<id>.enabled`), a `serverOverrides` id that is not a built-in server,
+  and a custom server with no `extensions`.
+- When `servers` and `serverOverrides` set different values for one setting, or
+  a deprecated file and another file do, pi-lens names the file and key that
+  lost. The precedence does not change.
 
 An override may also provide an experimental launcher `command` and `env`.
 The built-in server ID and strategy remain in force; only the launcher is

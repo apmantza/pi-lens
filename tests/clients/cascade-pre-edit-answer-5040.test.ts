@@ -129,6 +129,13 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 		/** The server checks the document again whenever it is sent, like a
 		 *  server declared `resendRecheck: "rechecks"` (#4782, #5675). */
 		publishOnOpen: false,
+		/** What a re-send makes it publish (a clean file by default). */
+		openDiags: [] as unknown[],
+		/** #6704: the client holds every empty answer this long until the
+		 *  document is sent again. */
+		heldEmptyMs: undefined as number | undefined,
+		/** It holds the answer to a re-send as well. */
+		holdsAfterSend: false,
 	};
 	const publish = (diags: unknown[], publishedAt: number): void => {
 		state.diags = diags;
@@ -162,7 +169,9 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 		get diagnosticsVersion() {
 			return state.version;
 		},
-		getDiagnosticsVersionForPath: () => state.version,
+		// A held answer is no version and no entry, as the real client reads it.
+		getDiagnosticsVersionForPath: () =>
+			state.heldEmptyMs === undefined ? state.version : 0,
 		// #5040: the accessor this fix adds — the publish stamp behind the cached
 		// answer, without building the client's whole per-file map.
 		getDiagnosticsPublishedAt: () =>
@@ -173,7 +182,7 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 		},
 		getDiagnosticBinding: () => undefined,
 		getAllDiagnostics: () =>
-			state.publishedAt > 0
+			state.publishedAt > 0 && state.heldEmptyMs === undefined
 				? new Map([[key, { diags: state.diags, ts: state.publishedAt }]])
 				: new Map(),
 		getTrackedDiagnosticPaths: () =>
@@ -185,6 +194,15 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 				publish(state.waitDiags, Date.now());
 			}
 			if (state.holdWait) await heldWait;
+			return state.heldEmptyMs === undefined ? undefined : "deadline-expired";
+		}),
+		getAnswerBacklogForPath: () => ({
+			owedSends: 0,
+			unattributed: false,
+			recoveryOwed: false,
+			...(state.heldEmptyMs !== undefined && {
+				heldEmptyMs: state.heldEmptyMs,
+			}),
 		}),
 		pingLiveness: async () => true,
 		getSentContent: () =>
@@ -198,7 +216,8 @@ function makePushOnlyServer(options: { serverId?: string; filePath: string }) {
 			open: vi.fn(async (_filePath: string, content: string) => {
 				state.notifies.push("open");
 				state.sentContent = hashDiagnosticContent(content);
-				if (state.publishOnOpen) publish([], Date.now());
+				if (!state.holdsAfterSend) state.heldEmptyMs = undefined;
+				if (state.publishOnOpen) publish(state.openDiags, Date.now());
 			}),
 			save: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
@@ -635,6 +654,8 @@ describe("the cascade does not read a pre-edit answer as this edit's clean", () 
 		publishErrorAfterMerge?: boolean;
 		/** The row declares `resendRecheck: "rechecks"` and answers a re-send. */
 		rechecks?: boolean;
+		/** #6704: the answer inside the touch is empty and held. */
+		held?: { afterSend?: boolean; openDiags?: unknown[] };
 	}) {
 		const env = setupTestEnvironment("cascade-pre-edit-answer-");
 		const java = options.lang === "java";
@@ -674,6 +695,11 @@ describe("the cascade does not read a pre-edit answer as this edit's clean", () 
 			server.state.waitDiags = options.insideTouchDiags ?? [];
 		}
 		if (options.rechecks) server.state.publishOnOpen = true;
+		if (options.held) {
+			server.state.heldEmptyMs = 8_000;
+			server.state.holdsAfterSend = options.held.afterSend === true;
+			server.state.openDiags = options.held.openDiags ?? [];
+		}
 		if (options.publishBeforeTouch) {
 			// The graph build runs after `cascadeStart` and before the neighbour
 			// touch, so a stamp from here is a post-edit publication the touch
@@ -755,6 +781,107 @@ describe("the cascade does not read a pre-edit answer as this edit's clean", () 
 			expect(touchRows.map((row) => row.metadata)).toEqual([
 				expect.objectContaining({ inconclusive: false, retouched: true }),
 			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	const neighbourRow = () =>
+		mocks.logCascade.mock.calls
+			.map((args) => args[0] as { phase?: string; metadata?: unknown })
+			.filter((row) => row?.phase === "neighbor_touch")
+			.at(-1)?.metadata;
+
+	// Recurrence #6704: jdtls had cleared the fixed importer, the client held
+	// that empty answer past the touch, and the run said "unconfirmed" with no
+	// second ask.
+	it("asks an importer again when its empty answer is held past the touch", async () => {
+		const { env, run, importer, server } = await runCascade({
+			lang: "java",
+			publishInsideTouch: true,
+			rechecks: true,
+			held: {},
+		});
+		try {
+			expect(server.state.notifies).toEqual(["open", "open"]);
+			expect(run.skipReason).toBe("clean");
+			expect(run.observedNeighborPaths).toEqual([importer]);
+			expect(neighbourRow()).toMatchObject({
+				inconclusive: false,
+				retouched: true,
+				askedFor: ["held-empty"],
+				heldMs: expect.any(Number),
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence #6708: a second ask must never turn an error into clean.
+	it("shows the error a held importer's second answer brings", async () => {
+		const { env, run } = await runCascade({
+			lang: "java",
+			publishInsideTouch: true,
+			rechecks: true,
+			held: { openDiags: [LATE_ERROR] },
+		});
+		try {
+			expect(run.result?.formatted).toContain("late error");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("asks once for a held answer, and records that it stayed held", async () => {
+		const { env, run, importer, server } = await runCascade({
+			lang: "java",
+			publishInsideTouch: true,
+			rechecks: true,
+			held: { afterSend: true },
+		});
+		try {
+			expect(server.state.notifies).toEqual(["open", "open"]);
+			expect(run.result?.neighbors).toMatchObject([
+				{ filePath: importer, inconclusive: true },
+			]);
+			const { getDegradationSummary } =
+				await import("../../clients/degradation-ledger.js");
+			expect(
+				getDegradationSummary()
+					.find((entry) => entry.kind === "cascade-pre-edit-answer")
+					?.latestReasons.map((entry) => entry.reason),
+			).toEqual([expect.stringContaining("held-empty")]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("does not ask for a held answer with too little of the settle window left", async () => {
+		vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "900");
+		const { env, run, server } = await runCascade({
+			lang: "java",
+			publishInsideTouch: true,
+			rechecks: true,
+			held: {},
+		});
+		try {
+			expect(server.state.notifies).toEqual(["open"]);
+			expect(run.result?.formatted).toContain("no clean result was confirmed");
+		} finally {
+			vi.unstubAllEnvs();
+			env.cleanup();
+		}
+	});
+
+	it("does not ask a server that is not declared to re-check", async () => {
+		const { env, run, server } = await runCascade({
+			lang: "java",
+			publishInsideTouch: true,
+			held: {},
+		});
+		try {
+			expect(server.state.notifies).toEqual(["open"]);
+			expect(run.result?.formatted).toContain("no clean result was confirmed");
 		} finally {
 			env.cleanup();
 		}

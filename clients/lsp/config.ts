@@ -471,6 +471,7 @@ export async function loadLSPConfig(
 			...resolution.records,
 			...coversClaimRecords(resolution, configProblems),
 			...disabledServerRecords(resolution, configProblems),
+			...ignoredEntryRecords(resolution, configProblems),
 			...finalizeRecords(languageRecords, languageRecords.at(-1)),
 		]);
 	}
@@ -587,6 +588,32 @@ export function disabledServerRecords(
 	return finalizeRecords(records, records.at(-1));
 }
 
+/**
+ * The records for server-entry settings that do nothing or lost a collision
+ * (#2372), bounded like the deny-list records above.
+ */
+export function ignoredEntryRecords(
+	resolution: PiLensConfigResolution,
+	problems: LspConfigProblems,
+): readonly MigrationRecord[] {
+	const records: MigrationRecord[] = problems.ignored.map((ignored) => {
+		const source =
+			ignored.file === undefined
+				? coversClaimSource(resolution, ignored.key)
+				: { file: ignored.file, tier: ignored.tier };
+		const key = boundedKeyLabel(ignored.key);
+		return {
+			code: ignored.code,
+			file: source.file,
+			key,
+			subject: migrationSubject(source.file, key),
+			reason: ignored.reason,
+			...(source.tier ? { tier: source.tier } : {}),
+		};
+	});
+	return finalizeRecords(records, records.at(-1));
+}
+
 /** The refusal tail: what remains of the claim after the drop. */
 function keptTail(keptCount: number): string {
 	return keptCount > 0
@@ -627,32 +654,25 @@ function recordCoversUnvalidated(
 /**
  * The program and argv a custom server launches with (#5127). A string
  * command takes `args` (default `["--stdio"]`); an argv array supplies its own
- * arguments, then `args`. Anything else throws, naming the field, so the
- * failure reaches the launch-failure records instead of Node's
- * `The "path" argument must be of type string`.
+ * arguments, then `args`. The settings schema owns the shape; an entry with no
+ * command throws, naming the field, so the failure reaches the launch-failure
+ * records.
  */
 function customServerLaunch(
 	config: CustomServerConfig,
 	id: string,
 ): { program: string; argv: string[] } {
 	const { command } = config;
-	if (typeof command === "string" && command !== "") {
+	if (typeof command === "string") {
 		return { program: command, argv: config.args ?? ["--stdio"] };
 	}
-	if (
-		Array.isArray(command) &&
-		typeof command[0] === "string" &&
-		command[0] !== "" &&
-		command.every((part) => typeof part === "string")
-	) {
-		return {
-			program: command[0],
-			argv: [...command.slice(1), ...(config.args ?? [])],
-		};
+	if (command === undefined) {
+		throw new Error(`lsp.servers.${id}.command is not set`);
 	}
-	throw new Error(
-		`lsp.servers.${id}.command must be a non-empty string or a non-empty array of strings`,
-	);
+	return {
+		program: command[0],
+		argv: [...command.slice(1), ...(config.args ?? [])],
+	};
 }
 
 /**
@@ -662,14 +682,8 @@ export function createCustomServer(
 	config: CustomServerConfig,
 	id: string,
 ): LSPServerInfo {
-	// An unusable value (a hand-edited non-string/array) projects no token; the
-	// spawn names the field.
-	const commandToken: string | undefined =
-		typeof config.command === "string"
-			? config.command
-			: Array.isArray(config.command)
-				? (config.command[0] as string | undefined)
-				: undefined;
+	const commandToken =
+		typeof config.command === "string" ? config.command : config.command?.[0];
 	return {
 		id,
 		name: config.name,
@@ -1266,25 +1280,18 @@ export function compileLspRegistry(
 						: undefined;
 				}
 				if (!entry) continue;
-				const initOpts = (entry as Record<string, unknown>)
-					.initializationOptions;
-				const command = (entry as ServerInitOverride).command;
+				const { command, env, initializationOptions } = entry;
 				if (
 					command !== undefined ||
-					(entry as ServerInitOverride).env !== undefined ||
-					(initOpts !== undefined &&
-						typeof initOpts === "object" &&
-						initOpts !== null &&
-						!Array.isArray(initOpts))
+					env !== undefined ||
+					initializationOptions !== undefined
 				) {
 					serverOverrides.set(id, {
-						...(initOpts !== undefined
-							? { initializationOptions: initOpts as Record<string, unknown> }
+						...(initializationOptions !== undefined
+							? { initializationOptions }
 							: {}),
 						...(command !== undefined ? { command } : {}),
-						...((entry as ServerInitOverride).env
-							? { env: (entry as ServerInitOverride).env }
-							: {}),
+						...(env ? { env } : {}),
 					});
 				}
 			}

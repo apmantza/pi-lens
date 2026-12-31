@@ -109,16 +109,11 @@ describe("custom server command forms (#5127)", () => {
 		["an array with an empty head", ["", "--stdio"]],
 		["an empty string", ""],
 		["a number", 42],
-	])(
-		"refuses %s at spawn, naming the field, without launching",
-		async (_label, command) => {
-			const { project, server } = await compiled({ command });
-			await expect(server?.spawn(project)).rejects.toThrow(
-				/lsp\.servers\.mine\.command must be a non-empty string or a non-empty array of strings/,
-			);
-			expect(launchLSP).not.toHaveBeenCalled();
-		},
-	);
+	])("registers no server for %s", async (_label, command) => {
+		const { server } = await compiled({ command });
+		expect(server).toBeUndefined();
+		expect(launchLSP).not.toHaveBeenCalled();
+	});
 
 	it("still gates an argv-array command by pi trust (project tier, untrusted)", async () => {
 		// Recurrence guard: provenance for an array leaf is recorded per
@@ -150,11 +145,11 @@ describe("custom server command forms (#5127)", () => {
 		expect(registry.customServers.map((server) => server.id)).toEqual([]);
 	});
 
-	it("surfaces a malformed command as a failed server, not a crash", async () => {
+	it("surfaces a missing command as a failed server, not a crash", async () => {
 		// Recurrence: the failure must reach the registry's failed-spawn state
 		// (the widget and breaker read it) instead of the throw escaping the
 		// service.
-		const { project, server } = await compiled({ command: [] });
+		const { project, server } = await compiled({});
 		const config = await import("../../../clients/lsp/config.js");
 		config._setServersForFileForTests(() => (server ? [server] : []));
 		const file = path.join(project, "a.myext");

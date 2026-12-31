@@ -520,7 +520,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/blocker-ledger.ts": 8,
 		"clients/cache-observability.ts": 2,
 		"clients/config-core/merge.ts": 3,
-		"clients/config-core/normalize.ts": 12,
+		"clients/config-core/normalize.ts": 14,
 		"clients/config-core/records.ts": 6,
 		"clients/config-resolve.ts": 16,
 		// 12 -> 11 (#5359 round 2): `incrementDegradationCount` now binds
