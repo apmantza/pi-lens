@@ -322,6 +322,9 @@
       "lsp-rename-edit",
       "lsp-diagnostics-freshness"
     ],
+    "clients/lsp/open-documents.ts": [
+      "lsp-server-content"
+    ],
     "clients/lsp/position-encoding.ts": [
       "lsp-server-content"
     ],

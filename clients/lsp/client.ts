@@ -31,6 +31,7 @@ import {
 import type { MessageConnection } from "../deps/vscode-jsonrpc.js";
 // vscode-jsonrpc v9 ships an `exports` map exposing the Node entry as the
 // `./node` subpath (no `.js`); the old `/node.js` file path no longer resolves.
+import { OpenDocuments } from "./open-documents.js";
 import {
 	CancellationTokenSource,
 	createMessageConnection,
@@ -66,7 +67,7 @@ import { spawnAbortScope } from "../spawn-abort-scope.js";
 import { raceToCompletion } from "./aggregation.js";
 import { answerRulesFor } from "./answer-rules.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
-import { type LastLinePosition, scanDocumentContent } from "./content-scan.js";
+import { scanDocumentContent } from "./content-scan.js";
 import {
 	hashDiagnosticContent,
 	type StoredDiagnosticBinding,
@@ -162,7 +163,6 @@ import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
 import { carryUntoldFindings } from "./pending-aux-coverage.js";
 import {
 	ADVERTISED_POSITION_ENCODINGS,
-	convertCharacterOffset,
 	ingestHoverResult,
 	ingestLspDiagnostics,
 	codeActionWireRange,
@@ -201,7 +201,6 @@ import {
 	negotiateSaveOptions,
 	negotiateSyncKind,
 	TEXT_DOCUMENT_SYNC_KIND_FULL,
-	TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL,
 	type TextDocumentSaveOptions,
 	type TextDocumentSyncKind,
 } from "./sync-kind.js";
@@ -1679,73 +1678,8 @@ export interface LSPClientState {
 	 * leaves it unchanged; it is cleared with the document on close.
 	 */
 	readonly sentReadStamps: Map<string, number>;
-	/** #1095: the exact content fingerprint of the LAST didOpen/didChange payload
-	 *  we sent for a path, tagged with the document version it was sent as.
-	 *  Captured at SEND time on in-memory content (never a disk read on the
-	 *  notification path) so a later `publishDiagnostics` echoing that version can
-	 *  bind its diagnostics to the content they were computed against.
-	 *
-	 *  #1669: `text` additionally retains that same payload's full content, for
-	 *  Incremental sync (to compute the NEXT change's full-range replace against
-	 *  the document as the server last saw it, see `buildContentChanges`) and
-	 *  for any non-UTF-16 server (to convert inbound/outbound positions against
-	 *  the exact bytes sent, #6233). Full/None UTF-16 servers never populate it,
-	 *  so the common case pays no extra retained memory.
-	 *
-	 *  #2066: `lastLine` is where that same send's `scanDocumentContent` pass left
-	 *  the end of `text`, so the next change reads two numbers instead of
-	 *  re-walking (and re-splitting) the whole document for them. It travels
-	 *  with `text` and only with `text`: the eviction rewrite below drops both
-	 *  together, and a position describing text that is gone would be a lie. */
-	readonly documentContentHashes: Map<
-		string,
-		{
-			version: number;
-			hash: string;
-			/** Last successful didSave, owned by this document lifetime. */
-			savedHash?: string | undefined;
-			/** #3601: `Date.now()` when a send last CHANGED this document's bytes
-			 *  on the server (a re-send of the same bytes keeps it), so a caller
-			 *  can tell whether the server's copy changed after a request it made. */
-			changedAtMs?: number | undefined;
-			/** #3827: `Date.now()` of the FIRST send in this record's life (a
-			 *  re-send and a change keep it; a close drops the record). A caller
-			 *  that asks what the server held at an earlier instant reads it to
-			 *  tell a file this client first opened after that instant: the
-			 *  server's copy then was not this client's send. */
-			openedAtMs?: number | undefined;
-			/** #3827 verify r2: the hash of that first send's bytes, kept with
-			 *  `openedAtMs`. A record whose `hash` differs from it changed after
-			 *  its first send, which the first send's own stamp cannot show. */
-			openedHash?: string | undefined;
-			/** #6369: `Date.now()` of this record's didOpen or didChange; an
-			 *  auxiliary's answer allowance is counted from it. */
-			sentAtMs?: number | undefined;
-			text?: string;
-			lastLine?: LastLinePosition;
-			/** #6218: set only for a `didSaveOvertakesChange` server: this
-			 *  record's send was a didChange, and no publish stamped with its
-			 *  version has arrived yet. Only then can a save overtake the change;
-			 *  a didOpen and its save answer right at once. A new send writes a
-			 *  new record. */
-			changeUnanswered?: boolean | undefined;
-			/** #6218: a save held for a `didSaveOvertakesChange` server while
-			 *  {@link changeUnanswered}. A send of other bytes or a close drops it. */
-			heldSave?: { uri: string; content: string | undefined } | undefined;
-		}
-	>;
-	/** #2065: full Incremental-sync text is an LRU-like bounded subset of the
-	 * per-path content-binding map. The binding remains after text eviction. */
-	incrementalTextRetainedEntries?: number;
-	incrementalTextRetainedBytes?: number;
-	/** #2065 fix round 1 F5: insertion-ordered set of paths that currently bear
-	 * retained Incremental text, oldest first — a parallel index into
-	 * `documentContentHashes` so eviction can find the oldest text-bearing
-	 * entry in O(1) instead of spreading and scanning every path (including
-	 * already-stripped ones) on every didChange past the cap. Kept in lockstep
-	 * with `documentContentHashes`'s `text` field: added when text is
-	 * (re)written, removed when text is stripped or the path closes. */
-	incrementalTextBearingPaths?: Set<string>;
+	/** What the server was last sent for each document: the open-documents owner. */
+	readonly documents: OpenDocuments;
 	readonly openDocuments: Set<string>;
 	/**
 	 * #4764: the role the client registry declared for this server, so a
@@ -2014,20 +1948,6 @@ export interface LSPClientState {
 	readonly reportedMissingModules?: BoundedFifoMap<string, string[]>;
 }
 
-/** #2065: bound both the path count and UTF-16 heap represented by retained
- * Incremental-sync text. The map keeps the newest sent paths when evicting. */
-export const MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES = 128;
-export const MAX_INCREMENTAL_TEXT_RETAINED_BYTES = 64 * 1024 * 1024;
-
-/** Retain the sent content record for Incremental sync and for any server
- *  whose positionEncoding is not UTF-16 (#6233 position conversion). */
-function retainsSentText(state: LSPClientState): boolean {
-	return (
-		state.syncKind === TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL ||
-		state.positionEncoding !== "utf-16"
-	);
-}
-
 /**
  * #2065 fix round 1: a PROJECTION registry, not a second source of truth for
  * "which clients are live" — its only job is letting `memory-sampler.ts`
@@ -2111,8 +2031,9 @@ export function getLspDocumentTextRetentionSnapshot(): {
 	const roots = new Set<string>();
 	const active = activeLspClientSet();
 	for (const state of active) {
-		entries += state.incrementalTextRetainedEntries ?? 0;
-		bytes += state.incrementalTextRetainedBytes ?? 0;
+		const retained = state.documents.retention();
+		entries += retained.entries;
+		bytes += retained.bytes;
 		if (typeof state.root === "string" && state.root.length > 0) {
 			roots.add(state.root);
 		}
@@ -2541,9 +2462,8 @@ function recordSentContent(
 	contentHash?: string,
 ): void {
 	const scan = scanDocumentContent(content);
-	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
-	if (previous?.hash !== hash) {
+	if (state.documents.sent(normalizedPath)?.hash !== hash) {
 		noteServerTold(state);
 		cancelOpenPulls(state, normalizedPath);
 	}
@@ -2553,117 +2473,19 @@ function recordSentContent(
 		normalizedPath,
 		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND),
 	);
-	if (previous && previous.version > version) {
-		incrementDegradationCount({
-			kind: "lsp-document-send-order",
-			subject: `${state.serverId}:${normalizedPath}`,
-			reason: `recorded version ${version} after newer version ${previous.version}`,
-		});
+	if (
+		!state.documents.noteSent(
+			state.serverId,
+			state.syncKind,
+			state.positionEncoding,
+			normalizedPath,
+			version,
+			content,
+			hash,
+			scan.lastLine,
+		)
+	)
 		return;
-	}
-	if (previous?.text !== undefined) {
-		state.incrementalTextRetainedEntries = Math.max(
-			0,
-			(state.incrementalTextRetainedEntries ?? 1) - 1,
-		);
-		state.incrementalTextRetainedBytes = Math.max(
-			0,
-			(state.incrementalTextRetainedBytes ?? previous.text.length * 2) -
-				previous.text.length * 2,
-		);
-		// #2065 fix round 1 F5: the path is about to be rewritten below (and
-		// possibly re-marked text-bearing) — drop the stale membership first so
-		// the reinsert further down lands at the END of the recency order
-		// instead of leaving a duplicate-free but stale position.
-		state.incrementalTextBearingPaths?.delete(normalizedPath);
-	}
-	// #2065 fix round 1 F5: eviction recency now lives in
-	// `incrementalTextBearingPaths` (above/below), not this map's own
-	// insertion order — no remaining reader iterates `documentContentHashes`
-	// for order (every other site below is a keyed `.get`/`.delete`). The
-	// reinsert is kept anyway so a log or future debug dump that DOES walk
-	// this map in insertion order still reads "most recently sent last",
-	// matching the aux set it mirrors, rather than a stale mixed order.
-	state.documentContentHashes.delete(normalizedPath);
-	state.documentContentHashes.set(normalizedPath, {
-		version,
-		hash,
-		// #6676 r7: a save receipt belongs to the bytes as installed now. An
-		// unsaved round trip away and back must not inherit the earlier save's
-		// evidence, or an owed save for the restored bytes reads satisfied.
-		savedHash: previous?.hash === hash ? previous.savedHash : undefined,
-		// #6222 r6 (N7): a re-send of the same bytes still owes their held save.
-		heldSave: previous?.hash === hash ? previous.heldSave : undefined,
-		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),
-		openedAtMs: previous?.openedAtMs ?? Date.now(),
-		openedHash: previous === undefined ? hash : previous.openedHash,
-		sentAtMs: Date.now(),
-		// #1669: retain the full text only for Incremental — the sole reader
-		// (`buildContentChanges`) needs it to compute the NEXT change against
-		// what the server last saw; Full/None never read this field.
-		// #2066: `lastLine` is that reader's answer, already computed by the
-		// scan above — it rides along with the text it describes.
-		...(retainsSentText(state) && {
-			text: content,
-			lastLine: scan.lastLine,
-		}),
-	});
-	if (retainsSentText(state)) {
-		state.incrementalTextRetainedEntries =
-			(state.incrementalTextRetainedEntries ?? 0) + 1;
-		state.incrementalTextRetainedBytes =
-			(state.incrementalTextRetainedBytes ?? 0) + content.length * 2;
-		// #2065 fix round 1 F5: track membership in the same insertion (=
-		// recency) order as `documentContentHashes` itself, so eviction below
-		// never needs to spread and scan the full content-binding map —
-		// including paths whose text was already stripped — just to find the
-		// oldest text-bearing one.
-		if (!state.incrementalTextBearingPaths) {
-			state.incrementalTextBearingPaths = new Set();
-		}
-		state.incrementalTextBearingPaths.add(normalizedPath);
-		while (
-			(state.incrementalTextRetainedEntries ?? 0) >
-				MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES ||
-			(state.incrementalTextRetainedBytes ?? 0) >
-				MAX_INCREMENTAL_TEXT_RETAINED_BYTES
-		) {
-			const oldestPath = state.incrementalTextBearingPaths
-				?.values()
-				.next().value;
-			if (oldestPath === undefined) break;
-			const binding = state.documentContentHashes.get(oldestPath);
-			state.incrementalTextBearingPaths.delete(oldestPath);
-			if (!binding || binding.text === undefined) continue;
-			// #2066: `lastLine` is dropped here with the text it describes. The
-			// #1095 version/hash binding is what must survive the strip, and with
-			// it the save evidence (#4532 round 8 N1, shape 55): a landed save is
-			// not part of the payload, so a rebuild without `savedHash` made the
-			// next saved touch of the same bytes send a second didSave.
-			// #6218 (verify r2 N1): `changeUnanswered` and `heldSave` are the held-save
-			// record, not payload; a rebuild without them lost the held save or
-			// let the next save overtake the change still in flight.
-			state.documentContentHashes.set(oldestPath, {
-				version: binding.version,
-				hash: binding.hash,
-				savedHash: binding.savedHash,
-				changedAtMs: binding.changedAtMs,
-				openedAtMs: binding.openedAtMs,
-				openedHash: binding.openedHash,
-				sentAtMs: binding.sentAtMs,
-				changeUnanswered: binding.changeUnanswered,
-				heldSave: binding.heldSave,
-			});
-			state.incrementalTextRetainedEntries = Math.max(
-				0,
-				(state.incrementalTextRetainedEntries ?? 1) - 1,
-			);
-			state.incrementalTextRetainedBytes = Math.max(
-				0,
-				(state.incrementalTextRetainedBytes ?? 0) - binding.text.length * 2,
-			);
-		}
-	}
 	// #1641 criterion 3: the in-memory document's version + content length AT
 	// SEND TIME, so a later "diagnostic cited a line past current disk EOF"
 	// record (`diagnostic_past_eof`, clients/diagnostic-line-freshness.ts) can be
@@ -2690,73 +2512,6 @@ function recordSentContent(
 			...(coalescedCount > 0 && { coalescedCount }),
 		},
 	});
-}
-
-/**
- * #1669: the `contentChanges` array for a `textDocument/didChange` notification.
- *
- * Full/None (or unrecognized/absent) sync kind: unchanged — a single
- * whole-document `{ text }` event, the shape pi-lens has always sent.
- *
- * Incremental: a server registering Incremental-only expects every change
- * event to carry a `range`; a shapeless whole-document event is out of spec
- * for it. Rather than hand-roll a real diff, send the SAFEST incremental
- * representation of a full update — one ranged edit spanning the entire
- * PREVIOUS document (start of file to its last character), replacing it with
- * the entire new content. That is spec-valid for any Incremental server and
- * semantically identical to the Full-sync event it replaces.
- *
- * The previous document's end position is computed from the text
- * `recordSentContent` retained for THIS path the last time content was sent
- * (reusing that seam rather than a second parallel content store — see its
- * doc comment). No prior text on record (first change since Incremental was
- * negotiated, or the path was never sent before) falls back to the
- * whole-document shape — still spec-valid, and self-heals once the next
- * change has a retained previous text to diff against.
- */
-function buildContentChanges(
-	state: LSPClientState,
-	normalizedPath: string,
-	content: string,
-): Array<{
-	range?: {
-		start: { line: number; character: number };
-		end: { line: number; character: number };
-	};
-	text: string;
-}> {
-	if (state.syncKind !== TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL) {
-		return [{ text: content }];
-	}
-	const previous = state.documentContentHashes.get(normalizedPath);
-	if (previous?.text === undefined) {
-		return [{ text: content }];
-	}
-	const previousText = previous.text;
-	// #2066: `recordSentContent` scanned this exact text when it sent it, so
-	// read where it left the last line instead of walking (and splitting) the
-	// document a second time. An entry carrying text without that position was
-	// written by something else — resolve it through the SAME scanner, never a
-	// second convention that can drift from it.
-	const lastLine =
-		previous.lastLine ?? scanDocumentContent(previousText).lastLine;
-	const lastLineText = previousText.slice(lastLine.start);
-	return [
-		{
-			range: {
-				start: { line: 0, character: 0 },
-				end: {
-					line: lastLine.index,
-					character: convertCharacterOffset(
-						state.positionEncoding,
-						lastLineText,
-						lastLineText.length,
-					),
-				},
-			},
-			text: content,
-		},
-	];
 }
 
 export function applyDynamicCapabilities(state: LSPClientState): void {
@@ -6689,7 +6444,7 @@ async function sendDidSave(
 	if (!save) return "none";
 	if (!isClientAlive(state)) return "refused";
 	// A standalone caller can follow an unsuccessful open, which has no record.
-	const covered = state.documentContentHashes.get(normalizedPath);
+	const covered = state.documents.sent(normalizedPath);
 	const matchingCallerText =
 		callerText !== undefined &&
 		covered !== undefined &&
@@ -6706,17 +6461,18 @@ async function sendDidSave(
 	if (covered?.changeUnanswered === true) {
 		// The queue's owed-save call carries no text; the record's version is
 		// unchanged, so the text already held is these bytes.
-		covered.heldSave = {
+		state.documents.holdSave(
+			covered,
 			uri,
-			content: content ?? covered.heldSave?.content ?? matchingCallerText,
-		};
+			content ?? covered.heldSave?.content ?? matchingCallerText,
+		);
 		return "held";
 	}
 	// #6222 r5: any save that goes out for this record is the held one (a
 	// queued owed save can take the release's place), so it carries the held
 	// text and consumes it; a textless save makes fsautocomplete throw.
 	const text = content ?? covered?.heldSave?.content ?? matchingCallerText;
-	if (covered) covered.heldSave = undefined;
+	if (covered) state.documents.takeHeldSave(covered);
 	if (getStrategy(state.serverId, state.launchVariant).rescansOnSave)
 		expectSaveRescan(state, normalizedPath);
 	// #3405 r2 (M3406-1): `text` is a SECOND full copy of bytes the server was
@@ -6768,7 +6524,7 @@ async function sendDidSave(
 	if (covered) {
 		// The sole evidence writer: this save's document, never a waiter's input
 		// or the record that happens to exist after its queue callback settles.
-		covered.savedHash = covered.hash;
+		state.documents.noteSaved(covered);
 	}
 	// #6676 r4/r5: one freshness stamp per didSave that really left the process,
 	// at the time it left, attributed to the server that received it. A held save
@@ -6795,9 +6551,9 @@ function releaseHeldSave(
 	normalizedPath: string,
 	docVersion: number | undefined,
 ): void {
-	const latest = state.documentContentHashes.get(normalizedPath);
+	const latest = state.documents.sent(normalizedPath);
 	if (latest === undefined || docVersion !== latest.version) return;
-	latest.changeUnanswered = false;
+	state.documents.noteChangeAnswered(latest);
 	if (latest.heldSave === undefined) return;
 	// #6222 r5: the publish can land while a newer change of this path is still
 	// being written, and the record names the older version until that send
@@ -6810,7 +6566,7 @@ function releaseHeldSave(
 		state,
 		normalizedPath,
 		async () => {
-			const now = state.documentContentHashes.get(normalizedPath);
+			const now = state.documents.sent(normalizedPath);
 			if (now?.heldSave === undefined)
 				return { content: false, save: "none" as const };
 			// sendDidSave sends and consumes the held text, records its own
@@ -6920,7 +6676,7 @@ async function sendDocumentChange(
 	// `wantDiagnostics` the didSave that follows replaces the rebuild.
 	const forced =
 		state.resendRecheck === "when-forced" &&
-		state.documentContentHashes.get(normalizedPath)?.hash ===
+		state.documents.sent(normalizedPath)?.hash ===
 			(contentHash ?? hashDiagnosticContent(content));
 	const changeSent = await sendFenced(
 		state,
@@ -6929,7 +6685,12 @@ async function sendDocumentChange(
 		"textDocument/didChange",
 		{
 			textDocument: { uri, version: documentVersion },
-			contentChanges: buildContentChanges(state, normalizedPath, content),
+			contentChanges: state.documents.contentChanges(
+				state.syncKind,
+				state.positionEncoding,
+				normalizedPath,
+				content,
+			),
 			...(forced && { forceRebuild: true, wantDiagnostics: true }),
 		},
 	);
@@ -6946,12 +6707,8 @@ async function sendDocumentChange(
 		);
 		// #6218: a `didSaveOvertakesChange` server's save waits until a publish
 		// of this change's version (`sendDidSave`, `releaseHeldSave`).
-		const sent = state.documentContentHashes.get(normalizedPath);
-		if (
-			sent?.version === documentVersion &&
-			getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
-		)
-			sent.changeUnanswered = true;
+		if (getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange)
+			state.documents.noteChangeUnanswered(normalizedPath, documentVersion);
 	}
 	// #6173 r2: no trait-driven auto-save here. A save-only server (fallow:
 	// its didChange answer arrives only via didSave) is reached through the
@@ -6993,7 +6750,7 @@ async function handleNotifyOpenOnce(
 
 	// #6508: another writer sent these bytes after this one decided to. CUE
 	// publishes only for the first of two versions with the same text.
-	const held = state.documentContentHashes.get(normalizedPath);
+	const held = state.documents.sent(normalizedPath);
 	if (
 		held?.sentAtMs !== undefined &&
 		held.hash === contentHash &&
@@ -7746,31 +7503,9 @@ async function closeDocumentOnce(
 	// harmless and cheap) — mirror openDocuments' own per-close cleanup so it
 	// doesn't grow unbounded across a long session's worth of open/close churn.
 	state.projectIdentityProbedFiles?.delete(normalizedPath);
-	const retained = state.documentContentHashes.get(normalizedPath);
-	if (retained?.text !== undefined) {
-		state.incrementalTextRetainedEntries = Math.max(
-			0,
-			(state.incrementalTextRetainedEntries ?? 1) - 1,
-		);
-		state.incrementalTextRetainedBytes = Math.max(
-			0,
-			(state.incrementalTextRetainedBytes ?? retained.text.length * 2) -
-				retained.text.length * 2,
-		);
-		// #2065 fix round 2 N1: `recordSentContent` and the eviction loop both
-		// delete from `incrementalTextBearingPaths` when they strip a path's
-		// text, but neither runs on close — this was the missing third writer.
-		// Without it, a closed path's membership in the aux set survives
-		// forever: below the 128-entry/64 MiB cap the eviction loop that would
-		// otherwise clean it up never runs at all, so the set grows by one
-		// stale entry per open/close cycle with nothing ever draining it — the
-		// exact unbounded-per-path-store class #2065 exists to close, just
-		// moved into the aux index instead of the byte-retention count itself.
-		state.incrementalTextBearingPaths?.delete(normalizedPath);
-	}
 	// Keep the hash/version binding only while the document is open; the full
 	// text is needed for the next edit, never after didClose (#2065).
-	state.documentContentHashes.delete(normalizedPath);
+	state.documents.forget(normalizedPath);
 	if (!retainFindings) clearDiagnosticsForPath(state, normalizedPath);
 	// #5737 round 2: a retained close keeps its findings but still advances the
 	// pull generation, so a pull in flight for this document cannot write over them.
@@ -8718,7 +8453,7 @@ export function sentContentFor(
 			clientStartedAtMs?: number | undefined;
 	  }
 	| undefined {
-	const sent = state.documentContentHashes.get(normalizeMapKey(filePath));
+	const sent = state.documents.sent(normalizeMapKey(filePath));
 	return (
 		sent && {
 			hash: sent.hash,
@@ -9047,10 +8782,7 @@ export async function createLSPClient(options: {
 		documentVersions: new Map(),
 		notifyChangeQueues: new Map(),
 		sentReadStamps: new Map(),
-		documentContentHashes: new Map(),
-		incrementalTextRetainedEntries: 0,
-		incrementalTextBearingPaths: new Set(),
-		incrementalTextRetainedBytes: 0,
+		documents: new OpenDocuments(),
 		openDocuments: new Set(),
 		// #4764: the declared role, so a config-load failure gates only an
 		// auxiliary scanner's empty publications.

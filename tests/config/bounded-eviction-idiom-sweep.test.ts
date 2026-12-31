@@ -137,7 +137,7 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"dropped. A protected prefix is a policy neither BoundedFifoMap nor " +
 		"BoundedLruCache expresses, and encoding it into a shared primitive " +
 		"for one debug-only caller is not worth the surface.",
-	"clients/lsp/client.ts#recordSentContent:1bb76b36":
+	"clients/lsp/open-documents.ts#OpenDocuments:e87ec0a6":
 		"Not evict-OLDEST (#4580 round 2, family 1 with the accessor chain " +
 		"wrapped across lines): the loop is bounded on TWO axes at once " +
 		"(retained entries and retained bytes) and SKIPS every path whose " +
