@@ -311,6 +311,46 @@ const CASES: Record<
 			session: WARNED,
 		},
 	},
+	// Recurrence (#6801 review F1): the listed old error took the place of the
+	// write's status line, so the agent was not told of its own new warning.
+	"a new warning beside an old rule error": {
+		files: { [T]: `mustNotCall();\n${FAR}${base}` },
+		turns: [[[T, ...edit("betterNotCall();")]]],
+		row: {
+			told: differs(
+				"stated reason: pi tells a rule error outside the edited lines as one that does not block (the notice); the hook tells it as a blocker",
+				["warning L35 NOTE-FINDING"],
+				["error L1 RULE-FINDING; warning L35 NOTE-FINDING"],
+			),
+			notice: differs(
+				"stated reason: nobody saw the old bytes, so pi does not hold the write or a commit for the old error",
+				[
+					`ℹ 1 error in ${T} does not block: | L1: [rule] RULE-FINDING | 💡 Fix: Refactor this pattern to a safer, explicit form matching project conventions. | ⚠ JavaScript/TypeScript: 1 new warning, no blockers`,
+				],
+				[counts(1, 1)],
+			),
+			turnEnd: differs(
+				"known defect: the turn end does not count the new warning (#6776)",
+				[expect.stringContaining("introduced/touched this turn: 1 across")],
+				[""],
+			),
+			session: differs(
+				"known defect in pi: the session report does not list an error that does not block (#6776)",
+				WARNED,
+				expect.stringContaining(
+					"🔴 1 blocking  1W  cwd=<proj> | 🔴 L1: RULE-FINDING [rule]",
+				),
+			),
+			worklist: ranges([`${T} 34-37`], [`${T} 1-38 importsChanged`]),
+			changeLog: logged(`agent-edit ${T} 34-37 file seq 1`),
+			runners: differs(
+				"stated reason: pi's rule check judges the edited lines, and the dispatcher tells what it withheld",
+				"lsp:succeeded tree-sitter:succeeded",
+				"lsp:succeeded tree-sitter:failed",
+			),
+			wordIndex: "does not find the edit",
+		},
+	},
 	"an old warning": {
 		files: { [T]: `betterNotCall();\n${FAR}${base}` },
 		turns: [[[T, ...clean]]],
