@@ -217,6 +217,14 @@ describe("local nightly verdict", () => {
 });
 
 describe("local nightly options", () => {
+	// #6475: the format layer runs alone, on the rows asked for.
+	it("reads a formatter ask as the format layer alone", () => {
+		expect(parseOptions(["--formatters=toml,go"])).toMatchObject({
+			layers: ["format"],
+			names: ["toml", "go"],
+		});
+	});
+
 	it("reads servers and options", () => {
 		expect(
 			parseOptions([
@@ -249,6 +257,9 @@ describe("local nightly options", () => {
 		[["go", "--refresh=../go"]],
 		[["go", "--layers=lsp-gtae"]],
 		[["go", "--repaet=5"]],
+		// #6475: a second alone layer would be dropped without a word.
+		[["--formatters=all", "--autofix=all"]],
+		[["go", "--formatters=all"]],
 	])("refuses %j", (argv) => {
 		expect(() => parseOptions(argv)).toThrow(UsageError);
 	});
