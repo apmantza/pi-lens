@@ -4,7 +4,7 @@
  * right one fails as a stale entry. Reproduce with
  * `node scripts/local-nightly.mjs --test-runners=<row>`.
  */
-const issue = 6475;
+const issue = 6797;
 
 /** The failure text names the test and not its file. */
 const noFile = (runner) => ({
