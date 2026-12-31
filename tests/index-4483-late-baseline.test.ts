@@ -532,8 +532,13 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			],
 		},
 		"rewritten by ast_grep_replace": {
-			before: (io) =>
-				[false, true].map((apply) =>
+			before: (io) => [
+				step(
+					fauxToolCall("pi_lens_activate_tools", {
+						tools: ["ast_grep_replace"],
+					}),
+				),
+				...[false, true].map((apply) =>
 					step(
 						fauxToolCall("ast_grep_replace", {
 							pattern: "helper",
@@ -544,6 +549,7 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 						}),
 					),
 				),
+			],
 		},
 		"that is its config": {
 			before: (io) => [write(io.at(".oxlintrc.json"), '{"//":"GONE"}\n')],
