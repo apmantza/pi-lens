@@ -2113,12 +2113,11 @@ async function dispatchHeld(
 	// blocking findings it withheld (through the same output filters) keep a
 	// recorded blocker of the same identity pending. They stay out of the
 	// baseline and the delta.
-	let stillObserved: Diagnostic[] =
-		outOfEditScope.length > 0
-			? applyOutputFilters(outOfEditScope).flatMap((d) =>
-					d.semantic === "blocking" ? [d] : [],
-				)
-			: [];
+	let stillObserved = applyOutputFilters(outOfEditScope).filter(
+		(d) => d.semantic === "blocking",
+	);
+	/** #4483: those that the file held before its first edit: told, never held. */
+	let oldElsewhere: Diagnostic[] = [];
 	// #4484: the delta decides only what the agent is told is NEW, never
 	// whether a blocker is still pending. The blocking findings it holds back
 	// as already seen are still in this observation, so they go back beside
@@ -2278,6 +2277,9 @@ async function dispatchHeld(
 		preExisting = rows.filter((d) => origins.old.has(d));
 		visibleDiagnostics = notOld(visibleDiagnostics, origins);
 		heldBackBlockers = notOld(heldBackBlockers, origins);
+		oldElsewhere = stillObserved.flatMap((d) =>
+			origins.old.has(d) ? [{ ...d, lateDelta: "old" }] : [],
+		);
 		stillObserved = notOld(stillObserved, origins);
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
@@ -2285,7 +2287,7 @@ async function dispatchHeld(
 	// #6625: the delta decides whether a warning is told, never whether an
 	// error is. #6776: neither does an edit-range gate. A blocker it withheld is
 	// told as an error that does not block; the pipeline drops one a record
-	// holds. Nobody saw the old bytes for it, so it is not called old.
+	// holds. Only one that the seed matched is called old.
 	const openErrors = [
 		...place({
 			status: "succeeded",
@@ -2294,7 +2296,7 @@ async function dispatchHeld(
 				(d) => isReportedError(d) && d.semantic !== "blocking",
 			),
 		}).diagnostics,
-		...dedupeOverlappingDiagnostics(stillObserved),
+		...dedupeOverlappingDiagnostics([...stillObserved, ...oldElsewhere]),
 	];
 
 	// Persist full current snapshot for next run (not delta-filtered subset).

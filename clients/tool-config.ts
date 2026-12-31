@@ -206,6 +206,58 @@ export function declaredToolWrites(
 		: undefined;
 }
 
+/**
+ * #4483: the arguments with which a call of a pi-lens tool changes no file. One
+ * whose value decides is not here (`READING_VALUES`).
+ */
+const READING_ARGUMENTS: Readonly<Record<string, string>> = {
+	ast_grep_search:
+		"dump pattern lang paths selector context nodeKind insideKind hasKind hasDescendantKind follows precedes rule skip maxMatches groupByFile strictness validateOnly",
+	ast_grep_replace:
+		"pattern rewrite lang paths insideKind hasKind hasDescendantKind follows precedes strictness",
+	ast_grep_outline: "paths lang items view type match pubMembers globs",
+	lsp_navigation:
+		"operation path file filePath line character symbol endLine endCharacter newName newFilePath command commandArguments query kinds exactMatch topLevelOnly maxResults callHierarchyItem view",
+	lens_diagnostics:
+		"source scope mode path file filePath concurrency waitMs serverScope refreshRunners maxProjectFiles maxLspFiles includeGenerated analysisRoot severity auxiliary includeRules excludeRules ruleOffset paths",
+	lens_diagnostic_mark: "path filePath line message rule tool reason",
+	symbol_search: "query limit paths lang",
+	module_report:
+		"path maxRefsPerSymbol focus view blastRadius blastRadiusDepth callGraph maxCallGraphEntries",
+	project_report: "limit focus view",
+	read_symbol: "path symbol kind",
+	read_enclosing: "path line kinds maxLines onOversize aroundLine",
+	effective_config: "path",
+	pi_lens_activate_tools: "tools",
+};
+const READING_VALUES: Readonly<Record<string, readonly unknown[]>> = {
+	"ast_grep_replace.apply": [false],
+	"lsp_navigation.apply": [false],
+	"lens_diagnostic_mark.disposition": ["false-positive", "defer", "flagged"],
+};
+
+/**
+ * Whether this call of a pi-lens tool changes no file. A tool or an argument
+ * that the tables above do not know counts as one that writes.
+ */
+export function piLensCallReads(
+	toolName: string,
+	input: Readonly<Record<string, unknown>> = {},
+): boolean {
+	const known = Object.hasOwn(READING_ARGUMENTS, toolName)
+		? READING_ARGUMENTS[toolName]?.split(" ")
+		: undefined;
+	return (
+		known !== undefined &&
+		Object.entries(input).every(
+			([name, value]) =>
+				value === undefined ||
+				known.includes(name) ||
+				READING_VALUES[`${toolName}.${name}`]?.includes(value),
+		)
+	);
+}
+
 export type ToolRegistryEntry = (typeof TOOL_REGISTRY)[number];
 
 export type LensToolHost = "pi" | "mcp";

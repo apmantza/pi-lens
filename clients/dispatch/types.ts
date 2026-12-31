@@ -257,9 +257,9 @@ export interface Diagnostic {
 	 */
 	originUnknown?: OriginUnknownReason;
 	/**
-	 * #4483: the tool judged this from the text it was given and its config, or
-	 * from a package copied with that text. Asked about an old text it cannot have
-	 * read the present one, through a file that imports it. Set by the runner.
+	 * #4483: the rule judged this from the text it was given, or from a package
+	 * copied with that text. Asked about an old text it cannot have read the
+	 * present one, through a file that imports it. Set by the runner.
 	 */
 	judgedApart?: true;
 }
@@ -649,6 +649,12 @@ export interface RunnerDefinition {
 	 * copy of the bytes beside the file instead (`prepareSeedLaneRun`).
 	 */
 	lintsGivenContent?: true;
+	/**
+	 * #4483: whether the config that the tool reads for a file in `dir` is code.
+	 * It may import the file it is asked about, so a late run about an old text
+	 * asks no such linter: neither a finding nor an empty answer of it tells an age.
+	 */
+	configIsCode?: (dir: string) => boolean;
 	/**
 	 * #6775: the tool judges the file's whole package, so a copy beside the file
 	 * would declare every name twice, for this run and for a run of any other

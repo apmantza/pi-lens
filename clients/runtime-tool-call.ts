@@ -120,7 +120,7 @@ import {
 import { captureWriterSeeds, type WriterSeedDeps } from "./pre-edit-capture.js";
 import { noteMayHaveChanged } from "./dispatch/pre-edit-seed.js";
 import { sessionFacts } from "./dispatch/session-facts.js";
-import { declaredToolWrites } from "./tool-config.js";
+import { declaredToolWrites, piLensCallReads } from "./tool-config.js";
 
 // #5419 F1: the same positive-or-default read as lsp/index.ts
 // NAV_CLIENT_WAIT_TIMEOUT_MS. The tool-call knob wins when it is set, and the nav
@@ -530,11 +530,11 @@ function mayChange({
 }: ToolCallDeps): string[] | "unknown" {
 	const { toolName = "", input } = event as {
 		toolName?: string;
-		input?: { path?: unknown; command?: unknown; apply?: unknown };
+		input?: Record<string, unknown>;
 	};
 	const { path: raw, command } = input ?? {};
 	const writes = declaredToolWrites(toolName);
-	if (writes === "none" || (writes === "pi-lens" && !input?.apply)) return [];
+	if (writes === "none" || piLensCallReads(toolName, input)) return [];
 	if (toolName === "bash" && typeof command === "string")
 		return commandOnlyReads(command) ? [] : "unknown";
 	const file =

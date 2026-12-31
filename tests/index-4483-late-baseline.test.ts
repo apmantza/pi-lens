@@ -47,7 +47,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
  * An error on each line with `BAD`, by an import rule on one with `IMPORT`, and
  * on each use of `helper` once `src/util.ts` or the config says `GONE`. Text that
  * holds `OLD TEXT` is what a file was before its first edit: each run on it adds
- * a line to `asked`, and answers once the file `release` exists. A run on `SLOW` text takes longer than the wait
+ * a line to `asked`, and answers once the file `release` exists; one with `STAYS`
+ * does not end when it is told to. A run on `SLOW` text takes longer than the wait
  * for the old text, and adds a line when it is done.
  */
 const OXLINT = `#!/usr/bin/env node
@@ -71,6 +72,7 @@ if (text.includes("SLOW")) setTimeout(() => {
 }, 700);
 else if (!text.includes("OLD TEXT")) answer();
 else {
+	if (text.includes("STAYS")) process.on("SIGTERM", () => {});
 	fs.appendFileSync("asked", target + "\\n");
 	const poll = setInterval(() => {
 		if (!fs.existsSync("release")) return;
@@ -309,17 +311,22 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(blocked(said(handle).bash)).toEqual([true, false]);
 	});
 
-	it("drops the old text of an edit that failed", async () => {
-		const io = project("failed", { "src/b.ts": OLD });
+	// The recurrence (Windows, #6807): the linter took longer to stop than the
+	// failed edit's turn to end, and its text waited for a turn end that was past.
+	it.each([
+		["", OLD],
+		[", when its linter is slow to stop", OLD.replace("TEXT", "TEXT STAYS")],
+	])("drops the old text of an edit that failed%s", async (slow, text) => {
+		const io = project(`failed${slow && "-slow"}`, { "src/b.ts": text });
 		const b = io.at("src/b.ts");
 		fs.chmodSync(b, 0o444);
 		const handle = await io.start([
 			read(b),
-			write(b, edited(OLD)),
+			write(b, edited(text)),
 			// The wait for the old text may end after the turn of a write that failed.
 			read(b),
 			io.onceAnswered(
-				io.after(async () => fs.chmodSync(b, 0o644), write(b, edited(OLD))),
+				io.after(async () => fs.chmodSync(b, 0o644), write(b, edited(text))),
 			),
 			step(commitAttempt()),
 			endTurn(),
@@ -657,6 +664,140 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		const run = said(handle);
 		expect(blocked(run.bash)).toEqual([true, true]);
 		expect(run.bash[1]).toContain(UNKNOWN_AGE);
+	});
+
+	// The recurrence: nothing in the old text was wrong, so no finding showed
+	// that this linter gives no late answer, and the note went.
+	it("a linter whose config is code is not asked late", async () => {
+		const io = project("code-config-clean", { "src/b.ts": CLEAN });
+		fs.renameSync(io.at(".oxlintrc.json"), io.at("oxlint.config.ts"));
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD)),
+			step(commitAttempt()),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const run = said(handle);
+		expect(blocked(run.bash)).toEqual([true, true]);
+		expect(run.bash[1]).toContain(UNKNOWN_AGE);
+		expect(io.askedLate()).toEqual([]);
+	});
+
+	// The recurrence: the mark writes its comment into the other file, and the
+	// late rule took the call for one that reads.
+	it("a mark that writes another file leaves the age unknown", async () => {
+		const io = project("mark", {
+			"src/b.ts": OLD,
+			"src/util.ts": "export const helper = () => 1; // BAD\n",
+		});
+		const b = io.at("src/b.ts");
+		const mark = {
+			filePath: io.at("src/util.ts"),
+			line: 1,
+			tool: "oxlint",
+			rule: "no-bad",
+			message: "Bad call",
+			disposition: "suppress",
+		};
+		const handle = await io.start([
+			read(b),
+			step(activateMarkTool()),
+			write(b, edited(OLD)),
+			step(fauxToolCall("lens_diagnostic_mark", mark)),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		expect(fs.readFileSync(io.at("src/util.ts"), "utf8")).toContain(
+			"pi-lens-ignore",
+		);
+		expect((await io.lateRows()).map((row) => row.result)).toEqual([
+			"project-changed",
+		]);
+		expect(blocked(said(handle).bash)).toEqual([true]);
+	});
+
+	// The recurrence: two lanes read only the lines an edit touched, and an old
+	// error of theirs elsewhere was in no text. Master tells it at each edit.
+	it.each([
+		[
+			"tree-sitter",
+			"export const f = (x) => {\n\tx = x;\n};\n",
+			"self-assignment",
+		],
+		[
+			"ast-grep",
+			"export const f = (e, v) => {\n\te.innerHTML = v;\n};\n",
+			"no-inner-html",
+		],
+	])("each edit tells an old %s error elsewhere", async (lane, old, rule) => {
+		const io = project(`elsewhere-${lane}`, {
+			"src/b.ts": `${old}${"//\n".repeat(30)}export const r = 1;\n`,
+			release: "",
+		});
+		commitAll(io.proj);
+		const b = io.at("src/b.ts");
+		const edit = (from: number) =>
+			step(
+				fauxToolCall("edit", {
+					path: b,
+					edits: [{ oldText: `r = ${from}`, newText: `r = ${from + 1}` }],
+				}),
+			);
+		const handle = await io.start([
+			bash("sed -i 's/r = 1/r = 2/' src/b.ts"),
+			step(commitAttempt()),
+			read(b),
+			edit(2),
+			step(commitAttempt()),
+			edit(3),
+			step(commitAttempt()),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const run = said(handle);
+		const edits = toolResults(
+			handle.requests.at(-1) as PiMessage[],
+			"edit",
+		).map((result) => result.text);
+		expect(run.bash[0]).toContain(OLDER);
+		expect(edits).toEqual([
+			expect.stringContaining(rule),
+			expect.stringContaining(rule),
+		]);
+		expect(blocked(run.bash.slice(1))).toEqual([false, false, false]);
+	});
+
+	// The recurrence (round 5): the old error, once told, also matched the record
+	// of an equal new one, and held a commit that master lets run.
+	it("telling an old error elsewhere holds no commit", async () => {
+		const io = project("elsewhere-equal", {
+			"src/b.ts": `// text\ndebugger;\n${"//\n".repeat(30)}export const r = 1;\n`,
+			release: "",
+		});
+		commitAll(io.proj);
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			bash("sed -i 's/r = 1/r = 2/' src/b.ts"),
+			step(commitAttempt()),
+			bash("sed -i 's/^export/debugger;\\nexport/' src/b.ts"),
+			step(commitAttempt()),
+			read(b),
+			step(
+				fauxToolCall("edit", {
+					path: b,
+					edits: [{ oldText: "// text\ndebugger;\n", newText: "// text\n" }],
+				}),
+			),
+			step(commitAttempt()),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const attempts = said(handle).bash.filter((_, i) => i % 2 === 1 || i === 4);
+		expect(blocked(attempts)).toEqual([false, true, false]);
 	});
 
 	// The late run may have read the other file while it was changed.

@@ -74,14 +74,21 @@ const preEditCapturesInFlight = new Map<string, AbortController>();
 const MAX_PRE_EDIT_CAPTURES = 4;
 /** Settles once the checks of a file's writes that still run are over. */
 type WritesChecked = (filePath: string) => Promise<unknown>;
+/** #4483: the old texts kept until their linters answer. */
+const lateAnswers = new Set<{ stop(): void }>();
 /**
- * #4483: the old texts kept until their linters answer. An edit must not pay for
- * that, so they are asked once its turn is over (`turnEnded`).
+ * The end of the turn that runs now. An edit must not pay for a late answer, so
+ * the linters are asked once its turn is over. A capture takes it when it starts:
+ * its linters may stop only after that end.
  */
-const lateAnswers = new Set<{
-	stop(): void;
-	turnEnded(checked: WritesChecked): void;
-}>();
+let turn = newTurn();
+function newTurn() {
+	let end: (checked: WritesChecked) => void = () => {};
+	const ended = new Promise<WritesChecked>((resolve) => {
+		end = resolve;
+	});
+	return { end, ended };
+}
 const MAX_LATE_ANSWER_BYTES = 1024 * 1024;
 
 /** The session ended: nobody waits for its late answers. */
@@ -99,7 +106,8 @@ export function resetPreEditCaptures(): void {
 
 /** A turn ended: its writes are over, save the checks `checked` waits for. */
 export function askLateAnswers(checked: WritesChecked): void {
-	for (const { turnEnded } of lateAnswers) turnEnded(checked);
+	turn.end(checked);
+	turn = newTurn();
 }
 
 /** #4483: why a pre-edit capture did not seed the file. */
@@ -228,6 +236,7 @@ export async function capturePreEditLinterFindings(
 		preEditCaptureFacts,
 		admit,
 	];
+	const turnEnd = turn.ended;
 	// The write may have landed before a capture this late read a byte.
 	const readInTime = before !== undefined || signal?.aborted !== true;
 	const prepared = await prepareSeedLaneRun(
@@ -271,6 +280,7 @@ export async function capturePreEditLinterFindings(
 		if (readInTime && !controller.signal.aborted && session.isCurrent())
 			void answerLate(run, lanes, {
 				session,
+				turnEnd,
 				install: (late, answer) => install(late, answer, true),
 				apart: () => onlyMayHaveChanged(sessionFacts, keyPath),
 				written: async () => {
@@ -336,6 +346,8 @@ async function answerLate(
 	lanes: SeedLaneArgs,
 	to: {
 		session: { isCurrent(): boolean };
+		/** The end of the turn that the capture started in. */
+		turnEnd: Promise<WritesChecked>;
 		install(run: SeedLaneRun, result: DispatchResult): LateAnswerCounts;
 		/** Whether a dispatch checked the write, once no asked linter runs. */
 		written(): Promise<boolean>;
@@ -346,19 +358,19 @@ async function answerLate(
 ): Promise<void> {
 	if (before.length > MAX_LATE_ANSWER_BYTES) return to.overLimit();
 	const [filePath, dispatchCwd] = lanes;
+	const dir = nodePath.dirname(filePath);
+	const admit = lanes[7];
+	const lateLanes: SeedLaneArgs = [...lanes];
+	lateLanes[7] = (id) =>
+		admit(id) && sessionRunnerRegistry.get(id)?.configIsCode?.(dir) !== true;
 	let started = Date.now();
 	const controller = new AbortController();
 	let run: SeedLaneRun | undefined;
-	let turnEnded: (checked: WritesChecked) => void = () => {};
-	const turnEnd = new Promise<WritesChecked>((resolve) => {
-		turnEnded = resolve;
-	});
 	const late = {
 		stop() {
 			controller.abort();
 			if (run) dropSeedCopy(run);
 		},
-		turnEnded,
 	};
 	lateAnswers.add(late);
 	const ask = async (): Promise<
@@ -367,7 +379,7 @@ async function answerLate(
 		// Text that is not UTF-8 cannot be given back as it was.
 		if (!Buffer.from(content, "utf8").equals(before))
 			return { result: "not-utf8" };
-		const checked = await turnEnd;
+		const checked = await to.turnEnd;
 		await checked(filePath);
 		const written = await to.written();
 		if (controller.signal.aborted || !to.session.isCurrent())
@@ -375,8 +387,8 @@ async function answerLate(
 		if (!written) return { result: "not-written" };
 		if (!to.apart()) return { result: "project-changed" };
 		started = Date.now();
-		const prepared = await prepareSeedLaneRun(lanes, {
-			dir: nodePath.dirname(filePath),
+		const prepared = await prepareSeedLaneRun(lateLanes, {
+			dir,
 			read: async () => ({ content }),
 		});
 		if ("skip" in prepared) return { result: prepared.skip };

@@ -133,6 +133,14 @@ const oxlintRunner: RunnerDefinition = {
 	appliesTo: ["jsts"],
 	priority: PRIORITY.LINT_SECONDARY,
 	skipTestFiles: false,
+	configIsCode(dir) {
+		const config = findToolConfig("oxlint", dir)?.file;
+		return (
+			hasToolConfig("vitePlus", dir) ||
+			(config !== undefined &&
+				![".json", ".jsonc"].includes(path.extname(config).toLowerCase()))
+		);
+	},
 	policySkip(ctx) {
 		const resolution = resolveToolCwd("runner", "oxlint", ctx.filePath, ctx);
 		return oxlintPolicySkip(
@@ -515,13 +523,6 @@ export function parseOxlintJson(
 	const parsed = sink.json(trimmed, OXLINT_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	const at = path.dirname(path.resolve(cwd, filePath));
-	// A config that is code (Vite+ has one) may import the file it is asked about.
-	const config = findToolConfig("oxlint", at)?.file;
-	const dataConfig =
-		(!config ||
-			[".json", ".jsonc"].includes(path.extname(config).toLowerCase())) &&
-		!hasToolConfig("vitePlus", at);
 	for (const d of parsed.diagnostics) {
 		if (!sink.isTarget(cwd, d.filename, filePath)) {
 			continue;
@@ -543,10 +544,9 @@ export function parseOxlintJson(
 			tool: "oxlint",
 			rule,
 			// An import rule, a type-aware one and a project's own plugin read more.
-			...(dataConfig &&
-				APART_PLUGINS.includes(d.code?.split("(")[0] ?? "") && {
-					judgedApart: true as const,
-				}),
+			...(APART_PLUGINS.includes(d.code?.split("(")[0] ?? "") && {
+				judgedApart: true as const,
+			}),
 			// Oxlint's help text is rule-specific guidance ("Remove the debugger
 			// statement", "Consider removing this declaration"). Surface it as a
 			// fix suggestion so the warning becomes actionable instead of falling
