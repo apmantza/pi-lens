@@ -1058,6 +1058,18 @@ export const LINTER_EVENTS = {
 			source:
 				"`golangci-lint run`: `bad.go:6:11`, no level without a severity config",
 		},
+		otherPlanted: {
+			"golangci-lint-left-out": {
+				line: 8,
+				source:
+					"`golangci-lint run bad.go`: `bad.go:8:11`; `run.build-tags` leaves the file out of its package",
+			},
+			"golangci-lint-broken-sibling": {
+				line: 6,
+				source:
+					"`golangci-lint run bad.go`: `bad.go:6:11`; the package run is a `typecheck` of `broken_test.go`",
+			},
+		},
 		row: "golangci-lint",
 		rule: "errcheck",
 		fixed: {

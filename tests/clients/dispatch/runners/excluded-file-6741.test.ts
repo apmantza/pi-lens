@@ -371,14 +371,17 @@ describe("golangci-lint judges the package (#6775)", () => {
 		pkg: Answer,
 		alone: Answer = pkg,
 		loaded: string[] = every,
-		{ said = loading, listStatus = 0 } = {},
+		{ said = loading, listStatus = 0, listError = "" } = {},
 	) {
 		safeSpawnAsync.mockImplementation(
 			async (_cmd: string, args: string[] = []) => {
 				if (args[0] === "list")
 					return answer({
 						status: listStatus,
-						stdout: loaded.join("\n") + "\n",
+						stdout: JSON.stringify({
+							GoFiles: loaded,
+							...(listError && { Error: { Err: listError } }),
+						}),
 					});
 				if (args[0] !== "run") return answer({ status: 0 });
 				const given = args.at(-1)?.endsWith(".go") ? alone : pkg;
@@ -504,6 +507,16 @@ describe("golangci-lint judges the package (#6775)", () => {
 
 	it("hands over the file when go list fails", async () => {
 		golangci(report([]), report([]), every, { listStatus: 1 });
+		await lint();
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
+	});
+
+	// Recurrence (#6781 F6): go names the files of a directory it cannot
+	// import, and golangci-lint answers its package with that error alone.
+	it("hands over the file when go cannot name its directory", async () => {
+		golangci(report([]), report([]), every, {
+			listError: 'invalid input directory name "-x"',
+		});
 		await lint();
 		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
 	});

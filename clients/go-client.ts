@@ -52,16 +52,35 @@ export function goPackageArg(
 }
 
 /** The `go list` fields that name the files a build of a package loads. */
-const GO_LIST_FILES = ["GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"]
-	.map((field) => "{{range ." + field + "}}{{println .}}{{end}}")
-	.join("");
+const GO_LIST_FILES = [
+	"GoFiles",
+	"CgoFiles",
+	"TestGoFiles",
+	"XTestGoFiles",
+] as const;
+
+type GoListed = { Error?: unknown } & Partial<
+	Record<(typeof GO_LIST_FILES)[number], string[]>
+>;
+
+/** One package's `go list -json`; no report, or a load error, names no file. */
+function loadedFiles(stdout: string): string[] {
+	try {
+		const listed = JSON.parse(stdout) as GoListed;
+		if (listed.Error) return [];
+		return GO_LIST_FILES.flatMap((field) => listed[field] ?? []);
+	} catch {
+		// none: an unreadable answer is the file alone, which its run reports.
+		return [];
+	}
+}
 
 /**
  * What a lint of `filePath` is given: its package's argument, or the file
  * itself (#6775). The package needs positive evidence: `go list`, with the
  * build tags the linter uses, names the file among the files it loads. No tags
  * (`undefined`: unknown), no go, a failed or cut `go list`, and a directory no
- * argument can name all answer the file.
+ * argument can name (`Error` in the answer) all answer the file.
  */
 export async function goLintTarget(
 	root: string,
@@ -74,18 +93,17 @@ export async function goLintTarget(
 	const goExe = await goClient.findGoPathAsync();
 	if (!goExe) return filePath;
 	const tags = buildTags.length > 0 ? ["-tags", buildTags.join(",")] : [];
+	const fields = ["Error", ...GO_LIST_FILES].join(",");
 	const listed = await safeSpawnAsync(
 		goExe,
-		["list", "-e", ...tags, "-f", GO_LIST_FILES, pkg],
+		["list", "-e", ...tags, "-json=" + fields, pkg],
 		{ cwd: root, timeout: 30_000, deadlineAt },
 	);
 	const loads =
 		listed.status === 0 &&
-		(listed.stdout ?? "")
-			.split("\n")
-			.some(
-				(name) => name && pathsEqual(path.resolve(root, pkg, name), filePath),
-			);
+		loadedFiles(listed.stdout ?? "").some((name) =>
+			pathsEqual(path.resolve(root, pkg, name), filePath),
+		);
 	return loads ? pkg : filePath;
 }
 

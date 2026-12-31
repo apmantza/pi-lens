@@ -797,6 +797,24 @@ const FIXTURES = [
 		tools: ["golangci-lint"],
 		expectDiagnostic: true,
 	},
+	// #6775: a file the config's build tags leave out, and one beside a test
+	// package that does not compile.
+	{
+		lang: "golangci-lint-left-out",
+		dir: "tests/fixtures/tool-smoke/golangci-lint-left-out",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "golangci-lint-broken-sibling",
+		dir: "tests/fixtures/tool-smoke/golangci-lint-broken-sibling",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
 	{
 		lang: "helm-render",
 		dir: "tests/fixtures/tool-smoke/helm-render",
