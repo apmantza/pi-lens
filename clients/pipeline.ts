@@ -3422,15 +3422,24 @@ async function analysePipeline(
 	let allClear = false;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
-	if (!output && !postAutofixNotice && !replaySuppressed) {
+	// #6776: listed errors say nothing of a check that did not finish, so that
+	// check's line stays beside them.
+	const uncheckedBeside =
+		openErrors.text !== "" &&
+		!dispatchResult.verdict.checked &&
+		!dispatchResult.verdict.repeat &&
+		output === "\n\n" + openErrors.text;
+	if ((!output || uncheckedBeside) && !postAutofixNotice && !replaySuppressed) {
 		const warnings = dispatchResult.warnings.filter(isPromotableWarning);
-		output = buildAllClearOutput(
-			dispatchResult,
-			warnings,
-			elapsed,
-			filePath,
-			tellOnce,
-		);
+		output +=
+			(uncheckedBeside ? "\n\n" : "") +
+			buildAllClearOutput(
+				dispatchResult,
+				warnings,
+				elapsed,
+				filePath,
+				tellOnce,
+			);
 		allClear =
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&

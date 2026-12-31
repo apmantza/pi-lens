@@ -218,7 +218,7 @@ const shellWrite: Partial<Row> = {
 	session: differs(SHELL, `${report(RULE)} | ${HELD}`, NO_FILES),
 	// pi's graph build races the shell write, so it has the edit on some runs.
 	graph: differs(
-		"known defect in pi: the graph may or may not get a shell write that has a blocker (#6776)",
+		"known defect in pi: the graph may or may not get a shell write that has a blocker; no Bash hook is registered, so the MCP graph never has it (#6776)",
 		expect.toBeOneOf([
 			"semantic.source=review-graph",
 			"semantic.source=review-graph f used by 1",
@@ -266,22 +266,24 @@ const CASES: Record<
 		row: {
 			...far,
 			told: differs(
-				"known defect in pi: a rule error outside the edited lines is dropped and the file is called clean (#6776)",
+				"stated reason: pi tells a rule error outside the edited lines as one that does not block (the notice); the hook tells it as a blocker",
 				[""],
 				["error L1 RULE-FINDING"],
 			),
 			notice: differs(
-				"known defect in pi: the file is called clean (#6776)",
-				[TICK],
+				"stated reason: nobody saw the old bytes, so pi does not hold the write or a commit for it",
+				[
+					`ℹ 1 error in ${T} does not block: | L1: [rule] RULE-FINDING | 💡 Fix: Refactor this pattern to a safer, explicit form matching project conventions.`,
+				],
 				[counts(1, 0)],
 			),
 			session: differs(
-				"known defect in pi: the session report calls the file clean (#6776)",
+				"known defect in pi: the session report does not list an error that does not block (#6776)",
 				CLEAN,
 				report("🔴 L1: RULE-FINDING [rule]"),
 			),
 			runners: differs(
-				"known defect in pi: the rule check passes with the error in the file (#6776)",
+				"stated reason: pi's rule check judges the edited lines, and the dispatcher tells what it withheld",
 				"lsp:succeeded tree-sitter:succeeded",
 				"lsp:succeeded tree-sitter:failed",
 			),
@@ -411,7 +413,7 @@ const CASES: Record<
 				"q.cue",
 			),
 			commit: differs(
-				NO_HOOK,
+				"stated reason: pi appends its unconfirmed notice to the commit's result",
 				"ran | ⚠ CUE unconfirmed — no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 				"ran",
 			),
