@@ -101,6 +101,7 @@ import { fetchFreshProjectDiagnostics } from "../../clients/project-diagnostics/
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import { sessionDisplayPath } from "../../clients/turn-end/project-scan.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -334,6 +335,17 @@ describe("#3872 scan root: the checkout that owns the edit", () => {
 
 		expect(knipProcess.spawns.map((s) => s.cwd)).toEqual([path.dirname(main)]);
 		expect(advisory).not.toContain("unusedRoot");
+	});
+
+	// Recurrence #6772: printed bare, the root's `a.ts` opens the session's. A
+	// re-offered cut item reaches the text without an edit of its file.
+	it("prints a package-root file apart from its session namesake (#6772)", () => {
+		const rooted = write(main, "a.ts", "");
+		write(main, "pkg/a.ts", "");
+
+		expect(sessionDisplayPath(path.join(main, "pkg"), main, "a.ts")).toBe(
+			rooted.replace(/\\/g, "/"),
+		);
 	});
 
 	it("scans each distinct checkout once per turn and records the roots beyond the cap", async () => {
