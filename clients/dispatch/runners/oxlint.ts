@@ -519,7 +519,8 @@ export function parseOxlintJson(
 	// A config that is code (Vite+ has one) may import the file it is asked about.
 	const config = findToolConfig("oxlint", at)?.file;
 	const dataConfig =
-		(!config || [".json", ".jsonc"].includes(path.extname(config))) &&
+		(!config ||
+			[".json", ".jsonc"].includes(path.extname(config).toLowerCase())) &&
 		!hasToolConfig("vitePlus", at);
 	for (const d of parsed.diagnostics) {
 		if (!sink.isTarget(cwd, d.filename, filePath)) {
