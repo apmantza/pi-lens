@@ -27,6 +27,7 @@ import * as path from "node:path";
 import { readBoundedFile } from "../bounded-file-read.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { load as loadYaml } from "../deps/js-yaml.js";
+import { isJstsFactFile } from "../file-kinds.js";
 import { readProjectJson } from "../json-cache-read.js";
 import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
@@ -170,10 +171,25 @@ function resolveDart(cwd: string, filePath: string, source: string): string[] {
 // the real file on disk is `service.ts` (Node's ESM resolver requires the
 // RUNTIME extension in the specifier, which is `.js` even for a `.ts` source —
 // this repo's own `clients/**/*.ts` does this throughout). Stripping a known
-// JS/TS extension from the specifier before re-appending candidate extensions
-// lets that universal pattern resolve to the real source file. Exported so
-// builder.ts's warm `localImportToFile` shares the exact same regex (#694).
-const JS_TS_EXT_RE = /\.(mjs|cjs|mts|cts|jsx?|tsx?)$/i;
+// JS/TS extension via `isJstsFactFile` before re-appending candidate extensions
+// lets that universal pattern resolve to the real source file. Both the cold
+// resolver and builder.ts's warm `localImportToFile` share `jsTsCandidatePaths`
+// (#694).
+const JSTS_TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"].filter((ext) =>
+	isJstsFactFile(`a${ext}`),
+);
+const JSTS_JS_EXTENSIONS = [".js", ".jsx", ".mjs", ".cjs"].filter((ext) =>
+	isJstsFactFile(`a${ext}`),
+);
+const JSTS_INDEX_FILES = [...JSTS_TS_EXTENSIONS, ...JSTS_JS_EXTENSIONS].map(
+	(ext) => `index${ext}`,
+);
+
+function stripJstsExtension(specifier: string): string {
+	return isJstsFactFile(specifier)
+		? specifier.slice(0, -path.extname(specifier).toLowerCase().length)
+		: specifier;
+}
 
 /**
  * Ordered candidate list for resolving a relative JS/TS import specifier
@@ -211,30 +227,15 @@ function jsTsExtensionCandidates(
 	if (ext === ".mts") candidates.push(`${strippedBase}.mts`);
 	if (ext === ".cts") candidates.push(`${strippedBase}.cts`);
 	candidates.push(
-		`${strippedBase}.ts`,
-		`${strippedBase}.tsx`,
-		`${strippedBase}.mts`,
-		`${strippedBase}.cts`,
+		...JSTS_TS_EXTENSIONS.map((candidate) => `${strippedBase}${candidate}`),
 	);
 	// The literal specifier path (covers both "no extension in the specifier"
 	// — base === strippedBase — and the compiled/as-written extension itself).
 	candidates.push(
 		base,
-		`${strippedBase}.js`,
-		`${strippedBase}.jsx`,
-		`${strippedBase}.mjs`,
-		`${strippedBase}.cjs`,
+		...JSTS_JS_EXTENSIONS.map((candidate) => `${strippedBase}${candidate}`),
 	);
-	for (const index of [
-		"index.ts",
-		"index.tsx",
-		"index.mts",
-		"index.cts",
-		"index.js",
-		"index.jsx",
-		"index.mjs",
-		"index.cjs",
-	]) {
+	for (const index of JSTS_INDEX_FILES) {
 		candidates.push(path.join(base, index));
 	}
 	return [...new Set(candidates)];
@@ -242,7 +243,7 @@ function jsTsExtensionCandidates(
 
 export function jsTsCandidatePaths(filePath: string, source: string): string[] {
 	const base = path.resolve(path.dirname(filePath), source);
-	const strippedSource = source.replace(JS_TS_EXT_RE, "");
+	const strippedSource = stripJstsExtension(source);
 	const strippedBase =
 		strippedSource === source
 			? base
@@ -315,20 +316,13 @@ function workspaceEntryCandidates(pkgRoot: string): string[] {
 	if (main) {
 		const mainPath = path.resolve(pkgRoot, main);
 		const ext = path.extname(mainPath).toLowerCase();
-		const stripped = mainPath.replace(JS_TS_EXT_RE, "");
+		const stripped = stripJstsExtension(mainPath);
 		candidates.push(...jsTsExtensionCandidates(mainPath, stripped, ext));
 	}
 	for (const base of [pkgRoot, path.join(pkgRoot, "src")]) {
-		candidates.push(
-			path.join(base, "index.ts"),
-			path.join(base, "index.tsx"),
-			path.join(base, "index.mts"),
-			path.join(base, "index.cts"),
-			path.join(base, "index.js"),
-			path.join(base, "index.jsx"),
-			path.join(base, "index.mjs"),
-			path.join(base, "index.cjs"),
-		);
+		for (const index of JSTS_INDEX_FILES) {
+			candidates.push(path.join(base, index));
+		}
 	}
 	return [...new Set(candidates)];
 }
@@ -341,7 +335,7 @@ function workspaceSubpathCandidates(
 	subpath: string,
 ): string[] {
 	const base = path.join(pkgRoot, subpath);
-	const strippedSubpath = subpath.replace(JS_TS_EXT_RE, "");
+	const strippedSubpath = stripJstsExtension(subpath);
 	const strippedBase =
 		strippedSubpath === subpath ? base : path.join(pkgRoot, strippedSubpath);
 	const ext = path.extname(subpath).toLowerCase();
@@ -356,7 +350,7 @@ export function resolveAliasedImport(
 ): string[] {
 	for (const target of aliasedImportTargets(specifier, importerDir)) {
 		const ext = path.extname(target).toLowerCase();
-		const stripped = target.replace(JS_TS_EXT_RE, "");
+		const stripped = stripJstsExtension(target);
 		const found = firstExistingFile(
 			cwd,
 			jsTsExtensionCandidates(target, stripped, ext),
@@ -543,7 +537,7 @@ function resolvePackageImportsTarget(
 				const ext = path.extname(file).toLowerCase();
 				const found = firstExistingFile(
 					resolution.cwd,
-					jsTsExtensionCandidates(file, file.replace(JS_TS_EXT_RE, ""), ext),
+					jsTsExtensionCandidates(file, stripJstsExtension(file), ext),
 				);
 				if (found.length) return found;
 			}
