@@ -101,6 +101,7 @@ import { fetchFreshProjectDiagnostics } from "../../clients/project-diagnostics/
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import { sessionDisplayPath } from "../../clients/turn-end/project-scan.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -319,6 +320,47 @@ describe("#3872 scan root: the checkout that owns the edit", () => {
 		expect(knipProcess.spawns[0]?.args).toEqual(
 			expect.arrayContaining(["--reporter=json", "--cache"]),
 		);
+	});
+
+	// Recurrence #6772: knip runs in the package root and prints paths from it;
+	// read from a session folder below, the root's `a.ts` named the folder's.
+	it("keeps a package-root issue off the same-named session file (#6772)", async () => {
+		write(main, "a.ts", "export const unusedRoot = 3;\n");
+		const edited = write(main, "pkg/a.ts", "export const used = 1;\n");
+		main = path.join(main, "pkg");
+		runtime.projectRoot = main;
+		edit(edited);
+
+		const advisory = await turnEnd();
+
+		expect(knipProcess.spawns.map((s) => s.cwd)).toEqual([path.dirname(main)]);
+		expect(advisory).not.toContain("unusedRoot");
+	});
+
+	// Recurrence #6772: printed bare, the root's `a.ts` opens the session's. A
+	// re-offered cut item reaches the text without an edit of its file.
+	it("prints a package-root file apart from its session namesake (#6772)", () => {
+		const rooted = write(main, "a.ts", "");
+		write(main, "pkg/a.ts", "");
+
+		expect(sessionDisplayPath(path.join(main, "pkg"), main, "a.ts")).toBe(
+			rooted,
+		);
+	});
+
+	// Recurrence #6772: `app/app/a.ts` was read as `app/a.ts`.
+	it("reports an issue in a folder named like the root (#6772)", async () => {
+		write(main, "a.ts", "export const used = 1;\n");
+		edit(
+			write(
+				main,
+				path.join(path.basename(main), "a.ts"),
+				"export const unusedNested = 3;\n",
+			),
+		);
+
+		const out = await turnEnd();
+		expect(out).toContain("  main/a.ts:1 — unusedNested");
 	});
 
 	it("scans each distinct checkout once per turn and records the roots beyond the cap", async () => {

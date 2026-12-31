@@ -271,9 +271,8 @@ export function lspPrimaryCoversFile(
 	// Claim provenance is resolved by ROW provenance, never by id lookup
 	// (#3968 F2): a custom row (`lsp.servers.<id>`) shares its id's namespace
 	// with the builtin table, so an id-keyed fact lookup would inherit a
-	// claim the declared server never made — a `lsp.servers.bash` overlay is
-	// NOT the builtin bash server, and its bare registration must never
-	// suppress the CLI runner.
+	// claim the declared server never made: a custom row's bare registration
+	// must never suppress the CLI runner.
 	const fact = primary.custom
 		? undefined
 		: BUILTIN_SERVER_RUNNER_COVERS.get(primary.id);

@@ -338,14 +338,12 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 	// greens only on the provenance-scoped settlement. #5410: the claim gates
 	// on the custom server's lane answering, not on a probe of its command.
 
-	it("custom bash-collision arm, declared covers, custom server answered: claim honored, claimSource 'declared' (F2 attack arm)", async () => {
+	it("built-in id arm: covers on an entry for the built-in bash defers nothing (F2 attack arm)", async () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
-			// The reviewer's one-line hypothesis is attacked here: a
-			// `primary.custom && !primary.covers` discriminator leaves THIS
-			// arm misattributed (its claim would ride the builtin fact or carry
-			// none). The custom server's lane answered, so the declared claim
-			// is honored and names its source.
+			// Since #2372 this entry adds no server of its own, so its covers
+			// claim has no server to answer for it and must not reach the seam.
+			// The declared claim that IS honored is the custom-covers arm above.
 			fs.mkdirSync(env.tmpDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(env.tmpDir, ".pi-lens.json"),
@@ -370,19 +368,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 			expect(out.latency).toMatchObject({
 				runnerId: "shellcheck",
 				status: "skipped",
-				skipReason: "covered-by-primary",
-				claimSource: "declared",
-			});
-			const attackRow = (out.logLatency as ReturnType<typeof vi.fn>).mock.calls
-				.map(([entry]) => entry as Record<string, unknown>)
-				.find(
-					(entry) => entry.type === "runner" && entry.runnerId === "shellcheck",
-				);
-			expect(attackRow).toMatchObject({
-				metadata: {
-					skipReason: "covered-by-primary",
-					claimSource: "declared",
-				},
+				skipReason: "dialect-unsupported",
 			});
 			expect(safeSpawn).not.toHaveBeenCalled();
 		} finally {
@@ -390,7 +376,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		}
 	});
 
-	it("custom bash-collision arm, declared covers, custom server never answered: no covers skip (claim drop direction)", async () => {
+	it("custom server arm, declared covers, custom server never answered: no covers skip (claim drop direction)", async () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
 			// The direction the settlement names: a custom covering server that
@@ -403,7 +389,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 				JSON.stringify({
 					lsp: {
 						servers: {
-							bash: {
+							"foreign-shell": {
 								name: "foreign shell server",
 								extensions: [".zsh"],
 								command: "my-shell-lsp",
@@ -478,20 +464,19 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		}
 	});
 
-	it("custom empty-covers arm on a colliding id: covers [] records no claim and the lane keeps running", async () => {
+	it("custom empty-covers arm: covers [] records no claim and the lane keeps running", async () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
 			// The recorded-no-claim arm of the state-space table: an empty
 			// array is a real config value (the loader merges it tier-wise)
-			// and carries no claim — the builtin fact must not fill it in on
-			// an id collision either way.
+			// and carries no claim — nothing may fill it in.
 			fs.mkdirSync(env.tmpDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(env.tmpDir, ".pi-lens.json"),
 				JSON.stringify({
 					lsp: {
 						servers: {
-							bash: {
+							"foreign-shell": {
 								name: "foreign shell server",
 								extensions: [".zsh"],
 								command: "my-shell-lsp",

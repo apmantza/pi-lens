@@ -315,6 +315,11 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		exempt:
 			"#6758: reads a live client's stored diagnostics inside `touchFile`'s missing-module check (it lived in index.ts); it starts no server and gives no verdict of its own",
 	},
+	'clients/lsp/document-drift.ts#DocumentDriftSync:touchFile{clientScope: "all", diagnostics: "none"}':
+		{
+			exempt:
+				"#6758: the drift and head-move content pushes (they lived in index.ts); they ask for no diagnostics, reach only servers already holding the file and give no verdict",
+		},
 	'clients/lsp/capabilities.ts#adaptLspService:"getDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
@@ -812,13 +817,13 @@ describe("the primary-unavailable note's cause (#4403)", () => {
 				})?.text ?? "";
 
 			expect(note(["json"], ["json"])).toContain(
-				"(it is disabled in config by lsp.disabledServers)",
+				"(it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 			);
 			expect(note(["yaml"], [])).toContain(
 				"(it could not be started, or was still starting)",
 			);
 			expect(note(["json", "yaml"], ["json"])).toContain(
-				"(it could not be started, was still starting, or is disabled in config by lsp.disabledServers)",
+				"(it could not be started, was still starting, or is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 			);
 		},
 		scaledTestTimeout(10_000),
@@ -929,11 +934,11 @@ describe("the navigation reader (#4403)", () => {
 // missing), they answered "No results", ok, as if the file had been read.
 describe("navigation operations on a file no primary answers for (#4403 N4, V5)", () => {
 	const NAV_DISABLED =
-		"No LSP server available for a.json: Primary LSP (json) did not answer (it is disabled in config by lsp.disabledServers).";
+		"No LSP server available for a.json: Primary LSP (json) did not answer (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled).";
 	const NAV_UNSTARTED =
 		"No LSP server available for a.json: no language server answered (it could not be started, or was still starting).";
 	const NAV_FALLBACK =
-		"No LSP server available for a.ts: Primary LSP (typescript) did not answer (it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting).";
+		"No LSP server available for a.ts: Primary LSP (typescript) did not answer (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled, and its fallback could not be started, or was still starting).";
 	const noServer = (text: string): string[] =>
 		["hover", "documentSymbol"].map(
 			(operation) => `${operation} ok=false status=no_server: ${text}`,

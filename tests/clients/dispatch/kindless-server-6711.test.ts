@@ -122,7 +122,9 @@ describe("a language server with no file kind (#6711)", () => {
 		expect(result.output).not.toContain("undefined");
 
 		const off = await write("y.typ");
-		expect(off.output).toContain("disabled in config by lsp.disabledServers");
+		expect(off.output).toContain(
+			"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled",
+		);
 	});
 
 	it("lists the lsp runner for a server-only file", async () => {

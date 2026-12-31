@@ -226,11 +226,11 @@ describe("runner authority is opt-in (#2154)", () => {
 	});
 
 	it("keeps madge out of the analysed set when the real dependency checker skips the root", async () => {
-		// No top-level .ts/.js file: `DepChecker.scanProject` returns the same
+		// No JS/TS source anywhere: `DepChecker.scanProject` returns the same
 		// `{circular: [], count: 0}` it returns for a real clean scan, without
-		// ever spawning madge — the ordinary `src/`-layout repo.
+		// ever spawning madge. (A `src/` layout is analysed since #6772.)
 		fs.mkdirSync(path.join(tmp, "src"));
-		fs.writeFileSync(path.join(tmp, "src/index.ts"), "export const a = 1;\n");
+		fs.writeFileSync(path.join(tmp, "src/a.py"), "a = 1\n");
 		const client = new DependencyChecker(false);
 		vi.spyOn(client, "ensureAvailable").mockResolvedValue(true);
 

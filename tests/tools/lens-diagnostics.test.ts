@@ -6920,7 +6920,7 @@ describe("lens_diagnostics mode=full names a mixed trust refusal (#6098)", () =>
 				const result = await run(tool, { mode: "full", paths: [file] }, base);
 				const text = String(result.content[0].text);
 				expect(text).toContain(
-					"no primary language server answered (it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers)",
+					"no primary language server answered (it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 				);
 				expect(refusedSpawn).not.toHaveBeenCalled();
 				expect(admittedSpawn).toHaveBeenCalledTimes(1);

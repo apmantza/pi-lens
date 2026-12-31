@@ -2317,10 +2317,10 @@ describe("multi-cwd global config invalidation in MCP server (#5394)", () => {
 			const beforeA = await navText(53941, projA.dir, projA.file);
 			const beforeB = await navText(53942, projB.dir, projB.file);
 			expect(beforeA).not.toContain(
-				"disabled in config by lsp.disabledServers",
+				"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled",
 			);
 			expect(beforeB).not.toContain(
-				"disabled in config by lsp.disabledServers",
+				"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled",
 			);
 
 			fs.writeFileSync(
@@ -2331,8 +2331,12 @@ describe("multi-cwd global config invalidation in MCP server (#5394)", () => {
 
 			const afterA = await navText(53943, projA.dir, projA.file);
 			const afterB = await navText(53944, projB.dir, projB.file);
-			expect(afterA).toContain("disabled in config by lsp.disabledServers");
-			expect(afterB).toContain("disabled in config by lsp.disabledServers");
+			expect(afterA).toContain(
+				"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled",
+			);
+			expect(afterB).toContain(
+				"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled",
+			);
 		} finally {
 			child.dispose();
 			env.cleanup();

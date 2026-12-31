@@ -182,8 +182,7 @@ export interface TouchFileResult {
 	inconclusiveDetail?: string;
 	/**
 	 * #4403: the subset of {@link inconclusiveServerIds} the operator turned off
-	 * in `lsp.disabledServers`, present only on a `"primary-unavailable"`
-	 * touch. The rest could not be started, or were still starting.
+	 * in config, present only on a `"primary-unavailable"` touch. The rest could not be started, or were still starting.
 	 */
 	disabledPrimaryServerIds?: string[];
 	/**
@@ -494,6 +493,13 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 }
 
 /**
+ * Which setting turned a server off, in the one wording every notice uses
+ * (#2372). It names both settings that can: no caller knows which one did.
+ */
+export const SERVER_TURNED_OFF_BY =
+	"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled";
+
+/**
  * #4403: why no primary answered, in the one wording every route renders: the
  * per-file note, the batch tally, the `mode=full` sweep, and the write-time
  * status line. `disabledFallback` is a disabled primary whose `fallbackFor`
@@ -506,13 +512,10 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 export const PRIMARY_UNAVAILABLE_CAUSE = {
 	unstarted: "it could not be started, or was still starting",
 	trustRefused: "it was refused because the project is not trusted",
-	disabled: "it is disabled in config by lsp.disabledServers",
-	disabledFallback:
-		"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting",
-	either:
-		"it could not be started, was still starting, or is disabled in config by lsp.disabledServers",
-	eitherTrust:
-		"it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers",
+	disabled: `it is ${SERVER_TURNED_OFF_BY}`,
+	disabledFallback: `it is ${SERVER_TURNED_OFF_BY}, and its fallback could not be started, or was still starting`,
+	either: `it could not be started, was still starting, or is ${SERVER_TURNED_OFF_BY}`,
+	eitherTrust: `it was refused because the project is not trusted, could not be started, was still starting, or is ${SERVER_TURNED_OFF_BY}`,
 } as const;
 
 export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;

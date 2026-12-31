@@ -201,10 +201,6 @@
 			"intermittent": true
 		},
 		{
-			"file": "tests/clients/lsp/service-document-drift.test.ts",
-			"shape": "file-lock"
-		},
-		{
 			"file": "tests/index-3748-advisory-scope-witness.test.ts",
 			"shape": "file-lock",
 			"intermittent": true
