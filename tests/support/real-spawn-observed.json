@@ -764,6 +764,13 @@
       "execFile:getconf via tests/clients/module-report.test.ts:34"
     ]
   },
+  "clients/node-runtime.test.ts": {
+    "reason": "#6794: the claim is that a script runs on a real node and not on the host binary, so a real child is the evidence: one language-server launch and one MCP worker, each a one-line script.",
+    "routes": [
+      "spawn:node via async tests/clients/node-runtime.test.ts:110",
+      "spawn:node via tests/clients/node-runtime.test.ts:122"
+    ]
+  },
   "clients/observed-mutation-integration.test.ts": {
     "reason": "starts real `git` child process(es) (spawn), reached through tests/support/handler-verdict.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
