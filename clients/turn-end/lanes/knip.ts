@@ -12,10 +12,7 @@
 import type { CacheEntry } from "../../cache-manager.js";
 import { stableFindingKey } from "../../dead-code-client.js";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
-import {
-	resolveRunnerPath,
-	toRunnerDisplayPath,
-} from "../../dispatch/runner-context.js";
+import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
 import { getKnipIgnorePatterns } from "../../file-utils.js";
 import type { KnipClient, KnipIssue, KnipResult } from "../../knip-client.js";
 import {
@@ -34,6 +31,7 @@ import {
 	type ProjectScanTurn,
 	remainingTurnEndMs,
 	readScanBaseline,
+	scannedPath,
 	sessionDisplayPath,
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
@@ -242,7 +240,7 @@ function applyScan(
 			result.issues,
 			previous?.data?.issues ?? [],
 			issueKey,
-			new Set(edited.map((file) => resolveRunnerPath(turn.cwd, file))),
+			new Set(edited.map((file) => scannedPath(turn.cwd, file))),
 		);
 		const issues = { all: result.issues, fresh, parked };
 		deliverDelta(turn, { root, scanRoot }, issues, meta);

@@ -83,6 +83,11 @@ async function runTurn(opts: {
 	toolRanAbove?: boolean;
 	/** As above, and each path leads back down into the session folder. */
 	toolRanFromParent?: boolean;
+	/**
+	 * Each issue is in a folder named like the scan root (`app/app/mod.py`),
+	 * beside the root's own `mod.py`; the edit is to the inner one.
+	 */
+	nested?: boolean;
 	/** The user marked this symbol of `mod.py` as a false positive. */
 	marked?: string;
 }): Promise<{
@@ -106,15 +111,27 @@ async function runTurn(opts: {
 				file: path.posix.join(path.basename(env.tmpDir), found.file ?? ""),
 			})),
 		};
+		const base = path.basename(env.tmpDir);
+		const edited = opts.nested
+			? opts.edited.map((rel) => path.join(base, rel))
+			: opts.edited;
+		if (opts.nested) {
+			fs.writeFileSync(path.join(env.tmpDir, "mod.py"), "x = 1\n");
+		}
 		const stub = stubClient(
-			opts.toolRanFromParent
-				? fromParent
-				: opts.toolRanAbove
-					? { ...opts.current, scanRoot: path.dirname(env.tmpDir) }
-					: opts.current,
+			opts.nested
+				? {
+						...fromParent,
+						scanRoot: env.tmpDir,
+					}
+				: opts.toolRanFromParent
+					? fromParent
+					: opts.toolRanAbove
+						? { ...opts.current, scanRoot: path.dirname(env.tmpDir) }
+						: opts.current,
 		);
 
-		for (const rel of opts.edited) {
+		for (const rel of edited) {
 			const abs = path.join(env.tmpDir, rel);
 			fs.mkdirSync(path.dirname(abs), { recursive: true });
 			fs.writeFileSync(abs, "x = 1\n");
@@ -367,5 +384,22 @@ describe("turn_end dead-code paths from below the project root (#6772)", () => {
 		});
 
 		expect(advisory).not.toContain("orphaned");
+	});
+});
+
+// Recurrence #6772: the runner's path lookup drops a leading folder named like
+// the root it starts from, so `app/app/mod.py` was read as `app/mod.py`.
+describe("turn_end dead-code in a folder named like the root (#6772)", () => {
+	it("reports the file vulture named", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			nested: true,
+		});
+
+		expect(advisory).toMatch(
+			/ {2}pi-lens-dead-code-turn-[^/\\]+[/\\]mod\.py:1 — unused function orphaned/,
+		);
 	});
 });

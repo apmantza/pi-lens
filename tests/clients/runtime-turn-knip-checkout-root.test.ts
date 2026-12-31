@@ -348,6 +348,21 @@ describe("#3872 scan root: the checkout that owns the edit", () => {
 		);
 	});
 
+	// Recurrence #6772: `app/app/a.ts` was read as `app/a.ts`.
+	it("reports an issue in a folder named like the root (#6772)", async () => {
+		write(main, "a.ts", "export const used = 1;\n");
+		edit(
+			write(
+				main,
+				path.join(path.basename(main), "a.ts"),
+				"export const unusedNested = 3;\n",
+			),
+		);
+
+		const out = await turnEnd();
+		expect(out).toContain("  main/a.ts:1 — unusedNested");
+	});
+
 	it("scans each distinct checkout once per turn and records the roots beyond the cap", async () => {
 		const worktrees = ["w1", "w2", "w3"].map(addWorktree);
 		for (const dir of worktrees) edit(path.join(dir, "src", "a.ts"));
