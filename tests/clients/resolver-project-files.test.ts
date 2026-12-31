@@ -204,6 +204,18 @@ describe("resolver project file stamps (#6726)", () => {
 		},
 	);
 
+	it.runIf(posixUser)("stamps a directory without opening it", () => {
+		const folder = path.join(makeDir(), "referenced");
+		fs.mkdirSync(folder, 0o000);
+		try {
+			const files = record(folder);
+			expect(files.get(folder)).toBe("directory");
+			expect(unreadableRecords()).toBeUndefined();
+		} finally {
+			fs.chmodSync(folder, 0o700);
+		}
+	});
+
 	it.runIf(posixUser)(
 		"does not stamp a file it cannot read as read, and records it once",
 		() => {
