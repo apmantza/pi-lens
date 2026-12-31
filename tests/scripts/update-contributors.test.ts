@@ -224,7 +224,7 @@ const people = (...logins: string[]) => logins.map((login) => ({ login }));
 const logins = (list: { login: string }[]) => list.map((c) => c.login);
 
 describe("update-contributors ordering", () => {
-	it("puts the owner first, then merged PRs, then issues, then today's order", () => {
+	it("drops the owner, then orders by merged PRs, issues and today's order", () => {
 		const input = people(
 			"zero1",
 			"issues",
@@ -240,7 +240,6 @@ describe("update-contributors ordering", () => {
 			owner: "owner",
 		});
 		expect(logins(ordered)).toEqual([
-			"Owner",
 			"two",
 			"tie",
 			"one",
@@ -340,6 +339,7 @@ describe("update-contributors main", () => {
 							{ number: 1, author: { login: "new" } },
 							{ number: 2, author: { login: "new" } },
 							{ number: 3, author: { login: "low" } },
+							{ number: 4, author: { login: "Owner" } },
 						]
 					: [];
 			},
@@ -364,7 +364,7 @@ describe("update-contributors main", () => {
 		const { deps, calls, read, rc } = repo(marked);
 		main([], deps);
 		const first = read();
-		expect(first[0]).toBe(rcText(["owner", "new", "low"]));
+		expect(first[0]).toBe(rcText(["new", "low"]));
 		expect(first[1]).toContain(
 			"Most merged pull requests: [new](https://github.com/new) (2), [low](https://github.com/low) (1)",
 		);
@@ -375,12 +375,12 @@ describe("update-contributors main", () => {
 		expect(fs.statSync(rc, { bigint: true }).mtimeNs).toBe(before);
 	});
 
-	it("sorts when the plan is empty", () => {
+	it("drops an owner listed last when the plan is empty, and never adds it back", () => {
 		const { deps, calls, read, rc } = repo(marked);
-		fs.writeFileSync(rc, rcText(["low", "new", "owner"]));
+		fs.writeFileSync(rc, rcText(["new", "low", "Owner"]));
 		main([], deps);
 		expect(calls).toEqual([["generate"]]);
-		expect(read()[0]).toBe(rcText(["owner", "new", "low"]));
+		expect(read()[0]).toBe(rcText(["new", "low"]));
 	});
 
 	it("--dry-run writes nothing and runs no CLI", () => {

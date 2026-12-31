@@ -5,8 +5,8 @@
 // docs/tests) and issue authors (bug for bug-labelled or bug-shaped titles,
 // ideas for feature/enhancement). The owner and bots are excluded. Only adds
 // types, never removes, so a second run is a no-op. It also orders the list
-// (owner, merged PRs, issues opened, previous order) and writes the top
-// contributors line between the README's TOP-CONTRIBUTORS markers.
+// (merged PRs, issues opened, previous order), keeps the owner out of it and
+// writes the top contributors line between the README's TOP-CONTRIBUTORS markers.
 //
 // Usage: node scripts/update-contributors.mjs [--dry-run]
 //   --dry-run  print the planned changes and the top line; write nothing.
@@ -121,22 +121,24 @@ function countByLogin(items) {
 	return counts;
 }
 
-/** A sorted copy: owner, merged PRs, issues opened, then the order given (the sort is stable). */
+/**
+ * A sorted copy without the owner: merged PRs, issues opened, then the order
+ * given (the sort is stable). The owner is the one entry ever dropped.
+ */
 export function orderContributors(contributors, { prs, issues, owner }) {
 	const merged = countByLogin(prs);
 	const opened = countByLogin(issues);
 	const rank = ({ login }) => {
 		const key = login.toLowerCase();
-		return [
-			key === owner.toLowerCase() ? 1 : 0,
-			merged.get(key) ?? 0,
-			opened.get(key) ?? 0,
-		];
+		return [merged.get(key) ?? 0, opened.get(key) ?? 0];
 	};
-	return [...contributors].sort((a, b) => {
+	const others = contributors.filter(
+		(c) => c.login.toLowerCase() !== owner.toLowerCase(),
+	);
+	return others.sort((a, b) => {
 		const x = rank(a);
 		const y = rank(b);
-		return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
+		return y[0] - x[0] || y[1] - x[1];
 	});
 }
 
@@ -298,7 +300,10 @@ export function main(
 	// Read again: each add rewrote the file and appended new people.
 	const next = readRc();
 	const ordered = orderContributors(next.contributors, counted);
-	if (ordered.some((c, i) => c !== next.contributors[i])) {
+	if (
+		ordered.length !== next.contributors.length ||
+		ordered.some((c, i) => c !== next.contributors[i])
+	) {
 		writeFileSync(
 			rcPath,
 			`${JSON.stringify({ ...next, contributors: ordered }, null, 2)}\n`,
