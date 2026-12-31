@@ -1,6 +1,6 @@
 # Run the LSP nightly on your machine
 
-`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. The GitHub nightly (`tool-smoke.yml`) stays the source of truth.
+`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. This run and the GitHub nightly (`tool-smoke.yml`) run their rows from the same code, and together they are the source of truth for what a tool does.
 
 You need rootless podman or Docker. The tool installs nothing on the host.
 
@@ -72,7 +72,7 @@ If you interrupt the image build, the build stops, but podman keeps its stopped 
 
 ## Differences from the GitHub nightly
 
-The container runs the handshake, the clean gate, the full scan, the cascade, and the production budgets. It does not run the conformance matrix, the formatter layer, or the steps that write to GitHub issues. The linter events run only when you ask for them.
+The container runs the handshake, the clean gate, the full scan, the cascade, and the production budgets. It does not run the conformance matrix, the formatter layer, or the steps that write to GitHub issues. The linter events run only when you ask for them. The GitHub nightly also runs the autofix, test-runner, resolution and opengrep-edit steps, which this run does not.
 
 Expect these rows to differ from the GitHub run of the same commit:
 

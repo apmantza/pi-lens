@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hideSpawns } from "./lib/smoke-absent.mjs";
 import { adoptFixtureProjectTrust } from "./lib/lsp-fixture-workspace.mjs";
 import { LINTER_EVENTS } from "./lib/smoke-linter-events.mjs";
 import { dispatchRow, FIXTURES } from "./smoke-tools.mjs";
@@ -21,6 +22,7 @@ const { dispatchLintDetailed } = await import(
 	).href
 );
 const spec = LINTER_EVENTS[linter];
+hideSpawns(spec.absent.hide);
 const main = FIXTURES.find(
 	(f) => f.lang === spec.row && f.targets.includes(linter),
 );

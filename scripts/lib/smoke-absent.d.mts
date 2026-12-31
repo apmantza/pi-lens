@@ -13,3 +13,4 @@ export function absentEnv(
 		overrides: Record<string, string>,
 	) => Record<string, string | undefined>,
 ): Record<string, string>;
+export declare function hideSpawns(hidden: readonly string[]): void;
