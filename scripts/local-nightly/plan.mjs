@@ -49,7 +49,11 @@ const linterPopulation = async () => {
 	return { linters: names.map((lang) => ({ lang })) };
 };
 // #6475: a fixture table's layer starts no server either.
-const tables = { format: "FORMAT_FIXTURES", autofix: "AUTOFIX_FIXTURES" };
+const tables = {
+	format: "FORMAT_FIXTURES",
+	autofix: "AUTOFIX_FIXTURES",
+	"test-runners": "TEST_RUNNER_FIXTURES",
+};
 const alone = layerList === "linters" || Object.hasOwn(tables, layerList);
 const LAYERS =
 	layerList === "linters"

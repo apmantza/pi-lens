@@ -37,11 +37,9 @@
  * production resolvers return THAT path.
  * No install, no network. See `runResolutionSmoke`.
  *
- * Test-runner layer (--test-runners, #5257): plants one failing test per
- * supported runner (vitest and jest at their LATEST version, pytest, go test) in
- * a scratch project and requires the real `TestRunnerClient` to report it as
- * failing. A runner whose toolchain the job lacks is a SKIPPED row with its
- * reason. See `scripts/lib/test-runner-smoke.mjs`.
+ * Test-runner layer (--test-runners, #5257, #6475): asks the real
+ * `TestRunnerClient` for a failing, a passing, a broken and a tool-less answer
+ * from every runner it supports. See `scripts/lib/test-runner-smoke.mjs`.
  *
  * Usage:
  *   node scripts/smoke-tools.mjs [lang ...] [--step2] [--tier1] [--install] [--verbose]
@@ -53,7 +51,7 @@
  *   node scripts/smoke-tools.mjs --lens-full [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --format [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --resolution [--verbose]
- *   node scripts/smoke-tools.mjs --test-runners [--verbose]
+ *   node scripts/smoke-tools.mjs --test-runners [row ...] [--verbose]
  *   node scripts/smoke-tools.mjs --install --install-registry --installer-root=<path>
  *
  * Requires a built dist/ (run `npm run build:dist` first).
@@ -184,6 +182,7 @@ import { runScannerEvents } from "./lib/smoke-scanner-run.mjs";
 import { absentEnv } from "./lib/smoke-absent.mjs";
 import {
 	evaluateTestRunnerRow,
+	TEST_RUNNER_EVENTS,
 	TEST_RUNNER_ROWS,
 } from "./lib/test-runner-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
@@ -9725,15 +9724,16 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 	}
 }
 
+/** The rows a `--test-runners=` ask may name (scripts/local-nightly/plan.mjs). */
+export const TEST_RUNNER_FIXTURES = TEST_RUNNER_ROWS.map((row) => ({
+	lang: row.id,
+}));
+
 /**
- * Test-runner layer entry (#5257). Returns the failure count.
- *
- * Each row gets its own scratch project, its own runner install and a fresh
- * `TestRunnerClient`, and must see the planted failing test reported as
- * failing. Not a `--tier1` row: vitest/jest install from npm (a registry
- * outage is `setup-failed`, which still fails the layer) and pytest from pip.
+ * Test-runner layer entry (#5257, #6475): the events of every runner, or of the
+ * rows named. Returns the failure count.
  */
-async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
+async function runTestRunnerSmoke({ langs, verbose }) {
 	await adoptFixtureProjectTrust({ repoRoot });
 	const entry = path.join(repoRoot, "dist", "clients", "test-runner-client.js");
 	if (!fs.existsSync(entry)) {
@@ -9742,28 +9742,36 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 		);
 		usageExit();
 	}
-	const { TestRunnerClient } = await import(pathToFileURL(entry).href);
+	const asked = langs.length ? langs : TEST_RUNNER_ROWS.map((row) => row.id);
 	const results = liveRows();
-	for (const rowDef of tracked(rows)) {
-		const root = pathIdentity(
-			fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
-		);
+	for (const rowDef of tracked(
+		TEST_RUNNER_ROWS.filter((row) => asked.includes(row.id)),
+	)) {
+		const roots = [];
+		const newRoot = () => {
+			const root = pathIdentity(
+				fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
+			);
+			roots.push(root);
+			return root;
+		};
 		try {
-			const r = await evaluateTestRunnerRow(rowDef, {
-				root,
-				client: new TestRunnerClient(false),
-			});
+			const rows = await evaluateTestRunnerRow(rowDef, { newRoot });
 			if (verbose)
-				console.error(`[test-runners] ${rowDef.id}: ${r.state} ${r.detail}`);
-			results.push(r);
+				for (const r of rows)
+					console.error(
+						`[test-runners] ${r.lang} ${r.runner}: ${r.state} ${r.detail}`,
+					);
+			results.push(...rows);
 		} finally {
-			safeRm(root);
+			for (const root of roots) safeRm(root);
 		}
 	}
-	return report(
-		results,
-		"Test runners (planted failing test → reported failing)",
-	);
+	return report(results, "Test runners (what the agent is told)", {
+		expected: asked.flatMap((lang) =>
+			TEST_RUNNER_EVENTS.map((runner) => ({ lang, runner })),
+		),
+	});
 }
 
 /** Every path under `dir` with a digest of its bytes (a link: its target). */
@@ -10656,7 +10664,7 @@ async function main() {
 	}
 
 	if (testRunners) {
-		return (await runTestRunnerSmoke({ verbose })) > 0 ? 1 : 0;
+		return (await runTestRunnerSmoke({ langs, verbose })) > 0 ? 1 : 0;
 	}
 
 	if (linters) {

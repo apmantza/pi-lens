@@ -1,34 +1,62 @@
 export interface TestRunnerRowResult {
-	state: "pass" | "fail" | "skip" | "setup-failed";
+	state: "pass" | "fail" | "skip" | "setup-failed" | "known-defect";
 	lang: string;
 	runner: string;
 	diags: number;
 	detail: string;
 }
 
-export type Provisioned =
-	| { state: "skip"; reason: string }
-	| { state: "setup-failed"; reason: string }
-	| { state: "ready"; testFile: string; version?: string };
-
 export interface TestRunnerRow {
 	id: string;
 	runner: string;
-	provision: (root: string) => Provisioned;
+	test: string;
+	testName: string;
+	files: Record<string, string>;
+	pass: string;
+	fail: string;
+	broken: string;
+	needs?: string[];
+	hide: string[];
+	absentExtra?: Record<string, string>;
+	absentWithout?: string[];
+	install?: (root: string) => string | null;
+	version?: (root: string) => string | undefined;
 }
+
+/** What the client said about one run. */
+export interface RunAnswer {
+	runner?: string;
+	passed?: number;
+	failed?: number;
+	error?: string;
+	completed?: boolean;
+	didNotRun?: boolean;
+	text?: string;
+}
+
+export const TEST_RUNNER_EVENTS: string[];
 
 export const TEST_RUNNER_ROWS: ReadonlyArray<TestRunnerRow>;
 
 export function hasBinary(bin: string, args?: string[]): boolean;
 
-export function classifyPlantedFailure(result: {
-	passed: number;
-	failed: number;
-	skipped: number;
-	error?: string;
-}): { state: "pass" | "fail"; diags: number; detail: string };
+export function observeRun(run: {
+	root: string;
+	testFile: string;
+}): Promise<RunAnswer>;
+
+export function judgeRun(
+	event: string,
+	rowDef: { runner: string; test: string; testName: string },
+	seen: RunAnswer,
+): { kind: "ok" | "wrong"; got: string; detail: string };
 
 export function evaluateTestRunnerRow(
-	rowDef: TestRunnerRow,
-	deps: { root: string; client: unknown },
-): Promise<TestRunnerRowResult>;
+	rowDef: Partial<TestRunnerRow> & { id: string; runner: string },
+	deps: {
+		newRoot: () => string;
+		observe?: typeof observeRun;
+		absent?: (rowDef: TestRunnerRow, root: string) => Promise<RunAnswer>;
+		has?: typeof hasBinary;
+	},
+): Promise<TestRunnerRowResult[]>;

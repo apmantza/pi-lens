@@ -668,6 +668,7 @@ export const LANDING_CEILING_MS: number;
 export const SERVER_TOTAL_CEILING_MS: number;
 export const LSP_DIAGNOSTICS_WAIT_MS: number;
 export const FORMAT_FIXTURES: FormatFixture[];
+export const TEST_RUNNER_FIXTURES: Array<{ lang: string }>;
 export const AUTOFIX_FIXTURES: AutofixFixture[];
 
 /** Run a fixture's `setup` step in its copied workspace (#530); bounded. */

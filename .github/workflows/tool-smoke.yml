@@ -508,8 +508,8 @@ jobs:
           # Last on PATH here, so this pass still runs the copies pi-lens
           # installs.
           PATH="$PATH:$RUNNER_TEMP/linters/bin" node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
-          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           export PATH="$RUNNER_TEMP/linters/bin:$PATH"
+          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --linters --install --verbose --min-pass=80 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --autofix --install --verbose --min-pass=12 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"

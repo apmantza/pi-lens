@@ -8,6 +8,7 @@
 set -euo pipefail
 
 dir="$(mkdir -p "$1/bin" && cd "$1" && pwd)"
+script="$(realpath "$0")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -69,3 +70,42 @@ get swiftformat.zip 948ceac1e546861725c884027d67af936ceeea0e28ef52d269893e625559
   https://github.com/nicklockwood/SwiftFormat/releases/download/0.64.8/swiftformat_linux.zip
 unzip -q swiftformat.zip
 install -m 755 swiftformat_linux "$dir/bin/swiftformat"
+
+# The test runners' rows (#6475): what they need so no row downloads anything.
+printf '%s\n' "$dir" >"$dir/bin/nightly-tools-root"
+gem install rspec --version 3.13.2 --install-dir "$dir/gems" --no-document
+printf '#!/bin/sh\nPATH="%s/bin:$PATH" GEM_PATH="%s:$(ruby -e "puts Gem.path.join(%%q(:))")" exec "%s" "$@"\n' \
+  "$dir/gems" "$dir/gems" "$(command -v bundle)" >"$dir/bin/bundle"
+get phpunit.phar 9d488cd5e62b8eea20dd50ea1e2b65ff6e3837183922f152c7264407f82c368e \
+  https://phar.phpunit.de/phpunit-11.5.58.phar
+install -m 644 phpunit.phar "$dir/phpunit.phar"
+printf '#!/bin/sh\nexec php "%s/phpunit.phar" "$@"\n' "$dir" >"$dir/bin/phpunit"
+
+mkdir -p "$dir/jvm"
+get junit-4.13.2.jar 8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3 \
+  https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar
+get hamcrest-core-1.3.jar 66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9 \
+  https://repo1.maven.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar
+cp junit-4.13.2.jar hamcrest-core-1.3.jar "$dir/jvm/"
+get gradle.zip b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b \
+  https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
+unzip -q gradle.zip -d "$dir"
+printf '#!/bin/sh\nexec "%s/gradle-9.9.4/bin/gradle" "$@"\n' "$dir" >"$dir/bin/gradle"
+
+# Maven and NuGet verify what they fetch for a project; its versions are the pin.
+get maven.tar.gz 80ffca22aed9e8b9713a232f3394fd81d7f20322df75efdb2b047dbd3e3a23bb \
+  https://repo1.maven.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.tar.gz
+tar -xzf maven.tar.gz -C "$dir"
+printf '#!/bin/sh\nexec "%s/apache-maven-3.9.16/bin/mvn" -o -Dmaven.repo.local="%s/m2" "$@"\n' \
+  "$dir" "$dir" >"$dir/bin/mvn"
+chmod +x "$dir/bin/bundle" "$dir/bin/phpunit" "$dir/bin/gradle" "$dir/bin/mvn"
+
+# One test run of each row's project fills the Maven and NuGet caches.
+manifests="$(dirname "$script")/lib/test-runner-manifests"
+mkdir -p "$work/warm-mvn/src/test/java" "$work/warm-net"
+cp "$manifests/pom.xml" "$work/warm-mvn/"
+cp "$manifests/CalcTest.java" "$work/warm-mvn/src/test/java/"
+cp "$manifests/Calc.Tests.csproj" "$manifests/CalcTest.cs" "$work/warm-net/"
+"$dir/apache-maven-3.9.16/bin/mvn" -q -B -f "$work/warm-mvn/pom.xml" \
+  -Dmaven.repo.local="$dir/m2" test
+NUGET_PACKAGES="$dir/nuget" dotnet restore "$work/warm-net"
