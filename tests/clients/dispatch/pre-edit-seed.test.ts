@@ -22,6 +22,7 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import { gateCountedRecords } from "../../../clients/blocker-ledger.js";
+import { blockerSection } from "../../../clients/open-blockers.js";
 import { formatDiagnostics } from "../../../clients/dispatch/utils/format-utils.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
@@ -176,26 +177,43 @@ describe("the pre-edit record", () => {
 	it.each([
 		["no-answer", ["shellcheck"]],
 		["answered", []],
-	])("names no origin for a reported warning (%s)", (_, silent) => {
-		const warning = {
-			...finding(1, "shellcheck"),
-			semantic: "warning" as const,
-		};
-		const facts = new FactStore();
-		installPreEditAnswer(facts, FILE, false, {
-			content: "BAD_SH\n",
-			blockers: [],
-			warnings: [warning],
-			asked: ALL,
-			answered: new Set(ALL.filter((id) => !silent.includes(id))),
+		["no-answer, first look", ["shellcheck"], false],
+	])(
+		"names no origin for a reported warning (%s)",
+		(_, silent, seen = true) => {
+			const warning = {
+				...finding(1, "shellcheck"),
+				semantic: "warning" as const,
+			};
+			const facts = new FactStore();
+			installPreEditAnswer(facts, FILE, false, {
+				content: "BAD_SH\n",
+				blockers: [],
+				warnings: seen ? [warning] : [],
+				asked: ALL,
+				answered: new Set(ALL.filter((id) => !silent.includes(id))),
+			});
+			const { old, unknown } = takeOrigins(facts, FILE, {
+				rows: [],
+				reported: [warning],
+				lines: "BAD_SH\n",
+				answered: new Set(ALL),
+			});
+			expect([old.size, unknown.size]).toEqual([0, 0]);
+		},
+	);
+
+	// Recurrence prevented: a reported finding also took the first look's place
+	// for its line, so a second copy the edit added read as new.
+	it("gives the first look to the copy the capture did not report", () => {
+		const { facts } = answered("BAD_SH\n", [finding(1, "shellcheck")], {
+			silent: ["shellcheck"],
 		});
-		const { old, unknown } = takeOrigins(facts, FILE, {
-			rows: [],
-			reported: [warning],
-			lines: "BAD_SH\n",
-			answered: new Set(ALL),
+		const rows = [finding(1, "shellcheck"), finding(2, "shellcheck")];
+		expect(dispatched(facts, "BAD_SH\nBAD_SH\n", rows)).toEqual({
+			old: ["shellcheck"],
+			unknown: [[rows[1], "no-answer"]],
 		});
-		expect([old.size, unknown.size]).toEqual([0, 0]);
 	});
 
 	// A linter nobody asked reads as it did before the record: no mark.
@@ -249,6 +267,29 @@ describe("the commit check of a finding of unknown age", () => {
 		expect(text.indexOf(row.message)).toBeLessThan(
 			text.indexOf("does not know whether"),
 		);
+	});
+});
+
+// Recurrence prevented (#6790 review F4): a replayed blocker said the age in
+// its body and again in the note below it.
+describe("a replayed blocker of unknown age", () => {
+	it("says the age once", () => {
+		const row: Diagnostic = {
+			...finding(1, "shellcheck"),
+			originUnknown: "no-answer",
+		};
+		const { whole } = blockerSection(
+			"/p",
+			{ filePath: FILE },
+			{
+				body: formatDiagnostics([row], "blocking"),
+				keptDiagnostics: [row],
+				suppressed: 0,
+			} as never,
+			"pi",
+			undefined,
+		);
+		expect(whole.split("does not know whether")).toHaveLength(2);
 	});
 });
 

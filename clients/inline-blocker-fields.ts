@@ -289,9 +289,8 @@ const ORIGIN_UNKNOWN_WHY = {
 export function originUnknownLabel(d: {
 	originUnknown?: OriginUnknownReason | undefined;
 }): string | undefined {
-	return d.originUnknown && ORIGIN_UNKNOWN_WHY[d.originUnknown]
-		? "age unknown"
-		: undefined;
+	// `withUnknownOrigin` never stamps `no-capture`.
+	return d.originUnknown ? "age unknown" : undefined;
 }
 
 /**

@@ -4385,12 +4385,24 @@ describe("a finding of unknown age (#4483)", () => {
 					message: "Unexpected BAD_SH token ".repeat(8),
 					originUnknown: "no-answer",
 				} as never,
+				{
+					tool: "shellcheck",
+					severity: "error",
+					semantic: "blocking",
+					line: 3,
+					message: "A new one",
+				},
 			]);
 			const row = renderWidget(80, theme)
 				.map(stripTerminalSequences)
 				.find((line) => line.includes("L2"));
 			expect(row).toMatch(/Unexpected BAD_SH.* \(age unknown\)/);
 			expect(row).not.toContain("does not know");
+			expect(
+				renderWidget(80, theme)
+					.map(stripTerminalSequences)
+					.find((line) => line.includes("L3")),
+			).not.toContain("age unknown");
 
 			const tool = createLensDiagnosticsTool(
 				{ readCache: () => undefined } as never,
