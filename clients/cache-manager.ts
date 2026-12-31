@@ -24,7 +24,12 @@ import {
 	readOwnJson,
 	recordOwnJsonFault,
 } from "./json-cache-read.js";
-import { isUnderDir, normalizeMapKey, relativeInside } from "./path-utils.js";
+import {
+	isUnderDir,
+	normalizeMapKey,
+	relativeInside,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { realIsPidAlive } from "./pid-liveness.js";
 import type { AnalysisRootMode } from "./analysis-root.js";
 import { isJstsFactFile } from "./file-kinds.js";
@@ -164,10 +169,7 @@ function getTurnStatePath(cwd: string): string {
  * Windows when no earlier spelling is known).
  */
 export function fromTurnStateKey(cwd: string, stored: string): string {
-	// `path.resolve` would fold an absolute path's `..` before the link.
-	return normalizeMapKey(
-		path.isAbsolute(stored) ? stored : path.resolve(cwd, stored),
-	);
+	return normalizeMapKey(resolveUnfolded(stored, cwd));
 }
 
 export class CacheManager {
@@ -182,8 +184,8 @@ export class CacheManager {
 	 * Uses normalized absolute paths first, then stores cwd-relative keys when possible.
 	 */
 	toTurnStateKey(filePath: string, cwd: string): string {
-		const cwdNorm = normalizeMapKey(path.resolve(cwd));
-		const fileNorm = normalizeMapKey(path.resolve(cwd, filePath));
+		const cwdNorm = normalizeMapKey(resolveUnfolded(cwd));
+		const fileNorm = normalizeMapKey(resolveUnfolded(filePath, cwd));
 		return relativeInside(cwdNorm, fileNorm) || fileNorm;
 	}
 
@@ -209,8 +211,8 @@ export class CacheManager {
 	 * `runtime.projectRoot`, not two that can disagree.
 	 */
 	isTurnStatePathWithinRoot(filePath: string, projectRoot: string): boolean {
-		const root = path.resolve(projectRoot);
-		const abs = path.resolve(root, filePath);
+		const root = resolveUnfolded(projectRoot);
+		const abs = resolveUnfolded(filePath, root);
 		if (normalizeMapKey(abs) === normalizeMapKey(root)) return false;
 		return isUnderDir(abs, root);
 	}

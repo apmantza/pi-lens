@@ -34,14 +34,17 @@
  * into symbol-node metadata so this path can read it for free.
  */
 
-import * as path from "node:path";
 import type { FactStore } from "./dispatch/fact-store.js";
 import {
 	focusScore,
 	normalizeFocus,
 	resolveModuleReportPreset,
 } from "./module-report.js";
-import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
+import {
+	normalizeMapKey,
+	toProjectRelativePath,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
 import {
 	formatReviewGraphRevisionDriftNote,
@@ -761,7 +764,7 @@ function triggerBackgroundGraphBuild(
 	cwd: string,
 	deps: BackgroundBuildDeps,
 ): BackgroundBuildTrigger {
-	const key = normalizeMapKey(path.resolve(cwd));
+	const key = normalizeMapKey(resolveUnfolded(cwd));
 	if (inFlightGraphBuilds.has(key)) return "already_running";
 	// Ask the builder, not just this module's own guard: a build kicked off by
 	// the edit pipeline or another reader never touches `inFlightGraphBuilds`.

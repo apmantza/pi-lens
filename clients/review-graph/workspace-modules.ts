@@ -20,7 +20,12 @@ import {
 	isExcludedDirName,
 	type ProjectIgnoreMatcher,
 } from "../file-utils.js";
-import { isWithinForm, normalizeMapKey, toPosix } from "../path-utils.js";
+import {
+	isWithinForm,
+	normalizeMapKey,
+	toPosix,
+	resolveUnfolded,
+} from "../path-utils.js";
 import { isImportingSourceFile } from "../file-kinds.js";
 import { getWorkspaceManifestMarkers } from "../workspace-topology.js";
 
@@ -223,7 +228,7 @@ function scanCargoModules(cwd: string): WorkspaceModule[] {
 
 	const modules: WorkspaceModule[] = [];
 	for (const member of readCargoWorkspaceMembers(rootToml)) {
-		const pkgRoot = path.resolve(cwd, member);
+		const pkgRoot = resolveUnfolded(member, cwd);
 		const memberToml = readBoundedFile(path.join(pkgRoot, "Cargo.toml")).text;
 		if (memberToml === undefined) continue;
 		const name = readCargoPackageName(memberToml);
@@ -249,7 +254,7 @@ function scanGoModules(cwd: string): WorkspaceModule[] {
 
 	const modules: WorkspaceModule[] = [];
 	for (const dir of dirs) {
-		const pkgRoot = path.resolve(cwd, dir);
+		const pkgRoot = resolveUnfolded(dir, cwd);
 		const name = readBoundedFile(path.join(pkgRoot, "go.mod")).text?.match(
 			/^module\s+(\S+)/m,
 		)?.[1];

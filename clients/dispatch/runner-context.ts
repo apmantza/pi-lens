@@ -6,6 +6,7 @@ import {
 	relativeInside,
 	toPosix,
 	walkUpDirs,
+	resolveUnfolded,
 } from "../path-utils.js";
 
 function resolveAgainstAncestors(cwd: string, filePath: string): string {
@@ -67,7 +68,7 @@ export function resolveRunnerPath(cwd: string, filePath: string): string {
 }
 
 export function toRunnerDisplayPath(cwd: string, filePath: string): string {
-	const cwdKey = normalizeMapKey(path.resolve(cwd));
+	const cwdKey = normalizeMapKey(resolveUnfolded(cwd));
 	const fileKey = resolveRunnerPath(cwd, filePath);
 	return relativeInside(cwdKey, fileKey) || fileKey;
 }

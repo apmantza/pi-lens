@@ -9,8 +9,7 @@
  * re-deriving the key, the merge, or the bound. The constants moved with it.
  */
 
-import * as path from "node:path";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 import type { DeferredTestTarget } from "./project-diagnostics/runner-adapters/runner-findings.js";
 
 /**
@@ -41,7 +40,7 @@ export const TEST_RUNNER_MAX_PERSISTED_TARGETS = 64;
  * (AGENTS.md cross-form-path screen).
  */
 function deferralEntryKey(entry: DeferredTestTarget): string {
-	return `${entry.sessionId ?? ""}\u0000${normalizeMapKey(path.resolve(entry.testFile))}`;
+	return `${entry.sessionId ?? ""}\u0000${normalizeMapKey(resolveUnfolded(entry.testFile))}`;
 }
 
 export function mergeDeferredTargets(

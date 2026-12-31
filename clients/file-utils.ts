@@ -33,6 +33,7 @@ import {
 	toPosix,
 	toProjectRelativePath,
 	walkUpDirs,
+	resolveUnfolded,
 } from "./path-utils.js";
 import {
 	CANONICAL_PROJECT_CONFIG_FILE,
@@ -147,7 +148,7 @@ const OLD_DATA_NAMES = [
  */
 export function claimLegacyDataNotice(cwd: string): boolean {
 	if (process.env.PILENS_DATA_DIR?.trim()) return false;
-	const old = path.join(path.resolve(cwd), ".pi-lens");
+	const old = resolveUnfolded(".pi-lens", cwd);
 	const oldKey = normalizeMapKey(old);
 	const machine = [getGlobalPiLensDir(), path.join(os.homedir(), ".pi-lens")];
 	if (machine.some((dir) => normalizeMapKey(dir) === oldKey)) return false;
@@ -494,7 +495,7 @@ export function dataDirCanonicalRoot(
 	fallback: boolean;
 } {
 	const resolved = path.resolve(cwd);
-	const root = platform === "win32" ? resolved : realpathOrResolve(resolved);
+	const root = platform === "win32" ? resolved : realpathOrResolve(cwd);
 	// Best-effort: the root may not exist yet. Existence is all the old
 	// `realpathSync` probe's throw ever answered, and `existsSync` answers it
 	// without a second identity walk (#4689 batch 8).
@@ -1905,13 +1906,13 @@ export function getProjectIgnoreMatcher(rootDir: string): ProjectIgnoreMatcher {
  * 4372287149).
  */
 export function invalidateProjectIgnoreMatcherForPath(filePath: string): void {
-	const resolvedPath = path.resolve(filePath);
+	const resolvedPath = resolveUnfolded(filePath);
 	if (path.basename(resolvedPath).toLowerCase() !== ".gitignore") return;
 	for (const [cachedRoot, cached] of projectIgnoreMatcherCache) {
 		if (!isUnderDir(resolvedPath, cachedRoot)) continue;
 		if (
 			normalizeFilePath(resolvedPath) ===
-			normalizeFilePath(path.join(cachedRoot, ".gitignore"))
+			normalizeFilePath(resolveUnfolded(".gitignore", cachedRoot))
 		) {
 			projectIgnoreMatcherCache.delete(cachedRoot);
 			continue;

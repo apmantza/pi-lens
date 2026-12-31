@@ -2,7 +2,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import { logLatency } from "./latency-logger.js";
-import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
+import {
+	normalizeMapKey,
+	toProjectRelativePath,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { resolveRunnerPath } from "./dispatch/runner-context.js";
 import {
 	type FindingPathFacts,
@@ -61,7 +65,7 @@ export interface AdvisoryValidation {
 export const MAX_ADVISORY_AFFECTED_FILES = 256;
 
 export function advisoryPathKey(filePath: string, cwd: string): string {
-	return normalizeMapKey(path.resolve(cwd, filePath));
+	return normalizeMapKey(resolveUnfolded(filePath, cwd));
 }
 
 /** Shared with git guard: there is one SHA-256 implementation for advisories. */

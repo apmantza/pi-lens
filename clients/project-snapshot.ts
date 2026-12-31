@@ -24,7 +24,7 @@ import { isStaleStageFile } from "./instance-reaper.js";
 import { readJsonCache } from "./json-cache-read.js";
 import { logLatency } from "./latency-logger.js";
 import { onProcessExit, setIdleTimer } from "./module-copy-hooks.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 import { fingerprintProjectSnapshotJson } from "./project-snapshot-fingerprint.js";
 import type {
 	ProjectSnapshotPersistWorkerRequest,
@@ -2565,7 +2565,7 @@ export function buildProjectSnapshotFromRuntime(args: {
 	const incomplete = args.runtime.viewMissesLoggedEntries;
 	return {
 		version: PROJECT_SNAPSHOT_VERSION,
-		projectRoot: normalizeMapKey(path.resolve(args.cwd)),
+		projectRoot: normalizeMapKey(resolveUnfolded(args.cwd)),
 		generatedAt: new Date().toISOString(),
 		seq: args.runtime.projectSeq,
 		...(incomplete ? { incomplete: true as const } : {}),

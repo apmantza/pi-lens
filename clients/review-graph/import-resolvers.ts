@@ -29,7 +29,12 @@ import { recordDegradationOnce } from "../degradation-ledger.js";
 import { load as loadYaml } from "../deps/js-yaml.js";
 import { isJstsFactFile } from "../file-kinds.js";
 import { readProjectJson } from "../json-cache-read.js";
-import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
+import {
+	isUnderDir,
+	normalizeMapKey,
+	walkUpDirs,
+	resolveUnfolded,
+} from "../path-utils.js";
 import {
 	aliasedImportTargets,
 	referencedProjectImportTarget,
@@ -93,7 +98,7 @@ function sourceFilesIn(cwd: string, dir: string, ext: string): string[] {
 		return fs
 			.readdirSync(dir)
 			.filter((n) => n.endsWith(ext))
-			.map((n) => normalizeMapKey(path.join(dir, n)))
+			.map((n) => normalizeMapKey(resolveUnfolded(n, dir)))
 			.sort();
 	} catch {
 		return [];

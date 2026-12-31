@@ -18,13 +18,12 @@ import type { GenerationHandle } from "../generation-guard.js";
 import { logExtension, type ExtensionLogLevel } from "../extension-log.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { FileKind } from "../file-kinds.js";
 import { recordRunner } from "../widget-state.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
-import { detectFileKind } from "../file-kinds.js";
+import { detectFileKind, type FileKind } from "../file-kinds.js";
 import { detectFileRole } from "../file-role.js";
 import {
 	classifyGeneratedOrArtifactDetailed,
@@ -42,6 +41,7 @@ import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	toPosix,
+	resolveUnfolded,
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
@@ -346,15 +346,14 @@ export function createDispatchContext(
 ): DispatchContext {
 	const absoluteFilePath = resolveRunnerPath(cwd, filePath);
 	const normalizedProjectRoot = normalizeMapKey(
-		path.resolve(projectRoot ?? cwd),
+		resolveUnfolded(projectRoot ?? cwd),
 	);
 	const normalizedCwd = normalizeMapKey(
 		resolveLanguageRootForFile(absoluteFilePath, cwd),
 	);
 	const normalizedFilePath = normalizeMapKey(absoluteFilePath);
-	// `resolveRunnerPath` intentionally normalizes map keys, which folds a
-	// literal POSIX backslash into a separator. Preserve that one proven
-	// classifier distinction while still resolving relative inputs from `cwd`.
+	// `resolveRunnerPath` folds a literal POSIX backslash into a separator;
+	// preserve that one classifier distinction, resolving from `cwd`.
 	const kindFilePath =
 		!isWindowsPath(filePath) && filePath.includes("\\")
 			? path.resolve(cwd, filePath)

@@ -195,7 +195,7 @@ export function resolveLanguageRootForFile(
 	// #4689 item 6: the package the file lives in. The directory of a file
 	// link is a real directory of the link's package, so the identity is taken
 	// on the file; `handleToolResult` passes the spelling the agent used.
-	const startDir = path.dirname(realpathOrResolve(absoluteFilePath));
+	const startDir = path.dirname(realpathOrResolve(filePath));
 	const kind = detectFileKind(absoluteFilePath);
 	if (!kind) return path.resolve(workspaceRoot);
 

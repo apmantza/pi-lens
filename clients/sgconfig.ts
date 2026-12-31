@@ -372,7 +372,7 @@ function rootArtifactKey(root: string): string {
 export function resolveBaselineSgconfig(
 	projectRoot = process.cwd(),
 ): string | undefined {
-	const root = realpathOrResolve(path.resolve(projectRoot || process.cwd()));
+	const root = realpathOrResolve(projectRoot || process.cwd());
 	// FORCED, so this path opts out of the cycle memo. It runs once per
 	// ast-grep LSP spawn (`clients/lsp/server.ts`, `spawn(root, options)`),
 	// never on a per-file or per-call path, and #497's point-7 contract —

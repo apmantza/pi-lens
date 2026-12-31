@@ -18,7 +18,12 @@ import * as path from "node:path";
 import { collectSourceFilesWithBudget } from "./source-filter.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { findNodeToolBinary } from "./package-manager.js";
-import { isFullyQualified, isUnderDir, normalizeMapKey } from "./path-utils.js";
+import {
+	isFullyQualified,
+	isUnderDir,
+	normalizeMapKey,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
 import { skipUnlessToolRan } from "./dispatch/runners/utils/tool-failure.js";
 import { createSingleFlight } from "./single-flight.js";
@@ -154,6 +159,10 @@ function parseMadgeCycles(
 	for (const cycle of cycles) {
 		const resolvedPaths = cycle.map((f: string) => path.resolve(baseDir, f));
 		const dep: CircularDep = { file: resolvedPaths[0], path: resolvedPaths };
+		memberKeysOf.set(
+			dep,
+			cycle.map((f) => normalizeMapKey(resolveUnfolded(f, baseDir))),
+		);
 		// Keyed by path identity, derived here once: a scan resolves madge's
 		// members under the root's spelling, and a later lookup names the file as
 		// its caller does (#2556). The keys are the scan's, so a link retargeted
@@ -606,14 +615,14 @@ export class DependencyChecker {
 	 * Check if a file is part of a circular dependency (from cache)
 	 */
 	isInCircular(filePath: string): boolean {
-		return this.circularFiles.has(normalizeMapKey(path.resolve(filePath)));
+		return this.circularFiles.has(normalizeMapKey(resolveUnfolded(filePath)));
 	}
 
 	/**
 	 * Get circular deps for a specific file
 	 */
 	getCircularForFile(filePath: string): string[] {
-		const normalized = path.resolve(filePath);
+		const normalized = resolveUnfolded(filePath);
 		const deps: string[] = [];
 
 		const key = normalizeMapKey(normalized);
@@ -660,7 +669,7 @@ export class DependencyChecker {
 		) {
 			return false;
 		}
-		const normalized = path.resolve(filePath);
+		const normalized = resolveUnfolded(filePath);
 
 		if (!fs.existsSync(normalized)) {
 			this.importCache.delete(normalized);
@@ -712,7 +721,7 @@ export class DependencyChecker {
 	 * Only re-runs full madge check when imports change.
 	 */
 	async checkFile(filePath: string, cwd?: string): Promise<DepCheckResult> {
-		const normalized = path.resolve(filePath);
+		const normalized = resolveUnfolded(filePath);
 
 		// Return early for non-existent files without running availability check
 		if (!fs.existsSync(normalized)) {
@@ -938,7 +947,7 @@ export class DependencyChecker {
 
 		const entries: Entry[] = [];
 		for (const file of filePaths) {
-			const normalized = path.resolve(projectRoot, file);
+			const normalized = resolveUnfolded(file, cwd || process.cwd());
 			if (!fs.existsSync(normalized)) {
 				entries.push({ kind: "missing", file });
 				continue;

@@ -557,7 +557,7 @@ export async function scanProjectDiagnostics(
 	if (
 		!options.files &&
 		isAtOrAboveHomeDir(
-			realpathOrResolve(cwd),
+			realpathOrResolve(options.cwd),
 			realpathOrResolve(options.homeDir ?? os.homedir()),
 		)
 	) {

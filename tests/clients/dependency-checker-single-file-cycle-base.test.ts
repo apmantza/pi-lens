@@ -172,6 +172,31 @@ describe("DependencyChecker single-file madge target (#3435)", () => {
 		return (call?.[1] ?? []) as string[];
 	}
 
+	// #6375: a lookup spelled through a linked folder and `..` names the file
+	// the system opens.
+	it.skipIf(process.platform === "win32")(
+		"finds a cycle looked up through a linked folder",
+		async () => {
+			const { DependencyChecker } =
+				await import("../../clients/dependency-checker.js");
+			writeSameDirWorkspace();
+			fs.mkdirSync(path.join(tmp, "src", "sub"));
+			fs.mkdirSync(path.join(tmp, "links"));
+			fs.symlinkSync(
+				path.join(tmp, "src", "sub"),
+				path.join(tmp, "links", "link"),
+			);
+			replay(loadCapture("single-file-target"));
+			const spelled = `${tmp}/links/link/../a.ts`;
+
+			const checker = new DependencyChecker();
+			await checker.checkFilesBatch([path.join(tmp, "src", "a.ts")], tmp);
+
+			expect(checker.isInCircular(spelled)).toBe(true);
+			expect(checker.getCircularForFile(spelled)).toHaveLength(1);
+		},
+	);
+
 	it("resolves a nested file's members to the sibling files that exist", async () => {
 		const { DependencyChecker } =
 			await import("../../clients/dependency-checker.js");

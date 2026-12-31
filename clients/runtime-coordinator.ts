@@ -18,6 +18,7 @@ import {
 	normalizeMapKey,
 	pathsEqual,
 	realpathOrResolve,
+	resolveUnfolded,
 } from "./path-utils.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import { BlockerLedger, gateCountedRecords } from "./blocker-ledger.js";
@@ -1440,7 +1441,7 @@ export class RuntimeCoordinator {
 			// keep the old normalization for tests and raw callers.
 			const key = keysNormalized
 				? filePath
-				: normalizeMapKey(path.resolve(filePath));
+				: normalizeMapKey(resolveUnfolded(filePath));
 			this._fileSeq.set(key, Math.max(0, seq));
 		}
 	}
@@ -1467,7 +1468,7 @@ export class RuntimeCoordinator {
 		for (const [filePath, seq] of fileSeqByPath) {
 			const key = keysNormalized
 				? filePath
-				: normalizeMapKey(path.resolve(filePath));
+				: normalizeMapKey(resolveUnfolded(filePath));
 			this._fileSeq.set(key, Math.max(this._fileSeq.get(key) ?? 0, seq));
 		}
 		if (projectSeq >= this._viewMissingThrough) this._viewMissingThrough = 0;
@@ -1486,7 +1487,7 @@ export class RuntimeCoordinator {
 		// normalizeMapKey costs a realpath syscall per call — ~200us on Windows,
 		// ~1.8us on POSIX since #3098; every caller that also needs the key must
 		// reuse this one instead of paying it twice.
-		const key = normalizeMapKey(path.resolve(filePath));
+		const key = normalizeMapKey(resolveUnfolded(filePath));
 		// #3511: a sibling process logged entries above our seq. Allocate above
 		// them, and remember that this runtime's view has not folded them.
 		if (logMaxSeq > this._projectSeq) {
@@ -1516,7 +1517,7 @@ export class RuntimeCoordinator {
 	}
 
 	getFileSeq(filePath: string): number {
-		return this._fileSeq.get(normalizeMapKey(path.resolve(filePath))) ?? 0;
+		return this._fileSeq.get(normalizeMapKey(resolveUnfolded(filePath))) ?? 0;
 	}
 
 	getFileSeqEntries(): Array<[string, number]> {

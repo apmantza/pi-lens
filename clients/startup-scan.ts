@@ -10,7 +10,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 import { lazyEnvNumber } from "./env-utils.js";
 import {
 	getProjectIgnoreMatcher,
@@ -351,8 +351,8 @@ registerWorkspaceTopologyReset(() => startupScanContextCache.clear());
 
 function startupScanCacheKey(cwd: string, options: StartupScanOptions): string {
 	return [
-		normalizeMapKey(path.resolve(cwd)),
-		options.homeDir ? normalizeMapKey(path.resolve(options.homeDir)) : "",
+		normalizeMapKey(resolveUnfolded(cwd)),
+		options.homeDir ? normalizeMapKey(resolveUnfolded(options.homeDir)) : "",
 		options.maxSourceFiles ?? "",
 		options.maxScanEntries ?? "",
 	].join("|");
@@ -394,7 +394,7 @@ function computeStartupScanContext(
 			scanRoot: resolvedCwd,
 			projectRoot: null,
 			canWarmCaches: false,
-			reason: isAtOrAboveHomeDir(realpathOrResolve(resolvedCwd), homeDir)
+			reason: isAtOrAboveHomeDir(realpathOrResolve(cwd), homeDir)
 				? "home-dir"
 				: "no-project-root",
 		};
@@ -535,7 +535,7 @@ export async function resolveStartupScanContextAsync(
 			scanRoot: resolvedCwd,
 			projectRoot: null,
 			canWarmCaches: false,
-			reason: isAtOrAboveHomeDir(realpathOrResolve(resolvedCwd), homeDir)
+			reason: isAtOrAboveHomeDir(realpathOrResolve(cwd), homeDir)
 				? "home-dir"
 				: "no-project-root",
 		};

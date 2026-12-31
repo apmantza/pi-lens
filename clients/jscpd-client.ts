@@ -334,7 +334,7 @@ export class JscpdClient {
 		// on both sides (#4911), so a link on either side cannot slip past.
 		if (
 			isAtOrAboveHomeDir(
-				realpathOrResolve(targetDir),
+				realpathOrResolve(cwd),
 				realpathOrResolve(options.homeDir ?? os.homedir()),
 			)
 		) {

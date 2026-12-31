@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import { BoundedSet } from "./bounded-cache.js";
 import {
 	createReadGuardEditBatchSummary,
@@ -14,7 +13,7 @@ import type { LineageHandle } from "./session-scope.js";
 import type { BlockerLedger } from "./blocker-ledger.js";
 import type { DiskChangeRuntime } from "./disk-changes.js";
 import type { AppliedWorkspaceEdit } from "./lsp/edits.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 import {
 	getMutationBridge,
 	type MutationBridgeDeps,
@@ -288,7 +287,7 @@ function uniqueDetails(
 	const keyFor = (filePath: string): string => {
 		let key = keyMemo.get(filePath);
 		if (key === undefined) {
-			key = normalizeMapKey(path.resolve(filePath));
+			key = normalizeMapKey(resolveUnfolded(filePath));
 			keyMemo.set(filePath, key);
 		}
 		return key;
@@ -460,7 +459,7 @@ function bookkeepLspMutation(
 			? directBookkeepingDeps(context, runtime, cacheManager)
 			: undefined;
 	for (const detail of details) {
-		const filePath = path.resolve(detail.filePath);
+		const filePath = resolveUnfolded(detail.filePath);
 		// #2450 review round 2 (F4): the SAME recordability gate the bridge
 		// fallback applies internally, so the two branches agree on which files
 		// count as project source (`no-read-guard` / ignored / vendor).

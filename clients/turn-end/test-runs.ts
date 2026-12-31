@@ -32,7 +32,7 @@ import {
 } from "../git-guard.js";
 import { logLatency } from "../latency-logger.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
-import { normalizeMapKey } from "../path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "../path-utils.js";
 import {
 	type ProjectCodeAdmission,
 	runInFileProject,
@@ -555,7 +555,7 @@ async function selectCarriedTargets(
 			count.foreign++;
 			continue;
 		}
-		const testFile = path.resolve(cwd, carried.testFile);
+		const testFile = resolveUnfolded(carried.testFile, cwd);
 		const key = normalizeMapKey(testFile);
 		if (seen.has(key)) {
 			deferrals.resolvedKeys.add(key);

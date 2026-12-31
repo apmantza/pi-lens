@@ -1,0 +1,87 @@
+/**
+ * #6375: a file key never loses a linked folder. `link/..` names the folder
+ * above the link's TARGET to the system, and the folder above the link to
+ * `path.resolve`. Each case drives one shared map or compared value through its
+ * production caller; the pre-fix code answers for the text-folded file. One
+ * file because the setup, a real linked folder, is one no existing suite has.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { advisoryPathKey } from "../../clients/advisory-provenance.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { toRunnerDisplayPath } from "../../clients/dispatch/runner-context.js";
+import { parseUntrackedIgnoredOutput } from "../../clients/git-tracked-ignore.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
+import {
+	buildReverseDependencyIndexFromSnapshot,
+	getReverseDepsFromIndex,
+} from "../../clients/reverse-deps.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { removeTempDirSync } from "./test-utils.js";
+
+// Windows folds `..` before it follows a link, so there is nothing to lose.
+describe.skipIf(process.platform === "win32")(
+	"linked folder keys (#6375)",
+	() => {
+		let base: string;
+		/** The project as the system names it. */
+		let repo: string;
+		/** The same project spelled through a link and `..`. */
+		let spelled: string;
+
+		beforeEach(() => {
+			base = fs.realpathSync(
+				fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-linkkey-")),
+			);
+			repo = path.join(base, "elsewhere", "repo");
+			fs.mkdirSync(repo, { recursive: true });
+			fs.mkdirSync(path.join(base, "elsewhere", "sub"));
+			fs.symlinkSync(
+				path.join(base, "elsewhere", "sub"),
+				path.join(base, "link"),
+			);
+			spelled = `${base}/link/../repo`;
+			fs.writeFileSync(path.join(repo, "a.ts"), "export const a = 1;\n");
+		});
+
+		afterEach(() => removeTempDirSync(base));
+
+		it("finds the importers of a file named through the link", () => {
+			const a = normalizeMapKey(path.join(repo, "a.ts"));
+			const b = normalizeMapKey(path.join(repo, "b.ts"));
+			const index = buildReverseDependencyIndexFromSnapshot({
+				projectRoot: repo,
+				generatedAt: "",
+				files: {},
+				reverseDeps: { [a]: [b] },
+			} as never);
+			expect(getReverseDepsFromIndex(index!, `${spelled}/a.ts`)).toEqual([b]);
+		});
+
+		it("reads the sequence of a file bumped under its real name", () => {
+			const runtime = new RuntimeCoordinator();
+			runtime.bumpFileSeq(path.join(repo, "a.ts"));
+			expect(runtime.getFileSeq(`${spelled}/a.ts`)).toBe(1);
+		});
+
+		it("stores one turn-state key for a root spelled through the link", () => {
+			expect(new CacheManager().toTurnStateKey("a.ts", spelled)).toBe("a.ts");
+		});
+
+		it("keys an advisory and a display path for the file the system opens", () => {
+			const real = normalizeMapKey(path.join(repo, "a.ts"));
+			expect(advisoryPathKey("a.ts", spelled)).toBe(real);
+			expect(toRunnerDisplayPath(spelled, path.join(repo, "a.ts"))).toBe(
+				"a.ts",
+			);
+		});
+
+		it("keys git's ignored files under the linked root", () => {
+			expect([...parseUntrackedIgnoredOutput("a.ts\n", spelled)]).toEqual([
+				normalizeMapKey(path.join(repo, "a.ts")),
+			]);
+		});
+	},
+);
