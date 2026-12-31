@@ -3427,19 +3427,18 @@ async function analysePipeline(
 	const uncheckedBeside =
 		openErrors.text !== "" &&
 		!dispatchResult.verdict.checked &&
-		!dispatchResult.verdict.repeat &&
 		output === "\n\n" + openErrors.text;
 	if ((!output || uncheckedBeside) && !postAutofixNotice && !replaySuppressed) {
 		const warnings = dispatchResult.warnings.filter(isPromotableWarning);
-		output +=
-			(uncheckedBeside ? "\n\n" : "") +
-			buildAllClearOutput(
-				dispatchResult,
-				warnings,
-				elapsed,
-				filePath,
-				tellOnce,
-			);
+		const status = buildAllClearOutput(
+			dispatchResult,
+			warnings,
+			elapsed,
+			filePath,
+			tellOnce,
+		);
+		// A status already printed is empty.
+		output = [output, status].filter(Boolean).join("\n\n");
 		allClear =
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&
