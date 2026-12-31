@@ -93,7 +93,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(
 				mergeDeferredTargets(
 					[target(path.join(repo, "a.ts"))],
-					[target(`/a.ts`)],
+					[target(spelled + "/a.ts")],
 				),
 			).toHaveLength(1);
 		});
