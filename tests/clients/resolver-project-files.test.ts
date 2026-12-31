@@ -13,6 +13,7 @@ import {
 import {
 	loadResolverProjectFiles,
 	observeResolverProjectFile,
+	readResolverWorkspaceMembers,
 	type ResolverInputStamp,
 	resolverProjectFileSignature,
 	resolverProjectFilesFingerprint,
@@ -180,6 +181,25 @@ describe("resolver project file stamps (#6726)", () => {
 				expect(resolverProjectFilesFresh(files)).toBe(true);
 			} finally {
 				fs.chmodSync(folder, 0o700);
+			}
+		},
+	);
+
+	it.runIf(posixUser)(
+		"compares a workspace folder it cannot reach by its error code",
+		() => {
+			const root = makeDir();
+			createTempFile(root, "outer/packages/a/package.json", "{}\n");
+			const outer = path.join(root, "outer");
+			fs.chmodSync(outer, 0o600);
+			try {
+				const files = new Map<string, ResolverInputStamp>();
+				withResolverProjectFiles(files, () =>
+					readResolverWorkspaceMembers(root, path.join(outer, "packages")),
+				);
+				expect(resolverProjectFilesFresh(files)).toBe(true);
+			} finally {
+				fs.chmodSync(outer, 0o700);
 			}
 		},
 	);

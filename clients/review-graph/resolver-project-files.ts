@@ -60,12 +60,7 @@ function unavailableStamp(file: string, error: unknown): string {
  */
 function resolverInputStamp(file: string): string {
 	const stat = resolverProjectFileSignature(file);
-	if (
-		stat === "missing" ||
-		stat === "directory" ||
-		stat.startsWith("unavailable:")
-	)
-		return stat;
+	if (stat === "directory" || stat.startsWith("unavailable:")) return stat;
 	const read = readBoundedFile(file, {
 		maxBytes: CONTENT_HASH_MAX_BYTES,
 		ownRecord: true,
