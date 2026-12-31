@@ -850,9 +850,9 @@ describe("test-runner-client", () => {
 			);
 		});
 
-		it("keeps the success fallback for other runners and nonempty dotnet output", () => {
+		it("keeps the success fallback for runners that print no counts", () => {
 			expect(parse("", 0, "cargo").passed).toBe(1);
-			expect(parse("Tests erfolgreich.", 0, "dotnet").passed).toBe(1);
+			expect(parse("Tests erfolgreich.", 0, "dotnet").passed).toBe(0);
 		});
 
 		it("does not invent a failure name for a runner-start error", () => {
@@ -3744,6 +3744,178 @@ describe("go test package argument", () => {
 	it("gives a file outside the run by itself", () => {
 		expect(given("..", "c_test.go")).toBe(
 			path.resolve(root, "..", "c_test.go"),
+		);
+	});
+});
+
+// Real output of `dotnet test --no-restore` (SDK 11.0.100, xunit 2.9.3; `de`
+// is SDK 8.0.134), with the project folder written as /work.
+describe(".NET output that is no pass (#6797)", () => {
+	const parse = (stdout: string, exitCode: number): TestResult =>
+		(new TestRunnerClient(false) as any).parseGenericRunnerOutput(
+			stdout,
+			"",
+			exitCode,
+			"/work/CalcTests.cs",
+			"dotnet",
+		);
+	const broken =
+		"/work/CalcTests.cs(6,46): error CS0103: The name 'Missing' does not exist in the current context [/work/Calc.Tests.csproj]\n";
+
+	it("reports a compile error as a failed run that names the error", () => {
+		const result = parse(broken, 1);
+		expect(result.error).toBeUndefined();
+		expect(result.failed).toBe(1);
+		expect(result.failures[0]?.message).toBe(
+			"CalcTests.cs(6,46): error CS0103: The name 'Missing' does not exist in the current context",
+		);
+	});
+
+	it("leaves a locked output a runner error", () => {
+		const result = parse(
+			"CSC : error CS2012: Cannot open '/work/obj/Calc.Tests.dll' for writing\n",
+			1,
+		);
+		expect(result.error).toBe("Runner dotnet exited with 1");
+		expect(result.failed).toBe(0);
+	});
+
+	it.each([
+		[
+			"a project with zero tests",
+			"Test run for /work/bin/Debug/net8.0/Calc.Tests.dll (.NETCoreApp,Version=v8.0)\n" +
+				"No test is available in /work/bin/Debug/net8.0/Calc.Tests.dll. Make sure that test discoverer & executors are registered and platform & framework version settings are appropriate and try again.\n",
+		],
+		[
+			"a filter that matches nothing",
+			"No test matches the given testcase filter `Nothing` in /work/bin/Debug/net8.0/Calc.Tests.dll\n",
+		],
+	])("does not count %s as a pass", (_name, output) => {
+		const result = parse(output, 0);
+		expect(result.passed).toBe(0);
+		expect(result.error).toBeUndefined();
+	});
+
+	it("reads the counts and the failing test through colour codes", () => {
+		const passed = parse(
+			"\u001b[39;49m\u001b[92mPassed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 8 ms\u001b[39;49m\u001b[39;49m - Calc.Tests.dll (net8.0)\n",
+			0,
+		);
+		expect(passed.passed).toBe(1);
+		const failed = parse(
+			"\u001b[91m  Failed CalcTests.Planted [7 ms]\u001b[39;49m\n" +
+				"\u001b[91mFailed!  - Failed:     1, Passed:     0, Skipped:     0\u001b[39;49m\n",
+			1,
+		);
+		expect(failed.failures[0]?.message).toBe("Failed CalcTests.Planted [7 ms]");
+	});
+});
+
+// Real `dotnet test` output in Microsoft.Testing.Platform mode (SDK 11.0.100,
+// xunit.v3.mtp-v2 3.2.2), paths written as /work.
+describe(".NET Microsoft.Testing.Platform summaries (#6797)", () => {
+	const parse = (stdout: string, exitCode: number): TestResult =>
+		(new TestRunnerClient(false) as any).parseGenericRunnerOutput(
+			stdout,
+			"",
+			exitCode,
+			"/work/CalcTests.cs",
+			"dotnet",
+		);
+	const block = (
+		verdict: string,
+		[total, failed, succeeded, skipped]: number[],
+		extra = "",
+	) =>
+		[
+			"Running tests from /work/bin/Debug/net10.0/m3.dll (net10.0|x64)",
+			"",
+			"Test run summary: " + verdict,
+			extra + "  total: " + total,
+			"  failed: " + failed,
+			"  succeeded: " + succeeded,
+			"  skipped: " + skipped,
+			"  duration: 858ms",
+			"",
+		].join("\n");
+	const counts = ({ passed, failed, skipped, error }: TestResult) => ({
+		passed,
+		failed,
+		skipped,
+		error,
+	});
+
+	it("reads a passing run", () => {
+		expect(counts(parse(block("Passed!", [1, 0, 1, 0]), 0))).toEqual({
+			passed: 1,
+			failed: 0,
+			skipped: 0,
+		});
+	});
+
+	it("reads a failing run and names the test", () => {
+		const result = parse(
+			"failed T1.A (22ms)\n  Assert.Equal() Failure: Values differ\n\n" +
+				block("Failed!", [1, 1, 0, 0]),
+			2,
+		);
+		expect(counts(result)).toEqual({ passed: 0, failed: 1, skipped: 0 });
+		expect(result.failures[0]?.message).toBe("failed T1.A (22ms)");
+	});
+
+	it.each([
+		["an empty run", "Zero tests ran", [0, 0, 0, 0]],
+		["a run that skipped every test", "Passed!", [1, 0, 0, 1]],
+	])("counts %s as neither pass nor failure", (_name, verdict, numbers) => {
+		expect(counts(parse(block(verdict, numbers), 8))).toEqual({
+			passed: 0,
+			failed: 0,
+			skipped: numbers[3],
+		});
+	});
+
+	it("reports a module that never ran as a runner error", () => {
+		const result = parse(
+			block("Failed!", [0, 0, 0, 0], "  error: 2\n\n") +
+				"Test run completed with non-success exit code: 12. The test platform protocol version is incompatible.\n",
+			12,
+		);
+		expect(result.error).toBe("Runner dotnet exited with 12");
+		expect(result.failed).toBe(0);
+	});
+
+	// The next three are composed from the captures above, not captured.
+	it("keeps the failures of a run that also lost a module", () => {
+		const output = block("Failed!", [1, 1, 0, 0], "  error: 1\n\n");
+		expect(parse(output, 2).failed).toBe(1);
+	});
+
+	it("fails a run that exits non-zero for another reason than no tests", () => {
+		expect(parse(block("Failed!", [1, 0, 1, 0]), 9).failed).toBe(1);
+	});
+
+	it("is read for dotnet alone", () => {
+		const client = new TestRunnerClient(false) as any;
+		const read = (output: string, exitCode: number) =>
+			client.parseGenericRunnerOutput(
+				output,
+				"",
+				exitCode,
+				"/work/a",
+				"gradle",
+			);
+		expect(read(block("Passed!", [3, 0, 3, 0]), 0).passed).toBe(1);
+		expect(read("error", 8).error).toBe("Runner gradle exited with 8");
+		expect(read("BUILD FAILED", 8).failed).toBe(1);
+	});
+
+	it("reads a build that failed before any summary as a failed run", () => {
+		const result = parse(
+			"/work/T.cs(1,73): error CS0103: The name 'nope' does not exist in the current context [/work/m3.csproj]\nBuild failed with exit code: 1.\n",
+			1,
+		);
+		expect(result.failures[0]?.message).toBe(
+			"T.cs(1,73): error CS0103: The name 'nope' does not exist in the current context",
 		);
 	});
 });
