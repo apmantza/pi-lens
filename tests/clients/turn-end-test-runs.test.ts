@@ -30,6 +30,7 @@ const logHome = await vi.hoisted(async () => {
 	return home;
 });
 
+import { RUNNERS } from "../../clients/test-runner-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import type { CascadeResult } from "../../clients/cascade-types.js";
 import {
@@ -123,7 +124,7 @@ function primaryTurn(run: Run = async () => passes, flags: string[] = []) {
 		getTestRunTarget: (file: string) => ({
 			testFile: testOf(file),
 			runner: "vitest",
-			config: undefined,
+			config: RUNNERS.vitest,
 			strategy: "self",
 		}),
 		runTestFileAsync: async (
@@ -273,7 +274,7 @@ describe("selection judges each file and each target once", () => {
 			({
 				testFile: testOf(source),
 				runner: "vitest",
-				config: undefined,
+				config: RUNNERS.vitest,
 				strategy: "related",
 			}) as unknown as ReturnType<
 				TestRunTurn["testRunnerClient"]["getTestRunTarget"]
@@ -467,5 +468,101 @@ describe("the commit gate moves only for the live session, under --lens-guard", 
 			turn.sessionId = "another-session";
 		});
 		expect(gate()).toBeUndefined();
+	});
+});
+
+// Recurrence (#6797): one `dotnet test` per edited test file, side by side,
+// built one project twice and ran its tests twice.
+describe("targets that would start the same command share one run", () => {
+	const dotnetTurn = (run: Run, flags = ["lens-guard"]) => {
+		const turn = primaryTurn(run, flags);
+		turn.turn.testRunnerClient.getTestRunTarget = (file: string) =>
+			({
+				testFile: file,
+				runner: "dotnet",
+				config: RUNNERS.dotnet,
+				strategy: "self",
+			}) as ReturnType<TestRunTurn["testRunnerClient"]["getTestRunTarget"]>;
+		return turn;
+	};
+	const project = (name: string, ...tests: string[]): string[] => {
+		const dir = path.join(cwd, name);
+		fs.mkdirSync(dir);
+		fs.writeFileSync(path.join(dir, name + ".csproj"), "<Project />\n");
+		return tests.map((test) => {
+			const file = path.join(dir, test + ".cs");
+			fs.writeFileSync(file, "\n");
+			return file;
+		});
+	};
+	const names = (files: string[] = []) =>
+		files.map((file) => path.basename(file)).sort();
+
+	it("gives one failing answer to every file it covers", async () => {
+		const turn = dotnetTurn(async () => fails);
+		await turn.end(project("one", "ATests", "BTests"));
+		await turn.batchStored;
+		expect(turn.ran).toHaveLength(1);
+		expect(names(turn.record()?.verdicts?.map((v) => v.sourceFile))).toEqual([
+			"ATests.cs",
+			"BTests.cs",
+		]);
+		expect(names(turn.record()?.verdicts?.map((v) => v.file))).toEqual([
+			"ATests.cs",
+			"BTests.cs",
+		]);
+		expect(turn.record()?.content.split("[Tests]")).toHaveLength(2);
+		expect(names(turn.gate()?.testFailureFiles)).toEqual([
+			"ATests.cs",
+			"BTests.cs",
+		]);
+	});
+
+	it("lifts the block of every file it covers when it passes", async () => {
+		let outcome = fails;
+		const turn = dotnetTurn(async () => outcome);
+		const files = project("one", "ATests", "BTests");
+		await turn.end(files);
+		await turn.batchStored;
+		outcome = passes;
+		const { dbg } = turn.turn;
+		const again = new Promise<void>((resolve) => {
+			turn.turn.dbg = (line) => {
+				dbg(line);
+				if (line.includes("all tests passed")) resolve();
+			};
+		});
+		await turn.end(files);
+		await again;
+		expect(turn.gate()?.hasBlockers).toBeFalsy();
+		expect(turn.ran).toHaveLength(2);
+	});
+
+	it("defers every file it covers when the batch is cut", async () => {
+		const abort = new AbortController();
+		setAmbientAbortSignal(abort.signal);
+		const turn = dotnetTurn(async (_file, signal) => {
+			setImmediate(() => abort.abort());
+			await new Promise<void>((resolve) => {
+				signal.addEventListener("abort", () => resolve(), { once: true });
+			});
+			return { passed: 0, failed: 0, error: "killed" };
+		});
+		await turn.end(project("one", "ATests", "BTests"));
+		await turn.batchStored;
+		const owed = turn.record()?.deferredTargets ?? [];
+		expect(names(owed.map((target) => target.testFile))).toEqual([
+			"ATests.cs",
+			"BTests.cs",
+		]);
+		expect(owed.map((target) => target.attempts)).toEqual([1, 1]);
+		expect(turn.record()?.content).toContain("2 test target(s)");
+	});
+
+	it("starts one run for each project folder", async () => {
+		const turn = dotnetTurn(async () => passes);
+		await turn.end([...project("one", "ATests"), ...project("two", "ATests")]);
+		await turn.batchStored;
+		expect(turn.ran).toHaveLength(2);
 	});
 });

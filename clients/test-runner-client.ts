@@ -11,6 +11,7 @@
  * specific file being edited, not the entire suite.
  */
 
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -219,6 +220,8 @@ export interface RunnerConfig {
 	// its doc comment for the exact wrapper-convention rule it applies).
 	binName?: string;
 	args: (testFile: string, cwd: string) => string[];
+	/** Variables the child gets on top of the host's. */
+	env?: Readonly<Record<string, string>>;
 	parseJson: boolean;
 	/**
 	 * #5257: the JSON report is written to a file, not stdout. vitest 5 prints
@@ -591,6 +594,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		command: "dotnet",
 		// Rebuild edits without triggering an implicit restore on every run (#6797).
 		args: (_testFile, _cwd) => ["test", "--no-restore"],
+		// The counts line is the only proof a test ran, and SDK 8 translates it.
+		env: { DOTNET_CLI_UI_LANGUAGE: "en" },
 		parseJson: false,
 	},
 	gradle: {
@@ -715,6 +720,36 @@ export function stripWrapperArgs(binName: string, args: string[]): string[] {
 	if (args[0] === binName) return args.slice(1);
 	if (args[0] === "-m" && args[1] === binName) return args.slice(2);
 	return args;
+}
+
+/** What the runner's cwd is resolved from, for the run and its key (#2871). */
+function spawnCwdRoots(config: RunnerConfig, testRoot: string) {
+	return {
+		cwd: path.resolve(testRoot),
+		rootMarkers: config.spawnCwdMarkers ?? config.configFiles,
+	};
+}
+
+/**
+ * What a run of this target would start. Targets with the same key share one
+ * run (#6797): derived from the command line, so a runner whose arguments
+ * ignore the test file is covered without declaring it.
+ */
+export function testRunKey(target: {
+	testFile: string;
+	testRoot: string;
+	runner: string;
+	config: RunnerConfig;
+}): string {
+	const { testFile, testRoot, runner, config } = target;
+	const { cwd } = resolveToolCwd(
+		"runner",
+		runner,
+		path.resolve(testFile),
+		spawnCwdRoots(config, testRoot),
+	);
+	const args = config.args(testFile, cwd);
+	return JSON.stringify([runner, config.command, args, cwd, testRoot]);
 }
 
 // --- Client ---
@@ -1859,10 +1894,12 @@ export class TestRunnerClient {
 		// JSON report into; removed in the `finally` below on every exit path.
 		let reportDir: string | undefined;
 		try {
-			const spawnCwd = resolveToolCwd("runner", runner, absoluteTestFile, {
-				cwd: path.resolve(cwd),
-				rootMarkers: config.spawnCwdMarkers ?? config.configFiles,
-			}).cwd;
+			const spawnCwd = resolveToolCwd(
+				"runner",
+				runner,
+				absoluteTestFile,
+				spawnCwdRoots(config, cwd),
+			).cwd;
 			const resolved = await this.resolveExec(
 				runner,
 				config,
@@ -1899,7 +1936,7 @@ export class TestRunnerClient {
 			const result = await safeSpawnAsync(command, args, {
 				cwd: spawnCwd,
 				timeout: 60000,
-				env,
+				env: config.env ? { ...(env ?? process.env), ...config.env } : env,
 				// ONE neutral-cwd seam for npx/bunx fallbacks (#4193, #4268
 				// acceptance 3); a resolved runner binary keeps the project cwd.
 				...(command === "npx" || command === "bunx"
@@ -3056,7 +3093,9 @@ export class TestRunnerClient {
 		cwd: string = path.dirname(testFile),
 		spawnCwd: string = cwd,
 	): TestResult {
-		const output = `${stdout}\n${stderr}`;
+		// Colour codes would hide the line starts the .NET selectors anchor on.
+		const plainStdout = stripAnsi(stdout);
+		const output = `${plainStdout}\n${stripAnsi(stderr)}`;
 		const lower = output.toLowerCase();
 
 		let passed = 0;
@@ -3333,9 +3372,20 @@ export class TestRunnerClient {
 		// apply: a run that produced real go counts or a real `--- FAIL:` is a
 		// verdict, never a runner error, even if a later package failed to
 		// build.
+		// #6797: a project that does not compile is a failed run, not a runner
+		// that could not start. MSBuild's `file(line,col): error CSnnnn` form
+		// only: a locked output or a missing SDK carries no source position.
+		const compileError =
+			runner === "dotnet" && exitCode !== 0 && failed === 0
+				? /^[ \t]*(.+\.(?:cs|fs))(\(\d+,\d+\): error (?:CS|FS)\d+: .*?)(?: \[[^\]\n]*\])?$/m.exec(
+						normalizeToLF(output),
+					)
+				: null;
+
 		const runnerError =
 			exitCode !== 0 &&
 			!matched &&
+			!compileError &&
 			goFailNames.length === 0 &&
 			(lower.includes("error") || goInfraVerdict)
 				? `Runner ${runner} exited with ${exitCode}`
@@ -3377,7 +3427,9 @@ export class TestRunnerClient {
 					"dotnet test produced no output. Check that the test project has been restored.",
 				);
 			}
-			passed = 1;
+			// dotnet prints a counts line for every project that ran a test, so
+			// without one nothing passed (#6797).
+			if (runner !== "dotnet") passed = 1;
 		}
 
 		if (failures.length === 0 && failed > 0) {
@@ -3386,7 +3438,10 @@ export class TestRunnerClient {
 			const testLine =
 				runner === "dotnet" && lines.find((l) => /^[ \t]*Failed .+ \[/.test(l));
 			const firstLine =
-				(testLine || lines.find((l) => /fail|error|exception/i.test(l)))
+				(compileError
+					? basenameForShape(compileError[1]!) + compileError[2]
+					: testLine || lines.find((l) => /fail|error|exception/i.test(l))
+				)
 					?.trim()
 					.slice(0, 300) || `Tests failed for runner ${runner}`;
 			const failure: TestFailure = {
@@ -3396,7 +3451,7 @@ export class TestRunnerClient {
 			// VSTest runs the project. Match the test's own frame before the
 			// first summary, never a helper or a second failure (#6797).
 			if (runner === "dotnet" && dotnetSummary?.[1] === "1") {
-				const blocks = stdout
+				const blocks = plainStdout
 					.slice(0, dotnetSummary.index)
 					.split(/^[ \t]*Failed /m, 3);
 				if (blocks.length === 2) {

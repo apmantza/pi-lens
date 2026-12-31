@@ -515,3 +515,23 @@ describe("#2944 every runner's spawn-marker set names the build its command runs
 		},
 	);
 });
+
+// Recurrence (#6797): SDK 8 prints `Bestanden!   : Fehler: 0, erfolgreich: 1`
+// under a German UI, and a run without a readable counts line is no pass.
+describe("the .NET child speaks English", () => {
+	it("asks dotnet for English output and keeps the host's variables", async () => {
+		const root = makeRoot("pi-lens-6797-env-");
+		write(root, "Calc.csproj", "<Project />\n");
+		const testFile = write(root, "CalcTests.cs");
+		const env: Array<NodeJS.ProcessEnv | undefined> = [];
+		safeSpawnAsync.mockImplementation(async (_command, _args, options) => {
+			env.push(options?.env);
+			return spawnResult;
+		});
+		await new TestRunnerClient(false).runTestFileAsync(testFile, root, {
+			runner: "dotnet",
+			config: RUNNERS.dotnet!,
+		});
+		expect(env).toEqual([{ ...process.env, DOTNET_CLI_UI_LANGUAGE: "en" }]);
+	});
+});
