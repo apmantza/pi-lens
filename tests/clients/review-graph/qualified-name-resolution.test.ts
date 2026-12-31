@@ -3,13 +3,17 @@
  * additional `resolution` tiers ("import", "receiver-type") beyond phase 1's
  * bare "exact"/"name-only".
  */
+import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { extractForwardImports } from "../../../clients/blocker-freshness.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import {
 	moduleReport,
 	readSymbol,
 	type ModuleReport,
 } from "../../../clients/module-report.js";
+import { toPosix } from "../../../clients/path-utils.js";
+import { buildReverseDependencyIndexFromGraph } from "../../../clients/reverse-deps.js";
 import {
 	buildOrUpdateGraph,
 	clearReviewGraphWorkspaceCache,
@@ -384,5 +388,96 @@ describe('"receiver-type" resolution tier (refs #655 phase 2)', () => {
 		expect(edge?.resolution).toBeUndefined();
 		const target = graph.nodes.get(edge!.to);
 		expect(target?.kind).toBe("external");
+	});
+});
+
+/** A built graph over `files`, with its links and imports as relative paths. */
+async function pythonProject(files: Record<string, string>) {
+	const env = makeEnv("pi-lens-6814-");
+	for (const [file, content] of Object.entries(files)) {
+		createTempFile(env.tmpDir, file, content);
+	}
+	const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+	const rel = (file: string) =>
+		toPosix(path.relative(env.tmpDir, file)).toLowerCase();
+	const importsOf = (file: string): string[] => {
+		const found = new Set<string>();
+		for (const edge of graph.edges) {
+			if (edge.kind !== "imports") continue;
+			const from = graph.nodes.get(edge.from)?.filePath;
+			const to = graph.nodes.get(edge.to)?.filePath;
+			if (from && to && rel(from) === file) found.add(rel(to));
+		}
+		return [...found].sort();
+	};
+	return { root: env.tmpDir, graph, rel, importsOf };
+}
+
+const PKG = {
+	"pkg/__init__.py": "def helper():\n    return 1\n",
+	"pkg/mod.py": "def run_mod():\n    return 1\n",
+	"pkg/deep/__init__.py": "",
+};
+
+// Recurrence pinned (#6814): `from pkg import mod` recorded only `pkg`, so the
+// graph had no edge to `pkg/mod.py` and its reverse dependencies missed the
+// importer.
+describe("#6814 a submodule named in a from-import is a file import", () => {
+	it.each([
+		["absolute", "from pkg import mod\n", "pkg/mod.py"],
+		["aliased", "from pkg import mod as other\n", "pkg/mod.py"],
+		[
+			"parenthesised",
+			"from pkg import (\n    helper,\n    mod,\n)\n",
+			"pkg/mod.py",
+		],
+		["subpackage", "from pkg import deep\n", "pkg/deep/__init__.py"],
+	])("links the %s form to the file", async (_name, source, target) => {
+		const project = await pythonProject({ ...PKG, "app.py": source });
+
+		expect(project.importsOf("app.py")).toContain(target);
+		const index = buildReverseDependencyIndexFromGraph({
+			cwd: project.root,
+			graph: project.graph,
+		});
+		const importedBy = Object.entries(index.importedBy).find(([file]) =>
+			toPosix(file).toLowerCase().endsWith(target),
+		)?.[1];
+		expect(importedBy?.map((file) => toPosix(file).endsWith("app.py"))).toEqual(
+			[true],
+		);
+		const forward = await extractForwardImports(
+			project.root,
+			path.join(project.root, "app.py"),
+		);
+		expect(forward.targets.map(project.rel)).toContain(target);
+	});
+
+	it("links a relative `from . import mod`", async () => {
+		const project = await pythonProject({
+			...PKG,
+			"pkg/user.py": "from . import mod\n",
+		});
+		expect(project.importsOf("pkg/user.py")).toEqual([
+			"pkg/__init__.py",
+			"pkg/mod.py",
+		]);
+	});
+
+	it("keeps a name with no file a member of the package", async () => {
+		const project = await pythonProject({
+			...PKG,
+			"app.py": "from pkg import helper\n",
+		});
+		expect(project.importsOf("app.py")).toEqual(["pkg/__init__.py"]);
+	});
+
+	it("reports the submodule in a cold module report", async () => {
+		const env = makeEnv("pi-lens-6814-");
+		createTempFile(env.tmpDir, "pkg/__init__.py", "");
+		createTempFile(env.tmpDir, "pkg/mod.py", "def run_mod():\n    return 1\n");
+		createTempFile(env.tmpDir, "app.py", "from pkg import mod\n");
+		const report = await moduleReport("app.py", env.tmpDir);
+		expect(report.imports?.internal).toContain("pkg/mod.py");
 	});
 });

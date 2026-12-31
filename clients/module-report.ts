@@ -44,7 +44,7 @@ import {
 	type CallGraphEvidenceCoverage,
 	type ResolvedCallEdge,
 } from "./call-graph.js";
-import { resolveImportToFiles } from "./review-graph/import-resolvers.js";
+import { resolveImportRef } from "./review-graph/import-resolvers.js";
 import { buildSymbolId } from "./review-graph/symbol-id.js";
 import type { ReviewGraph, ReviewGraphEdgeKind } from "./review-graph/types.js";
 import type { Symbol as ExtractedSymbol } from "./symbol-types.js";
@@ -733,7 +733,7 @@ function looksInternal(source: string, languageId: string): boolean {
 // even though the tree-sitter extractor already parsed the import sources. Rebuild
 // the same {external, internal} shape language-uniformly from those sources:
 // resolve each to real in-project files via the warm graph's own resolver
-// (`resolveImportToFiles`) when the language supports it, else fall back to the
+// (`resolveImportRef`) when the language supports it, else fall back to the
 // shape heuristic. Internal entries are cwd-relative display paths (resolved) or
 // the raw source (heuristic), mirroring `collectImports`.
 function coldImports(
@@ -748,12 +748,16 @@ function coldImports(
 	for (const imp of imports) {
 		let files: string[] = [];
 		try {
-			files = resolveImportToFiles(
+			const [own, ...submodules] = resolveImportRef(
 				projectRoot,
 				absPath,
 				languageId,
-				imp.source,
+				imp,
 			);
+			for (const target of submodules.flatMap((part) => part.targets)) {
+				internal.add(toDisplayPath(target, projectRoot));
+			}
+			files = own.targets;
 		} catch (err) {
 			const message = diagnosticMessage(err);
 			warnings.push(`Failed to resolve import "${imp.source}": ${message}`);

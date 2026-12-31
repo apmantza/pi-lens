@@ -22,6 +22,10 @@
  * a wrong guess can never fabricate an edge to a file that isn't there.
  */
 
+import type {
+	ImportRef,
+	PythonBinding,
+} from "../tree-sitter-symbol-extractor.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBoundedFile } from "../bounded-file-read.js";
@@ -957,4 +961,45 @@ export function resolveImportToFiles(
 		default:
 			return [];
 	}
+}
+
+/** One file, or set of files, an import statement refers to. */
+export interface ImportPart {
+	source: string;
+	targets: string[];
+	binds?: PythonBinding[];
+}
+
+/**
+ * The files one import statement refers to; the module itself is first.
+ * #6814: in Python, `from pkg import mod` also refers to `pkg/mod.py` (or
+ * `pkg/mod/__init__.py`) when that file exists; a name with no file stays a
+ * member of `pkg`.
+ */
+export function resolveImportRef(
+	cwd: string,
+	filePath: string,
+	languageId: string,
+	ref: Pick<ImportRef, "source" | "binds">,
+): [ImportPart, ...ImportPart[]] {
+	const resolve = (source: string) =>
+		resolveImportToFiles(cwd, filePath, languageId, source);
+	const submodules: ImportPart[] = [];
+	const members = ref.binds?.filter((bind) => {
+		if (!bind.name) return true;
+		const separator = ref.source.endsWith(".") ? "" : ".";
+		const source = `${ref.source}${separator}${bind.name}`;
+		const targets = resolve(source);
+		if (targets.length === 0) return true;
+		submodules.push({ source, targets, binds: [{ local: bind.local }] });
+		return false;
+	});
+	return [
+		{
+			source: ref.source,
+			targets: resolve(ref.source),
+			...(members && { binds: members }),
+		},
+		...submodules,
+	];
 }

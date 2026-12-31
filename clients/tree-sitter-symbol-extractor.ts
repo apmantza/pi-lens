@@ -995,6 +995,15 @@ export interface ImportRef {
 	line: number;
 	/** The directive passes the file's names on to this file's importers. */
 	carried?: true;
+	/** Python only (#6814): what the statement binds here. */
+	binds?: PythonBinding[];
+}
+
+/** #6814: `name` is a member of the module; without it `local` is the module. */
+export interface PythonBinding {
+	/** The name (`a.b` for an unaliased `import a.b`), or `*`. */
+	local: string;
+	name?: string;
 }
 
 export interface ExtractedSymbols {
@@ -1043,6 +1052,28 @@ function parseImportMatch(match: any): ImportRef[] {
 		});
 	}
 	return imports;
+}
+
+/** #6814: the names a Python import statement binds, from the source node. */
+// biome-ignore lint/suspicious/noExplicitAny: tree-sitter node
+function pythonBindings(sourceNode: any): PythonBinding[] {
+	const parent = sourceNode.parent;
+	if (parent.type === "aliased_import") {
+		return [{ local: parent.childForFieldName("alias")?.text ?? "" }];
+	}
+	if (parent.type === "import_statement") return [{ local: sourceNode.text }];
+	const binds: PythonBinding[] = [];
+	for (const child of parent.childrenForFieldName("name")) {
+		const aliased = child.type === "aliased_import";
+		const name = aliased ? child.childForFieldName("name")?.text : child.text;
+		const local = aliased ? child.childForFieldName("alias")?.text : child.text;
+		if (name && local) binds.push({ name, local });
+	}
+	// biome-ignore lint/suspicious/noExplicitAny: tree-sitter node
+	if (parent.namedChildren.some((c: any) => c?.type === "wildcard_import")) {
+		binds.push({ local: "*" });
+	}
+	return binds;
 }
 
 export class TreeSitterSymbolExtractor {
@@ -1192,7 +1223,13 @@ export class TreeSitterSymbolExtractor {
 		const imports: ImportRef[] = [];
 		if (!this.importQuery) return imports;
 		for (const match of this.queryMatches(this.importQuery, tree.rootNode)) {
-			imports.push(...parseImportMatch(match));
+			const parsed = parseImportMatch(match);
+			if (this.languageId === "python") {
+				for (const ref of parsed) {
+					ref.binds = pythonBindings(match.captures[0].node);
+				}
+			}
+			imports.push(...parsed);
 		}
 		return imports;
 	}
