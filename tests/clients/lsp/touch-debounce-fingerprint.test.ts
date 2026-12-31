@@ -138,6 +138,10 @@ async function setup(
 ) {
 	const serverId = options.serverId ?? "typescript";
 	const root = options.root ?? ROOT;
+	// These paths exist on no disk, so an open queues a Created for each. Once
+	// that batch goes out the skip under test rightly no longer applies, and
+	// whether it goes out depends on how slow the host is (#6799).
+	vi.spyOn(WatchedFilesQueue.prototype, "enqueue").mockImplementation(() => {});
 	const state = createMockState({ root, serverId });
 	mockStates.push(state);
 	// The server declared `save`, so a standalone `notify.save` reaches the wire
