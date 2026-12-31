@@ -28,6 +28,8 @@ import { gateCountedRecords } from "../../../clients/blocker-ledger.js";
 import { blockerSection } from "../../../clients/open-blockers.js";
 import { formatDiagnostics } from "../../../clients/dispatch/utils/format-utils.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
+import { sessionFacts } from "../../../clients/dispatch/session-facts.js";
+import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
 import { captureWriterSeeds } from "../../../clients/pre-edit-capture.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
@@ -497,6 +499,37 @@ describe("the age of a recorded row after a late answer", () => {
 		expect(install(true)).toBe(2);
 		expect(install()).toBeUndefined();
 	});
+});
+
+// The recurrence (#6807 review F7): telling the old errors of one file dropped
+// those of another before anyone heard of them.
+it("tells the old errors of one file without dropping another's", () => {
+	const facts = sessionFacts;
+	facts.clearAll();
+	const runtime = new RuntimeCoordinator();
+	for (const filePath of ["/p/a.sh", "/p/b.sh"]) {
+		const row = { ...finding(1, "shellcheck"), filePath };
+		const before = { content: "BAD_SH\n", warnings: [], asked: ALL };
+		notePreEditUnknown(facts, filePath, "no-answer", false);
+		const rows = stampLineHashes([row], before.content, () => true);
+		runtime.blockers.recordInlineBlockers(
+			filePath,
+			"STOP",
+			1,
+			["shellcheck"],
+			[1],
+			undefined,
+			rows.map((d) => ({ ...d, originUnknown: "no-answer" as const })),
+		);
+		const answer = { blockers: [row], answered: new Set(ALL) };
+		installPreEditAnswer(facts, filePath, false, { ...before, ...answer });
+	}
+	const older = () =>
+		runtime.blockers.errorsOlderThanSession(undefined).map((o) => o.filePath);
+	expect(older()).toEqual(["/p/a.sh", "/p/b.sh"]);
+	runtime.blockers.errorsOlderThanSession(undefined)[0]?.told();
+	expect(older()).toEqual(["/p/b.sh"]);
+	facts.clearAll();
 });
 
 // #4483: a late answer may call an error old only while no other file changed.

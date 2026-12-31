@@ -11,7 +11,7 @@ describe("commandOnlyReads", () => {
 		"cat a.ts",
 		"cd src && ls -la | grep old; git status",
 		"/usr/bin/git -C sub diff --stat -- a.ts",
-		"git log -3 && wc -l < a.ts",
+		"git log -3 --oneline && wc -l < a.ts",
 		'grep -n "a > b" a.ts',
 	])("reads: %s", (command) => {
 		expect(commandOnlyReads(command)).toBe(true);
@@ -45,6 +45,9 @@ describe("commandOnlyReads", () => {
 		"eval 'touch b.ts'",
 		"cat <<EOF\n$(touch b.ts)\nEOF",
 		"echo 'open",
+		'cat <<< "$(touch b.ts)"',
+		"git -c diff.external=./write diff",
+		"GIT_PAGER=./write git log",
 	])("may write: %s", (command) => {
 		expect(commandOnlyReads(command)).toBe(false);
 	});

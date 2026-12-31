@@ -531,6 +531,20 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 				bash("(sleep 0.3; echo '// GONE' > src/util.ts) >/dev/null 2>&1 &"),
 			],
 		},
+		"rewritten by ast_grep_replace": {
+			before: (io) =>
+				[false, true].map((apply) =>
+					step(
+						fauxToolCall("ast_grep_replace", {
+							pattern: "helper",
+							rewrite: "GONE",
+							lang: "typescript",
+							paths: [io.at("src/util.ts")],
+							apply,
+						}),
+					),
+				),
+		},
 		"that is its config": {
 			before: (io) => [write(io.at(".oxlintrc.json"), '{"//":"GONE"}\n')],
 		},
@@ -571,7 +585,11 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			await handle.prompt("go on");
 			const run = said(handle);
 			expect(blocked(run.bash.slice(-2))).toEqual([true, true]);
-			if (before) expect(run.bash.at(-1)).toContain(UNKNOWN_AGE);
+			if (before) {
+				expect(run.bash.at(-1)).toContain(UNKNOWN_AGE);
+				// Nobody asks for an answer that could not count.
+				expect(io.askedLate()).toEqual([]);
+			}
 			expect((await io.lateRows()).map((row) => row.result)).toContain(
 				"project-changed",
 			);
