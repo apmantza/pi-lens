@@ -18,6 +18,15 @@ export function hashFileBytes(filePath: string): string {
 	return hashContentBytes(fs.readFileSync(filePath));
 }
 
+export function getFileStateHash(filePath: string): string {
+	try {
+		return hashFileBytes(filePath);
+	} catch (err) {
+		const code = (err as { code?: string }).code ?? "unknown";
+		return `unreadable:${code}`;
+	}
+}
+
 export function stampContentBytes(
 	bytes: Uint8Array,
 	mtimeMs: number,

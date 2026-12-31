@@ -41,6 +41,7 @@ import {
 	rangesOfLines,
 } from "../line-alignment.js";
 import { normalizeMapKey, pathsEqual } from "../path-utils.js";
+import { formatDiagnostics, type RenderedFor } from "./utils/format-utils.js";
 import {
 	coversEveryLine,
 	originReader,
@@ -289,6 +290,39 @@ export function inFileBeforeNote(d: Diagnostic): string {
 	return isReportedError(d) && isOld(d)
 		? ` (already in the file before this edit${requestOldErrorFixes ? "; fix it too" : ""})`
 		: "";
+}
+
+/** One row per error with its rule; the sentence above the rows is the header. */
+export function errorRows(findings: readonly Diagnostic[], owner: RenderedFor) {
+	return formatDiagnostics(
+		findings.map((d) =>
+			d.rule && !d.message.includes(d.rule)
+				? { ...d, message: `[${d.rule}] ${d.message}` }
+				: d,
+		),
+		"none",
+		undefined,
+		owner,
+	).trimEnd();
+}
+
+/**
+ * #4483: the errors of `file` that are older than the session. The write that
+ * finds them says it, or the turn end once a slow linter's answer shows it.
+ */
+export function olderErrorsText(
+	rows: readonly Diagnostic[],
+	file: string,
+	owner: RenderedFor,
+): string {
+	const one = rows.length === 1;
+	const does = one ? "it does" : "they do";
+	const request = asksOldErrorFixes()
+		? `Fix ${one ? "it" : "them"} too; ${does}`
+		: one
+			? "It does"
+			: "They do";
+	return `ℹ ${rows.length} error${one ? " was" : "s were"} already in ${file} before this session's first edit. ${request} not block.\n${errorRows(rows, owner)}`;
 }
 
 /**

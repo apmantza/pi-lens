@@ -86,6 +86,7 @@ import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
 import {
 	currentReplayPart,
+	formatWriteOrdinal,
 	type ReplayPart,
 	resyncCommitGateForReadOnlyTurn,
 	retireRenderedWidgetDemotions,
@@ -438,25 +439,6 @@ export function cancelLSPIdleReset(): void {
 const RESOLVED_SHARE_OF_CHARS = 0.4;
 const RESOLVED_MAX_LINES = 5;
 
-/**
- * #3218 criterion 2: "1st", "2nd", "3rd", "4th" … for a retiring write's
- * index in the "Resolved this turn" line. A bare `${n}th` reads as "1th".
- */
-function formatWriteOrdinal(n: number): string {
-	const mod100 = n % 100;
-	if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
-	switch (n % 10) {
-		case 1:
-			return `${n}st`;
-		case 2:
-			return `${n}nd`; // spellchecker:disable-line
-		case 3:
-			return `${n}rd`;
-		default:
-			return `${n}th`;
-	}
-}
-
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	await settleTurn(deps, composeTurnEnd);
 }
@@ -687,6 +669,7 @@ async function composeTurnEnd(
 		if (
 			pendingRunnerFindingsSize() === 0 &&
 			!runtime.blockers.hasResolvedBlockerFiles() &&
+			runtime.blockers.errorsOlderThanSession(sessionId).length === 0 &&
 			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
@@ -1545,6 +1528,12 @@ async function composeTurnEnd(
 		if (hold) deliveryHolds.push(hold);
 	};
 	for (const entry of recorded.replay) addReplayPart(entry);
+	for (const { filePath, part, onDelivered } of recorded.older) {
+		// @delivery-surface: runtime-turn:unresolved-inline-blocker
+		advisoryParts.push(part);
+		citePart(part, [filePath]);
+		deliveryHolds.push({ part, onDelivered });
+	}
 
 	const cascade = await settleTurnCascade({
 		runtime,
@@ -2788,6 +2777,7 @@ async function composeTurnEnd(
 	/** #6623: an error in the part asks for a fix. */
 	const tellsError = (raw: string): boolean => {
 		const split = lateRows.parts.get(raw)?.split;
+		if (recorded.older.some(({ part }) => part === raw)) return true;
 		return (
 			split !== undefined &&
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))

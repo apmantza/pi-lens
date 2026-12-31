@@ -70,7 +70,7 @@ const APPEND_SITES: Readonly<Record<string, string>> = {
 		"the change log is sequence state: the append runs inside withGenerationLockSync, so a queued write would let two processes allocate one seq",
 	"clients/lsp/launch.ts#logSessionStart:87e0984c":
 		"crash-adjacent: a hard launch failure would discard a queued line, so this one stays synchronous",
-	"clients/dispatch/integration.ts#ensureSeedCopyExcluded:c48a2c27":
+	"clients/dispatch/seed-lanes.ts#ensureSeedCopyExcluded:c48a2c27":
 		"not a log: one pattern line in git's info/exclude, once per repository, and it must be there before the seed copy is written",
 	"clients/dispatch/facts/try-catch-facts.ts#FS_PATTERN:87f79bde":
 		"data, not a write: the regex a rule matches fs calls with",

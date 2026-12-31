@@ -67,7 +67,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3207, "skipBlankLines": true, "skipComments": true }
+          { "max": 2711, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },

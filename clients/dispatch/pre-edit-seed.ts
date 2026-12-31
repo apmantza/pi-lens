@@ -5,7 +5,7 @@
  * first dispatch, so that dispatch called every finding new and stopped the
  * agent on linter errors it never touched. The `tool_call` of the first
  * classified write or edit runs the file's inline linters over the bytes still
- * on disk (`capturePreEditLinterFindings`, clients/dispatch/integration.ts)
+ * on disk (`capturePreEditLinterFindings`, clients/dispatch/seed-lanes.ts)
  * and installs their blocking findings here, once. Every later dispatch of
  * the file reports a blocking linter finding that matches one of them as
  * pre-existing instead of as a blocker.
@@ -33,6 +33,10 @@
  * first dispatch after the edit stand in for the rest, so what a later edit
  * adds is new and not of unknown age.
  *
+ * Late answer: it settles the stand-ins only, since what came later is new
+ * whatever the old text held. A row stamped {@link withUnknownOrigin} keeps its
+ * stamp; the blocker record asks {@link ageNow} each time it is read.
+ *
  * Lifetime: the record sits beside the delta baseline in the dispatch session
  * facts and is cleared with it at a primary or sequential `session_start`
  * (`resetDispatchBaselines`). The capture only fills it; each dispatch only
@@ -43,6 +47,7 @@
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { ANY_POSITION, retainRecordedFindings } from "../finding-identity.js";
 import { lineHashOf, stampLineHashes } from "../line-alignment.js";
+import { normalizeMapKey } from "../path-utils.js";
 import type { FactStore } from "./fact-store.js";
 import type {
 	Diagnostic,
@@ -168,10 +173,15 @@ function unknownReason(
 	return seed.silent.has(runnerId) ? "no-answer" : seed.rest;
 }
 
-/** Whether the linters' answer about the file's old text is in. */
-export function hasPreEditAnswer(facts: FactStore, filePath: string): boolean {
-	const seed = recordOf(facts, filePath);
-	return seed !== undefined && seed.answered.size + seed.silent.size > 0;
+/**
+ * Whether the file's first writer came by, whatever it learned: from then on
+ * the bytes on disk may be the agent's own.
+ */
+export function wasEditSeen(facts: FactStore, filePath: string): boolean {
+	return (
+		recordOf(facts, filePath) !== undefined ||
+		wasAbsentBeforeEdit(facts, filePath)
+	);
 }
 
 /** The linters' answer about the old text is not in, for this reason. */
@@ -187,6 +197,7 @@ export function notePreEditUnknown(
 		answered: new Set(),
 		silent: new Set(),
 		looked: new Set(),
+		...recordOf(facts, filePath),
 		rest: reason,
 		spanless,
 	} satisfies PreEditRecord);
@@ -208,6 +219,32 @@ export function wasAbsentBeforeEdit(
 	return facts.hasBoundedSessionFact(absentKey(filePath));
 }
 
+const CHANGED = "session.mayHaveChanged";
+
+/**
+ * #4483: these files may hold other bytes than when the session started: a tool
+ * is about to write them, or pi-lens saw them change. `unknown`: nobody can name
+ * them all. It is never taken back, since a linter may have read them meanwhile.
+ */
+export function noteMayHaveChanged(
+	facts: FactStore,
+	paths: readonly string[] | "unknown",
+): void {
+	const known = facts.getSessionFact<string>(CHANGED);
+	const keys = paths === "unknown" ? [paths] : paths.map(normalizeMapKey);
+	const all = new Set(known === undefined ? keys : [known, ...keys]);
+	if (all.size > 0)
+		facts.setSessionFact(CHANGED, all.size === 1 ? [...all][0] : "unknown");
+}
+
+/**
+ * Whether a linter that reads the project now, but the old text of `filePath`,
+ * reads what it would have read before the session: only then does an error it
+ * reports there prove that the session did not cause it.
+ */
+export const onlyMayHaveChanged = (facts: FactStore, filePath: string) =>
+	[undefined, filePath].includes(facts.getSessionFact<string>(CHANGED));
+
 /** What the linters said of the old text. */
 export interface PreEditAnswer {
 	content: string;
@@ -217,27 +254,51 @@ export interface PreEditAnswer {
 	/** The linters that were asked, and those of them that gave a verdict. */
 	asked: readonly string[];
 	answered: ReadonlySet<string>;
+	/** The new text was on disk: what may rest on that is no answer. */
+	late?: boolean;
 }
 
-/** Put the linters' answer in the record. Returns how many findings are old. */
+/**
+ * Put the linters' answer in the record, before the first dispatch or after it.
+ * Returns how many findings are old.
+ */
 export function installPreEditAnswer(
 	facts: FactStore,
 	filePath: string,
 	spanless: boolean,
-	{ content, blockers, warnings, asked, answered }: PreEditAnswer,
+	answer: PreEditAnswer,
 ): number {
+	const { content, asked, late = false } = answer;
+	const apart = (d: Diagnostic) => !late || d.judgedApart === true;
+	const [blockers, warnings] = [answer.blockers, answer.warnings].map((all) =>
+		all.filter(apart),
+	) as [Diagnostic[], Diagnostic[]];
+	const mixed = [...answer.blockers, ...answer.warnings]
+		.filter((d) => !apart(d))
+		.map(runnerOf);
+	const answered = new Set(
+		[...answer.answered].filter((id) => !mixed.includes(id)),
+	);
 	// A run that reached no full verdict still saw what it reported.
-	const old = seedFromCapture(blockers, content, spanless, warnings);
+	const seen = seedFromCapture(blockers, content, spanless, warnings);
+	const { looked = new Set<string>(), standIns = [] } =
+		recordOf(facts, filePath) ?? {};
+	// Of a linter whose findings a dispatch has read, only those still stand.
+	const taken = matchByLine(seen, standIns, () => false);
+	const entries = [
+		...seen.filter((d) => !looked.has(runnerOf(d))),
+		...taken.filter((d) => looked.has(runnerOf(d))),
+	];
 	facts.setBoundedSessionFact(recordKey(filePath), {
-		entries: old,
-		standIns: [],
+		entries,
+		standIns: standIns.filter((d) => !taken.includes(d)),
 		answered,
 		silent: new Set(asked.filter((id) => !answered.has(id))),
 		rest: "no-capture",
-		looked: new Set(),
+		looked,
 		spanless,
 	} satisfies PreEditRecord);
-	return old.length;
+	return entries.length;
 }
 
 /**
@@ -319,10 +380,30 @@ interface OriginQuestion {
 	 * makes the edit-gated lanes report only the lines it touched, so their
 	 * whole-file entries cannot tell an inherited finding from an identical one
 	 * the edit added 30 lines away, and a stale entry would excuse it. Such an
-	 * answer neither reads nor keeps them (fail closed, #5583 review F1).
+	 * answer does not read them (fail closed, #5583 review F1), and keeps only
+	 * those the lane saw again outside the span (`withheld`).
 	 */
 	ranges?: readonly ModifiedRange[] | undefined;
+	withheld?: readonly Diagnostic[];
 }
+
+const runnerOf = (d: Diagnostic) => d.runnerId ?? "";
+
+/**
+ * `prior` as `seen` holds it now, by identity and line text and one for one. An
+ * unmatched one goes, unless `keep` says that its runner gave no verdict.
+ */
+const matchByLine = (
+	prior: readonly Diagnostic[],
+	seen: readonly Diagnostic[],
+	keep: (d: Diagnostic) => boolean,
+): Diagnostic[] =>
+	retainRecordedFindings(prior, seen, {
+		positionOf: () => ANY_POSITION,
+		keepUnobserved: keep,
+		matchesAnywhere: (from, to) =>
+			from.lineHash !== undefined && from.lineHash === to.lineHash,
+	}).kept;
 
 /**
  * The one place that decides a finding's origin. A finding is matched to an
@@ -342,42 +423,54 @@ function weigh(
 		question.ranges !== undefined &&
 		question.ranges.length > 0 &&
 		!coversEveryLine(question.ranges, lines.count);
-	const runnerOf = (d: Diagnostic) => d.runnerId ?? "";
 	const readsFile = (d: Diagnostic) =>
 		!spanGated || !PRE_EDIT_EDIT_GATED_RUNNER_IDS.has(runnerOf(d));
 	const reasonFor = (d: Diagnostic) => unknownReason(seed, runnerOf(d));
-	const rows = question.rows.flatMap((d) => {
-		if (!PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(runnerOf(d)) || !readsFile(d))
-			return [];
+	const stamp = (d: Diagnostic) => {
 		const lineHash = d.line === undefined ? undefined : lines.hashAt(d.line);
-		return [
-			{ d, stamped: { ...d, ...(lineHash !== undefined && { lineHash }) } },
-		];
-	});
+		return {
+			d,
+			stamped: { ...d, ...(lineHash !== undefined && { lineHash }) },
+		};
+	};
+	const rows = question.rows
+		.filter(
+			(d) => PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(runnerOf(d)) && readsFile(d),
+		)
+		.map(stamp);
 	const observed = rows.map(({ stamped }) => stamped);
 	const match = (prior: readonly Diagnostic[], seen: readonly Diagnostic[]) =>
-		retainRecordedFindings(prior, seen, {
-			positionOf: () => ANY_POSITION,
-			keepUnobserved: (d) => !question.answered.has(runnerOf(d)),
-			matchesAnywhere: (from, to) =>
-				from.lineHash !== undefined && from.lineHash === to.lineHash,
-		}).kept;
-	const entries = match((seed?.entries ?? []).filter(readsFile), observed);
+		matchByLine(prior, seen, (d) => !question.answered.has(runnerOf(d)));
+	// What an edit-gated lane saw outside the span and withheld.
+	const withheld = (question.withheld ?? []).map(stamp);
+	const unread = withheld.map(({ stamped }) => stamped);
+	const priorOf = (rows: readonly Diagnostic[] = [], read = true) =>
+		rows.filter((d) => readsFile(d) === read);
+	const entries = [
+		...match(priorOf(seed?.entries), observed),
+		...match(priorOf(seed?.entries, false), unread),
+	];
 	const reported = new Set(entries);
 	const rest = observed.filter((d) => !reported.has(d));
 	const firstLook = (d: Diagnostic) =>
 		reasonFor(d) !== undefined && !seed?.looked.has(runnerOf(d));
-	const standIns = match(
-		[
-			...(seed?.standIns ?? []).filter((d) => readsFile(d) && !firstLook(d)),
-			...rest.filter(firstLook),
-		],
-		rest,
-	);
+	const standIns = [
+		...match(
+			[
+				...priorOf(seed?.standIns).filter((d) => !firstLook(d)),
+				...rest.filter(firstLook),
+			],
+			rest,
+		),
+		...match(
+			priorOf(seed?.standIns, false),
+			unread.filter((d) => !reported.has(d)),
+		),
+	];
 	const stoodIn = new Set(standIns);
 	const old = new Set<Diagnostic>();
 	const unknown = new Map<Diagnostic, OriginUnknownReason>();
-	for (const { d, stamped } of rows) {
+	for (const { d, stamped } of [...rows, ...withheld]) {
 		if (reported.has(stamped)) old.add(d);
 		const reason = stoodIn.has(stamped) ? reasonFor(d) : undefined;
 		if (reason !== undefined) unknown.set(d, reason);
@@ -421,7 +514,7 @@ export function takeOrigins(
 			standIns: standIns.slice(0, MAX_PRE_EDIT_SEED_FINDINGS),
 			looked: new Set([...seed.looked, ...question.answered]),
 		} satisfies PreEditRecord);
-	const blocking = new Set(question.rows);
+	const blocking = new Set([...question.rows, ...(question.withheld ?? [])]);
 	return {
 		old: new Set([...old].filter((d) => blocking.has(d))),
 		// Only what holds is told its age.
@@ -446,4 +539,44 @@ export function withUnknownOrigin(
 		reason,
 	});
 	return { ...d, originUnknown: reason };
+}
+
+/** `from` without the rows that were there before the first edit. */
+export function notOld(from: Diagnostic[], origins: Origins): Diagnostic[] {
+	return from.flatMap((d) =>
+		origins.old.has(d) ? [] : [withUnknownOrigin(d, origins)],
+	);
+}
+
+/**
+ * `rows` of the file's blocker record as the linters' answer has them by now:
+ * `held` still block, `old` were there before the first edit. Only a row whose
+ * age was unknown can change. `undefined`: none did. One entry excuses one row:
+ * the caller that drops an `old` row keeps `held` as it is given.
+ */
+export function ageNow(
+	facts: FactStore,
+	filePath: string,
+	rows: readonly Diagnostic[],
+): { held: Diagnostic[]; old: Diagnostic[] } | undefined {
+	// Without its line's text a row cannot be matched, so it stays unknown.
+	const open = rows.filter((d) => d.originUnknown && d.lineHash !== undefined);
+	const seed = open.length > 0 ? recordOf(facts, filePath) : undefined;
+	if (!seed) return undefined;
+	// A check since the answer paired the entries of a linter that never gave a
+	// full verdict; only that linter's rows are still recorded as unknown.
+	const { entries, answered } = seed;
+	const told = entries.filter((d) => answered.has(runnerOf(d)));
+	const old = new Set(matchByLine(told, open, () => false));
+	let changed = old.size > 0;
+	const held = rows.flatMap((d) => {
+		if (old.has(d)) return [];
+		const reason = unknownReason(seed, runnerOf(d));
+		if (!open.includes(d) || reason === "no-capture") return [d];
+		if (reason === d.originUnknown) return [d];
+		changed = true;
+		const { originUnknown: _was, ...row } = d;
+		return [reason ? { ...row, originUnknown: reason } : row];
+	});
+	return changed ? { held, old: [...old] } : undefined;
 }

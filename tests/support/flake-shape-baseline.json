@@ -142,6 +142,7 @@
     "config/oxlint-advisory-rule-floor-gate.test.ts": 3,
     "config/tracked-control-bytes.test.ts": 1,
     "index-2050-worktree-bash-dispatch-witness.test.ts": 1,
+    "index-4483-late-baseline.test.ts": 1,
     "index-4504-opaque-prescan-root-witness.test.ts": 6,
     "index-4732-opaque-any-tool-witness.test.ts": 1,
     "index-5087-complexity-delta-witness.test.ts": 1,

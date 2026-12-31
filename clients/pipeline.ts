@@ -26,8 +26,8 @@ import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import {
-	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	pathsEqual,
 	realpathOrResolve,
 	toDisplayPath,
 } from "./path-utils.js";
@@ -70,7 +70,11 @@ import { reportsSameProblem } from "./dispatch/rule-id-normalize.js";
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
-import { asksOldErrorFixes, inFileBeforeNote } from "./dispatch/late-delta.js";
+import {
+	errorRows,
+	inFileBeforeNote,
+	olderErrorsText,
+} from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	openFindings,
@@ -2039,20 +2043,6 @@ export function formatWithheldBlockerLine(
 	return `\u26a0 ${count} blocking finding${count === 1 ? "" : "s"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`;
 }
 
-/** One row per error with its rule; the sentence above the rows is the header. */
-function errorRows(findings: readonly Diagnostic[], owner: RenderedFor) {
-	return formatDiagnostics(
-		findings.map((d) =>
-			d.rule && !d.message.includes(d.rule)
-				? { ...d, message: `[${d.rule}] ${d.message}` }
-				: d,
-		),
-		"none",
-		undefined,
-		owner,
-	).trimEnd();
-}
-
 /**
  * #4483, #6625: what a write says of the file's errors that do not block and
  * that no other block names. `before`: the linter errors the file already held
@@ -2080,18 +2070,8 @@ function openErrorsBlock(
 	const listedBefore = split.listed.filter((d) => held.has(d));
 	const listedOpen = split.listed.filter((d) => !held.has(d));
 	const texts: string[] = [];
-	if (listedBefore.length > 0) {
-		const one = listedBefore.length === 1;
-		const does = one ? "it does" : "they do";
-		const request = asksOldErrorFixes()
-			? `Fix ${one ? "it" : "them"} too; ${does}`
-			: one
-				? "It does"
-				: "They do";
-		texts.push(
-			`ℹ ${listedBefore.length} error${one ? " was" : "s were"} already in ${about.file} before this session's first edit. ${request} not block.\n${errorRows(listedBefore, owner)}`,
-		);
-	}
+	if (listedBefore.length > 0)
+		texts.push(olderErrorsText(listedBefore, about.file, owner));
 	if (listedOpen.length > 0) {
 		const one = listedOpen.length === 1;
 		const rows = listedOpen.map((d) => ({
@@ -2954,7 +2934,9 @@ async function analysePipeline(
 	const heldBackBlockers = dispatchResult.heldBackBlockers ?? [];
 	// #4483: linter errors the file held before its first edit this session.
 	const seededFindings = dispatchResult.preExisting ?? [];
-	const ownFile = normalizeEphemeralMapKey(filePath);
+	// The runners name the file by its identity, the write by what the agent typed.
+	const isOwnRow = (d: Diagnostic) =>
+		!d.filePath || pathsEqual(d.filePath, filePath);
 	const {
 		carried: carriedBlockers,
 		matched: matchedBlockers,
@@ -2965,8 +2947,7 @@ async function analysePipeline(
 		dispatchResult,
 		filePath,
 		(d) =>
-			d.line === undefined ||
-			(d.filePath && normalizeEphemeralMapKey(d.filePath) !== ownFile)
+			d.line === undefined || !isOwnRow(d)
 				? d.line
 				: anchoring.positionOf({
 						line: d.line,
@@ -3595,12 +3576,7 @@ async function analysePipeline(
 			}),
 		inlineBlockerDiagnostics:
 			recordBlockers.length > 0
-				? stampLineHashes(
-						recordBlockers,
-						fileContent,
-						(d) =>
-							!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
-					)
+				? stampLineHashes(recordBlockers, fileContent, isOwnRow)
 				: undefined,
 		// #5998: a run without authorship records nothing, but what it still
 		// holds re-arms a record the file already has (`rearmOnReobservation`).
@@ -3609,8 +3585,7 @@ async function analysePipeline(
 				reobservedBlockerDiagnostics: stampLineHashes(
 					heldBlockers,
 					fileContent,
-					(d) =>
-						!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
+					isOwnRow,
 				),
 			}),
 		// #4484: what a clear must find empty, whatever the authorship.

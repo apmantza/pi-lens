@@ -198,6 +198,8 @@ function parseGolangciJson(
 			semantic: semanticFor(severity),
 			tool: "golangci-lint",
 			rule: issue.FromLinter,
+			// Its `packageFiles` go with the text, and Go has no import cycles.
+			judgedApart: true,
 			defectClass: "correctness",
 			fixable: Boolean(issue.Replacement),
 			fixSuggestion,
@@ -305,6 +307,10 @@ const golangciRunner: RunnerDefinition = {
 					"--max-issues-per-linter=0",
 					"--max-same-issues=0",
 					"-v",
+					// #4483: a run on a file's old text may still be out when the
+					// next write's starts, which would wait for its lock and fail
+					// after 5 s (exit 3).
+					...(ctx.preEditCapture ? ["--allow-parallel-runners"] : []),
 					argument,
 				],
 			});

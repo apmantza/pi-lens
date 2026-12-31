@@ -143,6 +143,23 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 		},
 	},
 	{
+		id: "late-linter-answer",
+		anchor: {
+			file: "clients/dispatch/pre-edit-seed.ts",
+			symbol: "noteMayHaveChanged",
+		},
+		kind: "marker",
+		subscriberId: "late-linter-answer",
+		cells: {
+			"out-of-band": subscriber,
+			"bash-recovery": subscriber,
+			"head-move": subscriber,
+			"settled-sweep": subscriber,
+			"drift-heartbeat": subscriber,
+			"agent-delete": subscriber,
+		},
+	},
+	{
 		id: "lsp-unheld-modules",
 		anchor: {
 			file: "clients/disk-change-subscribers.ts",
