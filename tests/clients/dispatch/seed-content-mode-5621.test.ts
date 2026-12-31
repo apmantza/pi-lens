@@ -27,6 +27,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	capturePreEditLinterFindings,
+	collectStagedLaneBlockers,
 	resetDispatchBaselines,
 } from "../../../clients/dispatch/integration.js";
 import biomeRunner from "../../../clients/dispatch/runners/biome-check.js";
@@ -473,6 +474,31 @@ describe("#5621 the seed copy is excluded from git before it is written", () => 
 			undefined,
 		);
 		expect(gate.reason ?? "").not.toContain("pi-lens-seed-");
+	}, 60_000);
+
+	// Recurrence prevented (#6775): a Go copy sits in a folder of another name,
+	// which the pattern for a copy beside the file does not match.
+	it("keeps a concurrent git add -A from staging a Go copy's folder", async () => {
+		const { dir } = tsRepo("add-all-go");
+		const file = path.join(dir, "a.go");
+		fs.writeFileSync(file, "package a\n");
+		git(["add", "-A"], dir);
+		const seen: string[] = [];
+		const staged: string[] = [];
+		const watcher = fs.watch(dir, (_event, name) => {
+			if (!name?.toString().includes("pi-lens-seed-")) return;
+			seen.push(name.toString());
+			git(["add", "-A"], dir);
+			staged.push(...git(["diff", "--cached", "--name-only"], dir).split("\n"));
+		});
+		try {
+			await collectStagedLaneBlockers(file, dir, pi, "package a // staged\n");
+		} finally {
+			watcher.close();
+		}
+		expect(seen).toContainEqual(expect.stringMatching(/^\.pi-lens-seed-/));
+		expect(staged.filter((n) => n.includes("pi-lens-seed-"))).toEqual([]);
+		expect(exclude(path.join(dir, ".git"))).toContain(".pi-lens-seed-*\n");
 	}, 60_000);
 
 	it("writes the line once for two seeds and leaves a tracked .gitignore alone", async () => {

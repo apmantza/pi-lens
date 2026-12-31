@@ -15,6 +15,7 @@
  * double is `state.connection`, the JSON-RPC transport; the assertions read
  * the frames it was handed.
  */
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -128,7 +129,9 @@ async function evictFileText(s: ReturnType<typeof arm>): Promise<void> {
 		);
 	}
 	expect(
-		s.state.documentContentHashes.get(normalizeMapKey(FILE))?.text,
+		openDocumentRecords(s.state).documentContentHashes.get(
+			normalizeMapKey(FILE),
+		)?.text,
 	).toBeUndefined();
 }
 
@@ -362,7 +365,9 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		);
 		await s.publish(1);
 		// No save evidence for these bytes: the failed release wrote none.
-		const record = s.state.documentContentHashes.get(normalizeMapKey(FILE));
+		const record = openDocumentRecords(s.state).documentContentHashes.get(
+			normalizeMapKey(FILE),
+		);
 		expect(record?.savedHash).not.toBe(record?.hash);
 		vi.mocked(s.state.connection.sendNotification).mockClear();
 		await handleNotifySave(s.state, FILE, true);

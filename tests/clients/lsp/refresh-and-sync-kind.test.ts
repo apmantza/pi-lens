@@ -4,6 +4,7 @@
  * `textDocumentSync.change` kind honored on outgoing `didChange`.
  */
 
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
@@ -14,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { unchangedCacheContext } from "../../support/unchanged-cache-context.js";
 
+import { MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES } from "../../../clients/lsp/open-documents.js";
 import {
 	killProcessTree,
 	closeDocument,
@@ -22,7 +24,6 @@ import {
 	handleNotifyOpen,
 	setupIncomingHandlers,
 	type LSPClientState,
-	MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES,
 } from "../../../clients/lsp/client.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import { exceedsLspSyncLimits } from "../../../clients/lsp/content-limits.js";
@@ -141,7 +142,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
 			text: "before",
@@ -195,7 +196,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 2,
 			hash: "newer",
 			text: "newer content",
@@ -203,7 +204,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 		await handleNotifyOpen(state, TEST_FILE, "stale content", "typescript");
 
-		expect(state.documentContentHashes.get(TEST_KEY)).toMatchObject({
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY),
+		).toMatchObject({
 			version: 2,
 			text: "newer content",
 		});
@@ -236,7 +239,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
 		// Prime the previously-sent content the way didOpen would.
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
 			text: "const x = 1;\nconst y = 1;",
@@ -278,9 +281,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		// `{ text }`. Checking that this call retained `text` for the path
 		// proves the self-heal is genuine: the NEXT change for this path now
 		// has a basis to diff against, per `buildContentChanges`'s doc comment.
-		expect(state.documentContentHashes.get(TEST_KEY)?.text).toBe(
-			"const y = 2;",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.text,
+		).toBe("const y = 2;");
 	});
 
 	it("Incremental didOpen (fresh document) still sends the full text, never a range", async () => {
@@ -300,9 +303,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		// under Incremental is that `recordSentContent` retains the text so a
 		// FOLLOWING didChange has a basis to diff against — assert that here,
 		// on the open path specifically.
-		expect(state.documentContentHashes.get(TEST_KEY)?.text).toBe(
-			"const x = 1;",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.text,
+		).toBe("const x = 1;");
 	});
 
 	it("counts a lone-CR line ending as a real line break, not part of the previous line (#1669 review F6)", async () => {
@@ -313,7 +316,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		// `.split("\n")` sees this as ONE line (`"line0\rline1"`) — pre-fix, the
 		// computed range would end at `{ line: 0, character: "line0\rline1".length }`
 		// instead of the real last line.
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
 			text: "line0\rline1",
@@ -346,19 +349,21 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			);
 		}
 		const textEntries = () =>
-			[...incremental.documentContentHashes.values()].filter(
-				(binding) => binding.text !== undefined,
-			).length;
+			[
+				...openDocumentRecords(incremental).documentContentHashes.values(),
+			].filter((binding) => binding.text !== undefined).length;
 		expect(textEntries()).toBeLessThanOrEqual(
 			MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES,
 		);
-		expect(incremental.incrementalTextRetainedBytes).toBeLessThanOrEqual(
-			64 * 1024 * 1024,
-		);
+		expect(
+			openDocumentRecords(incremental).incrementalTextRetainedBytes,
+		).toBeLessThanOrEqual(64 * 1024 * 1024);
 
 		for (const filePath of paths) await closeDocument(incremental, filePath);
 		expect(textEntries()).toBe(0);
-		expect(incremental.incrementalTextRetainedBytes).toBe(0);
+		expect(openDocumentRecords(incremental).incrementalTextRetainedBytes).toBe(
+			0,
+		);
 		// #2065 fix round 2 N1: `incrementalTextBearingPaths` is an AUX index
 		// mirroring which paths currently bear text — it must be empty once
 		// every path is closed, exactly like `documentContentHashes` above.
@@ -366,7 +371,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		// that were still text-bearing at close time (i.e. never evicted by
 		// the cap) stayed in the Set forever, an unbounded per-path leak of
 		// the same class this PR exists to close.
-		expect(incremental.incrementalTextBearingPaths?.size ?? -1).toBe(0);
+		expect(
+			openDocumentRecords(incremental).incrementalTextBearingPaths?.size ?? -1,
+		).toBe(0);
 
 		const full = createMockState({ syncKind: 1 });
 		for (const filePath of paths.slice(0, 3)) {
@@ -375,14 +382,14 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			await handleNotifyOpen(full, filePath, `text-${filePath}`, "typescript");
 		}
 		expect(
-			[...full.documentContentHashes.values()].filter(
+			[...openDocumentRecords(full).documentContentHashes.values()].filter(
 				(binding) => binding.text !== undefined,
 			).length,
 		).toBe(0);
-		expect(full.incrementalTextRetainedBytes).toBe(0);
+		expect(openDocumentRecords(full).incrementalTextRetainedBytes).toBe(0);
 		for (const filePath of paths.slice(0, 3))
 			await closeDocument(full, filePath);
-		expect(full.documentContentHashes.size).toBe(0);
+		expect(openDocumentRecords(full).documentContentHashes.size).toBe(0);
 	});
 
 	it("#3827: a binding keeps the instant and bytes of its first send through changes and text eviction", async () => {
@@ -401,14 +408,18 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		now.mockReturnValue(2000);
 		await handleNotifyOpen(state, TEST_FILE, "second\n", "typescript");
 		const firstHash = hashDiagnosticContent("first\n");
-		expect(state.documentContentHashes.get(key)).toMatchObject({
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(key),
+		).toMatchObject({
 			openedAtMs: 1000,
 			openedHash: firstHash,
 			changedAtMs: 2000,
 		});
 		now.mockReturnValue(3000);
 		await handleNotifyOpen(state, TEST_FILE, "second\n", "typescript");
-		expect(state.documentContentHashes.get(key)).toMatchObject({
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(key),
+		).toMatchObject({
 			openedAtMs: 1000,
 			openedHash: firstHash,
 			changedAtMs: 2000,
@@ -425,7 +436,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			state.openDocuments.add(normalizeMapKey(filePath));
 			await handleNotifyOpen(state, filePath, `text-${index}`, "typescript");
 		}
-		const evicted = state.documentContentHashes.get(key);
+		const evicted = openDocumentRecords(state).documentContentHashes.get(key);
 		expect(evicted?.text).toBeUndefined();
 		expect(evicted).toMatchObject({
 			openedAtMs: 1000,
@@ -435,7 +446,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		});
 		now.mockRestore();
 		await closeDocument(state, TEST_FILE);
-		expect(state.documentContentHashes.has(key)).toBe(false);
+		expect(openDocumentRecords(state).documentContentHashes.has(key)).toBe(
+			false,
+		);
 	});
 
 	it("#2065 fix round 1 F2: the 64 MiB byte cap evicts on its own, independent of the 128-entry cap", async () => {
@@ -456,12 +469,12 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		await handleNotifyOpen(state, pathA, bigA, "typescript");
 		await handleNotifyOpen(state, pathB, bigB, "typescript");
 
-		const textEntries = [...state.documentContentHashes.entries()].filter(
-			([, binding]) => binding.text !== undefined,
-		);
-		expect(state.incrementalTextRetainedBytes).toBeLessThanOrEqual(
-			64 * 1024 * 1024,
-		);
+		const textEntries = [
+			...openDocumentRecords(state).documentContentHashes.entries(),
+		].filter(([, binding]) => binding.text !== undefined);
+		expect(
+			openDocumentRecords(state).incrementalTextRetainedBytes,
+		).toBeLessThanOrEqual(64 * 1024 * 1024);
 		// The byte cap must have evicted the OLDER of the two — proving the
 		// mechanism, not just the bound: a cap that dropped both, or the
 		// newer one, would also pass a bytes-only assertion.
@@ -481,8 +494,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		}
 		// Filled exactly to the cap — no eviction has happened yet.
 		const hasText = (filePath: string) =>
-			state.documentContentHashes.get(normalizeMapKey(filePath))?.text !==
-			undefined;
+			openDocumentRecords(state).documentContentHashes.get(
+				normalizeMapKey(filePath),
+			)?.text !== undefined;
 		expect(hasText(paths[0])).toBe(true);
 		expect(hasText(paths[1])).toBe(true);
 
@@ -646,14 +660,16 @@ describe("#3601: when a send last changed a document's bytes", () => {
 			await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "typescript");
 			clock.mockReturnValue(2_000);
 			await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "typescript");
-			expect(state.documentContentHashes.get(TEST_KEY)?.changedAtMs).toBe(
-				1_000,
-			);
+			expect(
+				openDocumentRecords(state).documentContentHashes.get(TEST_KEY)
+					?.changedAtMs,
+			).toBe(1_000);
 			clock.mockReturnValue(3_000);
 			await handleNotifyOpen(state, TEST_FILE, "const a = 2;\n", "typescript");
-			expect(state.documentContentHashes.get(TEST_KEY)?.changedAtMs).toBe(
-				3_000,
-			);
+			expect(
+				openDocumentRecords(state).documentContentHashes.get(TEST_KEY)
+					?.changedAtMs,
+			).toBe(3_000);
 		} finally {
 			clock.mockRestore();
 		}
@@ -674,7 +690,9 @@ describe("#3601: when a send last changed a document's bytes", () => {
 		} finally {
 			clock.mockRestore();
 		}
-		const evicted = state.documentContentHashes.get(normalizeMapKey(paths[0]));
+		const evicted = openDocumentRecords(state).documentContentHashes.get(
+			normalizeMapKey(paths[0]),
+		);
 		expect(evicted?.text).toBeUndefined();
 		expect(evicted?.changedAtMs).toBe(5_000);
 	});
@@ -759,7 +777,7 @@ describe("#2066 one JS document pass per send", () => {
 		});
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
 			text: testCase.previous,
@@ -808,7 +826,7 @@ describe("#2066 one JS document pass per send", () => {
 			await handleNotifyOpen(state, filePath, "a\r\nb\n", "typescript");
 		}
 
-		const newest = state.documentContentHashes.get(
+		const newest = openDocumentRecords(state).documentContentHashes.get(
 			normalizeMapKey(paths[paths.length - 1]),
 		);
 		expect(newest?.text).toBe("a\r\nb\n");
@@ -816,7 +834,9 @@ describe("#2066 one JS document pass per send", () => {
 		// The oldest path is one past the entry cap, so its text was stripped.
 		// The position describes text that is gone — it must go with it, or the
 		// next send for that path would compute a range against nothing.
-		const evicted = state.documentContentHashes.get(normalizeMapKey(paths[0]));
+		const evicted = openDocumentRecords(state).documentContentHashes.get(
+			normalizeMapKey(paths[0]),
+		);
 		expect(evicted?.text).toBeUndefined();
 		expect(evicted?.lastLine).toBeUndefined();
 	});
@@ -1054,9 +1074,9 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 			undefined,
 			"fingerprint-from-the-touch",
 		);
-		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
-			"fingerprint-from-the-touch",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+		).toBe("fingerprint-from-the-touch");
 	});
 
 	it("hashes for itself when the caller has no fingerprint", async () => {
@@ -1065,9 +1085,9 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 		// Fail-closed direction: a caller that cannot state the fingerprint of
 		// these bytes (a cascade read, a client double) gets the
 		// real #1095 digest, never a value borrowed from another send.
-		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
-			hashDiagnosticContent("const x = 1;"),
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+		).toBe(hashDiagnosticContent("const x = 1;"));
 	});
 
 	// Review F2: `recordSentContent` takes the digest at five sites, and the
@@ -1098,9 +1118,9 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 		// The dominant send (#2066: 579 of 1 083 in the reporter's sample).
 		expect(sentMethods(state)).toContain("textDocument/didChange");
 		expect(sentMethods(state)).not.toContain("textDocument/didOpen");
-		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
-			"fingerprint-from-the-did-change",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+		).toBe("fingerprint-from-the-did-change");
 	});
 
 	it("keeps the caller's fingerprint when an open of a held document sends a didChange", async () => {
@@ -1118,9 +1138,9 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 			"fingerprint-from-the-open-as-change",
 		);
 		expect(sentMethods(state)).toContain("textDocument/didChange");
-		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
-			"fingerprint-from-the-open-as-change",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+		).toBe("fingerprint-from-the-open-as-change");
 	});
 
 	it("keeps the caller's fingerprint on the main didOpen", async () => {
@@ -1137,9 +1157,9 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 			"fingerprint-from-the-main-open",
 		);
 		expect(sentMethods(state)).toContain("textDocument/didOpen");
-		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
-			"fingerprint-from-the-main-open",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+		).toBe("fingerprint-from-the-main-open");
 	});
 
 	it("keeps the caller's fingerprint across an opengrep reopen-resync didOpen", async () => {
@@ -1160,9 +1180,9 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 		);
 		expect(sentMethods(state)).toContain("textDocument/didClose");
 		expect(sentMethods(state)).toContain("textDocument/didOpen");
-		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
-			"fingerprint-from-the-reopen",
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+		).toBe("fingerprint-from-the-reopen");
 	});
 });
 
@@ -1171,7 +1191,7 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
 			text: "const x = 1;",
@@ -1190,7 +1210,8 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 		// attempt: this would read `{ version: 1, text: "const x = 2;" }` even
 		// though the server never actually received it — desyncing the
 		// Incremental mirror from what the server has, with no self-heal.
-		const recorded = state.documentContentHashes.get(TEST_KEY);
+		const recorded =
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY);
 		expect(recorded?.version).toBe(0);
 		expect(recorded?.text).toBe("const x = 1;");
 	});
@@ -1199,7 +1220,7 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
 			text: "const x = 1;",
@@ -1207,7 +1228,8 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 
 		await handleNotifyOpen(state, TEST_FILE, "const x = 2;", "typescript");
 
-		const recorded = state.documentContentHashes.get(TEST_KEY);
+		const recorded =
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY);
 		expect(recorded?.version).toBe(1);
 		expect(recorded?.text).toBe("const x = 2;");
 	});
