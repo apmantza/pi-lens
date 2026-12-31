@@ -380,6 +380,12 @@
       "session-lifecycle",
       "cascade-delivery"
     ],
+    "clients/turn-end/cascade.ts": [
+      "cascade-delivery",
+      "session-straddle",
+      "session-lifecycle",
+      "turn-end-delivery-holds"
+    ],
     "clients/turn-end/blockers.ts": [
       "blocker-pending",
       "session-lifecycle",
@@ -594,6 +600,7 @@
     "clients/runtime-context.ts": "The turn-end reader (`waitingTurnEnd`: the slot's message whole, and what the record adds; `settleWaiting`: the record, then the slot), modelled by session-lifecycle's TurnEndDelivery. The pi host's `settle` and `draft` (`clients/turn-finding-entries.ts`) are its `Hook`. The session-start guidance and the test-findings readers are not modelled here.",
     "clients/turn-end/blockers.ts": "The recorded blockers at turn end: the replay is modelled by blocker-pending; that a turn end says only its own session's records (`blockerScoped`, #4921) by session-lifecycle; the drift count and the past-EOF retirement (`demotionOf`) are items 1 and 6 of turn-end-delivery-holds. The composer registers the holds. The sweeps, the disposition policy's verdicts and the rendered text are not modelled.",
     "clients/turn-end/delivery-holds.ts": "The turn-end delivery holds (#3813): peek-then-commit, drain-then-restore and park-then-recheck, settled once after the cap against the kept prefix (the reach rule), fenced by isCurrentSession, with the cut-advisory park keyed by session (#4112). Modelled by turn-end-delivery-holds. Not modelled: a turn end that throws before its message is final, where `settleTurn` holds every part under the same fence (`putBackDeliveryHolds`, #6225). The producers register their holds in clients/runtime-turn.ts (handleTurnEnd), whose row does not list this family.",
+    "clients/turn-end/cascade.ts": "The turn end's cascade runs (#6758): the session-fenced settle and take, the supersede filter, the neighbour claim, the section and coverage notes and the holds that put a cut run back. Moved from clients/runtime-turn.ts, whose families it keeps. The compute side and the rendered text are not modelled.",
     "clients/turn-end/late-answers.ts": "The turn end's drain of waiting pairs (#6758): the session-fenced take, the settle of each pair and the holds that put a cut answer back. Moved from clients/runtime-turn.ts, whose families it keeps. The judgement is clients/late-answer-drain.ts's; the rendered text is not modelled.",
     "clients/test-run-record.ts": "The one writer of the test-runner-findings record (#6208): every change reads the live record and writes the next one in one synchronous step. Its launch, publish, mark-eligible and retire changes are the model's Launch, Publish, Settle and Prompt writes; the clean publish (which keeps live content when no pass completed, #5257) and the deferral lists are not modelled.",
     "clients/test-runner-delivery.ts": "Automatic test-runner delivery (#2366): the in-memory pending delivery, the persisted deliveryEligible marker and the record's generations. A delivery's identity is the generation that published the record's content, not the testRunGeneration launch high-water mark (#5259), and it is eligible once its host reports idle, at agent_settled or at a publish after it. Modelled by test-runner-delivery; the idle rechecks and provenance validation are not.",

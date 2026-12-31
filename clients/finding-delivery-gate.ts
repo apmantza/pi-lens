@@ -735,6 +735,7 @@ function labeled(
 }
 
 const RUNTIME_TURN_FILE = "clients/runtime-turn.ts";
+const CASCADE_FILE = "clients/turn-end/cascade.ts";
 const LENS_DIAGNOSTICS_FILE = "tools/lens-diagnostics.ts";
 
 export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
@@ -935,8 +936,25 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["judgeDeferredRunnerFindings("],
 		{ evidenceMin: 4 },
 	),
-	"runtime-turn:cascade-blocker": labeled(
+	// #6758: the composer's push of the section and of the coverage notes
+	// `turn-end/cascade.ts` words. Each claims the one call; the labelling
+	// behind it is the `cascade-blocker` and `cascade-coverage-advisory` rows'.
+	"runtime-turn:cascade-section": labeled(
 		RUNTIME_TURN_FILE,
+		"Turn-end push of the cascade neighbor section.",
+		"Worded and age-labelled by `clients/turn-end/cascade.ts` (#6758).",
+		"live",
+		["cascade.tell("],
+	),
+	"runtime-turn:cascade-gap-notes": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end push of the cascade coverage-gap advisories.",
+		"Worded and age-labelled by `clients/turn-end/cascade.ts` (#6758).",
+		"live",
+		["cascade.tell("],
+	),
+	"runtime-turn:cascade-blocker": labeled(
+		CASCADE_FILE,
 		"Turn-end 🧪 cascade neighbor blocker.",
 		"Cascade results settle synchronously this turn where possible " +
 			"(`settleCascadeRuns`), but an unsettled compute can carry over to a " +
@@ -964,7 +982,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["unresolvedNeighbors", "changedShown"],
 	),
 	"runtime-turn:cascade-coverage-advisory": labeled(
-		RUNTIME_TURN_FILE,
+		CASCADE_FILE,
 		"Turn-end cascade-coverage-gap advisories (graph/binding/budget).",
 		"Explains what the cascade check could NOT confirm this turn — not a " +
 			"finding with a cited path, an absence-of-coverage disclosure computed " +
