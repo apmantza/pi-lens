@@ -117,7 +117,11 @@ import {
 } from "../clients/lsp/tsserver-sync.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
-import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	relativeInside,
+	toDisplayPath,
+} from "../clients/path-utils.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import {
 	countRetainedSuppressedRows,
@@ -909,7 +913,7 @@ export function createLspDiagnosticsTool(
 						auxiliaryParams,
 						host: auxHost,
 					},
-					expanded,
+					pathListView(expanded.capped, expanded.directoriesWithoutFiles),
 				);
 			}
 
@@ -3339,7 +3343,7 @@ function unconfirmedReasonClause(
 /**
  * Fan out `collectFileDiagnosticResult` across a file list at bounded
  * concurrency and reduce the results into the shape both batch-style callers
- * (`runBatchFileDiagnostics`/`runDirectoryDiagnostics`) render from —
+ * (`runBatchFileDiagnostics`, which the folder scan also uses) render from —
  * previously duplicated identically between them (SonarCloud
  * `new_duplicated_lines_density` gate, surfaced when #571 added the
  * `nextWriteIndex` threading to both call sites). Purely mechanical
@@ -3705,30 +3709,75 @@ async function expandPathsToFiles(
 	return { files, directoriesWithoutFiles, capped };
 }
 
+/**
+ * What differs between the requests the one renderer below answers: the heading,
+ * the path a row is shown under, and the fields that name the request in
+ * `details`. #6758: a folder scan hands its files here instead of rendering
+ * them itself.
+ */
+type ScanView = {
+	heading: (results: readonly FileDiagnosticResult[]) => string[];
+	rowFile: (file: string) => string;
+	details: (filesChecked: number) => Record<string, unknown>;
+	// #3965: requested directories that held no eligible file.
+	directoriesWithoutFiles: string[];
+};
+
+function cappedNote(capped: boolean): string {
+	return capped ? ` (capped at ${MAX_FILES})` : "";
+}
+
+// A bounded scan whose truncation or omission is invisible reads as a full
+// answer (AGENTS.md shape 10), so each view names the cap.
+function pathListView(
+	capped = false,
+	directoriesWithoutFiles: string[] = [],
+): ScanView {
+	return {
+		heading: (results) => [
+			`Files checked: ${results.length}${cappedNote(capped)}`,
+		],
+		rowFile: (file) => file,
+		details: (filesChecked) => ({
+			mode: "batch",
+			filesChecked,
+			...(capped ? { capped: true } : {}),
+		}),
+		directoriesWithoutFiles,
+	};
+}
+
+function folderView(root: string, capped: boolean): ScanView {
+	return {
+		heading: (results) => {
+			const withFindings = new Set(
+				results.flatMap((r) => (r.diagnostics.length > 0 ? [r.file] : [])),
+			).size;
+			return [
+				`Directory: ${toDisplayPath(root)}`,
+				`Files scanned: ${results.length}${cappedNote(capped)}`,
+				...(withFindings > 0 ? [`Files with errors: ${withFindings}`] : []),
+			];
+		},
+		rowFile: (file) => relativeInside(root, file) ?? file,
+		details: (filesScanned) => ({
+			mode: "directory",
+			filePath: root,
+			filesScanned,
+			capped,
+		}),
+		directoriesWithoutFiles: [],
+	};
+}
+
 async function runBatchFileDiagnostics(
 	absPaths: string[],
 	severity: string,
 	lspService: NonNullable<ReturnType<typeof getLSPService>>,
 	options: BatchOptions,
-	// #3965: what directory expansion left out of the scan. `capped` is true
-	// when it hit the MAX_FILES population bound; `directoriesWithoutFiles`
-	// are requested directories that held no eligible file. A bounded scan
-	// whose truncation or omission is invisible reads as a full answer
-	// (AGENTS.md shape 10), so the render names both.
-	scan: {
-		capped: boolean;
-		directoriesWithoutFiles: string[];
-	} = { capped: false, directoriesWithoutFiles: [] },
+	view: ScanView,
 ) {
-	const { capped, directoriesWithoutFiles } = scan;
-	if (absPaths.length === 0) {
-		return {
-			content: [{ type: "text" as const, text: "No file paths provided." }],
-			isError: true,
-			details: { mode: "batch", severity, filesChecked: 0 },
-		};
-	}
-
+	const { directoriesWithoutFiles } = view;
 	const {
 		results,
 		fileErrors,
@@ -3767,7 +3816,7 @@ async function runBatchFileDiagnostics(
 	);
 
 	const lines: string[] = [
-		`Files checked: ${results.length}${capped ? ` (capped at ${MAX_FILES})` : ""}`,
+		...view.heading(results),
 		ruleFilteredOutCount > 0
 			? `Total diagnostics: ${filteredTotal} matching (${ruleFilteredOutCount} filtered out by rule filters)`
 			: `Total diagnostics: ${total}`,
@@ -3800,10 +3849,15 @@ async function runBatchFileDiagnostics(
 	if (incompleteFiles > 0) {
 		lines.push(
 			"",
-			`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? "" : "s"} were not confirmed because the batch was aborted.`,
+			`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? " was" : "s were"} never started because the batch was aborted.`,
 		);
 	}
-	const noDiagnosticsLine = noDiagnosticsFilesLine(results);
+	const shownFile = (file: string) => toDisplayPath(view.rowFile(file));
+	const shownRow = (d: FileDiag): FileDiag => ({
+		...d,
+		file: view.rowFile(d.file),
+	});
+	const noDiagnosticsLine = noDiagnosticsFilesLine(results, shownFile);
 	if (noDiagnosticsLine) lines.push("", noDiagnosticsLine);
 	// Individual file-error rows are NOT reserved here;
 	// they ride in a budgeted block below (headings/counts stay reserved), so
@@ -3813,7 +3867,7 @@ async function runBatchFileDiagnostics(
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));
-	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails);
+	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, shownFile);
 	if (tooLargeLines.length > 0) {
 		lines.push("", "Files too large for LSP diagnostics:", ...tooLargeLines);
 	}
@@ -3843,6 +3897,7 @@ async function runBatchFileDiagnostics(
 	const allClean =
 		display.length === 0 &&
 		unconfirmed === 0 &&
+		incompleteFiles === 0 &&
 		outcomeCounts.clean === results.length;
 	if (withheld && !allClean) lines.push("", withheld);
 	// #6680: the summary/none/filtered presentation over the post-severity
@@ -3871,13 +3926,13 @@ async function runBatchFileDiagnostics(
 		...(primaryDisplay.length > 0
 			? ["", `Primary findings (${primaryDisplay.length}):`]
 			: []),
-		...primaryDisplay.map(formatDisplayDiag),
+		...primaryDisplay.map(shownRow).map(formatDisplayDiag),
 	];
 	const promotedBlockLines = [
 		...(auxHeading !== undefined && promotedKept.length > 0
 			? ["", auxHeading]
 			: []),
-		...promotedKept.map(formatDisplayDiag),
+		...promotedKept.map(shownRow).map(formatDisplayDiag),
 	];
 	const summaryBlockLines = summaryBlock.outOfRangeLine
 		? []
@@ -3890,7 +3945,7 @@ async function runBatchFileDiagnostics(
 		...(auxHeading !== undefined && promotedKept.length === 0
 			? ["", auxHeading]
 			: []),
-		...restKept.map(formatDisplayDiag),
+		...restKept.map(shownRow).map(formatDisplayDiag),
 	];
 	const afterLines: string[] = [];
 	if (summaryBlock.outOfRangeLine) {
@@ -4002,17 +4057,15 @@ async function runBatchFileDiagnostics(
 	return {
 		content: [{ type: "text" as const, text }],
 		details: {
-			mode: "batch",
+			...view.details(results.length),
 			severity,
 			serverScope: options.serverScope ?? "all",
-			filesChecked: results.length,
-			...(capped ? { capped: true } : {}),
 			...(directoriesWithoutFiles.length > 0
 				? { directoriesWithoutFiles: emptyListed }
 				: {}),
 			concurrency: options.concurrency,
 			waitMs: options.waitMs,
-			diagnostics: shownDisplay,
+			diagnostics: shownDisplay.map(shownRow),
 			primaryDiagnosticsCount: primaryDisplay.length,
 			auxiliaryDiagnosticsCount: auxiliaryRowsPreCount,
 			auxiliaryMode: auxParams.effectiveMode,
@@ -4172,325 +4225,13 @@ async function runDirectoryDiagnostics(
 		};
 	}
 
-	const {
-		results,
-		fileErrors,
-		lspHealthWarnings,
-		total,
-		truncated,
-		omittedDiagnostics,
-		omittedErrors,
-		display,
-		primaryDisplay,
-		auxiliaryDisplay,
-		clean,
-		unconfirmed,
-		timedOut,
-		notChecked,
-		rootFallbackReasons,
-		primaryUnavailable,
-		auxiliaryUnconfirmed,
-		outcomeCounts,
-		auxiliaryParams: auxParams,
-		auxiliaryRowsPreCount,
-		ruleFilteredOutCount,
-		filteredTotal,
-		auxiliaryFilteredCount,
-		promotedSet,
-		restRows,
-		summaryRows,
-		auxiliarySummary,
-	} = await collectBatchDiagnostics(
+	return runBatchFileDiagnostics(
 		filesToProcess,
 		severity,
 		lspService,
 		options,
+		folderView(absPath, wasCapped),
 	);
-	// #3088: the directory scan's own suppressed bucket — one summed line.
-	const dispositionSuppressed = results.reduce(
-		(sum, result) => sum + (result.dispositionSuppressed ?? 0),
-		0,
-	);
-	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
-	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: normalizeMapKey(result.file),
-		outcome: result.outcome!,
-		reason: batchOutcomeReason(result),
-	}));
-	const auxiliaryOnlyLine = auxiliaryOnlyFindingsLine(results);
-	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, (file) =>
-		toDisplayPath(path.relative(absPath, file)),
-	);
-	const noDiagnosticsLine = noDiagnosticsFilesLine(results, (file) =>
-		toDisplayPath(path.relative(absPath, file)),
-	);
-
-	const withheldDirectory = mergeWithheld(
-		results.map((r) => r.withheldCompile),
-	);
-	const withheldDisclosure = withheldCompileNote(withheldDirectory);
-	let shownDisplay = display;
-	let dirTruncatedByChars = false;
-	let dirNextRuleOffset: number | undefined;
-	let dirCharOmittedErrors = 0;
-	let text: string;
-	if (total === 0) {
-		// #533/#570: an unconfirmed-containing directory result must never
-		// render as a bare "no diagnostics" — that reads as an affirmative
-		// clean scan the server never actually gave for those files.
-		const cleanLine =
-			unconfirmed > 0
-				? `${clean} clean · ${unconfirmed} unconfirmed: ` +
-					`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`
-				: withheldDisclosure
-					? `No diagnostics found. ${withheldDisclosure}`
-					: "No diagnostics found.";
-		const cleanLineShown =
-			unconfirmed > 0 ||
-			(lspHealthWarnings.length === 0 &&
-				outcomeCounts.clean === filesToProcess.length);
-		text = [
-			`Directory: ${toDisplayPath(absPath)}`,
-			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
-			...(lspHealthWarnings.length > 0
-				? [
-						"LSP unavailable for one or more files:",
-						...lspHealthWarnings.slice(0, 10),
-					]
-				: []),
-			...(noDiagnosticsLine ? ["", noDiagnosticsLine] : []),
-			// #4403: an unconfirmed file says why even beside a health warning,
-			// which names what was missing but not that the file is unconfirmed.
-			...(cleanLineShown ? [cleanLine] : []),
-			// The clean sentence carries the disclosure only when nothing is
-			// unconfirmed; every other shape names it on its own line (#4638 r3 N2).
-			...(withheldDisclosure && !(cleanLineShown && unconfirmed === 0)
-				? ["", withheldDisclosure]
-				: []),
-			...(tooLargeLines.length > 0
-				? ["", "Files too large for LSP diagnostics:", ...tooLargeLines]
-				: []),
-			...(suppressedLine ? ["", suppressedLine] : []),
-		].join("\n");
-	} else {
-		const lines: string[] = [
-			`Directory: ${toDisplayPath(absPath)}`,
-			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
-			`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`,
-			ruleFilteredOutCount > 0
-				? `Total diagnostics: ${filteredTotal} matching (${ruleFilteredOutCount} filtered out by rule filters)`
-				: `Total diagnostics: ${total}`,
-			...(lspHealthWarnings.length > 0
-				? ["", "LSP health warnings:", ...lspHealthWarnings.slice(0, 10)]
-				: []),
-			...(noDiagnosticsLine ? ["", noDiagnosticsLine] : []),
-			// #533/#570: the remaining clean-looking files in a mixed scan may
-			// still be unconfirmed — say so even though the directory as a
-			// whole found diagnostics elsewhere.
-			...(unconfirmed > 0
-				? [
-						"",
-						`${clean} other file${clean === 1 ? "" : "s"} confirmed clean, ${unconfirmed} unconfirmed: ` +
-							unconfirmedReasonClause(
-								unconfirmed,
-								timedOut,
-								rootFallbackReasons,
-								primaryUnavailable,
-								notChecked,
-								auxiliaryUnconfirmed,
-							),
-					]
-				: []),
-			...(auxiliaryOnlyLine ? ["", auxiliaryOnlyLine] : []),
-			"",
-		];
-		const toRelative = (d: FileDiag): FileDiag => ({
-			...d,
-			file: path.relative(absPath, d.file),
-		});
-		// #6680: same presentation plan as the batch renderer, over the
-		// directory-relative rows.
-		const summaryBlock = buildAuxiliarySummaryBlock(
-			summaryRows,
-			auxiliarySummary,
-			auxParams,
-			auxiliaryInspectToolName(options.host),
-		);
-		const promotedKept = auxiliaryDisplay.filter((d) => promotedSet.has(d));
-		const restKept =
-			auxParams.effectiveMode === "full"
-				? auxiliaryDisplay.filter((d) => !promotedSet.has(d))
-				: [];
-		const auxHeading =
-			auxParams.effectiveMode === "full"
-				? auxiliaryDisplay.length > 0
-					? `Auxiliary findings (${auxiliaryDisplay.length}):`
-					: undefined
-				: promotedKept.length > 0
-					? `Auxiliary findings (${promotedKept.length}):`
-					: undefined;
-		const primaryBlockLines = [
-			...(primaryDisplay.length > 0
-				? [`Primary findings (${primaryDisplay.length}):`]
-				: []),
-			...primaryDisplay.map(toRelative).map(formatDisplayDiag),
-			...(primaryDisplay.length > 0 &&
-			(auxHeading !== undefined || summaryBlock.rowLines.length > 0)
-				? [""]
-				: []),
-		];
-		const promotedBlockLines = [
-			...(auxHeading !== undefined && promotedKept.length > 0
-				? [auxHeading]
-				: []),
-			...promotedKept.map(toRelative).map(formatDisplayDiag),
-		];
-		const summaryBlockLines = summaryBlock.outOfRangeLine
-			? []
-			: [...summaryBlock.headerLines, ...summaryBlock.rowLines];
-		const restBlockLines = [
-			...(auxHeading !== undefined && promotedKept.length === 0
-				? [auxHeading]
-				: []),
-			...restKept.map(toRelative).map(formatDisplayDiag),
-		];
-		const afterLines: string[] = [];
-		if (summaryBlock.outOfRangeLine) {
-			afterLines.push(
-				"",
-				summaryBlock.outOfRangeLine,
-				summaryBlock.inspectLine,
-			);
-		} else if (summaryBlock.rowLines.length > 0) {
-			afterLines.push(summaryBlock.inspectLine);
-		}
-		if (auxParams.effectiveMode === "none" && restRows.length > 0) {
-			afterLines.push("", auxiliaryOmittedLine(restRows.length, restRows));
-		}
-		if (filteredTotal === 0 && ruleFilteredOutCount > 0) {
-			afterLines.push("", ruleFilteredOutLine(ruleFilteredOutCount));
-		} else if (ruleFilteredOutCount > 0) {
-			// Partial exclusions counted beside survivors.
-			afterLines.push(
-				"",
-				partialRuleFilteredOutLine(ruleFilteredOutCount, filteredTotal),
-			);
-		}
-		if (truncated) {
-			afterLines.push(
-				"",
-				omittedDiagnosticsLine(omittedDiagnostics, omittedErrors),
-			);
-		}
-		if (suppressedLine) afterLines.push("", suppressedLine);
-		if (withheldDisclosure) afterLines.push("", withheldDisclosure);
-		if (tooLargeLines.length > 0) {
-			afterLines.push(
-				"",
-				"Files too large for LSP diagnostics:",
-				...tooLargeLines,
-			);
-		}
-		const assembled = assembleAuxiliaryReport({
-			before: lines,
-			blocks: [
-				{
-					kind: "primary",
-					lines: primaryBlockLines,
-					rows: primaryDisplay,
-					preambleCount: primaryDisplay.length > 0 ? 1 : 0,
-					isErrorRow: (d) => d.severity === 1,
-				},
-				{
-					kind: "promoted",
-					lines: promotedBlockLines,
-					rows: promotedKept,
-					preambleCount: promotedBlockLines.length - promotedKept.length,
-					isErrorRow: (d) => d.severity === 1,
-				},
-				{
-					kind: "summary",
-					lines: summaryBlockLines,
-					rows: summaryBlock.rowLines,
-					preambleCount:
-						summaryBlockLines.length - summaryBlock.rowLines.length,
-				},
-				{
-					kind: "rest",
-					lines: restBlockLines,
-					rows: restKept,
-					preambleCount: restBlockLines.length - restKept.length,
-					isErrorRow: (d) => d.severity === 1,
-				},
-			],
-			after: afterLines,
-			ruleOffset: auxParams.ruleOffset,
-			summaryOutOfRange: summaryBlock.outOfRangeLine !== undefined,
-			priorOmittedErrors: omittedErrors,
-		});
-		const shownSet = new Set([
-			...(assembled.keptRowsByBlock[0] ?? []),
-			...(assembled.keptRowsByBlock[1] ?? []),
-			...(assembled.keptRowsByBlock[3] ?? []),
-		]);
-		shownDisplay = display.filter((d) => shownSet.has(d));
-		dirCharOmittedErrors = assembled.charOmittedErrors;
-		dirTruncatedByChars = assembled.truncatedByChars;
-		dirNextRuleOffset = assembled.nextRuleOffset;
-		text = assembled.text;
-	}
-
-	return {
-		content: [{ type: "text" as const, text }],
-		details: {
-			filePath: absPath,
-			mode: "directory",
-			severity,
-			serverScope: options.serverScope ?? "all",
-			filesScanned: filesToProcess.length,
-			capped: wasCapped,
-			diagnostics: shownDisplay.map((d) => ({
-				file: path.relative(absPath, d.file),
-				line: d.line,
-				character: d.character,
-				severity: d.severity,
-				message: d.message,
-				source: d.source,
-				code: d.code,
-			})),
-			primaryDiagnosticsCount: primaryDisplay.length,
-			auxiliaryDiagnosticsCount: auxiliaryRowsPreCount,
-			auxiliaryMode: auxParams.effectiveMode,
-			auxiliaryShownCount: shownDisplay.filter((d) => isAuxiliaryRow(d)).length,
-			auxiliaryOmittedCount:
-				auxiliaryFilteredCount -
-				shownDisplay.filter((d) => isAuxiliaryRow(d)).length,
-			auxiliarySummary,
-			truncatedByChars: dirTruncatedByChars,
-			...(dirTruncatedByChars ? { outputCharCap: MAX_OUTPUT_CHARS } : {}),
-			...(dirNextRuleOffset !== undefined
-				? { nextRuleOffset: dirNextRuleOffset }
-				: {}),
-			...(ruleFilteredOutCount > 0 ? { ruleFilteredOutCount } : {}),
-			totalDiagnostics: total,
-			...(dispositionSuppressed > 0 && { dispositionSuppressed }),
-			...(withheldDirectory && { withheldCompile: withheldDirectory }),
-			truncated,
-			...(truncated || dirCharOmittedErrors > 0
-				? { omittedErrors: omittedErrors + dirCharOmittedErrors }
-				: {}),
-			cleanFiles: clean,
-			unconfirmedFiles: unconfirmed,
-			outcomes: outcomeDetails,
-			outcomeCounts,
-			timedOutFiles: timedOut > 0 ? timedOut : undefined,
-			fileErrors: fileErrors.length > 0 ? fileErrors : undefined,
-			lspHealthWarnings:
-				lspHealthWarnings.length > 0 ? lspHealthWarnings : undefined,
-			concurrency: options.concurrency,
-			waitMs: options.waitMs,
-		},
-	};
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────

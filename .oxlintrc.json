@@ -85,7 +85,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3343, "skipBlankLines": true, "skipComments": true }
+          { "max": 3093, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -189,7 +189,6 @@
         "tools/ast-grep-replace.ts",
         "tools/lens-diagnostic-mark.ts",
         "tools/lens-diagnostics.ts",
-        "tools/lsp-diagnostics.ts",
         "tools/shared.ts",
         "clients/lsp/config.ts",
         "clients/lsp/created-import-targets.ts",
