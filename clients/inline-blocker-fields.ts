@@ -12,7 +12,7 @@
  */
 
 import { isAbsolute, resolve } from "node:path";
-import type { Diagnostic } from "./dispatch/types.js";
+import type { Diagnostic, OriginUnknownReason } from "./dispatch/types.js";
 import { normalizeEphemeralMapKey } from "./path-utils.js";
 
 /**
@@ -276,4 +276,41 @@ export function restatementClause(
 	return d.unconfirmedBy === undefined
 		? `${own} is silent; ${name(repeated.serverId ?? repeated.runnerId)} still reports it`
 		: undefined;
+}
+
+/** Why pi-lens cannot say whether a linter finding is old, as an agent reads it. */
+const ORIGIN_UNKNOWN_WHY = {
+	"no-answer": "it gave no verdict on the old text",
+	"over-limit": "pi-lens checks the old text of four files at a time",
+	"no-capture": undefined,
+} as const satisfies Record<OriginUnknownReason, string | undefined>;
+
+/**
+ * #4483: which of these blockers may be older than the session's first edit,
+ * and why pi-lens does not know: one sentence per tool and reason.
+ */
+export function originUnknownNotes(
+	blockers: readonly {
+		tool?: string | undefined;
+		line?: number | undefined;
+		originUnknown?: OriginUnknownReason | undefined;
+	}[],
+): string[] {
+	const notes = new Map<
+		string,
+		{ tool: string; why: string; at: Set<string> }
+	>();
+	for (const { tool = "a linter", line, originUnknown } of blockers) {
+		const why = originUnknown && ORIGIN_UNKNOWN_WHY[originUnknown];
+		if (!why) continue;
+		const key = `${tool} ${why}`;
+		const note = notes.get(key) ?? { tool, why, at: new Set() };
+		note.at.add(line === undefined ? "a finding" : `L${line}`);
+		notes.set(key, note);
+	}
+	return [...notes.values()].map(({ tool, why, at }) => {
+		const shown = [...at].slice(0, MAX_SHOWN_PLACES);
+		if (at.size > shown.length) shown.push(`+${at.size - shown.length} more`);
+		return `pi-lens does not know whether ${shown.join(", ")} (${tool}) ${at.size === 1 ? "is" : "are"} older than this session's first edit: ${why}.`;
+	});
 }

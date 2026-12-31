@@ -37,10 +37,7 @@ import {
 	RunnerRegistry,
 } from "../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
-import {
-	preEditSeedFactKey,
-	seedFromCapture,
-} from "../../clients/dispatch/pre-edit-seed.js";
+import { installPreEditAnswer } from "../../clients/dispatch/pre-edit-seed.js";
 import {
 	deferRunnerFindings,
 	resetPendingRunnerFindings,
@@ -609,12 +606,13 @@ describe("#6625 a deferred run's old rows", () => {
 			rule,
 		});
 		const seeded = row(ctx.filePath, 1, "seeded-warn");
-		facts.setBoundedSessionFact(
-			preEditSeedFactKey(ctx.filePath),
-			seedFromCapture([], "const a = 1;\nconst b = 2;\n", false, [
-				{ ...seeded, runnerId: "eslint" },
-			]),
-		);
+		installPreEditAnswer(facts, ctx.filePath, false, {
+			content: "const a = 1;\nconst b = 2;\n",
+			blockers: [],
+			warnings: [{ ...seeded, runnerId: "eslint" }],
+			asked: ["eslint"],
+			answered: new Set(["eslint"]),
+		});
 		observeRunnerLatency({
 			projectRoot: cwd,
 			runnerId: "eslint",

@@ -1,4 +1,4 @@
-import type { BlockerHolder } from "./dispatch/types.js";
+import type { BlockerHolder, OriginUnknownReason } from "./dispatch/types.js";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
@@ -26,6 +26,7 @@ import { collectForwardImportMtimes } from "./blocker-freshness.js";
 import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
 import {
 	isCrossFileBlocker,
+	originUnknownNotes,
 	restatementClause,
 } from "./inline-blocker-fields.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
@@ -1713,6 +1714,7 @@ interface RawWidgetDiagnostic {
 	serverId?: string;
 	runnerId?: string;
 	heldBy?: readonly BlockerHolder[];
+	originUnknown?: OriginUnknownReason;
 	fixable?: boolean | undefined;
 }
 
@@ -1727,7 +1729,7 @@ function normalizeDiagnostics(
 ): WidgetDiagnostic[] {
 	return diagnostics.map((d) => {
 		const rule = d.rule ?? d.id;
-		const heldNote = restatementClause(d);
+		const heldNote = restatementClause(d) ?? originUnknownNotes([d])[0];
 		return {
 			severity: d.severity ?? "info",
 			semantic: d.semantic,

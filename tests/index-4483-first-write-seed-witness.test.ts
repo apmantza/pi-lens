@@ -813,6 +813,10 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			expect(capture?.result).toBe("skipped");
 			expect(capture?.metadata).toMatchObject({ reason: "no-linter" });
 			expect(boundary.sh.runs).not.toContain(OLD_ERROR);
+			// Nobody asked it about the old text: its answer reads as it always did.
+			const end = await s.turnEnd();
+			expect(end).toContain("SC1072");
+			expect(end).not.toContain("does not know whether");
 		} finally {
 			resetObservedRunnerLatency();
 			await s.end();
@@ -2937,5 +2941,148 @@ describe("#6636: a held warning of unknown newness is named on the write", () =>
 		);
 		expect(out).toContain("1 new warning, no blockers");
 		expect(out).toContain(line);
+	});
+});
+
+// RECURRENCE GUARDED: #4483. A linter slower than the capture's bound left no
+// seed, and one that gave no verdict left an empty one. Both read as "the file
+// was clean", so an error older than the session was told as the agent's own.
+describe("#4483 a linter that said nothing of the old text", () => {
+	const unknownAge = (why: string, lines = "L2 (shellcheck) is") =>
+		"pi-lens does not know whether " +
+		lines +
+		" older than this session's first edit: " +
+		why;
+	const NO_VERDICT = "it gave no verdict on the old text.";
+
+	/** Hold the capture's linter until the bound aborts it. */
+	const outlastTheBound = async () => {
+		const { spawnAbortScope } = await import("../clients/safe-spawn.js");
+		boundary.sh.settle = () =>
+			new Promise<void>((resolve) =>
+				spawnAbortScope
+					.getStore()
+					?.addEventListener("abort", () => resolve(), { once: true }),
+			);
+	};
+
+	it.each(["edit", "write"] as const)(
+		"holds an old error of unknown age and says why, after a slow capture (%s)",
+		async (how) => {
+			const s = await openSession(
+				"slow-" + how,
+				"scripts/slow-" + how + ".sh",
+				OLD_ERROR,
+			);
+			await outlastTheBound();
+			const out =
+				how === "edit"
+					? await s.edit("echo a", "echo b")
+					: await s.write("#!/bin/sh\nBAD_SH\necho b\n");
+			expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+			expect(out).toContain(unknownAge(NO_VERDICT));
+			expect(await s.commitBlocked()).toBe(true);
+			// A later write still says it: the error did not turn new.
+			expect(await s.edit("echo b", "echo c")).toContain(
+				unknownAge(NO_VERDICT),
+			);
+			expect(await s.turnEnd()).toContain(unknownAge(NO_VERDICT));
+			await s.end();
+		},
+	);
+
+	it("says so of an answer that arrives after the write", async () => {
+		const s = await openSession("slow-late", "scripts/sl.sh", OLD_ERROR);
+		boundary.sh.failNext = true;
+		// The capture's run shows how slow the linter is: the write's own run
+		// is then collected at turn end.
+		boundary.sh.onRun = () =>
+			observeRunnerLatency({
+				projectRoot: tmpDir,
+				runnerId: "shellcheck",
+				durationMs: 6_000,
+			});
+		try {
+			expect(await s.edit("BAD_SH", "BAD_SH # b")).not.toContain("SC1072");
+			expect(await s.turnEnd()).toContain(unknownAge(NO_VERDICT));
+		} finally {
+			resetObservedRunnerLatency();
+			await s.end();
+		}
+	});
+
+	it("says so when the linter answered in time with no verdict", async () => {
+		const s = await openSession("mute", "scripts/mute.sh", OLD_ERROR);
+		boundary.sh.failNext = true;
+		const out = await s.edit("echo a", "echo b");
+		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+		expect(out).toContain(unknownAge(NO_VERDICT));
+		const shown = exportWidgetState().files.find((f) =>
+			f.filePath.endsWith("mute.sh"),
+		);
+		expect(shown?.diagnostics.map((d) => d.heldNote)).toEqual([
+			unknownAge(NO_VERDICT),
+		]);
+		// One record for the file and linter, however many writes repeat it.
+		await s.edit("echo b", "echo c");
+		await flushLatencyLog();
+		const records = fs
+			.readFileSync(getLatencyLogPath(), "utf8")
+			.split("\n")
+			.filter(
+				(line) =>
+					line.includes('"pre-edit-capture-incomplete"') &&
+					line.includes("mute.sh:shellcheck"),
+			);
+		expect(records).toHaveLength(1);
+		await s.end();
+	});
+
+	it("calls new what a later edit adds or brings back", async () => {
+		const s = await openSession("later", "scripts/later.sh", OLD_ERROR);
+		boundary.sh.failNext = true;
+		await s.edit("echo a", "echo b");
+		const added = await s.edit("echo b", "echo b\nBAD_SH # mine");
+		expect(added).toContain("L4: [SC1072]");
+		expect(added).toContain(unknownAge(NO_VERDICT));
+		await s.edit("BAD_SH\necho b", "echo b");
+		const back = await s.edit("#!/bin/sh\n", "#!/bin/sh\nBAD_SH\n");
+		expect(back).toContain("L2: [SC1072]");
+		expect(back).not.toContain("does not know whether");
+		await s.end();
+	});
+
+	it("says so for the fifth file at a time", async () => {
+		const s = await openSession("fifth", "scripts/fifth.sh", OLD_ERROR);
+		const releases: (() => void)[] = [];
+		const held: Promise<unknown>[] = [];
+		for (let i = 0; i < 4; i++) {
+			const file = path.join(tmpDir, "fifth-" + i + ".sh");
+			fs.writeFileSync(file, OLD_ERROR);
+			await new Promise<void>((entered) => {
+				boundary.sh.settle = () =>
+					new Promise<void>((resolve) => {
+						releases.push(resolve);
+						entered();
+					});
+				held.push(
+					capturePreEditLinterFindings(
+						file,
+						tmpDir,
+						{ getFlag: () => undefined },
+						{ isCurrent: () => true },
+					),
+				);
+			});
+		}
+		try {
+			expect(await s.edit("echo a", "echo b")).toContain(
+				unknownAge("pi-lens checks the old text of four files at a time."),
+			);
+		} finally {
+			releases.forEach((release) => release());
+			await Promise.all(held);
+		}
+		await s.end();
 	});
 });
