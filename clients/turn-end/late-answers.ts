@@ -468,13 +468,9 @@ async function tellAnswers(
 					judged.verdict.kind === "waiting" ||
 					judged.verdict.kind === "recover"
 				) {
-					const settled = keepWaiting(drain, pair, judged.cachedEntry);
-					if (
-						!storedLateOnly &&
-						pair.role === "primary" &&
-						(settled === "rearmed" || settled === "kept")
-					)
+					keepWaiting(drain, pair, judged.cachedEntry, () => {
 						void service.reconcilePendingPrimaryOpen(filePath, pair.serverId);
+					});
 				} else if (
 					judged.verdict.kind === "clean" ||
 					judged.verdict.kind === "unconfirmed"
@@ -660,18 +656,26 @@ function keepWaiting(
 	drain: Drain,
 	pair: PendingAuxCoverageEntry,
 	cachedEntry: LateAnswerEntry,
-): DrainedPairSettlement {
+	reconcileOpen: () => void,
+): void {
 	// #3482: a publish inside the backlog is counted beside the
 	// verdict that keeps the pair waiting.
 	if (!isAuxBacklogPublished(pair)) drain.tally.backlogPending += 1;
 	const settled = settlePair(drain, pair);
 	countSettlement(drain, settled);
+	const isPrimaryPair = pair.role === "primary";
+	if (
+		!drain.storedLateOnly &&
+		isPrimaryPair &&
+		(settled === "rearmed" || settled === "kept")
+	)
+		reconcileOpen();
+	// Ahead of the two records below: a throw here ends the drain without them.
 	if (settled === "rearmed") noteStuck(drain, pair);
 	// #6471: a primary's cache can hold an older publication, or
 	// one still held back, so any drop without a delivery counts.
 	// A primary that leaves by its TTL is as unanswered as one at
 	// the ceiling; an auxiliary's TTL expiry records none.
-	const isPrimaryPair = pair.role === "primary";
 	if (
 		(settled === "ceiling" || (isPrimaryPair && settled === "expired")) &&
 		owesAnswer(pair) &&
@@ -681,7 +685,6 @@ function keepWaiting(
 			kind: "ceiling",
 			unattributed: cachedEntry.unattributed,
 		});
-	return settled;
 }
 
 function tellClean(
