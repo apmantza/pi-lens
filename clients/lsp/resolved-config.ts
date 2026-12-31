@@ -432,13 +432,15 @@ function reportCollisions(
 ): void {
 	const written = new Map<string, [Written, string, string][]>();
 	for (const entry of entries) {
+		// A name the spelling does not know overrides nothing.
+		const fields = new Set(lspEntryFields(entry.spelling));
 		const own =
 			entry.args === undefined
 				? entry.fields
 				: { ...entry.fields, args: entry.args };
 		for (const [path, value] of leaves(own, [])) {
 			const [field] = JSON.parse(path) as string[];
-			if (field === "enabled") continue;
+			if (field === "enabled" || !fields.has(field)) continue;
 			const at = `${entry.id}\0${path}`;
 			const list = written.get(at) ?? [];
 			list.push([entry, field, value]);

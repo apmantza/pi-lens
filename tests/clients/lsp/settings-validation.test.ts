@@ -273,6 +273,19 @@ describe("a setting that lost a collision is named (#2372)", () => {
 		expect(run.heard()[0]).toContain("lsp.servers.rust.args is overridden");
 	});
 
+	it("does not say an unknown override field overrode a real one", async () => {
+		const run = await session({
+			global: servers({ rust: { command: "ra", args: ["-s"] } }),
+			project: lsp({ serverOverrides: { rust: { args: ["-o"] } } }),
+		});
+
+		expect(run.override("rust")).toMatchObject({ command: ["ra", "-s"] });
+		expect(run.heard()).toHaveLength(1);
+		expect(run.heard()[0]).toContain(
+			"lsp.serverOverrides.rust.args is not a recognized setting",
+		);
+	});
+
 	it("says nothing for global then project, or for equal and separate keys", async () => {
 		const run = await session({
 			global: servers({
