@@ -101,6 +101,16 @@ export function keyedField(strategy: MergeStrategy): string | undefined {
 		: undefined;
 }
 
+// --- x-refuse-entry ---
+
+/**
+ * Marks a property whose refused value refuses the object that holds it, in the
+ * document that wrote it (#2372): a command line missing one item is a
+ * different command. The object keeps only its `x-deny` members, so a refusal
+ * never lifts a denial the same document wrote.
+ */
+export const REFUSE_ENTRY_KEY = "x-refuse-entry";
+
 // --- x-deny ---
 
 /** The annotation key marking a node as carrying a denial. */

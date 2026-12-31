@@ -51,6 +51,7 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { setIdleTimer } from "../module-copy-hooks.js";
+import { askUntilAnswered, type ReaskReason } from "./cascade-reask.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
 import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
@@ -763,7 +764,8 @@ function neighbourRound(size: number) {
 	};
 }
 
-const timesAsked = (asks: number): string => (asks > 1 ? "twice" : "once");
+const timesAsked = (askedFor: readonly ReaskReason[]): string =>
+	`${askedFor.length > 1 ? "twice" : "once"} (${askedFor.join(", ")})`;
 
 /**
  * #4486: an answer is an observation of the state this compute is asked about
@@ -799,9 +801,6 @@ async function isPostEditObservation(
  * cold snapshot, 2000 ms) are unchanged.
  */
 const SILENT_PUSH_WAIT_MS = 1000;
-
-/** The shortest wait a second ask is worth sending for: the cold budget. */
-const SECOND_ASK_FLOOR_MS = 1000;
 
 const MAX_PER_FILE = RUNTIME_CONFIG.pipeline.cascadeMaxDiagnosticsPerFile;
 const MAX_FILES = RUNTIME_CONFIG.pipeline.cascadeMaxFiles;
@@ -2517,15 +2516,13 @@ export async function computeCascadeForFile(
 			// - non-jsts neighbors (always touched)
 			// - autoPropagate neighbors whose snapshot was missing/stale (coldSnapshotPaths)
 			//   use a tighter 1000ms budget since the server is expected to be warm already.
-			// #6708: a burst of re-sends can make a server drop checks it had
-			// pending (jdtls 1.63.0 forgets the files of a validation job that a
-			// later didChange cancels), so the ones left unanswered are asked
-			// once more, together, after every neighbour's first round.
+			// #6708: the ones left unanswered are asked once more, together,
+			// after every neighbour's first round.
 			const firstRound = neighbourRound(
 				activePaths.length + coldSnapshotPaths.length,
 			);
-			/** Servers that answered at least one first re-send. */
-			const resendAnswered = new Set<string>();
+			/** Servers that answered at least one re-send. */
+			const answeredResend = new Set<string>();
 			const touchResults = await Promise.allSettled(
 				[...activePaths, ...coldSnapshotPaths].map(
 					firstRound.member(async (neighborPath, endOfFirstRound) => {
@@ -2775,74 +2772,37 @@ export async function computeCascadeForFile(
 								...(resendUnchanged && { resendUnchanged: true }),
 							});
 						};
-						const firstTouch = await touchNeighbor(false);
-						// #5675: the answer this touch reused predates the run, and a
-						// push-only server (jdtls) republishes a dependent when ITS model
-						// changes, never because it was asked: it republished one importer
-						// before this run started and left the other on its warm-up answer.
-						// The touch above sent nothing (same bytes, debounced), so nothing
-						// has asked since the exporter changed. Ask once, by sending the
-						// document again: a re-sent document is the one request such a
-						// server takes, but only a server declared to re-check unchanged
-						// bytes (`resendRecheck`, #4782; the touch result says so): one that
-						// publishes nothing for them would lose this very answer with none
-						// coming. Once per neighbour per run, and the answer decides
-						// as the first would have: a re-touch that still reads pre-edit,
-						// came back inconclusive or timed out leaves the neighbour
-						// unconfirmed through the branches below, and one that throws is
-						// the touch-error fallback's case, the same as a first touch that
-						// throws. Not for `primary-unavailable`: its reused answer belongs
-						// to an alternate, and re-sending to the missing primary asks no one.
-						const firstReused =
-							firstTouch !== undefined &&
-							firstTouch.inconclusiveReason !== "primary-unavailable" &&
-							(await isPreEditAnswer(firstTouch, neighborPath, editWindow))
-								? readReusedAnswer(firstTouch)
-								: undefined;
-						const retouchedAnswer = firstReused?.rechecks
-							? firstReused
-							: undefined;
-						const retouched = retouchedAnswer !== undefined;
-						let asks = 0;
-						let rawDiags = firstTouch;
-						if (retouchedAnswer !== undefined) {
-							asks = 1;
-							const answered = async (answer: TouchFileResult) =>
-								!readInconclusive(answer) &&
-								!(await isPreEditAnswer(answer, neighborPath, editWindow));
-							let again = await touchNeighbor(true);
-							if (again && (await answered(again))) {
-								resendAnswered.add(retouchedAnswer.serverId);
-							} else if (
-								again &&
-								(again.inconclusiveReason ?? "diagnostics-wait") ===
-									"diagnostics-wait"
-							) {
-								// Only a wait that ran out: a write that stalled asked nothing.
-								await endOfFirstRound();
-								// A server that answered no re-send at all is silent or
-								// hung, and another round would only spend the budget. The
-								// round gets what is left of turn_end's settle window: after
-								// two warm waits a whole budget no longer fits. A replaced
-								// session or a newer exporter write owns its own cascade.
-								const leftMs =
-									cascadeSettleWaitMs() - (Date.now() - cascadeStart);
-								if (
-									resendAnswered.has(retouchedAnswer.serverId) &&
-									leftMs >= SECOND_ASK_FLOOR_MS &&
-									!lspService.checkDestroyed() &&
-									sessionOwner?.scope.isLive() !== false &&
-									lspService.getTrackedContent?.(normalizedFile, cwd)?.hash ===
-										sent?.hash
-								) {
-									asks = 2;
-									reasked++;
-									again = await touchNeighbor(true, Math.min(budgetMs, leftMs));
-									if (again && (await answered(again))) reaskAnswered++;
-								}
-							}
-							rawDiags = again ?? firstTouch;
+						const {
+							touch: rawDiags,
+							reasons: askedFor,
+							serverId: askedServerId,
+							heldMs,
+							answered,
+						} = await askUntilAnswered(await touchNeighbor(false), {
+							resend: (waitMs) => touchNeighbor(true, waitMs),
+							preEditAnswer: async (touch) =>
+								(await isPreEditAnswer(touch, neighborPath, editWindow))
+									? readReusedAnswer(touch)
+									: undefined,
+							endOfFirstRound,
+							timeLeftMs: () =>
+								!lspService.checkDestroyed() &&
+								sessionOwner?.scope.isLive() !== false &&
+								lspService.getTrackedContent?.(normalizedFile, cwd)?.hash ===
+									sent?.hash
+									? cascadeSettleWaitMs() - (Date.now() - cascadeStart)
+									: 0,
+							budgetMs,
+							answeredResend,
+						});
+						if (askedFor.length > 1) {
+							reasked++;
+							if (answered) reaskAnswered++;
 						}
+						const askedNote =
+							askedFor.length > 0
+								? { retouched: true, askedFor, ...(heldMs && { heldMs }) }
+								: {};
 						if (!rawDiags) {
 							// #3483: the idle reset can destroy the service this compute
 							// captured while neighbours are still being touched; both
@@ -2981,7 +2941,7 @@ export async function computeCascadeForFile(
 							incrementDegradationCount({
 								kind: "cascade-pre-edit-answer",
 								subject: `${reusedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
-								reason: `no publication for this dependent since the edit, so the cached answer is ${Math.max(0, editSentAt - reusedAnswer.publishedAt)} ms older than the edit${asks > 0 ? ` (re-touched ${timesAsked(asks)}, and the server did not answer)` : ""}`,
+								reason: `no publication for this dependent since the edit, so the cached answer is ${Math.max(0, editSentAt - reusedAnswer.publishedAt)} ms older than the edit${askedFor.length > 0 ? ` (re-touched ${timesAsked(askedFor)}, and the server did not answer)` : ""}`,
 							});
 							logCascade({
 								phase: "neighbor_touch",
@@ -2999,7 +2959,7 @@ export async function computeCascadeForFile(
 									cascadeStart,
 									editSentAt,
 									answerAgeMs: cascadeStart - reusedAnswer.publishedAt,
-									...(retouched && { retouched: true }),
+									...askedNote,
 								},
 							});
 							// Not an answer (#240 doctrine): the degraded-fallback path below
@@ -3023,16 +2983,14 @@ export async function computeCascadeForFile(
 						const confirmed = isConfirmedTouch(rawDiags);
 						const bindingRejected = readBoundToCurrentDisk(rawDiags) === false;
 						const inconclusive = readInconclusive(rawDiags);
-						// #5675: the re-touch itself did not conclude (its notify write or its
-						// diagnostics wait lapsed). The neighbour is unconfirmed below, as any
-						// inconclusive touch is; this is the one counted record of why, in the
-						// pre-edit answer's own kind, because the reused answer that sent it
-						// here is no longer on the result.
-						if (inconclusive && retouchedAnswer !== undefined) {
+						// #5675: the re-touch did not conclude. The neighbour is unconfirmed
+						// below, as any inconclusive touch is; this is the one counted record
+						// of why it was asked again.
+						if (inconclusive && askedServerId !== undefined) {
 							incrementDegradationCount({
 								kind: "cascade-pre-edit-answer",
-								subject: `${retouchedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
-								reason: `re-touched ${timesAsked(asks)} and the re-touch did not conclude (its notify write or diagnostics wait lapsed)`,
+								subject: `${askedServerId}:${normalizeMapKey(neighborPath)}`,
+								reason: `re-touched ${timesAsked(askedFor)} and the re-touch did not conclude (its notify write or diagnostics wait lapsed)`,
 							});
 						}
 						// #1470/#1493: the third, independent reason a touch is unconfirmed — an
@@ -3107,7 +3065,7 @@ export async function computeCascadeForFile(
 								// #5675: the one trace that a re-sent document is what
 								// concluded (or failed to conclude) this neighbour; the
 								// failure rows above carry the same flag.
-								...(retouched && { retouched: true }),
+								...askedNote,
 							},
 						});
 

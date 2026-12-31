@@ -166,19 +166,16 @@ describe("lsp.disabledServers names no server (#5141)", () => {
 		}
 	});
 
-	it("keeps a non-string member as it was and never throws on it", async () => {
-		// The schema does not type the items of `lsp.disabledServers`, so a number
-		// reaches the projection. The unknown-id path would hand it to
-		// `boundedKeyLabel`, which only takes a string; the non-string arm is what
-		// keeps a stray number from crashing the load.
+	// Recurrence: a number in the list reached the deny set with no notice.
+	it("drops a non-string member with one record and keeps the rest", async () => {
 		const { home, projectDir } = makeLayout({
 			project: { ".pi-lens.json": denying([42, "typescript"]) },
 		});
 		const restore = pinHome(home);
 		try {
 			const cfg = await loadLSPConfig(projectDir, home);
-			expect(cfg.disabledServers).toEqual([42, "typescript"]);
-			expect(notified).toHaveLength(0);
+			expect(cfg.disabledServers).toEqual(["typescript"]);
+			expect(notified).toHaveLength(1);
 		} finally {
 			restore();
 		}
