@@ -60,7 +60,7 @@ import { isVitestProcess } from "../env-utils.js";
 import { resetIgnoredConfigWarnCache } from "../config-warn.js";
 import * as os from "node:os";
 import path from "node:path";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { LSP_NAMESPACE_KEY } from "../config-locations.js";
 import {
 	boundedKeyLabel,
@@ -1645,7 +1645,7 @@ export function projectLspChoice(
 	filePath: string,
 	language: string,
 ): ProjectLspChoice | undefined {
-	const start = dirname(resolve(filePath));
+	const start = dirname(path.resolve(filePath));
 	for (const [tool, server] of LSP_CHOICE_CONFIGS.get(language) ?? []) {
 		const hit = findToolConfig(tool, start);
 		if (hit) return { tool, file: hit.file, server };

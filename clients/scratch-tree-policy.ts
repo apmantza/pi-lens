@@ -54,7 +54,7 @@
  *     fully in scope.
  */
 
-import { relative, resolve } from "node:path";
+import * as path from "node:path";
 import { EXCLUDED_DIRS, getExcludedDirGlobs } from "./file-utils.js";
 import {
 	realpathOrResolve,
@@ -73,7 +73,9 @@ import { escapeRegExp } from "./string-utils.js";
  */
 export function nestedWorktreeOffsets(cwd: string): string[] {
 	const base = realpathOrResolve(cwd);
-	return listNestedLinkedWorktreeRoots(cwd).map((root) => relative(base, root));
+	return listNestedLinkedWorktreeRoots(cwd).map((root) =>
+		path.relative(base, root),
+	);
 }
 
 /** Directory-name entries only — drops glob entries (e.g. `*.dSYM`) that a
@@ -200,7 +202,7 @@ export function getSecretsLaneSkipGlobs(): string[] {
  * on nothing above it.
  */
 export function rootPathRegexSource(root: string): string {
-	const segments = resolve(root).split(/[/\\]/);
+	const segments = path.resolve(root).split(/[/\\]/);
 	while (segments.length > 1 && segments[segments.length - 1] === "") {
 		segments.pop();
 	}
@@ -240,7 +242,7 @@ export function isUnderSecretsLaneScratchTree(
 	file: string,
 	root: string,
 ): boolean {
-	const absolute = resolve(root, file);
+	const absolute = path.resolve(root, file);
 	// The lexical answer first (a link inside the project stays inside it), the
 	// real identities second: gitleaks reports the real spelling of a root that
 	// the caller spelled through a symlink.
