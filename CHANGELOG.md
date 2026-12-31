@@ -16,6 +16,287 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.9.1] - 2026-12-31
+
+### Added
+
+#### Language servers
+
+- **`enabled`, `name` and built-in ids now work in `lsp.servers`.** `enabled: false` turns off that server, custom or built-in, and a project cannot turn a server back on that your global config turned off. `name` defaults to the server id. An entry that uses a built-in server's id (such as `python`) now replaces that server's `command`, `args`, `env` or `initializationOptions` instead of adding a second server; its `extensions` and `covers` have no effect. (refs #2372)
+
+#### Runners and scanners
+
+- **pi-lens treats files marked `linguist-generated` in `.gitattributes` as generated.** A `set` or `true` answer from `git check-attr` skips normal analysis while secret scanning keeps covering the file; false/unset does not count, a global git attribute applies only where repository attributes leave the path open, and a failed git read keeps the old path/content rules with a bounded record. (refs #6647)
+
+### Changed
+
+#### Tools and reports
+
+- **Filtering marked findings no longer splits the file again for each one.** A
+  filter pass now splits it once, however many findings it holds. A clipped bash
+  view of an ignored file no longer counts its lines. Saved marks keep their
+  ids. (refs #1649)
+
+- **Auxiliary diagnostics are summarized by default instead of flooding the result.** `lens_diagnostics` and `lsp_diagnostics` now summarize auxiliary findings by default, filter them by rule with the new `includeRules` and `excludeRules` parameters, page large summaries with `ruleOffset`, and hide them on request with `auxiliary` (`summary`, `full`, or `none`), all under a 16,000-character cap with explicit omitted and filtered counts. (refs #6680)
+
+#### Hosts and integrations
+
+- **The Claude Code edit hook now answers sooner when no warm server runs.** Each edit then starts a new process, and that process compiled each shipped tree-sitter rule twice. It now compiles them once, which cut the hook from 498 to 355 ms on a small Ruby file, 774 to 726 ms on Python and 865 to 829 ms on TypeScript. Rules from your project or your user folder are still checked one by one. (refs #5260)
+
+### Removed
+
+#### Configuration and flags
+
+- **`PI_LENS_TOOL_RESULT_DEBOUNCE_MS` is gone and has no effect.** Each edit is checked as soon as its tool result arrives, which was already the default (`0`). (refs #6758)
+
+- **The opt-in workspace diagnostics pull is gone.** `PI_LENS_LSP_WORKSPACE_PULL` and `PI_LENS_LSP_WORKSPACE_PULL_MS` are no longer read; a workspace sweep always asks file by file. (refs #6758)
+
+### Fixed
+
+#### Language servers
+
+- **A main language server's late answer to a document check keeps its error.** The request used to be cancelled at its time limit and the answer thrown away. It now stays open and its reply is told at the next turn end, even one that edits nothing; ruby-lsp keeps the cancel, because it answers such a request from the old text. The "silent" coverage notice no longer counts as a code-quality warning. (refs #6162)
+
+- **A language server that starts after an edit check now delivers its first answer.** The extension collects that answer at turn end instead of losing it until the file is checked again. Thanks @amchen2310 for the report. (refs #6644)
+
+- **A late quiet window no longer recreates the LSP service after shutdown.** The cascade reconcile task and the plain status and open-doc readers now read only an existing service. (refs #6662)
+
+- **pi-lens confirms a fixed Java importer more often in a large project.** After you fixed a file, pi-lens could say that a Java file which uses it had no confirmed clean result, although the Java language server had already cleared its error. pi-lens now asks the server once more when it holds such an answer back. It still says "unconfirmed" when the server skipped an earlier check. (refs #6704)
+
+- **Language servers now hear of changed files they asked to watch.** After an edit to `a.ts`, the Svelte server is told before it is asked about a component that imports it, and `.svelte` importers are now checked too. A server that watches every file is still told only of its own file types. (refs #6706)
+
+- **A repaired error in an importer is no longer reported as current.** The check after an edit now asks a language server again when it can, instead of trusting an answer sent before the check started. TypeScript, Python, Java and C++ dependents are affected. An importer the server does not answer for is named as not confirmed. An importer whose repeated send got no answer is sent once more when its server answered others. (refs #6708)
+
+- **A write is now checked when only a language server knows the file.** A `.typ` file, or an extension only your own configured server handles, read "no analyzer handles this file type" while the server held an error. (refs #6711)
+
+- **A new Go file no longer leaves a false "undefined" error.** The language server gopls is no longer sent `workspace/didCreateFiles`, after which it kept the error on files using the new one. It still gets the file-watcher event. (refs #6712)
+
+- **A Lean write no longer reads clean before the file is checked.** `lake
+  serve` publishes an empty set while it is still processing; pi-lens now waits
+  for `$/lean/fileProgress` to report nothing processing, and reads unconfirmed
+  otherwise. With `--lens-guard`, a late error from any language server is told
+  once, not again at the next turn end. (refs #6722)
+
+- **A bad LSP server setting is now refused or named.** A `command` or `args` pi-lens cannot read refuses that server entry in that file, so no shortened command is started. Unknown and no-effect settings, `serverOverrides.<id>.enabled` and a setting that lost to the other spelling or to a deprecated file each get one notice, without any value. A scalar between two objects no longer lets the farther object's keys back in. (refs #2372)
+
+- **A late diagnostic answer is collected.** A language server that answers only when asked, and answered after the edit's time budget, was never asked again, so its errors did not reach the agent while the file stayed open. The next turn end, settlement or commit check now asks again, at most twice for the same file content; settlement asks only a server that has answered before. (refs #6162)
+
+- **A CMake edit no longer waits for diagnostics its server cannot report.** A server that declares it reports no diagnostics is skipped by the wait; the result stays unconfirmed and says that no server checks the file, never clean. An answering scanner is named beside it, and full mode states how many of its findings were left out and how to see them. (refs #6175)
+
+- **A very large `waitMs` now waits for a starting language server.** A
+  `lens_diagnostics source=lsp` call with `serverScope: "primary"` and a
+  `waitMs` above 2,147,483,647 ms gave up after 1 ms while the server was still
+  starting, because Node fires a longer timer at once. The wait now stops at
+  that limit instead. The default `serverScope` was not affected. (refs #6387)
+
+- **Changes in a dependency folder beside the project now reach the language server.** A change another program makes in an outside folder the server registered to watch is announced to that server, and the project's answer is not replayed from stale cached content. At most eight outside folders per client are walked within the shared 5,000-file and 1,024-directory budget; a folder pi-lens can check but could not (over budget, unreadable, malformed `baseUri`, or past the cap) leaves the project's files unconfirmed with one record per folder, while a folder pi-lens never checks by rule is recorded once and a change under it is not noticed. A user-settings folder is ignored without a record, a folder under the temp folder is walked, and files ignored by `.gitignore` and excluded directories are not announced. (refs #6637)
+
+- **Changes in vendored source folders now reach the language server.** A file changed outside the editor under `vendor`, `vendors`, `third_party` or `third-party`, including a manifest or declaration file, is announced to the server that watches it. The project's own files keep their confirmed answer when a vendored folder is over its budget or cannot be read, while vendored files and stored diagnostics answers stay unconfirmed until the vendored look completes. (refs #6637)
+
+- **A slow language server start no longer disables the server for the session.** A start that runs out of its time budget keeps a growing pause and retries with a slow-to-start notice, while crashes and failed starts still count toward the five-attempt limit. (refs #6638)
+
+- **A waiting edit now reaches a server another session opened read-only.** The late open still sends the edit's text first, its save notice where the server asks for one, and its diagnostics request, and reports a missing answer once. A save a server holds until its publication is no longer sent twice, and a save on one server no longer marks another server's answer stale. (refs #6653)
+
+- **A recreated file now reaches language servers as created.** The look records that the path was absent and announces its return as created even when Windows keeps the old creation time. (refs #6660)
+
+- **Reading a file in a subagent no longer warms up a language server.** Subagent light mode already skipped the server start at session start, but the first `read` started one anyway. An edit, a write, or an explicit LSP tool call still starts it, so the first check after an edit can take longer or arrive later. When the server is slow to start, that edit says the file is not fully checked, and a subagent that ends there never sees the error. Set `PI_LENS_SUBAGENT_FULL=1` to start servers early again; main sessions are unchanged.
+
+- **A command that changes many files no longer freezes the session.** Pi-lens
+  parsed the whole stored project snapshot again for every changed file. It now
+  reads it once per project. (refs #6666)
+
+#### Blockers and sessions
+
+- **Edits are faster in projects too large for the review graph.** Each edit
+  walked the whole project again only to skip the graph again, and parsed the
+  stored snapshot to save an empty import index. (refs #1979)
+
+- **An edit now checks files that import through a file that passes names on.** A re-exporting `index.ts`, a Dart `export` or `part`, a C or C++ header that includes another, and a Ruby `require` or shell `source` chain used to hide their importers, so a broken caller read as clean. `module_report` and `project_report` blast radius count them too. (refs #3811)
+
+- **A late error from an extra checker now holds the commit.** When ast-grep,
+  or a project-configured opengrep, zizmor or typos, answered after an edit's
+  result was returned, its blocking finding was only an advisory and `git
+  commit` went through. It is now recorded as a blocker, as the same finding
+  is when it arrives in time, and a later clean answer clears it. A late ast-grep
+  error on lines the edit did not change is told and holds nothing, as on time.
+  (refs #3897)
+
+- **A linter error now says when pi-lens cannot tell if it is old.** At the first edit of a file, pi-lens asks the linters what was already wrong. A linter that was too slow, or gave no verdict, used to count as "the file was clean", so an old error read as yours. An error that run did report is still old. Any other still blocks, and now says that its age is unknown and why. (refs #4483)
+
+- **Windows late-answer findings now keep path identity.** On Windows, late language-server answers now match rows from the inline dispatch across path spellings: old late errors keep their existing-finding note and are not requested again when `contextInjection.requirePreExistingFixes` is false; late primary blockers deduplicate against held-back notes and open errors; repeated blocker lines stay suppressed, and the turn-end replay replaces its stale text instead of repeating it. Late findings keep their relative display path and error history. (refs #6122)
+
+- **A blocker now stays while another tool still reports the problem.** When you silence only the linter (a disable comment on the line) and the language server still reports the same problem, the recorded blocker holds the commit until no tool reports it. If the server has not answered yet, the blocker waits for that answer. The other tool's next answer without the problem releases it, and so does such an answer to `lens_diagnostics` with `source=lsp`. A plain `lens_diagnostics` call reads what pi-lens already knows and asks no tool. The blocker names the tool that holds it, for example `eslint is silent; typescript still reports it`. (refs #6603)
+
+- **A write no longer says clean over a warning it cannot date.** When pi-lens held a warning back because it could not tell whether it was new, the write result said the file was clean. It now says there are no blockers and how many notes it cannot tell about. (refs #6636, #6475)
+
+- **An edit now checks the importers of C#, Dart and Vue files too.** Dart follows `import` (deferred and conditional too), `export` and `part`; a file that imports a barrel is checked too, files further away are not. C# finds callers of uniquely named methods and classes, classes built with `new Name(...)` (not target-typed `new()`), and base classes, interfaces and records named in a base list (not a qualified or generic record base that takes arguments, which the grammar cannot parse); enum members and other type mentions (a parameter or field type) are not followed. A `.vue` file is found through its `<script>` imports, not `<script src>`. Kotlin importers are still not checked. A class that declares its own constructor is now found by name in C#, C++ and Java too. (refs #6706)
+
+- **Late checker errors are no longer lost around quick edits.** A second edit
+  made while the first one's check still ran dropped the first edit's lines, an
+  outside change that only moved spaces kept old lines, and a late error on a
+  file whose earlier record was outdated was not shown. (refs #6734)
+
+- **A late error in a dependent file is told and holds the commit.** When you changed a file and the language server answered about a file that uses it only after the edit's check had ended, the error reached nobody and `git commit` passed. It is now named once at the next request or turn end, and holds the commit until it is fixed. (refs #6745)
+
+- **A git checkout that moves a blocked file keeps the commit gate shut.** The blocker now follows the file to its new path, and a checkout that deletes a file marks its importers as not checked. (refs #6746)
+
+- **A blocked file moved by another program keeps the commit gate shut.** Before the next tool call, pi-lens asks git where a missing blocked file went, and its blocker follows the file. If the file was also edited, or git cannot answer, the gate refuses one commit and says what is unchecked. A blocked file that comes back, for example from a stash or another branch, blocks again. (refs #6746)
+
+- **A commit no longer passes silently when a linter did not check a staged file.** With `--lens-guard`, a linter that is paused after a timeout, or gave no answer for another reason, now refuses the commit once and says why. Committing the same content again accepts the gap and records it. A linter that failed still refuses every time. Files a linter rightly does not check no longer block every commit: `.vue`, `.svelte`, `.scss` and `.less` files, and Rust files outside a Cargo project. (refs #6759)
+
+- **pi no longer drops a rule error outside the lines an edit changed.** The write lists it as an error that does not block, and no longer calls the file clean. New warnings from the same edit are still named beside it. (refs #6776)
+
+- **Commit gate messages now show Windows paths with backslashes.** A blocker remedy names the file as native to the host instead of a forward-slash path. (refs #4738)
+
+- **A finding survives a turn end that fails part-way.** When a cache file could not be written, late linter findings and errors in dependent files were lost. They are now kept and reported at the next turn end that completes; an error in a dependent file expires if several turn ends in a row fail. (refs #6225)
+
+- **The warning history files now stop growing without limit.** The two per-project history files, `actionable-warnings.jsonl` and `code-quality-warnings.jsonl`, rotate to one `.1` backup at `PI_LENS_MAX_LOG_SIZE_MB` (10 MB by default). Turn end no longer waits for the disk to write them, and text that looks like a credential is redacted first. (refs #6382)
+
+#### Runners and scanners
+
+- **Pressing Esc during a tool call no longer marks a tool as unavailable.** A check that had joined the cancelled call was told the tool could not run. This hit vulture's version check and the first install of any tool pi-lens installs on first use, such as knip, madge or jscpd. The check or install now runs to its end, and the cancelled call stops waiting for it. (refs #5097)
+
+- **A hadolint config that hadolint 2.20 refuses is named again.** Pi-lens
+  reported that hadolint did not run, and the commit gate refused on every
+  try. It now says the config was rejected and names the file. (refs #6475)
+
+- **PowerShell files under a folder such as `awk [1]` are analyzed again.**
+  PSScriptAnalyzer read the path as a wildcard, matched no file and reported it
+  clean. (refs #6475)
+
+- **Windows reports Go compile errors again.** `go vet` prefixes a compile error with `vet.exe: `, which pi-lens read as part of the file name. The cue, gleam and terragrunt formatters that pi-lens installs also run when they are not on PATH. (refs #6475)
+
+- **A slow linter's answer is no longer thrown away.** A lint run that outlives the dispatch budget now reports at turn end if the file has not changed since it started. A linter whose own process times out gets one background retry per session in the project root it was announced for, and the agent is told the file is not checked until it answers. The retry ends with one message decided from what its findings, delta and marks leave: findings, no new findings, the suppressed count, checked clean, or not checked with the reason, and a partial result keeps its findings beside the did-not-finish line. (refs #6520)
+
+- **taplo and htmlhint check files with brackets in their name.** A name such as `[id].toml`, `notes (1).toml` or `{a,b}.html` could match nothing and read clean, and `taplo fmt` left the file alone. When the taplo config excludes a file, whatever its name, the run now reports a skip. (refs #6558)
+
+- **Windows tool names, Markdown diagnostics, and tsserver URIs resolve correctly.** A bare Windows tool name resolves through the same PATHEXT lookup a launch uses (including `.com`), so the file checked is the file started, Markdown diagnostics keep their no-fix wrapper beside the extensionless PATH anchor, and tsserver requests name the URI the receiving client opened the document under. (refs #6670, #6118)
+
+- **A linter that did not check a file no longer reports it clean.** Ignored
+  files read as skipped (yamllint, sqlfluff, ruff, biome). Clippy now checks
+  test targets and names a file no target compiles. A failed madge run is not
+  cached as "no cycles", and a linter that times out says so once. One gap
+  remains: with no Node on PATH, a skipped Markdown check can still show the file
+  as clean. (refs #6733)
+
+- **A linter that rejected its config, or never read it, is not clean.** The notice
+  names the config. Covers clippy, taplo, PSScriptAnalyzer and others. htmlhint now uses a project's `.htmlhintrc`. A slow clippy
+  test build no longer pauses clippy for the session. (refs #6735)
+
+- **An excluded file or a missing tool no longer reads as checked.** A file your
+  project excludes now reads as not checked for pyright, credo, trivy, typos and
+  swiftlint. Autofix and formatting by ruff, rubocop, standardrb, stylua and
+  php-cs-fixer leave it unchanged. A formatter too old for that option still
+  formats as before. Two gaps remain: a clean excluded Go file still reads clean,
+  and trivy still reads a file that only a `skip-files` glob excludes. Without
+  Prisma installed, a `.prisma` edit now says so instead of trying `npx`.
+  (refs #6741, #6744)
+
+- **phpstan now runs on a PHP file that parses.** A clean language server or `php -l` no longer stops it in a project with a phpstan config. (refs #6742)
+
+- **A linter that names your file from another folder no longer reads clean.** The linters that keep only your file's findings now read each reported path against the folder the tool uses. If none of the reported paths exists, the run counts as unanswered. Rust workspace members, Trivy, SpotBugs, Helm paths with spaces, and the line numbers of shfmt and fish_indent are fixed. (refs #6761)
+
+- **Project scans no longer read clean when they are not.** The govulncheck
+  findings are read and placed on your code or `go.mod` (the turn-end advisory
+  names only what your code calls), madge runs on `src/`
+  layouts, vulture findings survive a different working directory, and trivy
+  searches `dist/`, `build/` and `vendor/` for secrets. (refs #6772)
+
+- **golangci-lint checks the whole package of an edited Go file.** It was given one file, so in a package of several files it reported a false `undefined:` and hid the real findings. A partly staged file is now judged with its package too, before the commit. For that file's findings the config's issue caps are now off. (refs #6775)
+
+- **pi's standalone binary can check Markdown and stylesheets again.** Before, pi-lens
+  started its Node scripts with pi itself, which hung until the timeout and then
+  blocked commits. It now uses the `node` on your PATH, and says so when there
+  is none. Language servers and the MCP fresh analysis use the same rule. (refs #6794)
+
+- **Diagnostics checks no longer rewrite files under a project fix setting.** The check passes fix-off flags where the CLI accepts them, runs RuboCop on stdin and stylelint and markdownlint through their package API with fixing off, and skips a missing markdownlint or stylelint package instead of spawning a CLI that could write. Lint/ScriptPermission is not checked by the diagnostics pass (RuboCop skips it under --stdin). (refs #5310)
+
+- **Lockfiles such as `aube-lock.yaml` are now skipped as generated.** The extension stops running linters on recognized package-manager lockfiles, including `aube-lock.yaml` and other current lockfile names it missed. Install detection keeps its own exact list so a changed `Cargo.lock` or `Pipfile.lock` still restarts language servers. (refs #6646)
+
+- **An edit in another project now follows pi's trust answer for that project.** A language server rooted above the session follows pi's trust answer for that root, and the answer that reports no server names it.
+
+#### Tools and reports
+
+- **A write with new warnings no longer reads as clean.** The result shows the count and the first warning without blocking the write. (refs #6681)
+
+- **A batch or directory diagnostics check now lists primary errors before auxiliary hints.** The 200-diagnostic cap keeps primary errors, primary rows, auxiliary errors, then other auxiliary rows in original order, and names any hidden errors. The `pi-lens-analyze` report lists blocking findings first. (refs #6680)
+
+- **The analyze report now names hidden blocking findings.** When the 30-row cut hides blocking findings, the `pi-lens-analyze` report says how many it hid alongside the total hidden count. (refs #6680)
+
+#### Install and updates
+
+- **A linter whose install failed is now retried in the same session.** The first
+  retry waits 5 minutes and the second waits 10 more, instead of the linter
+  staying off until the next session. After three failures it waits for the next
+  session, so an offline host does not try a linter install on every edit. Biome
+  autofix, knip and madge still try once. Ast-grep also tries once, unless a
+  check timed out before the install; then a later call can try again. A managed tool whose version
+  check timed out is checked again after 30 seconds, not 60. (refs #6388)
+
+#### Hosts and integrations
+
+- **Shutdown log flushes and process-group kills no longer race an exit.** A log flush now waits for a row it accepted while the drain was finishing, and a process group whose members exit during the ownership check now reads as empty instead of foreign. (refs #4909)
+
+- **Pi's own `read`, `grep`, `find` and `ls` are no longer mistaken for editing tools.** When another program changed a file while one of them ran, pi-lens could treat later calls as edits, and refuse a `grep` with "Edit without read". A name already saved by an older version is ignored. (refs #6721)
+
+- **A reload no longer adds another copy of pi-lens to memory.** Each
+  `/reload` in pi left the replaced copy loaded, so memory grew by several
+  megabytes every time until pi was restarted. (refs #6749)
+
+### Internal
+
+<details>
+<summary>22 internal changes: tests, CI, tooling, and refactors</summary>
+
+- **Each tree-sitter post-filter is its own named function.** `evaluatePostFilter` was one switch of about 1,500 lines. The 74 filters are now entries in one table with the same bodies, so a CPU profile or a stack trace names the filter that ran. (refs #277)
+
+- **The pre-push hook leaves the idle-startup witness to CI.** The test takes about 12 s and starts real pi sessions, like the other real-harness suites the hook already defers. A new check fails when a real-harness suite that records 10 s or more is not deferred. (refs #4724)
+
+- Pre-push tests install TypeScript once in the cascade suite and reuse source text and targeted syntax queries in the flake checks. (refs #5182)
+
+- **A small follow-up push runs only the tests for what is new.** When the
+  remote tip already passed the pre-push hook and the merge base is unchanged,
+  the hook selects from that delta. It also runs knip for any code change.
+  (refs #5182)
+
+- **The Windows unit job now runs the tests a pull request adds or changes.** The run reuses the existing enumeration and known-red comparison, leaves out unavailable lanes, and lists excluded and over-cap files in the job summary. (refs #6122)
+
+- The nightly cascade lane has live import rows for csharp and svelte. (refs #6475)
+
+- The nightly has a late-delivery layer: for each language server it drives a real pi session, holds the server's answer back, and checks that the finding still reaches the agent once and holds the commit gate. (refs #6475)
+
+- **The linter nightly checks four more things.** It compares a finding's line and severity, reds a file a run adds to the project (outside each tool's named cache and lock files), lints a file in an awkward folder, and reads a root config from a nested file where the linter has one. Rows run in two parallel shards. (refs #6475)
+
+- The nightly now asks every linter with a fixture row the same questions (planted rule, clean file, excluded file, broken config, autofix bytes), and `scripts/local-nightly.mjs --linters=` runs them locally. (refs #6475)
+
+- The nightly's linter events now cover every registered linter runner, and a test fails when a new runner arrives without them or a stated reason. (refs #6475)
+
+- The nightly harness keeps the latency rows written just before a log rollover, and the SonarCloud gate moved to the coverage workflow so a red Sonar gate no longer reds the tool smoke (its rollup and persist jobs still can). (refs #6475)
+
+- The nightly LSP gate has two new phases, a module written back after a delete and a change in a dependency folder outside the project, plus a Go created-module cell. One gopls cell is declared a known red. (refs #6475)
+
+- A table test drives a silent language server through every route that can say "clean". (refs #6475)
+
+- **A nightly run tests pi-lens inside the standalone pi download** (refs #6475). Every other job started a pi that runs on Node, so scripts that pi-lens started on pi itself (#6794) reached a user first. `node scripts/standalone-pi-smoke.mjs` runs the same rows on your machine.
+
+- **Full scans, file filters, the codebase model and review-graph extraction reuse one attribute walk per run and batch pending probes.** The internal change keeps generated-attribute answers and git output buffers bounded for 5,000-file loops, restores a 1 MiB capture floor for long attribute values, and leaves file-role verdicts unchanged. (refs #6647)
+
+- **The clean-signal probe admits a quiet-deadline touch that reuses an earlier answer.** The marksman withdrawal and clean-open measurements are no longer left unknown after the client began reporting the reused answer beside the deadline.
+
+- The nightly large-project check counts an importer the cascade answered from a fresh snapshot, so a correct Vue answer no longer fails for a missing latency row. (refs #6704)
+
+- **Document drift and file rename leave `LSPService`.** `clients/lsp/document-drift.ts` owns what each server holds against the disk. `clients/lsp/rename-file.ts` owns the rename sequence. The service shrinks from 5,842 to 5,103 code lines. The macOS checks also run for `clients/lsp/capability-detection.ts`, split out of the client in #6779. (refs #6758)
+
+- **One module owns what a language server was told about changed files.** `clients/lsp/file-changes.ts` holds the five records and sends the file events. `LSPService` calls it and shrinks from 6,686 to 5,842 code lines. (refs #6758)
+
+- **One edit is now compared through pi and through the MCP server.** A test runs 18 edit scenarios through a real pi session and through the real Claude Code hooks, and pins every place where the two answers differ, with its reason. (refs #6776)
+
+- **One reader for the LSP server settings.** `resolveLspConfig` takes the merged config and the registry compiler reads its result; the unused second resolver is removed. No change in behaviour. (refs #2372)
+
+- **The shared deadline helpers cap a wait at Node's longest timer.** `withDeadline`, `withBudget`, `bounded` and `sleep` no longer time out after 1 ms when the budget is above 2^31-1 ms, and neither does a warm-attach request. The turn-end cascade settle and the cascade reference lookup now use `withDeadline`, and the race census refuses every new hand-rolled promise timer race. (refs #6387)
+
+</details>
+
 ## [4.9.0] - 2026-12-26
 
 ### Changed
