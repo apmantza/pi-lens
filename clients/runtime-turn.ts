@@ -3033,18 +3033,17 @@ async function composeTurnEnd(
 			: "";
 		// #5532: what the agent was TOLD is the section, not how this message words
 		// it: the signature reads a blocker's one line as the section it stands for.
-		const signature = `${countDrivenFileSet}::${
-			composedParts.every((part) => part.text === part.raw)
-				? content
-				: capTurnEndMessage(
-						composedParts
-							.map((part) =>
-								replayedBlockers.has(part.raw) ? part.raw : part.text,
-							)
-							.join("\n\n"),
-						holdPlan.heldCount,
-					)
-		}`;
+		// #6815: and a line the message left out, or leaving it out would read as
+		// new content on the next quiet turn.
+		const sent = new Map(composedParts.map(({ raw, text }) => [raw, text]));
+		const signature = `${countDrivenFileSet}::${capTurnEndMessage(
+			composeParts(blockerParts)
+				.map(({ raw, text }) =>
+					replayedBlockers.has(raw) ? raw : (sent.get(raw) ?? text),
+				)
+				.join("\n\n"),
+			holdPlan.heldCount,
+		)}`;
 		const { last } = readDeliverySlot(cwd, deliveryAddress);
 		const { transcript } = deps;
 		const sameAsLast =

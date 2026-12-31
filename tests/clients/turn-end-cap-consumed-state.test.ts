@@ -3009,6 +3009,54 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it("says nothing on the quiet turn after a message that left a line out", async () => {
+		// RECURRENCE GUARDED: #6832 review F1. The duplicate key left out the
+		// dropped line, so a section no transcript entry answers for (a cascade
+		// neighbour not re-checked) was sent again on the next quiet turn.
+		const rig = makeRig("pi-lens-6815-quiet-");
+		const { recordDeliveredCascadeNeighbor, resetCascadePendingNeighbors } =
+			await import("../../clients/cascade-format.js");
+		resetCascadePendingNeighbors();
+		try {
+			const neighbor = path.join(rig.cwd, "n.ts");
+			fs.writeFileSync(neighbor, "export const c = 1;\n");
+			const past = new Date(Date.now() - 120_000);
+			fs.utimesSync(neighbor, past, past);
+			recordDeliveredCascadeNeighbor(
+				neighbor,
+				[
+					{
+						id: "lsp:test:1",
+						message: "pending error",
+						filePath: neighbor,
+						line: 1,
+						column: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "lsp",
+					} as Diagnostic,
+				],
+				1,
+				Date.now() - 60_000,
+			);
+			const host = piHost(rig);
+			const turn = async () => {
+				const entry = await host.turnEnd();
+				host.entries.settle(host.reader());
+				return entry?.content ?? "";
+			};
+			touch(rig, "other.ts");
+			expect(await turn()).toContain("n.ts");
+			expect(await turn()).toBe("");
+			linesBlocker(rig, "one.ts", 80, 1);
+			expect(await turn()).toContain("one.ts");
+			expect(await turn()).toBe("");
+		} finally {
+			resetCascadePendingNeighbors();
+			rig.cleanup();
+		}
+	});
+
 	/**
 	 * A settled late runner result for `run.ts`, one row per `[line, rule,
 	 * message]`. The file is written once: a second write would be an edit.

@@ -1359,7 +1359,7 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
+   "`${countDrivenFileSet}::${capTurnEndMessage( composeParts(blockerParts) .map(({ raw, text }) => replayedBlockers.has(raw) ? raw : (sent.get(raw) ?? text), ) .join(\"\\n\\n\"), holdPlan.heldCount, )}`"
   ],
   "neutral": [
    "\"recheckBlockersOfChangedImports\"",
