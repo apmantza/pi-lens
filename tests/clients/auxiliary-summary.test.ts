@@ -80,6 +80,16 @@ describe("parseAuxiliaryParams (#6680)", () => {
 		}
 	});
 
+	// Recurrence (#6830 review): a `null` argument was quoted as "unknown".
+	it.each([{ auxiliary: null }, { ruleOffset: null }])(
+		"quotes a null argument it refuses: %o",
+		(params) => {
+			const result = parseAuxiliaryParams(params);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.refusal.content[0].text).toContain("null");
+		},
+	);
+
 	// Recurrence (#6375 lint, no-base-to-string): an object argument was quoted
 	// back to the agent as "[object Object]", which names nothing.
 	it.each([

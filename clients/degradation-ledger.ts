@@ -2471,6 +2471,12 @@ export type DegradationKind =
 	 */
 	| "runner-parsed-nothing"
 	/**
+	 * `runner-relative-path`: #6375: a runner handed the dispatcher a relative
+	 * diagnostic path, which is read from the session folder rather than the
+	 * folder its tool ran in. Subject is the runner id, once per session.
+	 */
+	| "runner-relative-path"
+	/**
 	 * `runner-skip-cause`: #5258: a runner skipped because its tool could not be
 	 * found (`not-installed`) or the managed install is off
 	 * (`install-disabled`, `PI_LENS_DISABLE_TOOL_INSTALL=1`), so the files it

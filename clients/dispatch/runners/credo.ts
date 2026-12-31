@@ -3,6 +3,7 @@ import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { toolBaseDir } from "../../path-types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import type {
 	Diagnostic,
@@ -76,19 +77,28 @@ export function parseCredoJson(
 ): ReportAnswer<Diagnostic> {
 	const output = sink.json(raw, CREDO_REPORT);
 	if (!output) return null;
-	const diagnostics = output.issues.map((issue) => ({
-		id: `credo:${issue.check}:${issue.line_no ?? 1}`,
-		message: `[${issue.check}] ${issue.message}`,
-		filePath: reportedPath(cwd, issue.filename, fallbackPath),
-		line: issue.line_no ?? 1,
-		column: issue.column ?? 1,
-		severity: issue.priority <= 10 ? ("error" as const) : ("warning" as const),
-		semantic:
-			issue.priority <= 10 ? ("blocking" as const) : ("warning" as const),
-		tool: "credo",
-		rule: issue.check,
-		fixable: false,
-	}));
+	const ranIn = toolBaseDir(cwd);
+	const diagnostics = output.issues.map((issue) => {
+		const { filePath, note } = reportedPath(
+			ranIn,
+			issue.filename,
+			fallbackPath,
+		);
+		return {
+			id: `credo:${issue.check}:${issue.line_no ?? 1}`,
+			message: `${note}[${issue.check}] ${issue.message}`,
+			filePath,
+			line: issue.line_no ?? 1,
+			column: issue.column ?? 1,
+			severity:
+				issue.priority <= 10 ? ("error" as const) : ("warning" as const),
+			semantic:
+				issue.priority <= 10 ? ("blocking" as const) : ("warning" as const),
+			tool: "credo",
+			rule: issue.check,
+			fixable: false,
+		};
+	});
 	// An object whose `issues` is an array: credo's report, holding nothing.
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
