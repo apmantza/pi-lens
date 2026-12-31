@@ -7,9 +7,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { PythonDeadCodeClient } from "../../clients/dead-code-client.js";
 import { GoClient } from "../../clients/go-client.js";
+import { isGoSourceFile } from "../../clients/lsp/implicit-scope.js";
 import { jsTsCandidatePaths } from "../../clients/review-graph/import-resolvers.js";
 import { getModuleSourceFiles } from "../../clients/review-graph/workspace-modules.js";
+import { RustClient } from "../../clients/rust-client.js";
 
 describe("shared file-kinds routing (#6376)", () => {
 	const tempDirs: string[] = [];
@@ -20,7 +23,7 @@ describe("shared file-kinds routing (#6376)", () => {
 		}
 	});
 
-	it("discovers Java, C#, Kotlin, PHP, Swift, SFC, and Helm template sources in module walks", () => {
+	it("discovers Java, C#, Kotlin, PHP, Swift and SFC sources in module walks", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6376-"));
 		tempDirs.push(root);
 		const expected = [
@@ -33,10 +36,8 @@ describe("shared file-kinds routing (#6376)", () => {
 			"main.ts",
 			"App.vue",
 			"App.svelte",
-			"chart/templates/deployment.yaml",
+			"dockerfile.go",
 		];
-		fs.mkdirSync(path.join(root, "chart", "templates"), { recursive: true });
-		fs.writeFileSync(path.join(root, "chart", "Chart.yaml"), "name: demo\n");
 		for (const rel of [...expected, "notes.txt"]) {
 			fs.writeFileSync(path.join(root, rel), "");
 		}
@@ -48,14 +49,44 @@ describe("shared file-kinds routing (#6376)", () => {
 			expect(found).toContain(rel);
 		}
 		expect(found).not.toContain("notes.txt");
-		expect(found).not.toContain("chart/Chart.yaml");
+	});
+
+	// The wider walk first took every code kind: 20 SQL files in `db/` used up
+	// the cap, and the dependents list lost every TypeScript file.
+	it("does not let files that import nothing use up the cap", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6376-"));
+		tempDirs.push(root);
+		fs.mkdirSync(path.join(root, "db"));
+		fs.mkdirSync(path.join(root, "src"));
+		for (const name of ["a.sql", "b.sh", "c.tf", "d.prisma", "Dockerfile"]) {
+			fs.writeFileSync(path.join(root, "db", name), "");
+		}
+		fs.writeFileSync(path.join(root, "src", "main.ts"), "");
+
+		const found = getModuleSourceFiles(root, 3).map((file) =>
+			path.basename(file),
+		);
+		expect(found).toEqual(["main.ts"]);
 	});
 
 	it("knows a Go file in any letter case", () => {
 		const client = new GoClient();
 		expect(client.isGoFile("/repo/main.go")).toBe(true);
 		expect(client.isGoFile("/repo/MAIN.GO")).toBe(true);
+		expect(client.isGoFile("/repo/dockerfile.go")).toBe(true);
 		expect(client.isGoFile("/repo/go.mod")).toBe(false);
+		expect(isGoSourceFile("/repo/MAIN.GO")).toBe(true);
+		expect(isGoSourceFile("/repo/dockerfile.go")).toBe(true);
+	});
+
+	it("knows a Rust and a Python file by extension", () => {
+		const rust = new RustClient();
+		expect(rust.isRustFile("/repo/LIB.RS")).toBe(true);
+		expect(rust.isRustFile("/repo/dockerfile.rs")).toBe(true);
+		expect(rust.isRustFile("/repo/Cargo.toml")).toBe(false);
+		const python = new PythonDeadCodeClient();
+		expect(python.owns("/repo/dockerfile.py")).toBe(true);
+		expect(python.owns("/repo/types.pyi")).toBe(true);
 	});
 
 	it.each([
@@ -76,6 +107,9 @@ describe("shared file-kinds routing (#6376)", () => {
 			expect(candidates).toContain(path.join(baseDir, stem));
 			if (specifier === "./foo.TS" || specifier === "./foo.MJS") {
 				expect(candidates).toContain(path.join(baseDir, "foo.ts"));
+			}
+			if (specifier.includes("?") || specifier.includes("#")) {
+				expect(candidates).not.toContain(path.join(baseDir, "foo.ts"));
 			}
 			if (specifier === ".ts") {
 				expect(candidates).not.toContain(importer);

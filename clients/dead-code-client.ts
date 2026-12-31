@@ -15,7 +15,7 @@
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import { nonNegativeIntEnv } from "./env-utils.js";
 import { createSubsystemLogger } from "./extension-log.js";
-import { isFileKind } from "./file-kinds.js";
+import { hasKindExtension } from "./file-kinds.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -251,7 +251,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	}
 
 	owns(filePath: string): boolean {
-		return isFileKind(filePath, "python");
+		return hasKindExtension(filePath, "python");
 	}
 
 	/**

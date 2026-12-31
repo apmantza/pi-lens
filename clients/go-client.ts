@@ -9,7 +9,7 @@
 
 import { createSubsystemLogger } from "./extension-log.js";
 import * as path from "node:path";
-import { isFileKind } from "./file-kinds.js";
+import { hasKindExtension } from "./file-kinds.js";
 import { goPackageFiles } from "./lsp/implicit-scope.js";
 import { pathsEqual, relativeInside } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
@@ -265,7 +265,7 @@ export class GoClient {
 	 * Check if a file is a Go file
 	 */
 	isGoFile(filePath: string): boolean {
-		return isFileKind(filePath, "go");
+		return hasKindExtension(filePath, "go");
 	}
 
 	/** Forget the memoized go path and latched availability verdict — #2455. */

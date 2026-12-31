@@ -21,7 +21,7 @@ import {
 	type ProjectIgnoreMatcher,
 } from "../file-utils.js";
 import { isWithinForm, normalizeMapKey, toPosix } from "../path-utils.js";
-import { isCodeKindFile } from "../file-kinds.js";
+import { isImportingSourceFile } from "../file-kinds.js";
 import { getWorkspaceManifestMarkers } from "../workspace-topology.js";
 
 export interface WorkspaceModule {
@@ -480,7 +480,7 @@ export function getModuleSourceFiles(
 			// #1974: extension gate before isIgnored — isIgnored recompiles
 			// minimatch patterns per ancestor dir per call, so it should only run
 			// for files the cheap extension check already flags as source.
-			if (!isCodeKindFile(fullPath)) continue;
+			if (!isImportingSourceFile(entry.name)) continue;
 			if (ignoreMatcher.isIgnored(fullPath, false)) continue;
 			files.push(normalizeMapKey(fullPath));
 		}

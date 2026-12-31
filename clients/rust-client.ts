@@ -8,7 +8,7 @@
  */
 
 import { createSubsystemLogger } from "./extension-log.js";
-import { isFileKind } from "./file-kinds.js";
+import { hasKindExtension } from "./file-kinds.js";
 import * as path from "node:path";
 import {
 	type ToolchainAvailability,
@@ -77,7 +77,7 @@ export class RustClient {
 	 * Check if a file is a Rust file
 	 */
 	isRustFile(filePath: string): boolean {
-		return isFileKind(filePath, "rust");
+		return hasKindExtension(filePath, "rust");
 	}
 
 	/** Forget the memoized cargo path and latched availability verdict — #2455. */

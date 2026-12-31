@@ -36,13 +36,13 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
-import { isFileKind } from "../file-kinds.js";
+import { hasKindExtension, isFileKind } from "../file-kinds.js";
 import { isDeclarationFile } from "../generated-artifacts.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
 
 /** Whether `filePath` is a Go source file. */
 export function isGoSourceFile(filePath: string): boolean {
-	return isFileKind(filePath, "go");
+	return hasKindExtension(filePath, "go");
 }
 
 /** Whether `filePath` is a JS or TS file, which sees the TS/JS global scope. */
