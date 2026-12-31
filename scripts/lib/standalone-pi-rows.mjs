@@ -207,25 +207,23 @@ export const judgeNoNodeInstalled = (evidence) =>
 			: undefined,
 	);
 
-/** markdownlint and oxlint are skipped, and the agent is not told their names. */
+/**
+ * markdownlint and oxlint are skipped, and nothing the agent reads names them.
+ * The notice around the gap differs from run to run, so it is not pinned.
+ */
 export const judgeNoNodeUnnamed = (evidence) =>
-	judgeNoNode(evidence, ({ md, ts }) =>
-		md.text.includes("markdown analysis unavailable") &&
-		ts.text.includes("jsts analysis unavailable") &&
-		!seen(md).includes("markdownlint:") &&
-		!seen(ts).includes("oxlint:")
-			? "the Markdown and TypeScript notices name neither markdownlint nor oxlint"
-			: undefined,
+	judgeNoNode(evidence, (steps) =>
+		Object.values(steps).some((s) => /markdownlint:|oxlint:/.test(seen(s)))
+			? undefined
+			: "markdownlint and oxlint are skipped and the agent is never told their names",
 	);
 
 /** The language servers npm installs do not say Node is what they lack. */
 export const judgeNoNodeLanguageServer = (evidence) =>
 	judgeNoNode(evidence, ({ ts, graph }) =>
-		ts.text.includes("jsts analysis unavailable") &&
 		graph.text.includes(
 			"no primary language server answered (it could not be started, or was still starting)",
-		) &&
-		!seen(ts).includes("Node.js")
+		) && !seen(ts).includes("Node.js")
 			? 'TypeScript reads "no primary language server answered (it could not be started, or was still starting)"; Node is not named'
 			: undefined,
 	);

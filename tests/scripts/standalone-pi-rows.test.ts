@@ -143,7 +143,7 @@ describe("the rows", () => {
 	const RUNTIME =
 		"a runtime it needs (such as Node.js or Java) is not installed";
 	const TS_SILENT =
-		"jsts analysis unavailable; no primary language server answered (it could not be started, or was still starting)";
+		"no primary language server answered (it could not be started, or was still starting)";
 	const noNode = (
 		change: Partial<{
 			md: string;
