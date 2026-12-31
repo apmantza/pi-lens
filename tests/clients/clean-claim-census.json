@@ -1904,6 +1904,7 @@
  "clients/turn-end/blockers.ts": {
   "claim": {},
   "finding": [
+   "\"turn-end\"",
    "\"turn-end-demoted\"",
    "\"demoted-finding-retired\"",
    "`widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`",

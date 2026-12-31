@@ -33,7 +33,12 @@ import { absorbLatePrimaryBlockers } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { type BlockerSection, blockerSection } from "../open-blockers.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
-import { pathsEqual, toDisplayPath } from "../path-utils.js";
+import {
+	normalizeMapKey,
+	pathsEqual,
+	resolveUnfolded,
+	toDisplayPath,
+} from "../path-utils.js";
 import type { LensToolHost } from "../tool-config.js";
 import type { TranscriptView } from "../transcript-delivery.js";
 import {
@@ -396,6 +401,35 @@ export function liveReplayPart(
 		said: { filePath: blocker.filePath, ...section },
 		demoted: false,
 	};
+}
+
+/**
+ * #6815: the blocker parts a message that says other things still carries; the
+ * gate decides each live one. A line with a note (not re-checked, re-check
+ * running) is always said: a status the transcript's ids cannot show as told.
+ * Not the turn end's worklist for "written": a live
+ * blocker keeps that across turns.
+ */
+export function blockerPartsToSay(
+	runtime: RuntimeCoordinator,
+	parts: readonly string[],
+	replayed: ReadonlyMap<string, ReplayPart["said"]>,
+): string[] {
+	const written = new Set(
+		runtime.getFilesChangedSince(runtime.turnStartProjectSeq),
+	);
+	return parts.filter((raw) => {
+		const said = replayed.get(raw);
+		return (
+			said === undefined ||
+			admitBlockerReplay({
+				surface: "turn-end",
+				filePath: said.filePath,
+				written: written.has(normalizeMapKey(resolveUnfolded(said.filePath))),
+				known: said.known && !said.noted,
+			}).shown === "deliver"
+		);
+	});
 }
 
 /**

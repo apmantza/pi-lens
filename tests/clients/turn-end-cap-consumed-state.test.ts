@@ -2966,9 +2966,9 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		};
 	};
 
-	it("names a blocker the transcript shows in one line, and in full once the transcript lost it", async () => {
-		// RECURRENCE GUARDED: #5905, #6599. The line needs a full text to point at,
-		// and an entry that holds the line alone does not show the blocker.
+	it("leaves out a blocker the transcript shows, and says it in full once the transcript lost it", async () => {
+		// RECURRENCE GUARDED: #5905, #6599, #6815. An unwritten blocker the
+		// transcript shows is left out; one the transcript lost comes back whole.
 		const rig = makeRig("pi-lens-5905-pointer-");
 		try {
 			const host = piHost(rig);
@@ -2987,7 +2987,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 					),
 				);
 				expect(entry?.content.includes(FULL)).toBe(name === "one.ts");
-				expect(entry?.content).toContain("filler.ts");
+				// #6815: not written since, so only the first message has it.
+				expect(entry?.content.includes("filler.ts")).toBe(name === "one.ts");
 			}
 			expect(told).toEqual([
 				["filler.ts", "one.ts"],

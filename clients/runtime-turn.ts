@@ -92,6 +92,7 @@ import {
 	retireRenderedWidgetDemotions,
 	settleRecordedBlockers,
 	sweepRecordedBlockers,
+	blockerPartsToSay,
 } from "./turn-end/blockers.js";
 import { createLateRows, takeLateAnswers } from "./turn-end/late-answers.js";
 import { settleTurnCascade } from "./turn-end/cascade.js";
@@ -2805,9 +2806,16 @@ async function composeTurnEnd(
 	}
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
+	// #6815: a blocker line of an untouched file does not ride along again.
+	// Records, the gate's text and `blockerParts` keep it.
+	const newBlockerParts = blockerPartsToSay(
+		runtime,
+		blockerParts,
+		replayedBlockers,
+	);
 	// `raw` is the entry as the producer pushed it, which is what a delivery
 	// hold names (#3813); `text` is what the message carries.
-	const composedParts: ComposedPart[] = [
+	const composeParts = (blockers: readonly string[]): ComposedPart[] => [
 		// #3218 criterion 2: the resolution lines ride FIRST, inside their
 		// sized share, so the cap cuts neither a consumed retirement
 		// (review-3776-verify V1) nor a live blocker (review-3776-r3 W1).
@@ -2816,7 +2824,7 @@ async function composeTurnEnd(
 		// so an otherwise empty turn still delivers them ONCE (the coordinator
 		// consumed them).
 		...resolvedParts.map(asIs),
-		...blockerParts.map((raw) => ({
+		...blockers.map((raw) => ({
 			raw,
 			text: replayedBlockers.get(raw)?.text ?? raw,
 		})),
@@ -2828,6 +2836,10 @@ async function composeTurnEnd(
 			text: `ℹ️ Advisory${tellsError(raw) ? "" : " — no action required this turn"}:\n${raw}`,
 		})),
 	];
+	const newParts = composeParts(newBlockerParts);
+	// With nothing else to say, the whole message is the dedupe's to judge below.
+	const composedParts =
+		newParts.length > 0 ? newParts : composeParts(blockerParts);
 	/**
 	 * #6623: the message, and what the cap keeps of it. A row is told only
 	 * when its whole text is kept, except the first listed row of the message
