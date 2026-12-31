@@ -383,6 +383,15 @@ describe("update-contributors main", () => {
 		expect(read()[0]).toBe(rcText(["new", "low"]));
 	});
 
+	it("reorders a list of unchanged length and reports its duplicates", () => {
+		const { deps, read, rc } = repo(marked);
+		fs.writeFileSync(rc, rcText(["low", "new", "new"]));
+		const lines: string[] = [];
+		main([], { ...deps, log: (line: string) => lines.push(line) });
+		expect(read()[0]).toBe(rcText(["new", "new", "low"]));
+		expect(lines).toContain("duplicate logins (kept): new");
+	});
+
 	it("--dry-run writes nothing and runs no CLI", () => {
 		const { deps, calls, read } = repo(marked);
 		const before = read();
