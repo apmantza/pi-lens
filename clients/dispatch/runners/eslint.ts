@@ -147,6 +147,7 @@ const eslintRunner: RunnerDefinition = {
 	appliesTo: ["jsts"],
 	priority: PRIORITY.LINT_SECONDARY,
 	requiresConfig: (cwd) => hasToolConfig("eslint", cwd),
+	configIsCode: () => true,
 	lintsGivenContent: true,
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {

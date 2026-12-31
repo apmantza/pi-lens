@@ -3300,6 +3300,35 @@ export function syncWidgetHeldRows(
 	);
 }
 
+/**
+ * #4483: the same for the rows a late answer told the age of. An `old` one no
+ * longer blocks, as when the first write had known; a `held` one takes the
+ * label the record gives it.
+ */
+export function syncWidgetAges(
+	filePath: string,
+	held: readonly RawWidgetDiagnostic[],
+	old: readonly RawWidgetDiagnostic[],
+): void {
+	const rec = files.get(fileMapKey(filePath));
+	if (!rec?.allDiagnostics.some((row) => row.ageLabel)) return;
+	const key = (row: WidgetDiagnostic) =>
+		JSON.stringify([row.line ?? null, findingIdentity(row)]);
+	const keyed = (rows: readonly RawWidgetDiagnostic[]) =>
+		new Map(normalizeDiagnostics(filePath, rows, 0).map((r) => [key(r), r]));
+	const [now, before] = [keyed(held), keyed(old)];
+	storeNarrowedRows(
+		rec,
+		rec.allDiagnostics.map((stored) => {
+			if (!stored.ageLabel) return stored;
+			const { ageLabel: _label, ...row } = stored;
+			if (before.has(key(row))) return { ...row, semantic: "warning" as const };
+			const same = now.get(key(row));
+			return !same || same.ageLabel ? stored : row;
+		}),
+	);
+}
+
 /** @internal Test-only helpers. Do not use in production code. */
 export const __testing = {
 	getWidgetStateSnapshot(): {

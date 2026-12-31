@@ -53,6 +53,11 @@ import {
 	workspaceFileCreatedAtFor,
 } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { lookForOutOfBandChanges } from "../../clients/out-of-band-changes.js";
+import {
+	noteMayHaveChanged,
+	onlyMayHaveChanged,
+} from "../../clients/dispatch/pre-edit-seed.js";
+import { sessionFacts } from "../../clients/dispatch/session-facts.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -162,7 +167,7 @@ describe("one look that holds an install and declaration changes", () => {
 		// Seed the record, then make both changes between two looks: an install
 		// stamp and an edited declaration file, in ONE publish.
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 2\n");
+		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 1, changed\n");
 		fs.writeFileSync(declaration, "declare const G: string;\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
@@ -184,7 +189,7 @@ describe("one look that holds an install and declaration changes", () => {
 	it("restarts once and sends no event when the look saw only the install", async () => {
 		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 1\n");
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 2\n");
+		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 1, changed\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
 		expect(seen[0].sources).toEqual(["install"]);
@@ -208,11 +213,13 @@ describe("one look that holds an install and declaration changes", () => {
 });
 
 describe("install detection uses exact lockfile names (#6649)", () => {
+	// The look compares inode, size and mtime: the change must alter the size,
+	// because two quick writes can share one mtime (Windows, #4909).
 	async function expectInstallPublished(name: string): Promise<void> {
 		const lockfile = path.join(tmp, name);
 		fs.writeFileSync(lockfile, "v: 1\n");
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(lockfile, "v: 2\n");
+		fs.writeFileSync(lockfile, "v: 1, changed\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
 		expect(seen).toHaveLength(1);
@@ -224,7 +231,7 @@ describe("install detection uses exact lockfile names (#6649)", () => {
 		const lockfile = path.join(tmp, name);
 		fs.writeFileSync(lockfile, "v: 1\n");
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(lockfile, "v: 2\n");
+		fs.writeFileSync(lockfile, "v: 1, changed\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
 		expect(seen).toEqual([]);
@@ -462,6 +469,28 @@ describe("the diagnostics cache hears every detector", () => {
 			});
 
 			expect(clock()).toBe(change.at);
+		},
+	);
+});
+
+// The recurrence (#6807 review F1): a file no tool call named had changed, and a
+// linter's late answer called the error it caused older than the session.
+describe("the late answer of a linter (#4483)", () => {
+	it.each(DISK_CHANGE_ORIGINS)(
+		"hears of another file a %s look found",
+		async (origin) => {
+			ensureDiskChangeSubscribers();
+			sessionFacts.clearAll();
+			const own = path.join(tmp, "b.ts");
+			noteMayHaveChanged(sessionFacts, [own]);
+			await publishDiskChange({ root: tmp, origin, paths: [own] });
+			expect(onlyMayHaveChanged(sessionFacts, normalizeMapKey(own))).toBe(true);
+			const other = path.join(tmp, "util.ts");
+			await publishDiskChange({ root: tmp, origin, paths: [other] });
+			expect(onlyMayHaveChanged(sessionFacts, normalizeMapKey(own))).toBe(
+				false,
+			);
+			sessionFacts.clearAll();
 		},
 	);
 });

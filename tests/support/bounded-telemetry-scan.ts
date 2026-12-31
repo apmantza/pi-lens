@@ -176,6 +176,8 @@ function listTypeScriptFiles(target: string): string[] {
 export const UNBOUNDED_FAILURE_PHASE_REASONS: Record<string, string> = {
 	sections_dropped:
 		"One record per basis per rewrite of the `turn-end-findings` row that removes the sections it names (a write, a settled turn end, or the turn-end composer's write), logged by the write and never by a read, so each dropped section is recorded once and volume follows the row's writes (#4738, #4750).",
+	pre_edit_late_answer:
+		"One row per file per session at most: the record of the file's first edit (`wasEditSeen`) lets one capture run, and only that capture starts the late run the row is about (#4483).",
 	late_primary_pairs_dropped:
 		"One record per session reset, carrying the count of owed answers the reset dropped.",
 	agent_end_concurrent_secondary_skip:

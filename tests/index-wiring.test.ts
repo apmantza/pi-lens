@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { takeHandoff } from "../clients/session-scope.js";
+import { PI_LENS_TOOL_NAMES, piLensCallReads } from "../clients/tool-config.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const activationToolFactoryOverride = vi.hoisted(() => ({
@@ -820,6 +821,26 @@ describe("index.ts extension wiring", () => {
 			expect(properties).toHaveProperty("lang");
 			expect(properties).toHaveProperty("query");
 			expect(properties).toHaveProperty("limit");
+		});
+
+		// The recurrence (#4483): a tool that writes was taken for one that reads.
+		// A new tool or argument is a red here until someone says what it writes.
+		it("knows which arguments of its own tools can write", () => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const deciding = PI_LENS_TOOL_NAMES.flatMap((name) => {
+				const { parameters } = pi.getTool(name) as {
+					parameters: { properties: Record<string, unknown> };
+				};
+				return Object.keys(parameters.properties)
+					.filter((argument) => !piLensCallReads(name, { [argument]: "any" }))
+					.map((argument) => [name, argument]);
+			});
+			expect(deciding).toEqual([
+				["ast_grep_replace", "apply"],
+				["lsp_navigation", "apply"],
+				["lens_diagnostic_mark", "disposition"],
+			]);
 		});
 
 		it("clears remembered posture for the new conversation's current session file", async () => {

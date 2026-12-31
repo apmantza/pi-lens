@@ -173,10 +173,30 @@
   it did not report on them of unknown age (those it did report are old): they block like new ones and the text says why
   (`Diagnostic.originUnknown`, set by `withUnknownOrigin` alone, worded by
   `originUnknownNotes`). Silence never reads as "clean, so new". Collect-later linters and the MCP
-  route have no seed, and their findings read as before. A linter's late answer
-  does not count as its first look, so what a later edit adds can still read as
-  of unknown age. Proven by
-  `tests/index-4483-first-write-seed-witness.test.ts`.
+  route have no seed, and their findings read as before. A linter that was too slow
+  is asked once more about the bytes the capture read (`answerLate`: 1 MB
+  each, stopped with the session). It starts at the turn end,
+  when the file's checks and every run of the asked linters are over
+  (`askLateAnswers`), so no edit pays for it. A capture takes the end of its own
+  turn when it starts, for its linters may stop only after that end. If no dispatch checked the write by
+  then, the bytes go and the age stays unknown (`not-written`). A linter that
+  runs now reads the project as it is now, so its late answer proves an error
+  old only when nothing else can have changed since the session began
+  (`onlyMayHaveChanged`): a tool call notes what it may write before it runs
+  (`noteMayHaveChanged`; a command not known to read is `unknown`, and so is a
+  call of a pi-lens tool with an argument that `piLensCallReads` does not know as
+  reading), and so does every disk change. Otherwise the age stays unknown (`project-changed`). A
+  finding whose rule can read the file itself through an import has no
+  `Diagnostic.judgedApart`, and its linter gives no late answer. A linter whose
+  config is code (`RunnerDefinition.configIsCode`: ESLint, and oxlint with such a
+  config) is not asked late, so an empty report of it settles nothing. That
+  answer goes into the same record and settles only what was found up to then.
+  The blocker record keeps its rows as they were stamped; each read of it asks
+  the owner (`ageNow`). Old: the hold ends, and turn end says once that the
+  error is older than the session, never that it is resolved. New: the hold
+  stays and the age note goes. Proven by
+  `tests/index-4483-first-write-seed-witness.test.ts` and
+  `tests/index-4483-late-baseline.test.ts`.
 - Every writer that names the files it will change takes the same seed before
   it writes (#5553), through `captureWriterSeeds` in `clients/runtime-tool-call.ts`:
   a bash command's written paths, an applied `ast_grep_replace`'s `paths`, an
@@ -185,10 +205,12 @@
   These give the dispatch no edit span, so the two edit-gated lanes (ast-grep,
   tree-sitter) read the whole file; their seed joins the linters'
   (`PRE_EDIT_SEED_SPANLESS_RUNNER_IDS`, tied to the edit-scope census). Those
-  two lanes' entries classify only a dispatch that read the whole file: a
-  dispatch with an edit span (a host `edit`) reports the lines it touched, so it
-  neither classifies by them nor keeps them, and an identical blocker the edit
-  adds elsewhere blocks (`takeOrigins`, #5583 review F1). A
+  two lanes' entries classify only a dispatch that read the whole file. A
+  dispatch with an edit span (a host `edit`) reports the lines it touched: an
+  identical blocker the edit adds there blocks (`takeOrigins`, #5583 review F1).
+  The entries that match an error the lane saw outside the span stay, and the
+  edit tells that error as an old one in `openErrors`. It never enters
+  `preExisting`, where it would match the blocker record and hold a commit. A
   writer's written set wider than its named one (a rename's importers, a replace
   over a folder, a rename_file's new path) is not seeded. Proven by
   `tests/index-5553-writer-baselines.test.ts`.
