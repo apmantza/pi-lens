@@ -419,7 +419,7 @@ describe("PATH before the managed formatter (#6475)", () => {
 
 // A tool with a row keeps its ladder's verdict: a PATH copy that fails the
 // version check is not asked for a second time.
-it.skipIf(isWin)("runs the managed cue over a broken PATH copy", async () => {
+it("runs the managed cue over a broken PATH copy", async () => {
 	const managed = path.join(tmpDir, "managed-bin", "cue");
 	makeFakeExe(managed);
 	const installer = await import("../../clients/installer/index.js");
@@ -427,8 +427,8 @@ it.skipIf(isWin)("runs the managed cue over a broken PATH copy", async () => {
 	try {
 		await withPathShim("cue", async () => {
 			fs.writeFileSync(
-				path.join(tmpDir, "shims", "cue"),
-				"#!/bin/sh\nexit 1\n",
+				path.join(tmpDir, "shims", isWin ? "cue.cmd" : "cue"),
+				isWin ? "@exit /b 1\r\n" : "#!/bin/sh\nexit 1\n",
 			);
 			const command = await cueFormatter.resolveCommand?.(
 				fileIn(tmpDir, "main.cue"),
