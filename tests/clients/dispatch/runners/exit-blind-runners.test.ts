@@ -36,7 +36,10 @@ vi.mock("../../../../clients/tool-policy.js", async (importOriginal) => ({
 
 // #2455 fix round 4, F2: the runner imports the process's ONE `goClient`
 // instance from go-client.ts, so the double is the instance, not the class.
-vi.mock("../../../../clients/go-client.js", () => ({
+vi.mock("../../../../clients/go-client.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../../clients/go-client.js")
+	>()),
 	goClient: {
 		async findGoPathAsync() {
 			return "go";

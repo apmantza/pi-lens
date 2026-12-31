@@ -512,6 +512,16 @@
       "spawnSync:git via tests/support/handler-verdict.ts:144"
     ]
   },
+  "clients/lsp/silent-server-table.test.ts": {
+    "reason": "every cell drives the real LSP service against a scripted stdio server (#6475): a server that never answers, or answers only for old bytes, is a wire fact a mocked client cannot show. The `missing-pyright` route is the absent-primary cell (#5034); `git` is turn end's own probe.",
+    "routes": [
+      "spawn:node via tests/clients/lsp/silent-server-table.test.ts:199",
+      "spawn:node via tests/clients/lsp/silent-server-table.test.ts:137",
+      "spawn:missing-pyright via tests/clients/lsp/silent-server-table.test.ts:199",
+      "spawn:node via tests/clients/lsp/silent-server-table.test.ts:151",
+      "spawn:git via tests/clients/lsp/silent-server-table.test.ts:155"
+    ]
+  },
   "clients/lsp/sweep-preopen-backlog.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/sweep-preopen-backlog.test.ts:104), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

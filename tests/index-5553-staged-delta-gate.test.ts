@@ -42,6 +42,7 @@ import {
 } from "../clients/dispatch/collect-later-tier.js";
 import astGrepRunner from "../clients/dispatch/runners/ast-grep-napi.js";
 import biomeRunner from "../clients/dispatch/runners/biome-check.js";
+import golangciRunner from "../clients/dispatch/runners/golangci-lint.js";
 import shellcheckRunner from "../clients/dispatch/runners/shellcheck.js";
 import {
 	faultResult,
@@ -1440,6 +1441,82 @@ const HOLDS_NOTHING: readonly string[] = [
 	"trust-refused",
 	"runtime-missing",
 ];
+
+describe("#6775 a staged Go file is judged in a copy of its package", () => {
+	const GO = { ".golangci.yml": "{}\n", "a.go": "package m\n" };
+	const answered = {
+		status: "succeeded",
+		diagnostics: [],
+		semantic: "none",
+	} as const;
+	/** Run golangci-lint as `during`; the names beside each file it was given. */
+	const linting = (during: (name: string) => Promise<void> | void) => {
+		const beside: Record<string, string[]> = {};
+		vi.spyOn(golangciRunner, "run").mockImplementation(async (ctx) => {
+			const name = path.basename(ctx.filePath);
+			await during(name);
+			beside[name] = fs
+				.readdirSync(path.dirname(ctx.filePath))
+				.filter((one) => one.endsWith(".go"))
+				.sort();
+			return answered as never;
+		});
+		return beside;
+	};
+	afterEach(() => vi.restoreAllMocks());
+
+	// Recurrence prevented (#6781 F8): the copy of a partly staged file lay in
+	// the package while another staged file's package was linted, so every name
+	// was declared twice and that file's findings were lost.
+	it(
+		"shows no copy to the run of another staged file",
+		{ timeout: 120_000 },
+		async () => {
+			let copied!: () => void;
+			let judged!: () => void;
+			const copyThere = new Promise<void>((resolve) => (copied = resolve));
+			const otherDone = new Promise<void>((resolve) => (judged = resolve));
+			const proj = seedProject("go-two", { ...GO, "z.go": "package m\n" });
+			for (const file of ["a.go", "z.go"])
+				write(proj, file, "package m // staged\n");
+			git(proj, "add", "-A");
+			write(proj, "a.go", "package m // staged, and more\n");
+			let whole: string[] = [];
+			const beside = linting(async (name) => {
+				if (name.endsWith("a.go")) {
+					copied();
+					await otherDone;
+					return;
+				}
+				await copyThere;
+				whole = fs.readdirSync(proj);
+				judged();
+			});
+			expectOutcome(await decide(proj, 'git commit -m "x"'), "commits");
+			expect(beside).toEqual({
+				"a.go": ["a.go", "z.go"],
+				"z.go": ["a.go", "z.go"],
+			});
+			// The copy was there, under a name the go tools pass over.
+			expect(whole).toContainEqual(expect.stringMatching(/^\.pi-lens-seed-/));
+			expect(stagedCopies(proj)).toEqual([]);
+		},
+	);
+
+	// The move has not run yet: the old name would declare everything twice.
+	it(
+		"leaves the file a git mv takes it from out of the copy",
+		{ timeout: 120_000 },
+		async () => {
+			const proj = seedProject("go-mv", { ...GO, "z.go": "package m\n" });
+			write(proj, "z.go", "package m // staged\n");
+			git(proj, "add", "z.go");
+			const beside = linting(() => {});
+			await decide(proj, 'git mv z.go new.go && git commit -m "x"');
+			expect(beside).toEqual({ "new.go": ["a.go", "new.go"] });
+		},
+	);
+});
 
 // Recurrence prevented (#6759): the staged read dropped every skip that named a
 // reason, so a script nobody checked committed with no refusal and no record

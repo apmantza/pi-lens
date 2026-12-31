@@ -230,6 +230,7 @@
  *     `tests/mcp/server.smoke.test.ts`.
  */
 
+import { restatementClause } from "./inline-blocker-fields.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import type { Diagnostic } from "./dispatch/types.js";
@@ -308,7 +309,8 @@ export function dispositionSuppressedLine(
 export type UnconfirmedBlockerRow = Pick<
 	Diagnostic,
 	"unconfirmedBy" | "serverId" | "recheckRunning"
->;
+> &
+	Parameters<typeof restatementClause>[0];
 
 /** "it" or "them" for a count. */
 function pronoun(count: number): string {
@@ -336,6 +338,24 @@ export function unconfirmedBlockerNote(
 	blockers: readonly UnconfirmedBlockerRow[],
 	displayPath: string,
 	options: { on?: "this write" | "its latest write"; host?: LensToolHost } = {},
+): string | undefined {
+	// #6603: a blocker its own tool no longer reports says who holds it.
+	const notes = [
+		noVerdictNote(blockers, displayPath, options),
+		...new Set(
+			blockers.flatMap((d) => {
+				const clause = restatementClause(d);
+				return clause === undefined ? [] : [`${clause}.`];
+			}),
+		),
+	].filter((note) => note !== undefined);
+	return notes.length === 0 ? undefined : notes.join(" ");
+}
+
+function noVerdictNote(
+	blockers: readonly UnconfirmedBlockerRow[],
+	displayPath: string,
+	options: { on?: "this write" | "its latest write"; host?: LensToolHost },
 ): string | undefined {
 	const unconfirmed = blockers.filter((d) => d.unconfirmedBy !== undefined);
 	if (unconfirmed.length === 0) return undefined;

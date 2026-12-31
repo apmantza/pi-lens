@@ -104,6 +104,14 @@ export type OutputSemantic =
 	/** Not applicable / skipped */
 	| "none";
 
+/** #6603: one source that holds a blocker, named as its rows name it. */
+export interface BlockerHolder {
+	runnerId?: string | undefined;
+	serverId?: string | undefined;
+	/** Its answer about these bytes is still due; absent, it repeated the problem. */
+	owes?: true;
+}
+
 export interface Diagnostic {
 	/** Unique identifier for deduplication */
 	id: string;
@@ -212,6 +220,11 @@ export interface Diagnostic {
 	 * Never part of identity.
 	 */
 	positionStale?: true;
+	/**
+	 * #6603: a recorded blocker whose own tool went silent: the other tools that
+	 * hold it. `decideHeld` (`blocker-ledger.ts`) alone says when it is released.
+	 */
+	heldBy?: readonly BlockerHolder[];
 	/**
 	 * #5784: a recorded blocker this write kept because its source gave no
 	 * verdict for it (`carryRecordedBlockers`' `keepUnobserved` arm): the id of
@@ -618,6 +631,14 @@ export interface RunnerDefinition {
 	 * copy of the bytes beside the file instead (`prepareSeedLaneRun`).
 	 */
 	lintsGivenContent?: true;
+	/**
+	 * #6775: the tool judges the file's whole package, so a copy beside the file
+	 * would declare every name twice, for this run and for a run of any other
+	 * file there. A copy of given bytes then goes in a hidden folder of its own,
+	 * beside copies of the files this names (relative to the file's directory).
+	 * `undefined`: nobody knows them, and no copy is judged without them.
+	 */
+	packageFiles?: (ctx: DispatchContext) => Promise<string[] | undefined>;
 	/**
 	 * Execute the runner. A `succeeded` answer is a {@link RunnerVerdict}, which
 	 * only this module's builders produce (#5258, #6205).

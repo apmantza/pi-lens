@@ -253,3 +253,27 @@ export function stillUnfixedLine(
 		untold === 0 ? " reported earlier" : `, ${untold} not told in full yet`;
 	return `🔴 Still unfixed${where}: ${count} blocker${count === 1 ? "" : "s"}${told}${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(note)}`;
 }
+
+/**
+ * #6603: why a recorded blocker stands although its own tool went silent, in
+ * one clause: the tool that still reports it, or the one whose answer is due.
+ * `undefined` for any other row, and for one whose other tool gave no verdict
+ * on the last write (`unconfirmedBy` words that).
+ */
+export function restatementClause(
+	d: Partial<
+		Pick<Diagnostic, "tool" | "serverId" | "heldBy" | "unconfirmedBy">
+	>,
+): string | undefined {
+	const name = (id: string | undefined) =>
+		id === undefined || id === "lsp" ? "the language server" : id;
+	const own = d.tool === "lsp" ? name(d.serverId) : (d.tool ?? "its tool");
+	const repeated = d.heldBy?.find((h) => !h.owes);
+	if (repeated === undefined)
+		return d.heldBy?.length
+			? `${own} is silent; waiting for ${d.heldBy.map((h) => name(h.serverId ?? h.runnerId)).join(", ")}`
+			: undefined;
+	return d.unconfirmedBy === undefined
+		? `${own} is silent; ${name(repeated.serverId ?? repeated.runnerId)} still reports it`
+		: undefined;
+}

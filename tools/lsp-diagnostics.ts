@@ -96,6 +96,7 @@ import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
 import { recordDegradationOnce } from "../clients/degradation-ledger.js";
 import { logLatency } from "../clients/latency-logger.js";
 import { testGateRole } from "../clients/file-role.js";
+import type { Diagnostic } from "../clients/dispatch/types.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import {
 	combinePrimaryUnavailableCauses,
@@ -1789,6 +1790,8 @@ async function primaryRootFallback(
 type LspReconcileVerdict = {
 	confirmed: boolean;
 	blocking: boolean;
+	/** The check's rows, when it is confirmed. */
+	rows?: readonly Diagnostic[];
 };
 
 /**
@@ -1998,6 +2001,8 @@ export type ConfirmedNoBlockersInfo = {
 	filePath: string;
 	writeIndex?: number;
 	coveredSources: string[];
+	/** #6603: the check's rows, none of them blocking. */
+	reported: readonly Diagnostic[] | undefined;
 	cwd: string;
 	/** #5790 r3: when the read behind the verdict started (epoch ms). */
 	observedAt: number;
@@ -2087,7 +2092,11 @@ function reconcileWidgetFromLspResult(
 		// #1561: the blocking tally comes from the SAME `isBlocking` predicate the
 		// footer counts with — no second severity rule for the blocker-retire
 		// decision to drift away from.
-		return { confirmed: true, blocking: retagged.some(isBlocking) };
+		return {
+			confirmed: true,
+			blocking: retagged.some(isBlocking),
+			rows: retagged,
+		};
 	} catch {
 		// Never let a footer-reconciliation hiccup fail the diagnostics check.
 		// A verdict we could not compute is NOT evidence of clean: report it as
@@ -2334,6 +2343,7 @@ async function collectFileDiagnosticResult(
 				unconfirmedServerIds,
 				excludeServerIds,
 			),
+			reported: verdict.rows,
 			cwd,
 			observedAt: scannedAt,
 		});
@@ -2782,6 +2792,7 @@ async function runFileDiagnostics(
 				unconfirmedServerIds,
 				excludeServerIds,
 			),
+			reported: verdict.rows,
 			cwd,
 			observedAt,
 		});

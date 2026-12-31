@@ -338,18 +338,19 @@ export function expectedVerdict(column: Column): Verdict {
 // change reds here and is decided, not inherited from a shared constant.
 
 export const CAUSE = {
-	disabled: "it is disabled in config by lsp.disabledServers",
+	disabled:
+		"it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled",
 	disabledFallback:
-		"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting",
+		"it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled, and its fallback could not be started, or was still starting",
 	missing: "it could not be started, or was still starting",
 } as const;
 
 export const NOTE_GENERIC =
 	"🟡 1 warning(s):\nPi-lens json analysis unavailable — a language tool is missing, timed out, or failed to run, or the LSP server isn't ready yet, so this file was not fully checked (not a clean result).";
 export const NOTE_DISABLED =
-	"🟡 1 warning(s):\nPi-lens json analysis unconfirmed — Primary LSP (json) is disabled in config by lsp.disabledServers, so no language server checks these files this session (not a clean result).";
+	"🟡 1 warning(s):\nPi-lens json analysis unconfirmed — Primary LSP (json) is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled, so no language server checks these files this session (not a clean result).";
 export const NOTE_DISABLED_FALLBACK =
-	"🟡 1 warning(s):\nPi-lens jsts analysis unconfirmed — Primary LSP (typescript) is disabled in config by lsp.disabledServers and its fallback did not answer, so no language server checked these files (not a clean result).";
+	"🟡 1 warning(s):\nPi-lens jsts analysis unconfirmed — Primary LSP (typescript) is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled, and its fallback did not answer, so no language server checked these files (not a clean result).";
 
 export function fileLine(column: Column): string {
 	const { primary } = column;

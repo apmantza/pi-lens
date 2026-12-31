@@ -491,6 +491,10 @@ export async function loadLSPConfig(
 	return config;
 }
 
+/**
+ * The pointer of a server entry's covers claim, spelled the way `merge()`
+ * spells its provenance keys (JSON pointer into the RESOLVED value).
+ */
 function coversPointer(serverId: string): string {
 	return `/${LSP_NAMESPACE_KEY}/servers/${serverId}/covers`;
 }
@@ -774,7 +778,7 @@ function registryDecision(
 	if (allowed || !provenance || !isRepoTier(provenance.tier)) return;
 	const subject = `${id}:${field}:${provenance.tier}`;
 	const outcome =
-		section === "servers"
+		section === "servers" && getServerById(id) === undefined
 			? `the ${id} entry is not applied for this project`
 			: `the project's ${id} override is not applied`;
 	const reason = `project LSP ${field} refused for ${id}: pi project trust is ${trust}; ${outcome}`;
@@ -819,8 +823,9 @@ interface RepoFieldDecision {
  * keeps the winning tier's value only, so a refused repo value may have
  * shadowed a value the user set. For `lsp.servers` the caller therefore does
  * not register the server when any field is refused (fail closed). For
- * `lsp.serverOverrides` it applies the global tier's entry for that id instead,
- * resolved on its own: never a partly stripped override.
+ * `lsp.serverOverrides`, and for an `lsp.servers` entry on a built-in id, it
+ * applies the global tier's entry for that id instead, resolved on its own:
+ * never a partly stripped override.
  */
 export const REPO_TIER_SERVER_FIELDS: {
 	readonly [K in keyof CustomServerConfig]-?: RepoFieldDecision;
@@ -828,6 +833,10 @@ export const REPO_TIER_SERVER_FIELDS: {
 	name: {
 		admit: true,
 		why: "Display label only: it selects nothing and reaches no argv, environment, working directory or initialization option.",
+	},
+	enabled: {
+		admit: true,
+		why: "Only `false` acts, and it turns the server off. A `true` cannot lift another tier's `false` (`x-deny` in clients/config-schema.ts).",
 	},
 	extensions: {
 		admit: false,
@@ -890,7 +899,7 @@ export const REPO_TIER_OVERRIDE_FIELDS: {
 function refusedRepoFields(
 	id: string,
 	section: "servers" | "serverOverrides",
-	entry: unknown,
+	keys: readonly string[],
 	table: Readonly<Record<string, RepoFieldDecision>>,
 	provenance: ProvenanceMap,
 	trust: ProjectTrustState,
@@ -899,8 +908,7 @@ function refusedRepoFields(
 	logDecision = true,
 ): Set<string> {
 	const refused = new Set<string>();
-	if (!entry || typeof entry !== "object") return refused;
-	for (const key of Object.keys(entry)) {
+	for (const key of keys) {
 		const named = Object.hasOwn(table, key);
 		if (named && table[key]?.admit) continue;
 		const source = sourceFor(provenance, `/lsp/${section}/${id}/${key}`);
@@ -935,7 +943,7 @@ function admitsCustomServer(
 	const refused = refusedRepoFields(
 		id,
 		"servers",
-		entry,
+		Object.keys(entry),
 		REPO_TIER_SERVER_FIELDS,
 		provenance,
 		trust,
@@ -1219,10 +1227,21 @@ export function compileLspRegistry(
 	if (config.serverOverrides) {
 		for (const [id, merged] of Object.entries(config.serverOverrides)) {
 			if (merged && typeof merged === "object" && !Array.isArray(merged)) {
+				// An `lsp.servers.<built-in id>` entry folds into this override, and
+				// each of its fields is asked about at its own `servers` pointer.
+				const refusedEntry = refusedRepoFields(
+					id,
+					"servers",
+					config.builtinServerFields?.[id] ?? [],
+					REPO_TIER_SERVER_FIELDS,
+					provenance,
+					trust,
+					(key) => key,
+				);
 				const refused = refusedRepoFields(
 					id,
 					"serverOverrides",
-					merged,
+					Object.keys(merged),
 					REPO_TIER_OVERRIDE_FIELDS,
 					provenance,
 					trust,
@@ -1234,7 +1253,7 @@ export function compileLspRegistry(
 				// id applies instead: every repo contribution goes, every global
 				// field stays, and an id with no global entry runs on the catalog.
 				let entry: ServerInitOverride | undefined = merged;
-				if (refused.size > 0) {
+				if (refused.size > 0 || refusedEntry.size > 0) {
 					globalOverrides ??=
 						resolveLspConfig(
 							resolvePiLensConfig({
