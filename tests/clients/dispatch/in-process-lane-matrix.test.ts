@@ -157,6 +157,21 @@ describe("tree-sitter lane", () => {
 		expect(cell.noVerdict).toBe(false);
 	});
 
+	// #6776: nothing recorded the error the edit gate withheld, so the write
+	// called the file clean.
+	it("hands the error outside the edit on as an open error", async () => {
+		const { result } = await dispatchLane(
+			"tree-sitter",
+			"a.ts",
+			"const a = 1;\n\n\n\n" + DEBUGGER_TS,
+			{ editedLines: { start: 1, end: 1 } },
+		);
+		expect(result.blockers).toEqual([]);
+		expect(result.openErrors?.map((d) => d.rule)).toContain(
+			"debugger-statement",
+		);
+	});
+
 	// Recurrence: `runQueriesOnFile` dropped the parse outcome, so a file that
 	// was never parsed (read failed, parser trapped) read as zero matches and a
 	// clean file, retiring the lane's recorded blockers.
@@ -487,6 +502,34 @@ describe("language server lane", () => {
 		expect(cell.result.verdict.checked).toBe(false);
 	});
 
+	// #6776: nothing recorded the ast-grep error the edit gate withheld, so
+	// the write called the file clean.
+	it("hands the error outside the edit on as an open error", async () => {
+		touchFile.mockResolvedValue({
+			diags: [
+				{
+					severity: 1,
+					message: "probe",
+					code: "no-unknown-returns",
+					source: "ast-grep",
+					serverId: "ast-grep",
+					range: {
+						start: { line: 2, character: 0 },
+						end: { line: 2, character: 6 },
+					},
+				},
+			],
+			...CONFIRMED,
+		});
+		const { result } = await dispatchLane("lsp", "a.ts", CLEAN_TS, {
+			editedLines: { start: 1, end: 1 },
+		});
+		expect(result.blockers).toEqual([]);
+		expect(result.openErrors?.map((d) => [d.tool, d.line])).toEqual([
+			["ast-grep", 3],
+		]);
+	});
+
 	// Recurrence: #6272 F3, an auxiliary's malformed row alone withheld the
 	// primary's confirmed clean answer.
 	it("unconfirmed auxiliary: its unplaceable row is its own, the primary's clean answer stands", async () => {
@@ -556,6 +599,20 @@ describe("ast-grep-napi lane", () => {
 		expect(cell.outcome?.outOfEditScope?.map((d) => d.rule)).toContain(
 			"probe-good",
 		);
+	});
+
+	// #6776: nothing recorded the error the edit gate withheld, so the write
+	// called the file clean.
+	it("hands the error outside the edit on as an open error", async () => {
+		projectRule("probe-good", "debugger_statement");
+		const { result } = await dispatchLane(
+			"ast-grep-napi",
+			"a.ts",
+			"const a = 1;\n\n\n\n" + DEBUGGER_TS,
+			{ editedLines: { start: 1, end: 1 } },
+		);
+		expect(result.blockers).toEqual([]);
+		expect(result.openErrors?.map((d) => d.rule)).toContain("probe-good");
 	});
 
 	// Recurrence: a duplicated rule id ends the pass early, so later rules

@@ -1962,6 +1962,7 @@ function buildAllClearOutput(
 	elapsed: number,
 	filePath: string,
 	tellOnce: OnceText,
+	besideErrors: boolean,
 ): string {
 	const kind = detectFileKind(filePath);
 	const langLabel = kind
@@ -1987,6 +1988,7 @@ function buildAllClearOutput(
 	}
 	if (verdict.checked && unknown)
 		return `\u26a0 ${langLabel}: no blockers · ${elapsed}ms\n  ${unknown}`;
+	if (verdict.checked && besideErrors) return "";
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
 		: tellOnce(
@@ -3292,11 +3294,12 @@ async function analysePipeline(
 	}
 	// #6625: a promoted copy of an error is told as the blocker it is.
 	const named = new Set([...heldBlockers, ...preExisting].map(crossLaneKey));
+	const open = (dispatchResult.openErrors ?? []).filter(
+		(d) => !named.has(crossLaneKey(d)),
+	);
 	const openErrors = openErrorsBlock(
 		preExisting,
-		(dispatchResult.openErrors ?? []).filter(
-			(d) => !named.has(crossLaneKey(d)),
-		),
+		open,
 		{
 			file: toDisplayPath(toRunnerDisplayPath(cwd, filePath)),
 			filePath,
@@ -3422,16 +3425,27 @@ async function analysePipeline(
 	let allClear = false;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
-	if (!output && !postAutofixNotice && !replaySuppressed) {
-		const warnings = dispatchResult.warnings.filter(isPromotableWarning);
-		output = buildAllClearOutput(
+	// #6776: listed errors say nothing of new warnings or of a check that did not
+	// finish, so the file's status stays beside them. Only the clean line goes.
+	const besideErrors = output === "\n\n" + openErrors.text;
+	if ((!output || besideErrors) && !postAutofixNotice && !replaySuppressed) {
+		// `warnings` holds the errors that do not block too: those are told above.
+		for (const d of open) named.add(crossLaneKey(d));
+		const warnings = dispatchResult.warnings.filter(
+			(d) => isPromotableWarning(d) && !named.has(crossLaneKey(d)),
+		);
+		const status = buildAllClearOutput(
 			dispatchResult,
 			warnings,
 			elapsed,
 			filePath,
 			tellOnce,
+			besideErrors,
 		);
+		// A status already printed is empty.
+		output = [output, status].filter(Boolean).join("\n\n");
 		allClear =
+			!besideErrors &&
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&
 			!dispatchResult.unknownWarnings &&
@@ -3441,6 +3455,7 @@ async function analysePipeline(
 		// (a hint renders no text) and no blocker it keeps.
 		// A refused formatter leaves the run incomplete.
 		checkedClean =
+			!besideErrors &&
 			formattersRefused.length === 0 &&
 			dispatchResult.verdict.checked &&
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
