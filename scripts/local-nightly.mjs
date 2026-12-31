@@ -50,6 +50,8 @@ const RECIPE = [
 
 const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --all [options]
        node scripts/local-nightly.mjs --linters=<a,b|all> [options]
+       node scripts/local-nightly.mjs --formatters=<a,b|all> [options]
+       node scripts/local-nightly.mjs --autofix=<a,b|all> [options]
 
   --repeat=N        run every row N times and print its pass rate (1)
   --slow=N          give the container 1/N of its CPU time (1)
@@ -57,6 +59,8 @@ const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --a
   --against=<ref>   run the same rows on a second commit and compare
   --refresh=<name>  install this server program again first, e.g. expert
   --linters=a,b     run the linter events only, no language server
+  --formatters=a,b  run the format rows only, no language server
+  --autofix=a,b     run the autofix rows only, no language server
   --layers=a,b      of ${LAYERS.join(", ")} (all; lsp always runs)
   --cpus=N          CPUs the container sees and may use (4)
   --memory-gb=N     memory limit (16)

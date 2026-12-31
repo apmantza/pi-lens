@@ -158,6 +158,11 @@ import {
 } from "./lib/lsp-touch-measurements.mjs";
 import { safeRm } from "./lib/safe-rm.mjs";
 import {
+	classifyAutofixRow,
+	classifyFormatRow,
+	settleRow,
+} from "./lib/smoke-format-events.mjs";
+import {
 	claimScratchDir,
 	SCRATCH_DIR_ROOT,
 	sweepScratchDirs,
@@ -426,50 +431,6 @@ export function tier1Fixtures() {
 }
 
 /**
- * Classify one format smoke row from the formatter's typed result (#2767).
- * `formatFile` intentionally reports an unavailable executable with
- * `success: true`; the typed outcome must win over the success flag so the
- * smoke lane reports an honest skip instead of a false formatting failure.
- */
-export function classifyFormatRow(target, fx) {
-	if (target.outcome === "unavailable") {
-		const err = target.error ?? "unknown error";
-		return { status: "skip", detail: `tool not installed (${err})` };
-	}
-	if (!target.success) {
-		const err = target.error ?? "unknown error";
-		// A missing binary is "unavailable", not a failure (matches the rest
-		// of the harness — the runner is selected via config, but the tool
-		// isn't installed on this machine/runner).
-		if (/ENOENT|not found|not recognized|No such file/i.test(err)) {
-			return { status: "skip", detail: `tool not installed (${err})` };
-		}
-		return { status: "fail", detail: `formatter failed to run: ${err}` };
-	}
-	if (fx.expect === "preserve") {
-		// #1144: unconfigured workspace + no indentation evidence ⇒ the
-		// formatter must refuse rather than impose its stock style.
-		if (target.changed) {
-			return {
-				status: "fail",
-				detail: `${fx.formatter} rewrote an unconfigured file with no detectable style (style-preserving refusal expected)`,
-			};
-		}
-		return {
-			status: "pass",
-			detail: `${fx.formatter} preserved the unconfigured file`,
-		};
-	}
-	if (target.changed) {
-		return { status: "pass", detail: `${fx.formatter} reformatted the file` };
-	}
-	return {
-		status: "fail",
-		detail: "ran clean but left the mis-formatted file unchanged",
-	};
-}
-
-/**
  * One minimal real project per language. `targets` are the runner ids whose
  * tool we are smoke-testing; `expectDiagnostic` is the fixture's known defect
  * (used by --step2).
@@ -626,6 +587,9 @@ const FIXTURES = [
 		targets: ["go-vet"],
 		tools: [],
 		expectDiagnostic: true,
+		// #6475: the Windows subset runs without --step2, where a vet that read
+		// nothing passed. The type error is the one finding.
+		expectDiagnosticCount: 1,
 	},
 	{
 		lang: "powershell",
@@ -913,7 +877,7 @@ const FIXTURES = [
  * yet. Every row carries a cell for every phase (`scripts/lib/lsp-phase-grid.mjs`).
  */
 const NOT_BUILT = {
-	exempt: "the phase runner is not built for this row yet #5956",
+	exempt: "the phase runner is not built for this row yet #6475",
 };
 
 /**
@@ -2005,6 +1969,7 @@ const LSP_FIXTURES = [
 			severity: "warning",
 			server: "powershell",
 			line: 3,
+			code: "PSUseDeclaredVarsMoreThanAssignments",
 			message: "The variable 'unused' is assigned but never used.",
 		},
 		phases: {
@@ -2231,11 +2196,11 @@ const LSP_FIXTURES = [
 			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
-					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #6475",
 			},
 			confirmedClean: {
 				exempt:
-					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #6475",
 			},
 		},
 		kit: {
@@ -2873,7 +2838,7 @@ const LSP_FIXTURES = [
 			"cmake-language-server 0.1.11 has no diagnostics: the word does not occur in its source and it sends no publishDiagnostics",
 		phases: {
 			appears: {
-				exempt: "cmake-language-server documents no diagnostics provider #5956",
+				exempt: "cmake-language-server documents no diagnostics provider #6475",
 			},
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
@@ -3114,6 +3079,7 @@ const LSP_FIXTURES = [
 			severity: "warning",
 			server: "ast-grep",
 			line: 5,
+			code: "no-sort-without-comparator",
 			message: ".sort()/.toSorted() without a compare function",
 		},
 		dir: "tests/fixtures/tool-smoke/ast-grep-baseline",
@@ -3509,8 +3475,46 @@ const FORMAT_FIXTURES = [
 		tools: [],
 	},
 	{
-		// Inverse of every row above: biome IS selected, but the workspace has no
-		// config and the file has no indented line, so #1144's style-preserving
+		lang: "nix",
+		dir: "tests/fixtures/format-smoke/nix",
+		file: "messy.nix",
+		formatter: "nixfmt",
+		tools: [],
+	},
+	{
+		lang: "terragrunt",
+		dir: "tests/fixtures/format-smoke/terragrunt",
+		file: "terragrunt.hcl",
+		formatter: "terragrunt-hcl",
+		tools: ["terragrunt"],
+	},
+	{
+		lang: "swift",
+		dir: "tests/fixtures/format-smoke/swift",
+		file: "messy.swift",
+		formatter: "swiftformat",
+		tools: [],
+	},
+	// No evidence, one row per bucket that needs some: pi-lens must not write.
+	{
+		lang: "no-evidence-node",
+		dir: "tests/fixtures/format-smoke/no-evidence-node",
+		file: "messy.js",
+		formatter: "biome",
+		expect: "decline",
+		tools: ["biome"],
+	},
+	{
+		lang: "no-evidence-config",
+		dir: "tests/fixtures/format-smoke/no-evidence-config",
+		file: "messy.py",
+		formatter: "ruff",
+		expect: "decline",
+		tools: ["ruff"],
+	},
+	{
+		// Inverse of every row above: the project has biome (lockfile) but no
+		// style config and the file has no indented line, so #1144's style-preserving
 		// refusal must leave it byte-identical. A rewrite here means the stock
 		// style is being imposed on repos that never chose it.
 		lang: "preserve-unconfigured",
@@ -9400,12 +9404,11 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		);
 		const workspace = copyDirToTemp(fx.dir);
 		const absFile = path.join(workspace, fx.file);
-		const push = (state, detail) =>
+		const push = (status, detail) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.formatter,
-				state,
-				detail,
+				...settleRow(fx.lang, "format", { status, detail }),
 				diags: 0,
 			});
 		try {
@@ -10377,32 +10380,17 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
-		const push = (state, detail) =>
-			rows.push({ lang: fx.lang, runner: fx.tool, state, detail, diags: 0 });
+		const push = (status, detail) =>
+			rows.push({
+				lang: fx.lang,
+				runner: fx.tool,
+				...settleRow(fx.lang, "autofix", { status, detail }),
+				diags: 0,
+			});
 		try {
-			const { before, after, result } = await autofixRow(autofix, fx, verbose);
-			if (!result.attemptedTools.includes(fx.tool)) {
-				push(
-					"skip",
-					result.attemptedTools.length
-						? `expected '${fx.tool}' not policy-selected (attempted: ${result.attemptedTools.join(",")})`
-						: `no safe-autofix tool selected${result.skipReason ? ` (${result.skipReason})` : ""}`,
-				);
-			} else if (
-				result.fixedCount > 0 &&
-				before !== after &&
-				(fx.expected === undefined || after === fx.expected)
-			) {
-				push(
-					"pass",
-					`${fx.tool} applied a safe fix (${result.autofixTools.join(",")})`,
-				);
-			} else {
-				push(
-					"fail",
-					`${fx.tool} attempted but applied no fix, or not the expected one`,
-				);
-			}
+			const row = await autofixRow(autofix, fx, verbose);
+			const { status, detail } = classifyAutofixRow(row, fx);
+			push(status, detail);
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		}
@@ -10862,6 +10850,7 @@ function printUnexpectedExits(sinceMs) {
 }
 
 export {
+	classifyFormatRow,
 	AUTOFIX_FIXTURES,
 	ensureSmokeLombokJar,
 	FIXTURES,
