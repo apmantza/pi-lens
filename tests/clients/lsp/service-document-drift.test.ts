@@ -197,6 +197,19 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		expect(lastOpen[6]).toEqual(expect.any(Number));
 	});
 
+	// Recurrence #4535 F2: bytes a head move changed are the file's saved
+	// state; clangd and Pyrefly re-check a dependent only on didSave.
+	it("pushes a held file to its primary as a save after a head move", async () => {
+		const { service, client } = await primeService();
+		await bulkEditOnDisk();
+
+		await service.resyncHeldPrimaries([file], 5_000);
+
+		expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+		const lastOpen = client.notify.open.mock.calls.at(-1) as unknown[];
+		expect(lastOpen[5]).toBe(true);
+	});
+
 	it("resynchronizes an open document from the recovered Git-change seam", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
