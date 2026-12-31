@@ -235,6 +235,10 @@
     "clients/lsp/edits.ts": [
       "lsp-rename-edit"
     ],
+    "clients/lsp/rename-file.ts": [
+      "lsp-rename-edit",
+      "lsp-document-lifecycle"
+    ],
     "clients/lsp-mutation.ts": [
       "session-lifecycle",
       "read-guard"
