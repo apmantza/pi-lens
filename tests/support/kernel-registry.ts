@@ -327,6 +327,10 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["goPackageFilesToAnnounce:0d7ac883"],
 			reason: LOCAL_DEDUPE,
 		}, // :254
+		"clients/lsp/document-drift.ts#path-resolve-keyed": {
+			sites: ["DocumentDriftSync:66ddea34"],
+			reason: LSP_RESYNC_TARGETS,
+		},
 		"clients/lsp/edits.ts#hand-rolled-upward-walk": {
 			sites: ["isLinkToDestination:47798997", "planWorkspaceEdit:e897a1aa"],
 			reason: URI_KEY_INDEX_WALK + "; " + LINK_CHAIN_HOPS,
@@ -339,10 +343,6 @@ const PATH_IDENTITY: Kernel = {
 			],
 			reason: RENAME_EXPECTED_CONTENT,
 		}, // :6, :879, :891
-		"clients/lsp/index.ts#path-resolve-keyed": {
-			sites: ["LSPService:66ddea34"],
-			reason: LSP_RESYNC_TARGETS,
-		}, // :3707
 		"clients/lsp/server-roots.ts#path-resolve-keyed": {
 			sites: [
 				"posixFilesystemIsCaseInsensitive:b6ba9f07",
@@ -590,7 +590,7 @@ const PROJECT_JSON_READ: Kernel = {
 			reason: OWN + " (the fix worklog, one JSON object per line)",
 		},
 		"clients/govulncheck-client.ts#json-parse-of-file-text": {
-			sites: ["splitJsonStream:6e84c195", "extractBalancedObjects:746b5fab"],
+			sites: ["readJsonValues:7fcc1073"],
 			reason: NOT_A_FILE + " (govulncheck JSON stream on stdout)",
 		},
 		"clients/grammar-source.ts#json-parse-of-file-text": {

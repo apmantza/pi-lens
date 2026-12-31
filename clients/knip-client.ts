@@ -63,6 +63,11 @@ export interface KnipIssue {
 }
 
 export interface KnipResult extends AnalysedRootSignal {
+	/**
+	 * The folder knip ran in: what a relative `issue.file` starts from. Absent on
+	 * a result cached before #6772 and on a run that spawned nothing.
+	 */
+	scanRoot?: string;
 	success: boolean;
 	issues: KnipIssue[];
 	unusedExports: KnipIssue[];
@@ -570,7 +575,11 @@ export class KnipClient {
 					Date.now() - startedAt,
 				]);
 			}
-			const executed = { ...result, execution: "executed" as const };
+			const executed = {
+				...result,
+				execution: "executed" as const,
+				scanRoot: key,
+			};
 			if (result.success && options.projectSeq !== undefined) {
 				this.completedByProject.set(key, {
 					projectSeq: options.projectSeq,

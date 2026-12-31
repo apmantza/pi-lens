@@ -234,6 +234,10 @@
     "clients/lsp/edits.ts": [
       "lsp-rename-edit"
     ],
+    "clients/lsp/rename-file.ts": [
+      "lsp-rename-edit",
+      "lsp-document-lifecycle"
+    ],
     "clients/lsp-mutation.ts": [
       "session-lifecycle",
       "read-guard"
@@ -314,6 +318,13 @@
       "late-aux-drain",
       "lsp-server-content"
     ],
+    "clients/lsp/capability-detection.ts": [
+      "lsp-rename-edit",
+      "lsp-diagnostics-freshness"
+    ],
+    "clients/lsp/position-encoding.ts": [
+      "lsp-server-content"
+    ],
     "clients/lsp/server-launch.ts": [
       "session-lifecycle",
       "format-drain",
@@ -340,7 +351,7 @@
       "late-aux-drain"
     ],
     "clients/lsp/document-drift.ts": [
-      "lsp-server-content"
+      "lsp-server-content", "lsp-diagnostics-freshness"
     ],
     "clients/lsp/wait-policy/strategies.ts": [
       "late-aux-drain",

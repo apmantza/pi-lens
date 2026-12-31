@@ -58,7 +58,7 @@ const SYNTHETIC_WRITE =
 const NO_SWEEP_SEQUENCE =
 	"the settled sweep replays only the drifted half through the mutation bridge (an unverifiable path is never replayed, and a rejected replay records nothing), so no sequence moves for those paths";
 /**
- * The heartbeat publishes (`LSPService.publishDriftHeartbeat`) but allocates
+ * The heartbeat publishes (`DocumentDriftSync.publishHeartbeat`) but allocates
  * no sequence, because the LSP service holds no runtime. A consumer that
  * neither subscribes nor has a sequence to compare never hears it.
  */

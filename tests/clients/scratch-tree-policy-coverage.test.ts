@@ -51,6 +51,7 @@ import {
 	getScratchTreeDirNames,
 	getScratchTreeFnmatchPatterns,
 	getScratchTreeGlobPatterns,
+	getSecretsLaneSkipGlobs,
 	getSecretsLaneAllowlistPaths,
 	isUnderSecretsLaneScratchTree,
 	SECRETS_LANE_SCRATCH_DIR_NAMES,
@@ -290,7 +291,8 @@ describe("TrivyClient.scan — --skip-dirs threads the shared policy (#1562)", (
 		vi.resetAllMocks();
 	});
 
-	it("passes a --skip-dirs flag for every scratch-tree glob", async () => {
+	// #6772: the one walk feeds the secret scanner, so it takes the secrets tier.
+	it("passes a --skip-dirs flag for every secrets-lane glob", async () => {
 		const { TrivyClient } = await import("../../clients/trivy-client.js");
 		const client = new TrivyClient(false) as unknown as {
 			ensureAvailable: () => Promise<boolean>;
@@ -308,11 +310,12 @@ describe("TrivyClient.scan — --skip-dirs threads the shared policy (#1562)", (
 
 		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
 		const args = safeSpawnAsync.mock.calls[0][1] as string[];
-		for (const glob of getScratchTreeGlobPatterns()) {
+		for (const glob of getSecretsLaneSkipGlobs()) {
 			const idx = args.indexOf(glob);
 			expect(idx).toBeGreaterThan(0);
 			expect(args[idx - 1]).toBe("--skip-dirs");
 		}
+		expect(args).not.toContain("**/dist/**");
 	});
 });
 

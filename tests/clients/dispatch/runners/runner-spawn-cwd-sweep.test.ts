@@ -710,7 +710,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"passes `targetDir` = realpathOrResolve(cwd) from the scan API's own argument",
 	],
 	[
-		"clients/trivy-client.ts#TrivyClient.runScan.spawn:89fa15ad~353ea442",
+		"clients/trivy-client.ts#TrivyClient.runScan.spawn:7fa018ab~353ea442",
 		"cwd is runScan's own `cwd` parameter, the directory `trivy fs` is pointed at",
 	],
 ];

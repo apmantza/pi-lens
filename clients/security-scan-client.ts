@@ -444,7 +444,7 @@ export abstract class SecurityScanClient<TResult> {
 	 * these only as the result's `summary`, while opengrep, the same shape,
 	 * recorded `opengrep-scan-refused`.
 	 */
-	private recordReportScanFailure(message: string): void {
+	protected recordReportScanFailure(message: string): void {
 		incrementDegradationCount({
 			kind: "security-scan-report-failed",
 			subject: this.toolName,

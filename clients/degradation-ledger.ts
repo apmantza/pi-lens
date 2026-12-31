@@ -490,7 +490,7 @@ export type DegradationKind =
 	 * documents changed on disk and its `drift-heartbeat` publish rejected
 	 * (the subscriber registration failed to load or threw), so the
 	 * diagnostics cache was not told about the change
-	 * (`LSPService.publishDriftHeartbeat`, clients/lsp/index.ts). The resync
+	 * (`DocumentDriftSync`, clients/lsp/document-drift.ts). The resync
 	 * itself is unaffected. Subject: the origin; one row per session.
 	 */
 	| "disk-change-heartbeat-publish-failed"
