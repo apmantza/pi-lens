@@ -2,10 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as boundedRead from "../../clients/bounded-file-read.js";
-import {
-	CONTENT_HASH_MAX_BYTES,
-	hashContentBytes,
-} from "../../clients/content-stamp.js";
+import * as contentStamp from "../../clients/content-stamp.js";
 import {
 	resetDegradationLedger,
 	getDegradationSummary,
@@ -23,24 +20,13 @@ import {
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
 // #6726: the freshness rule of resolver inputs, driven on its owner. The two
-// seams are wrapped, not replaced: a read can be counted or refused once, and a
+// seams are spied, not replaced: a read can be counted or refused once, and a
 // write can land between the stat and the end of the hash.
-vi.mock("../../clients/bounded-file-read.js", async (importOriginal) => {
-	const original =
-		await importOriginal<typeof import("../../clients/bounded-file-read.js")>();
-	return { ...original, readBoundedFile: vi.fn(original.readBoundedFile) };
-});
-vi.mock("../../clients/content-stamp.js", async (importOriginal) => {
-	const original =
-		await importOriginal<typeof import("../../clients/content-stamp.js")>();
-	return { ...original, hashContentBytes: vi.fn(original.hashContentBytes) };
-});
-
 const cleanups: Array<() => void> = [];
 afterEach(() => {
 	while (cleanups.length) cleanups.pop()?.();
 	resetDegradationLedger();
-	vi.clearAllMocks();
+	vi.restoreAllMocks();
 });
 
 function makeDir(): string {
@@ -76,12 +62,12 @@ describe("resolver project file stamps (#6726)", () => {
 		const files = record(file);
 		const before = resolverProjectFilesFingerprint(files);
 		touch(file);
-		vi.clearAllMocks();
+		const reads = vi.spyOn(boundedRead, "readBoundedFile");
 
 		expect(resolverProjectFilesFresh(files)).toBe(true);
 		const copy = new Map(files);
 		expect(resolverProjectFilesFresh(copy)).toBe(true);
-		expect(boundedRead.readBoundedFile).toHaveBeenCalledTimes(1);
+		expect(reads).toHaveBeenCalledTimes(1);
 		expect(resolverProjectFilesFingerprint(copy)).toBe(before);
 	});
 
@@ -97,11 +83,13 @@ describe("resolver project file stamps (#6726)", () => {
 	it("notices a write that lands while the file is hashed", () => {
 		// Recurrence: a stat taken after the read pairs old bytes with a new stat.
 		const file = createTempFile(makeDir(), "package.json", "{}\n");
-		const real = vi.mocked(hashContentBytes).getMockImplementation();
-		vi.mocked(hashContentBytes).mockImplementationOnce((bytes) => {
-			fs.writeFileSync(file, '{"name":"late"}\n');
-			return real?.(bytes) ?? "";
-		});
+		const real = contentStamp.hashContentBytes;
+		vi.spyOn(contentStamp, "hashContentBytes").mockImplementationOnce(
+			(bytes) => {
+				fs.writeFileSync(file, '{"name":"late"}\n');
+				return real(bytes);
+			},
+		);
 		const files = record(file);
 
 		expect(resolverProjectFilesFresh(files)).toBe(false);
@@ -120,7 +108,7 @@ describe("resolver project file stamps (#6726)", () => {
 
 	it("goes by the stat for a file too large to hash", () => {
 		const file = createTempFile(makeDir(), "package.json", "");
-		fs.truncateSync(file, CONTENT_HASH_MAX_BYTES + 1);
+		fs.truncateSync(file, contentStamp.CONTENT_HASH_MAX_BYTES + 1);
 		const files = record(file);
 		expect(files.get(file)).toBe(resolverProjectFileSignature(file));
 		expect(resolverProjectFilesFresh(files)).toBe(true);
@@ -133,7 +121,7 @@ describe("resolver project file stamps (#6726)", () => {
 	it("asks a refused read again although the stat did not move", () => {
 		// Recurrence: a passing EMFILE would otherwise stand until the next write.
 		const file = createTempFile(makeDir(), "package.json", "{}\n");
-		vi.mocked(boundedRead.readBoundedFile).mockReturnValueOnce({
+		vi.spyOn(boundedRead, "readBoundedFile").mockReturnValueOnce({
 			kind: "unreadable",
 			error: Object.assign(new Error("too many open files"), {
 				code: "EMFILE",

@@ -34,6 +34,7 @@ export function resolverProjectFileSignature(
 			? "directory"
 			: `${stat.mode}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 	} catch (error) {
+		// none: `unavailableStamp` records it and keeps the code in the stamp.
 		return unavailableStamp(file, error);
 	}
 }
