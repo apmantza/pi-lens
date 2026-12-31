@@ -1789,7 +1789,11 @@ export function declare(
 	linter,
 	event,
 	judged,
-	{ skips = DECLARED_SKIPS, known = KNOWN_DEFECTS } = {},
+	{
+		skips = DECLARED_SKIPS,
+		known = KNOWN_DEFECTS,
+		platform = process.platform,
+	} = {},
 ) {
 	// A crash of the harness or a runner is no answer a listed defect covers.
 	if (judged.kind === "threw")
@@ -1800,7 +1804,10 @@ export function declare(
 		return { state: "fail", detail: `FAIL skipped: ${judged.detail}` };
 	}
 	const key = `${linter}/${event}`;
-	const listed = Object.hasOwn(known, key) ? known[key] : undefined;
+	const entry = Object.hasOwn(known, key) ? known[key] : undefined;
+	// A defect of one platform is no excuse, and no stale entry, on another.
+	const listed =
+		entry?.platforms && !entry.platforms.includes(platform) ? undefined : entry;
 	if (listed === undefined)
 		return judged.kind === "ok"
 			? { state: "pass", detail: judged.detail }

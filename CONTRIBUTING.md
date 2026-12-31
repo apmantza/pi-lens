@@ -111,6 +111,7 @@ mechanically enforced rather than relied on.
 - **Contributors list.** Before a release, run `npm run contributors:update -- --dry-run`
   to preview, then `npm run contributors:update` to credit new PR authors and
   issue reporters in `.all-contributorsrc` and the README table (refs #3772).
+  The script also orders the list by activity and leaves the owner out.
 
 ## What belongs here?
 
@@ -251,7 +252,7 @@ A runner is a tool that runs on a file write/edit and produces `Diagnostic`s. Ex
    - The `tool-registry-consistency.test.ts` guard will fail if the entry is half-wired.
    - For GitHub-release tools, ensure `assetMatch` returns a value for at least one platform/arch and rejects unsupported platforms.
 
-6. **Add a smoke fixture** in `scripts/smoke-tools.mjs` (`FIXTURES` array) so the nightly harness exercises the real tool.
+6. **Add a smoke fixture** in `scripts/smoke-tools.mjs` (`FIXTURES` array) so the nightly harness exercises the real tool. To run one row on your machine, see [docs/local-nightly.md](docs/local-nightly.md#run-one-row).
 
 7. **If it's a linter with an autofix capability**, wire it through `clients/tool-policy.ts` so the autofix phase knows about it, and add a fixture to `tests/fixtures/autofix-smoke/<lang>/`.
 

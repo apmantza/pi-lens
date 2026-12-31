@@ -26,6 +26,7 @@
  * has no cmd.exe route and its group kill is pinned by
  * tests/clients/lsp/kill-process-tree-real-child.test.ts.
  */
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -52,7 +53,7 @@ const DEATH_WAIT_MS = 10_000;
 const SERVER_SOURCE = [
 	'const fs = require("node:fs");',
 	"fs.writeFileSync(process.argv[2], String(process.pid));",
-	"setInterval(() => {}, 1000);",
+	HANG_SOURCE,
 ].join("\n");
 
 /** The host: launch through the production seam, report the held pid, then
@@ -68,7 +69,7 @@ if (mode === "processExiting") {
 	await killProcessTree(handle.process, handle.pid, { fast: true, processExiting: true });
 	process.exit(0);
 }
-setInterval(() => {}, 1000);
+${HANG_SOURCE}
 `;
 
 /** npm cmd-shim 6.0.0's `.cmd` for a `#!/usr/bin/env node` bin (npm 9 and

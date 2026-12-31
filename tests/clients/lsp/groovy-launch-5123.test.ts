@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
 	afterAll,
+	beforeAll,
 	afterEach,
 	beforeEach,
 	describe,
@@ -42,16 +43,28 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../test-utils.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 const TMP_PREFIX = "pi-lens-5123-launch-";
-const env = setupTestEnvironment(TMP_PREFIX);
-const base = env.tmpDir;
-const shimDir = path.join(base, "bin");
-const home = path.join(base, "home");
-const projectDir = path.join(base, "project");
-const jdkHome = path.join(home, ".jdks", "jdk-99");
-const jar = path.join(base, "groovy-language-server-all.jar");
-const STUB_OUT = path.join(base, "stub-out");
+// Made by the describe's `beforeAll`, never at module level: in a file whose
+// every test is skipped (win32) no hook runs, so no cleanup would either.
+let base: string;
+let shimDir: string;
+let home: string;
+let projectDir: string;
+let jdkHome: string;
+let jar: string;
+let STUB_OUT: string;
+function makeWorkspace(): void {
+	base = setupTestEnvironment(TMP_PREFIX).tmpDir;
+	shimDir = path.join(base, "bin");
+	home = path.join(base, "home");
+	projectDir = path.join(base, "project");
+	jdkHome = path.join(home, ".jdks", "jdk-99");
+	jar = path.join(base, "groovy-language-server-all.jar");
+	STUB_OUT = path.join(base, "stub-out");
+}
+
 /** An executable that records how it was started and then idles like a server. */
 function writeStub(dir: string, name: string, versionExit = 0): void {
 	fs.mkdirSync(dir, { recursive: true });
@@ -66,7 +79,7 @@ function writeStub(dir: string, name: string, versionExit = 0): void {
 			`import("node:fs").then((fs) => {`,
 			`  fs.writeFileSync(process.env.STUB_OUT + "." + ${JSON.stringify(name)}, JSON.stringify({ argv: process.argv.slice(2), javaHome: process.env.JAVA_HOME ?? null }));`,
 			`  process.stdin.resume();`,
-			`  setInterval(() => {}, 1000);`,
+			`  ${HANG_SOURCE}`,
 			`});`,
 			"",
 		].join("\n"),
@@ -126,6 +139,7 @@ describe.skipIf(process.platform === "win32")(
 	() => {
 		let stop: () => Promise<void> = async () => {};
 
+		beforeAll(makeWorkspace);
 		beforeEach(() => {
 			fs.rmSync(shimDir, { recursive: true, force: true });
 			fs.rmSync(path.dirname(jdkHome), { recursive: true, force: true });
