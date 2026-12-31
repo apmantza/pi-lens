@@ -29,6 +29,8 @@ export interface LateOptions {
 	/** Whether an error of this server may hold the commit gate here. */
 	mayBlock?: boolean;
 	newFile?: boolean;
+	/** The finding is on an importer of the edited file (#6745). */
+	dependent?: boolean;
 	unknownLine?: (count: number, listsOthers: boolean) => string;
 }
 
@@ -65,6 +67,8 @@ export function driveLateDelivery(options: {
 	/** The helper server the finding comes from; absent for a primary. */
 	auxiliaryServerId?: string;
 	flags?: string[];
+	/** The workspace-relative importer the finding is on (#6745). */
+	dependent?: string;
 	freeze?: boolean;
 	workspace?: string;
 	file?: string;

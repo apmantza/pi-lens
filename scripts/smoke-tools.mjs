@@ -7205,6 +7205,36 @@ function classifyBudgetUnavailability({
 	return null;
 }
 
+/**
+ * The languages whose late answer about a dependent file is driven (#6745):
+ * servers that publish it, from the cascade layer's project.
+ */
+const LATE_DEPENDENT_LANGS = ["go"];
+
+/** The budget layer's fixtures, and the dependent-file rows. */
+export function lateDeliveryPopulation() {
+	const dependents = CASCADE_FIXTURES.filter((f) =>
+		LATE_DEPENDENT_LANGS.includes(f.lang),
+	).map((cascadeFx) => {
+		const base = LSP_FIXTURES.find((f) => f.lang === cascadeFx.lang);
+		const cleanText = fs.readFileSync(
+			path.join(repoRoot, cascadeFx.dir, cascadeFx.file),
+			"utf8",
+		);
+		return {
+			...base,
+			dir: cascadeFx.dir,
+			file: cascadeFx.file,
+			serverHint: base.serverHint + " (dependent file, push server)",
+			finding: { message: cascadeFx.expectFindings },
+			kit: { cleanText },
+			dirtyText: cleanText.replace(cascadeFx.edit.from, cascadeFx.edit.to),
+			dependent: cascadeFx.neighbours[0],
+		};
+	});
+	return [...productionBudgetPopulation(), ...dependents];
+}
+
 /** Servers driven at once; attempts of one server stay in order. */
 const LATE_DELIVERY_PARALLEL = 2;
 
@@ -7247,7 +7277,7 @@ export async function runLspLateDelivery({
 			).href
 		));
 	}
-	const population = deps?.population ?? productionBudgetPopulation();
+	const population = deps?.population ?? lateDeliveryPopulation();
 	const selected = population.filter(
 		(f) => !langs.length || langs.includes(f.lang),
 	);
@@ -7303,16 +7333,16 @@ export async function runLspLateDelivery({
 		try {
 			const result = await drive({
 				repoRoot,
-				dirtyText: fs.readFileSync(
-					path.join(repoRoot, fx.dir, fx.file),
-					"utf8",
-				),
+				dirtyText:
+					fx.dirtyText ??
+					fs.readFileSync(path.join(repoRoot, fx.dir, fx.file), "utf8"),
 				cleanText: fx.kit?.cleanText,
 				wanted,
 				severity: fx.finding?.severity,
 				code: fx.finding?.code,
 				auxiliaryServerId: fx.auxiliaryServerIds?.[0],
 				flags: fx.lateFlags,
+				dependent: fx.dependent,
 				prepare: async () => {
 					const made = await (
 						deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace

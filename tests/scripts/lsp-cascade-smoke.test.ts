@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — #5182: exercise the inherited TypeScript fixture install once and a local setup failure through the real cascade runner.
 // flake-shape: in-process-mock — #1712: the language server and the cascade compute are the process boundary for the nightly lane's runner; the lane's own runner, fixtures and verdict code are real, and the real servers are driven by `node scripts/smoke-tools.mjs --lsp-cascade` in .github/workflows/tool-smoke.yml.
 /**
  * #1712: the nightly `--lsp-cascade` lane. Its live half runs only in the
@@ -698,8 +699,12 @@ describe("runLspCascade (#1712)", () => {
 		return workspace;
 	}
 
+	const typescriptManifest = (workspace: string) =>
+		path.join(workspace, "node_modules/typescript/package.json");
+
 	async function runLane(opts: {
 		fixture?: Partial<CascadeFixture>;
+		setup?: "inherit" | string[];
 		cascadeStep?: number;
 		census?: string;
 		answers?: boolean;
@@ -726,6 +731,9 @@ describe("runLspCascade (#1712)", () => {
 		const base = CASCADE_FIXTURES[0];
 		const fixture = {
 			...base,
+			// The runner overlays this fixture on LSP_FIXTURES. Only the setup
+			// witness needs its real TypeScript install for the doubled server.
+			...(opts.setup !== "inherit" && { setup: opts.setup }),
 			...(!opts.large && { large: undefined }),
 			// The deadline is below one retry interval: one attempt, no sleeping.
 			conclusiveDeadlineMs: 10,
@@ -884,11 +892,14 @@ describe("runLspCascade (#1712)", () => {
 	);
 
 	it("passes and records the time when both importers conclude", async () => {
-		const { failures, times, output, deps } = await runLane({
+		const { failures, times, output, deps, workspace } = await runLane({
 			census: "pass",
+			setup: "inherit",
 			run: concludes,
 		});
 		expect(failures).toBe(0);
+		const manifest = fs.readFileSync(typescriptManifest(workspace), "utf8");
+		expect(JSON.parse(manifest).version).toMatch(/^7\./);
 		expect(output).toContain("✓  typescript7");
 		// The edit reached disk before the cascade asked.
 		expect(deps.computeCascadeForFile).toHaveBeenCalledOnce();
@@ -1023,6 +1034,19 @@ describe("runLspCascade (#1712)", () => {
 		expect(withDeclaration.failures).toBe(without.failures);
 		expect(withDeclaration.output).toContain("✗  typescript7");
 		expect(withDeclaration.times.rows[0].state).toBe("fail");
+	});
+
+	it("reports a failed setup before touching the server", async () => {
+		const { failures, times, output, deps } = await runLane({
+			census: "pass",
+			setup: [process.execPath, "missing-setup.cjs"],
+			run: concludes,
+		});
+		expect(failures).toBe(1);
+		expect(times.rows[0].state).toBe("setup-failed");
+		expect(output).toContain("missing-setup.cjs");
+		expect(deps.touchFile).not.toHaveBeenCalled();
+		expect(deps.computeCascadeForFile).not.toHaveBeenCalled();
 	});
 
 	it("reds a server that handshook and answered nothing here", async () => {
@@ -1804,13 +1828,14 @@ describe("runLspCascade (#1712)", () => {
 
 	it("applies the edit to the exporter before the cascade asks", async () => {
 		const seen: string[] = [];
-		await runLane({
+		const { workspace } = await runLane({
 			census: "pass",
 			run: (workspace) => {
 				seen.push(fs.readFileSync(path.join(workspace, "src/a.ts"), "utf8"));
 				return concludes(workspace);
 			},
 		});
+		expect(fs.existsSync(typescriptManifest(workspace))).toBe(false);
 		expect(seen).toEqual([
 			"export function foo(x: string): string {\n\treturn x;\n}\n",
 		]);
