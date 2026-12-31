@@ -43,9 +43,9 @@ import {
 import { normalizeMapKey, pathsEqual } from "../path-utils.js";
 import {
 	coversEveryLine,
-	preEditAbsentFactKey,
-	preEditSeedFactKey,
-	seededFindings,
+	originReader,
+	wasAbsentBeforeEdit,
+	withUnknownOrigin,
 } from "./pre-edit-seed.js";
 import {
 	type Diagnostic,
@@ -83,7 +83,8 @@ interface LateDeltaState {
 	runnerId: string;
 	/** The rows the delta snapshot held when this answer started. */
 	knownRows: readonly Diagnostic[] | undefined;
-	seed: readonly Diagnostic[] | undefined;
+	/** What the file held before its first edit, as this answer's start knew it. */
+	readOrigins: ReturnType<typeof originReader>;
 	createdByThisWrite: boolean;
 	hashes: Uint32Array | undefined;
 	/** The lines any waiting write named, in the latest content's coordinates. */
@@ -97,7 +98,7 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 		filePath,
 		runnerId,
 		knownRows,
-		seed,
+		readOrigins,
 		createdByThisWrite,
 		hashes,
 		changedLines,
@@ -138,22 +139,26 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 				.filter((prior) => !matchedKnown.has(prior))
 				.map(foldedFindingIdentity),
 		);
-		const seeded = new Set<Diagnostic>(
-			seed && hashes
-				? seededFindings(
-						seed,
-						rows,
-						{ count: hashes.length, hashAt: (line) => hashes[line - 1] },
-						new Set(),
-						ranges,
-					)
-				: [],
-		);
+		const origins = readOrigins({
+			rows,
+			lines: {
+				count: hashes?.length ?? 0,
+				hashAt: (line) => hashes?.[line - 1],
+			},
+			answered: new Set(),
+			ranges,
+		});
 		return {
 			...result,
 			...(hashes && { lineHashes: hashes }),
-			diagnostics: rows.map((d): Diagnostic => {
-				if (seen.has(placedMessage(d)) || moved.has(d) || seeded.has(d))
+			diagnostics: rows.map((row): Diagnostic => {
+				const d =
+					row.semantic === "blocking" ? withUnknownOrigin(row, origins) : row;
+				if (
+					seen.has(placedMessage(d)) ||
+					moved.has(row) ||
+					origins.old.has(row)
+				)
 					return { ...d, lateDelta: "old" };
 				const onNamedLine =
 					changedLines.length > 0 &&
@@ -212,19 +217,16 @@ export function lateDeltaAnswer(
 		return unmarked;
 	}
 	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
-	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
-		preEditSeedFactKey(ctx.filePath),
-	);
+	const readOrigins = originReader(ctx.facts, ctx.filePath);
 	// The absent note is never read once a snapshot exists, so under the store's
 	// LRU it leaves before the snapshot does.
 	const createdByThisWrite =
-		previous === undefined &&
-		ctx.facts.hasBoundedSessionFact(preEditAbsentFactKey(ctx.filePath));
+		previous === undefined && wasAbsentBeforeEdit(ctx.facts, ctx.filePath);
 	const answer = answerFromState({
 		filePath: ctx.filePath,
 		runnerId,
 		knownRows: previous,
-		seed,
+		readOrigins,
 		createdByThisWrite,
 		hashes,
 		changedLines: scope?.lines ?? [],
@@ -265,7 +267,7 @@ export function extendLateDeltaAnswer(
 		filePath: prev.filePath,
 		runnerId: prev.runnerId,
 		knownRows: prev.knownRows,
-		seed: prev.seed,
+		readOrigins: prev.readOrigins,
 		createdByThisWrite: prev.createdByThisWrite,
 		hashes: next.hashes,
 		changedLines: rangesOfLines([

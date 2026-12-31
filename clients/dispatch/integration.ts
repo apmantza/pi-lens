@@ -58,9 +58,10 @@ import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
-	preEditAbsentFactKey,
-	preEditSeedFactKey,
-	seedFromCapture,
+	hasPreEditAnswer,
+	installPreEditAnswer,
+	notePreEditAbsent,
+	notePreEditUnknown,
 	SEED_COPY_PREFIX,
 } from "./pre-edit-seed.js";
 import { isUnconfiguredLinter } from "./language-lint.js";
@@ -3985,11 +3986,12 @@ export async function capturePreEditLinterFindings(
 	// pays two map lookups here and nothing else.
 	const keyPath = normalizeMapKey(resolveRunnerPath(dispatchCwd, filePath));
 	const baselineKey = deltaBaselineFactKey(keyPath);
-	const seedKey = preEditSeedFactKey(keyPath);
 	const dispatched = () =>
 		sessionFacts.hasBoundedSessionFact(baselineKey) ||
 		sessionFacts.wasBoundedSessionFactEvicted(baselineKey) ||
-		sessionFacts.hasBoundedSessionFact(seedKey);
+		hasPreEditAnswer(sessionFacts, keyPath);
+	const unknown = (reason: Parameters<typeof notePreEditUnknown>[2]) =>
+		notePreEditUnknown(sessionFacts, keyPath, reason, spanless);
 	if (dispatched()) return { outcome: "skipped", reason: "already-dispatched" };
 	if (preEditCapturesInFlight.has(keyPath))
 		return { outcome: "skipped", reason: "in-flight" };
@@ -3997,7 +3999,7 @@ export async function capturePreEditLinterFindings(
 	// every linter runs late has no lane, and turn end must still know this
 	// write created it.
 	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
-		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		notePreEditAbsent(sessionFacts, keyPath);
 		return { outcome: "skipped", reason: "absent-before" };
 	}
 	if (preEditCapturesInFlight.size >= MAX_PRE_EDIT_CAPTURES) {
@@ -4006,12 +4008,14 @@ export async function capturePreEditLinterFindings(
 			subject: "pre-edit",
 			reason: "capacity",
 		});
+		unknown("over-limit");
 		return { outcome: "skipped", reason: "capacity" };
 	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.
 	const admit = (id: string): boolean =>
 		classifyObservedRunner(projectRoot, id) === "inline";
+	unknown("no-answer");
 	const prepared = await prepareSeedLaneRun(
 		[
 			filePath,
@@ -4025,7 +4029,12 @@ export async function capturePreEditLinterFindings(
 		],
 		before && { dir: nodePath.dirname(filePath), read: () => before(signal) },
 	);
-	if ("skip" in prepared) return { outcome: "skipped", reason: prepared.skip };
+	if ("skip" in prepared) {
+		const { skip } = prepared;
+		if (skip !== "unreadable" && skip !== "copy-unwritable")
+			unknown("no-capture");
+		return { outcome: "skipped", reason: skip };
+	}
 	const run = prepared.run;
 	const { ctx, content } = run;
 	const controller = new AbortController();
@@ -4055,15 +4064,19 @@ export async function capturePreEditLinterFindings(
 			if (!now?.equals(run.before))
 				return { outcome: "discarded", reason: "bytes-changed" };
 		}
-		const seed = seedFromCapture(
-			result.blockers,
+		const silent = new Set(result.inconclusiveSources?.runnerIds);
+		const asked = run.groups.flatMap((g) => g.runnerIds);
+		const ran = new Set(result.latencyReport?.runners.map((r) => r.runnerId));
+		const seeded = installPreEditAnswer(sessionFacts, keyPath, spanless, {
 			content,
-			spanless,
-			pi.getFlag("lens-warnings-as-errors") === true
-				? result.warnings.flatMap((d) => (isPromotableWarning(d) ? [d] : []))
-				: [],
-		);
-		sessionFacts.setBoundedSessionFact(seedKey, seed);
+			blockers: result.blockers,
+			warnings:
+				pi.getFlag("lens-warnings-as-errors") === true
+					? result.warnings.filter((d) => isPromotableWarning(d))
+					: [],
+			asked,
+			answered: new Set(asked.filter((id) => ran.has(id) && !silent.has(id))),
+		});
 		// #6636: what the linters said of the file's warnings before the edit.
 		sessionFacts.setBoundedSessionFact(
 			earlierLookFactKey(keyPath),
@@ -4071,11 +4084,7 @@ export async function capturePreEditLinterFindings(
 				earlierLookFactKey(ctx.filePath),
 			),
 		);
-		return {
-			outcome: "seeded",
-			seeded: seed.length,
-			runners: run.groups.flatMap((g) => g.runnerIds),
-		};
+		return { outcome: "seeded", seeded, runners: asked };
 	} finally {
 		preEditCapturesInFlight.delete(keyPath);
 		dropSeedCopy(run);

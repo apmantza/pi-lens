@@ -26,10 +26,7 @@ import {
 	RunnerRegistry,
 } from "../../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
-import {
-	preEditSeedFactKey,
-	seedFromCapture,
-} from "../../../clients/dispatch/pre-edit-seed.js";
+import { installPreEditAnswer } from "../../../clients/dispatch/pre-edit-seed.js";
 import { TOOL_PLANS } from "../../../clients/dispatch/plan.js";
 import {
 	findingClassKey,
@@ -395,7 +392,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 	/**
 	 * The production seed: the first edit's `tool_call` runs the file's inline
 	 * linters with the delta off (`capturePreEditLinterFindings`) and installs
-	 * their blockers (`seedFromCapture`).
+	 * their blockers (`installPreEditAnswer`).
 	 */
 	async function seedFrom(
 		facts: FactStore,
@@ -412,9 +409,14 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 		};
 		captureFacts.setFileFact(ctx.filePath, "file.content", text);
 		const captured = await dispatchForFile(ctx, groups, registryOf(linters));
-		const seed = seedFromCapture(captured.blockers, text);
-		facts.setBoundedSessionFact(preEditSeedFactKey(ctx.filePath), seed);
-		return seed.length;
+		const asked = linters.map((l) => l.id);
+		return installPreEditAnswer(facts, ctx.filePath, false, {
+			content: text,
+			blockers: captured.blockers,
+			warnings: [],
+			asked,
+			answered: new Set(asked),
+		});
 	}
 
 	async function dispatchIn(

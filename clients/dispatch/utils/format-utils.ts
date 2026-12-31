@@ -2,7 +2,10 @@
  * Shared formatting utilities for the dispatch system.
  */
 
-import { isCrossFileBlocker } from "../../inline-blocker-fields.js";
+import {
+	isCrossFileBlocker,
+	originUnknownNotes,
+} from "../../inline-blocker-fields.js";
 import type { Diagnostic, OutputSemantic } from "../types.js";
 
 const EMOJI: Record<string, string> = {
@@ -94,7 +97,8 @@ export const PROMOTION_NOTES: readonly string[] = [
  * only collects it, so no renderer re-detects which findings were promoted.
  */
 export function formatPromotionNotes(diagnostics: Diagnostic[]): string {
-	const notes = new Set<string>();
+	// #4483: and which rows nobody can call old or new.
+	const notes = new Set<string>(originUnknownNotes(diagnostics));
 	for (const d of diagnostics) {
 		if (d.promotionNote) notes.add(d.promotionNote);
 	}
