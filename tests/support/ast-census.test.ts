@@ -79,6 +79,8 @@ const SEAM_PATH = path.join(REPO_ROOT, SEAM);
  */
 const CONSUMERS = [
 	"tests/clients/abort-listener-release-sweep.test.ts",
+	// #6376: classifies private file-extension checks across clients/ by AST.
+	"tests/clients/file-kind-bypass-census.test.ts",
 	"tests/clients/socket-error-listener-sweep.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
 	"tests/config/bounded-eviction-idiom-sweep.test.ts",
@@ -213,6 +215,34 @@ const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
 		count: 1,
 		reason:
 			"#5418: reads ONE call's own argument list to classify its first argument; nothing is visited",
+	},
+	{
+		file: "tests/clients/file-kind-bypass-census.test.ts",
+		text: "return [...text.matchAll(/[\"'`](\\.[a-z0-9+]+)[\"'`]/gi)]",
+		count: 1,
+		reason:
+			"#6376: regex scan over one node's text for registered extension literals; no AST walk",
+	},
+	{
+		file: "tests/clients/file-kind-bypass-census.test.ts",
+		text: 'const arg = node.field("arguments")?.namedChildren()?.[0]?.text() ?? "";',
+		count: 1,
+		reason:
+			"#6376: reads ONE call expression's first argument; nothing is visited",
+	},
+	{
+		file: "tests/clients/file-kind-bypass-census.test.ts",
+		text: "const firstArg = args?.namedChildren()?.[0];",
+		count: 1,
+		reason:
+			"#6376: reads ONE new expression's first argument; nothing is visited",
+	},
+	{
+		file: "tests/clients/file-kind-bypass-census.test.ts",
+		text: ".children()",
+		count: 1,
+		reason:
+			"#6376: reads ONE object_pattern's direct properties to detect destructured extname; nothing is visited",
 	},
 	{
 		file: "tests/config/install-kill-switch-census.test.ts",

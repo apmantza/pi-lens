@@ -644,7 +644,9 @@ describe("shared file-kinds routing (#6376)", () => {
 		"pins jsTsCandidatePaths stripping behavior for $specifier",
 		({ specifier, stem }) => {
 			const importer = "/repo/src/index.ts";
-			const candidates = jsTsCandidatePaths(importer, specifier);
+			const candidates = jsTsCandidatePaths(importer, specifier).map((c) =>
+				c.replace(/\\/g, "/"),
+			);
 			expect(candidates.some((c) => c.endsWith(`/${stem}`))).toBe(true);
 			if (specifier === "./foo.TS" || specifier === "./foo.MJS") {
 				expect(candidates.some((c) => c.endsWith("/foo.ts"))).toBe(true);
@@ -653,10 +655,12 @@ describe("shared file-kinds routing (#6376)", () => {
 				expect(candidates.some((c) => c.endsWith("/repo/src/index.ts"))).toBe(
 					false,
 				);
-				expect(candidates).toContain("/repo/src/.ts");
+				expect(candidates.some((c) => c.endsWith("/repo/src/.ts"))).toBe(true);
 				// Because `path.extname(".ts") === ""`, stripping leaves `.ts` intact,
 				// so candidate generation appends `.ts` onto the unstripped dotfile name.
-				expect(candidates).toContain("/repo/src/.ts.ts");
+				expect(candidates.some((c) => c.endsWith("/repo/src/.ts.ts"))).toBe(
+					true,
+				);
 			}
 		},
 	);
