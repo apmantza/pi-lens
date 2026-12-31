@@ -714,6 +714,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// #6506: the LSP document `version`, a protocol name, for a version no
 		// publish will answer.
 		"clients/lsp/client.ts": 53,
+		// #6758: the sent-content binding's LSP document `version`, moved with
+		// the range conversions from client.ts.
+		"clients/lsp/position-encoding.ts": 8,
 		// #6506: the LSP document `version` each private copy is made for.
 		"clients/lsp/opengrep-private-root.ts": 10,
 		// #6722: an analysis notice's `textDocument.version`, the wire field, read

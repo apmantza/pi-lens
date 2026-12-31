@@ -38,7 +38,7 @@
  * service or graph double this file does not carry: dispatch/integration.ts's
  * cascade neighbour path (tests/clients/cascade-compute.test.ts) and
  * lsp/index.ts's rename description (tests/clients/lsp/service-rename-file.test.ts).
- * lsp/client.ts `fileOperationUriCandidates` gained a backslash source when it
+ * lsp/capability-detection.ts `fileOperationUriCandidates` gained a backslash source when it
  * moved onto `decodeFileUri` (#5970); its Windows rename filter cells live in
  * tests/clients/lsp/integration.test.ts.
  */

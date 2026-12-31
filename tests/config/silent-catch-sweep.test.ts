@@ -673,11 +673,18 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// edits.ts's gained it, so the total is unchanged.
 	// #6162: the document pull's late-rejection catch moved into
 	// `recordLatePullRejection`, so the total is unchanged.
+	"clients/lsp/capability-detection.ts": {
+		silent: 2,
+		sites: "0b7d162c3851e2fd",
+		reason: PRE_RULE,
+	},
 	"clients/lsp/client.ts": {
-		silent: 28,
-		sites: "464c4caccac1e307",
+		silent: 26,
+		sites: "f4494dcc0dabae37",
 		reason: PRE_RULE,
 	}, // 29 -> 28 (#6758): the workspace pull and its catch are deleted.
+	// 28 -> 26 (#6758): the two rename-filter catches moved to
+	// capability-detection.ts, so the total is unchanged.
 	// 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {
 		silent: 1,
