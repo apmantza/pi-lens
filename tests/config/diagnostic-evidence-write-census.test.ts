@@ -421,6 +421,8 @@ const OWNER_IMPORTS: ReadonlyArray<{ from: string; typeOnly: boolean }> = [
 	{ from: "../latency-logger.js", typeOnly: false },
 	{ from: "../process-singletons.js", typeOnly: false },
 	{ from: "./pending-aux-coverage.js", typeOnly: false },
+	// #6758: the pull owner, for source keys and the answer serial.
+	{ from: "./pull.js", typeOnly: false },
 	{ from: "./client.js", typeOnly: true },
 	{ from: "./diagnostic-binding.js", typeOnly: true },
 	{ from: "./spec-contract.js", typeOnly: true },
@@ -436,6 +438,7 @@ const OWNER_STATE_READS: ReadonlySet<string> = new Set([
 	"dynamicRegistrations",
 	"evidence",
 	"heldEmptyPublishes",
+	"pulls",
 	"root",
 	"serverStatus",
 	"workspaceDiagnosticsSupport",

@@ -16,6 +16,7 @@ import type { MessageConnection } from "vscode-jsonrpc";
 import type { LSPClientState } from "../../../clients/lsp/client.js";
 import { createDiagnosticEvidence } from "../../../clients/lsp/diagnostic-evidence.js";
 import { getServerById } from "../../../clients/lsp/server.js";
+import { createPullRequests } from "../../../clients/lsp/pull.js";
 import { OpenDocuments } from "../../../clients/lsp/open-documents.js";
 import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { TEXT_DOCUMENT_SYNC_KIND_FULL } from "../../../clients/lsp/sync-kind.js";
@@ -74,7 +75,7 @@ export function createMockState({
 		get evidence() {
 			return evidence;
 		},
-		pullFailureHistory: [],
+		pulls: createPullRequests(),
 		// #5895 r7: mirrors createLSPClient's own initial state literal — REQUIRED
 		// (like the #1669 openDocumentUris note below), so a test exercises the
 		// real field-present path the live client runs, not a ?. fallback.

@@ -48,10 +48,7 @@ import {
 	pullDiagnosticSources,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
-import {
-	movedSinceSerial,
-	takeAnswerSerial,
-} from "../../../clients/lsp/diagnostic-evidence.js";
+import { takeAnswerSerial } from "../../../clients/lsp/pull.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
@@ -864,7 +861,7 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(0);
 		// The report itself was taken: only the two sources that threw failed.
-		expect(state.pullFailureHistory.map((failure) => failure.message)).toEqual([
+		expect(state.pulls.failures().map((failure) => failure.message)).toEqual([
 			"no answer",
 			"no answer",
 			"no answer",
@@ -934,7 +931,7 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 		const sent = takeAnswerSerial();
 		await pull();
 		const moved = (identifier: string, late: boolean) =>
-			movedSinceSerial(state, TEST_KEY, identifier, sent, late);
+			state.pulls.movedSince(TEST_KEY, identifier, sent, late);
 
 		expect(moved("semantic", true)).toBe(true);
 		expect(moved("syntax", true)).toBe(false);

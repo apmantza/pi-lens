@@ -360,6 +360,11 @@
       "lsp-diagnostics-freshness",
       "late-aux-drain"
     ],
+    "clients/lsp/pull.ts": [
+      "lsp-document-lifecycle",
+      "lsp-diagnostics-freshness",
+      "late-aux-drain"
+    ],
     "clients/lsp/document-drift.ts": [
       "lsp-server-content", "lsp-diagnostics-freshness"
     ],
