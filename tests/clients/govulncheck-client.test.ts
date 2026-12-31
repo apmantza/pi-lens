@@ -255,6 +255,33 @@ describe("real govulncheck output (#6772)", () => {
 		});
 	});
 
+	// Recurrence #6772: a sibling module's file is relative to that module, so
+	// against the scanned folder it named no file. Frames as real govulncheck
+	// prints them for a replaced sibling.
+	it("skips the frames of a second workspace module (#6772)", () => {
+		const frame = (module: string, filename: string, line: number) => ({
+			module,
+			function: "f",
+			position: { filename, line },
+		});
+		const trace = [
+			{
+				...frame("golang.org/x/text", "language/parse.go", 33),
+				version: "v0.3.7",
+			},
+			frame("../lib", "inner/deep.go", 6),
+			frame("ex/app", "main.go", 4),
+		];
+		const [finding] =
+			parseGovulncheckJson(
+				`{"config":{}}{"finding":${JSON.stringify({ osv: "GO-1", trace })}}`,
+			) ?? [];
+
+		expect(
+			govulncheckFindingToProjectDiagnostic("/proj", finding),
+		).toMatchObject({ filePath: path.resolve("/proj", "main.go"), line: 4 });
+	});
+
 	it("anchors an imported-only vulnerability at go.mod and says it is not called", () => {
 		const [finding] = parseGovulncheckJson(captured("imp")) ?? [];
 		const diagnostic = govulncheckFindingToProjectDiagnostic("/proj", finding);

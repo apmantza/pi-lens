@@ -52,6 +52,31 @@ vi.mock("../../clients/source-filter.js", async (importOriginal) => {
 				: actual.collectSourceFilesWithBudget(...args),
 	};
 });
+// Folders named here refuse to be listed. A mode bit cannot make one on Windows
+// or as root; the filesystem is the host boundary.
+const locked = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	const refuse = (dir: unknown): void => {
+		if (locked.has(String(dir).split(/[\\/]/).pop() ?? "")) {
+			throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+		}
+	};
+	const overrides = {
+		readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
+			refuse(args[0]);
+			return actual.readdirSync(...args);
+		},
+		promises: {
+			...actual.promises,
+			readdir: async (...args: Parameters<typeof actual.readdirSync>) => {
+				refuse(args[0]);
+				return actual.promises.readdir(...args);
+			},
+		},
+	};
+	return { ...actual, ...overrides, default: { ...actual, ...overrides } };
+});
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	safeSpawnAsync,
@@ -658,18 +683,17 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 
 	// Recurrence #6772: an unreadable folder walked as empty, so the project read
 	// as one with no source, and session start cached that.
-	it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+	it.each([
 		["root", "."],
-		["subfolder", "src"],
+		["subfolder", "locked-src"],
 	])(
 		"gives no answer when the unreadable %s could hold the source (#6772)",
-		async (_name, locked) => {
+		async (_name, folder) => {
 			const { DependencyChecker } =
 				await import("../../clients/dependency-checker.js");
-			fs.mkdirSync(path.join(tmp, "src"));
-			fs.writeFileSync(path.join(tmp, "src", "a.ts"), "export const a = 1;\n");
-			const dir = path.join(tmp, locked);
-			fs.chmodSync(dir, 0o100);
+			fs.mkdirSync(path.join(tmp, "locked-src"));
+			fs.writeFileSync(path.join(tmp, "locked-src", "a.ts"), "export {};\n");
+			locked.add(path.basename(path.join(tmp, folder)));
 			try {
 				const result = await new DependencyChecker().scanProject(tmp);
 
@@ -680,7 +704,7 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 					expect.objectContaining({ kind: "runner-empty-result" }),
 				);
 			} finally {
-				fs.chmodSync(dir, 0o755);
+				locked.clear();
 			}
 		},
 	);
@@ -689,29 +713,23 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 // Recurrence #6772: "could not read a folder" is the walk's answer. A folder
 // that is gone is not one, and both collectors must say the same.
 describe("the source walk reports a folder it could not read (#6772)", () => {
-	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-		"marks an unreadable root and not a missing one, sync and async",
-		async () => {
-			const {
+	it("marks an unreadable root and not a missing one, sync and async", async () => {
+		const { collectSourceFilesWithBudget, collectSourceFilesWithBudgetAsync } =
+			await import("../../clients/source-filter.js");
+		const env = setupTestEnvironment("pi-lens-walk-unreadable-");
+		locked.add(path.basename(env.tmpDir));
+		try {
+			const gone = path.join(env.tmpDir, "gone");
+			for (const collect of [
 				collectSourceFilesWithBudget,
 				collectSourceFilesWithBudgetAsync,
-			} = await import("../../clients/source-filter.js");
-			const env = setupTestEnvironment("pi-lens-walk-unreadable-");
-			const locked = path.join(env.tmpDir, "locked");
-			fs.mkdirSync(locked, { mode: 0o100 });
-			try {
-				const gone = path.join(env.tmpDir, "gone");
-				for (const collect of [
-					collectSourceFilesWithBudget,
-					collectSourceFilesWithBudgetAsync,
-				]) {
-					expect((await collect(locked)).directoryUnreadable).toBe(true);
-					expect((await collect(gone)).directoryUnreadable).toBeUndefined();
-				}
-			} finally {
-				fs.chmodSync(locked, 0o755);
-				env.cleanup();
+			]) {
+				expect((await collect(env.tmpDir)).directoryUnreadable).toBe(true);
+				expect((await collect(gone)).directoryUnreadable).toBeUndefined();
 			}
-		},
-	);
+		} finally {
+			locked.clear();
+			env.cleanup();
+		}
+	});
 });

@@ -344,7 +344,7 @@ describe("#3872 scan root: the checkout that owns the edit", () => {
 		write(main, "pkg/a.ts", "");
 
 		expect(sessionDisplayPath(path.join(main, "pkg"), main, "a.ts")).toBe(
-			rooted.replace(/\\/g, "/"),
+			rooted,
 		);
 	});
 

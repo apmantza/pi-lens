@@ -20,6 +20,7 @@ import type {
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { markDisposition } from "../../clients/diagnostic-dispositions.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -82,6 +83,8 @@ async function runTurn(opts: {
 	toolRanAbove?: boolean;
 	/** As above, and each path leads back down into the session folder. */
 	toolRanFromParent?: boolean;
+	/** The user marked this symbol of `mod.py` as a false positive. */
+	marked?: string;
 }): Promise<{
 	advisory: string;
 	analyzeCalls: number;
@@ -120,6 +123,22 @@ async function runTurn(opts: {
 				{ start: 1, end: 1 },
 				false,
 				env.tmpDir,
+			);
+		}
+
+		if (opts.marked) {
+			const filePath = path.join(env.tmpDir, "mod.py");
+			markDisposition(
+				env.tmpDir,
+				{
+					cwd: env.tmpDir,
+					filePath,
+					rule: "dead-code:export",
+					message: "Unused function " + opts.marked,
+					line: 1,
+					content: fs.readFileSync(filePath, "utf8"),
+				},
+				"false-positive",
 			);
 		}
 
@@ -334,5 +353,19 @@ describe("turn_end dead-code paths from below the project root (#6772)", () => {
 		});
 
 		expect(advisory).toContain("  mod.py:1 — unused function orphaned");
+	});
+
+	// The mark is keyed on the file the user sees, not on a path resolved
+	// against the session folder.
+	it("stays silent about a marked finding", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			toolRanFromParent: true,
+			marked: "orphaned",
+		});
+
+		expect(advisory).not.toContain("orphaned");
 	});
 });

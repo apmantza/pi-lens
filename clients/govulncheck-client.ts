@@ -645,12 +645,18 @@ export function parseGovulncheckJson(
  * The finding's place in the project: the first trace frame of the main module,
  * which is the call into a dependency (the trace runs from the vulnerable symbol
  * to the entry point; dependency and standard-library frames carry a version).
+ * The main module is the entry point's, the last frame's: `./...` takes entry
+ * points from the scanned module only, and a sibling module's frames carry no
+ * version either while their paths start at that module.
  * A called vulnerability has one; an imported or required one has none.
  */
 export function govulncheckProjectFrame(
 	finding: GovulncheckFinding,
 ): GovulncheckTraceFrame | undefined {
-	return finding.trace.find((t) => !t.version && t.filename);
+	const scanned = finding.trace.at(-1)?.module;
+	return finding.trace.find(
+		(t) => !t.version && t.module === scanned && t.filename,
+	);
 }
 
 /**
