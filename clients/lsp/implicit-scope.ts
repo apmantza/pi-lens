@@ -42,7 +42,7 @@ import { exceedsLspSyncLimits } from "./content-limits.js";
 
 /** Whether `filePath` is a Go source file. */
 export function isGoSourceFile(filePath: string): boolean {
-	return path.extname(filePath).toLowerCase() === ".go";
+	return isFileKind(filePath, "go");
 }
 
 /** Whether `filePath` is a JS or TS file, which sees the TS/JS global scope. */

@@ -156,8 +156,8 @@ function hasKindExtension(filePath: string, kind: FileKind): boolean {
 // The ordinary JS/TS source family: the jsts kinds minus Vue/Svelte.
 // Vue/Svelte files are classified as jsts for project-wide discovery, but
 // their embedded-language contents are neither valid inputs for the
-// tree-sitter fact providers nor source for the bulk scanners (jscpd, the
-// startup count, the review-graph walk). madge keeps its own list
+// tree-sitter fact providers nor source for the bulk scanners (jscpd and the
+// startup count). madge keeps its own list
 // (`MADGE_EXTENSIONS`, dependency-checker.ts): it reads what madge reads. #5446: this is the ONE
 // answer to "is this a JS/TS source file" — a scanner that spells
 // `ts|tsx|js|jsx` by hand leaves `.mts`/`.cts` (and `.mjs`/`.cjs`) out.
