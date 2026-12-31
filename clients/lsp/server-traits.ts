@@ -20,9 +20,8 @@
  * auxiliary?" with their own `role === "auxiliary"` or `role !== "auxiliary"`.
  *
  * The vocabulary is the one the public LSP schema already publishes
- * (`lsp.servers.<id>.role` in clients/config-schema.ts, projected by
- * `ResolvedLspServer.role` in clients/lsp/resolved-config.ts), so this module
- * adds no third spelling.
+ * (`lsp.servers.<id>.role` in clients/config-schema.ts), so this module adds
+ * no third spelling.
  *
  * The auxiliary policy that READS these traits has two halves, one module
  * each, so a policy change edits one place:
@@ -109,11 +108,10 @@ export function isTsgoLaunchVariant(
 }
 
 /**
- * Anything carrying a declared role: a registry row, a `ResolvedLspServer`, a
+ * Anything carrying a declared role: a registry row, a
  * config record, or a race descriptor. `unknown` rather than `LspServerRole`
- * so the ONE predicate also serves the untyped config path in
- * clients/lsp/resolved-config.ts, which validated the same value with its own
- * comparison before #1488.
+ * so the ONE predicate also serves a role read
+ * from an unvalidated config record.
  */
 export interface LspRoleBearer {
 	readonly role?: unknown;
