@@ -3137,7 +3137,7 @@ export class TestRunnerClient {
 		const mtpSummary =
 			runner === "dotnet"
 				? output.match(
-						/^ {2}total: \d+\r?\n {2}failed: (\d+)\r?\n {2}succeeded: (\d+)\r?\n {2}skipped: (\d+)/m,
+						/^ {2}total: \d+\s+failed: (\d+)\s+succeeded: (\d+)\s+skipped: (\d+)/m,
 					)
 				: null;
 		// Its `error: N` line counts modules that never ran (protocol mismatch):
