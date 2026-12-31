@@ -10,6 +10,7 @@
  * is best-effort and never throws.
  */
 
+import { normalizeForLedger } from "./ledger-bounds.js";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -234,7 +235,7 @@ export function formatInstallDiagnostics(
 	const lines: string[] = [];
 	lines.push("──────── pi-lens install diagnostics ────────");
 	if (cause) {
-		const msg = (cause as Error)?.message ?? String(cause);
+		const msg = (cause as Error)?.message ?? normalizeForLedger(cause);
 		lines.push(`LOAD ERROR: ${msg}`);
 	}
 	lines.push(`pi-lens:   ${diag.piLensVersion}`);

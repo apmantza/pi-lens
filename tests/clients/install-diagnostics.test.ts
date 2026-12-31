@@ -67,6 +67,15 @@ describe("install-diagnostics", () => {
 		expect(ladder.filter((spec) => !spec.startsWith("node:"))).toEqual([]);
 	});
 
+	// Recurrence (#6375 lint, no-base-to-string): a thrown plain object put
+	// "LOAD ERROR: [object Object]" into the bug report.
+	it("serialises a thrown plain object in the load error line", () => {
+		const out = formatInstallDiagnostics(collectInstallDiagnostics(), {
+			code: "ERR_LOAD",
+		});
+		expect(out).toContain('LOAD ERROR: {"code":"ERR_LOAD"}');
+	});
+
 	it("formats a paste-able block with the cause and a report URL", () => {
 		const out = formatInstallDiagnostics(
 			collectInstallDiagnostics(),

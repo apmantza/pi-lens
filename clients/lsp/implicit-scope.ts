@@ -29,6 +29,7 @@
  * languages' implicit scopes are not modelled; the cache treats their finding
  * entries' scope as unknown.
  */
+import { normalizeForLedger } from "../ledger-bounds.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { loadAstGrepNapiSync, type SgNode } from "../deps/ast-grep-napi.js";
@@ -94,13 +95,15 @@ function recordUnknownRole(
 	incrementDegradationCount({
 		kind: "lsp-implicit-scope-unknown",
 		subject: cause,
-		reason: `${cause}: ${filePath}${err === undefined ? "" : ` (${err instanceof Error ? err.message : String(err)})`} — unresolved, so the diagnostics cache refuses its entry and the blocker sweep and the cascade see no role for it`,
+		reason: `${cause}: ${filePath}${err === undefined ? "" : ` (${err instanceof Error ? err.message : normalizeForLedger(err)})`} — unresolved, so the diagnostics cache refuses its entry and the blocker sweep and the cascade see no role for it`,
 		metadata: {
 			file: filePath,
 			cause,
 			...(err === undefined
 				? {}
-				: { err: err instanceof Error ? err.message : String(err) }),
+				: {
+						err: err instanceof Error ? err.message : normalizeForLedger(err),
+					}),
 		},
 	});
 }

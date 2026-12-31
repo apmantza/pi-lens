@@ -44,6 +44,7 @@ export function normalizeForLedger(value: unknown): string {
 			}
 		}
 	}
+	// oxlint-disable-next-line typescript/no-base-to-string -- the plain objects and arrays that would print [object Object] are serialised above
 	return String(value);
 }
 

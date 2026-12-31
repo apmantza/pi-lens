@@ -9,6 +9,7 @@
  * Inspired by OpenCode's formatter.ts pattern
  */
 
+import { normalizeForLedger } from "./ledger-bounds.js";
 import {
 	classifyRunOutcome,
 	processCutShort,
@@ -2299,7 +2300,7 @@ export async function getFormattersForFile(
 				logExtension({
 					subsystem: "format",
 					message: `Detection failed for ${formatter.name}: ${
-						error instanceof Error ? error.message : String(error)
+						error instanceof Error ? error.message : normalizeForLedger(error)
 					}`,
 					metadata: { formatter: formatter.name, cwd },
 				});

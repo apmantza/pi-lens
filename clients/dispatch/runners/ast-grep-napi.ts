@@ -9,6 +9,7 @@
  * Replaces CLI-based runners for faster performance (100x speedup).
  */
 
+import { normalizeForLedger } from "../../ledger-bounds.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -166,7 +167,7 @@ function collectErrorChain(err: unknown): {
 			if (typeof code === "string") codes.push(code);
 			current = (current as Error & { cause?: unknown }).cause;
 		} else {
-			messages.push(String(current));
+			messages.push(normalizeForLedger(current));
 			break;
 		}
 	}
