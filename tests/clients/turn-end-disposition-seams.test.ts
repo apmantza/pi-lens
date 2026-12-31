@@ -830,7 +830,7 @@ describe("actionable-warnings turn-end advisory honors dispositions (#3248)", ()
 			// defect, and each file keeps its own scanner's row.
 			expect(text).not.toContain("[gitleaks + trivy]");
 			expect(text).toContain("  secret.ts:1 — aws-access-token [gitleaks]");
-			expect(text).toContain("  secret.ts:1 — aws-access-key-id [trivy]");
+			expect(text).toContain("  app/secret.ts:1 — aws-access-key-id [trivy]");
 		} finally {
 			env.cleanup();
 		}

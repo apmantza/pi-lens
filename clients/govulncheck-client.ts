@@ -18,6 +18,7 @@
  */
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
+import { fromTurnStateKey } from "./cache-manager.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { goBinCandidates } from "./lsp/server-launch.js";
@@ -540,7 +541,7 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 			return {
 				success: true,
 				analyzed: true,
-				findings,
+				findings: anchorGovulncheck(findings, cwd),
 				scannedAt,
 			};
 		} catch (err) {
@@ -657,6 +658,20 @@ export function govulncheckProjectFrame(
 	return finding.trace.find(
 		(t) => !t.version && t.module === scanned && t.filename,
 	);
+}
+
+/** #6375: project frames named from the scan folder; reads bare records too. */
+export function anchorGovulncheck(
+	findings: readonly GovulncheckFinding[],
+	root: string,
+): GovulncheckFinding[] {
+	return findings.map((f) => {
+		const at = govulncheckProjectFrame(f);
+		const trace = f.trace.map((t) =>
+			t === at ? { ...t, filename: fromTurnStateKey(root, t.filename!) } : t,
+		);
+		return { ...f, trace };
+	});
 }
 
 /**
