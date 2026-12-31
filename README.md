@@ -132,7 +132,11 @@ pi-lens is released under the [MIT License](LICENSE).
 
 ## Contributors
 
-Thanks goes to these wonderful people:
+Thanks to everyone who helps:
+
+<!-- TOP-CONTRIBUTORS:START -->
+<!-- TOP-CONTRIBUTORS:END -->
+
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->
 <!-- markdownlint-disable -->
