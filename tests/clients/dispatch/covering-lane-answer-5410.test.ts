@@ -49,6 +49,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
+import * as lspConfig from "../../../clients/lsp/config.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 // The real binaries' output for the two fixture files (shellcheck 0.10 and
@@ -127,6 +128,12 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
+/** The shell and toml servers live at `root()`; `undefined` is no server. */
+const liveAt = (root: () => string | undefined) => async () => {
+	const at = root();
+	return at ? ["bash", "toml"].map((serverId) => ({ serverId, root: at })) : [];
+};
+
 /** The language server behind the LSP service: what its touch answered. */
 const touchFile = vi.fn();
 
@@ -142,6 +149,7 @@ function plantExecutable(file: string): void {
 describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 	const savedPath = process.env.PATH;
+	let serverRoot: string | undefined;
 	const planted: string[] = [];
 
 	beforeEach(() => {
@@ -149,7 +157,13 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		const pathDir = path.join(env.tmpDir, "pathbin");
 		// shellcheck is on PATH, as the bash server needs it to embed the lint;
 		// neither server is, so master's PATH gate read both as absent.
-		plantExecutable(path.join(pathDir, "shellcheck"));
+		// Windows resolves a bare name only with an executable suffix (#6670).
+		plantExecutable(
+			path.join(
+				pathDir,
+				process.platform === "win32" ? "shellcheck.cmd" : "shellcheck",
+			),
+		);
 		process.env.PATH = pathDir;
 		// pi-lens's store holds both servers (and the taplo the CLI resolves).
 		const store = getGlobalPiLensDir();
@@ -163,8 +177,13 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		lintCalls.length = 0;
 		touchFile.mockReset();
 		installLspService(
-			makeLspServiceDouble({ supportsLSP: () => true, touchFile }) as never,
+			makeLspServiceDouble({
+				supportsLSP: () => true,
+				touchFile,
+				getCapabilitySnapshots: liveAt(() => serverRoot) as never,
+			}) as never,
 		);
+		serverRoot = env.tmpDir;
 		resetDispatchAvailabilityState();
 		setProjectTrustState("trusted");
 	});
@@ -236,6 +255,25 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 			"shellcheck",
 		);
 	});
+
+	// #6815: the answer counts only under the configuration the command reads.
+	it.each([
+		["shell", ".shellcheckrc", "disable=SC2086\n"],
+		["toml", ".taplo.toml", "exclude = []\n"],
+	] as const)(
+		"runs the %s CLI when its config sits below the server's root, or no server is live",
+		async (kind, name, text) => {
+			touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+			serverRoot = path.dirname(env.tmpDir);
+			fs.writeFileSync(path.join(env.tmpDir, name), text);
+			await dispatch(kind, kind === "shell" ? SHELL_BODY : TOML_BODY);
+			expect(lintCalls).toEqual([cli[kind]]);
+			lintCalls.length = 0;
+			serverRoot = undefined;
+			await dispatch(kind, kind === "shell" ? SHELL_BODY : TOML_BODY);
+			expect(lintCalls).toEqual([cli[kind]]);
+		},
+	);
 
 	// V6-1: the operator turned the lsp runner off; its group records a config
 	// skip and no result, so nothing answered.
@@ -390,18 +428,30 @@ describe("the pyright command skips only on the Pyright server's answer (#6815)"
 	afterEach(() => {
 		for (const file of planted.splice(0)) fs.rmSync(file, { force: true });
 		resetProjectTrust();
+		vi.restoreAllMocks();
 		env.cleanup();
 	});
 
+	/** A `custom` row claims the command through its own `covers`. */
 	async function dispatchPython(
 		launchVariant: string | undefined,
+		rootDir = "",
+		custom = false,
 	): Promise<DispatchResult> {
+		if (custom)
+			vi.spyOn(lspConfig, "getServersForFileWithConfig").mockReturnValue([
+				{ id: "python", custom: true, covers: ["pyright"] } as never,
+			]);
 		installLspService(
 			makeLspServiceDouble({
 				supportsLSP: () => true,
 				touchFile,
 				getCapabilitySnapshots: (async () => [
-					{ serverId: "python", launchVariant },
+					{
+						serverId: "python",
+						root: path.join(env.tmpDir, rootDir),
+						launchVariant,
+					},
 				]) as never,
 			}) as never,
 		);
@@ -441,6 +491,42 @@ describe("the pyright command skips only on the Pyright server's answer (#6815)"
 	it("does not run the command when the Pyright server answered clean", async () => {
 		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
 		await dispatchPython("pyright");
+		expect(lintCalls).toEqual([]);
+	});
+
+	// F1: a server rooted below the config answered without it.
+	const strict = '{"typeCheckingMode":"strict"}';
+	const tableOff = '[tool.pyright]\ntypeCheckingMode="off"\n';
+	it.each([
+		["root at the config", { "pyrightconfig.json": strict }, "", false],
+		["root below the config", { "pyrightconfig.json": strict }, "sub", true],
+		["a server above with no config", {}, "..", true],
+		["a [tool.pyright] table", { "pyproject.toml": tableOff }, "sub", true],
+		[
+			"a json config above a nearer table",
+			{ "pyrightconfig.json": strict, "sub/pyproject.toml": tableOff },
+			"sub",
+			true,
+		],
+	] as [string, Record<string, string>, string, boolean][])(
+		"with %s runs the command: %#",
+		async (_why, files, rootDir, runs) => {
+			for (const [name, text] of Object.entries(files)) {
+				fs.mkdirSync(path.join(env.tmpDir, path.dirname(name)), {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(env.tmpDir, name), text);
+			}
+			touchFile.mockResolvedValue(answer);
+			await dispatchPython("pyright", rootDir);
+			expect(lintCalls).toEqual(runs ? ["pyright"] : []);
+		},
+	);
+
+	// #6815 F6: a `covers` row is a claim about any launch, not one variant.
+	it("does not run the command for a declared covers row of any launch", async () => {
+		touchFile.mockResolvedValue(answer);
+		await dispatchPython(undefined, "", true);
 		expect(lintCalls).toEqual([]);
 	});
 

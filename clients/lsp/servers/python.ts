@@ -100,7 +100,7 @@ function pythonCheckerRoot(markers: RootMarkerGroups): RootFunction {
 }
 
 /** #6815: only a `pyright-langserver` launch answers for the `pyright` CLI. */
-function pyrightLaunchVariant(command: string | undefined) {
+export function pyrightLaunchVariant(command: string | undefined) {
 	const name = command ? path.basename(command).toLowerCase() : "";
 	return [
 		"pyright-langserver",

@@ -1789,6 +1789,46 @@ describe("lsp server policy", () => {
 		).toBe(false);
 	});
 
+	// #6815 F6: each launch stage stamps the variant the command skip reads.
+	it.each([
+		["project", path.join("node_modules", ".bin", "pyright-langserver")],
+		["PATH", "pyright-langserver"],
+	])("stamps the pyright variant at the %s stage", async (_stage, found) => {
+		const { PythonServer } = await import("../../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-pyright-lsp-"));
+		dirs.push(tmp);
+		fs.mkdirSync(path.join(tmp, "node_modules", ".bin"), { recursive: true });
+		fs.writeFileSync(path.join(tmp, "node_modules", ".bin", "x"), "");
+		launchLSP.mockImplementation(async (command: string) => {
+			if (command === found || command === path.join(tmp, found))
+				return {
+					process: { killed: false } as never,
+					stdin: {} as never,
+					stdout: {} as never,
+					stderr: {} as never,
+					pid: 1,
+				};
+			throw toolNotFound(`unexpected command: `);
+		});
+		const spawned = await PythonServer.spawn(tmp, { allowInstall: false });
+		expect(spawned?.launchVariant).toBe("pyright");
+	});
+
+	it.each([
+		["pyright-langserver", "pyright"],
+		["Pyright-Langserver.CMD", "pyright"],
+		["pyright-langserver.exe", "pyright"],
+		["basedpyright-langserver.exe", undefined],
+		["ty", undefined],
+		[undefined, undefined],
+	])("reads the launch name %s as variant %s", async (name, variant) => {
+		const { pyrightLaunchVariant } =
+			await import("../../../clients/lsp/servers/python.js");
+		expect(
+			pyrightLaunchVariant(name && path.join("bin", name)).launchVariant,
+		).toBe(variant);
+	});
+
 	it("falls back to `ty server` when pyright/basedpyright aren't found locally, without triggering an install", async () => {
 		const { PythonServer } = await import("../../../clients/lsp/server.js");
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-ty-lsp-"));

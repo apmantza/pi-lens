@@ -2489,8 +2489,8 @@ export function ruffConfigArgs(cwd: string): string[] {
 
 /**
  * Whether a ruff finding under the package's own `config/ruff/core.toml` may be
- * an error (#6815): a syntax error (`E9`, `invalid-syntax`, or a null code) or
- * code that breaks when it runs (`F63`, `F7`, `F82`). Ruff's JSON calls every
+ * an error (#6815): a syntax error (`E9`, `F404`, `F407`, `F622`, `invalid-syntax`,
+ * or a null code) or code that breaks when it runs (`F63`, `F7`, `F82`). Ruff's JSON calls every
  * rule an error, and nobody in the project asked for the style ones to block.
  * Only ruff needs this: biome's config states a severity per rule and our
  * markdownlint rows are all warnings.
@@ -2501,7 +2501,9 @@ export function ruffBundledCodeMayBlock(
 	return (
 		!code ||
 		code === "invalid-syntax" ||
-		["E9", "F63", "F7", "F82"].some((prefix) => code.startsWith(prefix))
+		["E9", "F404", "F407", "F622", "F63", "F7", "F82"].some((prefix) =>
+			code.startsWith(prefix),
+		)
 	);
 }
 

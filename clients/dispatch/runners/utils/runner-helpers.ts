@@ -301,8 +301,7 @@ export function lspPrimaryCoversFile(
 	return {
 		serverId: primary.id,
 		claimSource: fact ? "builtin-fact" : "declared",
-		...(!primary.covers &&
-			fact?.launchVariant && { launchVariant: fact.launchVariant }),
+		...(fact?.launchVariant && { launchVariant: fact.launchVariant }),
 	};
 }
 
