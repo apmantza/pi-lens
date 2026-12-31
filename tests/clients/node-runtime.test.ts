@@ -106,13 +106,22 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 
 	it("a language server launched through Node runs its script", async () => {
 		const script = path.join(env.tmpDir, "server.mjs");
-		fs.writeFileSync(script, "process.stdout.write('server-ran')\n");
+		// It stays up until its input ends, as a server does: an exit inside the
+		// launcher's 50 ms startup window reads as a failed start (#6798).
+		fs.writeFileSync(
+			script,
+			"process.stdout.write('server-ran');\nprocess.stdin.resume();\n",
+		);
 		const server = await launchViaNode(script, [], { cwd: env.tmpDir });
 		let out = "";
 		server.stdout.on("data", (chunk) => {
 			out += chunk;
 		});
-		await new Promise((resolve) => server.process.once("close", resolve));
+		const closed = new Promise((resolve) =>
+			server.process.once("close", resolve),
+		);
+		server.stdin.end();
+		await closed;
 		expect(out).toBe("server-ran");
 	});
 

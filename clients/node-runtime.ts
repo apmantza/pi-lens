@@ -10,7 +10,7 @@ import { resolveAdmittedCommand } from "./safe-spawn.js";
 import { notifyUserDegradation } from "./user-notify.js";
 
 export const NO_NODE_MESSAGE =
-	"no Node.js found: this pi is not Node, so it cannot run pi-lens's scripts. Install Node.js and put `node` on PATH";
+	"no Node.js found: this pi is not Node, so it cannot run pi-lens's scripts. Install Node.js and put `node` on PATH, then restart pi";
 
 /** What the runtime says of itself; anything but plain Node counts as not Node. */
 function hostRunsScripts(): boolean {

@@ -9,7 +9,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import markdownlintRunner from "../../../../clients/dispatch/runners/markdownlint.js";
-import { toolAbsentSkip } from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
+import {
+	resolveToolCommandWithInstallFallback,
+	toolAbsentSkip,
+} from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
 import {
 	resetUserNotifier,
 	wireUserNotifier,
@@ -104,6 +107,55 @@ describe.skipIf(process.platform === "win32")(
 
 			expect(await runMarkdownlint()).toBe("runtime-missing");
 			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
+		});
+
+		/** A tool found on PATH, outside the project and pi-lens's own tools. */
+		function installOnPath(command: string, body: string): void {
+			const bin = path.join(env.tmpDir, "global");
+			planted.push(writeExecutable(path.join(bin, command), body));
+			vi.stubEnv(
+				"PATH",
+				[bin, path.join(env.tmpDir, "host")].join(path.delimiter),
+			);
+		}
+
+		it("skips as runtime-missing when the PATH shim cannot find node", async () => {
+			installOnPath("markdownlint-cli2", "#!/usr/bin/env node\n");
+
+			expect(await runMarkdownlint()).toBe("runtime-missing");
+			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
+		});
+
+		it("keeps a native binary that rejected its probe as probe-rejected", async () => {
+			installOnPath("markdownlint-cli2", "#!/bin/sh\nexit 2\n");
+
+			expect(await runMarkdownlint()).toBe("probe-rejected");
+			expect(notices).toEqual([]);
+		});
+
+		it("keeps a probe that exited 127 as probe-rejected when PATH has node", async () => {
+			installOnPath("markdownlint-cli2", "#!/bin/sh\nexit 127\n");
+			vi.stubEnv(
+				"PATH",
+				[process.env.PATH, path.dirname(realExecPath)].join(path.delimiter),
+			);
+
+			expect(await runMarkdownlint()).toBe("probe-rejected");
+			expect(notices).toEqual([]);
+		});
+
+		// #6798: the exception for 127 once covered every tool, so a present but
+		// broken Java read as a missing runtime, which a commit may pass over.
+		it("keeps a java that exited 127 as probe-rejected without node", async () => {
+			installOnPath("java", "#!/bin/sh\nexit 127\n");
+
+			expect(
+				await resolveToolCommandWithInstallFallback(env.tmpDir, "java"),
+			).toBeFalsy();
+			expect(
+				toolAbsentSkip(env.tmpDir, { id: "java", runtime: true }).skipReason,
+			).toBe("probe-rejected");
+			expect(notices).toEqual([]);
 		});
 
 		it("keeps an absent npm tool as not installed when PATH has node", () => {

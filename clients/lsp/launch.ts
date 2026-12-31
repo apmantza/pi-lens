@@ -556,6 +556,8 @@ function isMissingWindowsStartupCommand(
 function bypassPs1OnWindows(
 	ps1Path: string,
 	args: string[],
+	cwd: string,
+	env: NodeJS.ProcessEnv,
 ): { command: string; args: string[] } | undefined {
 	// 1. Prefer the .cmd sibling: no execution policy applies, and the spawn
 	// plan runs an npm shim's Node script directly (#5694).
@@ -584,7 +586,7 @@ function bypassPs1OnWindows(
 	}
 	if (entry === undefined) return undefined;
 
-	const node = nodeProgram();
+	const node = nodeProgram(cwd, env);
 	if (node === undefined) throw noNodeError();
 	return { command: node, args: [entry, ...args] };
 }
@@ -1296,7 +1298,7 @@ export async function launchLSP(
 	// P0 FIX: Never spawn .ps1 wrappers on Windows — they hang when PowerShell
 	// execution policy is Restricted/AllSigned. Prefer .cmd or direct node.
 	if (isWindows && /\.ps1$/i.test(spawnCommand)) {
-		const bypass = bypassPs1OnWindows(spawnCommand, args);
+		const bypass = bypassPs1OnWindows(spawnCommand, args, cwd, env);
 		if (bypass) {
 			logSessionStart(`lsp ps1-bypass: ${spawnCommand} → ${bypass.command}`);
 			spawnCommand = bypass.command;
