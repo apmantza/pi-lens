@@ -270,6 +270,22 @@ function serverDataDir(base: string): string {
 	return path.dirname(path.join(base, found[0]));
 }
 
+/**
+ * The project's search index is on disk. A search before that shares the index
+ * the session is still building, so whether it finds an edit is a race.
+ */
+const searchIndexSaved = (dataDir: () => string, proj: string): Promise<void> =>
+	until("the saved search index", () => {
+		const saved = path.join(
+			dataDir(),
+			path.relative(getProjectDataDir(proj), getProjectSnapshotPath(proj)),
+		);
+		return (
+			fs.existsSync(saved) &&
+			gunzipSync(fs.readFileSync(saved)).includes('"wordIndex":')
+		);
+	});
+
 /** Both hosts build the graph in the background; the edit waits for it. */
 const graphBuilt = async (
 	data: () => string,
@@ -603,15 +619,8 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 	});
 	await session.prompt("warm up");
 	await graphBuilt(() => getProjectDataDir(proj), target);
-	// A search before the index is saved shares the session's live one; a later
-	// one, the usual case, reads a copy of its own.
-	await until("the saved search index", () => {
-		const saved = getProjectSnapshotPath(proj);
-		return (
-			fs.existsSync(saved) &&
-			gunzipSync(fs.readFileSync(saved)).includes('"wordIndex":')
-		);
-	});
+	// A later search, the usual case, reads a copy of its own.
+	await searchIndexSaved(() => getProjectDataDir(proj), proj);
 	await session.prompt("search once");
 	const turnEnd: string[] = [];
 	let seen = findingEntries(session).length;
@@ -751,6 +760,7 @@ export async function throughMcp(
 		await call("pilens_module_report", { path: path.join(proj, target) });
 		await call("pilens_symbol_search", { query: PROBE });
 		await graphBuilt(() => serverDataDir(env.PILENS_DATA_DIR), target);
+		await searchIndexSaved(() => serverDataDir(env.PILENS_DATA_DIR), proj);
 		const stderr: string[] = [];
 		const run = (payload: Record<string, unknown>): Promise<string> =>
 			hook(proj, env, payload, stderr);
