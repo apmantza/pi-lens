@@ -87,7 +87,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 		expect(outcome).toBe("answered");
 		expect(pulls).toHaveLength(2);
 		expect(state.evidence.documentPullDiagnostics.get(KEY)).toEqual([FINDING]);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 	});
 
@@ -120,7 +120,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 	});
 
@@ -138,7 +138,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(2);
-		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(state.pulls.failures()).toHaveLength(1);
 		expect(failedPullCount()).toBe(1);
 	});
 
@@ -157,7 +157,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(state.pulls.failures()).toHaveLength(1);
 		expect(failedPullCount()).toBe(1);
 	});
 
@@ -179,7 +179,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(await wait).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 	});
 
@@ -241,7 +241,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 		expect(state.evidence.documentPullDiagnostics.get(KEY)).toBeUndefined();
 	});

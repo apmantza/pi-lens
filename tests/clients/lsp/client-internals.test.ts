@@ -2842,8 +2842,8 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
 			"push result",
 		);
-		expect(state.pullFailureHistory.length).toBeGreaterThanOrEqual(1);
-		expect(state.pullFailureHistory[0]).toMatchObject({
+		expect(state.pulls.failures().length).toBeGreaterThanOrEqual(1);
+		expect(state.pulls.failures()[0]).toMatchObject({
 			method: "textDocument/diagnostic",
 			code: 500,
 			message: "server unavailable",
@@ -2870,7 +2870,7 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 
 			await clientWaitForDiagnostics(state, TEST_FILE, 20);
 
-			expect(state.pullFailureHistory).toHaveLength(0);
+			expect(state.pulls.failures()).toHaveLength(0);
 		},
 	);
 
@@ -2890,7 +2890,7 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 
 		await clientWaitForDiagnostics(state, TEST_FILE, 20);
 
-		expect(state.pullFailureHistory.length).toBeGreaterThan(0);
+		expect(state.pulls.failures().length).toBeGreaterThan(0);
 	});
 });
 

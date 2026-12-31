@@ -17,11 +17,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import { emitBounded } from "../bounded-telemetry.js";
-import {
-	combineAbortSignals,
-	untilAborted,
-	withDeadline,
-} from "../deadline-utils.js";
+import { combineAbortSignals, withDeadline } from "../deadline-utils.js";
 import {
 	type DegradationKind,
 	incrementDegradationCount,
@@ -64,7 +60,6 @@ import {
 	releaseOwnChildPid,
 } from "../safe-spawn.js";
 import { spawnAbortScope } from "../spawn-abort-scope.js";
-import { raceToCompletion } from "./aggregation.js";
 import { answerRulesFor } from "./answer-rules.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import { scanDocumentContent } from "./content-scan.js";
@@ -75,15 +70,12 @@ import {
 import {
 	type AnswerBacklog,
 	type AnswerRules,
-	abandonedPullBlocks,
 	allPullSourcesCurrent,
 	answerBacklogForPath,
 	answerRulesOf,
 	armPendingReceipt,
 	cancelAllPendingReceipts,
-	cancelOpenPulls,
 	carryExpectedPublicationsAcrossClose,
-	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
 	createDiagnosticEvidence,
@@ -99,9 +91,7 @@ import {
 	hasAnyAnswer,
 	hasUnwithdrawnPushFinding,
 	holdEmptyEchoOfOwnNotice,
-	isNewestPullRequest,
 	logAwaitedNotice,
-	movedSinceSerial,
 	msUntilEmptyAnswerCounts,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
@@ -113,17 +103,12 @@ import {
 	notePullRequested,
 	noteScanReplyFailure,
 	noteSendsRead,
-	noteServerTold,
 	noteSilenceReadClean,
 	noteUnsentClear,
 	noteUnwithdrawnPushFinding,
-	openPullToJoin,
 	publicationCountsForPath,
 	pullDiagnosticSources,
-	pullGenerationFor,
-	pullSentSince,
 	pullSourceDiagnostics,
-	pullSourceKey,
 	pushedFindingMissing,
 	type ReadonlyDiagnostic,
 	readingAnswers,
@@ -142,12 +127,16 @@ import {
 	storePullSourceDiagnostics,
 	storePushAnswer,
 	storeRelatedPullAnswer,
-	takeAnswerSerial,
 	takePendingReceipt,
-	toldRevisionOf,
-	trackAbandonedPullRequest,
 	unsentClearVerdict,
 } from "./diagnostic-evidence.js";
+import {
+	createPullRequests,
+	PULL_MIN_USABLE_BUDGET_MS,
+	type PullDiagnosticsOutcome,
+	type PullHost,
+	type PullRequests,
+} from "./pull.js";
 import {
 	type ApplyWorkspaceEditAnswer,
 	answerWorkspaceEdit,
@@ -231,7 +220,10 @@ export {
 
 import { pathToUri, realpathOrResolve, relativeInside } from "../path-utils.js";
 import { writeLspCrashStack } from "./crash-output.js";
-import { LspRequestTimeoutError } from "./request-timeout-error.js";
+import {
+	LspRequestTimeoutError,
+	isCancellationError,
+} from "./request-timeout-error.js";
 import {
 	createWireObserver,
 	finishWireObserver,
@@ -1286,36 +1278,6 @@ const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntEnv(
 	MAX_TIMER_DELAY_MS,
 	"max",
 );
-// Per-request ceiling for pull diagnostics (textDocument/diagnostic), mirroring
-// NAV_REQUEST_TIMEOUT_MS. safeSendRequest only settles on a reply or a *destroyed*
-// stream, so a pull-mode server that is alive but hung (accepts the request, never
-// replies) would await forever — hanging clientWaitForDiagnostics and, upstream,
-// the diagnostics flush. On timeout the request is treated as `unavailable`, which
-// (per #240) is NOT read as clean and falls through to the bounded push backstop.
-const PULL_REQUEST_TIMEOUT_MS = positiveIntEnv(
-	"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
-	10_000,
-	MAX_TIMER_DELAY_MS,
-	"max",
-);
-// #1773: the smallest budget this codebase treats as usable — dispatching
-// BELOW it is not a real attempt. The old clamp (`Math.max(1, ...)`) let an
-// exhausted `budgetMs` (0 or negative) through as a 1ms pull — sent, timed
-// out by construction, and recorded as a genuine `lsp_pull_diagnostic_timeout`
-// with a fabricated `effectiveBudgetMs: 1` (observed live: both pull-timeout
-// records in the 2026-08-20 plegma dogfood session carried exactly that).
-// 5ms sits below the smallest budget this codebase's own regression fixtures
-// already treat as a real dispatch (`tests/clients/lsp/pull-diagnostic-
-// timeout-telemetry.test.ts` exercises 20ms and 30ms as genuinely-attempted-
-// then-timed-out) and above the 1-4ms band that is indistinguishable from
-// "already exhausted" — a local stdio server round trip (write + compute +
-// parse) needs more than a handful of milliseconds even on the fast path.
-// `budgetMs === PULL_MIN_USABLE_BUDGET_MS` dispatches (the comparison below
-// is strict `<`), so the name reads literally: this is the floor value that
-// still gets a real attempt.
-const PULL_MIN_USABLE_BUDGET_MS = 5;
-/** #6232: ServerCancelled (-32802) asks the pull again at most this many times. */
-const MAX_SERVER_CANCELLED_RETRIGGERS = 1;
 const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
 	1000,
@@ -1553,7 +1515,8 @@ export interface LSPClientState {
 	 *  `clients/lsp/diagnostic-evidence.ts`; read anywhere. */
 	readonly evidence: DiagnosticEvidence;
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
-	readonly pullFailureHistory: LSPPullFailure[];
+	/** This server's pull requests and how each ended (#6758). */
+	readonly pulls: PullRequests;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
 	 *  when it arms and removes it in its own `finish` on every settle path, so
@@ -1676,8 +1639,6 @@ export interface LSPClientState {
 	answerRules?: AnswerRules;
 	/** #6574: `LSPServerInfo.resendRecheck`; `when-forced` marks each re-send. */
 	resendRecheck?: LspResendRecheck;
-	/** #6162: `LSPServerInfo.timedOutPull`. Absent leaves the pull open. */
-	timedOutPull?: LspTimedOutPull;
 	/** #6503: set while the server owes a `workspace/diagnostic/refresh`
 	 *  (`emptyUntilRefreshed`) for its start, or for a created file dropped at
 	 *  the cap, to when that was. No file's empty pull is an answer until then. */
@@ -1847,7 +1808,7 @@ export interface LSPClientState {
  */
 const ACTIVE_CLIENTS_FAMILY = "lsp-client.active-clients";
 /** Bump when the cell's shape changes. */
-const ACTIVE_CLIENTS_VERSION = 4;
+const ACTIVE_CLIENTS_VERSION = 5;
 
 function activeLspClientSet(): Set<LSPClientState> {
 	return getProcessSingleton(
@@ -2315,8 +2276,8 @@ function recordSentContent(
 	const scan = scanDocumentContent(content);
 	const hash = contentHash ?? hashDiagnosticContent(content);
 	if (state.documents.sent(normalizedPath)?.hash !== hash) {
-		noteServerTold(state);
-		cancelOpenPulls(state, normalizedPath);
+		state.pulls.serverTold();
+		state.pulls.cancelOpen(normalizedPath);
 	}
 	// #6041: the send left, so its answer may land, recorded or not below.
 	noteAnswerableSend(
@@ -3415,8 +3376,8 @@ export function setupIncomingHandlers(
 							const uri = state.documents.uri(normalizedPath);
 							const filePath = uri ? uriToPath(uri) : normalizedPath;
 							// The pool's own scope: an abort nobody holds (#5097).
-							await clientRequestPullDiagnostics(
-								state,
+							await state.pulls.request(
+								pullHostOf(state),
 								filePath,
 								undefined,
 								getAmbientAbortSignal(),
@@ -3425,7 +3386,7 @@ export function setupIncomingHandlers(
 					);
 				} catch (err) {
 					// #1669 review N2: rejections are observed, never
-					// `void`-swallowed — `clientRequestPullDiagnostics` itself never
+					// `void`-swallowed — `pulls.request` itself never
 					// throws (it returns an `unavailable` outcome), so this only
 					// fires on a genuine programming error, but a silent throw
 					// inside `mapWithConcurrency`'s `Promise.all` must not vanish.
@@ -3505,7 +3466,7 @@ export function setupIncomingHandlers(
 				// the server's streams were created in, so a server first started by
 				// a tool call would otherwise carry that call's scope, and an Esc in
 				// that turn would silence every later refresh re-pull, which reads
-				// the ambient abort (`pullDiagnosticSource`). Clearing the scope
+				// the ambient abort (`pull.ts`). Clearing the scope
 				// would fall back to the hook-level turn signal, which can be
 				// aborted too (#5654 review F3), so the pool runs inside a scope
 				// whose signal never aborts: the re-pull serves the document, not
@@ -3617,997 +3578,6 @@ function setupConnectionLifecycle(
 			// Telemetry must never break the observed path.
 		}
 	});
-}
-
-/**
- * Outcome of a pull-diagnostics request. Distinguishes an AFFIRMATIVE answer
- * (the server replied — either `found` with diagnostics or an authoritative
- * empty `clean`) from `unavailable` (dead client / no reply / thrown). #240: a
- * failed pull must NEVER be read as clean — only an authoritative empty report
- * is clean. A bare count conflated the two (0 = clean OR failed).
- */
-type PullDiagnosticsOutcome =
-	| { status: "found"; count: number }
-	| { status: "clean" }
-	| UnavailablePull;
-
-/** `unsent`: no request went out, so there is no answer to wait for (#6627). */
-type UnavailablePull = { status: "unavailable"; unsent?: true };
-
-/**
- * One diagnostic SOURCE's outcome. `primaryCount` is the part of `count` that
- * belongs to the REQUESTED file — `count` also includes `relatedDocuments`.
- * The fan-out races on `primaryCount` because "the answer arrived" means the
- * file the caller asked about has an answer, not that some other document did.
- */
-type PullSourceOutcome =
-	| { status: "found"; count: number; primaryCount: number }
-	| { status: "clean" }
-	| UnavailablePull;
-
-/** Margin between each source's own request timeout and the race's backstop
- *  deadline, so the natural "all sources settled" path wins over the backstop
- *  and the race never reports `unavailable` for sources that did answer. */
-const PULL_RACE_BACKSTOP_MARGIN_MS = 25;
-
-/**
- * #1667: pull EVERY registered diagnostic source for a file, in parallel, and
- * answer as soon as the first source returns findings for that file.
- *
- * Roslyn, vtsls and some Java setups register `textDocument/diagnostic` once
- * per source (syntax, semantic, analyzers), each named by
- * `registerOptions.identifier`. One bare request asks only the server's default
- * source, so whole categories of findings were never requested. The fan-out
- * asks all of them plus the bare request.
- *
- * Timing is deliberate and load-bearing:
- *  - PARALLEL, never one source after another. Sequencing would add every
- *    slow source's latency to every touch.
- *  - The race resolves on the FIRST source with findings for the file, with no
- *    settle or debounce window after the match. A post-match wait is the exact
- *    latency shape #1112/#1407 already cost this codebase once.
- *  - Losing sources are NOT cancelled. Each source writes its own findings into
- *    the pull cache before it resolves, so a late answer merges in the
- *    background and the NEXT read of the file sees it. Late answers are not
- *    dropped, they are just not waited for.
- *
- * The race runs inside the existing `raceToCompletion` primitive rather than a
- * second first-wins helper.
- *
- * #5940 (F8): `abortSignal` is the caller's own, with no ambient default. A
- * wait that captured none would otherwise read the slot after a readiness
- * wait or a retry sleep, and take another hook's Escape as its own.
- */
-async function clientRequestPullDiagnostics(
-	state: LSPClientState,
-	filePath: string,
-	budgetMs: number = PULL_REQUEST_TIMEOUT_MS,
-	abortSignal: AbortSignal | undefined,
-): Promise<PullDiagnosticsOutcome> {
-	if (!isClientAlive(state)) return { status: "unavailable" };
-	const sources = pullDiagnosticSources(state);
-	if (sources.length === 1) {
-		// The overwhelmingly common case: no named sources registered. Skip the
-		// race entirely so a single-source server pays nothing for this feature.
-		return aggregatePullOutcomes(state, filePath, [
-			await pullDiagnosticSource(
-				state,
-				filePath,
-				budgetMs,
-				undefined,
-				abortSignal,
-			),
-		]);
-	}
-
-	// #6114: cached slices can outlive a failed request. Count only replies
-	// accepted in this fan-out before stamping an empty answer.
-	const round = { remaining: sources.length, full: false };
-	const attempts = sources.map((identifier) =>
-		pullDiagnosticSource(
-			state,
-			filePath,
-			budgetMs,
-			identifier,
-			abortSignal,
-			round,
-		),
-	);
-	const settled = await raceToCompletion(
-		attempts,
-		(results) =>
-			results.some((r) => r.status === "found" && r.primaryCount > 0),
-		{
-			// No graceMs: finalize the instant a source answers for this file.
-			// The per-request `withDeadline` inside each attempt is the real bound;
-			// this deadline is only a backstop, so it sits just past it.
-			timeoutMs:
-				Math.max(1, Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs)) +
-				PULL_RACE_BACKSTOP_MARGIN_MS,
-		},
-	);
-	return aggregatePullOutcomes(state, filePath, settled);
-}
-
-/**
- * Collapse the sources that answered into one outcome for the caller.
- * `found` beats `clean` beats `unavailable`: a source with findings is an
- * answer, an authoritative empty report is an answer, and only "nobody
- * answered" is unavailable (#240 — an empty result must distinguish clean
- * from errored).
- */
-function aggregatePullOutcomes(
-	state: LSPClientState,
-	filePath: string,
-	outcomes: PullSourceOutcome[],
-): PullDiagnosticsOutcome {
-	const found = outcomes.filter((o) => o.status === "found");
-	if (found.length > 0) {
-		const normalizedPath = normalizeMapKey(filePath);
-		// The union for the requested file, which is what a caller reading the
-		// cache will see. A source that only reported `relatedDocuments` findings
-		// contributes nothing there, so fall back to its own count.
-		const unionCount =
-			state.evidence.documentPullDiagnostics.get(normalizedPath)?.length ?? 0;
-		return {
-			status: "found",
-			count: Math.max(unionCount, ...found.map((o) => o.count)),
-		};
-	}
-	// #240, applied across sources: `clean` is an authoritative "this file has no
-	// findings", and one source saying so proves nothing about a source that
-	// FAILED to answer. A fan-out where any source errored is therefore
-	// unavailable, not clean - the caller falls through to the push-wait/timeout
-	// backstop instead of recording a confirmed-clean touch it cannot support.
-	// (`raceToCompletion` drops still-pending promises from its result array, so
-	// "every source settled, none errored" is the only shape that reads clean.)
-	if (outcomes.some((o) => o.status === "unavailable")) {
-		return outcomes.every((o) => o.status === "unavailable" && o.unsent)
-			? { status: "unavailable", unsent: true }
-			: { status: "unavailable" };
-	}
-	return outcomes.some((o) => o.status === "clean")
-		? { status: "clean" }
-		: { status: "unavailable" };
-}
-
-type PullRound = { remaining: number; full: boolean };
-
-/** A full finding stands alone. Only a complete fan-out with a full reply
- * confirms the union and any findings inherited from unchanged sources. */
-function confirmPullAnswer(
-	state: LSPClientState,
-	normalizedPath: string,
-	full: LSPDiagnostic[] | undefined,
-	round: PullRound | undefined,
-): void {
-	if (round) {
-		round.remaining--;
-		round.full ||= full !== undefined;
-	}
-	const complete = round
-		? round.remaining === 0 &&
-			round.full &&
-			allPullSourcesCurrent(state, normalizedPath)
-		: full?.length === 0;
-	const answer = complete
-		? state.evidence.documentPullDiagnostics.get(normalizedPath)
-		: full;
-	if (!answer || (!complete && answer.length === 0)) return;
-
-	stampPullAnswer(state, normalizedPath, answer, complete);
-}
-
-/** {@link pullDiagnosticSource}: the call's abort ended the wait for the reply. */
-const PULL_ABORTED = Symbol("pull-aborted");
-
-/** #6232: one pull request attempt, with the settlement the retrigger rule reads. */
-interface PullAttempt<T> {
-	requestPromise: Promise<T | undefined>;
-	abort: AbortController;
-	settlement: RequestSettlement;
-	requestStartedAt: number;
-	statusAtSend: LSPClientState["serverStatus"];
-	effectiveTimeoutMs: number;
-}
-
-type PullRequestOutcome<T> =
-	| { status: "answered"; report: T; attempt: PullAttempt<T> }
-	| { status: "aborted"; attempt: PullAttempt<T> }
-	| {
-			status: "cancelled";
-			attempt: PullAttempt<T>;
-			error: unknown;
-			exhausted: boolean;
-	  }
-	| { status: "empty"; attempt: PullAttempt<T> }
-	| { status: "failed"; attempt: PullAttempt<T>; error: unknown };
-
-/**
- * #6232: sends a diagnostic pull and re-asks once on ServerCancelled (-32802)
- * when retriggerRequest is true or absent, within `deadlineAt` and capped by
- * the caller's request timeout. A server's declared
- * SERVER_CANCELLED_RETRIGGER deviation suppresses the re-ask.
- */
-async function requestPullWithRetrigger<T>(args: {
-	state: LSPClientState;
-	method: "textDocument/diagnostic";
-	params: unknown;
-	budgetMs: number;
-	deadlineAt: number;
-	maxRequestTimeoutMs: number | undefined;
-	abortSignal: AbortSignal | undefined;
-	/** #6162: the caller stores a reply that passes the time limit. */
-	keepOpenOnTimeout?: boolean;
-}): Promise<PullRequestOutcome<T>> {
-	const retriggerAllowed = answerRulesOf(args.state).serverCancelledRetrigger;
-	let retriggered = 0;
-	for (;;) {
-		// #1889: give the request a cancellation token. `withDeadline` only abandons
-		// its await; aborting in the timeout branch below also sends `$/cancelRequest`
-		// so repeated touches cannot leave an aging backlog inside the server.
-		const requestStartedAt = Date.now();
-		// #5487: the readiness the server had announced when this request left.
-		const statusAtSend = args.state.serverStatus;
-		// #6232: the first attempt keeps the caller's exact budget; only a re-ask
-		// spends what is left before the deadline.
-		const attemptBudgetMs =
-			retriggered === 0 ? args.budgetMs : args.deadlineAt - Date.now();
-		const effectiveTimeoutMs =
-			args.maxRequestTimeoutMs === undefined
-				? Math.max(1, attemptBudgetMs)
-				: Math.max(1, Math.min(args.maxRequestTimeoutMs, attemptBudgetMs));
-		const abort = new AbortController();
-		const settlement: RequestSettlement = { cancelled: false };
-		const requestPromise = safeSendRequest<T>(
-			args.state.connection,
-			args.method,
-			args.params,
-			abort.signal,
-			settlement,
-			{ timeoutMs: effectiveTimeoutMs, cancel: !args.keepOpenOnTimeout },
-		);
-		const attempt: PullAttempt<T> = {
-			requestPromise,
-			abort,
-			settlement,
-			requestStartedAt,
-			statusAtSend,
-			effectiveTimeoutMs,
-		};
-		let report: T | undefined;
-		try {
-			// #6322: the sender's bound owns the deadline (and marks the inner
-			// connection.sendRequest promise as timed-out); this race only ends the
-			// wait early on the caller's own abort.
-			const awaited = await untilAborted(
-				requestPromise,
-				args.abortSignal,
-				PULL_ABORTED,
-			);
-			if (awaited === PULL_ABORTED) return { status: "aborted", attempt };
-			report = awaited as T | undefined;
-		} catch (error) {
-			// none: the caller records the failed pull through `recordPullFailure`;
-			// returning the error lets it read timeout telemetry and settlement.
-			return { status: "failed", attempt, error };
-		}
-		if (report) return { status: "answered", report, attempt };
-		const retrigger = serverCancelledRetrigger(settlement.error);
-		if (retrigger === undefined) return { status: "empty", attempt };
-		if (!retrigger || !retriggerAllowed) {
-			return {
-				status: "cancelled",
-				attempt,
-				error: settlement.error,
-				exhausted: false,
-			};
-		}
-		if (retriggered < MAX_SERVER_CANCELLED_RETRIGGERS) {
-			if (args.deadlineAt - Date.now() < PULL_MIN_USABLE_BUDGET_MS) {
-				return {
-					status: "cancelled",
-					attempt,
-					error: settlement.error,
-					exhausted: false,
-				};
-			}
-			retriggered += 1;
-			continue;
-		}
-		return {
-			status: "cancelled",
-			attempt,
-			error: settlement.error,
-			exhausted: true,
-		};
-	}
-}
-
-/** #6627: a pull held back by an open one leaves its record, once per source. */
-function pullBlockedByOpenRequest(
-	state: LSPClientState,
-	sourceKey: string,
-	filePath: string,
-): boolean {
-	const cause = abandonedPullBlocks(state, sourceKey);
-	if (cause === undefined) return false;
-	emitBounded(
-		"lsp_pull_skipped_request_open",
-		`${state.serverId}::${sourceKey}`,
-		{
-			type: "phase",
-			filePath,
-			durationMs: 0,
-			metadata: { cause, server: state.serverId },
-		},
-		{
-			ledgerKind: "lsp-pull-skipped-request-open",
-			reason: `pull not sent on ${state.serverId}: an earlier one is still open (${cause})`,
-			risingEdgePer: "identity",
-		},
-	);
-	return true;
-}
-
-async function pullDiagnosticSource(
-	state: LSPClientState,
-	filePath: string,
-	budgetMs: number,
-	identifier: string | undefined,
-	abortSignal: AbortSignal | undefined,
-	round?: PullRound,
-): Promise<PullSourceOutcome> {
-	if (!isClientAlive(state)) return { status: "unavailable" };
-	// #5911: the request owner supplies its captured signal. Background refresh
-	// callers capture their own scope in clientRequestPullDiagnostics. An abort
-	// before the send claims and sends nothing.
-	if (abortSignal?.aborted) return { status: "unavailable", unsent: true };
-	const normalizedPath = normalizeMapKey(filePath);
-	notePullRequested(state, normalizedPath);
-	// #1773: a budget at or below the usable floor cannot complete a real
-	// round trip. Skip the dispatch entirely — no `safeSendRequest` call, no
-	// generation/sequence claim — and say so with a distinct record, so
-	// `lsp_pull_diagnostic_timeout` only ever means a pull was genuinely
-	// attempted. The caller sees the same `unavailable` outcome a timeout
-	// would have produced (#240: unavailable, never a false clean), so
-	// nothing downstream of this call changes shape.
-	if (budgetMs < PULL_MIN_USABLE_BUDGET_MS) {
-		emitBounded(
-			"lsp_pull_skipped_budget_exhausted",
-			`${state.serverId}::${pullSourceKey(normalizedPath, identifier)}`,
-			{
-				type: "phase",
-				filePath: normalizedPath,
-				durationMs: 0,
-				metadata: {
-					identifier: identifier ?? "bare",
-					remainingBudgetMs: budgetMs,
-					server: state.serverId,
-				},
-			},
-			{
-				ledgerKind: "lsp-pull-skipped-budget-exhausted",
-				reason: `pull skipped on ${state.serverId}: budget already exhausted (${budgetMs}ms remaining)`,
-			},
-		);
-		return { status: "unavailable", unsent: true };
-	}
-	const uri = documentUri(state, filePath, normalizedPath);
-	// #1104: echo the last resultId we hold for this document so a server that
-	// hasn't changed its view can answer `kind: "unchanged"` instead of
-	// recomputing — see the `kind === "unchanged"` branch below for how that's
-	// honored (inherit, never treat an omitted `items` as clean).
-	// #1667: read THIS source's id, never another source's. Result ids are
-	// issued per source, so echoing a syntax id on a semantic request asks the
-	// server to compare against a basis it never handed out.
-	const sourceKey = pullSourceKey(normalizedPath, identifier);
-	// #6162: the same question is still open, so wait on it and send nothing.
-	const open = openPullToJoin(state, sourceKey, normalizedPath) as
-		| Promise<PullSourceOutcome>
-		| undefined;
-	if (open) {
-		const joined = await untilAborted(
-			withDeadline(open, {
-				ms: Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs),
-				onTimeout: "undefined",
-				onReject: "undefined",
-			}),
-			abortSignal,
-			PULL_ABORTED,
-		);
-		// Still open (or the caller left): nothing was sent and nothing is
-		// asked again. A request that ended without an answer is a failed one,
-		// which the wait loop may ask anew.
-		if (joined !== undefined && joined !== PULL_ABORTED) return joined;
-		// #6627: the file still gets its "not sent" record.
-		pullBlockedByOpenRequest(state, sourceKey, filePath);
-		return { status: "unavailable", unsent: true };
-	}
-	if (pullBlockedByOpenRequest(state, sourceKey, normalizedPath)) {
-		return { status: "unavailable", unsent: true };
-	}
-	const told = toldRevisionOf(state);
-	const previousResultId = state.evidence.pullResultIds.get(sourceKey);
-	// #1667: the generation this pull was computed against. A resync landing
-	// while the request is in flight bumps it, and every write below is dropped
-	// rather than resurrecting state the resync cleared.
-	const generation = pullGenerationFor(state, normalizedPath);
-	const sentSerial = takeAnswerSerial();
-	// #1667: claim the newest-request slot for THIS source. Two fan-outs can
-	// overlap for the same file with no resync between them (`ensureWarmForSweep`
-	// touches, then the real touch follows ~60ms later), so the generation check
-	// alone would let a slow answer from the earlier round land on top of a newer
-	// one. Re-checked at write time below.
-	const requestSequence = claimPullRequestSequence(state, sourceKey);
-	// #6232: ServerCancelled asks once more within the caller's budget through
-	// the shared pull retrigger rule.
-	const pullDeadlineAt = Date.now() + Math.max(0, budgetMs);
-	// #6162: the one decision on a timed-out pull; see `LspTimedOutPull`.
-	const keepOpenOnTimeout = state.timedOutPull !== "cancel";
-	const pullOutcome = await requestPullWithRetrigger<PullReport>({
-		state,
-		method: "textDocument/diagnostic",
-		params: {
-			textDocument: { uri },
-			// #1667: name the source this request is for, so the server answers
-			// from that source instead of its default one.
-			...(identifier !== undefined && { identifier }),
-			...(previousResultId !== undefined && { previousResultId }),
-		},
-		budgetMs,
-		deadlineAt: pullDeadlineAt,
-		maxRequestTimeoutMs: PULL_REQUEST_TIMEOUT_MS,
-		abortSignal,
-		keepOpenOnTimeout,
-	});
-	const asked: PullAsked = {
-		filePath,
-		normalizedPath,
-		identifier,
-		sourceKey,
-		generation,
-		sentSerial,
-		requestSequence,
-		round,
-	};
-	if (pullOutcome.status === "aborted") {
-		// #5097: the abort is the timeout's transition without its record. The
-		// request is cancelled on the wire and tracked as abandoned, so a repeat
-		// touch of a server that ignores the cancel does not stack a second pull
-		// behind it (#1889); an Esc is no degradation, so no timeout telemetry,
-		// no late-answer watch and no failure-history row. `unavailable`, never
-		// `clean`: nothing was stored (#240).
-		trackAbandonedPullRequest(
-			state,
-			sourceKey,
-			pullOutcome.attempt.settlement.wirePromise ??
-				pullOutcome.attempt.requestPromise,
-			told,
-		);
-		pullOutcome.attempt.abort.abort();
-		return { status: "unavailable" };
-	}
-	if (pullOutcome.status === "cancelled") {
-		if (pullOutcome.exhausted) {
-			recordPullFailure(
-				state,
-				"textDocument/diagnostic",
-				pullOutcome.error ?? new Error("server cancelled pull"),
-			);
-		}
-		return { status: "unavailable" };
-	}
-	if (pullOutcome.status === "empty") {
-		recordPullFailure(
-			state,
-			"textDocument/diagnostic",
-			new Error("empty response"),
-		);
-		return { status: "unavailable" };
-	}
-	if (pullOutcome.status === "failed") {
-		const { attempt, error } = pullOutcome;
-		if (isPullTimeoutError(error, attempt.effectiveTimeoutMs)) {
-			// #6162: its document moved while it was on the wire, before there was
-			// an open pull to cancel; its reply could not be stored.
-			const keep =
-				keepOpenOnTimeout &&
-				pullGenerationFor(state, normalizedPath) === generation;
-			if (keepOpenOnTimeout && !keep) attempt.settlement.cancelWire?.();
-			trackAbandonedPullRequest(
-				state,
-				sourceKey,
-				storeLatePullReply(state, asked, attempt, keep),
-				told,
-				// A cancelled pull is nothing to wait on, only a backlog to count.
-				keep
-					? {
-							generation,
-							cancel: () => attempt.settlement.cancelWire?.(),
-							// The anti-deadlock backstop of a server command: the existing
-							// "a hung server must not hold this for good" bound.
-							ceilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
-						}
-					: undefined,
-			);
-			recordPullTimeoutTelemetry({
-				scope: normalizedPath,
-				identifier,
-				effectiveBudgetMs: attempt.effectiveTimeoutMs,
-				hadPreviousResultId: previousResultId !== undefined,
-				elapsedMs: Date.now() - attempt.requestStartedAt,
-				server: state.serverId,
-			});
-		}
-		recordPullFailure(state, "textDocument/diagnostic", error);
-		return { status: "unavailable" };
-	}
-	return (
-		storePullReport(
-			state,
-			asked,
-			pullOutcome.report,
-			pullOutcome.attempt.statusAtSend,
-			false,
-		) ?? { status: "unavailable" }
-	);
-}
-
-type PullReport = {
-	kind?: string;
-	resultId?: string;
-	items?: LSPDiagnostic[];
-	relatedDocuments?: Record<
-		string,
-		{ kind?: string; resultId?: string; items?: LSPDiagnostic[] }
-	>;
-};
-
-/** What one `textDocument/diagnostic` was asked about, read before the send. */
-type PullAsked = {
-	filePath: string;
-	normalizedPath: string;
-	identifier: string | undefined;
-	sourceKey: string;
-	generation: number;
-	sentSerial: number;
-	requestSequence: number;
-	round: PullRound | undefined;
-};
-
-/**
- * #6162: the one store of a document pull's reply, in time or late. `undefined`
- * when the reply may not be stored: outdated, superseded, empty from a server
- * that was not ready, or malformed.
- */
-function storePullReport(
-	state: LSPClientState,
-	asked: PullAsked,
-	report: PullReport,
-	statusAtSend: LSPClientState["serverStatus"],
-	late: boolean,
-): PullSourceOutcome | undefined {
-	const {
-		filePath,
-		normalizedPath,
-		identifier,
-		sourceKey,
-		generation,
-		requestSequence,
-		round,
-	} = asked;
-	try {
-		const now = Date.now();
-		// #6073: dates the answer this source holds for a path, by the readiness the
-		// request left under. The only writer of the pull time: an `unchanged` report
-		// is a fresh answer too, so `getAllDiagnostics()` must not read the entry as
-		// aging because the server had nothing new to say. One about a file this
-		// client holds no pulled answer for dates nothing.
-		const dateAnswer = (answered: string): void =>
-			datePullAnswer(state, answered, identifier, now, statusAtSend?.revision);
-		// #1667: two ways this answer can already be obsolete, and neither may
-		// write. Report the round trip as unavailable - a superseded answer is not
-		// evidence the file is clean (#240).
-		//  - A resync landed while the request was in flight, so these findings
-		//    describe content that no longer exists.
-		//  - A LATER request for this same source has already been issued (an
-		//    overlapping fan-out), so this answer is the stale loser and would
-		//    clobber the newer result.
-		if (
-			pullGenerationFor(state, normalizedPath) !== generation ||
-			!isNewestPullRequest(state, sourceKey, requestSequence)
-		) {
-			return undefined;
-		}
-		// #5487: an EMPTY report from a server that was still loading (or whose
-		// readiness changed while this request was in flight) describes a workspace
-		// it had not finished reading, so it is no answer: nothing is stored, and
-		// every pull consumer (the touch wait, the `workspace/diagnostic/refresh`
-		// re-pull, the sweeps) sees `unavailable`, never a clean file. Findings in
-		// the report are findings whatever the status. See
-		// {@link pullDiagnosticsWhenReady} for the wait that asks again.
-		if (
-			reportCarriesNothing(report) &&
-			!pullAnswerIsSettled(state, filePath, statusAtSend)
-		) {
-			noteReadinessGate(state, filePath);
-			return undefined;
-		}
-		// #1104/#1667: unchanged inherits this source's slice, never an empty
-		// replacement. Only a full report supplies a new array to date.
-		const ingestedFull =
-			report.kind === "unchanged"
-				? undefined
-				: ingestLspDiagnostics(state, filePath, report.items ?? []);
-		const full = ingestedFull?.diagnostics;
-
-		// A malformed related report can still fail this source. Do not publish
-		// its primary answer, resultId or completion until processing succeeds.
-		// #1531: related files are stored without a per-path version bump.
-		let relatedCount = 0;
-		if (report.relatedDocuments) {
-			for (const [relatedUri, related] of Object.entries(
-				report.relatedDocuments,
-			)) {
-				const relatedPath = uriToPath(relatedUri);
-				const relatedNormalized = normalizeMapKey(relatedPath);
-				// #6162: a report about another document than the asked one never
-				// overwrites what that document got since the request was sent.
-				if (
-					movedSinceSerial(
-						state,
-						relatedNormalized,
-						identifier,
-						asked.sentSerial,
-						late,
-					)
-				)
-					continue;
-				// #6104: the primary report's own rule. An empty report whose request
-				// did not stay settled is no answer, so it replaces nothing: neither a
-				// finding nor an answer given since (#6073).
-				if (
-					reportCarriesNothing(related ?? {}) &&
-					!pullAnswerIsSettled(state, relatedPath, statusAtSend)
-				) {
-					continue;
-				}
-				// #1667: a related document's report belongs to the SAME source as
-				// the request that carried it, so it stores and inherits under that
-				// source's key too.
-				if (related?.kind === "unchanged") {
-					relatedCount += pullSourceDiagnostics(
-						state,
-						relatedNormalized,
-						identifier,
-					).length;
-				} else {
-					const ingestedRelated = ingestLspDiagnostics(
-						state,
-						relatedPath,
-						related?.items ?? [],
-					);
-					const relatedItems = ingestedRelated.diagnostics;
-					// #1104: a related document's diagnostics were NOT computed against
-					// content we independently sent/fingerprinted (we never requested
-					// it directly) — its binding stays honestly "unknown" rather than
-					// borrowing the primary document's hash.
-					storeRelatedPullAnswer(
-						state,
-						relatedNormalized,
-						identifier,
-						relatedItems,
-					);
-					recordMissingPositionContent(ingestedRelated.missing);
-					relatedCount += relatedItems.length;
-				}
-				dateAnswer(relatedNormalized);
-				if (related?.resultId !== undefined) {
-					recordPullResultId(
-						state,
-						pullSourceKey(relatedNormalized, identifier),
-						related.resultId,
-					);
-				}
-			}
-		}
-
-		if (full) {
-			storePullSourceDiagnostics(state, normalizedPath, identifier, full);
-			recordMissingPositionContent(ingestedFull?.missing ?? []);
-		}
-		const primaryCount =
-			full?.length ??
-			pullSourceDiagnostics(state, normalizedPath, identifier).length;
-		dateAnswer(normalizedPath);
-		recordPullResultId(state, sourceKey, report.resultId);
-
-		confirmPullAnswer(state, normalizedPath, full, round);
-		notePullAnswered(state);
-		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
-		const totalCount = primaryCount + relatedCount;
-		return totalCount > 0
-			? { status: "found", count: totalCount, primaryCount }
-			: { status: "clean" };
-	} catch (err) {
-		recordPullFailure(state, "textDocument/diagnostic", err);
-		return undefined;
-	}
-}
-
-/** #6162: the reply to a pull that passed its time limit, and one record of
- *  what became of it. Settles with what a waiting repeat ask reads. */
-function storeLatePullReply(
-	state: LSPClientState,
-	asked: PullAsked,
-	attempt: PullAttempt<PullReport>,
-	/** A cancelled pull's reply is never stored: it may be the cached empty. */
-	keep: boolean,
-): Promise<PullSourceOutcome> {
-	const none: PullSourceOutcome = { status: "unavailable" };
-	const wire = attempt.settlement.wirePromise ?? attempt.requestPromise;
-	return wire.then(
-		(report) => {
-			if (!report || !isClientAlive(state)) return none;
-			const outcome = keep
-				? storePullReport(
-						state,
-						asked,
-						report as PullReport,
-						attempt.statusAtSend,
-						true,
-					)
-				: undefined;
-			recordLatePullAnswer({
-				stored: outcome !== undefined,
-				server: state.serverId,
-				scope: asked.normalizedPath,
-				identifier: asked.identifier,
-				subject: asked.sourceKey,
-				elapsedMs: Date.now() - attempt.requestStartedAt,
-			});
-			return outcome ?? none;
-		},
-		(err: unknown) => {
-			recordLatePullRejection(err, {
-				scope: asked.normalizedPath,
-				identifier: asked.identifier,
-				subject: asked.sourceKey,
-				requestStartedAt: attempt.requestStartedAt,
-				server: state.serverId,
-			});
-			return none;
-		},
-	);
-}
-
-/** #1713/#6162: every late reply leaves one record, counted per source. */
-function recordLatePullAnswer(args: {
-	stored: boolean;
-	server: string;
-	scope: string;
-	identifier: string | undefined;
-	subject: string;
-	elapsedMs: number;
-}): void {
-	const entry = {
-		type: "phase" as const,
-		filePath: args.scope,
-		durationMs: args.elapsedMs,
-		metadata: { server: args.server, identifier: args.identifier ?? "bare" },
-	};
-	const subject = `${args.server}::${args.subject}`;
-	const ledger = (ledgerKind: DegradationKind, what: string) => ({
-		ledgerKind,
-		reason: `late pull answer ${what} after ${args.elapsedMs}ms`,
-	});
-	if (args.stored)
-		emitBounded(
-			"lsp_pull_late_answer_stored",
-			subject,
-			entry,
-			ledger("lsp-pull-late-answer-stored", "stored"),
-		);
-	else
-		emitBounded(
-			"lsp_pull_late_answer_discarded",
-			subject,
-			entry,
-			ledger("lsp-pull-late-answer", "discarded"),
-		);
-}
-
-/**
- * #1713: `withDeadline` rejects with this EXACT message (`clients/deadline-utils.ts`)
- * only when its own timer wins the race — every other rejection is the request
- * itself failing (bad params, dead connection, thrown by the server). Only the
- * timer-won case is a "the answer might still be coming" situation worth a
- * late-answer watch; a request that already failed fast has nothing further to
- * observe.
- */
-function isPullTimeoutError(err: unknown, timeoutMs: number): boolean {
-	return err instanceof Error && err.message === `Timeout after ${timeoutMs}ms`;
-}
-
-/**
- * #1713: every pull timeout emits exactly one bounded latency.log record — the
- * observability gap the issue names (the timeout's throw previously skipped
- * ALL telemetry for this site). Never throws: telemetry must not perturb the
- * timeout path, which has already decided to return `unavailable` regardless.
- *
- * #1743: routed through `emitBounded`. This phase takes NO rising-edge gate
- * and NO per-turn cap, which is the pre-existing behavior kept exactly: a
- * pull timeout costs at least the full budget (seconds), so the call cadence
- * already bounds the volume, unlike `navRequest` below. The helper still
- * supplies the identity discipline and the registry membership the sweep
- * checks.
- */
-function recordPullTimeoutTelemetry(args: {
-	scope: string;
-	identifier: string | undefined;
-	effectiveBudgetMs: number;
-	hadPreviousResultId: boolean;
-	elapsedMs: number;
-	server: string;
-}): void {
-	// #1771: this record is written on a genuine failure path (a dispatched
-	// pull that never answered), so per the bounded-telemetry rule
-	// (`clients/bounded-telemetry.ts`) it needs a `ledgerKind`, not just the
-	// detailed latency.log record. Before this it counted nothing in the
-	// degradation ledger — every occurrence wrote a detail line, but nothing
-	// tallied. No `risingEdgePer`: timeouts repeat and every one should count,
-	// matching the pre-existing "no rising-edge gate" behavior for the
-	// detailed record itself.
-	emitBounded(
-		"lsp_pull_diagnostic_timeout",
-		`${args.server}::${args.scope}::${args.identifier ?? "bare"}`,
-		{
-			type: "phase",
-			filePath: args.scope,
-			durationMs: args.elapsedMs,
-			metadata: {
-				identifier: args.identifier ?? "bare",
-				effectiveBudgetMs: args.effectiveBudgetMs,
-				hadPreviousResultId: args.hadPreviousResultId,
-				server: args.server,
-			},
-		},
-		{
-			ledgerKind: "lsp-pull-diagnostic-timeout",
-			reason: `pull timeout on ${args.server} after ${args.elapsedMs}ms (budget ${args.effectiveBudgetMs}ms)`,
-		},
-	);
-}
-
-/** #1774: an abandoned pull that is rejected rather than answered. */
-function recordLatePullRejection(
-	err: unknown,
-	args: {
-		scope: string;
-		identifier: string | undefined;
-		subject: string;
-		requestStartedAt: number;
-		server: string;
-	},
-): void {
-	if (isCancellationError(err)) return;
-	// #1774: the abandoned request eventually REJECTED rather than
-	// answering. Behavior is unchanged — the rejection is still
-	// swallowed here, exactly as before — but "timeout then silence"
-	// and "timeout then server rejection (e.g. ContentModified)" were
-	// previously indistinguishable: `recordPullFailure` at request
-	// time reports the FIRST failure only, and this rejection happens
-	// strictly after that request already timed out, so it needs its
-	// own record. Bounded via the degradation ledger, same shape as
-	// the late-answer branch above, so this rejection cannot outpace
-	// the timeout count that gates it.
-	try {
-		const elapsedMs = Date.now() - args.requestStartedAt;
-		const candidate = err as { code?: unknown; message?: unknown };
-		const code =
-			typeof candidate?.code === "number" || typeof candidate?.code === "string"
-				? candidate.code
-				: undefined;
-		emitBounded(
-			"lsp_pull_late_rejection",
-			// #1774 review: prefix the server, same reason the timeout kind
-			// does (#1771): without the server prefix, two servers' abandoned
-			// pulls on one path would collapse into one ledger subject.
-			`${args.server}::${args.subject}`,
-			{
-				type: "phase",
-				filePath: args.scope,
-				durationMs: elapsedMs,
-				metadata: {
-					identifier: args.identifier ?? "bare",
-					server: args.server,
-					...(code !== undefined && { code }),
-				},
-			},
-			{
-				ledgerKind: "lsp-pull-late-rejection",
-				reason: `late pull rejection ${elapsedMs}ms after timeout${code !== undefined ? ` (code ${code})` : ""}`,
-			},
-		);
-	} catch {
-		// Telemetry must never break the observed path.
-	}
-}
-
-const PULL_FAILURE_HISTORY_LIMIT = 10;
-
-function recordPullFailure(
-	state: LSPClientState,
-	method: LSPPullFailure["method"],
-	failure: unknown,
-): void {
-	const candidate = failure as { code?: unknown; message?: unknown };
-	const message =
-		typeof candidate.message === "string" ? candidate.message : "";
-	const unsupportedMessage =
-		/^(?:method not found|unknown method|unsupported method)(?::|$)/i;
-	const refused =
-		candidate.code === -32601 ||
-		candidate.code === "-32601" ||
-		unsupportedMessage.test(message.trim());
-	// #6014: every failed pull is counted, with one record per server and
-	// method per session. A refusal was dropped here without a trace, so four
-	// servers read as pull servers while refusing every pull.
-	emitBounded(
-		"lsp_pull_failed",
-		`${state.serverId}::${method}`,
-		{
-			type: "phase",
-			filePath: state.root,
-			durationMs: 0,
-			metadata: {
-				server: state.serverId,
-				method,
-				refused,
-				...((typeof candidate.code === "number" ||
-					typeof candidate.code === "string") && { code: candidate.code }),
-				message: message || String(failure),
-			},
-		},
-		{
-			ledgerKind: "lsp-pull-failed",
-			reason: `${method} ${refused ? "refused" : "failed"}: ${message || String(failure)}`,
-			risingEdgePer: "identity",
-		},
-	);
-	if (refused) {
-		// #6014: a server that refuses the document pull is a push server for
-		// this session, whatever it advertised: the wait stops re-pulling it and
-		// takes its publishes. `applyDynamicCapabilities` sets pull again while
-		// a dynamic pull registration stands.
-		state.workspaceDiagnosticsSupport = {
-			advertised: state.workspaceDiagnosticsSupport.advertised,
-			mode: "push-only",
-			workspaceDiagnostics: false,
-			diagnosticProviderKind: "refused",
-		};
-		state.staticDiagnosticsMode = "push-only";
-		return;
-	}
-	notePullFailed(state);
-	state.pullFailureHistory.push({
-		timestamp: Date.now(),
-		method,
-		...(typeof candidate.code === "number" || typeof candidate.code === "string"
-			? { code: candidate.code }
-			: {}),
-		message:
-			typeof candidate.message === "string"
-				? candidate.message
-				: String(failure),
-	});
-	if (state.pullFailureHistory.length > PULL_FAILURE_HISTORY_LIMIT) {
-		state.pullFailureHistory.splice(
-			0,
-			state.pullFailureHistory.length - PULL_FAILURE_HISTORY_LIMIT,
-		);
-	}
 }
 
 /**
@@ -4913,17 +3883,6 @@ function readinessBlockOf(
 }
 
 /**
- * #5487: a pull report with no finding for the requested document. Decided on
- * that document's `items` alone: a loading server's `relatedDocuments` entry
- * says nothing about the file asked about, and an `unchanged` report (no
- * `items`) from an unsettled server is no answer either, so both are refused
- * with the empty ones and asked again once the server is ready.
- */
-function reportCarriesNothing(report: { items?: unknown[] }): boolean {
-	return (report.items?.length ?? 0) === 0;
-}
-
-/**
  * #5487: one pull that waits for the readiness the server announced. A server
  * that announced `experimental/serverStatus` answers an empty report while it
  * is still loading, which {@link pullDiagnosticSource} refuses to store: the
@@ -4939,6 +3898,70 @@ function reportCarriesNothing(report: { items?: unknown[] }): boolean {
  * (#5911): either ends the readiness wait as a lapse, never a verdict (#5097),
  * and takes its timer and status listener with it.
  */
+function pullHostOf(state: LSPClientState): PullHost {
+	return {
+		serverId: state.serverId,
+		root: state.root,
+		lateCeilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
+		alive: () => isClientAlive(state),
+		status: () => state.serverStatus,
+		sources: () => pullDiagnosticSources(state),
+		retriggerAllowed: () => answerRulesOf(state).serverCancelledRetrigger,
+		send: <T>(
+			params: unknown,
+			signal: AbortSignal,
+			settlement: RequestSettlement,
+			bound: RequestBound,
+		) =>
+			safeSendRequest<T>(
+				state.connection,
+				"textDocument/diagnostic",
+				params,
+				signal,
+				settlement,
+				bound,
+			),
+		uri: (filePath, normalizedPath) =>
+			documentUri(state, filePath, normalizedPath),
+		settled: (filePath, sentAt) => pullAnswerIsSettled(state, filePath, sentAt),
+		gate: (filePath) => noteReadinessGate(state, filePath),
+		refuse: () => {
+			// #6014: a server that refuses the document pull is a push server for
+			// this session, whatever it advertised: the wait stops re-pulling it and
+			// takes its publishes. `applyDynamicCapabilities` sets pull again while
+			// a dynamic pull registration stands.
+			state.workspaceDiagnosticsSupport = {
+				advertised: state.workspaceDiagnosticsSupport.advertised,
+				mode: "push-only",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "refused",
+			};
+			state.staticDiagnosticsMode = "push-only";
+		},
+		answers: {
+			resultId: (sourceKey) => state.evidence.pullResultIds.get(sourceKey),
+			remember: (sourceKey, id) => recordPullResultId(state, sourceKey, id),
+			requested: (path) => notePullRequested(state, path),
+			ingest: (filePath, items) => ingestLspDiagnostics(state, filePath, items),
+			sourceCount: (path, identifier) =>
+				pullSourceDiagnostics(state, path, identifier).length,
+			union: (path) => state.evidence.documentPullDiagnostics.get(path),
+			store: (path, identifier, items) =>
+				storePullSourceDiagnostics(state, path, identifier, items),
+			storeRelated: (path, identifier, items) =>
+				storeRelatedPullAnswer(state, path, identifier, items),
+			date: (path, identifier, at, revision) =>
+				datePullAnswer(state, path, identifier, at, revision),
+			allCurrent: (path) => allPullSourcesCurrent(state, path),
+			stamp: (path, answer, complete) =>
+				stampPullAnswer(state, path, answer, complete),
+			answered: () => notePullAnswered(state),
+			failed: () => notePullFailed(state),
+			announce: (path) => state.diagnosticEmitter.emit("diagnostics", path),
+		},
+	};
+}
+
 async function pullDiagnosticsWhenReady(
 	state: LSPClientState,
 	filePath: string,
@@ -4961,8 +3984,8 @@ async function pullDiagnosticsWhenReady(
 			requestBudgetMs = deadlineAt - Date.now();
 		}
 		const sentAt = state.serverStatus;
-		const outcome = await clientRequestPullDiagnostics(
-			state,
+		const outcome = await state.pulls.request(
+			pullHostOf(state),
 			filePath,
 			requestBudgetMs,
 			readinessSignal,
@@ -5242,9 +4265,10 @@ export async function clientWaitForDiagnostics(
 		if (outcome.status === "found") return settlePull(pullSettleStartedAt);
 		const unsent = outcome.status === "unavailable" && outcome.unsent === true;
 		pullPhase = { deadlineAt: pullDeadlineAt, unsent };
-		let cleanGeneration =
+		// Whether the bytes the last clean pull answered for are still current.
+		let cleanStands =
 			outcome.status === "clean"
-				? pullGenerationFor(state, normalizedPath)
+				? state.pulls.watchContent(normalizedPath)
 				: undefined;
 		const heldUnder = state.serverStatus?.revision;
 
@@ -5320,12 +4344,12 @@ export async function clientWaitForDiagnostics(
 					? { status: "unavailable" }
 					: retryOutcome;
 			if (outcome.status === "clean")
-				cleanGeneration = pullGenerationFor(state, normalizedPath);
+				cleanStands = state.pulls.watchContent(normalizedPath);
 		}
 		// A refresh can withdraw the answer during the hold, and a newly
 		// registered source can make a previously complete answer partial.
 		const sawClean =
-			cleanGeneration === pullGenerationFor(state, normalizedPath) &&
+			cleanStands?.() === true &&
 			(state.evidence.documentPullDiagnosticsBySource?.has(normalizedPath)
 				? allPullSourcesCurrent(state, normalizedPath)
 				: state.evidence.documentPullDiagnostics.has(normalizedPath) &&
@@ -6550,8 +5574,8 @@ async function closeDocumentOnce(
 			uri: documentUri(state, filePath, normalizedPath),
 		},
 	});
-	noteServerTold(state);
-	cancelOpenPulls(state, normalizedPath);
+	state.pulls.serverTold();
+	state.pulls.cancelOpen(normalizedPath);
 	state.documents.closedAtServer(normalizedPath);
 	// #6506: the next lifetime's versions restart, so the notice ends here.
 	state.notCoveredVersions?.delete(normalizedPath);
@@ -6572,9 +5596,9 @@ async function closeDocumentOnce(
 	// pull generation, so a pull in flight for this document cannot write over them.
 	// The receipt is dropped with the close, but still counts as answered.
 	else retainFindingsOnClose(state, normalizedPath);
-	// #2065 fix round 2 (reverts fix round 1 F4): `pullGenerations` is the
+	// #2065 fix round 2 (reverts fix round 1 F4): the pull generation is the
 	// eighth per-path map in this family, but it is deliberately NOT cleared
-	// here. `pullGenerationFor` defaults a missing entry to
+	// here. the pull owner defaults a missing entry to
 	// `0`, so deleting the entry on close resets the counter. A pull already
 	// in flight before the close captured its generation BEFORE this close's
 	// `clearDiagnosticsForPath` bump above ran. If the document is closed and
@@ -6672,7 +5696,7 @@ async function clientShutdownOnce(
 	state.isDestroyed = true;
 	cancelAllPendingReceipts(state);
 	// #6162: while the connection can still carry the cancel.
-	cancelOpenPulls(state);
+	state.pulls.cancelOpen();
 	// #2357: superseded notifications that have not started writing are moot
 	// once this client is dead; resolve their callers and release the queue.
 	state.documents.closeAll();
@@ -7601,7 +6625,7 @@ function watchedFilesHost(state: LSPClientState): WatchedFilesHost {
 		},
 		noteCreations: (changes) => noteCreationsAwaitingRefresh(state, changes),
 		noteFlushed: (wanted) => noteOwnNoticeFlushed(state, wanted),
-		noteTold: () => noteServerTold(state),
+		noteTold: () => state.pulls.serverTold(),
 		noteOwnNotice(normalizedPath, uri) {
 			// #5131 round 2: only a config-declared server's notice can be its echo.
 			if (state.holdsOwnNoticeEcho)
@@ -7882,7 +6906,7 @@ export async function createLSPClient(options: {
 		get evidence() {
 			return evidence;
 		},
-		pullFailureHistory: [],
+		pulls: createPullRequests(options.timedOutPull),
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
 		diagnosticEmitter,
@@ -7900,7 +6924,6 @@ export async function createLSPClient(options: {
 			role,
 		),
 		...(options.resendRecheck && { resendRecheck: options.resendRecheck }),
-		...(options.timedOutPull && { timedOutPull: options.timedOutPull }),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		// #6077: one-shot, per client session.
@@ -8116,11 +7139,7 @@ export async function createLSPClient(options: {
 
 		/** Last N lines of server stderr for diagnostics. */
 		recentStderr: (lines?: number) => recentStderr(lines),
-		getPullFailureHistory: () =>
-			state.pullFailureHistory.map((entry) => ({
-				...entry,
-				message: entry.message.slice(0, 200),
-			})),
+		getPullFailureHistory: () => state.pulls.failures(),
 
 		/** Pre-request health check — returns error string if dead. */
 		checkAlive: () => checkProcessAlive(),
@@ -8402,7 +7421,7 @@ export async function createLSPClient(options: {
 
 		async requestDocumentPull(filePath, budgetMs, abortSignal) {
 			if (state.serverStatus?.quiescent === false) return false;
-			const before = state.evidence.lastPullRequestSequence ?? 0;
+			const sent = state.pulls.watchSends(normalizeMapKey(filePath));
 			const outcome = await pullDiagnosticsWhenReady(
 				state,
 				filePath,
@@ -8413,7 +7432,7 @@ export async function createLSPClient(options: {
 			// An answer with no send came from the open pull this ask joined.
 			return (
 				(outcome !== PULL_UNSETTLED && outcome.status !== "unavailable") ||
-				pullSentSince(state, normalizeMapKey(filePath), before)
+				sent()
 			);
 		},
 
@@ -8931,7 +7950,7 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  * request into release: the bound fires, or the caller's `signal` aborts, and
  * the request is let go once, here, instead of per caller. Omitting it keeps
  * the request pending on purpose, for the callers that watch for the late
- * answer themselves (the pull diagnostics, `abandonedPullRequests`).
+ * answer themselves (the pull diagnostics, `pull.ts`).
  *
  * Transitions (the sender applies them; no caller does). Cancel-and-release
  * kinds are navigation, `codeAction/resolve`, the liveness ping and the
@@ -8950,7 +7969,7 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  *   handed to `onLateSettle` after a timeout only.
  */
 /** #6232: what safeSendRequest observed when a cancellation folded the reply to `undefined`. */
-interface RequestSettlement {
+export interface RequestSettlement {
 	cancelled: boolean;
 	/** The cancellation error, kept so a pull can read ServerCancelled's `data`. */
 	error?: unknown;
@@ -8960,7 +7979,7 @@ interface RequestSettlement {
 	cancelWire?: () => void;
 }
 
-interface RequestBound {
+export interface RequestBound {
 	timeoutMs: number;
 	/** Send `$/cancelRequest` when the timer fires. A caller abort always cancels; a call that must never cancel passes no signal. */
 	cancel: boolean;
@@ -9122,27 +8141,6 @@ async function safeSendRequest<T>(
 		if (signal && onAbort) signal.removeEventListener("abort", onAbort);
 		tokenSource?.dispose();
 	}
-}
-
-// vscode-jsonrpc rejects a token-cancelled request with a `ResponseError` whose
-// code is `RequestCancelled` (-32800) or `ServerCancelled` (-32802). Treat both
-// as "no result" rather than a failure. (isStreamError also matches the
-// "cancelled" message text; this adds the structured error-code path.)
-function isCancellationError(err: unknown): boolean {
-	const code = (err as { code?: unknown } | null)?.code;
-	return code === -32800 || code === -32802;
-}
-
-/**
- * #6232: a ServerCancelled (-32802) error's retriggerRequest, defaulting to
- * true when data is absent per the 3.18 specification. `undefined` for every
- * other error.
- */
-function serverCancelledRetrigger(err: unknown): boolean | undefined {
-	const candidate = err as { code?: unknown; data?: unknown } | null;
-	if (candidate?.code !== -32802) return undefined;
-	const data = candidate.data as { retriggerRequest?: unknown } | undefined;
-	return data?.retriggerRequest !== false;
 }
 
 // `ContentModified` (-32801): the document changed while the request was in
