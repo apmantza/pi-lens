@@ -138,6 +138,8 @@ function isLspSpawnHeavy(source: string): boolean {
 const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/stated-facts-admission.test.ts":
 		"no spawn; node:child_process is mocked, so each stated start gets a fake child.",
+	"tests/clients/config-golden-layouts.test.ts":
+		"#2372: no spawn; launchLSP is doubled, so each compiled server's spawn only hands it a program and argv.",
 	"tests/clients/lsp/launch-registry-path.test.ts":
 		"#6431: no spawn; node:child_process is mocked, so launchLSP and the registry PATH read get fake children.",
 	"tests/clients/lsp/progress-loading-feed-6077.test.ts":
