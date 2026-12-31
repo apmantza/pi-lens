@@ -315,7 +315,13 @@
   edit (a push or pull inside the touch, the `typescript.tsserverRequest` sync
   confirm, or a server that republished for the file after the edit) keeps its
   verdict. A client that cannot date its cache reports no reuse and keeps the
-  pre-#5040 verdict.
+  pre-#5040 verdict. An empty answer the client still holds because earlier
+  sends overlapped (#6549) is no verdict either; when no send is owed an answer,
+  the touch names it (`TouchFileResult.heldEmptyAnswer`, #6704). Both are
+  reasons for the cascade to send the document once more, decided only in
+  `askUntilAnswered` (`clients/dispatch/cascade-reask.ts`): two sends at most
+  per neighbour and run, inside turn_end's settle window, and only to a server
+  declared to re-check unchanged bytes.
 - A server that announces its readiness is not asked for a verdict before it
   is ready. The client advertises `experimental.serverStatusNotification` and
   records the `quiescent` flag with a change revision (`LSPClientState.serverStatus`,

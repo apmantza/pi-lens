@@ -415,6 +415,8 @@ interface AnswerAtMerge {
 	readonly pathVersion?: number | undefined;
 	/** When the client stored it, or when the confirm answered. */
 	readonly publishedAt?: number | undefined;
+	/** `AnswerBacklog.heldEmptyMs` (#6704). */
+	readonly heldEmptyMs?: number | undefined;
 }
 
 // #1621: bound a single rename-propagation notify call and classify how it
@@ -6363,6 +6365,8 @@ export class LSPService {
 								diags: entry.client.getDiagnostics(filePath),
 								pathVersion: readPathVersion(entry.client),
 								publishedAt: entry.client.getDiagnosticsPublishedAt?.(filePath),
+								heldEmptyMs:
+									entry.client.getAnswerBacklogForPath?.(filePath)?.heldEmptyMs,
 							},
 						])
 					: [],
@@ -7064,6 +7068,14 @@ export class LSPService {
 					// inside the touch and is in `collected`.
 					const versionBeforeTouch = diagnosticBaselines.get(entry.client);
 					const merged = answerAtMerge.get(entry.client);
+					const rechecks = answersUnchangedResend(
+						serverTraits(entry.info).resendRecheck,
+					);
+					if (rechecks && merged?.heldEmptyMs !== undefined)
+						result.heldEmptyAnswer = {
+							serverId: entry.info.id,
+							forMs: merged.heldEmptyMs,
+						};
 					if (
 						versionBeforeTouch !== undefined &&
 						merged?.pathVersion !== undefined &&
@@ -7079,11 +7091,7 @@ export class LSPService {
 						reusedAnswer = {
 							serverId: entry.info.id,
 							publishedAt,
-							...(answersUnchangedResend(
-								serverTraits(entry.info).resendRecheck,
-							) && {
-								rechecks: true as const,
-							}),
+							...(rechecks && { rechecks: true as const }),
 						};
 					}
 				}

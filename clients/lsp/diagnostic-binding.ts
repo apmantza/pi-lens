@@ -257,6 +257,14 @@ export interface TouchFileResult {
 	 */
 	reusedAnswer?: { serverId: string; publishedAt: number; rechecks?: true };
 	/**
+	 * #6704: this primary said "no findings", but earlier sends overlapped, so
+	 * the answer counts only in `forMs` more, past this touch's budget. No send
+	 * is owed an answer, so sending the document once more (`resendUnchanged`)
+	 * makes the next answer count at once. Absent for a server not declared to
+	 * re-check unchanged bytes: a re-send there would bring no answer.
+	 */
+	heldEmptyAnswer?: { serverId: string; forMs: number };
+	/**
 	 * Primary-role servers whose client acquisition for this touch was cold
 	 * (`cold-spawn` or `cold-spawn-joined`): no warm client served the root
 	 * when the touch began, so the wait includes the spawn and handshake.
