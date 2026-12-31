@@ -29,12 +29,8 @@ import { recordDegradationOnce } from "../degradation-ledger.js";
 import { load as loadYaml } from "../deps/js-yaml.js";
 import { isJstsFactFile } from "../file-kinds.js";
 import { readProjectJson } from "../json-cache-read.js";
-import {
-	isUnderDir,
-	normalizeMapKey,
-	walkUpDirs,
-	resolveUnfolded,
-} from "../path-utils.js";
+import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
+import { resolveUnfolded } from "../path-utils.js";
 import {
 	aliasedImportTargets,
 	referencedProjectImportTarget,
