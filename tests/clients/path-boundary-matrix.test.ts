@@ -278,6 +278,8 @@ describe("a runner that hands the dispatcher a relative path", () => {
 	it("is recorded once for the runner and session", async () => {
 		resetDegradationLedger();
 		await dispatch(path.join(ran, "a.py"));
+		// Absolute, and not the edited file: nothing to resolve, nothing recorded.
+		await dispatch(path.join(ran, "other.py"));
 		expect(records()).toEqual([]);
 		await dispatch("a.py");
 		await dispatch("sub/x.py");
