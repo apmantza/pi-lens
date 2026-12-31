@@ -14,8 +14,8 @@
  *   - a live CVE with its cached call site as `file:line` and its upgrade
  *     target;
  *   - a live CVE with no `fixedVersion` — "no fix yet, track upstream";
- *   - a CVE whose trace carries no filename at all, rendered by its module
- *     (the gate leaves an uncited finding live, so the row must still print);
+ *   - a CVE the code does not call (no project frame): not told at turn end
+ *     (#6772);
  *   - a CVE whose call-site file was EDITED after the scan: kept, line
  *     withheld, `[stale — re-run to confirm]` (#1622 sibling sweep);
  *   - a CVE whose call-site file was DELETED after the scan: kept and demoted,
@@ -169,6 +169,12 @@ describe("#1892 witness: the turn-end govulncheck lane through pi", () => {
 						module: "example.com/e",
 						summary: "second edited call site",
 						trace: [{ filename: edited, line: 44 }],
+					},
+					{
+						osv: "GO-2026-0108",
+						module: "example.com/f",
+						summary: "past the display cap",
+						trace: [{ filename: live, line: 51 }],
 					},
 				],
 			} satisfies GovulncheckResult,

@@ -24,7 +24,10 @@ const { safeSpawnAsync, goExePath } = vi.hoisted(() => ({
 // and the runner imports that instance, so the double is the INSTANCE, not the
 // class. Production-faithful on the axis under test: the runner calls
 // `findGoPathAsync()` on it exactly as before.
-vi.mock("../../../../clients/go-client.js", () => ({
+vi.mock("../../../../clients/go-client.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../../clients/go-client.js")
+	>()),
 	goClient: {
 		async findGoPathAsync() {
 			return goExePath.current;

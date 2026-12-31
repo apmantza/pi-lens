@@ -38,6 +38,7 @@
               },
               "enabled": {
                 "type": "boolean",
+                "x-deny": "boolean-false",
                 "x-stability": "experimental"
               },
               "role": {

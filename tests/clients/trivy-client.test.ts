@@ -13,7 +13,8 @@ import {
 	shouldScanTrivy,
 	TrivyClient,
 } from "../../clients/trivy-client.js";
-import { removeTempDirSync } from "./test-utils.js";
+import * as safeSpawn from "../../clients/safe-spawn.js";
+import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
 let tmp: string;
 
@@ -426,5 +427,72 @@ describe("TrivyClient de-dupe guard (#585 prerequisite)", () => {
 
 		const [a, b] = await Promise.all([first, second]);
 		expect(a).toBe(b);
+	});
+});
+
+// Recurrence #6772: the secret scan skipped dist/, build/ and vendor/ with the
+// dependency scan's list, so a token there read clean while gitleaks found it.
+describe("trivy skips for secrets and dependencies (#6772)", () => {
+	const report = JSON.stringify({
+		Results: [
+			{
+				Target: "dist/bundle.js",
+				Secrets: [{ RuleID: "github-pat", StartLine: 1 }],
+			},
+			{
+				Target: "vendor/package-lock.json",
+				Vulnerabilities: [{ VulnerabilityID: "CVE-1", PkgName: "a" }],
+				Licenses: [{ Name: "GPL-3.0", PkgName: "a" }],
+			},
+			{
+				Target: "package-lock.json",
+				Vulnerabilities: [{ VulnerabilityID: "CVE-2", PkgName: "b" }],
+			},
+			// A source folder that only looks like build output.
+			{
+				Target: "Build/package-lock.json",
+				Vulnerabilities: [{ VulnerabilityID: "CVE-3", PkgName: "c" }],
+			},
+		],
+	});
+
+	it("walks build output for secrets and keeps it out of the dependency rows", async () => {
+		const env = setupTestEnvironment("pi-lens-trivy-skips-");
+		try {
+			fs.writeFileSync(path.join(env.tmpDir, "package.json"), "{}");
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".pi-lens.json"),
+				'{ "trivy": { "enabled": true } }',
+			);
+			const client = new TrivyClient(false);
+			vi.spyOn(
+				client as unknown as { ensureAvailable: () => Promise<boolean> },
+				"ensureAvailable",
+			).mockResolvedValue(true);
+			let args: string[] = [];
+			const spawn = vi
+				.spyOn(safeSpawn, "safeSpawnAsync")
+				.mockImplementation(async (_cmd, argv) => {
+					args = argv;
+					fs.writeFileSync(argv[argv.indexOf("--output") + 1], report);
+					return { status: 0, stdout: "", stderr: "" };
+				});
+			try {
+				const result = await client.scan(env.tmpDir);
+				for (const dir of ["dist", "build", "vendor"])
+					expect(args).not.toContain(`**/${dir}/**`);
+				expect(args).toContain("**/node_modules/**");
+				expect(result.secrets.map((s) => s.file)).toEqual(["dist/bundle.js"]);
+				expect(result.findings.map((f) => f.vulnerabilityId)).toEqual([
+					"CVE-2",
+					"CVE-3",
+				]);
+				expect(result.licenses).toEqual([]);
+			} finally {
+				spawn.mockRestore();
+			}
+		} finally {
+			env.cleanup();
+		}
 	});
 });

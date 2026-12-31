@@ -58,6 +58,7 @@ import {
 } from "./path-utils.js";
 import { findNearestDirWithAnyBasename } from "./workspace-topology.js";
 import { findCommandOnPath } from "./command-path.js";
+import { goPackageArg } from "./go-client.js";
 import { readProjectJson } from "./json-cache-read.js";
 import { isMeasuredDuration, toMeasuredDurationMs } from "./run-duration.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
@@ -570,9 +571,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		command: "go",
 		args: (testFile, cwd) => {
 			// Convert file path to package path
-			const relPath = path.relative(cwd, testFile);
-			const pkgDir = path.dirname(relPath);
-			return ["test", `-run`, ".", `./${pkgDir === "." ? "." : pkgDir}`];
+			// A file outside `cwd` is given by itself, never another package.
+			return ["test", `-run`, ".", goPackageArg(cwd, testFile) ?? testFile];
 		},
 		parseJson: false, // Go test output is text-based
 	},

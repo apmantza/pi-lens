@@ -995,6 +995,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/formatters.ts#probeToolAsync": 1,
 		"clients/formatters.ts#safeSpawnAsync": 2,
 		"clients/gitleaks-client.ts#safeSpawnAsync": 1,
+		"clients/go-client.ts#safeSpawnAsync": 1,
 		"clients/jscpd-client.ts#safeSpawnAsync": 1,
 		"clients/knip-client.ts#safeSpawnAsync": 1,
 		"clients/opengrep-client.ts#safeSpawnAsync": 1,

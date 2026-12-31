@@ -7,13 +7,18 @@
  * call each, not the three stages of `lane.ts`.
  */
 
+import * as path from "node:path";
 import type { CacheEntry, CacheManager } from "../cache-manager.js";
 import { bounded } from "../deadline-utils.js";
 import { filterFindingsByDisposition } from "../dispatch/finding-policy.js";
-import { resolveRunnerPath } from "../dispatch/runner-context.js";
+import {
+	resolveRunnerPath,
+	toRunnerDisplayPath,
+} from "../dispatch/runner-context.js";
 import { isHardFailureSummary } from "../hard-failure-summary.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { logLatency } from "../latency-logger.js";
+import { toDisplayPath } from "../path-utils.js";
 import type { ProjectCodeAdmission } from "../project-code-admission.js";
 import type { ANALYZER_IDS } from "../project-diagnostics/fresh-fetch.js";
 import type { ProjectDiagnostic } from "../project-diagnostics/types.js";
@@ -210,6 +215,26 @@ export function storeScanUnlessWorse(
 	return false;
 }
 
+/**
+ * The file a tool or the turn's worklist named under `scanRoot`. Joined first: the runner
+ * lookup alone drops a leading folder named like the root (`app/app/mod.py`).
+ */
+export function scannedPath(scanRoot: string, file: string): string {
+	return resolveRunnerPath(scanRoot, path.resolve(scanRoot, file));
+}
+
+/**
+ * A path a tool printed from `scanRoot`, as the session reads it: a scan can run
+ * above the session folder, and the agent opens what the advisory says.
+ */
+export function sessionDisplayPath(
+	cwd: string,
+	scanRoot: string,
+	file: string,
+): string {
+	return toDisplayPath(toRunnerDisplayPath(cwd, scannedPath(scanRoot, file)));
+}
+
 /** The issues `previous` did not have, in the `modified` files (resolved paths). */
 export function newIssuesInFiles<T extends { file?: string }>(
 	root: string,
@@ -223,7 +248,7 @@ export function newIssuesInFiles<T extends { file?: string }>(
 		(issue) =>
 			!previousKeys.has(keyOf(issue)) &&
 			!!issue.file &&
-			modified.has(resolveRunnerPath(root, issue.file)),
+			modified.has(scannedPath(root, issue.file)),
 	);
 }
 
@@ -267,7 +292,5 @@ export function issueFiles(
 	root: string,
 	issues: readonly { file?: string }[],
 ): string[] {
-	return issues.flatMap(({ file }) =>
-		file ? [resolveRunnerPath(root, file)] : [],
-	);
+	return issues.flatMap(({ file }) => (file ? [scannedPath(root, file)] : []));
 }

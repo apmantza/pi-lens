@@ -169,7 +169,12 @@ function lspServerEntryNode(): ConfigSchemaNode {
 				[STABILITY_TIER_KEY]: "experimental",
 			},
 			name: { type: "string", [STABILITY_TIER_KEY]: "experimental" },
-			enabled: { type: "boolean", [STABILITY_TIER_KEY]: "experimental" },
+			// #2372: a project cannot turn on a server a farther tier turned off.
+			enabled: {
+				type: "boolean",
+				[DENY_KEY]: "boolean-false",
+				[STABILITY_TIER_KEY]: "experimental",
+			},
 			role: {
 				type: "string",
 				enum: ["language", "auxiliary"],

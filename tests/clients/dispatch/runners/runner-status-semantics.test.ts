@@ -143,7 +143,8 @@ describe("runner status/semantic edge cases", () => {
 				stdout: "ok",
 				stderr: "",
 			});
-			safeSpawnAsync.mockResolvedValueOnce({
+			// Every lint run answers: the package run, then the file alone.
+			safeSpawnAsync.mockResolvedValue({
 				error: null,
 				status: 1,
 				stdout: JSON.stringify({

@@ -130,8 +130,6 @@ function classifyExtname(source: string): Occurrence[] {
  * Each reason says why the unfolded extension cannot split `A.PY` from `a.py`.
  */
 const EXEMPT: Readonly<Record<string, string>> = {
-	"clients/dependency-checker.ts::path.extname(e).slice(1),":
-		"the pre-check must agree with madge's own `--extensions` list (`MADGE_EXTENSIONS`, lowercase); admitting `INDEX.TS` would spend an availability probe on a run madge cannot answer (not probed against a real madge in the 2026-12-01 run)",
 	"clients/formatters.ts::hasExplicitFormatterConfig(tool, cwd, path.extname(filePath))":
 		"the extension reaches only `EXPLICIT_FORMATTER_CONFIG_CHECKS`, whose one extension-sensitive check is oxfmt's `.svelte`, and `tool` here is biome, prettier, ruff or shfmt",
 	'clients/language-key.ts::if (extname(filePath) !== "") return undefined;':

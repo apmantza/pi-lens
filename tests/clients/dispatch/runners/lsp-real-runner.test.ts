@@ -189,7 +189,7 @@ d("LSP dispatch runner — real server (#873)", () => {
 				servers: {
 					"fake-real-runner": {
 						name: "Fake delayed primary LSP",
-						extensions: [".real-lsp"],
+						extensions: [".md"],
 						command: process.execPath,
 						args: [fakeServerPath],
 						env: {
@@ -197,9 +197,8 @@ d("LSP dispatch runner — real server (#873)", () => {
 							FAKE_LSP_DIAGNOSTIC_MESSAGE: "stale primary error",
 						},
 					},
+					// The built-in auxiliary, with its launcher replaced.
 					typos: {
-						name: "Fake auxiliary typos LSP",
-						extensions: [".real-lsp"],
 						command: process.execPath,
 						args: [fakeServerPath],
 						env: {
@@ -208,18 +207,18 @@ d("LSP dispatch runner — real server (#873)", () => {
 						},
 					},
 				},
+				// Leaves the two fake servers alone on a Markdown file.
+				disabledServers: ["marksman"],
 			}),
 		);
 		await initLSPConfig(env.cwd);
 		const { ctx, filePath } = env.addFile(
-			"stale.real-lsp",
+			"stale.md",
 			"old content with a primary error\n",
 		);
-		const auxiliary = getServersForFileWithConfig(filePath).find(
-			(server) => server.id === "typos",
-		);
-		if (!auxiliary) throw new Error("test typos server is not registered");
-		auxiliary.role = "auxiliary";
+		expect(
+			getServersForFileWithConfig(filePath).map((server) => server.id),
+		).toEqual(["typos", "fake-real-runner"]);
 		const initial = await lspRunner.run(ctx);
 		expect(
 			initial.diagnostics.some((d) => d.message.includes("stale primary")),

@@ -188,6 +188,7 @@ import {
 	combinePrimaryUnavailableCauses,
 	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
+	SERVER_TURNED_OFF_BY,
 	TOUCH_INCONCLUSIVE_REASON_PHRASE,
 	type PrimaryUnavailableCause,
 } from "../lsp/diagnostic-binding.js";
@@ -1306,10 +1307,10 @@ function primaryCoverageNotice(
 					disabledIds.length === 0
 						? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Runner (${deniedRunnerIds.join(", ")}) is disabled in config by dispatch.disabledRunners, so no runner checks these files this session (not a clean result).`
 						: deniedRunnerIds.length > 0
-							? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and runner (${deniedRunnerIds.join(", ")}) by dispatch.disabledRunners, so nothing checks these files this session (not a clean result).`
+							? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is ${SERVER_TURNED_OFF_BY} and runner (${deniedRunnerIds.join(", ")}) by dispatch.disabledRunners, so nothing checks these files this session (not a clean result).`
 							: cause === "disabled"
-								? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers, so no language server checks these files this session (not a clean result).`
-								: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and its fallback did not answer, so no language server checked these files (not a clean result).`,
+								? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is ${SERVER_TURNED_OFF_BY}, so no language server checks these files this session (not a clean result).`
+								: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is ${SERVER_TURNED_OFF_BY}, and its fallback did not answer, so no language server checked these files (not a clean result).`,
 				filePath: ctx.filePath,
 				severity: "warning",
 				semantic: "warning",

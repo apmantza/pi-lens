@@ -36,9 +36,10 @@
 
 import { filterFindingsByDisposition } from "../../dispatch/finding-policy.js";
 import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
-import type {
-	GovulncheckFinding,
-	GovulncheckResult,
+import {
+	type GovulncheckFinding,
+	govulncheckProjectFrame,
+	type GovulncheckResult,
 } from "../../govulncheck-client.js";
 import { govulncheckFindingToProjectDiagnostic } from "../../project-diagnostics/runner-adapters/govulncheck.js";
 import { STALE_LINE_MARKER } from "../../stale-marker.js";
@@ -79,7 +80,7 @@ export interface GovulncheckLaneKept {
  * #1622 H1: `onMissing: "demote"`, not the default `"drop"`. A Go CVE is
  * pinned by `go.mod`; the traced call site is only where it is reachable
  * FROM, so a deleted trace file means "the line is unusable", never "the
- * vulnerability is gone". `citedPath` reads the first filename frame, which
+ * vulnerability is gone". `citedPath` reads the first main-module frame, which
  * is also the frame `render` prints — the path the verdict is about is the
  * path the agent is shown.
  */
@@ -90,10 +91,13 @@ async function collect(
 		?.data;
 	return {
 		govulncheck: {
-			findings: data?.findings ?? [],
+			// #6772: only what the code calls is turn-end news. A module or package
+			// it merely requires or imports stays in `lens_diagnostics`, and a turn
+			// holding only those renders no section.
+			findings: (data?.findings ?? []).filter(govulncheckProjectFrame),
 			scannedAt: data?.scannedAt,
 			citedPath: (finding: GovulncheckFinding) =>
-				finding.trace.find((frame) => frame.filename)?.filename,
+				govulncheckProjectFrame(finding)?.filename,
 			onMissing: "demote",
 		},
 	};
@@ -138,11 +142,10 @@ function render(
 		let report =
 			"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\n";
 		for (const f of findings) {
-			const callSite = f.trace.find((t) => t.filename);
+			// `collect` admits only findings with a project frame.
+			const { filename = "", line } = govulncheckProjectFrame(f) ?? {};
 			const stale = kept.stale.has(f);
-			const where = callSite?.filename
-				? `${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`
-				: (f.module ?? f.packageName ?? "(module)");
+			const where = `${toRunnerDisplayPath(ctx.cwd, filename)}${!stale && line ? `:${line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`;
 			const fix = f.fixedVersion
 				? ` — upgrade to ${f.fixedVersion} or later`
 				: " — no fix yet, track upstream";
@@ -153,14 +156,11 @@ function render(
 		}
 		// #4617: the section reports the call sites it printed, so those files are
 		// the stamp's subject. A Go CVE is pinned by go.mod, not by the call site
-		// (#1622 H1), and a module- or package-level finding has no call site at
-		// all, so the Go module files at the scan root are a subject of every
-		// section, as a trivy row cites its manifests. A bump that fixes the
-		// module supersedes the text. With no go.mod on disk the module-only rows
-		// cite nothing and the composer fails closed (the evidence is gone, so
-		// the label is historical).
+		// (#1622 H1), so the Go module files at the scan root are a subject of
+		// every section, as a trivy row cites its manifests. A bump that fixes the
+		// module supersedes the text.
 		const callSites = kept.findings.flatMap((f) => {
-			const callSite = f.trace.find((t) => t.filename)?.filename;
+			const callSite = govulncheckProjectFrame(f)?.filename;
 			return callSite === undefined ? [] : [callSite];
 		});
 		advisorySections.push({
@@ -175,11 +175,11 @@ function render(
 }
 
 /**
- * The Go module files a module-level CVE is pinned by: the one manifest probe
+ * The Go module files a CVE is pinned by: the one manifest probe
  * (`existingDependencyManifests`), narrowed to Go's two files so another
  * ecosystem's manifest moving on does not supersede a Go finding. go.sum is
  * the checksum list of go.mod and pins no module by itself, so with no go.mod
- * the list is empty and the composer fails closed (#4617 review F5).
+ * the list is empty (#4617 review F5).
  */
 function goModuleFiles(cwd: string): string[] {
 	const goFiles = existingDependencyManifests(cwd).flatMap((file) =>
