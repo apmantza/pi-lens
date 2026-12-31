@@ -882,12 +882,13 @@ function launchBatch(
 		// Both bounds, per AGENTS.md: a wall budget AND the ambient abort signal
 		// the rest of the spawn layer already honours.
 		signal: getAmbientAbortSignal(),
-		run: ([target], batchSignal) =>
+		run: ([target, ...covered], batchSignal) =>
 			runInFileProject(target.testFile, cwd, () =>
 				testRunnerClient.runTestFileAsync(target.testFile, target.testRoot, {
 					runner: target.runner,
 					config: target.config,
 					turnIndex: firedAtTurn,
+					alsoCovers: covered.map((other) => other.testFile),
 					// The BATCH's signal, so spending the wall budget kills this spawn
 					// rather than letting it run out its own 60s timeout behind a batch
 					// that has already returned.

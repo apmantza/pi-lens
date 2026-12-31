@@ -11,7 +11,6 @@
  * specific file being edited, not the entire suite.
  */
 
-import { normalizeToLF } from "./host-edit-normalize.js";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -775,6 +774,11 @@ interface TestRunRequest {
 	 * ambient turn signal exactly as before.
 	 */
 	signal?: AbortSignal;
+	/**
+	 * #6797: further test files of the same `testRunKey`. This run's result is
+	 * their result too, in the failed-first list as for `testFile`.
+	 */
+	alsoCovers?: readonly string[];
 	/**
 	 * #3871 r2: the directory failure locations are rendered relative to. The
 	 * dispatch root is the checkout that owns the test, but the reader is in the
@@ -2042,13 +2046,14 @@ export class TestRunnerClient {
 					break;
 			}
 
-			this.recordResult({
-				cwd,
-				runner,
-				testFile: absoluteTestFile,
-				result: parsed,
-				turnIndex,
-			});
+			for (const covered of [absoluteTestFile, ...(request.alsoCovers ?? [])])
+				this.recordResult({
+					cwd,
+					runner,
+					testFile: covered,
+					result: parsed,
+					turnIndex,
+				});
 			return parsed;
 		} catch (err: any) {
 			this.log(`Run error: ${err.message}`);
@@ -3125,9 +3130,21 @@ export class TestRunnerClient {
 			matched = true;
 		}
 
-		const dotnetSummary = output.match(
+		const vstestSummary = output.match(
 			/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+)/i,
 		);
+		// Microsoft.Testing.Platform prints the same three counts as a block.
+		const mtpSummary =
+			runner === "dotnet"
+				? output.match(
+						/^ {2}total: \d+\r?\n {2}failed: (\d+)\r?\n {2}succeeded: (\d+)\r?\n {2}skipped: (\d+)/m,
+					)
+				: null;
+		// Its `error: N` line counts modules that never ran (protocol mismatch):
+		// with no failed test, those zeros are no answer.
+		const mtpNotRun =
+			mtpSummary?.[1] === "0" && /^ {2}error: [1-9]/m.test(output);
+		const dotnetSummary = mtpNotRun ? null : (vstestSummary ?? mtpSummary);
 		if (dotnetSummary) {
 			failed = Number.parseInt(dotnetSummary[1], 10);
 			passed = Number.parseInt(dotnetSummary[2], 10);
@@ -3378,7 +3395,7 @@ export class TestRunnerClient {
 		const compileError =
 			runner === "dotnet" && exitCode !== 0 && failed === 0
 				? /^[ \t]*(.+\.(?:cs|fs))(\(\d+,\d+\): error (?:CS|FS)\d+: .*?)(?: \[[^\]\n]*\])?$/m.exec(
-						normalizeToLF(output),
+						output,
 					)
 				: null;
 
@@ -3413,7 +3430,10 @@ export class TestRunnerClient {
 		// reports through `formatResult`'s runner-error branch, which requires
 		// `passed === 0 && failed === 0` to stay reachable, and forcing
 		// `failed` to 1 here would make it unreachable again (#1487).
-		if (exitCode !== 0 && failed === 0 && !runnerError) {
+		// MTP exits 8 when no test ran (none, or all skipped). VSTest exits 0
+		// there, and neither is a pass or a failure.
+		const mtpNoTests = exitCode === 8 && mtpSummary !== null;
+		if (exitCode !== 0 && failed === 0 && !runnerError && !mtpNoTests) {
 			failed = 1;
 		}
 
@@ -3865,6 +3885,9 @@ export class TestRunnerClient {
 			return;
 		}
 
+		// Retired by the same answer that lifts the commit block: a run that
+		// proved no pass keeps the file here, so failed-first can still rerun it.
+		if (!isCompletedPassResult(result)) return;
 		if (failedTargets.delete(target) && failedTargets.size === 0) {
 			this.deleteFailedRoot(cwd, runner);
 		}

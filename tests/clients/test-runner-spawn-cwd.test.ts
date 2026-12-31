@@ -60,7 +60,15 @@ vi.mock("../../clients/extension-log.js", async (importOriginal) => ({
 }));
 
 import { loadAstGrepNapi } from "../../clients/deps/ast-grep-napi.js";
+import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import { projectCodeAdmission } from "../../clients/project-code-admission.js";
+import { setProjectTrustState } from "../../clients/project-trust.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	startTurnEndTests,
+	type TestRunTurn,
+} from "../../clients/turn-end/test-runs.js";
 import { RUNNERS, TestRunnerClient } from "../../clients/test-runner-client.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -534,4 +542,86 @@ describe("the .NET child speaks English", () => {
 		});
 		expect(env).toEqual([{ ...process.env, DOTNET_CLI_UI_LANGUAGE: "en" }]);
 	});
+});
+
+// Recurrence (#6797): a shared run told the failed-first list about its first
+// file only, so after a source fix the other files were never rerun and their
+// commit block stayed for good.
+describe("a shared run reaches failed-first for every file it covers", () => {
+	const red = {
+		dotnet:
+			"Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2\n",
+		go: "--- FAIL: TestA (0.00s)\nFAIL\n",
+	};
+	const green = {
+		dotnet:
+			"Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2\n",
+		go: "ok  \texample.com/x\t0.01s\n",
+	};
+
+	it.each([
+		["dotnet", "P.csproj", "Tests.cs", ".cs"],
+		["go", "go.mod", "_test.go", ".go"],
+	] as const)(
+		"lifts every block through later green %s runs",
+		async (runner, marker, testSuffix, ext) => {
+			setProjectTrustState("trusted");
+			const cwd = makeRoot("pi-lens-6797-ledger-");
+			write(cwd, marker, "module example.com/x\n");
+			const [a, b] = ["a", "b"].map((name) => write(cwd, name + testSuffix));
+			const source = write(cwd, "d" + ext);
+			write(cwd, "d" + testSuffix);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = cwd;
+			const cacheManager = new CacheManager(false);
+			let done: () => void = () => {};
+			const turn: TestRunTurn = {
+				runtime,
+				cacheManager,
+				testRunnerClient: new TestRunnerClient(false),
+				getFlag: (name) => name === "lens-guard",
+				dbg: (line) => {
+					if (/all tests passed|no completed|failure\(s\) cached/.test(line))
+						done();
+				},
+			};
+			const end = async (files: string[], status: number, stdout: string) => {
+				spawnResult = { stdout, stderr: "", status };
+				const stored = new Promise<void>((resolve) => {
+					done = resolve;
+				});
+				await startTurnEndTests(turn, {
+					cwd,
+					files,
+					cascadeResults: [],
+					admission: projectCodeAdmission(cwd),
+				});
+				await stored;
+				return (
+					cacheManager.readCache<{ testFailureFiles?: string[] }>(
+						"turn-end-findings",
+						cwd,
+					)?.data.testFailureFiles ?? []
+				)
+					.map((file) => path.basename(file))
+					.sort();
+			};
+			const both = [path.basename(a!), path.basename(b!)];
+
+			expect(await end([a!, b!], 1, red[runner])).toEqual(both);
+			// A run that could not answer forgets no file.
+			expect(await end([a!, b!], 1, "error: the output is locked\n")).toEqual(
+				both,
+			);
+			expect(await end([source], 0, green[runner])).toHaveLength(1);
+			expect(await end([source], 0, green[runner])).toEqual([]);
+
+			// And one green run of both retires both.
+			await end([a!, b!], 1, red[runner]);
+			expect(await end([a!, b!], 0, green[runner])).toEqual([]);
+			expect(
+				turn.testRunnerClient.getTestRunTarget(source, cwd)?.strategy,
+			).not.toBe("failed-first");
+		},
+	);
 });
