@@ -25,6 +25,6 @@
   provenance. Real grammar and rule tests use the warmed shared client.
 - `module_report` and `symbol_search` are read-only orientation surfaces.
   `read_symbol` and `read_enclosing` return bodies and record pi read coverage;
-  outlines do not claim body coverage. MCP adapters call `lens-engine.ts` only.
+  outlines do not claim body coverage. MCP adapters reach the engine through `lens-engine.ts`.
 
 </important>
