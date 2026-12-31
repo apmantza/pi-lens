@@ -38,8 +38,6 @@ const goVetRunner: RunnerDefinition = {
 			return toolAbsentSkip(ctx.cwd);
 		}
 
-		// Vet the package containing the file from the module root.
-		//
 		// Vet the package containing the file from the module root. ctx.cwd is the
 		// go.mod module root (resolveLanguageRootForFile, markers ["go.mod"]). A
 		// file outside it (unexpected) vets the root package; the filename filter
