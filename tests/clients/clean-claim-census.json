@@ -989,6 +989,7 @@
    "\"analyze-cli-failed\""
   ],
   "neutral": [
+   "\"unnamed\"",
    "`--${name}=`",
    "\"utf8\"",
    "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
@@ -1730,14 +1731,12 @@
    "`pi-lens skipped analysis for the edit at ${filePath} because it is outside the session root. Start pi in that directory or add it to the workspace to get analysis.`",
    "`tool_result: skipped pipeline - file outside project root or in node_modules: ${filePath}`",
    "\"write_failed\"",
-   "`tool_result: details.diff=${details?.diff ? \"present\" : \"missing\"}, details keys: ${Object.keys(event.details || {}).join(\", \")}`",
-   "`turn state tracking error: ${err}`",
-   "`turn state tracking error stack: ${(err as Error).stack}`",
    "`\\n\\n${formatBehaviorWarnings(behaviorWarnings)}`",
    "\"complexity-delta-failed\"",
    "`the complexity delta threw ${errorClassName(err)}`"
   ],
   "neutral": [
+   "\"whole\"",
    "\"merge\"",
    "\"rebase\"",
    "\"cherry-pick\"",
@@ -1865,8 +1864,6 @@
    "`tool_result: tracking turn state for ${event.toolName} on ${filePath}`",
    "`tool_result: skipping gitignored file ${filePath}`",
    "`tool_result: resolved dispatch cwd ${dispatchCwd} for ${filePath} (turnState cwd ${turnStateCwd})`",
-   "`tool_result: diff content (first 500 chars): ${diff.substring(0, 500)}`",
-   "`tool_result: parsed ${modifiedRanges.length} ranges, importsChanged=${importsChanged}`",
    "\"turn_state_tracking\"",
    "`tool_result fired for: ${filePath} (turn_state: ${turnStateMs}ms)`",
    "\"pipeline-analysis\"",

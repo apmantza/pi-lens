@@ -23,7 +23,7 @@ import { addWholeFilesToWorklist, getMcpSessionContext } from "./session.js";
 
 /** A plugin's copy of the hook reports the same call again, beside the first. */
 const recordedCalls = new BoundedSet<string>(256);
-const log = createSubsystemLogger("mcp-hook-edit", "error");
+const dbg = createSubsystemLogger("mcp-hook-edit", "error");
 
 const isLine = (value: unknown, min: number): value is number =>
 	Number.isSafeInteger(value) && (value as number) >= min;
@@ -42,13 +42,13 @@ function changedLines(hunk: unknown): number[] | undefined {
 	let before = oldStart;
 	let after = newStart;
 	for (const line of lines) {
-		const mark = typeof line === "string" ? line[0] : undefined;
-		if (mark === "+") changed.push(after++);
-		else if (mark === "-") changed.push(before++);
-		else if (mark === " ") {
+		const sign = typeof line === "string" ? line[0] : undefined;
+		if (sign === "+") changed.push(after++);
+		else if (sign === "-") changed.push(before++);
+		else if (sign === " ") {
 			before += 1;
 			after += 1;
-		} else if (mark !== "\\") return undefined; // "\ No newline at end of file"
+		} else if (sign !== "\\") return undefined; // "\ No newline at end of file"
 	}
 	return before - oldStart === oldLines && after - newStart === newLines
 		? changed
@@ -114,7 +114,7 @@ export async function analyzeForSession(
 					turnOwner: { kind: "mcp", id: MCP_TURN_STATE_OWNER_ID },
 					sessionId: undefined,
 					getFlag: () => undefined,
-					dbg: log,
+					dbg,
 				},
 			);
 		},

@@ -744,7 +744,7 @@ export interface HookEdit {
 	/** The payload's `tool_name`. */
 	tool: string;
 	/** The payload's `tool_use_id`: one per edit, however many hooks report it. */
-	id?: string;
+	id?: string | undefined;
 	/** An `Edit`'s `structuredPatch`, as sent. The server judges it. */
 	patch?: unknown;
 }
