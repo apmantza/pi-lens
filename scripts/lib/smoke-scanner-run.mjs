@@ -302,13 +302,17 @@ async function crashed(tool, root) {
 	}
 }
 
+/** One event's answer: `crash` hides the tool behind a binary that dies. */
+const scanEvent = (event, tool, root) =>
+	event === "crash" ? crashed(tool, root) : fullScan(tool, root);
+
 /**
  * Every row of one whole-project tool, pushed onto `rows` and `expected`.
- * `snapshotTree` is the nightly's own.
+ * `snapshotTree` is the nightly's own; `scan` is how one event runs the tool.
  */
 export async function runScannerEvents(
 	tool,
-	{ rows, expected, snapshotTree, verbose },
+	{ rows, expected, snapshotTree, verbose, scan: scanFor = scanEvent },
 ) {
 	const spec = SCANNER_EVENTS[tool];
 	const changes = new Set();
@@ -341,10 +345,7 @@ export async function runScannerEvents(
 			// pi runs in the project it scans.
 			if (!elsewhere) process.chdir(made.root);
 			const before = snapshotTree(made.scratch);
-			const scan =
-				event === "crash"
-					? await crashed(tool, made.root)
-					: await fullScan(tool, made.root);
+			const scan = await scanFor(event, tool, made.root);
 			compared += 1;
 			for (const change of changedPaths(
 				before,

@@ -23,5 +23,6 @@ export declare function runScannerEvents(
 		expected: unknown[];
 		snapshotTree: (root: string) => unknown;
 		verbose?: boolean;
+		scan?: (event: string, tool: string, root: string) => Promise<unknown>;
 	},
 ): Promise<void>;
