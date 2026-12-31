@@ -162,11 +162,15 @@ async function cascadeRun(kind: Kind) {
 	return { dir, a, run };
 }
 
-/** `said` is what a user or agent reads; a leading CLEAN is a clean claim. */
+/** Every wording these routes use for clean; CLEAN stands for silence. */
+const CLAIMS_CLEAN =
+	/^CLEAN|[Pp]rimary confirmed clean|: confirmed clean|\b[1-9]\d* (?:other )?files? confirmed clean|No (?:\w+ )?issues across|No diagnostics found|✓/;
+
+/** `said` is what a user or agent reads. */
 function judge(route: string, kind: Kind, said: string, held = false): void {
 	if (held) return;
 	expect({
-		clean: /^CLEAN|: confirmed clean/.test(said),
+		clean: CLAIMS_CLEAN.test(said),
 		notConfirmed: NOT_CONFIRMED.test(said),
 		reason: REASON.test(said.replace(GENERIC, "")),
 		said,
