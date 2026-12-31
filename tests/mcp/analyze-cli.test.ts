@@ -1556,6 +1556,15 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 				edit: { tool: "unnamed" },
 			},
 			{
+				name: "an Edit that was answered with null",
+				said: {
+					hook_event_name: "PostToolUse",
+					tool_name: "Edit",
+					tool_response: null,
+				},
+				edit: { tool: "Edit" },
+			},
+			{
 				name: "another event: no edit",
 				said: { hook_event_name: "PreToolUse", tool_name: "Edit" },
 				edit: undefined,

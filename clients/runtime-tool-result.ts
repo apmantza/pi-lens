@@ -952,8 +952,8 @@ function changesOfCall(
 ): Pick<FileEdited, "lines" | "importsChanged"> {
 	if (mutation.kind === "write") return { lines: "whole" };
 	// #1334 S6: the host declares `diff` required; this reads what it sent.
-	const diff = details?.diff;
-	if (diff)
+	const diff: unknown = details?.diff;
+	if (typeof diff === "string" && diff)
 		return {
 			lines: parseDiffRanges(diff),
 			importsChanged: diffTouchesImports(diff),

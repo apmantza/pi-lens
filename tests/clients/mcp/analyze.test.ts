@@ -51,6 +51,10 @@ vi.mock("../../../clients/review-graph/service.js", () => ({
 
 import { dispatchForFile } from "../../../clients/dispatch/dispatcher.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { resetDispatchBaselines } from "../../../clients/dispatch/integration.js";
 import { getDiagnosticTracker } from "../../../clients/diagnostic-tracker.js";
 import {
@@ -737,6 +741,35 @@ describe("analyzeFile", () => {
 		await analyzeForSession(tsFile, tmpDir, {});
 		const turnState = new CacheManager().readTurnState(tmpDir);
 		expect(Object.keys(turnState.files).length).toBe(1);
+	});
+
+	// Recurrence (#6833 review F7): the finished analysis was lost with the entry.
+	it("answers when the worklist cannot be written, and records that once", async () => {
+		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
+		resetDegradationLedger();
+		const stuck = vi
+			.spyOn(CacheManager.prototype, "addModifiedRange")
+			.mockImplementation(() => {
+				throw new Error("disk full");
+			});
+		try {
+			for (let i = 0; i < 2; i++)
+				await expect(
+					analyzeForSession(tsFile, tmpDir, {}),
+				).resolves.toMatchObject({ filePath: tsFile });
+		} finally {
+			stuck.mockRestore();
+		}
+		expect(
+			getDegradationSummary().filter(
+				({ kind }) => kind === "mcp-worklist-write-failed",
+			),
+		).toMatchObject([
+			{
+				count: 1,
+				latestReasons: [{ reason: expect.stringContaining("disk full") }],
+			},
+		]);
 	});
 
 	// Recurrence (#6776): the entry was taken after the dispatch, so a dispatch

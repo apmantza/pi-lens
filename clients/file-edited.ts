@@ -6,6 +6,7 @@
  * host: pi's diffs in `runtime-tool-result.ts`, Claude Code's hook payload in
  * `mcp/hook-edit.ts`.
  */
+import { constants } from "node:buffer";
 import { readBoundedFile } from "./bounded-file-read.js";
 import type { ModifiedRange } from "./cache-manager.js";
 import { noteCascadeWrite } from "./cascade-format.js";
@@ -47,7 +48,10 @@ function changesOf({ filePath, lines, importsChanged }: FileEdited): {
 	const named = typeof lines === "string" ? undefined : lines;
 	if (named && importsChanged !== undefined)
 		return { hunks: named, importsChanged };
-	const read = readBoundedFile(filePath);
+	// The analysis reads the file whole, so its size is no reason not to count.
+	const read = readBoundedFile(filePath, {
+		maxBytes: constants.MAX_STRING_LENGTH,
+	});
 	if (read.kind === "missing") return { hunks: [], importsChanged: false };
 	const { text } = read;
 	if (text === undefined) return { hunks: named, importsChanged: true };
@@ -71,8 +75,7 @@ export function recordFileEdited(
 		filePath: edit.filePath,
 		kind: edit.kind,
 		source: edit.source,
-		// An unread file stays on the worklist; its lines could not be counted.
-		hunks: hunks ?? [{ start: 1, end: 1 }],
+		hunks: hunks ?? "uncounted",
 		importsChanged,
 	});
 	// #5812 F2: the write outdates the file's last verdict.

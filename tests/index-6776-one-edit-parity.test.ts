@@ -716,7 +716,7 @@ describe.skipIf(ambientSocketNameIsShared())(
 	() => {
 		const TEXT = `import a from "x";\n${"// line\n".repeat(20)}one\ntwo\nthree\n`;
 		const WHOLE = "1-25 importsChanged";
-		const NAMES = "twice again gone odd failed old held".split(" ");
+		const NAMES = "twice again gone odd failed old held stuck".split(" ");
 		const file = (name: string) => `src/${name}.ts`;
 		let project: Awaited<ReturnType<typeof startHookedProject>>;
 		const change = (name: string, from: string, to?: string) =>
@@ -758,6 +758,34 @@ describe.skipIf(ambientSocketNameIsShared())(
 				worklist: "no entry",
 				changeLog: ["agent-write src/gone.ts no range file seq 1"],
 			});
+		});
+
+		// #6833 review F1: past the 8 MiB read limit it was an edit of line 1.
+		// Text, for the analysis of a source file this long takes minutes.
+		it("a written file of 9 MiB: every line of it", async () => {
+			const at = path.join(project.proj, "big.txt");
+			await project.edited(
+				editAsClaudeCode(at, "1234567890\n".repeat(900_000)),
+			);
+			expect(project.recordOf("big.txt")).toEqual({
+				worklist: "big.txt 1-900001",
+				changeLog: ["agent-write big.txt 1-900001 file seq 1"],
+			});
+		});
+
+		// #6833 review F7: the finished analysis was answered with an error.
+		it("a question while the worklist cannot be written: its answer", async () => {
+			const at = path.join(project.proj, file("stuck"));
+			const data = path.dirname(project.turnState);
+			fs.renameSync(data, `${data}.aside`);
+			fs.writeFileSync(data, "");
+			try {
+				const reply = await requestWarmAnalyze(project.proj, at);
+				expect(reply?.filePath).toBe(at);
+			} finally {
+				fs.unlinkSync(data);
+				fs.renameSync(`${data}.aside`, data);
+			}
 		});
 
 		it.each([

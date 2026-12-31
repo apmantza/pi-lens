@@ -5,7 +5,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PROJECT_FILE_MAX_BYTES } from "../../clients/bounded-file-read.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	noteCascadeWrite,
@@ -117,12 +116,13 @@ describe("recordFileEdited", () => {
 		});
 	});
 
-	it("an unread file: all of it is analysed, and the turn end sees it", () => {
-		fs.writeFileSync(file(), "");
-		fs.truncateSync(file(), PROJECT_FILE_MAX_BYTES + 1);
-		expect(record({ lines: "whole" })).toMatchObject({
+	it("an unread file: every line of it, and no line the log could name", () => {
+		// A folder opens nowhere as a file, whatever the user's rights.
+		fs.mkdirSync(file());
+		expect(record({ lines: "whole" })).toEqual({
 			toAnalyse: undefined,
-			worklist: [[1, 1], true],
+			worklist: [[1, Number.MAX_SAFE_INTEGER], true],
+			rows: [undefined],
 		});
 	});
 
@@ -231,6 +231,7 @@ describe("readHookEdit", () => {
 			"a line of another kind",
 			[{ ...DELETION, lines: ["@@", ...DELETION.lines] }],
 		],
+		["a null line", [{ ...DELETION, lines: [null, ...DELETION.lines] }]],
 		["one good and one bad hunk", [DELETION, {}]],
 	])("a patch with %s is unknown", (_name, patch) => {
 		expect(readHookEdit({ tool: "Edit", patch })).toEqual({

@@ -6,6 +6,7 @@
  */
 import { BoundedSet } from "../bounded-cache.js";
 import { MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { createSubsystemLogger } from "../extension-log.js";
 import {
 	diffTouchesImports,
@@ -92,7 +93,17 @@ export async function analyzeForSession(
 ): Promise<McpAnalyzeResult> {
 	if (!edit) {
 		const result = await analyzeFile(file, cwd, options);
-		if (!result.ignored) addWholeFilesToWorklist(result.cwd, [result.filePath]);
+		try {
+			if (!result.ignored)
+				addWholeFilesToWorklist(result.cwd, [result.filePath]);
+		} catch (err) {
+			// The analysis is done, and it is the answer.
+			recordDegradationOnce({
+				kind: "mcp-worklist-write-failed",
+				subject: result.cwd,
+				reason: `an analysed file did not join the next turn end's worklist: ${err}`,
+			});
+		}
 		return result;
 	}
 	const { runtime, cacheManager } = await getMcpSessionContext();

@@ -1890,6 +1890,14 @@ export type DegradationKind =
 	 */
 	| "mutation-bridge-stage-failed"
 	/**
+	 * `mcp-worklist-write-failed`: #6776: `pilens_analyze`, or a hook older than
+	 * the edit field, analysed a file and could not put it on the worklist, for
+	 * example with an unwritable data directory. The analysis is still answered;
+	 * the next turn end does not see the file. Subject is the project folder,
+	 * once per session, the error in the reason.
+	 */
+	| "mcp-worklist-write-failed"
+	/**
 	 * `named-write-credit-withheld`: A bash call started with at least `SAME_HEAD_DIRTY_SET_CAP` dirty working-tree
 	 * paths (#5552), so the baseline's dirty set was cut and no path can be
 	 * shown clean before the command. A file or directory the command names is
