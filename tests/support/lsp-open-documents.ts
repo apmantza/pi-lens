@@ -19,6 +19,12 @@ export interface OpenDocumentRecords {
 	incrementalTextRetainedEntries: number;
 	incrementalTextRetainedBytes: number;
 	incrementalTextBearingPaths: Set<string>;
+	openDocuments: Set<string>;
+	openDocumentUris: Map<string, string>;
+	documentVersions: Map<string, number>;
+	documentOpenedAt: Map<string, number>;
+	closedDocuments: Set<string>;
+	pendingOpens: Set<string>;
 	queue: {
 		notifyChangeQueues: Map<
 			string,

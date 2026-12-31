@@ -1591,12 +1591,9 @@ export interface LSPClientState {
 	 * a PathKeyedMap here would re-run the uncached realpath normalizer on the
 	 * hot JSON-RPC receive path (~60µs/call) for a value only telemetry reads. */
 	readonly diagnosticPublicationCounts: Map<string, number>;
-	readonly documentOpenedAt: Map<string, number>;
 	readonly diagnosticEmitter: EventEmitter;
-	readonly documentVersions: Map<string, number>;
 	/** What the server was last sent for each document: the open-documents owner. */
 	readonly documents: OpenDocuments;
-	readonly openDocuments: Set<string>;
 	/**
 	 * #4764: the role the client registry declared for this server, so a
 	 * server-config failure can gate the empty publications of an AUXILIARY
@@ -1719,20 +1716,6 @@ export interface LSPClientState {
 	readonly diagnosticFences: Map<string, DiagnosticFence>;
 	/** #3484: the fence-skipped record was written for this client. */
 	fenceSkipRecorded?: boolean;
-	/** Paths explicitly closed during this client lifetime; late publishes are dropped. */
-	readonly closedDocuments?: Set<string>;
-	/**
-	 * #5700: the registry's open-document cap for this client
-	 * (`getLspOpenDocumentCap`). Absent: no cap (a client built outside the
-	 * registry). `openDocuments` keeps send order, least recent first.
-	 */
-	readonly openDocumentCap?: number;
-	/** #5700: cap closes queued and not yet run, so a second open landing
-	 *  before they drain does not close more than the excess. */
-	budgetClosesQueued?: number;
-	/** Original URI spelling for each open document; path keys are normalized. */
-	readonly openDocumentUris?: Map<string, string>;
-	readonly pendingOpens: Set<string>;
 	/** Normalized files already claimed by the classic tsserver project probe. */
 	projectIdentityProbedFiles?: Set<string>;
 	/** Mutable: updated by applyDynamicCapabilities after registerCapability events */
@@ -1914,7 +1897,7 @@ export interface LSPClientState {
  */
 const ACTIVE_CLIENTS_FAMILY = "lsp-client.active-clients";
 /** Bump when the cell's shape changes. */
-const ACTIVE_CLIENTS_VERSION = 2;
+const ACTIVE_CLIENTS_VERSION = 3;
 
 function activeLspClientSet(): Set<LSPClientState> {
 	return getProcessSingleton(
@@ -2262,7 +2245,9 @@ function noteNotCovered(
 /** Did the server say nothing about the version it holds now (#6506)? */
 function isNotCovered(state: LSPClientState, normalizedPath: string): boolean {
 	const at = state.notCoveredVersions?.get(normalizedPath);
-	return at !== undefined && at === state.documentVersions.get(normalizedPath);
+	return (
+		at !== undefined && at === state.documents.versions.get(normalizedPath)
+	);
 }
 
 /** #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
@@ -2322,7 +2307,7 @@ function logTypeScriptPullSettle(
 		state.evidence.documentPullDiagnostics.get(normalizedPath) ?? [];
 	const elapsedSinceDidOpenMs = Math.max(
 		0,
-		Date.now() - (state.documentOpenedAt.get(normalizedPath) ?? Date.now()),
+		Date.now() - (state.documents.openedAt(normalizedPath) ?? Date.now()),
 	);
 	const diagnosticCodes = [
 		...new Set(
@@ -2613,7 +2598,7 @@ export function noteServerShowMessage(
  * that `giveBackSaveRescan` decrements (#4790 review F1).
  */
 function answerPhase(state: LSPClientState, filePath: string): string {
-	return `${state.awaitedNotices ?? 0}:${state.documentVersions.get(filePath) ?? -1}`;
+	return `${state.awaitedNotices ?? 0}:${state.documents.versions.get(filePath) ?? -1}`;
 }
 
 /**
@@ -2739,7 +2724,7 @@ function spendEmptyFirstPublishHold(
 		ageMs: Math.max(
 			0,
 			publishReceivedAt -
-				(state.documentOpenedAt.get(normalizedPath) ?? publishReceivedAt),
+				(state.documents.openedAt(normalizedPath) ?? publishReceivedAt),
 		),
 		metadata: {
 			serverId: state.serverId,
@@ -2825,7 +2810,7 @@ export function setupIncomingHandlers(
 			// A server can flush a queued publish after didClose during teardown.
 			// Do not resurrect diagnostics or their content binding for a document
 			// that is no longer open on this client.
-			if (state.closedDocuments?.has(normalizedPath)) {
+			if (state.documents.wasClosed(normalizedPath)) {
 				// #3482: a scan the closed lifetime was owed; it answered.
 				return;
 			}
@@ -2865,7 +2850,7 @@ export function setupIncomingHandlers(
 			// check read that per-path stamp.
 			const isSupersededPush = (): boolean => {
 				if (docVersion === undefined) return false;
-				const currentVersion = state.documentVersions.get(normalizedPath);
+				const currentVersion = state.documents.versions.get(normalizedPath);
 				return currentVersion !== undefined && docVersion < currentVersion;
 			};
 
@@ -2951,7 +2936,7 @@ export function setupIncomingHandlers(
 				logExtension({
 					subsystem: "lsp-pub",
 					level: "debug",
-					message: `server=${state.serverId} pubVersion=${docVersion} docVersion=${state.documentVersions?.get(normalizedPath)} diags=${newDiags.length}`,
+					message: `server=${state.serverId} pubVersion=${docVersion} docVersion=${state.documents.versions.get(normalizedPath)} diags=${newDiags.length}`,
 					metadata: { path: normalizedPath },
 				});
 			}
@@ -3008,8 +2993,7 @@ export function setupIncomingHandlers(
 				if (state.serverId !== "typescript") return;
 				const elapsedSinceDidOpenMs = Math.max(
 					0,
-					Date.now() -
-						(state.documentOpenedAt.get(normalizedPath) ?? Date.now()),
+					Date.now() - (state.documents.openedAt(normalizedPath) ?? Date.now()),
 				);
 				logLatency({
 					type: "phase",
@@ -3190,7 +3174,7 @@ export function setupIncomingHandlers(
 				return;
 			const normalizedPath = normalizeMapKey(uriToPath(uri));
 			// A closed document has no version, so its late notice drops here too.
-			if (state.documentVersions.get(normalizedPath) !== documentVersion)
+			if (state.documents.versions.get(normalizedPath) !== documentVersion)
 				return;
 			if (!checked) {
 				forgetAnalyzedVersion(state, normalizedPath);
@@ -3349,7 +3333,7 @@ export function setupIncomingHandlers(
 				state.root,
 				{
 					positionEncoding: state.positionEncoding,
-					documentVersions: state.documentVersions,
+					documentVersions: state.documents.versions,
 					mutationContext: telemetryContext,
 				},
 			);
@@ -3470,7 +3454,7 @@ export function setupIncomingHandlers(
 			refreshRepullRerunRequested = false;
 			const toRepull =
 				state.workspaceDiagnosticsSupport.mode === "pull"
-					? [...state.openDocuments]
+					? state.documents.openPaths()
 					: [];
 			if (toRepull.length > 0) {
 				try {
@@ -3478,7 +3462,7 @@ export function setupIncomingHandlers(
 						toRepull,
 						REFRESH_REPULL_CONCURRENCY,
 						async (normalizedPath) => {
-							const uri = state.openDocumentUris?.get(normalizedPath);
+							const uri = state.documents.uri(normalizedPath);
 							const filePath = uri ? uriToPath(uri) : normalizedPath;
 							// The pool's own scope: an abort nobody holds (#5097).
 							await clientRequestPullDiagnostics(
@@ -3553,7 +3537,7 @@ export function setupIncomingHandlers(
 		// risking — the required `null` reply over.
 		if (
 			state.workspaceDiagnosticsSupport.mode === "pull" &&
-			state.openDocuments.size > 0
+			state.documents.openPaths().length > 0
 		) {
 			if (refreshRepullRunning) {
 				// #1669 review R1: a pool is already in flight from an earlier
@@ -5728,7 +5712,7 @@ function openDocumentUri(
 	state: LSPClientState,
 	filePath: string,
 ): string | undefined {
-	return state.openDocumentUris?.get(normalizeMapKey(filePath));
+	return state.documents.uri(normalizeMapKey(filePath));
 }
 
 function documentUri(
@@ -5736,7 +5720,7 @@ function documentUri(
 	filePath: string,
 	normalizedPath = normalizeMapKey(filePath),
 ): string {
-	const open = state.openDocumentUris?.get(normalizedPath);
+	const open = state.documents.uri(normalizedPath);
 	if (open !== undefined) return open;
 	if (relativeInside(state.root, filePath) !== undefined)
 		return pathToUri(filePath);
@@ -5769,7 +5753,7 @@ export function handleNotifyExternalChange(
 	const normalizedPath =
 		type !== FILE_DELETED
 			? normalizeMapKey(filePath)
-			: state.openDocuments.has(filePath)
+			: state.documents.isOpen(filePath)
 				? filePath
 				: deletedMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
@@ -5801,7 +5785,7 @@ function closeDeletedDocument(
 	normalizedPath: string,
 ): void {
 	if (
-		!state.openDocuments.has(normalizedPath) &&
+		!state.documents.isOpen(normalizedPath) &&
 		!state.documents.queue.busy(normalizedPath)
 	)
 		return;
@@ -5879,7 +5863,7 @@ function enqueueWatchedChange(
 	if (
 		type === FILE_CREATED &&
 		(unsent ||
-			(!state.openDocuments.has(normalizedPath) &&
+			(!state.documents.isOpen(normalizedPath) &&
 				getStrategy(state.serverId, state.launchVariant)
 					.skipUnopenedCreatedWatch))
 	) {
@@ -6187,7 +6171,7 @@ function returnedWatchedType(
 	normalizedPath: string,
 ): number {
 	if (
-		!state.openDocuments.has(normalizedPath) &&
+		!state.documents.isOpen(normalizedPath) &&
 		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
 	) {
 		return FILE_CHANGED;
@@ -6511,8 +6495,8 @@ async function sendDidSaveForHeldDocument(
 ): Promise<SaveDeliveryOutcome> {
 	if (!state.saveOptions) return "none";
 	if (!isClientAlive(state)) return "refused";
-	if (!state.openDocuments.has(normalizedPath)) return "refused";
-	const uri = state.openDocumentUris?.get(normalizedPath);
+	if (!state.documents.isOpen(normalizedPath)) return "refused";
+	const uri = state.documents.uri(normalizedPath);
 	if (uri === undefined) return "refused";
 	return sendDidSave(state, normalizedPath, uri, undefined, onlyIfOwed, text);
 }
@@ -6678,10 +6662,7 @@ async function handleNotifyOpenOnce(
 		return { content: true, save };
 	}
 
-	if (
-		state.openDocuments.has(normalizedPath) ||
-		state.pendingOpens.has(normalizedPath)
-	) {
+	if (state.documents.isOpenOrOpening(normalizedPath)) {
 		// #6094: an empty answer still in its quiet window withdraws the pushed
 		// findings; one for an older text does not (`undefined`). Read before the
 		// version moves: afterwards every versioned one reads superseded.
@@ -6689,9 +6670,7 @@ async function handleNotifyOpenOnce(
 			state.evidence.pendingDiagnostics
 				.get(normalizedPath)
 				?.hasEligibleFinding() === false;
-		const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
-		state.documentVersions.set(normalizedPath, version);
-		noteDocumentSent(state, normalizedPath);
+		const version = state.documents.nextVersion(normalizedPath);
 		// preserveDiagnostics: skip cache clear for format-only resyncs so
 		// waitForDiagnostics fast-paths instead of waiting up to 5s for TypeScript
 		// to re-publish what it already knows (formatting doesn't change semantics).
@@ -6725,8 +6704,6 @@ async function handleNotifyOpenOnce(
 			await safeSendNotification(state.connection, "textDocument/didClose", {
 				textDocument: { uri },
 			});
-			state.openDocuments.delete(normalizedPath);
-			state.openDocumentUris?.delete(normalizedPath);
 			// #1095 (P2-3): carry the version counter FORWARD across the
 			// close+reopen instead of resetting to 0. LSP lets a didOpen use any
 			// version, and reusing 0 for successive resyncs made the version
@@ -6736,8 +6713,7 @@ async function handleNotifyOpenOnce(
 			// CURRENT content's fingerprint → an affirmative boundToCurrentDisk TRUE
 			// for a stale view (worse than "unknown"). Monotonic versions make that
 			// late echo strictly older → dropped by isSupersededPush → never bound.
-			state.documentVersions.set(normalizedPath, version);
-			state.documentOpenedAt.set(normalizedPath, Date.now());
+			state.documents.beginReopen(normalizedPath, version);
 			state.diagnosticPublicationCounts.set(normalizedPath, 0);
 			if (!isClientAlive(state)) return { content: false, save: "none" };
 			const reopenSent = await safeSendNotification(
@@ -6758,8 +6734,7 @@ async function handleNotifyOpenOnce(
 					coalescedCount,
 					contentHash,
 				);
-			state.openDocuments.add(normalizedPath);
-			state.openDocumentUris?.set(normalizedPath, uri);
+			state.documents.reopened(normalizedPath, uri);
 			const save =
 				saved && reopenSent
 					? await sendDidSave(state, normalizedPath, uri, content)
@@ -6780,9 +6755,7 @@ async function handleNotifyOpenOnce(
 
 	if (await closedAndGone(state, filePath, normalizedPath))
 		return { content: false, save: "none" };
-	state.pendingOpens.add(normalizedPath);
-	state.documentVersions.set(normalizedPath, 0);
-	state.documentOpenedAt.set(normalizedPath, Date.now());
+	state.documents.beginOpen(normalizedPath);
 	state.diagnosticPublicationCounts.set(normalizedPath, 0);
 	clearDiagnosticsForPath(state, normalizedPath); // always clear for initial open
 	// #3482: after the clear, which counts a dropped pre-open receipt. A
@@ -6887,11 +6860,15 @@ async function handleNotifyOpenOnce(
 			coalescedCount,
 			contentHash,
 		);
-	state.pendingOpens.delete(normalizedPath);
-	state.openDocuments.add(normalizedPath);
-	state.closedDocuments?.delete(normalizedPath);
-	state.openDocumentUris?.set(normalizedPath, uri);
-	enforceOpenDocumentCap(state);
+	state.documents.opened(normalizedPath, uri);
+	state.documents.enforceCap(
+		state.serverId,
+		(victim) => state.evidence.pendingDiagnostics.has(victim),
+		(victim) =>
+			enqueueDocumentNotify(state, victim, () =>
+				closeDocumentOnce(state, victim, victim, true),
+			),
+	);
 	const save = openSent
 		? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
 		: "none";
@@ -7113,93 +7090,12 @@ async function closedAndGone(
 	filePath: string,
 	normalizedPath: string,
 ): Promise<boolean> {
-	if (!state.closedDocuments?.has(normalizedPath)) return false;
+	if (!state.documents.wasClosed(normalizedPath)) return false;
 	try {
 		await access(filePath);
 		return false;
 	} catch {
 		return true;
-	}
-}
-
-/**
- * #5700: a document just went on the wire again; it becomes the most recent.
- * `openDocuments` keeps send order, so its head is the least recent document.
- */
-function noteDocumentSent(state: LSPClientState, normalizedPath: string): void {
-	if (state.openDocuments.delete(normalizedPath))
-		state.openDocuments.add(normalizedPath);
-}
-
-/**
- * #5700: the cap's didClose failed for a reason other than a closed stream
- * (`safeSendNotification` rethrows only those). The document stays open, so
- * the next open past the cap retries it. The first failure per server is
- * logged; the ledger counts the rest under `<server id>:close-failed`.
- */
-function recordCapCloseFailure(
-	state: LSPClientState,
-	victim: string,
-	err: unknown,
-): void {
-	emitBounded(
-		"lsp_open_document_cap_close_failed",
-		`${state.serverId}:close-failed`,
-		{
-			filePath: victim,
-			durationMs: 0,
-			metadata: { serverId: state.serverId, reason: String(err) },
-		},
-		{
-			ledgerKind: "lsp-open-document-cap-close-failed",
-			risingEdgePer: "identity",
-			reason: "a didClose past the cap failed; the document stays open",
-		},
-	);
-}
-
-/**
- * #5700: keep at most `openDocumentCap` documents open on the server. Runs
- * after an open lands and closes the least recently sent documents first.
- *
- * A document with a live notify queue (the one just opened, a queued touch,
- * a close already queued) or a publish still settling is skipped: a queued
- * close supersedes an unsent touch, and a settling publish is a wait in
- * progress. The close is an ordinary entry on the document's own queue, not
- * the rename close (which refuses later touches), so a touch that arrives
- * after it opens the document again. The closed document's last findings stay
- * in the cache, marked `closed` by `getAllDiagnostics`; publishes for it are
- * dropped until it is open again.
- */
-function enforceOpenDocumentCap(state: LSPClientState): void {
-	const cap = state.openDocumentCap;
-	if (cap === undefined) return;
-	let excess = state.openDocuments.size - (state.budgetClosesQueued ?? 0) - cap;
-	if (excess <= 0) return;
-	for (const victim of state.openDocuments) {
-		if (excess <= 0) break;
-		if (
-			state.documents.queue.busy(victim) ||
-			state.evidence.pendingDiagnostics.has(victim)
-		)
-			continue;
-		excess -= 1;
-		state.budgetClosesQueued = (state.budgetClosesQueued ?? 0) + 1;
-		void enqueueDocumentNotify(state, victim, () =>
-			closeDocumentOnce(state, victim, victim, true),
-		)
-			.catch((err: unknown) => recordCapCloseFailure(state, victim, err))
-			.finally(() => {
-				state.budgetClosesQueued = Math.max(
-					0,
-					(state.budgetClosesQueued ?? 1) - 1,
-				);
-			});
-		recordDegradationOnce({
-			kind: "lsp-open-document-cap",
-			subject: state.serverId,
-			reason: `closed the least recently sent documents past the cap of ${cap}; their last findings stay readable, marked closed, until the next touch opens them again`,
-		});
 	}
 }
 
@@ -7240,9 +7136,9 @@ async function closeDocumentOnce(
 	if (!isClientAlive(state)) return;
 	// #5835: a closed document's last report is no evidence a creation is missed.
 	state.reportedMissingModules?.delete(normalizedPath);
-	if (!state.openDocuments.has(normalizedPath)) {
+	if (!state.documents.isOpen(normalizedPath)) {
 		// Not open here, but still closed for this client: see closedAndGone.
-		state.closedDocuments?.add(normalizedPath);
+		state.documents.markClosed(normalizedPath);
 		return;
 	}
 	// #5961: a closed document is read from disk, so a waiting notice goes.
@@ -7254,21 +7150,16 @@ async function closeDocumentOnce(
 	});
 	noteServerTold(state);
 	cancelOpenPulls(state, normalizedPath);
-	state.openDocuments.delete(normalizedPath);
-	state.closedDocuments?.add(normalizedPath);
-	state.openDocumentUris?.delete(normalizedPath);
+	state.documents.closedAtServer(normalizedPath);
 	// #6506: the next lifetime's versions restart, so the notice ends here.
 	state.notCoveredVersions?.delete(normalizedPath);
 	// #3482: the scans this lifetime expected still publish, after the close
 	// (counted as they are dropped) or after a reopen, so the counts span it.
 	carryExpectedPublicationsAcrossClose(state, normalizedPath);
-	state.documentVersions.delete(normalizedPath);
-	state.documents.queue.forgetReadStamp(normalizedPath);
-	state.documentOpenedAt.delete(normalizedPath);
 	state.diagnosticPublicationCounts.delete(normalizedPath);
 	// #1412 L1: projectIdentityProbedFiles is a claim-once memo scoped to the
 	// document's open lifetime (re-probing a closed-then-reopened file is
-	// harmless and cheap) — mirror openDocuments' own per-close cleanup so it
+	// harmless and cheap) — mirror the open set's own per-close cleanup so it
 	// doesn't grow unbounded across a long session's worth of open/close churn.
 	state.projectIdentityProbedFiles?.delete(normalizedPath);
 	// Keep the hash/version binding only while the document is open; the full
@@ -7380,13 +7271,10 @@ async function clientShutdownOnce(
 	cancelAllPendingReceipts(state);
 	// #6162: while the connection can still carry the cancel.
 	cancelOpenPulls(state);
-	state.pendingOpens.clear();
-	state.openDocuments.clear();
-	state.openDocumentUris?.clear();
 	// #2357: superseded notifications that have not started writing are moot
 	// once this client is dead; resolve their callers and release the queue.
-	state.documents.queue.cancel();
-	// #1412 L1: mirror openDocuments' clear — a shut-down/evicted client's
+	state.documents.closeAll();
+	// #1412 L1: mirror the open set's clear — a shut-down/evicted client's
 	// probe memo is moot along with everything else document-scoped.
 	state.projectIdentityProbedFiles?.clear();
 	// #271: drop any pending watched-files batch + its timer (a dying client's
@@ -7552,7 +7440,7 @@ export async function navRequest<T>(
 		staleCheckPath !== undefined ? normalizeMapKey(staleCheckPath) : undefined;
 	const requestVersion =
 		normalizedPath !== undefined
-			? state.documentVersions.get(normalizedPath)
+			? state.documents.versions.get(normalizedPath)
 			: undefined;
 	// #5097: the sender owns the deadline and the abort. Either one cancels the
 	// request on the wire and releases the busy count before this call resumes
@@ -7603,7 +7491,7 @@ export async function navRequest<T>(
 		requestVersion !== undefined &&
 		navStaleDropEnabled()
 	) {
-		const currentVersion = state.documentVersions.get(normalizedPath);
+		const currentVersion = state.documents.versions.get(normalizedPath);
 		if (currentVersion !== undefined && currentVersion > requestVersion) {
 			return undefined;
 		}
@@ -7804,8 +7692,8 @@ function chooseLivenessProbe(state: LSPClientState): LivenessProbe | undefined {
 
 /** URI of any document this client currently holds open, if it holds one. */
 function firstOpenDocumentUri(state: LSPClientState): string | undefined {
-	for (const normalizedPath of state.openDocuments) {
-		const uri = state.openDocumentUris?.get(normalizedPath);
+	for (const normalizedPath of state.documents.openPaths()) {
+		const uri = state.documents.uri(normalizedPath);
 		if (uri !== undefined) return uri;
 	}
 	return undefined;
@@ -8090,7 +7978,7 @@ function validateWorkspaceEditVersions(
 			textDocument.version == null
 		)
 			continue;
-		const current = state.documentVersions.get(
+		const current = state.documents.versions.get(
 			normalizeMapKey(uriToPath(textDocument.uri)),
 		);
 		if (current === undefined || current !== textDocument.version) {
@@ -8110,7 +7998,7 @@ function validateWorkspaceEditVersions(
 // version to null is the spec's "do not check" — the freshness guarantee has
 // already been provided here by validateWorkspaceEditVersions at the correct
 // moment. The server-initiated workspace/applyEdit handler does NOT route
-// through here (it applies params.edit directly with state.documentVersions),
+// through here (it applies params.edit directly with state.documents.versions),
 // so its real preflight version check is left fully intact.
 function stripDocumentVersions(edit: LSPWorkspaceEdit): LSPWorkspaceEdit {
 	if (!Array.isArray(edit.documentChanges)) return edit;
@@ -8144,7 +8032,7 @@ export async function normalizeClientWorkspaceEdit(
 		edit,
 		state.positionEncoding,
 		state.root,
-		state.documentVersions,
+		state.documents.versions,
 	)) as LSPWorkspaceEdit;
 	return stripDocumentVersions(normalized);
 }
@@ -8295,7 +8183,7 @@ export async function createLSPClient(options: {
 	/** #6162: `LSPServerInfo.timedOutPull`. */
 	timedOutPull?: LspTimedOutPull;
 	onDiagnosticsPublished?: (serverId: string) => void;
-	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
+	/** #5700: the open-document cap, from the registry. */
 	openDocumentCap?: number;
 	/** #6506: `LSPServerInfo.transportWrapper`, from the registry. */
 	transportWrapper?: TransportWrapper;
@@ -8540,11 +8428,8 @@ export async function createLSPClient(options: {
 		pullFailureHistory: [],
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
-		documentOpenedAt: new Map(),
 		diagnosticEmitter,
-		documentVersions: new Map(),
-		documents: new OpenDocuments(),
-		openDocuments: new Set(),
+		documents: new OpenDocuments(options.openDocumentCap),
 		// #4764: the declared role, so a config-load failure gates only an
 		// auxiliary scanner's empty publications.
 		...(role !== undefined && { serverRole: role }),
@@ -8567,12 +8452,6 @@ export async function createLSPClient(options: {
 		awaitedNotices: 0,
 		awaitedTitleTimeoutLogged: false,
 		diagnosticFences: new Map(),
-		closedDocuments: new Set(),
-		...(options.openDocumentCap !== undefined && {
-			openDocumentCap: options.openDocumentCap,
-		}),
-		openDocumentUris: new Map(),
-		pendingOpens: new Set(),
 		projectIdentityProbedFiles: new Set(),
 		// these are filled in after initialize — cast to avoid two-phase init
 		workspaceDiagnosticsSupport:
@@ -9013,7 +8892,7 @@ export async function createLSPClient(options: {
 					binding: reading.binding,
 					// #5700: the open-document cap closed it; the server no longer
 					// re-checks it, so these are its last findings, not live ones.
-					...(state.closedDocuments?.has(key) && { closed: true }),
+					...(state.documents.wasClosed(key) && { closed: true }),
 				});
 			}
 			return result;
@@ -9230,11 +9109,11 @@ export async function createLSPClient(options: {
 		},
 
 		isDocumentOpen(filePath) {
-			return state.openDocuments.has(normalizeMapKey(filePath));
+			return state.documents.isOpen(normalizeMapKey(filePath));
 		},
 
 		openDocumentPaths() {
-			return [...state.openDocuments];
+			return state.documents.openPaths();
 		},
 
 		getSentContent(filePath) {

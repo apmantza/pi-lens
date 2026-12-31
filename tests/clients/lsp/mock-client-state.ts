@@ -51,9 +51,12 @@ export function createMockLspProcess() {
 	};
 }
 
-export function createMockState(
-	overrides?: Partial<LSPClientState>,
-): LSPClientState {
+export function createMockState({
+	openDocumentCap,
+	...overrides
+}: Partial<LSPClientState> & {
+	openDocumentCap?: number;
+} = {}): LSPClientState {
 	const diagnosticEmitter = new EventEmitter();
 	diagnosticEmitter.setMaxListeners(50);
 	const evidence = createDiagnosticEvidence();
@@ -76,11 +79,8 @@ export function createMockState(
 		// real field-present path the live client runs, not a ?. fallback.
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
-		documentOpenedAt: new Map(),
 		diagnosticEmitter,
-		documentVersions: new Map(),
-		documents: new OpenDocuments(),
-		openDocuments: new Set(),
+		documents: new OpenDocuments(openDocumentCap),
 		// #3310: mirrors createLSPClient's own initial state literal.
 		emptyFirstPublishHoldSpent: false,
 		// #6077: mirrors createLSPClient's own initial state literal.
@@ -88,15 +88,6 @@ export function createMockState(
 		progressTokensOverflowed: false,
 		awaitedTitleTimeoutLogged: false,
 		diagnosticFences: new Map(),
-		closedDocuments: new Set(),
-		// #1669 review F8: REQUIRED, not left to the `?.`-optional default —
-		// both are `optional` on `LSPClientState`, and a factory that omits
-		// them makes every test exercise the `?.`-fallback branch (e.g.
-		// `state.openDocumentUris?.get(...) ?? pathToFileURL(...)`) instead of
-		// the real optional-field-present path every live client actually
-		// runs under.
-		openDocumentUris: new Map(),
-		pendingOpens: new Set(),
 		projectIdentityProbedFiles: new Set(),
 		// #1669: mirrors `createLSPClient`'s own initial state literal, which
 		// sets this explicitly rather than leaving it undefined — a test that
@@ -140,7 +131,7 @@ export function createMockState(
 	};
 	// #6230: mirror `createLSPClient`, which resolves the reading's rules from
 	// the server's strategy row and its registry row's deviations.
-	if (!("answerRules" in (overrides ?? {}))) {
+	if (!("answerRules" in overrides)) {
 		state.answerRules = answerRulesFor(
 			state.serverId,
 			state.launchVariant,

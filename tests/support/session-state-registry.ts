@@ -2196,7 +2196,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey:
 			"process-wide: one OpenDocuments per LSP client, which is shared across sessions by design",
 		reason:
-			"per-connection record of what that server was last sent (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would desync it from a warm server's open documents. Its two flagged symbols are the retention budget constants and the class they bound.",
+			"per-connection record of what that server was told about each file (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would desync it from a warm server's open documents. Its flagged symbols are the retention budget constants and the per-client sets and maps of the class.",
 	},
 	"lsp/opengrep-private-root.ts": {
 		ownerKey:
@@ -2876,7 +2876,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (4 → 5), cleared by the same reset.
 	"lsp/launch.ts": 1,
 	// #6758: the retention budget moved here from lsp/client.ts with the records.
-	"lsp/open-documents.ts": 3,
+	"lsp/open-documents.ts": 9,
 	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,

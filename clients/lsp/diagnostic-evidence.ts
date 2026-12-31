@@ -5,7 +5,7 @@
  *
  * Moved verbatim out of `clients/lsp/client.ts` (C1a). The functions take the
  * client's `LSPClientState` because several also read its document state
- * (`documentVersions`, `documents`) and identity (`serverId`).
+ * (`documents`) and identity (`serverId`).
  * This module imports only types from client.ts, so the runtime graph has no
  * cycle (`.dependency-cruiser.cjs` `no-client-cycles`).
  */
@@ -886,14 +886,14 @@ export function logAwaitedNotice(
 }
 
 /** #3482: expected and counted publications for a path. `sent` is the open
- * lifetime's sends, derived from `documentVersions` (0 on the first open, +1
+ * lifetime's sends, derived from the document versions (0 on the first open, +1
  * per resync), plus {@link DiagnosticEvidence.expectedPublicationsBeyondSends}.
  * `published` is the ledger's answered count, spanning a close and reopen. */
 export function publicationCountsForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): { sent: number; published: number } {
-	const lastSent = state.documentVersions.get(normalizedPath);
+	const lastSent = state.documents.versions.get(normalizedPath);
 	return {
 		sent:
 			(lastSent === undefined ? 0 : lastSent + 1) +
@@ -949,7 +949,7 @@ function owedSendsForPath(
 }
 
 /**
- * #6230 L2: record a send. The send ordinal is derived from `documentVersions`;
+ * #6230 L2: record a send. The send ordinal is derived from the document versions;
  * this transition clears the fence proof, clears a declared deviation mark when
  * nothing was owed before this send, and records out-of-order ambiguity.
  *
@@ -1128,7 +1128,7 @@ export function noteScanReplyFailure(
 		return;
 	const owing = new Set<string>();
 	for (const normalizedPath of [
-		...state.documentVersions.keys(),
+		...state.documents.versionedPaths(),
 		...(dataOf(state).expectedPublicationsBeyondSends?.keys() ?? []),
 	])
 		if (owedSendsForPath(state, normalizedPath) > 0) owing.add(normalizedPath);
@@ -1236,7 +1236,7 @@ export function holdEmptyEchoOfOwnNotice(
 	if (
 		!echo ||
 		docVersion !== undefined ||
-		echo.sentVersion !== state.documentVersions.get(normalizedPath)
+		echo.sentVersion !== state.documents.versions.get(normalizedPath)
 	)
 		return false;
 	if (diagnosticCount > 0) {
@@ -1792,7 +1792,7 @@ export function noteAnalyzedVersion(
  */
 export function clearPullStateOnRefresh(state: LSPClientState): void {
 	noteServerTold(state);
-	for (const normalizedPath of state.openDocuments) {
+	for (const normalizedPath of state.documents.openPaths()) {
 		invalidatePullStateForPath(state, normalizedPath);
 		dataOf(state).diagnosticBindings?.delete(normalizedPath);
 		dataOf(state).diagnosticsVersionsByPath?.delete(normalizedPath);
@@ -2127,7 +2127,7 @@ function pushBindingOf(
 ): PushBinding {
 	const stored = dataOf(state).diagnosticDocVersions.get(normalizedPath);
 	if (stored !== undefined) {
-		const sent = state.documentVersions.get(normalizedPath);
+		const sent = state.documents.versions.get(normalizedPath);
 		return sent !== undefined && stored < sent ? "older-version" : "current";
 	}
 	const stamp = dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer;

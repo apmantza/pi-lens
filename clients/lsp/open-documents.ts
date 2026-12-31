@@ -1,11 +1,15 @@
 /**
- * What a language server was last sent for each document (#6758): the one
- * answer to "which bytes does this server hold?". The records and the
- * Incremental-text budget are private; callers read a record through
- * {@link OpenDocuments.sent} and change it through the methods here.
+ * What a language server was told about each file (#6758): which documents
+ * are open and under which URI and version, and which bytes each was last
+ * sent. The records are private; callers ask through the methods here and
+ * change them through the transitions of the open, change and close sends.
  */
 
-import { incrementDegradationCount } from "../degradation-ledger.js";
+import { emitBounded } from "../bounded-telemetry.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "../degradation-ledger.js";
 import { DocumentNotifyQueues } from "./document-notify-queue.js";
 import { type LastLinePosition, scanDocumentContent } from "./content-scan.js";
 import { convertCharacterOffset } from "./position-encoding.js";
@@ -81,9 +85,197 @@ interface SentState {
 
 export type SentDocument = Readonly<SentState>;
 
+/**
+ * #5700: the cap's didClose failed for a reason other than a closed stream
+ * (`safeSendNotification` rethrows only those). The document stays open, so
+ * the next open past the cap retries it. The first failure per server is
+ * logged; the ledger counts the rest under `<server id>:close-failed`.
+ */
+function recordCapCloseFailure(
+	serverId: string,
+	victim: string,
+	err: unknown,
+): void {
+	emitBounded(
+		"lsp_open_document_cap_close_failed",
+		`${serverId}:close-failed`,
+		{
+			filePath: victim,
+			durationMs: 0,
+			metadata: { serverId, reason: String(err) },
+		},
+		{
+			ledgerKind: "lsp-open-document-cap-close-failed",
+			risingEdgePer: "identity",
+			reason: "a didClose past the cap failed; the document stays open",
+		},
+	);
+}
+
 export class OpenDocuments {
 	/** The per-file order of the sends that change these documents. */
 	readonly queue = new DocumentNotifyQueues();
+
+	/** Open at the server, least recently sent first (#5700). */
+	private readonly openDocuments = new Set<string>();
+	/** Original URI spelling for each open document; path keys are normalized. */
+	private readonly openDocumentUris = new Map<string, string>();
+	private readonly documentVersions = new Map<string, number>();
+	private readonly documentOpenedAt = new Map<string, number>();
+	/** Paths closed during this client lifetime; late publishes are dropped. */
+	private readonly closedDocuments = new Set<string>();
+	private readonly pendingOpens = new Set<string>();
+	/**
+	 * #5700: the registry's open-document cap for this client
+	 * (`getLspOpenDocumentCap`). Absent: no cap (a client built outside the
+	 * registry).
+	 */
+	private readonly openDocumentCap: number | undefined;
+	/** #5700: cap closes queued and not yet run, so a second open landing
+	 *  before they drain does not close more than the excess. */
+	private budgetClosesQueued = 0;
+
+	constructor(openDocumentCap?: number) {
+		this.openDocumentCap = openDocumentCap;
+	}
+
+	/** The version last used for each path of this document lifetime. */
+	readonly versions = {
+		get: (normalizedPath: string): number | undefined =>
+			this.documentVersions.get(normalizedPath),
+	};
+
+	versionedPaths(): Iterable<string> {
+		return this.documentVersions.keys();
+	}
+
+	isOpen(normalizedPath: string): boolean {
+		return this.openDocuments.has(normalizedPath);
+	}
+
+	/** Open, or with its first didOpen still to land. */
+	isOpenOrOpening(normalizedPath: string): boolean {
+		return this.isOpen(normalizedPath) || this.pendingOpens.has(normalizedPath);
+	}
+
+	/** A copy, least recently sent first. */
+	openPaths(): string[] {
+		return [...this.openDocuments];
+	}
+
+	uri(normalizedPath: string): string | undefined {
+		return this.openDocumentUris.get(normalizedPath);
+	}
+
+	openedAt(normalizedPath: string): number | undefined {
+		return this.documentOpenedAt.get(normalizedPath);
+	}
+
+	wasClosed(normalizedPath: string): boolean {
+		return this.closedDocuments.has(normalizedPath);
+	}
+
+	/** The first didOpen of a path is about to be sent, at version 0. */
+	beginOpen(normalizedPath: string): void {
+		this.pendingOpens.add(normalizedPath);
+		this.startLifetime(normalizedPath, 0);
+	}
+
+	/** That didOpen has been written, or has failed. */
+	opened(normalizedPath: string, uri: string): void {
+		this.pendingOpens.delete(normalizedPath);
+		this.reopened(normalizedPath, uri);
+		this.closedDocuments.delete(normalizedPath);
+	}
+
+	/** The version of a resync, which also makes the path the most recent. */
+	nextVersion(normalizedPath: string): number {
+		const version = (this.documentVersions.get(normalizedPath) ?? 0) + 1;
+		this.documentVersions.set(normalizedPath, version);
+		if (this.openDocuments.delete(normalizedPath))
+			this.openDocuments.add(normalizedPath);
+		return version;
+	}
+
+	/** A resync closed the document and is about to open it at `version`. */
+	beginReopen(normalizedPath: string, version: number): void {
+		this.openDocuments.delete(normalizedPath);
+		this.openDocumentUris.delete(normalizedPath);
+		this.startLifetime(normalizedPath, version);
+	}
+
+	reopened(normalizedPath: string, uri: string): void {
+		this.openDocuments.add(normalizedPath);
+		this.openDocumentUris.set(normalizedPath, uri);
+	}
+
+	private startLifetime(normalizedPath: string, version: number): void {
+		this.documentVersions.set(normalizedPath, version);
+		this.documentOpenedAt.set(normalizedPath, Date.now());
+	}
+
+	/** A close of a path that is not open: still closed for this client. */
+	markClosed(normalizedPath: string): void {
+		this.closedDocuments.add(normalizedPath);
+	}
+
+	/**
+	 * The didClose left. The versions and the sent record stay until
+	 * {@link forget}: the caller still counts this lifetime's sends.
+	 */
+	closedAtServer(normalizedPath: string): void {
+		this.openDocuments.delete(normalizedPath);
+		this.closedDocuments.add(normalizedPath);
+		this.openDocumentUris.delete(normalizedPath);
+	}
+
+	/** The client is torn down: nothing is open and nothing more is sent. */
+	closeAll(): void {
+		this.pendingOpens.clear();
+		this.openDocuments.clear();
+		this.openDocumentUris.clear();
+		this.queue.cancel();
+	}
+
+	/**
+	 * #5700: keep at most the cap's documents open on the server. Runs after
+	 * an open lands and closes the least recently sent documents first.
+	 *
+	 * A document with a live notify queue (the one just opened, a queued
+	 * touch, a close already queued) or a publish still `settling` is skipped:
+	 * a queued close supersedes an unsent touch, and a settling publish is a
+	 * wait in progress. `close` queues an ordinary entry on the document's own
+	 * queue, not the rename close (which refuses later touches), so a touch
+	 * that arrives after it opens the document again. The closed document's
+	 * last findings stay in the cache, marked `closed` by `getAllDiagnostics`;
+	 * publishes for it are dropped until it is open again.
+	 */
+	enforceCap(
+		serverId: string,
+		settling: (normalizedPath: string) => boolean,
+		close: (normalizedPath: string) => Promise<unknown>,
+	): void {
+		const cap = this.openDocumentCap;
+		if (cap === undefined) return;
+		let excess = this.openDocuments.size - this.budgetClosesQueued - cap;
+		if (excess <= 0) return;
+		for (const victim of this.openDocuments) {
+			if (excess <= 0) break;
+			if (this.queue.busy(victim) || settling(victim)) continue;
+			excess -= 1;
+			this.budgetClosesQueued += 1;
+			void close(victim)
+				.catch((err: unknown) => recordCapCloseFailure(serverId, victim, err))
+				.finally(() => {
+					this.budgetClosesQueued -= 1;
+				});
+			recordDegradationOnce({
+				kind: "lsp-open-document-cap",
+				subject: serverId,
+				reason: `closed the least recently sent documents past the cap of ${cap}; their last findings stay readable, marked closed, until the next touch opens them again`,
+			});
+		}
+	}
 
 	private readonly documentContentHashes = new Map<string, SentState>();
 	/** #2065: full Incremental-sync text is an LRU-like bounded subset of the
@@ -160,8 +352,12 @@ export class OpenDocuments {
 		return true;
 	}
 
-	/** #2065: the close of a document drops its record and its text. */
+	/** The end of a closed document's lifetime: version, read stamp, sent
+	 *  record and (#2065) retained text. */
 	forget(normalizedPath: string): void {
+		this.documentVersions.delete(normalizedPath);
+		this.documentOpenedAt.delete(normalizedPath);
+		this.queue.forgetReadStamp(normalizedPath);
 		this.releaseText(
 			normalizedPath,
 			this.documentContentHashes.get(normalizedPath),

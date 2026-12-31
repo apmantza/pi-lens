@@ -37,6 +37,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { evidenceFields } from "../../support/diagnostic-evidence-fields.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const P = normalizeMapKey("/project/p.ts");
 const Q = normalizeMapKey("/project/q.ts");
@@ -153,8 +154,9 @@ function seed(options: { openQ: boolean }): Seeded {
 		const push = p === P ? [] : [finding("q push")];
 		const pull = [finding(`${p} pull`)];
 		answers.set(p, { push, pull });
-		state.documentVersions.set(p, 2);
-		if (p === P || options.openQ) state.openDocuments.add(p);
+		openDocumentRecords(state).documentVersions.set(p, 2);
+		if (p === P || options.openQ)
+			openDocumentRecords(state).openDocuments.add(p);
 		evidence.pushDiagnostics.set(p, push);
 		evidence.pushDiagnosticTimestamps.set(p, 100);
 		evidence.pendingDiagnostics.set(p, {
