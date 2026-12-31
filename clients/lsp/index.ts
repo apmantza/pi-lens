@@ -531,11 +531,7 @@ type WaitEnd =
 const endedUnanswered = ({ auxiliary, ends }: ServerTouch): boolean =>
 	!auxiliary &&
 	[...ends].some(
-		(end) =>
-			end !== "answered" &&
-			end !== "cancelled" &&
-			end !== "load-failed" &&
-			end !== "errored",
+		(end) => end !== "answered" && end !== "cancelled" && end !== "load-failed",
 	);
 
 /**
