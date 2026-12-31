@@ -578,8 +578,8 @@ export function settleRecordedBlockers(args: {
 	policyRun.close();
 	const older = runtime.blockers
 		.errorsOlderThanSession(sessionId)
-		.flatMap(({ filePath, older: record, told }) => {
-			const { keptDiagnostics: rows } = applyInlineBlockerPolicy(record, cwd);
+		.flatMap(({ filePath, older: found, told }) => {
+			const { keptDiagnostics: rows } = applyInlineBlockerPolicy(found, cwd);
 			if (rows.length === 0) {
 				told();
 				return [];

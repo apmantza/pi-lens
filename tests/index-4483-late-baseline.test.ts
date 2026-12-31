@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — a script changes a file in a real git checkout; its old text is git's HEAD.
 /**
  * #4483: a slow linter's answer about the text a file held before its first
  * edit still counts when it comes after that edit.

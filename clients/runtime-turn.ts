@@ -1645,11 +1645,11 @@ async function composeTurnEnd(
 		if (hold) deliveryHolds.push(hold);
 	};
 	for (const entry of recorded.replay) addReplayPart(entry);
-	for (const { filePath, ...hold } of recorded.older) {
+	for (const { filePath, part, onDelivered } of recorded.older) {
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		advisoryParts.push(hold.part);
-		citePart(hold.part, [filePath]);
-		deliveryHolds.push(hold);
+		advisoryParts.push(part);
+		citePart(part, [filePath]);
+		deliveryHolds.push({ part, onDelivered });
 	}
 
 	// Drain the deferred cascade computes kicked off this turn (#450). They ran

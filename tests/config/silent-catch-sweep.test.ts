@@ -366,10 +366,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :15
 	"clients/dispatch/integration.ts": {
-		silent: 6,
-		sites: "17f23d693f0f16a0",
+		silent: 7,
+		sites: "2a4404ed28c1e809",
 		reason: PRE_RULE,
-	}, // :354, :1054, :1755, :2491, :3661, :3900 (7 -> 6, #5970: the reference URI decode went to uriToDiskPath)
+	}, // :354, :1054, :1755, :2491, :3661, :3900 (7 -> 6, #5970: the reference URI decode went to uriToDiskPath; 6 -> 7, #4483: the late answer's failure is the `result` of its log row)
 	"clients/dispatch/pending-runner-findings.ts": {
 		silent: 2,
 		sites: "c38dc4b18062851d",

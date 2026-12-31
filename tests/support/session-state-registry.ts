@@ -702,14 +702,26 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "dispatch-integration:sessionCaches",
 		module: "dispatch/integration.ts",
 		state:
-			"primaryFilesThisTurn, sessionSlopRuleCounts, sessionFacts, preEditCaptureFacts, stagedDeltaFacts",
+			"primaryFilesThisTurn, sessionSlopRuleCounts, preEditCaptureFacts, stagedDeltaFacts, lateAnswersRunning",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
 			"FactStore keeps one process-wide session-fact map and file-fact map keyed by fact id and path, plus per-process slop counters, with no session in any key (shape 72 member, no open issue)",
 		resetName: "resetDispatchBaselines",
 		reason:
-			"Every one of these is a claim about the tree as this session found it; `sessionFacts`, `preEditCaptureFacts` (#4483) and `stagedDeltaFacts` (#5553) are cleared by a method call inside this same reset, so the reset is the registered seam.",
+			"Every one of these is a claim about the tree as this session found it, and `lateAnswersRunning` (#4483) is stopped and cleared by `stopLateAnswers`, which a quit calls too; `preEditCaptureFacts` (#4483) and `stagedDeltaFacts` (#5553) are cleared by a method call inside this same reset, so the reset is the registered seam.",
+	},
+	{
+		id: "dispatch-session-facts:sessionFacts",
+		module: "dispatch/session-facts.ts",
+		state: "sessionFacts",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"FactStore keeps one process-wide session-fact map keyed by fact id and path, with no session in any key (shape 72 member, no open issue)",
+		resetName: "resetDispatchBaselines",
+		reason:
+			"The delta baselines and pre-edit seeds describe the tree as this session found it; the reset in dispatch/integration.ts clears the store, which lives apart so the blocker record can read it (#4483).",
 	},
 	{
 		id: "dispatcher:coverageNoticeSeen",
@@ -2717,6 +2729,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5097: 7 -> 6, the per-cwd install map became a createSingleFlight instance.
 	"dispatch/runners/utils/runner-helpers.ts": 6,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
+	"dispatch/session-facts.ts": 1,
 	"disposition-publish.ts": 0,
 	"env-utils.ts": 1,
 	"ephemeral-root.ts": 1,

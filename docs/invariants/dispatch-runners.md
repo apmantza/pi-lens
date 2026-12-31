@@ -173,10 +173,16 @@
   it did not report on them of unknown age (those it did report are old): they block like new ones and the text says why
   (`Diagnostic.originUnknown`, set by `withUnknownOrigin` alone, worded by
   `originUnknownNotes`). Silence never reads as "clean, so new". Collect-later linters and the MCP
-  route have no seed, and their findings read as before. A linter's late answer
-  does not count as its first look, so what a later edit adds can still read as
-  of unknown age. Proven by
-  `tests/index-4483-first-write-seed-witness.test.ts`.
+  route have no seed, and their findings read as before. A linter that was too slow
+  is asked once more about the bytes the capture read (`answerLate`: four files
+  at a time, 1 MB each, stopped with the session), and nothing waits. That
+  answer goes into the same record and settles only what was found up to then.
+  The blocker record keeps its rows as they were stamped; each read of it asks
+  the owner (`ageNow`). Old: the hold ends, and turn end says once that the
+  error is older than the session, never that it is resolved. New: the hold
+  stays and the age note goes. Proven by
+  `tests/index-4483-first-write-seed-witness.test.ts` and
+  `tests/index-4483-late-baseline.test.ts`.
 - Every writer that names the files it will change takes the same seed before
   it writes (#5553), through `captureWriterSeeds` in `clients/runtime-tool-call.ts`:
   a bash command's written paths, an applied `ast_grep_replace`'s `paths`, an

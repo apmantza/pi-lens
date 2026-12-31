@@ -1204,7 +1204,11 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		);
 		await started;
 		// Only the late answer may settle the age, and it never comes here.
-		boundary.sh.copies = () => new Promise<void>(() => {});
+		let answer = (): void => {};
+		const late = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		boundary.sh.copies = () => late;
 		controller.abort();
 		release();
 		expect(await capture).toEqual({ outcome: "discarded", reason: "aborted" });
@@ -1215,6 +1219,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			getFlag: () => undefined,
 		});
 		expect(result.blockers).toHaveLength(1);
+		answer();
 		await s.end();
 	});
 
@@ -1226,7 +1231,11 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const s = await openSession("twice", "scripts/twice.sh", clean);
 		const pi = { getFlag: () => undefined };
 		const current = { isCurrent: () => true };
-		boundary.sh.copies = () => new Promise<void>(() => {});
+		let answer = (): void => {};
+		const late = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		boundary.sh.copies = () => late;
 		const controller = new AbortController();
 		boundary.sh.settle = async () => controller.abort();
 		expect(
@@ -1244,6 +1253,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		).toEqual({ outcome: "skipped", reason: "already-dispatched" });
 		const result = await dispatchLintWithResult(s.target, tmpDir, pi);
 		expect(result.blockers).toHaveLength(1);
+		answer();
 		await s.end();
 	});
 
@@ -2353,8 +2363,9 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		const turns = [await s.turnEnd()];
 		// A message is cut by its length and each row holds the file's path, so a
 		// longer temporary directory needs more messages (review of #6790).
-		for (let n = 0; n < 6 && turns.flatMap(told).length < 20; n += 1) {
-			await s.edit("echo " + "efghijk"[n], "echo " + "efghijk"[n + 1]);
+		for (const edit of ["ef", "fg", "gh", "hi", "ij", "jk"]) {
+			if (turns.flatMap(told).length >= added.length) break;
+			await s.edit("echo " + edit[0], "echo " + edit[1]);
 			late(s.target);
 			turns.push(await s.turnEnd());
 		}
