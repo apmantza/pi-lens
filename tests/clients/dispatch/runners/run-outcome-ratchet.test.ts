@@ -1907,6 +1907,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, and at execFileSync@64 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/rpc-load-check.mjs":
 		"spawn reads exit on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/standalone-pi-smoke.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the run aborts rather than judging rows without an unpacked pi or a project; [open-sites:2]",
 	"scripts/run-all-ts-rules-posthog.mjs":
 		"execSync throws on a nonzero exit, and at execSync@35 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/run-harness.mjs":
