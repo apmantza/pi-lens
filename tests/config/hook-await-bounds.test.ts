@@ -2580,6 +2580,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/format-service.ts",
 	"clients/formatters.ts",
 	"clients/gitleaks-client.ts",
+	"clients/go-client.ts",
 	"clients/govulncheck-client.ts",
 	"clients/installer/index.ts",
 	"clients/installer/managed-tool-refresh.ts",

@@ -162,7 +162,8 @@ const POPULATION_FILES = [
 // #5410 D9: 81 -> 80, clients/dispatch/runners/utils/lazy-installer.ts deleted
 // (its lazy-install spawns went with it; one direct site, see 127 -> 126 below).
 // #6647: 80 -> 81, clients/git-check-attr.ts (git check-attr reads).
-const EXPECTED_FILES = 81;
+// #6775: 81 -> 82, clients/go-client.ts (`go list` for the lint target).
+const EXPECTED_FILES = 82;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -410,6 +411,10 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/go-client.ts#goLintTarget:45d2a39f~7afe370f",
+		"#6775: cwd is goLintTarget's own `root` parameter; its one caller, the golangci-lint runner, passes its resolveRunnerCwd result, so `go list` answers for the module that run lints",
+	],
 	[
 		"clients/git-check-attr.ts#runGitAttributeRead:5b69fb58~dbf27697",
 		"cwd is runGitAttributeRead's own cwd parameter, the repository top for the attribute query; the wrapper's one call site passes that resolved top",

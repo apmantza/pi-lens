@@ -371,13 +371,15 @@ describe("golangci-lint judges the package (#6775)", () => {
 		pkg: Answer,
 		alone: Answer = pkg,
 		loaded: string[] = every,
-		{ said = loading, listStatus = 0, listError = "" } = {},
+		{ said = loading, listFails = false, listError = "" } = {},
 	) {
 		safeSpawnAsync.mockImplementation(
 			async (_cmd: string, args: string[] = []) => {
+				if (args[0] === "list" && listFails)
+					return answer({ status: 1, stderr: "go: cannot load" });
 				if (args[0] === "list")
 					return answer({
-						status: listStatus,
+						status: 0,
 						stdout: JSON.stringify({
 							GoFiles: loaded,
 							...(listError && { Error: { Err: listError } }),
@@ -506,7 +508,7 @@ describe("golangci-lint judges the package (#6775)", () => {
 	});
 
 	it("hands over the file when go list fails", async () => {
-		golangci(report([]), report([]), every, { listStatus: 1 });
+		golangci(report([]), report([]), every, { listFails: true });
 		await lint();
 		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
 	});

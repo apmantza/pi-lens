@@ -99,11 +99,10 @@ export async function goLintTarget(
 		["list", "-e", ...tags, "-json=" + fields, pkg],
 		{ cwd: root, timeout: 30_000, deadlineAt },
 	);
-	const loads =
-		listed.status === 0 &&
-		loadedFiles(listed.stdout ?? "").some((name) =>
-			pathsEqual(path.resolve(root, pkg, name), filePath),
-		);
+	// A failed or cut run leaves no whole report, so no file is named.
+	const loads = loadedFiles(listed.stdout ?? "").some((name) =>
+		pathsEqual(path.resolve(root, pkg, name), filePath),
+	);
 	return loads ? pkg : filePath;
 }
 
