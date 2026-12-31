@@ -49,6 +49,7 @@ import {
 	createMockLspProcess,
 	createMockState,
 } from "./lsp/mock-client-state.js";
+import { openDocumentRecords } from "../support/lsp-open-documents.js";
 
 const saved = new Map<string, string | undefined>();
 
@@ -658,7 +659,7 @@ function pullClientState(serverId: string): LSPClientState {
 		},
 		staticDiagnosticsMode: "push-only",
 	});
-	state.openDocuments.add(PULL_KEY);
+	openDocumentRecords(state).openDocuments.add(PULL_KEY);
 	return state;
 }
 
@@ -729,9 +730,12 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 		(client) => {
 			const state = answering(createMockState({ serverId: "yaml" }), []);
 			state.operationSupport.documentSymbol = true;
-			state.openDocuments.add(PULL_KEY);
-			state.openDocumentUris?.set(PULL_KEY, `file://${PULL_FILE}`);
-			state.documentVersions.set(PULL_KEY, 0);
+			openDocumentRecords(state).openDocuments.add(PULL_KEY);
+			openDocumentRecords(state).openDocumentUris.set(
+				PULL_KEY,
+				`file://${PULL_FILE}`,
+			);
+			openDocumentRecords(state).documentVersions.set(PULL_KEY, 0);
 			return client.handleNotifyOpen(
 				state,
 				PULL_FILE,

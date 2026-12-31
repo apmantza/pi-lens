@@ -55,6 +55,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 // A host path (#6122): the literal is driveless on Windows, so the URI round
 // trip through `fileURLToPath` yields a different key than the literal does.
@@ -241,7 +242,7 @@ describe("#1667 multi-identifier pull fan-out", () => {
 				registerOptions: { identifier: "semantic" },
 			},
 		]);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		const sendRequest = installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -301,7 +302,7 @@ describe("#1667 multi-identifier pull fan-out", () => {
 				registerOptions: { identifier: "semantic" },
 			},
 		]);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		const SLOW_MS = 400;
 		installSendRequest(state, async (method, params) => {
@@ -365,7 +366,7 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 				registerOptions: { identifier: "semantic" },
 			},
 		]);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		const resultIds: Record<string, string> = {
 			syntax: "syn-1",
@@ -445,7 +446,7 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 				registerOptions: { identifier: "semantic" },
 			},
 		]);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -473,8 +474,8 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 	it("after a didChange resync, no source's next pull echoes a previousResultId", async () => {
 		const state = pullState();
 		await register(state, [TWO_SOURCES[0]]);
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 1);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 1);
 
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -516,7 +517,7 @@ describe("#1667 stale-write guards", () => {
 	it("a late loser from an EARLIER fan-out never clobbers a newer result", async () => {
 		const state = pullState();
 		await register(state, TWO_SOURCES);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		const SLOW_MS = 400;
 		// "semantic" is slow on the FIRST round and fast on the second, so touch
@@ -582,7 +583,7 @@ describe("#1667 stale-write guards", () => {
 	it("a resync mid-flight drops the in-flight source's write instead of resurrecting the path", async () => {
 		const state = pullState();
 		await register(state, TWO_SOURCES);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		const SLOW_MS = 300;
 		installSendRequest(state, async (method, params) => {
@@ -682,7 +683,7 @@ describe("#1667 unregisterCapability retires a source", () => {
 	it("drops the retired source's cached findings and resultId", async () => {
 		const state = pullState();
 		await register(state, TWO_SOURCES);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -735,7 +736,7 @@ describe("#1667 a partially-errored fan-out is not clean", () => {
 		pullSettleEvents.length = 0;
 		const state = typescriptPullState();
 		await register(state, TWO_SOURCES);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -754,7 +755,7 @@ describe("#1667 a partially-errored fan-out is not clean", () => {
 		pullSettleEvents.length = 0;
 		const state = typescriptPullState();
 		await register(state, TWO_SOURCES);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
@@ -784,7 +785,7 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 	async function emptySources(failing: Set<string>) {
 		const state = pullState();
 		await register(state, TWO_SOURCES);
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 		installSendRequest(state, async (method, params) => {
 			if (method !== "textDocument/diagnostic") return undefined;
 			const id = identifierOf(params) ?? "bare";

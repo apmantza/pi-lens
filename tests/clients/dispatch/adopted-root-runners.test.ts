@@ -61,6 +61,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { asRunner } from "../../support/runner-double.js";
+import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 
 // The external child process is the only double: a "binary" that writes a
 // marker when it runs is still the real runner's spawn call, so a marker's
@@ -725,52 +726,58 @@ describe("#4242 adopted-root runner allowlist", () => {
 	// return carried no `unconfirmedStatus`, so a write to a file whose every
 	// planned runner the adopted root refuses read "✓ <Kind> clean" (master did
 	// the same for Python and TypeScript). Nothing checked the file.
-	it("reads an adopted file whose planned runners are all refused as not analyzed", async () => {
-		const fixture = adoptedFixture();
-		try {
-			for (const [name, label] of [
-				["Jenkinsfile", "Groovy"],
-				["main.py", "Python"],
-				["main.ts", "JavaScript/TypeScript"],
-			] as const) {
-				const file = path.join(fixture.adoptedRoot, name);
-				fs.writeFileSync(file, "x\n");
-				const result = await runPipeline(
-					{
-						filePath: file,
-						cwd: fixture.adoptedRoot,
-						projectRoot: fixture.sessionRoot,
-						analysisRootMode: "adopted",
-						toolName: "write",
-						dbg: () => {},
-						getFlag: () => false,
-					},
-					{
-						biomeClient: new BiomeClient(),
-						ruffClient: new RuffClient(),
-						fixedThisTurn: new Set(),
-						getFormatService: () => new FormatService("adopted-not-analyzed"),
-					},
+	// #4909: one dispatch per adopted file kind over a fresh fixture, then an
+	// unplanned one; 8.9 s on a slow runner against the 5 s default.
+	it(
+		"reads an adopted file whose planned runners are all refused as not analyzed",
+		async () => {
+			const fixture = adoptedFixture();
+			try {
+				for (const [name, label] of [
+					["Jenkinsfile", "Groovy"],
+					["main.py", "Python"],
+					["main.ts", "JavaScript/TypeScript"],
+				] as const) {
+					const file = path.join(fixture.adoptedRoot, name);
+					fs.writeFileSync(file, "x\n");
+					const result = await runPipeline(
+						{
+							filePath: file,
+							cwd: fixture.adoptedRoot,
+							projectRoot: fixture.sessionRoot,
+							analysisRootMode: "adopted",
+							toolName: "write",
+							dbg: () => {},
+							getFlag: () => false,
+						},
+						{
+							biomeClient: new BiomeClient(),
+							ruffClient: new RuffClient(),
+							fixedThisTurn: new Set(),
+							getFormatService: () => new FormatService("adopted-not-analyzed"),
+						},
+					);
+					expect(result.output, name).toContain(
+						`${label} unconfirmed — not analyzed (`,
+					);
+					expect(result.output, name).not.toContain("clean");
+				}
+				// A plan of nothing refused nothing, and checked nothing either (#5258:
+				// it used to claim nothing, which the all-clear line read as clean).
+				const unplanned = await dispatchForFile(
+					makeCtx(fixture.file, fixture.sessionRoot),
+					[],
+					new RunnerRegistry(),
 				);
-				expect(result.output, name).toContain(
-					`${label} unconfirmed — not analyzed (`,
+				expect(uncheckedReason(unplanned)).toBe(
+					"no runner is planned for this file",
 				);
-				expect(result.output, name).not.toContain("clean");
+			} finally {
+				fixture.cleanup();
 			}
-			// A plan of nothing refused nothing, and checked nothing either (#5258:
-			// it used to claim nothing, which the all-clear line read as clean).
-			const unplanned = await dispatchForFile(
-				makeCtx(fixture.file, fixture.sessionRoot),
-				[],
-				new RunnerRegistry(),
-			);
-			expect(uncheckedReason(unplanned)).toBe(
-				"no runner is planned for this file",
-			);
-		} finally {
-			fixture.cleanup();
-		}
-	});
+		},
+		scaledTestTimeout(20_000),
+	);
 
 	it("admits only the explicit allowlist and refuses an unlisted runner", () => {
 		expect(ADOPTED_ROOT_RUNNER_ALLOWLIST).toContain("php-lint");

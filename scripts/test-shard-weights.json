@@ -1701,6 +1701,7 @@
 		"tests/index-two-session-blockers.test.ts": 18,
 		"tests/index-allow-edit-host-path.test.ts": 4.41,
 		"tests/index-drain-refresh-straddle.test.ts": 0.13,
+		"tests/index-6776-one-edit-parity.test.ts": 62,
 		"tests/index-integration.test.ts": 48.68,
 		"tests/index-issues-status.test.ts": 1.19,
 		"tests/index-loop-block-wiring.test.ts": 1.63,

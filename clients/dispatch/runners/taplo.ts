@@ -276,15 +276,16 @@ const taploRunner: RunnerDefinition = {
 		// failed/parser_error, the verdict every JSON runner gives a nonzero exit
 		// whose output cannot be read (#5411, which replaced taplo's own
 		// `skipWhenParsedNothing` skip).
+		const rejectedConfig = refusedTaploConfig(result.stderr ?? "");
 		const run = parseToolRun(
 			"taplo",
 			{ result, output: raw, exitCodes: TAPLO_EXIT_CODES },
 			(out, sink) => parseTaploOutput(out, ctx.filePath, cwd, sink),
+			{ rejectedConfig },
 		);
 		if (run.skipped) return run.skipped;
 
 		const readNoFile = taploReadNoFile(raw);
-		const rejectedConfig = refusedTaploConfig(result.stderr ?? "");
 		if (
 			readNoFile === undefined &&
 			!rejectedConfig &&
@@ -308,7 +309,6 @@ const taploRunner: RunnerDefinition = {
 			report: run.report,
 			// #6558: a clean verdict from a run that read nothing is not a clean file.
 			analysed: !readNoFile,
-			rejectedConfig,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

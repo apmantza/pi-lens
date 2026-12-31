@@ -37,6 +37,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../../clients/lsp/wait-policy/strategies.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const FILE = "/project/app.php";
 const KEY = normalizeMapKey(FILE);
@@ -153,7 +154,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		// "push-unversioned" would pass every fence-side cell and mislabel this
 		// stored-path row.
 		const { state, publish } = armHandler("php");
-		state.documentVersions.set(KEY, 7);
+		openDocumentRecords(state).documentVersions.set(KEY, 7);
 
 		publish({ uri, diagnostics: [], version: 7 });
 
@@ -244,7 +245,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 
 	it("releases the hold on a repeated version stamp", () => {
 		const { state, publish } = armHandler("php");
-		state.documentVersions.set(KEY, 1);
+		openDocumentRecords(state).documentVersions.set(KEY, 1);
 
 		publish({ uri, diagnostics: [], version: 1 });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
@@ -328,7 +329,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		// early empty stores again; the lost-path cells are recorded under #6175
 		// until the measured wait budget lands in L5.
 		const { state, publish, emitted } = armHandler("elixir");
-		state.documentVersions.set(KEY, 1);
+		openDocumentRecords(state).documentVersions.set(KEY, 1);
 
 		publish({ uri, diagnostics: [], version: 1 });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 4);

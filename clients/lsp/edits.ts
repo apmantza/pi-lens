@@ -140,7 +140,7 @@ export interface ApplyWorkspaceEditOptions {
 	/** The encoding used by the server that produced these positions. */
 	positionEncoding?: PositionEncoding;
 	/** Current client-side LSP document versions, keyed by normalized path. */
-	documentVersions?: ReadonlyMap<string, number>;
+	documentVersions?: DocumentVersions;
 	/** Optional shared bookkeeping for a mutation initiated by pi-lens. */
 	mutationContext?: LspMutationContext;
 	/** Rename flows use one outer bookkeeping record after their resource rename. */
@@ -581,11 +581,14 @@ export function applyTextEditsToString(
 	return lines.join("\n");
 }
 
+/** The version each open path was last sent at (`OpenDocuments.versions`). */
+type DocumentVersions = Pick<ReadonlyMap<string, number>, "get">;
+
 export async function normalizeWorkspaceEditToUtf16(
 	edit: { changes?: Record<string, unknown[]>; documentChanges?: unknown[] },
 	positionEncoding: PositionEncoding,
 	cwd: string,
-	documentVersions?: ReadonlyMap<string, number>,
+	documentVersions?: DocumentVersions,
 ): Promise<{
 	changes?: Record<string, unknown[]>;
 	documentChanges?: unknown[];

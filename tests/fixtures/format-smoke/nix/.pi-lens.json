@@ -1,0 +1,1 @@
+{ "languages": { "nix": { "format": { "formatter": "nixfmt" } } } }
