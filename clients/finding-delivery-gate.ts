@@ -890,7 +890,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 	// round-2 F4, the evidence is the CALL TEXT of that filter, which exists
 	// nowhere else in this file: a bare `applyFindingPolicy` would also be
 	// satisfied by an import line or an unrelated caller.
-	// #6758: both tagged pushes share one evidence occurrence, the composer's
+	// #6758: this surface and the primary one below each claim the composer's one
 	// call into the late answers. That they are judged behind that call is pinned
 	// in `tests/clients/finding-delivery-gate.test.ts`.
 	"runtime-turn:late-auxiliary-findings": gated(
@@ -903,7 +903,6 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// identities — only the spelling moved.
 		["takeLateAnswers"],
 		["takeLateAnswers({"],
-		{ evidenceMin: 2 },
 	),
 	// #6094: a primary server's late answer rides the SAME drain as its
 	// auxiliary twin (one population in the pending store, one loop), but
@@ -917,7 +916,6 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"client caches whose checking work published after a clean verdict).",
 		["takeLateAnswers"],
 		["takeLateAnswers({"],
-		{ evidenceMin: 2 },
 	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
