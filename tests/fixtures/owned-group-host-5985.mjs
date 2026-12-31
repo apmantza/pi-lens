@@ -59,6 +59,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { hang } from "../support/hang-child.mjs";
 
 const [mode, dir, root] = process.argv.slice(2);
 const clients = new URL("../../clients/", import.meta.url);
@@ -109,7 +110,7 @@ if (mode === "hold-lock") {
 
 async function runLanguageServer() {
 	// The client unrefs its child and pipes; a host runs on regardless.
-	setInterval(() => {}, 1000);
+	hang();
 	const { launchLSP } = await import(new URL("lsp/launch.js", clients).href);
 	const { createLSPClient } = await import(
 		new URL("lsp/client.js", clients).href
@@ -195,7 +196,7 @@ async function runLockHolder() {
 }
 
 async function runQuitLive() {
-	setInterval(() => {}, 1000);
+	hang();
 	const [hookBudgets, held, degradation] = await Promise.all([
 		import(new URL("hook-budgets.js", clients).href),
 		import(new URL("held-children.js", clients).href),
@@ -321,7 +322,7 @@ async function runWithFailingWalk(at) {
 	failProcWalk();
 	if (at === "sigterm") {
 		process.kill(process.pid, "SIGTERM");
-		setInterval(() => {}, 1000);
+		hang();
 		return;
 	}
 	process.exit(0);
@@ -342,7 +343,7 @@ async function runRunner(leader) {
 	// registration was pending, so the process exited with its top-level await
 	// unsettled, before any runner started (#5699, the macOS leg of
 	// `Install test`; the LSP path holds the loop the same way).
-	setInterval(() => {}, 1000);
+	hang();
 	await registry.registerInstance(root);
 	const script = `echo $$ > "$1/leader.pid"; ${untagged ? untaggedMember : member}; ${leader}`;
 	const run = safeSpawnAsync("/bin/sh", ["-c", script, "sh", dir], {
@@ -355,14 +356,14 @@ async function runRunner(leader) {
 		const leaderPid = await waitForFile(path.join(dir, "leader.pid"));
 		await waitForRow(Number(leaderPid));
 		ready();
-		setInterval(() => {}, 1000);
+		hang();
 		return;
 	}
 	const result = await run;
 	if (mode === "success-wait") {
 		await registry.settleRegistryWritesBeforeExit();
 		ready({ status: result.status });
-		setInterval(() => {}, 1000);
+		hang();
 	} else {
 		await registry.settleRegistryWritesBeforeExit();
 		ready({ status: result.status, failure: result.failure ?? null });

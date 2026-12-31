@@ -1,3 +1,4 @@
+import { HANG_SOURCE } from "../support/hang-child.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import nodeFs, {
 	existsSync,
@@ -82,7 +83,7 @@ describe("real pi harness: child lifecycle", () => {
 		const write = vi
 			.spyOn(process.stderr, "write")
 			.mockImplementation(() => true);
-		const child = spawnNode("setInterval(() => {}, 1000)");
+		const child = spawnNode(HANG_SOURCE);
 		stray.push(child);
 		child.kill("SIGSTOP");
 		await waitForChildExit(child, [], 50);
@@ -100,7 +101,7 @@ describe("real pi harness: child lifecycle", () => {
 	it.skipIf(process.platform !== "linux")(
 		"does not count a killed, unreaped process as alive",
 		() => {
-			const child = spawnNode("setInterval(() => {}, 1000)");
+			const child = spawnNode(HANG_SOURCE);
 			stray.push(child);
 			const pid = child.pid as number;
 			child.kill("SIGKILL");
@@ -119,7 +120,7 @@ describe("real pi harness: child lifecycle", () => {
 		async () => {
 			let flips = 0;
 			for (let run = 0; run < 50; run++) {
-				const root = spawnNode(`${ORPHAN}\nsetInterval(() => {}, 1000);`, "5");
+				const root = spawnNode(`${ORPHAN}\n${HANG_SOURCE}`, "5");
 				stray.push(root);
 				const pid = Number(await firstLine(root));
 				killProcessTree(root);
@@ -153,7 +154,7 @@ describe("real pi harness: child lifecycle", () => {
 			.spyOn(process.stderr, "write")
 			.mockImplementation(() => true);
 		const done = spawnNode("");
-		const lingering = spawnNode("setInterval(() => {}, 1000)");
+		const lingering = spawnNode(HANG_SOURCE);
 		stray.push(lingering);
 		await exited(done);
 		await waitForChildExit(done, [lingering.pid as number], 50);
@@ -587,7 +588,7 @@ describe("kill-guard ownership (#2042)", () => {
 		"delivers to a reparented descendant adopted under an owned root, and only then",
 		async () => {
 			vi.spyOn(console, "error").mockImplementation(() => {});
-			const parent = spawnNode(`${ORPHAN}\nsetInterval(() => {}, 1000);`, "5");
+			const parent = spawnNode(`${ORPHAN}\n${HANG_SOURCE}`, "5");
 			const grandchild = Number(await firstLine(parent));
 			adoptProcessTree(parent.pid as number, [grandchild]);
 			parent.kill("SIGKILL");
@@ -629,7 +630,7 @@ describe("killProcessTree under the kill guard (#2042, #4081)", () => {
 	it.skipIf(process.platform !== "linux")(
 		"kills every descendant of 20 trees with a self-exiting mid process, and the guard records nothing",
 		async () => {
-			const decoy = spawnNode("setInterval(() => {}, 1000)");
+			const decoy = spawnNode(HANG_SOURCE);
 			stray.push(decoy);
 			let survivors = 0;
 			let killed = 0;

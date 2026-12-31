@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { hang } from "../support/hang-child.mjs";
 
 // #2436: parent-death watchdog. A test that spawns this fixture and then
 // dies without running its own cleanup (a SIGKILLed vitest worker fork, a
@@ -2245,9 +2246,9 @@ function handle(raw) {
 				}, 100);
 				process.on("exit", () => clearInterval(burnHandle));
 				// Outlives the burn, so the process stays alive and flat after it.
-				setInterval(() => {}, 60_000);
+				hang();
 			} else {
-				setInterval(() => {}, 60_000);
+				hang();
 			}
 		}
 		return;

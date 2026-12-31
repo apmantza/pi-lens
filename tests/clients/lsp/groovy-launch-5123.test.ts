@@ -42,6 +42,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../test-utils.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 const TMP_PREFIX = "pi-lens-5123-launch-";
 const env = setupTestEnvironment(TMP_PREFIX);
@@ -66,7 +67,7 @@ function writeStub(dir: string, name: string, versionExit = 0): void {
 			`import("node:fs").then((fs) => {`,
 			`  fs.writeFileSync(process.env.STUB_OUT + "." + ${JSON.stringify(name)}, JSON.stringify({ argv: process.argv.slice(2), javaHome: process.env.JAVA_HOME ?? null }));`,
 			`  process.stdin.resume();`,
-			`  setInterval(() => {}, 1000);`,
+			`  ${HANG_SOURCE}`,
 			`});`,
 			"",
 		].join("\n"),

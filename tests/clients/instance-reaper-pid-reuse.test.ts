@@ -1,3 +1,4 @@
+import { HANG_MS, HANG_SOURCE } from "../support/hang-child.mjs";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 // flake-shape: real-process-spawn — the defect is a SIGKILL landing on a process the reaper misidentified, so each case needs a real pid whose command line and kernel start time are the reaper's actual evidence; a double would encode the very identity guess #3538 is about.
 /**
@@ -225,21 +226,20 @@ function spawnLsp(owner?: string, command = TSLS): ChildProcess {
 	delete env.PI_LENS_OWNER;
 	if (owner !== undefined) env.PI_LENS_OWNER = owner;
 	return track(
-		spawn(
-			process.execPath,
-			["-e", "setInterval(()=>{},1e6)", command, "--stdio"],
-			{ stdio: "ignore", detached: true, env },
-		),
+		spawn(process.execPath, ["-e", HANG_SOURCE, command, "--stdio"], {
+			stdio: "ignore",
+			detached: true,
+			env,
+		}),
 	);
 }
 /** A live node process standing for a pi-lens host. */
 function spawnHost(): ChildProcess {
 	return track(
-		spawn(
-			process.execPath,
-			["-e", "setInterval(()=>{},1e6)", "/opt/fake/pi/dist/cli.js"],
-			{ stdio: "ignore", detached: true },
-		),
+		spawn(process.execPath, ["-e", HANG_SOURCE, "/opt/fake/pi/dist/cli.js"], {
+			stdio: "ignore",
+			detached: true,
+		}),
 	);
 }
 /** A pid that is confirmed dead: a child that ran and was reaped. */
@@ -389,10 +389,14 @@ describe.skipIf(process.platform !== "linux")(
 			// the sweep has queried it: `exec` stands for the kernel handing the
 			// pid to a new process between the decision and the kill.
 			const orphan = track(
-				spawn("sh", ["-c", "read x; exec sleep 1000", "sh", TSLS], {
-					stdio: ["pipe", "ignore", "ignore"],
-					detached: true,
-				}),
+				spawn(
+					"sh",
+					["-c", `read x; exec sleep ${HANG_MS / 1000}`, "sh", TSLS],
+					{
+						stdio: ["pipe", "ignore", "ignore"],
+						detached: true,
+					},
+				),
 			);
 			const pid = orphan.pid as number;
 			writeRegistry([entry(deadPid(), [{ pid, processStart: startOf(pid) }])]);
@@ -757,7 +761,7 @@ describe.skipIf(process.platform !== "linux")(
 			try {
 				handle = await launchLSP(
 					process.execPath,
-					["-e", "setInterval(()=>{},1e6)", TSLS, "--stdio"],
+					["-e", HANG_SOURCE, TSLS, "--stdio"],
 					{ cwd: process.cwd() },
 				);
 			} finally {
@@ -838,8 +842,8 @@ describe.skipIf(process.platform !== "linux")(
 				// line carries the marker, never the owner's script or argv.
 				"const { F1_MARKER: marker, F1_TSLS: tsls, ...rest } = process.env;",
 				"const env = { ...rest, PI_LENS_OWNER: `${process.pid}:${start}@${boot}` };",
-				'spawn(process.execPath, ["-e", "setInterval(()=>{},1e6)", tsls, "--stdio", marker], { env, stdio: "ignore" });',
-				"setInterval(() => {}, 1e6);",
+				`spawn(process.execPath, ["-e", "${HANG_SOURCE}", tsls, "--stdio", marker], { env, stdio: "ignore" });`,
+				HANG_SOURCE,
 			].join("\n");
 			const owner = track(
 				spawn("unshare", [...unshare.args, process.execPath, "-e", script], {
@@ -1051,7 +1055,7 @@ describe.skipIf(process.platform !== "linux")(
 					"sh",
 					[
 						"-c",
-						`read x; exec env PI_LENS_OWNER=${liveTag} "${process.execPath}" -e "setInterval(()=>{},1e6)" ${TSLS} --stdio`,
+						`read x; exec env PI_LENS_OWNER=${liveTag} "${process.execPath}" -e "${HANG_SOURCE}" ${TSLS} --stdio`,
 						"sh",
 						TSLS,
 					],
@@ -1097,12 +1101,12 @@ const OWNER_SCRIPT = `
 import { spawn } from "node:child_process";
 const { ownerTagForChildren, OWNER_TAG_ENV } = await import(process.env.R4_SNAPSHOT);
 const tag = await ownerTagForChildren({ timeoutMs: 5000 });
-const server = spawn(process.execPath, ["-e", "setInterval(()=>{},1e6)", process.env.R4_TSLS, "--stdio"], {
+const server = spawn(process.execPath, ["-e", "${HANG_SOURCE}", process.env.R4_TSLS, "--stdio"], {
 	env: { ...process.env, [OWNER_TAG_ENV]: String(tag) },
 	stdio: "ignore",
 });
 console.log(server.pid);
-setInterval(() => {}, 1e6);
+${HANG_SOURCE}
 `;
 const READER_SCRIPT = `
 const { sweepUntrackedOrphans } = await import(process.env.R4_REAPER);
