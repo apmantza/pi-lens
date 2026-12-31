@@ -4,6 +4,7 @@
  * Extracted from index.ts for maintainability.
  */
 
+import { normalizeForLedger } from "../clients/ledger-bounds.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { Type } from "../clients/deps/typebox.js";
@@ -1174,7 +1175,7 @@ export function createLspNavigationTool(
 						isError: true,
 					},
 					{
-						operation: String(params.operation ?? "lsp"),
+						operation: normalizeForLedger(params.operation ?? "lsp"),
 						filePath: "(workspace)",
 						failureKind: "invalid_path",
 						resultCount: 0,

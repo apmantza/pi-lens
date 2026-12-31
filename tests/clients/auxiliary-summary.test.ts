@@ -80,6 +80,18 @@ describe("parseAuxiliaryParams (#6680)", () => {
 		}
 	});
 
+	// Recurrence (#6375 lint, no-base-to-string): an object argument was quoted
+	// back to the agent as "[object Object]", which names nothing.
+	it.each([
+		{ auxiliary: { mode: "brief" } },
+		{ ruleOffset: { mode: "brief" } },
+	])("quotes an object argument it refuses: %o", (params) => {
+		const result = parseAuxiliaryParams(params);
+		expect(result.ok).toBe(false);
+		if (!result.ok)
+			expect(result.refusal.content[0].text).toContain('{"mode":"brief"}');
+	});
+
 	it("refuses non-array, non-string, blank, and malformed rule lists", () => {
 		for (const bad of [
 			{ includeRules: "ast-grep:x" },

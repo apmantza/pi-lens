@@ -14,6 +14,38 @@ import {
 	withRealPi,
 } from "../support/real-pi-harness.js";
 
+// The row below is written at the drain's first format write. When it is absent
+// these rows say which step of the drain stopped short (refs #4909).
+const DRAIN_PHASES = new Set([
+	"deferred_format_queued",
+	"agent_end_deferred_format_start",
+	"availability_decision",
+	"formatter_selected",
+	"deferred_format_file",
+	"agent_end_deferred_format_done",
+	"degradation_ledger",
+]);
+
+function drainEvidence(rows: ReadonlyArray<Record<string, unknown>>): string {
+	const kept = rows
+		.filter((row) => {
+			const metadata = row.metadata as Record<string, unknown> | undefined;
+			return (
+				DRAIN_PHASES.has(String(row.phase)) &&
+				// Config notices and other tools' probes would crowd the drain out.
+				metadata?.subsystem !== "lsp-config" &&
+				(row.phase !== "availability_decision" || metadata?.tool === "rustfmt")
+			);
+		})
+		.slice(-30)
+		.map(({ ts, phase, metadata }) =>
+			JSON.stringify({ ts, phase, metadata }).slice(0, 300),
+		);
+	return ["latency.log rows of the after-settle format drain:", ...kept].join(
+		"\n",
+	);
+}
+
 // Recurrence prevented (#6473): every npm user's first start took 7 to 9 s,
 // because pi's loader ran Babel over the whole bundle. Each path below also
 // needs something the split can lose: the host's own SDK (the write queue), a
@@ -87,7 +119,10 @@ it.runIf(fs.existsSync(distEntry))(
 				);
 				await pi.prompt("/real-harness-reload");
 				expect(fs.existsSync(marker)).toBe(true);
-				expect(pi.lens.extensionLog()).toContainEqual(
+				expect(
+					pi.lens.extensionLog(),
+					drainEvidence(pi.lens.latencyRows()),
+				).toContainEqual(
 					expect.objectContaining({
 						message: "resolved the host's withFileMutationQueue",
 						metadata: { hostCopy: "verified" },

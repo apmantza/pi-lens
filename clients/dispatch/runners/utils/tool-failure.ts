@@ -546,6 +546,20 @@ export interface ReportSink {
 }
 
 /**
+ * The file a tool's report names. A relative name belongs to `ranIn`, the
+ * folder the tool resolves its paths against; no name means `fallback`, the
+ * file it was given (#6375).
+ */
+export function reportedPath(
+	ranIn: string,
+	reported: string | null | undefined,
+	fallback: string,
+): string {
+	if (!reported?.trim()) return fallback;
+	return path.isAbsolute(reported) ? reported : path.resolve(ranIn, reported);
+}
+
+/**
  * The answer of a parser that never claims an empty report: its entries, or
  * `null` when it read none. For a runner whose exit status is its verdict
  * (`statusIsVerdict`), or whose tool prints no report shape to read.

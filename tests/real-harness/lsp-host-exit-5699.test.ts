@@ -299,6 +299,19 @@ async function quitOutcome(stallHoldMs?: number) {
 	};
 }
 
+/** The server is gone and so is pi's row; a red shows the registry's ledger
+ *  rows, or that there are none (#4909). */
+function expectQuitDroppedRow(
+	outcome: Awaited<ReturnType<typeof quitOutcome>>,
+): void {
+	expect(outcome.serverSurvives).toBe(false);
+	expect(
+		outcome.hostRowLeft,
+		outcome.records.join("\n") ||
+			"the row is left and latency.log has no instance-registry or hook-await-exceeded record",
+	).toBe(false);
+}
+
 /** #6081: a hold that releases inside the 500 ms quit budget. */
 const IN_BUDGET_HOLD_MS = 150;
 /** #6081 r3: a hold past that budget, so pi exits while its own heartbeat
@@ -310,8 +323,7 @@ const PAST_BUDGET_HOLD_MS = 2_000;
  *  the orderings are strict on the fixture's monotonic process clock. */
 async function expectRowDroppedAfterHeldQuit(holdMs: number) {
 	const outcome = await quitOutcome(holdMs);
-	expect(outcome.serverSurvives).toBe(false);
-	expect(outcome.hostRowLeft, outcome.records.join("\n")).toBe(false);
+	expectQuitDroppedRow(outcome);
 	const events = outcome.stallEvents as StallEvents;
 	expect(BigInt(events.holdEnteredNs)).toBeLessThan(
 		BigInt(events.quitStartedNs),
@@ -370,10 +382,7 @@ describe.runIf(process.platform !== "win32")(
 	"a language server that ignores EOF and SIGTERM ends with a pi quit (#5699)",
 	() => {
 		it("ends the server and drops pi's row when pi quits", async () => {
-			expect(await quitOutcome()).toMatchObject({
-				serverSurvives: false,
-				hostRowLeft: false,
-			});
+			expectQuitDroppedRow(await quitOutcome());
 		}, 180_000);
 
 		it("drops pi's row when a heartbeat holds the lock at quit (#6081)", async () => {
@@ -510,10 +519,7 @@ describe.runIf(process.platform === "win32")(
 		it(
 			"ends the server and drops pi's row when pi quits",
 			async () => {
-				expect(await quitOutcome()).toMatchObject({
-					serverSurvives: false,
-					hostRowLeft: false,
-				});
+				expectQuitDroppedRow(await quitOutcome());
 			},
 			scaledTestTimeout(180_000),
 		);
