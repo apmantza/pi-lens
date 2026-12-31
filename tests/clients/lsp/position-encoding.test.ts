@@ -5,12 +5,24 @@
  */
 
 import { describe, expect, it } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import * as fc from "fast-check";
 import {
 	ADVERTISED_POSITION_ENCODINGS,
+	codeActionWireRange,
 	characterOffsetFromEncoding,
 	convertCharacterOffset,
+	ingestHoverResult,
+	ingestLspDiagnostics,
 	negotiatePositionEncoding,
+	type PositionEncoding,
+	type RangeSource,
+	toWireDiagnostics,
+	toWirePosition,
 } from "../../../clients/lsp/position-encoding.js";
 
 describe("negotiatePositionEncoding (#269)", () => {
@@ -131,5 +143,57 @@ describe("characterOffsetFromEncoding (#6233 — the inbound inverse)", () => {
 				},
 			),
 		);
+	});
+});
+
+// Recurrence (#6233): a UTF-8 server's offsets converted against text it never
+// saw, or a UTF-16 server paying for a conversion it does not need.
+describe("conversion against the sent text (#6233)", () => {
+	const file = "/project/a.ts";
+	const source = (
+		positionEncoding: PositionEncoding,
+		sent?: { version: number; hash: string; text: string },
+	): RangeSource => ({
+		positionEncoding,
+		documentContentHashes: new Map(sent ? [[normalizeMapKey(file), sent]] : []),
+	});
+	const diagnostic = () => ({
+		severity: 1 as const,
+		message: "m",
+		range: {
+			start: { line: 0, character: 3 },
+			end: { line: 0, character: 3 },
+		},
+	});
+	const sent = { version: 2, hash: "h", text: "é = 1" };
+
+	it("leaves a UTF-16 server's answers alone and records nothing", async () => {
+		resetDegradationLedger();
+		const utf16 = source("utf-16");
+		const row = diagnostic();
+		const ingested = ingestLspDiagnostics(utf16, file, [row]);
+		expect(ingested).toEqual({ diagnostics: [row], missing: [] });
+		const hover = { contents: "c", range: row.range };
+		expect(ingestHoverResult(utf16, file, hover)).toBe(hover);
+		expect(codeActionWireRange(utf16, file, [], 0, 3, 0, 3)).toEqual(row.range);
+		expect(await toWirePosition(utf16, file, 0, 3)).toEqual(row.range.start);
+		expect(getDegradationSummary()).toEqual([]);
+	});
+
+	it("converts only against the answered version of the sent text", () => {
+		const utf8 = source("utf-8", sent);
+		const current = ingestLspDiagnostics(utf8, file, [diagnostic()], 2);
+		expect(current.diagnostics[0]?.range.start.character).toBe(2);
+		const older = ingestLspDiagnostics(utf8, file, [diagnostic()], 1);
+		expect(older.diagnostics[0]?.range.start.character).toBe(3);
+		expect(older.missing).toHaveLength(1);
+	});
+
+	it("keeps the stored range when the text it was measured on was replaced", () => {
+		const [row] = ingestLspDiagnostics(source("utf-8", sent), file, [
+			diagnostic(),
+		]).diagnostics;
+		const replaced = source("utf-8", { ...sent, hash: "other" });
+		expect(toWireDiagnostics(replaced, [row!])[0]).toBe(row);
 	});
 });

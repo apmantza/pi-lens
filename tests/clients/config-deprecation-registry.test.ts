@@ -118,13 +118,15 @@ function isAnnounced(text: string, surface: string): boolean {
 }
 
 const LSP_CONFIG_SOURCE = fs.readFileSync(
-	path.join(REPO_ROOT, "clients", "lsp", "config.ts"),
+	path.join(REPO_ROOT, "clients", "lsp", "resolved-config.ts"),
 	"utf-8",
 );
 
-/** The body of `export interface LSPConfig { ... }`. */
+/** The body of `export interface ResolvedLspConfig { ... }`. */
 function lspConfigInterfaceBody(): string {
-	const start = LSP_CONFIG_SOURCE.indexOf("export interface LSPConfig {");
+	const start = LSP_CONFIG_SOURCE.indexOf(
+		"export interface ResolvedLspConfig {",
+	);
 	expect(start).toBeGreaterThan(-1);
 	const end = LSP_CONFIG_SOURCE.indexOf("\n}", start);
 	return LSP_CONFIG_SOURCE.slice(start, end);
@@ -300,7 +302,7 @@ describe("deprecated config surface registry (#2418)", () => {
 		);
 	});
 
-	it("only deprecates KEYS the LSPConfig interface declares", () => {
+	it("only deprecates KEYS the ResolvedLspConfig interface declares", () => {
 		const body = lspConfigInterfaceBody();
 		const unknown = DEPRECATED_CONFIG_SURFACES.filter(
 			(row) =>

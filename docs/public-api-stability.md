@@ -164,7 +164,7 @@ carrying `surface`, `kind`, `code`, `deprecatedSince`, `removeNotBefore`, and a
   token (`` `pi-lens.json` ``), so a substring of a longer filename does not
   count as an announcement;
 - FILE rows name a location a loader actually reads, and KEY rows name a key the
-  `LSPConfig` interface actually declares — both checked against the exported
+  `ResolvedLspConfig` interface actually declares — both checked against the exported
   constants and the real interface body, never a hand-copied list.
 
 Note that a canonical file is not deprecated because some of its keys are.

@@ -12,6 +12,12 @@
  * request either.
  */
 
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+	fileOperationFiltersMatch,
+	readFileOperationRegistrations,
+} from "../../../clients/lsp/capability-detection.js";
 import { describe, expect, it, vi } from "vitest";
 import type { LSPOperationSupport } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
@@ -132,5 +138,39 @@ describe("LSPService.getOperationSupport workspace aggregation (#1846)", () => {
 			documentSymbol: true,
 			workspaceSymbol: false,
 		});
+	});
+});
+
+// Recurrence (#6712, #1971): a filter that names a path for a server that must
+// not get it: a `leaves-stale` server's didCreate, or a non-file scheme.
+describe("file-operation registration reads", () => {
+	const registration = { filters: [{ pattern: { glob: "**/*.ts" } }] };
+	const init = {
+		capabilities: {
+			workspace: { fileOperations: { didCreate: registration } },
+		},
+	};
+
+	it("gives a leaves-stale server no didCreate filter", () => {
+		expect(
+			readFileOperationRegistrations(init, "leaves-stale").filters?.didCreate,
+		).toBeUndefined();
+		expect(
+			readFileOperationRegistrations(init, undefined).filters?.didCreate,
+		).toHaveLength(1);
+	});
+
+	it("matches no local path through a filter for another scheme", async () => {
+		const [from, to] = [path.resolve("/p/a.ts"), path.resolve("/p/b.ts")];
+		const match = (scheme: string) =>
+			fileOperationFiltersMatch(
+				[{ scheme, glob: "**/*.ts", matches: undefined, ignoreCase: false }],
+				pathToFileURL(from).href,
+				pathToFileURL(to).href,
+				from,
+				to,
+			);
+		expect(await match("untitled")).toBe(false);
+		expect(await match("file")).toBe(true);
 	});
 });
