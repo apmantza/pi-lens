@@ -160,9 +160,6 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 					group.kind.startsWith("node-"),
 				),
 			).toMatchObject([{ kind: "node-runtime-missing" }]);
-			expect(getDegradationSummary().map((group) => group.kind)).toContain(
-				"node-runtime-missing",
-			);
 		});
 
 		it("finds a node installed later in the same session", () => {
@@ -200,5 +197,14 @@ describe("on a Node host", () => {
 		sea.mockRestore();
 		vi.spyOn(process, "release", "get").mockReturnValue({ name: "other" });
 		expect(hostNodeDir()).toBeUndefined();
+	});
+
+	it("records a missing node by name", () => {
+		becomeStandalonePi();
+		vi.stubEnv("PATH", "");
+		expect(nodeProgram(env.tmpDir)).toBeUndefined();
+		expect(getDegradationSummary().map((group) => group.kind)).toContain(
+			"node-runtime-missing",
+		);
 	});
 });
