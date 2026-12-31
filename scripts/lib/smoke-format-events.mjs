@@ -202,7 +202,7 @@ export const FORMAT_KNOWN_DEFECTS = {
 	// `formatting:` config detekt exits 3, "Property 'formatting' is misspelled
 	// or does not exist.", and the autofix drops that without a word.
 	"kotlin-detekt/autofix": {
-		issue: 6475,
+		issue: 6828,
 		got: 'detekt attempted but applied no fix, or not the expected one: the file is not the expected one: "fun main() {\\n    println(1)\\n}"',
 	},
 };
