@@ -28,7 +28,7 @@ export interface DiskPath {
 
 export type ResolveResult =
 	| { readonly ok: true; readonly disk: DiskPath }
-	| { readonly ok: false; readonly reason: "unc" };
+	| { readonly ok: false };
 
 export function toolBaseDir(folder: string): BaseDir {
 	// SAFETY: every brand here is a plain string at run time; only this module casts it.
@@ -46,8 +46,7 @@ export function resolveReported(
 ): ResolveResult {
 	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	const folder = base as unknown as string;
-	if (isUncPath(reported) && !isUncPath(folder))
-		return { ok: false, reason: "unc" };
+	if (isUncPath(reported) && !isUncPath(folder)) return { ok: false };
 	const disk = path.isAbsolute(reported)
 		? reported
 		: resolveUnfolded(reported, folder);
