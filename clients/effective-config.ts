@@ -48,7 +48,6 @@ import {
 import {
 	type ConfigDocumentSummary,
 	type ConfigSourceDigest,
-	lspSectionOf,
 	type PiLensConfigResolution,
 	resolveOnePiLensConfigDocument,
 	resolvePiLensConfig,
@@ -82,6 +81,7 @@ import {
 	newLspConfigProblems,
 	type ResolvedLspConfig,
 	resolveLspConfig,
+	serverDenialSource,
 } from "./lsp/resolved-config.js";
 // The shared path-shape-aware containment comparator (#1150/#1152 defect
 // shape) — the SAME one the session-root registry
@@ -197,7 +197,10 @@ export interface EffectiveServerDecision {
 	readonly role?: string;
 	/** The provenance of the config leaf that produced a config-made decision. */
 	readonly decidedBy?: ProvenanceViewEntry;
-	/** Present only for a server defined by configuration. */
+	/**
+	 * Present for a server defined by configuration, and for a built-in server
+	 * whose launcher the configuration replaces.
+	 */
 	readonly spec?: RedactedServerSpec;
 }
 
@@ -962,37 +965,11 @@ async function fileView(
 ): Promise<EffectiveFileView> {
 	const language: LanguageEntry | undefined = resolveLanguage(absolute);
 	const kind = detectFileKind(absolute);
-	const section = lspSectionOf(resolved.value);
-
-	// The provenance that answers "why can I not turn THIS one back on".
-	//
-	// Per MEMBER, not per array (#2427 review round 2, F2). The union is
-	// assembled from several tiers, so the array's own entry names only the tier
-	// that denied FIRST; stamping it on every disabled server reported a
-	// project-tier denial as a global one. `merge()` records an entry at each
-	// member's pointer, so the answer is a lookup at the member's index in the
-	// resolved list.
-	//
-	// The legacy root spelling is no longer a fallback: `resolvePiLensConfig`
-	// normalizes it into the namespace at source injection, so `/disabledServers`
-	// is not a pointer any resolution produces any more (F1).
-	const denied = Array.isArray(section.disabledServers)
-		? (section.disabledServers as unknown[])
-		: [];
-	const denyPointer = `/${LSP_NAMESPACE_KEY}/disabledServers`;
-	const decidedByDeny = (id: string): ProvenanceViewEntry | undefined => {
-		const index = denied.indexOf(id);
-		// `provenanceFor` walks UP, so a member with no entry of its own still
-		// answers with the array's — the right degradation, not a silent gap.
-		return viewOf(
-			provenanceFor(
-				resolved,
-				index >= 0 ? `${denyPointer}/${index}` : denyPointer,
-			),
-			homeDir,
-			realHomeDir,
-		);
-	};
+	// The provenance that answers "why can I not turn THIS one back on", per
+	// server: the tier that denied it, never only the first one that denied
+	// anything (#2427 review round 2, F2).
+	const decidedByDeny = (id: string): ProvenanceViewEntry | undefined =>
+		viewOf(serverDenialSource(resolved, id), homeDir, realHomeDir);
 
 	// The SAME lookup the gates make (`languagePolicyForFile` over the
 	// registered policies), so the entry named here is the one that decided.
@@ -1019,7 +996,13 @@ async function fileView(
 		absolute,
 		lspConfig,
 	).map((entry) => {
-		const spec = redactServerSpec(customServers[entry.server.id]);
+		const custom = customServers[entry.server.id];
+		// A built-in's replaced launcher is read from the compiled registry, after
+		// the trust gate, so the view names the launcher that runs (#2372).
+		const launcher = lspConfig.serverOverrides.get(entry.server.id);
+		const spec = redactServerSpec(
+			custom ?? (launcher?.command === undefined ? undefined : launcher),
+		);
 		const policyDecided =
 			entry.reason === "configured-for-language" ||
 			entry.reason === "not-configured-for-language";
@@ -1057,7 +1040,10 @@ async function fileView(
 						spec,
 						// The definition's provenance only when neither a denial nor
 						// a language policy decided (#195 review).
-						...(entry.reason === "disabled-by-config" || policyDecided
+						// A launcher override did not decide the selection either.
+						...(entry.reason === "disabled-by-config" ||
+						policyDecided ||
+						custom === undefined
 							? {}
 							: {
 									decidedBy: viewOf(

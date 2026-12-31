@@ -82,6 +82,8 @@ describe("covers-class sweep — identity-valued config fields (#3968)", () => {
 			"rootMarkers",
 			"env",
 			"initializationOptions",
+			// A boolean; the schema drops and reports anything else.
+			"enabled",
 		]);
 		const identityValued = new Set([
 			// Members are dispatch runner ids (another registry's identity) —

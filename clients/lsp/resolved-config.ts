@@ -3,7 +3,11 @@
  * merged pi-lens config, validated where the runtime validates it. Pure: it
  * reads no file, reports nothing and starts no process.
  */
-import type { Provenance } from "../config-core/provenance.js";
+import {
+	type Provenance,
+	provenanceFor,
+	tierPrecedence,
+} from "../config-core/provenance.js";
 import {
 	lspSectionOf,
 	type PiLensConfigResolution,
@@ -16,7 +20,13 @@ import { type LanguageConfig, languageConfigOf } from "../language-config.js";
 import { getServerById } from "./server.js";
 
 export interface CustomServerConfig {
+	/** Defaults to the server id. */
 	name: string;
+	/**
+	 * `false` turns the server off, from any tier: `resolveLspConfig` puts its id
+	 * in {@link ResolvedLspConfig.disabledServers}. `true` starts nothing.
+	 */
+	enabled?: boolean;
 	extensions: string[];
 	/**
 	 * The launcher: a bare command (default args `["--stdio"]`) or the
@@ -63,16 +73,25 @@ export interface ServerInitOverride {
 }
 
 export interface ResolvedLspConfig {
+	/** Custom servers only: an `lsp.servers` entry whose id is not built in. */
 	servers?: Record<string, CustomServerConfig>;
 	/**
-	 * Override initializationOptions for built-in servers.
+	 * Launcher overrides for built-in servers, from both spellings:
+	 * `lsp.serverOverrides.<id>` and `lsp.servers.<built-in id>`.
 	 * Keys are built-in server IDs (e.g. "rust", "nix", "bash", "python").
 	 * Each entry's `initializationOptions` is deep-merged onto the server's
 	 * built-in defaults so you only need to specify the keys you want to change.
 	 */
 	serverOverrides?: Record<string, ServerInitOverride>;
 	/**
-	 * Denied server ids. An id that names neither a built-in server nor a
+	 * The keys the files wrote under `lsp.servers.<built-in id>`, per id. A value
+	 * folded into `serverOverrides` has its provenance at the `servers` pointer,
+	 * so the trust gate asks about these keys there.
+	 */
+	builtinServerFields?: Record<string, readonly string[]>;
+	/**
+	 * Denied server ids: `lsp.disabledServers`, then every server with
+	 * `enabled: false`. A listed id that names neither a built-in server nor a
 	 * server declared under `lsp.servers` is dropped at load, with a
 	 * `PILENS_CFG_0005` notice (#5141).
 	 */
@@ -144,11 +163,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * The pointer of a server entry's covers claim, spelled the way `merge()`
- * spells its provenance keys (JSON pointer into the RESOLVED value).
- */
-/**
- * THE resolved value's `lsp.servers` object, each entry's covers claim
+ * The custom servers of the resolved `lsp.servers` object, each entry's covers claim
  * validated against the dispatch registry's runner ids (#3968).
  *
  * Fail-closed on IDENTITY, never on registration: an unknown runner member
@@ -163,11 +178,12 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  */
 function coversValidatedServers(
 	servers: Record<string, unknown>,
-	problems: LspConfigProblems | undefined = undefined,
+	problems: LspConfigProblems | undefined,
 ): Record<string, CustomServerConfig> {
 	const out: Record<string, CustomServerConfig> = {};
 	for (const [id, raw] of Object.entries(servers)) {
-		const entry = raw as CustomServerConfig;
+		const written = raw as CustomServerConfig;
+		const entry = { ...written, name: written.name || id };
 		// An empty (or absent) array carries no claim — nothing to validate,
 		// nothing to record; the configured no-claim entry rides through so
 		// `effective_config` still shows the server as configured.
@@ -234,6 +250,123 @@ function knownDisabledServerIds(
 	return kept;
 }
 
+/** The merged settings a reader needs: the value and where each leaf is from. */
+type LspResolution = Pick<
+	PiLensConfigResolution,
+	"value" | "provenance" | "documents"
+>;
+
+const SERVERS_POINTER = "/lsp/servers";
+const OVERRIDES_POINTER = "/lsp/serverOverrides";
+
+/** How near the source of `pointer` is: its tier, then its file's place. */
+function nearness(resolution: LspResolution, pointer: string): number {
+	const { documents, provenance } = resolution;
+	let nearest = -1;
+	for (const [key, { tier, file }] of provenance) {
+		if (key !== pointer && !key.startsWith(`${pointer}/`)) continue;
+		const place = documents.findIndex((document) => document.file === file);
+		nearest = Math.max(
+			nearest,
+			tierPrecedence(tier) * (documents.length + 1) + place + 1,
+		);
+	}
+	return nearest;
+}
+
+/**
+ * One launcher field in both spellings, merged as `merge()` would merge one
+ * node: objects key by key, else the nearer source. Within one file
+ * `serverOverrides` wins.
+ */
+function mergeSpellings(
+	resolution: LspResolution,
+	server: { value: unknown; pointer: string },
+	override: { value: unknown; pointer: string },
+): unknown {
+	if (server.value === undefined) return override.value;
+	if (override.value === undefined) return server.value;
+	const left = asRecord(server.value);
+	const right = asRecord(override.value);
+	if (left && right) {
+		return Object.fromEntries(
+			Object.keys({ ...left, ...right }).map((key) => [
+				key,
+				mergeSpellings(
+					resolution,
+					{ value: left[key], pointer: `${server.pointer}/${key}` },
+					{ value: right[key], pointer: `${override.pointer}/${key}` },
+				),
+			]),
+		);
+	}
+	return nearness(resolution, server.pointer) >
+		nearness(resolution, override.pointer)
+		? server.value
+		: override.value;
+}
+
+/**
+ * The launcher an `lsp.servers` entry describes, in the override's one-field
+ * form. `args` joins this entry's own `command`; alone it has none to join.
+ */
+function launcherOf({ command, args }: Record<string, unknown>): unknown {
+	if (!Array.isArray(args)) return command;
+	if (typeof command === "string") return [command, ...args];
+	return Array.isArray(command) ? [...command, ...args] : command;
+}
+
+/** `lsp.servers.<built-in id>` folded onto that id's `serverOverrides` entry. */
+function foldBuiltinEntry(
+	resolution: LspResolution,
+	id: string,
+	entry: Record<string, unknown>,
+	override: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+	const folded = { ...override };
+	for (const field of ["command", "env", "initializationOptions"]) {
+		const value = mergeSpellings(
+			resolution,
+			{
+				value: field === "command" ? launcherOf(entry) : entry[field],
+				pointer: `${SERVERS_POINTER}/${id}/${field}`,
+			},
+			{
+				value: override?.[field],
+				pointer: `${OVERRIDES_POINTER}/${id}/${field}`,
+			},
+		);
+		if (value !== undefined) folded[field] = value;
+	}
+	return folded;
+}
+
+/**
+ * Which file and tier turned server `id` off: its `lsp.disabledServers` member
+ * or its `enabled: false`, whichever comes from the farther tier (the first
+ * authority to say no, as `config-core/deny.ts` answers it).
+ */
+export function serverDenialSource(
+	resolution: Pick<LspResolution, "value" | "provenance">,
+	id: string,
+): Provenance | undefined {
+	const section = lspSectionOf(resolution.value);
+	const listed = Array.isArray(section.disabledServers)
+		? section.disabledServers.indexOf(id)
+		: -1;
+	const list =
+		listed < 0
+			? undefined
+			: provenanceFor(resolution, `/lsp/disabledServers/${listed}`);
+	const entry = asRecord(asRecord(section.servers)?.[id]);
+	const flag =
+		entry?.enabled === false
+			? provenanceFor(resolution, `${SERVERS_POINTER}/${id}/enabled`)
+			: undefined;
+	if (!list || !flag) return list ?? flag;
+	return tierPrecedence(flag.tier) < tierPrecedence(list.tier) ? flag : list;
+}
+
 /**
  * THE one reader of the merged `lsp` settings (#2372): the loader, the
  * registry compiler's global fallback and `effectiveConfig` all call it, so a
@@ -246,30 +379,44 @@ function knownDisabledServerIds(
  * provenance, so server entries keep every key the files wrote.
  */
 export function resolveLspConfig(
-	resolution: Pick<
-		PiLensConfigResolution,
-		"value" | "provenance" | "documents"
-	>,
+	resolution: LspResolution,
 	problems?: LspConfigProblems,
 ): ResolvedLspConfig {
 	const { value, provenance } = resolution;
 	const section = lspSectionOf(value);
 	const config: ResolvedLspConfig = {};
 	const servers = asRecord(section.servers);
-	if (servers) config.servers = coversValidatedServers(servers, problems);
-	const serverOverrides = asRecord(section.serverOverrides);
-	if (serverOverrides) {
-		config.serverOverrides = serverOverrides as Record<
-			string,
-			ServerInitOverride
-		>;
+	const custom: Record<string, unknown> = {};
+	const builtinFields: Record<string, readonly string[]> = {};
+	const writtenOverrides = asRecord(section.serverOverrides);
+	const overrides = { ...writtenOverrides };
+	const denied: unknown[] = Array.isArray(section.disabledServers)
+		? knownDisabledServerIds(section.disabledServers, servers, problems)
+		: [];
+	for (const [id, raw] of Object.entries(servers ?? {})) {
+		const entry = asRecord(raw);
+		if (entry?.enabled === false && !denied.includes(id)) denied.push(id);
+		if (!entry || getServerById(id) === undefined) {
+			custom[id] = raw;
+			continue;
+		}
+		builtinFields[id] = Object.keys(entry);
+		overrides[id] = foldBuiltinEntry(
+			resolution,
+			id,
+			entry,
+			asRecord(overrides[id]),
+		);
 	}
-	if (Array.isArray(section.disabledServers)) {
-		config.disabledServers = knownDisabledServerIds(
-			section.disabledServers,
-			servers,
-			problems,
-		) as string[];
+	if (servers) config.servers = coversValidatedServers(custom, problems);
+	if (Object.keys(builtinFields).length > 0) {
+		config.builtinServerFields = builtinFields;
+	}
+	if (writtenOverrides || config.builtinServerFields) {
+		config.serverOverrides = overrides as Record<string, ServerInitOverride>;
+	}
+	if (Array.isArray(section.disabledServers) || denied.length > 0) {
+		config.disabledServers = denied as string[];
 	}
 	if (Array.isArray(section.warmFiles)) {
 		config.warmFiles = section.warmFiles as string[];
