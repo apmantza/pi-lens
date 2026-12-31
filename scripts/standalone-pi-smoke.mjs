@@ -267,6 +267,7 @@ async function session(name, run, options) {
 	};
 	const evidence = {
 		commands: [],
+		notices: [],
 		steps: {},
 		timeouts: [],
 		latency: [],
@@ -320,6 +321,10 @@ async function session(name, run, options) {
 				isError: m.isError === true,
 				later: "",
 			};
+	});
+	pi.onMessage((m) => {
+		if (m.type === "extension_ui_request" && m.method === "notify")
+			evidence.notices.push(String(m.message));
 	});
 	let ended = 0;
 	pi.onMessage((m) => {

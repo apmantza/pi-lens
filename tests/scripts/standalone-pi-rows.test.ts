@@ -15,6 +15,8 @@ import {
 	judgeMarkdown,
 	judgeNoNodeFresh,
 	judgeNoNodeInstalled,
+	judgeNoNodeLanguageServer,
+	judgeNoNodeUnnamed,
 	judgeRun,
 	judgeTypeScript,
 	type Row,
@@ -136,28 +138,72 @@ describe("the rows", () => {
 		expect(install([])).toBe("fail");
 	});
 
-	it("turns a known-defect row red once Node is named", () => {
-		const files = (text: string): SessionEvidence => ({
-			steps: {
-				md: step(text),
-				css: step(`${text} stylelint: not installed`),
-				ts: step(text),
-			},
-			latency: [
-				runner("markdownlint", "doc.md", "skipped", 0, "not-installed"),
-			],
-		});
-		expect(judgeNoNodeFresh(files("wrote")).status).toBe("known-defect");
-		expect(judgeNoNodeInstalled(files("✓ Markdown clean")).status).toBe(
-			"known-defect",
-		);
-		expect(judgeNoNodeFresh(files("no Node.js found")).detail).toContain(
-			"required row",
-		);
-		expect(judgeNoNodeInstalled(files("something else")).status).toBe("fail");
-		expect(judgeNoNodeFresh(files("markdownlint did not run")).status).toBe(
+	// Recurrence: #6794's final shape. Without Node a skipped linter must say so;
+	// what still does not is recorded exactly, so a change in either shows.
+	const RUNTIME =
+		"a runtime it needs (such as Node.js or Java) is not installed";
+	const TS_SILENT =
+		"jsts analysis unavailable; no primary language server answered (it could not be started, or was still starting)";
+	const noNode = (
+		change: Partial<{
+			md: string;
+			css: string;
+			ts: string;
+			graph: string;
+			oxlint: string;
+			notices: string[];
+		}> = {},
+	): SessionEvidence => ({
+		steps: {
+			md: step(change.md ?? "markdown analysis unavailable"),
+			css: step(change.css ?? `stylelint: ${RUNTIME}`),
+			ts: step(change.ts ?? TS_SILENT),
+			graph: step(change.graph ?? TS_SILENT),
+		},
+		notices: change.notices ?? ["pi-lens: no Node.js found: x"],
+		latency: [
+			["markdownlint", "doc.md"],
+			["stylelint", "style.css"],
+			["oxlint", "bad.ts"],
+		].map(([id, file]) =>
+			runner(
+				id,
+				file,
+				"skipped",
+				0,
+				id === "oxlint"
+					? (change.oxlint ?? "runtime-missing")
+					: "runtime-missing",
+			),
+		),
+	});
+
+	it("requires the record, the named linter and one user notice without Node", () => {
+		expect(judgeNoNodeFresh(noNode()).status).toBe("pass");
+		expect(judgeNoNodeFresh(noNode({ oxlint: "not-installed" })).status).toBe(
 			"fail",
 		);
+		expect(judgeNoNodeFresh({ ...noNode(), latency: [] }).status).toBe("fail");
+		expect(judgeNoNodeFresh(noNode({ css: "stylelint: x" })).status).toBe(
+			"fail",
+		);
+		expect(judgeNoNodeFresh(noNode({ notices: [] })).status).toBe("fail");
+		const twice = ["no Node.js found", "no Node.js found"];
+		expect(judgeNoNodeFresh(noNode({ notices: twice })).status).toBe("fail");
+	});
+
+	it("turns a known-defect row red once its wrong answer changes", () => {
+		const clean = noNode({ md: "✓ Markdown clean" });
+		expect(judgeNoNodeInstalled(clean).status).toBe("known-defect");
+		expect(judgeNoNodeInstalled(noNode()).status).toBe("fail");
+		expect(judgeNoNodeUnnamed(noNode()).status).toBe("known-defect");
+		const named = noNode({
+			md: `markdown analysis unavailable markdownlint: ${RUNTIME}`,
+		});
+		expect(judgeNoNodeUnnamed(named).status).toBe("fail");
+		expect(judgeNoNodeLanguageServer(noNode()).status).toBe("known-defect");
+		const told = noNode({ ts: `${TS_SILENT} Node.js` });
+		expect(judgeNoNodeLanguageServer(told).status).toBe("fail");
 	});
 });
 

@@ -6,6 +6,7 @@
  * A session's evidence:
  *   { execPath, bun,            what the host said of itself
  *     commands: [name],         from `get_commands`
+ *     notices: [text],          what pi showed the user
  *     steps: { <id>: { text, isError, later } },  one scripted tool call each
  *     latency: [record],        pi-lens's latency.log
  *     timeouts: [string],       waits that ran out
@@ -147,53 +148,87 @@ export function judgeInstall(evidence) {
 		: pass;
 }
 
+const RUNTIME = "a runtime it needs (such as Node.js or Java) is not installed";
+
+/** The npm linters a session without Node must skip, and the file each is for. */
+const NPM_LINTERS = [
+	["markdownlint", "doc.md"],
+	["stylelint", "style.css"],
+	["oxlint", "bad.ts"],
+];
+
 /**
- * Without Node, each skipped check must say Node is missing. Today none does.
- * A known-defect row is red when the answer is neither the right one nor the
- * recorded wrong one, and red again once it is right, so it gets promoted.
+ * What every session without Node must get right, whatever else it gets wrong:
+ * each npm linter's durable row says `runtime-missing`, stylelint is named to
+ * the agent, and the user is told about Node exactly once. A known defect is
+ * judged only on top of this, on the exact wrong answer: any other answer is
+ * red, so a fixed one gets promoted to a required row.
  */
 function judgeNoNode(evidence, wrongAnswer) {
-	const ids = ["md", "css", "ts"];
-	for (const id of ids) {
+	for (const id of ["md", "css", "ts", "graph"]) {
 		const { missing } = step(evidence, id);
 		if (missing) return missing;
 	}
-	const saysNode = ids.filter((id) =>
-		/no Node\.js found/.test(seen(evidence.steps[id])),
-	);
-	if (saysNode.length === ids.length)
-		return fail(
-			"each skipped check now says Node is missing: make this a required row",
+	for (const [runnerId, file] of NPM_LINTERS) {
+		const reasons = rowsOf(evidence.latency, runnerId, file).map(
+			(r) => r.metadata?.skipReason ?? r.status,
 		);
-	const wrong = wrongAnswer(evidence);
+		if (!reasons.length || reasons.some((r) => r !== "runtime-missing"))
+			return fail(
+				`${runnerId} on ${file} must be skipped as runtime-missing, got ${reasons.join(", ") || "no row"}`,
+			);
+	}
+	if (!seen(evidence.steps.css).includes(`stylelint: ${RUNTIME}`))
+		return fail(
+			`stylelint is not named to the agent: ${excerpt(evidence.steps.css.text)}`,
+		);
+	const told = (evidence.notices ?? []).filter((n) =>
+		n.includes("no Node.js found"),
+	);
+	if (told.length !== 1)
+		return fail(`the user was told about Node ${told.length} times, not once`);
+	if (!wrongAnswer) return pass;
+	const wrong = wrongAnswer(evidence.steps);
 	return wrong
 		? { status: "known-defect", detail: wrong }
 		: fail(
-				`neither the right answer nor the recorded wrong one: ${excerpt(evidence.steps.md.text)}`,
+				`the recorded wrong answer changed (make this a required row if it is now right): ${excerpt(evidence.steps.md.text)} ${excerpt(evidence.steps.ts.text)}`,
 			);
 }
 
-/** No Node, nothing installed: the Markdown check is left out without a word. */
-export const judgeNoNodeFresh = (evidence) =>
-	judgeNoNode(evidence, ({ steps, latency }) => {
-		const md = rowsOf(latency, "markdownlint", "doc.md");
-		const silent =
-			md.some((r) => r.metadata?.skipReason === "not-installed") &&
-			!/markdownlint|MD012|no Node\.js found/i.test(seen(steps.md));
-		return silent && steps.css.text.includes("stylelint: not installed")
-			? 'Markdown: skipped "not-installed" and nothing said; CSS: "stylelint: not installed"'
-			: undefined;
-	});
+/** No Node, nothing installed. */
+export const judgeNoNodeFresh = (evidence) => judgeNoNode(evidence);
 
 /** Node gone after the tools were installed: a file with errors reads clean. */
 export const judgeNoNodeInstalled = (evidence) =>
-	judgeNoNode(evidence, ({ steps, latency }) => {
-		const md = rowsOf(latency, "markdownlint", "doc.md");
-		return md.some((r) => r.status === "skipped") &&
-			steps.md.text.includes("Markdown clean")
+	judgeNoNode(evidence, ({ md }) =>
+		md.text.includes("Markdown clean")
 			? '"✓ Markdown clean" for a file with two MD012 errors; markdownlint was skipped'
-			: undefined;
-	});
+			: undefined,
+	);
+
+/** markdownlint and oxlint are skipped, and the agent is not told their names. */
+export const judgeNoNodeUnnamed = (evidence) =>
+	judgeNoNode(evidence, ({ md, ts }) =>
+		md.text.includes("markdown analysis unavailable") &&
+		ts.text.includes("jsts analysis unavailable") &&
+		!seen(md).includes("markdownlint:") &&
+		!seen(ts).includes("oxlint:")
+			? "the Markdown and TypeScript notices name neither markdownlint nor oxlint"
+			: undefined,
+	);
+
+/** The language servers npm installs do not say Node is what they lack. */
+export const judgeNoNodeLanguageServer = (evidence) =>
+	judgeNoNode(evidence, ({ ts, graph }) =>
+		ts.text.includes("jsts analysis unavailable") &&
+		graph.text.includes(
+			"no primary language server answered (it could not be started, or was still starting)",
+		) &&
+		!seen(ts).includes("Node.js")
+			? 'TypeScript reads "no primary language server answered (it could not be started, or was still starting)"; Node is not named'
+			: undefined,
+	);
 
 export function judgeNoLeftovers(evidence) {
 	const left = evidence?.leftovers ?? [];
@@ -215,6 +250,8 @@ export const ROWS = [
 	["snapshot-worker", "edits", judgeSnapshotWorker],
 	["no-node-fresh", "no-node-fresh", judgeNoNodeFresh],
 	["no-node-installed", "no-node-installed", judgeNoNodeInstalled],
+	["no-node-unnamed", "no-node-fresh", judgeNoNodeUnnamed],
+	["no-node-language-server", "no-node-fresh", judgeNoNodeLanguageServer],
 ];
 
 /** Rows this run may skip, with the reason. Any other skip is a failure. */

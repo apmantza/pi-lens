@@ -8,6 +8,7 @@ export interface SessionEvidence {
 	execPath?: string;
 	bun?: string;
 	commands?: string[];
+	notices?: string[];
 	steps?: Record<string, StepEvidence>;
 	latency?: Array<Record<string, unknown>>;
 	timeouts?: string[];
@@ -37,6 +38,8 @@ export declare const judgeSnapshotWorker: Judge;
 export declare const judgeInstall: Judge;
 export declare const judgeNoNodeFresh: Judge;
 export declare const judgeNoNodeInstalled: Judge;
+export declare const judgeNoNodeUnnamed: Judge;
+export declare const judgeNoNodeLanguageServer: Judge;
 export declare const judgeNoLeftovers: Judge;
 export declare const ROWS: Row[];
 export declare const DECLARED_SKIPS: Record<string, string>;
