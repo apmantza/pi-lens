@@ -31,6 +31,7 @@
 // until the test kills this process.
 
 import { spawn } from "node:child_process";
+import { hang } from "../support/hang-child.mjs";
 
 const target = process.argv[2];
 if (!target) {
@@ -70,4 +71,4 @@ process.stdout.write(`CHILD_PID:${child.pid}\n`);
 
 // Keep this shim alive so the test controls exactly when (and how — SIGKILL,
 // no goodbye) it dies.
-setInterval(() => {}, 60_000);
+hang();

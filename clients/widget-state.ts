@@ -1,3 +1,4 @@
+import type { BlockerHolder, OriginUnknownReason } from "./dispatch/types.js";
 import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
@@ -23,19 +24,24 @@ import { fitLine } from "./tui-fit.js";
 import { WriteOrderingGuard } from "./write-ordering-guard.js";
 import { collectForwardImportMtimes } from "./blocker-freshness.js";
 import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
-import { isCrossFileBlocker } from "./inline-blocker-fields.js";
+import {
+	isCrossFileBlocker,
+	originUnknownLabel,
+	restatementClause,
+} from "./inline-blocker-fields.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
 import { recordBlockerFreshnessUnknown } from "./blocker-ledger.js";
 import { PAST_EOF_STALE_MARKER } from "./diagnostic-line-freshness.js";
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { FormatterOutcomeKind } from "./formatters.js";
 import {
-	anchorsForDiagnostic,
 	cachedAnchorMarks,
 	getDisposition,
 	registerWidgetDispositionReconciler,
-	strictAnchorSpan,
 	strictAnchorSpansIn,
+	strictSpans,
+	type StrictSpans,
+	weakAnchorForDiagnostic,
 	type CachedAnchorMarks,
 	type Disposition,
 	type DispositionMarkTarget,
@@ -324,6 +330,13 @@ export interface WidgetDiagnostic {
 	recheckRunning?: true;
 	serverId?: string;
 	/**
+	 * #6603: who holds this blocker now that its own tool went silent
+	 * (`restatementClause`), beside the message: the text is identity.
+	 */
+	heldNote?: string;
+	/** #4483: said after the message. */
+	ageLabel?: string;
+	/**
 	 * Round 2 (#6146 thread 5): the dispatch runner that produced this row
 	 * (`Diagnostic.runnerId`, e.g. `biome-check-json` for a `tool: "biome"`
 	 * row), preserved by `normalizeDiagnostics`. A settled deferred runner
@@ -432,6 +445,11 @@ interface FileRecord {
 		otherReason?: string | undefined;
 	};
 	touchedAt: number;
+	/**
+	 * #6746: when the rows were last seen. A formatter or runner write moves
+	 * `touchedAt` only. Absent before the first check, and in an older snapshot.
+	 */
+	answeredAt?: number;
 	/**
 	 * The widget turn counter's value when this record last received evidence
 	 * (a diagnostics commit, a formatter or runner write). `advanceWidgetTurn`
@@ -640,6 +658,7 @@ function groupDispositions(
 	cwd: string,
 	anchor: string,
 	content: string,
+	spans?: StrictSpans,
 ): Map<WidgetDiagnostic, DispositionMatch> {
 	if (group.some((row) => row.messageFlattened === true)) {
 		recordDegradationOnce({
@@ -653,6 +672,7 @@ function groupDispositions(
 		cwd,
 		filePath: anchor,
 		content,
+		spans,
 		identities: renderedDispositionIdentities,
 	});
 }
@@ -682,8 +702,7 @@ export function countWidgetRowsNamedBy(
 	const own = rows.filter((row) => (row.citedFile ?? filePath) === filePath);
 	if (disposition === "flagged") {
 		return own.filter(
-			(row) =>
-				anchorsForDiagnostic(cwd, filePath, row, content).weak === markAnchor,
+			(row) => weakAnchorForDiagnostic(cwd, filePath, row) === markAnchor,
 		).length;
 	}
 	let named = 0;
@@ -779,9 +798,20 @@ export function reconcileWidgetDisposition(
 	const keep = (found: Map<WidgetDiagnostic, DispositionMatch>): void => {
 		for (const [row, match] of found) matched.set(row, match);
 	};
+	// #1649: one split per anchor file, shared by the filter and the span stamp.
+	const spansByAnchor = new Map<string, StrictSpans>();
+	const filterGroup = (
+		anchor: string,
+		group: WidgetDiagnostic[],
+		anchorContent: string,
+	): void => {
+		const spans = strictSpans(anchorContent);
+		spansByAnchor.set(anchor, spans);
+		keep(groupDispositions(group, cwd, anchor, anchorContent, spans));
+	};
 	for (const [anchor, group] of groups) {
 		if (anchor === target.filePath) {
-			keep(groupDispositions(group, cwd, anchor, source));
+			filterGroup(anchor, group, source);
 			continue;
 		}
 		const decision = citedAnchorMarks(anchor, group);
@@ -794,27 +824,24 @@ export function reconcileWidgetDisposition(
 		// Skipping the pass here instead was tried and is not the enforcement:
 		// neutering that `continue` left every test green, because a row the
 		// filter dropped is kept live by the lookup guard anyway (#5044 r2).
-		const anchorContent = decision.marks === "strict" ? decision.content : "";
-		keep(groupDispositions(group, cwd, anchor, anchorContent));
+		filterGroup(
+			anchor,
+			group,
+			decision.marks === "strict" ? decision.content : "",
+		);
 	}
 	const normalized: WidgetDiagnostic[] = current.flatMap((diagnostic) => {
 		const anchor = diagnostic.citedFile ?? target.filePath;
 		const decision =
 			anchor === target.filePath ? undefined : citedMarks.get(anchor);
 		const refused = decision?.marks === "refused";
-		const anchorContent =
-			decision === undefined
-				? source
-				: decision.marks === "strict"
-					? decision.content
-					: "";
 		const entry = refused ? undefined : matched.get(diagnostic);
 		if (
 			entry?.disposition === "false-positive" ||
 			entry?.disposition === "suppress"
 		) {
 			// #3183: stamp the strict anchor's own SPAN so the row's lifetime can
-			// later ask the mark instead of the file's mtime. `anchorContent` is
+			// later ask the mark instead of the file's mtime. `spansByAnchor` holds
 			// the content the anchors above were derived from, so the span is the
 			// one the mark itself binds to. Only the STRICT arm has a span — a weak
 			// `suppress` mark hashes no line — and re-tagging always re-derives it,
@@ -826,7 +853,7 @@ export function reconcileWidgetDisposition(
 			const { anchorSpan: _previousSpan, ...base } = diagnostic;
 			const span =
 				entry.disposition === "false-positive"
-					? strictAnchorSpan(anchorContent, diagnostic.line)
+					? spansByAnchor.get(anchor)?.at(diagnostic.line)
 					: undefined;
 			return [
 				{
@@ -857,10 +884,8 @@ export function reconcileWidgetDisposition(
 		// on the row's own WEAK anchor, as `lens_diagnostics` does.
 		const flagged =
 			!refused &&
-			getDisposition(
-				cwd,
-				anchorsForDiagnostic(cwd, anchor, diagnostic, anchorContent).weak,
-			)?.disposition === "flagged";
+			getDisposition(cwd, weakAnchorForDiagnostic(cwd, anchor, diagnostic))
+				?.disposition === "flagged";
 		return flagged ? [{ ...baseDiagnostic, flagged: true }] : [baseDiagnostic];
 	});
 	const rec = getOrCreate(target.filePath);
@@ -1020,6 +1045,8 @@ export interface PersistedWidgetState {
 		/** #6146 r3: absent in an older snapshot; re-classified from the reason on import. */
 		deferredCoverageOwed?: DeferredCoverageOwed;
 		touchedAt: number;
+		/** #6746: absent in a snapshot older than the field, which states no answer. */
+		answeredAt?: number;
 	}>;
 }
 
@@ -1049,6 +1076,7 @@ export function exportWidgetState(): PersistedWidgetState {
 				deferredCoverageOwed: rec.deferredCoverageOwed,
 			}),
 			touchedAt: rec.touchedAt,
+			...(rec.answeredAt !== undefined && { answeredAt: rec.answeredAt }),
 		})),
 	};
 }
@@ -1224,6 +1252,7 @@ export function importWidgetState(
 				}),
 			}),
 			touchedAt: recordTouchedAt,
+			...(typeof f.answeredAt === "number" && { answeredAt: f.answeredAt }),
 			touchedTurn: widgetTurn,
 		});
 	}
@@ -1595,6 +1624,8 @@ type OwedServerState = "deferred" | "unproven" | "gave up";
 interface OwedRequest {
 	readonly filePath: string;
 	readonly serverId: string;
+	/** The file's own send. #6745: not a later question another file's edit
+	 *  asked, whose silence says nothing of the write the note is about. */
 	readonly markedAtMs: number;
 }
 
@@ -1684,6 +1715,8 @@ interface RawWidgetDiagnostic {
 	recheckRunning?: true;
 	serverId?: string;
 	runnerId?: string;
+	heldBy?: readonly BlockerHolder[];
+	originUnknown?: OriginUnknownReason;
 	fixable?: boolean | undefined;
 }
 
@@ -1698,6 +1731,8 @@ function normalizeDiagnostics(
 ): WidgetDiagnostic[] {
 	return diagnostics.map((d) => {
 		const rule = d.rule ?? d.id;
+		const heldNote = restatementClause(d);
+		const ageLabel = originUnknownLabel(d);
 		return {
 			severity: d.severity ?? "info",
 			semantic: d.semantic,
@@ -1726,6 +1761,8 @@ function normalizeDiagnostics(
 				}),
 			}),
 			...(d.serverId !== undefined && { serverId: d.serverId }),
+			...(heldNote !== undefined && { heldNote }),
+			...(ageLabel !== undefined && { ageLabel }),
 			// Preserved so the stored row canonicalizes to
 			// the same rule identity as its raw LSP row.
 			...(d.source !== undefined && { source: d.source }),
@@ -1849,8 +1886,7 @@ function retainSuppressedRows(
 	)
 		? readContentOrUndefined(filePath)
 		: undefined;
-	const spans =
-		content === undefined ? undefined : strictAnchorSpansIn(content);
+	const spans = content === undefined ? undefined : strictSpans(content);
 	const retained = tagged.filter((d) => {
 		const collisions = reported.get(retentionIdentity(d));
 		// Nothing re-reported this finding, so retention rule 2 has nothing to say.
@@ -1863,14 +1899,12 @@ function retainSuppressedRows(
 		// The mark stopped applying — its line is gone from the file — so the
 		// colliding finding IS this one, re-reported now that the filter no longer
 		// drops it (retirement rule 2, and the same verdict the sweep reaches).
-		if (!spans.has(d.anchorSpan)) return false;
+		if (!spans.all().has(d.anchorSpan)) return false;
 		// The mark still applies. Only a collision sitting ON the marked line is
 		// the same finding (its line number may have shifted under an edit — #3158
 		// round 2 F2); any other is a DIFFERENT occurrence this strict anchor never
 		// covered, and replacing the row with it loses a live mark (#3183).
-		return !collisions.some(
-			(i) => strictAnchorSpan(content, i.line) === d.anchorSpan,
-		);
+		return !collisions.some((i) => spans.at(i.line) === d.anchorSpan);
 	});
 	if (retained.length > MAX_RETAINED_SUPPRESSED_PER_FILE) {
 		// Freshest observations win the cap. One record per FILE, never one per
@@ -1943,9 +1977,8 @@ function commitDiagnostics(
 	// preserved + incoming entries, not the (possibly aging) incoming stamp, so a
 	// record holding a fresh preserved entry doesn't sort/gate as stale. Empty set
 	// falls back to the passed `observedAt` (or now).
-	rec.touchedAt = unfinished
-		? priorTouchedAt
-		: freshestObservation(normalized, observedAt ?? Date.now());
+	rec.answeredAt = freshestObservation(normalized, observedAt ?? Date.now());
+	rec.touchedAt = unfinished ? priorTouchedAt : rec.answeredAt;
 	// The turn stamp moves on every commit, including a `keepUnfinished` merge:
 	// rows arrived, which is new evidence even when the clock stays (#5258).
 	rec.touchedTurn = widgetTurn;
@@ -2875,6 +2908,23 @@ export function listWidgetCheckedFiles(): string[] {
 }
 
 /**
+ * #6746: when the file's row last stated an answer, and whether that answer
+ * holds no blocker. `undefined` when it states none, or when no check of its
+ * kind completed.
+ */
+export function widgetAnswerOf(
+	filePath: string,
+): { atMs: number; clean: boolean } | undefined {
+	const rec = files.get(fileMapKey(filePath));
+	if (rec?.answeredAt === undefined || rec.uncheckedReason !== undefined)
+		return undefined;
+	const clean = !rec.allDiagnostics.some(isBlocking);
+	return rec.hasFinalDiagnosticsSnapshot || !clean
+		? { atMs: rec.answeredAt, clean }
+		: undefined;
+}
+
+/**
  * #6541: something `filePath` depended on, or may have, was deleted, so its row
  * is no answer until a new check: it is no longer final. With `imported` the
  * file is known to name what is gone, and its blocking LSP findings go stale
@@ -3210,12 +3260,44 @@ export function retireWidgetCitedRows(
 	);
 	const kept = rec.allDiagnostics.filter((row) => !gone.has(citedRowKey(row)));
 	const dropped = rec.allDiagnostics.length - kept.length;
-	if (dropped === 0) return 0;
-	rec.allDiagnostics = kept;
-	rec.diagnostics = capStoredDiagnostics(kept);
-	rec.diagnosticCounts = countDiagnostics(kept);
-	requestRender();
+	if (dropped > 0) storeNarrowedRows(rec, kept);
 	return dropped;
+}
+
+function storeNarrowedRows(rec: FileRecord, rows: WidgetDiagnostic[]): void {
+	rec.allDiagnostics = rows;
+	rec.diagnostics = capStoredDiagnostics(rows);
+	rec.diagnosticCounts = countDiagnostics(rows);
+	requestRender();
+}
+
+/**
+ * #6603: make the rows another tool holds say what the commit gate's record of
+ * the file says: `recorded` is its rows now. A held row it dropped leaves; one
+ * it kept takes its note. Not a diagnostics write, as above.
+ */
+export function syncWidgetHeldRows(
+	filePath: string,
+	recorded: readonly RawWidgetDiagnostic[],
+): void {
+	const rec = files.get(fileMapKey(filePath));
+	if (!rec) return;
+	const key = (row: WidgetDiagnostic) =>
+		JSON.stringify([row.line ?? null, findingIdentity(row)]);
+	const notes = new Map(
+		normalizeDiagnostics(filePath, recorded, 0).map((row) => [
+			key(row),
+			row.heldNote,
+		]),
+	);
+	storeNarrowedRows(
+		rec,
+		rec.allDiagnostics.flatMap(({ heldNote, ...row }) => {
+			if (heldNote === undefined) return [row];
+			const note = notes.get(key(row));
+			return note === undefined ? [] : [{ ...row, heldNote: note }];
+		}),
+	);
 }
 
 /** @internal Test-only helpers. Do not use in production code. */
@@ -3636,13 +3718,15 @@ export function renderWidget(
 					: "";
 			const rule = d.rule ? dim(` ${d.rule}`) : "";
 			const staleTag = d.stale ? dim(` ${STALE_LINE_MARKER}`) : "";
+			const ageTag = d.ageLabel ? dim(` (${d.ageLabel})`) : "";
 			const prefix = `   ${d.stale ? dim("○") : red("●")} ${loc}${rule}  `;
 			const msgWidth = Math.max(
 				1,
-				w - visibleWidth(prefix) - visibleWidth(staleTag),
+				w - visibleWidth(prefix) - visibleWidth(ageTag + staleTag),
 			);
-			const msg = fitLine(d.message, msgWidth, "…");
-			lines.push(fitLine(`${prefix}${msg}${staleTag}`, w));
+			const text = d.heldNote ? `${d.heldNote}: ${d.message}` : d.message;
+			const msg = fitLine(text, msgWidth, "…");
+			lines.push(fitLine(`${prefix}${msg}${ageTag}${staleTag}`, w));
 		}
 	}
 

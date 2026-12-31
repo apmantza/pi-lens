@@ -48,6 +48,7 @@ import { probeToolAsync } from "../../../clients/tool-probe.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { shortenTimer } from "../../support/shorten-timer.js";
 import { asRunner } from "../../support/runner-double.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 // lane: dev-box-only on win32 (the stub is a POSIX shebang script); the
 // ubuntu and macOS Unit tests legs run it.
@@ -147,7 +148,7 @@ describe.skipIf(process.platform === "win32")(
  * shows the cooldown is keyed by runner id, never by the launcher.
  */
 describe("which runner spawns arm the cooldown (#5413)", () => {
-	const HANG = ["-e", "setInterval(() => {}, 1 << 30)"];
+	const HANG = ["-e", HANG_SOURCE];
 	let env: ReturnType<typeof setupTestEnvironment>;
 
 	beforeEach(() => {

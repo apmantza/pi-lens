@@ -2138,13 +2138,10 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		stamp(b, -1_000);
 		const facts = new FactStore();
 		const { registry, release, spawned, setRows } = pinnedSetup([]);
-		const { preEditAbsentFactKey } =
+		const { notePreEditAbsent } =
 			await import("../../../clients/dispatch/pre-edit-seed.js");
 		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
-		facts.setBoundedSessionFact(
-			preEditAbsentFactKey(normalizeMapKey(path.resolve(dir, "b.ts"))),
-			true,
-		);
+		notePreEditAbsent(facts, normalizeMapKey(path.resolve(dir, "b.ts")));
 		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
 		await spawned;
 		await dispatch(registry, dir, b, true, RUNNER, {
@@ -2258,6 +2255,12 @@ describe("the retry of a PATH-resolved linter (#6520 F12)", () => {
 			else
 				setImmediate(() => {
 					if (lint) child.stdout.emit("data", Buffer.from(linter.clean));
+					// #6741: credo's second question, before it says clean.
+					if (args[1] === "info")
+						child.stdout.emit(
+							"data",
+							Buffer.from('{"config":{"files":["a.ex"]}}'),
+						);
 					exit(0, null);
 				});
 			return child;

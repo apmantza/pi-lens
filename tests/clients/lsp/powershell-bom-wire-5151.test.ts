@@ -9,8 +9,8 @@
  * U+FEFF as a token, and reports syntax errors that `Parser.ParseFile` (which
  * consumes the BOM as an encoding marker) never reports for the same file.
  *
- * Production chain: the REAL `handleNotifyOpen` / `handleNotifyChange` (the
- * one boundary every open, change, save and resync passes through) against a
+ * Production chain: the REAL `handleNotifyOpen` (the
+ * one boundary every open, save and resync passes through) against a
  * mock `MessageConnection`, the process boundary. The bytes over a real stdio
  * stream are `powershell-bom-wire-5151.integration.test.ts`.
  *
@@ -21,9 +21,9 @@
  * `clients/lsp/diagnostic-binding.ts`).
  */
 
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import { describe, expect, it, vi } from "vitest";
 import {
-	handleNotifyChange,
 	handleNotifyOpen,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -91,7 +91,7 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 	it("didChange on an open document carries the same replacement (Full sync)", async () => {
 		const state = psState();
 		await handleNotifyOpen(state, FILE, BOM + BODY, "powershell");
-		await handleNotifyChange(state, FILE, BOM + SECOND_BODY);
+		await handleNotifyOpen(state, FILE, BOM + SECOND_BODY, "typescript");
 
 		const [change] = sent(state, "textDocument/didChange");
 		expect(change.contentChanges).toEqual([{ text: ` ${SECOND_BODY}` }]);
@@ -99,7 +99,7 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 
 	it("a change that reaches a never-opened document takes the didOpen fallback with the replacement", async () => {
 		const state = psState();
-		await handleNotifyChange(state, FILE, BOM + BODY);
+		await handleNotifyOpen(state, FILE, BOM + BODY, "typescript");
 
 		const [open] = sent(state, "textDocument/didOpen");
 		expect(open.textDocument.text).toBe(` ${BODY}`);
@@ -108,9 +108,11 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 	it("Incremental sync retains the wire text as the basis of the next ranged change", async () => {
 		const state = psState({ syncKind: TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL });
 		await handleNotifyOpen(state, FILE, BOM + BODY, "powershell");
-		expect(state.documentContentHashes.get(KEY)?.text).toBe(` ${BODY}`);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(KEY)?.text,
+		).toBe(` ${BODY}`);
 
-		await handleNotifyChange(state, FILE, BOM + SECOND_BODY);
+		await handleNotifyOpen(state, FILE, BOM + SECOND_BODY, "typescript");
 		const [change] = sent(state, "textDocument/didChange");
 		expect(change.contentChanges[0].text).toBe(` ${SECOND_BODY}`);
 		// The range spans the document the server holds: BODY's last line is the
@@ -119,7 +121,9 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 			line: 4,
 			character: 0,
 		});
-		expect(state.documentContentHashes.get(KEY)?.text).toBe(` ${SECOND_BODY}`);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(KEY)?.text,
+		).toBe(` ${SECOND_BODY}`);
 	});
 
 	it("didSave text carries the replacement too", async () => {
@@ -158,9 +162,9 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 			);
 			// `boundToCurrentDisk` re-hashes the disk read (BOM included); a hash of
 			// the wire text would make every BOM file read as changed on disk.
-			expect(state.documentContentHashes.get(KEY)?.hash).toBe(
-				hashDiagnosticContent(BOM + BODY),
-			);
+			expect(
+				openDocumentRecords(state).documentContentHashes.get(KEY)?.hash,
+			).toBe(hashDiagnosticContent(BOM + BODY));
 			expect(hashDiagnosticContent(BOM + BODY)).not.toBe(
 				hashDiagnosticContent(` ${BODY}`),
 			);

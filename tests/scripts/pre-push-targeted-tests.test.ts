@@ -1510,6 +1510,9 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/diagnostic-evidence-write-census.test.ts",
 			// #6206: walks the production trees for every pending pair store write.
 			"tests/config/pending-pair-store-write-census.test.ts",
+			"tests/clients/delivery-surface-ratchet.test.ts",
+			"tests/clients/project-diagnostics/analyzer-coverage.test.ts",
+			"tests/config/widget-freshness-owner.test.ts",
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",

@@ -100,6 +100,12 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"behavior table over four report clients; its readdir checks one scratch parent for leftovers, not a source population sweep",
 	// #5594: the overlay seam's behaviour table. Its readdir checks that one run
 	// left nothing in its own scratch parent, so there is no source population.
+	// #6775: the Go copy's behaviour cells. Their readdir lists what one run
+	// held, or left, in its own scratch package.
+	"tests/clients/dispatch/runners/excluded-file-6741.test.ts":
+		"runner behaviour cells; its readdir lists one scratch Go package and the copy a run made of it, not a source population sweep",
+	"tests/index-5553-staged-delta-gate.test.ts":
+		"commit-gate behaviour cells; its readdir lists one scratch Go package while a copy is open (#6775), not a source population sweep",
 	// #5621: the seed-copy behaviour cells. Their readdir checks that one failed
 	// copy write left no `pi-lens-seed-*` file in its own scratch repo.
 	"tests/clients/dispatch/seed-content-mode-5621.test.ts":
@@ -157,6 +163,9 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/bounded-pid-file-lock.test.ts":
 		"lock behavior cases; it lists one lock directory and asserts an empty " +
 		"degradation ledger, not a production population sweep",
+	// #6772: node:fs refuses the listing of named folders.
+	"tests/clients/dependency-checker-scan-project-cycles.test.ts":
+		"mocks node:fs readdir for EACCES fault-injection cases (#6772); its empty-result assertions probe one gate, not a production population sweep",
 	"tests/clients/bundled-resource-health.test.ts":
 		"mocks node:fs's readdirSync for one EACCES fault-injection case and asserts notify/degradation counts with toHaveLength(0); not a registered-or-fail production population sweep (#2636, same shape as skills-resolver.test.ts below)",
 	"tests/clients/bus-producer-coverage.test.ts":
@@ -270,6 +279,8 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"mocks node:fs's readdirSync to fault-inject the bundled tree-sitter-queries root and asserts notify/degradation counts with toHaveLength(0); not a registered-or-fail production population sweep (#2636, same shape as skills-resolver.test.ts)",
 	"tests/clients/tree-sitter-cache-stats-astgrep-coverage.test.ts":
 		"tree-sitter behavior cases, not a production population sweep",
+	"tests/scripts/smoke-linter-events.test.ts":
+		"walks a scratch tree for snapshotTree cases and checks every declared row by name; a behavior case, not a production population sweep (#6475)",
 	"tests/scripts/local-nightly-process.test.ts":
 		"lists the marker files one run.sh wrote into its scratch volume; a behavior case, not a production population sweep (#6498)",
 	"tests/scripts/provision-lsp-servers.test.ts":

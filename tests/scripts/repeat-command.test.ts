@@ -16,6 +16,7 @@ import {
 	removeTempDirSync,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { HANG_SOURCE } from "../support/hang-child.mjs";
 
 const SCRIPT = fileURLToPath(
 	new URL("../../scripts/repeat-command.mjs", import.meta.url),
@@ -101,10 +102,10 @@ describe("repeat-command ends a run that does not end (#6561)", () => {
 			fs.writeFileSync(
 				script,
 				`const { spawn } = require("node:child_process");
-const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+const child = spawn(process.execPath, ["-e", "${HANG_SOURCE}"], { stdio: "inherit" });
 require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
 console.log("started");
-setInterval(() => {}, 1000);
+${HANG_SOURCE}
 `,
 			);
 			const logPath = path.join(env.tmpDir, "run-1.log");
@@ -156,7 +157,7 @@ describe("repeat-command stops what it started (#6561)", () => {
 					"--",
 					process.execPath,
 					"-e",
-					"console.log(process.pid); setInterval(() => {}, 1000)",
+					`console.log(process.pid); ${HANG_SOURCE}`,
 				],
 				{ stdio: "ignore" },
 			);

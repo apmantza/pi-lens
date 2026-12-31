@@ -79,7 +79,6 @@ import {
 	getFailedLspServerIds,
 	getSessionLanguages,
 	getWidgetSummary,
-	reconcileCascadeNeighborLspErrors,
 	renderWidget,
 	scheduleStaleReconcile,
 	setRenderCallback,
@@ -206,18 +205,8 @@ import {
 	readCrossProcessTouchesForSessionStart,
 	readCrossProcessTouchesForTurnStart,
 } from "./clients/recent-touches.js";
-import { registerCascadeTierReconcileTask } from "./clients/lsp/cascade-tier.js";
-import {
-	buildResolvedFoundCascadeRun,
-	forgetCascadePendingNeighbor,
-	PRIMARY_SERVER_SOURCES,
-} from "./clients/cascade-format.js";
 import { initLSPConfig } from "./clients/lsp/config.js";
-import {
-	getLSPService,
-	peekLSPService,
-	resetLSPService,
-} from "./clients/lsp/capabilities.js";
+import { getLSPService, resetLSPService } from "./clients/lsp/capabilities.js";
 import { shouldInitializeSessionRoot } from "./clients/lsp/session-roots.js";
 import { warmLspService } from "./clients/lsp-lazy.js";
 import {
@@ -315,7 +304,6 @@ import {
 } from "./clients/session-lifecycle.js";
 import {
 	clearLastAnalyzedStateCache,
-	flushDebouncedToolResults,
 	handleToolExecutionEnd,
 	handleToolResult,
 	publishSettledSweepDrift,
@@ -736,7 +724,7 @@ const cacheManager = new CacheManager();
 // #484: the quiet-window task registry (clients/quiet-window.ts `_tasks`) is
 // module-level and survives factory re-activation in the same process (#473
 // in-process subagent re-binds, reload). Register the turn-summary emit task
-// ONCE (flag below, same pattern as registerCascadeTierReconcileTask) and
+// ONCE (flag below) and
 // have it read the CURRENT activation's pi/flag closures through this
 // holder, refreshed on every activation — never a stale captured `pi`.
 let _bridgeGetFlag:
@@ -2359,9 +2347,6 @@ function activateExtension(
 			cacheManager,
 			() => runtime.projectRoot,
 			undefined,
-			// Flush pending per-edit dispatches before reporting so fixes made
-			// earlier this turn are reflected (not the stale pre-fix state) (#190).
-			() => flushDebouncedToolResults(),
 			// #571: reconcile mode=full's fresh, confirmed results into the footer
 			// (widget-state's allDiagnostics) using the SAME write-ordering token
 			// source pipeline.ts's per-edit recordDiagnostics calls draw from, so
@@ -4187,24 +4172,13 @@ function activateExtension(
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
 	const onAgentEnd = async (_event: any, ctx: any) => {
 		if (!lensEnabled) return;
-		// Esc/abort during the debounce flush kills in-flight children. The
-		// deferred-format/autofix drain no longer runs from this handler at
-		// all (#1654 — see the module comment above); its own abort/requeue
-		// handling is wired at the `agent_settled` registration below instead.
+		// The deferred-format/autofix drain does not run from this handler
+		// (#1654 — see the module comment above); its own abort/requeue handling
+		// is wired at the `agent_settled` registration below.
 		try {
-			// Inside the try so the `finally` below covers it: reading
-			// `ctx.signal` is itself a guarded SDK accessor that can throw when a
-			// session replacement lands after the guard's pre-dispatch probe
+			// Inside the try: `ctx.ui` is a guarded SDK accessor that can throw when
+			// a session replacement lands after the guard's pre-dispatch probe
 			// (#1925).
-			setAmbientAbortSignal((ctx as { signal?: AbortSignal })?.signal);
-			// Ensure any pipeline still queued in the debounce window finishes
-			// before agent_end runs — otherwise project change-log entries and
-			// modified ranges this turn produced may not be reflected yet. This
-			// is per-turn bookkeeping for edits the agent already made, not the
-			// once-per-run deferred-format/autofix drain (#1654: that moved to
-			// `agent_settled` below, since — unlike this flush — running it here
-			// can fire mid-run, between auto-retries).
-			await flushDebouncedToolResults();
 			if (ctx.ui) updateLspStatus(ctx.ui.setStatus, ctx.ui.theme);
 		} catch (agentEndErr) {
 			// The stale-ctx class has ONE classifier and one record, in
@@ -4213,8 +4187,6 @@ function activateExtension(
 			// crash (#1925).
 			if (isStaleExtensionCtxError(agentEndErr)) throw agentEndErr;
 			surfaceHandlerCrash("agent_end", agentEndErr, { dbg });
-		} finally {
-			setAmbientAbortSignal(undefined);
 		}
 	};
 	pi.on("agent_end", wrapSessionEventHandler("agent_end", onAgentEnd, { dbg }));
@@ -4228,10 +4200,12 @@ function activateExtension(
 			sessionLookupKey(getStableSessionId(ctx), ownedSessionRole),
 			Date.now(),
 		);
-		// Esc/abort during the turn-end flush (knip/madge/tests + debounced
-		// dispatch) kills in-flight children instead of waiting out their timeout.
+		// Esc/abort during the turn-end work (knip/madge/tests) kills in-flight
+		// children instead of waiting out their timeout.
 		try {
-			// Inside the try for the same reason as `agent_end` above (#1925).
+			// Inside the try so the `finally` below covers it: reading `ctx.signal`
+			// is a guarded SDK accessor that can throw when a session replacement
+			// lands after the guard's pre-dispatch probe (#1925).
 			setAmbientAbortSignal((ctx as { signal?: AbortSignal })?.signal);
 			const repaintLspStatus = captureLspStatusRepaint(ctx);
 			// Persist every event-loop block over the floor to latency.log,
@@ -4389,9 +4363,6 @@ function activateExtension(
 				}
 			}
 
-			// Drain any tool_result still in the debounce window so turn_end
-			// reads consistent state (cache, modified ranges, change-log).
-			await flushDebouncedToolResults();
 			const reader = entryReader(ctx);
 			const { knipClient, deadCodeClients, depChecker, testRunnerClient } =
 				await loadBootstrapClients();
@@ -4605,52 +4576,6 @@ function activateExtension(
 			deliverStagedTestRunnerFindings(quietContext);
 		});
 	}
-	// #458: reconcile any cascade-lane Tier-3 touches that skipped their
-	// in-lane wait (clients/lsp/cascade-tier.ts) in the same quiet window.
-	// #1023: re-inject a cold-snapshot neighbor whose error resolved after the
-	// turn ended through the SAME turn-end cascade seam (append a CascadeRun the
-	// next turn_end merges), reusing the existing neighbor→turn-end formatting —
-	// previously this outcome was logs-only, a silent under-report (#533).
-	registerCascadeTierReconcileTask(() => peekLSPService(), {
-		// #4495 round 3: the whole neighbour goes through, so its read bound
-		// (`touchedAt`) reaches the run with its publish stamp.
-		onResolvedFound: (neighbor) => {
-			const run = buildResolvedFoundCascadeRun(runtime.projectRoot, neighbor);
-			// #1443: the appended run outlives this turn's consumption —
-			// `beginTurn` carries it into the next turn_end exactly once instead
-			// of wiping it (which used to dead-end this whole delivery path).
-			// #6296 F1/F4: the run belongs to the scope that dispatched the
-			// touch, never the coordinator while that owner is live.
-			if (run && neighbor.owner && neighbor.ownerCell)
-				runtime.appendCascadeRun(run, {
-					scope: neighbor.owner,
-					cell: neighbor.ownerCell,
-				});
-			else if (run) runtime.appendCascadeRun(run, neighbor.owner);
-		},
-		// #1444 (issue impact #2): the mirror case — the neighbour published
-		// CLEAN after the skipped in-lane wait. The in-lane path reconciles that
-		// into the footer (`reconcileCascadeNeighborLspErrors`, the #1093 seam);
-		// the skipped path never could, so a fixed neighbour kept showing its old
-		// errors. Errors-only MERGE, so a live warning/biome finding survives; no
-		// write token exists at quiet-window time (the run is idle, nothing is
-		// racing this write), and `publishedAt` stamps the real observation time.
-		// Scope caveat: the touch was `clientScope: "primary"`, so this clears the
-		// LSP-error entries of a multi-primary-server file on one server's clean —
-		// the same errors-only tradeoff the in-lane reconcile documents.
-		// #4487: the same clean also clears the neighbour's pending cascade
-		// errors, when it is newer than the observation that recorded them.
-		onResolvedClean: ({ filePath, publishedAt }) => {
-			reconcileCascadeNeighborLspErrors(filePath, [], undefined, publishedAt);
-			// The touch was primary-scope: only the rows the primary server
-			// raised (#5804 sweep).
-			forgetCascadePendingNeighbor(
-				filePath,
-				publishedAt,
-				PRIMARY_SERVER_SOURCES,
-			);
-		},
-	});
 	// #484: emit the opt-in run summary entry HERE, not at turn_end. The SDK's
 	// sendCustomMessage STEERS the live model conversation when the session
 	// isStreaming, and turn_end can fire mid-stream; at agent_settled the

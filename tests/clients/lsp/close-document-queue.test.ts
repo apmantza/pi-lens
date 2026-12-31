@@ -22,7 +22,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	closeDocument,
 	diagnosticsVersionForPath,
-	handleNotifyChange,
 	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -37,6 +36,7 @@ import {
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 let tmpDir: string;
 let FILE: string;
@@ -67,8 +67,8 @@ function recordWire(
 
 function openState(): LSPClientState {
 	const state = createMockState({ root: tmpDir });
-	state.openDocuments.add(KEY);
-	state.documentVersions.set(KEY, 1);
+	openDocumentRecords(state).openDocuments.add(KEY);
+	openDocumentRecords(state).documentVersions.set(KEY, 1);
 	return state;
 }
 
@@ -90,12 +90,12 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		const close = gatedPromise<void>();
 		const order = recordWire(state, { didChange: change, didClose: close });
 
-		const first = handleNotifyChange(state, FILE, "v1"); // in flight
+		const first = handleNotifyOpen(state, FILE, "v1", "typescript"); // in flight
 		await waitFor(
 			() => order.length,
 			(n) => n === 1,
 		);
-		const second = handleNotifyChange(state, FILE, "v2"); // queued
+		const second = handleNotifyOpen(state, FILE, "v2", "typescript"); // queued
 		const closing = closeDocument(state, FILE); // rename's close
 		change.resolve();
 		await first;
@@ -103,7 +103,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		await Promise.all([second, closing]);
 
 		expect(order).toEqual(["didChange", "didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("does not re-open the renamed-away path from a change queued before the rename (trace C)", async () => {
@@ -111,12 +111,12 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		const change = gatedPromise<void>();
 		const order = recordWire(state, { didChange: change });
 
-		const first = handleNotifyChange(state, FILE, "v1");
+		const first = handleNotifyOpen(state, FILE, "v1", "typescript");
 		await waitFor(
 			() => order.length,
 			(n) => n === 1,
 		);
-		const second = handleNotifyChange(state, FILE, "v2");
+		const second = handleNotifyOpen(state, FILE, "v2", "typescript");
 		const closing = closeDocument(state, FILE);
 		change.resolve();
 		await Promise.all([first, second, closing]);
@@ -124,7 +124,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		fs.renameSync(FILE, path.join(tmpDir, "new.ts"));
 
 		expect(order).toEqual(["didChange", "didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("does not re-open the path from a touch (didOpen entry) queued before the rename", async () => {
@@ -144,7 +144,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		await expect(second).resolves.toBe(false);
 		await Promise.all([first, closing]);
 		expect(order).toEqual(["didChange", "didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("drops a touch that arrives while the close is queued, and still closes", async () => {
@@ -178,7 +178,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		).resolves.toBe(false);
 
 		expect(order).toEqual(["didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("drops a late change of a closed path whose file is gone instead of its fallback didOpen", async () => {
@@ -187,10 +187,12 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		await closeDocument(state, FILE);
 		fs.renameSync(FILE, path.join(tmpDir, "new.ts"));
 
-		await expect(handleNotifyChange(state, FILE, "v0")).resolves.toBe(false);
+		await expect(
+			handleNotifyOpen(state, FILE, "v0", "typescript"),
+		).resolves.toBe(false);
 
 		expect(order).toEqual(["didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("drops a late touch of a renamed-away path this client never had open", async () => {
@@ -204,7 +206,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		).resolves.toBe(false);
 
 		expect(order).toEqual([]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("re-opens a closed path when a file exists there again", async () => {
@@ -218,7 +220,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		).resolves.toBe(true);
 
 		expect(order).toEqual(["didClose", "didOpen"]);
-		expect(state.openDocuments.has(KEY)).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(true);
 	});
 
 	// #3549: the change path's fallback didOpen re-opened the path without
@@ -240,7 +242,9 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		)?.[1] as Publish;
 		await closeDocument(state, FILE);
 
-		await expect(handleNotifyChange(state, FILE, "v2")).resolves.toBe(true);
+		await expect(
+			handleNotifyOpen(state, FILE, "v2", "typescript"),
+		).resolves.toBe(true);
 		expect(order).toEqual(["didClose", "didOpen"]);
 
 		vi.useFakeTimers();
@@ -293,7 +297,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		await Promise.all([first, stale, closing]);
 
 		expect(order).toEqual(["didChange", "didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("still closes when a stale stamped touch and the close arrive in one tick after the newer send", async () => {
@@ -324,7 +328,7 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		await Promise.all([stale, closing]);
 
 		expect(order).toEqual(["didChange", "didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
 	it("closes at once when nothing is in flight, and sends nothing for a path that is not open", async () => {
@@ -361,7 +365,7 @@ describe("#3477 — renameFile closes a document whose open is in flight (trace 
 			root: tmpDir,
 			isAlive: () => true,
 			isDocumentOpen: (p: string) =>
-				state.openDocuments.has(normalizeMapKey(p)),
+				openDocumentRecords(state).openDocuments.has(normalizeMapKey(p)),
 			getDocumentUri: () => undefined,
 			closeDocument: (p: string) => clientModule.closeDocument(state, p),
 			notify: {
@@ -406,13 +410,14 @@ describe("#3477 — renameFile closes a document whose open is in flight (trace 
 		await waitFor(
 			() =>
 				renameSettled ||
-				state.notifyChangeQueues.get(KEY)?.pending !== undefined,
+				openDocumentRecords(state).queue.notifyChangeQueues.get(KEY)
+					?.pending !== undefined,
 			(decided) => decided,
 		);
 		open.resolve();
 		await Promise.all([opening, renaming]);
 
 		expect(order).toEqual(["didOpen", "didClose"]);
-		expect(state.openDocuments.has(KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 });

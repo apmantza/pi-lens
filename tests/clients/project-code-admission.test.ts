@@ -22,11 +22,9 @@ import {
 } from "../../clients/project-trust.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
-import {
-	handleTurnEnd,
-	TEST_RUNNER_MAX_TARGETS,
-} from "../../clients/runtime-turn.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { setAmbientAbortSignal } from "../../clients/safe-spawn.js";
+import { TEST_RUNNER_MAX_TARGETS } from "../../clients/turn-end/test-runs.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 let env: ReturnType<typeof setupTestEnvironment>;

@@ -39,7 +39,7 @@ import { deriveProviderFromModelId } from "./model-provider.js";
 import { beginTurnContext, setTurnContextSession } from "./turn-context.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
-import { retireWidgetCitedRows } from "./widget-state.js";
+import { retireWidgetCitedRows, syncWidgetHeldRows } from "./widget-state.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { withDeadline } from "./deadline-utils.js";
 import type { GenerationHandle } from "./generation-guard.js";
@@ -689,6 +689,7 @@ export class RuntimeCoordinator {
 		retireWidgetCitedRows: (filePath, rows) => {
 			retireWidgetCitedRows(filePath, rows);
 		},
+		syncWidgetHeldRows,
 	});
 	// #484: opt-in per-RUN summary of diagnostics/autofixes/formats,
 	// accumulated across the run's turns and consumed once at the
@@ -932,8 +933,8 @@ export class RuntimeCoordinator {
 		const turnSession = this.turnSession(sessionId);
 		const isOwnTurn = turnSession === this._telemetrySessionId;
 		// #1443: runs sitting here at turn_start were appended AFTER the last
-		// turn_end drained them (consumeCascadeRuns) — the quiet-window reconcile's
-		// late re-injection (`onResolvedFound`, clients/lsp/cascade-tier.ts) lands
+		// turn_end drained them (consumeCascadeRuns) — the quiet window's
+		// settle of a deferred compute (`settleCascadeRuns`) lands
 		// in exactly that window. Wiping them dead-ended that delivery path: the
 		// finding was computed, formatted, appended, and then deleted before any
 		// turn_end could render it. Carry them into THIS turn instead, exactly
@@ -1169,7 +1170,7 @@ export class RuntimeCoordinator {
 	}
 
 	/**
-	 * Atomically records write/edit ordering before debounce can coalesce it.
+	 * Atomically records write/edit ordering when the tool result arrives.
 	 *
 	 * Takes the classified {@link MutationKind}, not a raw tool name (#2423):
 	 * an edit-shaped tool pi-lens does not name still demotes this file to the

@@ -98,6 +98,7 @@ import {
 import { laneCopyStandsFor, semanticRank } from "./lane-copies.js";
 import {
 	findingClassKey,
+	reportsSameProblem,
 	restatesFinding,
 	withClassSeverity,
 } from "./rule-id-normalize.js";
@@ -138,7 +139,11 @@ import {
 	rememberLateDelta,
 } from "./late-delta.js";
 import { hasPendingAuxiliaryCoverage } from "../lsp/pending-aux-coverage.js";
-import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
+import {
+	originReader,
+	takeOrigins,
+	withUnknownOrigin,
+} from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
 	emptyDispatchResult,
@@ -188,6 +193,7 @@ import {
 	combinePrimaryUnavailableCauses,
 	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
+	SERVER_TURNED_OFF_BY,
 	TOUCH_INCONCLUSIVE_REASON_PHRASE,
 	type PrimaryUnavailableCause,
 } from "../lsp/diagnostic-binding.js";
@@ -1306,10 +1312,10 @@ function primaryCoverageNotice(
 					disabledIds.length === 0
 						? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Runner (${deniedRunnerIds.join(", ")}) is disabled in config by dispatch.disabledRunners, so no runner checks these files this session (not a clean result).`
 						: deniedRunnerIds.length > 0
-							? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and runner (${deniedRunnerIds.join(", ")}) by dispatch.disabledRunners, so nothing checks these files this session (not a clean result).`
+							? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is ${SERVER_TURNED_OFF_BY} and runner (${deniedRunnerIds.join(", ")}) by dispatch.disabledRunners, so nothing checks these files this session (not a clean result).`
 							: cause === "disabled"
-								? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers, so no language server checks these files this session (not a clean result).`
-								: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and its fallback did not answer, so no language server checked these files (not a clean result).`,
+								? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is ${SERVER_TURNED_OFF_BY}, so no language server checks these files this session (not a clean result).`
+								: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is ${SERVER_TURNED_OFF_BY}, and its fallback did not answer, so no language server checked these files (not a clean result).`,
 				filePath: ctx.filePath,
 				severity: "warning",
 				semantic: "warning",
@@ -1700,7 +1706,8 @@ export function runnerDispatchContext(
  * #6560: what an import re-check of the context's file answers. A blocker the
  * file held before its first edit this session is not news: the pre-edit seed
  * tells it, as it does at a write. It stays observed, which keeps a recorded
- * copy, and is not recorded anew. Every other blocker is, one that went away
+ * copy, and is not recorded anew. Every other blocker is, one of unknown age
+ * with its reason, one that went away
  * and came back too. The delta baseline cannot tell those apart: it holds what
  * the last write saw, recorded or not. A finding that blocks nothing was told
  * at its write.
@@ -1713,26 +1720,25 @@ function importRecheckAnswer(
 	ctx: DispatchContext,
 	runnerId: string,
 ): (result: RunnerResult) => RunnerResult {
-	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
-		preEditSeedFactKey(ctx.filePath),
-	);
-	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
+	const readOrigins = originReader(ctx.facts, ctx.filePath);
+	const lines = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
 	return (result) => {
 		const found = result.diagnostics.map((d) => ({
 			...d,
 			runnerId: d.runnerId ?? runnerId,
 		}));
-		const blocking = found.filter((d) => d.semantic === "blocking");
-		const old = new Set<Diagnostic>(
-			seed && content !== undefined
-				? classifyPreExisting(seed, blocking, content, new Set([runnerId]))
-						.preExisting
-				: [],
-		);
-		const isNews = (d: Diagnostic) => d.semantic === "blocking" && !old.has(d);
+		const rows = found.filter((d) => d.semantic === "blocking");
+		const origins =
+			lines === undefined
+				? undefined
+				: readOrigins({ rows, lines, answered: new Set([runnerId]) });
+		const isNews = (d: Diagnostic) =>
+			d.semantic === "blocking" && !origins?.old.has(d);
 		return {
 			...result,
-			diagnostics: found.filter(isNews),
+			diagnostics: found.flatMap((d) =>
+				isNews(d) ? [origins ? withUnknownOrigin(d, origins) : d] : [],
+			),
 			outOfEditScope: [
 				...(result.outOfEditScope ?? []),
 				...found.filter((d) => !isNews(d)),
@@ -2896,7 +2902,7 @@ async function dispatchHeld(
 			{
 				key: crossLaneKey,
 				lane: (d) => d.tool,
-				restates: (a, b) => restatesFinding(a, b) || restatesFinding(b, a),
+				restates: reportsSameProblem,
 				// #6590: a server finding a lint copy stood for last time is not
 				// new when the linter says nothing this time. A blocking one is,
 				// and so is a lint copy: the pending record names a blocker by
@@ -2986,35 +2992,32 @@ async function dispatchHeld(
 	// blocker, not held back, reported on its own. Matched by identity and
 	// line text, so it stays pre-existing when lines move; the seed shrinks to
 	// what this run still observes, or keeps entries of runners with no verdict.
-	const seedKey = preEditSeedFactKey(ctx.filePath);
-	const preEditSeed =
-		ctx.deltaMode && baselinePathSafe
-			? ctx.facts.getBoundedSessionFact<Diagnostic[]>(seedKey)
-			: undefined;
-	const seedContent = ctx.facts.getFileFact<string>(
+	// One whose origin nobody knows stays a blocker, and says so.
+	const originText = ctx.facts.getFileFact<string>(
 		ctx.filePath,
 		"file.content",
 	);
+	let preEditSeed = false;
 	let preExisting: Diagnostic[] = [];
-	if (preEditSeed && seedContent !== undefined) {
-		const classified = classifyPreExisting(
-			preEditSeed,
-			[
-				// #5416: and a class member the merge below would raise, so the
-				// seed holds it before the raise can block on it.
-				...visibleDiagnostics.filter(
-					(d) => d.semantic === "blocking" || blocksAsClassMember(d),
-				),
-				...heldBackBlockers,
-			],
-			seedContent,
-			new Set(
+	if (ctx.deltaMode && baselinePathSafe && originText !== undefined) {
+		// #5416: and a class member the merge below would raise, so the seed
+		// holds it before the raise can block on it.
+		const rows = [
+			...visibleDiagnostics.filter(
+				(d) => d.semantic === "blocking" || blocksAsClassMember(d),
+			),
+			...heldBackBlockers,
+		];
+		const origins = takeOrigins(ctx.facts, ctx.filePath, {
+			rows,
+			lines: originText,
+			answered: new Set(
 				[...answeredRunnerIds].filter((id) => !inconclusiveRunnerIds.has(id)),
 			),
-			ctx.modifiedRanges,
+			ranges: ctx.modifiedRanges,
 			// G3 (PR #5909 verify): a seeded warning this dispatch left advisory,
 			// or held back, is still reported, so its entry stays.
-			[
+			reported: [
 				...[
 					...visibleDiagnostics,
 					// With a snapshot, `heldBackPromoted` has them.
@@ -3022,26 +3025,32 @@ async function dispatchHeld(
 				].flatMap((d) => (isPromotableWarning(d) ? [d] : [])),
 				...heldBackPromoted,
 			],
-		);
-		if (classified.preExisting.length > 0) {
-			const held = new Set(classified.preExisting);
-			visibleDiagnostics = visibleDiagnostics.filter((d) => !held.has(d));
-			heldBackBlockers = heldBackBlockers.filter((d) => !held.has(d));
-			preExisting = classified.preExisting;
-		}
-		ctx.facts.setBoundedSessionFact(seedKey, classified.nextSeed);
+		});
+		preEditSeed = origins.asked;
+		preExisting = rows.filter((d) => origins.old.has(d));
+		const notOld = (from: Diagnostic[]) =>
+			from.flatMap((d) =>
+				origins.old.has(d) ? [] : [withUnknownOrigin(d, origins)],
+			);
+		visibleDiagnostics = notOld(visibleDiagnostics);
+		heldBackBlockers = notOld(heldBackBlockers);
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
 
 	// #6625: the delta decides whether a warning is told, never whether an
-	// error is.
-	const openErrors = place({
-		status: "succeeded",
-		semantic: "warning",
-		diagnostics: reportable.filter(
-			(d) => isReportedError(d) && d.semantic !== "blocking",
-		),
-	}).diagnostics;
+	// error is. #6776: neither does an edit-range gate. A blocker it withheld is
+	// told as an error that does not block; the pipeline drops one a record
+	// holds. Nobody saw the old bytes for it, so it is not called old.
+	const openErrors = [
+		...place({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: reportable.filter(
+				(d) => isReportedError(d) && d.semantic !== "blocking",
+			),
+		}).diagnostics,
+		...dedupeOverlappingDiagnostics(stillObserved),
+	];
 
 	// Persist full current snapshot for next run (not delta-filtered subset).
 	// Gated on `baselinePathSafe` too: a non-absolute `ctx.filePath` already
@@ -3230,7 +3239,7 @@ async function dispatchHeld(
 			heldBackNotes: heldBackNotes.length,
 			// #4483: whether a pre-edit seed was read, and the blocking linter
 			// findings it reported as pre-existing.
-			preEditSeed: preEditSeed !== undefined,
+			preEditSeed,
 			preExisting: preExisting.length,
 			...(ctx.preEditCapture && { preEditCapture: true }),
 			// #4484 r2: findings that only keep a recorded blocker pending, and

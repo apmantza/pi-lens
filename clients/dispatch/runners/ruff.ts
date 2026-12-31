@@ -158,7 +158,7 @@ const ruffRunner: RunnerDefinition = {
 				const output = stripAnsi(rawOutput);
 				const json = parseRuffJson(output, ctx.filePath, sink);
 				if (json !== null && hasEntries(json)) return json;
-				const text = parseRuffOutput(output, ctx.filePath, cwd);
+				const text = parseRuffOutput(output, ctx.filePath, cwd, sink);
 				if (hasEntries(text)) return text;
 				// #5258: a JSON array holding nothing is clean; output that is neither
 				// a report nor a finding line is no ruff report. Blank output never

@@ -42,6 +42,7 @@ import {
 } from "../support/literal-sites.js";
 import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -61,7 +62,7 @@ const ADMITTED_UNCLASSIFIED: Record<string, string> = {
 		"regex classes built from this file's HOST_* tables: BMP punctuation and spaces, U+00A0..U+3000",
 	"host-edit-normalize.ts: const BOM = String.fromCharCode(HOST_BOM_CODE_POINT);":
 		"the U+FEFF byte-order mark, this file's HOST_BOM_CODE_POINT",
-	"lsp/index.ts: const decoded = String.fromCharCode(Number.parseInt(match[1], 16));":
+	"lsp/rename-file.ts: const decoded = String.fromCharCode(Number.parseInt(match[1], 16));":
 		"decodes a two-hex-digit %XX URI escape, so at most U+00FF",
 };
 
@@ -120,6 +121,10 @@ const EXEMPT: Record<string, string> = {
 	// does). Keyed by its path under clients/, not by basename, so this
 	// exemption cannot silently cover a future unrelated `secrets.ts`.
 	"turn-end/lanes/secrets.ts":
+		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
+	"turn-end/lanes/knip.ts":
+		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
+	"turn-end/lanes/trivy.ts":
 		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
 };
 
@@ -339,6 +344,8 @@ const CENSUS_FILES = [
 	"mcp/analyze-cli.ts",
 	"clients/pipeline.ts",
 	"clients/runtime-turn.ts",
+	// From disk: a clean claim in any turn-end module is censused (#6758).
+	...turnEndModules(path.resolve(import.meta.dirname, "../..")),
 	"clients/runtime-tool-result.ts",
 ];
 // 34: #6520's retry outcome line decides "checked clean" from the runner's own
@@ -353,8 +360,6 @@ const OWN_CLAIM_CEILING = 34;
 const CENSUS_EXEMPT: Record<string, string> = {
 	"clients/agent-behavior-client.ts": "renders only the thrashing finding",
 	"clients/agent-nudge.ts": "a context nudge; renders no check verdict",
-	"clients/cascade-format.ts":
-		"cascade findings and gaps; its clean wording is negation only, and cascade results are reported clean by runtime-turn.ts",
 	"clients/dispatch/integration.ts":
 		"in-lane cascade findings; its `clean` is a CascadeSkipReason value for the cascade record",
 	"clients/git-guard.ts":

@@ -1,6 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -19,7 +18,7 @@ import {
 	type ReportShape,
 	type ReportSink,
 } from "./utils/tool-failure.js";
-import { hasEntries, semanticFor } from "../types.js";
+import { hasEntries, semanticFor, skipped } from "../types.js";
 
 /**
  * SwiftLint JSON output is a flat array of violation objects:
@@ -130,11 +129,10 @@ function parseSwiftLintOutput(
 	const parsed = sink.json(raw, SWIFTLINT_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const item of parsed) {
 		// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
-		if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+		if (item.file && !sink.isTarget(cwd, item.file, filePath)) {
 			continue;
 		}
 
@@ -170,6 +168,8 @@ function parseSwiftLintOutput(
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
+const NOTHING_LINTABLE = "Error: No lintable files found at paths:";
+
 const swiftlintRunner: RunnerDefinition = {
 	id: "swiftlint",
 	appliesTo: ["swift"],
@@ -185,9 +185,28 @@ const swiftlintRunner: RunnerDefinition = {
 
 		const result = await safeSpawnAsync(
 			cmd,
-			["--reporter", "json", path.resolve(cwd, ctx.filePath)],
+			// --force-exclude: SwiftLint reads a file named on the command line past
+			// its config's `excluded` without it (#6741).
+			[
+				"--reporter",
+				"json",
+				"--force-exclude",
+				path.resolve(cwd, ctx.filePath),
+			],
 			{ cwd, timeout: 15000 },
 		);
+
+		// With every named file excluded, SwiftLint exits 1, prints no report and
+		// says so on stderr (0.65.1): not checked, not failed (#6741).
+		if (
+			result.status === 1 &&
+			!result.stdout?.trim() &&
+			result.stderr
+				?.split("\n")
+				.some((line) => line.startsWith(NOTHING_LINTABLE))
+		) {
+			return skipped("no-files-matched");
+		}
 
 		// #1816: this runner read `result.status` zero times, so a SwiftLint
 		// that refused the invocation reported a clean Swift file. A nonzero

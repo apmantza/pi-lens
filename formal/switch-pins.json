@@ -55,10 +55,6 @@
 						{
 							"test": "tests/clients/cascade-compute.test.ts",
 							"title": "a run that lists neighbour errors carries its read time: the compute's start, before every read"
-						},
-						{
-							"test": "tests/clients/cascade-turn-merge.test.ts",
-							"title": "a late answer's errors, written over between the touch and the publish, are named as changed"
 						}
 					]
 				},
@@ -75,16 +71,12 @@
 				},
 				"ExpiryRead": {
 					"value": "\"peekLog\"",
-					"test": "tests/clients/lsp/cascade-tier-backlog.test.ts",
-					"title": "an expiring outstanding touch is peeked once and its path logged",
+					"test": "tests/clients/cascade-answer-before-cascade-6500.test.ts",
+					"title": "still tells an answer that came just before its time limit (#6745)",
 					"also": [
 						{
-							"test": "tests/clients/lsp/cascade-tier-backlog.test.ts",
-							"title": "a peek delivers answered touches and keeps the silent ones outstanding"
-						},
-						{
-							"test": "tests/clients/cascade-turn-merge.test.ts",
-							"title": "turn_end peeks the outstanding touches after its settle and delivers a late answer"
+							"test": "tests/clients/cascade-answer-before-cascade-6500.test.ts",
+							"title": "stops waiting for a silent server at the time limit, with no second message (#6745)"
 						}
 					]
 				},
@@ -144,7 +136,7 @@
 				"TierPath": {
 					"value": "\"inLane\"",
 					"test": "tests/clients/cascade-compute.test.ts",
-					"title": "a tier-3 neighbour whose server advertises typescript.tsserverRequest is answered in-lane and records no outstanding touch",
+					"title": "a tier-3 neighbour whose server advertises typescript.tsserverRequest is answered in-lane and is owed nothing",
 					"also": [
 						{
 							"test": "tests/clients/lsp/cascade-tier.test.ts",
@@ -290,10 +282,6 @@
 						{
 							"test": "tests/clients/cascade-compute.test.ts",
 							"title": "a run that lists neighbour errors carries its read time: the compute's start, before every read"
-						},
-						{
-							"test": "tests/clients/cascade-turn-merge.test.ts",
-							"title": "a late answer's errors, written over between the touch and the publish, are named as changed"
 						}
 					]
 				},
@@ -578,7 +566,7 @@
 				},
 				"InFlightDedupe": {
 					"value": "TRUE",
-					"test": "tests/clients/runtime-tool-result-debounce.test.ts",
+					"test": "tests/clients/runtime-tool-result-pipeline-run.test.ts",
 					"title": "inFlightPipelines dedupes concurrent same-state calls for divergently-spelled paths into one pipeline run",
 					"also": [
 						{

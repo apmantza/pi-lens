@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LSPClientState } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const h = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -79,9 +80,9 @@ async function realClient() {
 	const real = await import("../../../clients/lsp/client.js");
 	const state: LSPClientState = createMockState();
 	const key = FILE;
-	state.openDocuments.add(key);
-	state.openDocumentUris?.set(key, URI);
-	state.documentVersions.set(key, 1);
+	openDocumentRecords(state).openDocuments.add(key);
+	openDocumentRecords(state).openDocumentUris.set(key, URI);
+	openDocumentRecords(state).documentVersions.set(key, 1);
 	real.setupIncomingHandlers(state, {});
 	const calls = vi.mocked(state.connection.onNotification).mock
 		.calls as unknown as Array<[string, Publish]>;
@@ -122,7 +123,6 @@ async function realClient() {
 				vi.advanceTimersByTime(150);
 				publish({ uri: URI, diagnostics: [finding("STOP-v2")], version: 1 });
 			},
-			change: async () => {},
 			close: async () => {},
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),

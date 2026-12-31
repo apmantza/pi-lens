@@ -407,7 +407,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 				release = resolve;
 			}),
 		);
-		void server.client.notify.change(server.other, "b: 2\n");
+		void server.client.notify.open(server.other, "b: 2\n", "typescript");
 		await advance(5000);
 
 		await expectSettlesAfter(server.ask(), BUDGET_MS);
@@ -1686,7 +1686,7 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 	// through any other sender left the answer from before it.
 	it.each<[string, (file: string, text: string) => Promise<unknown>]>([
 		["openFile", (file, text) => service.openFile(file, text)],
-		["updateFile", (file, text) => service.updateFile(file, text)],
+		["touchFile", (file, text) => service.touchFile(file, text)],
 		[
 			"a drift pass",
 			(file, text) => {

@@ -816,6 +816,7 @@ async function performNpmRefresh(
 	const previousVersion = await readInstalledVersion(packageName);
 	const pm = await resolveNodePackageManager(toolsDir);
 	const testNpmScript = testNpmScriptOverride();
+	// oxlint-disable-next-line no-restricted-properties -- test-only script, run by the Node test host
 	const command = testNpmScript ? process.execPath : pmBinary(pm);
 	const args = [
 		...(testNpmScript ? [testNpmScript] : []),

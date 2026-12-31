@@ -26,6 +26,7 @@ import {
 	getSessionLanguages,
 	getWidgetSummary,
 	importWidgetState,
+	widgetAnswerOf,
 	incrementWidgetDependencyDriftDelivery,
 	isBlocking,
 	markWidgetFileBlockersStale,
@@ -50,6 +51,7 @@ import {
 	widgetStore,
 } from "../../clients/widget-state.js";
 import { beginScope } from "../../clients/session-scope.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const e = String.fromCharCode(27);
@@ -4346,5 +4348,78 @@ describe("the full scan's correlated write is not a check (#5258)", () => {
 		const after = exportWidgetState().files[0];
 		expect(after.hasFinalDiagnosticsSnapshot).toBe(false);
 		expect(after.touchedAt).toBe(before.touchedAt);
+	});
+});
+
+// #6746 / #6753: the commit gate compares a row's `answeredAt` with a record's
+// age. Recurrence: the field stored but not read back, so a restored row states
+// no answer and the record it superseded blocks again after a resume.
+describe("a widget row's answeredAt survives the stored snapshot", () => {
+	it("is written on export and read back on import", () => {
+		recordDiagnostics("/repo/answered.ts", [], undefined, 1_000);
+		const answered = widgetAnswerOf("/repo/answered.ts");
+		const stored = JSON.stringify(exportWidgetState());
+		clearWidgetState();
+		expect(importWidgetState(JSON.parse(stored))).toBe(true);
+		expect(answered).toEqual({ atMs: 1_000, clean: true });
+		expect(widgetAnswerOf("/repo/answered.ts")).toEqual(answered);
+	});
+});
+
+// Recurrence prevented (#6790 review F2/B3): the sentence about a finding's age
+// was put before its message, so a one-row surface showed no message at all.
+describe("a finding of unknown age (#4483)", () => {
+	afterEach(() => clearWidgetState());
+
+	it("shows the message first and a short label after it", async () => {
+		const env = setupTestEnvironment("pi-lens-4483-widget-");
+		try {
+			const file = path.join(env.tmpDir, "a.sh");
+			await fs.writeFile(file, "#!/bin/sh\nBAD_SH\n");
+			recordDiagnostics(file, [
+				{
+					tool: "shellcheck",
+					severity: "error",
+					semantic: "blocking",
+					line: 2,
+					message: "Unexpected BAD_SH token ".repeat(8),
+					originUnknown: "no-answer",
+				} as never,
+				{
+					tool: "shellcheck",
+					severity: "error",
+					semantic: "blocking",
+					line: 3,
+					message: "A new one",
+				},
+			]);
+			const row = renderWidget(80, theme)
+				.map(stripTerminalSequences)
+				.find((line) => line.includes("L2"));
+			expect(row).toMatch(/Unexpected BAD_SH.* \(age unknown\)/);
+			expect(row).not.toContain("does not know");
+			expect(
+				renderWidget(80, theme)
+					.map(stripTerminalSequences)
+					.find((line) => line.includes("L3")),
+			).not.toContain("age unknown");
+
+			const tool = createLensDiagnosticsTool(
+				{ readCache: () => undefined } as never,
+				() => env.tmpDir,
+			);
+			const result = (await tool.execute(
+				"1",
+				{ mode: "all" },
+				new AbortController().signal,
+				null as never,
+				{ cwd: env.tmpDir } as never,
+			)) as { content: Array<{ text: string }> };
+			expect(result.content.map((c) => c.text).join("\n")).toMatch(
+				/Unexpected BAD_SH.* \(age unknown\)/,
+			);
+		} finally {
+			env.cleanup();
+		}
 	});
 });

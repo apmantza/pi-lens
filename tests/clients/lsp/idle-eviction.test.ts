@@ -15,7 +15,6 @@ function fakeClient(label: string, busy = false) {
 		shutdown: vi.fn(async () => undefined),
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		diagnosticsVersion: 0,
 		getWorkspaceDiagnosticsSupport: vi.fn(() => ({

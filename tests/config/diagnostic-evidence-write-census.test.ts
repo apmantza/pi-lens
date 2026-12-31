@@ -421,6 +421,8 @@ const OWNER_IMPORTS: ReadonlyArray<{ from: string; typeOnly: boolean }> = [
 	{ from: "../latency-logger.js", typeOnly: false },
 	{ from: "../process-singletons.js", typeOnly: false },
 	{ from: "./pending-aux-coverage.js", typeOnly: false },
+	// #6758: the pull owner, for source keys and the answer serial.
+	{ from: "./pull.js", typeOnly: false },
 	{ from: "./client.js", typeOnly: true },
 	{ from: "./diagnostic-binding.js", typeOnly: true },
 	{ from: "./spec-contract.js", typeOnly: true },
@@ -432,12 +434,11 @@ const OWNER_STATE_READS: ReadonlySet<string> = new Set([
 	"answerRules",
 	"configLoadFailure",
 	"diagnosticEmitter",
-	"documentContentHashes",
-	"documentVersions",
+	"documents",
 	"dynamicRegistrations",
 	"evidence",
 	"heldEmptyPublishes",
-	"openDocuments",
+	"pulls",
 	"root",
 	"serverStatus",
 	"workspaceDiagnosticsSupport",
@@ -865,7 +866,7 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 
 	it("reads the client-state fields from LSPClientState through the checker", () => {
 		// A state type the checker could not resolve would bear nothing.
-		assertNonEmptyScan("LSPClientState fields", real.stateFields.length, 60);
+		assertNonEmptyScan("LSPClientState fields", real.stateFields.length, 55);
 		for (const name of ["serverId", "launchVariant", "serverRole", "evidence"])
 			expect(real.stateFields).toContain(name);
 	});

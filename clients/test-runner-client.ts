@@ -42,6 +42,7 @@ import {
 	detectPythonEnvironment,
 } from "./python-environment.js";
 import {
+	basenameForShape,
 	direntsHaveMarkerGlobMatch,
 	findNearestMarkerRootDetailed,
 	type MarkerRootResult,
@@ -58,6 +59,7 @@ import {
 } from "./path-utils.js";
 import { findNearestDirWithAnyBasename } from "./workspace-topology.js";
 import { findCommandOnPath } from "./command-path.js";
+import { goPackageArg } from "./go-client.js";
 import { readProjectJson } from "./json-cache-read.js";
 import { isMeasuredDuration, toMeasuredDurationMs } from "./run-duration.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
@@ -119,7 +121,7 @@ export interface TestResult {
  * set (`testResultToProjectDiagnostics`/`formatResult` still mention the
  * error in that case, they just don't let it downgrade the verdict).
  *
- * `hasRealFailure`/`runnerErrorOnly` (`runtime-turn.ts`, #2522) key off the
+ * `hasRealFailure`/`runnerErrorOnly` (`turn-end/test-runs.ts`, #2522) key off the
  * exact same fact for the turn-end delivery framing — a batch made
  * entirely of `isRunnerErrorResult` results is advisory, one containing
  * even one counted failure keeps "fix before continuing". Three more
@@ -127,15 +129,15 @@ export interface TestResult {
  * (review round 1 S1's class sweep), so the identical `TestResult` cannot
  * classify differently across them: `testResultToProjectDiagnostics`
  * (`lens_diagnostics mode=full`), the `--lens-guard` merge call in
- * `handleTurnEnd`, and `TestRunnerClient.formatResult`/the turn-end dbg
- * summary (both in this file / `runtime-turn.ts`).
+ * `turn-end/test-runs.ts`, and `TestRunnerClient.formatResult`/the turn-end dbg
+ * summary (in this file / `turn-end/test-runs.ts`).
  *
  * Two call sites intentionally test the COMPLEMENT (a truly clean result,
  * no counted failure AND no error) rather than this predicate, and are not
  * a missed fourth spelling: `testResultToProjectDiagnostics`'s own early
  * "nothing to report" return needs "genuinely clean", which
  * `!isRunnerErrorResult(result)` cannot express (it is also true for a
- * counted failure). `runtime-turn.ts`'s clear-blocker lists use
+ * counted failure). `turn-end/test-runs.ts`'s clear-blocker list uses
  * `isCompletedPassResult` below (#5257).
  */
 export function isRunnerErrorResult(result: TestResult): boolean {
@@ -570,9 +572,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		command: "go",
 		args: (testFile, cwd) => {
 			// Convert file path to package path
-			const relPath = path.relative(cwd, testFile);
-			const pkgDir = path.dirname(relPath);
-			return ["test", `-run`, ".", `./${pkgDir === "." ? "." : pkgDir}`];
+			// A file outside `cwd` is given by itself, never another package.
+			return ["test", `-run`, ".", goPackageArg(cwd, testFile) ?? testFile];
 		},
 		parseJson: false, // Go test output is text-based
 	},
@@ -588,7 +589,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		// #4806: the .NET marker seam, not a private copy of it.
 		configFiles: [...DOTNET_CSHARP_ROOT_MARKERS],
 		command: "dotnet",
-		args: (_testFile, _cwd) => ["test", "--no-build"],
+		// Rebuild edits without triggering an implicit restore on every run (#6797).
+		args: (_testFile, _cwd) => ["test", "--no-restore"],
 		parseJson: false,
 	},
 	gradle: {
@@ -1790,7 +1792,7 @@ export class TestRunnerClient {
 	 * lands outside the dispatch root. The seam only answers outside it when
 	 * the FILE is outside it (`tool-cwd.ts`: every in-tree branch is
 	 * `isUnderDir`-checked), and the one production caller —
-	 * `runtime-turn.ts`'s turn-end batch, on both the fresh and the deferred
+	 * `turn-end/test-runs.ts`'s turn-end batch, on both the fresh and the deferred
 	 * path — filters every target through `isExcludedTestTarget`, which fails
 	 * CLOSED out of tree (#2522). Round 1 shipped that clamp plus a
 	 * `tool-cwd-resolution` ledger row for it; neither could fire in a live
@@ -3366,17 +3368,52 @@ export class TestRunnerClient {
 		}
 
 		if (passed === 0 && failed === 0 && skipped === 0 && exitCode === 0) {
+			// Without restored test SDK props, dotnet can silently skip the project (#6797).
+			if (runner === "dotnet" && !output.trim()) {
+				return this.emptyResult(
+					testFile,
+					"",
+					runner,
+					"dotnet test produced no output. Check that the test project has been restored.",
+				);
+			}
 			passed = 1;
 		}
 
 		if (failures.length === 0 && failed > 0) {
+			const lines = output.split("\n");
+			// A build warning can match "fail" before VSTest names the test.
+			const testLine =
+				runner === "dotnet" && lines.find((l) => /^[ \t]*Failed .+ \[/.test(l));
 			const firstLine =
-				output
-					.split("\n")
-					.find((l) => /fail|error|exception/i.test(l))
+				(testLine || lines.find((l) => /fail|error|exception/i.test(l)))
 					?.trim()
 					.slice(0, 300) || `Tests failed for runner ${runner}`;
-			failures.push({ name: `${runner} failure`, message: firstLine });
+			const failure: TestFailure = {
+				name: `${runner} failure`,
+				message: firstLine,
+			};
+			// VSTest runs the project. Match the test's own frame before the
+			// first summary, never a helper or a second failure (#6797).
+			if (runner === "dotnet" && dotnetSummary?.[1] === "1") {
+				const blocks = stdout
+					.slice(0, dotnetSummary.index)
+					.split(/^[ \t]*Failed /m, 3);
+				if (blocks.length === 2) {
+					const name = /^(\S+) \[/.exec(blocks[1]!)?.[1];
+					for (const frame of blocks[1]!.matchAll(
+						/^[ \t]*at (\S+)\(\) in (.+\.(?:cs|fs)):line (\d+)$/gm,
+					)) {
+						if (frame[1] !== name) continue;
+						// A structured location would put this line on the dispatched file.
+						failure.name = name!;
+						failure.message =
+							"at " + basenameForShape(frame[2]!) + ":" + frame[3];
+						break;
+					}
+				}
+			}
+			failures.push(failure);
 		}
 
 		this.log(

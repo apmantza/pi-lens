@@ -293,10 +293,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :292, :379
 	"clients/dead-code-client.ts": {
-		silent: 2,
-		sites: "f840b5b2c186908a",
+		silent: 1,
+		sites: "0e5c090f273cc987",
 		reason: PRE_RULE,
-	}, // :176, :490
+	}, // :474
 	"clients/deadline-utils.ts": {
 		silent: 4,
 		sites: "527a9da9efcb02ca",
@@ -531,10 +531,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :164, :274, :303, :325, :506
 	"clients/govulncheck-client.ts": {
-		silent: 4,
-		sites: "c77d04675e7b8bc9",
+		silent: 3,
+		sites: "ab7446856da8d97c",
+		// `readJsonValues`' catch returns null, which `runScan` records (#6772).
 		reason: PRE_RULE,
-	}, // :132, :535, :663, :706
+	}, // :146, :546, :678
 	"clients/grammar-source.ts": {
 		silent: 5,
 		sites: "e0661a6c65e4f11e",
@@ -657,11 +658,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "6ee390a8e1f70391",
 		reason: PRE_RULE,
 	}, // :225
-	"clients/lsp/cascade-tier.ts": {
-		silent: 1,
-		sites: "23fad8aaf9227825",
-		reason: PRE_RULE,
-	}, // :342
 	"clients/lsp/client-registry.ts": {
 		silent: 7,
 		sites: "87d3431cc7f32995",
@@ -672,11 +668,22 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// edits.ts's gained it, so the total is unchanged.
 	// #6162: the document pull's late-rejection catch moved into
 	// `recordLatePullRejection`, so the total is unchanged.
-	"clients/lsp/client.ts": {
-		silent: 29,
-		sites: "367a78b90393a2ce",
+	"clients/lsp/capability-detection.ts": {
+		silent: 2,
+		sites: "0b7d162c3851e2fd",
 		reason: PRE_RULE,
-	}, // 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
+	},
+	"clients/lsp/client.ts": {
+		silent: 24,
+		sites: "99634dc31aec7d02",
+		reason: PRE_RULE,
+	}, // 25 -> 24 (#6758): the pull-diagnostics handler moved to pull.ts.
+	// 26 -> 25 (#6758): the notify queue's catch moved to
+	// document-notify-queue.ts, so the total is unchanged.
+	// 29 -> 28 (#6758): the workspace pull and its catch are deleted.
+	// 28 -> 26 (#6758): the two rename-filter catches moved to
+	// capability-detection.ts, so the total is unchanged.
+	// 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {
 		silent: 1,
 		sites: "051064a1fb42cbcc",
@@ -692,19 +699,17 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "9cdbac74ede06198",
 		reason: PRE_RULE,
 	}, // :620, :634
-	// #6234: the one handler of client.ts's pinned set that moved with the
-	// evidence store (`trackAbandonedPullRequest`'s `release`); client.ts's
-	// row dropped it, so the total is unchanged.
-	"clients/lsp/diagnostic-evidence.ts": {
+	// 7 (#6758): the two catches of `resyncHeldPrimaries`, moved from index.ts.
+	"clients/lsp/document-notify-queue.ts": {
 		silent: 1,
-		sites: "00e1444a1d626d77",
+		sites: "90880f50dd5c506f",
 		reason: PRE_RULE,
-	}, // :978
+	},
 	"clients/lsp/document-drift.ts": {
-		silent: 5,
-		sites: "bc27c4f7f23443c7",
+		silent: 7,
+		sites: "3c4ec135bb3c79b1",
 		reason: PRE_RULE,
-	}, // :537, :619, :634, :684, :712
+	}, // :600, :686, :701, :751, :785, :1381, :1441
 	"clients/lsp/edits.ts": {
 		silent: 3,
 		sites: "2d710c456b4f8b44",
@@ -732,9 +737,18 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
 	// 21 (#4535): `isGone` answers false for a path it cannot stat, so a file
 	// this process cannot read is never sent to a server as deleted.
+	// 19 (#6165): touchFile's clean-confirm gates share one catch, in
+	// wait-policy/silence-gate.ts, and it declares `none:`.
+	// 11 (#6758): the two catches of `resyncHeldPrimaries` moved to
+	// clients/lsp/document-drift.ts.
+	// 13 (#6758): the three rename catches moved to clients/lsp/rename-file.ts.
+	// 16 (#6758): the catches of `documentIsOpenOn`, `announceCreatedFiles` and
+	// `syncClosedFiles` moved, unchanged, to clients/lsp/file-changes.ts (its row below).
+	// 11 (#6758): same handlers; touchFile's steps now loop over one record per
+	// server, so two of them have new site names.
 	"clients/lsp/index.ts": {
-		silent: 21,
-		sites: "1fd3a6706374f259",
+		silent: 11,
+		sites: "5e816a8aded559ff",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -744,6 +758,25 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	"clients/lsp/aux-notify-pacer.ts": {
 		silent: 5,
 		sites: "51ff351dcb42372f",
+		reason: PRE_RULE,
+	},
+	"clients/lsp/file-changes.ts": {
+		silent: 3,
+		sites: "1785bd11044ec410",
+		reason: PRE_RULE,
+	},
+	// #6758: the catches of `renameFile`, `runRenameNotify` and
+	// `destinationUriPreservingSpelling`, moved unchanged from index.ts.
+	// #6758: client.ts's pull handler and diagnostic-evidence.ts's
+	// abandoned-pull release, moved with the pull owner; both rows dropped one.
+	"clients/lsp/pull.ts": {
+		silent: 2,
+		sites: "ba489a7120222ba9",
+		reason: PRE_RULE,
+	},
+	"clients/lsp/rename-file.ts": {
+		silent: 3,
+		sites: "661dd8ea5e10d6c7",
 		reason: PRE_RULE,
 	},
 	"clients/lsp/jvm-runtime.ts": {
@@ -826,9 +859,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :79
 	// #6236: moved unchanged from clients/lsp/index.ts with WorkspaceSweep
 	// (30 -> 20 in index.ts, 10 here; net total unchanged).
+	// 10 -> 8 (#6758): the workspace pull's two catches are deleted.
 	"clients/lsp/workspace-sweep.ts": {
-		silent: 10,
-		sites: "c3988905ad9a806f",
+		silent: 8,
+		sites: "1fb5577e5f5e35ac",
 		reason: PRE_RULE,
 	},
 	"clients/mcp/analyze.ts": {
@@ -1102,15 +1136,18 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 7,
-		sites: "7e87862df80a8a1e",
+		silent: 6,
+		sites: "4939addff4d2e4fb",
 		reason: SHARP_TOOL_RESULT,
-	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes)
+	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce)
+	// 20 -> 13 (#6165): the test runs' seven moved to
+	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
+	// 13 -> 9 (#6165): the dead-code lane's four moved with it.
 	"clients/runtime-turn.ts": {
-		silent: 20,
-		sites: "cf090aac0d2d543c",
+		silent: 6,
+		sites: "68886cfe76f61397",
 		reason: PRE_RULE,
-	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
+	}, // :288, :300, :373, :598, :3060, :3194
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
 	// 19 -> 18 (#5985 F9): runner teardown's own `kill(pgid, 0)` probe and its
@@ -1212,17 +1249,20 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "0c6f88de3151fb67",
 		reason: PRE_RULE,
 	}, // :238, :406
+	// #5260: the per-rule probe's handler moved from
+	// `compileQueryBatchOnce.build` to `probeBatchRules`, unchanged.
 	"clients/tree-sitter-client.ts": {
 		silent: 19,
-		sites: "d7c09b824290d90b",
+		sites: "b63077e54bd9af5d",
 		reason: PRE_RULE,
 	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
 	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep
 	// their handler identity; `has_react_context`'s changed with `this.reportWasmAbort`
-	// -> `env.reportWasmAbort` (506c78bc -> 60a17f77).
+	// -> `env.reportWasmAbort` (506c78bc -> 60a17f77). The ten handlers are
+	// unchanged since; each now sits in the filter's own table entry.
 	"clients/tree-sitter-post-filters.ts": {
 		silent: 10,
-		sites: "2a9d63bdb9854b52",
+		sites: "6a0846736540749f",
 		reason: PRE_RULE,
 	}, // :885, :902, :912, :983, :1006, :1027, :1071, :1111, :1123, :1182
 	"clients/tree-sitter-query-loader.ts": {
@@ -1245,11 +1285,27 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "2e9b6e4b2cbd3379",
 		reason: PRE_RULE,
 	}, // :37
+	// #6758: the late drain's three, moved from the composer.
+	"clients/turn-end/late-answers.ts": {
+		silent: 3,
+		sites: "82f054c203a09fbd",
+		reason: PRE_RULE,
+	},
 	"clients/turn-end/delivery-holds.ts": {
 		silent: 1,
-		sites: "7e42870f96b6e6f6",
+		sites: "85c2292adf3feb59",
 		reason: PRE_RULE,
 	}, // :141
+	"clients/turn-end/lanes/dead-code.ts": {
+		silent: 4,
+		sites: "b8d2f7b229c24105",
+		reason: PRE_RULE,
+	}, // :152, :220, :277, :283
+	"clients/turn-end/test-runs.ts": {
+		silent: 5,
+		sites: "def589b68b45f48d",
+		reason: PRE_RULE,
+	}, // :235, :255, :280, :895, :1205
 	"clients/user-notify.ts": {
 		silent: 1,
 		sites: "9b6367dea1c9e96d",
@@ -1408,7 +1464,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
 // 1111 -> 1109 (#6425): direct message_end/agent_settled registration removed
 // two silent handlers.
-const PINNED_TOTAL = 1105;
+// 1105 -> 1103 (#6165): the test runs' three copies of the delivery callback's
+// handler are one, in `clients/turn-end/test-runs.ts`.
+const PINNED_TOTAL = 1103;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;
@@ -1655,9 +1713,6 @@ describe("silent-catch sweep", () => {
 				"clients/file-mutation-queue.ts:1e574bad",
 				"clients/lsp/aux-notify-pacer.ts:5c031860",
 				"clients/mcp/session.ts:b686230d",
-				"clients/runtime-tool-result.ts:ed3d6e88",
-				"clients/runtime-tool-result.ts:6e0f90a7",
-				"clients/runtime-tool-result.ts:ed3d6e88",
 			]);
 		},
 		TREE_WALK_TIMEOUT_MS,

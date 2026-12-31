@@ -1881,6 +1881,11 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 		const root = setupTestEnvironment(PREFIX).tmpDir;
 		const traceFile = path.join(traces, "r2-kotlin-skip.log");
 		projectConfig(root, {
+			"r2-kotlin-peer": {
+				shim: serverShim("kotlin-peer", path.join(traces, "r2-peer.log"), {}),
+			},
+			// The built-in server, with its launcher replaced. It keeps its own
+			// extensions, so a Kotlin file starts it.
 			kotlin: {
 				shim: serverShim("kotlin-skip", traceFile, {
 					watchGlobs: "**/*.ts",
@@ -1891,7 +1896,11 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 		const dep = path.join(root, "dep.ts");
 		write(main, 'import { OLD } from "./dep";\nexport const x = OLD;\n', true);
 		write(dep, "export const OLD = 1;\n", true);
+		const kotlin = path.join(root, "Main.kt");
+		write(path.join(root, "build.gradle.kts"), "\n", true);
+		write(kotlin, "fun main() {}\n", true);
 		await initLSPConfig(root);
+		await diagnose({ path: kotlin }, root);
 		await diagnose({ path: main }, root);
 		await diagnose({ path: main }, root);
 		const delMark = traceAt(traceFile).length;

@@ -44,6 +44,8 @@ import {
 	gitVerbIndex,
 } from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
+import { gateCountedRecords, type RefusedBlocker } from "./blocker-ledger.js";
+import type { Diagnostic } from "./dispatch/types.js";
 import type { ToldBlocker, ToldRow } from "./transcript-delivery.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
@@ -2719,6 +2721,8 @@ export function retireInlineBlockerAndResyncGuard(args: {
 	filePath: string;
 	writeIndex?: number;
 	coveredSources: readonly string[];
+	/** #6603: the check's rows: one may still state a held blocker's problem. */
+	reported?: readonly Diagnostic[] | undefined;
 	lensGuardEnabled: boolean;
 }): boolean {
 	// #4921: the retired record's section sits in its owner's partition, so
@@ -2728,6 +2732,7 @@ export function retireInlineBlockerAndResyncGuard(args: {
 		args.filePath,
 		args.writeIndex,
 		args.coveredSources,
+		args.reported,
 	);
 	if (!retired) return false;
 	resyncGitGuardAfterRetire({
@@ -2940,7 +2945,7 @@ export function syncGitGuardRecord(
 			? [
 					{
 						sessionId: me,
-						blockerContent: entries
+						blockerContent: gateCountedRecords(entries)
 							.map(
 								(entry) => `${toDisplayPath(entry.filePath)}: ${entry.summary}`,
 							)
@@ -3256,6 +3261,75 @@ function onlyDeletesSince(runtime: RuntimeCoordinator, seq: number): boolean {
 	);
 }
 
+/** A blocked file as the refusal names it: by its full path outside the project. */
+function shownBlockedFile(filePath: string, cwd: string): string {
+	const resolved = resolveGuardPath(filePath, cwd);
+	return isOutsideProjectRoot(resolved, cwd)
+		? toDisplayPath(resolved)
+		: shownLatchFile(filePath, cwd);
+}
+
+/** What the gate says about one record it refuses for once. */
+function outsideChangeText(
+	{ filePath, goneImport, fileGone }: RefusedBlocker,
+	cwd: string,
+): string {
+	const file = shownBlockedFile(filePath, cwd);
+	if (fileGone === undefined)
+		return `${file} ${
+			goneImport === undefined
+				? "changed outside pi-lens"
+				: `imports ${shownBlockedFile(goneImport, cwd)}, which was deleted`
+		} after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again.`;
+	const disappeared = `${file} disappeared after pi-lens recorded a blocker in it`;
+	if (typeof fileGone === "string")
+		return `${disappeared}, and git has not said whether it was moved. If it was, write the moved file again to check it, then commit again.`;
+	const unchecked = fileGone.unchecked
+		.slice(0, 3)
+		.map((candidate) => shownBlockedFile(candidate, cwd))
+		.join(", ");
+	const more = fileGone.unchecked.length - 3;
+	return `${disappeared}, and pi-lens has not checked these new files, one of which may be it: ${unchecked}${more > 0 ? ` and ${more} more` : ""}. To check one, write it again, then commit again.`;
+}
+
+/**
+ * #6746: the stored record's blockers whose file is missing, for a process
+ * whose ledger does not hold them (a resume without a hand-off). They enter the
+ * ledger under the session whose section names them, so the look that follows
+ * asks git about them as about any other, and the gate reads the answer there.
+ * Only while the record is about the present project state.
+ */
+export function adoptMissingRecordBlockers(
+	runtime: RuntimeCoordinator,
+	cacheManager: CacheManager,
+	cwd: string,
+): void {
+	const stored = cacheRecord(cacheManager, cwd);
+	if (!stored || stored.projectSeqEnd !== runtime.projectSeq) return;
+	for (const { sessionId, blockerWrittenAt, ...partition } of recordPartitions(
+		stored,
+	))
+		for (const { file } of splitBlockerSections(
+			partition.blockerContent,
+			partition.blockingFiles,
+			cwd,
+		).sections) {
+			const filePath = resolveGuardPath(file, cwd);
+			if (currentFileFingerprint(filePath) !== "missing") continue;
+			runtime.blockers.adoptMissingBlocker(
+				{
+					filePath,
+					summary: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
+					recordedHash: stored.fileContentHashes[guardPathKey(filePath, cwd)],
+					...(blockerWrittenAt !== undefined && {
+						recordedAtMs: blockerWrittenAt,
+					}),
+				},
+				sessionId,
+			);
+		}
+}
+
 export function evaluateGitGuard(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
@@ -3296,10 +3370,7 @@ export function evaluateGitGuard(
 		? `Run ${diagnosticsTool} mode=all for full details, then commit again.`
 		: "Inspect the full diagnostics, then commit again.";
 	/** #5999 D1: files whose record this gate keeps for one refusal. */
-	let outsideChanged: Array<{
-		filePath: string;
-		goneImport?: string | undefined;
-	}> = [];
+	let outsideChanged: RefusedBlocker[] = [];
 	// #3814: a collect-later runner's answer that settled since the last turn
 	// end has not been drained yet, so the latch below cannot know it. Feeding it
 	// into the blocker map first makes the latch the one verdict. A failure here
@@ -3384,20 +3455,18 @@ export function evaluateGitGuard(
 		});
 		const shown = outsideChanged
 			.slice(0, 3)
-			.map(
-				({ filePath, goneImport }) =>
-					`${shownLatchFile(filePath, cwd)} ${
-						goneImport === undefined
-							? "changed outside pi-lens"
-							: `imports ${shownLatchFile(goneImport, cwd)}, which was deleted`
-					}`,
-			)
-			.join(", ");
+			.map((refused) => outsideChangeText(refused, cwd))
+			.join(" ");
+		const more = outsideChanged.length - 3;
+		const rest =
+			more > 0
+				? ` The same holds for ${more} more file${more === 1 ? "" : "s"} with a recorded blocker.`
+				: "";
 		// Only a write re-arms the record from what it finds: the LSP probe
 		// reaches the store on a confirmed clean alone (#6200 F2).
 		return {
 			block: true,
-			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
+			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown}${rest} A commit without a re-check is not refused for this again.`,
 		};
 	}
 	const held = runtime.gitGuardStatus(inScope);

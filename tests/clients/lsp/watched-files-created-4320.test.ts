@@ -116,6 +116,7 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 		env: Record<string, string> = {},
 		serverId = "fake-watch-4320",
 		launchVariant?: "override",
+		echoesOwnNotice?: boolean,
 	): Promise<void> => {
 		proc = await spawnFakeLspServer({
 			cwd: root,
@@ -126,6 +127,7 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			process: proc,
 			root,
 			launchVariant,
+			echoesOwnNotice,
 		});
 		client.connection.onNotification(
 			"$/test/watchedFilesReceived",
@@ -253,6 +255,27 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 	const openFile = (at: string, name: string) =>
 		client!.notify.open(path.join(at, name), "x\n", "typescript");
 
+	// #6524 recurrence: the echo flag dropped between the client and the owner
+	// of its watched files, so a groovy server is told of its own first open.
+	it.each([
+		{ echoes: true, told: ["other.ts"] },
+		{ echoes: false, told: ["new.ts", "other.ts"] },
+	])(
+		"tells the server of its own first open unless it echoes it ($echoes)",
+		async ({ echoes, told }) => {
+			await startClient(dir, {}, undefined, undefined, echoes);
+			writeOld(dir, "new.ts", "other.ts");
+			await openFile(dir, "new.ts");
+			changeAndFlush("other.ts");
+			const names = () =>
+				received.flat().map((c) => c.uri.slice(c.uri.lastIndexOf("/") + 1));
+			while (!names().includes("other.ts")) {
+				await framesReceived(received.length + 1);
+			}
+			expect(names()).toEqual(told);
+		},
+	);
+
 	// #5961 recurrence: the registration was stored and its watchers never read.
 	it("holds back only its own notice for a file no watcher could cover (#5961)", async (ctx) => {
 		requireBirthtime(ctx);
@@ -363,7 +386,11 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 					: real(method, params)) as never);
 			await openFile(dir, "a.gleam");
 			if (lost === "textDocument/didChange") {
-				await client!.notify.change(path.join(dir, "a.gleam"), "y\n");
+				await client!.notify.open(
+					path.join(dir, "a.gleam"),
+					"y\n",
+					"typescript",
+				);
 			}
 			if (lost === "reopen") await openFile(dir, "a.gleam");
 			if (lost === "closed") {

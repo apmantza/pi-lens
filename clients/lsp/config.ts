@@ -70,7 +70,6 @@ import {
 } from "../config-core/records.js";
 import type { SourceTier } from "../config-core/provenance.js";
 import {
-	lspSectionOf,
 	type PiLensConfigResolution,
 	reportConfigReadFailure,
 	reportPiLensConfigRecords,
@@ -81,10 +80,6 @@ import {
 	getDegradationLedgerGeneration,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
-import {
-	isKnownRunnerId,
-	runnerIdentityPopulated,
-} from "../dispatch/known-runner-ids.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import {
 	claimPhaseOncePerSession,
@@ -105,6 +100,14 @@ import {
 	provenanceFor,
 	type Provenance,
 } from "../config-core/provenance.js";
+import {
+	type CustomServerConfig,
+	type LspConfigProblems,
+	newLspConfigProblems,
+	type ResolvedLspConfig,
+	resolveLspConfig,
+	type ServerInitOverride,
+} from "./resolved-config.js";
 import { resolveToolCwd } from "../tool-cwd.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { launchLSP } from "./launch.js";
@@ -143,80 +146,6 @@ import { findToolConfig, type ToolConfigId } from "../tool-config-presence.js";
 
 // --- Types ---
 
-export interface CustomServerConfig {
-	name: string;
-	extensions: string[];
-	/**
-	 * The launcher: a bare command (default args `["--stdio"]`) or the
-	 * canonical argv array the docs show (#5127) — head is the program, the
-	 * rest precedes `args`, and no default `--stdio` is appended.
-	 */
-	command: string | readonly string[];
-	args?: string[];
-	rootMarkers?: string[];
-	env?: Record<string, string>;
-	initializationOptions?: Record<string, unknown>;
-	/**
-	 * Dispatch runner ids this server subsumes (#3968): while this server is
-	 * a file's selected primary LSP, the runners it names defer to the warm
-	 * lane (`lspPrimaryCoversFile`,
-	 * `clients/dispatch/runners/utils/runner-helpers.ts` — the builtin facts
-	 * table `clients/lsp/server-covers.ts` is the builtin rows' spelling of
-	 * the same fact). Values are runner ids projected from the dispatch
-	 * registry's own registrations — a member the registry does not know is
-	 * dropped at load with a visible `PILENS_CFG_0005` record and the server
-	 * still registers, its LSP lane being independent of the claim. The
-	 * ARRAY shape (`array` of `string`) is enforced by the published schema
-	 * (`clients/config-schema.ts`), so a value reaching here is `string[]`;
-	 * an empty array carries no claim. Across tiers the nearest tier that
-	 * sets the field supplies the whole array (the core's default `replace`
-	 * strategy) — the field belongs to the server entry's definition, never
-	 * a union of two tiers' claims.
-	 */
-	covers?: string[];
-}
-
-/**
- * Per-server initializationOptions overrides for built-in servers.
- * Keys are built-in server IDs (e.g. "rust", "nix", "bash", "python", "go").
- */
-export interface ServerInitOverride {
-	command?: string | string[];
-	env?: Record<string, string>;
-	/**
-	 * Deep-merged onto the server's built-in initializationOptions defaults.
-	 * User values win on key conflicts at every nesting level.
-	 */
-	initializationOptions?: Record<string, unknown>;
-}
-
-export interface LSPConfig {
-	servers?: Record<string, CustomServerConfig>;
-	/**
-	 * Override initializationOptions for built-in servers.
-	 * Keys are built-in server IDs (e.g. "rust", "nix", "bash", "python").
-	 * Each entry's `initializationOptions` is deep-merged onto the server's
-	 * built-in defaults so you only need to specify the keys you want to change.
-	 */
-	serverOverrides?: Record<string, ServerInitOverride>;
-	/**
-	 * Denied server ids. An id that names neither a built-in server nor a
-	 * server declared under `lsp.servers` is dropped at load, with a
-	 * `PILENS_CFG_0005` notice (#5141).
-	 */
-	disabledServers?: string[];
-	/** Files to open at session start to seed lazy LSP indexing (e.g., clangd). */
-	warmFiles?: string[];
-	/** Non-enumerable source map attached by loadLSPConfig. */
-	readonly __provenance?: ProvenanceMap;
-	/**
-	 * Non-enumerable `languages` projection (#195) attached by `lspConfigOf`,
-	 * from the SAME value as the rest of this config. Not validated against the
-	 * registry yet: `compileLspRegistry` keeps only a usable `lsp.server`.
-	 */
-	readonly __languages?: LanguageConfig;
-}
-
 /**
  * A workspace's LSP config in the shape the gates consume: custom servers
  * already constructed, the deny set already a `Set`, overrides already a `Map`.
@@ -251,12 +180,6 @@ export function resetLSPConfigWarnCache(): void {
 	resetIgnoredConfigWarnCache("lsp-config");
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-	return value && typeof value === "object" && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
-}
-
 /**
  * Load LSP configuration — a PROJECTION of the one resolved pi-lens config.
  *
@@ -264,7 +187,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  * walk, the two-object merge with its four hand-patched keys) now lives in
  * `config-resolve.ts` and applies identically to the other two loaders. What is
  * left is the projection: pick the `lsp` section out of the resolved value and
- * shape it into `LSPConfig`.
+ * shape it into `ResolvedLspConfig`.
  *
  * Three behaviors changed with the move, all of them deliberate and all of them
  * pinned by `tests/clients/config-golden-layouts.test.ts`:
@@ -436,7 +359,7 @@ function publishConfigResolutionPending(cwd: string): void {
 function recordConfigResolved(
 	cwd: string,
 	resolution: PiLensConfigResolution,
-	lspConfig: LSPConfig,
+	lspConfig: ResolvedLspConfig,
 	homeDir: string,
 	resolveMs: number,
 ): void {
@@ -456,7 +379,7 @@ function recordConfigResolved(
 	// carry the same id by construction rather than by agreement.
 	const sessionId = currentSessionRecordId();
 	// The deny UNION's size, read off the same projection the gates consume
-	// (`lspConfigOf`) rather than re-read from the raw value — one definition of
+	// (`resolveLspConfig`) rather than re-read from the raw value — one definition of
 	// "which servers are denied", so the record cannot describe a different
 	// deny set than the one that actually suppresses a server.
 	const deniedServers = lspConfig.disabledServers?.length ?? 0;
@@ -488,7 +411,7 @@ export async function loadLSPConfig(
 	cwd: string,
 	homeDir: string = os.homedir(),
 	options: LoadLSPConfigOptions = {},
-): Promise<LSPConfig> {
+): Promise<ResolvedLspConfig> {
 	const reporting = options.report !== false;
 	// #2526 review round 3, S1: announce the attempt before anything that
 	// resolves it can throw — see `publishConfigResolutionPending`'s doc
@@ -533,8 +456,8 @@ export async function loadLSPConfig(
 	// The provenance rides the projection (non-enumerable `__provenance`) for
 	// the registry compiler; `__languages` needs it to anchor `files`, and the
 	// documents to rank them.
-	const config = lspConfigOf(resolution.value, configProblems, resolution);
-	// `lspConfigOf` already attached `__languages`; this pass is for the
+	const config = resolveLspConfig(resolution, configProblems);
+	// `resolveLspConfig` already attached `__languages`; this pass is for the
 	// records, which need the documents for file/tier.
 	const languages = languageConfigOf(resolution);
 	if (reporting) {
@@ -548,6 +471,7 @@ export async function loadLSPConfig(
 			...resolution.records,
 			...coversClaimRecords(resolution, configProblems),
 			...disabledServerRecords(resolution, configProblems),
+			...ignoredEntryRecords(resolution, configProblems),
 			...finalizeRecords(languageRecords, languageRecords.at(-1)),
 		]);
 	}
@@ -566,71 +490,6 @@ export async function loadLSPConfig(
 		Date.now() - resolveStartedAt,
 	);
 	return config;
-}
-
-/**
- * THE resolved-value → {@link LSPConfig} projection: read the `lsp` namespace
- * and keep the four keys the gates consume, each only when the resolution
- * actually produced it in the right shape.
- *
- * Exported and named in #2427 review round 5 (F-R4-1). `effectiveConfig`
- * needs the LSP config AND the provenance of the same resolution, and
- * `loadLSPConfig` returns only the former — it discards the resolution it
- * just performed. Round 4 therefore had the query call `loadLSPConfig` for
- * the gates and run a SECOND `resolvePiLensConfig` for the provenance, at a
- * different root, and the two disagreed: the gates answered from the file's
- * own directory while the reported spec, provenance and document list came
- * from the workspace root. With the projection spelled here the query performs
- * ONE resolution and derives both halves from it, and the projection is still
- * a single definition, so a derived config and a session-registered one cannot
- * disagree about what a document means.
- */
-/**
- * One custom server's `covers` claim refused in whole or part at load.
- *
- * A refusal is per SERVER ENTRY (not per member): the record names the
- * claim's pointer and carries the counts, so a misspelled runner id is
- * visible (`PILENS_CFG_0005`) while the server itself still registers.
- */
-export interface CoversClaimRefusal {
-	/** The server id whose covers claim was refused in whole or part. */
-	readonly serverId: string;
-	/** How many members the resolved claim carried. */
-	readonly declaredCount: number;
-	/** How many members survived (runner ids the registry knows). */
-	readonly keptCount: number;
-}
-
-/** A covers claim accepted WITHOUT validation — no runner registry yet. */
-export interface CoversClaimUnvalidated {
-	readonly serverId: string;
-}
-
-/**
- * The covers-validation side channel of {@link lspConfigOf}.
- *
- * The projection must stay the ONE place a resolved value becomes an
- * `LSPConfig` (#2427), and the records it generates need the resolution's
- * provenance (which file, which tier), which the projection itself does not
- * carry. So the projection VALIDATES (drops what must not reach the gates)
- * and reports INTO this collector; `loadLSPConfig` — the one funnel, which
- * has the resolution — turns the entries into records (`coversClaimRecords`)
- * and the bounded ledger row (`recordCoversUnvalidated`). A caller that
- * passes no collector gets the same validated projection silently.
- */
-export interface LspConfigProblems {
-	readonly refusals: CoversClaimRefusal[];
-	readonly unvalidated: CoversClaimUnvalidated[];
-	/**
-	 * `lsp.disabledServers` members that name no server, in resolved order
-	 * (#5141). `index` is the member's position in the resolved array, where
-	 * its provenance pointer lives.
-	 */
-	readonly unknownDisabled: { readonly id: string; readonly index: number }[];
-}
-
-export function newLspConfigProblems(): LspConfigProblems {
-	return { refusals: [], unvalidated: [], unknownDisabled: [] };
 }
 
 /**
@@ -729,6 +588,32 @@ export function disabledServerRecords(
 	return finalizeRecords(records, records.at(-1));
 }
 
+/**
+ * The records for server-entry settings that do nothing or lost a collision
+ * (#2372), bounded like the deny-list records above.
+ */
+export function ignoredEntryRecords(
+	resolution: PiLensConfigResolution,
+	problems: LspConfigProblems,
+): readonly MigrationRecord[] {
+	const records: MigrationRecord[] = problems.ignored.map((ignored) => {
+		const source =
+			ignored.file === undefined
+				? coversClaimSource(resolution, ignored.key)
+				: { file: ignored.file, tier: ignored.tier };
+		const key = boundedKeyLabel(ignored.key);
+		return {
+			code: ignored.code,
+			file: source.file,
+			key,
+			subject: migrationSubject(source.file, key),
+			reason: ignored.reason,
+			...(source.tier ? { tier: source.tier } : {}),
+		};
+	});
+	return finalizeRecords(records, records.at(-1));
+}
+
 /** The refusal tail: what remains of the claim after the drop. */
 function keptTail(keptCount: number): string {
 	return keptCount > 0
@@ -764,193 +649,30 @@ function recordCoversUnvalidated(
 	}
 }
 
-/**
- * THE resolved value's `lsp.servers` object, each entry's covers claim
- * validated against the dispatch registry's runner ids (#3968).
- *
- * Fail-closed on IDENTITY, never on registration: an unknown runner member
- * is dropped from the claim (wholly when nothing survives, so the field is
- * gone rather than an empty claim) and the server keeps every other field —
- * its LSP lane is independent of what it claims to subsume. When no runner
- * registry has populated the process yet (the first session's load races
- * the fire-and-forget dispatch warm-up), the claim is accepted UNVALIDATED
- * and the skip is reported into the collector — dropped there, it would be
- * silent nondeterminism; `known-runner-ids.ts` names why that arm fails
- * open rather than closed.
- */
-function coversValidatedServers(
-	servers: Record<string, unknown>,
-	problems: LspConfigProblems | undefined = undefined,
-): Record<string, CustomServerConfig> {
-	const out: Record<string, CustomServerConfig> = {};
-	for (const [id, raw] of Object.entries(servers)) {
-		const entry = raw as CustomServerConfig;
-		// An empty (or absent) array carries no claim — nothing to validate,
-		// nothing to record; the configured no-claim entry rides through so
-		// `effective_config` still shows the server as configured.
-		if (!entry.covers?.length) {
-			out[id] = entry;
-			continue;
-		}
-		if (!runnerIdentityPopulated()) {
-			problems?.unvalidated.push({ serverId: id });
-			out[id] = entry;
-			continue;
-		}
-		const kept: string[] = [];
-		for (const member of entry.covers) {
-			if (isKnownRunnerId(member)) kept.push(member);
-		}
-		if (kept.length === entry.covers.length) {
-			out[id] = entry;
-			continue;
-		}
-		problems?.refusals.push({
-			serverId: id,
-			declaredCount: entry.covers.length,
-			keptCount: kept.length,
-		});
-		const { covers: _dropped, ...rest } = entry;
-		out[id] = kept.length > 0 ? { ...rest, covers: kept } : rest;
-	}
-	return out;
-}
-
-/**
- * The resolved value's custom-server entries in the shape the runtime
- * registers them — each entry's covers claim validated exactly like
- * `lspConfigOf`'s (one definition of a valid claim). `effective_config`'s
- * redacted projection reads through this instead of the raw section, so the
- * covers values it renders are the claim the runtime actually holds — a
- * member the loader dropped cannot render as if the runtime would honor it.
- */
-export function customServerSpecsOf(
-	value: Record<string, unknown>,
-): Record<string, CustomServerConfig> {
-	const servers = asRecord(lspSectionOf(value).servers);
-	return servers ? coversValidatedServers(servers) : {};
-}
-
-/**
- * The deny list a loaded config carries: each member that names a built-in
- * server or a server declared under `lsp.servers` (#5141). A member that names
- * neither is dropped, because it matches no server and would otherwise read as
- * a server the operator turned off, and it goes into the collector for the
- * funnel to report. The resolver's deny union already folds duplicate members
- * (`resolveArrayDeny`), so each unknown id reaches here once.
- *
- * A non-string member is kept as it always was. The schema does not type the
- * items of `lsp.disabledServers` (`LSP_KEY_TYPES` is `array`), and such a member
- * matches no server either way.
- */
-function knownDisabledServerIds(
-	members: readonly unknown[],
-	declared: Record<string, unknown> | undefined,
-	problems: LspConfigProblems | undefined,
-): unknown[] {
-	const kept: unknown[] = [];
-	members.forEach((member, index) => {
-		if (typeof member !== "string") {
-			kept.push(member);
-			return;
-		}
-		if (
-			getServerById(member) !== undefined ||
-			(declared !== undefined && Object.hasOwn(declared, member))
-		) {
-			kept.push(member);
-			return;
-		}
-		problems?.unknownDisabled.push({ id: member, index });
-	});
-	return kept;
-}
-
-export function lspConfigOf(
-	value: Record<string, unknown>,
-	problems?: LspConfigProblems,
-	resolution?: Pick<PiLensConfigResolution, "provenance" | "documents">,
-): LSPConfig {
-	const provenance = resolution?.provenance;
-	const section = lspSectionOf(value);
-	const config: LSPConfig = {};
-	const servers = asRecord(section.servers);
-	if (servers) config.servers = coversValidatedServers(servers, problems);
-	const serverOverrides = asRecord(section.serverOverrides);
-	if (serverOverrides) {
-		config.serverOverrides = serverOverrides as Record<
-			string,
-			ServerInitOverride
-		>;
-	}
-	if (Array.isArray(section.disabledServers)) {
-		config.disabledServers = knownDisabledServerIds(
-			section.disabledServers,
-			servers,
-			problems,
-		) as string[];
-	}
-	if (Array.isArray(section.warmFiles)) {
-		config.warmFiles = section.warmFiles as string[];
-	}
-	if (provenance) {
-		Object.defineProperty(config, "__provenance", {
-			value: provenance,
-			enumerable: false,
-		});
-	}
-	// The `languages` namespace (#195) rides the same projection, so the
-	// session registry and the `effective_config` query read it from one
-	// definition. Its records are the loader's to report (`loadLSPConfig`),
-	// not this pure projection's. The documents rank overlapping `files`
-	// entries nearest first, as the lint and format reads do (#5838 r4 F1).
-	const languages = languageConfigOf({
-		value,
-		provenance: provenance ?? new Map(),
-		records: [],
-		documents: resolution?.documents ?? [],
-		inspectedConfigSources: [],
-	}).config;
-	if (languages) {
-		Object.defineProperty(config, "__languages", {
-			value: languages,
-			enumerable: false,
-		});
-	}
-	return config;
-}
-
 // --- Custom Server Factory ---
 
 /**
  * The program and argv a custom server launches with (#5127). A string
  * command takes `args` (default `["--stdio"]`); an argv array supplies its own
- * arguments, then `args`. Anything else throws, naming the field, so the
- * failure reaches the launch-failure records instead of Node's
- * `The "path" argument must be of type string`.
+ * arguments, then `args`. The settings schema owns the shape; an entry with no
+ * command throws, naming the field, so the failure reaches the launch-failure
+ * records.
  */
 function customServerLaunch(
 	config: CustomServerConfig,
 	id: string,
 ): { program: string; argv: string[] } {
 	const { command } = config;
-	if (typeof command === "string" && command !== "") {
+	if (typeof command === "string") {
 		return { program: command, argv: config.args ?? ["--stdio"] };
 	}
-	if (
-		Array.isArray(command) &&
-		typeof command[0] === "string" &&
-		command[0] !== "" &&
-		command.every((part) => typeof part === "string")
-	) {
-		return {
-			program: command[0],
-			argv: [...command.slice(1), ...(config.args ?? [])],
-		};
+	if (command === undefined) {
+		throw new Error(`lsp.servers.${id}.command is not set`);
 	}
-	throw new Error(
-		`lsp.servers.${id}.command must be a non-empty string or a non-empty array of strings`,
-	);
+	return {
+		program: command[0],
+		argv: [...command.slice(1), ...(config.args ?? [])],
+	};
 }
 
 /**
@@ -960,14 +682,8 @@ export function createCustomServer(
 	config: CustomServerConfig,
 	id: string,
 ): LSPServerInfo {
-	// An unusable value (a hand-edited non-string/array) projects no token; the
-	// spawn names the field.
-	const commandToken: string | undefined =
-		typeof config.command === "string"
-			? config.command
-			: Array.isArray(config.command)
-				? (config.command[0] as string | undefined)
-				: undefined;
+	const commandToken =
+		typeof config.command === "string" ? config.command : config.command?.[0];
 	return {
 		id,
 		name: config.name,
@@ -987,7 +703,7 @@ export function createCustomServer(
 		role: DEFAULT_LSP_SERVER_ROLE,
 		idleEviction: "unmeasured",
 		// The config-declared covers channel (#3968): the claim the loader
-		// validated (`lspConfigOf`'s projection drops unknown runner ids) rides
+		// validated (`resolveLspConfig`'s projection drops unknown runner ids) rides
 		// the server entry into the runner-coverage seam.
 		...(config.covers ? { covers: config.covers } : {}),
 		...(config.rootMarkers ? { rootMarkers: config.rootMarkers } : {}),
@@ -1076,7 +792,7 @@ function registryDecision(
 	if (allowed || !provenance || !isRepoTier(provenance.tier)) return;
 	const subject = `${id}:${field}:${provenance.tier}`;
 	const outcome =
-		section === "servers"
+		section === "servers" && getServerById(id) === undefined
 			? `the ${id} entry is not applied for this project`
 			: `the project's ${id} override is not applied`;
 	const reason = `project LSP ${field} refused for ${id}: pi project trust is ${trust}; ${outcome}`;
@@ -1121,8 +837,9 @@ interface RepoFieldDecision {
  * keeps the winning tier's value only, so a refused repo value may have
  * shadowed a value the user set. For `lsp.servers` the caller therefore does
  * not register the server when any field is refused (fail closed). For
- * `lsp.serverOverrides` it applies the global tier's entry for that id instead,
- * resolved on its own: never a partly stripped override.
+ * `lsp.serverOverrides`, and for an `lsp.servers` entry on a built-in id, it
+ * applies the global tier's entry for that id instead, resolved on its own:
+ * never a partly stripped override.
  */
 export const REPO_TIER_SERVER_FIELDS: {
 	readonly [K in keyof CustomServerConfig]-?: RepoFieldDecision;
@@ -1130,6 +847,10 @@ export const REPO_TIER_SERVER_FIELDS: {
 	name: {
 		admit: true,
 		why: "Display label only: it selects nothing and reaches no argv, environment, working directory or initialization option.",
+	},
+	enabled: {
+		admit: true,
+		why: "Only `false` acts, and it turns the server off. A `true` cannot lift another tier's `false` (`x-deny` in clients/config-schema.ts).",
 	},
 	extensions: {
 		admit: false,
@@ -1192,7 +913,7 @@ export const REPO_TIER_OVERRIDE_FIELDS: {
 function refusedRepoFields(
 	id: string,
 	section: "servers" | "serverOverrides",
-	entry: unknown,
+	keys: readonly string[],
 	table: Readonly<Record<string, RepoFieldDecision>>,
 	provenance: ProvenanceMap,
 	trust: ProjectTrustState,
@@ -1201,8 +922,7 @@ function refusedRepoFields(
 	logDecision = true,
 ): Set<string> {
 	const refused = new Set<string>();
-	if (!entry || typeof entry !== "object") return refused;
-	for (const key of Object.keys(entry)) {
+	for (const key of keys) {
 		const named = Object.hasOwn(table, key);
 		if (named && table[key]?.admit) continue;
 		const source = sourceFor(provenance, `/lsp/${section}/${id}/${key}`);
@@ -1221,12 +941,46 @@ function refusedRepoFields(
 	return refused;
 }
 
+/**
+ * Whether the registry registers an `lsp.servers` entry: the one predicate for
+ * the compiler and the `languages` records, so a record names the servers the
+ * compiler left out. `logDecision` false only answers; the compiler records.
+ */
+function admitsCustomServer(
+	id: string,
+	entry: unknown,
+	provenance: ProvenanceMap,
+	trust: ProjectTrustState,
+	logDecision = true,
+): boolean {
+	if (!entry || typeof entry !== "object") return false;
+	const refused = refusedRepoFields(
+		id,
+		"servers",
+		Object.keys(entry),
+		REPO_TIER_SERVER_FIELDS,
+		provenance,
+		trust,
+		(key) => key,
+		logDecision,
+	);
+	// #5147: a refused field may have shadowed the user's own value (the merge
+	// keeps the winner only), so the server is not registered rather than
+	// started on a stripped configuration. A server no file can select
+	// (`{"name":"x"}`) is not registered either: selection iterates
+	// `extensions` for every file (fileMatchReason).
+	return (
+		refused.size === 0 &&
+		Array.isArray((entry as { extensions?: unknown }).extensions)
+	);
+}
+
 function getConfigForFile(filePath: string): RegisteredLSPConfig {
 	return sessionRootConfigForFile(filePath) ?? EMPTY_CONFIG;
 }
 
 /**
- * THE `LSPConfig` → `RegisteredLSPConfig` conversion: construct the custom
+ * THE `ResolvedLspConfig` → `RegisteredLSPConfig` conversion: construct the custom
  * servers, index the deny list, index the overrides. It writes no registry
  * state; an override refused for an untrusted project reads the global config
  * files once to apply the user's own entry (#5147).
@@ -1248,7 +1002,9 @@ function getConfigForFile(filePath: string): RegisteredLSPConfig {
  * Still ONE definition, so the derived config and the session-registered one
  * cannot disagree about what a document means.
  */
-export function registerLSPConfig(config: LSPConfig): RegisteredLSPConfig {
+export function registerLSPConfig(
+	config: ResolvedLspConfig,
+): RegisteredLSPConfig {
 	return compileLspRegistry(config, config.__provenance);
 }
 
@@ -1458,7 +1214,7 @@ function keptOverrideTraits(server: LSPServerInfo): Record<string, unknown> {
  * pi's current trust answer. Denials never get lifted by a weaker source.
  */
 export function compileLspRegistry(
-	config: LSPConfig,
+	config: ResolvedLspConfig,
 	provenance: ProvenanceMap = new Map(),
 ): RegisteredLSPConfig {
 	const trust = getProjectTrustState();
@@ -1467,22 +1223,7 @@ export function compileLspRegistry(
 
 	if (config.servers) {
 		for (const [id, serverConfig] of Object.entries(config.servers)) {
-			const refused = refusedRepoFields(
-				id,
-				"servers",
-				serverConfig,
-				REPO_TIER_SERVER_FIELDS,
-				provenance,
-				trust,
-				(key) => key,
-			);
-			// #5147: a refused field may have shadowed the user's own value
-			// (the merge keeps the winner only), so the server is not registered
-			// rather than started on a stripped configuration.
-			if (refused.size > 0) continue;
-			// A server no file can select (`{"name":"x"}`) is not registered:
-			// selection iterates `extensions` for every file (fileMatchReason).
-			if (!Array.isArray(serverConfig.extensions)) continue;
+			if (!admitsCustomServer(id, serverConfig, provenance, trust)) continue;
 			try {
 				const server = createCustomServer({ ...serverConfig }, id);
 				customServers.push({ ...server, trustAllowed: true });
@@ -1500,10 +1241,21 @@ export function compileLspRegistry(
 	if (config.serverOverrides) {
 		for (const [id, merged] of Object.entries(config.serverOverrides)) {
 			if (merged && typeof merged === "object" && !Array.isArray(merged)) {
+				// An `lsp.servers.<built-in id>` entry folds into this override, and
+				// each of its fields is asked about at its own `servers` pointer.
+				const refusedEntry = refusedRepoFields(
+					id,
+					"servers",
+					config.builtinServerFields?.[id] ?? [],
+					REPO_TIER_SERVER_FIELDS,
+					provenance,
+					trust,
+					(key) => key,
+				);
 				const refused = refusedRepoFields(
 					id,
 					"serverOverrides",
-					merged,
+					Object.keys(merged),
 					REPO_TIER_OVERRIDE_FIELDS,
 					provenance,
 					trust,
@@ -1515,38 +1267,31 @@ export function compileLspRegistry(
 				// id applies instead: every repo contribution goes, every global
 				// field stays, and an id with no global entry runs on the catalog.
 				let entry: ServerInitOverride | undefined = merged;
-				if (refused.size > 0) {
+				if (refused.size > 0 || refusedEntry.size > 0) {
 					globalOverrides ??=
-						lspConfigOf(
+						resolveLspConfig(
 							resolvePiLensConfig({
 								globalDir: getGlobalPiLensDir(),
 								globalConfigPath: getPiLensGlobalConfigPath(),
-							}).value,
+							}),
 						).serverOverrides ?? {};
 					entry = Object.hasOwn(globalOverrides, id)
 						? globalOverrides[id]
 						: undefined;
 				}
 				if (!entry) continue;
-				const initOpts = (entry as Record<string, unknown>)
-					.initializationOptions;
-				const command = (entry as ServerInitOverride).command;
+				const { command, env, initializationOptions } = entry;
 				if (
 					command !== undefined ||
-					(entry as ServerInitOverride).env !== undefined ||
-					(initOpts !== undefined &&
-						typeof initOpts === "object" &&
-						initOpts !== null &&
-						!Array.isArray(initOpts))
+					env !== undefined ||
+					initializationOptions !== undefined
 				) {
 					serverOverrides.set(id, {
-						...(initOpts !== undefined
-							? { initializationOptions: initOpts as Record<string, unknown> }
+						...(initializationOptions !== undefined
+							? { initializationOptions }
 							: {}),
 						...(command !== undefined ? { command } : {}),
-						...((entry as ServerInitOverride).env
-							? { env: (entry as ServerInitOverride).env }
-							: {}),
+						...(env ? { env } : {}),
 					});
 				}
 			}
@@ -1631,34 +1376,6 @@ function unselectableLspReason(
 }
 
 /**
- * True when the registry compiler will NOT register this `lsp.servers`
- * entry: project trust refused one of its fields, or it lists no
- * `extensions` (`compileLspRegistry`). Answers without recording; the
- * compiler records the trust decision itself.
- */
-function customServerUnregistered(
-	id: string,
-	entry: unknown,
-	provenance: ProvenanceMap,
-): boolean {
-	if (!entry || typeof entry !== "object") return true;
-	if (!Array.isArray((entry as { extensions?: unknown }).extensions))
-		return true;
-	return (
-		refusedRepoFields(
-			id,
-			"servers",
-			entry,
-			REPO_TIER_SERVER_FIELDS,
-			provenance,
-			getProjectTrustState(),
-			(key) => key,
-			false,
-		).size > 0
-	);
-}
-
-/**
  * Marks an unknown or auxiliary `lsp.server` `unusable`: the language gets
  * no server rather than silently reverting to the default (#195).
  */
@@ -1700,7 +1417,7 @@ function usableLanguageServers(
 function languageLspRecords(
 	resolution: PiLensConfigResolution,
 	languages: LanguageConfig | undefined,
-	config: LSPConfig,
+	config: ResolvedLspConfig,
 ): MigrationRecord[] {
 	if (!languages) return [];
 	const records: MigrationRecord[] = [];
@@ -1716,7 +1433,13 @@ function languageLspRecords(
 			builtin !== undefined && isAuxiliary(builtin),
 			builtin === undefined &&
 				custom !== undefined &&
-				customServerUnregistered(id, custom, resolution.provenance),
+				!admitsCustomServer(
+					id,
+					custom,
+					resolution.provenance,
+					getProjectTrustState(),
+					false,
+				),
 		);
 		if (why === undefined) continue;
 		const pointer = languagePointer(key, "lsp", "server");

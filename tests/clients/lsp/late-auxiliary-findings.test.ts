@@ -72,7 +72,6 @@ import {
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	closeDocument,
-	handleNotifyChange,
 	handleNotifyOpen,
 	publicationCountsForPath,
 	setupIncomingHandlers,
@@ -100,6 +99,7 @@ import { setupTestEnvironment } from "../test-utils.js";
 import { withPlatform } from "../../support/platform-stub.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import { dispatchEditedLine } from "../../support/late-delta-dispatch.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 // The fixed behavior admits 20 detailed gap rows per turn. The regression uses
 // 24 pairs, so a half-fixed cap still exceeds this bound and turns the test red.
@@ -1391,7 +1391,6 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 		// lifetime (or a store for a path never opened) under-counts the backlog.
 		const scanner = armOpengrep("/project");
 		const file = "/project/src/counted.ts";
-		const other = "/project/src/fallback.ts";
 		const counts = (target: string) =>
 			publicationCountsForPath(scanner.state, normalizeMapKey(target));
 
@@ -1399,7 +1398,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		try {
-			scanner.receive(file, []); // a store before any open (e.g. a workspace pull)
+			scanner.receive(file, []); // a store before any open (a publish for a workspace file)
 			vi.advanceTimersByTime(300);
 			expect(counts(file)).toEqual({ sent: 0, published: 0 });
 			// A receipt still pending when the first open clears it belongs to no
@@ -1428,12 +1427,6 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			await closeDocument(scanner.state, file);
 			expect(counts(file)).toEqual({ sent: 2, published: 2 });
 			expect(scanner.state.evidence.sendLedgers.has(key)).toBe(true);
-
-			// The didChange fallback open starts a lifetime too.
-			scanner.receive(other, []);
-			vi.advanceTimersByTime(300);
-			await handleNotifyChange(scanner.state, other, "x");
-			expect(counts(other)).toEqual({ sent: 1, published: 0 });
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1752,7 +1745,9 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			releaseRecovery();
 			await draining;
 			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
-			expect(scanner.state.sentReadStamps.get(key)).toBe(newerReadStamp);
+			expect(
+				openDocumentRecords(scanner.state).queue.sentReadStamps.get(key),
+			).toBe(newerReadStamp);
 		} finally {
 			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
 			else process.env.PI_LENS_TEST_MODE = previousTestMode;

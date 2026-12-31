@@ -59,6 +59,8 @@ on:
       - "scripts/install-selftest.mjs"
       - "scripts/lib/web-tree-sitter-dir.mjs" # #1185: the selftest's grammar probe
       - "scripts/rpc-load-check.mjs"
+      - "scripts/standalone-pi-smoke.mjs"
+      - "scripts/lib/standalone-pi-rows.mjs"
       - "scripts/lib/latency-log-phases.mjs" # #4401: the session smoke imports it
       # #4291: the rest of PR_SMOKE_PATHS (scripts/ci-changed-files.mjs). Every
       # entry of that list sits in this filter verbatim, or a PR touching only
@@ -186,6 +188,13 @@ env:
   # never drift apart between sites the way three independent hardcoded
   # literals eventually would.
   PI_HOST_FLOOR_VERSION: "1.8.0"
+  # The standalone release the `standalone-pi` job downloads (refs #6475).
+  # To raise it: set the version, then take the sha256 of that release's
+  # pi-linux-x64.tar.gz from `gh release view v<version> -R earendil-works/pi
+  # --json assets --jq '.assets[] | select(.name=="pi-linux-x64.tar.gz").digest'`
+  # and run `node scripts/standalone-pi-smoke.mjs` once.
+  PI_STANDALONE_VERSION: "1.12.0"
+  PI_STANDALONE_SHA256: "993e539ef8b49a0b90e6ea2bf343521af1f340917e4bbeef66c30b71711a0966"
   # The supported pi window has NO hand-kept ceiling (#5749, maintainer
   # decision 2026-11-22): its lower end is the floor above, its upper end is
   # always the newest stable pi, the npm dist-tag `latest` of
@@ -432,6 +441,37 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/npm-retry.mjs" install --no-audit --no-fund --ignore-scripts --save-dev typescript@5.9.3
           git add -A && git commit -qm init
           node "$GITHUB_WORKSPACE/scripts/rpc-load-check.mjs" "$(command -v pi)"
+
+  # pi-lens inside the standalone pi, where process.execPath is pi and not Node
+  # (#6794, refs #6475). scripts/standalone-pi-smoke.mjs is the same command a
+  # maintainer runs locally (docs/local-nightly.md). On a pull request only when
+  # `scope` says the diff touches an RPC, install, LSP launch or trust path.
+  standalone-pi:
+    name: Standalone pi smoke
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.scope.outputs.smoke == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: true
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Build dist
+        run: npm run build:dist
+
+      - name: Run the rows under the standalone pi
+        run: node scripts/standalone-pi-smoke.mjs
 
   # #4291, #5182: the tool-smoke LSP handshake layer (install + spawn +
   # initialize each server). By hand only: tool-smoke.yml's nightly "LSP

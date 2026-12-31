@@ -7,14 +7,14 @@
 (*  - touches: edits, cascade and warm-attach syncs of the old path, each  *)
 (*    enqueued on the per-path notify queue (enqueueDocumentNotify), which *)
 (*    coalesces unstarted entries;                                         *)
-(*  - the queue runner: handleNotifyChangeOnce. If openDocuments has the   *)
-(*    path it bumps the version and sends didChange; otherwise it sends a  *)
-(*    fallback didOpen and marks the path open after the send resolves;    *)
+(*  - the queue runner: handleNotifyOpenOnce. If openDocuments has the     *)
+(*    path it bumps the version and sends didChange; otherwise it sends    *)
+(*    didOpen and marks the path open after the send resolves;             *)
 (*  - rename (LSPService.renameFile): for a client whose isDocumentOpen is *)
 (*    true, closeDocument sends didClose and deletes the path after the    *)
 (*    send resolves. It does not go through the notify queue;              *)
 (*  - the server, reading the client's messages in order;                  *)
-(*  - #5700: the open-document cap (enforceOpenDocumentCap). Another open  *)
+(*  - #5700: the open-document cap (OpenDocuments.enforceCap). Another open *)
 (*    landing past the cap closes this document once, if it is the least   *)
 (*    recently sent one. BudgetClose picks how that close is issued.       *)
 (*                                                                         *)
@@ -85,7 +85,7 @@ Touch ==
               /\ budget' = IF pending /\ pendingKind = "close" THEN "done" ELSE budget
     /\ UNCHANGED <<clientOpen, runner, rename, closedByRename, wire, serverOpen, violation>>
 
-\* #5700: the cap closes this document (enforceOpenDocumentCap). The fix issues
+\* #5700: the cap closes this document (OpenDocuments.enforceCap). The fix issues
 \* it only when the path has no live notify queue (runner idle, nothing
 \* pending), as an ordinary entry the runner takes.
 BudgetQueue ==

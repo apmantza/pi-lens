@@ -62,6 +62,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 const dirs: string[] = [];
 const pids: number[] = [];
@@ -96,7 +97,7 @@ for (const key of ["GLOBAL_ENV", "PROJECT_ENV"]) env[key] = process.env[key] ?? 
 fs.writeFileSync(record, JSON.stringify({ argv: rest, env }));
 process.stdin.on("end", () => process.exit(0));
 process.stdin.resume();
-setInterval(() => {}, 1000);
+${HANG_SOURCE}
 `;
 
 type Trust = "trusted" | "untrusted" | "unknown";
@@ -341,13 +342,14 @@ describe("untrusted project fields on a global LSP server (#5147)", () => {
 	});
 
 	// Recurrence: `extensions` was admitted in r1, so a repo could route its
-	// `.env` to the user's server or unroute it with `[]`. Only `name` is left.
-	it("admits only name from a repo tier on lsp.servers", () => {
+	// `.env` to the user's server or unroute it with `[]`. Only `name` is left, and
+	// `enabled`, which can only turn a server off (#2372).
+	it("admits only name and enabled from a repo tier on lsp.servers", () => {
 		expect(
 			Object.entries(REPO_TIER_SERVER_FIELDS)
 				.filter(([, row]) => row.admit)
 				.map(([field]) => field),
-		).toEqual(["name"]);
+		).toEqual(["name", "enabled"]);
 	});
 
 	it("decides every serverOverrides field as refused-without-trust", () => {

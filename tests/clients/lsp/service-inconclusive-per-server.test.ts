@@ -208,7 +208,6 @@ function makeClient(
 					}, options.notifyDelayMs),
 				);
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),
@@ -1578,7 +1577,45 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(latencyRows("lsp_touch_file")[0]?.metadata).toMatchObject({
 			noDiagnosticsServerIds: ["cmake"],
 		});
+		// #6758: nothing was waited for, so no wait timed out.
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		expect(
+			getDegradationSummary().filter(
+				({ kind }) => kind === "lsp-diagnostics-timeout",
+			),
+		).toEqual([]);
 	});
+
+	// #6758: how a wait ended decides two things, whether the touch lapsed and
+	// whether the server is charged a timeout. No test saw a touch misread these
+	// three ends of a primary.
+	it.each([
+		["answered", "server-load-failed", false],
+		["cancelled", undefined, false],
+		["not-covered", undefined, true],
+	] as const)(
+		"a primary wait that ended %s (block: %s) charges no timeout; lapsed: %s",
+		async (end, reason, lapsed) => {
+			const primary = makeClient(100, [], { serverId: "rust" });
+			const wait = primary.waitForDiagnostics;
+			Object.assign(primary, {
+				readinessBlock: () => (reason ? { reason } : undefined),
+				waitForDiagnostics: vi.fn(async (filePath: string) => {
+					await wait(filePath);
+					return end;
+				}),
+			});
+			const service = await mountService({ primary, aux: [] });
+
+			await touchOnce(service);
+
+			expect(latencyRows("lsp_touch_file")[0]?.metadata).toMatchObject({
+				diagnosticsTimedOut: lapsed,
+			});
+			expect(latencyRows("lsp_diagnostics_timeout")).toEqual([]);
+		},
+	);
 
 	it("keeps the wait for a user's own same-id server entry that reports diagnostics", async () => {
 		const primary = makeClient(100, [makeDiagnostic("custom cmake finding")], {

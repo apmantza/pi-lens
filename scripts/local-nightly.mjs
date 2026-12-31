@@ -8,8 +8,9 @@
  *   node scripts/local-nightly.mjs --linters=ruff-lint,taplo only these
  *
  * It runs `scripts/smoke-tools.mjs`, the nightly's own harness, on the working
- * tree or on `--ref`. The GitHub nightly stays the source of truth; this run
- * repeats a row, slows it down and shows what the server said. See
+ * tree or on `--ref`. Both nightlies run the same rows and are the source of
+ * truth; this one also repeats a row, slows it down and shows what the server
+ * said. See
  * docs/local-nightly.md for the options, the exit codes and the costs.
  *
  * The container gets the source on stdin and two mounts: one named volume for
@@ -45,10 +46,17 @@ const RECIPE = [
 	"local-nightly/server-text.mjs",
 	"provision-lsp-servers.sh",
 	"provision-linters.sh",
+	"lib/test-runner-manifests/pom.xml",
+	"lib/test-runner-manifests/CalcTest.java",
+	"lib/test-runner-manifests/Calc.Tests.csproj",
+	"lib/test-runner-manifests/CalcTest.cs",
 ];
 
 const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --all [options]
        node scripts/local-nightly.mjs --linters=<a,b|all> [options]
+       node scripts/local-nightly.mjs --formatters=<a,b|all> [options]
+       node scripts/local-nightly.mjs --autofix=<a,b|all> [options]
+       node scripts/local-nightly.mjs --test-runners=<a,b|all> [options]
 
   --repeat=N        run every row N times and print its pass rate (1)
   --slow=N          give the container 1/N of its CPU time (1)
@@ -56,6 +64,9 @@ const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --a
   --against=<ref>   run the same rows on a second commit and compare
   --refresh=<name>  install this server program again first, e.g. expert
   --linters=a,b     run the linter events only, no language server
+  --formatters=a,b  run the format rows only, no language server
+  --autofix=a,b     run the autofix rows only, no language server
+  --test-runners=a,b  run the test-runner rows only, no language server
   --layers=a,b      of ${LAYERS.join(", ")} (all; lsp always runs)
   --cpus=N          CPUs the container sees and may use (4)
   --memory-gb=N     memory limit (16)

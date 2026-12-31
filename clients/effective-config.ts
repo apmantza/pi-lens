@@ -48,7 +48,6 @@ import {
 import {
 	type ConfigDocumentSummary,
 	type ConfigSourceDigest,
-	lspSectionOf,
 	type PiLensConfigResolution,
 	resolveOnePiLensConfigDocument,
 	resolvePiLensConfig,
@@ -71,16 +70,20 @@ import { type LanguageEntry, resolveLanguage } from "./language-registry.js";
 import { getPiLensGlobalConfigPath } from "./lens-config.js";
 import { peekPiLensProjectConfig } from "./project-lens-config.js";
 import {
-	customServerSpecsOf,
 	disabledServerRecords,
 	explainServersForFile,
-	lspConfigOf,
-	newLspConfigProblems,
+	ignoredEntryRecords,
 	projectLspChoice,
 	registerLSPConfig,
 	type RegisteredLSPConfig,
 	type ServerSelectionReason,
 } from "./lsp/config.js";
+import {
+	newLspConfigProblems,
+	type ResolvedLspConfig,
+	resolveLspConfig,
+	serverDenialSource,
+} from "./lsp/resolved-config.js";
 // The shared path-shape-aware containment comparator (#1150/#1152 defect
 // shape) — the SAME one the session-root registry
 // (`clients/lsp/session-roots.ts`) gates enrollment with. A second
@@ -162,7 +165,7 @@ interface RedactedServerSpec {
 	 * value renders so `effective_config` answers "why did this runner defer"
 	 * from the same view that renders the server. `command`/`args`/`env` keep
 	 * their existing redaction untouched. Absent when the entry carries none;
-	 * the runtime loader (`lspConfigOf`) has already dropped unknown runner-id
+	 * the runtime loader (`resolveLspConfig`) has already dropped unknown runner-id
 	 * members from the SESSION's copy, and the core's validation drops
 	 * non-array values at the leaf, so this projects the resolved value's
 	 * claim — a value the runtime will not act on would render only when the
@@ -195,7 +198,10 @@ export interface EffectiveServerDecision {
 	readonly role?: string;
 	/** The provenance of the config leaf that produced a config-made decision. */
 	readonly decidedBy?: ProvenanceViewEntry;
-	/** Present only for a server defined by configuration. */
+	/**
+	 * Present for a server defined by configuration, and for a built-in server
+	 * whose launcher the configuration replaces.
+	 */
 	readonly spec?: RedactedServerSpec;
 }
 
@@ -472,7 +478,7 @@ function decidedByOrNothing(entry: ProvenanceViewEntry | undefined): {
  * half of that failure is gone; the first half — a read-only query enrolling a
  * foreign root at all — is still this surface's own to avoid
  *
- * So the query DERIVES the config instead: `lspConfigOf` (the projection
+ * So the query DERIVES the config instead: `resolveLspConfig` (the projection
  * `loadLSPConfig` returns, minus the notices — rule 2) through the same
  * `registerLSPConfig` conversion, handed to `explainServersForFile` as an
  * explicit argument. Same gate, same answer, no write.
@@ -639,6 +645,7 @@ export async function effectiveConfig(
 	const resolved = {
 		value: resolution.value,
 		provenance: reportedResolution.provenance,
+		documents: resolution.documents,
 	};
 
 	// The redacted document list and the per-tier counts come from the SHARED
@@ -661,7 +668,7 @@ export async function effectiveConfig(
 	// The unknown `lsp.disabledServers` ids (#5141) are collected by the same
 	// projection the loader runs, into a problems list this query never reports.
 	const lspProblems = newLspConfigProblems();
-	lspConfigOf(resolution.value, lspProblems);
+	const lspModel = resolveLspConfig(resolution, lspProblems);
 
 	const view: EffectiveConfigView = {
 		cwd: homeRelativeCwd,
@@ -689,13 +696,14 @@ export async function effectiveConfig(
 		// The unknown `dispatch.disabledRunners` ids are records too: the pure
 		// `disabledRunnersOf` derives them without reporting (this query is not a
 		// dispatch), so a typo'd id shows here even where notifications are off.
-		// The unknown `lsp.disabledServers` ids are the same, through the pure
-		// `disabledServerRecords` (#5141).
+		// The unknown `lsp.disabledServers` ids and the ignored server-entry
+		// settings are the same, through the pure record builders (#5141, #2372).
 		recordCounts: countBy(
 			[
 				...resolution.records,
 				...disabledRunnersOf(policyResolution).records,
 				...disabledServerRecords(resolution, lspProblems),
+				...ignoredEntryRecords(resolution, lspProblems),
 			],
 			(record) => record.code,
 		),
@@ -733,9 +741,8 @@ export async function effectiveConfig(
 							// `{ absolute, lspConfig }` struct (#2520): `absolute` is already
 							// this branch's narrowed local, so the struct's own field was
 							// carrying the same fact twice.
-							registerLSPConfig(
-								lspConfigOf(resolution.value, undefined, resolution),
-							),
+							registerLSPConfig(lspModel),
+							lspModel.servers ?? {},
 						),
 					}),
 	};
@@ -948,51 +955,26 @@ function languagePolicyView(
 
 async function fileView(
 	absolute: string,
+	// The dispatch policy's resolution (no legacy file beside a canonical one),
+	// then the LSP loader's wide one, legacy files included.
 	resolution: PiLensConfigResolution,
-	resolved: Resolved<Record<string, unknown>>,
+	resolved: Pick<PiLensConfigResolution, "value" | "provenance" | "documents">,
 	homeDir: string,
 	realHomeDir: string,
 	workspaceCwd: string,
 	lspConfig: RegisteredLSPConfig,
+	// The redacted spec reads the SAME validated entries the gates register,
+	// not the raw section: the covers values rendered here are the claim the
+	// runtime holds (#3968).
+	customServers: NonNullable<ResolvedLspConfig["servers"]>,
 ): Promise<EffectiveFileView> {
 	const language: LanguageEntry | undefined = resolveLanguage(absolute);
 	const kind = detectFileKind(absolute);
-	const section = lspSectionOf(resolved.value);
-	// The redacted spec reads the SAME validated projection the gates register
-	// (`customServerSpecsOf`), not the raw section: the covers values rendered
-	// here are the claim the runtime holds, and a member the loader dropped
-	// cannot render as if it would defer anything (#3968).
-	const customServers = customServerSpecsOf(resolved.value);
-
-	// The provenance that answers "why can I not turn THIS one back on".
-	//
-	// Per MEMBER, not per array (#2427 review round 2, F2). The union is
-	// assembled from several tiers, so the array's own entry names only the tier
-	// that denied FIRST; stamping it on every disabled server reported a
-	// project-tier denial as a global one. `merge()` records an entry at each
-	// member's pointer, so the answer is a lookup at the member's index in the
-	// resolved list.
-	//
-	// The legacy root spelling is no longer a fallback: `resolvePiLensConfig`
-	// normalizes it into the namespace at source injection, so `/disabledServers`
-	// is not a pointer any resolution produces any more (F1).
-	const denied = Array.isArray(section.disabledServers)
-		? (section.disabledServers as unknown[])
-		: [];
-	const denyPointer = `/${LSP_NAMESPACE_KEY}/disabledServers`;
-	const decidedByDeny = (id: string): ProvenanceViewEntry | undefined => {
-		const index = denied.indexOf(id);
-		// `provenanceFor` walks UP, so a member with no entry of its own still
-		// answers with the array's — the right degradation, not a silent gap.
-		return viewOf(
-			provenanceFor(
-				resolved,
-				index >= 0 ? `${denyPointer}/${index}` : denyPointer,
-			),
-			homeDir,
-			realHomeDir,
-		);
-	};
+	// The provenance that answers "why can I not turn THIS one back on", per
+	// server: the tier that denied it, never only the first one that denied
+	// anything (#2427 review round 2, F2).
+	const decidedByDeny = (id: string): ProvenanceViewEntry | undefined =>
+		viewOf(serverDenialSource(resolved, id), homeDir, realHomeDir);
 
 	// The SAME lookup the gates make (`languagePolicyForFile` over the
 	// registered policies), so the entry named here is the one that decided.
@@ -1019,7 +1001,13 @@ async function fileView(
 		absolute,
 		lspConfig,
 	).map((entry) => {
-		const spec = redactServerSpec(customServers[entry.server.id]);
+		const custom = customServers[entry.server.id];
+		// A built-in's replaced launcher is read from the compiled registry, after
+		// the trust gate, so the view names the launcher that runs (#2372).
+		const launcher = lspConfig.serverOverrides.get(entry.server.id);
+		const spec = redactServerSpec(
+			custom ?? (launcher?.command === undefined ? undefined : launcher),
+		);
 		const policyDecided =
 			entry.reason === "configured-for-language" ||
 			entry.reason === "not-configured-for-language";
@@ -1057,7 +1045,10 @@ async function fileView(
 						spec,
 						// The definition's provenance only when neither a denial nor
 						// a language policy decided (#195 review).
-						...(entry.reason === "disabled-by-config" || policyDecided
+						// A launcher override did not decide the selection either.
+						...(entry.reason === "disabled-by-config" ||
+						policyDecided ||
+						custom === undefined
 							? {}
 							: {
 									decidedBy: viewOf(

@@ -81,7 +81,6 @@ function makeClient(serverId: string) {
 		checkAlive: () => undefined,
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 			announceCreated: vi.fn(),
 		},
 		getDiagnostics: vi.fn(() => []),
@@ -329,12 +328,14 @@ describe("a default-off fallow adds no per-file root resolution (#4956 F1)", () 
 			clientScope: "all",
 		});
 		// The unheld-document filter (the head-move and full-sweep touches) is
-		// private and reached only with live documents, so it is called directly.
+		// reached only with live documents, so it is called directly.
 		await (
 			service as unknown as {
-				serverIdsNotHoldingDocument(file: string): Promise<Set<string>>;
+				documentDrift: {
+					serverIdsNotHoldingDocument(file: string): Promise<Set<string>>;
+				};
 			}
-		).serverIdsNotHoldingDocument(TS_FILE);
+		).documentDrift.serverIdsNotHoldingDocument(TS_FILE);
 	}
 
 	it("no reader resolves a fallow root while the service holds no fallow client", async () => {

@@ -39,7 +39,6 @@ import {
 	realpathOrResolve,
 } from "./path-utils.js";
 import { resolveToolCallFilePath } from "./host-tool-path.js";
-import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
@@ -845,19 +844,11 @@ interface ToolResultDeps {
 	 * back to the same `projectRoot` the `tool_call` side falls back to.
 	 */
 	cwd?: string;
-	/**
-	 * Internal: set when the debounce timer fires to skip re-scheduling.
-	 * Do not pass from external callers.
-	 */
-	_bypassDebounce?: boolean;
 	/** #2000: overrides the change-log source for this synthetic dispatch. */
 	_mutationSourceOverride?: ProjectChangeSource;
 	/** Internal (#5120): this call's partial apply, taken by the wrapper. */
 	_partialApply?: PartialApplyPending;
-	/** Internal bounded provenance carried through debounce/coalescing. */
-	_telemetryParticipantIds?: string[];
-	_telemetryParticipantTotal?: number;
-	/** Receipt-time decision preserved across debounce replacement. */
+	/** Internal: synthetic dispatch carries the parent's receipt-time decision. */
 	_autofixMode?: "immediate" | "deferred";
 	/** Internal test seam for making missing observation evidence reachable. */
 	_opaqueCaptureOptions?: Pick<CaptureOptions, "forcedUnknownReason">;
@@ -880,12 +871,12 @@ interface ToolResultDeps {
 	_sessionGeneration?: LineageHandle;
 	/**
 	 * Internal (#6296 r7): the cascade owner captured once at the outer handler
-	 * entry. Synthetic bash-recovery and debounce re-entries carry it so a
+	 * entry. Synthetic bash-recovery re-entries carry it so a
 	 * shutdown's cell swap between entry and re-entry fences the late
 	 * admission instead of recapturing the replacement cell.
 	 */
 	_cascadeOwner?: CascadeCapture;
-	/** Internal (#3525): the debounce re-entry keeps its call's stamp decision. */
+	/** Internal (#3525): synthetic dispatch carries its stamp decision. */
 	_ownWriteStamp?: OwnWriteStamp;
 	/**
 	 * Internal (#4577): this event's path is ALREADY the file's identity — a
@@ -1162,150 +1153,11 @@ function claimPipelineDispatch(args: {
 	return { proceed: true };
 }
 
-// ── Coalesce sequential edits via debounce window (#115) ────────────────────
-
 type ToolResultReturn = {
 	content: Array<{ type: string; text?: string }>;
 	isError?: boolean;
 	structuredContent?: unknown;
 } | void;
-
-interface DebouncedEntry {
-	timer: NodeJS.Timeout;
-	promise: Promise<ToolResultReturn>;
-	resolve: (value: ToolResultReturn) => void;
-	reject: (err: unknown) => void;
-	latestDeps: ToolResultDeps;
-	scheduledAt: number;
-	coalescedCount: number;
-}
-
-const debouncedPipelines = new PathKeyedMap<DebouncedEntry>(
-	normalizeEphemeralMapKey,
-);
-
-const DEFAULT_DEBOUNCE_MS = 0;
-const MAX_DEBOUNCE_MS = 1000;
-
-function getDebounceMs(): number {
-	// Cap at 1s so turn_end and agent_end don't block on the timer for
-	// pathologically long windows. flushDebouncedToolResults below also
-	// short-circuits at boundary events. Zero is a value: it is the default and
-	// the switch that turns the debounce off.
-	return nonNegativeIntEnv(
-		"PI_LENS_TOOL_RESULT_DEBOUNCE_MS",
-		DEFAULT_DEBOUNCE_MS,
-		MAX_DEBOUNCE_MS,
-	);
-}
-
-/**
- * Drain any pending debounced tool_result pipelines immediately, awaiting their
- * completion. Call from turn_end / agent_end before reading anything that depends
- * on the pipeline's bookkeeping (project change log, modified ranges, etc.).
- *
- * Passing a filePath flushes only that entry; omitting it flushes all.
- */
-export async function flushDebouncedToolResults(
-	filePath?: string,
-): Promise<void> {
-	const entries = filePath
-		? debouncedPipelines.has(filePath)
-			? [
-					[
-						filePath,
-						debouncedPipelines.get(filePath) as DebouncedEntry,
-					] as const,
-				]
-			: []
-		: [...debouncedPipelines.entries()];
-	for (const [key, entry] of entries) {
-		clearTimeout(entry.timer);
-		debouncedPipelines.delete(key);
-		// Re-enter the pipeline synchronously via the bypass flag so the
-		// timer body's resolve/reject still fires through the shared promise.
-		handleToolResult({ ...entry.latestDeps, _bypassDebounce: true }).then(
-			entry.resolve,
-			entry.reject,
-		);
-	}
-	if (entries.length > 0) {
-		// Allow microtasks to settle so awaiting callers see the latest state.
-		await Promise.all(
-			entries.map(([, entry]) => entry.promise.catch(() => undefined)),
-		);
-	}
-}
-
-function scheduleDebounced(
-	filePath: string,
-	debounceMs: number,
-	deps: ToolResultDeps,
-): Promise<ToolResultReturn> {
-	const existing = debouncedPipelines.get(filePath);
-	if (existing) {
-		clearTimeout(existing.timer);
-		const incomingId =
-			deps._telemetryParticipantIds?.[0] ??
-			getReadGuardCorrelationId(deps.event);
-		const priorIds = existing.latestDeps._telemetryParticipantIds ?? [];
-		existing.latestDeps = {
-			...deps,
-			_telemetryParticipantIds: [...priorIds, incomingId].slice(0, 100),
-			_telemetryParticipantTotal:
-				(existing.latestDeps._telemetryParticipantTotal ?? priorIds.length) + 1,
-		};
-		existing.coalescedCount += 1;
-		existing.timer = setTimeout(() => {
-			debouncedPipelines.delete(filePath);
-			deps.dbg(
-				`tool_result: debounce fired after ${
-					existing.coalescedCount
-				} coalesced calls for ${filePath}`,
-			);
-			handleToolResult({ ...existing.latestDeps, _bypassDebounce: true }).then(
-				existing.resolve,
-				existing.reject,
-			);
-		}, debounceMs);
-		deps.dbg(
-			`tool_result: coalesced into pending debounce for ${filePath} (count=${existing.coalescedCount})`,
-		);
-		return existing.promise;
-	}
-
-	let resolveFn!: (value: ToolResultReturn) => void;
-	let rejectFn!: (err: unknown) => void;
-	const promise = new Promise<ToolResultReturn>((res, rej) => {
-		resolveFn = res;
-		rejectFn = rej;
-	});
-	const initialParticipantIds = deps._telemetryParticipantIds ?? [
-		getReadGuardCorrelationId(deps.event),
-	];
-	const entry: DebouncedEntry = {
-		timer: setTimeout(() => {
-			debouncedPipelines.delete(filePath);
-			handleToolResult({ ...entry.latestDeps, _bypassDebounce: true }).then(
-				entry.resolve,
-				entry.reject,
-			);
-		}, debounceMs),
-		promise,
-		resolve: resolveFn,
-		reject: rejectFn,
-		latestDeps: {
-			...deps,
-			_telemetryParticipantIds: initialParticipantIds.slice(0, 100),
-			_telemetryParticipantTotal:
-				deps._telemetryParticipantTotal ?? initialParticipantIds.length,
-		},
-		scheduledAt: Date.now(),
-		coalescedCount: 1,
-	};
-	debouncedPipelines.set(filePath, entry);
-	return promise;
-}
 
 /**
  * #1649: whether the file's last byte is `\n`, read alone (not the whole file),
@@ -1578,6 +1430,16 @@ function publishInlineVerdict(args: {
 	// #4733 r3 F15: this write's clear removed the file's own blocker entry.
 	let ownBlockerRetired = false;
 	const { inlineBlockerSummary } = result;
+	// #4733 r1 F2: a clean verdict over the whole file, with no blocker left in
+	// the observation; anything less observes nothing. #4733 r5 G3: a blocking
+	// finding the seed called pre-existing is still reported, so it is not a
+	// clean verdict for another session's section.
+	const foundNothing =
+		!result.isError &&
+		!result.hasBlockers &&
+		result.currentBlockerCount === 0 &&
+		(result.preExistingBlockerCount ?? 0) === 0 &&
+		result.fileVerdictComplete === true;
 	if (inlineBlockerSummary) {
 		// #1561: stamp the verdict with THIS dispatch's write token — the same
 		// counter `lsp_diagnostics`' reconciliation seam draws from — so a later
@@ -1634,6 +1496,7 @@ function publishInlineVerdict(args: {
 							{
 								authored,
 								answered: result.verdictRunnerIds,
+								wholeFile: foundNothing,
 								sha256: result.inlineBlockerFileContent?.sha256,
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
@@ -1707,17 +1570,7 @@ function publishInlineVerdict(args: {
 			filePath,
 		);
 		if (getFlag("lens-guard")) {
-			// #4733 r1 F2: a clean verdict over the whole file, applied, with no
-			// blocker left in the observation; anything less observes nothing.
-			// #4733 r5 G3: a blocking finding the seed called pre-existing is still
-			// reported, so it is not a clean verdict for another session's section.
-			const wholeFileClean =
-				inlineVerdictApplied &&
-				!result.isError &&
-				!result.hasBlockers &&
-				result.currentBlockerCount === 0 &&
-				(result.preExistingBlockerCount ?? 0) === 0 &&
-				result.fileVerdictComplete === true;
+			const wholeFileClean = inlineVerdictApplied && foundNothing;
 			syncGitGuardRecord(
 				runtime,
 				cacheManager,
@@ -1805,8 +1658,8 @@ async function dispatchPipelineAnalysis(args: {
 	withheldEvidence?: WithheldEvidence;
 	/**
 	 * #3512: the session this dispatch belongs to, captured by the caller
-	 * at handler entry (#3568), before its first await. The deferred cascade's tier-3
-	 * touch and the caller's later admission of that cascade both drop
+	 * at handler entry (#3568), before its first await. The deferred cascade's
+	 * owed answers and the caller's later admission of that cascade both drop
 	 * through it once the session is replaced.
 	 */
 	sessionGeneration: LineageHandle;
@@ -2525,7 +2378,7 @@ export async function handleToolResult(
 	// #5120: a call whose tool_call rewrote a partly matching batch to its
 	// matched subset is found here by its own input object. The handler runs
 	// it as the edit it is, and the partial-apply message wraps its result. A
-	// re-entry (the debounce) already carries it.
+	// re-entry already carries it.
 	if (deps._partialApply === undefined) {
 		const partialApply = (
 			deps.runtime as Partial<RuntimeCoordinator>
@@ -3773,7 +3626,6 @@ export async function handleToolResult(
 			const syntheticResult = await handleToolResult({
 				...deps,
 				event: syntheticEvent,
-				_bypassDebounce: true,
 				// #4713 F2: the checkout that owns this written path, so the ignore
 				// gate below asks the root that admitted the write.
 				_ownerRoot: ownerRootOf(wp),
@@ -3833,22 +3685,22 @@ export async function handleToolResult(
 					? truncation.outputLines
 					: undefined;
 			const clipped = clippedLines !== undefined;
-			// #1649: an unclipped view drops vendor and ignored files before their
-			// lines are counted. A clipped one keeps every span: the multi-span
-			// check below must still see a file the loop then skips, or
-			// `cat a.ts vendor.js` would credit lines of a.ts pi never showed.
+			// #1649: vendor and ignored files are never counted. A clipped view
+			// still keeps their spans: the multi-span check below must see a file
+			// the loop then skips, or `cat a.ts vendor.js` would credit lines of
+			// a.ts pi never showed.
 			const parsedSpans = extractReadPathsFromCommand(
 				command,
 				workspaceRoot,
-				clipped
-					? undefined
-					: (candidate) => isRecordableProjectPath(candidate, workspaceRoot),
+				(candidate) => isRecordableProjectPath(candidate, workspaceRoot),
+				clipped,
 			);
 			let spans = parsedSpans;
 			if (clipped) {
 				if (parsedSpans.length === 1) {
 					const span = parsedSpans[0];
-					if (span) {
+					// An uncounted span has no tail to place; the loop drops it.
+					if (span && !span.uncounted) {
 						// countFileLines intentionally preserves the split-based guard
 						// convention, where a trailing newline contributes an empty final
 						// element. The host's output line count does not include that
@@ -4137,8 +3989,8 @@ export async function handleToolResult(
 	//
 	// The SETTLE is async (#2449 round 3, T4: no synchronous filesystem work on
 	// this path), so it yields. `handleToolResult` has no other `await` before
-	// it registers with `debouncedPipelines`/`inFlightPipelines`, and
-	// `tests/clients/runtime-tool-result-debounce.test.ts` asserts that a
+	// it registers with `inFlightPipelines`, and
+	// `tests/clients/runtime-tool-result-pipeline-run.test.ts` asserts that a
 	// racing second tool_result for the same path cannot miss the first's
 	// entry — so everything the chain below derives from the file's POST-RESULT
 	// bytes is read HERE, before the yield. Otherwise the racing call rewrites
@@ -4350,7 +4202,7 @@ export async function handleToolResult(
 			// removed export left cached blocks the next write of that name.
 			// #3763: the settle awaited; a replaced session's receipt stays out of
 			// the live session's turn. The fallback is the classified chain's,
-			// minus its `_bypassDebounce` branch (#2464 review round 2, S3), which
+			// minus its `_autofixMode` override (#2464 review round 2, S3), which
 			// no caller reaching this block sets.
 			const observedAutofixModes = new Map<string, "immediate" | "deferred">();
 			for (const observedPath of observedChangedPaths) {
@@ -4469,7 +4321,7 @@ export async function handleToolResult(
 							// per-path dispatch.
 							allowAutonomousWriters: true,
 							// #3512: this path admits no cascade, so the capture
-							// only guards the cascade's tier-3 touch. #3568: the
+							// only guards the cascade's owed answers. #3568: the
 							// handler's, not one taken after path 1's await.
 							sessionGeneration: writeSession,
 							cascadeOwner,
@@ -4596,13 +4448,6 @@ export async function handleToolResult(
 	const readGuardCorrelationId = getReadGuardCorrelationId(event);
 	const requestedEditIndexes = getRequestedEditIndexes(event, mutation.kind);
 	const requestedEditTotal = getRequestedEditCount(event, mutation.kind);
-	const participantIds = [
-		...(deps._telemetryParticipantIds ?? []),
-		readGuardCorrelationId,
-	].slice(0, 100);
-	const participantTotal =
-		(deps._telemetryParticipantTotal ?? 0) +
-		(deps._telemetryParticipantIds?.includes(readGuardCorrelationId) ? 0 : 1);
 	if (hostToolResultFailed) {
 		logReadGuardEvent({
 			event: "edit_batch_summary",
@@ -4664,7 +4509,7 @@ export async function handleToolResult(
 	// agent's view of the lines it wrote, so its next edit of them is judged
 	// against its `newText`, not the read that predates it. One positional
 	// edit only: in a batch, each range's lines shift by the others' growth.
-	// Per event, so before the debounce keeps only the latest. The mark is
+	// The mark is
 	// only ever set by the guard's own check, so `--no-read-guard` never
 	// reaches here. FileTime is recordWritten's to move (#3525): after an
 	// edit that passed a moved FileTime, it must stay moved.
@@ -4708,8 +4553,7 @@ export async function handleToolResult(
 	}
 
 	// #3525: an edit the guard passed over a moved FileTime leaves it moved;
-	// #3524: a write's creation read is the `content` it executed. Taken here,
-	// before the debounce, which the attribution does not survive.
+	// #3524: a write's creation read is the `content` it executed.
 	// Only a write's tool_call notes a pending creation, so only a write's
 	// `content` is ever read.
 	const executedContent = (event.input as { content?: unknown }).content;
@@ -4733,40 +4577,18 @@ export async function handleToolResult(
 		...(isProviderReplayCall(event) && { advanceAuthorship: false }),
 	};
 
-	// Must happen before debounce admission: latestDeps intentionally retains only
-	// the latest event, but write -> edit is a sticky turn transition.
+	// Write -> edit is a sticky turn transition.
 	const receipt = (runtime as Partial<RuntimeCoordinator>)
 		.recordMutationToolReceipt;
 	// #3763: an armed call awaited the settle above; a replaced session's
 	// receipt stays out of the live session's turn.
-	const autofixMode = deps._bypassDebounce
-		? (deps._autofixMode ??
-			(mutation.kind === "edit" ? "deferred" : "immediate"))
-		: ((receipt &&
-				writeSession.guardedWrite(filePath, () =>
-					receipt.call(runtime, filePath, mutation.kind, advisoryScope),
-				)?.autofixMode) ??
-			(mutation.kind === "edit" ? "deferred" : "immediate"));
-
-	// Coalesce sequential edits to the same file into one pipeline run against
-	// the final state. Only the debounce-fired call (with _bypassDebounce=true)
-	// proceeds to the pipeline body; in-window callers share its promise.
-	if (!deps._bypassDebounce) {
-		const debounceMs = getDebounceMs();
-		if (debounceMs > 0) {
-			return scheduleDebounced(filePath, debounceMs, {
-				...deps,
-				// #3596 G: the re-entry keeps the session this handler entered in.
-				_sessionGeneration: writeSession,
-				// #6296 r7: the debounce re-entry keeps the cell captured here.
-				_cascadeOwner: cascadeOwner,
-				_autofixMode: autofixMode,
-				_ownWriteStamp: { ...ownWriteStamp, preWriteBinding: undefined },
-				_telemetryParticipantIds: [readGuardCorrelationId],
-				_telemetryParticipantTotal: 1,
-			});
-		}
-	}
+	const autofixMode =
+		deps._autofixMode ??
+		(receipt &&
+			writeSession.guardedWrite(filePath, () =>
+				receipt.call(runtime, filePath, mutation.kind, advisoryScope),
+			)?.autofixMode) ??
+		(mutation.kind === "edit" ? "deferred" : "immediate");
 
 	// Refresh the read-guard's FileTime stamp so that the model's own write
 	// doesn't trigger a spurious "file_modified" block on the next edit.
@@ -5004,8 +4826,8 @@ export async function handleToolResult(
 		requestedEditIndexes,
 		requestedEditTotal,
 		partialApply: deps._partialApply,
-		participantIds,
-		participantTotal,
+		participantIds: [readGuardCorrelationId],
+		participantTotal: 1,
 		toolResultStart,
 		nativeAppliedPairs,
 		preserveNativeAuthorship: mutation.kind !== "write",

@@ -307,6 +307,51 @@ describe("rust-clippy status is the execution outcome (#3751)", () => {
 		}
 	});
 
+	// #6761, cargo 1.x bytes for a workspace member: spans are relative to the
+	// workspace root, so resolved against the member they named no file and the
+	// finding was dropped.
+	it("reads a workspace member's finding, named from the workspace root", async () => {
+		const env = setupTestEnvironment("pi-lens-clippy-member-");
+		try {
+			const member = path.join(env.tmpDir, "pkg");
+			fs.mkdirSync(member);
+			const rootManifest = path.join(env.tmpDir, "Cargo.toml");
+			fs.writeFileSync(rootManifest, '[workspace]\nmembers = ["pkg"]\n');
+			const filePath = writeCrate(member);
+			const output = [
+				{
+					reason: "compiler-message",
+					message: {
+						code: { code: "clippy::eq_op" },
+						level: "warning",
+						message: "equal operands",
+						spans: [
+							{ file_name: "pkg/src/main.rs", line_start: 2, column_start: 9 },
+						],
+					},
+				},
+				{ reason: "build-finished", success: true },
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n");
+			safeSpawnAsync.mockImplementation(
+				async (_cmd: string, args: string[]) => {
+					if (args.includes("--version"))
+						return { stdout: "clippy 0.1.0", stderr: "", status: 0 };
+					if (args.includes("locate-project"))
+						return { stdout: rootManifest + "\n", stderr: "", status: 0 };
+					return { stdout: output, stderr: "", status: 0 };
+				},
+			);
+
+			const { observed } = await dispatchClippy(env.tmpDir, filePath);
+
+			expect(observed?.diagnostics.map((d) => d.line)).toEqual([2]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("keeps warning-only output succeeded and non-blocking", async () => {
 		const env = setupTestEnvironment("pi-lens-clippy-warning-");
 		try {
@@ -349,6 +394,39 @@ describe("rust-clippy status is the execution outcome (#3751)", () => {
 			expect(observed?.status).toBe("succeeded");
 			expect(observed?.semantic).toBe("blocking");
 			expect(observed?.diagnostics).toHaveLength(2);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+// #6759: a `.rs` file with no Cargo.toml (one just deleted too) states why. The
+// skip still reads no verdict, so a recorded clippy blocker is kept.
+describe("rust-clippy outside a Cargo project", () => {
+	beforeEach(() => {
+		safeSpawnAsync.mockReset();
+		resetDispatchAvailabilityState();
+	});
+
+	it("skips as not configured, with no verdict", async () => {
+		const env = setupTestEnvironment("pi-lens-clippy-lone-");
+		try {
+			const filePath = writeCrate(env.tmpDir);
+			const runner = (
+				await import("../../../../clients/dispatch/runners/rust-clippy.js")
+			).default;
+			// effective_config asks this predicate, so it names no runner that
+			// would only skip.
+			expect(runner.requiresConfig?.(env.tmpDir)).toBe(true);
+			fs.unlinkSync(path.join(env.tmpDir, "Cargo.toml"));
+			expect(runner.requiresConfig?.(env.tmpDir)).toBe(false);
+			safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
+			const { observed, result } = await dispatchClippy(env.tmpDir, filePath);
+			expect(observed).toMatchObject({
+				status: "skipped",
+				skipReason: "not-configured",
+			});
+			expect(result.inconclusiveSources?.runnerIds).toContain("rust-clippy");
 		} finally {
 			env.cleanup();
 		}

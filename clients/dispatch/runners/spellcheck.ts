@@ -20,7 +20,6 @@
  */
 
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -34,7 +33,10 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import type { ToolExitCodes } from "./utils/spawn-outcome.js";
+import {
+	classifyRunOutcome,
+	type ToolExitCodes,
+} from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -42,8 +44,9 @@ import {
 	type ReportAnswer,
 	type ReportShape,
 	type ReportSink,
+	secondAnswer,
 } from "./utils/tool-failure.js";
-import { hasEntries } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 
 // EXIT TABLE (typos-cli 1.29 docs https://github.com/crate-ci/typos): 0 = no typos, 2 = typos found, 1 = an error that
 // stopped the scan. Anything nonzero outside {2} is a rejected invocation.
@@ -95,7 +98,6 @@ function parseTyposOutput(
 	// A line that reads as a typos record, whatever file it names; none at all
 	// means the output was not typos JSONL.
 	let readRecords = 0;
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const line of raw.split("\n")) {
 		const entry = sink.json(line, TYPOS_RECORD);
@@ -106,7 +108,7 @@ function parseTyposOutput(
 		if (!typo) continue;
 		// #3295: every typos JSONL record names its own `path`; a `typos.toml`
 		// `files.extend-exclude` or a directory argv makes that a second file.
-		if (typo.path && !pathsEqual(path.resolve(cwd, typo.path), absTarget)) {
+		if (typo.path && !sink.isTarget(cwd, typo.path, filePath)) {
 			continue;
 		}
 
@@ -151,7 +153,11 @@ const spellcheckRunner: RunnerDefinition = {
 		// Run typos-cli with JSON output
 		// --format json: Output JSON Lines
 		// --exclude <pattern>: Could be used to exclude code blocks if needed
-		const args = ["--format", "json", ctx.filePath];
+		// --force-exclude: typos reads a file named on the command line past its
+		// own `extend-exclude` without it, and matches an anchored pattern only
+		// against a path relative to the directory it runs in (#6741).
+		const target = path.relative(cwd, path.resolve(cwd, ctx.filePath));
+		const args = ["--format", "json", "--force-exclude", "--", target];
 
 		const result = await safeSpawnAsync(cmd, args, {
 			cwd,
@@ -180,12 +186,32 @@ const spellcheckRunner: RunnerDefinition = {
 		);
 		if (run.skipped) return run.skipped;
 
+		// An excluded file now prints nothing, like a clean one. `--files` names
+		// the file only when typos would read it.
+		let analysed: boolean | undefined;
+		if (
+			run.diagnostics.length === 0 &&
+			classifyRunOutcome({ result }).status === 0
+		) {
+			const listing = secondAnswer(
+				"spellcheck",
+				await safeSpawnAsync(
+					cmd,
+					["--files", "--force-exclude", "--", target],
+					{ cwd, timeout: 15000, cooldown: false },
+				),
+			);
+			if (!listing) return skipped("read-unconfirmed");
+			analysed = listing.stdout.trim() !== "";
+		}
+
 		return finishParsedRun({
 			tool: "spellcheck",
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
 			report: run.report,
+			analysed,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

@@ -215,9 +215,10 @@ jobs:
         run: node scripts/sonar-processing-verdict.mjs
 
   # #5944 split the SonarCloud master quality gate out of the `tool-smoke` job;
-  # #6475 moved it here, so tool-smoke.yml's conclusion reports tool and server
-  # results only (runs 52108885251 and 52325086869 had no other failed job). It
-  # runs after `report`, so it reads the gate with tonight's analysis. An ERROR
+  # #6475 moved it here, so the gate no longer reds tool-smoke.yml (runs
+  # 52108885251 and 52325086869 had no other failed job); that workflow's rollup
+  # and persist jobs still can. It reads master's latest analysis, which is
+  # tonight's only when `report` succeeded. An ERROR
   # reds this run, which install-smoke-notify files a tracker for; nothing gates
   # on it. #3319: PR analyses cover only their diff, so a master-only quality
   # regression otherwise stays invisible to the merge train; the script

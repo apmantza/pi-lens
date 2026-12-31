@@ -19,6 +19,7 @@ import {
 } from "../../scripts/lib/local-nightly.mjs";
 import {
 	programFixtures,
+	refusal,
 	select,
 } from "../../scripts/local-nightly/select.mjs";
 import { TOOLS } from "../../clients/installer/index.js";
@@ -217,6 +218,14 @@ describe("local nightly verdict", () => {
 });
 
 describe("local nightly options", () => {
+	// #6475: the format layer runs alone, on the rows asked for.
+	it("reads a formatter ask as the format layer alone", () => {
+		expect(parseOptions(["--formatters=toml,go"])).toMatchObject({
+			layers: ["format"],
+			names: ["toml", "go"],
+		});
+	});
+
 	it("reads servers and options", () => {
 		expect(
 			parseOptions([
@@ -249,6 +258,13 @@ describe("local nightly options", () => {
 		[["go", "--refresh=../go"]],
 		[["go", "--layers=lsp-gtae"]],
 		[["go", "--repaet=5"]],
+		// #6475: a second alone layer would be dropped without a word.
+		[["--formatters=all", "--autofix=all"]],
+		[["go", "--formatters=all"]],
+		// #6475: `all` beside another name silently dropped that name.
+		[["--formatters=all,typo"]],
+		[["--autofix=all,"]],
+		[["--linters=all,"]],
 	])("refuses %j", (argv) => {
 		expect(() => parseOptions(argv)).toThrow(UsageError);
 	});
@@ -386,5 +402,24 @@ describe("the image", () => {
 		expect(copied.length).toBeGreaterThan(0);
 		const cli = read("local-nightly.mjs");
 		for (const file of copied) expect(cli).toContain(`"${file}"`);
+	});
+});
+
+// #6808 review: the docs say an unknown row name is answered with the names.
+describe("refusal", () => {
+	const populations = {
+		"test-runners": [{ lang: "go-test" }, { lang: "rspec" }],
+	};
+
+	it("lists a table layer's rows beside the unknown names", () => {
+		expect(refusal(["bogus"], populations, true)).toBe(
+			"no fixture and no server is named: bogus; there are go-test, rspec",
+		);
+	});
+
+	it("lists none for the LSP layers, where a name can be a server", () => {
+		expect(refusal(["bogus"], populations, false)).toBe(
+			"no fixture and no server is named: bogus",
+		);
 	});
 });

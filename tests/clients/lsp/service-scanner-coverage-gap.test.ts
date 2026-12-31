@@ -166,7 +166,6 @@ function makeClient(
 					}, writeMs);
 				});
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		// A real client resolves this on its OWN timeout and never rejects, so the
@@ -1655,7 +1654,7 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 		//
 		// Both atoms are pinned now. `touchContentHash` is readable only by the one
 		// comparator every content-bound question goes through (including
-		// `carriedAuxiliary`, which asks it before the notify), and the pre-notify
+		// `carried`, which asks it before the notify), and the pre-notify
 		// snapshot is readable only by `auxCoversThisContent`. A door that invents
 		// its own rule has to reference one of them and turns this red.
 		const source = await fs.readFile(
@@ -1670,18 +1669,20 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 		expect(hashSites[0]).toContain("const touchContentHash");
 		expect(hashSites[1]).toContain("=== touchContentHash");
 		const snapshotSites = code.filter((line) =>
-			line.includes("auxPublishedThisContent"),
+			line.includes("boundBeforeSend"),
 		);
-		expect(snapshotSites).toHaveLength(2);
-		expect(snapshotSites[0]).toContain("const auxPublishedThisContent");
-		expect(snapshotSites[1]).toContain("auxPublishedThisContent.has(serverId)");
+		// The record's field, the one line that fills it, the one that reads it.
+		expect(snapshotSites).toHaveLength(3);
+		expect(snapshotSites[0]).toContain("readonly boundBeforeSend: boolean;");
+		expect(snapshotSites[1]).toContain("boundBeforeSend:");
+		expect(snapshotSites[2]).toContain("(entry.boundBeforeSend ||");
 	});
 
 	/**
 	 * #1586 review round (F3). `mergeBinding` used to filter the RAW deferral set
 	 * (`deferredResyncServerIds`), which excludes every deferred scanner from the
 	 * merged binding regardless of whether the merge kept its findings. That
-	 * diverges from `droppedAuxiliaryServerIds` — the frozen set the drop and the
+	 * diverges from each record's `dropped` — the frozen answer the drop and the
 	 * naming both read — exactly when a deferred scanner is COVERED: its findings
 	 * ride along in `.diags`, but the raw filter still throws away its fingerprint.
 	 *
@@ -1713,7 +1714,7 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 
 /**
  * #1586 review round (FIND-1). The reconciliation filter on
- * `unconfirmedServerIds` (`!auxCoveredAtMerge.has(serverId)`, index.ts) is what
+ * `unconfirmedServerIds` (`!coveredServerIds.includes(serverId)`, index.ts) is what
  * F1's fix rests on: `auxUnconfirmedServerIds` is decided when the aux WAIT
  * ends, strictly before the merge, so a publication landing between that wait
  * outcome and the merge freeze would otherwise leave the scanner named while

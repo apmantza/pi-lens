@@ -230,6 +230,10 @@
  *     `tests/mcp/server.smoke.test.ts`.
  */
 
+import {
+	originUnknownNotes,
+	restatementClause,
+} from "./inline-blocker-fields.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import type { Diagnostic } from "./dispatch/types.js";
@@ -307,8 +311,9 @@ export function dispositionSuppressedLine(
 /** #5784: what the gate's sentence reads off one blocker the carry kept. */
 export type UnconfirmedBlockerRow = Pick<
 	Diagnostic,
-	"unconfirmedBy" | "serverId" | "recheckRunning"
->;
+	"unconfirmedBy" | "serverId" | "recheckRunning" | "line" | "originUnknown"
+> &
+	Parameters<typeof restatementClause>[0];
 
 /** "it" or "them" for a count. */
 function pronoun(count: number): string {
@@ -336,6 +341,26 @@ export function unconfirmedBlockerNote(
 	blockers: readonly UnconfirmedBlockerRow[],
 	displayPath: string,
 	options: { on?: "this write" | "its latest write"; host?: LensToolHost } = {},
+): string | undefined {
+	// #6603: a blocker its own tool no longer reports says who holds it.
+	const notes = [
+		noVerdictNote(blockers, displayPath, options),
+		...new Set(
+			blockers.flatMap((d) => {
+				const clause = restatementClause(d);
+				return clause === undefined ? [] : [`${clause}.`];
+			}),
+		),
+		// #4483: and one whose age nobody knows says why.
+		...originUnknownNotes(blockers),
+	].filter((note) => note !== undefined);
+	return notes.length === 0 ? undefined : notes.join(" ");
+}
+
+function noVerdictNote(
+	blockers: readonly UnconfirmedBlockerRow[],
+	displayPath: string,
+	options: { on?: "this write" | "its latest write"; host?: LensToolHost },
 ): string | undefined {
 	const unconfirmed = blockers.filter((d) => d.unconfirmedBy !== undefined);
 	if (unconfirmed.length === 0) return undefined;
@@ -715,6 +740,7 @@ function labeled(
 }
 
 const RUNTIME_TURN_FILE = "clients/runtime-turn.ts";
+const CASCADE_FILE = "clients/turn-end/cascade.ts";
 const LENS_DIAGNOSTICS_FILE = "tools/lens-diagnostics.ts";
 
 export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
@@ -752,18 +778,15 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["gateFindingsByPathFreshness"],
 		["scannerGates.govulncheck"],
 	),
-	// Two tagged seams (the stale and live render branches below the same
-	// `sweepInlineBlockerFreshness` call) legitimately share one evidence
-	// occurrence — evidenceMin: 2 tells the exclusive-assignment check both
-	// are expected claimants, not a rogue seam contesting the real one.
+	// Two tagged seams (the demoted and live push below the one call of the
+	// blocker sweeps) legitimately share one evidence occurrence — evidenceMin: 2 tells the exclusive-assignment check both
+	// are expected claimants. That the sweeps run inside the call is pinned in
+	// `tests/clients/finding-delivery-gate.test.ts`.
 	"runtime-turn:unresolved-inline-blocker": gated(
 		RUNTIME_TURN_FILE,
 		"Turn-end re-surfaced unresolved inline blockers.",
-		["sweepInlineBlockerFreshness"],
-		// #1790: the call now passes `additionalEntries` (widget-store rows) as a
-		// third argument, so the literal is the call's opening rather than the
-		// whole single-line invocation.
-		["sweepInlineBlockerFreshness(runtime, cwd, {"],
+		["sweepRecordedBlockers"],
+		["sweepRecordedBlockers({"],
 		{ evidenceMin: 2 },
 	),
 	// The same shared gate call and the same two stores as the live secrets
@@ -776,10 +799,10 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["gateFindingsByPathFreshness"],
 		["gitleaksGate,", "trivySecretsGate,"],
 	),
-	// The evidence below is the literal header FRAGMENT including the
-	// interpolation — proves the label is actually rendered, not merely
-	// computed and discarded (review round F1's "deleted the age
-	// interpolations" attack).
+	// The evidence below is the call of the lane that renders the sections. That
+	// the age label reaches the text (review round F1's "deleted the age
+	// interpolations" attack) is proved by `runtime-turn-session.test.ts`, which
+	// reads it in all three delivered sections.
 	"runtime-turn:trivy-critical-blocker": labeled(
 		RUNTIME_TURN_FILE,
 		"Turn-end 🔴 CRITICAL dependency CVE blocker (trivy).",
@@ -797,7 +820,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"positive finding never reaches this render, so the age label and the " +
 			"disposition filter compose rather than substitute for each other.",
 		"TrivyResult.scannedAt",
-		["CRITICAL dependency CVEs (trivy, ${trivyAgeLabel}"],
+		["renderTrivySections(cwd, trivyCacheEntry"],
 	),
 	"runtime-turn:trivy-cve-advisory": labeled(
 		RUNTIME_TURN_FILE,
@@ -805,14 +828,14 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"Same package-pinned shape and #1625 disposition composition as the " +
 			"CRITICAL blocker above.",
 		"TrivyResult.scannedAt",
-		["Dependency CVEs (trivy, ${trivyAgeLabel}"],
+		["renderTrivySections(cwd, trivyCacheEntry"],
 	),
 	"runtime-turn:trivy-license-advisory": labeled(
 		RUNTIME_TURN_FILE,
 		"Turn-end 📜 dependency license-risk advisory (trivy).",
 		"Same package-pinned shape as the CRITICAL blocker above.",
 		"TrivyResult.scannedAt",
-		["Dependency license risk (trivy, ${trivyAgeLabel}"],
+		["renderTrivySections(cwd, trivyCacheEntry"],
 	),
 	"runtime-turn:dead-code-advisory": labeled(
 		RUNTIME_TURN_FILE,
@@ -873,6 +896,9 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 	// round-2 F4, the evidence is the CALL TEXT of that filter, which exists
 	// nowhere else in this file: a bare `applyFindingPolicy` would also be
 	// satisfied by an import line or an unrelated caller.
+	// #6758: this surface and the primary one below each claim the composer's one
+	// call into the late answers. That they are judged behind that call is pinned
+	// in `tests/clients/finding-delivery-gate.test.ts`.
 	"runtime-turn:late-auxiliary-findings": gated(
 		RUNTIME_TURN_FILE,
 		"Turn-end late-auxiliary LSP findings (collect-later probe of aux " +
@@ -881,8 +907,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// one the late-RUNNER lane needed are now one `applyPushedFindingPolicy`
 		// call, so the gate and the evidence name that call. Same stack, same
 		// identities — only the spelling moved.
-		["judgeLateAnswer"],
-		["lateAnswer.kept"],
+		["takeLateAnswers"],
+		["takeLateAnswers({"],
 	),
 	// #6094: a primary server's late answer rides the SAME drain as its
 	// auxiliary twin (one population in the pending store, one loop), but
@@ -894,8 +920,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		RUNTIME_TURN_FILE,
 		"Turn-end late primary LSP findings (collect-later probe of primary " +
 			"client caches whose checking work published after a clean verdict).",
-		["judgeLateAnswer"],
-		["lateAnswer.kept"],
+		["takeLateAnswers"],
+		["takeLateAnswers({"],
 	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
@@ -915,8 +941,25 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["judgeDeferredRunnerFindings("],
 		{ evidenceMin: 4 },
 	),
-	"runtime-turn:cascade-blocker": labeled(
+	// #6758: the composer's push of the section and of the coverage notes
+	// `turn-end/cascade.ts` words. Each claims the one call; the labelling
+	// behind it is the `cascade-blocker` and `cascade-coverage-advisory` rows'.
+	"runtime-turn:cascade-section": labeled(
 		RUNTIME_TURN_FILE,
+		"Turn-end push of the cascade neighbor section.",
+		"Worded and age-labelled by `clients/turn-end/cascade.ts` (#6758).",
+		"live",
+		["cascade.tell("],
+	),
+	"runtime-turn:cascade-gap-notes": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end push of the cascade coverage-gap advisories.",
+		"Worded and age-labelled by `clients/turn-end/cascade.ts` (#6758).",
+		"live",
+		["cascade.tell("],
+	),
+	"runtime-turn:cascade-blocker": labeled(
+		CASCADE_FILE,
 		"Turn-end 🧪 cascade neighbor blocker.",
 		"Cascade results settle synchronously this turn where possible " +
 			"(`settleCascadeRuns`), but an unsettled compute can carry over to a " +
@@ -944,7 +987,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["unresolvedNeighbors", "changedShown"],
 	),
 	"runtime-turn:cascade-coverage-advisory": labeled(
-		RUNTIME_TURN_FILE,
+		CASCADE_FILE,
 		"Turn-end cascade-coverage-gap advisories (graph/binding/budget).",
 		"Explains what the cascade check could NOT confirm this turn — not a " +
 			"finding with a cited path, an absence-of-coverage disclosure computed " +
@@ -952,31 +995,14 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"a carried indeterminate run is labeled `(carried N turns · <age>)` " +
 			"(#3167, #3168 F4 — dropped on mixed carried/fresh buckets). The age " +
 			"half reads `scan age unknown` on this surface today: no indeterminate-" +
-			"run producer stamps `observedAt` (only the resolved-found plumb does, " +
-			"`clients/cascade-format.ts`), and one unstamped carried run collapses " +
+			"run producer stamps `checkedAt`, and one unstamped carried run collapses " +
 			"the whole bucket's age rather than claiming the stamped runs' (#3168 " +
 			"F13). The carry COUNT is always real.",
 		"live",
 		["withCarryLabel("],
 		{ evidenceMin: 3 },
 	),
-	// #3102: the cold-neighbour cascade run is BUILT here, in the quiet-window
-	// reconcile (`onResolvedFound` in index.ts), a turn earlier than the
-	// `runtime-turn:cascade-blocker` render that finally carries it — so it is
-	// its own delivery lane, and it was the one that rendered raw LSP findings
-	// with no policy filter at all. The evidence is the CALL TEXT of the shared
-	// filter (#3088 round-2 F4): a bare `applyFindingPolicy` would also be
-	// satisfied by the import line.
-	"cascade-format:resolved-found-run": gated(
-		"clients/cascade-format.ts",
-		"Cold-neighbour ERROR diagnostics formatted into the turn-end cascade " +
-			"run by `buildResolvedFoundCascadeRun` (quiet-window reconcile of a " +
-			"cascade touch that skipped its in-lane wait).",
-		["applyFindingPolicy"],
-		["applyFindingPolicy(retained, {"],
-	),
-	// #3157: the IN-LANE cascade — a different delivery lane from the
-	// quiet-window run above, and the one #3102's sweep cleared WRONGLY. Its four
+	// #3157: the IN-LANE cascade, the lane #3102's sweep cleared WRONGLY. Its four
 	// display sites (passive cold snapshot, fresh touch, touch-error fallback,
 	// degraded fallback) assemble `CascadeNeighborResult.diagnostics` and reach
 	// the agent through `formatCascadeNeighborDiagnostics` without ever entering

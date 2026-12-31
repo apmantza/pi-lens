@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getGlobalPiLensDir } from "../../../clients/file-utils.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const TEST_FILE = "/project/app.ts";
 const TEST_KEY = normalizeMapKey(TEST_FILE);
@@ -27,19 +28,19 @@ afterEach(async () => {
 describe("document notification telemetry (#2357)", () => {
 	it("emits the coalesced count through the real latency sink", async () => {
 		vi.resetModules();
-		const [{ handleNotifyChange }, latencyLogger] = await Promise.all([
+		const [{ handleNotifyOpen }, latencyLogger] = await Promise.all([
 			import("../../../clients/lsp/client.js"),
 			import("../../../clients/latency-logger.js"),
 		]);
 		flushLatencyLog = latencyLogger.flushLatencyLog;
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await Promise.all([
-			handleNotifyChange(state, TEST_FILE, "v1"),
-			handleNotifyChange(state, TEST_FILE, "v2"),
-			handleNotifyChange(state, TEST_FILE, "v3"),
+			handleNotifyOpen(state, TEST_FILE, "v1", "typescript"),
+			handleNotifyOpen(state, TEST_FILE, "v2", "typescript"),
+			handleNotifyOpen(state, TEST_FILE, "v3", "typescript"),
 		]);
 		await latencyLogger.flushLatencyLog();
 
@@ -59,7 +60,7 @@ describe("document notification telemetry (#2357)", () => {
 	// sends only.
 	it("does not count a merged save as a coalesced send", async () => {
 		vi.resetModules();
-		const [{ handleNotifyChange, handleNotifySave }, latencyLogger] =
+		const [{ handleNotifyOpen, handleNotifySave }, latencyLogger] =
 			await Promise.all([
 				import("../../../clients/lsp/client.js"),
 				import("../../../clients/latency-logger.js"),
@@ -67,12 +68,12 @@ describe("document notification telemetry (#2357)", () => {
 		flushLatencyLog = latencyLogger.flushLatencyLog;
 		const state = createMockState();
 		state.saveOptions = { includeText: false };
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await Promise.all([
-			handleNotifyChange(state, TEST_FILE, "v1"),
-			handleNotifyChange(state, TEST_FILE, "v2"),
+			handleNotifyOpen(state, TEST_FILE, "v1", "typescript"),
+			handleNotifyOpen(state, TEST_FILE, "v2", "typescript"),
 			handleNotifySave(state, TEST_FILE),
 		]);
 		await latencyLogger.flushLatencyLog();

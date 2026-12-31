@@ -358,7 +358,6 @@ entry):
 | Writer | Lands as | Production site |
 |---|---|---|
 | `stateW` | `LandState`: one record of a chosen `ranges`, `summary` or `gitguard` store, after the pipeline's awaits | `handleToolResult`: `addTurnRange` behind `entryLive`, the deferral, the summary and the latch behind `resultLive`, both `writeSession.guardedWrite` |
-| `debounce` | `LandState`, as a debounced call's timer re-entry | `scheduleDebounced`, `_sessionGeneration: writeSession` (`debounceEntryCapture`) |
 | `bridge` | `LandBridge`: the stamp (`bridgeStamp`), the range (`bridgeRanges`) and the deferral (`bridgeDefer`) | `recordMutationThroughSeam`: `stampLiveMutation` (`lineage.guardedWrite`), `applyTurnAndChangeLog`, `queueDeferredMutation`, `resolveReadGuardBranchEpoch` (`clients/mutation-bridge.ts`); the v2 route is `recordMutateFacet` (`clients/io-bridge.ts`) |
 | `park` | `LandPark`: the entry the cap cut, under the turn's session | `cutAdvisoryHold`'s `onHeld`, run by `settleHolds` (`planDeliveryHolds`, `isCurrentSession`) |
 
@@ -389,8 +388,7 @@ producer cannot send them). `deferAboveIgnore` (#3763 item 5, #3824): an epoch
 above the live one is ignored and the deferral takes the live epoch.
 `deferAboveSkip` (#3705 round 3): it queues nothing. Neither: the epoch is
 forwarded as captured. `deferResetClear`: the queue is the live generation's;
-without it `DrainDefer` sees every generation's. `debounceEntryCapture`
-(#3759 row 16); `stateWBranchFence`, a rejected alternative that fences the
+without it `DrainDefer` sees every generation's. `stateWBranchFence`, a rejected alternative that fences the
 writers at branch level. `parkSessionKey` (#4112 round 2), `parkResetClear`,
 `parkFence` (`isCurrentSession`). `turnEndScoped` is the shipped #3613 R2
 shape: a `turn_end` drains only its own scope's work. `blockerStore` (#4921)
@@ -432,7 +430,7 @@ whenever the lineage is absent.
 `onTurnEnd` (`index.ts`) runs `handleTurnEnd` for every activation on the
 process's runtime. A concurrent subagent's `turn_end` reads and clears the
 turn-state worklist the coordinator's session id owns (`getTurnStateAccess`,
-`clearOwnedTurnState`; the id is the primary's, since `owner` is unset on the
+`settleTurn`; the id is the primary's, since `owner` is unset on the
 pi route), consumes the cascade runs, and drains the pending runner findings.
 The primary's `turn_end` takes the subagent's records the same way, because a
 subagent's tool results reach the same coordinator. `SecondaryTurnEnd` pins
@@ -540,8 +538,8 @@ A pass holds only inside these bounds:
   `Current`, 2 in `MergedTurns`, and 3 in `FixOrder`.
 - **One subagent** (file `S`, its fork `T`), no time, and tool-call ids unique
   across conversations (D4 is not modelled).
-- **M4:** one writer of each of `stateW`, `debounce`, `bridge` and `park`
-  begins per behaviour (`stateW` and `debounce` pick one of the three stores),
+- **M4:** one writer of each of `stateW`, `bridge` and `park`
+  begins per behaviour (`stateW` picks one of the three stores),
   one deferred file, one `DeferOwn`, and one `TurnWork` record per (store,
   scope). A drain is atomic, so a drain that straddles a replacement is
   `formal/session-straddle`'s and `formal/format-drain`'s. `/tree` is once per
@@ -644,10 +642,9 @@ counterexample.
 | `Mut3705DeferAboveSkip` | #3705 column A, rows 5 to 7: an epoch above the live one queues nothing, so nothing of a dead session is credited and no own write is refused | pass | 372 |
 | `Pre3759DeferNoLineage` | master before S3 (column A), row 8: a dead session's replay at an equal epoch is queued and credited (the V3 residual) | `violated NoCrossSessionState` | 216 |
 | `Mut3705DeferNoResetClear` | the deferral queue survives `resetForSession`: the new session's drain credits the old session's edit | `violated NoCrossSessionState` | 139 |
-| `StateWLate` | #3759 rows 7, 12, 14, 15, 16: turn-state range, turn summary and git-guard latch, direct and through the debounce re-entry, fenced by the handle captured at entry; a live scope's own write is never dropped, `/tree` or not | pass | 11178 |
-| `Pre3759StateWUncaptured` | pre-S3: the same writers resolve the module-level runtime when they land | `violated NoCrossSessionState` | 362 |
-| `DebounceCaptureAtTimer` | pre-S3, row 16: the debounce re-entry captures the session at timer time | `violated NoCrossSessionState` | 122 |
-| `MutStateWBranchFence` | the S3 writers fenced at branch level: a `/tree` drops a live scope's own record | `violated NoOwnDrop` | 54 |
+| `StateWLate` | #3759 rows 7, 12, 14, 15, 16: turn-state range, turn summary and git-guard latch, fenced by the handle captured at entry; a live scope's own write is never dropped, `/tree` or not | pass | 456 |
+| `Pre3759StateWUncaptured` | pre-S3: the same writers resolve the module-level runtime when they land | `violated NoCrossSessionState` | 122 |
+| `MutStateWBranchFence` | the S3 writers fenced at branch level: a `/tree` drops a live scope's own record | `violated NoOwnDrop` | 18 |
 | `Mut4554TeardownAtPrimary` | #4554 | pre-#4554: the shared teardown at every primary shutdown (the stored, last-write-wins role decided it), `TeardownAtLastMember = FALSE` | One activation serves M and S1 (`SecStart`); M's `/new` empties the registry entry and bumps the LSP service generation, and S1 is left a live flight on a service generation its sibling retired. |
 | `ParkMerged` | #4112 and #4161: the park keyed by the parking turn's session, fenced by the coordinator's scope, cleared at session start; a subagent takes none of the primary's | pass | 323 |
 | `Pre4112ParkNoSessionKey` | pre-#4112 round 2: a lane keyed by its name alone, so a subagent's run takes the primary's parked item | `violated ParkedStaysInScope` | 65 |
@@ -720,7 +717,6 @@ alternative" is a shape the adopted design rejects, never shipped.
 | `Pre3759DeferNoLineage` | #3709, #3705 row 8 (V3) | pre-#3759 master (dda74b078, after #3705) | A producer captures epoch 0; `/new`; it lands at 0, equal to the new session's: queued; the drain credits it. |
 | `Mut3705DeferNoResetClear` | #3705 ("by design a dead session's queued work never survives") | design alternative: `resetForSession` without `_pendingDeferredMutations.clear()` (shipped with the queue, 78a2c24d5) | The primary queues an edit; `/reload`; the new session's drain credits it at epoch 0. |
 | `Pre3759StateWUncaptured` | #3596 (rows 7, 12, 14, 15) | pre-S3 (eb96119df): `addModifiedRange`, `turnSummary.record*` and `updateGitGuardStatus` after the pipeline, not behind `writeSession` | A tool_result settles after `/new` and writes session 2's worklist, summary or git-guard latch. |
-| `DebounceCaptureAtTimer` | #3596 G, row 16 | pre-S3 (eb96119df): `scheduleDebounced`'s re-entry carried no `_sessionGeneration` | A debounced call's timer fires after `/new`; the re-entry captures session 2 and writes it. |
 | `MutStateWBranchFence` | #3759 I3 | design alternative: the S3 writers fenced like the read guard (cf. `MutSettleDuringTree`) | `/tree` between a tool_result's entry and its settle drops the live scope's own range. |
 | `Pre4112ParkNoSessionKey` | #4112 round 2 | pre-#4112 r2 (ee50e47b6): `parkCutAdvisoryItems(lane, …)` keyed by the lane alone | The primary parks; a subagent starts; its run of the lane takes the primary's item. |
 | `Mut4112ParkNoResetClear` | #4112 | design alternative: `resetForSession` without `_cutAdvisoryItems.clear()` (shipped with #4112, ee50e47b6) | The primary parks; `/reload` (the stable id and so the key survive); the successor shows the item. |
@@ -865,8 +861,8 @@ other direction.
   requeue) are `formal/pending-runner-store`; only its producer's fence is
   composed here, with the real replacement, subagent and `/tree` transitions
   (that family's raw generation bump has none of them).
-- Overlap with PR #4214 (lane M4): its `co` cells and `bridge`, `stateW` and
-  `debounce` writers are the same shape for other stores and its `bridgeEpoch`
+- Overlap with PR #4214 (lane M4): its `co` cells and `bridge` and `stateW`
+  writers are the same shape for other stores and its `bridgeEpoch`
   part covers the bridge epoch. The two lanes edit different stores; after #4214
   merges, the receipt, `fixedThisTurn` and latch kinds could be added to its
   `StateKinds` and this module's store half deleted. This lane could not do it
@@ -1082,7 +1078,7 @@ cannot carry a handle is accepted (M4; #3759, #3763, #3705).** Every
 non-read-guard writer S3 named lands behind `writeSession.guardedWrite` or the
 bridge entry's `lineage`: `StateWLate`, `BridgeLineage` and `ParkMerged` pass,
 and each fence is the one thing its mutant removes (`Pre3759StateWUncaptured`,
-`DebounceCaptureAtTimer`, `Pre3759DeferNoLineage`, `BridgeExtNoLineage`,
+`Pre3759DeferNoLineage`, `BridgeExtNoLineage`,
 `MutParkNoFence`). The fence is session-level, not branch-level: a `/tree`
 between a tool_result's entry and its settle moves no worklist, and
 `MutStateWBranchFence` drops a live scope's own record (the no-drop direction,

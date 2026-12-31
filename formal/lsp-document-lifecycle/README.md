@@ -9,9 +9,9 @@ rename and the open-document cap's close (#5700). The `TLA+ models` CI job check
 
 - **Touches** of the old path (edits, cascade and warm-attach syncs), which
   go through the per-path notify queue (`enqueueDocumentNotify`).
-- **The queue runner** (`handleNotifyChangeOnce`):
+- **The queue runner** (`handleNotifyOpenOnce`):
   - if `openDocuments` has the path, it sends `didChange`;
-  - otherwise it sends a fallback `didOpen`, and marks the path open after
+  - otherwise it sends `didOpen`, and marks the path open after
     the send resolves.
 - **Rename** (`LSPService.renameFile`): before #3477, for each client whose
   `isDocumentOpen` was true, `closeDocument` sent `didClose` and deleted the
@@ -19,7 +19,7 @@ rename and the open-document cap's close (#5700). The `TLA+ models` CI job check
   (`QueuedClose = TRUE`) the close is an entry on the path's notify queue,
   sent to every active client.
 - **The server,** reading the client's messages in order.
-- **The open-document cap** (#5700, `enforceOpenDocumentCap`): another open
+- **The open-document cap** (#5700, `OpenDocuments.enforceCap`): another open
   landing past the cap closes this document once. `BudgetClose` picks how:
   `"queued"` is the code (an ordinary entry on the path's notify queue,
   issued only when the path has no live queue); `"off"` leaves it out of the

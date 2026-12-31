@@ -375,7 +375,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 23 -> 24 (#6118): the flight's first-use budget reads the entry's latch
 		// outcome (`cache.latch.getOutcome()`) at flight start — the same
 		// per-cwd availability state the entry already owns.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 24,
+		// 24 -> 25 (#6794): the same entry keeps the rejected probe's exit status.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 25,
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
@@ -520,7 +521,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/blocker-ledger.ts": 8,
 		"clients/cache-observability.ts": 2,
 		"clients/config-core/merge.ts": 3,
-		"clients/config-core/normalize.ts": 12,
+		"clients/config-core/normalize.ts": 14,
 		"clients/config-core/records.ts": 6,
 		"clients/config-resolve.ts": 16,
 		// 12 -> 11 (#5359 round 2): `incrementDegradationCount` now binds
@@ -666,7 +667,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// beside the `turnSeq`/`writeSeq` it already reads from the same field.
 		// 27 -> 28 (#4250): runner provenance carries the session id through
 		// the existing telemetry context.
-		"clients/pipeline.ts": 28,
+		// 28 -> 29 (#6745): the cascade is told which session asks, the same
+		// `telemetry` field the edit report names.
+		"clients/pipeline.ts": 29,
 		"clients/runtime-tool-result.ts": 1,
 	},
 	version: {
@@ -675,6 +678,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/cache/rule-cache.ts": 3,
 		"clients/call-graph.ts": 4,
 		"clients/codebase-model.ts": 3,
+		// #6772: govulncheck's own trace-frame field (a module's release).
+		"clients/govulncheck-client.ts": 5,
 		"clients/grammar-source.ts": 5,
 		// #6362: reads the host package manifest's literal version field and its
 		// host-floor release string; not a pi-lens generation identity.
@@ -711,7 +716,14 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// binding carry the LSP document version field those positions used.
 		// #6506: the LSP document `version`, a protocol name, for a version no
 		// publish will answer.
-		"clients/lsp/client.ts": 53,
+		// #6758: 53 -> 26: the open documents moved to their owner.
+		"clients/lsp/client.ts": 26,
+		// #6758: the same `version`, on the owner of what a server was sent.
+		// 12 -> 19: the open documents' own versions moved there too.
+		"clients/lsp/open-documents.ts": 19,
+		// #6758: the sent-content binding's LSP document `version`, moved with
+		// the range conversions from client.ts.
+		"clients/lsp/position-encoding.ts": 8,
 		// #6506: the LSP document `version` each private copy is made for.
 		"clients/lsp/opengrep-private-root.ts": 10,
 		// #6722: an analysis notice's `textDocument.version`, the wire field, read

@@ -50,7 +50,7 @@ export interface DeferredTestTarget {
 	 * whose own runtime EXCEEDS the whole batch budget would otherwise be
 	 * deferred, put first, cut, and deferred again — forever, burning the full
 	 * budget in spawned runners every turn. `TEST_RUNNER_MAX_DEFERRALS`
-	 * (`runtime-turn.ts`) retires it instead, with a counted degradation.
+	 * (`turn-end/test-runs.ts`) retires it instead, with a counted degradation.
 	 * Absent on a record written before the cap existed, read as 0.
 	 */
 	attempts?: number;
@@ -98,7 +98,7 @@ export interface TestRunnerFindingsCache {
 	deliveryId?: string;
 	/**
 	 * #2522 review round 2, F1: the targets this turn's batch could not finish.
-	 * The turn-end selection loop (`runtime-turn.ts`) dispatches these FIRST on
+	 * The turn-end selection loop (`turn-end/test-runs.ts`) dispatches these FIRST on
 	 * the next turn, ahead of failed-first/related/self and under the same
 	 * `TEST_RUNNER_MAX_TARGETS` cap, then clears the list. A non-empty list is
 	 * also what stops an unfinished batch from being recorded as a clean run.

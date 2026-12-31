@@ -410,7 +410,11 @@ describe("a pushed finding stays unwithdrawn until the server withdraws it (#577
 				);
 				expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(true);
 				// The fixture publishes only on didOpen, so the change is never answered.
-				await ctx.client.notify.change(ctx.file, "function greet() { }\n");
+				await ctx.client.notify.open(
+					ctx.file,
+					"function greet() { }\n",
+					"typescript",
+				);
 				await ctx.barrier();
 				expect(ctx.client.getDiagnostics(ctx.file)).toEqual([]);
 				expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(true);
@@ -453,7 +457,11 @@ describe("a pushed finding stays unwithdrawn until the server withdraws it (#577
 					expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(true),
 				);
 				// didChange answers with the sequence alone: one empty push.
-				await ctx.client.notify.change(ctx.file, "function greet() { }\n");
+				await ctx.client.notify.open(
+					ctx.file,
+					"function greet() { }\n",
+					"typescript",
+				);
 				await until(() =>
 					expect(ctx.client.hasUnwithdrawnPushFindings?.(ctx.file)).toBe(false),
 				);
@@ -1060,112 +1068,9 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 		},
 		30_000,
 	);
-
-	// Recurrence (#5097, the remainder after #5654): `runWorkspaceDiagnostics`'s
-	// project-wide pull took only its own controller, so an Esc during a
-	// `lens_diagnostics mode=full` sweep left the request on the server, and the
-	// sweep waited out the pull's whole budget before it noticed.
-	it("Esc during a sweep's workspace pull ends the sweep at once and cancels the pull", async () => {
-		stopFastClock();
-		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "1");
-		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL_MS", "6000");
-		try {
-			register("workspace/diagnostic", "fake-rust", {
-				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
-			});
-			const esc = new AbortController();
-			const sweep = spawnAbortScope.run(esc.signal, () =>
-				service.runWorkspaceDiagnostics(tmp, { signal: esc.signal }),
-			);
-			await received("workspace/diagnostic");
-			const abortedAt = Date.now();
-			esc.abort();
-			await sweep;
-			expect(Date.now() - abortedAt).toBeLessThan(1500);
-			await cancelledWithin500ms(abortedAt);
-		} finally {
-			vi.unstubAllEnvs();
-		}
-	}, 30_000);
 });
 
-describe("the workspace pull and the read-only probe read the tool call's abort (#5097)", () => {
-	const pullsSent = (file: string): number => {
-		const trace = path.join(path.dirname(file), "trace.log");
-		return fs.existsSync(trace)
-			? fs
-					.readFileSync(trace, "utf-8")
-					.split("\n")
-					.filter((line) => line.startsWith("recv workspace/diagnostic")).length
-			: 0;
-	};
-	const pullServer = { env: { FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1" } };
-
-	// Recurrence (#5097 remainder, last comment after #5654): the workspace pull
-	// owned a private controller and read no abort, so an Esc left the request
-	// on the server and the caller waiting out the pull's budget. The abort is
-	// the timeout's transition without its records: tracked as abandoned (a
-	// repeat pull must not stack behind a server that ignored the cancel), no
-	// timeout row, no failure-history row, and never a clean report.
-	it("Esc during a workspace pull the server never answers returns at once, cancels it and records no timeout", async () => {
-		stopFastClock();
-		resetDegradationLedger();
-		await withHangingServer(
-			"workspace/diagnostic",
-			async (ctx) => {
-				const abort = new AbortController();
-				const call = spawnAbortScope.run(abort.signal, () =>
-					ctx.client.requestWorkspaceDiagnostics(5000),
-				);
-				await ctx.received("workspace/diagnostic");
-				const abortedAt = Date.now();
-				abort.abort();
-				await expect(call).resolves.toBeUndefined();
-				expect(Date.now() - abortedAt).toBeLessThan(500);
-				await ctx.barrier();
-				expect(ctx.cancels()).toBe(1);
-				expect(ctx.client.getPullFailureHistory?.()).toEqual([]);
-				expect(
-					getDegradationSummary().filter(
-						(group) => group.kind === "lsp-pull-diagnostic-timeout",
-					),
-				).toEqual([]);
-				expect(
-					getRecentLoggedPhases().filter(
-						(row) => row.phase === "lsp_pull_diagnostic_timeout",
-					),
-				).toEqual([]);
-				// The server ignored the cancel, so the request is still pending: a
-				// pull outside any scope must not send a second one behind it.
-				await expect(
-					ctx.client.requestWorkspaceDiagnostics(5000),
-				).resolves.toBeUndefined();
-				await ctx.barrier();
-				expect(pullsSent(ctx.file)).toBe(1);
-			},
-			pullServer,
-		);
-	}, 20_000);
-
-	it("a workspace pull begun under an aborted scope sends nothing", async () => {
-		await withHangingServer(
-			"workspace/diagnostic",
-			async (ctx) => {
-				const gone = new AbortController();
-				gone.abort();
-				await expect(
-					spawnAbortScope.run(gone.signal, () =>
-						ctx.client.requestWorkspaceDiagnostics(5000),
-					),
-				).resolves.toBeUndefined();
-				await ctx.barrier();
-				expect(pullsSent(ctx.file)).toBe(0);
-				expect(ctx.cancels()).toBe(0);
-			},
-			pullServer,
-		);
-	}, 20_000);
-
+describe("the read-only probe reads the tool call's abort (#5097)", () => {
 	const projectInfo = (file: string): [string, unknown[]] => [
 		"typescript.tsserverRequest",
 		["projectInfo", { file, needFileNameList: false }],

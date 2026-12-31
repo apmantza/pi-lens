@@ -37,28 +37,28 @@
  * production resolvers return THAT path.
  * No install, no network. See `runResolutionSmoke`.
  *
- * Test-runner layer (--test-runners, #5257): plants one failing test per
- * supported runner (vitest and jest at their LATEST version, pytest, go test) in
- * a scratch project and requires the real `TestRunnerClient` to report it as
- * failing. A runner whose toolchain the job lacks is a SKIPPED row with its
- * reason. See `scripts/lib/test-runner-smoke.mjs`.
+ * Test-runner layer (--test-runners, #5257, #6475): asks the real
+ * `TestRunnerClient` for a failing, a passing, a broken and a tool-less answer
+ * from every runner it supports. See `scripts/lib/test-runner-smoke.mjs`.
  *
  * Usage:
  *   node scripts/smoke-tools.mjs [lang ...] [--step2] [--tier1] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp [lang ...] [--install] [--verbose]
+ *   node scripts/smoke-tools.mjs --lsp-late-delivery [lang ...] [--parallel=N] (#6475: what the agent reads)
  *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--cascade-step=N] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
  *   node scripts/smoke-tools.mjs --lens-full [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --format [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --resolution [--verbose]
- *   node scripts/smoke-tools.mjs --test-runners [--verbose]
+ *   node scripts/smoke-tools.mjs --test-runners [row ...] [--verbose]
  *   node scripts/smoke-tools.mjs --install --install-registry --installer-root=<path>
  *
  * Requires a built dist/ (run `npm run build:dist` first).
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import { createRequire } from "node:module";
@@ -72,6 +72,7 @@ import {
 	LARGE_SETTLE_MS,
 	LARGE_WARM_DEADLINE_MS,
 	requestsBehindWaits,
+	importerRows,
 	writeLargeProject,
 } from "./lib/cascade-large-project.mjs";
 import {
@@ -86,6 +87,7 @@ import {
 	parseOwnerRepoFromGitRemote,
 } from "./lib/github-rest.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { driveLateDelivery } from "./lib/drive-late-delivery.mjs";
 import {
 	CASCADE_CONCLUSIVE_DEADLINE_MS,
 	CASCADE_FIXTURES,
@@ -154,6 +156,11 @@ import {
 } from "./lib/lsp-touch-measurements.mjs";
 import { safeRm } from "./lib/safe-rm.mjs";
 import {
+	classifyAutofixRow,
+	classifyFormatRow,
+	settleRow,
+} from "./lib/smoke-format-events.mjs";
+import {
 	claimScratchDir,
 	SCRATCH_DIR_ROOT,
 	sweepScratchDirs,
@@ -164,12 +171,18 @@ import {
 	declare,
 	judgeAutofix,
 	judgeEvent,
+	judgeFolder,
+	AWKWARD_ROOT,
+	changedPaths,
 	LINTER_EVENTS,
-	linterNames,
 	readsClean,
 } from "./lib/smoke-linter-events.mjs";
+import { nightlyNames, SCANNER_EVENTS } from "./lib/smoke-scanner-events.mjs";
+import { runScannerEvents } from "./lib/smoke-scanner-run.mjs";
+import { absentEnv } from "./lib/smoke-absent.mjs";
 import {
 	evaluateTestRunnerRow,
+	TEST_RUNNER_EVENTS,
 	TEST_RUNNER_ROWS,
 } from "./lib/test-runner-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
@@ -417,50 +430,6 @@ export function tier1Fixtures() {
 }
 
 /**
- * Classify one format smoke row from the formatter's typed result (#2767).
- * `formatFile` intentionally reports an unavailable executable with
- * `success: true`; the typed outcome must win over the success flag so the
- * smoke lane reports an honest skip instead of a false formatting failure.
- */
-export function classifyFormatRow(target, fx) {
-	if (target.outcome === "unavailable") {
-		const err = target.error ?? "unknown error";
-		return { status: "skip", detail: `tool not installed (${err})` };
-	}
-	if (!target.success) {
-		const err = target.error ?? "unknown error";
-		// A missing binary is "unavailable", not a failure (matches the rest
-		// of the harness — the runner is selected via config, but the tool
-		// isn't installed on this machine/runner).
-		if (/ENOENT|not found|not recognized|No such file/i.test(err)) {
-			return { status: "skip", detail: `tool not installed (${err})` };
-		}
-		return { status: "fail", detail: `formatter failed to run: ${err}` };
-	}
-	if (fx.expect === "preserve") {
-		// #1144: unconfigured workspace + no indentation evidence ⇒ the
-		// formatter must refuse rather than impose its stock style.
-		if (target.changed) {
-			return {
-				status: "fail",
-				detail: `${fx.formatter} rewrote an unconfigured file with no detectable style (style-preserving refusal expected)`,
-			};
-		}
-		return {
-			status: "pass",
-			detail: `${fx.formatter} preserved the unconfigured file`,
-		};
-	}
-	if (target.changed) {
-		return { status: "pass", detail: `${fx.formatter} reformatted the file` };
-	}
-	return {
-		status: "fail",
-		detail: "ran clean but left the mis-formatted file unchanged",
-	};
-}
-
-/**
  * One minimal real project per language. `targets` are the runner ids whose
  * tool we are smoke-testing; `expectDiagnostic` is the fixture's known defect
  * (used by --step2).
@@ -617,6 +586,9 @@ const FIXTURES = [
 		targets: ["go-vet"],
 		tools: [],
 		expectDiagnostic: true,
+		// #6475: the Windows subset runs without --step2, where a vet that read
+		// nothing passed. The type error is the one finding.
+		expectDiagnosticCount: 1,
 	},
 	{
 		lang: "powershell",
@@ -788,6 +760,24 @@ const FIXTURES = [
 		tools: ["golangci-lint"],
 		expectDiagnostic: true,
 	},
+	// #6775: a file the config's build tags leave out, and one beside a test
+	// package that does not compile.
+	{
+		lang: "golangci-lint-left-out",
+		dir: "tests/fixtures/tool-smoke/golangci-lint-left-out",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "golangci-lint-broken-sibling",
+		dir: "tests/fixtures/tool-smoke/golangci-lint-broken-sibling",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
 	{
 		lang: "helm-render",
 		dir: "tests/fixtures/tool-smoke/helm-render",
@@ -886,7 +876,7 @@ const FIXTURES = [
  * yet. Every row carries a cell for every phase (`scripts/lib/lsp-phase-grid.mjs`).
  */
 const NOT_BUILT = {
-	exempt: "the phase runner is not built for this row yet #5956",
+	exempt: "the phase runner is not built for this row yet #6475",
 };
 
 /**
@@ -1013,7 +1003,8 @@ const RUST_OUTSIDE_DEPENDENCY = {
 		file: "dep/src/lib.rs",
 		text: "pub fn value() -> bool {\n    true\n}\n",
 	},
-	reportsChange: (text) => /mismatched|expected .*u32/i.test(text),
+	reportsChange: (text) =>
+		text.includes("mismatched types") || text.includes("expected u32"),
 };
 
 const TS_OUTSIDE_DEPENDENCY = {
@@ -1522,6 +1513,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "shell",
 		finding: {
+			severity: "hint",
 			server: "bash",
 			line: 6,
 			message: "Double quote to prevent globbing and word splitting.",
@@ -1609,6 +1601,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "html",
 		finding: {
+			severity: "warning",
 			server: "html",
 			line: 9,
 			message: "Unknown property: 'colr'",
@@ -1668,6 +1661,8 @@ const LSP_FIXTURES = [
 		// binary is provisioned by the nightly workflow, not the installer registry.
 		lang: "dockerfile-official",
 		finding: {
+			told: "JSON arguments recommended for ENTRYPOINT/CMD",
+			severity: "warning",
 			server: "docker-official",
 			line: 2,
 			code: "JSONArgsRecommended",
@@ -1762,6 +1757,7 @@ const LSP_FIXTURES = [
 		// also exercises marksman's cross-file check, not just the handshake.
 		lang: "markdown",
 		finding: {
+			severity: "warning",
 			server: "marksman",
 			line: 7,
 			message: "Link to non-existent document './does-not-exist.md'",
@@ -1969,8 +1965,10 @@ const LSP_FIXTURES = [
 		// the nightly ubuntu image); installs the bundle via the archive strategy.
 		lang: "powershell",
 		finding: {
+			severity: "warning",
 			server: "powershell",
 			line: 3,
+			code: "PSUseDeclaredVarsMoreThanAssignments",
 			message: "The variable 'unused' is assigned but never used.",
 		},
 		phases: {
@@ -2150,6 +2148,7 @@ const LSP_FIXTURES = [
 		// finding and a type mismatch is not.
 		lang: "groovy",
 		finding: {
+			severity: "warning",
 			server: "groovy",
 			line: 2,
 			message: "unable to resolve class MissingTemplate",
@@ -2196,11 +2195,11 @@ const LSP_FIXTURES = [
 			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
-					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #6475",
 			},
 			confirmedClean: {
 				exempt:
-					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #6475",
 			},
 		},
 		kit: {
@@ -2429,8 +2428,10 @@ const LSP_FIXTURES = [
 	{
 		lang: "lua",
 		finding: {
+			severity: "warning",
 			server: "lua",
 			line: 5,
+			code: "undefined-global",
 			message: "Undefined global `undefined_global_for_gate`.",
 		},
 		phases: {
@@ -2836,7 +2837,7 @@ const LSP_FIXTURES = [
 			"cmake-language-server 0.1.11 has no diagnostics: the word does not occur in its source and it sends no publishDiagnostics",
 		phases: {
 			appears: {
-				exempt: "cmake-language-server documents no diagnostics provider #5956",
+				exempt: "cmake-language-server documents no diagnostics provider #6475",
 			},
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
@@ -3020,6 +3021,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "typos",
 		finding: {
+			severity: "hint",
 			server: "typos",
 			line: 3,
 			message: "`recieve` should be `receive`", // spellchecker:disable-line
@@ -3044,6 +3046,8 @@ const LSP_FIXTURES = [
 	{
 		lang: "fallow",
 		finding: {
+			// fallow publishes unused code as an LSP hint.
+			severity: "hint",
 			server: "fallow",
 			line: 4,
 			message: "Export 'unusedExport' is unused",
@@ -3058,6 +3062,9 @@ const LSP_FIXTURES = [
 		tools: ["fallow-lsp"],
 		auxiliaryServerIds: ["fallow"],
 		auxiliarySourceMatch: "fallow",
+		// The late-delivery layer turns it on as a user does: the flag (the
+		// config key is global-scope, so a project file cannot set it).
+		lateFlags: ["lens-fallow"],
 		gitInit: true,
 	},
 	// ast-grep no-sgconfig BASELINE (#239 Phase 2). NO sgconfig in the fixture, so
@@ -3068,8 +3075,10 @@ const LSP_FIXTURES = [
 	{
 		lang: "ast-grep-baseline",
 		finding: {
+			severity: "warning",
 			server: "ast-grep",
 			line: 5,
+			code: "no-sort-without-comparator",
 			message: ".sort()/.toSorted() without a compare function",
 		},
 		dir: "tests/fixtures/tool-smoke/ast-grep-baseline",
@@ -3465,8 +3474,46 @@ const FORMAT_FIXTURES = [
 		tools: [],
 	},
 	{
-		// Inverse of every row above: biome IS selected, but the workspace has no
-		// config and the file has no indented line, so #1144's style-preserving
+		lang: "nix",
+		dir: "tests/fixtures/format-smoke/nix",
+		file: "messy.nix",
+		formatter: "nixfmt",
+		tools: [],
+	},
+	{
+		lang: "terragrunt",
+		dir: "tests/fixtures/format-smoke/terragrunt",
+		file: "terragrunt.hcl",
+		formatter: "terragrunt-hcl",
+		tools: ["terragrunt"],
+	},
+	{
+		lang: "swift",
+		dir: "tests/fixtures/format-smoke/swift",
+		file: "messy.swift",
+		formatter: "swiftformat",
+		tools: [],
+	},
+	// No evidence, one row per bucket that needs some: pi-lens must not write.
+	{
+		lang: "no-evidence-node",
+		dir: "tests/fixtures/format-smoke/no-evidence-node",
+		file: "messy.js",
+		formatter: "biome",
+		expect: "decline",
+		tools: ["biome"],
+	},
+	{
+		lang: "no-evidence-config",
+		dir: "tests/fixtures/format-smoke/no-evidence-config",
+		file: "messy.py",
+		formatter: "ruff",
+		expect: "decline",
+		tools: ["ruff"],
+	},
+	{
+		// Inverse of every row above: the project has biome (lockfile) but no
+		// style config and the file has no indented line, so #1144's style-preserving
 		// refusal must leave it byte-identical. A rewrite here means the stock
 		// style is being imposed on repos that never chose it.
 		lang: "preserve-unconfigured",
@@ -3684,6 +3731,8 @@ function parseArgs(argv) {
 	let lspGate = false;
 	let opengrepEdits = false;
 	let lspCascade = false;
+	let lspLateDelivery = false;
+	let parallel;
 	let cascadeStep = null;
 	let timesOut = null;
 	let lensFull = false;
@@ -3708,6 +3757,9 @@ function parseArgs(argv) {
 		else if (arg === "--lsp-gate") lspGate = true;
 		else if (arg === "--opengrep-edits") opengrepEdits = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
+		else if (arg === "--lsp-late-delivery") lspLateDelivery = true;
+		else if (arg.startsWith("--parallel="))
+			parallel = Number.parseInt(arg.slice("--parallel=".length), 10);
 		else if (arg.startsWith("--cascade-step="))
 			cascadeStep = Number(arg.slice("--cascade-step=".length));
 		else if (arg.startsWith("--times-out="))
@@ -3740,6 +3792,8 @@ function parseArgs(argv) {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		lspLateDelivery,
+		parallel,
 		cascadeStep,
 		timesOut,
 		lensFull,
@@ -4419,6 +4473,8 @@ const ICON = {
 	"setup-failed": "✗",
 	// The server reports no diagnostics, so there is no finding to judge (#6475).
 	"no-diagnostics": "∅",
+	// The finding was in the write's own result: late delivery was not seen.
+	inline: "↵",
 };
 
 const pad = (s, n) => String(s).padEnd(n);
@@ -4501,19 +4557,21 @@ export function report(
 		"setup-failed": 0,
 		"no-diagnostics": 0,
 		late: 0,
+		inline: 0,
 	};
 	// A state this summary does not know is a failure (#6475).
 	for (const r of rows)
 		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}${counts.inline ? ` · ${counts.inline} inline (never late, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
 		counts["setup-failed"] === 0 &&
 		counts["known-defect"] === 0 &&
 		counts.late === 0 &&
+		counts.inline === 0 &&
 		counts.skip > 0;
 	console.log(`\n${skippedOnly ? "SKIPPED: " : ""}${summary}`);
 	console.log(
@@ -6425,6 +6483,7 @@ async function runLargeProject(
 		touchOptions,
 		driveEdit,
 		cascade,
+		readCascadeLog,
 		verbose,
 	},
 ) {
@@ -6471,12 +6530,19 @@ async function runLargeProject(
 			startedMs: cascadeAt - wroteAt,
 			cascadeMs: Date.now() - cascadeAt,
 			...classifyCascadeRun(run, { ...fx, neighbours }, workspace, edit),
-			...requestsBehindWaits(await driveEdit.rows.since(mark), neighbours),
+			...requestsBehindWaits(
+				await driveEdit.rows.since(mark),
+				neighbours,
+				// This step's rows alone: an earlier cascade's snapshot answers nothing.
+				importerRows(await readCascadeLog(), workspace, neighbours).filter(
+					({ row }) => Date.parse(row.ts) >= cascadeAt,
+				),
+			),
 		};
 		edits.push(step);
 		if (verbose)
 			console.error(
-				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length}`,
+				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length} snapshot=${step.snapshot.length}`,
 			);
 	}
 	return judgeLargeEdits(edits, { expected: fx.large.mode, modes });
@@ -6774,6 +6840,7 @@ export async function runLspCascade({
 					touchOptions,
 					driveEdit,
 					cascade,
+					readCascadeLog,
 					verbose,
 				});
 			if (fx.rename && measured.concluded.state === "conclusive") {
@@ -7139,6 +7206,219 @@ function classifyBudgetUnavailability({
 		};
 	}
 	return null;
+}
+
+/**
+ * The languages whose late answer about a dependent file is driven (#6745):
+ * servers that publish it, from the cascade layer's project.
+ */
+const LATE_DEPENDENT_LANGS = ["go"];
+
+/** The budget layer's fixtures, and the dependent-file rows. */
+export function lateDeliveryPopulation() {
+	const dependents = CASCADE_FIXTURES.filter((f) =>
+		LATE_DEPENDENT_LANGS.includes(f.lang),
+	).map((cascadeFx) => {
+		const base = LSP_FIXTURES.find((f) => f.lang === cascadeFx.lang);
+		const cleanText = fs.readFileSync(
+			path.join(repoRoot, cascadeFx.dir, cascadeFx.file),
+			"utf8",
+		);
+		return {
+			...base,
+			dir: cascadeFx.dir,
+			file: cascadeFx.file,
+			serverHint: base.serverHint + " (dependent file, push server)",
+			finding: { message: cascadeFx.expectFindings },
+			kit: { cleanText },
+			dirtyText: cleanText.replace(cascadeFx.edit.from, cascadeFx.edit.to),
+			dependent: cascadeFx.neighbours[0],
+		};
+	});
+	return [...productionBudgetPopulation(), ...dependents];
+}
+
+/** Servers driven at once; attempts of one server stay in order. */
+const LATE_DELIVERY_PARALLEL = 2;
+
+/**
+ * Late-delivery layer (#6475, #6171 R4): for each server, a real pi session
+ * edits the seeded file and the row judges what the agent reads when the answer
+ * is late (`scripts/lib/drive-late-delivery.mjs`). A fixture whose answer was
+ * in the write's own result after both attempts is `inline`, never a pass. The
+ * rows come from the budget layer's population and the handshake census.
+ */
+export async function runLspLateDelivery({
+	langs = [],
+	install,
+	verbose,
+	minPass = null,
+	parallel = LATE_DELIVERY_PARALLEL,
+	timesOut = null,
+	deps,
+} = {}) {
+	let initLSPConfig = deps?.initLSPConfig;
+	let ensureTool = deps?.ensureTool;
+	let getInstallAttempt = deps?.getInstallAttempt;
+	if (!deps) {
+		const lspEntry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
+		if (!fs.existsSync(lspEntry)) {
+			console.error(
+				`dist build missing: ${lspEntry}\nRun \`npm run build:dist\` first.`,
+			);
+			usageExit();
+		}
+		await loadCommandPathModule();
+		await adoptFixtureProjectTrust({ repoRoot });
+		({ initLSPConfig } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "config.js"))
+				.href
+		));
+		({ ensureTool, getInstallAttempt } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "installer", "index.js"),
+			).href
+		));
+	}
+	const population = deps?.population ?? lateDeliveryPopulation();
+	const selected = population.filter(
+		(f) => !langs.length || langs.includes(f.lang),
+	);
+	if (selected.length === 0) {
+		console.error(`No late-delivery fixture matched: ${langs.join(", ")}`);
+		return 1;
+	}
+	const census = deps?.census ?? readHandshakeCensus();
+	const rows = liveRows();
+	const times = [];
+	// Before the pool: two fixtures may share a tool, and installs do not.
+	for (const fx of selected) {
+		await ensureFixtureTools(
+			fx.tools ?? [],
+			install
+				? ensureTool
+				: (toolId) => ensureTool?.(toolId, { allowInstall: false }),
+			getInstallAttempt,
+			(toolId, resolved) =>
+				verbose &&
+				console.error(
+					`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
+				),
+		);
+	}
+	const drive = deps?.driveLateDelivery ?? driveLateDelivery;
+	const judge = async (fx) => {
+		const startedAt = Date.now();
+		const push = (state, detail) => {
+			const tookMs = Date.now() - startedAt;
+			times.push({ lang: fx.lang, state, ms: tookMs });
+			rows.push({
+				lang: fx.lang,
+				runner: fx.serverHint,
+				state,
+				detail: `late-delivery: ${detail}`,
+				diags: 0,
+				tookMs,
+			});
+		};
+		// `told`: the words production prints, where `message` is a rule code.
+		const wanted = fx.finding?.told ?? fx.finding?.message ?? fx.finding?.code;
+		// First: a server with no diagnostics never has a `pass` row either.
+		if (fx.noDiagnostics || !wanted) {
+			push("no-diagnostics", "no seeded finding to deliver");
+			return;
+		}
+		if (census[fx.lang]?.state !== "pass") {
+			push("skip", "unavailable (handshake did not complete)");
+			return;
+		}
+		let setupFailed;
+		try {
+			const result = await drive({
+				repoRoot,
+				dirtyText:
+					fx.dirtyText ??
+					fs.readFileSync(path.join(repoRoot, fx.dir, fx.file), "utf8"),
+				cleanText: fx.kit?.cleanText,
+				wanted,
+				severity: fx.finding?.severity,
+				code: fx.finding?.code,
+				auxiliaryServerId: fx.auxiliaryServerIds?.[0],
+				flags: fx.lateFlags,
+				dependent: fx.dependent,
+				prepare: async () => {
+					const made = await (
+						deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace
+					)(fx, {
+						initLSPConfig,
+						repoRoot,
+						tmpPrefix: "pi-lens-smoke-late-",
+					});
+					if (fx.setup) {
+						const setup = runFixtureSetup(fx.setup, made.workspace, verbose);
+						if (!setup.ok) {
+							setupFailed = setup.detail;
+							await made.cleanup?.();
+							throw new Error(setup.detail);
+						}
+					}
+					return {
+						workspace: made.workspace,
+						file: made.absFile,
+						cleanup: made.cleanup,
+					};
+				},
+			});
+			push(result.state, result.detail);
+			if (result.state !== "fail") return;
+			for (const attempt of result.attempts) {
+				const read = (attempt.record.messages ?? []).map((m) => [
+					m.role,
+					m.tool ?? m.customType ?? "",
+					String(m.text).slice(0, 600),
+				]);
+				console.log(
+					`LSP_LATE_DELIVERY ${fx.lang} ${attempt.mode} ${JSON.stringify(read)}`,
+				);
+				for (const error of attempt.record.errors ?? [])
+					console.log(
+						`LSP_LATE_DELIVERY ${fx.lang} ${attempt.mode} extension error: ${error}`,
+					);
+			}
+		} catch (err) {
+			if (setupFailed !== undefined) push("setup-failed", setupFailed);
+			else push("fail", `driver error: ${err?.message ?? err}`);
+		}
+	};
+	const queue = tracked(selected);
+	await Promise.all(
+		Array.from({ length: parallel || 1 }, async () => {
+			for (const fx of queue) await judge(fx);
+		}),
+	);
+	const failures = report(
+		rows,
+		"LSP late delivery (what the agent reads when the answer is late)",
+		{ failOnSkipOnly: true, expected: asked(langs, selected, population) },
+	);
+	if (timesOut)
+		fs.writeFileSync(timesOut, `${JSON.stringify(times, null, 2)}\n`);
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return failures + (floorBreach ? 1 : 0);
+}
+
+/** The handshake layer's verdicts, from `PI_LENS_HOME`; none admits no row. */
+function readHandshakeCensus() {
+	const home = process.env.PI_LENS_HOME;
+	if (!home) return {};
+	try {
+		return JSON.parse(
+			fs.readFileSync(path.join(home, "lsp-handshake-census.json"), "utf8"),
+		);
+	} catch {
+		return {};
+	}
 }
 
 /**
@@ -8235,7 +8515,14 @@ export async function runLspBudgets({
 						Promise.race([
 							sweepTool.execute(
 								`smoke-lsp-budgets-${fx.lang}`,
-								{ mode: "full", refreshRunners: "cheap", paths: [absFile] },
+								{
+									mode: "full",
+									refreshRunners: "cheap",
+									paths: [absFile],
+									// The default lists helper findings as counts per rule;
+									// this row looks for the planted one by line.
+									auxiliary: "full",
+								},
 								undefined,
 								null,
 								{ cwd: workspace },
@@ -9116,12 +9403,11 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		);
 		const workspace = copyDirToTemp(fx.dir);
 		const absFile = path.join(workspace, fx.file);
-		const push = (state, detail) =>
+		const push = (status, detail) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.formatter,
-				state,
-				detail,
+				...settleRow(fx.lang, "format", { status, detail }),
 				diags: 0,
 			});
 		try {
@@ -9438,15 +9724,16 @@ export async function runResolutionSmoke({ verbose, deps } = {}) {
 	}
 }
 
+/** The rows a `--test-runners=` ask may name (scripts/local-nightly/plan.mjs). */
+export const TEST_RUNNER_FIXTURES = TEST_RUNNER_ROWS.map((row) => ({
+	lang: row.id,
+}));
+
 /**
- * Test-runner layer entry (#5257). Returns the failure count.
- *
- * Each row gets its own scratch project, its own runner install and a fresh
- * `TestRunnerClient`, and must see the planted failing test reported as
- * failing. Not a `--tier1` row: vitest/jest install from npm (a registry
- * outage is `setup-failed`, which still fails the layer) and pytest from pip.
+ * Test-runner layer entry (#5257, #6475): the events of every runner, or of the
+ * rows named. Returns the failure count.
  */
-async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
+async function runTestRunnerSmoke({ langs, verbose }) {
 	await adoptFixtureProjectTrust({ repoRoot });
 	const entry = path.join(repoRoot, "dist", "clients", "test-runner-client.js");
 	if (!fs.existsSync(entry)) {
@@ -9455,42 +9742,104 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 		);
 		usageExit();
 	}
-	const { TestRunnerClient } = await import(pathToFileURL(entry).href);
+	const asked = langs.length ? langs : TEST_RUNNER_ROWS.map((row) => row.id);
 	const results = liveRows();
-	for (const rowDef of tracked(rows)) {
-		const root = pathIdentity(
-			fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
-		);
+	for (const rowDef of tracked(
+		TEST_RUNNER_ROWS.filter((row) => asked.includes(row.id)),
+	)) {
+		const roots = [];
+		const newRoot = () => {
+			const root = pathIdentity(
+				fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}testrunner-`)),
+			);
+			roots.push(root);
+			return root;
+		};
 		try {
-			const r = await evaluateTestRunnerRow(rowDef, {
-				root,
-				client: new TestRunnerClient(false),
-			});
+			const rows = await evaluateTestRunnerRow(rowDef, { newRoot });
 			if (verbose)
-				console.error(`[test-runners] ${rowDef.id}: ${r.state} ${r.detail}`);
-			results.push(r);
+				for (const r of rows)
+					console.error(
+						`[test-runners] ${r.lang} ${r.runner}: ${r.state} ${r.detail}`,
+					);
+			results.push(...rows);
 		} finally {
-			safeRm(root);
+			for (const root of roots) safeRm(root);
 		}
 	}
-	return report(
-		results,
-		"Test runners (planted failing test → reported failing)",
-	);
+	return report(results, "Test runners (what the agent is told)", {
+		expected: asked.flatMap((lang) =>
+			TEST_RUNNER_EVENTS.map((runner) => ({ lang, runner })),
+		),
+	});
+}
+
+/** Every path under `dir` with a digest of its bytes (a link: its target). */
+export function snapshotTree(dir, rel = "", out = new Map()) {
+	for (const entry of fs.readdirSync(path.join(dir, rel), {
+		withFileTypes: true,
+	})) {
+		const name = rel ? `${rel}/${entry.name}` : entry.name;
+		const full = path.join(dir, name);
+		if (entry.isDirectory()) {
+			out.set(`${name}/`, "");
+			snapshotTree(dir, name, out);
+		} else {
+			out.set(
+				name,
+				entry.isSymbolicLink()
+					? fs.readlinkSync(full)
+					: createHash("sha256").update(fs.readFileSync(full)).digest("hex"),
+			);
+		}
+	}
+	return out;
+}
+
+/**
+ * A copy of the fixture for the `awkward` event: under `build/`, in a folder with
+ * a space and brackets, with the linted file moved to `at`, or to a subfolder of
+ * the same kind under a leading-dash name.
+ */
+function awkwardCopy(fixture, { at, setup } = {}) {
+	const workspace = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	const root = path.join(workspace, AWKWARD_ROOT);
+	fs.cpSync(path.join(repoRoot, fixture.dir), root, { recursive: true });
+	const file =
+		at ??
+		path.posix.join(
+			path.posix.dirname(fixture.file),
+			"[1] sub dir",
+			`-${path.posix.basename(fixture.file)}`,
+		);
+	if (file !== fixture.file) {
+		fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+		fs.renameSync(path.join(root, fixture.file), path.join(root, file));
+	}
+	return {
+		workspace,
+		root,
+		fixture: { ...fixture, file, setup: setup ?? fixture.setup },
+	};
 }
 
 /**
  * One row's real dispatch: a copy of the fixture, `files` written over it (a
  * linter event's overlay), then `inspect` while the copy exists.
  */
-async function dispatchRow(
+export async function dispatchRow(
 	dispatchLintDetailed,
 	fixture,
 	files,
 	inspect,
-	{ lsp = true } = {},
+	{ lsp = true, awkward } = {},
 ) {
-	const workspace = copyDirToTemp(fixture.dir);
+	const copy = awkward
+		? awkwardCopy(fixture, awkward)
+		: { fixture, root: copyDirToTemp(fixture.dir) };
+	const scratch = copy.workspace ?? copy.root;
+	const workspace = copy.root;
+	fixture = copy.fixture;
 	const previousProcessCwd = process.cwd();
 	try {
 		for (const [rel, content] of Object.entries(files)) {
@@ -9523,16 +9872,20 @@ async function dispatchRow(
 			...(fixture.flags ?? []),
 		];
 		const pi = { getFlag: (flag) => (flags.includes(flag) ? true : undefined) };
+		const before = snapshotTree(scratch);
 		const ran = await dispatchLintDetailed(
 			absFile,
 			fixtureDispatchCwd(fixture, workspace),
 			pi,
 			{ blockingOnly: false },
 		);
-		return await inspect(ran, workspace);
+		return await inspect(ran, workspace, {
+			before,
+			after: snapshotTree(scratch),
+		});
 	} finally {
 		process.chdir(previousProcessCwd);
-		safeRm(workspace);
+		safeRm(scratch);
 	}
 }
 
@@ -9616,17 +9969,292 @@ async function autofixRow(
 		// A package-wide fixer runs only when the project opted in.
 		const getFlag = (flag) =>
 			flag === "lens-package-wide-autofix" ? fx.packageWide : undefined;
+		const tree = snapshotTree(workspace);
 		const result = await runAutofix(absFile, workspace, getFlag, dbg, deps);
 		const after = fs.readFileSync(absFile, "utf8");
+		const trees = { before: tree, after: snapshotTree(workspace) };
 		if (verbose) {
 			console.error(
 				`[${fx.lang}] attempted=[${result.attemptedTools.join(",")}] applied=[${result.autofixTools.join(",")}] fixedCount=${result.fixedCount}${result.skipReason ? ` skip=${result.skipReason}` : ""}`,
 			);
 		}
-		return { before, after, result };
+		return { before, after, result, trees };
 	} finally {
 		safeRm(workspace);
 	}
+}
+
+/** One linter's `absent` event: its row in a process that cannot find it. */
+async function observeAbsent(linter, hidden) {
+	const root = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	try {
+		const { mergeWindowsEnvironment } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "safe-spawn.js"))
+				.href
+		);
+		const out = path.join(root, "seen.json");
+		execFileSync(
+			process.execPath,
+			[path.join(repoRoot, "scripts", "smoke-absent-child.mjs"), linter, out],
+			{
+				env: absentEnv(process.env, hidden, root, mergeWindowsEnvironment),
+				stdio: ["ignore", "ignore", "pipe"],
+				timeout: 120_000,
+			},
+		);
+		return JSON.parse(fs.readFileSync(out, "utf8"));
+	} finally {
+		safeRm(root);
+	}
+}
+
+/** How many linters run at once: one child each, with its own ledger and cwd. */
+const LINTER_SHARDS = 2;
+/** A shard child writes its rows here instead of reporting them. */
+const LINTER_SHARD_OUT = "PI_LENS_SMOKE_LINTER_OUT";
+
+/** Run `linters` in one child of this script; a child that dies reds each. */
+async function runLinterShard(linters, verbose) {
+	const root = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	const out = path.join(root, "rows.json");
+	try {
+		const error = await new Promise((resolve) => {
+			const child = execFile(
+				process.execPath,
+				[
+					path.join(repoRoot, "scripts", "smoke-tools.mjs"),
+					"--linters",
+					...(verbose ? ["--verbose"] : []),
+					...linters,
+				],
+				{
+					env: { ...process.env, [LINTER_SHARD_OUT]: out },
+					maxBuffer: 64 * 1024 * 1024,
+				},
+				resolve,
+			);
+			child.stdout.pipe(process.stdout, { end: false });
+			child.stderr.pipe(process.stderr, { end: false });
+		});
+		if (fs.existsSync(out)) return JSON.parse(fs.readFileSync(out, "utf8"));
+		const detail = `FAIL the run died: ${error?.message ?? "it wrote no rows"}`;
+		return {
+			rows: linters.map((lang) => ({
+				lang,
+				runner: "shard",
+				diags: 0,
+				state: "fail",
+				detail,
+			})),
+			expected: [],
+		};
+	} finally {
+		safeRm(root);
+	}
+}
+
+/** Report the rows of a whole run, judged against what it was asked for. */
+function reportLinterRows(selected, rows, expected, minPass) {
+	const failures = report(rows, "Linter events", {
+		expected: [
+			...expected,
+			...selected
+				.filter((lang) => !expected.some((e) => e.lang === lang))
+				.map((lang) => ({ lang })),
+		],
+	});
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return failures > 0 || floorBreach ? 1 : 0;
+}
+
+/**
+ * Every event of one linter, its rows pushed onto `rows` and the asked ones
+ * onto `expected`. `dispatch` and the other tools are the caller's.
+ */
+export async function runLinterEvents(
+	linter,
+	{
+		dispatchLintDetailed,
+		autofix,
+		ledger,
+		ensureTool,
+		verbose,
+		rows,
+		expected,
+		absent = observeAbsent,
+		autofixed = autofixRow,
+	},
+) {
+	const spec = LINTER_EVENTS[linter];
+	const fixtures = FIXTURES.filter((f) => f.targets.includes(linter));
+	const main = fixtures.find((f) => f.lang === spec.row);
+	if (ensureTool) {
+		for (const fx of fixtures) {
+			await installTools(ensureTool, fx.lang, fx.tools, verbose);
+		}
+	}
+	const push = (event, judged) =>
+		rows.push({
+			lang: linter,
+			runner: event,
+			diags: 0,
+			...declare(linter, event, judged, {
+				skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
+			}),
+		});
+	const changes = new Set();
+	let compared = 0;
+	const note = (event, { before, after }, allowed) => {
+		compared += 1;
+		for (const change of changedPaths(before, after, linter, allowed))
+			changes.add(`${change} (${event})`);
+	};
+	const see = async (
+		fixture,
+		event,
+		files,
+		context,
+		{ row = true, awkward } = {},
+	) => {
+		if (row) expected.push({ lang: linter, runner: event });
+		ledger.resetDegradationLedger();
+		try {
+			return await dispatchRow(
+				dispatchLintDetailed,
+				fixture,
+				files,
+				({ runners }, _workspace, trees) => {
+					note(event, trees);
+					if (verbose) logRunners(`${linter} ${event}`, runners);
+					const seen = runners.find((r) => r.runnerId === linter)?.result;
+					const notRun = ledger
+						.getDegradationSummary()
+						.find((g) => g.kind === "runner-empty-result")
+						?.latestReasons.map((r) => r.reason)
+						.join("\n");
+					const name = event.split(":")[0];
+					if (row) push(event, judgeEvent(name, seen, { ...context, notRun }));
+					return seen;
+				},
+				// #6475: the linter layer starts no language server.
+				{ lsp: false, awkward },
+			);
+		} catch (err) {
+			push(event, {
+				kind: "threw",
+				detail: `dispatch threw: ${err?.message ?? err}`,
+			});
+		}
+	};
+
+	for (const fx of fixtures) {
+		const main = fx.lang === spec.row;
+		await see(
+			fx,
+			main ? "planted" : `planted:${fx.lang}`,
+			{},
+			{
+				rule: fx.expectRule ?? (main ? spec.rule : undefined),
+				expected: main ? spec.planted : spec.otherPlanted?.[fx.lang],
+			},
+		);
+	}
+	for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
+		await see({ ...main, file: extra.file }, `planted:${label}`, extra.files, {
+			rule: spec.rule,
+			expected: extra.planted,
+		});
+	}
+	await see(
+		main,
+		"awkward",
+		{},
+		{ rule: main.expectRule ?? spec.rule, expected: spec.planted },
+		{ awkward: spec.awkward ?? {} },
+	);
+	const { above } = spec;
+	if (above.files) {
+		const nested = { ...main, file: above.file, cwd: undefined };
+		// The same files with the root config leaving the rule on: without
+		// that telling it, its absence with the config proves nothing.
+		const control = await see(
+			nested,
+			"above-control",
+			{ ...above.files, ...above.control },
+			{},
+			{ row: false },
+		);
+		await see(nested, "above", above.files, {
+			rule: above.rule,
+			off: above.off,
+			proven: Boolean(
+				control?.diagnostics.some(
+					(d) =>
+						(above.off.rule === undefined || d.rule === above.off.rule) &&
+						(above.off.line === undefined || d.line === above.off.line),
+				),
+			),
+		});
+	}
+	let proven = false;
+	if (spec.fixed.files) {
+		proven = readsClean(await see(main, "fixed", spec.fixed.files));
+	}
+	for (const event of ["ignored", "broken"]) {
+		if (spec[event].files) {
+			await see(main, event, spec[event].files, {
+				proven,
+				rule: spec.rule,
+				didNotRun: spec[event].didNotRun,
+				sameRule: spec[event].sameRule,
+			});
+		}
+	}
+	if (spec.absent.hide) {
+		expected.push({ lang: linter, runner: "absent" });
+		try {
+			const { seen, trees } = await absent(linter, spec.absent.hide);
+			note("absent", {
+				before: new Map(trees.before),
+				after: new Map(trees.after),
+			});
+			if (verbose) console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
+			push("absent", judgeEvent("absent", seen));
+		} catch (err) {
+			push("absent", {
+				kind: "threw",
+				detail: `absent run threw: ${err?.message ?? err}`,
+			});
+		}
+	}
+	if (spec.autofix.row) {
+		expected.push({ lang: linter, runner: "autofix" });
+		const fx = AUTOFIX_FIXTURES.find((f) => f.lang === spec.autofix.row);
+		try {
+			if (ensureTool) {
+				await installTools(ensureTool, fx.lang, fx.tools, verbose);
+			}
+			const { after, result, trees } = await autofixed(autofix, fx, verbose);
+			note("autofix", trees, [fx.file]);
+			push(
+				"autofix",
+				judgeAutofix({
+					attempted: result.attemptedTools.includes(fx.tool),
+					after,
+					expected: fx.expected,
+					skipReason: result.skipReason,
+				}),
+			);
+		} catch (err) {
+			push("autofix", {
+				kind: "threw",
+				detail: `autofix threw: ${err?.message ?? err}`,
+			});
+		}
+	}
+	expected.push({ lang: linter, runner: "folder" });
+	push("folder", judgeFolder([...changes], compared));
 }
 
 /**
@@ -9634,13 +10262,53 @@ async function autofixRow(
  * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
  */
 async function runLinterSmoke({ langs, install, verbose, minPass }) {
-	const selected = langs.length ? langs : linterNames();
-	const unknown = selected.filter((name) => !LINTER_EVENTS[name]);
+	const selected = langs.length ? langs : nightlyNames();
+	const unknown = selected.filter((name) => !nightlyNames().includes(name));
 	if (unknown.length > 0) {
 		console.error(
-			`no linter is named ${unknown.join(", ")}; there are ${linterNames().join(", ")}`,
+			`no linter is named ${unknown.join(", ")}; there are ${nightlyNames().join(", ")}`,
 		);
 		return 2;
+	}
+	if (!process.env[LINTER_SHARD_OUT] && selected.length > 1) {
+		// Installs are prefetched here: two children must not install at once.
+		if (install) {
+			const ensureTool = await loadEnsureTool();
+			const rows = [
+				...FIXTURES.filter((f) => f.targets.some((t) => selected.includes(t))),
+				...selected.flatMap((name) => {
+					const lang = LINTER_EVENTS[name]?.autofix.row;
+					return lang ? [AUTOFIX_FIXTURES.find((f) => f.lang === lang)] : [];
+				}),
+			];
+			for (const fx of rows) {
+				await installTools(ensureTool, fx.lang, fx.tools, verbose);
+			}
+			// One at a time here: two shards installing at once lose a package.
+			for (const name of selected.filter((n) => SCANNER_EVENTS[n])) {
+				await installTools(
+					ensureTool,
+					name,
+					SCANNER_EVENTS[name].tools,
+					verbose,
+				);
+			}
+		}
+		const shards = await Promise.all(
+			Array.from({ length: LINTER_SHARDS }, (_, shard) =>
+				runLinterShard(
+					selected.filter((_, i) => i % LINTER_SHARDS === shard),
+					verbose,
+				),
+			),
+		);
+		const order = (row) => selected.indexOf(row.lang);
+		return reportLinterRows(
+			selected,
+			shards.flatMap((s) => s.rows).sort((a, b) => order(a) - order(b)),
+			shards.flatMap((s) => s.expected),
+			minPass,
+		);
 	}
 	const { dispatchLintDetailed } = await distClient(
 		"dispatch",
@@ -9656,121 +10324,32 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	const expected = [];
 	for (const linter of tracked(selected, String)) {
-		const spec = LINTER_EVENTS[linter];
-		const fixtures = FIXTURES.filter((f) => f.targets.includes(linter));
-		const main = fixtures.find((f) => f.lang === spec.row);
-		if (ensureTool) {
-			for (const fx of fixtures) {
-				await installTools(ensureTool, fx.lang, fx.tools, verbose);
-			}
-		}
-		const push = (event, judged) =>
-			rows.push({
-				lang: linter,
-				runner: event,
-				diags: 0,
-				...declare(linter, event, judged, {
-					skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
-				}),
+		if (SCANNER_EVENTS[linter]) {
+			await runScannerEvents(linter, {
+				rows,
+				expected,
+				snapshotTree,
+				verbose,
 			});
-		const see = async (fixture, event, files, context) => {
-			expected.push({ lang: linter, runner: event });
-			ledger.resetDegradationLedger();
-			try {
-				return await dispatchRow(
-					dispatchLintDetailed,
-					fixture,
-					files,
-					({ runners }) => {
-						if (verbose) logRunners(`${linter} ${event}`, runners);
-						const seen = runners.find((r) => r.runnerId === linter)?.result;
-						const notRun = ledger
-							.getDegradationSummary()
-							.find((g) => g.kind === "runner-empty-result")
-							?.latestReasons.map((r) => r.reason)
-							.join("\n");
-						const name = event.split(":")[0];
-						push(event, judgeEvent(name, seen, { ...context, notRun }));
-						return seen;
-					},
-					// #6475: the linter layer starts no language server.
-					{ lsp: false },
-				);
-			} catch (err) {
-				push(event, {
-					kind: "threw",
-					detail: `dispatch threw: ${err?.message ?? err}`,
-				});
-			}
-		};
-
-		for (const fx of fixtures) {
-			await see(
-				fx,
-				fx.lang === spec.row ? "planted" : `planted:${fx.lang}`,
-				{},
-				{ rule: fx.expectRule ?? (fx === main ? spec.rule : undefined) },
-			);
+			continue;
 		}
-		for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
-			await see(
-				{ ...main, file: extra.file },
-				`planted:${label}`,
-				extra.files,
-				{ rule: spec.rule },
-			);
-		}
-		let proven = false;
-		if (spec.fixed.files) {
-			proven = readsClean(await see(main, "fixed", spec.fixed.files));
-		}
-		for (const event of ["ignored", "broken"]) {
-			if (spec[event].files) {
-				await see(main, event, spec[event].files, {
-					proven,
-					rule: spec.rule,
-					didNotRun: spec[event].didNotRun,
-					sameRule: spec[event].sameRule,
-				});
-			}
-		}
-		if (spec.autofix.row) {
-			expected.push({ lang: linter, runner: "autofix" });
-			const fx = AUTOFIX_FIXTURES.find((f) => f.lang === spec.autofix.row);
-			try {
-				if (ensureTool) {
-					await installTools(ensureTool, fx.lang, fx.tools, verbose);
-				}
-				const { after, result } = await autofixRow(autofix, fx, verbose);
-				push(
-					"autofix",
-					judgeAutofix({
-						attempted: result.attemptedTools.includes(fx.tool),
-						after,
-						expected: fx.expected,
-						skipReason: result.skipReason,
-					}),
-				);
-			} catch (err) {
-				push("autofix", {
-					kind: "threw",
-					detail: `autofix threw: ${err?.message ?? err}`,
-				});
-			}
-		}
+		await runLinterEvents(linter, {
+			dispatchLintDetailed,
+			autofix,
+			ledger,
+			ensureTool,
+			verbose,
+			rows,
+			expected,
+		});
 	}
 
-	const failures = report(rows, "Linter events", {
-		expected: [
-			...expected,
-			...selected
-				.filter((lang) => !expected.some((e) => e.lang === lang))
-				.map((lang) => ({ lang })),
-		],
-	});
-	const floorBreach = passFloorBreach(rows, minPass);
-	if (floorBreach) console.error(floorBreach);
-	return failures > 0 || floorBreach ? 1 : 0;
+	const out = process.env[LINTER_SHARD_OUT];
+	if (out) {
+		fs.writeFileSync(out, JSON.stringify({ rows, expected }));
+		return 0;
+	}
+	return reportLinterRows(selected, rows, expected, minPass);
 }
 
 /**
@@ -9809,32 +10388,17 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
-		const push = (state, detail) =>
-			rows.push({ lang: fx.lang, runner: fx.tool, state, detail, diags: 0 });
+		const push = (status, detail) =>
+			rows.push({
+				lang: fx.lang,
+				runner: fx.tool,
+				...settleRow(fx.lang, "autofix", { status, detail }),
+				diags: 0,
+			});
 		try {
-			const { before, after, result } = await autofixRow(autofix, fx, verbose);
-			if (!result.attemptedTools.includes(fx.tool)) {
-				push(
-					"skip",
-					result.attemptedTools.length
-						? `expected '${fx.tool}' not policy-selected (attempted: ${result.attemptedTools.join(",")})`
-						: `no safe-autofix tool selected${result.skipReason ? ` (${result.skipReason})` : ""}`,
-				);
-			} else if (
-				result.fixedCount > 0 &&
-				before !== after &&
-				(fx.expected === undefined || after === fx.expected)
-			) {
-				push(
-					"pass",
-					`${fx.tool} applied a safe fix (${result.autofixTools.join(",")})`,
-				);
-			} else {
-				push(
-					"fail",
-					`${fx.tool} attempted but applied no fix, or not the expected one`,
-				);
-			}
+			const row = await autofixRow(autofix, fx, verbose);
+			const { status, detail } = classifyAutofixRow(row, fx);
+			push(status, detail);
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		}
@@ -10006,6 +10570,8 @@ async function main() {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		lspLateDelivery,
+		parallel,
 		cascadeStep,
 		timesOut,
 		lensFull,
@@ -10052,6 +10618,18 @@ async function main() {
 		return (await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0;
 	}
 
+	if (lspLateDelivery) {
+		const failures = await runLspLateDelivery({
+			langs,
+			install,
+			verbose,
+			minPass,
+			parallel,
+			timesOut,
+		});
+		return failures > 0 ? 1 : 0;
+	}
+
 	if (opengrepEdits) {
 		return (await runOpengrepEditWitness({ install })) > 0 ? 1 : 0;
 	}
@@ -10086,7 +10664,7 @@ async function main() {
 	}
 
 	if (testRunners) {
-		return (await runTestRunnerSmoke({ verbose })) > 0 ? 1 : 0;
+		return (await runTestRunnerSmoke({ langs, verbose })) > 0 ? 1 : 0;
 	}
 
 	if (linters) {
@@ -10280,6 +10858,7 @@ function printUnexpectedExits(sinceMs) {
 }
 
 export {
+	classifyFormatRow,
 	AUTOFIX_FIXTURES,
 	ensureSmokeLombokJar,
 	FIXTURES,

@@ -24,6 +24,7 @@ import {
 	createGenerationSource,
 	type GenerationHandle,
 } from "../../../generation-guard.js";
+import { nodeProgram } from "../../../node-runtime.js";
 import { PathKeyedMap } from "../../../path-keyed-map.js";
 import {
 	isUnderDir,
@@ -96,9 +97,11 @@ import {
 	createAvailabilityLatch,
 	describeInstallAttempt,
 	describeProbeEvidence,
+	installRetryDelayMs,
 	isLatchingOutcome,
 	logAvailabilityDecision,
 	startHostStallSampler,
+	transientRetryDelayMs,
 } from "./availability-policy.js";
 
 export type {
@@ -118,7 +121,10 @@ export {
 } from "./availability-policy.js";
 
 /** The part of a verdict a tool-unusable skip reads (#5258). */
-export type ToolVerdict = Pick<AvailabilityVerdict, "outcome" | "cause">;
+export type ToolVerdict = Pick<
+	AvailabilityVerdict,
+	"outcome" | "cause" | "probeStatus"
+>;
 
 /** What a runner's resolution of its tool decided, for its skip (#5258). */
 export interface ToolVerdictSource {
@@ -177,9 +183,9 @@ export interface ToolSkipSource {
  * | verdict | reason |
  * | --- | --- |
  * | transient (probe timeout, host stall, unspawnable finder, retries spent), or a bad workspace | `probe-incomplete` |
- * | non-installable (found, rejected its version probe) | `probe-rejected` |
+ * | non-installable (found, rejected its version probe), unless an npm tool exited 127 and there is no Node (#6794) | `probe-rejected` |
  * | cause `policy-denied`, or trust refused the project binary the runner's own lookup found | `trust-refused` |
- * | missing otherwise, or no verdict, for a runtime the tool needs | `runtime-missing` |
+ * | missing otherwise, or no verdict, for a runtime the tool needs, or an npm tool on a host with no Node (#6794) | `runtime-missing` |
  * | missing otherwise, or no verdict, the managed install is off and the installer would install the tool | `install-disabled` |
  * | missing otherwise, or no verdict (a finder) | `not-installed` |
  */
@@ -197,14 +203,27 @@ export function toolAbsentSkip(
 	const verdict = ownVerdict ? tool.verdict : checker?.getVerdict(cwd);
 	if (verdict?.outcome === "transient" || verdict?.cause === "bad-cwd")
 		return skipped("probe-incomplete");
-	if (verdict?.outcome === "non-installable") return skipped("probe-rejected");
+	// #6794: without Node an npm tool cannot be installed, verified or run.
+	const managed =
+		tool.id && (getToolCommandSpec(tool.id)?.managedToolId ?? tool.id);
+	const lacksNode = (): boolean =>
+		!!managed &&
+		getToolInstallStrategy(managed) === "npm" &&
+		nodeProgram(cwd) === undefined;
+	// 127 is `env` failing to find a shim's interpreter: where that is the
+	// missing Node, the rejection says nothing about the tool itself.
+	if (
+		verdict?.outcome === "non-installable" &&
+		!(verdict.probeStatus === 127 && lacksNode())
+	)
+		return skipped("probe-rejected");
 	if (
 		verdict?.cause === "policy-denied" ||
 		tool.trustRefused === true ||
 		checker?.projectBinaryRefused?.(cwd) === true
 	)
 		return skipped("trust-refused");
-	if (tool.runtime === true) return skipped("runtime-missing");
+	if (tool.runtime === true || lacksNode()) return skipped("runtime-missing");
 	return skipped(
 		isToolInstallDisabled() &&
 			tool.id !== undefined &&
@@ -269,9 +288,8 @@ export function lspPrimaryCoversFile(
 	// Claim provenance is resolved by ROW provenance, never by id lookup
 	// (#3968 F2): a custom row (`lsp.servers.<id>`) shares its id's namespace
 	// with the builtin table, so an id-keyed fact lookup would inherit a
-	// claim the declared server never made — a `lsp.servers.bash` overlay is
-	// NOT the builtin bash server, and its bare registration must never
-	// suppress the CLI runner.
+	// claim the declared server never made: a custom row's bare registration
+	// must never suppress the CLI runner.
 	const fact = primary.custom
 		? undefined
 		: BUILTIN_SERVER_RUNNER_COVERS.get(primary.id);
@@ -363,20 +381,11 @@ const managedVerifyInFlight = new Map<string, Promise<ManagedVerdict>>();
  * generous 10s.
  */
 const MANAGED_VERIFY_TIMEOUT_MS = 5000;
-/** First cooldown after a verification that never got a fair run. */
-const MANAGED_VERIFY_COOLDOWN_MS = 60_000;
 /**
  * Ceiling for the cooldown ladder — a shim that keeps stalling is still
  * re-probed every 15 minutes.
  */
 const MANAGED_VERIFY_COOLDOWN_MAX_MS = 15 * 60_000;
-
-function managedVerifyCooldownMs(attempts: number): number {
-	return Math.min(
-		MANAGED_VERIFY_COOLDOWN_MAX_MS,
-		MANAGED_VERIFY_COOLDOWN_MS * 2 ** (attempts - 1),
-	);
-}
 
 async function runManagedVerification(
 	candidate: string,
@@ -420,7 +429,13 @@ async function runManagedVerification(
 			managedBinaryVerdicts.set(stamp, {
 				verdict: "unverified",
 				attempts,
-				retryAtMs: Date.now() + managedVerifyCooldownMs(attempts),
+				retryAtMs:
+					Date.now() +
+					transientRetryDelayMs(
+						attempts,
+						"probe-timeout",
+						MANAGED_VERIFY_COOLDOWN_MAX_MS,
+					),
 			});
 		});
 		return "unverified";
@@ -731,15 +746,16 @@ export async function resolveManagedToolClient<T>(options: {
 	if (probed.outcome !== "missing") return probed;
 	if (!shouldAutoInstallTool(options.toolId)) return probed;
 	const state = installStateFor(options.cwd, options.toolId);
-	if (state.suppressed) return probed;
+	if (isInstallCoolingDown(state)) return probed;
+	const priorAttempts = state.attempts;
 	const installed = await ensureTool(options.toolId);
 	if (!installed) {
-		noteInstallFailure(options.toolId, options.cwd);
+		noteInstallFailure(options.toolId, state, priorAttempts);
 		return probed;
 	}
 	const value = await options.acceptInstalled(installed);
 	if (value === null) {
-		noteInstallFailure(options.toolId, options.cwd);
+		noteInstallFailure(options.toolId, state, priorAttempts);
 		return { outcome: "non-installable" };
 	}
 	noteInstallSuccess(options.toolId, options.cwd);
@@ -779,6 +795,8 @@ type AvailabilityCache = {
 	 * its version check, with the evidence; unset for any other verdict.
 	 */
 	rejectedOutput?: string | undefined;
+	/** Its exit status (#6794). */
+	probeStatus?: number | undefined;
 	/**
 	 * The PATH binary the current flight probed, unset when it ended on a
 	 * project or managed rung. A failed probe clears `command`, and a cached
@@ -911,13 +929,16 @@ export async function discoverManagedTool(
 }
 
 type InstallAttemptState = {
+	/** Failed installs since the session started or the last success. */
 	attempts: number;
-	suppressed: boolean;
+	/** When the last one failed, epoch ms; 0 before any failure, so no wait. */
+	failedAtMs: number;
 };
 
 // This is session-scoped state, not a process-global tool/path cache. The cwd
 // key is normalized by PathKeyedMap and is cleared at session_start. A failed
-// install must not become an install attempt on every eligible file/turn.
+// install must not become an install attempt on every eligible file/turn, so
+// `installRetryDelayMs` spaces the retries and ends them.
 const installAttemptsByCwd = new PathKeyedMap<Map<string, InstallAttemptState>>(
 	normalizeMapKey,
 );
@@ -987,18 +1008,38 @@ function installStateFor(cwd: string, toolId: string): InstallAttemptState {
 	}
 	let state = states.get(toolId);
 	if (!state) {
-		state = { attempts: 0, suppressed: false };
+		state = { attempts: 0, failedAtMs: 0 };
 		states.set(toolId, state);
 	}
 	return state;
 }
 
-function noteInstallFailure(toolId: string, cwd: string): void {
-	const state = installStateFor(cwd, toolId);
+/** True while the policy's install ladder owes a wait, or is spent (delay 0). */
+function isInstallCoolingDown(state: InstallAttemptState): boolean {
+	const delayMs = installRetryDelayMs(state.attempts);
+	return delayMs === 0 || Date.now() < state.failedAtMs + delayMs;
+}
+
+/**
+ * Takes the state read before the install, so a failure that settles after a
+ * session reset does not cool down the new session.
+ */
+function noteInstallFailure(
+	toolId: string,
+	state: InstallAttemptState,
+	priorAttempts: number,
+): void {
+	// Callers that joined one install report one failure, not one rung each.
+	if (state.attempts !== priorAttempts) return;
 	state.attempts += 1;
-	state.suppressed = true;
+	state.failedAtMs = Date.now();
+	const delayMs = installRetryDelayMs(state.attempts);
 	logSessionStart(
-		`dispatch availability ${toolId}: install attempt ${state.attempts} failed; suppressing retries until the next session or a successful install`,
+		`dispatch availability ${toolId}: install attempt ${state.attempts} failed; ${
+			delayMs === 0
+				? "no retry until the next session"
+				: `next retry in ${delayMs / 60_000} min`
+		}`,
 	);
 }
 
@@ -1263,7 +1304,7 @@ function emitCompensatingAvailableRow(
 	);
 }
 
-/** Reset availability/install suppression at the session boundary. */
+/** Reset availability verdicts and install cooldowns at the session boundary. */
 export function resetDispatchAvailabilityState(): void {
 	installAttemptsByCwd.clear();
 	resolveInstallFlight.clear();
@@ -1288,6 +1329,8 @@ export interface AvailabilityVerdict {
 	retryAtMs: number;
 	/** Probe output of a present binary that rejected its version check. */
 	rejectedOutput?: string;
+	/** Exit status of a probe that rejected a present binary. */
+	probeStatus?: number;
 }
 
 /**
@@ -1443,6 +1486,9 @@ export function createAvailabilityChecker(
 			cache.rejectedOutput = verdict.available
 				? undefined
 				: verdict.rejectedOutput;
+			cache.probeStatus = verdict.available
+				? undefined
+				: (verdict.evidence?.status ?? undefined);
 			if (verdict.available) {
 				if (verdict.command !== undefined) cache.command = verdict.command;
 				cache.latch.noteAvailable(verdict.cause);
@@ -1826,7 +1872,9 @@ export function createAvailabilityChecker(
 
 	function getVerdict(cwd?: string): AvailabilityVerdict {
 		ensureCurrentGeneration();
-		const { latch, elapsedMs, rejectedOutput } = getCache(cwd || process.cwd());
+		const { latch, elapsedMs, rejectedOutput, probeStatus } = getCache(
+			cwd || process.cwd(),
+		);
 		const outcome = latch.getOutcome();
 		return {
 			outcome,
@@ -1835,6 +1883,7 @@ export function createAvailabilityChecker(
 			latched: outcome === null || isLatchingOutcome(outcome),
 			retryAtMs: latch.getRetryAtMs(),
 			...(rejectedOutput !== undefined && { rejectedOutput }),
+			...(probeStatus !== undefined && { probeStatus }),
 		};
 	}
 
@@ -2443,9 +2492,10 @@ async function resolveAvailableOrInstallUnshared(
 	if (!shouldAutoInstallTool(toolId)) return null;
 
 	const state = installStateFor(cwd, toolId);
-	if (state.suppressed) {
+	if (isInstallCoolingDown(state)) {
 		return null;
 	}
+	const priorAttempts = state.attempts;
 	const installStartedAt = Date.now();
 	const installed = await ensureTool(toolId);
 	if (installed) {
@@ -2483,7 +2533,7 @@ async function resolveAvailableOrInstallUnshared(
 		);
 		return installed;
 	}
-	noteInstallFailure(toolId, cwd);
+	noteInstallFailure(toolId, state, priorAttempts);
 	return null;
 }
 

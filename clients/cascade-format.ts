@@ -1,7 +1,6 @@
 import type {
 	CascadeNeighborResult,
 	CascadeResult,
-	CascadeRun,
 	CascadeSectionLayout,
 	CascadeUnansweredPrimaryNote,
 } from "./cascade-types.js";
@@ -137,9 +136,7 @@ export function composeCascadeSection(
 			: block || unansweredPrimaryNote;
 	// #3157 round 3, N1: `policySuppressed` does NOT speak on its own on
 	// purpose: those findings WERE evaluated and every drop is the agent's own
-	// mark or its project's own rule policy, and the quiet-window lane says
-	// nothing at all for that case (`buildResolvedFoundCascadeRun` returns
-	// `undefined`).
+	// mark or its project's own rule policy.
 	if (!diagnosticsBlock && !layout.coverageLine) return "";
 	let out = !diagnosticsBlock
 		? ""
@@ -162,120 +159,6 @@ export function composeCascadeSection(
 	return out;
 }
 
-/**
- * Build the turn-end `CascadeRun` for a neighbour whose diagnostics landed only
- * AFTER its cascade touch skipped the in-lane wait (#1023's `resolved-found`
- * quiet-window outcome; #1444 made native TS7 take that same path). Returns
- * `undefined` when there is nothing agent-facing to say — no ERROR-severity
- * diagnostics, or nothing the formatter renders.
- *
- * Lives here rather than inline in the quiet-window callback so the delivery
- * path (reconcile → run → turn_end) is testable end to end; index.ts only wires
- * it to `runtime.appendCascadeRun`.
- *
- * #3102: the survivors are what the agent READS, so they go through the same
- * `clients/dispatch/finding-policy.ts` stack — inline `pi-lens-ignore` → stored
- * dispositions → the project's `.pi-lens.json` rule policy — that the per-edit
- * dispatcher, `mode=full` and the `source=lsp` probe lane apply. Without it a
- * cold-neighbour ERROR the agent already marked `false-positive` came back on
- * every quiet-window reconcile.
- */
-export function buildResolvedFoundCascadeRun(
-	cwd: string,
-	neighbor: {
-		filePath: string;
-		diagnostics: LSPDiagnostic[];
-		/** #3168 F3: the #1444 publish stamp, threaded to the run so the carried
-		 * age label renders the real observation age. */
-		publishedAt?: number;
-		/** #4495 round 3: the touch's pre-notify stamp, the run's read bound. */
-		touchedAt?: number;
-	},
-): CascadeRun | undefined {
-	const { filePath } = neighbor;
-	const errors = neighbor.diagnostics.filter((d) => d.severity === 1);
-	if (errors.length === 0) return undefined;
-	const policyStart = Date.now();
-	// This lane's roots are one and the same: index.ts hands `runtime.projectRoot`
-	// in as `cwd`, so the retag's config lookup and the disposition/rule-policy
-	// store read the same directory. The in-lane cascade's do NOT — see
-	// `applyCascadeDisplayPolicy`.
-	const { diagnostics, suppressed, auxSuppressed, total } =
-		applyCascadeDisplayPolicy(errors, {
-			cwd,
-			policyRoot: cwd,
-			filePath,
-		});
-	// One bounded record per RUN, never one per finding (docs/engineering-principles.md "Every new failure path gets bounded
-	// observability"). This is a PUSH surface: silence after a mark is the mark
-	// working, not a clean verdict, so the count is recorded here rather than
-	// re-announced to the agent on every reconcile. `durationMs` covers the
-	// content read too — the latency this fold added to the quiet-window
-	// callback, measurable in the same per-phase record as every other cost.
-	recordCascadeFindingPolicy({
-		filePath,
-		durationMs: Date.now() - policyStart,
-		suppressed,
-		total,
-		auxSuppressed,
-	});
-	// No zero-length early return here: `formatCascadeNeighborDiagnostics`
-	// renders "" for a neighbour with no diagnostics and the `!formatted` guard
-	// below already returns `undefined` for it — a second check was mutation-
-	// inert (M7: deleting it left all 7 cascade cases green).
-	const neighbors: CascadeNeighborResult[] = [
-		{ filePath, reason: "references", diagnostics, lspTouched: true },
-	];
-	const layout: CascadeSectionLayout = {
-		cwd,
-		noun: "cold neighbor",
-		includeReason: false,
-		header: "",
-		truncationLine: "",
-		coverageLine: "",
-		policySuppressed: suppressed,
-	};
-	// @delivery-surface: cascade-format:resolved-found-run
-	const rendered = formatCascadeNeighborDiagnostics(cwd, neighbors, {
-		noun: layout.noun,
-	});
-	if (!rendered) return undefined;
-	// #1616 / #3102 AC 4, round 2 F2: a delivery that still has something to say
-	// states what it dropped, once per delivery — the same sentence the
-	// late-auxiliary advisory renders (`clients/runtime-turn.ts`). A delivery
-	// with NOTHING left says nothing at all — silence on a push surface is not
-	// a claim that the neighbour is clean.
-	const formatted = composeCascadeSection(rendered, layout);
-	return {
-		filePath,
-		result: {
-			filePath,
-			impact: {
-				filePath,
-				changedSymbols: [],
-				directImporters: [],
-				directCallers: [],
-				neighborFiles: [filePath],
-				riskFlags: [],
-			},
-			neighbors,
-			formatted,
-			layout,
-		},
-		neighborCount: 1,
-		diagnosticCount: diagnostics.length,
-		// #3168 F3: the #1444 publish stamp — the run's own observation time, so
-		// the carried-render age label states the real age instead of claiming
-		// no stamp exists.
-		...(neighbor.publishedAt !== undefined
-			? { observedAt: neighbor.publishedAt }
-			: {}),
-		...(neighbor.touchedAt !== undefined
-			? { checkedAt: neighbor.touchedAt }
-			: {}),
-	};
-}
-
 /** What one cascade neighbour's display list looks like after the stack. */
 export interface CascadeDisplayPolicyResult {
 	/** Survivors — what the cascade block renders, after `displayCap`. */
@@ -293,9 +176,8 @@ export interface CascadeDisplayPolicyResult {
  * The ONE convert → retag → `applyFindingPolicy` derivation every cascade
  * DISPLAY lane runs before its diagnostics reach the agent (#3102/#3157).
  *
- * Five lanes render `CascadeNeighborResult.diagnostics` through
- * `formatCascadeNeighborDiagnostics`: the quiet-window builder above, and the
- * four in-lane sites in `clients/dispatch/integration.ts` (passive cold
+ * Four lanes render `CascadeNeighborResult.diagnostics` through
+ * `formatCascadeNeighborDiagnostics`, all in `clients/dispatch/integration.ts` (passive cold
  * snapshot, fresh touch, touch-error fallback, degraded fallback). Each one
  * used to open-code `convertLspDiagnostics(...)` and render the result raw, so
  * a neighbour ERROR the agent had marked `false-positive` was hidden by
@@ -399,8 +281,7 @@ export function applyCascadeDisplayPolicy(
 	// already do synchronous fs work (`nodeFs.existsSync` in the degraded
 	// fallback, and the `boundToCurrentDisk` verify whenever the producer attached
 	// a content hash and its (path, mtime, size) memo misses —
-	// `clients/lsp/diagnostic-binding.ts`). An async read here would force the
-	// quiet-window builder's synchronous callback to become async for no
+	// `clients/lsp/diagnostic-binding.ts`). An async read here has no
 	// measurable gain.
 	const content = options.content ?? readFileContent(filePath);
 	const converted = convertLspDiagnostics(live, filePath);
@@ -484,20 +365,17 @@ export function recordCascadeFindingPolicy(entry: {
  * Fix B (#3167/#3168): the carry label for a cascade run re-rendered at a
  * later turn_end. The carry is bounded to ONE turn (`RuntimeCoordinator.beginTurn`
  * drops anything that would reach 2), so the honest label names the carry
- * count. #3168 F3 corrected this docstring's earlier claim that no stamp
- * exists: the run DOES carry one (`observedAt`, threaded from #1444's
- * `publishedAt` through the resolved-found plumb), so the age half renders
- * from it via `formatCacheAgeLabel`. The deferred-compute re-park arm has no
- * stamp and correctly falls to the neutral wording. Returns `undefined` for
+ * count and the age of the run's check (`CascadeRun.checkedAt`). A run with no
+ * stamp falls to `formatCacheAgeLabel`'s neutral wording. Returns `undefined` for
  * non-carried runs: no label noise on fresh observations.
  */
 export function cascadeCarrySuffix(
 	carriedTurns?: number,
-	observedAt?: number | undefined,
+	checkedAt?: number | undefined,
 ): string | undefined {
 	if (carriedTurns === undefined || carriedTurns < 1) return undefined;
 	const noun = carriedTurns === 1 ? "turn" : "turns";
-	return `(carried ${carriedTurns} ${noun} · ${formatCacheAgeLabel(observedAt)})`;
+	return `(carried ${carriedTurns} ${noun} · ${formatCacheAgeLabel(checkedAt)})`;
 }
 
 /**
@@ -889,6 +767,27 @@ export function settleCascadePendingAfterWrite(
 			"a neighbour's pending cascade errors stay pending: no source that raised them reached a verdict on its write (#5804)",
 	});
 	return false;
+}
+
+/**
+ * #5804: {@link settleCascadePendingAfterWrite} for every write of a turn end's
+ * worklist. The record the turn end builds for a `carried` file takes the stamp
+ * `at` too, so pi's own write never reads as an edit outside pi once the
+ * worklist is cleared (#5812 verify F4). Both sets hold map keys.
+ */
+export function settleCascadeWrites(
+	files: readonly string[],
+	at: number,
+): { answered: Set<string>; carried: Set<string> } {
+	const answered = new Set<string>();
+	const carried = new Set<string>();
+	for (const file of files) {
+		const settled = settleCascadePendingAfterWrite(file, at)
+			? answered
+			: carried;
+		settled.add(normalizeMapKey(file));
+	}
+	return { answered, carried };
 }
 
 /** The record, oldest-written first. */

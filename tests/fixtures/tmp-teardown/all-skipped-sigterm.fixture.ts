@@ -10,12 +10,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "vitest";
 import { setupTestEnvironment } from "../../clients/test-utils.js";
+import { HANG_MS } from "../../support/hang-child.mjs";
 
 const env = setupTestEnvironment("pi-lens-6654-allskipped-sigterm-reg-");
 const raw = fs.mkdtempSync(
 	path.join(os.tmpdir(), "pi-lens-6654-allskipped-sigterm-raw-"),
 );
-const keepAlive = setInterval(() => {}, 1000);
+const keepAlive = setTimeout(() => {}, HANG_MS);
 keepAlive.ref();
 describe.skipIf(true)("every test skipped at module level", () => {
 	it("never runs", () => {

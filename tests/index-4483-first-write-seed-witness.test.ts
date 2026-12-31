@@ -208,8 +208,46 @@ const boundary = vi.hoisted(() => {
 			status: items.length ? 1 : 0,
 		};
 	}
-	const isDoubled = (c: string) => /(^|[\\/])shellcheck(\.exe)?$/i.test(c);
-	function run(command: string, args: readonly string[] = []) {
+	/** A linter run that reports findings and still reaches no full verdict. */
+	function partialLint(
+		command: string,
+		args: readonly string[],
+		cwd: string,
+	): { stdout: string; stderr: string; status: number } | undefined {
+		const nodeFs = (
+			process as unknown as {
+				getBuiltinModule: (m: "node:fs") => typeof import("node:fs");
+			}
+		).getBuiltinModule("node:fs");
+		const linesOf = (file: string) =>
+			nodeFs.readFileSync(file, "utf8").split("\n");
+		// golangci-lint: a compile error its package run cannot judge.
+		if (/golangci-lint(\.exe)?$/i.test(command) && args[0] === "run") {
+			const file = `${cwd}/main.go`;
+			const Issues = linesOf(file).flatMap((line, i) => {
+				const Text = line.includes("unused :=")
+					? "declared and not used: unused"
+					: line.includes("helper()")
+						? "undefined: helper"
+						: undefined;
+				const Pos = { Filename: "main.go", Line: i + 1, Column: 2 };
+				return Text
+					? [{ FromLinter: "typecheck", Text, Severity: "error", Pos }]
+					: [];
+			});
+			return { stdout: JSON.stringify({ Issues }), stderr: "", status: 1 };
+		}
+		return undefined;
+	}
+	const isDoubled = (c: string) =>
+		/(^|[\\/])(shellcheck|golangci-lint)(\.exe)?$/i.test(c);
+	function run(
+		command: string,
+		args: readonly string[] = [],
+		options?: { cwd?: string },
+	) {
+		const partial = partialLint(command, args, options?.cwd ?? "");
+		if (partial) return partial;
 		if (isDoubled(command) && args.includes("--format")) {
 			const file = args[args.length - 1] ?? "";
 			const nodeFs = (
@@ -253,8 +291,12 @@ const boundary = vi.hoisted(() => {
 vi.mock("../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../clients/safe-spawn.js")>()),
 	safeSpawn: boundary.run,
-	safeSpawnAsync: async (command: string, args: readonly string[] = []) => {
-		const result = boundary.run(command, args);
+	safeSpawnAsync: async (
+		command: string,
+		args: readonly string[] = [],
+		options?: { cwd?: string },
+	) => {
+		const result = boundary.run(command, args, options);
 		if (!args.includes("--format")) return result;
 		const settle = boundary.sh.settle;
 		boundary.sh.settle = undefined;
@@ -275,6 +317,7 @@ import {
 	resetDispatchBaselines,
 } from "../clients/dispatch/integration.js";
 import {
+	clearLatencyLog,
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../clients/latency-logger.js";
@@ -285,7 +328,14 @@ import {
 	observeRunnerLatency,
 	resetObservedRunnerLatency,
 } from "../clients/dispatch/collect-later-tier.js";
-import { removeTempDirSync } from "./clients/test-utils.js";
+import biomeRunner from "../clients/dispatch/runners/biome-check.js";
+import eslintRunner from "../clients/dispatch/runners/eslint.js";
+import oxlintRunner from "../clients/dispatch/runners/oxlint.js";
+import shellcheckRunner from "../clients/dispatch/runners/shellcheck.js";
+import {
+	removeTempDirSync,
+	setupTestEnvironment,
+} from "./clients/test-utils.js";
 import { makeSessionStartEvent } from "./support/host-event-factory.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
@@ -296,6 +346,130 @@ import {
 } from "../clients/lsp/pending-aux-coverage.js";
 import { settlePendingRunnerFindingsForTests } from "../clients/dispatch/pending-runner-findings.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
+
+// Recurrence prevented (#6790 review F6): each of these reads as "the linter
+// answered about the old text, so this is new" or as "nobody was asked" when
+// its condition in the capture is gone.
+describe("a linter the capture got no verdict from", () => {
+	const pi = { getFlag: () => undefined };
+	const found = (runnerId: string, filePath: string) => ({
+		status: "failed" as const,
+		semantic: "blocking" as const,
+		diagnostics: [
+			{
+				id: runnerId + ":SC1072:1",
+				message: "Unexpected BAD_SH token",
+				filePath,
+				line: 1,
+				column: 1,
+				severity: "error" as const,
+				semantic: "blocking" as const,
+				tool: runnerId,
+				runnerId,
+				rule: "SC1072",
+			},
+		],
+	});
+
+	async function originAfter(
+		capture: (file: string, root: string) => Promise<unknown>,
+		reporter: typeof oxlintRunner,
+		setUp: () => void,
+	) {
+		const env = setupTestEnvironment("pi-lens-4483-unknown-");
+		resetDispatchBaselines();
+		try {
+			const file = path.join(env.tmpDir, "a.js");
+			fs.writeFileSync(file, "BAD_SH\n");
+			setUp();
+			await capture(file, env.tmpDir);
+			vi.restoreAllMocks();
+			for (const runner of [eslintRunner, oxlintRunner, biomeRunner])
+				vi.spyOn(runner, "run").mockResolvedValue(
+					(runner === reporter
+						? found(runner.id, file)
+						: {
+								status: "skipped",
+								semantic: "none",
+								diagnostics: [],
+							}) as never,
+				);
+			const result = await dispatchLintWithResult(file, env.tmpDir, pi);
+			return result.blockers.map((d) => d.originUnknown);
+		} finally {
+			vi.restoreAllMocks();
+			resetDispatchBaselines();
+			env.cleanup();
+		}
+	}
+	const silent = (runner: typeof oxlintRunner) =>
+		vi.spyOn(runner, "run").mockResolvedValue({
+			status: "skipped",
+			semantic: "none",
+			diagnostics: [],
+		} as never);
+
+	// The fallback group ends at oxlint's clean answer, so biome never ran.
+	it("counts a fallback linter that did not run as not answering", async () => {
+		expect(
+			await originAfter(
+				(file, root) =>
+					capturePreEditLinterFindings(file, root, pi, {
+						isCurrent: () => true,
+					}),
+				biomeRunner,
+				() => {
+					silent(eslintRunner);
+					vi.spyOn(oxlintRunner, "run").mockResolvedValue({
+						status: "succeeded",
+						semantic: "none",
+						diagnostics: [],
+					} as never);
+					silent(biomeRunner);
+				},
+			),
+		).toEqual(["no-answer"]);
+	});
+
+	const canLock = process.platform !== "win32" && process.getuid?.() !== 0;
+	it.for([
+		["unreadable", false, async (): Promise<"unreadable"> => "unreadable"],
+		[
+			"copy-unwritable",
+			true,
+			async (): Promise<{ content: string }> => ({ content: "BAD_SH\n" }),
+		],
+	] as const)("asked but got no bytes (%s)", async (cell, context) => {
+		const [skip, lock, before] = cell;
+		context.skip(lock && !canLock);
+		let dir = "";
+		try {
+			expect(
+				await originAfter(
+					async (file, root) => {
+						dir = root;
+						if (lock) fs.chmodSync(dir, 0o555);
+						const outcome = await capturePreEditLinterFindings(
+							file,
+							root,
+							pi,
+							{ isCurrent: () => true },
+							undefined,
+							false,
+							before,
+						);
+						if (lock) fs.chmodSync(dir, 0o755);
+						expect(outcome).toEqual({ outcome: "skipped", reason: skip });
+					},
+					oxlintRunner,
+					() => {},
+				),
+			).toEqual(["no-answer"]);
+		} finally {
+			if (lock && fs.existsSync(dir)) fs.chmodSync(dir, 0o755);
+		}
+	});
+});
 
 let tmpDir = "";
 const originalTestMode = process.env.PI_LENS_TEST_MODE;
@@ -314,6 +488,10 @@ beforeEach(async () => {
 		hasLSP: async () => boundary.lsp.enabled,
 		touchFile: boundary.lsp.touch,
 	});
+	// The cells together write more than one log file holds: a rotation in the
+	// middle of a cell moved the row it reads into the backup (#6790, shuffled).
+	clearLatencyLog();
+	await flushLatencyLog();
 	process.env.PI_LENS_TEST_MODE = "0";
 	// Each cell is a separate session but shares this temporary project. A
 	// blocker intentionally left by one cell must not become the next cell's
@@ -813,6 +991,10 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			expect(capture?.result).toBe("skipped");
 			expect(capture?.metadata).toMatchObject({ reason: "no-linter" });
 			expect(boundary.sh.runs).not.toContain(OLD_ERROR);
+			// Nobody asked it about the old text: its answer reads as it always did.
+			const end = await s.turnEnd();
+			expect(end).toContain("SC1072");
+			expect(end).not.toContain("does not know whether");
 		} finally {
 			resetObservedRunnerLatency();
 			await s.end();
@@ -1880,7 +2062,10 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		const edit = await s.edit("echo c", "echo d # SCAN_WARN says new");
 		expect(edit).toContain("L3: [Semgrep:rule-x] says old");
 		expect(edit).not.toContain("L2: [Semgrep:rule-x]");
-		expect(edit).not.toContain("says new");
+		// #6776: the listed error does not silence the write's own new warning,
+		// and it is not counted as a warning itself.
+		expect(edit).toContain("Shell: 1 new warning, no blockers");
+		expect(edit).toContain("L4: says new");
 		expect(
 			(await rows(s.target, "dispatch_complete")).at(-1)?.metadata,
 		).toMatchObject({ heldBackNotes: 1, totalDiagnostics: 2 });
@@ -2937,5 +3122,198 @@ describe("#6636: a held warning of unknown newness is named on the write", () =>
 		);
 		expect(out).toContain("1 new warning, no blockers");
 		expect(out).toContain(line);
+	});
+});
+
+// RECURRENCE GUARDED: #4483. A linter slower than the capture's bound left no
+// seed, and one that gave no verdict left an empty one. Both read as "the file
+// was clean", so an error older than the session was told as the agent's own.
+describe("#4483 a linter that said nothing of the old text", () => {
+	const unknownAge = (why: string, lines = "L2 (shellcheck) is") =>
+		"pi-lens does not know whether " +
+		lines +
+		" older than this session's first edit: " +
+		why;
+	const NO_VERDICT = "pi-lens has no verdict from it on the old text.";
+
+	/** Hold the capture's linter until the bound aborts it. */
+	const outlastTheBound = async () => {
+		const { spawnAbortScope } = await import("../clients/safe-spawn.js");
+		boundary.sh.settle = () =>
+			new Promise<void>((resolve) =>
+				spawnAbortScope
+					.getStore()
+					?.addEventListener("abort", () => resolve(), { once: true }),
+			);
+	};
+
+	it.each(["edit", "write"] as const)(
+		"holds an old error of unknown age and says why, after a slow capture (%s)",
+		async (how) => {
+			const s = await openSession(
+				"slow-" + how,
+				"scripts/slow-" + how + ".sh",
+				OLD_ERROR,
+			);
+			await outlastTheBound();
+			const out =
+				how === "edit"
+					? await s.edit("echo a", "echo b")
+					: await s.write("#!/bin/sh\nBAD_SH\necho b\n");
+			expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+			expect(out).toContain(unknownAge(NO_VERDICT));
+			expect(await s.commitBlocked()).toBe(true);
+			// A later write still says it: the error did not turn new.
+			expect(await s.edit("echo b", "echo c")).toContain(
+				unknownAge(NO_VERDICT),
+			);
+			const end = await s.turnEnd();
+			expect(end.split(unknownAge(NO_VERDICT))).toHaveLength(2);
+			await s.end();
+		},
+	);
+
+	// Recurrence prevented (#6790 review F1): a run that reported a finding and
+	// reached no full verdict lost it from the record, so an error the file
+	// already had blocked the commit.
+	it.each([
+		{
+			linter: "golangci-lint",
+			file: "go-partial/main.go",
+			config: {
+				"go.mod": "module x\n\ngo 1.23\n",
+				".golangci.yml": 'version: "2"\nseverity:\n  default: error\n',
+				"helper.go": "package main\n\nfunc helper() {}\n",
+			},
+			before:
+				"package main\n\nfunc main() {\n\tunused := 1\n\thelper()\n\tprintln(1)\n}\n",
+			from: "println(1)",
+		},
+		{
+			linter: "shellcheck",
+			file: "scripts/part.sh",
+			config: {},
+			before: "#!/bin/sh\nBAD_SH\necho a\n",
+			from: "echo a",
+		},
+	])(
+		"keeps what $linter did report on the old text old",
+		async ({ linter, file, config, before, from }) => {
+			const dir = path.join(tmpDir, path.dirname(file));
+			fs.mkdirSync(dir, { recursive: true });
+			for (const [name, content] of Object.entries(config))
+				fs.writeFileSync(path.join(dir, name), content as string);
+			// shellcheck has no such run of its own: flag the capture's.
+			const real = shellcheckRunner.run.bind(shellcheckRunner);
+			vi.spyOn(shellcheckRunner, "run").mockImplementationOnce(
+				async (ctx) =>
+					({
+						...(await real(ctx)),
+						inconclusive: true,
+					}) as never,
+			);
+			const s = await openSession("partial-" + linter, file, before);
+			const out = await s.edit(from, from + " # b");
+			expect(out).toContain("before this session's first edit");
+			expect(out).not.toContain("STOP");
+			expect(out).not.toContain("does not know whether");
+			expect(await s.commitBlocked()).toBe(false);
+			await s.end();
+		},
+	);
+
+	it("says so of an answer that arrives after the write", async () => {
+		const s = await openSession("slow-late", "scripts/sl.sh", OLD_ERROR);
+		boundary.sh.failNext = true;
+		// The capture's run shows how slow the linter is: the write's own run
+		// is then collected at turn end.
+		boundary.sh.onRun = () =>
+			observeRunnerLatency({
+				projectRoot: tmpDir,
+				runnerId: "shellcheck",
+				durationMs: 6_000,
+			});
+		try {
+			expect(await s.edit("BAD_SH", "BAD_SH # b")).not.toContain("SC1072");
+			expect(await s.turnEnd()).toContain(unknownAge(NO_VERDICT));
+		} finally {
+			resetObservedRunnerLatency();
+			await s.end();
+		}
+	});
+
+	it("says so when the linter answered in time with no verdict", async () => {
+		const s = await openSession("mute", "scripts/mute.sh", OLD_ERROR);
+		boundary.sh.failNext = true;
+		const out = await s.edit("echo a", "echo b");
+		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
+		expect(out).toContain(unknownAge(NO_VERDICT));
+		const shown = exportWidgetState().files.find((f) =>
+			f.filePath.endsWith("mute.sh"),
+		);
+		expect(shown?.diagnostics.map((d) => [d.heldNote, d.ageLabel])).toEqual([
+			[undefined, "age unknown"],
+		]);
+		// One record for the file and linter, however many writes repeat it.
+		await s.edit("echo b", "echo c");
+		await flushLatencyLog();
+		const records = fs
+			.readFileSync(getLatencyLogPath(), "utf8")
+			.split("\n")
+			.filter(
+				(line) =>
+					line.includes('"pre-edit-capture-incomplete"') &&
+					line.includes("mute.sh:shellcheck"),
+			);
+		expect(records).toHaveLength(1);
+		await s.end();
+	});
+
+	it("calls new what a later edit adds or brings back", async () => {
+		const s = await openSession("later", "scripts/later.sh", OLD_ERROR);
+		boundary.sh.failNext = true;
+		await s.edit("echo a", "echo b");
+		const added = await s.edit("echo b", "echo b\nBAD_SH # mine");
+		expect(added).toContain("L4: [SC1072]");
+		expect(added).toContain(unknownAge(NO_VERDICT));
+		await s.edit("BAD_SH\necho b", "echo b");
+		const back = await s.edit("#!/bin/sh\n", "#!/bin/sh\nBAD_SH\n");
+		expect(back).toContain("L2: [SC1072]");
+		expect(back).not.toContain("does not know whether");
+		await s.end();
+	});
+
+	it("says so for the fifth file at a time", async () => {
+		const s = await openSession("fifth", "scripts/fifth.sh", OLD_ERROR);
+		const releases: (() => void)[] = [];
+		const held: Promise<unknown>[] = [];
+		for (let i = 0; i < 4; i++) {
+			const file = path.join(tmpDir, "fifth-" + i + ".sh");
+			fs.writeFileSync(file, OLD_ERROR);
+			await new Promise<void>((entered) => {
+				boundary.sh.settle = () =>
+					new Promise<void>((resolve) => {
+						releases.push(resolve);
+						entered();
+					});
+				held.push(
+					capturePreEditLinterFindings(
+						file,
+						tmpDir,
+						{ getFlag: () => undefined },
+						{ isCurrent: () => true },
+					),
+				);
+			});
+		}
+		try {
+			expect(await s.edit("echo a", "echo b")).toContain(
+				unknownAge("pi-lens checks the old text of four files at a time."),
+			);
+		} finally {
+			releases.forEach((release) => release());
+			await Promise.all(held);
+		}
+		await s.end();
 	});
 });

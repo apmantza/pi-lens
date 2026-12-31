@@ -85,16 +85,16 @@ const EXPECTED_SURFACE_IDS = [
 	// surface, and records blockers the commit gate reads.
 	"runtime-turn:late-primary-findings",
 	"runtime-turn:late-runner-findings",
+	// #6758: the composer's pushes of what `turn-end/cascade.ts` words.
+	"runtime-turn:cascade-section",
+	"runtime-turn:cascade-gap-notes",
 	"runtime-turn:cascade-blocker",
 	// #4487: earlier-turn cascade errors not re-checked this turn.
 	"runtime-turn:cascade-pending-errors",
 	"runtime-turn:cascade-coverage-advisory",
-	// #3102: the cold-neighbour cascade run's own build-time lane, a turn
-	// earlier than the runtime-turn render that carries it.
-	"cascade-format:resolved-found-run",
 	// #3157: the IN-LANE cascade's four display sites, which never enter the
-	// dispatcher's filter pipeline — a separate lane from the quiet-window run
-	// above, and the one #3102's file-level sweep verdict cleared wrongly.
+	// dispatcher's filter pipeline, and which #3102's file-level sweep verdict
+	// cleared wrongly.
 	"dispatch-integration:in-lane-cascade",
 	"runtime-turn:call-graph-advisory",
 	"lens-diagnostics:mode-full",
@@ -291,10 +291,10 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 				"tools/lens-diagnostics.ts",
 			]);
 			expect(filesOf("cascade neighbour render")).toEqual([
-				"clients/cascade-format.ts",
 				"clients/dispatch/integration.ts",
-				// #4487: the turn_end re-render of a partly-owned or labeled section.
-				"clients/runtime-turn.ts",
+				// #4487: the turn_end re-render of a partly-owned or labeled section
+				// (#6758: in the turn-end cascade module).
+				"clients/turn-end/cascade.ts",
 			]);
 		},
 		TREE_WALK_TIMEOUT_MS,
@@ -326,13 +326,13 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 		const problems = seamProblems(
 			"clients/cascade-preview.ts",
 			`export function preview(cwd, neighbors) {
-	// @delivery-surface: cascade-format:resolved-found-run
+	// @delivery-surface: dispatch-integration:in-lane-cascade
 	return formatCascadeNeighborDiagnostics(cwd, neighbors, { noun: "neighbor" });
 }
 `,
 		);
 		expect(problems).toEqual([
-			expect.stringContaining("registered in clients/cascade-format.ts"),
+			expect.stringContaining("registered in clients/dispatch/integration.ts"),
 		]);
 	});
 
@@ -937,6 +937,27 @@ function noFindingsReadProblems(
 	}
 	return problems;
 }
+
+// #6758: the composer's evidence for the unresolved-inline-blocker surface is
+// one call into `turn-end/blockers.ts`. Recurrence: the freshness or past-EOF
+// sweep dropped there while the composer's call, and so the gate, still passes.
+describe("the turn end's blocker sweeps still run behind the composer's call", () => {
+	it("sweeps past-EOF and drift before anything is replayed", () => {
+		const code = stripSource(readSource("clients/turn-end/blockers.ts"));
+		expect(code).toContain("sweepInlineBlockerPastEof(");
+		expect(code).toContain("sweepInlineBlockerFreshness(");
+	});
+});
+
+// #6758: likewise for the two late-answer surfaces. Recurrence: the judgement
+// (freshness and policy) dropped from `turn-end/late-answers.ts` while the
+// composer's call, and so the gate, still passes.
+describe("the late answers are still judged behind the composer's call", () => {
+	it("judges each pair before it is told", () => {
+		const code = stripSource(readSource("clients/turn-end/late-answers.ts"));
+		expect(code).toContain("judgeLateAnswer({");
+	});
+});
 
 describe("finding-delivery-gate sink census (#1634)", () => {
 	it(

@@ -394,7 +394,11 @@ describe("psscriptanalyzer execution-policy-blocked -File run (#1540)", () => {
 		await runner.run(ctx());
 		expect(callsMatching("-File")).toHaveLength(1);
 
-		expect((await runner.run(ctx())).status).not.toBe("succeeded");
+		// #6759: the host's policy is the stated cause, which holds no commit.
+		expect(await runner.run(ctx())).toMatchObject({
+			status: "skipped",
+			skipReason: "probe-rejected",
+		});
 		// Still latched -- no second -File spawn for the same session.
 		expect(callsMatching("-File")).toHaveLength(1);
 	});
@@ -421,6 +425,19 @@ describe("psscriptanalyzer execution-policy-blocked -File run (#1540)", () => {
 				}),
 			]),
 		);
+	});
+
+	// #6759: the latch also answers while a broken run cools down. That skip must
+	// state no reason, or the commit gate would accept what a broken tool left.
+	it("states no reason while a broken -File run cools down", async () => {
+		const runner = await loadRunner();
+		hostWithFileResult(fileRunStatusNullResult);
+		await runner.run(ctx());
+
+		const cooling = await runner.run(ctx());
+		expect(cooling.status).toBe("skipped");
+		expect(cooling).not.toHaveProperty("skipReason");
+		expect(callsMatching("-File")).toHaveLength(1);
 	});
 
 	it("does not latch a spawn-UNKNOWN -File run off for the session (#1556 review F1)", async () => {
@@ -454,6 +471,22 @@ describe("psscriptanalyzer execution-policy-blocked -File run (#1540)", () => {
 		hostWithFileResult(spawnUnknownResult);
 		await runner.run(ctx());
 		expect(callsMatching("-File")).toHaveLength(2);
+	});
+
+	// #6475: -Path reads a wildcard pattern, so `build/awk [1] dir` matched no
+	// file and the empty answer read as clean.
+	it("hands the analyzer the file as a literal path", async () => {
+		let script = "";
+		safeSpawnAsync.mockImplementation(async (_cmd, args: string[]) => {
+			const at = args.indexOf("-File");
+			if (at >= 0) script = fs.readFileSync(args[at + 1], "utf8");
+			return ok("[]");
+		});
+		await (await loadRunner()).run(ctx());
+
+		expect(script).toContain("$literal = [WildcardPattern]::Escape($FilePath)");
+		expect(script).toContain("Invoke-ScriptAnalyzer -Path $literal |");
+		expect(script).not.toContain("-Path $FilePath");
 	});
 
 	it("still reports a genuinely clean -File run as succeeded", async () => {

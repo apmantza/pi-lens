@@ -87,10 +87,13 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 	let other: string;
 	let previousDataDir: string | undefined;
 
-	async function run(params: Record<string, unknown>): Promise<string> {
+	async function run(
+		params: Record<string, unknown>,
+		diagnostics = serverDiagnostics(),
+	): Promise<string> {
 		const service = makeLspServiceDouble({
 			runWorkspaceDiagnostics: vi.fn(async () => [
-				{ filePath: file, diagnostics: serverDiagnostics(), count: 2 },
+				{ filePath: file, diagnostics, count: diagnostics.length },
 				{ filePath: other, diagnostics: [otherWarning()], count: 1 },
 			]),
 		});
@@ -114,6 +117,7 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 		line: number,
 		code: number,
 		filePath = file,
+		disposition = "false-positive",
 	) {
 		const result = await createLensDiagnosticMarkTool(() => tmp).execute(
 			"mark-1634",
@@ -123,7 +127,7 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 				message,
 				rule: `typescript:${code}`,
 				tool: "lsp",
-				disposition: "false-positive",
+				disposition,
 			},
 			undefined,
 			() => {},
@@ -168,6 +172,35 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 			.filter((line) => /^\s+(?:🔴 )?L\d+: /.test(line))
 			.map((line) => line.trim());
 	}
+
+	it("mode=full splits a file no more often for more findings (#1649)", async () => {
+		const body = fs.readFileSync(file, "utf8");
+		async function splits(findings: number): Promise<number> {
+			const real = String.prototype.split;
+			let count = 0;
+			const spy = vi
+				.spyOn(String.prototype, "split")
+				.mockImplementation(function (this: string, ...args: unknown[]) {
+					if (String(this) === body) count += 1;
+					return real.apply(this, args as never) as string[];
+				});
+			try {
+				await run(
+					{ mode: "full", paths: [file] },
+					Array.from({ length: findings }, () => serverDiagnostics()[0]),
+				);
+			} finally {
+				spy.mockRestore();
+			}
+			return count;
+		}
+		// A flagged mark hides nothing: every finding is filtered, then tagged.
+		await mark(KEPT, 1, 2304, file, "flagged");
+		expect(await run({ mode: "full", paths: [file] })).toContain(
+			"flagged-to-fix",
+		);
+		expect(await splits(12)).toBe(await splits(1));
+	});
 
 	it("lists the same rows as the sweep that wrote them, a stored disposition included", async () => {
 		await mark(MARKED, 2, 2322);
@@ -391,7 +424,6 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 			{ readCache: vi.fn(() => undefined) } as never,
 			() => tmp,
 			() => makeLspServiceDouble({}) as never,
-			undefined,
 			undefined,
 			undefined,
 			() => runtime as never,

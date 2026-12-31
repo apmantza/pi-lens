@@ -51,6 +51,16 @@
   that session's own gate or turn end. Only a write by the coordinator's
   session latches `session_mismatch`; a concurrent session's write leaves
   another session's record and the latch alone.
+- A missing file never ends its blocker record (#6746); it only decides what the
+  gate says, held in the record's `fileGone`. A read of the ledger leaves the
+  record out. The next `tool_call` asks git where the file went
+  (`publishGoneBlockedFiles`) and publishes the answer as a disk change, whose
+  `moved-records` subscriber carries the record to the new path. A plain
+  deletion holds no commit (#5950 B1). Unchecked new files, or no answer from
+  git, make the gate refuse once. The first read that finds the file back clears
+  both the absence and that refusal, so the record blocks again. A process
+  whose ledger never held a stored section adopts it once, under the section's
+  session, for the same question (`adoptMissingRecordBlockers`).
 - A write by pi-lens itself ends no blocker (#5998): no check ran, so nothing
   was proven fixed. The gate and the session read retire a record whose file
   changed on disk (#5932); the gate first refuses once and names the re-check
@@ -87,6 +97,15 @@
   project's (`cwd`): for `git -C <other repo> commit` it is not read for the
   targeted repository, so that record's blocker can be missed (a gap that
   predates #4941).
+- A staged file its linter did not check does not commit silently (#6759).
+  `unansweredAtCommit` (`clients/dispatch/types.ts`) admits a closed list of
+  skip reasons that hold nothing; every other stated reason, one added later
+  included, refuses once per session for the same file, bytes, linter and
+  reason, and the next commit passes with one `staged-delta-gap-accepted`
+  record. A run that failed, and a skip that states no reason (what a linter
+  that broke returns), refuse every time. A
+  linter that timed out refuses for the timeout, and the pause it starts does
+  not refuse those bytes again.
 - The shared-checkout guard refuses unsafe worktree mutation when another live
   session and uncommitted work are both proven. It never auto-stashes.
 - `mcp/server.ts` talks to pi-lens through `clients/lens-engine.ts`. A mirrored

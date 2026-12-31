@@ -53,11 +53,13 @@ import {
 	type ConfigSchemaNode,
 	type ConfigValue,
 	additionalPropertyPolicy,
+	denyPolicyOf,
 	isKnownSchemaType,
 	isPlainObject,
 	isSchemaNode,
 	itemsSchema,
 	propertySchema,
+	REFUSE_ENTRY_KEY,
 	schemaType,
 } from "./schema.js";
 import {
@@ -221,6 +223,10 @@ function walk(
 		}
 	}
 
+	const branches = schema?.anyOf;
+	if (Array.isArray(branches))
+		return walkAnyOf(value, branches, schema, context, depth, onPath);
+
 	const declared = schemaType(schema);
 	if (declared === "object")
 		return walkObject(value, schema, context, depth, onPath);
@@ -236,6 +242,40 @@ function walk(
 	// copied, bounded, key-checked, and recorded. An unrecognized keyword is the
 	// schema's problem, not the user's, and `merge.ts` reads it the same way.
 	return walkOpaque(value, schema, context, depth, onPath);
+}
+
+/**
+ * `anyOf`, whole value or nothing: the first branch that accepts the value
+ * without refusing any part of it. Otherwise one record names the key and what
+ * the node's `description` says it takes, and never quotes the value.
+ */
+function walkAnyOf(
+	value: unknown,
+	branches: readonly unknown[],
+	schema: ConfigSchemaNode | undefined,
+	context: WalkContext,
+	depth: number,
+	onPath: Set<object>,
+): Walked {
+	for (const branch of branches) {
+		if (!isSchemaNode(branch)) continue;
+		const collector = new MigrationRecordCollector();
+		const walked = walk(
+			value,
+			branch,
+			{ ...context, collector },
+			depth,
+			onPath,
+		);
+		if (walked !== DROPPED && collector.records.length === 0) return walked;
+	}
+	const pointer = pointerOf(context.path);
+	record(context, {
+		code: "PILENS_CFG_0005",
+		key: pointer,
+		reason: `${boundedKeyLabel(pointer)} must be ${String(schema?.description)}; ignored`,
+	});
+	return DROPPED;
 }
 
 /**
@@ -330,6 +370,7 @@ function walkObject(
 	const nextPath = onPath.add(value);
 	const policy = additionalPropertyPolicy(schema);
 	const out: ConfigObject = {};
+	let refused = false;
 	for (const [name, child] of Object.entries(value)) {
 		// The prototype-key check runs BEFORE the schema is consulted. A schema
 		// could name `__proto__` as a property, and an open node keeps every key
@@ -356,9 +397,15 @@ function walkObject(
 		const walked = walk(child, effective, context, depth + 1, nextPath);
 		context.path.pop();
 		if (walked !== DROPPED) safeAssign(out, name, walked);
+		else if (effective?.[REFUSE_ENTRY_KEY] === true) refused = true;
 	}
 	nextPath.delete(value);
-	return out;
+	if (!refused) return out;
+	return Object.fromEntries(
+		Object.entries(out).filter(
+			([name]) => denyPolicyOf(propertySchema(schema, name)) !== undefined,
+		),
+	);
 }
 
 /** Record and refuse a prototype-modifying key. Returns true when refused. */
@@ -390,11 +437,28 @@ function walkArray(
 		return DROPPED;
 	}
 	const nextPath = onPath.add(value);
+	const minItems = schema?.minItems;
+	if (typeof minItems === "number" && value.length < minItems) {
+		record(context, {
+			code: "PILENS_CFG_0005",
+			key: pointerOf(context.path),
+			reason: `array must contain at least ${minItems} item; ignored`,
+		});
+		return DROPPED;
+	}
 	const items = itemsSchema(schema);
+	const prefix = Array.isArray(schema?.prefixItems) ? schema.prefixItems : [];
 	const out: ConfigValue[] = [];
 	for (const [index, entry] of value.entries()) {
 		context.path.push(String(index));
-		const walked = walk(entry, items, context, depth + 1, nextPath);
+		const first = prefix[index];
+		const walked = walk(
+			entry,
+			isSchemaNode(first) ? first : items,
+			context,
+			depth + 1,
+			nextPath,
+		);
 		context.path.pop();
 		if (walked !== DROPPED) out.push(walked);
 	}

@@ -1,9 +1,9 @@
 /**
  * #5700: which document the open-document cap closes, and which it must not.
  *
- * Recurrences this file prevents (each guard in `enforceOpenDocumentCap`):
+ * Recurrences this file prevents (each guard in `OpenDocuments.enforceCap`):
  * - recency: a document the agent keeps editing is sent as `didChange`, never
- *   re-opened, so without `noteDocumentSent` it stays at the head of the send
+ *   re-opened, so without `nextVersion` it stays at the head of the send
  *   order and the cap closes the file being worked on instead of a cold one.
  * - live queue: the cap's close is an ordinary entry on the path's notify
  *   queue, and a newer entry replaces an unsent one. Issued while an edit
@@ -27,7 +27,6 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	handleNotifyChange,
 	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -46,6 +45,7 @@ import {
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 let tmpDir: string;
 const file = (name: string) => path.join(tmpDir, name);
@@ -101,10 +101,12 @@ describe("#5700 open-document cap: the victim", () => {
 		await open(state, "a.ts");
 		await open(state, "b.ts");
 		// a.ts was opened first, but this edit makes it the most recent.
-		expect(await handleNotifyChange(state, file("a.ts"), "// a2\n")).toBe(true);
+		expect(
+			await handleNotifyOpen(state, file("a.ts"), "// a2\n", "typescript"),
+		).toBe(true);
 		await open(state, "c.ts");
 		await waitFor(
-			() => state.openDocuments.size,
+			() => openDocumentRecords(state).openDocuments.size,
 			(n) => n === 2,
 		);
 
@@ -115,7 +117,10 @@ describe("#5700 open-document cap: the victim", () => {
 			"didOpen c.ts",
 			"didClose b.ts",
 		]);
-		expect([...state.openDocuments]).toEqual([key("a.ts"), key("c.ts")]);
+		expect([...openDocumentRecords(state).openDocuments]).toEqual([
+			key("a.ts"),
+			key("c.ts"),
+		]);
 	});
 
 	// Recurrence: a close still in flight leaves its document in
@@ -136,7 +141,7 @@ describe("#5700 open-document cap: the victim", () => {
 		await open(state, "d.ts");
 		close.resolve();
 		await waitFor(
-			() => state.openDocuments.size,
+			() => openDocumentRecords(state).openDocuments.size,
 			(n) => n <= 2,
 		);
 		await new Promise((resolve) => setImmediate(resolve));
@@ -149,7 +154,10 @@ describe("#5700 open-document cap: the victim", () => {
 			"didOpen d.ts",
 			"didClose b.ts",
 		]);
-		expect([...state.openDocuments]).toEqual([key("c.ts"), key("d.ts")]);
+		expect([...openDocumentRecords(state).openDocuments]).toEqual([
+			key("c.ts"),
+			key("d.ts"),
+		]);
 	});
 
 	// Recurrence: the close runs detached, so a rejected didClose became an
@@ -182,8 +190,16 @@ describe("#5700 open-document cap: the victim", () => {
 			`  ⚠ lsp-open-document-cap-close-failed: 1 — ${state.serverId}:close-failed: a didClose past the cap failed; the document stays open (count: 1)`,
 		]);
 
+		// The cap's own row names the cap it enforced.
+		expect(
+			getDegradationSummary()
+				.filter((group) => group.kind === "lsp-open-document-cap")
+				.flatMap((group) => group.latestReasons.map((r) => r.reason)),
+		).toEqual([expect.stringContaining("past the cap of 1;")]);
 		expect(order).toEqual(["didOpen a.ts", "didOpen b.ts"]);
-		expect(state.openDocuments.has(key("a.ts"))).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(key("a.ts"))).toBe(
+			true,
+		);
 		resetDegradationLedger();
 	});
 
@@ -193,12 +209,22 @@ describe("#5700 open-document cap: the victim", () => {
 		const order = recordWire(state, { didChange: change });
 		await open(state, "a.ts");
 
-		const first = handleNotifyChange(state, file("a.ts"), "// a1\n");
+		const first = handleNotifyOpen(
+			state,
+			file("a.ts"),
+			"// a1\n",
+			"typescript",
+		);
 		await waitFor(
 			() => order.length,
 			(n) => n === 2,
 		);
-		const second = handleNotifyChange(state, file("a.ts"), "// a2\n");
+		const second = handleNotifyOpen(
+			state,
+			file("a.ts"),
+			"// a2\n",
+			"typescript",
+		);
 		// b.ts lands past the cap while a.ts has a send in flight and an edit
 		// queued behind it.
 		await open(state, "b.ts");
@@ -212,7 +238,9 @@ describe("#5700 open-document cap: the victim", () => {
 			"didOpen b.ts",
 			"didChange a.ts",
 		]);
-		expect(state.openDocuments.has(key("a.ts"))).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(key("a.ts"))).toBe(
+			true,
+		);
 	});
 
 	it("leaves a document alone while its publish is still settling", async () => {

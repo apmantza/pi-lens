@@ -10,14 +10,17 @@
  */
 
 import { EventEmitter } from "node:events";
+import { pathToFileURL } from "node:url";
 import { vi } from "vitest";
 import type { MessageConnection } from "vscode-jsonrpc";
 import type { LSPClientState } from "../../../clients/lsp/client.js";
 import { createDiagnosticEvidence } from "../../../clients/lsp/diagnostic-evidence.js";
 import { getServerById } from "../../../clients/lsp/server.js";
+import { createPullRequests } from "../../../clients/lsp/pull.js";
+import { OpenDocuments } from "../../../clients/lsp/open-documents.js";
 import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { TEXT_DOCUMENT_SYNC_KIND_FULL } from "../../../clients/lsp/sync-kind.js";
-import { WatchedFilesQueue } from "../../../clients/lsp/watch-queue.js";
+import { WatchedFiles } from "../../../clients/lsp/watched-files.js";
 
 function createMockConnection(): MessageConnection {
 	return {
@@ -50,9 +53,12 @@ export function createMockLspProcess() {
 	};
 }
 
-export function createMockState(
-	overrides?: Partial<LSPClientState>,
-): LSPClientState {
+export function createMockState({
+	openDocumentCap,
+	...overrides
+}: Partial<LSPClientState> & {
+	openDocumentCap?: number;
+} = {}): LSPClientState {
 	const diagnosticEmitter = new EventEmitter();
 	diagnosticEmitter.setMaxListeners(50);
 	const evidence = createDiagnosticEvidence();
@@ -64,27 +70,19 @@ export function createMockState(
 		shutdownOptions: undefined,
 		exitedAt: undefined,
 		connectionDisposed: false,
-		lastError: undefined,
 		connection: createMockConnection(),
 		// #6234: the evidence fields, built as createLSPClient builds them.
 		get evidence() {
 			return evidence;
 		},
-		pullFailureHistory: [],
+		pulls: createPullRequests(),
 		// #5895 r7: mirrors createLSPClient's own initial state literal — REQUIRED
 		// (like the #1669 openDocumentUris note below), so a test exercises the
 		// real field-present path the live client runs, not a ?. fallback.
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
-		documentOpenedAt: new Map(),
 		diagnosticEmitter,
-		documentVersions: new Map(),
-		notifyChangeQueues: new Map(),
-		sentReadStamps: new Map(),
-		documentContentHashes: new Map(),
-		incrementalTextRetainedEntries: 0,
-		incrementalTextRetainedBytes: 0,
-		openDocuments: new Set(),
+		documents: new OpenDocuments(openDocumentCap),
 		// #3310: mirrors createLSPClient's own initial state literal.
 		emptyFirstPublishHoldSpent: false,
 		// #6077: mirrors createLSPClient's own initial state literal.
@@ -92,15 +90,6 @@ export function createMockState(
 		progressTokensOverflowed: false,
 		awaitedTitleTimeoutLogged: false,
 		diagnosticFences: new Map(),
-		closedDocuments: new Set(),
-		// #1669 review F8: REQUIRED, not left to the `?.`-optional default —
-		// both are `optional` on `LSPClientState`, and a factory that omits
-		// them makes every test exercise the `?.`-fallback branch (e.g.
-		// `state.openDocumentUris?.get(...) ?? pathToFileURL(...)`) instead of
-		// the real optional-field-present path every live client actually
-		// runs under.
-		openDocumentUris: new Map(),
-		pendingOpens: new Set(),
 		projectIdentityProbedFiles: new Set(),
 		// #1669: mirrors `createLSPClient`'s own initial state literal, which
 		// sets this explicitly rather than leaving it undefined — a test that
@@ -139,12 +128,12 @@ export function createMockState(
 		root: "/project",
 		// biome-ignore lint/suspicious/noExplicitAny: mock process shape
 		lspProcess: createMockLspProcess() as any,
-		watchQueue: undefined as unknown as WatchedFilesQueue,
+		watched: undefined as unknown as WatchedFiles,
 		...overrides,
 	};
 	// #6230: mirror `createLSPClient`, which resolves the reading's rules from
 	// the server's strategy row and its registry row's deviations.
-	if (!("answerRules" in (overrides ?? {}))) {
+	if (!("answerRules" in overrides)) {
 		state.answerRules = answerRulesFor(
 			state.serverId,
 			state.launchVariant,
@@ -152,14 +141,50 @@ export function createMockState(
 			state.serverRole,
 		);
 	}
-	// #271: mirror production — the queue flushes a batched didChangeWatchedFiles
-	// through the (mock) connection. Tests drive it via state.watchQueue.flush().
-	if (!state.watchQueue) {
-		state.watchQueue = new WatchedFilesQueue((changes) => {
-			void state.connection.sendNotification(
-				"workspace/didChangeWatchedFiles",
-				{ changes },
-			);
+	// #271: mirror production — the owner flushes a batched didChangeWatchedFiles
+	// through the (mock) connection. Tests drive it via state.watched.flush().
+	if (!state.watched) {
+		state.watched = new WatchedFiles({
+			serverId: state.serverId,
+			root: state.root,
+			launchVariant: state.launchVariant,
+			startedAtMs: state.startedAtMs,
+			get resendRecheck() {
+				return state.resendRecheck;
+			},
+			get skipsOwnOpenNotice() {
+				return state.skipsOwnOpenNotice;
+			},
+			get didCreateFilters() {
+				return state.fileOperationFilters?.didCreate;
+			},
+			isAlive: () =>
+				state.isConnected &&
+				!state.isDestroyed &&
+				!state.lspProcess.process.killed,
+			isOpen: (path) => state.documents.isOpen(path),
+			uri: (filePath, normalizedPath) =>
+				state.documents.uri(normalizedPath) ?? pathToFileURL(filePath).href,
+			registrations: () => state.dynamicRegistrations.values(),
+			canReloadProjects: () => false,
+			sendWatchedChanges: async (changes) => {
+				await state.connection.sendNotification(
+					"workspace/didChangeWatchedFiles",
+					{ changes },
+				);
+				return true;
+			},
+			sendDidCreate: async (uris) => {
+				await state.connection.sendNotification("workspace/didCreateFiles", {
+					files: uris.map((uri) => ({ uri })),
+				});
+				return true;
+			},
+			reloadProjects: async () => false,
+			noteCreations: () => {},
+			noteFlushed: () => {},
+			noteTold: () => {},
+			noteOwnNotice: () => {},
 		});
 	}
 	return state;

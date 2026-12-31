@@ -51,6 +51,7 @@ import { waitFor } from "./interleaving-kit.js";
 import { createMockState } from "./lsp/mock-client-state.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { openDocumentRecords } from "../support/lsp-open-documents.js";
 
 function gate() {
 	let open!: () => void;
@@ -1024,7 +1025,6 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 						saved,
 						readStamp,
 					),
-				change: vi.fn(async () => {}),
 				close: vi.fn(async () => {}),
 			},
 			pingLiveness: vi.fn().mockResolvedValue(true),
@@ -1522,7 +1522,7 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 		it("R1: a replaced session's format resyncs the next session's open document to the bytes on disk, without a spawn", async () => {
 			lsp.realService = getLSPService;
 			lspClient.isDocumentOpen = (fp: string) =>
-				lspState.openDocuments.has(normalizeMapKey(fp));
+				openDocumentRecords(lspState).openDocuments.has(normalizeMapKey(fp));
 			const c = armChild({ write: true });
 			const drain = handleAgentEnd(drainDeps());
 			await c.didRead;
@@ -1631,7 +1631,7 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 		async function currentServiceHoldsF() {
 			lsp.realService = getLSPService;
 			lspClient.isDocumentOpen = (fp: string) =>
-				lspState.openDocuments.has(normalizeMapKey(fp));
+				openDocumentRecords(lspState).openDocuments.has(normalizeMapKey(fp));
 			await getLSPService().touchFile(filePath, "const x=1\n", {
 				diagnostics: "none",
 				source: "read-warm",
@@ -1771,7 +1771,7 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 		it("OrphanGiveUp (#3828, #3576 R1): after /new the late resync brings only a document the next session already holds to the bytes on disk, without a spawn", async () => {
 			lsp.realService = getLSPService;
 			lspClient.isDocumentOpen = (fp: string) =>
-				lspState.openDocuments.has(normalizeMapKey(fp));
+				openDocumentRecords(lspState).openDocuments.has(normalizeMapKey(fp));
 			const { c, install } = await giveUpBeforeTheChildRuns();
 			newSession();
 			// Session 2's read-warm touch opens F before the child writes.
@@ -2077,7 +2077,7 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 			const [settle, held, session] = expected.cell.split(", ");
 			lsp.realService = getLSPService;
 			lspClient.isDocumentOpen = (fp: string) =>
-				lspState.openDocuments.has(normalizeMapKey(fp));
+				openDocumentRecords(lspState).openDocuments.has(normalizeMapKey(fp));
 			// A save-triggered server: it declared `textDocumentSync.save`.
 			lspState.saveOptions = { includeText: false };
 			const didSaves: string[] = [];
@@ -2107,7 +2107,9 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 				if (held === "not held") {
 					// The harness's own `service` opened F on this shared mock
 					// client in `beforeEach`; the singleton's client must not.
-					lspState.openDocuments.delete(normalizeMapKey(filePath));
+					openDocumentRecords(lspState).openDocuments.delete(
+						normalizeMapKey(filePath),
+					);
 					const sibling = path.join(env.tmpDir, "g.ts");
 					fs.writeFileSync(sibling, "let y=1\n");
 					await readWarm(sibling, "let y=1\n");
@@ -2212,7 +2214,7 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 			// singleton; its client holds F once the pipeline has synced it.
 			lsp.realService = getLSPService;
 			lspClient.isDocumentOpen = (fp: string) =>
-				lspState.openDocuments.has(normalizeMapKey(fp));
+				openDocumentRecords(lspState).openDocuments.has(normalizeMapKey(fp));
 		});
 
 		function runInBand(signal?: AbortSignal) {
@@ -2554,7 +2556,9 @@ describe("#3529: the drain's LSP sync ends on the bytes on disk", () => {
 						// The live client dropped F (idle eviction, a close).
 						lspClient.isDocumentOpen = (fp: string) =>
 							normalizeMapKey(fp) !== normalizeMapKey(filePath) &&
-							lspState.openDocuments.has(normalizeMapKey(fp));
+							openDocumentRecords(lspState).openDocuments.has(
+								normalizeMapKey(fp),
+							);
 					} else if (session !== "same session" && held !== "not held") {
 						// The successor's read-warm touch opens F before the child writes.
 						await getLSPService().touchFile(filePath, "const x=1\n", {

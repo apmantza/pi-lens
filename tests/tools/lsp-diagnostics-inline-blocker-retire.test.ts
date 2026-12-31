@@ -191,7 +191,6 @@ async function runTool(
 		cacheManager,
 		() => cwd,
 		undefined,
-		undefined,
 		() => ++token,
 		undefined,
 		() => runtime as any,
@@ -294,6 +293,81 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		expect(typeof retires[0].writeIndex).toBe("number");
 		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 	});
+
+	// Recurrence (#6603, PR #6778 V3): the check that no longer reports the
+	// problem left the commit blocked; one that still hints at it must not open it.
+	it.each([
+		["one file", "clean", false],
+		["one file", "a hint", true],
+		["a batch", "clean", false],
+		["a batch", "a hint", true],
+	] as const)(
+		"#6603: a check of %s that reads %s decides a blocker the server holds",
+		async (mode, answer, stands) => {
+			const file = path.join(tmp, "a.ts");
+			fs.writeFileSync(file, "x;\n");
+			const second = path.join(tmp, "b.ts");
+			fs.writeFileSync(second, "y;\n");
+			getServersForFileWithConfig.mockImplementation(() => [
+				makeServer("typescript", tmp),
+			]);
+			const hint = {
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+				severity: 4,
+				source: "typescript",
+				code: 7027,
+				message: "Unreachable code detected.",
+			};
+			createLSPClient.mockImplementation(async (opts: { serverId: string }) =>
+				makeAnsweringClient(
+					opts.serverId,
+					tmp,
+					file,
+					answer === "a hint" ? [hint] : [],
+				),
+			);
+			const held = {
+				id: "eslint",
+				message: "Unreachable code.",
+				filePath: file,
+				line: 1,
+				column: 1,
+				severity: "error" as const,
+				semantic: "blocking" as const,
+				tool: "eslint",
+				runnerId: "eslint",
+				rule: "no-unreachable",
+				heldBy: [{ runnerId: "lsp", serverId: "typescript" }],
+			};
+			runtime.blockers.recordInlineBlockers(
+				file,
+				"STOP",
+				1,
+				["eslint"],
+				[1],
+				undefined,
+				[held],
+			);
+			await runTool(
+				{
+					...(mode === "a batch" ? { paths: [file, second] } : { path: file }),
+					severity: "error",
+					serverScope: "primary",
+					waitMs: 10_000,
+				},
+				tmp,
+				runtime,
+				retires,
+			);
+			expect(retires.length).toBeGreaterThan(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(
+				stands ? 1 : 0,
+			);
+		},
+	);
 
 	it("F1: a NON-LSP-origin blocker survives an LSP-only clean", async () => {
 		// The probe from review round 1. Inline blockers are built from every

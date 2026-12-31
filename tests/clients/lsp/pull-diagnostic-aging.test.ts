@@ -14,7 +14,6 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import {
-	clientRequestWorkspaceDiagnostics,
 	clientWaitForDiagnostics,
 	createLSPClient,
 	type LSPClientState,
@@ -25,13 +24,13 @@ import { createMockState } from "./mock-client-state.js";
 
 const TEST_FILE = "/project/aging.ts";
 
-function pullState(workspaceDiagnostics = false): LSPClientState {
+function pullState(): LSPClientState {
 	return createMockState({
 		serverId: "typescript",
 		workspaceDiagnosticsSupport: {
 			advertised: true,
 			mode: "pull",
-			workspaceDiagnostics,
+			workspaceDiagnostics: false,
 			diagnosticProviderKind: "static",
 		},
 	});
@@ -47,55 +46,42 @@ afterEach(async () => {
 });
 
 describe("#1889 pull request aging", () => {
-	it.each([
-		["document", false],
-		["workspace", true],
-	] as const)(
-		"keeps timed-out %s pulls bounded when the server ignores cancellation",
-		async (_kind, workspaceDiagnostics) => {
-			const state = pullState(workspaceDiagnostics);
-			let active = 0;
-			let peakActive = 0;
-			let cancellations = 0;
-			state.connection.sendRequest = vi.fn(
-				(
-					method: string,
-					_params: unknown,
-					token?: {
-						onCancellationRequested(listener: () => void): { dispose(): void };
-					},
-				) => {
-					const expected = workspaceDiagnostics
-						? "workspace/diagnostic"
-						: "textDocument/diagnostic";
-					if (method !== expected) return Promise.resolve(undefined);
-					active += 1;
-					peakActive = Math.max(peakActive, active);
-					return new Promise<undefined>(() => {
-						token?.onCancellationRequested(() => {
-							cancellations += 1;
-						});
-					});
+	it("keeps timed-out document pulls bounded when the server ignores cancellation", async () => {
+		const state = pullState();
+		let active = 0;
+		let peakActive = 0;
+		let cancellations = 0;
+		state.connection.sendRequest = vi.fn(
+			(
+				method: string,
+				_params: unknown,
+				token?: {
+					onCancellationRequested(listener: () => void): { dispose(): void };
 				},
-			) as unknown as typeof state.connection.sendRequest;
-
-			for (let iteration = 0; iteration < 12; iteration += 1) {
-				if (workspaceDiagnostics) {
-					await clientRequestWorkspaceDiagnostics(state, 5);
-				} else {
-					await clientWaitForDiagnostics(state, TEST_FILE, 5, {
-						pullOnly: true,
+			) => {
+				if (method !== "textDocument/diagnostic")
+					return Promise.resolve(undefined);
+				active += 1;
+				peakActive = Math.max(peakActive, active);
+				return new Promise<undefined>(() => {
+					token?.onCancellationRequested(() => {
+						cancellations += 1;
 					});
-				}
-			}
+				});
+			},
+		) as unknown as typeof state.connection.sendRequest;
 
-			// #6162: a document pull stays open for its late reply; the workspace
-			// pull has no store for one and is still cancelled.
-			expect(cancellations).toBe(workspaceDiagnostics ? 1 : 0);
-			expect(active).toBe(1);
-			expect(peakActive).toBe(1);
-		},
-	);
+		for (let iteration = 0; iteration < 12; iteration += 1) {
+			await clientWaitForDiagnostics(state, TEST_FILE, 5, {
+				pullOnly: true,
+			});
+		}
+
+		// #6162: a document pull stays open for its late reply.
+		expect(cancellations).toBe(0);
+		expect(active).toBe(1);
+		expect(peakActive).toBe(1);
+	});
 });
 
 const BUDGET_MS = 150;
@@ -142,7 +128,6 @@ async function armPullServer(answers: Array<Promise<unknown> | undefined>) {
 	peer.onRequest("textDocument/diagnostic", (params: any) =>
 		answer(path.basename(params.textDocument.uri)),
 	);
-	peer.onRequest("workspace/diagnostic", () => answer("workspace"));
 	peer.onRequest("shutdown", () => null);
 	const child = Object.assign(new EventEmitter(), {
 		killed: false,
@@ -205,8 +190,6 @@ async function armPullServer(answers: Array<Promise<unknown> | undefined>) {
 		drained,
 		ask: (options?: { minVersion?: number }, budgetMs = BUDGET_MS) =>
 			timed(() => client.waitForDiagnostics(file, budgetMs, options)),
-		askWorkspace: () =>
-			timed(() => client.requestWorkspaceDiagnostics(BUDGET_MS)),
 	};
 }
 
@@ -223,11 +206,12 @@ describe("#6627 a pull that ran out of time", () => {
 	it.each<[string, (server: Armed) => Promise<unknown>]>([
 		[
 			"the file's own text",
-			({ client, file }) => client.notify.change(file, "v2\n"),
+			({ client, file }) => client.notify.open(file, "v2\n", "typescript"),
 		],
 		[
 			"another file's text",
-			({ client, exporter }) => client.notify.change(exporter, "v2\n"),
+			({ client, exporter }) =>
+				client.notify.open(exporter, "v2\n", "typescript"),
 		],
 		["a closed file", ({ client, exporter }) => client.closeDocument(exporter)],
 		[
@@ -274,7 +258,7 @@ describe("#6627 a pull that ran out of time", () => {
 		const server = await armPullServer([]);
 		await server.ask();
 		for (let i = 0; i < 3; i += 1) {
-			await server.client.notify.change(server.file, "v1\n");
+			await server.client.notify.open(server.file, "v1\n", "typescript");
 			const { result, ms } = await server.ask();
 			expect(result).toBe("deadline-expired");
 			expect(ms).toBeLessThan(BUDGET_MS / 2);
@@ -287,22 +271,9 @@ describe("#6627 a pull that ran out of time", () => {
 	it("leaves at most two open, however often the content changes", async () => {
 		const server = await armPullServer([]);
 		for (let i = 0; i < 5; i += 1) {
-			await server.client.notify.change(server.file, `edit ${i}\n`);
+			await server.client.notify.open(server.file, `edit ${i}\n`, "typescript");
 			const { ms } = await server.ask();
 			if (i >= 2) expect(ms).toBeLessThan(BUDGET_MS / 2);
-		}
-		expect(server.pulls).toHaveLength(2);
-	});
-
-	// The same gate for `workspace/diagnostic`.
-	it("holds back a workspace pull by the same rule", async () => {
-		const server = await armPullServer([]);
-		await server.askWorkspace();
-		await server.askWorkspace();
-		expect(server.pulls).toHaveLength(1);
-		for (let i = 0; i < 3; i += 1) {
-			await server.client.notify.change(server.file, `edit ${i}\n`);
-			await server.askWorkspace();
 		}
 		expect(server.pulls).toHaveLength(2);
 	});
@@ -317,7 +288,7 @@ describe("#6627 a pull that ran out of time", () => {
 			Promise.resolve(CLEAN),
 		]);
 		await server.ask();
-		await server.client.notify.change(server.file, "v2\n");
+		await server.client.notify.open(server.file, "v2\n", "typescript");
 		expect((await server.ask()).result).toBe("answered");
 		late(FINDING);
 		await server.drained();
@@ -353,7 +324,7 @@ describe("#6627 a pull that ran out of time", () => {
 	it("does not wait after a readiness wait when nothing may go out", async () => {
 		const server = await armPullServer([]);
 		for (const text of ["v2\n", "v3\n"]) {
-			await server.client.notify.change(server.file, text);
+			await server.client.notify.open(server.file, text, "typescript");
 			await server.ask();
 		}
 		const announce = async (quiescent: boolean) => {

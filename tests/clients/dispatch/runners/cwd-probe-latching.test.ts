@@ -482,7 +482,9 @@ describe("credo runner: a stalled probe does not disable the runner (#1494)", ()
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
 			args.includes("--version")
 				? okResult()
-				: okResult(JSON.stringify({ issues: [] })),
+				: args[1] === "info"
+					? okResult(JSON.stringify({ config: { files: ["a.ex"] } }))
+					: okResult(JSON.stringify({ issues: [] })),
 		);
 		expect((await runner.run(ctx)).status).toBe("succeeded");
 		expect(versionProbeCalls()).toHaveLength(1);
@@ -504,7 +506,11 @@ describe("rust-clippy runner: a stalled probe does not disable the runner (#1494
 		).default;
 		const ctx = { cwd, filePath } as never;
 
-		expect((await runner.run(ctx)).status).toBe("skipped");
+		// #6759: stated, so the commit gate refuses once, not every time.
+		expect(await runner.run(ctx)).toMatchObject({
+			status: "skipped",
+			skipReason: "probe-incomplete",
+		});
 		expect(versionProbeCalls()).toHaveLength(1);
 		// A timeout is not evidence clippy is missing, so it must not be
 		// remembered past its cooldown.

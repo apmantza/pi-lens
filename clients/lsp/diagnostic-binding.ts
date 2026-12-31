@@ -182,8 +182,7 @@ export interface TouchFileResult {
 	inconclusiveDetail?: string;
 	/**
 	 * #4403: the subset of {@link inconclusiveServerIds} the operator turned off
-	 * in `lsp.disabledServers`, present only on a `"primary-unavailable"`
-	 * touch. The rest could not be started, or were still starting.
+	 * in config, present only on a `"primary-unavailable"` touch. The rest could not be started, or were still starting.
 	 */
 	disabledPrimaryServerIds?: string[];
 	/**
@@ -257,6 +256,14 @@ export interface TouchFileResult {
 	 */
 	reusedAnswer?: { serverId: string; publishedAt: number; rechecks?: true };
 	/**
+	 * #6704: this primary said "no findings", but earlier sends overlapped, so
+	 * the answer counts only in `forMs` more, past this touch's budget. No send
+	 * is owed an answer, so sending the document once more (`resendUnchanged`)
+	 * makes the next answer count at once. Absent for a server not declared to
+	 * re-check unchanged bytes: a re-send there would bring no answer.
+	 */
+	heldEmptyAnswer?: { serverId: string; forMs: number };
+	/**
 	 * Primary-role servers whose client acquisition for this touch was cold
 	 * (`cold-spawn` or `cold-spawn-joined`): no warm client served the root
 	 * when the touch began, so the wait includes the spawn and handshake.
@@ -265,6 +272,18 @@ export interface TouchFileResult {
 	 */
 	coldSpawnServerIds?: string[];
 	binding?: DiagnosticBinding;
+}
+
+/**
+ * Name the server on diagnostics read from its client: a client's own list does
+ * not. Every read that leaves the client goes through here, or no later answer
+ * of that server can end the rows it became (#6745).
+ */
+export function attributeDiagnostics(
+	serverId: string,
+	diagnostics: readonly import("./client.js").LSPDiagnostic[],
+): import("./client.js").LSPDiagnostic[] {
+	return diagnostics.map((diagnostic) => ({ ...diagnostic, serverId }));
 }
 
 /**
@@ -474,6 +493,13 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 }
 
 /**
+ * Which setting turned a server off, in the one wording every notice uses
+ * (#2372). It names both settings that can: no caller knows which one did.
+ */
+export const SERVER_TURNED_OFF_BY =
+	"disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled";
+
+/**
  * #4403: why no primary answered, in the one wording every route renders: the
  * per-file note, the batch tally, the `mode=full` sweep, and the write-time
  * status line. `disabledFallback` is a disabled primary whose `fallbackFor`
@@ -486,13 +512,10 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 export const PRIMARY_UNAVAILABLE_CAUSE = {
 	unstarted: "it could not be started, or was still starting",
 	trustRefused: "it was refused because the project is not trusted",
-	disabled: "it is disabled in config by lsp.disabledServers",
-	disabledFallback:
-		"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting",
-	either:
-		"it could not be started, was still starting, or is disabled in config by lsp.disabledServers",
-	eitherTrust:
-		"it was refused because the project is not trusted, could not be started, was still starting, or is disabled in config by lsp.disabledServers",
+	disabled: `it is ${SERVER_TURNED_OFF_BY}`,
+	disabledFallback: `it is ${SERVER_TURNED_OFF_BY}, and its fallback could not be started, or was still starting`,
+	either: `it could not be started, was still starting, or is ${SERVER_TURNED_OFF_BY}`,
+	eitherTrust: `it was refused because the project is not trusted, could not be started, was still starting, or is ${SERVER_TURNED_OFF_BY}`,
 } as const;
 
 export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
@@ -1015,4 +1038,62 @@ export function createDiskBindingCache(): DiskBindingCache {
 			return cached.hash === stored.contentHash;
 		},
 	};
+}
+
+/**
+ * One contributor's answer, as the touch returns it: frozen in the merge tick,
+ * or the tsserver confirm's answer in its place.
+ */
+export interface AnswerAtMerge {
+	readonly diags: import("./client.js").LSPDiagnostic[];
+	readonly pathVersion?: number | undefined;
+	/** When the client stored it, or when the confirm answered. */
+	readonly publishedAt?: number | undefined;
+	/** `AnswerBacklog.heldEmptyMs` (#6704). */
+	readonly heldEmptyMs?: number | undefined;
+}
+
+/**
+ * #5040, #6704: the answers a merge reports that the servers did not renew
+ * inside the touch. A push-only server that already holds these bytes gets no
+ * send, so its stored answer may predate the caller's own change. The oldest
+ * one is named, and the caller, who alone knows what changed, judges it. A
+ * publication past the pre-touch version is the touch's own answer. Callers
+ * leave auxiliaries out: their findings are local to the file (#1720).
+ */
+export function answersNotRenewed(
+	contributors: readonly {
+		readonly serverId: string;
+		/** The server re-checks a document sent again with the same bytes. */
+		readonly rechecks: boolean;
+		readonly versionBeforeTouch: number | undefined;
+		readonly merged: AnswerAtMerge | undefined;
+	}[],
+): Pick<TouchFileResult, "reusedAnswer" | "heldEmptyAnswer"> {
+	const found: Pick<TouchFileResult, "reusedAnswer" | "heldEmptyAnswer"> = {};
+	for (const {
+		serverId,
+		rechecks,
+		versionBeforeTouch,
+		merged,
+	} of contributors) {
+		if (rechecks && merged?.heldEmptyMs !== undefined)
+			found.heldEmptyAnswer = { serverId, forMs: merged.heldEmptyMs };
+		if (
+			versionBeforeTouch !== undefined &&
+			merged?.pathVersion !== undefined &&
+			merged.pathVersion > versionBeforeTouch
+		)
+			continue;
+		const publishedAt = merged?.publishedAt;
+		if (publishedAt === undefined) continue;
+		if (found.reusedAnswer && found.reusedAnswer.publishedAt <= publishedAt)
+			continue;
+		found.reusedAnswer = {
+			serverId,
+			publishedAt,
+			...(rechecks && { rechecks: true as const }),
+		};
+	}
+	return found;
 }

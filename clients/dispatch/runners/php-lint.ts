@@ -1,6 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -17,6 +16,7 @@ import {
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 } from "./utils/tool-failure.js";
 
@@ -35,6 +35,7 @@ function parsePhpLintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const output = raw.trim();
 	if (!output || !/(?:PHP )?Parse error:/i.test(output)) return [];
@@ -49,11 +50,7 @@ function parsePhpLintOutput(
 	// follows no includes today, so this drops nothing under our argv — it pins
 	// the attribution the parser was asserting without asking.
 	const reported = messageMatch?.[2]?.trim();
-	if (
-		reported &&
-		!pathsEqual(path.resolve(cwd, reported), path.resolve(cwd, filePath))
-	)
-		return [];
+	if (reported && !sink.isTarget(cwd, reported, filePath)) return [];
 
 	return [
 		{
@@ -103,7 +100,8 @@ const phpLintRunner: RunnerDefinition = {
 				output: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
 				exitCodes: PHP_LINT_EXIT_CODES,
 			},
-			(output) => entriesOnly(parsePhpLintOutput(output, ctx.filePath, cwd)),
+			(output, sink) =>
+				entriesOnly(parsePhpLintOutput(output, ctx.filePath, cwd, sink)),
 		);
 		if (run.skipped) return run.skipped;
 		return finishParsedRun({
@@ -113,6 +111,7 @@ const phpLintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

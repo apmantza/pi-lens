@@ -7,8 +7,8 @@
  * clear at the end of the handler used to run unconditionally, so a turn_end
  * that had been dispatched for turn N deleted the worklist turn N+1 had
  * already started filling — the next turn's edits reached no pipeline and no
- * findings. `turnIndexAtDispatch` is captured before the first await and
- * compared inside `clearOwnedTurnState`; PR #2897's verify measured deleting
+ * findings. `settleTurn` captures the turn index before the first await and
+ * compares it before the clear; PR #2897's verify measured deleting
  * that comparison green on 115 files.
  *
  * The seam is the real `handleTurnEnd`, the real `RuntimeCoordinator` and the

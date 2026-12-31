@@ -32,11 +32,10 @@
  * secrets (pending dedup vs gitleaks), and license compliance are follow-ups
  * tracked on #131.
  *
- * Scope note (#1562 class fix): `fs`'s own tree walk is handed
- * `--skip-dirs` per shared scratch/cache tree (`scratch-tree-policy.ts`,
- * derived from the same `EXCLUDED_DIRS` gitleaks/opengrep use) so its
- * `secret` scanner doesn't repeat gitleaks's `.pi/greedysearch-sources/`
- * false-positive shape.
+ * Scope note (#1562 class fix): `fs`'s own tree walk is handed `--skip-dirs`
+ * for the secrets tier of `scratch-tree-policy.ts`, as gitleaks is, so build
+ * and vendored output is searched for keys. Dependency and license rows from
+ * the broader `EXCLUDED_DIRS` trees are dropped from the report.
  *
  * Refs: #131, #1562
  */
@@ -57,7 +56,8 @@ import {
 	toPosix,
 } from "./path-utils.js";
 import {
-	getScratchTreeGlobPatterns,
+	getScratchTreeDirNames,
+	getSecretsLaneSkipGlobs,
 	nestedWorktreeOffsets,
 } from "./scratch-tree-policy.js";
 import { parseReportJson } from "./report-scan.js";
@@ -370,6 +370,18 @@ export function worktreeSkipDirs(
 	return skips;
 }
 
+/**
+ * Whether a report target lies under a tree the dependency scan leaves out.
+ * Letter case counts, as in trivy's own `--skip-dirs`: `Build/` can be source.
+ */
+function inExcludedTree(target: string | undefined): boolean {
+	const folders = toPosix(target ?? "")
+		.split("/")
+		.slice(0, -1);
+	const left = getScratchTreeDirNames();
+	return folders.some((folder) => left.includes(folder));
+}
+
 // --- Client ---
 
 export class TrivyClient extends SecurityScanClient<TrivyResult> {
@@ -436,11 +448,9 @@ export class TrivyClient extends SecurityScanClient<TrivyResult> {
 				// downstream against gitleaks / ast-grep.
 				//
 				// `--skip-dirs` (#1562 class fix): trivy's `fs` scan walks `cwd`
-				// ITSELF (unlike knip/jscpd, which pi-lens's own `EXCLUDED_DIRS`-aware
-				// walker feeds a pre-filtered file list). Without this, its `secret`
-				// scanner is exactly as exposed to `.pi/greedysearch-sources/`-style
-				// scratch trees as gitleaks was — same doublestar-glob patterns
-				// `scratch-tree-policy.ts` derives from the SAME `EXCLUDED_DIRS` list.
+				// ITSELF. The one walk also feeds the secret scanner, so it takes
+				// the secrets tier (#6772: build output can hold a real key); the
+				// dependency and license rows keep the broad list in `parse`.
 				return safeSpawnAsync(
 					bin,
 					[
@@ -455,19 +465,22 @@ export class TrivyClient extends SecurityScanClient<TrivyResult> {
 						reportPath,
 						"--quiet",
 						"--no-progress",
-						...[
-							...getScratchTreeGlobPatterns(),
-							...worktreeSkipDirs(cwd),
-						].flatMap((glob) => ["--skip-dirs", glob]),
+						...[...getSecretsLaneSkipGlobs(), ...worktreeSkipDirs(cwd)].flatMap(
+							(glob) => ["--skip-dirs", glob],
+						),
 						cwd,
 					],
 					{ cwd, timeout: SCAN_TIMEOUT_MS },
 				);
 			},
 			parse: (raw, scannedAt) => {
-				const findings = parseTrivyReport(raw);
+				const findings = parseTrivyReport(raw).filter(
+					(f) => !inExcludedTree(f.target),
+				);
 				const secrets = parseTrivySecrets(raw);
-				const licenses = parseTrivyLicenses(raw);
+				const licenses = parseTrivyLicenses(raw).filter(
+					(l) => !inExcludedTree(l.filePath),
+				);
 				// #2154: the one trivy site that parsed a scan of this root.
 				return {
 					success: true,

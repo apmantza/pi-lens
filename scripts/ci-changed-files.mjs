@@ -84,6 +84,9 @@ export const PR_SMOKE_PATHS = [
 	"scripts/rpc-load-check.mjs",
 	"scripts/lib/latency-log-phases.mjs",
 	"tests/fixtures/rpc-load-check/**",
+	// The standalone pi check and its judge (refs #6475).
+	"scripts/standalone-pi-smoke.mjs",
+	"scripts/lib/standalone-pi-rows.mjs",
 	// Host-crash seams the RPC smoke exists to catch (#4401).
 	"scripts/bundle-dist.mjs",
 	"clients/project-snapshot.ts",
@@ -319,6 +322,8 @@ export const MACOS_PATHS = [
 	"clients/host-tool-path.ts",
 	"clients/lsp/launch.ts",
 	"clients/lsp/client.ts",
+	// Rename path matching, split out of client.ts (#6758).
+	"clients/lsp/capability-detection.ts",
 ];
 
 /** Label that forces `trust=true` on a PR or its linked issue (#5855). */

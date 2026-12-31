@@ -12,6 +12,8 @@
  * boundary). Only the server registry and client construction are doubled.
  */
 
+import { MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES } from "../../../clients/lsp/open-documents.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
@@ -34,6 +36,7 @@ import { getGlobalPiLensLogDir } from "../../../clients/probe-home-state.js";
 import { waitFor } from "../interleaving-kit.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { WatchedFilesQueue } from "../../../clients/lsp/watch-queue.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 
 const { getServersForFileWithConfig, createLSPClient } = vi.hoisted(() => ({
@@ -76,7 +79,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** Wait for a path's notify queue to drain through its promise chain. */
 const queueDrained = (state: ReturnType<typeof createMockState>) =>
 	waitFor(
-		() => state.notifyChangeQueues.size,
+		() => openDocumentRecords(state).queue.notifyChangeQueues.size,
 		(size) => size === 0,
 		{ timeoutMs: 2_000, yieldControl: tick },
 	);
@@ -111,6 +114,13 @@ async function durableDegradations(): Promise<string[]> {
 		});
 }
 
+// A queued watched-files batch outlives its case: its Created record would
+// retire a later case's answers, so each case drops its own.
+const mockStates: Array<ReturnType<typeof createMockState>> = [];
+afterEach(() => {
+	for (const state of mockStates.splice(0)) state.watched.cancel();
+});
+
 /**
  * `reportRecord: false` builds the client shape #4532 gap 9 F3 is about: one
  * that cannot say what it holds. `reportQueue: false` is the other unanswerable
@@ -128,7 +138,12 @@ async function setup(
 ) {
 	const serverId = options.serverId ?? "typescript";
 	const root = options.root ?? ROOT;
+	// These paths exist on no disk, so an open queues a Created for each. Once
+	// that batch goes out the skip under test rightly no longer applies, and
+	// whether it goes out depends on how slow the host is (#6799).
+	vi.spyOn(WatchedFilesQueue.prototype, "enqueue").mockImplementation(() => {});
 	const state = createMockState({ root, serverId });
+	mockStates.push(state);
 	// The server declared `save`, so a standalone `notify.save` reaches the wire
 	// and the save mark means something (#3405).
 	state.saveOptions = { includeText: false };
@@ -193,7 +208,6 @@ async function setup(
 					silent,
 					saved,
 				),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),
@@ -404,9 +418,9 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 
 		// The queue is idle and the server holds the bytes the last touch named.
 		expect(texts().at(-1)).toBe(`didChange:${A}`);
-		expect(state.documentContentHashes.get(FILE)?.hash).toBe(
-			hashDiagnosticContent(A),
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(FILE)?.hash,
+		).toBe(hashDiagnosticContent(A));
 		expect(held).toHaveLength(0);
 	});
 
@@ -479,7 +493,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		await queueDrained(state);
 		return {
 			contentBearing,
-			hash: state.documentContentHashes.get(FILE)?.hash,
+			hash: openDocumentRecords(state).documentContentHashes.get(FILE)?.hash,
 			last: texts().at(-1),
 		};
 	};
@@ -507,6 +521,12 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 
 	// R4 P3: overflow removes oldest evidence; re-pushing refreshes its order.
 	it("bounds touch evidence at 800 and evicts the oldest unrefreshed entry", async () => {
+		// The subject is the touch evidence, not the watched notices: none of
+		// these files is on disk, and each sent Created would retire the answers
+		// before it and re-send them.
+		vi.spyOn(WatchedFilesQueue.prototype, "enqueue").mockImplementation(
+			() => {},
+		);
 		const { service, texts } = await setup();
 		const touch = { diagnostics: "none" as const, source: "test" };
 		const file = (n: number) => `/repo/cap-${n}.ts`;
@@ -813,7 +833,10 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 			// failure's retry is still to come, so the retry saves THESE bytes.
 			const pushing = service.openFile(FILE, B);
 			await waitFor(
-				() => state.notifyChangeQueues.get(normalizeMapKey(FILE))?.pending,
+				() =>
+					openDocumentRecords(state).queue.notifyChangeQueues.get(
+						normalizeMapKey(FILE),
+					)?.pending,
 				(queued) => queued !== undefined,
 				{ timeoutMs: 2_000, yieldControl: tick },
 			);
@@ -957,13 +980,17 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		});
 		const savedTouch = service.touchFile(FILE, A, { ...touch, saved: true });
 		await waitFor(
-			() => state.notifyChangeQueues.get(FILE)?.pending?.saved === true,
+			() =>
+				openDocumentRecords(state).queue.notifyChangeQueues.get(FILE)?.pending
+					?.saved === true,
 			Boolean,
 			{ timeoutMs: 2_000, yieldControl: tick },
 		);
 		const replacement = service.openFile(FILE, B);
 		await waitFor(
-			() => state.notifyChangeQueues.get(FILE)?.pending?.coalescedCount ?? 0,
+			() =>
+				openDocumentRecords(state).queue.notifyChangeQueues.get(FILE)?.pending
+					?.coalescedCount ?? 0,
 			(n) => n > 0,
 			{ timeoutMs: 2_000, yieldControl: tick },
 		);
@@ -1095,12 +1122,14 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		// eviction rebuild strips.
 		for (
 			let index = 0;
-			index < clientModule.MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
+			index < MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
 			index++
 		) {
 			await service.openFile(`/repo/evict-${index}.ts`, `text-${index}`);
 		}
-		const stripped = state.documentContentHashes.get(normalizeMapKey(FILE));
+		const stripped = openDocumentRecords(state).documentContentHashes.get(
+			normalizeMapKey(FILE),
+		);
 		expect(
 			stripped?.text,
 			"the fixture must have stripped the payload",
@@ -1150,12 +1179,13 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		// record while FILE's save is still on the wire.
 		for (
 			let index = 0;
-			index < clientModule.MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
+			index < MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
 			index++
 		) {
 			await service.openFile(`/repo/evict-late-${index}.ts`, `text-${index}`);
 		}
-		const replacement = state.documentContentHashes.get(key);
+		const replacement =
+			openDocumentRecords(state).documentContentHashes.get(key);
 		expect(
 			replacement?.hash,
 			"the replacement must still name this document's bytes",
@@ -1167,7 +1197,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		release();
 		await savedTouch;
 		await queueDrained(state);
-		const after = state.documentContentHashes.get(key);
+		const after = openDocumentRecords(state).documentContentHashes.get(key);
 		expect(after, "the record must survive the save's completion").toBe(
 			replacement,
 		);

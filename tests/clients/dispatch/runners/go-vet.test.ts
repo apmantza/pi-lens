@@ -1,12 +1,16 @@
 // lane: windows-vitest — #3277 requires a real Windows filesystem to exercise
 // the case-folding arm; the safe-spawn boundary is mocked, so no Go binary is
 // required by this lane admission.
+import { FILE_SINK } from "../../../support/finding-sink.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
-import { parseGoVetOutput } from "../../../../clients/dispatch/runners/utils/diagnostic-parsers.js";
+import {
+	GO_VET_LINE,
+	parseGoVetOutput,
+} from "../../../../clients/dispatch/runners/utils/diagnostic-parsers.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
 // vi.hoisted keeps these available when the mock factories run below.
@@ -20,7 +24,10 @@ const { safeSpawnAsync, goExePath } = vi.hoisted(() => ({
 // and the runner imports that instance, so the double is the INSTANCE, not the
 // class. Production-faithful on the axis under test: the runner calls
 // `findGoPathAsync()` on it exactly as before.
-vi.mock("../../../../clients/go-client.js", () => ({
+vi.mock("../../../../clients/go-client.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../../clients/go-client.js")
+	>()),
 	goClient: {
 		async findGoPathAsync() {
 			return goExePath.current;
@@ -131,6 +138,26 @@ describe("go-vet runner", () => {
 		expect(res.diagnostics[0].filePath).toBe("/m/sub/b.go");
 	});
 
+	// #6475: vet prefixes its own program name, `vet.exe` on Windows. Read as
+	// part of the path, the edited file's compile error was about no file.
+	it("reads a compile error that Windows vet prefixes with `vet.exe: `", async () => {
+		const reported = [".", "sub", "b.go"].join(path.sep);
+		safeSpawnAsync.mockResolvedValue(
+			goResult("", 1, "# demo\nvet.exe: " + reported + ":4:5: undefined: x\n"),
+		);
+		const res = await runner.default.run(makeCtx("/m/sub/b.go", "/m"));
+		expect(res.diagnostics).toHaveLength(1);
+		expect(res.diagnostics[0]).toMatchObject({
+			line: 4,
+			filePath: "/m/sub/b.go",
+			message: "undefined: x",
+		});
+		// The backslash spelling, which only a Windows host resolves to a file.
+		expect("vet.exe: .\\bad.go:8:21: x".match(GO_VET_LINE)?.[1]).toBe(
+			".\\bad.go",
+		);
+	});
+
 	it("returns succeeded when only a sibling file has issues", async () => {
 		safeSpawnAsync.mockResolvedValue(
 			goResult(
@@ -138,9 +165,19 @@ describe("go-vet runner", () => {
 				1,
 			),
 		);
-		const res = await runner.default.run(makeCtx("/m/sub/b.go", "/m"));
-		expect(res.status).toBe("succeeded");
-		expect(res.diagnostics).toHaveLength(0);
+		// The sibling has to exist: a report naming no file is no answer (#6761).
+		const env = setupTestEnvironment("pi-lens-go-vet-sibling-");
+		try {
+			fs.mkdirSync(path.join(env.tmpDir, "sub"));
+			fs.writeFileSync(path.join(env.tmpDir, "sub", "a.go"), "package sub\n");
+			const res = await runner.default.run(
+				makeCtx(path.join(env.tmpDir, "sub", "b.go"), env.tmpDir),
+			);
+			expect(res.status).toBe("succeeded");
+			expect(res.diagnostics).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	it("returns succeeded on a clean package (no output)", async () => {
@@ -226,6 +263,11 @@ async function dispatchGoVet(
 		fs.writeFileSync(path.join(env.tmpDir, "go.mod"), "module demo\n");
 		const filePath = path.join(env.tmpDir, "sub", "b.go");
 		fs.mkdirSync(path.dirname(filePath), { recursive: true });
+		// The case variant is its own file where the filesystem keeps case (#6761).
+		fs.writeFileSync(
+			path.join(path.dirname(filePath), "B.go"),
+			"package sub\n",
+		);
 		fs.writeFileSync(filePath, "package sub\n");
 
 		safeSpawnAsync.mockResolvedValue(goResult(vetOutput, status));
@@ -327,7 +369,12 @@ describe("go vet findings on one position keep distinct identities (#5412)", () 
 	});
 
 	it("gives the two rule-less findings two different ids", () => {
-		const diags = parseGoVetOutput(`${sameSpot}\n`, "/proj/sub/b.go", "/proj");
+		const diags = parseGoVetOutput(
+			`${sameSpot}\n`,
+			"/proj/sub/b.go",
+			"/proj",
+			FILE_SINK,
+		);
 		expect(diags).toHaveLength(2);
 		expect(diags[0]?.id).not.toBe(diags[1]?.id);
 	});

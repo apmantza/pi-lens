@@ -50,8 +50,11 @@ import { semanticFor } from "../types.js";
 const PS_SCRIPT = `
 param([string]$FilePath)
 Import-Module PSScriptAnalyzer -ErrorAction Stop
+# -Path is a wildcard pattern: a folder named "[1]" matches nothing and says
+# nothing (#6475). Escaped, a path that names no file is an error.
+$literal = [WildcardPattern]::Escape($FilePath)
 try {
-  $results = @(Invoke-ScriptAnalyzer -Path $FilePath | Select-Object RuleName,@{N='Severity';E={$_.Severity.ToString()}},Line,Column,Message)
+  $results = @(Invoke-ScriptAnalyzer -Path $literal | Select-Object RuleName,@{N='Severity';E={$_.Severity.ToString()}},Line,Column,Message)
 } catch {
   if ($_.FullyQualifiedErrorId -notlike 'SETTINGS_ERROR,*') { throw }
   Write-Output (ConvertTo-Json -Compress @{ SettingsError = $_.Exception.Message })
@@ -486,6 +489,10 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 		// a fact about the interpreter, not about any one file -- re-spawning on
 		// every save would just re-confirm the same policy every time (#1540).
 		if (execLatch.read() === false) {
+			// Only the host's policy is a stated cause. A latch cooling down after a
+			// broken run stays bare, so the commit gate keeps refusing (#6759).
+			if (execLatch.getCause() === "policy-denied")
+				return skipped("probe-rejected");
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 

@@ -127,11 +127,13 @@
   registers the host's trust-answer handler. `compileLspRegistry` is the one admission
   seam for LSP executable fields: global config and built-ins remain allowed,
   while a project field requires pi's `trusted` answer unless
-  `REPO_TIER_SERVER_FIELDS` (`name`) admits it; a field no table names is
+  `REPO_TIER_SERVER_FIELDS` (`name`, and `enabled`, of which only `false` acts)
+  admits it; a field no table names is
   refused (`REPO_TIER_OVERRIDE_FIELDS` admits none, #5147). A refused field
   may have shadowed the user's own value, so a refused `lsp.servers.<id>` field
   leaves that server unregistered for the project. A refused
-  `lsp.serverOverrides.<id>` field drops the repo tier's contribution only: the
+  `lsp.serverOverrides.<id>` field, or a refused field of an `lsp.servers` entry
+  on a built-in id, drops the repo tier's contribution only: the
   global tier, resolved on its own, supplies that id's override field by field,
   and a field it does not set runs on the catalog default; the built-in is never
   disabled for a repo field (#5147). Missing trust APIs are
@@ -315,13 +317,20 @@
   edit (a push or pull inside the touch, the `typescript.tsserverRequest` sync
   confirm, or a server that republished for the file after the edit) keeps its
   verdict. A client that cannot date its cache reports no reuse and keeps the
-  pre-#5040 verdict.
+  pre-#5040 verdict. An empty answer the client still holds because earlier
+  sends overlapped (#6549) is no verdict either; when no send is owed an answer,
+  the touch names it (`TouchFileResult.heldEmptyAnswer`, #6704). Both are
+  reasons for the cascade to send the document once more, decided only in
+  `askUntilAnswered` (`clients/dispatch/cascade-reask.ts`): two sends at most
+  per neighbour and run, and only to a server declared to re-check unchanged
+  bytes. The first pre-edit send has its own touch budget. Every other one needs
+  1 s left of turn_end's settle window and waits no longer than that window.
 - A server that announces its readiness is not asked for a verdict before it
   is ready. The client advertises `experimental.serverStatusNotification` and
   records the `quiescent` flag with a change revision (`LSPClientState.serverStatus`,
   `clients/lsp/client.ts`). An empty pull report from a server that was loading
   when the request left, or whose readiness changed while it was in flight, is
-  never stored as an answer (`pullDiagnosticSource`, the one primitive touch,
+  never stored as an answer (`pullDiagnosticSource` in `clients/lsp/pull.ts`, the one primitive touch,
   refresh re-pulls and sweeps share); an empty `publishDiagnostics` received
   while `quiescent` is false is dropped; the touch's first pull waits for
   quiescence inside the touch budget (`pullDiagnosticsWhenReady`). Every
@@ -465,8 +474,8 @@
 - Every new LSP server has a smoke fixture or a documented alternate/toolchain
   exemption. Real LSP-spawn tests belong in the `lsp-spawn-heavy` lane.
 - A `fallbackFor` family is one primary for workspace grouping: a selected
-  preferred server and its sequential alternate do not disable the workspace-
-  pull fast path merely because both registry members match the file. Measure
+  preferred server and its sequential alternate are one group even though both
+  registry members match the file. Measure
   the alternate independently; do not attribute the preferred server's
   capabilities or diagnostics to it (#3939).
 

@@ -162,7 +162,6 @@ function makeScanner(
 				}
 				if (!writeLands) return new Promise<void>(() => {});
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(
@@ -200,7 +199,6 @@ function makePrimary(serverId: string) {
 		notify: {
 			announceCreated: () => undefined,
 			open: vi.fn(async () => {}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(

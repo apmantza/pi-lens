@@ -12,9 +12,19 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	MAX_PRE_EDIT_SEED_FINDINGS,
-	classifyPreExisting,
-	seedFromCapture,
+	installPreEditAnswer,
+	notePreEditUnknown,
+	takeOrigins,
+	withUnknownOrigin,
 } from "../../../clients/dispatch/pre-edit-seed.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import { gateCountedRecords } from "../../../clients/blocker-ledger.js";
+import { blockerSection } from "../../../clients/open-blockers.js";
+import { formatDiagnostics } from "../../../clients/dispatch/utils/format-utils.js";
+import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
 import { captureWriterSeeds } from "../../../clients/pre-edit-capture.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
@@ -35,126 +45,251 @@ function finding(line: number, runnerId: string): Diagnostic {
 	};
 }
 
-describe("seedFromCapture", () => {
+const FILE = "/p/a.sh";
+const ALL = ["shellcheck", "tree-sitter", "ast-grep-napi", "lsp"];
+
+/** Facts that hold the linters' answer about `content`. */
+function answered(
+	content: string,
+	blockers: Diagnostic[],
+	{ spanless = false, silent = [] as string[], facts = new FactStore() } = {},
+) {
+	const seeded = installPreEditAnswer(facts, FILE, spanless, {
+		content,
+		blockers,
+		warnings: [],
+		asked: ALL,
+		answered: new Set(ALL.filter((id) => !silent.includes(id))),
+	});
+	return { facts, seeded };
+}
+
+/** One dispatch that sees `rows` of `content`: the tools of the old ones. */
+function dispatched(
+	facts: FactStore,
+	content: string,
+	rows: Diagnostic[],
+	ranges?: { start: number; end: number }[],
+) {
+	const { old, unknown } = takeOrigins(facts, FILE, {
+		rows,
+		lines: content,
+		answered: new Set(ALL),
+		reported: [],
+		ranges,
+	});
+	return { old: [...old].map((d) => d.runnerId), unknown: [...unknown] };
+}
+
+describe("the pre-edit record", () => {
 	it("keeps at most MAX_PRE_EDIT_SEED_FINDINGS entries", () => {
 		const lines = MAX_PRE_EDIT_SEED_FINDINGS + 5;
 		const content = Array.from({ length: lines }, () => "BAD_SH").join("\n");
 		const findings = Array.from({ length: lines }, (_, i) =>
 			finding(i + 1, "shellcheck"),
 		);
-		const seed = seedFromCapture(findings, content);
-		expect(seed).toHaveLength(MAX_PRE_EDIT_SEED_FINDINGS);
-		expect(seed.every((d) => d.lineHash !== undefined)).toBe(true);
-	});
-
-	it("seeds only linter findings", () => {
-		const seed = seedFromCapture(
-			[
-				finding(1, "shellcheck"),
-				finding(1, "lsp"),
-				finding(1, "ast-grep-napi"),
-			],
-			"BAD_SH\n",
+		const { facts, seeded } = answered(content, findings);
+		expect(seeded).toBe(MAX_PRE_EDIT_SEED_FINDINGS);
+		expect(dispatched(facts, content, findings).old).toHaveLength(
+			MAX_PRE_EDIT_SEED_FINDINGS,
 		);
-		expect(seed.map((d) => d.runnerId)).toEqual(["shellcheck"]);
 	});
 
 	// Recurrence prevented (#5553): a writer that names no edit span leaves the
 	// edit-gated lanes reading the whole file, so their findings join the seed;
 	// language servers still do not.
-	it("seeds the edit-gated lanes too for a writer with no edit span", () => {
-		const seed = seedFromCapture(
-			[
-				finding(1, "shellcheck"),
-				finding(1, "lsp"),
-				finding(1, "ast-grep-napi"),
-				finding(1, "tree-sitter"),
-			],
-			"BAD_SH\n",
-			true,
-		);
-		expect(seed.map((d) => d.runnerId)).toEqual([
-			"shellcheck",
-			"ast-grep-napi",
-			"tree-sitter",
-		]);
+	it.each([
+		[false, ["shellcheck"]],
+		[true, ["shellcheck", "ast-grep-napi", "tree-sitter"]],
+	])("holds only linter findings (spanless %s)", (spanless, tools) => {
+		const rows = [...tools, "lsp"].map((id) => finding(1, id));
+		const { facts, seeded } = answered("BAD_SH\n", rows, { spanless });
+		expect(seeded).toBe(tools.length);
+		expect(dispatched(facts, "BAD_SH\n", rows).old).toEqual(tools);
 	});
 
 	// Recurrence prevented (#5583 review F1): a whole-file seed entry of an
 	// edit-gated lane excused an identical blocker a host `edit` added 30 lines
-	// away, because that edit's dispatch reports only its touched lines. Real
-	// `classifyPreExisting`, no double.
-	describe("classifyPreExisting for an edit-gated lane's whole-file entry", () => {
-		const content = "BAD_SH\nok\nBAD_SH\n";
-		const seeded = (runnerIds: string[]) =>
-			seedFromCapture(
-				runnerIds.map((id) => finding(1, id)),
-				content,
-				true,
-			);
-		const answered = new Set(["shellcheck", "tree-sitter"]);
+	// away, because that edit's dispatch reports only its touched lines.
+	describe("an edit-gated lane's whole-file entry", () => {
+		const content = "BAD_SH\nok\nBAD_SH";
+		const seeded = (rows: Diagnostic[]) =>
+			answered(content, rows, { spanless: true }).facts;
 
 		// No span and an empty one both mean the whole file
-		// (`spanOverlapsModifiedRanges`).
-		it.each([undefined, []])(
-			"classifies a dispatch that read the whole file (span %j)",
+		// (`spanOverlapsModifiedRanges`); a write's span is every line.
+		it.each([[undefined], [[]], [[{ start: 1, end: 3 }]]])(
+			"is read by a dispatch of the whole file (span %j)",
 			(span) => {
-				const { preExisting, nextSeed } = classifyPreExisting(
-					seeded(["tree-sitter"]),
-					[finding(1, "tree-sitter")],
-					content,
-					answered,
-					span,
-				);
-				expect(preExisting.map((d) => d.runnerId)).toEqual(["tree-sitter"]);
-				expect(nextSeed).toHaveLength(1);
+				const rows = [finding(3, "tree-sitter")];
+				const facts = seeded(rows);
+				expect(dispatched(facts, content, rows, span).old).toEqual([
+					"tree-sitter",
+				]);
+				expect(dispatched(facts, content, rows, span).old).toHaveLength(1);
 			},
 		);
 
-		// A write's span is the whole file: the lane reports every finding.
-		it("classifies a dispatch whose span covers every line", () => {
-			const { preExisting } = classifyPreExisting(
-				seeded(["tree-sitter"]),
-				[finding(1, "tree-sitter")],
-				content,
-				answered,
-				[{ start: 1, end: 4 }],
-			);
-			expect(preExisting.map((d) => d.runnerId)).toEqual(["tree-sitter"]);
-		});
-
-		// Recurrence prevented (#5583 review F4): `coversEveryLine` decides
-		// whether a span is whole-file. A `>=` there would count a span that
-		// stops one line short as whole-file, so the whole-file entry would
-		// excuse a finding on the unread last line (the F1 shape). The short
-		// span must gate; the span a write records must classify. Real
-		// `classifyPreExisting`, no double.
-		it("gates a span one line short of the last line and classifies one that reaches it", () => {
-			const text = "BAD_SH\nok\nBAD_SH";
-			const seeded = seedFromCapture([finding(3, "tree-sitter")], text, true);
-			const current = [finding(3, "tree-sitter")];
-			const short = classifyPreExisting(seeded, current, text, answered, [
-				{ start: 1, end: 2 },
+		// #5583 review F4: a span one line short of the last line gates.
+		it("is neither read nor kept by a dispatch with an edit span", () => {
+			const rows = [finding(3, "tree-sitter"), finding(1, "shellcheck")];
+			const facts = seeded(rows);
+			const span = [{ start: 1, end: 2 }];
+			expect(dispatched(facts, content, rows, span).old).toEqual([
+				"shellcheck",
 			]);
-			expect(short.preExisting).toEqual([]);
-			expect(short.nextSeed).toEqual([]);
-			const whole = classifyPreExisting(seeded, current, text, answered, [
-				{ start: 1, end: 3 },
-			]);
-			expect(whole.preExisting.map((d) => d.runnerId)).toEqual(["tree-sitter"]);
+			expect(dispatched(facts, content, rows).old).toEqual(["shellcheck"]);
 		});
+	});
 
-		it("classifies nothing and keeps nothing of the lane for a dispatch with an edit span", () => {
-			const { preExisting, nextSeed } = classifyPreExisting(
-				seeded(["tree-sitter", "shellcheck"]),
-				[finding(3, "tree-sitter"), finding(1, "shellcheck")],
-				content,
-				answered,
-				[{ start: 3, end: 3 }],
-			);
-			expect(preExisting.map((d) => d.runnerId)).toEqual(["shellcheck"]);
-			expect(nextSeed.map((d) => d.runnerId)).toEqual(["shellcheck"]);
+	// Recurrence prevented (#6790 review B1): a first look at a file a silent
+	// linter floods stored every row in one session fact.
+	it("stores at most that many first-look entries, and judges every row", () => {
+		const lines = MAX_PRE_EDIT_SEED_FINDINGS + 5;
+		const content = Array.from({ length: lines }, () => "BAD_SH").join("\n");
+		const rows = Array.from({ length: lines }, (_, i) =>
+			finding(i + 1, "shellcheck"),
+		);
+		const { facts } = answered(content, [], { silent: ["shellcheck"] });
+		expect(dispatched(facts, content, rows).unknown).toHaveLength(lines);
+		expect(dispatched(facts, content, rows).unknown).toHaveLength(
+			MAX_PRE_EDIT_SEED_FINDINGS,
+		);
+	});
+
+	// Recurrence prevented (#6790 review B2): one finding given as a row and as
+	// reported was stored twice, so a second copy an edit added read as not new.
+	it("stores a finding that is both blocking and reported once", () => {
+		const { facts } = answered("a\na", [], { silent: ["shellcheck"] });
+		const row = finding(1, "shellcheck");
+		takeOrigins(facts, FILE, {
+			rows: [row],
+			reported: [row],
+			lines: "a\nb",
+			answered: new Set(ALL),
 		});
+		const both = [finding(1, "shellcheck"), finding(2, "shellcheck")];
+		expect(dispatched(facts, "a\na", both).unknown).toHaveLength(1);
+	});
+
+	// Recurrence prevented (#6790 review F5): an advisory warning was marked and
+	// recorded as of unknown age; only what holds is.
+	it.each([
+		["no-answer", ["shellcheck"]],
+		["answered", []],
+		["no-answer, first look", ["shellcheck"], false],
+	])(
+		"names no origin for a reported warning (%s)",
+		(_, silent, seen = true) => {
+			const warning = {
+				...finding(1, "shellcheck"),
+				semantic: "warning" as const,
+			};
+			const facts = new FactStore();
+			installPreEditAnswer(facts, FILE, false, {
+				content: "BAD_SH\n",
+				blockers: [],
+				warnings: seen ? [warning] : [],
+				asked: ALL,
+				answered: new Set(ALL.filter((id) => !silent.includes(id))),
+			});
+			const { old, unknown } = takeOrigins(facts, FILE, {
+				rows: [],
+				reported: [warning],
+				lines: "BAD_SH\n",
+				answered: new Set(ALL),
+			});
+			expect([old.size, unknown.size]).toEqual([0, 0]);
+		},
+	);
+
+	// Recurrence prevented: a reported finding also took the first look's place
+	// for its line, so a second copy the edit added read as new.
+	it("gives the first look to the copy the capture did not report", () => {
+		const { facts } = answered("BAD_SH\n", [finding(1, "shellcheck")], {
+			silent: ["shellcheck"],
+		});
+		const rows = [finding(1, "shellcheck"), finding(2, "shellcheck")];
+		expect(dispatched(facts, "BAD_SH\nBAD_SH\n", rows)).toEqual({
+			old: ["shellcheck"],
+			unknown: [[rows[1], "no-answer"]],
+		});
+	});
+
+	// A linter nobody asked reads as it did before the record: no mark.
+	it("does not mark a finding of a linter nobody asked", () => {
+		const facts = new FactStore();
+		notePreEditUnknown(facts, FILE, "no-capture", false);
+		const row = finding(1, "shellcheck");
+		const origins = takeOrigins(facts, FILE, {
+			rows: [row],
+			reported: [],
+			lines: "BAD_SH\n",
+			answered: new Set(ALL),
+		});
+		resetDegradationLedger();
+		const empty = getDegradationSummary();
+		expect(withUnknownOrigin(row, origins)).toBe(row);
+		expect(getDegradationSummary()).toEqual(empty);
+	});
+
+	// #4483: a linter with no verdict on the old text read as "clean, so new".
+	it("does not call a finding new when its linter gave no verdict on the old text", () => {
+		const rows = [finding(1, "shellcheck")];
+		const { facts } = answered("BAD_SH\n", [], { silent: ["shellcheck"] });
+		expect(dispatched(facts, "BAD_SH\n", rows)).toEqual({
+			old: [],
+			unknown: [[rows[0], "no-answer"]],
+		});
+		// One the next dispatch does not see is gone: seen again, it is new.
+		dispatched(facts, "ok\n", []);
+		expect(dispatched(facts, "BAD_SH\n", rows).unknown).toEqual([]);
+	});
+});
+
+// Recurrence prevented (#6790 review F2): the commit check put the age sentence
+// above the rows, so its 160 characters named no finding.
+describe("the commit check of a finding of unknown age", () => {
+	it("quotes the finding first and says the age once, below it", () => {
+		const row: Diagnostic = {
+			...finding(1, "shellcheck"),
+			originUnknown: "no-answer",
+		};
+		const [record] = gateCountedRecords([
+			{
+				filePath: FILE,
+				summary: formatDiagnostics([row], "blocking"),
+				diagnostics: [row],
+			} as never,
+		]);
+		const text = record?.summary ?? "";
+		expect(text.split("does not know whether")).toHaveLength(2);
+		expect(text.indexOf(row.message)).toBeLessThan(
+			text.indexOf("does not know whether"),
+		);
+	});
+});
+
+// Recurrence prevented (#6790 review F4): a replayed blocker said the age in
+// its body and again in the note below it.
+describe("a replayed blocker of unknown age", () => {
+	it("says the age once", () => {
+		const row: Diagnostic = {
+			...finding(1, "shellcheck"),
+			originUnknown: "no-answer",
+		};
+		const { whole } = blockerSection(
+			"/p",
+			{ filePath: FILE },
+			{
+				body: formatDiagnostics([row], "blocking"),
+				keptDiagnostics: [row],
+				suppressed: 0,
+			} as never,
+			"pi",
+			undefined,
+		);
+		expect(whole.split("does not know whether")).toHaveLength(2);
 	});
 });
 

@@ -26,10 +26,7 @@ import {
 	RunnerRegistry,
 } from "../../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
-import {
-	preEditSeedFactKey,
-	seedFromCapture,
-} from "../../../clients/dispatch/pre-edit-seed.js";
+import { installPreEditAnswer } from "../../../clients/dispatch/pre-edit-seed.js";
 import { TOOL_PLANS } from "../../../clients/dispatch/plan.js";
 import {
 	findingClassKey,
@@ -395,7 +392,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 	/**
 	 * The production seed: the first edit's `tool_call` runs the file's inline
 	 * linters with the delta off (`capturePreEditLinterFindings`) and installs
-	 * their blockers (`seedFromCapture`).
+	 * their blockers (`installPreEditAnswer`).
 	 */
 	async function seedFrom(
 		facts: FactStore,
@@ -412,9 +409,14 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 		};
 		captureFacts.setFileFact(ctx.filePath, "file.content", text);
 		const captured = await dispatchForFile(ctx, groups, registryOf(linters));
-		const seed = seedFromCapture(captured.blockers, text);
-		facts.setBoundedSessionFact(preEditSeedFactKey(ctx.filePath), seed);
-		return seed.length;
+		const asked = linters.map((l) => l.id);
+		return installPreEditAnswer(facts, ctx.filePath, false, {
+			content: text,
+			blockers: captured.blockers,
+			warnings: [],
+			asked,
+			answered: new Set(asked),
+		});
 	}
 
 	async function dispatchIn(
@@ -636,6 +638,34 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 		expect(result.blockers[0]?.fixSuggestion ?? "").toContain(
 			"Remove the unused declaration",
 		);
+	});
+
+	// Recurrence (#6603, PR #6778 V1): the class alone matched one tool's rows,
+	// so renaming an unused variable held the new one back as already known.
+	it("blocks the unused variable a rename leaves, at the old one's place", async () => {
+		const file = path.join(tmpDir, "rename.py");
+		const facts = new FactStore();
+		const write = async (name: string) => {
+			const text = `def f(): ${name} = 1\n`;
+			fs.writeFileSync(file, text);
+			return dispatchIn(facts, file, text, pythonGroups(), [
+				answering(
+					lspRunner,
+					lspAt(
+						file,
+						"reportUnusedVariable",
+						`Variable "${name}" is not accessed`,
+						2,
+					),
+				),
+				absent(pyrightRunner),
+				answering(ruffRunner, []),
+			]);
+		};
+		expect((await write("x")).blockers).toHaveLength(1);
+		expect((await write("y")).blockers.map((d) => d.message)).toEqual([
+			expect.stringContaining('Variable "y" is not accessed'),
+		]);
 	});
 
 	it("keeps an unused value the capture seeded pre-existing though its tool only warned", async () => {

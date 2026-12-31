@@ -7,6 +7,7 @@
  * - Package manager execution
  */
 
+import { hostNodeDir, NO_NODE_MESSAGE, nodeProgram } from "../node-runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	type ChildProcess,
@@ -371,7 +372,7 @@ function getLiveWindowsPathAsync(): Promise<string> {
 
 async function buildAugmentedPath(basePath?: string): Promise<string> {
 	const candidates: string[] = [];
-	const nodeDir = path.dirname(process.execPath);
+	const nodeDir = hostNodeDir();
 	if (nodeDir) {
 		candidates.push(nodeDir);
 	}
@@ -555,6 +556,8 @@ function isMissingWindowsStartupCommand(
 function bypassPs1OnWindows(
 	ps1Path: string,
 	args: string[],
+	cwd: string,
+	env: NodeJS.ProcessEnv,
 ): { command: string; args: string[] } | undefined {
 	// 1. Prefer the .cmd sibling: no execution policy applies, and the spawn
 	// plan runs an npm shim's Node script directly (#5694).
@@ -565,6 +568,7 @@ function bypassPs1OnWindows(
 
 	// 2. Parse the .ps1 to find the JS entry point and invoke via node directly.
 	// npm-generated PS1 pattern: "$basedir/../<package>/bin/cli.js"
+	let entry: string | undefined;
 	try {
 		const content = fs.readFileSync(ps1Path, "utf-8");
 		// Same char class as isCmdShimValid above, and the same note: the trailing
@@ -575,18 +579,16 @@ function bypassPs1OnWindows(
 		if (match) {
 			const relPath = match[1].replace(/[/\\]/g, path.sep);
 			const jsPath = path.resolve(path.dirname(ps1Path), "..", relPath);
-			if (fs.existsSync(jsPath)) {
-				return {
-					command: process.execPath,
-					args: [jsPath, ...args],
-				};
-			}
+			if (fs.existsSync(jsPath)) entry = jsPath;
 		}
 	} catch {
 		// Can't read PS1 — no bypass available
 	}
+	if (entry === undefined) return undefined;
 
-	return undefined;
+	const node = nodeProgram(cwd, env);
+	if (node === undefined) throw noNodeError();
+	return { command: node, args: [entry, ...args] };
 }
 
 /**
@@ -1296,7 +1298,7 @@ export async function launchLSP(
 	// P0 FIX: Never spawn .ps1 wrappers on Windows — they hang when PowerShell
 	// execution policy is Restricted/AllSigned. Prefer .cmd or direct node.
 	if (isWindows && /\.ps1$/i.test(spawnCommand)) {
-		const bypass = bypassPs1OnWindows(spawnCommand, args);
+		const bypass = bypassPs1OnWindows(spawnCommand, args, cwd, env);
 		if (bypass) {
 			logSessionStart(`lsp ps1-bypass: ${spawnCommand} → ${bypass.command}`);
 			spawnCommand = bypass.command;
@@ -1456,6 +1458,10 @@ export async function launchLSP(
 	};
 }
 
+function noNodeError(): Error {
+	return Object.assign(new Error(NO_NODE_MESSAGE), { code: "ENOENT" });
+}
+
 /**
  * Spawn via Node.js directly
  */
@@ -1464,18 +1470,13 @@ export async function launchViaNode(
 	args: string[] = [],
 	options: SpawnOptions = {},
 ): Promise<LSPProcess> {
-	return launchLSP(process.execPath, [scriptPath, ...args], options);
-}
-
-/**
- * Spawn via Python module
- */
-export async function launchViaPython(
-	moduleName: string,
-	args: string[] = [],
-	options: SpawnOptions = {},
-): Promise<LSPProcess> {
-	// On Windows, prefer 'py' launcher, fall back to 'python'
-	const pythonCmd = process.platform === "win32" ? "py" : "python3";
-	return launchLSP(pythonCmd, ["-m", moduleName, ...args], options);
+	const cwd = String(options.cwd ?? process.cwd());
+	const node = nodeProgram(cwd, options.env);
+	if (node === undefined) {
+		throw await classifySpawnFailure(noNodeError(), {
+			command: scriptPath,
+			cwd,
+		});
+	}
+	return launchLSP(node, [scriptPath, ...args], options);
 }

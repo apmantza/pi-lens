@@ -21,16 +21,26 @@
  * runs no lane. A blocking finding of the seeded lanes
  * (`collectStagedLaneBlockers`) on an added line refuses.
  *
+ * A linter that skipped for a stated reason without an answer (paused, a probe
+ * that did not finish) refuses once for the same staged bytes, linter and reason; the next
+ * commit of them passes and leaves one `staged-delta-gap-accepted` record
+ * (#6759). A skip with no stated reason refuses every time, as a failed run
+ * does.
+ *
  * Fail closed. A command pi-lens cannot replay, a git read that fails or is
  * cut, a file it cannot read, a lane that gives no answer, a throw, and the
  * bound each refuse as degraded, never allow.
  */
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
+import { BoundedSet } from "./bounded-cache.js";
 import { bounded } from "./deadline-utils.js";
-import { recordDegradationOnce } from "./degradation-ledger.js";
+import {
+	getDegradationLedgerGeneration,
+	recordDegradationOnce,
+} from "./degradation-ledger.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
-import type { Diagnostic } from "./dispatch/types.js";
+import type { Diagnostic, UnansweredLinter } from "./dispatch/types.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import { checkAttrZArgs, parseCheckAttrZ } from "./git-check-attr.js";
 import {
@@ -60,6 +70,56 @@ const MAX_NAMED_FILES = 5;
 /** Files judged at once: each runs git reads and the lanes. */
 const LANE_CONCURRENCY = 4;
 
+/** A linter that did not answer for one staged file (#6759). */
+interface Gap extends UnansweredLinter {
+	/** The file, as the refusal names it. */
+	file: string;
+	abs: string;
+	/** The id of the staged bytes. */
+	blob: string;
+}
+
+/**
+ * #6759: the gaps a refusal of this session stated, so the next commit of the
+ * same bytes accepts them. The ledger generation in the key re-arms them at
+ * `session_start`, where the timeout pause ends too.
+ */
+const toldGaps = new BoundedSet<string>(5000);
+
+const gapKey = (gap: Gap): string =>
+	JSON.stringify([
+		getDegradationLedgerGeneration(),
+		gap.abs,
+		gap.blob,
+		gap.runnerId,
+		gap.accepts,
+	]);
+
+/** The gaps as a refusal states them, and which a second commit accepts. */
+function describeGaps(gaps: readonly Gap[]): string {
+	const files = [...new Set(gaps.map((gap) => gap.file))];
+	const named = files.slice(0, MAX_NAMED_FILES).map((file) => {
+		const linters = gaps.flatMap((gap) => (gap.file === file ? gap.text : []));
+		return `${file}: ${linters.join(", ")} gave no answer`;
+	});
+	// Past the cap a file goes unnamed, its linters do not: a second commit
+	// accepts only what this text states.
+	if (files.length > named.length) {
+		const rest = new Set(files.slice(named.length));
+		const linters = new Set(
+			gaps.flatMap((gap) => (rest.has(gap.file) ? gap.text : [])),
+		);
+		named.push(
+			`and ${rest.size} more staged files: ${[...linters].join(", ")} gave no answer`,
+		);
+	}
+	const accepted = new Set(
+		gaps.flatMap((gap) => (gap.accepts === undefined ? [] : gap.runnerId)),
+	);
+	if (accepted.size === 0) return named.join("; ");
+	return `${named.join("; ")}. Committing the same bytes again accepts that ${[...accepted].join(", ")} did not check them`;
+}
+
 /** Why the read could not answer: a refusal, never a pass. */
 export type StagedDeltaDegraded =
 	| "unresolved_command"
@@ -71,14 +131,21 @@ export type StagedDeltaDegraded =
 	| "lane_incomplete";
 
 export type StagedDeltaVerdict =
-	| { kind: "clean"; files: number }
+	| { kind: "clean"; files: number; accepted?: readonly Gap[] }
 	| {
 			kind: "added";
 			/** The finding policy's survivors, rendered, per file. */
 			detail: string;
 			files: string[];
+			/** The gaps `detail` states. */
+			told?: readonly Gap[];
 	  }
-	| { kind: "degraded"; reason: StagedDeltaDegraded; detail: string };
+	| {
+			kind: "degraded";
+			reason: StagedDeltaDegraded;
+			detail: string;
+			told?: readonly Gap[];
+	  };
 
 const degraded = (
 	reason: StagedDeltaDegraded,
@@ -257,6 +324,8 @@ interface Candidate {
 	committedId: string;
 	/** The committed bytes are the working file's (git's Y is blank). */
 	fromWork: boolean;
+	/** Where a replayed `git mv` takes it from ({@link Repo.moved}). */
+	movedFrom?: string | undefined;
 	baseIds: string[];
 }
 
@@ -660,14 +729,17 @@ async function judgeCarried(
 		// Equal to a base: the commit adds nothing to this file (a file a merge
 		// brings in, a file `--amend` keeps as HEAD has it).
 		if (baseIds.includes(committedId)) continue;
+		const movedFrom = repo.moved.get(entry.file);
 		candidates.push({
 			abs: path.resolve(top, entry.file),
 			committedId,
 			fromWork: work >= 0,
+			movedFrom: movedFrom && path.resolve(top, movedFrom),
 			baseIds,
 		});
 	}
 	const findings: Array<{ file: string; body: string }> = [];
+	const gaps: Gap[] = [];
 	let files = 0;
 	for (let at = 0; at < candidates.length; at += LANE_CONCURRENCY) {
 		const results = await Promise.all(
@@ -679,16 +751,29 @@ async function judgeCarried(
 			if ("kind" in result) return result;
 			if (result.judged) files += 1;
 			if (result.body) findings.push({ file: result.file, body: result.body });
+			gaps.push(...(result.gaps ?? []));
 		}
 	}
-	if (findings.length === 0) return { kind: "clean", files };
+	const told = gaps.filter(
+		(gap) => !gap.refuseOnce || !toldGaps.has(gapKey(gap)),
+	);
+	if (findings.length === 0)
+		return told.length === 0
+			? { kind: "clean", files, accepted: gaps }
+			: {
+					kind: "degraded",
+					reason: "lane_incomplete",
+					detail: describeGaps(told),
+					told,
+				};
 	return {
 		kind: "added",
 		files: findings.map((f) => f.file),
-		detail: findings
-			.slice(0, MAX_NAMED_FILES)
-			.map((f) => `${f.file}:\n${f.body}`)
-			.join("\n"),
+		told,
+		detail: [
+			...findings.slice(0, MAX_NAMED_FILES).map((f) => `${f.file}:\n${f.body}`),
+			...(told.length > 0 ? [`${describeGaps(told)}.`] : []),
+		].join("\n"),
 	};
 }
 
@@ -697,7 +782,8 @@ async function judgeFile(
 	repo: Repo,
 	deps: StagedDeltaDeps,
 ): Promise<
-	{ judged: boolean; file: string; body?: string } | StagedDeltaVerdict
+	| { judged: boolean; file: string; body?: string; gaps?: Gap[] }
+	| StagedDeltaVerdict
 > {
 	const { abs } = candidate;
 	const file = toProjectRelativePath(abs, deps.projectRoot);
@@ -741,6 +827,7 @@ async function judgeFile(
 		deps.projectRoot,
 		{ getFlag: deps.getFlag },
 		candidate.fromWork ? undefined : committed,
+		candidate.movedFrom,
 	);
 	if (run.outcome === "skipped") {
 		if (run.reason === "unreadable") return degraded("file_unreadable", file);
@@ -753,23 +840,24 @@ async function judgeFile(
 			);
 		return { judged: false, file };
 	}
-	if (run.unanswered.length > 0)
-		return degraded(
-			"lane_incomplete",
-			`${file}: ${run.unanswered.join(", ")} gave no answer`,
-		);
+	const gaps = run.unanswered.map((linter) => ({
+		...linter,
+		file,
+		abs,
+		blob: candidate.committedId,
+	}));
 	const blockers = run.blockers.filter(
 		(blocker) =>
 			added === "all" ||
 			(blocker.line !== undefined && added.has(blocker.line)),
 	);
-	if (blockers.length === 0) return { judged: true, file };
+	if (blockers.length === 0) return { judged: true, file, gaps };
 	const policy = applyInlineBlockerPolicy(
 		{ filePath: abs, summary: "", diagnostics: blockers as Diagnostic[] },
 		deps.projectRoot,
 	);
-	if (policy.kept === 0) return { judged: true, file };
-	return { judged: true, file, body: policy.body ?? "" };
+	if (policy.kept === 0) return { judged: true, file, gaps };
+	return { judged: true, file, body: policy.body ?? "", gaps };
 }
 
 /** What clears each degraded read: each names an action the next attempt reads afresh. */
@@ -777,7 +865,7 @@ const DEGRADED_REMEDY: Readonly<Record<StagedDeltaDegraded, string>> = {
 	unresolved_command:
 		"pi-lens judges a commit by replaying it with git before it runs, and cannot replay this command. Run the other commands first, then run git commit on its own (git add, git rm or git mv before &&, cd, export, set -e, make, npm test or npm run, time, timeout or env before git, and a here-doc message may stay in it).",
 	lane_incomplete:
-		"pi-lens could not finish checking the staged files: a linter gave no answer, or the check ran out of time. Fix the linter or its config if one is named; if the check ran out of time, commit fewer files at once. Then commit again.",
+		"pi-lens could not finish checking the staged files: a linter gave no answer, or the check ran out of time. If a named linter failed, fix it or its config; if the check ran out of time, commit fewer files at once. Then commit again.",
 	file_unreadable:
 		"pi-lens could not read a staged file. Make it readable, then commit again.",
 	filter_not_run:
@@ -827,7 +915,7 @@ export const STAGED_DELTA_BUDGET_MS = 20_000;
  * returns for `input`. It never throws: a read that throws, gives no answer
  * inside `budgetMs` or is aborted refuses as degraded, recorded once per
  * reason and session (`staged-delta-degraded`). Work the bound abandoned
- * records nothing.
+ * records nothing, and states no gap a second commit could accept.
  */
 export async function gateStagedDelta(
 	toolName: string,
@@ -862,5 +950,14 @@ export async function gateStagedDelta(
 			subject: verdict.reason,
 			reason: verdict.detail,
 		});
+	if (verdict.kind !== "clean")
+		for (const gap of verdict.told ?? []) toldGaps.add(gapKey(gap));
+	else
+		for (const gap of verdict.accepted ?? [])
+			recordDegradationOnce({
+				kind: "staged-delta-gap-accepted",
+				subject: `${gap.file}\0${gap.runnerId}:${gap.accepts}:${gap.blob}`,
+				reason: `committed unchecked by ${gap.text}`,
+			});
 	return stagedDeltaDecision(deps.cwd, verdict);
 }

@@ -748,24 +748,11 @@ logExtension({
 });
 
 const cacheManager = new CacheManager();
-// #536: investigated wiring the same `flushPending` 4th arg pi's index.ts passes
-// (() => flushDebouncedToolResults()) before reading pilens_diagnostics. Verdict:
-// genuinely not applicable here, not just unwired. `flushDebouncedToolResults`
-// (clients/runtime-tool-result.ts) drains a module-level `debouncedPipelines` map
-// that ONLY `handleToolResult` populates — pi's tool_result event handler, which
-// this MCP process never calls (pilens_analyze routes through the independent
-// clients/mcp/analyze.ts facade, calling dispatchLintWithResult directly, never
-// handleToolResult). So that map is provably always empty in this process; a call
-// to flushDebouncedToolResults() here would resolve immediately having flushed
-// nothing — a no-op dressed as a fix, not a real parity gap. The 4th arg is left
-// at its default (`async () => {}`, already a no-op) rather than importing and
-// wiring a flush with nothing to flush.
 const isLensGuardEnabled = () =>
 	Boolean(createMcpHost(undefined, DEFAULT_CWD).getFlag("lens-guard"));
 const lensDiagnosticsTool = createLensDiagnosticsTool(
 	cacheManager,
 	() => DEFAULT_CWD,
-	undefined,
 	undefined,
 	undefined,
 	undefined,

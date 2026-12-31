@@ -272,7 +272,10 @@ jobs:
     # linking dune from the same switch adds no install time, and downloads
     # plus Elixir pre-install keep the bound at 25 min; 51m19s + 25 min + 55
     # min = 131m19s, and 140 keeps the existing 8m41s margin.
-    timeout-minutes: 140
+    # #6706 and #6475: the second cascade step (up to 18 min) and the late
+    # delivery step (15 min) run before the conformance matrix: 131m19s + 33
+    # min = 164m19s, and 173 keeps the 8m41s margin.
+    timeout-minutes: 173
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
@@ -292,6 +295,7 @@ jobs:
       resolution_layer: ${{ steps.resolution_layer.outcome }}
       evaluated_floor: ${{ steps.evaluated_floor.outcome }}
       lsp_budgets: ${{ steps.lsp_budgets.outcome }}
+      lsp_late_delivery: ${{ steps.lsp_late_delivery.outcome }}
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
       runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
@@ -481,12 +485,12 @@ jobs:
       # tests/config/tool-smoke-notify-gate.test.ts, mutation-proofed by
       # deleting this exact line.
       #
-      # #5257: the test-runner canary rows ride this step (and its log, outcome
-      # and notifier row). Each plants one failing test (vitest and jest at
-      # their LATEST version, pytest, go test) and requires `TestRunnerClient`
-      # to report it failing; a missing toolchain is a SKIPPED row with its
-      # reason. Both commands run even when the first is red, and the step's
-      # status is the worse of the two.
+      # #5257, #6475: the test-runner rows ride this step (and its log, outcome
+      # and notifier row). Each supported runner gets four events through
+      # `TestRunnerClient`: a failing, a passing, a broken and a tool-less run
+      # (vitest, jest and pytest at their LATEST version). A skip fails the row,
+      # a missing toolchain included. Every command runs even when an earlier
+      # one is red, and one red command makes the step red.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
         # #6475: 216 s was the slowest of 15 runs without the linter events
@@ -504,8 +508,8 @@ jobs:
           # Last on PATH here, so this pass still runs the copies pi-lens
           # installs.
           PATH="$PATH:$RUNNER_TEMP/linters/bin" node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
-          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           export PATH="$RUNNER_TEMP/linters/bin:$PATH"
+          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --linters --install --verbose --min-pass=80 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --autofix --install --verbose --min-pass=12 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"
@@ -794,11 +798,11 @@ jobs:
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
         # #6475: 18 s was the slowest of 14 runs; installs need the margin.
-        timeout-minutes: 5
+        timeout-minutes: 10
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
+          PATH="$RUNNER_TEMP/linters/bin:$PATH" node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
 
       # Nightly `lens_diagnostics mode=full` row (#2780): the clean gate above
       # drives `lsp_diagnostics`; this drives `lens_diagnostics`, the default
@@ -1076,6 +1080,32 @@ jobs:
           node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
           exit "$status"
 
+      # #6475 (#6171 R4): what the agent finally reads when a diagnosis arrives
+      # late, per server, in a real pi session. Its own step and time budget;
+      # same scratch home as the budgets layer.
+      # --min-pass counts `pass` rows only (`inline` is none). A local run had 54
+      # of 58; this runner handshakes 46 servers (the floor above), and the floor
+      # sits below that by rust (inline) and the runner's toolchain wobble.
+      - name: LSP late delivery (what the agent reads)
+        id: lsp_late_delivery
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          # As the budgets step above, for the same reasons.
+          HOME: ${{ runner.temp }}/pi-lens-budgets-home
+          XDG_DATA_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.local/share
+          XDG_CONFIG_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.config
+          XDG_CACHE_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.cache
+          PIP_CACHE_DIR: ${{ runner.temp }}/pi-lens-budgets-home/.cache/pip
+          TMPDIR: ${{ runner.temp }}/pi-lens-budgets-home/tmp
+          RUSTUP_HOME: /home/runner/.rustup
+          CARGO_HOME: /home/runner/.cargo
+          GOPATH: /home/runner/go
+        run: |
+          set -o pipefail
+          mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
+          node scripts/smoke-tools.mjs --lsp-late-delivery --install --verbose --min-pass=38 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-late-delivery.log"
+
       # #6247: the LSP conformance matrix, one row per spec rule
       # (clients/lsp/spec-contract.ts) per server the steps above installed.
       # Report-only: continue-on-error, no `--install` (so it stays out of
@@ -1152,7 +1182,7 @@ jobs:
       # step runs under `!cancelled()`. Skipped on an exact hit and on cancel.
       # A save problem never reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_cascade_second.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_cascade_second.outcome == 'success' && steps.lsp_budgets.outcome == 'success' && steps.lsp_late_delivery.outcome == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:
@@ -1577,6 +1607,8 @@ jobs:
           # failing rows instead of "(outside the tracked layers)".
           LSP_BUDGETS_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_budgets }}
           LSP_BUDGETS_LOG: ${{ runner.temp }}/tool-smoke-lsp-budgets.log
+          LSP_LATE_DELIVERY_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_late_delivery }}
+          LSP_LATE_DELIVERY_LOG: ${{ runner.temp }}/tool-smoke-lsp-late-delivery.log
           # #2723 review F3: a job failure BEFORE the eight tracked layers
           # even start (checkout, a best-effort setup action, npm install,
           # build:dist — twelve steps, none of which set an *_OUTCOME above)

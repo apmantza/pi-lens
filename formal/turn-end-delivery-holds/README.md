@@ -22,8 +22,8 @@ the action abstracts.
 
 | Shape | Item | Producer | Source |
 |---|---|---|---|
-| peek-then-commit | 1 | dependency-drift count, `skipOnSuppressed` | `runtime-turn.ts` `countDriftDeliveryOnDelivery` |
-| peek-then-commit | 6 | past-EOF retirement (secondary's), settles delivered even when suppressed | `runtime-turn.ts` `retirePastEofOnDelivery` |
+| peek-then-commit | 1 | dependency-drift count, `skipOnSuppressed` | `turn-end/blockers.ts` `demotionOf` |
+| peek-then-commit | 6 | past-EOF retirement (secondary's), settles delivered even when suppressed | `turn-end/blockers.ts` `demotionOf` |
 | drain-then-restore | 2 | late auxiliary pair, put back with its baseline and without spending its re-arm budget (#6623) | `runtime-turn.ts` (the late auxiliary hold), `clients/lsp/pending-aux-coverage.ts` `keepCutPair` |
 | drain-then-restore plus commit on reach, unbounded | 3 | settled runner result requeued (#3813); cascade run re-appended, and on reach the cascade hold commits the servers its unanswered-primary line named (#4403) | `runtime-turn.ts` (the runner and cascade holds), `cascade-format.ts` `markCascadeUnansweredPrimariesDelivered` |
 | park-then-recheck | 4, 5 | cut-advisory park of the primary (4) and of a concurrent secondary (5) (#4112, #3901) | `runtime-turn.ts` `cutAdvisoryHold`, `runtime-coordinator.ts` `parkCutAdvisoryItems`, `takeCutAdvisoryItems` |
@@ -170,7 +170,8 @@ while the old turn was in flight.
   for items 2 and 3 (`Owner` gives them to session 1 by construction); both
   are lane M4's. The one store the activation's scope owns, the late-scan
   cell, is lane M2's (`turn-end-late-scan`, whose settle reads `ended`).
-- **The late scan family.** `runtime-turn.ts` `LateDeadCodeScan` is lane M2.
+- **The late scan family.** `turn-end/lanes/dead-code.ts` `LateDeadCodeScan`
+  is lane M2.
 
 ## Replay on the real code
 

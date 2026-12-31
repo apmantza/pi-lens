@@ -1,7 +1,6 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -135,14 +134,10 @@ function parseStylelintJson(
 	const results = sink.json(raw, STYLELINT_REPORT);
 	if (!results) return null;
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const result of results) {
 		// #3295: stylelint keys each result by its own `source`; a config
 		// `files`/`overrides` entry or an `@import` makes that a DIFFERENT file.
-		if (
-			result.source &&
-			!pathsEqual(path.resolve(cwd, result.source), absTarget)
-		) {
+		if (result.source && !sink.isTarget(cwd, result.source, filePath)) {
 			continue;
 		}
 		for (const w of result.warnings) {
@@ -200,7 +195,9 @@ const stylelintRunner: RunnerDefinition = {
 			args: ["--formatter", "json", ctx.filePath],
 		});
 		if (invocation.kind === "not-checked") {
-			return skipped("read-only-check-unavailable");
+			return invocation.noNode
+				? skipped("runtime-missing")
+				: skipped("read-only-check-unavailable");
 		}
 		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 20000,

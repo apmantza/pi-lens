@@ -12,7 +12,7 @@
  */
 
 import { isAbsolute, resolve } from "node:path";
-import type { Diagnostic } from "./dispatch/types.js";
+import type { Diagnostic, OriginUnknownReason } from "./dispatch/types.js";
 import { normalizeEphemeralMapKey } from "./path-utils.js";
 
 /**
@@ -252,4 +252,73 @@ export function stillUnfixedLine(
 	const told =
 		untold === 0 ? " reported earlier" : `, ${untold} not told in full yet`;
 	return `🔴 Still unfixed${where}: ${count} blocker${count === 1 ? "" : "s"}${told}${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(note)}`;
+}
+
+/**
+ * #6603: why a recorded blocker stands although its own tool went silent, in
+ * one clause: the tool that still reports it, or the one whose answer is due.
+ * `undefined` for any other row, and for one whose other tool gave no verdict
+ * on the last write (`unconfirmedBy` words that).
+ */
+export function restatementClause(
+	d: Partial<
+		Pick<Diagnostic, "tool" | "serverId" | "heldBy" | "unconfirmedBy">
+	>,
+): string | undefined {
+	const name = (id: string | undefined) =>
+		id === undefined || id === "lsp" ? "the language server" : id;
+	const own = d.tool === "lsp" ? name(d.serverId) : (d.tool ?? "its tool");
+	const repeated = d.heldBy?.find((h) => !h.owes);
+	if (repeated === undefined)
+		return d.heldBy?.length
+			? `${own} is silent; waiting for ${d.heldBy.map((h) => name(h.serverId ?? h.runnerId)).join(", ")}`
+			: undefined;
+	return d.unconfirmedBy === undefined
+		? `${own} is silent; ${name(repeated.serverId ?? repeated.runnerId)} still reports it`
+		: undefined;
+}
+
+/** Why pi-lens cannot say whether a linter finding is old, as an agent reads it. */
+const ORIGIN_UNKNOWN_WHY = {
+	"no-answer": "pi-lens has no verdict from it on the old text",
+	"over-limit": "pi-lens checks the old text of four files at a time",
+	"no-capture": undefined,
+} as const satisfies Record<OriginUnknownReason, string | undefined>;
+
+/** The short label a row carries where the sentence would hide its message. */
+export function originUnknownLabel(d: {
+	originUnknown?: OriginUnknownReason | undefined;
+}): string | undefined {
+	// `withUnknownOrigin` never stamps `no-capture`.
+	return d.originUnknown ? "age unknown" : undefined;
+}
+
+/**
+ * #4483: which of these blockers may be older than the session's first edit,
+ * and why pi-lens does not know: one sentence per tool and reason.
+ */
+export function originUnknownNotes(
+	blockers: readonly {
+		tool?: string | undefined;
+		line?: number | undefined;
+		originUnknown?: OriginUnknownReason | undefined;
+	}[],
+): string[] {
+	const notes = new Map<
+		string,
+		{ tool: string; why: string; at: Set<string> }
+	>();
+	for (const { tool = "a linter", line, originUnknown } of blockers) {
+		const why = originUnknown && ORIGIN_UNKNOWN_WHY[originUnknown];
+		if (!why) continue;
+		const key = `${tool} ${why}`;
+		const note = notes.get(key) ?? { tool, why, at: new Set() };
+		note.at.add(line === undefined ? "a finding" : `L${line}`);
+		notes.set(key, note);
+	}
+	return [...notes.values()].map(({ tool, why, at }) => {
+		const shown = [...at].slice(0, MAX_SHOWN_PLACES);
+		if (at.size > shown.length) shown.push(`+${at.size - shown.length} more`);
+		return `pi-lens does not know whether ${shown.join(", ")} (${tool}) ${at.size === 1 ? "is" : "are"} older than this session's first edit: ${why}.`;
+	});
 }

@@ -463,7 +463,7 @@ describe("a single-rule consumer is keyed by rule id and query text (#3678 F4)",
 	// Recurrence (#3780 verify F2): reducing the consumer key to the bare query
 	// text stayed green because the first test shares a capture name, not a
 	// query. Two rules with one query text still consume differently when one
-	// carries a post_filter: its `applyPostFilter` can trap where the plain
+	// carries a post_filter: its `evaluatePostFilter` can trap where the plain
 	// rule's consume cannot, and a shared identity lets the plain rule's success
 	// decay that trap entry. The trap is injected where the real filter reads
 	// the tree: `not_in_test_block` asks the navigator the post-filter module

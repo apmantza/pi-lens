@@ -60,7 +60,6 @@ import {
 } from "./language-profile.js";
 import { logLatency } from "./latency-logger.js";
 import { runLogCleanup } from "./log-cleanup.js";
-import { resetCascadeTierSessionState } from "./lsp/cascade-tier.js";
 import type { LSPShutdownOptions } from "./lsp/client.js";
 import { initLSPConfig, loadLSPConfig } from "./lsp/config.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "./lsp/workspace-diagnostics-session.js";
@@ -2445,11 +2444,11 @@ export function resetSessionScopedState(
 	// a tool installed mid-session or a differently-scoped managed bin) are
 	// picked up fresh.
 	resetSafeSpawnWindowsCommandCache();
-	// #1266: install-failure suppression in dispatch runner availability
-	// checkers (`noteInstallFailure`) is meant to last only until "the next
-	// session", per #1222 — but nothing called the reset helper, so a
-	// transient install failure (npm registry blip, locked file) suppressed
-	// the tool for the rest of the process lifetime. Clear it here, same
+	// #1266: the install-retry ladder of the dispatch runner availability
+	// checkers (`noteInstallFailure`) ends after its last attempt, and only
+	// "the next session" re-arms it (#1222) — but nothing called the reset
+	// helper, so a few failed installs (npm registry blip, locked file) turned
+	// the tool off for the rest of the process lifetime. Clear it here, same
 	// boundary as the other per-session caches on this line.
 	resetDispatchAvailabilityState();
 	// Runner collect-later observations and their late findings are session
@@ -3119,14 +3118,6 @@ export async function handleSessionStart(
 	// to clear, and loading the analyzer graph in order to reset nothing is the
 	// interactive-path cost this issue removes.
 	deps.bootstrap.peek()?.knipClient.resetSessionState?.();
-	// #1910: the tier-3 cascade outstanding-touch registry and its
-	// sweep-scoped expired/evicted counters (clients/lsp/cascade-tier.ts) are
-	// a per-SESSION claim about touches THIS session fired. #1899 bounded the
-	// registry between sweeps but, by its own review, left the session
-	// boundary unwired — a session replacement inherited the prior session's
-	// outstanding touches and misattributed a stray expiry/eviction to the
-	// next session's first reconcile gauge.
-	resetCascadeTierSessionState();
 	runtime.resetForSession(sessionStartMs);
 	sessionGenerationAtStart = runtime.sessionGeneration;
 	logLatency({

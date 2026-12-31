@@ -75,7 +75,7 @@ describe("Lean LSP real-process smoke", () => {
 				root,
 			});
 			expect(await client.notify.open(file, source, "lean")).toBe(true);
-			expect(await client.notify.change(file, source)).toBe(true);
+			expect(await client.notify.open(file, source, "typescript")).toBe(true);
 			// Lean can publish an initial clean snapshot before elaboration finishes;
 			// waitForDiagnostics may accept that pull result, so wait for the pushed
 			// type error rather than treating the early empty snapshot as final.

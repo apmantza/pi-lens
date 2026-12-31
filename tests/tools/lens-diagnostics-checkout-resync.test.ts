@@ -119,7 +119,6 @@ describe("lens_diagnostics retire resync is checkout-scoped (#6430)", () => {
 				undefined,
 				undefined,
 				undefined,
-				undefined,
 				() => runtime,
 				() => true,
 			);

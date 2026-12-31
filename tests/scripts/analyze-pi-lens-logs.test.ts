@@ -182,7 +182,14 @@ describe("analyze-pi-lens-logs.mjs", () => {
 				phase: "lsp_workspace_diagnostics",
 				filePath: "/proj/a",
 				durationMs: 52000,
-				metadata: { filesChecked: 40, diagnosticCount: 3, timedOutFiles: 4 },
+				// #6758: `pullUnbound` was written by builds that had the opt-in
+				// workspace pull; a row carrying it still reads.
+				metadata: {
+					filesChecked: 40,
+					diagnosticCount: 3,
+					timedOutFiles: 4,
+					pullUnbound: 1,
+				},
 			},
 			{
 				type: "phase",

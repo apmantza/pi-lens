@@ -38,6 +38,7 @@
               },
               "enabled": {
                 "type": "boolean",
+                "x-deny": "boolean-false",
                 "x-stability": "experimental"
               },
               "role": {
@@ -49,14 +50,46 @@
                 "x-stability": "experimental"
               },
               "command": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "x-stability": "experimental"
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "prefixItems": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "x-stability": "experimental"
+                      }
+                    ],
+                    "items": {
+                      "type": "string",
+                      "x-stability": "experimental"
+                    },
+                    "x-stability": "experimental"
+                  }
+                ],
+                "description": "a non-empty string, or an array of strings that starts with the program",
+                "x-refuse-entry": true,
                 "x-stability": "experimental"
               },
               "args": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "x-stability": "experimental"
-                },
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "x-stability": "experimental"
+                    },
+                    "x-stability": "experimental"
+                  }
+                ],
+                "description": "an array of strings",
+                "x-refuse-entry": true,
                 "x-stability": "experimental"
               },
               "extensions": {
@@ -99,10 +132,40 @@
             "additionalProperties": true,
             "x-stability": "experimental",
             "properties": {
-              "command": { "x-stability": "experimental" },
+              "command": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "x-stability": "experimental"
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "prefixItems": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "x-stability": "experimental"
+                      }
+                    ],
+                    "items": {
+                      "type": "string",
+                      "x-stability": "experimental"
+                    },
+                    "x-stability": "experimental"
+                  }
+                ],
+                "description": "a non-empty string, or an array of strings that starts with the program",
+                "x-refuse-entry": true,
+                "x-stability": "experimental"
+              },
               "env": {
                 "type": "object",
-                "additionalProperties": { "type": "string", "x-stability": "experimental" },
+                "additionalProperties": {
+                  "type": "string",
+                  "x-stability": "experimental"
+                },
                 "x-stability": "experimental"
               },
               "initializationOptions": {
@@ -115,11 +178,19 @@
         },
         "disabledServers": {
           "type": "array",
+          "items": {
+            "type": "string",
+            "x-stability": "experimental"
+          },
           "x-stability": "experimental",
           "x-deny": "array-union"
         },
         "warmFiles": {
           "type": "array",
+          "items": {
+            "type": "string",
+            "x-stability": "experimental"
+          },
           "x-stability": "experimental"
         }
       }
@@ -139,7 +210,7 @@
     "guard": {
       "x-stability": "stable"
     },
-    "warningsAsErrors": {
+    "opengrep": {
       "x-stability": "stable"
     },
     "astGrep": {
@@ -154,9 +225,6 @@
     "spotbugs": {
       "x-stability": "stable"
     },
-    "opengrep": {
-      "x-stability": "stable"
-    },
     "readGuard": {
       "x-stability": "stable"
     },
@@ -167,6 +235,9 @@
       "x-stability": "stable"
     },
     "actionableWarnings": {
+      "x-stability": "stable"
+    },
+    "warningsAsErrors": {
       "x-stability": "stable"
     },
     "ui": {
@@ -503,21 +574,27 @@
     },
     "ignore": {
       "type": "array",
-      "items": { "type": "string", "x-stability": "stable" },
+      "items": {
+        "type": "string",
+        "x-stability": "stable"
+      },
       "x-stability": "stable"
     },
     "dispatch": {
       "type": "object",
       "additionalProperties": true,
+      "x-stability": "stable",
       "properties": {
         "disabledRunners": {
           "type": "array",
-          "items": { "type": "string", "x-stability": "experimental" },
+          "items": {
+            "type": "string",
+            "x-stability": "experimental"
+          },
           "x-deny": "array-union",
           "x-stability": "experimental"
         }
-      },
-      "x-stability": "stable"
+      }
     },
     "widget": {
       "x-stability": "stable"
@@ -554,7 +631,10 @@
       "properties": {
         "nonWriterTools": {
           "type": "array",
-          "items": { "type": "string", "x-stability": "experimental" },
+          "items": {
+            "type": "string",
+            "x-stability": "experimental"
+          },
           "x-stability": "experimental"
         }
       },
@@ -569,7 +649,10 @@
         "properties": {
           "files": {
             "type": "array",
-            "items": { "type": "string", "x-stability": "experimental" },
+            "items": {
+              "type": "string",
+              "x-stability": "experimental"
+            },
             "x-merge-strategy": "replace",
             "x-stability": "experimental"
           },
@@ -583,8 +666,18 @@
                 "x-stability": "experimental",
                 "x-deny": "boolean-false"
               },
-              "server": { "type": "string", "x-stability": "experimental" },
-              "apply": { "type": "string", "enum": ["always", "unconfigured"], "x-stability": "experimental" }
+              "server": {
+                "type": "string",
+                "x-stability": "experimental"
+              },
+              "apply": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "unconfigured"
+                ],
+                "x-stability": "experimental"
+              }
             }
           },
           "lint": {
@@ -592,19 +685,35 @@
             "additionalProperties": true,
             "x-stability": "experimental",
             "properties": {
-              "enabled": { "type": "boolean", "x-stability": "experimental" },
+              "enabled": {
+                "type": "boolean",
+                "x-stability": "experimental"
+              },
               "tools": {
                 "type": "array",
-                "items": { "type": "string", "x-stability": "experimental" },
+                "items": {
+                  "type": "string",
+                  "x-stability": "experimental"
+                },
                 "x-merge-strategy": "replace",
                 "x-stability": "experimental"
               },
               "mode": {
                 "type": "string",
-                "enum": ["all", "fallback"],
+                "enum": [
+                  "all",
+                  "fallback"
+                ],
                 "x-stability": "experimental"
               },
-              "apply": { "type": "string", "enum": ["always", "unconfigured"], "x-stability": "experimental" }
+              "apply": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "unconfigured"
+                ],
+                "x-stability": "experimental"
+              }
             }
           },
           "format": {
@@ -612,9 +721,22 @@
             "additionalProperties": true,
             "x-stability": "experimental",
             "properties": {
-              "enabled": { "type": "boolean", "x-stability": "experimental" },
-              "formatter": { "type": "string", "x-stability": "experimental" },
-              "apply": { "type": "string", "enum": ["always", "unconfigured"], "x-stability": "experimental" }
+              "enabled": {
+                "type": "boolean",
+                "x-stability": "experimental"
+              },
+              "formatter": {
+                "type": "string",
+                "x-stability": "experimental"
+              },
+              "apply": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "unconfigured"
+                ],
+                "x-stability": "experimental"
+              }
             }
           },
           "autofix": {
@@ -622,14 +744,27 @@
             "additionalProperties": true,
             "x-stability": "experimental",
             "properties": {
-              "enabled": { "type": "boolean", "x-stability": "experimental" },
+              "enabled": {
+                "type": "boolean",
+                "x-stability": "experimental"
+              },
               "tools": {
                 "type": "array",
-                "items": { "type": "string", "x-stability": "experimental" },
+                "items": {
+                  "type": "string",
+                  "x-stability": "experimental"
+                },
                 "x-merge-strategy": "replace",
                 "x-stability": "experimental"
               },
-              "apply": { "type": "string", "enum": ["always", "unconfigured"], "x-stability": "experimental" }
+              "apply": {
+                "type": "string",
+                "enum": [
+                  "always",
+                  "unconfigured"
+                ],
+                "x-stability": "experimental"
+              }
             }
           }
         }
@@ -647,21 +782,34 @@
         "type": "object",
         "additionalProperties": true,
         "properties": {
-          "threshold": { "type": "number", "x-stability": "experimental" },
+          "threshold": {
+            "type": "number",
+            "x-stability": "experimental"
+          },
           "disable": {
             "type": "array",
-            "items": { "type": "string", "x-stability": "experimental" },
+            "items": {
+              "type": "string",
+              "x-stability": "experimental"
+            },
             "x-deny": "array-union",
             "x-stability": "experimental"
           },
           "select": {
             "type": "array",
-            "items": { "type": "string", "x-stability": "experimental" },
+            "items": {
+              "type": "string",
+              "x-stability": "experimental"
+            },
             "x-stability": "experimental"
           },
           "ignorePaths": {
             "type": "array",
-            "items": { "type": "string", "minLength": 1, "x-stability": "experimental" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "x-stability": "experimental"
+            },
             "x-merge-strategy": "append",
             "x-deny": "array-union",
             "x-stability": "experimental"

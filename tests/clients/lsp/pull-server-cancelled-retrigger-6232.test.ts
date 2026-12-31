@@ -8,7 +8,6 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import {
-	clientRequestWorkspaceDiagnostics,
 	clientWaitForDiagnostics,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -40,20 +39,6 @@ function pullState(overrides?: Partial<LSPClientState>): LSPClientState {
 			diagnosticProviderKind: "static",
 		},
 		staticDiagnosticsMode: "push-only",
-		...overrides,
-	});
-}
-
-function workspacePullState(
-	overrides?: Partial<LSPClientState>,
-): LSPClientState {
-	return pullState({
-		workspaceDiagnosticsSupport: {
-			advertised: true,
-			mode: "pull",
-			workspaceDiagnostics: true,
-			diagnosticProviderKind: "static",
-		},
 		...overrides,
 	});
 }
@@ -102,7 +87,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 		expect(outcome).toBe("answered");
 		expect(pulls).toHaveLength(2);
 		expect(state.evidence.documentPullDiagnostics.get(KEY)).toEqual([FINDING]);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 	});
 
@@ -135,7 +120,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 	});
 
@@ -153,7 +138,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(2);
-		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(state.pulls.failures()).toHaveLength(1);
 		expect(failedPullCount()).toBe(1);
 	});
 
@@ -172,7 +157,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(state.pulls.failures()).toHaveLength(1);
 		expect(failedPullCount()).toBe(1);
 	});
 
@@ -194,51 +179,8 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(await wait).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
-	});
-
-	it("re-asks a cancelled workspace/diagnostic pull once and stores the report", async () => {
-		const state = workspacePullState();
-		const pulls = installSendRequest(
-			state,
-			(n) =>
-				n === 1
-					? Promise.reject(CANCELLED({ retriggerRequest: true }))
-					: Promise.resolve({
-							items: [
-								{
-									uri: "file:///project/app.ts",
-									kind: "full",
-									items: [FINDING],
-								},
-							],
-						}),
-			"workspace/diagnostic",
-		);
-
-		const result = await clientRequestWorkspaceDiagnostics(state, BUDGET);
-
-		expect(pulls).toHaveLength(2);
-		expect(result?.map((entry) => entry.diagnostics)).toEqual([[FINDING]]);
-		expect(state.pullFailureHistory).toHaveLength(0);
-		expect(failedPullCount()).toBe(0);
-	});
-
-	it("records one failure when a workspace pull is cancelled a second time", async () => {
-		const state = workspacePullState();
-		const pulls = installSendRequest(
-			state,
-			() => Promise.reject(CANCELLED({ retriggerRequest: true })),
-			"workspace/diagnostic",
-		);
-
-		const result = await clientRequestWorkspaceDiagnostics(state, BUDGET);
-
-		expect(result).toBeUndefined();
-		expect(pulls).toHaveLength(2);
-		expect(state.pullFailureHistory).toHaveLength(1);
-		expect(failedPullCount()).toBe(1);
 	});
 
 	it("spends only the caller's remaining budget on the re-ask", async () => {
@@ -299,7 +241,7 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(1);
-		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(state.pulls.failures()).toHaveLength(0);
 		expect(failedPullCount()).toBe(0);
 		expect(state.evidence.documentPullDiagnostics.get(KEY)).toBeUndefined();
 	});

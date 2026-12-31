@@ -88,7 +88,8 @@ describe("lens-spotbugs reaches the SpotBugs runner (#4946)", () => {
 		).toContain("spotbugs");
 		expect(spotbugsScans()).toHaveLength(1);
 		expect(spotbugsScans()[0]?.[1]).toContain(
-			path.join(cwd, "target", "classes"),
+			// Relative to the spawn cwd (#6761).
+			path.join("target", "classes"),
 		);
 	}, 30_000);
 

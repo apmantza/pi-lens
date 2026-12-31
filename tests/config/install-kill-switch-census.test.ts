@@ -868,7 +868,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/dispatch/runners/credo.ts#safeSpawnAsync": {
 			sites: 1,
 			pins: [
-				`"mix" ["credo", "--format", "json", "--strict", ...config, absPath] {timeout: 30000, cwd, ...(env ? {env} : {})}`,
+				`"mix" ["credo", ...question, "--format", "json", ...(question.length > 0 ? [] : ["--strict"]), ...config, absPath] {timeout: 30000, cwd, ...(env ? {env} : {}), ...(question.length > 0 ? {cooldown: false} : {})}`,
 			],
 		},
 		"clients/metrics/complexity-baseline.ts#safeSpawnAsync": {
@@ -952,7 +952,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/dispatch/runners/dotnet-build.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/elixir-check.ts#safeSpawnAsync": 2,
 		"clients/dispatch/runners/eslint.ts#safeSpawnAsync": 2,
-		"clients/dispatch/runners/fish-indent.ts#safeSpawnAsync": 2,
+		"clients/dispatch/runners/fish-indent.ts#safeSpawnAsync": 3,
 		"clients/dispatch/runners/gleam-check.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/go-vet.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/golangci-lint.ts#safeSpawnAsync": 1,
@@ -973,10 +973,10 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/dispatch/runners/pyright.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/rubocop.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/ruff.ts#safeSpawnAsync": 2,
-		"clients/dispatch/runners/rust-clippy.ts#safeSpawnAsync": 2,
+		"clients/dispatch/runners/rust-clippy.ts#safeSpawnAsync": 3,
 		"clients/dispatch/runners/shellcheck.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/shfmt.ts#safeSpawnAsync": 1,
-		"clients/dispatch/runners/spellcheck.ts#safeSpawnAsync": 1,
+		"clients/dispatch/runners/spellcheck.ts#safeSpawnAsync": 2,
 		"clients/dispatch/runners/spotbugs.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/sqlfluff.ts#safeSpawnAsync": 1,
 		"clients/dispatch/runners/stylelint.ts#safeSpawnAsync": 1,
@@ -995,6 +995,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/formatters.ts#probeToolAsync": 1,
 		"clients/formatters.ts#safeSpawnAsync": 2,
 		"clients/gitleaks-client.ts#safeSpawnAsync": 1,
+		"clients/go-client.ts#safeSpawnAsync": 1,
 		"clients/jscpd-client.ts#safeSpawnAsync": 1,
 		"clients/knip-client.ts#safeSpawnAsync": 1,
 		"clients/opengrep-client.ts#safeSpawnAsync": 1,

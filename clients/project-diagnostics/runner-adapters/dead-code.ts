@@ -53,6 +53,10 @@ export function deadCodeResultToProjectDiagnostics(
 		...result.unlistedDeps,
 	];
 	return issues.map((issue) =>
-		deadCodeIssueToProjectDiagnostic(cwd, issue, result.language),
+		deadCodeIssueToProjectDiagnostic(
+			result.scanRoot ?? cwd,
+			issue,
+			result.language,
+		),
 	);
 }

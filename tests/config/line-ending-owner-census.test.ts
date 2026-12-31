@@ -218,7 +218,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"reads a raw TOML scalar the caller may not have folded (a pyproject section); TOML ends a line at LF or CRLF, so the triple-quote arm takes `\r?\n` and a lone CR is not TOML",
 	"clients/complexity-client.ts regex x3": ANALYSIS,
 	"clients/dead-code-client.ts regex x1": OUTPUT,
-	"clients/diagnostic-dispositions.ts regex x3": HOST_LINES,
+	"clients/diagnostic-dispositions.ts regex x2": HOST_LINES,
 	"clients/dispatch/indent-detect.ts regex x1": ANALYSIS,
 	"clients/dispatch/integration.ts regex x1": CONFIG,
 	"clients/dispatch/pre-edit-seed.ts regex x1": HOST_LINES,
@@ -248,7 +248,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/fix-worklog.ts regex x1": CONFIG,
 	"clients/generated-artifacts.ts number x1":
 		"measures mean line length in one pass: a CR adds no length and no position leaves the pass, so a lone CR is not a break there",
-	"clients/govulncheck-client.ts regex x1": OUTPUT,
 	"clients/hashline-anchor.ts number x2":
 		"a rotate and a shift of 13 in the xxHash32 port, not a carriage return",
 	"clients/hashline-anchor.ts regex x1":
@@ -260,8 +259,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/installer/index.ts string x3":
 		"writes a Windows `.cmd` shim, whose lines must end CRLF",
 	"clients/line-alignment.ts regex x2": HOST_LINES,
-	"clients/lsp/client.ts regex x1":
-		"splits a language-server message into lines: CRLF ends a line there and a lone CR does not",
 	"clients/lsp/content-scan.ts number x4":
 		"counts the LSP terminator set (CRLF, lone CR, LF) for an LSP position: the LSP set on purpose, not the host's fold",
 	"clients/lsp/content-scan.ts string x1":
@@ -273,6 +270,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"LSP wire detail: a trailing CR is clamped out of a position, and an inserted-line count uses the full LSP terminator set, not the host's fold",
 	"clients/lsp/launch.ts regex x1":
 		"parses an npm `.cmd` shim, a Windows file whose lines end CRLF; a lone CR is not a terminator there",
+	"clients/lsp/position-encoding.ts regex x1":
+		"splits a language-server message into lines: CRLF ends a line there and a lone CR does not",
 	"clients/lsp/servers/dotnet.ts regex x1": CONFIG,
 	"clients/middle-man-analysis.ts regex x1": ANALYSIS,
 	"clients/module-report.ts regex x4": HOST_LINES,

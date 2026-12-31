@@ -162,7 +162,8 @@ const POPULATION_FILES = [
 // #5410 D9: 81 -> 80, clients/dispatch/runners/utils/lazy-installer.ts deleted
 // (its lazy-install spawns went with it; one direct site, see 127 -> 126 below).
 // #6647: 80 -> 81, clients/git-check-attr.ts (git check-attr reads).
-const EXPECTED_FILES = 81;
+// #6775: 81 -> 82, clients/go-client.ts (`go list` for the lint target).
+const EXPECTED_FILES = 82;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -198,6 +199,8 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/git-tracked-ignore.ts:fetchUntrackedIgnoredIds",
 	"clients/git-tracked-ignore.ts:fetchTrackedFiles",
 	"clients/gitleaks-client.ts:runScan",
+	"clients/go-client.ts:goList",
+	"clients/go-client.ts:goList",
 	"clients/govulncheck-client.ts:runScan",
 	"clients/installer/index.ts:runCommand",
 	"clients/jscpd-client.ts:runScan",
@@ -206,6 +209,7 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/lsp/launch.ts:trySpawn",
 	"clients/metrics/complexity-baseline.ts:resolveDefaultBranch",
 	"clients/opaque-mutation-scan.ts:readGitHead",
+	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
 	"clients/opaque-mutation-scan.ts:readGitStatusEntries",
@@ -364,11 +368,19 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"`gem install <gem> --bindir <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
-		"clients/mcp/review.ts#analyzeFileFresh:12cbe8fa",
-		"forks the review worker with `process.execPath`; the project it must analyse is passed explicitly as the `--cwd=<dir>` argv flag, so the child's own directory is not the channel",
+		"clients/mcp/review.ts#analyzeFileFresh:bd5b9b73",
+		"forks the review worker with `nodeProgram`; the project it must analyse is passed explicitly as the `--cwd=<dir>` argv flag, so the child's own directory is not the channel",
 	],
 	[
-		"clients/dispatch/integration.ts#prepareSeedLaneRun:ce8d9e31~ce8d9e31",
+		"clients/go-client.ts#goFilesBeside:412a3914~1d197c5f",
+		"#6775: goList's first argument is its cwd, here the file's own directory: the package asked about is `.`, and go finds the module above it itself",
+	],
+	[
+		"clients/go-client.ts#goLintTarget:81f81951~81f81951",
+		"#6775: goList's first argument is its cwd, here goLintTarget's `root`: the golangci-lint runner's resolveRunnerCwd result",
+	],
+	[
+		"clients/dispatch/integration.ts#prepareSeedLaneRun:b19ca78a~b19ca78a",
 		"#5621: the call to ensureSeedCopyExcluded passes the directory the seed copy is about to be written in (the given file's own directory); the `git rev-parse --git-common-dir` behind it asks which repository holds that directory, the query's subject, and resolves no project configuration",
 	],
 	[
@@ -409,6 +421,10 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/go-client.ts#goList:9121ac20~dbf27697",
+		"#6775: cwd is goList's own parameter. goLintTarget passes the golangci-lint runner's resolveRunnerCwd result, so `go list` answers for the module that run lints; goFilesBeside passes the file's own directory, the package it asks about",
+	],
 	[
 		"clients/git-check-attr.ts#runGitAttributeRead:5b69fb58~dbf27697",
 		"cwd is runGitAttributeRead's own cwd parameter, the repository top for the attribute query; the wrapper's one call site passes that resolved top",
@@ -643,7 +659,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 	[
 		"clients/opaque-mutation-scan.ts#readGitStatusEntries:35a903e1~dbf27697",
-		"cwd is readGitStatusEntries's own `cwd` option — `git status --porcelain` reports the worktree at that directory, which is the query's subject, not a config-resolution start; its three callers below are the checked sites (#2894, #4612)",
+		"cwd is readGitStatusEntries's own `cwd` option — `git status --porcelain` reports the worktree at that directory, which is the query's subject, not a config-resolution start; its four callers below are the checked sites (#2894, #4612, #6746)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#captureGitDirtyPaths:ec85036b~ec85036b",
@@ -652,6 +668,10 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
 		"clients/opaque-mutation-scan.ts#readSameHeadDiscards:ec85036b~ec85036b",
 		"cwd is readSameHeadDiscards's own `root` parameter, the same prescan root its baseline's dirty set was read in (#4502)",
+	],
+	[
+		"clients/opaque-mutation-scan.ts#listGitArrivals:ec85036b~ec85036b",
+		"cwd is listGitArrivals's own `root` parameter, the checkout that held the missing blocked file, whose new files the query is about (#6746)",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:ec85036b~ec85036b",
@@ -705,7 +725,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"passes `targetDir` = realpathOrResolve(cwd) from the scan API's own argument",
 	],
 	[
-		"clients/trivy-client.ts#TrivyClient.runScan.spawn:89fa15ad~353ea442",
+		"clients/trivy-client.ts#TrivyClient.runScan.spawn:7fa018ab~353ea442",
 		"cwd is runScan's own `cwd` parameter, the directory `trivy fs` is pointed at",
 	],
 ];

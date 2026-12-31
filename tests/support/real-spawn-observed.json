@@ -512,6 +512,16 @@
       "spawnSync:git via tests/support/handler-verdict.ts:144"
     ]
   },
+  "clients/lsp/silent-server-table.test.ts": {
+    "reason": "every cell drives the real LSP service against a scripted stdio server (#6475): a server that never answers, or answers only for old bytes, is a wire fact a mocked client cannot show. The `missing-pyright` route is the absent-primary cell (#5034); `git` is turn end's own probe.",
+    "routes": [
+      "spawn:node via tests/clients/lsp/silent-server-table.test.ts:199",
+      "spawn:node via tests/clients/lsp/silent-server-table.test.ts:137",
+      "spawn:missing-pyright via tests/clients/lsp/silent-server-table.test.ts:199",
+      "spawn:node via tests/clients/lsp/silent-server-table.test.ts:151",
+      "spawn:git via tests/clients/lsp/silent-server-table.test.ts:155"
+    ]
+  },
   "clients/lsp/sweep-preopen-backlog.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/sweep-preopen-backlog.test.ts:104), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -582,17 +592,6 @@
       "spawn:git via tests/clients/lsp/workspace-diagnostics-cache.test.ts:1302",
       "spawn:git via tests/clients/lsp/workspace-diagnostics-cache.test.ts:1356",
       "spawn:git via tests/clients/lsp/workspace-diagnostics-cache.test.ts:1555"
-    ]
-  },
-  "clients/lsp/workspace-diagnostics-clean-reanswer.test.ts": {
-    "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:163), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:163",
-      "exec:getconf via tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:163",
-      "execFile:getconf via tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:163",
-      "spawn:git via tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:178",
-      "spawn:git via tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:204",
-      "spawn:git via tests/clients/lsp/workspace-diagnostics-clean-reanswer.test.ts:231"
     ]
   },
   "clients/lsp/workspace-diagnostics-exclusion.test.ts": {
@@ -763,6 +762,13 @@
       "spawn:git via tests/clients/module-report.test.ts:34",
       "exec:getconf via tests/clients/module-report.test.ts:34",
       "execFile:getconf via tests/clients/module-report.test.ts:34"
+    ]
+  },
+  "clients/node-runtime.test.ts": {
+    "reason": "#6794: the claim is that a script runs on a real node and not on the host binary, so a real child is the evidence: one language-server launch and one MCP worker, each a one-line script.",
+    "routes": [
+      "spawn:node via async tests/clients/node-runtime.test.ts:110",
+      "spawn:node via tests/clients/node-runtime.test.ts:122"
     ]
   },
   "clients/observed-mutation-integration.test.ts": {
@@ -1695,6 +1701,14 @@
     "reason": "starts a real pi session in a real git repository, reached through tests/support/pi-session.ts: what a session costs is what its real formatter, linter and turn end write into its transcript, and a mocked one would hold only the texts the test supplied.",
     "routes": [
       "spawnSync:git via tests/support/pi-session.ts:1278"
+    ]
+  },
+  "index-6776-one-edit-parity.test.ts": {
+    "reason": "one edit through a real pi session and through a real MCP server with the Claude Code hook bin, over a real scripted language server: the two answers compared exist only as what those processes say, and a mocked child on either side would restate the table. git seeds each project copy; lsp-spawn-heavy serializes the file.",
+    "routes": [
+      "execFileSync:git via tests/support/git-fixture-env.ts:118",
+      "spawn:node via tests/mcp/harness.ts:98",
+      "spawn:git via tests/support/pi-session.ts:1278"
     ]
   },
   "index-commit-gate-records.test.ts": {

@@ -1,6 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
@@ -15,6 +14,7 @@ import { PRIORITY } from "../priorities.js";
 import {
 	entriesOnly,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 } from "./utils/tool-failure.js";
 
@@ -26,9 +26,9 @@ function parseZigOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
 			/^(.*?):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/, // NOSONAR S8786: one line of zig output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
@@ -37,7 +37,7 @@ function parseZigOutput(
 
 		const [, rawFile, lineStr, colStr, level, message] = match;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, rawFile.trim()), absTarget)) continue;
+		if (!sink.isTarget(cwd, rawFile.trim(), filePath)) continue;
 
 		const severity = level === "error" ? "error" : "warning";
 		diagnostics.push({
@@ -91,7 +91,8 @@ const zigCheckRunner: RunnerDefinition = {
 				// EXIT TABLE (Zig 0.13 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) => entriesOnly(parseZigOutput(output, ctx.filePath, cwd)),
+			(output, sink) =>
+				entriesOnly(parseZigOutput(output, ctx.filePath, cwd, sink)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
@@ -101,6 +102,7 @@ const zigCheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 			classify: (diagnostics) => ({
 				status: diagnostics.some((d) => d.severity === "error")
 					? "failed"

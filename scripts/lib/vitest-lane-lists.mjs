@@ -140,6 +140,8 @@ export const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/service-rename-file.test.ts",
 	// #6055: the clean-confirm gates read the client's push-finding record after a real publish stream (flake-shape admission).
 	"tests/clients/lsp/silence-verdict-6055.test.ts",
+	// #6475: the silent-server table, one real scripted server per cell.
+	"tests/clients/lsp/silent-server-table.test.ts",
 	// #2556: spawns the fake server with a `--config` argument and reads the
 	// client's registry row for that child (flake-shape admission,
 	// real-process-spawn; the row is in flake-shape-baseline.json).
@@ -207,6 +209,9 @@ export const lspSpawnHeavyInclude = [
 	// #5552: real tool_result/dispatcher LSP wire traffic for mtime-preserving
 	// shell writes.
 	"tests/index-5552-lsp-resync-wire.test.ts",
+	// #6776: one edit through a real pi AgentSession and through a real MCP server
+	// with the Claude Code hook bin, both over a real scripted language server.
+	"tests/index-6776-one-edit-parity.test.ts",
 	"tests/mcp/analyze-cli.test.ts",
 	// #5700: the MCP child's language server is released on its own idle timer;
 	// the read polls the server's trace on a real-clock deadline (shape 86,

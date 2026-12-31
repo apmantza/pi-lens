@@ -69,7 +69,7 @@
  * than "not applicable").
  *
  * One analyzer does NOT follow the trigger-or-join shape above: `test-runner`
- * (#1004). Its "scan" is the per-edit turn_end test fire (`runtime-turn.ts`),
+ * (#1004). Its "scan" is the per-edit turn_end test fire (`turn-end/test-runs.ts`),
  * which only ever runs the targeted/cascade-aware test files touched by a
  * turn's edits — there is no whole-project run to trigger here, and forcing
  * one on every mode=full call would be exactly the double-spawn-a-heavy-
@@ -556,7 +556,10 @@ export async function fetchFreshProjectDiagnostics(
 			});
 			record(
 				"knip",
-				knipIssuesToProjectDiagnostics(analysisRoot, result.issues ?? []),
+				knipIssuesToProjectDiagnostics(
+					result.scanRoot ?? analysisRoot,
+					result.issues ?? [],
+				),
 				Date.now() - startMs,
 				true,
 				result,
@@ -628,11 +631,15 @@ export async function fetchFreshProjectDiagnostics(
 			const result = await clients.depChecker.scanProject(analysisRoot);
 			// #5097: a killed madge (Esc now reaches it) returns the same empty
 			// shape as "no cycles"; only a parsed scan may replace the saved row.
+			if (result.notApplicable) {
+				markCold("madge", "no JavaScript or TypeScript source in the project");
+				return;
+			}
 			if (result.analyzed === true) {
 				cacheManager.writeCache("madge", result, analysisRoot, {
 					scanDurationMs: Date.now() - startMs,
 				});
-			} else if (!result.notApplicable) {
+			} else {
 				markCold("madge", "madge did not analyse this root");
 			}
 			record(

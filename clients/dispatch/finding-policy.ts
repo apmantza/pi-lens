@@ -23,6 +23,7 @@ import {
 	applyDispositionsMultiFile,
 	addDispositionMatch,
 	matchedDispositions,
+	type StrictSpans,
 	hasAnyDispositionMarks,
 	trustedCitedOwnerContent,
 	type DispositionCandidate,
@@ -252,7 +253,10 @@ export function findingDispositions<T extends DispositionCandidate>(
 	options: Pick<
 		FindingPolicyOptions<T>,
 		"cwd" | "filePath" | "content" | "identities"
-	>,
+	> & {
+		/** The caller's split of `content`, when it asks for spans too (#1649). */
+		spans?: StrictSpans | undefined;
+	},
 ): Map<T, DispositionMatch> {
 	const identities = options.identities;
 	if (!identities) {
@@ -261,6 +265,7 @@ export function findingDispositions<T extends DispositionCandidate>(
 			options.cwd,
 			options.filePath,
 			options.content,
+			options.spans,
 		);
 	}
 	const matched = new Map<T, DispositionMatch>();
@@ -294,6 +299,7 @@ export function findingDispositions<T extends DispositionCandidate>(
 		options.cwd,
 		options.filePath,
 		options.content,
+		options.spans,
 	);
 	for (const { diagnostic, candidate } of expanded) {
 		const match = byCandidate.get(candidate);

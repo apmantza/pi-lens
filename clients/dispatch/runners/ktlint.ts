@@ -3,7 +3,6 @@ import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
 import {
@@ -108,11 +107,10 @@ function parseKtlintOutput(
 
 	const autofix = getAutofixCapability("ktlint");
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const result of parsed) {
 		// #3295: ktlint's JSON reporter is an array of FILES; `.editorconfig`
 		// globs put more than the argv in it.
-		if (result.file && !pathsEqual(path.resolve(cwd, result.file), absTarget)) {
+		if (result.file && !sink.isTarget(cwd, result.file, filePath)) {
 			continue;
 		}
 		for (const err of result.errors) {
@@ -234,7 +232,10 @@ const ktlintRunner: RunnerDefinition = {
 			(output, sink) =>
 				// #5258: text that is no reporter document is `null`, not `[]`.
 				parseKtlintOutput(output, ctx.filePath, cwd, sink),
-			{ parseStreams: "stdout-else-stderr" },
+			{
+				parseStreams: "stdout-else-stderr",
+				rejectedConfig: refusedEditorconfig(result.stderr ?? ""),
+			},
 		);
 		if (run.skipped) return run.skipped;
 		// #6735: `ktlint = disabled` answers `[]` at exit 0, like a clean file.
@@ -259,7 +260,6 @@ const ktlintRunner: RunnerDefinition = {
 		}
 		return finishParsedRun({
 			analysed,
-			rejectedConfig: refusedEditorconfig(result.stderr ?? ""),
 			tool: "ktlint",
 			ctx,
 			result,

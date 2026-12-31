@@ -6,6 +6,7 @@ export type Layer =
 	| "lsp-budgets";
 export const LAYERS: readonly Layer[];
 export const LINTER_LAYER: "linters";
+export const TABLE_LAYERS: Readonly<Record<string, "format" | "autofix">>;
 export const EXIT: Readonly<
 	Record<"ok" | "red" | "notRun" | "usage" | "timeout" | "interrupted", number>
 >;
@@ -13,7 +14,9 @@ export class UsageError extends Error {}
 export interface Options {
 	command: "run" | "stop" | "clean" | "help";
 	names: string[];
-	layers: Array<Layer | "linters">;
+	layers: Array<Layer | "linters" | "format" | "autofix">;
+	/** The `--formatters` and `--autofix` asks, as given. */
+	tables: Array<{ flag: string; layer: string; names: string[] }>;
 	/** Linters to run alone ([] is all), or null. */
 	linters: string[] | null;
 	repeat: number;
@@ -33,6 +36,7 @@ export type Outcome =
 	| "known-defect"
 	| "no-diagnostics"
 	| "late"
+	| "inline"
 	| "fail"
 	| "not-run";
 export function outcomeOf(row: { state: string; noRow?: boolean }): Outcome;
@@ -50,6 +54,7 @@ export interface TalliedRow {
 	/** Rows whose server reports no diagnostics (#6475). */
 	none: number;
 	late: number;
+	inline: number;
 	tookMs?: number;
 	detail: string;
 }

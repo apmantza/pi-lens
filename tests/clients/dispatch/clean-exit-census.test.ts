@@ -788,6 +788,8 @@ const CLAIMS: Record<string, string> = {
 		READ_REPORT,
 	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:d4bf594e":
 		READ_REPORT,
+	"clients/dispatch/runners/credo.ts#listedFileCount:565aaf44":
+		"EMPTY_REPORT is not a finding claim here: `listedFileCount` reads `credo info`'s own `config.files` document (measured on credo 1.7.12) and takes only the count; anything else answers null, so the run is read-unconfirmed",
 	"clients/dispatch/runners/credo.ts#parseCredoJson:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/detekt.ts#parseDetektOutput:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/eslint.ts#eslintRunner:b3cc09e2": READ_REPORT,
@@ -825,10 +827,10 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/helm-lint.ts#lintChart:f2a7b250": LINE_GRAMMAR,
 	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:811fa57d":
 		LINE_GRAMMAR,
-	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:f1c3ca19":
+	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:ae9a39a2":
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/mypy.ts#parseMypyOutput:2ffec87b": LINE_GRAMMAR,
-	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:f1c3ca19":
+	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:b5531f77":
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a941558f":
 		GOLANGCI,
@@ -858,7 +860,7 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/zig-check.ts#zigCheckRunner:4075614e": STATUS,
 	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:38eb8f9f": SILENT,
 	"clients/dispatch/runners/fish-indent.ts#fishIndentRunner:38eb8f9f": SILENT,
-	"clients/dispatch/runners/htmlhint.ts#htmlhintRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/htmlhint.ts#htmlhintRunner:317fa71b": SILENT,
 	"clients/dispatch/runners/mypy.ts#mypyRunner:62a0819d": SILENT,
 	"clients/dispatch/runners/shfmt.ts#shfmtRunner:38eb8f9f": SILENT,
 	"clients/dispatch/runners/spellcheck.ts#spellcheckRunner:317fa71b": SILENT,
@@ -873,6 +875,11 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:1fac9fb5":
 		LANE_TREE_SITTER,
 	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:e22f70cb": SIBLING,
+	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:37e81087": SIBLING,
+	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:6ffa7998":
+		CARGO_STREAM,
+	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:b3f58c12":
+		CARGO_STREAM,
 	"clients/dispatch/runners/helm-render.ts#summarize:677076b5": PARSED_RUN,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:689dc160":
 		PARSED_RUN,

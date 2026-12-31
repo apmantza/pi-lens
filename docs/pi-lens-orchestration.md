@@ -10,6 +10,7 @@ per-PR loop itself is `docs/pi-lens-merge-policy.md`.
   branch with its bound, or tells the worker to stop and hand back there.
 - A brief names every file by its repo path (`clients/lsp/index.ts`, never
   `index.ts`): a bare basename resolves to another file in a read-only pass.
+- State the expected net code lines. Over 150, say why no existing owner fits.
 - After every completion, push, verdict, merge, or status request, trigger the
   next named owner in the same pass, and keep the handoff (exact head, verdict,
   dispositions, next owner) on the PR or the ledger.

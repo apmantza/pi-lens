@@ -148,12 +148,16 @@ export function heldWorkspaces() {
  * asked for itself.
  */
 export function unexpectedServerExits(logFile, sinceMs) {
-	let text;
-	try {
-		text = fs.readFileSync(logFile, "utf8");
-	} catch {
-		return [];
-	}
+	// The logger's one rollover (`ndjson-logger`): the older rows are in `.1`.
+	const text = [`${logFile}.1`, logFile]
+		.map((file) => {
+			try {
+				return fs.readFileSync(file, "utf8");
+			} catch {
+				return "";
+			}
+		})
+		.join("\n");
 	const exits = [];
 	for (const line of text.split("\n")) {
 		let entry;
@@ -402,6 +406,8 @@ export function withScratchHome(opts = {}) {
 	sweepScratchDirs(SCRATCH_DIR_ROOT, tmpPrefix);
 	const dir = claimScratchDir(SCRATCH_DIR_ROOT, tmpPrefix);
 	const pin = scratchHomeEnv(dir);
+	// opengrep exits 2 when this names a missing folder.
+	fs.mkdirSync(pin.XDG_CONFIG_HOME, { recursive: true });
 	const priorEnv = Object.fromEntries(
 		Object.keys(pin).map((key) => [key, process.env[key]]),
 	);

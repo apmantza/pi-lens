@@ -74,7 +74,7 @@ describe("#5151 the bytes that leave the process", () => {
 			);
 			const file = path.join(dir, "script.ps1");
 			await client.notify.open(file, BOM + BODY, "powershell");
-			await client.notify.change(file, BOM + SECOND_BODY);
+			await client.notify.open(file, BOM + SECOND_BODY, "typescript");
 			const echoed = [await changeText];
 			const lines = fs
 				.readFileSync(trace, "utf8")

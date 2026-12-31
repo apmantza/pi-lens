@@ -64,6 +64,11 @@ export interface DeadCodeIssue {
 
 /** Uniform result shape (mirrors KnipResult's buckets). */
 export interface DeadCodeResult extends AnalysedRootSignal {
+	/**
+	 * The folder the tool ran in: what a relative `issue.file` starts from.
+	 * Absent on a result cached before #6772 and on a run that spawned nothing.
+	 */
+	scanRoot?: string;
 	success: boolean;
 	language: string;
 	unusedExports: DeadCodeIssue[];
@@ -171,12 +176,8 @@ export function parseVultureOutput(
 		const [, file, line, kind, name, confidence] = m;
 		// All map to the "export" bucket (a defined symbol used nowhere); the
 		// `kind` preserves function/class/import/etc. for display.
-		let rel = file;
-		try {
-			rel = path.relative(root, file) || file;
-		} catch {
-			rel = file;
-		}
+		// vulture ran in `root`, so that is what its relative paths start from.
+		const rel = path.relative(root, path.resolve(root, file)) || file;
 		issues.push({
 			category: "export",
 			kind: kind.trim(),
@@ -449,7 +450,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 		if (existing) return existing;
 		const promise = this.runAnalyze(key).then((result) => {
 			this.hardFailures.settle(key, result);
-			return result;
+			return { ...result, scanRoot: key };
 		});
 		const wrapped = promise.finally(() => {
 			// Identity-guarded release (#1968, #1967's pattern): delete only if
@@ -689,7 +690,7 @@ export function deadCodeIssues(result: DeadCodeResult): DeadCodeIssue[] {
  * pre-existing finding into a "newly unused" report under a heading that
  * blames the agent's own edit for orphaning it. Inserting four lines above
  * one real finding produced four false ones (#1477, #1483). Shared by
- * knip's per-turn delta in runtime-turn.ts so the rule lives in one place.
+ * knip's per-turn delta (`turn-end/lanes/knip.ts`) so the rule lives in one place.
  */
 export function stableFindingKey(...parts: Array<string | undefined>): string {
 	return parts.map((part) => part ?? "").join(":");

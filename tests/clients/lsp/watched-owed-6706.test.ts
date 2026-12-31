@@ -477,6 +477,45 @@ describe("a watched file of another type (#6706)", () => {
 		},
 		30_000,
 	);
+
+	// Recurrence: a watcher got a type it had not registered for. Two routes
+	// filter by kind on their own: the closed-file walk, and a named change.
+	it.each([
+		["create-only", 1, ["1"]],
+		["change-only", 2, ["2", "2"]],
+		["delete-only", 4, ["3"]],
+	] as const)(
+		"tells a %s watcher only that of a file seen, edited and deleted",
+		async (name, kind, walked) => {
+			const p = await project(`life-${name}`, [
+				{ globPattern: "**/*.dep", kind },
+			]);
+			const file = p.at("walked.dep");
+			write(file, "export const W = 1;\n");
+			await walk(p.root, file);
+			write(file, "export const WW = 22;\n");
+			await walk(p.root, file);
+			fs.rmSync(file);
+			await service.syncClosedFiles(
+				normalizeMapKey(p.root),
+				[],
+				service
+					.closedFileWatchers()
+					.filter((w) => w.root === normalizeMapKey(p.root)),
+			);
+			const named = p.at("named.dep");
+			write(named, "export const N = 1;\n");
+			for (const type of [1, 2, 3])
+				await service.notifyExternalFileChange(named, type);
+			await p.sync();
+
+			expect(told("watcher", p.root, file)).toEqual(walked);
+			expect(told("watcher", p.root, named)).toEqual([
+				{ "create-only": "1", "change-only": "2", "delete-only": "3" }[name],
+			]);
+		},
+		30_000,
+	);
 });
 
 describe("a first look is not an event (#6706)", () => {
@@ -548,7 +587,7 @@ describe("a first look is not an event (#6706)", () => {
 	it("says nothing of an announced file that was there", async () => {
 		const p = await settled("announced");
 
-		// Born inside the margin `watchedTypeForExisting` allows, before the
+		// Born inside the margin `typeForExisting` allows, before the
 		// server's start: production's `appeared` record pins it there.
 		const launchedAt = service
 			.closedFileWatchers()

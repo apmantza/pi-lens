@@ -327,6 +327,10 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["goPackageFilesToAnnounce:0d7ac883"],
 			reason: LOCAL_DEDUPE,
 		}, // :254
+		"clients/lsp/document-drift.ts#path-resolve-keyed": {
+			sites: ["DocumentDriftSync:66ddea34"],
+			reason: LSP_RESYNC_TARGETS,
+		},
 		"clients/lsp/edits.ts#hand-rolled-upward-walk": {
 			sites: ["isLinkToDestination:47798997", "planWorkspaceEdit:e897a1aa"],
 			reason: URI_KEY_INDEX_WALK + "; " + LINK_CHAIN_HOPS,
@@ -339,10 +343,6 @@ const PATH_IDENTITY: Kernel = {
 			],
 			reason: RENAME_EXPECTED_CONTENT,
 		}, // :6, :879, :891
-		"clients/lsp/index.ts#path-resolve-keyed": {
-			sites: ["LSPService:66ddea34"],
-			reason: LSP_RESYNC_TARGETS,
-		}, // :3707
 		"clients/lsp/server-roots.ts#path-resolve-keyed": {
 			sites: [
 				"posixFilesystemIsCaseInsensitive:b6ba9f07",
@@ -439,10 +439,6 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["drainAgentEnd:1ade65b2", "drainAgentEnd:bcfa813a"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :562, :812
-		"clients/runtime-turn.ts#path-resolve-keyed": {
-			sites: ["handleTurnEnd:0adf6aff"],
-			reason: RUN_LOCAL_ITERATED,
-		}, // :3811
 		"clients/skills-resolver.ts#raw-file-uri": {
 			sites: ["resolveSkillPaths:fa7b3f76"],
 			reason: MODULE_LOCATION,
@@ -464,6 +460,10 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["configIgnoresFiles:a710b5e0"],
 			reason:
 				"follows a yamllint config's `extends` chain from file to base, not a climb to the root",
+		},
+		"clients/turn-end/lanes/madge.ts#path-resolve-keyed": {
+			sites: ["checkTurnEndCircularImports:ddbece4c"],
+			reason: RUN_LOCAL_ITERATED,
 		},
 		"clients/workspace-topology.ts#path-resolve-keyed": {
 			sites: [
@@ -590,7 +590,7 @@ const PROJECT_JSON_READ: Kernel = {
 			reason: OWN + " (the fix worklog, one JSON object per line)",
 		},
 		"clients/govulncheck-client.ts#json-parse-of-file-text": {
-			sites: ["splitJsonStream:6e84c195", "extractBalancedObjects:746b5fab"],
+			sites: ["readJsonValues:7fcc1073"],
 			reason: NOT_A_FILE + " (govulncheck JSON stream on stdout)",
 		},
 		"clients/grammar-source.ts#json-parse-of-file-text": {
@@ -791,6 +791,9 @@ const ROOT_MARKER_NAMES: ReadonlySet<string> = new Set(
 	Object.values(ROOT_RULES).flatMap((rule) => flatMarkers(rule)),
 );
 
+const CARGO_MEMBER =
+	"an existence check for a Cargo.toml above the crate, asking only whether `cargo locate-project` must name the workspace root; the root itself is cargo's answer (#6761)";
+
 const PROJECT_ROOT: Kernel = {
 	id: "project-root",
 	owner: "clients/tool-cwd.ts",
@@ -856,6 +859,14 @@ const PROJECT_ROOT: Kernel = {
 		"clients/dispatch/runners/helm-render.ts#root-climb": {
 			sites: ["939136d9", "helmRenderRunner:aeec8334"],
 			reason: HELM_CHART_ROOT,
+		},
+		"clients/dispatch/runners/rust-clippy.ts#marker-list": {
+			sites: ["rustClippyRunner:a0260fbf"],
+			reason: CARGO_MEMBER,
+		},
+		"clients/dispatch/runners/rust-clippy.ts#root-climb": {
+			sites: ["6aa1e83e", "rustClippyRunner:a0260fbf"],
+			reason: CARGO_MEMBER,
 		},
 		"clients/dispatch/runners/utils/read-only-check.ts#root-climb": {
 			sites: ["f8dc371e", "packageDirsBeside:74e594fd"],

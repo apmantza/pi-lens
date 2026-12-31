@@ -1,9 +1,9 @@
 /**
  * govulncheck client for pi-lens
  *
- * Surfaces Go module CVEs that are actually reachable from the build graph.
- * Complements trivy-style \"all CVEs in any dep\" scanning by filtering to
- * vulnerabilities whose vulnerable function is called from the analyzed code.
+ * Surfaces the Go module CVEs govulncheck reports, one per OSV: those whose
+ * vulnerable function the analyzed code calls, then those it only imports or
+ * requires.
  *
  * Lifecycle:
  *   - session_start scan + cache (keyed by go.sum mtime via cacheManager)
@@ -42,6 +42,8 @@ import { isToolInstallDisabled } from "./env-utils.js";
 
 export interface GovulncheckTraceFrame {
 	module?: string;
+	/** Absent for the main module, which has no version. */
+	version?: string;
 	packageName?: string;
 	functionName?: string;
 	filename?: string;
@@ -79,6 +81,7 @@ const INSTALL_TIMEOUT_MS = 60_000;
 
 interface RawTraceEntry {
 	module?: string;
+	version?: string;
 	package?: string;
 	function?: string;
 	position?: { filename?: string; line?: number };
@@ -526,19 +529,13 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 					summary: `${bounded}${suffix}`,
 				};
 			}
-			if (!rawStdout.trim()) {
-				// Nothing to parse. `govulncheck -format=json` always writes a
-				// stream (a `config` record at minimum), so an empty clean run is
-				// parsed as an empty successful result.
-				return {
-					...EMPTY_RESULT,
-					success: true,
-					scannedAt,
-					summary: "govulncheck produced no output; nothing parsed",
-				};
-			}
-
 			const findings = parseGovulncheckJson(rawStdout);
+			if (findings === null) {
+				// #6772: a normal exit with no readable report answered nothing.
+				const summary = "govulncheck printed no readable report";
+				this.recordReportScanFailure(summary);
+				return { ...EMPTY_RESULT, scannedAt, summary };
+			}
 			// #2154: the one govulncheck site that parsed a scan of this root.
 			return {
 				success: true,
@@ -560,16 +557,10 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
 // --- Parser ---
 
 /**
- * Parse govulncheck's `-format=json` stream into a clean finding list.
- *
- * The stream is a series of newline-or-brace-separated JSON objects of
- * mixed type:
- *   - `{"config": {...}}`     — DB / Go version
- *   - `{"progress": {...}}`   — scan progress
- *   - `{"osv": {...}}`        — vulnerability metadata (we extract module +
- *                                fixed version + summary + URL here)
- *   - `{"finding": {...}}`    — actual reachable finding (we extract the
- *                                osv id + trace)
+ * Parse govulncheck's `-format=json` stream into one finding per OSV, or `null`
+ * for output that is no complete report: a sequence of indented JSON values
+ * (`config`, `SBOM`, `progress`, `osv`, `finding`), and `config` always among
+ * them.
  *
  * We extract OSV metadata first and then enrich each Finding with the
  * matching osv's `summary` / `fixed_version` / `url`. A single Finding
@@ -579,10 +570,11 @@ export class GovulncheckClient extends SecurityScanClient<GovulncheckResult> {
  *
  * Exported for unit tests.
  */
-export function parseGovulncheckJson(stream: string): GovulncheckFinding[] {
-	if (!stream.trim()) return [];
-
-	const records = splitJsonStream(stream);
+export function parseGovulncheckJson(
+	stream: string,
+): GovulncheckFinding[] | null {
+	const records = readJsonValues(stream);
+	if (!records?.some((r) => (r as { config?: unknown }).config)) return null;
 	const osvMeta = new Map<
 		string,
 		{
@@ -618,6 +610,7 @@ export function parseGovulncheckJson(stream: string): GovulncheckFinding[] {
 		if (!f || typeof f.osv !== "string") continue;
 		const trace: GovulncheckTraceFrame[] = (f.trace ?? []).map((t) => ({
 			module: t.module,
+			version: t.version,
 			packageName: t.package,
 			functionName: t.function,
 			filename: t.position?.filename,
@@ -635,101 +628,65 @@ export function parseGovulncheckJson(stream: string): GovulncheckFinding[] {
 		});
 	}
 
-	// Dedupe: govulncheck may emit multiple finding records per OSV when the
-	// vulnerable function is called from several call sites. Collapse to one
-	// finding per OSV ID, preserving the *first* trace (deepest call-site
-	// attribution is what the agent needs).
-	const seen = new Set<string>();
-	const deduped: GovulncheckFinding[] = [];
+	// govulncheck prints an OSV once per level (module, package, symbol) and once
+	// per call site. Keep the most specific, the first on a tie, and put called
+	// vulnerabilities first so the turn-end cap does not drop them.
+	const level = (f: GovulncheckFinding): number =>
+		f.trace.some((t) => t.functionName) ? 2 : f.packageName ? 1 : 0;
+	const best = new Map<string, GovulncheckFinding>();
 	for (const f of findings) {
-		if (seen.has(f.osv)) continue;
-		seen.add(f.osv);
-		deduped.push(f);
+		const kept = best.get(f.osv);
+		if (!kept || level(f) > level(kept)) best.set(f.osv, f);
 	}
-	return deduped;
+	return [...best.values()].sort((a, b) => level(b) - level(a));
 }
 
 /**
- * Parse govulncheck's JSON-stream output into structured records.
- *
- * govulncheck's `-format=json` emits one top-level JSON object per logical
- * record, but the framing is informal: most records arrive on their own
- * line, some are concatenated on one line, and corrupt / truncated lines
- * can appear when the scan is interrupted.
- *
- * Strategy:
- *  1. Try a fast line-by-line `JSON.parse` first — handles the dominant
- *     newline-delimited case and rejects malformed lines without letting
- *     them poison downstream records.
- *  2. If any line fails to parse cleanly, fall back to a brace-depth
- *     scanner over that line — handles records that have been
- *     concatenated together without newlines.
- *  3. Malformed slices are dropped rather than failing the whole scan.
+ * The finding's place in the project: the first trace frame of the main module,
+ * which is the call into a dependency (the trace runs from the vulnerable symbol
+ * to the entry point; dependency and standard-library frames carry a version).
+ * The main module is the entry point's, the last frame's: `./...` takes entry
+ * points from the scanned module only, and a sibling module's frames carry no
+ * version either while their paths start at that module.
+ * A called vulnerability has one; an imported or required one has none.
  */
-function splitJsonStream(stream: string): unknown[] {
-	const records: unknown[] = [];
-	for (const rawLine of stream.split(/\r?\n/)) {
-		const line = rawLine.trim();
-		if (!line) continue;
-		try {
-			records.push(JSON.parse(line));
-			continue;
-		} catch {
-			// Fall through to the multi-object brace scanner.
-		}
-		for (const obj of extractBalancedObjects(line)) {
-			records.push(obj);
-		}
-	}
-	return records;
+export function govulncheckProjectFrame(
+	finding: GovulncheckFinding,
+): GovulncheckTraceFrame | undefined {
+	const scanned = finding.trace.at(-1)?.module;
+	return finding.trace.find(
+		(t) => !t.version && t.module === scanned && t.filename,
+	);
 }
 
-function extractBalancedObjects(input: string): unknown[] {
-	const found: unknown[] = [];
+/**
+ * The stream's JSON values, or `null` when one of them is cut off or malformed.
+ * Each is an object; they may span lines and need no separator.
+ */
+function readJsonValues(stream: string): unknown[] | null {
+	const values: unknown[] = [];
 	let depth = 0;
-	let start = -1;
+	let start = 0;
 	let inString = false;
-	let escape = false;
-
-	for (let i = 0; i < input.length; i++) {
-		const ch = input[i];
-
-		if (escape) {
-			escape = false;
-			continue;
-		}
+	for (let i = 0; i < stream.length; i++) {
+		const ch = stream.charAt(i);
 		if (inString) {
-			if (ch === "\\") escape = true;
+			if (ch === "\\") i++;
 			else if (ch === '"') inString = false;
-			continue;
-		}
-		if (ch === '"') {
-			inString = true;
-			continue;
-		}
-
-		if (ch === "{") {
-			if (depth === 0) start = i;
-			depth++;
-		} else if (ch === "}") {
-			depth--;
-			if (depth === 0 && start !== -1) {
-				const slice = input.slice(start, i + 1);
-				try {
-					found.push(JSON.parse(slice));
-				} catch {
-					// Drop the malformed slice; keep scanning for the next
-					// balanced object so a corrupt prefix doesn't poison the
-					// remainder of the line.
-				}
-				start = -1;
-			} else if (depth < 0) {
-				// Stray `}` — reset and resume.
-				depth = 0;
-				start = -1;
+		} else if (depth === 0) {
+			if (ch === "{") {
+				start = i;
+				depth = 1;
+			} else if (ch.trim()) return null;
+		} else if (ch === '"') inString = true;
+		else if (ch === "{") depth++;
+		else if (ch === "}" && --depth === 0) {
+			try {
+				values.push(JSON.parse(stream.slice(start, i + 1)));
+			} catch {
+				return null;
 			}
 		}
 	}
-
-	return found;
+	return depth === 0 ? values : null;
 }

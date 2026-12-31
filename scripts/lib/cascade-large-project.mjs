@@ -78,10 +78,35 @@ export function writeLargeProject(fx, workspace) {
 }
 
 /**
+ * The `cascade.log` rows that name one of the importers, as `{ rel, row }`.
+ * An unreadable line counts for nothing.
+ */
+export function importerRows(logText, workspace, importers) {
+	return String(logText)
+		.split("\n")
+		.flatMap((line) => {
+			let row;
+			try {
+				row = JSON.parse(line);
+			} catch {
+				return [];
+			}
+			const rel = importers.find(
+				(n) =>
+					path.resolve(workspace, n) ===
+					path.resolve(String(row?.neighborFile)),
+			);
+			return rel ? [{ rel, row }] : [];
+		});
+}
+
+/**
  * What one cascade's latency rows say about the requests behind its waits:
  *
- * - `unlogged`: files the rows cannot judge. Each importer leaves one complete
- *   `lsp_touch_file` row, and a row that counts below has its fields.
+ * - `snapshot`: importers the cascade answered from a fresh passive snapshot,
+ *   by the `cascade.log` rows of the same cascade. It sends no touch for them.
+ * - `unlogged`: files the rows cannot judge. Every other importer leaves one
+ *   complete `lsp_touch_file` row, and a row that counts below has its fields.
  *
  * For a server that is asked (`textDocument/diagnostic`):
  *
@@ -90,7 +115,20 @@ export function writeLargeProject(fx, workspace) {
  * - `cut`: importers whose request went out with too little time to be
  *   answered, or did not go out for that reason.
  */
-export function requestsBehindWaits(rows, importers) {
+export function requestsBehindWaits(rows, importers, cascadeRows = []) {
+	const snapshot = [
+		...new Set(
+			cascadeRows
+				.filter(
+					({ row }) =>
+						row.phase === "neighbor_snapshot" &&
+						row.autoPropagate === true &&
+						row.snapshotMissing === false &&
+						row.coldSnapshot === undefined,
+				)
+				.map(({ rel }) => rel),
+		),
+	];
 	const at = (row) => Date.parse(row.ts);
 	const timedOut = rows.filter(
 		(row) => row.phase === "lsp_pull_diagnostic_timeout",
@@ -110,7 +148,9 @@ export function requestsBehindWaits(rows, importers) {
 			.map((row) => path.basename(row.filePath)),
 	);
 	const unlogged = [
-		...importers.filter((file) => !touched.has(path.basename(file))),
+		...importers.filter(
+			(file) => !snapshot.includes(file) && !touched.has(path.basename(file)),
+		),
 		...rows
 			.filter(
 				(row) =>
@@ -143,7 +183,7 @@ export function requestsBehindWaits(rows, importers) {
 			? [row.filePath]
 			: [],
 	);
-	return { unlogged, waits, cut };
+	return { unlogged, snapshot, waits, cut };
 }
 
 /**
@@ -187,7 +227,7 @@ export function judgeLargeEdits(edits, { expected, modes }) {
 		waitsWithoutRequest: asked ? total("waits") : null,
 		requestsCutShort: asked ? total("cut") : null,
 		slowestCascadeMs: slowest,
-		detail: `large project: ${problems.length === 0 ? `${edits.length} edits concluded on the first cascade (slowest ${slowest} ms)` : problems.join("; ")}; ${requests}`,
+		detail: `large project: ${problems.length === 0 ? `${edits.length} edits concluded on the first cascade (slowest ${slowest} ms)` : problems.join("; ")}; ${requests}; importers answered from a fresh snapshot: ${total("snapshot")}`,
 	};
 }
 

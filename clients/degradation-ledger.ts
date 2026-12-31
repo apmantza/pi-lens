@@ -324,19 +324,12 @@ export type DegradationKind =
 	 * exporter edit does not need a new kind to be visible. #5675: the cascade
 	 * now re-sends the document once first; the record is still written when
 	 * that re-touch left the answer pre-edit or did not conclude, and its reason
-	 * says so. #6708: also counted when the capability read that says whether a
+	 * says so. #6704: an importer asked again because its empty answer was held,
+	 * and still unanswered, is counted here too; the reason names why each ask
+	 * went out. #6708: also counted when the capability read that says whether a
 	 * server can be asked again fails.
 	 */
 	| "cascade-pre-edit-answer"
-	/**
-	 * `cascade-tier3-backlog-evicted`: The tier-3 cascade's outstanding-touch registry
-	 * (`clients/lsp/cascade-tier.ts`) reached its cap before a quiet-window
-	 * reconcile drained it, so the oldest touch was dropped unanswered (#1899).
-	 * The registry is drained in full by every sweep, but the sweep runs on
-	 * pi's `agent_settled` window and dogfood logs show gaps up to 52 minutes;
-	 * this kind means a session out-touched that cadence.
-	 */
-	| "cascade-tier3-backlog-evicted"
 	/**
 	 * `change-log-lock-unavailable`: #3511: the change-log lock stayed held past its bounded wait (or its
 	 * directory failed), so a mutation's seq was allocated and appended without
@@ -499,7 +492,7 @@ export type DegradationKind =
 	 * documents changed on disk and its `drift-heartbeat` publish rejected
 	 * (the subscriber registration failed to load or threw), so the
 	 * diagnostics cache was not told about the change
-	 * (`LSPService.publishDriftHeartbeat`, clients/lsp/index.ts). The resync
+	 * (`DocumentDriftSync`, clients/lsp/document-drift.ts). The resync
 	 * itself is unaffected. Subject: the origin; one row per session.
 	 */
 	| "disk-change-heartbeat-publish-failed"
@@ -769,6 +762,13 @@ export type DegradationKind =
 	 * `probe-home-state.ts`'s doc comment.
 	 */
 	| "global-dir-probe-redirect"
+	/**
+	 * `gone-blocker-unplaced`: #6746: a blocked file left the disk and git could not say
+	 * whether it was moved (`publishGoneBlockedFiles`). The commit gate says so
+	 * once, except outside a git checkout, where nothing can be committed.
+	 * Subject: the file.
+	 */
+	| "gone-blocker-unplaced"
 	/**
 	 * `gone-importers-incomplete`: #6541: the importers of a deleted path were not all read within
 	 * the bound (`clients/gone-importers.ts`). Each one not read shows as not
@@ -1085,7 +1085,9 @@ export type DegradationKind =
 	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
 	 * server answered none of the requests for a late answer, so the file stays
 	 * unanswered until it changes. Once per file and server per session; subject
-	 * is `<serverId>:<normalized path>`.
+	 * is `<serverId>:<normalized path>`. #6603: or no tool answered that could
+	 * still report a blocker its own tool dropped, so it was released; subject is
+	 * `released:<normalized path>`, once per file per session.
 	 */
 	| "late-answer-unconfirmed"
 	/**
@@ -1537,7 +1539,7 @@ export type DegradationKind =
 	 */
 	| "lsp-project-stamp-unknown"
 	/**
-	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
+	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every
 	 * pull timeout emits a detailed `lsp_pull_diagnostic_timeout` latency.log
 	 * record already, but until now that record counted nothing in the
@@ -1548,7 +1550,7 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-diagnostic-timeout"
 	/**
-	 * `lsp-pull-failed`: A `textDocument/diagnostic` or `workspace/diagnostic` pull failed: a
+	 * `lsp-pull-failed`: A `textDocument/diagnostic` pull failed: a
 	 * timeout, an error reply, an empty reply, or a refusal (-32601, method not
 	 * found) (#6014). A refused document pull also makes the server push-only
 	 * for the session. One `lsp_pull_failed` record per server and method per
@@ -1556,7 +1558,7 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-failed"
 	/**
-	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
+	 * `lsp-pull-late-answer`: A `textDocument/diagnostic` pull's per-request
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
 	 * so it is discarded — this kind is the only trace that it ever landed.
@@ -1584,7 +1586,7 @@ export type DegradationKind =
 	 */
 	| "lsp-pull-late-rejection"
 	/**
-	 * `lsp-pull-skipped-budget-exhausted`: A `textDocument/diagnostic` or `workspace/diagnostic` pull was SKIPPED
+	 * `lsp-pull-skipped-budget-exhausted`: A `textDocument/diagnostic` pull was SKIPPED
 	 * outright because the caller's budget was already exhausted (#1773,
 	 * review round). Not dispatched, so it is not an LSP-side degradation the
 	 * way `lsp-pull-diagnostic-timeout` is — the server never saw the
@@ -1904,6 +1906,8 @@ export type DegradationKind =
 	 * reads repeatedly shows as a rising count.
 	 */
 	| "native-read-raced-writer"
+	/** `node-runtime-missing`: #6794: pi is not Node and no `node` was found on PATH, so a pi-lens script did not run. Once per session. */
+	| "node-runtime-missing"
 	/**
 	 * `observed-mutation-budget`: #2430: an observational capture — the pre-snapshot, the post-diff, or the
 	 * `agent_settled` sweep — hit its per-turn wall-clock budget, timed out, or
@@ -2722,6 +2726,8 @@ export type DegradationKind =
 	| "spawn-usage-unsampled"
 	/** `staged-delta-degraded`: #5553: the commit gate could not read the staged delta (a command it cannot replay, a git read that failed or was cut, an unreadable file, a lane that gave no answer, a throw or the bound) and refused the commit. Subject is the reason; once per reason per session. */
 	| "staged-delta-degraded"
+	/** `staged-delta-gap-accepted`: #6759: a commit passed a staged file that a linter did not check, after the gate had refused the same bytes once for it. Subject is the file, then the linter, its skip reason and the blob; once per subject per session. */
+	| "staged-delta-gap-accepted"
 	/** `startup-analyzer-disabled`: A configured analyzer was deliberately skipped for this session. */
 	| "startup-analyzer-disabled"
 	/** `startup-warm-skipped`: A project-size bound skipped the session-start warm pipeline (#4126). */
@@ -2749,7 +2755,7 @@ export type DegradationKind =
 	/**
 	 * `test-runner-batch-capped`: #3071: a deferred turn-end test target hit `TEST_RUNNER_MAX_DEFERRALS`
 	 * and was retired from turn-end selection for the rest of the session —
-	 * `runtime-turn.ts`, subject `<cwd>:deferral-exhausted`. Counted, not
+	 * `turn-end/test-runs.ts`, subject `<cwd>:deferral-exhausted`. Counted, not
 	 * once-only, so the durable tally is the exact number of suites cut this
 	 * way; run the retired target explicitly.
 	 */

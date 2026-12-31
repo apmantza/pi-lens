@@ -1,6 +1,6 @@
 # Run the LSP nightly on your machine
 
-`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. The GitHub nightly (`tool-smoke.yml`) stays the source of truth.
+`scripts/local-nightly.mjs` runs the nightly's own harness, `scripts/smoke-tools.mjs`, in a container with every Linux language server that pi-lens supports. Use it to repeat a red row, to slow the servers down, to compare two commits, and to read what a server said. This run and the GitHub nightly (`tool-smoke.yml`) run their rows from the same code, and together they are the source of truth for what a tool does.
 
 You need rootless podman or Docker. The tool installs nothing on the host.
 
@@ -37,6 +37,28 @@ node scripts/local-nightly.mjs --linters=all
 
 This runs the linter events (`scripts/lib/smoke-linter-events.mjs`) and starts no language server. Each linter is asked whether it reports the planted rule, reads the corrected file clean, reads an excluded file or a broken config as something other than clean, and, where pi-lens autofixes with it, leaves the expected bytes. An unknown name lists the valid ones. `--ref`, `--against`, `--repeat`, `--cpus`, `--slow` and `--out` work as for servers. A declared skip (`DECLARED_SKIPS`) counts as a row that did not run. Every registered dispatch runner has events or a reason in `NOT_LINTERS`. The linters pi-lens does not install (detekt, typos, phpstan, eslint, prisma) come from `scripts/provision-linters.sh`, which the image build and the GitHub job both run.
 
+## Formatters and autofix
+
+```
+node scripts/local-nightly.mjs --formatters=all
+node scripts/local-nightly.mjs --autofix=javascript,sql
+```
+
+Each runs the same rows as the GitHub nightly's format or autofix layer and starts no language server. A format row must reformat its file, or, for the rows that say so, leave it alone and give the reason. A skip with no entry in `DECLARED_FORMAT_SKIPS` (`scripts/lib/smoke-format-events.mjs`) is a red row; a declared one counts as a row that did not run.
+
+## Test runners
+
+```
+node scripts/local-nightly.mjs --test-runners=all
+node scripts/local-nightly.mjs --test-runners=cargo-test,rspec
+```
+
+Each row of `TEST_RUNNER_ROWS` (`scripts/lib/test-runner-smoke.mjs`) is a small project for one runner that pi-lens supports. The row asks the real client for four answers: a failing test (named with its file), a passing run, a broken test file (never passed), and a runner that cannot be found (never passed, and the answer says the command is not there). A skip is a red row. A wrong answer that the product gives today is stated exactly in `scripts/lib/test-runner-defects.mjs`. The tools come from `scripts/provision-linters.sh`, except vitest, jest and pytest, which each run installs at their newest version.
+
+## Run one row
+
+To check one tool, name its row with the option for its table: `--linters=<linter>`, `--formatters=<fixture>`, `--autofix=<fixture>` or `--test-runners=<row>`. For a language server, name the server or the fixture. A name that the table does not have prints the names that it does. An unknown language server or fixture name is printed back with no list.
+
 ## Read the result
 
 A row is red, not run, passed, late, a known defect, or no diagnostics. A late row has the right answer after its production budget. It shows the time it took and the budget, never reads as passed and never reds the run; a wrong, lost or missing answer is red however fast it is. Each run of the harness ends with a table of its late rows and their issue by phase. With `--against`, speed is judged between the two sides of one machine: the comparison marks a row `PASS-TO-LATE`, or `SLOWER` when its median time is over 1.5 times the other side's and more than 500 ms longer. A side whose harness records no time cannot be marked `SLOWER`. A fixture whose server reports none declares that with its evidence (`noDiagnostics`), and its budget rows read no diagnostics: neither a pass nor a defect. A finding from such a server is a red. The sweep row of a server that you must opt in to, such as fallow, also reads no diagnostics, because a sweep does not ask that server. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
@@ -72,7 +94,7 @@ If you interrupt the image build, the build stops, but podman keeps its stopped 
 
 ## Differences from the GitHub nightly
 
-The container runs the handshake, the clean gate, the full scan, the cascade, and the production budgets. It does not run the conformance matrix, the formatter layer, or the steps that write to GitHub issues. The linter events run only when you ask for them.
+The container runs the handshake, the clean gate, the full scan, the cascade, and the production budgets. It does not run the conformance matrix or the steps that write to GitHub issues. The linter events, format rows, autofix rows and test-runner rows run only when you ask for them. The GitHub nightly also runs the resolution and opengrep-edit steps, which this run does not.
 
 Expect these rows to differ from the GitHub run of the same commit:
 
@@ -90,3 +112,17 @@ The container installs five servers that the GitHub runner does not have: Haskel
 One registered server has no row: the Vue server, a fallback that answers nothing without the TypeScript server (#5957). The `vue` row runs the TypeScript server with the Vue plugin.
 
 When you register a new server, add its fixture to `LSP_FIXTURES` in `scripts/smoke-tools.mjs`. `tests/clients/lsp/lsp-fixture-coverage.test.ts` fails until the server has a fixture or a listed reason.
+
+## The standalone pi
+
+```
+npm run build:dist
+node scripts/standalone-pi-smoke.mjs
+node scripts/standalone-pi-smoke.mjs --extension <another built pi-lens>
+```
+
+This runs pi-lens inside the official standalone pi, where `process.execPath` is pi and not Node (#6794). It needs Linux x64, `npm`, `git` and the network, and no container, model or credentials. It downloads the release that `.github/workflows/install-smoke.yml` pins (`PI_STANDALONE_VERSION`), checks its sha256 before it unpacks it, and judges each row on what pi showed the agent and on pi-lens's own logs. The `Standalone pi smoke` job in that workflow runs the same command each night.
+
+Set `TMPDIR` to a folder on disk: the download cache and the scratch are under it. The run prints the scratch path and removes the scratch when it ends, also when it is red or interrupted; `--keep` keeps it. Every home, data and agent folder is inside the scratch.
+
+A `KNOWN-DEFECT` row is a wrong answer that is recorded and not yet fixed. It turns red when the answer changes, so that the row is updated. On 2026-12-31 the three such rows are about a machine without Node: a false clean, skipped linters that are not named, and language servers that do not say Node is missing.

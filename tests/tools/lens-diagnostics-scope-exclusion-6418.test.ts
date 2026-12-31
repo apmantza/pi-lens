@@ -64,7 +64,6 @@ describe("lens_diagnostics mode=full exclusion notice within requested scope (#6
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			(name, filePath) =>
 				name === "no-ast-grep" &&
 				filePath !== undefined &&
@@ -106,7 +105,6 @@ describe("lens_diagnostics mode=full exclusion notice within requested scope (#6
 			{ readCache: vi.fn(() => undefined) } as never,
 			() => tmp,
 			() => service as never,
-			undefined,
 			undefined,
 			undefined,
 			undefined,

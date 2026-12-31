@@ -11,23 +11,13 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, type Stats } from "node:fs";
-import { access, lstat, stat } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { emitBounded } from "../bounded-telemetry.js";
+import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
-import {
-	combineAbortSignals,
-	untilAborted,
-	withDeadline,
-} from "../deadline-utils.js";
-import {
-	isPublishDebugEnabled,
-	MAX_TIMER_DELAY_MS,
-	positiveIntEnv,
-} from "../env-utils.js";
-import { minimatch } from "../deps/minimatch.js";
-import { mapWithConcurrency } from "../map-with-concurrency.js";
+import { emitBounded } from "../bounded-telemetry.js";
+import { combineAbortSignals, withDeadline } from "../deadline-utils.js";
 import {
 	type DegradationKind,
 	incrementDegradationCount,
@@ -37,6 +27,8 @@ import {
 import type { MessageConnection } from "../deps/vscode-jsonrpc.js";
 // vscode-jsonrpc v9 ships an `exports` map exposing the Node entry as the
 // `./node` subpath (no `.js`); the old `/node.js` file path no longer resolves.
+import { OpenDocuments } from "./open-documents.js";
+import type { DocumentNotifyRun } from "./document-notify-queue.js";
 import {
 	CancellationTokenSource,
 	createMessageConnection,
@@ -45,25 +37,21 @@ import {
 	Trace,
 	TraceFormat,
 } from "../deps/vscode-jsonrpc.js";
+import {
+	isPublishDebugEnabled,
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+} from "../env-utils.js";
 import { logExtension } from "../extension-log.js";
-import { freshnessFromMtime } from "../freshness.js";
+import { releaseWhenGroupGone } from "../held-children.js";
 import { recordLspChild, removeLspChild } from "../instance-registry.js";
-import {
-	noteWatchedEventSent,
-	noteWorkspaceFileCreated,
-	workspaceDiagnosticsCacheSessionStart,
-} from "./workspace-diagnostics-session.js";
 import { logLatency } from "../latency-logger.js";
-import { carryUntoldFindings } from "./pending-aux-coverage.js";
-import {
-	type TransportWrapper,
-	type WrappedTransport,
-} from "./opengrep-private-root.js";
 import {
 	type LspMutationContext,
 	newLspMutationCorrelationId,
 } from "../lsp-mutation.js";
-import { releaseWhenGroupGone } from "../held-children.js";
+import { mapWithConcurrency } from "../map-with-concurrency.js";
+import type { BirthStat } from "../path-birth.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import { windowsExe } from "../process-snapshot.js";
 import {
@@ -72,146 +60,63 @@ import {
 	releaseOwnChildPid,
 } from "../safe-spawn.js";
 import { spawnAbortScope } from "../spawn-abort-scope.js";
-import { raceToCompletion } from "./aggregation.js";
+import { answerRulesFor } from "./answer-rules.js";
+import { exceedsLspSyncLimits } from "./content-limits.js";
+import { scanDocumentContent } from "./content-scan.js";
 import {
 	hashDiagnosticContent,
 	type StoredDiagnosticBinding,
 } from "./diagnostic-binding.js";
 import {
-	type ApplyWorkspaceEditAnswer,
-	answerWorkspaceEdit,
-	normalizeWorkspaceEditToUtf16,
-} from "./edits.js";
-import type { LSPProcess } from "./launch.js";
-import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
-import {
-	lspLineTextAt,
-	scanDocumentContent,
-	type LastLinePosition,
-} from "./content-scan.js";
-import {
-	ADVERTISED_POSITION_ENCODINGS,
-	characterOffsetFromEncoding,
-	convertCharacterOffset,
-	negotiatePositionEncoding,
-	type PositionEncoding,
-} from "./position-encoding.js";
-import {
-	negotiateSaveOptions,
-	negotiateSyncKind,
-	TEXT_DOCUMENT_SYNC_KIND_FULL,
-	TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL,
-	type TextDocumentSaveOptions,
-	type TextDocumentSyncKind,
-} from "./sync-kind.js";
-import { exceedsLspSyncLimits } from "./content-limits.js";
-import {
-	type NotifyDelivery,
-	type SaveDeliveryOutcome,
-} from "./notify-delivery.js";
-import {
-	probeTsserverProjectIdentity,
-	TSSERVER_REQUEST_COMMAND,
-} from "./tsserver-sync.js";
-import type { RuleId, ServerDeviations } from "./spec-contract.js";
-import {
-	FIRST_EMPTY_ANSWER_HOLD_MS,
-	getStrategy,
-} from "./wait-policy/index.js";
-import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
-import {
-	isAuxiliary,
-	type LspLaunchVariant,
-	type LspCreatedFileNotice,
-	type LspTimedOutPull,
-	type LspResendRecheck,
-	type LspServerRole,
-} from "./server-traits.js";
-import {
-	creationsReportedMissing,
-	importedModuleNames,
-	MISSING_MODULE_NAMES_CHARS_MAX,
-	MISSING_MODULE_NAMES_MAX,
-	missingModuleNames,
-} from "./swallowed-creation.js";
-import {
-	FILE_CHANGED,
-	FILE_CREATED,
-	FILE_DELETED,
-	readWatchRegistration,
-	type WatchedFileRoot,
-	watchesCreateFor,
-	WatchedFilesQueue,
-	watchedChangesFor,
-	type WatchMatcher,
-	serverCouldAlreadySee,
-	watchedTypeForOpen,
-} from "./watch-queue.js";
-import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
-import { answerRulesFor } from "./answer-rules.js";
-import {
-	allPullSourcesCurrent,
 	type AnswerBacklog,
+	type AnswerRules,
+	allPullSourcesCurrent,
 	answerBacklogForPath,
 	answerRulesOf,
-	type AnswerRules,
 	armPendingReceipt,
 	cancelAllPendingReceipts,
 	carryExpectedPublicationsAcrossClose,
-	abandonedPullBlocks,
-	cancelOpenPulls,
-	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
 	createDiagnosticEvidence,
-	datePullAnswer,
 	type DiagnosticEvidence,
+	datePullAnswer,
 	diagnosticsPublishedAtForPath,
-	type ReadonlyDiagnostic,
 	dropPendingReceipt,
 	emptyAnswerStands,
 	expectSaveRescan,
 	forgetAnalyzedVersion,
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
+	hasAnyAnswer,
 	hasUnwithdrawnPushFinding,
-	msUntilEmptyAnswerCounts,
-	noteUnsentClear,
-	recheckOwedForPath,
-	unsentClearVerdict,
 	holdEmptyEchoOfOwnNotice,
-	isNewestPullRequest,
-	movedSinceSerial,
-	openPullToJoin,
+	logAwaitedNotice,
+	msUntilEmptyAnswerCounts,
 	noteAnalyzedVersion,
 	noteAnswerableSend,
 	noteOwnNoticeFlushed,
 	noteOwnNoticeQueued,
+	notePublishedSet,
 	notePullAnswered,
 	notePullFailed,
 	notePullRequested,
 	noteScanReplyFailure,
 	noteSendsRead,
 	noteSilenceReadClean,
-	notePublishedSet,
+	noteUnsentClear,
 	noteUnwithdrawnPushFinding,
-	pushedFindingMissing,
-	hasAnyAnswer,
-	logAwaitedNotice,
 	publicationCountsForPath,
 	pullDiagnosticSources,
-	pullGenerationFor,
-	pullSentSince,
 	pullSourceDiagnostics,
-	pullSourceKey,
+	pushedFindingMissing,
+	type ReadonlyDiagnostic,
 	readingAnswers,
 	readStoredAnswer,
 	rebaselineForRulesRefresh,
+	recheckOwedForPath,
 	recordPublicationReceipt,
 	recordPullResultId,
-	recordWorkspacePullResult,
-	renewWorkspacePullResultId,
 	resetPublicationCountOnFirstOpen,
 	retainFindingsOnClose,
 	retirePullSource,
@@ -221,13 +126,88 @@ import {
 	stampPullAnswer,
 	storePullSourceDiagnostics,
 	storePushAnswer,
-	takeAnswerSerial,
 	storeRelatedPullAnswer,
 	takePendingReceipt,
-	noteServerTold,
-	toldRevisionOf,
-	trackAbandonedPullRequest,
+	unsentClearVerdict,
 } from "./diagnostic-evidence.js";
+import {
+	createPullRequests,
+	PULL_MIN_USABLE_BUDGET_MS,
+	type PullDiagnosticsOutcome,
+	type PullHost,
+	type PullRequests,
+} from "./pull.js";
+import {
+	type ApplyWorkspaceEditAnswer,
+	answerWorkspaceEdit,
+	normalizeWorkspaceEditToUtf16,
+} from "./edits.js";
+import type { LSPProcess } from "./launch.js";
+import type { NotifyDelivery, SaveDeliveryOutcome } from "./notify-delivery.js";
+import type {
+	TransportWrapper,
+	WrappedTransport,
+} from "./opengrep-private-root.js";
+import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
+import { carryUntoldFindings } from "./pending-aux-coverage.js";
+import {
+	ADVERTISED_POSITION_ENCODINGS,
+	ingestHoverResult,
+	ingestLspDiagnostics,
+	codeActionWireRange,
+	toWireDiagnostics,
+	toWirePosition,
+	negotiatePositionEncoding,
+	type PositionEncoding,
+	recordMissingPositionContent,
+} from "./position-encoding.js";
+import {
+	detectExecuteCommands,
+	detectOperationSupport,
+	detectWorkspaceDiagnosticsSupport,
+	fileOperationFiltersMatch,
+	readDynamicCapabilities,
+	type LSPFileOperationFilter,
+	readFileOperationRegistrations,
+} from "./capability-detection.js";
+import {
+	isAuxiliary,
+	type LspCreatedFileNotice,
+	type LspLaunchVariant,
+	type LspResendRecheck,
+	type LspServerRole,
+	type LspTimedOutPull,
+} from "./server-traits.js";
+import type { RuleId, ServerDeviations } from "./spec-contract.js";
+import {
+	negotiateSaveOptions,
+	negotiateSyncKind,
+	TEXT_DOCUMENT_SYNC_KIND_FULL,
+	type TextDocumentSaveOptions,
+	type TextDocumentSyncKind,
+} from "./sync-kind.js";
+import {
+	probeTsserverProjectIdentity,
+	TSSERVER_REQUEST_COMMAND,
+} from "./tsserver-sync.js";
+import {
+	FIRST_EMPTY_ANSWER_HOLD_MS,
+	getStrategy,
+} from "./wait-policy/index.js";
+import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
+import {
+	FILE_CREATED,
+	FILE_DELETED,
+	readWatchRegistration,
+	type WatchedFileRoot,
+	type WatchMatcher,
+} from "./watch-queue.js";
+import { WatchedFiles, type WatchedFilesHost } from "./watched-files.js";
+import {
+	noteWorkspaceFileCreated,
+	workspaceDiagnosticsCacheSessionStart,
+} from "./workspace-diagnostics-session.js";
+
 // #6234: the evidence store's public names, kept importable from client.ts.
 export {
 	bumpDiagnosticsVersion,
@@ -237,20 +217,13 @@ export {
 	pullDiagnosticSources,
 	rebaselineForRulesRefresh,
 } from "./diagnostic-evidence.js";
-import {
-	clearAllWorkspaceDiagnosticsCaches,
-	clearWorkspaceDiagnosticsCacheAtAndAbove,
-} from "./workspace-diagnostics-cache.js";
-import {
-	decodeFileUri,
-	pathToUri,
-	realpathOrResolve,
-	relativeInside,
-	toPosix,
-	isUnderDir,
-} from "../path-utils.js";
-import { LspRequestTimeoutError } from "./request-timeout-error.js";
+
+import { pathToUri, realpathOrResolve, relativeInside } from "../path-utils.js";
 import { writeLspCrashStack } from "./crash-output.js";
+import {
+	LspRequestTimeoutError,
+	isCancellationError,
+} from "./request-timeout-error.js";
 import {
 	createWireObserver,
 	finishWireObserver,
@@ -259,6 +232,10 @@ import {
 	observeMessageReader,
 	observeMessageWriter,
 } from "./wire-observability.js";
+import {
+	clearAllWorkspaceDiagnosticsCaches,
+	clearWorkspaceDiagnosticsCacheAtAndAbove,
+} from "./workspace-diagnostics-cache.js";
 
 // Opt-in publishDiagnostics trace (PILENS_PUB_DEBUG=1) — read once, negligible
 // hot-path cost. Surfaces each server's publish behavior (version + count) to
@@ -389,7 +366,7 @@ export interface LSPDiagnostic {
 
 export interface LSPPullFailure {
 	timestamp: number;
-	method: "textDocument/diagnostic" | "workspace/diagnostic";
+	method: "textDocument/diagnostic";
 	code?: number | string;
 	message: string;
 }
@@ -446,7 +423,8 @@ export interface LSPWorkspaceDiagnosticsSupport {
 	/**
 	 * The server advertises `workspace/diagnostic` (a single project-wide pull),
 	 * distinct from `mode: "pull"` which only reflects per-document
-	 * `textDocument/diagnostic` support.
+	 * `textDocument/diagnostic` support. pi-lens never sends it: the field is a
+	 * reported server fact (the nightly capability matrix's `ws-pull` column).
 	 */
 	workspaceDiagnostics: boolean;
 	diagnosticProviderKind: string;
@@ -672,12 +650,6 @@ export interface LSPClientInfo {
 			/** #6660: this open carries a path the service saw return; announce it directly. */
 			returned?: boolean,
 		): Promise<boolean | void | NotifyDelivery>;
-		change(
-			filePath: string,
-			content: string,
-			/** #2066: as `open` — the caller's fingerprint of these same bytes. */
-			contentHash?: string,
-		): Promise<boolean | void>;
 		/**
 		 * #3405: send `textDocument/didSave` for the bytes this client last sent
 		 * for `filePath`, with no content push. For a touch whose push the
@@ -916,22 +888,6 @@ export interface LSPClientInfo {
 	getTrackedDiagnosticPaths(): string[];
 	/** Capability snapshot for workspace diagnostics support */
 	getWorkspaceDiagnosticsSupport(): LSPWorkspaceDiagnosticsSupport;
-	/**
-	 * Issue one project-wide `workspace/diagnostic` pull. Resolves per-file
-	 * reports, or `undefined` when unsupported/dead/timed-out/malformed.
-	 */
-	requestWorkspaceDiagnostics(budgetMs: number): Promise<
-		| Array<{
-				filePath: string;
-				diagnostics: LSPDiagnostic[];
-				/** #1104: sha256 of the file bytes active at the moment this pull's
-				 *  answer for `filePath` was resolved — present for a "full" report
-				 *  (fresh read) or inherited from the prior pull for an "unchanged"
-				 *  one; absent only when the file could not be read. */
-				contentHash?: string;
-		  }>
-		| undefined
-	>;
 	/** Capability snapshot for navigation/edit operations */
 	getOperationSupport(): LSPOperationSupport;
 	/** File-operation registrations rejected during initialize parsing. */
@@ -1156,88 +1112,12 @@ export interface LSPClientInfo {
 	shutdown(options?: LSPShutdownOptions): Promise<void>;
 }
 
-/**
- * One document-notification queue entry. A queued entry has not started its
- * transport write yet, so replacing it cannot leave the server with a partial
- * protocol message. Once `run` starts, the entry is never replaced; a newer
- * document state waits behind it and supersedes only the still-pending entry.
- */
-interface PendingDocumentNotify {
-	/**
-	 * #4532 gap 9 round 4: this run is `sendDidSaveForHeldDocument` alone, so it
-	 * can neither change the document's bytes nor remove it. It must stay paired
-	 * with `run`: a stale save retains the run it coalesces onto, and with it
-	 * that run's kind, so a save-only flag can never describe a content send.
-	 * The touch gate reads it through `hasNotifyInFlightFor`.
-	 */
-	saveOnly: boolean;
-	/** Resolves `false` when it sent nothing for the path (#3477). */
-	onlyIfOwed?: boolean;
-	run: (
-		coalescedCount: number,
-		saved: boolean,
-		onlyIfOwed?: boolean,
-	) => Promise<NotifyDelivery | boolean | void>;
-	waiters: Array<{
-		/**
-		 * `content: false`: this caller's content was not sent, because a later
-		 * read superseded it (#3481) or the path was closed first (#3477).
-		 */
-		resolve: (delivery: NotifyDelivery) => void;
-		reject: (error: unknown) => void;
-		/** #3481: kept out by a pending entry that was read later. */
-		stale?: boolean;
-	}>;
-	coalescedCount: number;
-	/** #6538: the close of a deleted file, run before `run`; carried on replacement. */
-	closeFirst?: (() => Promise<void>) | undefined;
-	/**
-	 * #3481: when the caller read the content (`performance.now()` taken
-	 * before the read). Undefined for a caller that does not say.
-	 */
-	readStamp?: number | undefined;
-	/**
-	 * #3405: sticky across coalescing. A superseded entry's save intent carries
-	 * onto its replacement — otherwise the post-write sync's save is silently
-	 * dropped whenever the dispatch runner's unsaved touch for the same path
-	 * replaces it before it starts writing, which is the common case when the
-	 * pipeline's write has not landed yet (so no debounce entry exists to skip
-	 * the runner's notify). The replacement carries NEWER disk bytes, which is
-	 * exactly what the save should describe.
-	 */
-	saved: boolean;
-}
-
-/**
- * Per-file queue state. The map itself is per LSP client, so the key pair is
- * effectively (client, normalized path). Different files retain independent
- * queues and therefore retain the existing parallel-send behavior.
- */
 /** #3484: one outstanding diagnostics fence for a path. */
 interface DiagnosticFence {
 	/** Version-less publishes dropped while this fence was out. */
 	dropped: number;
 	/** End it early (a newer fence for the path): cancel the request, record. */
 	supersede: () => void;
-}
-
-interface DocumentNotifyQueue {
-	/**
-	 * The entry whose `run` is on the wire now. Held separately from `pending`
-	 * because the gate needs the KIND of the send still to come, not only that
-	 * one exists: a running save never blocks a skip, a running content send
-	 * does. Cleared only after the run settles. Required with an `undefined`
-	 * member (not optional): the settle path assigns `undefined`, and
-	 * `exactOptionalPropertyTypes` refuses that on an optional field.
-	 */
-	active: PendingDocumentNotify | undefined;
-	pending?: PendingDocumentNotify;
-	running: boolean;
-	/**
-	 * #3477: a close was queued. Touches that arrive before the queue drains
-	 * are for a document being closed (renamed away) and are not sent.
-	 */
-	closing?: boolean;
 }
 
 // --- Constants ---
@@ -1398,36 +1278,6 @@ const PULL_DIAGNOSTICS_RETRY_INTERVAL_MS = positiveIntEnv(
 	MAX_TIMER_DELAY_MS,
 	"max",
 );
-// Per-request ceiling for pull diagnostics (textDocument/diagnostic), mirroring
-// NAV_REQUEST_TIMEOUT_MS. safeSendRequest only settles on a reply or a *destroyed*
-// stream, so a pull-mode server that is alive but hung (accepts the request, never
-// replies) would await forever — hanging clientWaitForDiagnostics and, upstream,
-// the diagnostics flush. On timeout the request is treated as `unavailable`, which
-// (per #240) is NOT read as clean and falls through to the bounded push backstop.
-const PULL_REQUEST_TIMEOUT_MS = positiveIntEnv(
-	"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
-	10_000,
-	MAX_TIMER_DELAY_MS,
-	"max",
-);
-// #1773: the smallest budget this codebase treats as usable — dispatching
-// BELOW it is not a real attempt. The old clamp (`Math.max(1, ...)`) let an
-// exhausted `budgetMs` (0 or negative) through as a 1ms pull — sent, timed
-// out by construction, and recorded as a genuine `lsp_pull_diagnostic_timeout`
-// with a fabricated `effectiveBudgetMs: 1` (observed live: both pull-timeout
-// records in the 2026-08-20 plegma dogfood session carried exactly that).
-// 5ms sits below the smallest budget this codebase's own regression fixtures
-// already treat as a real dispatch (`tests/clients/lsp/pull-diagnostic-
-// timeout-telemetry.test.ts` exercises 20ms and 30ms as genuinely-attempted-
-// then-timed-out) and above the 1-4ms band that is indistinguishable from
-// "already exhausted" — a local stdio server round trip (write + compute +
-// parse) needs more than a handful of milliseconds even on the fast path.
-// `budgetMs === PULL_MIN_USABLE_BUDGET_MS` dispatches (the comparison below
-// is strict `<`), so the name reads literally: this is the floor value that
-// still gets a real attempt.
-const PULL_MIN_USABLE_BUDGET_MS = 5;
-/** #6232: ServerCancelled (-32802) asks the pull again at most this many times. */
-const MAX_SERVER_CANCELLED_RETRIGGERS = 1;
 const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
 	1000,
@@ -1471,10 +1321,6 @@ const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 // Distinctive, unlikely-to-collide query string — the response content is
 // never inspected, only whether one arrived before the timeout.
 const LIVENESS_PING_QUERY = "__pi_lens_liveness_ping__";
-// #1713: `workspace/diagnostic` has no per-file/per-identifier request to key
-// telemetry identity on — it is one project-wide pull — so timeout/late-answer
-// records use this fixed subject/scope instead of a real path.
-const WORKSPACE_PULL_SCOPE = "*workspace*";
 // #1669 review N2: cap on simultaneous re-pulls the `workspace/diagnostic/
 // refresh` handler fires for open documents. A workspace with hundreds of
 // open documents fanning out one `textDocument/diagnostic` request each,
@@ -1663,14 +1509,14 @@ export interface LSPClientState {
 	transport?: WrappedTransport;
 	/** #6506: per path, the document version no publish will answer. */
 	notCoveredVersions?: Map<string, number>;
-	lastError: Error | undefined;
 	readonly connection: MessageConnection;
 	/** #6234: what the server answered for each file and how current it is.
 	 *  Written only through the named operations in
 	 *  `clients/lsp/diagnostic-evidence.ts`; read anywhere. */
 	readonly evidence: DiagnosticEvidence;
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
-	readonly pullFailureHistory: LSPPullFailure[];
+	/** This server's pull requests and how each ended (#6758). */
+	readonly pulls: PullRequests;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
 	 *  when it arms and removes it in its own `finish` on every settle path, so
@@ -1689,86 +1535,9 @@ export interface LSPClientState {
 	 * a PathKeyedMap here would re-run the uncached realpath normalizer on the
 	 * hot JSON-RPC receive path (~60µs/call) for a value only telemetry reads. */
 	readonly diagnosticPublicationCounts: Map<string, number>;
-	readonly documentOpenedAt: Map<string, number>;
 	readonly diagnosticEmitter: EventEmitter;
-	readonly documentVersions: Map<string, number>;
-	/** #2113/#2357: latest-pending same-path document sends; different paths stay parallel. */
-	readonly notifyChangeQueues: Map<string, DocumentNotifyQueue>;
-	/**
-	 * #3481: read stamp of the entry the notify queue last ran for a path. It
-	 * outlives the queue object, so a stale entry that arrives after a newer
-	 * one was sent and its queue retired is still dropped. An unstamped send
-	 * leaves it unchanged; it is cleared with the document on close.
-	 */
-	readonly sentReadStamps: Map<string, number>;
-	/** #1095: the exact content fingerprint of the LAST didOpen/didChange payload
-	 *  we sent for a path, tagged with the document version it was sent as.
-	 *  Captured at SEND time on in-memory content (never a disk read on the
-	 *  notification path) so a later `publishDiagnostics` echoing that version can
-	 *  bind its diagnostics to the content they were computed against.
-	 *
-	 *  #1669: `text` additionally retains that same payload's full content, for
-	 *  Incremental sync (to compute the NEXT change's full-range replace against
-	 *  the document as the server last saw it, see `buildContentChanges`) and
-	 *  for any non-UTF-16 server (to convert inbound/outbound positions against
-	 *  the exact bytes sent, #6233). Full/None UTF-16 servers never populate it,
-	 *  so the common case pays no extra retained memory.
-	 *
-	 *  #2066: `lastLine` is where that same send's `scanDocumentContent` pass left
-	 *  the end of `text`, so the next change reads two numbers instead of
-	 *  re-walking (and re-splitting) the whole document for them. It travels
-	 *  with `text` and only with `text`: the eviction rewrite below drops both
-	 *  together, and a position describing text that is gone would be a lie. */
-	readonly documentContentHashes: Map<
-		string,
-		{
-			version: number;
-			hash: string;
-			/** Last successful didSave, owned by this document lifetime. */
-			savedHash?: string | undefined;
-			/** #3601: `Date.now()` when a send last CHANGED this document's bytes
-			 *  on the server (a re-send of the same bytes keeps it), so a caller
-			 *  can tell whether the server's copy changed after a request it made. */
-			changedAtMs?: number | undefined;
-			/** #3827: `Date.now()` of the FIRST send in this record's life (a
-			 *  re-send and a change keep it; a close drops the record). A caller
-			 *  that asks what the server held at an earlier instant reads it to
-			 *  tell a file this client first opened after that instant: the
-			 *  server's copy then was not this client's send. */
-			openedAtMs?: number | undefined;
-			/** #3827 verify r2: the hash of that first send's bytes, kept with
-			 *  `openedAtMs`. A record whose `hash` differs from it changed after
-			 *  its first send, which the first send's own stamp cannot show. */
-			openedHash?: string | undefined;
-			/** #6369: `Date.now()` of this record's didOpen or didChange; an
-			 *  auxiliary's answer allowance is counted from it. */
-			sentAtMs?: number | undefined;
-			text?: string;
-			lastLine?: LastLinePosition;
-			/** #6218: set only for a `didSaveOvertakesChange` server: this
-			 *  record's send was a didChange, and no publish stamped with its
-			 *  version has arrived yet. Only then can a save overtake the change;
-			 *  a didOpen and its save answer right at once. A new send writes a
-			 *  new record. */
-			changeUnanswered?: boolean | undefined;
-			/** #6218: a save held for a `didSaveOvertakesChange` server while
-			 *  {@link changeUnanswered}. A send of other bytes or a close drops it. */
-			heldSave?: { uri: string; content: string | undefined } | undefined;
-		}
-	>;
-	/** #2065: full Incremental-sync text is an LRU-like bounded subset of the
-	 * per-path content-binding map. The binding remains after text eviction. */
-	incrementalTextRetainedEntries?: number;
-	incrementalTextRetainedBytes?: number;
-	/** #2065 fix round 1 F5: insertion-ordered set of paths that currently bear
-	 * retained Incremental text, oldest first — a parallel index into
-	 * `documentContentHashes` so eviction can find the oldest text-bearing
-	 * entry in O(1) instead of spreading and scanning every path (including
-	 * already-stripped ones) on every didChange past the cap. Kept in lockstep
-	 * with `documentContentHashes`'s `text` field: added when text is
-	 * (re)written, removed when text is stripped or the path closes. */
-	incrementalTextBearingPaths?: Set<string>;
-	readonly openDocuments: Set<string>;
+	/** What the server was last sent for each document: the open-documents owner. */
+	readonly documents: OpenDocuments;
 	/**
 	 * #4764: the role the client registry declared for this server, so a
 	 * server-config failure can gate the empty publications of an AUXILIARY
@@ -1870,8 +1639,6 @@ export interface LSPClientState {
 	answerRules?: AnswerRules;
 	/** #6574: `LSPServerInfo.resendRecheck`; `when-forced` marks each re-send. */
 	resendRecheck?: LspResendRecheck;
-	/** #6162: `LSPServerInfo.timedOutPull`. Absent leaves the pull open. */
-	timedOutPull?: LspTimedOutPull;
 	/** #6503: set while the server owes a `workspace/diagnostic/refresh`
 	 *  (`emptyUntilRefreshed`) for its start, or for a created file dropped at
 	 *  the cap, to when that was. No file's empty pull is an answer until then. */
@@ -1891,20 +1658,6 @@ export interface LSPClientState {
 	readonly diagnosticFences: Map<string, DiagnosticFence>;
 	/** #3484: the fence-skipped record was written for this client. */
 	fenceSkipRecorded?: boolean;
-	/** Paths explicitly closed during this client lifetime; late publishes are dropped. */
-	readonly closedDocuments?: Set<string>;
-	/**
-	 * #5700: the registry's open-document cap for this client
-	 * (`getLspOpenDocumentCap`). Absent: no cap (a client built outside the
-	 * registry). `openDocuments` keeps send order, least recent first.
-	 */
-	readonly openDocumentCap?: number;
-	/** #5700: cap closes queued and not yet run, so a second open landing
-	 *  before they drain does not close more than the excess. */
-	budgetClosesQueued?: number;
-	/** Original URI spelling for each open document; path keys are normalized. */
-	readonly openDocumentUris?: Map<string, string>;
-	readonly pendingOpens: Set<string>;
 	/** Normalized files already claimed by the classic tsserver project probe. */
 	projectIdentityProbedFiles?: Set<string>;
 	/** Mutable: updated by applyDynamicCapabilities after registerCapability events */
@@ -1998,56 +1751,11 @@ export interface LSPClientState {
 	readonly root: string;
 	readonly lspProcess: LSPProcess;
 	/**
-	 * Per-client debounced `workspace/didChangeWatchedFiles` batcher (#271).
-	 * Two-phase init (needs `state` for its flush closure) — assigned right after
-	 * the state literal, like `workspaceDiagnosticsSupport`.
+	 * What this server is told about files on disk, and what it heard (#6758).
+	 * Two-phase init (its host reads `state`): assigned right after the state
+	 * literal.
 	 */
-	watchQueue: WatchedFilesQueue;
-	/**
-	 * #4320/#5835: paths this client has sent Created for while they existed on
-	 * disk, mapped to the monotonic creation id of the latest announcement. The
-	 * server has heard of them, so a later announcement is Changed. A Deleted
-	 * removes the path. Keeping the latest id after an entry leaves
-	 * `unrefreshedCreations` lets a failed reload reject a stale restore or
-	 * exhaustion record when a newer creation already superseded it. Bounded: an
-	 * evicted path may be announced as Created once more, which a server treats
-	 * as a refresh. Optional for mock states; absent means every new path is
-	 * announced as Created.
-	 */
-	readonly createdAnnounced?: BoundedFifoMap<string, number>;
-	/** #6538: paths this client told of a Deleted, until written again. */
-	readonly deletedPaths?: BoundedFifoMap<string, true>;
-	/** #5835: monotonic per-client counter assigning each Created announcement an identity. */
-	nextCreationId?: number;
-	/**
-	 * #5835: on-disk Created paths not yet answered by a project reload, mapped
-	 * to their creation id, birth time (ms, or announcement time when unknown),
-	 * and reload attempt count. A selector takes the entry when sending a reload;
-	 * a failed reload restores it with the original id and birth while attempts
-	 * remain (max 2), only when that id is still the file's latest in
-	 * `createdAnnounced` and the client is alive. Optional for mock states.
-	 */
-	readonly unrefreshedCreations?: BoundedFifoMap<string, UnrefreshedCreation>;
-	/**
-	 * #5835: per path, the module names its last received publication reports
-	 * missing. Taken at receipt, not from the debounced store, which a resend
-	 * clears and a pending timer has not filled yet. Optional for mock states.
-	 */
-	readonly reportedMissingModules?: BoundedFifoMap<string, string[]>;
-}
-
-/** #2065: bound both the path count and UTF-16 heap represented by retained
- * Incremental-sync text. The map keeps the newest sent paths when evicting. */
-export const MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES = 128;
-export const MAX_INCREMENTAL_TEXT_RETAINED_BYTES = 64 * 1024 * 1024;
-
-/** Retain the sent content record for Incremental sync and for any server
- *  whose positionEncoding is not UTF-16 (#6233 position conversion). */
-function retainsSentText(state: LSPClientState): boolean {
-	return (
-		state.syncKind === TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL ||
-		state.positionEncoding !== "utf-16"
-	);
+	watched: WatchedFiles;
 }
 
 /**
@@ -2100,7 +1808,7 @@ function retainsSentText(state: LSPClientState): boolean {
  */
 const ACTIVE_CLIENTS_FAMILY = "lsp-client.active-clients";
 /** Bump when the cell's shape changes. */
-const ACTIVE_CLIENTS_VERSION = 1;
+const ACTIVE_CLIENTS_VERSION = 5;
 
 function activeLspClientSet(): Set<LSPClientState> {
 	return getProcessSingleton(
@@ -2133,8 +1841,9 @@ export function getLspDocumentTextRetentionSnapshot(): {
 	const roots = new Set<string>();
 	const active = activeLspClientSet();
 	for (const state of active) {
-		entries += state.incrementalTextRetainedEntries ?? 0;
-		bytes += state.incrementalTextRetainedBytes ?? 0;
+		const retained = state.documents.retention();
+		entries += retained.entries;
+		bytes += retained.bytes;
 		if (typeof state.root === "string" && state.root.length > 0) {
 			roots.add(state.root);
 		}
@@ -2405,403 +2114,6 @@ export async function killProcessTree(
 	}
 }
 
-export function stripDiagnosticNoiseLines(message: string): string {
-	const cleaned = message
-		.split(/\r?\n/)
-		.filter((line) => {
-			const trimmed = line.trim();
-			if (/^for further information visit\b/i.test(trimmed)) return false;
-			if (/^https?:\/\/\S+$/i.test(trimmed)) return false;
-			return true;
-		})
-		.join("\n")
-		.trim();
-	return cleaned || message.trim() || message;
-}
-
-function normalizeLspDiagnostic(diagnostic: LSPDiagnostic): LSPDiagnostic {
-	const message = stripDiagnosticNoiseLines(diagnostic.message);
-	return message === diagnostic.message
-		? diagnostic
-		: { ...diagnostic, message };
-}
-
-function normalizeLspDiagnostics(
-	diagnostics: LSPDiagnostic[],
-): LSPDiagnostic[] {
-	return diagnostics.map(normalizeLspDiagnostic);
-}
-
-/**
- * #6233 (POSITION_ENCODING spec rule): inbound diagnostic ranges arrive in the
- * encoding the server picked from the client's offer — "positions in both
- * directions use the encoding the server chose" — and every stored reader
- * (the converted `column`, the dedupe keys, the `codeAction` range) reads them
- * as UTF-16. A UTF-8 server's findings therefore landed one multibyte surplus
- * off, and `codeAction` shifted the column a SECOND time through
- * `toWirePosition`. Convert once here, at ingest — the one seam between a
- * server answer and every stored reader — so what `storePushAnswer` and the
- * pull stores hold is UTF-16, and the outbound `codeAction` context converts
- * back at its own server boundary ({@link toWireDiagnostics}).
- *
- * The line text is the content content pi-lens SENT for the answered version
- * (`state.documentContentHashes`), not the file on disk: a disk change between
- * didOpen/didChange and the server's answer would otherwise convert wire
- * offsets against bytes the server never analysed. When no content exists
- * for that version, the raw wire range is kept and marked not converted, so
- * outbound conversion never shifts it twice, and one bounded degradation per
- * file records the fallback. UTF-16 servers and empty answers pay nothing.
- */
-const INGESTED_RANGE_CONTENT = Symbol("lsp-ingested-range-content");
-
-/** Reference to the sent-content binding a converted row was measured
- * against. Only the reference rides on the stored row; the binding text
- * stays in `state.documentContentHashes` under its 128-entry/64 MiB bound. */
-interface RangeContentRef {
-	pathKey: string;
-	version: number;
-	hash: string;
-}
-
-type RangeContentMarker = RangeContentRef | null;
-type RangeContentCarrier = { [INGESTED_RANGE_CONTENT]?: RangeContentMarker };
-
-interface SentContentBinding {
-	pathKey: string;
-	version: number;
-	hash: string;
-	text: string;
-}
-
-interface MissingPositionContent {
-	subject: string;
-	reason: string;
-}
-
-function markRangeContent<T>(value: T, marker: RangeContentMarker): T {
-	Object.defineProperty(value, INGESTED_RANGE_CONTENT, {
-		value: marker,
-		enumerable: false,
-		configurable: true,
-	});
-	return value;
-}
-
-function rangeContentOf(value: unknown): RangeContentMarker | undefined {
-	return (value as RangeContentCarrier)[INGESTED_RANGE_CONTENT];
-}
-
-function sentContentBinding(
-	state: LSPClientState,
-	filePath: string,
-	answeredVersion?: number | null,
-): SentContentBinding | undefined {
-	const pathKey = normalizeMapKey(filePath);
-	const sent = state.documentContentHashes.get(pathKey);
-	if (sent?.text === undefined) return undefined;
-	if (answeredVersion != null && sent.version !== answeredVersion)
-		return undefined;
-	return {
-		pathKey,
-		version: sent.version,
-		hash: sent.hash,
-		text: sent.text,
-	};
-}
-
-function bindingTextOf(
-	state: LSPClientState,
-	ref: RangeContentRef,
-): string | undefined {
-	const sent = state.documentContentHashes.get(ref.pathKey);
-	if (sent?.text === undefined) return undefined;
-	if (sent.hash !== ref.hash) return undefined;
-	return sent.text;
-}
-
-function recordMissingPositionContent(
-	missing: readonly MissingPositionContent[],
-): void {
-	for (const entry of missing) {
-		recordDegradationOnce({
-			kind: "lsp-position-content-missing",
-			subject: entry.subject,
-			reason: entry.reason,
-		});
-	}
-}
-
-function recordOutboundMissingContent(subject: string): void {
-	recordDegradationOnce({
-		kind: "lsp-position-content-missing",
-		subject,
-		reason:
-			"no retained sent-content binding for the outbound position; keeping raw offsets",
-	});
-}
-
-type CharacterDirection = "toUtf16" | "toEncoding";
-
-/** Convert one position against `content`'s LSP line text. The same reader
- * and function serve inbound and outbound conversions, so CRLF, bare-CR and
- * the negotiated encoding behave identically in both directions. */
-function convertPosition(
-	encoding: PositionEncoding,
-	content: string,
-	position: { line: number; character: number },
-	direction: CharacterDirection,
-): { line: number; character: number } {
-	const lineText = lspLineTextAt(content, position.line);
-	return {
-		line: position.line,
-		character:
-			direction === "toUtf16"
-				? characterOffsetFromEncoding(encoding, lineText, position.character)
-				: convertCharacterOffset(encoding, lineText, position.character),
-	};
-}
-
-function convertRange(
-	encoding: PositionEncoding,
-	content: string,
-	range: LSPDiagnostic["range"],
-	direction: CharacterDirection,
-): LSPDiagnostic["range"] {
-	return {
-		start: convertPosition(encoding, content, range.start, direction),
-		end: convertPosition(encoding, content, range.end, direction),
-	};
-}
-
-function sentRangeRef(binding: SentContentBinding): RangeContentRef {
-	return {
-		pathKey: binding.pathKey,
-		version: binding.version,
-		hash: binding.hash,
-	};
-}
-
-function ingestRelatedInformation(
-	state: LSPClientState,
-	primaryBinding: SentContentBinding,
-	diagnostics: NonNullable<LSPDiagnostic["relatedInformation"]>,
-	missing: MissingPositionContent[],
-): NonNullable<LSPDiagnostic["relatedInformation"]> {
-	return diagnostics.map((info) => {
-		const relatedPath = uriToPath(info.location.uri);
-		const relatedBinding =
-			normalizeMapKey(relatedPath) === primaryBinding.pathKey
-				? primaryBinding
-				: sentContentBinding(state, relatedPath);
-		if (relatedBinding === undefined) {
-			missing.push({
-				subject: relatedPath,
-				reason:
-					"relatedInformation has no sent-content content; keeping raw server offsets",
-			});
-			return markRangeContent({ ...info }, null);
-		}
-		return markRangeContent(
-			{
-				...info,
-				location: {
-					...info.location,
-					range: convertRange(
-						state.positionEncoding,
-						relatedBinding.text,
-						info.location.range,
-						"toUtf16",
-					),
-				},
-			},
-			sentRangeRef(relatedBinding),
-		);
-	});
-}
-
-interface IngestedDiagnostics {
-	diagnostics: LSPDiagnostic[];
-	missing: MissingPositionContent[];
-}
-
-function ingestLspDiagnostics(
-	state: LSPClientState,
-	filePath: string,
-	diagnostics: LSPDiagnostic[],
-	answeredVersion?: number | null,
-): IngestedDiagnostics {
-	const normalized = normalizeLspDiagnostics(diagnostics);
-	if (state.positionEncoding === "utf-16" || normalized.length === 0)
-		return { diagnostics: normalized, missing: [] };
-	const binding = sentContentBinding(state, filePath, answeredVersion);
-	if (binding === undefined) {
-		return {
-			diagnostics: normalized.map((diagnostic) =>
-				markRangeContent(diagnostic, null),
-			),
-			missing: [
-				{
-					subject: filePath,
-					reason:
-						"no sent-content content for the answered version; keeping raw server offsets",
-				},
-			],
-		};
-	}
-	const missing: MissingPositionContent[] = [];
-	const converted = normalized.map((diagnostic) => {
-		const next: LSPDiagnostic = {
-			...diagnostic,
-			range: convertRange(
-				state.positionEncoding,
-				binding.text,
-				diagnostic.range,
-				"toUtf16",
-			),
-		};
-		if (diagnostic.relatedInformation !== undefined) {
-			next.relatedInformation = ingestRelatedInformation(
-				state,
-				binding,
-				diagnostic.relatedInformation,
-				missing,
-			);
-		}
-		return markRangeContent(next, sentRangeRef(binding));
-	});
-	return { diagnostics: converted, missing };
-}
-
-/**
- * #6233: a converted row stores a reference to the sent-content binding it
- * was converted from, never the text itself, so the binding map's
- * 128-entry/64 MiB bound is the only text retention. Outbound conversion
- * resolves that reference; when the binding was evicted or replaced it keeps
- * the raw range and records the degradation once per file.
- */
-function toWireDiagnostics(
-	state: LSPClientState,
-	diagnostics: LSPDiagnostic[],
-): LSPDiagnostic[] {
-	if (state.positionEncoding === "utf-16" || diagnostics.length === 0)
-		return diagnostics;
-	const encoding = state.positionEncoding;
-	return diagnostics.map((diagnostic) => {
-		const marker = rangeContentOf(diagnostic);
-		if (marker === undefined || marker === null) return diagnostic;
-		const content = bindingTextOf(state, marker);
-		if (content === undefined) {
-			recordOutboundMissingContent(marker.pathKey);
-			return diagnostic;
-		}
-		const converted: LSPDiagnostic = {
-			...diagnostic,
-			range: convertRange(encoding, content, diagnostic.range, "toEncoding"),
-		};
-		if (diagnostic.relatedInformation !== undefined) {
-			converted.relatedInformation = diagnostic.relatedInformation.map(
-				(info) => {
-					const infoMarker = rangeContentOf(info);
-					if (infoMarker === undefined || infoMarker === null) return info;
-					const infoContent = bindingTextOf(state, infoMarker);
-					if (infoContent === undefined) {
-						recordOutboundMissingContent(infoMarker.pathKey);
-						return info;
-					}
-					return {
-						...info,
-						location: {
-							...info.location,
-							range: convertRange(
-								encoding,
-								infoContent,
-								info.location.range,
-								"toEncoding",
-							),
-						},
-					};
-				},
-			);
-		}
-		return converted;
-	});
-}
-
-function codeActionWireRange(
-	state: LSPClientState,
-	filePath: string,
-	stored: LSPDiagnostic[],
-	line: number,
-	character: number,
-	endLine: number,
-	endCharacter: number,
-): {
-	start: { line: number; character: number };
-	end: { line: number; character: number };
-} {
-	const rawStart = { line, character };
-	const rawEnd = { line: endLine, character: endCharacter };
-	if (state.positionEncoding === "utf-16")
-		return { start: rawStart, end: rawEnd };
-	const matched = stored.find(
-		(diagnostic) =>
-			diagnostic.range.start.line === line &&
-			diagnostic.range.start.character === character &&
-			diagnostic.range.end.line === endLine &&
-			diagnostic.range.end.character === endCharacter,
-	);
-	let content: string | undefined;
-	if (matched) {
-		const marker = rangeContentOf(matched);
-		if (marker !== undefined && marker !== null) {
-			content = bindingTextOf(state, marker);
-			if (content === undefined) recordOutboundMissingContent(marker.pathKey);
-		}
-	} else {
-		const binding = sentContentBinding(state, filePath);
-		if (binding !== undefined) content = binding.text;
-		else recordOutboundMissingContent(normalizeMapKey(filePath));
-	}
-	if (content === undefined) return { start: rawStart, end: rawEnd };
-	return {
-		start: convertPosition(
-			state.positionEncoding,
-			content,
-			rawStart,
-			"toEncoding",
-		),
-		end: convertPosition(state.positionEncoding, content, rawEnd, "toEncoding"),
-	};
-}
-
-function ingestHoverResult(
-	state: LSPClientState,
-	filePath: string,
-	hover: LSPHover,
-): LSPHover {
-	if (state.positionEncoding === "utf-16" || hover.range === undefined)
-		return hover;
-	const binding = sentContentBinding(state, filePath);
-	if (binding === undefined) {
-		recordDegradationOnce({
-			kind: "lsp-position-content-missing",
-			subject: filePath,
-			reason:
-				"hover range has no sent-content content; keeping raw server offsets",
-		});
-		return hover;
-	}
-	return {
-		...hover,
-		range: convertRange(
-			state.positionEncoding,
-			binding.text,
-			hover.range,
-			"toUtf16",
-		),
-	};
-}
-
 /** #1531: the global counter's value when diagnostics were last stored for
  * `normalizedPath`, or 0 when nothing is stored. 0 is a safe floor because the
  * counter starts at 0 and only ever increases, so any later publication for the
@@ -2844,7 +2156,9 @@ function noteNotCovered(
 /** Did the server say nothing about the version it holds now (#6506)? */
 function isNotCovered(state: LSPClientState, normalizedPath: string): boolean {
 	const at = state.notCoveredVersions?.get(normalizedPath);
-	return at !== undefined && at === state.documentVersions.get(normalizedPath);
+	return (
+		at !== undefined && at === state.documents.versions.get(normalizedPath)
+	);
 }
 
 /** #6073: emitted on `diagnosticEmitter` when a dynamic registration turns a
@@ -2904,7 +2218,7 @@ function logTypeScriptPullSettle(
 		state.evidence.documentPullDiagnostics.get(normalizedPath) ?? [];
 	const elapsedSinceDidOpenMs = Math.max(
 		0,
-		Date.now() - (state.documentOpenedAt.get(normalizedPath) ?? Date.now()),
+		Date.now() - (state.documents.openedAt(normalizedPath) ?? Date.now()),
 	);
 	const diagnosticCodes = [
 		...new Set(
@@ -2960,11 +2274,10 @@ function recordSentContent(
 	contentHash?: string,
 ): void {
 	const scan = scanDocumentContent(content);
-	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
-	if (previous?.hash !== hash) {
-		noteServerTold(state);
-		cancelOpenPulls(state, normalizedPath);
+	if (state.documents.sent(normalizedPath)?.hash !== hash) {
+		state.pulls.serverTold();
+		state.pulls.cancelOpen(normalizedPath);
 	}
 	// #6041: the send left, so its answer may land, recorded or not below.
 	noteAnswerableSend(
@@ -2972,117 +2285,19 @@ function recordSentContent(
 		normalizedPath,
 		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND),
 	);
-	if (previous && previous.version > version) {
-		incrementDegradationCount({
-			kind: "lsp-document-send-order",
-			subject: `${state.serverId}:${normalizedPath}`,
-			reason: `recorded version ${version} after newer version ${previous.version}`,
-		});
+	if (
+		!state.documents.noteSent(
+			state.serverId,
+			state.syncKind,
+			state.positionEncoding,
+			normalizedPath,
+			version,
+			content,
+			hash,
+			scan.lastLine,
+		)
+	)
 		return;
-	}
-	if (previous?.text !== undefined) {
-		state.incrementalTextRetainedEntries = Math.max(
-			0,
-			(state.incrementalTextRetainedEntries ?? 1) - 1,
-		);
-		state.incrementalTextRetainedBytes = Math.max(
-			0,
-			(state.incrementalTextRetainedBytes ?? previous.text.length * 2) -
-				previous.text.length * 2,
-		);
-		// #2065 fix round 1 F5: the path is about to be rewritten below (and
-		// possibly re-marked text-bearing) — drop the stale membership first so
-		// the reinsert further down lands at the END of the recency order
-		// instead of leaving a duplicate-free but stale position.
-		state.incrementalTextBearingPaths?.delete(normalizedPath);
-	}
-	// #2065 fix round 1 F5: eviction recency now lives in
-	// `incrementalTextBearingPaths` (above/below), not this map's own
-	// insertion order — no remaining reader iterates `documentContentHashes`
-	// for order (every other site below is a keyed `.get`/`.delete`). The
-	// reinsert is kept anyway so a log or future debug dump that DOES walk
-	// this map in insertion order still reads "most recently sent last",
-	// matching the aux set it mirrors, rather than a stale mixed order.
-	state.documentContentHashes.delete(normalizedPath);
-	state.documentContentHashes.set(normalizedPath, {
-		version,
-		hash,
-		// #6676 r7: a save receipt belongs to the bytes as installed now. An
-		// unsaved round trip away and back must not inherit the earlier save's
-		// evidence, or an owed save for the restored bytes reads satisfied.
-		savedHash: previous?.hash === hash ? previous.savedHash : undefined,
-		// #6222 r6 (N7): a re-send of the same bytes still owes their held save.
-		heldSave: previous?.hash === hash ? previous.heldSave : undefined,
-		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),
-		openedAtMs: previous?.openedAtMs ?? Date.now(),
-		openedHash: previous === undefined ? hash : previous.openedHash,
-		sentAtMs: Date.now(),
-		// #1669: retain the full text only for Incremental — the sole reader
-		// (`buildContentChanges`) needs it to compute the NEXT change against
-		// what the server last saw; Full/None never read this field.
-		// #2066: `lastLine` is that reader's answer, already computed by the
-		// scan above — it rides along with the text it describes.
-		...(retainsSentText(state) && {
-			text: content,
-			lastLine: scan.lastLine,
-		}),
-	});
-	if (retainsSentText(state)) {
-		state.incrementalTextRetainedEntries =
-			(state.incrementalTextRetainedEntries ?? 0) + 1;
-		state.incrementalTextRetainedBytes =
-			(state.incrementalTextRetainedBytes ?? 0) + content.length * 2;
-		// #2065 fix round 1 F5: track membership in the same insertion (=
-		// recency) order as `documentContentHashes` itself, so eviction below
-		// never needs to spread and scan the full content-binding map —
-		// including paths whose text was already stripped — just to find the
-		// oldest text-bearing one.
-		if (!state.incrementalTextBearingPaths) {
-			state.incrementalTextBearingPaths = new Set();
-		}
-		state.incrementalTextBearingPaths.add(normalizedPath);
-		while (
-			(state.incrementalTextRetainedEntries ?? 0) >
-				MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES ||
-			(state.incrementalTextRetainedBytes ?? 0) >
-				MAX_INCREMENTAL_TEXT_RETAINED_BYTES
-		) {
-			const oldestPath = state.incrementalTextBearingPaths
-				?.values()
-				.next().value;
-			if (oldestPath === undefined) break;
-			const binding = state.documentContentHashes.get(oldestPath);
-			state.incrementalTextBearingPaths.delete(oldestPath);
-			if (!binding || binding.text === undefined) continue;
-			// #2066: `lastLine` is dropped here with the text it describes. The
-			// #1095 version/hash binding is what must survive the strip, and with
-			// it the save evidence (#4532 round 8 N1, shape 55): a landed save is
-			// not part of the payload, so a rebuild without `savedHash` made the
-			// next saved touch of the same bytes send a second didSave.
-			// #6218 (verify r2 N1): `changeUnanswered` and `heldSave` are the held-save
-			// record, not payload; a rebuild without them lost the held save or
-			// let the next save overtake the change still in flight.
-			state.documentContentHashes.set(oldestPath, {
-				version: binding.version,
-				hash: binding.hash,
-				savedHash: binding.savedHash,
-				changedAtMs: binding.changedAtMs,
-				openedAtMs: binding.openedAtMs,
-				openedHash: binding.openedHash,
-				sentAtMs: binding.sentAtMs,
-				changeUnanswered: binding.changeUnanswered,
-				heldSave: binding.heldSave,
-			});
-			state.incrementalTextRetainedEntries = Math.max(
-				0,
-				(state.incrementalTextRetainedEntries ?? 1) - 1,
-			);
-			state.incrementalTextRetainedBytes = Math.max(
-				0,
-				(state.incrementalTextRetainedBytes ?? 0) - binding.text.length * 2,
-			);
-		}
-	}
 	// #1641 criterion 3: the in-memory document's version + content length AT
 	// SEND TIME, so a later "diagnostic cited a line past current disk EOF"
 	// record (`diagnostic_past_eof`, clients/diagnostic-line-freshness.ts) can be
@@ -3111,134 +2326,15 @@ function recordSentContent(
 	});
 }
 
-/**
- * #1669: the `contentChanges` array for a `textDocument/didChange` notification.
- *
- * Full/None (or unrecognized/absent) sync kind: unchanged — a single
- * whole-document `{ text }` event, the shape pi-lens has always sent.
- *
- * Incremental: a server registering Incremental-only expects every change
- * event to carry a `range`; a shapeless whole-document event is out of spec
- * for it. Rather than hand-roll a real diff, send the SAFEST incremental
- * representation of a full update — one ranged edit spanning the entire
- * PREVIOUS document (start of file to its last character), replacing it with
- * the entire new content. That is spec-valid for any Incremental server and
- * semantically identical to the Full-sync event it replaces.
- *
- * The previous document's end position is computed from the text
- * `recordSentContent` retained for THIS path the last time content was sent
- * (reusing that seam rather than a second parallel content store — see its
- * doc comment). No prior text on record (first change since Incremental was
- * negotiated, or the path was never sent before) falls back to the
- * whole-document shape — still spec-valid, and self-heals once the next
- * change has a retained previous text to diff against.
- */
-function buildContentChanges(
-	state: LSPClientState,
-	normalizedPath: string,
-	content: string,
-): Array<{
-	range?: {
-		start: { line: number; character: number };
-		end: { line: number; character: number };
-	};
-	text: string;
-}> {
-	if (state.syncKind !== TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL) {
-		return [{ text: content }];
-	}
-	const previous = state.documentContentHashes.get(normalizedPath);
-	if (previous?.text === undefined) {
-		return [{ text: content }];
-	}
-	const previousText = previous.text;
-	// #2066: `recordSentContent` scanned this exact text when it sent it, so
-	// read where it left the last line instead of walking (and splitting) the
-	// document a second time. An entry carrying text without that position was
-	// written by something else — resolve it through the SAME scanner, never a
-	// second convention that can drift from it.
-	const lastLine =
-		previous.lastLine ?? scanDocumentContent(previousText).lastLine;
-	const lastLineText = previousText.slice(lastLine.start);
-	return [
-		{
-			range: {
-				start: { line: 0, character: 0 },
-				end: {
-					line: lastLine.index,
-					character: convertCharacterOffset(
-						state.positionEncoding,
-						lastLineText,
-						lastLineText.length,
-					),
-				},
-			},
-			text: content,
-		},
-	];
-}
-
-// Methods that can be registered dynamically and map to operationSupport keys
-const DYNAMIC_OPERATION_METHOD_MAP: Record<string, keyof LSPOperationSupport> =
-	{
-		"textDocument/definition": "definition",
-		"textDocument/typeDefinition": "typeDefinition",
-		"textDocument/declaration": "declaration",
-		"textDocument/references": "references",
-		"textDocument/hover": "hover",
-		"textDocument/signatureHelp": "signatureHelp",
-		"textDocument/documentSymbol": "documentSymbol",
-		"workspace/symbol": "workspaceSymbol",
-		"textDocument/codeAction": "codeAction",
-		"textDocument/rename": "rename",
-		"textDocument/implementation": "implementation",
-		"textDocument/prepareCallHierarchy": "callHierarchy",
-	};
-
 export function applyDynamicCapabilities(state: LSPClientState): void {
-	const registrations = [...state.dynamicRegistrations.values()];
-	const registeredMethods = new Set(registrations.map((r) => r.method));
-
-	const hasDynamicPull =
-		registeredMethods.has("textDocument/diagnostic") ||
-		registeredMethods.has("workspace/diagnostic");
-
-	if (hasDynamicPull) {
-		const wasPull = state.workspaceDiagnosticsSupport.mode === "pull";
-		state.workspaceDiagnosticsSupport = {
-			advertised: true,
-			mode: "pull",
-			// #1667: workspace-pull support is what the REGISTRATION declares. The
-			// spec registers workspace pull as `registerOptions.workspaceDiagnostics`
-			// on a `textDocument/diagnostic` registration - `workspace/diagnostic` is
-			// not itself a registrable method - so reading the method name alone
-			// missed every conforming server and this client never issued a
-			// workspace pull for one. The method-name check stays as a fallback for
-			// servers that register it as a method anyway.
-			workspaceDiagnostics:
-				registrations.some((r) => r.workspaceDiagnostics === true) ||
-				registeredMethods.has("workspace/diagnostic"),
-			diagnosticProviderKind: "dynamic",
-		};
-		if (!wasPull) state.diagnosticEmitter.emit(PULL_REGISTERED);
-	} else if (
-		state.staticDiagnosticsMode === "push-only" &&
-		state.workspaceDiagnosticsSupport.diagnosticProviderKind === "dynamic"
-	) {
-		// Was only dynamically registered, now unregistered — revert to push-only
-		state.workspaceDiagnosticsSupport = {
-			advertised: false,
-			mode: "push-only",
-			workspaceDiagnostics: false,
-			diagnosticProviderKind: "none",
-		};
-	}
-
-	for (const [method, key] of Object.entries(DYNAMIC_OPERATION_METHOD_MAP)) {
-		if (registeredMethods.has(method)) {
-			state.operationSupport[key] = true;
-		}
-	}
+	const read = readDynamicCapabilities(
+		[...state.dynamicRegistrations.values()],
+		state.workspaceDiagnosticsSupport,
+		state.staticDiagnosticsMode,
+	);
+	if (read.support) state.workspaceDiagnosticsSupport = read.support;
+	if (read.startsPull) state.diagnosticEmitter.emit(PULL_REGISTERED);
+	for (const key of read.operations) state.operationSupport[key] = true;
 }
 
 /**
@@ -3413,7 +2509,7 @@ export function noteServerShowMessage(
  * that `giveBackSaveRescan` decrements (#4790 review F1).
  */
 function answerPhase(state: LSPClientState, filePath: string): string {
-	return `${state.awaitedNotices ?? 0}:${state.documentVersions.get(filePath) ?? -1}`;
+	return `${state.awaitedNotices ?? 0}:${state.documents.versions.get(filePath) ?? -1}`;
 }
 
 /**
@@ -3539,7 +2635,7 @@ function spendEmptyFirstPublishHold(
 		ageMs: Math.max(
 			0,
 			publishReceivedAt -
-				(state.documentOpenedAt.get(normalizedPath) ?? publishReceivedAt),
+				(state.documents.openedAt(normalizedPath) ?? publishReceivedAt),
 		),
 		metadata: {
 			serverId: state.serverId,
@@ -3625,7 +2721,7 @@ export function setupIncomingHandlers(
 			// A server can flush a queued publish after didClose during teardown.
 			// Do not resurrect diagnostics or their content binding for a document
 			// that is no longer open on this client.
-			if (state.closedDocuments?.has(normalizedPath)) {
+			if (state.documents.wasClosed(normalizedPath)) {
 				// #3482: a scan the closed lifetime was owed; it answered.
 				return;
 			}
@@ -3655,7 +2751,7 @@ export function setupIncomingHandlers(
 			// (PUBLISH_VERSION in `readStoredAnswer`, #6230).
 			//
 			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
-			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
+			// (clientRequestPullDiagnostics) has no
 			// version stamp to compare against in this codebase's current handling,
 			// so nothing analogous is applied there. The other gap this note used to
 			// record — `diagnosticsVersion` being a single global counter, so an
@@ -3665,7 +2761,7 @@ export function setupIncomingHandlers(
 			// check read that per-path stamp.
 			const isSupersededPush = (): boolean => {
 				if (docVersion === undefined) return false;
-				const currentVersion = state.documentVersions.get(normalizedPath);
+				const currentVersion = state.documents.versions.get(normalizedPath);
 				return currentVersion !== undefined && docVersion < currentVersion;
 			};
 
@@ -3674,7 +2770,7 @@ export function setupIncomingHandlers(
 			// describes an edit the importer has already replaced, and restoring its
 			// names would send a project reload (seconds) for an import that is gone.
 			if (!isSupersededPush())
-				trackMissingModules(state, normalizedPath, newDiags);
+				state.watched.noteReported(normalizedPath, newDiags);
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
 				noteUnwithdrawnPushFinding(state, normalizedPath);
@@ -3751,7 +2847,7 @@ export function setupIncomingHandlers(
 				logExtension({
 					subsystem: "lsp-pub",
 					level: "debug",
-					message: `server=${state.serverId} pubVersion=${docVersion} docVersion=${state.documentVersions?.get(normalizedPath)} diags=${newDiags.length}`,
+					message: `server=${state.serverId} pubVersion=${docVersion} docVersion=${state.documents.versions.get(normalizedPath)} diags=${newDiags.length}`,
 					metadata: { path: normalizedPath },
 				});
 			}
@@ -3808,8 +2904,7 @@ export function setupIncomingHandlers(
 				if (state.serverId !== "typescript") return;
 				const elapsedSinceDidOpenMs = Math.max(
 					0,
-					Date.now() -
-						(state.documentOpenedAt.get(normalizedPath) ?? Date.now()),
+					Date.now() - (state.documents.openedAt(normalizedPath) ?? Date.now()),
 				);
 				logLatency({
 					type: "phase",
@@ -3990,7 +3085,7 @@ export function setupIncomingHandlers(
 				return;
 			const normalizedPath = normalizeMapKey(uriToPath(uri));
 			// A closed document has no version, so its late notice drops here too.
-			if (state.documentVersions.get(normalizedPath) !== documentVersion)
+			if (state.documents.versions.get(normalizedPath) !== documentVersion)
 				return;
 			if (!checked) {
 				forgetAnalyzedVersion(state, normalizedPath);
@@ -4149,7 +3244,7 @@ export function setupIncomingHandlers(
 				state.root,
 				{
 					positionEncoding: state.positionEncoding,
-					documentVersions: state.documentVersions,
+					documentVersions: state.documents.versions,
 					mutationContext: telemetryContext,
 				},
 			);
@@ -4242,7 +3337,7 @@ export function setupIncomingHandlers(
 	// project-wide config change) to say every pull result it has already
 	// reported may be stale. Left unhandled, vscode-jsonrpc replies
 	// MethodNotFound to a server explicitly telling us its results are stale —
-	// this is exactly the signal `workspacePullResultCache` and the persisted
+	// this is exactly the signal the pull state and the persisted
 	// workspace-diagnostics cache want (the #1461 family, server-initiated for
 	// once). Reply null per spec and drop both so the NEXT pull recomputes
 	// instead of replaying — or inheriting an `unchanged` basis from — results
@@ -4270,7 +3365,7 @@ export function setupIncomingHandlers(
 			refreshRepullRerunRequested = false;
 			const toRepull =
 				state.workspaceDiagnosticsSupport.mode === "pull"
-					? [...state.openDocuments]
+					? state.documents.openPaths()
 					: [];
 			if (toRepull.length > 0) {
 				try {
@@ -4278,11 +3373,11 @@ export function setupIncomingHandlers(
 						toRepull,
 						REFRESH_REPULL_CONCURRENCY,
 						async (normalizedPath) => {
-							const uri = state.openDocumentUris?.get(normalizedPath);
+							const uri = state.documents.uri(normalizedPath);
 							const filePath = uri ? uriToPath(uri) : normalizedPath;
 							// The pool's own scope: an abort nobody holds (#5097).
-							await clientRequestPullDiagnostics(
-								state,
+							await state.pulls.request(
+								pullHostOf(state),
 								filePath,
 								undefined,
 								getAmbientAbortSignal(),
@@ -4291,7 +3386,7 @@ export function setupIncomingHandlers(
 					);
 				} catch (err) {
 					// #1669 review N2: rejections are observed, never
-					// `void`-swallowed — `clientRequestPullDiagnostics` itself never
+					// `void`-swallowed — `pulls.request` itself never
 					// throws (it returns an `unavailable` outcome), so this only
 					// fires on a genuine programming error, but a silent throw
 					// inside `mapWithConcurrency`'s `Promise.all` must not vanish.
@@ -4321,7 +3416,7 @@ export function setupIncomingHandlers(
 			state.createdAwaitingRefresh?.clear();
 			// A Created still queued: this refresh cannot be about it. Sent now,
 			// it is held again.
-			state.watchQueue.flushIfCreated();
+			state.watched.flushIfCreated();
 			state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
 		}
 		// #1669 review F1: clear every on-disk sweep cache this process has
@@ -4353,7 +3448,7 @@ export function setupIncomingHandlers(
 		// risking — the required `null` reply over.
 		if (
 			state.workspaceDiagnosticsSupport.mode === "pull" &&
-			state.openDocuments.size > 0
+			state.documents.openPaths().length > 0
 		) {
 			if (refreshRepullRunning) {
 				// #1669 review R1: a pool is already in flight from an earlier
@@ -4371,7 +3466,7 @@ export function setupIncomingHandlers(
 				// the server's streams were created in, so a server first started by
 				// a tool call would otherwise carry that call's scope, and an Esc in
 				// that turn would silence every later refresh re-pull, which reads
-				// the ambient abort (`pullDiagnosticSource`). Clearing the scope
+				// the ambient abort (`pull.ts`). Clearing the scope
 				// would fall back to the hook-level turn signal, which can be
 				// aborted too (#5654 review F3), so the pool runs inside a scope
 				// whose signal never aborts: the re-pull serves the document, not
@@ -4404,8 +3499,7 @@ function setupConnectionLifecycle(
 	state: LSPClientState,
 	recentStderr: (lines?: number) => string,
 ): void {
-	state.connection.onError(([error]: [Error, ...unknown[]]) => {
-		state.lastError = error instanceof Error ? error : new Error(String(error));
+	state.connection.onError(() => {
 		state.isConnected = false;
 		state.isDestroyed = true;
 		markExitedIfUnset(state);
@@ -4484,1344 +3578,6 @@ function setupConnectionLifecycle(
 			// Telemetry must never break the observed path.
 		}
 	});
-}
-
-/**
- * Outcome of a pull-diagnostics request. Distinguishes an AFFIRMATIVE answer
- * (the server replied — either `found` with diagnostics or an authoritative
- * empty `clean`) from `unavailable` (dead client / no reply / thrown). #240: a
- * failed pull must NEVER be read as clean — only an authoritative empty report
- * is clean. A bare count conflated the two (0 = clean OR failed).
- */
-type PullDiagnosticsOutcome =
-	| { status: "found"; count: number }
-	| { status: "clean" }
-	| UnavailablePull;
-
-/** `unsent`: no request went out, so there is no answer to wait for (#6627). */
-type UnavailablePull = { status: "unavailable"; unsent?: true };
-
-/**
- * One diagnostic SOURCE's outcome. `primaryCount` is the part of `count` that
- * belongs to the REQUESTED file — `count` also includes `relatedDocuments`.
- * The fan-out races on `primaryCount` because "the answer arrived" means the
- * file the caller asked about has an answer, not that some other document did.
- */
-type PullSourceOutcome =
-	| { status: "found"; count: number; primaryCount: number }
-	| { status: "clean" }
-	| UnavailablePull;
-
-/** Margin between each source's own request timeout and the race's backstop
- *  deadline, so the natural "all sources settled" path wins over the backstop
- *  and the race never reports `unavailable` for sources that did answer. */
-const PULL_RACE_BACKSTOP_MARGIN_MS = 25;
-
-/**
- * #1667: pull EVERY registered diagnostic source for a file, in parallel, and
- * answer as soon as the first source returns findings for that file.
- *
- * Roslyn, vtsls and some Java setups register `textDocument/diagnostic` once
- * per source (syntax, semantic, analyzers), each named by
- * `registerOptions.identifier`. One bare request asks only the server's default
- * source, so whole categories of findings were never requested. The fan-out
- * asks all of them plus the bare request.
- *
- * Timing is deliberate and load-bearing:
- *  - PARALLEL, never one source after another. Sequencing would add every
- *    slow source's latency to every touch.
- *  - The race resolves on the FIRST source with findings for the file, with no
- *    settle or debounce window after the match. A post-match wait is the exact
- *    latency shape #1112/#1407 already cost this codebase once.
- *  - Losing sources are NOT cancelled. Each source writes its own findings into
- *    the pull cache before it resolves, so a late answer merges in the
- *    background and the NEXT read of the file sees it. Late answers are not
- *    dropped, they are just not waited for.
- *
- * The race runs inside the existing `raceToCompletion` primitive rather than a
- * second first-wins helper.
- *
- * #5940 (F8): `abortSignal` is the caller's own, with no ambient default. A
- * wait that captured none would otherwise read the slot after a readiness
- * wait or a retry sleep, and take another hook's Escape as its own.
- */
-async function clientRequestPullDiagnostics(
-	state: LSPClientState,
-	filePath: string,
-	budgetMs: number = PULL_REQUEST_TIMEOUT_MS,
-	abortSignal: AbortSignal | undefined,
-): Promise<PullDiagnosticsOutcome> {
-	if (!isClientAlive(state)) return { status: "unavailable" };
-	const sources = pullDiagnosticSources(state);
-	if (sources.length === 1) {
-		// The overwhelmingly common case: no named sources registered. Skip the
-		// race entirely so a single-source server pays nothing for this feature.
-		return aggregatePullOutcomes(state, filePath, [
-			await pullDiagnosticSource(
-				state,
-				filePath,
-				budgetMs,
-				undefined,
-				abortSignal,
-			),
-		]);
-	}
-
-	// #6114: cached slices can outlive a failed request. Count only replies
-	// accepted in this fan-out before stamping an empty answer.
-	const round = { remaining: sources.length, full: false };
-	const attempts = sources.map((identifier) =>
-		pullDiagnosticSource(
-			state,
-			filePath,
-			budgetMs,
-			identifier,
-			abortSignal,
-			round,
-		),
-	);
-	const settled = await raceToCompletion(
-		attempts,
-		(results) =>
-			results.some((r) => r.status === "found" && r.primaryCount > 0),
-		{
-			// No graceMs: finalize the instant a source answers for this file.
-			// The per-request `withDeadline` inside each attempt is the real bound;
-			// this deadline is only a backstop, so it sits just past it.
-			timeoutMs:
-				Math.max(1, Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs)) +
-				PULL_RACE_BACKSTOP_MARGIN_MS,
-		},
-	);
-	return aggregatePullOutcomes(state, filePath, settled);
-}
-
-/**
- * Collapse the sources that answered into one outcome for the caller.
- * `found` beats `clean` beats `unavailable`: a source with findings is an
- * answer, an authoritative empty report is an answer, and only "nobody
- * answered" is unavailable (#240 — an empty result must distinguish clean
- * from errored).
- */
-function aggregatePullOutcomes(
-	state: LSPClientState,
-	filePath: string,
-	outcomes: PullSourceOutcome[],
-): PullDiagnosticsOutcome {
-	const found = outcomes.filter((o) => o.status === "found");
-	if (found.length > 0) {
-		const normalizedPath = normalizeMapKey(filePath);
-		// The union for the requested file, which is what a caller reading the
-		// cache will see. A source that only reported `relatedDocuments` findings
-		// contributes nothing there, so fall back to its own count.
-		const unionCount =
-			state.evidence.documentPullDiagnostics.get(normalizedPath)?.length ?? 0;
-		return {
-			status: "found",
-			count: Math.max(unionCount, ...found.map((o) => o.count)),
-		};
-	}
-	// #240, applied across sources: `clean` is an authoritative "this file has no
-	// findings", and one source saying so proves nothing about a source that
-	// FAILED to answer. A fan-out where any source errored is therefore
-	// unavailable, not clean - the caller falls through to the push-wait/timeout
-	// backstop instead of recording a confirmed-clean touch it cannot support.
-	// (`raceToCompletion` drops still-pending promises from its result array, so
-	// "every source settled, none errored" is the only shape that reads clean.)
-	if (outcomes.some((o) => o.status === "unavailable")) {
-		return outcomes.every((o) => o.status === "unavailable" && o.unsent)
-			? { status: "unavailable", unsent: true }
-			: { status: "unavailable" };
-	}
-	return outcomes.some((o) => o.status === "clean")
-		? { status: "clean" }
-		: { status: "unavailable" };
-}
-
-type PullRound = { remaining: number; full: boolean };
-
-/** A full finding stands alone. Only a complete fan-out with a full reply
- * confirms the union and any findings inherited from unchanged sources. */
-function confirmPullAnswer(
-	state: LSPClientState,
-	normalizedPath: string,
-	full: LSPDiagnostic[] | undefined,
-	round: PullRound | undefined,
-): void {
-	if (round) {
-		round.remaining--;
-		round.full ||= full !== undefined;
-	}
-	const complete = round
-		? round.remaining === 0 &&
-			round.full &&
-			allPullSourcesCurrent(state, normalizedPath)
-		: full?.length === 0;
-	const answer = complete
-		? state.evidence.documentPullDiagnostics.get(normalizedPath)
-		: full;
-	if (!answer || (!complete && answer.length === 0)) return;
-
-	stampPullAnswer(state, normalizedPath, answer, complete);
-}
-
-/** {@link pullDiagnosticSource}: the call's abort ended the wait for the reply. */
-const PULL_ABORTED = Symbol("pull-aborted");
-
-/** #6232: one pull request attempt, with the settlement the retrigger rule reads. */
-interface PullAttempt<T> {
-	requestPromise: Promise<T | undefined>;
-	abort: AbortController;
-	settlement: RequestSettlement;
-	requestStartedAt: number;
-	statusAtSend: LSPClientState["serverStatus"];
-	effectiveTimeoutMs: number;
-}
-
-type PullRequestOutcome<T> =
-	| { status: "answered"; report: T; attempt: PullAttempt<T> }
-	| { status: "aborted"; attempt: PullAttempt<T> }
-	| {
-			status: "cancelled";
-			attempt: PullAttempt<T>;
-			error: unknown;
-			exhausted: boolean;
-	  }
-	| { status: "empty"; attempt: PullAttempt<T> }
-	| { status: "failed"; attempt: PullAttempt<T>; error: unknown };
-
-/**
- * #6232: sends a diagnostic pull and re-asks once on ServerCancelled (-32802)
- * when retriggerRequest is true or absent, within `deadlineAt` and capped by
- * the caller's request timeout. Both `textDocument/diagnostic` and
- * `workspace/diagnostic` route through this one rule; a server's declared
- * SERVER_CANCELLED_RETRIGGER deviation suppresses the re-ask.
- */
-async function requestPullWithRetrigger<T>(args: {
-	state: LSPClientState;
-	method: "textDocument/diagnostic" | "workspace/diagnostic";
-	params: unknown;
-	budgetMs: number;
-	deadlineAt: number;
-	maxRequestTimeoutMs: number | undefined;
-	abortSignal: AbortSignal | undefined;
-	/** #6162: the caller stores a reply that passes the time limit. */
-	keepOpenOnTimeout?: boolean;
-}): Promise<PullRequestOutcome<T>> {
-	const retriggerAllowed = answerRulesOf(args.state).serverCancelledRetrigger;
-	let retriggered = 0;
-	for (;;) {
-		// #1889: give the request a cancellation token. `withDeadline` only abandons
-		// its await; aborting in the timeout branch below also sends `$/cancelRequest`
-		// so repeated touches cannot leave an aging backlog inside the server.
-		const requestStartedAt = Date.now();
-		// #5487: the readiness the server had announced when this request left.
-		const statusAtSend = args.state.serverStatus;
-		// #6232: the first attempt keeps the caller's exact budget; only a re-ask
-		// spends what is left before the deadline.
-		const attemptBudgetMs =
-			retriggered === 0 ? args.budgetMs : args.deadlineAt - Date.now();
-		const effectiveTimeoutMs =
-			args.maxRequestTimeoutMs === undefined
-				? Math.max(1, attemptBudgetMs)
-				: Math.max(1, Math.min(args.maxRequestTimeoutMs, attemptBudgetMs));
-		const abort = new AbortController();
-		const settlement: RequestSettlement = { cancelled: false };
-		const requestPromise = safeSendRequest<T>(
-			args.state.connection,
-			args.method,
-			args.params,
-			abort.signal,
-			settlement,
-			{ timeoutMs: effectiveTimeoutMs, cancel: !args.keepOpenOnTimeout },
-		);
-		const attempt: PullAttempt<T> = {
-			requestPromise,
-			abort,
-			settlement,
-			requestStartedAt,
-			statusAtSend,
-			effectiveTimeoutMs,
-		};
-		let report: T | undefined;
-		try {
-			// #6322: the sender's bound owns the deadline (and marks the inner
-			// connection.sendRequest promise as timed-out); this race only ends the
-			// wait early on the caller's own abort.
-			const awaited = await untilAborted(
-				requestPromise,
-				args.abortSignal,
-				PULL_ABORTED,
-			);
-			if (awaited === PULL_ABORTED) return { status: "aborted", attempt };
-			report = awaited as T | undefined;
-		} catch (error) {
-			// none: the caller records the failed pull through `recordPullFailure`;
-			// returning the error lets it read timeout telemetry and settlement.
-			return { status: "failed", attempt, error };
-		}
-		if (report) return { status: "answered", report, attempt };
-		const retrigger = serverCancelledRetrigger(settlement.error);
-		if (retrigger === undefined) return { status: "empty", attempt };
-		if (!retrigger || !retriggerAllowed) {
-			return {
-				status: "cancelled",
-				attempt,
-				error: settlement.error,
-				exhausted: false,
-			};
-		}
-		if (retriggered < MAX_SERVER_CANCELLED_RETRIGGERS) {
-			if (args.deadlineAt - Date.now() < PULL_MIN_USABLE_BUDGET_MS) {
-				return {
-					status: "cancelled",
-					attempt,
-					error: settlement.error,
-					exhausted: false,
-				};
-			}
-			retriggered += 1;
-			continue;
-		}
-		return {
-			status: "cancelled",
-			attempt,
-			error: settlement.error,
-			exhausted: true,
-		};
-	}
-}
-
-/** #6627: a pull held back by an open one leaves its record, once per source. */
-function pullBlockedByOpenRequest(
-	state: LSPClientState,
-	sourceKey: string,
-	filePath: string,
-): boolean {
-	const cause = abandonedPullBlocks(state, sourceKey);
-	if (cause === undefined) return false;
-	emitBounded(
-		"lsp_pull_skipped_request_open",
-		`${state.serverId}::${sourceKey}`,
-		{
-			type: "phase",
-			filePath,
-			durationMs: 0,
-			metadata: { cause, server: state.serverId },
-		},
-		{
-			ledgerKind: "lsp-pull-skipped-request-open",
-			reason: `pull not sent on ${state.serverId}: an earlier one is still open (${cause})`,
-			risingEdgePer: "identity",
-		},
-	);
-	return true;
-}
-
-async function pullDiagnosticSource(
-	state: LSPClientState,
-	filePath: string,
-	budgetMs: number,
-	identifier: string | undefined,
-	abortSignal: AbortSignal | undefined,
-	round?: PullRound,
-): Promise<PullSourceOutcome> {
-	if (!isClientAlive(state)) return { status: "unavailable" };
-	// #5911: the request owner supplies its captured signal. Background refresh
-	// callers capture their own scope in clientRequestPullDiagnostics. An abort
-	// before the send claims and sends nothing.
-	if (abortSignal?.aborted) return { status: "unavailable", unsent: true };
-	const normalizedPath = normalizeMapKey(filePath);
-	notePullRequested(state, normalizedPath);
-	// #1773: a budget at or below the usable floor cannot complete a real
-	// round trip. Skip the dispatch entirely — no `safeSendRequest` call, no
-	// generation/sequence claim — and say so with a distinct record, so
-	// `lsp_pull_diagnostic_timeout` only ever means a pull was genuinely
-	// attempted. The caller sees the same `unavailable` outcome a timeout
-	// would have produced (#240: unavailable, never a false clean), so
-	// nothing downstream of this call changes shape.
-	if (budgetMs < PULL_MIN_USABLE_BUDGET_MS) {
-		emitBounded(
-			"lsp_pull_skipped_budget_exhausted",
-			`${state.serverId}::${pullSourceKey(normalizedPath, identifier)}`,
-			{
-				type: "phase",
-				filePath: normalizedPath,
-				durationMs: 0,
-				metadata: {
-					identifier: identifier ?? "bare",
-					remainingBudgetMs: budgetMs,
-					server: state.serverId,
-				},
-			},
-			{
-				ledgerKind: "lsp-pull-skipped-budget-exhausted",
-				reason: `pull skipped on ${state.serverId}: budget already exhausted (${budgetMs}ms remaining)`,
-			},
-		);
-		return { status: "unavailable", unsent: true };
-	}
-	const uri = documentUri(state, filePath, normalizedPath);
-	// #1104: echo the last resultId we hold for this document so a server that
-	// hasn't changed its view can answer `kind: "unchanged"` instead of
-	// recomputing — see the `kind === "unchanged"` branch below for how that's
-	// honored (inherit, never treat an omitted `items` as clean).
-	// #1667: read THIS source's id, never another source's. Result ids are
-	// issued per source, so echoing a syntax id on a semantic request asks the
-	// server to compare against a basis it never handed out.
-	const sourceKey = pullSourceKey(normalizedPath, identifier);
-	// #6162: the same question is still open, so wait on it and send nothing.
-	const open = openPullToJoin(state, sourceKey, normalizedPath) as
-		| Promise<PullSourceOutcome>
-		| undefined;
-	if (open) {
-		const joined = await untilAborted(
-			withDeadline(open, {
-				ms: Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs),
-				onTimeout: "undefined",
-				onReject: "undefined",
-			}),
-			abortSignal,
-			PULL_ABORTED,
-		);
-		// Still open (or the caller left): nothing was sent and nothing is
-		// asked again. A request that ended without an answer is a failed one,
-		// which the wait loop may ask anew.
-		if (joined !== undefined && joined !== PULL_ABORTED) return joined;
-		// #6627: the file still gets its "not sent" record.
-		pullBlockedByOpenRequest(state, sourceKey, filePath);
-		return { status: "unavailable", unsent: true };
-	}
-	if (pullBlockedByOpenRequest(state, sourceKey, normalizedPath)) {
-		return { status: "unavailable", unsent: true };
-	}
-	const told = toldRevisionOf(state);
-	const previousResultId = state.evidence.pullResultIds.get(sourceKey);
-	// #1667: the generation this pull was computed against. A resync landing
-	// while the request is in flight bumps it, and every write below is dropped
-	// rather than resurrecting state the resync cleared.
-	const generation = pullGenerationFor(state, normalizedPath);
-	const sentSerial = takeAnswerSerial();
-	// #1667: claim the newest-request slot for THIS source. Two fan-outs can
-	// overlap for the same file with no resync between them (`ensureWarmForSweep`
-	// touches, then the real touch follows ~60ms later), so the generation check
-	// alone would let a slow answer from the earlier round land on top of a newer
-	// one. Re-checked at write time below.
-	const requestSequence = claimPullRequestSequence(state, sourceKey);
-	// #6232: ServerCancelled asks once more within the caller's budget through
-	// the shared pull retrigger rule.
-	const pullDeadlineAt = Date.now() + Math.max(0, budgetMs);
-	// #6162: the one decision on a timed-out pull; see `LspTimedOutPull`.
-	const keepOpenOnTimeout = state.timedOutPull !== "cancel";
-	const pullOutcome = await requestPullWithRetrigger<PullReport>({
-		state,
-		method: "textDocument/diagnostic",
-		params: {
-			textDocument: { uri },
-			// #1667: name the source this request is for, so the server answers
-			// from that source instead of its default one.
-			...(identifier !== undefined && { identifier }),
-			...(previousResultId !== undefined && { previousResultId }),
-		},
-		budgetMs,
-		deadlineAt: pullDeadlineAt,
-		maxRequestTimeoutMs: PULL_REQUEST_TIMEOUT_MS,
-		abortSignal,
-		keepOpenOnTimeout,
-	});
-	const asked: PullAsked = {
-		filePath,
-		normalizedPath,
-		identifier,
-		sourceKey,
-		generation,
-		sentSerial,
-		requestSequence,
-		round,
-	};
-	if (pullOutcome.status === "aborted") {
-		// #5097: the abort is the timeout's transition without its record. The
-		// request is cancelled on the wire and tracked as abandoned, so a repeat
-		// touch of a server that ignores the cancel does not stack a second pull
-		// behind it (#1889); an Esc is no degradation, so no timeout telemetry,
-		// no late-answer watch and no failure-history row. `unavailable`, never
-		// `clean`: nothing was stored (#240).
-		trackAbandonedPullRequest(
-			state,
-			sourceKey,
-			pullOutcome.attempt.settlement.wirePromise ??
-				pullOutcome.attempt.requestPromise,
-			told,
-		);
-		pullOutcome.attempt.abort.abort();
-		return { status: "unavailable" };
-	}
-	if (pullOutcome.status === "cancelled") {
-		if (pullOutcome.exhausted) {
-			recordPullFailure(
-				state,
-				"textDocument/diagnostic",
-				pullOutcome.error ?? new Error("server cancelled pull"),
-			);
-		}
-		return { status: "unavailable" };
-	}
-	if (pullOutcome.status === "empty") {
-		recordPullFailure(
-			state,
-			"textDocument/diagnostic",
-			new Error("empty response"),
-		);
-		return { status: "unavailable" };
-	}
-	if (pullOutcome.status === "failed") {
-		const { attempt, error } = pullOutcome;
-		if (isPullTimeoutError(error, attempt.effectiveTimeoutMs)) {
-			// #6162: its document moved while it was on the wire, before there was
-			// an open pull to cancel; its reply could not be stored.
-			const keep =
-				keepOpenOnTimeout &&
-				pullGenerationFor(state, normalizedPath) === generation;
-			if (keepOpenOnTimeout && !keep) attempt.settlement.cancelWire?.();
-			trackAbandonedPullRequest(
-				state,
-				sourceKey,
-				storeLatePullReply(state, asked, attempt, keep),
-				told,
-				// A cancelled pull is nothing to wait on, only a backlog to count.
-				keep
-					? {
-							generation,
-							cancel: () => attempt.settlement.cancelWire?.(),
-							// The anti-deadlock backstop of a server command: the existing
-							// "a hung server must not hold this for good" bound.
-							ceilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
-						}
-					: undefined,
-			);
-			recordPullTimeoutTelemetry({
-				scope: normalizedPath,
-				identifier,
-				effectiveBudgetMs: attempt.effectiveTimeoutMs,
-				hadPreviousResultId: previousResultId !== undefined,
-				elapsedMs: Date.now() - attempt.requestStartedAt,
-				server: state.serverId,
-			});
-		}
-		recordPullFailure(state, "textDocument/diagnostic", error);
-		return { status: "unavailable" };
-	}
-	return (
-		storePullReport(
-			state,
-			asked,
-			pullOutcome.report,
-			pullOutcome.attempt.statusAtSend,
-			false,
-		) ?? { status: "unavailable" }
-	);
-}
-
-type PullReport = {
-	kind?: string;
-	resultId?: string;
-	items?: LSPDiagnostic[];
-	relatedDocuments?: Record<
-		string,
-		{ kind?: string; resultId?: string; items?: LSPDiagnostic[] }
-	>;
-};
-
-/** What one `textDocument/diagnostic` was asked about, read before the send. */
-type PullAsked = {
-	filePath: string;
-	normalizedPath: string;
-	identifier: string | undefined;
-	sourceKey: string;
-	generation: number;
-	sentSerial: number;
-	requestSequence: number;
-	round: PullRound | undefined;
-};
-
-/**
- * #6162: the one store of a document pull's reply, in time or late. `undefined`
- * when the reply may not be stored: outdated, superseded, empty from a server
- * that was not ready, or malformed.
- */
-function storePullReport(
-	state: LSPClientState,
-	asked: PullAsked,
-	report: PullReport,
-	statusAtSend: LSPClientState["serverStatus"],
-	late: boolean,
-): PullSourceOutcome | undefined {
-	const {
-		filePath,
-		normalizedPath,
-		identifier,
-		sourceKey,
-		generation,
-		requestSequence,
-		round,
-	} = asked;
-	try {
-		const now = Date.now();
-		// #6073: dates the answer this source holds for a path, by the readiness the
-		// request left under. The only writer of the pull time: an `unchanged` report
-		// is a fresh answer too, so `getAllDiagnostics()` must not read the entry as
-		// aging because the server had nothing new to say. One about a file this
-		// client holds no pulled answer for dates nothing.
-		const dateAnswer = (answered: string): void =>
-			datePullAnswer(state, answered, identifier, now, statusAtSend?.revision);
-		// #1667: two ways this answer can already be obsolete, and neither may
-		// write. Report the round trip as unavailable - a superseded answer is not
-		// evidence the file is clean (#240).
-		//  - A resync landed while the request was in flight, so these findings
-		//    describe content that no longer exists.
-		//  - A LATER request for this same source has already been issued (an
-		//    overlapping fan-out), so this answer is the stale loser and would
-		//    clobber the newer result.
-		if (
-			pullGenerationFor(state, normalizedPath) !== generation ||
-			!isNewestPullRequest(state, sourceKey, requestSequence)
-		) {
-			return undefined;
-		}
-		// #5487: an EMPTY report from a server that was still loading (or whose
-		// readiness changed while this request was in flight) describes a workspace
-		// it had not finished reading, so it is no answer: nothing is stored, and
-		// every pull consumer (the touch wait, the `workspace/diagnostic/refresh`
-		// re-pull, the sweeps) sees `unavailable`, never a clean file. Findings in
-		// the report are findings whatever the status. See
-		// {@link pullDiagnosticsWhenReady} for the wait that asks again.
-		if (
-			reportCarriesNothing(report) &&
-			!pullAnswerIsSettled(state, filePath, statusAtSend)
-		) {
-			noteReadinessGate(state, filePath);
-			return undefined;
-		}
-		// #1104/#1667: unchanged inherits this source's slice, never an empty
-		// replacement. Only a full report supplies a new array to date.
-		const ingestedFull =
-			report.kind === "unchanged"
-				? undefined
-				: ingestLspDiagnostics(state, filePath, report.items ?? []);
-		const full = ingestedFull?.diagnostics;
-
-		// A malformed related report can still fail this source. Do not publish
-		// its primary answer, resultId or completion until processing succeeds.
-		// #1531: related files are stored without a per-path version bump.
-		let relatedCount = 0;
-		if (report.relatedDocuments) {
-			for (const [relatedUri, related] of Object.entries(
-				report.relatedDocuments,
-			)) {
-				const relatedPath = uriToPath(relatedUri);
-				const relatedNormalized = normalizeMapKey(relatedPath);
-				// #6162: a report about another document than the asked one never
-				// overwrites what that document got since the request was sent.
-				if (
-					movedSinceSerial(
-						state,
-						relatedNormalized,
-						identifier,
-						asked.sentSerial,
-						late,
-					)
-				)
-					continue;
-				// #6104: the primary report's own rule. An empty report whose request
-				// did not stay settled is no answer, so it replaces nothing: neither a
-				// finding nor an answer given since (#6073).
-				if (
-					reportCarriesNothing(related ?? {}) &&
-					!pullAnswerIsSettled(state, relatedPath, statusAtSend)
-				) {
-					continue;
-				}
-				// #1667: a related document's report belongs to the SAME source as
-				// the request that carried it, so it stores and inherits under that
-				// source's key too.
-				if (related?.kind === "unchanged") {
-					relatedCount += pullSourceDiagnostics(
-						state,
-						relatedNormalized,
-						identifier,
-					).length;
-				} else {
-					const ingestedRelated = ingestLspDiagnostics(
-						state,
-						relatedPath,
-						related?.items ?? [],
-					);
-					const relatedItems = ingestedRelated.diagnostics;
-					// #1104: a related document's diagnostics were NOT computed against
-					// content we independently sent/fingerprinted (we never requested
-					// it directly) — its binding stays honestly "unknown" rather than
-					// borrowing the primary document's hash.
-					storeRelatedPullAnswer(
-						state,
-						relatedNormalized,
-						identifier,
-						relatedItems,
-					);
-					recordMissingPositionContent(ingestedRelated.missing);
-					relatedCount += relatedItems.length;
-				}
-				dateAnswer(relatedNormalized);
-				if (related?.resultId !== undefined) {
-					recordPullResultId(
-						state,
-						pullSourceKey(relatedNormalized, identifier),
-						related.resultId,
-					);
-				}
-			}
-		}
-
-		if (full) {
-			storePullSourceDiagnostics(state, normalizedPath, identifier, full);
-			recordMissingPositionContent(ingestedFull?.missing ?? []);
-		}
-		const primaryCount =
-			full?.length ??
-			pullSourceDiagnostics(state, normalizedPath, identifier).length;
-		dateAnswer(normalizedPath);
-		recordPullResultId(state, sourceKey, report.resultId);
-
-		confirmPullAnswer(state, normalizedPath, full, round);
-		notePullAnswered(state);
-		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
-		const totalCount = primaryCount + relatedCount;
-		return totalCount > 0
-			? { status: "found", count: totalCount, primaryCount }
-			: { status: "clean" };
-	} catch (err) {
-		recordPullFailure(state, "textDocument/diagnostic", err);
-		return undefined;
-	}
-}
-
-/** #6162: the reply to a pull that passed its time limit, and one record of
- *  what became of it. Settles with what a waiting repeat ask reads. */
-function storeLatePullReply(
-	state: LSPClientState,
-	asked: PullAsked,
-	attempt: PullAttempt<PullReport>,
-	/** A cancelled pull's reply is never stored: it may be the cached empty. */
-	keep: boolean,
-): Promise<PullSourceOutcome> {
-	const none: PullSourceOutcome = { status: "unavailable" };
-	const wire = attempt.settlement.wirePromise ?? attempt.requestPromise;
-	return wire.then(
-		(report) => {
-			if (!report || !isClientAlive(state)) return none;
-			const outcome = keep
-				? storePullReport(
-						state,
-						asked,
-						report as PullReport,
-						attempt.statusAtSend,
-						true,
-					)
-				: undefined;
-			recordLatePullAnswer({
-				stored: outcome !== undefined,
-				server: state.serverId,
-				scope: asked.normalizedPath,
-				identifier: asked.identifier,
-				subject: asked.sourceKey,
-				elapsedMs: Date.now() - attempt.requestStartedAt,
-			});
-			return outcome ?? none;
-		},
-		(err: unknown) => {
-			recordLatePullRejection(err, {
-				scope: asked.normalizedPath,
-				identifier: asked.identifier,
-				subject: asked.sourceKey,
-				requestStartedAt: attempt.requestStartedAt,
-				server: state.serverId,
-			});
-			return none;
-		},
-	);
-}
-
-/** #1713/#6162: every late reply leaves one record, counted per source. */
-function recordLatePullAnswer(args: {
-	stored: boolean;
-	server: string;
-	scope: string;
-	identifier: string | undefined;
-	subject: string;
-	elapsedMs: number;
-}): void {
-	const entry = {
-		type: "phase" as const,
-		filePath: args.scope,
-		durationMs: args.elapsedMs,
-		metadata: { server: args.server, identifier: args.identifier ?? "bare" },
-	};
-	const subject = `${args.server}::${args.subject}`;
-	const ledger = (ledgerKind: DegradationKind, what: string) => ({
-		ledgerKind,
-		reason: `late pull answer ${what} after ${args.elapsedMs}ms`,
-	});
-	if (args.stored)
-		emitBounded(
-			"lsp_pull_late_answer_stored",
-			subject,
-			entry,
-			ledger("lsp-pull-late-answer-stored", "stored"),
-		);
-	else
-		emitBounded(
-			"lsp_pull_late_answer_discarded",
-			subject,
-			entry,
-			ledger("lsp-pull-late-answer", "discarded"),
-		);
-}
-
-/**
- * #1713: `withDeadline` rejects with this EXACT message (`clients/deadline-utils.ts`)
- * only when its own timer wins the race — every other rejection is the request
- * itself failing (bad params, dead connection, thrown by the server). Only the
- * timer-won case is a "the answer might still be coming" situation worth a
- * late-answer watch; a request that already failed fast has nothing further to
- * observe.
- */
-function isPullTimeoutError(err: unknown, timeoutMs: number): boolean {
-	return err instanceof Error && err.message === `Timeout after ${timeoutMs}ms`;
-}
-
-/**
- * #1713: every pull timeout emits exactly one bounded latency.log record — the
- * observability gap the issue names (the timeout's throw previously skipped
- * ALL telemetry for this site). Never throws: telemetry must not perturb the
- * timeout path, which has already decided to return `unavailable` regardless.
- *
- * #1743: routed through `emitBounded`. This phase takes NO rising-edge gate
- * and NO per-turn cap, which is the pre-existing behavior kept exactly: a
- * pull timeout costs at least the full budget (seconds), so the call cadence
- * already bounds the volume, unlike `navRequest` below. The helper still
- * supplies the identity discipline and the registry membership the sweep
- * checks.
- */
-function recordPullTimeoutTelemetry(args: {
-	scope: string;
-	identifier: string | undefined;
-	effectiveBudgetMs: number;
-	hadPreviousResultId: boolean;
-	elapsedMs: number;
-	server: string;
-}): void {
-	// #1771: this record is written on a genuine failure path (a dispatched
-	// pull that never answered), so per the bounded-telemetry rule
-	// (`clients/bounded-telemetry.ts`) it needs a `ledgerKind`, not just the
-	// detailed latency.log record. Before this it counted nothing in the
-	// degradation ledger — every occurrence wrote a detail line, but nothing
-	// tallied. No `risingEdgePer`: timeouts repeat and every one should count,
-	// matching the pre-existing "no rising-edge gate" behavior for the
-	// detailed record itself.
-	emitBounded(
-		"lsp_pull_diagnostic_timeout",
-		`${args.server}::${args.scope}::${args.identifier ?? "bare"}`,
-		{
-			type: "phase",
-			filePath: args.scope,
-			durationMs: args.elapsedMs,
-			metadata: {
-				identifier: args.identifier ?? "bare",
-				effectiveBudgetMs: args.effectiveBudgetMs,
-				hadPreviousResultId: args.hadPreviousResultId,
-				server: args.server,
-			},
-		},
-		{
-			ledgerKind: "lsp-pull-diagnostic-timeout",
-			reason: `pull timeout on ${args.server} after ${args.elapsedMs}ms (budget ${args.effectiveBudgetMs}ms)`,
-		},
-	);
-}
-
-/**
- * #1713: a telemetry-only continuation on the ALREADY-abandoned request
- * promise. `withDeadline` only raced it against a timer — the request is still
- * live server-side — so if it eventually resolves, this is the only place that
- * ever finds out. Purely observational: it runs after the caller has already
- * moved on with `unavailable`, and it never writes into `state`.
- *
- * Bounded via the degradation-ledger convention (`incrementDegradationCount`,
- * chosen over a hand-rolled per-identity rising-edge Set): the ledger already
- * caps entries per kind and re-arms at `session_start`
- * (`resetDegradationLedger`, wired into `handleSessionStart`), so reusing it
- * avoids a second latch this fix would otherwise have to register and reset
- * itself. `subject` is the same `pullSourceKey` (path + identifier) the pull
- * path already uses, so the discriminating identity survives aggregation.
- *
- * Attaching `.then` here creates no timer, socket, or other handle — it only
- * observes a promise the request already created — so it cannot keep the
- * process alive a moment longer than that pending request already does.
- */
-function armLateAnswerTelemetry(args: {
-	requestPromise: Promise<unknown>;
-	scope: string;
-	identifier: string | undefined;
-	subject: string;
-	requestStartedAt: number;
-	server: string;
-	settlement: { cancelled: boolean };
-}): void {
-	args.requestPromise.then(
-		() => {
-			if (args.settlement.cancelled) return;
-			try {
-				recordLatePullAnswer({
-					stored: false,
-					server: args.server,
-					scope: args.scope,
-					identifier: args.identifier,
-					subject: args.subject,
-					elapsedMs: Date.now() - args.requestStartedAt,
-				});
-			} catch {
-				// Telemetry must never break the observed path.
-			}
-		},
-		(err: unknown) => recordLatePullRejection(err, args),
-	);
-}
-
-/** #1774: an abandoned pull that is rejected rather than answered. */
-function recordLatePullRejection(
-	err: unknown,
-	args: {
-		scope: string;
-		identifier: string | undefined;
-		subject: string;
-		requestStartedAt: number;
-		server: string;
-	},
-): void {
-	if (isCancellationError(err)) return;
-	// #1774: the abandoned request eventually REJECTED rather than
-	// answering. Behavior is unchanged — the rejection is still
-	// swallowed here, exactly as before — but "timeout then silence"
-	// and "timeout then server rejection (e.g. ContentModified)" were
-	// previously indistinguishable: `recordPullFailure` at request
-	// time reports the FIRST failure only, and this rejection happens
-	// strictly after that request already timed out, so it needs its
-	// own record. Bounded via the degradation ledger, same shape as
-	// the late-answer branch above, so this rejection cannot outpace
-	// the timeout count that gates it.
-	try {
-		const elapsedMs = Date.now() - args.requestStartedAt;
-		const candidate = err as { code?: unknown; message?: unknown };
-		const code =
-			typeof candidate?.code === "number" || typeof candidate?.code === "string"
-				? candidate.code
-				: undefined;
-		emitBounded(
-			"lsp_pull_late_rejection",
-			// #1774 review: prefix the server, same reason the timeout kind
-			// does (#1771). The workspace call site's `subject` is the bare
-			// `WORKSPACE_PULL_SCOPE` constant — without the server prefix,
-			// two servers' abandoned-workspace-pull rejections would collapse
-			// into one ledger subject and hide which server is storming.
-			`${args.server}::${args.subject}`,
-			{
-				type: "phase",
-				filePath: args.scope,
-				durationMs: elapsedMs,
-				metadata: {
-					identifier: args.identifier ?? "bare",
-					server: args.server,
-					...(code !== undefined && { code }),
-				},
-			},
-			{
-				ledgerKind: "lsp-pull-late-rejection",
-				reason: `late pull rejection ${elapsedMs}ms after timeout${code !== undefined ? ` (code ${code})` : ""}`,
-			},
-		);
-	} catch {
-		// Telemetry must never break the observed path.
-	}
-}
-
-const PULL_FAILURE_HISTORY_LIMIT = 10;
-
-function recordPullFailure(
-	state: LSPClientState,
-	method: LSPPullFailure["method"],
-	failure: unknown,
-): void {
-	const candidate = failure as { code?: unknown; message?: unknown };
-	const message =
-		typeof candidate.message === "string" ? candidate.message : "";
-	const unsupportedMessage =
-		/^(?:method not found|unknown method|unsupported method)(?::|$)/i;
-	const refused =
-		candidate.code === -32601 ||
-		candidate.code === "-32601" ||
-		unsupportedMessage.test(message.trim());
-	// #6014: every failed pull is counted, with one record per server and
-	// method per session. A refusal was dropped here without a trace, so four
-	// servers read as pull servers while refusing every pull.
-	emitBounded(
-		"lsp_pull_failed",
-		`${state.serverId}::${method}`,
-		{
-			type: "phase",
-			filePath: state.root,
-			durationMs: 0,
-			metadata: {
-				server: state.serverId,
-				method,
-				refused,
-				...((typeof candidate.code === "number" ||
-					typeof candidate.code === "string") && { code: candidate.code }),
-				message: message || String(failure),
-			},
-		},
-		{
-			ledgerKind: "lsp-pull-failed",
-			reason: `${method} ${refused ? "refused" : "failed"}: ${message || String(failure)}`,
-			risingEdgePer: "identity",
-		},
-	);
-	if (refused) {
-		// #6014: a server that refuses the document pull is a push server for
-		// this session, whatever it advertised: the wait stops re-pulling it and
-		// takes its publishes. `applyDynamicCapabilities` sets pull again while
-		// a dynamic pull registration stands.
-		if (method === "textDocument/diagnostic") {
-			state.workspaceDiagnosticsSupport = {
-				advertised: state.workspaceDiagnosticsSupport.advertised,
-				mode: "push-only",
-				workspaceDiagnostics: false,
-				diagnosticProviderKind: "refused",
-			};
-			state.staticDiagnosticsMode = "push-only";
-		}
-		return;
-	}
-	if (method === "textDocument/diagnostic") notePullFailed(state);
-	state.pullFailureHistory.push({
-		timestamp: Date.now(),
-		method,
-		...(typeof candidate.code === "number" || typeof candidate.code === "string"
-			? { code: candidate.code }
-			: {}),
-		message:
-			typeof candidate.message === "string"
-				? candidate.message
-				: String(failure),
-	});
-	if (state.pullFailureHistory.length > PULL_FAILURE_HISTORY_LIMIT) {
-		state.pullFailureHistory.splice(
-			0,
-			state.pullFailureHistory.length - PULL_FAILURE_HISTORY_LIMIT,
-		);
-	}
-}
-
-/**
- * One project-wide `workspace/diagnostic` pull — a single request that returns
- * diagnostics for every document the server knows, instead of opening N files.
- * Returns per-file reports, or `undefined` on unsupported/dead/timeout/malformed
- * (caller falls back to the per-file path). `unchanged`-kind items carry no
- * diagnostics and are skipped, so a file absent from the result is "clean".
- */
-export async function clientRequestWorkspaceDiagnostics(
-	state: LSPClientState,
-	budgetMs: number,
-): Promise<
-	| Array<{
-			filePath: string;
-			diagnostics: LSPDiagnostic[];
-			contentHash?: string;
-	  }>
-	| undefined
-> {
-	if (!isClientAlive(state)) return undefined;
-	if (!state.workspaceDiagnosticsSupport.workspaceDiagnostics) return undefined;
-	// #5097: the abort of the call this pull runs under, read in the caller's own
-	// async context like `pullDiagnosticSource`. An abort before the send claims
-	// and sends nothing.
-	const abortSignal = getAmbientAbortSignal();
-	if (abortSignal?.aborted) return undefined;
-	if (
-		pullBlockedByOpenRequest(state, WORKSPACE_PULL_SCOPE, WORKSPACE_PULL_SCOPE)
-	)
-		return undefined;
-	const told = toldRevisionOf(state);
-	// #1104: echo every resultId we hold from a PRIOR pull so the server can
-	// answer `kind: "unchanged"` for files it hasn't recomputed, instead of
-	// resending (and us re-hashing) every file on every sweep.
-	const previousResultIds = Array.from(
-		state.evidence.workspacePullResultCache.values(),
-	).map((entry) => ({ uri: entry.uri, value: entry.resultId }));
-	// #1773: same floor as `pullDiagnosticSource` — an exhausted budget here is
-	// the SAME clamp-then-dispatch defect via a second entry point. Observed
-	// live in the 2026-08-20 plegma dogfood session via
-	// `lsp_workspace_diagnostics_start` (not just the `lens_diagnostics_full`
-	// fan-out `pullDiagnosticSource` covers), so this call site needs its own
-	// skip, not just a shared helper the caller happens to hit.
-	if (budgetMs < PULL_MIN_USABLE_BUDGET_MS) {
-		emitBounded(
-			"lsp_pull_skipped_budget_exhausted",
-			`${state.serverId}::${WORKSPACE_PULL_SCOPE}`,
-			{
-				type: "phase",
-				filePath: WORKSPACE_PULL_SCOPE,
-				durationMs: 0,
-				metadata: {
-					identifier: "bare",
-					remainingBudgetMs: budgetMs,
-					server: state.serverId,
-				},
-			},
-			{
-				ledgerKind: "lsp-pull-skipped-budget-exhausted",
-				reason: `workspace pull skipped on ${state.serverId}: budget already exhausted (${budgetMs}ms remaining)`,
-			},
-		);
-		return undefined;
-	}
-	// #6232: route workspace/diagnostic through the same ServerCancelled
-	// retrigger rule as `pullDiagnosticSource`; a cancelled pull re-asks once
-	// within this call's remaining budget.
-	const workspacePullDeadlineAt = Date.now() + Math.max(0, budgetMs);
-	const workspaceOutcome = await requestPullWithRetrigger<{
-		items?: Array<{
-			uri?: string;
-			kind?: string;
-			/** The document version the report is for; null when not open. */
-			version?: number | null;
-			resultId?: string;
-			items?: LSPDiagnostic[];
-		}>;
-	}>({
-		state,
-		method: "workspace/diagnostic",
-		params: { previousResultIds },
-		budgetMs,
-		deadlineAt: workspacePullDeadlineAt,
-		maxRequestTimeoutMs: undefined,
-		abortSignal,
-	});
-	if (workspaceOutcome.status === "aborted") {
-		// #5097: the abort is the timeout's transition without its records:
-		// cancelled on the wire and tracked as abandoned, so a repeat pull of a
-		// server that ignores the cancel does not stack a second one behind it
-		// (#1889). An Esc is no degradation, so no timeout telemetry, no
-		// late-answer watch and no failure-history row; nothing was stored, and
-		// `undefined` is the unavailable answer, never a clean report (#240).
-		trackAbandonedPullRequest(
-			state,
-			WORKSPACE_PULL_SCOPE,
-			workspaceOutcome.attempt.settlement.wirePromise ??
-				workspaceOutcome.attempt.requestPromise,
-			told,
-		);
-		workspaceOutcome.attempt.abort.abort();
-		return undefined;
-	}
-	if (workspaceOutcome.status === "cancelled") {
-		if (workspaceOutcome.exhausted) {
-			recordPullFailure(
-				state,
-				"workspace/diagnostic",
-				workspaceOutcome.error ?? new Error("server cancelled pull"),
-			);
-		}
-		return undefined;
-	}
-	if (workspaceOutcome.status === "empty") return undefined;
-	if (workspaceOutcome.status === "failed") {
-		const { attempt, error } = workspaceOutcome;
-		if (isPullTimeoutError(error, attempt.effectiveTimeoutMs)) {
-			trackAbandonedPullRequest(
-				state,
-				WORKSPACE_PULL_SCOPE,
-				attempt.settlement.wirePromise ?? attempt.requestPromise,
-				told,
-			);
-			attempt.abort.abort();
-			recordPullTimeoutTelemetry({
-				scope: WORKSPACE_PULL_SCOPE,
-				identifier: undefined,
-				effectiveBudgetMs: attempt.effectiveTimeoutMs,
-				hadPreviousResultId: previousResultIds.length > 0,
-				elapsedMs: Date.now() - attempt.requestStartedAt,
-				server: state.serverId,
-			});
-			armLateAnswerTelemetry({
-				requestPromise:
-					attempt.settlement.wirePromise ?? attempt.requestPromise,
-				scope: WORKSPACE_PULL_SCOPE,
-				identifier: undefined,
-				subject: WORKSPACE_PULL_SCOPE,
-				requestStartedAt: attempt.requestStartedAt,
-				server: state.serverId,
-				settlement: attempt.settlement,
-			});
-		}
-		recordPullFailure(state, "workspace/diagnostic", error);
-		return undefined;
-	}
-	const report = workspaceOutcome.report;
-	if (!Array.isArray(report.items)) return undefined;
-	try {
-		const out: Array<{
-			filePath: string;
-			diagnostics: LSPDiagnostic[];
-			contentHash?: string;
-		}> = [];
-		// #1669 review N1: ONE deadline, shared across every "unchanged, no
-		// cached basis" fallback pull this call makes — not a fresh `budgetMs`
-		// grant handed to EACH one. A refresh clears `workspacePullResultCache`,
-		// so the very next sweep after a refresh can route every item down this
-		// path; granting each one the full budget serially turned a bounded call
-		// unbounded (measured: 6 files x 300ms budget = 1844ms; worst case is
-		// the normal case — 2000 files x 30s). Mirrors the shared-budget shape
-		// `runWorkspaceDiagnosticsSwept`'s `perFileMs` bounds each file to,
-		// scoped to fallback pulls made from within THIS one call.
-		const fallbackPullDeadline = Date.now() + Math.max(1, budgetMs);
-		for (const item of report.items) {
-			if (!item?.uri) continue;
-			const filePath = uriToPath(item.uri);
-			const normalizedPath = normalizeMapKey(filePath);
-			if (item.kind === "unchanged") {
-				// #1104: inherit the prior pull's diagnostics + content binding for
-				// the SAME resultId basis — an "unchanged" report never carries
-				// `items`, so without this a file the server confirmed unchanged
-				// would silently drop out of the sweep result entirely.
-				const prior =
-					state.evidence.workspacePullResultCache.get(normalizedPath);
-				if (!prior) {
-					// #1669 review F4: no earlier basis to inherit (e.g. right after a
-					// `workspace/diagnostic/refresh` cleared `workspacePullResultCache`)
-					// — the server is answering "unchanged" against a resultId basis we
-					// no longer hold, so there is nothing honest to report for this
-					// file from THIS response. `continue`-ing here would make the file
-					// silently absent from `out`, which the caller reads as "clean" —
-					// a false clean for a file the server just told us it hasn't even
-					// looked at freshly. Treat it as needs-full-pull: request the
-					// per-file diagnostic directly instead.
-					const remainingMs = fallbackPullDeadline - Date.now();
-					if (remainingMs <= 0) {
-						// #1669 review N1: the shared fallback-pull deadline is already
-						// exhausted by earlier files in this same loop — bail WITHOUT
-						// attempting a request (never fabricate clean; this file was
-						// never actually asked about) and surface it as unavailable via
-						// the same degradation ledger path as a real unavailable pull.
-						incrementDegradationCount({
-							kind: "lsp-pull-unconfirmed",
-							subject: state.serverId,
-							reason:
-								"unchanged report with no workspacePullResultCache basis; the shared fallback-pull deadline was already exhausted by earlier files this sweep",
-						});
-						continue;
-					}
-					const outcome = await clientRequestPullDiagnostics(
-						state,
-						filePath,
-						remainingMs,
-						abortSignal,
-					);
-					if (outcome.status === "found") {
-						out.push({
-							filePath,
-							diagnostics: [
-								...(state.evidence.documentPullDiagnostics.get(
-									normalizedPath,
-								) ?? []),
-							] as LSPDiagnostic[],
-							contentHash:
-								state.evidence.diagnosticBindings.get(normalizedPath)
-									?.contentHash,
-						});
-					} else if (outcome.status === "unavailable") {
-						// Genuinely unconfirmed — never fabricate a clean result. Recorded
-						// via the shared degradation ledger (AGENTS.md: repeated
-						// degradations use incrementDegradationCount, not a hand-rolled
-						// counter) so a server that keeps racing refresh against sweeps
-						// is visible in aggregate instead of silently absorbed per-file.
-						incrementDegradationCount({
-							kind: "lsp-pull-unconfirmed",
-							subject: state.serverId,
-							reason:
-								"unchanged report with no workspacePullResultCache basis, and the per-file fallback pull was unavailable",
-						});
-					}
-					// "clean": genuinely clean, correctly absent from `out`.
-					continue;
-				}
-				if (item.resultId !== undefined) {
-					renewWorkspacePullResultId(
-						state,
-						normalizedPath,
-						prior,
-						item.resultId,
-					);
-				}
-				out.push({
-					filePath,
-					diagnostics: [...prior.diagnostics] as LSPDiagnostic[],
-					contentHash: prior.contentHash,
-				});
-				continue;
-			}
-			// "full" (or a non-conforming server omitting `kind`, per the LSP
-			// default) — recompute and re-fingerprint.
-			const ingested = ingestLspDiagnostics(
-				state,
-				filePath,
-				item.items ?? [],
-				item.version,
-			);
-			const diagnostics = ingested.diagnostics;
-			// #3505 (b): bind the answer to the bytes pi-lens SENT the server, the
-			// same `documentContentHashes` record the push binding (#1095) uses.
-			// The #1104 disk read after the answer described the post-edit bytes
-			// whenever the file was written while the server was answering, so the
-			// pre-edit verdict was cached as bound to them. Only an open document
-			// whose reported version is the one pi-lens last sent is bound; any
-			// other answer (a file the server read itself, a lagging version) is
-			// unbound, and the sweep does not cache it.
-			const sent = state.openDocuments.has(normalizedPath)
-				? state.documentContentHashes.get(normalizedPath)
-				: undefined;
-			const contentHash =
-				sent !== undefined && sent.version === item.version
-					? sent.hash
-					: undefined;
-			recordWorkspacePullResult(
-				state,
-				normalizedPath,
-				item.resultId !== undefined
-					? {
-							uri: item.uri,
-							resultId: item.resultId,
-							diagnostics,
-							contentHash,
-						}
-					: undefined,
-			);
-			recordMissingPositionContent(ingested.missing);
-			out.push({ filePath, diagnostics, contentHash });
-		}
-		return out;
-	} catch (err) {
-		recordPullFailure(state, "workspace/diagnostic", err);
-		return undefined;
-	}
 }
 
 /**
@@ -6127,17 +3883,6 @@ function readinessBlockOf(
 }
 
 /**
- * #5487: a pull report with no finding for the requested document. Decided on
- * that document's `items` alone: a loading server's `relatedDocuments` entry
- * says nothing about the file asked about, and an `unchanged` report (no
- * `items`) from an unsettled server is no answer either, so both are refused
- * with the empty ones and asked again once the server is ready.
- */
-function reportCarriesNothing(report: { items?: unknown[] }): boolean {
-	return (report.items?.length ?? 0) === 0;
-}
-
-/**
  * #5487: one pull that waits for the readiness the server announced. A server
  * that announced `experimental/serverStatus` answers an empty report while it
  * is still loading, which {@link pullDiagnosticSource} refuses to store: the
@@ -6153,6 +3898,70 @@ function reportCarriesNothing(report: { items?: unknown[] }): boolean {
  * (#5911): either ends the readiness wait as a lapse, never a verdict (#5097),
  * and takes its timer and status listener with it.
  */
+function pullHostOf(state: LSPClientState): PullHost {
+	return {
+		serverId: state.serverId,
+		root: state.root,
+		lateCeilingMs: EXECUTE_COMMAND_TIMEOUT_MS,
+		alive: () => isClientAlive(state),
+		status: () => state.serverStatus,
+		sources: () => pullDiagnosticSources(state),
+		retriggerAllowed: () => answerRulesOf(state).serverCancelledRetrigger,
+		send: <T>(
+			params: unknown,
+			signal: AbortSignal,
+			settlement: RequestSettlement,
+			bound: RequestBound,
+		) =>
+			safeSendRequest<T>(
+				state.connection,
+				"textDocument/diagnostic",
+				params,
+				signal,
+				settlement,
+				bound,
+			),
+		uri: (filePath, normalizedPath) =>
+			documentUri(state, filePath, normalizedPath),
+		settled: (filePath, sentAt) => pullAnswerIsSettled(state, filePath, sentAt),
+		gate: (filePath) => noteReadinessGate(state, filePath),
+		refuse: () => {
+			// #6014: a server that refuses the document pull is a push server for
+			// this session, whatever it advertised: the wait stops re-pulling it and
+			// takes its publishes. `applyDynamicCapabilities` sets pull again while
+			// a dynamic pull registration stands.
+			state.workspaceDiagnosticsSupport = {
+				advertised: state.workspaceDiagnosticsSupport.advertised,
+				mode: "push-only",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "refused",
+			};
+			state.staticDiagnosticsMode = "push-only";
+		},
+		answers: {
+			resultId: (sourceKey) => state.evidence.pullResultIds.get(sourceKey),
+			remember: (sourceKey, id) => recordPullResultId(state, sourceKey, id),
+			requested: (path) => notePullRequested(state, path),
+			ingest: (filePath, items) => ingestLspDiagnostics(state, filePath, items),
+			sourceCount: (path, identifier) =>
+				pullSourceDiagnostics(state, path, identifier).length,
+			union: (path) => state.evidence.documentPullDiagnostics.get(path),
+			store: (path, identifier, items) =>
+				storePullSourceDiagnostics(state, path, identifier, items),
+			storeRelated: (path, identifier, items) =>
+				storeRelatedPullAnswer(state, path, identifier, items),
+			date: (path, identifier, at, revision) =>
+				datePullAnswer(state, path, identifier, at, revision),
+			allCurrent: (path) => allPullSourcesCurrent(state, path),
+			stamp: (path, answer, complete) =>
+				stampPullAnswer(state, path, answer, complete),
+			answered: () => notePullAnswered(state),
+			failed: () => notePullFailed(state),
+			announce: (path) => state.diagnosticEmitter.emit("diagnostics", path),
+		},
+	};
+}
+
 async function pullDiagnosticsWhenReady(
 	state: LSPClientState,
 	filePath: string,
@@ -6175,8 +3984,8 @@ async function pullDiagnosticsWhenReady(
 			requestBudgetMs = deadlineAt - Date.now();
 		}
 		const sentAt = state.serverStatus;
-		const outcome = await clientRequestPullDiagnostics(
-			state,
+		const outcome = await state.pulls.request(
+			pullHostOf(state),
 			filePath,
 			requestBudgetMs,
 			readinessSignal,
@@ -6321,8 +4130,8 @@ function budgetLeftForStoredAnswer(
 ): number {
 	if (
 		// Something is still to be sent, or a received answer still to be stored.
-		state.notifyChangeQueues.size > 0 ||
-		state.watchQueue.size > 0 ||
+		state.documents.queue.anyBusy() ||
+		state.watched.size > 0 ||
 		state.evidence.pendingDiagnostics.has(normalizedPath) ||
 		// #6524: a clear no send explains arrived, so the answer is unproven.
 		recheckOwedForPath(state, normalizedPath) ||
@@ -6456,9 +4265,10 @@ export async function clientWaitForDiagnostics(
 		if (outcome.status === "found") return settlePull(pullSettleStartedAt);
 		const unsent = outcome.status === "unavailable" && outcome.unsent === true;
 		pullPhase = { deadlineAt: pullDeadlineAt, unsent };
-		let cleanGeneration =
+		// Whether the bytes the last clean pull answered for are still current.
+		let cleanStands =
 			outcome.status === "clean"
-				? pullGenerationFor(state, normalizedPath)
+				? state.pulls.watchContent(normalizedPath)
 				: undefined;
 		const heldUnder = state.serverStatus?.revision;
 
@@ -6534,12 +4344,12 @@ export async function clientWaitForDiagnostics(
 					? { status: "unavailable" }
 					: retryOutcome;
 			if (outcome.status === "clean")
-				cleanGeneration = pullGenerationFor(state, normalizedPath);
+				cleanStands = state.pulls.watchContent(normalizedPath);
 		}
 		// A refresh can withdraw the answer during the hold, and a newly
 		// registered source can make a previously complete answer partial.
 		const sawClean =
-			cleanGeneration === pullGenerationFor(state, normalizedPath) &&
+			cleanStands?.() === true &&
 			(state.evidence.documentPullDiagnosticsBySource?.has(normalizedPath)
 				? allPullSourcesCurrent(state, normalizedPath)
 				: state.evidence.documentPullDiagnostics.has(normalizedPath) &&
@@ -6876,7 +4686,7 @@ function openDocumentUri(
 	state: LSPClientState,
 	filePath: string,
 ): string | undefined {
-	return state.openDocumentUris?.get(normalizeMapKey(filePath));
+	return state.documents.uri(normalizeMapKey(filePath));
 }
 
 function documentUri(
@@ -6884,7 +4694,7 @@ function documentUri(
 	filePath: string,
 	normalizedPath = normalizeMapKey(filePath),
 ): string {
-	const open = state.openDocumentUris?.get(normalizedPath);
+	const open = state.documents.uri(normalizedPath);
 	if (open !== undefined) return open;
 	if (relativeInside(state.root, filePath) !== undefined)
 		return pathToUri(filePath);
@@ -6917,21 +4727,11 @@ export function handleNotifyExternalChange(
 	const normalizedPath =
 		type !== FILE_DELETED
 			? normalizeMapKey(filePath)
-			: state.openDocuments.has(filePath)
+			: state.documents.isOpen(filePath)
 				? filePath
 				: deletedMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
-	enqueueWatchedChange(
-		state,
-		normalizedPath,
-		uri,
-		type,
-		true,
-		undefined,
-		false,
-		false,
-		owed,
-	);
+	state.watched.changed(normalizedPath, uri, type, owed);
 	if (type === FILE_DELETED)
 		closeDeletedDocument(state, filePath, normalizedPath);
 }
@@ -6949,8 +4749,8 @@ function closeDeletedDocument(
 	normalizedPath: string,
 ): void {
 	if (
-		!state.openDocuments.has(normalizedPath) &&
-		!state.notifyChangeQueues.has(normalizedPath)
+		!state.documents.isOpen(normalizedPath) &&
+		!state.documents.queue.busy(normalizedPath)
 	)
 		return;
 	// The close runs ahead of the entry's own (empty) send, and a replacing
@@ -6980,494 +4780,6 @@ function closeDeletedDocument(
 				},
 			),
 	);
-}
-
-/**
- * #4320: queue a watched-files change and keep the client's Created memory in
- * step: an on-disk Created is remembered, a Deleted forgets the path.
- */
-function enqueueWatchedChange(
-	state: LSPClientState,
-	normalizedPath: string,
-	uri: string,
-	type: number,
-	onDisk = true,
-	birthMs?: number,
-	/**
-	 * #5961: queued beside this client's own didOpen of a document the server
-	 * could already see on disk (`serverCouldAlreadySee`).
-	 */
-	own = false,
-	/** #6524: do the bookkeeping, but send the server nothing. */
-	unsent = false,
-	/** #6706: the server only watches this file (`flushIfOwed`). */
-	owed = false,
-): void {
-	if (type === FILE_CREATED && onDisk) {
-		const id = (state.nextCreationId ?? 0) + 1;
-		state.nextCreationId = id;
-		state.createdAnnounced?.set(normalizedPath, id);
-		// #6538: a path this client told of a Deleted is written again, not new,
-		// so it owes no project reload: tsserver reads it from the watched
-		// events, and a reloadProjects sent within about a second of the delete
-		// left the importer reporting the module missing (measured).
-		if (!state.deletedPaths?.delete(normalizedPath))
-			state.unrefreshedCreations?.set(normalizedPath, {
-				id,
-				birthMs: birthMs ?? Date.now(),
-				attempts: 0,
-			});
-	} else if (type === FILE_DELETED) {
-		state.deletedPaths?.set(normalizedPath, true);
-		state.createdAnnounced?.delete(normalizedPath);
-		state.unrefreshedCreations?.delete(normalizedPath);
-		state.reportedMissingModules?.delete(normalizedPath);
-	}
-	if (unsent && type !== FILE_CREATED) return;
-	if (
-		type === FILE_CREATED &&
-		(unsent ||
-			(!state.openDocuments.has(normalizedPath) &&
-				getStrategy(state.serverId, state.launchVariant)
-					.skipUnopenedCreatedWatch))
-	) {
-		// #6046 CR1: preserve watchQueue's onCreated bookkeeping when the wire
-		// notification is omitted so stale workspace-diagnostics-cache entries
-		// still invalidate and pending project refreshes still fire.
-		noteWorkspaceFileCreated(state.serverId, state.root, [uriToPath(uri)]);
-		refreshProjectForCreations(state);
-		return;
-	}
-	noteCreationsAwaitingRefresh(state, [{ uri, type }]);
-	state.watchQueue.enqueue(uri, type, own, owed);
-}
-
-/**
- * #5835: remember which modules a current publication reports missing for
- * `normalizedPath` (a clean answer forgets them), then reload for a creation
- * those names answer. Names past `MISSING_MODULE_NAMES_MAX` are not kept: a
- * creation of one of them reloads nothing, and the first path that overflows
- * records it once per server.
- */
-function trackMissingModules(
-	state: LSPClientState,
-	normalizedPath: string,
-	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
-): void {
-	const { names, dropped } = missingModuleNames(diagnostics);
-	if (dropped > 0) {
-		recordDegradationOnce({
-			kind: "lsp-missing-module-names-capped",
-			subject: state.serverId,
-			reason: `dropped ${dropped} module names past the cap of ${MISSING_MODULE_NAMES_MAX} names or ${MISSING_MODULE_NAMES_CHARS_MAX} characters on one path; a creation of a dropped name does not reload the project`,
-		});
-	}
-	if (names.length === 0) {
-		state.reportedMissingModules?.delete(normalizedPath);
-		return;
-	}
-	state.reportedMissingModules?.set(normalizedPath, names);
-	refreshProjectForCreations(state);
-}
-
-/** #5835: paths named in one `lsp_project_refresh` row. */
-const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
-
-/** #5835: maximum project reload attempts per creation (initial + one retry). */
-const PROJECT_REFRESH_MAX_ATTEMPTS = 2;
-
-/** #5835: one pending creation awaiting a successful project reload. */
-interface UnrefreshedCreation {
-	readonly id: number;
-	readonly birthMs: number;
-	/** Reload attempts already sent for this creation (0 = none, 1 = one failed). */
-	readonly attempts: number;
-}
-
-interface TakenCreation {
-	readonly file: string;
-	readonly id: number;
-	readonly birthMs: number;
-	readonly attempts: number;
-}
-
-function takeAndSendProjectRefresh(
-	state: LSPClientState,
-	pending: BoundedFifoMap<string, UnrefreshedCreation>,
-	files: readonly string[],
-): void {
-	const taken: TakenCreation[] = [];
-	for (const file of files) {
-		const entry = pending.get(file);
-		if (!entry) continue;
-		pending.delete(file);
-		taken.push({
-			file,
-			id: entry.id,
-			birthMs: entry.birthMs,
-			attempts: entry.attempts + 1,
-		});
-	}
-	if (taken.length === 0) return;
-	void sendProjectRefresh(state, taken);
-}
-
-/**
- * #5835: send tsserver `reloadProjects` when the server reports a module
- * missing that this client announced as Created (`swallowed-creation.ts`).
- * Called where a creation reaches the server, so the reload precedes the next
- * send of an importer; and on each publication that reports a missing module,
- * for an importer the server first diagnoses afterwards.
- *
- * Not awaited: tsserver answers requests in order, so a later document send is
- * read after the reload. The server republishes nothing by itself, so the
- * cached answers that depend on the paths are refused once it answers.
- */
-function refreshProjectForCreations(state: LSPClientState): void {
-	const pending = state.unrefreshedCreations;
-	const reported = state.reportedMissingModules;
-	if (!pending?.size || !reported?.size) return;
-	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
-	const files = creationsReportedMissing(pending.keys(), reported.values());
-	if (files.length === 0) return;
-	takeAndSendProjectRefresh(state, pending, files);
-}
-
-/**
- * #5835: whether a first open could owe a project reload: a creation is
- * pending and the server can be asked. Read live (after the stat await a
- * creation may have been announced), and before it only to spare a silent open
- * its stat.
- */
-function mayRefreshForFirstOpen(state: LSPClientState): boolean {
-	return (
-		Boolean(state.unrefreshedCreations?.size) &&
-		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)
-	);
-}
-
-/**
- * #5835: before a never-opened document's first `didOpen`, reload the project
- * when the document may already have failed the lookup of a pending creation:
- * it imports the creation's stem and its mtime is not newer than the
- * creation's birth, so tsserver could have loaded these bytes from its
- * configured project before the module existed. `reportedMissingModules`
- * holds nothing for a document pi-lens never opened, so the reload is sent
- * ahead of `didOpen` to make the first answer clean instead of one stale
- * TS2307. A document edited after the creation (or not on disk) has no such
- * lookup: the publication reload covers it if the server still reports a miss.
- * A failed reload restores the creation for one retry (max 2 attempts total),
- * and the document's own creation is not an importer predating itself.
- */
-function refreshProjectForFirstOpen(
-	state: LSPClientState,
-	normalizedPath: string,
-	content: string,
-	importerMtimeMs: number,
-): void {
-	const pending = state.unrefreshedCreations;
-	if (!pending) return;
-	const predated: string[] = [];
-	for (const [file, entry] of pending) {
-		if (file === normalizedPath) continue;
-		const { verdict } = freshnessFromMtime({
-			mtimeMs: importerMtimeMs,
-			referenceMs: entry.birthMs,
-			// Both come from one filesystem (or the announcement clock, which the
-			// coarse mtime never leads): no skew to forgive, and the default
-			// 50 ms would read an importer written in the same batch as the
-			// module as one that predates it.
-			toleranceMs: 0,
-		});
-		if (verdict === "fresh") predated.push(file);
-	}
-	// Could not tell what it imports: no speculative reload; the publication
-	// reload repairs a stale answer.
-	const imported = importedModuleNames(content, normalizedPath);
-	if (!imported) return;
-	const files = creationsReportedMissing(predated, [imported]);
-	if (files.length === 0) return;
-	takeAndSendProjectRefresh(state, pending, files);
-}
-
-/**
- * Whether a file name could be covered by a `workspace/didChangeWatchedFiles`
- * watcher the server registered; undefined when it registered none.
- */
-function watchedFileMatcher(
-	state: LSPClientState,
-): ((fileName: string) => boolean) | undefined {
-	const watchers = [...state.dynamicRegistrations.values()].flatMap(
-		(registration) => registration.watchers ?? [],
-	);
-	if (watchers.length === 0) return undefined;
-	return (fileName) => watchers.some((covers) => covers(fileName));
-}
-
-/** #6637: the folder candidates the live watched-files registrations root. */
-function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
-	const byDir = new Map<
-		string,
-		{ matcher: WatchMatcher[]; unreadable?: string }
-	>();
-	for (const registration of state.dynamicRegistrations.values())
-		for (const root of registration.watchedRoots ?? []) {
-			const key = `${root.registeredDir}\0${root.unreadable ?? ""}`;
-			const entry = byDir.get(key) ?? {
-				matcher: [],
-				...(root.unreadable === undefined
-					? {}
-					: { unreadable: root.unreadable }),
-			};
-			entry.matcher.push(root.matcher);
-			byDir.set(key, entry);
-		}
-	return [...byDir].map(([key, { matcher, unreadable }]) => ({
-		registeredDir: key.slice(0, key.indexOf("\0")),
-		matcher: Object.assign(
-			(fileName: string) => matcher.some((candidate) => candidate(fileName)),
-			{
-				acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate),
-				kinds: matcher.reduce((bits, candidate) => bits | candidate.kinds, 0),
-				catchAll: matcher.some((candidate) => candidate.catchAll),
-			},
-		),
-		...(unreadable === undefined ? {} : { unreadable }),
-	}));
-}
-
-/** One `lsp_project_refresh` row per reload, naming the creations it answers. */
-async function sendProjectRefresh(
-	state: LSPClientState,
-	taken: readonly TakenCreation[],
-): Promise<void> {
-	const files = taken.map((entry) => entry.file);
-	const startedAt = Date.now();
-	let ok = false;
-	let failure: string | undefined;
-	try {
-		// No ambient abort signal: this call can run inside a touch's async
-		// context, and an aborted turn must not cancel the server's repair.
-		const response = await safeSendRequest<{ success?: boolean }>(
-			state.connection,
-			"workspace/executeCommand",
-			{
-				command: TSSERVER_REQUEST_COMMAND,
-				arguments: ["reloadProjects", {}],
-			},
-			undefined,
-			undefined,
-			{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
-		);
-		ok = response?.success === true;
-	} catch (cause) {
-		// none: the failure is carried by the `lsp_project_refresh` row below.
-		failure = String(cause);
-	}
-	if (ok) {
-		noteWorkspaceFileCreated(state.serverId, state.root, files);
-	} else if (isClientAlive(state)) {
-		const pending = state.unrefreshedCreations;
-		for (const { file, id, birthMs, attempts } of taken) {
-			// Drop a stale failure if the file was deleted or superseded by a newer creation.
-			if (state.createdAnnounced && state.createdAnnounced.get(file) !== id) {
-				continue;
-			}
-			if (attempts < PROJECT_REFRESH_MAX_ATTEMPTS) {
-				pending?.set(file, { id, birthMs, attempts });
-			} else {
-				recordDegradationOnce({
-					kind: "lsp-project-refresh-retries-exhausted",
-					subject: file,
-					reason: `project reload failed ${attempts} times on ${state.serverId}; creation retry budget spent${failure ? ` (${failure})` : ""}`,
-				});
-			}
-		}
-	}
-	logLatency({
-		type: "phase",
-		phase: "lsp_project_refresh",
-		filePath: state.root,
-		durationMs: Date.now() - startedAt,
-		metadata: {
-			serverId: state.serverId,
-			ok,
-			fileCount: files.length,
-			files: files.slice(0, PROJECT_REFRESH_RECORD_MAX_FILES),
-			...(failure !== undefined && { failure }),
-		},
-	});
-}
-
-/**
- * #4320: the change type for a path that exists on disk. Created only when
- * the path is newer than this client (`watchedTypeForOpen` over its path
- * birth) and this client has not announced it before; Changed otherwise,
- * including when the path's birth is unknown.
- */
-function watchedTypeForExisting(
-	state: LSPClientState,
-	normalizedPath: string,
-	info: BirthStat,
-): number {
-	// #4368 r1 row 13: the path, so a module moved into place (old inode)
-	// answers with when pi-lens first saw it present.
-	const birth = pathBirthtimeMs(info, normalizedPath);
-	if (birth === undefined) return FILE_CHANGED;
-	if (watchedTypeForOpen(birth, state.startedAtMs) !== FILE_CREATED) {
-		return FILE_CHANGED;
-	}
-	return state.createdAnnounced?.has(normalizedPath)
-		? FILE_CHANGED
-		: FILE_CREATED;
-}
-
-/**
- * #6660: the watched-files type for a path the service saw absent and present
- * again. Created when no covering watcher exists or one accepts Create (and
- * `skipUnopenedCreatedWatch` does not hold for an unopened path); Change-only
- * clients take Changed. Never reads `createdAnnounced` or the bounded
- * appearance cache.
- */
-function returnedWatchedType(
-	state: LSPClientState,
-	filePath: string,
-	normalizedPath: string,
-): number {
-	if (
-		!state.openDocuments.has(normalizedPath) &&
-		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
-	) {
-		return FILE_CHANGED;
-	}
-	return watchesCreateFor(
-		state.dynamicRegistrations.values(),
-		basename(filePath),
-	)
-		? FILE_CREATED
-		: FILE_CHANGED;
-}
-
-/**
- * #6660: queue and flush a direct return notice for `filePaths`. The caller
- * (LSPService) already made the once-per-return decision from its absence
- * record; this clears any old announced mark and sends without consulting the
- * per-client memory or the appearance cache. Each returned path matching
- * `fileOperations.didCreate` gets `didCreateFiles` whatever its watched-files
- * type is.
- */
-function handleAnnounceReturned(
-	state: LSPClientState,
-	filePaths: readonly string[],
-): void {
-	if (!isClientAlive(state)) return;
-	const returned: Array<{ filePath: string; uri: string }> = [];
-	for (const filePath of filePaths) {
-		const normalizedPath = normalizeMapKey(filePath);
-		const uri = documentUri(state, filePath, normalizedPath);
-		const type = returnedWatchedType(state, filePath, normalizedPath);
-		enqueueWatchedChange(state, normalizedPath, uri, type, true);
-		returned.push({ filePath, uri });
-		if (type !== FILE_CREATED) {
-			// The return replaces any older announced identity; mark the path as
-			// announced so a later announce/open in the same return cannot add a
-			// second Created event.
-			const id = (state.nextCreationId ?? 0) + 1;
-			state.nextCreationId = id;
-			state.createdAnnounced?.set(normalizedPath, id);
-		}
-	}
-	state.watchQueue.flush();
-	void (async () => {
-		const didCreateUris: string[] = [];
-		for (const { filePath, uri } of returned) {
-			if (
-				await fileOperationFiltersMatch(
-					state.fileOperationFilters?.didCreate,
-					uri,
-					uri,
-					filePath,
-					filePath,
-				)
-			)
-				didCreateUris.push(uri);
-		}
-		if (didCreateUris.length > 0 && isClientAlive(state))
-			await safeSendNotification(state.connection, "workspace/didCreateFiles", {
-				files: didCreateUris.map((uri) => ({ uri })),
-			});
-	})().catch((cause: unknown) => {
-		incrementDegradationCount({
-			kind: "lsp-sibling-announcement",
-			subject: `${state.serverId}:workspace/didCreateFiles`,
-			reason: `didCreateFiles failed: ${String(cause)}`,
-		});
-	});
-}
-
-async function handleAnnounceCreated(
-	state: LSPClientState,
-	entries: ReadonlyArray<CreatedEntry>,
-): Promise<void> {
-	if (!isClientAlive(state)) return;
-	const didCreateUris: string[] = [];
-	for (const { filePath, stat: info, bornAs = FILE_CREATED } of entries) {
-		const normalizedPath = normalizeMapKey(filePath);
-		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
-			continue;
-		}
-		const birthMs = pathBirthtimeMs(info, normalizedPath);
-		const asChanged = bornAs !== FILE_CREATED;
-		// #6706: a watched-only file the server's scan could read was not born to
-		// it (the margin of `watchedTypeForExisting` errs toward Created).
-		if (
-			asChanged &&
-			serverCouldAlreadySee(FILE_CREATED, birthMs, state.startedAtMs)
-		)
-			continue;
-		const uri = documentUri(state, filePath, normalizedPath);
-		enqueueWatchedChange(
-			state,
-			normalizedPath,
-			uri,
-			bornAs,
-			true,
-			birthMs,
-			false,
-			false,
-			// A birth told as Changed leaves before the next document or pull.
-			asChanged,
-		);
-		// #6706: told as Changed, it is still announced: not born to it again.
-		if (asChanged) {
-			// It retires the answers a Created would (the queue records only those).
-			noteWorkspaceFileCreated(state.serverId, state.root, [normalizedPath]);
-			const id = (state.nextCreationId ?? 0) + 1;
-			state.nextCreationId = id;
-			state.createdAnnounced?.set(normalizedPath, id);
-		}
-		// The filters come from the predicate that derives
-		// operationSupport.didCreateFiles (isFileOperationRegistrationOptions),
-		// so a match implies the capability, as for didRenameFiles.
-		if (
-			await fileOperationFiltersMatch(
-				state.fileOperationFilters?.didCreate,
-				uri,
-				uri,
-				filePath,
-				filePath,
-			)
-		) {
-			didCreateUris.push(uri);
-		}
-	}
-	if (didCreateUris.length > 0 && isClientAlive(state)) {
-		await safeSendNotification(state.connection, "workspace/didCreateFiles", {
-			files: didCreateUris.map((uri) => ({ uri })),
-		});
-	}
-	state.watchQueue.flushIfOwed();
-	state.watchQueue.flushIfCreated();
 }
 
 /**
@@ -7508,7 +4820,7 @@ async function sendDidSave(
 	if (!save) return "none";
 	if (!isClientAlive(state)) return "refused";
 	// A standalone caller can follow an unsuccessful open, which has no record.
-	const covered = state.documentContentHashes.get(normalizedPath);
+	const covered = state.documents.sent(normalizedPath);
 	const matchingCallerText =
 		callerText !== undefined &&
 		covered !== undefined &&
@@ -7525,17 +4837,18 @@ async function sendDidSave(
 	if (covered?.changeUnanswered === true) {
 		// The queue's owed-save call carries no text; the record's version is
 		// unchanged, so the text already held is these bytes.
-		covered.heldSave = {
+		state.documents.holdSave(
+			covered,
 			uri,
-			content: content ?? covered.heldSave?.content ?? matchingCallerText,
-		};
+			content ?? covered.heldSave?.content ?? matchingCallerText,
+		);
 		return "held";
 	}
 	// #6222 r5: any save that goes out for this record is the held one (a
 	// queued owed save can take the release's place), so it carries the held
 	// text and consumes it; a textless save makes fsautocomplete throw.
 	const text = content ?? covered?.heldSave?.content ?? matchingCallerText;
-	if (covered) covered.heldSave = undefined;
+	if (covered) state.documents.takeHeldSave(covered);
 	if (getStrategy(state.serverId, state.launchVariant).rescansOnSave)
 		expectSaveRescan(state, normalizedPath);
 	// #3405 r2 (M3406-1): `text` is a SECOND full copy of bytes the server was
@@ -7587,7 +4900,7 @@ async function sendDidSave(
 	if (covered) {
 		// The sole evidence writer: this save's document, never a waiter's input
 		// or the record that happens to exist after its queue callback settles.
-		covered.savedHash = covered.hash;
+		state.documents.noteSaved(covered);
 	}
 	// #6676 r4/r5: one freshness stamp per didSave that really left the process,
 	// at the time it left, attributed to the server that received it. A held save
@@ -7614,9 +4927,9 @@ function releaseHeldSave(
 	normalizedPath: string,
 	docVersion: number | undefined,
 ): void {
-	const latest = state.documentContentHashes.get(normalizedPath);
+	const latest = state.documents.sent(normalizedPath);
 	if (latest === undefined || docVersion !== latest.version) return;
-	latest.changeUnanswered = false;
+	state.documents.noteChangeAnswered(latest);
 	if (latest.heldSave === undefined) return;
 	// #6222 r5: the publish can land while a newer change of this path is still
 	// being written, and the record names the older version until that send
@@ -7629,7 +4942,7 @@ function releaseHeldSave(
 		state,
 		normalizedPath,
 		async () => {
-			const now = state.documentContentHashes.get(normalizedPath);
+			const now = state.documents.sent(normalizedPath);
 			if (now?.heldSave === undefined)
 				return { content: false, save: "none" as const };
 			// sendDidSave sends and consumes the held text, records its own
@@ -7658,8 +4971,8 @@ async function sendDidSaveForHeldDocument(
 ): Promise<SaveDeliveryOutcome> {
 	if (!state.saveOptions) return "none";
 	if (!isClientAlive(state)) return "refused";
-	if (!state.openDocuments.has(normalizedPath)) return "refused";
-	const uri = state.openDocumentUris?.get(normalizedPath);
+	if (!state.documents.isOpen(normalizedPath)) return "refused";
+	const uri = state.documents.uri(normalizedPath);
 	if (uri === undefined) return "refused";
 	return sendDidSave(state, normalizedPath, uri, undefined, onlyIfOwed, text);
 }
@@ -7719,8 +5032,7 @@ async function sendSaveAfterContent(
 }
 
 /**
- * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
- * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
+ * The didChange send of an open document (`handleNotifyOpenOnce`): the fenced notification, the local mirror
  * of what was sent, then the save the entry carries. Resolves `true` only when
  * the notification left the process; the mirror (#1669 review F7) and the save
  * (#3545) both wait on that, so a send that never left records nothing and
@@ -7740,7 +5052,7 @@ async function sendDocumentChange(
 	// `wantDiagnostics` the didSave that follows replaces the rebuild.
 	const forced =
 		state.resendRecheck === "when-forced" &&
-		state.documentContentHashes.get(normalizedPath)?.hash ===
+		state.documents.sent(normalizedPath)?.hash ===
 			(contentHash ?? hashDiagnosticContent(content));
 	const changeSent = await sendFenced(
 		state,
@@ -7749,12 +5061,17 @@ async function sendDocumentChange(
 		"textDocument/didChange",
 		{
 			textDocument: { uri, version: documentVersion },
-			contentChanges: buildContentChanges(state, normalizedPath, content),
+			contentChanges: state.documents.contentChanges(
+				state.syncKind,
+				state.positionEncoding,
+				normalizedPath,
+				content,
+			),
 			...(forced && { forceRebuild: true, wantDiagnostics: true }),
 		},
 	);
 	// #5961: the server keeps older text, so a waiting notice is not held.
-	if (!changeSent) state.watchQueue.release(uri);
+	if (!changeSent) state.watched.documentNotHeld(uri);
 	if (changeSent) {
 		recordSentContent(
 			state,
@@ -7766,12 +5083,8 @@ async function sendDocumentChange(
 		);
 		// #6218: a `didSaveOvertakesChange` server's save waits until a publish
 		// of this change's version (`sendDidSave`, `releaseHeldSave`).
-		const sent = state.documentContentHashes.get(normalizedPath);
-		if (
-			sent?.version === documentVersion &&
-			getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
-		)
-			sent.changeUnanswered = true;
+		if (getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange)
+			state.documents.noteChangeUnanswered(normalizedPath, documentVersion);
 	}
 	// #6173 r2: no trait-driven auto-save here. A save-only server (fallow:
 	// its didChange answer arrives only via didSave) is reached through the
@@ -7813,7 +5126,7 @@ async function handleNotifyOpenOnce(
 
 	// #6508: another writer sent these bytes after this one decided to. CUE
 	// publishes only for the first of two versions with the same text.
-	const held = state.documentContentHashes.get(normalizedPath);
+	const held = state.documents.sent(normalizedPath);
 	if (
 		held?.sentAtMs !== undefined &&
 		held.hash === contentHash &&
@@ -7825,10 +5138,7 @@ async function handleNotifyOpenOnce(
 		return { content: true, save };
 	}
 
-	if (
-		state.openDocuments.has(normalizedPath) ||
-		state.pendingOpens.has(normalizedPath)
-	) {
+	if (state.documents.isOpenOrOpening(normalizedPath)) {
 		// #6094: an empty answer still in its quiet window withdraws the pushed
 		// findings; one for an older text does not (`undefined`). Read before the
 		// version moves: afterwards every versioned one reads superseded.
@@ -7836,9 +5146,7 @@ async function handleNotifyOpenOnce(
 			state.evidence.pendingDiagnostics
 				.get(normalizedPath)
 				?.hasEligibleFinding() === false;
-		const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
-		state.documentVersions.set(normalizedPath, version);
-		noteDocumentSent(state, normalizedPath);
+		const version = state.documents.nextVersion(normalizedPath);
 		// preserveDiagnostics: skip cache clear for format-only resyncs so
 		// waitForDiagnostics fast-paths instead of waiting up to 5s for TypeScript
 		// to re-publish what it already knows (formatting doesn't change semantics).
@@ -7872,8 +5180,6 @@ async function handleNotifyOpenOnce(
 			await safeSendNotification(state.connection, "textDocument/didClose", {
 				textDocument: { uri },
 			});
-			state.openDocuments.delete(normalizedPath);
-			state.openDocumentUris?.delete(normalizedPath);
 			// #1095 (P2-3): carry the version counter FORWARD across the
 			// close+reopen instead of resetting to 0. LSP lets a didOpen use any
 			// version, and reusing 0 for successive resyncs made the version
@@ -7883,8 +5189,7 @@ async function handleNotifyOpenOnce(
 			// CURRENT content's fingerprint → an affirmative boundToCurrentDisk TRUE
 			// for a stale view (worse than "unknown"). Monotonic versions make that
 			// late echo strictly older → dropped by isSupersededPush → never bound.
-			state.documentVersions.set(normalizedPath, version);
-			state.documentOpenedAt.set(normalizedPath, Date.now());
+			state.documents.beginReopen(normalizedPath, version);
 			state.diagnosticPublicationCounts.set(normalizedPath, 0);
 			if (!isClientAlive(state)) return { content: false, save: "none" };
 			const reopenSent = await safeSendNotification(
@@ -7895,7 +5200,7 @@ async function handleNotifyOpenOnce(
 			// #1669 review F7: only mirror the send locally once it actually left
 			// the process — see safeSendNotification's doc comment.
 			// #5961: as in `sendDocumentChange`.
-			if (!reopenSent) state.watchQueue.release(uri);
+			if (!reopenSent) state.watched.documentNotHeld(uri);
 			if (reopenSent)
 				recordSentContent(
 					state,
@@ -7905,8 +5210,7 @@ async function handleNotifyOpenOnce(
 					coalescedCount,
 					contentHash,
 				);
-			state.openDocuments.add(normalizedPath);
-			state.openDocumentUris?.set(normalizedPath, uri);
+			state.documents.reopened(normalizedPath, uri);
 			const save =
 				saved && reopenSent
 					? await sendDidSave(state, normalizedPath, uri, content)
@@ -7927,9 +5231,7 @@ async function handleNotifyOpenOnce(
 
 	if (await closedAndGone(state, filePath, normalizedPath))
 		return { content: false, save: "none" };
-	state.pendingOpens.add(normalizedPath);
-	state.documentVersions.set(normalizedPath, 0);
-	state.documentOpenedAt.set(normalizedPath, Date.now());
+	state.documents.beginOpen(normalizedPath);
 	state.diagnosticPublicationCounts.set(normalizedPath, 0);
 	clearDiagnosticsForPath(state, normalizedPath); // always clear for initial open
 	// #3482: after the clear, which counts a dropped pre-open receipt. A
@@ -7943,12 +5245,12 @@ async function handleNotifyOpenOnce(
 	// Async stat (was a synchronous existsSync on the document-open path — a
 	// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
 	// #4320: a file that exists is Created when it is new to this server and
-	// not yet announced to it (`watchedTypeForExisting`), Changed otherwise.
+	// not yet announced to it (`WatchedFiles.opening`), Changed otherwise.
 	// The old existence-only rule reported every file pi had just written as
 	// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
 	// hears Created.
 	let info: Stats | undefined;
-	if (!silent || mayRefreshForFirstOpen(state)) {
+	if (!silent || state.watched.mayRefreshForFirstOpen()) {
 		try {
 			info = await stat(filePath);
 		} catch {
@@ -7957,64 +5259,14 @@ async function handleNotifyOpenOnce(
 	}
 	// #6660: a returned path's direct watched notice was sent by the service
 	// before this open; this open only sends the document content.
-	if (!silent && !returned) {
-		const onDisk = info !== undefined;
-		const watchedType = info
-			? watchedTypeForExisting(state, normalizedPath, info)
-			: FILE_CREATED;
-		if (
-			info &&
-			watchedType === FILE_CREATED &&
-			(await fileOperationFiltersMatch(
-				state.fileOperationFilters?.didCreate,
-				uri,
-				uri,
-				filePath,
-				filePath,
-			))
-		) {
-			await safeSendNotification(state.connection, "workspace/didCreateFiles", {
-				files: [{ uri }],
-			});
-		}
-		// #271: enqueue instead of sending now — the per-client queue coalesces a
-		// turn's file opens into a single notification, so push-diagnostics servers
-		// re-analyze the project once per burst rather than once per file. didOpen
-		// (below) still carries this file's content immediately, so the open
-		// document is analyzed without waiting on the batched watcher notify.
-		const birthMs = info ? pathBirthtimeMs(info, normalizedPath) : undefined;
-		enqueueWatchedChange(
-			state,
-			normalizedPath,
-			uri,
-			watchedType,
-			onDisk,
-			birthMs,
-			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
-			state.skipsOwnOpenNotice,
-		);
-		// #4535: a server that watches this file may have read its older bytes for
-		// an importer. pyright compares a didOpen with nothing: told of the change
-		// only after it, it answers the importer's pull `unchanged` (measured, 3 of
-		// 3; 0 of 3 with the event first). So the event leaves before the open when
-		// the bytes are newer than the server's start.
-		if (
-			info &&
-			watchedType === FILE_CHANGED &&
-			watchedTypeForOpen(info.mtimeMs, state.startedAtMs) === FILE_CREATED &&
-			watchedFileMatcher(state)?.(basename(filePath))
-		)
-			state.watchQueue.flush();
-		// #5131 round 2: only a config-declared server's notice can be its echo.
-		if (state.holdsOwnNoticeEcho)
-			noteOwnNoticeQueued(state, normalizedPath, uri, 0);
-	}
+	if (!silent && !returned)
+		await state.watched.opening(filePath, normalizedPath, uri, info);
 
 	if (!isClientAlive(state)) return { content: false, save: "none" };
 
 	// Live state, after the stat: a creation announced during it counts.
-	if (info && mayRefreshForFirstOpen(state)) {
-		refreshProjectForFirstOpen(state, normalizedPath, content, info.mtimeMs);
+	if (info && state.watched.mayRefreshForFirstOpen()) {
+		state.watched.refreshForFirstOpen(normalizedPath, content, info.mtimeMs);
 	}
 
 	const openSent = await sendFenced(
@@ -8024,7 +5276,7 @@ async function handleNotifyOpenOnce(
 		"textDocument/didOpen",
 		{ textDocument: { uri, languageId, version: 0, text: content } },
 	);
-	if (openSent) state.watchQueue.markSent(uri);
+	if (openSent) state.watched.documentSent(uri);
 	if (openSent)
 		recordSentContent(
 			state,
@@ -8034,11 +5286,15 @@ async function handleNotifyOpenOnce(
 			coalescedCount,
 			contentHash,
 		);
-	state.pendingOpens.delete(normalizedPath);
-	state.openDocuments.add(normalizedPath);
-	state.closedDocuments?.delete(normalizedPath);
-	state.openDocumentUris?.set(normalizedPath, uri);
-	enforceOpenDocumentCap(state);
+	state.documents.opened(normalizedPath, uri);
+	state.documents.enforceCap(
+		state.serverId,
+		(victim) => state.evidence.pendingDiagnostics.has(victim),
+		(victim) =>
+			enqueueDocumentNotify(state, victim, () =>
+				closeDocumentOnce(state, victim, victim, true),
+			),
+	);
 	const save = openSent
 		? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
 		: "none";
@@ -8067,179 +5323,31 @@ async function handleNotifyOpenOnce(
 }
 
 /**
- * Replace only notifications that have not started a transport write. A
- * microtask starts the first entry so a synchronous burst of callers installs
- * one latest entry before any bytes are handed to vscode-jsonrpc. Once an
- * entry starts, it runs to completion; LSP has no cancellation/acknowledgement
- * for notifications, so dropping a started write could violate didOpen before
- * didChange ordering or leave a partial message in the pipe.
+ * {@link DocumentNotifyQueues.enqueue} with this client's send of a stale
+ * entry's save.
  */
 function enqueueDocumentNotify(
 	state: LSPClientState,
 	normalizedPath: string,
-	run: (
-		coalescedCount: number,
-		saved: boolean,
-		onlyIfOwed?: boolean,
-	) => Promise<NotifyDelivery | boolean | void>,
-	saved = false,
+	run: DocumentNotifyRun,
+	saved?: boolean,
 	readStamp?: number,
-	close = false,
-	/**
-	 * #3405: a save with no content (`handleNotifySave`). It never replaces a
-	 * pending entry: it hands that entry its save and keeps the entry's run,
-	 * stamp and count, as a stale read does, so the bytes the server ends with
-	 * cannot change.
-	 */
-	saveOnly = false,
-	onlyIfOwed = false,
-	/**
-	 * #6538: the close of a deleted file. It runs before this entry's send, and
-	 * a replacing entry carries it, as it carries `saved`.
-	 */
+	close?: boolean,
+	saveOnly?: boolean,
+	onlyIfOwed?: boolean,
 	closeFirst?: () => Promise<void>,
 ): Promise<NotifyDelivery> {
-	let queue = state.notifyChangeQueues.get(normalizedPath);
-	if (!queue) {
-		queue = { running: false, active: undefined };
-		state.notifyChangeQueues.set(normalizedPath, queue);
-	}
-	return new Promise<NotifyDelivery>((resolve, reject) => {
-		// #3477: sending this touch after the queued close would re-open the
-		// path, or reach the server as a didChange for a closed document.
-		if (queue!.closing && !close) {
-			resolve({ content: false, save: "none" });
-			return;
-		}
-		const previous = queue?.pending;
-		// Keep superseded callers attached to the replacement's completion. The
-		// notification is dropped, but callers such as the auxiliary backlog
-		// ledger must not observe completion before the newest content is sent.
-		const waiters = previous?.waiters ?? [];
-		if (close) {
-			// The close supersedes unsent touches: their content is never sent.
-			for (const waiter of waiters) waiter.stale = true;
-			queue!.closing = true;
-		}
-		// #3481: last-READ-wins. An entry read before the pending one does not
-		// replace it; its caller waits on the newer send and learns it was stale.
-		// #3544: nor does one read before the content this path last sent. The
-		// runner drops it, and with it the unstamped touch it would replace.
-		const lastSent = state.sentReadStamps.get(normalizedPath);
-		const before = (a: number | undefined, b: number | undefined) =>
-			a !== undefined && b !== undefined && a < b;
-		const stale =
-			previous !== undefined &&
-			(saveOnly ||
-				before(readStamp, previous.readStamp) ||
-				before(readStamp, lastSent));
-		// #3544: a pending stamp older than the last send belongs to bytes the
-		// runner drops; an unstamped replacement must not inherit it.
-		const heldStamp = before(previous?.readStamp, lastSent)
-			? undefined
-			: previous?.readStamp;
-		waiters.push({ resolve, reject, stale });
-		queue!.pending = {
-			closeFirst: closeFirst ?? previous?.closeFirst,
-			run: stale ? previous!.run : run,
-			saveOnly: stale ? previous!.saveOnly : saveOnly,
-			waiters,
-			// A save-only entry coalesces no content send.
-			coalescedCount:
-				(previous?.coalescedCount ?? 0) + (previous && !saveOnly ? 1 : 0),
-			saved: saved || previous?.saved === true,
-			// An explicit save in either entry keeps its notification request.
-			onlyIfOwed:
-				onlyIfOwed && (previous === undefined || previous.onlyIfOwed === true),
-			// An unstamped replacement cannot say how old its bytes are; keeping the
-			// pending stamp keeps an older read arriving next out (#3481 round 1).
-			// A close carries no content, so it never inherits a stamp: the
-			// runner's stale-read drop must not drop the didClose (#3477).
-			readStamp: close
-				? undefined
-				: stale
-					? previous!.readStamp
-					: (readStamp ?? heldStamp),
-		};
-		if (queue!.running) return;
-		queue!.running = true;
-		// Let same-turn callers replace the unwritten entry before the runner
-		// invokes the transport. Different path queues still start independently.
-		void Promise.resolve().then(async () => {
-			try {
-				for (;;) {
-					const next = queue!.pending;
-					if (!next) break;
-					queue!.pending = undefined;
-					queue!.active = next;
-					// Read before the close, which drops the stamp: a read older than
-					// the last send stays stale after it (#6538).
-					const lastSent = state.sentReadStamps.get(normalizedPath);
-					// #6538: first, so no drop or send below can skip the close.
-					if (next.closeFirst) await next.closeFirst();
-					// #3481: an entry read before the content this path last sent
-					// would replace newer bytes with older ones. Drop it; its
-					// callers resolve without claiming a send.
-					if (
-						next.readStamp !== undefined &&
-						lastSent !== undefined &&
-						next.readStamp < lastSent
-					) {
-						// #3405: the save still happened. The server holds newer bytes,
-						// so the save goes out for the document it holds.
-						if (next.saved)
-							await sendDidSaveForHeldDocument(state, normalizedPath);
-						for (const waiter of next.waiters)
-							waiter.resolve({ content: false, save: "none" });
-						continue;
-					}
-					// An unstamped send (a warm-up, an explicit query) cannot say how
-					// old its bytes are, so it leaves the last stamp in place.
-					if (next.readStamp !== undefined)
-						state.sentReadStamps.set(normalizedPath, next.readStamp);
-					try {
-						const raw = await next.run(
-							next.coalescedCount,
-							next.saved,
-							next.onlyIfOwed,
-						);
-						const delivery: NotifyDelivery =
-							typeof raw === "boolean"
-								? { content: raw, save: "none" }
-								: raw === undefined
-									? { content: true, save: "none" }
-									: raw;
-						for (const waiter of next.waiters)
-							waiter.resolve(
-								waiter.stale ? { content: false, save: "none" } : delivery,
-							);
-					} catch (error) {
-						for (const waiter of next.waiters) waiter.reject(error);
-					}
-				}
-			} finally {
-				queue!.active = undefined;
-				queue!.running = false;
-				if (
-					!queue!.pending &&
-					state.notifyChangeQueues.get(normalizedPath) === queue
-				) {
-					state.notifyChangeQueues.delete(normalizedPath);
-				}
-			}
-		});
-	});
-}
-
-/** Drop unwritten document notifications when a client is torn down. */
-function cancelDocumentNotifyQueues(state: LSPClientState): void {
-	for (const queue of state.notifyChangeQueues.values()) {
-		// Never sent: not a landed write, so `touchFile` records nothing for it.
-		for (const waiter of queue.pending?.waiters ?? [])
-			waiter.resolve({ content: false, save: "none" });
-		queue.pending = undefined;
-	}
-	state.notifyChangeQueues.clear();
+	return state.documents.queue.enqueue(
+		normalizedPath,
+		() => sendDidSaveForHeldDocument(state, normalizedPath),
+		run,
+		saved,
+		readStamp,
+		close,
+		saveOnly,
+		onlyIfOwed,
+		closeFirst,
+	);
 }
 
 /**
@@ -8398,132 +5506,6 @@ export function handleNotifyOpen(
 }
 
 /**
- * #3543: resolves `true` only when the content went on the wire.
- *
- * #3545: `saved` is a save this entry carries for a touch it replaced, or
- * for an older saved read kept out behind it. The save happened, so it goes
- * out for the bytes this run left the server holding, as the open path does.
- */
-async function handleNotifyChangeOnce(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	normalizedPath: string,
-	coalescedCount = 0,
-	saved = false,
-	contentHash?: string,
-): Promise<NotifyDelivery> {
-	if (!isClientAlive(state)) return { content: false, save: "none" };
-	const uri = documentUri(state, filePath, normalizedPath);
-
-	if (!state.openDocuments.has(normalizedPath)) {
-		if (await closedAndGone(state, filePath, normalizedPath))
-			return { content: false, save: "none" };
-		// Safety fallback: keep protocol ordering valid even if caller sends
-		// didChange before first didOpen for this document.
-		const fallbackOpenSent = await sendFenced(
-			state,
-			normalizedPath,
-			uri,
-			"textDocument/didOpen",
-			{
-				textDocument: {
-					uri,
-					languageId: "plaintext",
-					version: 0,
-					text: content,
-				},
-			},
-		);
-		state.documentVersions.set(normalizedPath, 0);
-		state.documentOpenedAt.set(normalizedPath, Date.now());
-		state.diagnosticPublicationCounts.set(normalizedPath, 0);
-		if (fallbackOpenSent)
-			recordSentContent(
-				state,
-				normalizedPath,
-				0,
-				content,
-				coalescedCount,
-				contentHash,
-			);
-		state.openDocuments.add(normalizedPath);
-		// #3549: a re-open, like the main didOpen's. Left set, the publish
-		// handler dropped every later answer for the path.
-		state.closedDocuments?.delete(normalizedPath);
-		state.openDocumentUris?.set(normalizedPath, uri);
-		enforceOpenDocumentCap(state);
-		const save = fallbackOpenSent
-			? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
-			: "none";
-		return { content: fallbackOpenSent, save };
-	}
-
-	const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
-	state.documentVersions.set(normalizedPath, version);
-	noteDocumentSent(state, normalizedPath);
-	// Clear stale diagnostics before sending new content so waitForDiagnostics
-	// doesn't return immediately with the previous edit's results.
-	clearDiagnosticsForPath(state, normalizedPath);
-	return sendDocumentChange(
-		state,
-		normalizedPath,
-		uri,
-		version,
-		content,
-		coalescedCount,
-		saved,
-		contentHash,
-	);
-}
-
-/**
- * #2113: serialize the read/build/send/record transaction per document. The
- * content-change payload must be built against the content recorded by the
- * preceding send for this path; unrelated paths retain parallel sends.
- */
-function handleNotifyChangeDelivery(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
-	contentHash?: string,
-): Promise<NotifyDelivery> {
-	// #3543: the queued run makes the dead-client check and resolves false.
-	const normalizedPath = normalizeMapKey(filePath);
-	const wire = toWireDocument(state, content, contentHash);
-	// #3405: no `saved` argument — `LSPService.updateFile` is this path's only
-	// entry point and no caller declares a save through it, so a change never
-	// originates one. #3545: it still sends the save its entry inherited.
-	return enqueueDocumentNotify(
-		state,
-		normalizedPath,
-		(coalescedCount, queuedSaved) =>
-			handleNotifyChangeOnce(
-				state,
-				filePath,
-				wire.text,
-				normalizedPath,
-				coalescedCount,
-				queuedSaved,
-				wire.contentHash,
-			),
-	);
-}
-
-export function handleNotifyChange(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
-	contentHash?: string,
-): Promise<boolean> {
-	return handleNotifyChangeDelivery(state, filePath, content, contentHash).then(
-		(result) => result.content,
-	);
-}
-
-/**
  * #3477: a touch of a path this client closed, whose file is gone. It carries
  * bytes read before a rename moved the file (a carried-over cascade), and
  * opening them would leave the server a document for a file that no longer
@@ -8534,93 +5516,12 @@ async function closedAndGone(
 	filePath: string,
 	normalizedPath: string,
 ): Promise<boolean> {
-	if (!state.closedDocuments?.has(normalizedPath)) return false;
+	if (!state.documents.wasClosed(normalizedPath)) return false;
 	try {
 		await access(filePath);
 		return false;
 	} catch {
 		return true;
-	}
-}
-
-/**
- * #5700: a document just went on the wire again; it becomes the most recent.
- * `openDocuments` keeps send order, so its head is the least recent document.
- */
-function noteDocumentSent(state: LSPClientState, normalizedPath: string): void {
-	if (state.openDocuments.delete(normalizedPath))
-		state.openDocuments.add(normalizedPath);
-}
-
-/**
- * #5700: the cap's didClose failed for a reason other than a closed stream
- * (`safeSendNotification` rethrows only those). The document stays open, so
- * the next open past the cap retries it. The first failure per server is
- * logged; the ledger counts the rest under `<server id>:close-failed`.
- */
-function recordCapCloseFailure(
-	state: LSPClientState,
-	victim: string,
-	err: unknown,
-): void {
-	emitBounded(
-		"lsp_open_document_cap_close_failed",
-		`${state.serverId}:close-failed`,
-		{
-			filePath: victim,
-			durationMs: 0,
-			metadata: { serverId: state.serverId, reason: String(err) },
-		},
-		{
-			ledgerKind: "lsp-open-document-cap-close-failed",
-			risingEdgePer: "identity",
-			reason: "a didClose past the cap failed; the document stays open",
-		},
-	);
-}
-
-/**
- * #5700: keep at most `openDocumentCap` documents open on the server. Runs
- * after an open lands and closes the least recently sent documents first.
- *
- * A document with a live notify queue (the one just opened, a queued touch,
- * a close already queued) or a publish still settling is skipped: a queued
- * close supersedes an unsent touch, and a settling publish is a wait in
- * progress. The close is an ordinary entry on the document's own queue, not
- * the rename close (which refuses later touches), so a touch that arrives
- * after it opens the document again. The closed document's last findings stay
- * in the cache, marked `closed` by `getAllDiagnostics`; publishes for it are
- * dropped until it is open again.
- */
-function enforceOpenDocumentCap(state: LSPClientState): void {
-	const cap = state.openDocumentCap;
-	if (cap === undefined) return;
-	let excess = state.openDocuments.size - (state.budgetClosesQueued ?? 0) - cap;
-	if (excess <= 0) return;
-	for (const victim of state.openDocuments) {
-		if (excess <= 0) break;
-		if (
-			state.notifyChangeQueues.has(victim) ||
-			state.evidence.pendingDiagnostics.has(victim)
-		)
-			continue;
-		excess -= 1;
-		state.budgetClosesQueued = (state.budgetClosesQueued ?? 0) + 1;
-		void enqueueDocumentNotify(state, victim, () =>
-			closeDocumentOnce(state, victim, victim, true),
-		)
-			.catch((err: unknown) => recordCapCloseFailure(state, victim, err))
-			.finally(() => {
-				state.budgetClosesQueued = Math.max(
-					0,
-					(state.budgetClosesQueued ?? 1) - 1,
-				);
-			});
-		recordDegradationOnce({
-			kind: "lsp-open-document-cap",
-			subject: state.serverId,
-			reason: `closed the least recently sent documents past the cap of ${cap}; their last findings stay readable, marked closed, until the next touch opens them again`,
-		});
 	}
 }
 
@@ -8660,71 +5561,44 @@ async function closeDocumentOnce(
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
 	// #5835: a closed document's last report is no evidence a creation is missed.
-	state.reportedMissingModules?.delete(normalizedPath);
-	if (!state.openDocuments.has(normalizedPath)) {
+	state.watched.forgetReported(normalizedPath);
+	if (!state.documents.isOpen(normalizedPath)) {
 		// Not open here, but still closed for this client: see closedAndGone.
-		state.closedDocuments?.add(normalizedPath);
+		state.documents.markClosed(normalizedPath);
 		return;
 	}
 	// #5961: a closed document is read from disk, so a waiting notice goes.
-	state.watchQueue.release(documentUri(state, filePath, normalizedPath));
+	state.watched.documentNotHeld(documentUri(state, filePath, normalizedPath));
 	await safeSendNotification(state.connection, "textDocument/didClose", {
 		textDocument: {
 			uri: documentUri(state, filePath, normalizedPath),
 		},
 	});
-	noteServerTold(state);
-	cancelOpenPulls(state, normalizedPath);
-	state.openDocuments.delete(normalizedPath);
-	state.closedDocuments?.add(normalizedPath);
-	state.openDocumentUris?.delete(normalizedPath);
+	state.pulls.serverTold();
+	state.pulls.cancelOpen(normalizedPath);
+	state.documents.closedAtServer(normalizedPath);
 	// #6506: the next lifetime's versions restart, so the notice ends here.
 	state.notCoveredVersions?.delete(normalizedPath);
 	// #3482: the scans this lifetime expected still publish, after the close
 	// (counted as they are dropped) or after a reopen, so the counts span it.
 	carryExpectedPublicationsAcrossClose(state, normalizedPath);
-	state.documentVersions.delete(normalizedPath);
-	state.sentReadStamps.delete(normalizedPath);
-	state.documentOpenedAt.delete(normalizedPath);
 	state.diagnosticPublicationCounts.delete(normalizedPath);
 	// #1412 L1: projectIdentityProbedFiles is a claim-once memo scoped to the
 	// document's open lifetime (re-probing a closed-then-reopened file is
-	// harmless and cheap) — mirror openDocuments' own per-close cleanup so it
+	// harmless and cheap) — mirror the open set's own per-close cleanup so it
 	// doesn't grow unbounded across a long session's worth of open/close churn.
 	state.projectIdentityProbedFiles?.delete(normalizedPath);
-	const retained = state.documentContentHashes.get(normalizedPath);
-	if (retained?.text !== undefined) {
-		state.incrementalTextRetainedEntries = Math.max(
-			0,
-			(state.incrementalTextRetainedEntries ?? 1) - 1,
-		);
-		state.incrementalTextRetainedBytes = Math.max(
-			0,
-			(state.incrementalTextRetainedBytes ?? retained.text.length * 2) -
-				retained.text.length * 2,
-		);
-		// #2065 fix round 2 N1: `recordSentContent` and the eviction loop both
-		// delete from `incrementalTextBearingPaths` when they strip a path's
-		// text, but neither runs on close — this was the missing third writer.
-		// Without it, a closed path's membership in the aux set survives
-		// forever: below the 128-entry/64 MiB cap the eviction loop that would
-		// otherwise clean it up never runs at all, so the set grows by one
-		// stale entry per open/close cycle with nothing ever draining it — the
-		// exact unbounded-per-path-store class #2065 exists to close, just
-		// moved into the aux index instead of the byte-retention count itself.
-		state.incrementalTextBearingPaths?.delete(normalizedPath);
-	}
 	// Keep the hash/version binding only while the document is open; the full
 	// text is needed for the next edit, never after didClose (#2065).
-	state.documentContentHashes.delete(normalizedPath);
+	state.documents.forget(normalizedPath);
 	if (!retainFindings) clearDiagnosticsForPath(state, normalizedPath);
 	// #5737 round 2: a retained close keeps its findings but still advances the
 	// pull generation, so a pull in flight for this document cannot write over them.
 	// The receipt is dropped with the close, but still counts as answered.
 	else retainFindingsOnClose(state, normalizedPath);
-	// #2065 fix round 2 (reverts fix round 1 F4): `pullGenerations` is the
+	// #2065 fix round 2 (reverts fix round 1 F4): the pull generation is the
 	// eighth per-path map in this family, but it is deliberately NOT cleared
-	// here. `pullGenerationFor` defaults a missing entry to
+	// here. the pull owner defaults a missing entry to
 	// `0`, so deleting the entry on close resets the counter. A pull already
 	// in flight before the close captured its generation BEFORE this close's
 	// `clearDiagnosticsForPath` bump above ran. If the document is closed and
@@ -8822,19 +5696,16 @@ async function clientShutdownOnce(
 	state.isDestroyed = true;
 	cancelAllPendingReceipts(state);
 	// #6162: while the connection can still carry the cancel.
-	cancelOpenPulls(state);
-	state.pendingOpens.clear();
-	state.openDocuments.clear();
-	state.openDocumentUris?.clear();
+	state.pulls.cancelOpen();
 	// #2357: superseded notifications that have not started writing are moot
 	// once this client is dead; resolve their callers and release the queue.
-	cancelDocumentNotifyQueues(state);
-	// #1412 L1: mirror openDocuments' clear — a shut-down/evicted client's
+	state.documents.closeAll();
+	// #1412 L1: mirror the open set's clear — a shut-down/evicted client's
 	// probe memo is moot along with everything else document-scoped.
 	state.projectIdentityProbedFiles?.clear();
 	// #271: drop any pending watched-files batch + its timer (a dying client's
 	// queued FS changes are moot, and the timer must not outlive the connection).
-	state.watchQueue?.cancel();
+	state.watched?.cancel();
 	// #5895 r9 (CodeRabbit AHBi-): settle the pending push waits at the dead
 	// transition, not only in the `finally` below: the graceful handshake
 	// awaits two knob-bounded writes first (up to 24.8 days each at the
@@ -8964,26 +5835,6 @@ async function clientShutdownOnce(
  * inbound conversion uses; a missing or evicted binding keeps the raw offset
  * and records the degradation rather than dropping the request.
  */
-async function toWirePosition(
-	state: LSPClientState,
-	filePath: string,
-	line: number,
-	character: number,
-): Promise<{ line: number; character: number }> {
-	if (state.positionEncoding === "utf-16") return { line, character };
-	const binding = sentContentBinding(state, filePath);
-	if (binding === undefined) {
-		recordOutboundMissingContent(normalizeMapKey(filePath));
-		return { line, character };
-	}
-	return convertPosition(
-		state.positionEncoding,
-		binding.text,
-		{ line, character },
-		"toEncoding",
-	);
-}
-
 // #276: drop a navigation result whose document was edited while the request was
 // in flight. Mirrors the diagnostics-path older-version binding
 // (`readStoredAnswer`), which compares the version computed-against to the
@@ -9015,7 +5866,7 @@ export async function navRequest<T>(
 		staleCheckPath !== undefined ? normalizeMapKey(staleCheckPath) : undefined;
 	const requestVersion =
 		normalizedPath !== undefined
-			? state.documentVersions.get(normalizedPath)
+			? state.documents.versions.get(normalizedPath)
 			: undefined;
 	// #5097: the sender owns the deadline and the abort. Either one cancels the
 	// request on the wire and releases the busy count before this call resumes
@@ -9066,7 +5917,7 @@ export async function navRequest<T>(
 		requestVersion !== undefined &&
 		navStaleDropEnabled()
 	) {
-		const currentVersion = state.documentVersions.get(normalizedPath);
+		const currentVersion = state.documents.versions.get(normalizedPath);
 		if (currentVersion !== undefined && currentVersion > requestVersion) {
 			return undefined;
 		}
@@ -9097,9 +5948,8 @@ function isShutdownTimeoutError(err: unknown, timeoutMs: number): boolean {
 }
 
 // #1716: subject/scope used when a nav request has no `staleCheckPath` (e.g.
-// workspaceSymbol, call-hierarchy follow-ups) — mirrors WORKSPACE_PULL_SCOPE
-// above for the same reason: telemetry identity needs a stable placeholder
-// where there is no real path.
+// workspaceSymbol, call-hierarchy follow-ups): telemetry identity needs a
+// stable placeholder where there is no real path.
 const NAV_REQUEST_NO_PATH_SCOPE = "*no-path*";
 
 /**
@@ -9268,8 +6118,8 @@ function chooseLivenessProbe(state: LSPClientState): LivenessProbe | undefined {
 
 /** URI of any document this client currently holds open, if it holds one. */
 function firstOpenDocumentUri(state: LSPClientState): string | undefined {
-	for (const normalizedPath of state.openDocuments) {
-		const uri = state.openDocumentUris?.get(normalizedPath);
+	for (const normalizedPath of state.documents.openPaths()) {
+		const uri = state.documents.uri(normalizedPath);
 		if (uri !== undefined) return uri;
 	}
 	return undefined;
@@ -9554,7 +6404,7 @@ function validateWorkspaceEditVersions(
 			textDocument.version == null
 		)
 			continue;
-		const current = state.documentVersions.get(
+		const current = state.documents.versions.get(
 			normalizeMapKey(uriToPath(textDocument.uri)),
 		);
 		if (current === undefined || current !== textDocument.version) {
@@ -9574,7 +6424,7 @@ function validateWorkspaceEditVersions(
 // version to null is the spec's "do not check" — the freshness guarantee has
 // already been provided here by validateWorkspaceEditVersions at the correct
 // moment. The server-initiated workspace/applyEdit handler does NOT route
-// through here (it applies params.edit directly with state.documentVersions),
+// through here (it applies params.edit directly with state.documents.versions),
 // so its real preflight version check is left fully intact.
 function stripDocumentVersions(edit: LSPWorkspaceEdit): LSPWorkspaceEdit {
 	if (!Array.isArray(edit.documentChanges)) return edit;
@@ -9608,7 +6458,7 @@ export async function normalizeClientWorkspaceEdit(
 		edit,
 		state.positionEncoding,
 		state.root,
-		state.documentVersions,
+		state.documents.versions,
 	)) as LSPWorkspaceEdit;
 	return stripDocumentVersions(normalized);
 }
@@ -9685,7 +6535,7 @@ export function sentContentFor(
 			clientStartedAtMs?: number | undefined;
 	  }
 	| undefined {
-	const sent = state.documentContentHashes.get(normalizeMapKey(filePath));
+	const sent = state.documents.sent(normalizeMapKey(filePath));
 	return (
 		sent && {
 			hash: sent.hash,
@@ -9721,12 +6571,67 @@ export function hasNotifyInFlightFor(
 	state: LSPClientState,
 	filePath: string,
 ): boolean {
-	const queue = state.notifyChangeQueues.get(normalizeMapKey(filePath));
-	return [queue?.active, queue?.pending].some(
-		(entry) =>
-			entry !== undefined &&
-			(!entry.saveOnly || entry.closeFirst !== undefined),
-	);
+	return state.documents.queue.sendInFlight(normalizeMapKey(filePath));
+}
+
+/** #6758: what {@link WatchedFiles} may ask of its client. */
+function watchedFilesHost(state: LSPClientState): WatchedFilesHost {
+	return {
+		serverId: state.serverId,
+		root: state.root,
+		launchVariant: state.launchVariant,
+		startedAtMs: state.startedAtMs,
+		get resendRecheck() {
+			return state.resendRecheck;
+		},
+		get skipsOwnOpenNotice() {
+			return state.skipsOwnOpenNotice;
+		},
+		get didCreateFilters() {
+			return state.fileOperationFilters?.didCreate;
+		},
+		isAlive: () => isClientAlive(state),
+		isOpen: (path) => state.documents.isOpen(path),
+		uri: (filePath, normalizedPath) =>
+			documentUri(state, filePath, normalizedPath),
+		registrations: () => state.dynamicRegistrations.values(),
+		canReloadProjects: () =>
+			state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND),
+		sendWatchedChanges: (changes) =>
+			safeSendNotification(
+				state.connection,
+				"workspace/didChangeWatchedFiles",
+				{ changes },
+			),
+		sendDidCreate: (uris) =>
+			safeSendNotification(state.connection, "workspace/didCreateFiles", {
+				files: uris.map((uri) => ({ uri })),
+			}),
+		async reloadProjects() {
+			// No ambient abort signal: this call can run inside a touch's async
+			// context, and an aborted turn must not cancel the server's repair.
+			const response = await safeSendRequest<{ success?: boolean }>(
+				state.connection,
+				"workspace/executeCommand",
+				{
+					command: TSSERVER_REQUEST_COMMAND,
+					arguments: ["reloadProjects", {}],
+				},
+				undefined,
+				undefined,
+				{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
+			);
+			return response?.success === true;
+		},
+		noteCreations: (changes) => noteCreationsAwaitingRefresh(state, changes),
+		noteFlushed: (wanted) => noteOwnNoticeFlushed(state, wanted),
+		noteTold: () => state.pulls.serverTold(),
+		noteOwnNotice(normalizedPath, uri) {
+			// #5131 round 2: only a config-declared server's notice can be its echo.
+			if (state.holdsOwnNoticeEcho)
+				noteOwnNoticeQueued(state, normalizedPath, uri, 0);
+		},
+	};
 }
 
 export async function createLSPClient(options: {
@@ -9764,7 +6669,7 @@ export async function createLSPClient(options: {
 	/** #6162: `LSPServerInfo.timedOutPull`. */
 	timedOutPull?: LspTimedOutPull;
 	onDiagnosticsPublished?: (serverId: string) => void;
-	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
+	/** #5700: the open-document cap, from the registry. */
 	openDocumentCap?: number;
 	/** #6506: `LSPServerInfo.transportWrapper`, from the registry. */
 	transportWrapper?: TransportWrapper;
@@ -9980,9 +6885,9 @@ export async function createLSPClient(options: {
 	// SAFETY: three fields below are seeded `undefined as unknown as T` because
 	// they cannot be built here. `workspaceDiagnosticsSupport` and
 	// `operationSupport` are derived from the server's `initialize` result, and
-	// `watchQueue`'s flush closure needs `state` itself. Each is assigned
+	// `watched`'s host reads `state` itself. Each is assigned
 	// in this same function before `state` reaches any caller:
-	// `state.watchQueue` on the statement immediately after this literal, and
+	// `state.watched` on the statement immediately after this literal, and
 	// the two capability fields right after the `initialize` handshake
 	// returns. Reorder that and the fields are genuinely `undefined` at their
 	// declared non-optional types.
@@ -9991,35 +6896,21 @@ export async function createLSPClient(options: {
 		isConnected: true,
 		isDestroyed: false,
 		startedAtMs: Date.now(),
-		createdAnnounced: new BoundedFifoMap<string, number>(4096),
-		deletedPaths: new BoundedFifoMap<string, true>(4096),
-		nextCreationId: 0,
-		unrefreshedCreations: new BoundedFifoMap<string, UnrefreshedCreation>(4096),
-		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,
 		shutdownOptions: undefined,
 		exitedAt: undefined,
 		connectionDisposed: false,
-		lastError: undefined,
 		connection,
 		...(transport !== undefined && { transport }),
 		get evidence() {
 			return evidence;
 		},
-		pullFailureHistory: [],
+		pulls: createPullRequests(options.timedOutPull),
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
-		documentOpenedAt: new Map(),
 		diagnosticEmitter,
-		documentVersions: new Map(),
-		notifyChangeQueues: new Map(),
-		sentReadStamps: new Map(),
-		documentContentHashes: new Map(),
-		incrementalTextRetainedEntries: 0,
-		incrementalTextBearingPaths: new Set(),
-		incrementalTextRetainedBytes: 0,
-		openDocuments: new Set(),
+		documents: new OpenDocuments(options.openDocumentCap),
 		// #4764: the declared role, so a config-load failure gates only an
 		// auxiliary scanner's empty publications.
 		...(role !== undefined && { serverRole: role }),
@@ -10033,7 +6924,6 @@ export async function createLSPClient(options: {
 			role,
 		),
 		...(options.resendRecheck && { resendRecheck: options.resendRecheck }),
-		...(options.timedOutPull && { timedOutPull: options.timedOutPull }),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		// #6077: one-shot, per client session.
@@ -10042,12 +6932,6 @@ export async function createLSPClient(options: {
 		awaitedNotices: 0,
 		awaitedTitleTimeoutLogged: false,
 		diagnosticFences: new Map(),
-		closedDocuments: new Set(),
-		...(options.openDocumentCap !== undefined && {
-			openDocumentCap: options.openDocumentCap,
-		}),
-		openDocumentUris: new Map(),
-		pendingOpens: new Set(),
 		projectIdentityProbedFiles: new Set(),
 		// these are filled in after initialize — cast to avoid two-phase init
 		workspaceDiagnosticsSupport:
@@ -10066,62 +6950,14 @@ export async function createLSPClient(options: {
 		launchVariant,
 		root,
 		lspProcess,
-		// two-phase: the flush closure needs `state` (below)
-		// SAFETY: state construction completes before the flush closure can run.
-		watchQueue: undefined as unknown as WatchedFilesQueue,
+		// two-phase: the host reads `state` (below)
+		// SAFETY: assigned on the statement after this literal.
+		watched: undefined as unknown as WatchedFiles,
 	};
 	activeLspClientSet().add(state);
 	if (holdsForRefresh(state)) state.refreshOwedSince = state.startedAtMs;
 
-	// #271: batch per-file workspace/didChangeWatchedFiles into one notification
-	// per debounce window, so an N-file turn re-indexes the server once, not N×.
-	// One clock for a batch: its Created records and its event proofs.
-	let flushedAt = 0;
-	state.watchQueue = new WatchedFilesQueue(
-		(changes) => {
-			flushedAt = Date.now();
-			if (!isClientAlive(state)) return;
-			// #5961: decided here, not at enqueue: a registration or withdrawal
-			// that lands inside the debounce window applies to what is queued.
-			const wanted = watchedChangesFor(
-				changes,
-				state.dynamicRegistrations.values(),
-			);
-			noteCreationsAwaitingRefresh(state, changes);
-			// Before the empty check: an all-held batch must drop its echo entries.
-			noteOwnNoticeFlushed(state, wanted);
-			if (wanted.length === 0) return;
-			const at = flushedAt;
-			const covers = watchedFileMatcher(state);
-			noteServerTold(state);
-			void safeSendNotification(
-				state.connection,
-				"workspace/didChangeWatchedFiles",
-				{ changes: wanted },
-			).then((sent) => {
-				// #6574: only a `silent` server's re-send asks for this proof.
-				if (!sent || !covers || state.resendRecheck !== "silent") return;
-				const told = wanted
-					.filter(({ type }) => type !== FILE_DELETED)
-					.map(({ uri }) => uriToPath(uri))
-					.filter((filePath) => covers(basename(filePath)));
-				noteWatchedEventSent(state.serverId, state.root, told, at);
-			});
-		},
-		undefined,
-		// #4320: a creation can answer an import a cached finding reported missing.
-		// #4346: the paths go with it, so only entries whose dependency scope
-		// holds one are refused.
-		(uris) => {
-			noteWorkspaceFileCreated(
-				state.serverId,
-				state.root,
-				uris.map(uriToPath),
-				flushedAt,
-			);
-			refreshProjectForCreations(state);
-		},
-	);
+	state.watched = new WatchedFiles(watchedFilesHost(state));
 
 	// #4758: `initializationOptions` stays the server's own startup shape, while
 	// the settings tree (what a `workspace/configuration` pull is answered from,
@@ -10240,39 +7076,13 @@ export async function createLSPClient(options: {
 	state.workspaceDiagnosticsSupport =
 		detectWorkspaceDiagnosticsSupport(initResult);
 	state.operationSupport = detectOperationSupport(initResult);
-	const capabilities = ((initResult as { capabilities?: unknown })
-		?.capabilities ?? {}) as Record<string, unknown>;
-	const workspace = isCapabilityRecord(capabilities.workspace)
-		? capabilities.workspace
-		: undefined;
-	const fileOperations = isCapabilityRecord(workspace)
-		? workspace.fileOperations
-		: undefined;
-	const malformedFileOperationRegistrations = new Set<
-		"didCreate" | "willRename" | "didRename"
-	>();
-	if (isCapabilityRecord(fileOperations)) {
-		for (const operation of ["didCreate", "willRename", "didRename"] as const) {
-			if (
-				fileOperations[operation] !== undefined &&
-				parseFileOperationFilters(fileOperations[operation]) === undefined
-			) {
-				malformedFileOperationRegistrations.add(operation);
-			}
-		}
-	}
-	state.fileOperationMalformedRegistrations =
-		malformedFileOperationRegistrations;
-	if (isCapabilityRecord(fileOperations)) {
-		state.fileOperationFilters = {
-			// #6712: no filter, so none of the three senders names a path.
-			didCreate:
-				options.createdFileNotice === "leaves-stale"
-					? undefined
-					: parseFileOperationFilters(fileOperations.didCreate),
-			willRename: parseFileOperationFilters(fileOperations.willRename),
-			didRename: parseFileOperationFilters(fileOperations.didRename),
-		};
+	const fileOperationRead = readFileOperationRegistrations(
+		initResult,
+		options.createdFileNotice,
+	);
+	state.fileOperationMalformedRegistrations = fileOperationRead.malformed;
+	if (fileOperationRead.filters) {
+		state.fileOperationFilters = fileOperationRead.filters;
 	}
 	state.positionEncoding = negotiatePositionEncoding(
 		(initResult as { capabilities?: unknown })?.capabilities,
@@ -10329,11 +7139,7 @@ export async function createLSPClient(options: {
 
 		/** Last N lines of server stderr for diagnostics. */
 		recentStderr: (lines?: number) => recentStderr(lines),
-		getPullFailureHistory: () =>
-			state.pullFailureHistory.map((entry) => ({
-				...entry,
-				message: entry.message.slice(0, 200),
-			})),
+		getPullFailureHistory: () => state.pulls.failures(),
 
 		/** Pre-request health check — returns error string if dead. */
 		checkAlive: () => checkProcessAlive(),
@@ -10378,9 +7184,6 @@ export async function createLSPClient(options: {
 				if (!saved) return delivery.content;
 				return delivery.content ? delivery : false;
 			},
-			async change(filePath, content, contentHash) {
-				return handleNotifyChange(state, filePath, content, contentHash);
-			},
 			async save(filePath, onlyIfOwed, text) {
 				return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text);
 			},
@@ -10388,12 +7191,12 @@ export async function createLSPClient(options: {
 				handleNotifyExternalChange(state, filePath, type, owed);
 			},
 			flushWatched() {
-				if (isClientAlive(state)) state.watchQueue.flush();
+				if (isClientAlive(state)) state.watched.flush();
 			},
 			announceCreated(entries) {
 				// Detached from the touch: a send that throws a non-stream error
 				// is counted with the touch's own announcement failures.
-				handleAnnounceCreated(state, entries).catch((cause: unknown) => {
+				state.watched.announceCreated(entries).catch((cause: unknown) => {
 					incrementDegradationCount({
 						kind: "lsp-sibling-announcement",
 						subject: `${state.serverId}:workspace/didCreateFiles`,
@@ -10402,7 +7205,7 @@ export async function createLSPClient(options: {
 				});
 			},
 			announceReturned(filePaths) {
-				handleAnnounceReturned(state, filePaths);
+				state.watched.announceReturned(filePaths);
 			},
 		},
 
@@ -10517,7 +7320,7 @@ export async function createLSPClient(options: {
 					binding: reading.binding,
 					// #5700: the open-document cap closed it; the server no longer
 					// re-checks it, so these are its last findings, not live ones.
-					...(state.closedDocuments?.has(key) && { closed: true }),
+					...(state.documents.wasClosed(key) && { closed: true }),
 				});
 			}
 			return result;
@@ -10559,10 +7362,6 @@ export async function createLSPClient(options: {
 					pullOutcome: state.evidence.documentPullOutcome,
 				}),
 			};
-		},
-
-		requestWorkspaceDiagnostics(budgetMs: number) {
-			return clientRequestWorkspaceDiagnostics(state, budgetMs);
 		},
 
 		getOperationSupport() {
@@ -10622,7 +7421,7 @@ export async function createLSPClient(options: {
 
 		async requestDocumentPull(filePath, budgetMs, abortSignal) {
 			if (state.serverStatus?.quiescent === false) return false;
-			const before = state.evidence.lastPullRequestSequence ?? 0;
+			const sent = state.pulls.watchSends(normalizeMapKey(filePath));
 			const outcome = await pullDiagnosticsWhenReady(
 				state,
 				filePath,
@@ -10633,7 +7432,7 @@ export async function createLSPClient(options: {
 			// An answer with no send came from the open pull this ask joined.
 			return (
 				(outcome !== PULL_UNSETTLED && outcome.status !== "unavailable") ||
-				pullSentSince(state, normalizeMapKey(filePath), before)
+				sent()
 			);
 		},
 
@@ -10738,11 +7537,11 @@ export async function createLSPClient(options: {
 		},
 
 		isDocumentOpen(filePath) {
-			return state.openDocuments.has(normalizeMapKey(filePath));
+			return state.documents.isOpen(normalizeMapKey(filePath));
 		},
 
 		openDocumentPaths() {
-			return [...state.openDocuments];
+			return state.documents.openPaths();
 		},
 
 		getSentContent(filePath) {
@@ -10750,25 +7549,15 @@ export async function createLSPClient(options: {
 		},
 
 		watchedFileMatcher() {
-			return watchedFileMatcher(state);
+			return state.watched.matcher();
 		},
 
 		watchedFileOwes(filePath, type) {
-			const name = basename(filePath);
-			return [...state.dynamicRegistrations.values()].some((registration) =>
-				registration.watchers?.some(
-					(covers) =>
-						!covers.catchAll &&
-						// FileChangeType 1, 2, 3 are WatchKind bits 1, 2, 4.
-						(type === undefined || (covers.kinds & (1 << (type - 1))) !== 0) &&
-						isUnderDir(filePath, covers.registeredRoot ?? state.root) &&
-						covers(name),
-				),
-			);
+			return state.watched.owes(filePath, type);
 		},
 
 		watchedFileRoots() {
-			return watchedFileRoots(state);
+			return state.watched.roots();
 		},
 
 		hasNotifyInFlight(filePath) {
@@ -11016,7 +7805,7 @@ function sendFenced(
 ): Promise<boolean> {
 	// #6706: a waiting notice about a watched file leaves before the document.
 	if (method === "textDocument/didOpen" || method === "textDocument/didChange")
-		state.watchQueue.flushIfOwed();
+		state.watched.flushIfOwed();
 	const sent = safeSendNotification(state.connection, method, params);
 	armDiagnosticsFence(state, normalizedPath, uri);
 	return sent;
@@ -11161,7 +7950,7 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  * request into release: the bound fires, or the caller's `signal` aborts, and
  * the request is let go once, here, instead of per caller. Omitting it keeps
  * the request pending on purpose, for the callers that watch for the late
- * answer themselves (the pull diagnostics, `abandonedPullRequests`).
+ * answer themselves (the pull diagnostics, `pull.ts`).
  *
  * Transitions (the sender applies them; no caller does). Cancel-and-release
  * kinds are navigation, `codeAction/resolve`, the liveness ping and the
@@ -11180,7 +7969,7 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  *   handed to `onLateSettle` after a timeout only.
  */
 /** #6232: what safeSendRequest observed when a cancellation folded the reply to `undefined`. */
-interface RequestSettlement {
+export interface RequestSettlement {
 	cancelled: boolean;
 	/** The cancellation error, kept so a pull can read ServerCancelled's `data`. */
 	error?: unknown;
@@ -11190,7 +7979,7 @@ interface RequestSettlement {
 	cancelWire?: () => void;
 }
 
-interface RequestBound {
+export interface RequestBound {
 	timeoutMs: number;
 	/** Send `$/cancelRequest` when the timer fires. A caller abort always cancels; a call that must never cancel passes no signal. */
 	cancel: boolean;
@@ -11354,27 +8143,6 @@ async function safeSendRequest<T>(
 	}
 }
 
-// vscode-jsonrpc rejects a token-cancelled request with a `ResponseError` whose
-// code is `RequestCancelled` (-32800) or `ServerCancelled` (-32802). Treat both
-// as "no result" rather than a failure. (isStreamError also matches the
-// "cancelled" message text; this adds the structured error-code path.)
-function isCancellationError(err: unknown): boolean {
-	const code = (err as { code?: unknown } | null)?.code;
-	return code === -32800 || code === -32802;
-}
-
-/**
- * #6232: a ServerCancelled (-32802) error's retriggerRequest, defaulting to
- * true when data is absent per the 3.18 specification. `undefined` for every
- * other error.
- */
-function serverCancelledRetrigger(err: unknown): boolean | undefined {
-	const candidate = err as { code?: unknown; data?: unknown } | null;
-	if (candidate?.code !== -32802) return undefined;
-	const data = candidate.data as { retriggerRequest?: unknown } | undefined;
-	return data?.retriggerRequest !== false;
-}
-
 // `ContentModified` (-32801): the document changed while the request was in
 // flight, so the server couldn't answer against a consistent state. Retryable —
 // the only LSP error code worth a second attempt on the edit hot path (#238).
@@ -11402,245 +8170,4 @@ function isStreamError(err: unknown): boolean {
 		(err as { code?: string }).code === "ERR_STREAM_WRITE_AFTER_END" ||
 		(err as { code?: string }).code === "EPIPE"
 	);
-}
-
-// Using shared path utilities from path-utils.ts
-
-function detectWorkspaceDiagnosticsSupport(
-	initResult: unknown,
-): LSPWorkspaceDiagnosticsSupport {
-	const capabilities =
-		typeof initResult === "object" && initResult !== null
-			? (initResult as { capabilities?: Record<string, unknown> }).capabilities
-			: undefined;
-	const diagnosticProvider = capabilities?.diagnosticProvider;
-	if (!diagnosticProvider) {
-		return {
-			advertised: false,
-			mode: "push-only",
-			workspaceDiagnostics: false,
-			diagnosticProviderKind: "none",
-		};
-	}
-
-	if (typeof diagnosticProvider === "boolean") {
-		return {
-			advertised: diagnosticProvider,
-			mode: diagnosticProvider ? "pull" : "push-only",
-			// The boolean form of diagnosticProvider only signals document pull.
-			workspaceDiagnostics: false,
-			diagnosticProviderKind: "boolean",
-		};
-	}
-
-	if (typeof diagnosticProvider === "object") {
-		return {
-			advertised: true,
-			mode: "pull",
-			workspaceDiagnostics:
-				(diagnosticProvider as { workspaceDiagnostics?: unknown })
-					.workspaceDiagnostics === true,
-			diagnosticProviderKind: "object",
-		};
-	}
-
-	return {
-		advertised: false,
-		mode: "push-only",
-		workspaceDiagnostics: false,
-		diagnosticProviderKind: typeof diagnosticProvider,
-	};
-}
-
-function detectExecuteCommands(initResult: unknown): string[] {
-	const capabilities =
-		typeof initResult === "object" && initResult !== null
-			? (initResult as { capabilities?: Record<string, unknown> }).capabilities
-			: undefined;
-	const provider = capabilities?.executeCommandProvider;
-	if (typeof provider !== "object" || provider === null) return [];
-	const commands = (provider as { commands?: unknown }).commands;
-	if (!Array.isArray(commands)) return [];
-	return commands.filter((cmd): cmd is string => typeof cmd === "string");
-}
-
-function detectOperationSupport(initResult: unknown): LSPOperationSupport {
-	const capabilities =
-		typeof initResult === "object" && initResult !== null
-			? (initResult as { capabilities?: Record<string, unknown> }).capabilities
-			: undefined;
-
-	const hasProvider = (key: string): boolean => {
-		const value = capabilities?.[key];
-		if (value === undefined || value === null) return false;
-		if (typeof value === "boolean") return value;
-		return isCapabilityRecord(value);
-	};
-	const codeActionProvider = capabilities?.codeActionProvider;
-	const workspace = capabilities?.workspace;
-	const fileOperations = isCapabilityRecord(workspace)
-		? workspace.fileOperations
-		: undefined;
-
-	return {
-		definition: hasProvider("definitionProvider"),
-		typeDefinition: hasProvider("typeDefinitionProvider"),
-		declaration: hasProvider("declarationProvider"),
-		references: hasProvider("referencesProvider"),
-		hover: hasProvider("hoverProvider"),
-		signatureHelp: hasProvider("signatureHelpProvider"),
-		documentSymbol: hasProvider("documentSymbolProvider"),
-		workspaceSymbol: hasProvider("workspaceSymbolProvider"),
-		codeAction: hasProvider("codeActionProvider"),
-		codeActionResolve:
-			isCapabilityRecord(codeActionProvider) &&
-			codeActionProvider.resolveProvider === true,
-		rename: hasProvider("renameProvider"),
-		willRenameFiles:
-			isCapabilityRecord(fileOperations) &&
-			isFileOperationRegistrationOptions(fileOperations.willRename),
-		didRenameFiles:
-			isCapabilityRecord(fileOperations) &&
-			isFileOperationRegistrationOptions(fileOperations.didRename),
-		didCreateFiles:
-			isCapabilityRecord(fileOperations) &&
-			isFileOperationRegistrationOptions(fileOperations.didCreate),
-		implementation: hasProvider("implementationProvider"),
-		callHierarchy: hasProvider("callHierarchyProvider"),
-	};
-}
-
-function isCapabilityRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isFileOperationRegistrationOptions(value: unknown): boolean {
-	return parseFileOperationFilters(value) !== undefined;
-}
-
-/** One parsed `FileOperationFilter` from a registration-options object. */
-export interface LSPFileOperationFilter {
-	scheme: string | undefined;
-	glob: string;
-	matches: "file" | "folder" | undefined;
-	ignoreCase: boolean;
-}
-
-/**
- * Parse the filters of a `FileOperationRegistrationOptions` object. Returns
- * `undefined` when the options are absent or malformed — callers treat that as
- * "no interest declared" and fail closed, never sending the operation.
- */
-function parseFileOperationFilters(
-	value: unknown,
-): LSPFileOperationFilter[] | undefined {
-	if (!isCapabilityRecord(value) || !Array.isArray(value.filters)) {
-		return undefined;
-	}
-	const filters: LSPFileOperationFilter[] = [];
-	for (const entry of value.filters) {
-		if (!isCapabilityRecord(entry)) return undefined;
-		const pattern = entry.pattern;
-		if (
-			!isCapabilityRecord(pattern) ||
-			typeof pattern.glob !== "string" ||
-			pattern.glob.trim() === ""
-		) {
-			return undefined;
-		}
-		if (
-			entry.scheme !== undefined &&
-			(typeof entry.scheme !== "string" ||
-				entry.scheme.trim() === "" ||
-				!/^[A-Za-z][A-Za-z0-9+.-]*$/.test(entry.scheme))
-		) {
-			return undefined;
-		}
-		const matches = pattern.matches;
-		if (matches !== undefined && matches !== "file" && matches !== "folder") {
-			return undefined;
-		}
-		if (pattern.options !== undefined && !isCapabilityRecord(pattern.options)) {
-			return undefined;
-		}
-		const options = isCapabilityRecord(pattern.options)
-			? pattern.options
-			: undefined;
-		if (
-			options?.ignoreCase !== undefined &&
-			typeof options.ignoreCase !== "boolean"
-		) {
-			return undefined;
-		}
-		filters.push({
-			scheme: entry.scheme?.toLowerCase(),
-			glob: pattern.glob,
-			matches: matches === "file" || matches === "folder" ? matches : undefined,
-			ignoreCase: options?.ignoreCase === true,
-		});
-	}
-	return filters;
-}
-
-/**
- * Whether ANY parsed filter expresses interest in either path of a rename.
- * Conservative by design: unsupported URI schemes, an unresolved explicit
- * file/folder kind, malformed URIs, and zero filters all match nothing.
- */
-async function fileOperationFiltersMatch(
-	filters: LSPFileOperationFilter[] | undefined,
-	oldUri: string,
-	newUri: string,
-	oldFilePath: string,
-	newFilePath: string,
-): Promise<boolean> {
-	if (!filters || filters.length === 0) return false;
-	const candidates = [oldUri, newUri].flatMap(fileOperationUriCandidates);
-	const entityKind = filters.some((filter) => filter.matches !== undefined)
-		? await probeRenameEntityKind(oldFilePath, newFilePath)
-		: undefined;
-	for (const filter of filters) {
-		if (filter.scheme !== undefined && filter.scheme !== "file") continue;
-		if (filter.matches !== undefined && filter.matches !== entityKind) continue;
-		for (const candidate of candidates) {
-			try {
-				if (
-					minimatch(candidate, filter.glob, {
-						nocase: filter.ignoreCase,
-						dot: true,
-					})
-				) {
-					return true;
-				}
-			} catch {
-				// Malformed glob implementations must never widen server fan-out.
-			}
-		}
-	}
-	return false;
-}
-
-function fileOperationUriCandidates(uri: string): string[] {
-	// pi-lens performs local filesystem renames only. Even when a caller supplies
-	// preserved URI spelling, another scheme cannot describe that operation, and
-	// a file URI no path can name matches nothing (#5970: the seam decodes a
-	// drive or UNC URI with Windows rules on every host).
-	const filePath = decodeFileUri(uri);
-	return filePath === undefined ? [] : [toPosix(filePath)];
-}
-
-async function probeRenameEntityKind(
-	oldFilePath: string,
-	newFilePath: string,
-): Promise<"file" | "folder" | undefined> {
-	for (const filePath of [oldFilePath, newFilePath]) {
-		try {
-			const info = await lstat(filePath);
-			return info.isDirectory() ? "folder" : "file";
-		} catch {
-			// Before the rename the old path normally exists; after it, the new path
-			// does. Probe both instead of deriving behavior from the host OS.
-		}
-	}
-	return undefined;
 }

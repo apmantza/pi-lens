@@ -5,10 +5,8 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { resolve } from "node:path";
 
-import { goClient } from "../../go-client.js";
-import { pathsEqual, relativeInside } from "../../path-utils.js";
+import { goClient, goPackageArg } from "../../go-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
@@ -40,25 +38,12 @@ const goVetRunner: RunnerDefinition = {
 			return toolAbsentSkip(ctx.cwd);
 		}
 
-		// Vet the package containing the file from the module root.
-		//
-		// `go vet <one-file.go>` compiles that file in isolation, so same-package
-		// symbols defined in sibling files read as false `undefined: X`, and when
-		// the spawn cwd is outside the module the run also reports
-		// `go.mod file not found` (#263). ctx.cwd is the go.mod module root
-		// (resolveLanguageRootForFile, markers ["go.mod"]), so vet the file's
-		// package from there.
+		// Vet the package containing the file from the module root. ctx.cwd is the
+		// go.mod module root (resolveLanguageRootForFile, markers ["go.mod"]). A
+		// file outside it (unexpected) vets the root package; the filename filter
+		// below still prevents mis-attribution.
 		const cwd = resolveRunnerCwd(ctx, "go-vet");
-		const fileRel = relativeInside(cwd, ctx.filePath);
-		const pkgPath =
-			fileRel === undefined
-				? // File isn't under ctx.cwd (unexpected — ctx.cwd is the go.mod root).
-					// Vet the root package as a safe fallback rather than emit `./../x`;
-					// the filename filter below still prevents mis-attribution.
-					"."
-				: fileRel.includes("/")
-					? "./" + fileRel.slice(0, fileRel.lastIndexOf("/"))
-					: ".";
+		const pkgPath = goPackageArg(cwd, ctx.filePath) ?? ".";
 
 		const result = await safeSpawnAsync(goExe, ["vet", pkgPath], {
 			timeout: 30000,
@@ -103,7 +88,6 @@ const goVetRunner: RunnerDefinition = {
 		// filesystem instead of a platform list, so it is also right on a
 		// case-folding POSIX mount. It does NOT resolve symlinks on POSIX
 		// (`clients/path-utils.ts:181`); nothing here relies on that.
-		const absTarget = resolve(ctx.filePath);
 		// A vet that printed something with no diagnostic line in it is no vet
 		// report (#5258), not a clean package; a sibling-file line is an entry of
 		// the report (the sink), so a nonzero run naming only siblings reads
@@ -119,7 +103,7 @@ const goVetRunner: RunnerDefinition = {
 					const m = line.match(GO_VET_LINE);
 					if (!m) continue;
 					vetLines += 1;
-					if (pathsEqual(resolve(cwd, m[1].trim()), absTarget))
+					if (sink.isTarget(cwd, m[1].trim(), ctx.filePath))
 						relevant.push(line);
 					else
 						sink.otherFile({ file: m[1], line: Number(m[2]), message: m[4] });
@@ -129,6 +113,7 @@ const goVetRunner: RunnerDefinition = {
 					relevant.join("\n"),
 					ctx.filePath,
 					cwd,
+					sink,
 				);
 				// Vet lines were read, every one about a sibling file.
 				return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;

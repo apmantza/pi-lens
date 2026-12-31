@@ -28,6 +28,7 @@ import {
 import { waitFor } from "../interleaving-kit.js";
 import { createMockState } from "./mock-client-state.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const { getServersForFileWithConfig, createLSPClient, logLatency } = vi.hoisted(
 	() => ({
@@ -121,7 +122,6 @@ async function setup() {
 					saved,
 					readStamp,
 				),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),
@@ -153,7 +153,9 @@ async function setup() {
 	/** Resolves once `n` touches wait on the unstarted queue entry. */
 	const pendingQueued = (n = 1) =>
 		waitFor(
-			() => state.notifyChangeQueues.get(KEY)?.pending?.waiters.length ?? 0,
+			() =>
+				openDocumentRecords(state).queue.notifyChangeQueues.get(KEY)?.pending
+					?.waiters.length ?? 0,
 			(waiting) => waiting === n,
 		);
 	const recordFp = () =>

@@ -3,7 +3,7 @@
  * identity is not validated fail-closed against that registry".
  *
  * Population census over the custom-server config surface
- * (`CustomServerConfig`, `clients/lsp/config.ts`) — the fields a user writes
+ * (`CustomServerConfig`, `clients/lsp/resolved-config.ts`) — the fields a user writes
  * under `lsp.servers.<id>` that gate runtime behavior. Two detector
  * families:
  *
@@ -38,13 +38,14 @@ import { assertNonEmptyScan, stripSource } from "../support/sweep-kit.js";
 const ROOT = path.resolve(import.meta.dirname, "../..");
 
 const LSP_CONFIG = path.join(ROOT, "clients/lsp/config.ts");
+const LSP_MODEL = path.join(ROOT, "clients/lsp/resolved-config.ts");
 const LEAF = path.join(ROOT, "clients/dispatch/known-runner-ids.ts");
 const DISPATCHER = path.join(ROOT, "clients/dispatch/dispatcher.ts");
 
 /** The fields of the custom-server config surface, parsed from source. */
 function customServerConfigFields(): string[] {
 	// Comment-and-string blanked; the interface body is the population.
-	const blanked = stripSource(fs.readFileSync(LSP_CONFIG, "utf8"));
+	const blanked = stripSource(fs.readFileSync(LSP_MODEL, "utf8"));
 	const match = /export interface CustomServerConfig \{([\s\S]*?)\n\}/.exec(
 		blanked,
 	);
@@ -81,6 +82,8 @@ describe("covers-class sweep — identity-valued config fields (#3968)", () => {
 			"rootMarkers",
 			"env",
 			"initializationOptions",
+			// A boolean; the schema drops and reports anything else.
+			"enabled",
 		]);
 		const identityValued = new Set([
 			// Members are dispatch runner ids (another registry's identity) —
@@ -97,10 +100,11 @@ describe("covers-class sweep — identity-valued config fields (#3968)", () => {
 		// Blank everything: the requirement is CODE structure (a call to the
 		// identity predicate and a coded refuse-record path), not prose.
 		const blanked = stripSource(fs.readFileSync(LSP_CONFIG, "utf8"));
+		const model = stripSource(fs.readFileSync(LSP_MODEL, "utf8"));
 		// 1. The identity question is asked through the registry-projected
 		//    predicate, and the unpopulated-registry arm is named.
-		expect(blanked).toContain("isKnownRunnerId");
-		expect(blanked).toContain("runnerIdentityPopulated");
+		expect(model).toContain("isKnownRunnerId");
+		expect(model).toContain("runnerIdentityPopulated");
 		// 2. The refusal is a fail-closed record with a stable code: the
 		//    `PILENS_CFG_0005` record builder lives here (string blanked, so
 		//    the needle is structural in the source, not a doc quote).

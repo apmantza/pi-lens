@@ -51,21 +51,26 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { setIdleTimer } from "../module-copy-hooks.js";
+import { askUntilAnswered, type ReaskReason } from "./cascade-reask.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
 import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
-	preEditAbsentFactKey,
-	preEditSeedFactKey,
-	seedFromCapture,
+	hasPreEditAnswer,
+	installPreEditAnswer,
+	notePreEditAbsent,
+	notePreEditUnknown,
+	SEED_COPY_PREFIX,
 } from "./pre-edit-seed.js";
+import { isUnconfiguredLinter } from "./language-lint.js";
 import { TOOL_PLANS } from "./plan.js";
 import {
 	emptyDispatchResult,
 	NO_ANALYZER_REASON,
 	noPrimaryCheckerReason,
+	unansweredAtCommit,
 	unchecked,
 } from "./types.js";
 import type {
@@ -77,6 +82,7 @@ import type {
 	PolicySkipReason,
 	RunnerGroup,
 	RunnerResult,
+	UnansweredLinter,
 } from "./types.js";
 
 export type { DispatchLatencyReport, RunnerLatency };
@@ -122,12 +128,17 @@ import {
 	classifyCascadeWaitTier,
 	serverCanBeAskedAgain,
 	isTierAwareCascadeEnabled,
-	recordOutstandingCascadeTouch,
 } from "../lsp/cascade-tier.js";
+import {
+	dependentAnswered,
+	oweDependentAnswer,
+} from "../lsp/pending-aux-coverage.js";
+import { statFindingPath } from "../freshness.js";
 import type { CascadeCapture } from "../runtime-coordinator.js";
 import {
 	type BoundToCurrentDisk,
 	type TouchFileResult,
+	attributeDiagnostics,
 	bindingStateLabel,
 	hashDiagnosticContent,
 	readBoundToCurrentDisk,
@@ -147,7 +158,9 @@ import {
 } from "../lsp/implicit-scope.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import {
+	existingRealPath,
 	isExternalOrVendorFile,
+	isUnderDir,
 	normalizeMapKey,
 	toPosix,
 	uriToDiskPath,
@@ -751,7 +764,8 @@ function neighbourRound(size: number) {
 	};
 }
 
-const timesAsked = (asks: number): string => (asks > 1 ? "twice" : "once");
+const timesAsked = (askedFor: readonly ReaskReason[]): string =>
+	`${askedFor.length > 1 ? "twice" : "once"} (${askedFor.join(", ")})`;
 
 /**
  * #4486: an answer is an observation of the state this compute is asked about
@@ -787,9 +801,6 @@ async function isPostEditObservation(
  * cold snapshot, 2000 ms) are unchanged.
  */
 const SILENT_PUSH_WAIT_MS = 1000;
-
-/** The shortest wait a second ask is worth sending for: the cold budget. */
-const SECOND_ASK_FLOOR_MS = 1000;
 
 const MAX_PER_FILE = RUNTIME_CONFIG.pipeline.cascadeMaxDiagnosticsPerFile;
 const MAX_FILES = RUNTIME_CONFIG.pipeline.cascadeMaxFiles;
@@ -1393,10 +1404,11 @@ export async function computeCascadeForFile(
 		onWordIndexUpdated?: (index: WordIndex) => void;
 		/**
 		 * #6296 r5: the owner scope and cascade cell object captured at dispatch.
-		 * A touch recorded after the cell was replaced or its scope retired is
-		 * dropped by cell identity rather than reconciled for another session.
+		 * Once its scope is retired, the run owes that session no late answer.
 		 */
 		sessionOwner?: CascadeCapture;
+		/** #6745: the session a dependent's late answer is owed to. */
+		sessionId?: string | undefined;
 	} = {},
 ): Promise<CascadeRun> {
 	const reverseDepsTimersToRelease = new Set<string>();
@@ -2227,11 +2239,11 @@ export async function computeCascadeForFile(
 		// `coldTouches` includes every genuine active touch attempt, while
 		// `touchFailures` is its separate bounded failure subtype.
 		// #4485: `silentWaitTouches` counts the silent-push touches (answered or
-		// not) and `deferredTouches` the subset left unanswered and recorded
-		// outstanding. `commandPullTouches` is the subset of `coldTouches` sent
+		// not) and `deferredTouches` the subset left unanswered, whose answer
+		// stays owed. `commandPullTouches` is the subset of `coldTouches` sent
 		// to a silent server through the #707 sync confirm; `coldLoadingTouches`
-		// is the subset of `coldTouches` whose inconclusive diagnostics wait was
-		// deferred to the quiet-window reconcile for a cold-spawning server.
+		// is the subset of `coldTouches` whose diagnostics wait ended while
+		// the server was still starting.
 		let deferredTouches = 0;
 		let silentWaitTouches = 0;
 		let commandPullTouches = 0;
@@ -2262,6 +2274,11 @@ export async function computeCascadeForFile(
 		// #4487: the selected neighbours freshly observed by this run, clean
 		// or not (`CascadeRun.observedNeighborPaths`).
 		const observedPaths: string[] = [];
+		/** This run has the neighbour's answer to the edit. */
+		const noteObserved = (neighborPath: string): void => {
+			observedPaths.push(neighborPath);
+			dependentAnswered(neighborPath, editSentAt, options.sessionId);
+		};
 		// #4485: selected neighbours the run does not cover, by the server asked
 		// and by WHY (`CascadeRun.unconfirmed`).
 		const unconfirmedByServer = new Map<
@@ -2278,7 +2295,22 @@ export async function computeCascadeForFile(
 			reason: CascadeUnconfirmedReason,
 			waitMs: number,
 			neighborPath: string,
+			/** When the server was last asked about it; no server, no answer owed. */
+			askedAt: number | undefined,
 		): void => {
+			// #6745: the one place a dependent goes unconfirmed is the one place it
+			// is owed a late answer, whatever the reason. A replaced session's run
+			// owes the new one nothing.
+			if (askedAt !== undefined && sessionOwner?.scope.isLive() !== false) {
+				const facts = statFindingPath(neighborPath);
+				oweDependentAnswer(
+					neighborPath,
+					serverId,
+					askedAt,
+					options.sessionId,
+					facts.state === "present" ? facts.mtimeMs : undefined,
+				);
+			}
 			// The key carries the reason: one server can hold BOTH shapes for
 			// different neighbours in one run, and merging them would attribute one
 			// cause's paths to the other's sentence (#5040, defect shape 24).
@@ -2429,7 +2461,7 @@ export async function computeCascadeForFile(
 				const diags = cascadeDisplay(entry.diags, neighborPath);
 				producedLspData = true;
 				passiveSnapshotHits++;
-				observedPaths.push(neighborPath);
+				noteObserved(neighborPath);
 				const durationMs = Date.now() - neighborStart;
 
 				logCascade({
@@ -2484,15 +2516,13 @@ export async function computeCascadeForFile(
 			// - non-jsts neighbors (always touched)
 			// - autoPropagate neighbors whose snapshot was missing/stale (coldSnapshotPaths)
 			//   use a tighter 1000ms budget since the server is expected to be warm already.
-			// #6708: a burst of re-sends can make a server drop checks it had
-			// pending (jdtls 1.63.0 forgets the files of a validation job that a
-			// later didChange cancels), so the ones left unanswered are asked
-			// once more, together, after every neighbour's first round.
+			// #6708: the ones left unanswered are asked once more, together,
+			// after every neighbour's first round.
 			const firstRound = neighbourRound(
 				activePaths.length + coldSnapshotPaths.length,
 			);
-			/** Servers that answered at least one first re-send. */
-			const resendAnswered = new Set<string>();
+			/** Servers that answered at least one re-send. */
+			const answeredResend = new Set<string>();
 			const touchResults = await Promise.allSettled(
 				[...activePaths, ...coldSnapshotPaths].map(
 					firstRound.member(async (neighborPath, endOfFirstRound) => {
@@ -2571,10 +2601,8 @@ export async function computeCascadeForFile(
 										// a sibling neighbour's publish cannot (#1531).
 										const versionBefore = touchedClient.diagnosticsVersion;
 										// Sampled BEFORE the touchFile notify: a publish landing
-										// in the notify→record gap must read as post-touch at
-										// reconcile time, never be misclassified as pre-touch
-										// (the reconcile compares this against the client's
-										// PER-FILE publish timestamp — see cascade-tier.ts).
+										// in the notify→record gap must read as an answer to
+										// this touch (`oweDependentAnswer`).
 										const touchedAt = Date.now();
 										await lspService.touchFile(neighborPath, content, {
 											diagnostics: "none",
@@ -2610,7 +2638,10 @@ export async function computeCascadeForFile(
 										const published =
 											touchedClient.getDiagnosticsVersionForPath(neighborPath) >
 											versionBefore
-												? touchedClient.getDiagnostics(neighborPath)
+												? attributeDiagnostics(
+														touchedClient.serverId,
+														touchedClient.getDiagnostics(neighborPath),
+													)
 												: undefined;
 										if (published) {
 											// A publish for this file after the touch: a confirmed
@@ -2621,7 +2652,7 @@ export async function computeCascadeForFile(
 												content,
 											);
 											producedLspData = true;
-											observedPaths.push(neighborPath);
+											noteObserved(neighborPath);
 											const durationMs = Date.now() - neighborStart;
 											logCascade({
 												phase: "neighbor_touch",
@@ -2658,27 +2689,13 @@ export async function computeCascadeForFile(
 											} satisfies CascadeResult["neighbors"][number];
 										}
 										// Silence through the wait: the neighbour is unconfirmed
-										// (the run says so) and stays outstanding for turn_end's
-										// peek and the quiet window.
-										const recordTouch = () =>
-											recordOutstandingCascadeTouch({
-												filePath: neighborPath,
-												serverId: touchedClient.serverId,
-												touchedAt,
-												client: new WeakRef(touchedClient),
-												...(sessionOwner
-													? {
-															owner: sessionOwner.scope,
-															ownerCell: sessionOwner.cell,
-														}
-													: {}),
-											});
-										recordTouch();
+										// (the run says so) and its answer stays owed.
 										noteUnconfirmed(
 											touchedClient.serverId,
 											"no-answer",
 											SILENT_PUSH_WAIT_MS,
 											neighborPath,
+											touchedAt,
 										);
 										const durationMs = Date.now() - neighborStart;
 										if (tier === "collect-later") collectLaterSkipped++;
@@ -2755,74 +2772,37 @@ export async function computeCascadeForFile(
 								...(resendUnchanged && { resendUnchanged: true }),
 							});
 						};
-						const firstTouch = await touchNeighbor(false);
-						// #5675: the answer this touch reused predates the run, and a
-						// push-only server (jdtls) republishes a dependent when ITS model
-						// changes, never because it was asked: it republished one importer
-						// before this run started and left the other on its warm-up answer.
-						// The touch above sent nothing (same bytes, debounced), so nothing
-						// has asked since the exporter changed. Ask once, by sending the
-						// document again: a re-sent document is the one request such a
-						// server takes, but only a server declared to re-check unchanged
-						// bytes (`resendRecheck`, #4782; the touch result says so): one that
-						// publishes nothing for them would lose this very answer with none
-						// coming. Once per neighbour per run, and the answer decides
-						// as the first would have: a re-touch that still reads pre-edit,
-						// came back inconclusive or timed out leaves the neighbour
-						// unconfirmed through the branches below, and one that throws is
-						// the touch-error fallback's case, the same as a first touch that
-						// throws. Not for `primary-unavailable`: its reused answer belongs
-						// to an alternate, and re-sending to the missing primary asks no one.
-						const firstReused =
-							firstTouch !== undefined &&
-							firstTouch.inconclusiveReason !== "primary-unavailable" &&
-							(await isPreEditAnswer(firstTouch, neighborPath, editWindow))
-								? readReusedAnswer(firstTouch)
-								: undefined;
-						const retouchedAnswer = firstReused?.rechecks
-							? firstReused
-							: undefined;
-						const retouched = retouchedAnswer !== undefined;
-						let asks = 0;
-						let rawDiags = firstTouch;
-						if (retouchedAnswer !== undefined) {
-							asks = 1;
-							const answered = async (answer: TouchFileResult) =>
-								!readInconclusive(answer) &&
-								!(await isPreEditAnswer(answer, neighborPath, editWindow));
-							let again = await touchNeighbor(true);
-							if (again && (await answered(again))) {
-								resendAnswered.add(retouchedAnswer.serverId);
-							} else if (
-								again &&
-								(again.inconclusiveReason ?? "diagnostics-wait") ===
-									"diagnostics-wait"
-							) {
-								// Only a wait that ran out: a write that stalled asked nothing.
-								await endOfFirstRound();
-								// A server that answered no re-send at all is silent or
-								// hung, and another round would only spend the budget. The
-								// round gets what is left of turn_end's settle window: after
-								// two warm waits a whole budget no longer fits. A replaced
-								// session or a newer exporter write owns its own cascade.
-								const leftMs =
-									cascadeSettleWaitMs() - (Date.now() - cascadeStart);
-								if (
-									resendAnswered.has(retouchedAnswer.serverId) &&
-									leftMs >= SECOND_ASK_FLOOR_MS &&
-									!lspService.checkDestroyed() &&
-									sessionOwner?.scope.isLive() !== false &&
-									lspService.getTrackedContent?.(normalizedFile, cwd)?.hash ===
-										sent?.hash
-								) {
-									asks = 2;
-									reasked++;
-									again = await touchNeighbor(true, Math.min(budgetMs, leftMs));
-									if (again && (await answered(again))) reaskAnswered++;
-								}
-							}
-							rawDiags = again ?? firstTouch;
+						const {
+							touch: rawDiags,
+							reasons: askedFor,
+							serverId: askedServerId,
+							heldMs,
+							answered,
+						} = await askUntilAnswered(await touchNeighbor(false), {
+							resend: (waitMs) => touchNeighbor(true, waitMs),
+							preEditAnswer: async (touch) =>
+								(await isPreEditAnswer(touch, neighborPath, editWindow))
+									? readReusedAnswer(touch)
+									: undefined,
+							endOfFirstRound,
+							timeLeftMs: () =>
+								!lspService.checkDestroyed() &&
+								sessionOwner?.scope.isLive() !== false &&
+								lspService.getTrackedContent?.(normalizedFile, cwd)?.hash ===
+									sent?.hash
+									? cascadeSettleWaitMs() - (Date.now() - cascadeStart)
+									: 0,
+							budgetMs,
+							answeredResend,
+						});
+						if (askedFor.length > 1) {
+							reasked++;
+							if (answered) reaskAnswered++;
 						}
+						const askedNote =
+							askedFor.length > 0
+								? { retouched: true, askedFor, ...(heldMs && { heldMs }) }
+								: {};
 						if (!rawDiags) {
 							// #3483: the idle reset can destroy the service this compute
 							// captured while neighbours are still being touched; both
@@ -2832,7 +2812,14 @@ export async function computeCascadeForFile(
 							if (!lspService.checkDestroyed()) {
 								// #6708: an ask that came back with nothing, named under its server.
 								const asked = await editWindow.canAskAgain(neighborPath);
-								if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath);
+								if (asked)
+									noteUnconfirmed(
+										asked,
+										"no-answer",
+										0,
+										neighborPath,
+										touchedAt,
+									);
 								return undefined;
 							}
 							const durationMs = Date.now() - neighborStart;
@@ -2945,6 +2932,7 @@ export async function computeCascadeForFile(
 								"pre-edit-answer",
 								0,
 								neighborPath,
+								touchedAt,
 							);
 							// One counted record per server and path: the reason a run cannot
 							// answer for this neighbour is field evidence (is this server ever
@@ -2953,7 +2941,7 @@ export async function computeCascadeForFile(
 							incrementDegradationCount({
 								kind: "cascade-pre-edit-answer",
 								subject: `${reusedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
-								reason: `no publication for this dependent since the edit, so the cached answer is ${Math.max(0, editSentAt - reusedAnswer.publishedAt)} ms older than the edit${asks > 0 ? ` (re-touched ${timesAsked(asks)}, and the server did not answer)` : ""}`,
+								reason: `no publication for this dependent since the edit, so the cached answer is ${Math.max(0, editSentAt - reusedAnswer.publishedAt)} ms older than the edit${askedFor.length > 0 ? ` (re-touched ${timesAsked(askedFor)}, and the server did not answer)` : ""}`,
 							});
 							logCascade({
 								phase: "neighbor_touch",
@@ -2971,7 +2959,7 @@ export async function computeCascadeForFile(
 									cascadeStart,
 									editSentAt,
 									answerAgeMs: cascadeStart - reusedAnswer.publishedAt,
-									...(retouched && { retouched: true }),
+									...askedNote,
 								},
 							});
 							// Not an answer (#240 doctrine): the degraded-fallback path below
@@ -2995,16 +2983,14 @@ export async function computeCascadeForFile(
 						const confirmed = isConfirmedTouch(rawDiags);
 						const bindingRejected = readBoundToCurrentDisk(rawDiags) === false;
 						const inconclusive = readInconclusive(rawDiags);
-						// #5675: the re-touch itself did not conclude (its notify write or its
-						// diagnostics wait lapsed). The neighbour is unconfirmed below, as any
-						// inconclusive touch is; this is the one counted record of why, in the
-						// pre-edit answer's own kind, because the reused answer that sent it
-						// here is no longer on the result.
-						if (inconclusive && retouchedAnswer !== undefined) {
+						// #5675: the re-touch did not conclude. The neighbour is unconfirmed
+						// below, as any inconclusive touch is; this is the one counted record
+						// of why it was asked again.
+						if (inconclusive && askedServerId !== undefined) {
 							incrementDegradationCount({
 								kind: "cascade-pre-edit-answer",
-								subject: `${retouchedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
-								reason: `re-touched ${timesAsked(asks)} and the re-touch did not conclude (its notify write or diagnostics wait lapsed)`,
+								subject: `${askedServerId}:${normalizeMapKey(neighborPath)}`,
+								reason: `re-touched ${timesAsked(askedFor)} and the re-touch did not conclude (its notify write or diagnostics wait lapsed)`,
 							});
 						}
 						// #1470/#1493: the third, independent reason a touch is unconfirmed — an
@@ -3047,7 +3033,7 @@ export async function computeCascadeForFile(
 
 						// #1899: the A5 same-write cache write stood here.
 						if (coldLoadingServerIds.length === 0) producedLspData = true;
-						if (confirmed) observedPaths.push(neighborPath);
+						if (confirmed) noteObserved(neighborPath);
 
 						logCascade({
 							phase: "neighbor_touch",
@@ -3079,7 +3065,7 @@ export async function computeCascadeForFile(
 								// #5675: the one trace that a re-sent document is what
 								// concluded (or failed to conclude) this neighbour; the
 								// failure rows above carry the same flag.
-								...(retouched && { retouched: true }),
+								...askedNote,
 							},
 						});
 
@@ -3099,26 +3085,13 @@ export async function computeCascadeForFile(
 						// is a confirmed observation.
 						if (coldLoadingServerIds.length > 0) {
 							const serverId = coldLoadingServerIds[0]!;
-							const warm =
-								await lspService.getWarmClientForFile?.(neighborPath);
-							const recordTouch = () =>
-								recordOutstandingCascadeTouch({
-									filePath: neighborPath,
-									serverId,
-									touchedAt,
-									...(warm?.client && { client: new WeakRef(warm.client) }),
-									...(sessionOwner && {
-										owner: sessionOwner.scope,
-										ownerCell: sessionOwner.cell,
-									}),
-								});
-							recordTouch();
 							coldLoadingTouches++;
 							noteUnconfirmed(
 								serverId,
 								"server-loading",
 								isColdSnapshot ? 1000 : 2000,
 								neighborPath,
+								touchedAt,
 							);
 							return undefined;
 						}
@@ -3141,17 +3114,18 @@ export async function computeCascadeForFile(
 								: bindingRejected
 									? "binding-rejected"
 									: "no-answer";
-							const ids = rawDiags.inconclusiveServerIds?.length
+							const named = rawDiags.inconclusiveServerIds?.length
 								? rawDiags.inconclusiveServerIds
 								: !inconclusive && unconfirmedServerIds.length > 0
 									? unconfirmedServerIds
-									: ["lsp"];
-							for (const id of ids) {
+									: [];
+							for (const id of named.length > 0 ? named : ["lsp"]) {
 								noteUnconfirmed(
 									id,
 									reason,
 									isColdSnapshot ? 1000 : 2000,
 									neighborPath,
+									named.length > 0 ? touchedAt : undefined,
 								);
 							}
 						}
@@ -3208,7 +3182,8 @@ export async function computeCascadeForFile(
 					const asked = postEdit
 						? undefined
 						: await editWindow.canAskAgain(neighborPath!);
-					if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath!);
+					if (asked)
+						noteUnconfirmed(asked, "no-answer", 0, neighborPath!, editSentAt);
 					// #1104: consult binding before trusting a post-edit fallback snapshot —
 					// MATCH #1100/#1095 semantics (false → skip, "unknown" → use, true →
 					// use). Without this, a failed active touch could still re-display a
@@ -4011,11 +3986,12 @@ export async function capturePreEditLinterFindings(
 	// pays two map lookups here and nothing else.
 	const keyPath = normalizeMapKey(resolveRunnerPath(dispatchCwd, filePath));
 	const baselineKey = deltaBaselineFactKey(keyPath);
-	const seedKey = preEditSeedFactKey(keyPath);
 	const dispatched = () =>
 		sessionFacts.hasBoundedSessionFact(baselineKey) ||
 		sessionFacts.wasBoundedSessionFactEvicted(baselineKey) ||
-		sessionFacts.hasBoundedSessionFact(seedKey);
+		hasPreEditAnswer(sessionFacts, keyPath);
+	const unknown = (reason: Parameters<typeof notePreEditUnknown>[2]) =>
+		notePreEditUnknown(sessionFacts, keyPath, reason, spanless);
 	if (dispatched()) return { outcome: "skipped", reason: "already-dispatched" };
 	if (preEditCapturesInFlight.has(keyPath))
 		return { outcome: "skipped", reason: "in-flight" };
@@ -4023,7 +3999,7 @@ export async function capturePreEditLinterFindings(
 	// every linter runs late has no lane, and turn end must still know this
 	// write created it.
 	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
-		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		notePreEditAbsent(sessionFacts, keyPath);
 		return { outcome: "skipped", reason: "absent-before" };
 	}
 	if (preEditCapturesInFlight.size >= MAX_PRE_EDIT_CAPTURES) {
@@ -4032,12 +4008,14 @@ export async function capturePreEditLinterFindings(
 			subject: "pre-edit",
 			reason: "capacity",
 		});
+		unknown("over-limit");
 		return { outcome: "skipped", reason: "capacity" };
 	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.
 	const admit = (id: string): boolean =>
 		classifyObservedRunner(projectRoot, id) === "inline";
+	unknown("no-answer");
 	const prepared = await prepareSeedLaneRun(
 		[
 			filePath,
@@ -4051,7 +4029,12 @@ export async function capturePreEditLinterFindings(
 		],
 		before && { dir: nodePath.dirname(filePath), read: () => before(signal) },
 	);
-	if ("skip" in prepared) return { outcome: "skipped", reason: prepared.skip };
+	if ("skip" in prepared) {
+		const { skip } = prepared;
+		if (skip !== "unreadable" && skip !== "copy-unwritable")
+			unknown("no-capture");
+		return { outcome: "skipped", reason: skip };
+	}
 	const run = prepared.run;
 	const { ctx, content } = run;
 	const controller = new AbortController();
@@ -4081,15 +4064,19 @@ export async function capturePreEditLinterFindings(
 			if (!now?.equals(run.before))
 				return { outcome: "discarded", reason: "bytes-changed" };
 		}
-		const seed = seedFromCapture(
-			result.blockers,
+		const silent = new Set(result.inconclusiveSources?.runnerIds);
+		const asked = run.groups.flatMap((g) => g.runnerIds);
+		const ran = new Set(result.latencyReport?.runners.map((r) => r.runnerId));
+		const seeded = installPreEditAnswer(sessionFacts, keyPath, spanless, {
 			content,
-			spanless,
-			pi.getFlag("lens-warnings-as-errors") === true
-				? result.warnings.flatMap((d) => (isPromotableWarning(d) ? [d] : []))
-				: [],
-		);
-		sessionFacts.setBoundedSessionFact(seedKey, seed);
+			blockers: result.blockers,
+			warnings:
+				pi.getFlag("lens-warnings-as-errors") === true
+					? result.warnings.filter((d) => isPromotableWarning(d))
+					: [],
+			asked,
+			answered: new Set(asked.filter((id) => ran.has(id) && !silent.has(id))),
+		});
 		// #6636: what the linters said of the file's warnings before the edit.
 		sessionFacts.setBoundedSessionFact(
 			earlierLookFactKey(keyPath),
@@ -4097,11 +4084,7 @@ export async function capturePreEditLinterFindings(
 				earlierLookFactKey(ctx.filePath),
 			),
 		);
-		return {
-			outcome: "seeded",
-			seeded: seed.length,
-			runners: run.groups.flatMap((g) => g.runnerIds),
-		};
+		return { outcome: "seeded", seeded, runners: asked };
 	} finally {
 		preEditCapturesInFlight.delete(keyPath);
 		dropSeedCopy(run);
@@ -4129,17 +4112,26 @@ interface SeedLaneRun {
 	content: string;
 	/** Whether the lanes read them from `ctx.filePath` (the file or its copy). */
 	bytesOnDisk: boolean;
-	/** The copy written beside the file for the run; the caller removes it. */
-	copy?: string;
+	/** The copy written for the run; the caller removes it. */
+	copy?: SeedCopy;
+}
+
+/** Where a copy of given bytes goes. */
+interface SeedCopy {
+	file: string;
+	/** What is made in the file's directory: `file` itself, or its folder. */
+	root: string;
 }
 
 /**
  * #5616, #5621: bytes the file does not hold, for a run that lints them.
  * `read` supplies them (HEAD's copy of a credited write, an index blob), and
- * `dir` is where a copy would sit when a lane needs one.
+ * `dir` is where a copy would sit when a lane needs one. `movedFrom` is the
+ * path a replayed `git mv` takes the file from, still on disk.
  */
 interface GivenBytes {
 	dir: string;
+	movedFrom?: string | undefined;
 	read(): Promise<PreEditBytes>;
 }
 
@@ -4147,9 +4139,9 @@ interface GivenBytes {
  * #4483, #5553: the lanes a capture runs over one file's bytes. The pre-edit
  * capture seeds with their blockers; the commit gate's staged-delta read
  * (`collectStagedLaneBlockers`) judges them. `admit` keeps a runner (the
- * capture keeps the inline tier); `copyAt` is where a copy of given bytes
+ * capture keeps the inline tier); `copyDir` is where a copy of given bytes
  * would be written, judged with `filePath`'s kind and lanes. It is returned
- * as `copyAt` only when a selected runner reads the disk (no
+ * as `copy` only when a selected runner reads the disk (no
  * `lintsGivenContent`, #5621) and takes the lanes' path then; otherwise the
  * lanes keep `filePath` and take the bytes as content. `skip` is why no lane
  * applies. Reads no bytes (#5616: a credited script write's seed reads its
@@ -4164,13 +4156,13 @@ function selectSeedLanes(
 	spanless: boolean,
 	facts: FactStore,
 	admit: (runnerId: string) => boolean,
-	copyAt?: string,
+	copyDir?: string,
 ):
 	| { skip: PreEditCaptureSkip }
 	| {
 			ctx: DispatchContext;
 			groups: SeedLaneRun["groups"];
-			copyAt?: string;
+			copy?: SeedCopy;
 	  } {
 	const created = createDispatchContext(
 		filePath,
@@ -4214,16 +4206,21 @@ function selectSeedLanes(
 	if (groups.length === 0)
 		return { skip: attributeGenerated ? "generated" : "no-linter" };
 	// An unregistered id reads the disk too: refusing it content is the safe side.
-	const readsDisk =
-		copyAt !== undefined &&
-		groups.some((group) =>
-			group.runnerIds.some(
-				(id) => sessionRunnerRegistry.get(id)?.lintsGivenContent !== true,
-			),
-		);
-	return readsDisk
-		? { ctx: { ...base, filePath: normalizeMapKey(copyAt) }, groups, copyAt }
-		: { ctx: base, groups };
+	const readsDisk = groups.some((group) =>
+		group.runnerIds.some(
+			(id) => sessionRunnerRegistry.get(id)?.lintsGivenContent !== true,
+		),
+	);
+	if (copyDir === undefined || !readsDisk) return { ctx: base, groups };
+	const readsPackage = groups.some((group) =>
+		group.runnerIds.some((id) => sessionRunnerRegistry.get(id)?.packageFiles),
+	);
+	const copy = seedCopyAt(copyDir, filePath, readsPackage);
+	return {
+		ctx: { ...base, filePath: normalizeMapKey(copy.file) },
+		groups,
+		copy,
+	};
 }
 
 /**
@@ -4237,24 +4234,71 @@ function existingDirOf(file: string): string {
 	return start;
 }
 
-/** Remove the copy a run wrote beside the file, if it wrote one. */
-function dropSeedCopy(run: SeedLaneRun): void {
-	if (run.copy) nodeFs.rmSync(run.copy, { force: true });
+/** Remove the copy a run wrote, if it wrote one. */
+function dropSeedCopy({ copy }: { copy?: SeedCopy }): void {
+	if (copy) nodeFs.rmSync(copy.root, { force: true, recursive: true });
 }
-
-/** A name for a copy of given bytes in `dir`, for the one run. */
-function seedCopyName(dir: string, filePath: string): string {
-	return nodePath.join(
-		dir,
-		`pi-lens-seed-${randomBytes(4).toString("hex")}.${nodePath.basename(filePath)}`,
-	);
-}
-
-/** The name every seed copy starts with, as one git exclude pattern. */
-const SEED_COPY_EXCLUDE = "pi-lens-seed-*";
 
 /**
- * #5621: keep a seed copy out of `git add -A`. Adds {@link SEED_COPY_EXCLUDE}
+ * The place of one run's copy of given bytes in `dir`: beside the file or,
+ * for a kind judged by package (`packageFiles`, #6775), under the file's own
+ * name in a folder. Go tools pass over a folder whose name starts with a dot
+ * unless it is named to them, so no other run or build sees the copy.
+ */
+function seedCopyAt(
+	dir: string,
+	filePath: string,
+	ownFolder: boolean,
+): SeedCopy {
+	const id = SEED_COPY_PREFIX + randomBytes(4).toString("hex");
+	const name = nodePath.basename(filePath);
+	const root = nodePath.join(dir, ownFolder ? `.${id}` : `${id}.${name}`);
+	return { root, file: ownFolder ? nodePath.join(root, name) : root };
+}
+
+/** The most one copy takes along; a larger package is refused, not judged. */
+const SEED_SIBLING_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Write `content` to `copy`, with the named files of `dir` beside it as the
+ * disk has them (#5621, #6775). `false`: not written, and nothing is left. A
+ * link out of `dir` is not followed, and no copy is judged without the file.
+ */
+async function writeGivenBytes(
+	copy: SeedCopy,
+	content: string,
+	dir: string,
+	siblings: readonly string[],
+): Promise<boolean> {
+	try {
+		if (copy.root !== copy.file) nodeFs.mkdirSync(copy.root);
+		nodeFs.writeFileSync(copy.file, content, { flag: "wx" });
+		const files = siblings.map((name) => {
+			const from = existingRealPath(nodePath.join(dir, name));
+			if (!from || !isUnderDir(from, dir))
+				throw new Error("sibling not copied: " + name);
+			return { name, from, bytes: nodeFs.statSync(from).size };
+		});
+		if (files.reduce((sum, { bytes }) => sum + bytes, 0) > SEED_SIBLING_BYTES)
+			throw new Error("package not copied: " + dir);
+		for (const { name, from } of files) {
+			const to = nodePath.join(copy.root, name);
+			nodeFs.mkdirSync(nodePath.dirname(to), { recursive: true });
+			const mode = nodeFs.constants.COPYFILE_FICLONE;
+			await nodeFs.promises.copyFile(from, to, mode);
+		}
+		return true;
+	} catch {
+		// none: the caller's `copy-unwritable` is the record. A write that fails
+		// after the file was created (a size limit, a full disk) leaves a partial
+		// copy the exclude line hides from `git status`, so it goes too.
+		dropSeedCopy({ copy });
+		return false;
+	}
+}
+
+/**
+ * #5621: keep a seed copy out of `git add -A`. Adds one pattern for its name
  * to the repository's local exclude file (`info/exclude` of the common git
  * dir, which a linked worktree shares), once and only when absent: never a
  * tracked `.gitignore`, never committed. Outside a repository there is nothing
@@ -4263,7 +4307,11 @@ const SEED_COPY_EXCLUDE = "pi-lens-seed-*";
  * The read and the append run with no await between them, so two seeds of one
  * process cannot both append.
  */
-async function ensureSeedCopyExcluded(dir: string): Promise<void> {
+async function ensureSeedCopyExcluded(
+	dir: string,
+	copy: SeedCopy,
+): Promise<void> {
+	const pattern = `${copy.root === copy.file ? "" : "."}${SEED_COPY_PREFIX}*`;
 	try {
 		const found = await safeSpawnAsync(
 			"git",
@@ -4287,14 +4335,11 @@ async function ensureSeedCopyExcluded(dir: string): Promise<void> {
 		const held = nodeFs.existsSync(excludeFile)
 			? nodeFs.readFileSync(excludeFile, "utf8")
 			: "";
-		if (held.split(/\r?\n/).some((line) => line.trim() === SEED_COPY_EXCLUDE))
-			return;
+		if (held.split(/\r?\n/).some((line) => line.trim() === pattern)) return;
 		nodeFs.mkdirSync(nodePath.dirname(excludeFile), { recursive: true });
 		nodeFs.appendFileSync(
 			excludeFile,
-			(held === "" || held.endsWith("\n") ? "" : "\n") +
-				SEED_COPY_EXCLUDE +
-				"\n",
+			(held === "" || held.endsWith("\n") ? "" : "\n") + pattern + "\n",
 		);
 	} catch (failure) {
 		recordDegradationOnce({
@@ -4309,19 +4354,16 @@ async function ensureSeedCopyExcluded(dir: string): Promise<void> {
  * {@link selectSeedLanes}, then the bytes the lanes lint, read once. From
  * disk, or `given` (#5616, #5621): handed to the lanes as `ctx.givenContent`
  * when every runner takes content (`lintsGivenContent`), so nothing is written
- * beside the file; otherwise written beside it under a `pi-lens-seed-` name
- * for the one run, which a linter that reads the disk reads under the
- * project's config. The caller removes `run.copy`.
+ * beside the file; otherwise written where {@link seedCopyAt} says for the
+ * one run, which a linter that reads the disk reads under the project's
+ * config. The caller drops the copy ({@link dropSeedCopy}).
  */
 async function prepareSeedLaneRun(
 	args: SeedLaneArgs,
 	given?: GivenBytes,
 ): Promise<{ skip: PreEditCaptureSkip } | { run: SeedLaneRun }> {
 	const [filePath] = args;
-	const lanes = selectSeedLanes(
-		...args,
-		given && seedCopyName(given.dir, filePath),
-	);
+	const lanes = selectSeedLanes(...args, given?.dir);
 	if ("skip" in lanes) return lanes;
 	if (!given) {
 		let before: Buffer;
@@ -4344,7 +4386,8 @@ async function prepareSeedLaneRun(
 	if (earlier === "unreadable") return { skip: "unreadable" };
 	const { content } = earlier;
 	const before = Buffer.from(content, "utf8");
-	if (lanes.copyAt === undefined)
+	const { copy } = lanes;
+	if (copy === undefined)
 		return {
 			run: {
 				...lanes,
@@ -4354,20 +4397,28 @@ async function prepareSeedLaneRun(
 				bytesOnDisk: false,
 			},
 		};
-	await ensureSeedCopyExcluded(given.dir);
-	try {
-		nodeFs.writeFileSync(lanes.copyAt, content, { flag: "wx" });
-	} catch {
-		// A write that fails after the file was created (a size limit, a full
-		// disk) leaves a partial copy the exclude line hides from `git status`:
-		// remove it, as the commit gate's own writer did (#5621).
-		nodeFs.rmSync(lanes.copyAt, { force: true });
-		// none: the skip reason is the record; recordPreEditCapture logs it.
-		return { skip: "copy-unwritable" };
+	// The directory a `git mv` will make has no siblings yet: its source's do.
+	const beside =
+		given.dir === nodePath.dirname(filePath)
+			? filePath
+			: (given.movedFrom ?? filePath);
+	const dir = nodePath.dirname(beside);
+	const siblings = new Set<string>();
+	for (const id of lanes.groups.flatMap((group) => group.runnerIds)) {
+		// Turned off by the configuration: it reads no copy, so it may refuse none.
+		if (lanes.ctx.disabledRunnerIds?.has(id)) continue;
+		if (isUnconfiguredLinter(lanes.ctx.configuredLint, id)) continue;
+		const needs = sessionRunnerRegistry.get(id)?.packageFiles;
+		if (!needs) continue;
+		const files = await needs({ ...lanes.ctx, filePath: beside });
+		if (!files) return { skip: "copy-unwritable" };
+		for (const name of files)
+			if (nodePath.join(dir, name) !== given.movedFrom) siblings.add(name);
 	}
-	return {
-		run: { ...lanes, before, content, bytesOnDisk: true, copy: lanes.copyAt },
-	};
+	await ensureSeedCopyExcluded(given.dir, copy);
+	if (!(await writeGivenBytes(copy, content, dir, [...siblings])))
+		return { skip: "copy-unwritable" };
+	return { run: { ...lanes, before, content, bytesOnDisk: true } };
 }
 
 /** Dispatch the lanes of a prepared run, releasing the file's facts after. */
@@ -4396,15 +4447,15 @@ async function dispatchSeedLanes(
  * #5553: the blocking findings of the seeded lanes (linters, and the
  * edit-gated ast-grep and tree-sitter lanes read whole) over the bytes
  * `filePath` holds now, or over `stagedContent` (an index blob) judged as
- * `filePath` (#5621: through stdin where every lane takes content, else a copy
- * beside the file, as `prepareSeedLaneRun` says): the commit gate's own read of a file the commit
+ * `filePath` (#5621: through stdin where every lane takes content, else a
+ * copy, as `prepareSeedLaneRun` says; `movedFrom` is where a `git mv` of the
+ * same command takes it from): the commit gate's own read of a file the commit
  * carries, whoever wrote it. Read-only: it installs no seed and takes no delta
  * baseline, and runs on a fact store of its own so a capture of the same file
  * never shares its facts. Every seeded runner runs, a collect-later one
- * included, inside the gate's bound. `unanswered` names the runners that ran
- * and reached no verdict (failed, deferred or inconclusive); a runner skipped
- * for a stated cause (a missing tool, no config, not preferred) read nothing
- * and is not one. Findings are the lanes' raw blockers; the caller places them
+ * included, inside the gate's bound. `unanswered` names the runners that
+ * reached no verdict, less those whose skip holds nothing
+ * (`unansweredAtCommit`). Findings are the lanes' raw blockers; the caller places them
  * on the lines the commit adds and applies the finding policy.
  */
 export async function collectStagedLaneBlockers(
@@ -4412,8 +4463,13 @@ export async function collectStagedLaneBlockers(
 	workspaceRoot: string,
 	pi: PiAgentAPI,
 	stagedContent?: string,
+	movedFrom?: string,
 ): Promise<
-	| { outcome: "ran"; blockers: Diagnostic[]; unanswered: string[] }
+	| {
+			outcome: "ran";
+			blockers: Diagnostic[];
+			unanswered: UnansweredLinter[];
+	  }
 	| { outcome: "skipped"; reason: PreEditCaptureSkip }
 > {
 	const analysisRootMode = resolveAnalysisRoot(filePath, workspaceRoot);
@@ -4435,6 +4491,7 @@ export async function collectStagedLaneBlockers(
 			? undefined
 			: {
 					dir: existingDirOf(filePath),
+					movedFrom,
 					read: async () => ({ content: stagedContent }),
 				},
 	);
@@ -4448,16 +4505,12 @@ export async function collectStagedLaneBlockers(
 	const rows = new Map(
 		(result.latencyReport?.runners ?? []).map((row) => [row.runnerId, row]),
 	);
-	// Each named with how it ended, so the refusal says what to fix.
 	const unanswered = (result.inconclusiveSources?.runnerIds ?? []).flatMap(
-		(id) => {
-			const row = rows.get(id);
-			if (row?.status === "skipped" && row.skipReason !== undefined) return [];
-			const how = [row?.status, row?.failureKind].filter(Boolean).join(": ");
-			return [how ? `${id} (${how})` : id];
-		},
+		(id) => unansweredAtCommit(id, rows.get(id)) ?? [],
 	);
-	return { outcome: "ran", blockers: result.blockers, unanswered };
+	// Every finding is this file's; one of a copy still names the copy.
+	const blockers = result.blockers.map((d) => ({ ...d, filePath }));
+	return { outcome: "ran", blockers, unanswered };
 }
 
 /** Per-runner outcome captured while driving the real dispatch path. */

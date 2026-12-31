@@ -2,7 +2,6 @@ import { findNearestConfigFile } from "../../tool-config-presence.js";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -13,7 +12,11 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { entriesOnly, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -39,16 +42,16 @@ function parseHtmlhintOutput(
 	filePath: string,
 	cwd: string,
 	reportedAs: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, reportedAs);
 	// unix format: "file:line:col: message [severity/rule]"
 	const lineRe = /^(.+?):(\d+):(\d+): (.+?) \[(error|warning)\/([^\]]+)\]/;
 
 	for (const line of raw.split("\n")) {
 		const match = line.match(lineRe);
 		if (!match) continue;
-		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget)) continue;
+		if (!sink.isTarget(cwd, match[1]!, reportedAs)) continue;
 
 		const lineNum = parseInt(match[2]!, 10);
 		const col = parseInt(match[3]!, 10);
@@ -151,9 +154,13 @@ const htmlhintRunner: RunnerDefinition = {
 				// EXIT TABLE (HTMLHint 1.1 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd, target)),
+			(out, sink) =>
+				entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd, target, sink)),
 			// `--format unix` prints nothing for a clean file (fixture htmlhint/real).
-			{ silentWhenClean: true },
+			{
+				silentWhenClean: true,
+				rejectedConfig: refusedHtmlhintConfig(output),
+			},
 		);
 		if (run.skipped) return run.skipped;
 
@@ -164,7 +171,6 @@ const htmlhintRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
-			rejectedConfig: refusedHtmlhintConfig(output),
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

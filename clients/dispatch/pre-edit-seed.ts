@@ -16,7 +16,7 @@
  * and never classifies their findings. One exception (#5553): a writer that
  * names no edit span (`PRE_EDIT_SEED_SPANLESS_RUNNER_IDS`) also seeds the two
  * edit-gated lanes, because those lanes read its whole file; their entries
- * classify only a dispatch that read the whole file too (`classifyPreExisting`).
+ * classify only a dispatch that read the whole file too ({@link weigh}).
  *
  * Identity: content, not position. A seeded finding matches a current one of
  * the same `foldedFindingIdentity` on a line with the seeded line's text
@@ -26,15 +26,32 @@
  * caused at an unchanged line is new (no seeded entry has its identity), and
  * a second occurrence of an old error is new.
  *
+ * Origin: this module alone says whether a blocking linter finding is old, new
+ * or of unknown age, and why it is unknown ({@link OriginUnknownReason}). A
+ * linter that has not answered about the old text says nothing, never "clean,
+ * so new". What it did report on the old text is old. Its other findings at the
+ * first dispatch after the edit stand in for the rest, so what a later edit
+ * adds is new and not of unknown age.
+ *
  * Lifetime: the record sits beside the delta baseline in the dispatch session
  * facts and is cleared with it at a primary or sequential `session_start`
- * (`resetDispatchBaselines`). The capture only creates it; each dispatch only
+ * (`resetDispatchBaselines`). The capture only fills it; each dispatch only
  * shrinks it, dropping an entry once a run of its runner that reached a
- * verdict no longer observes it, so a fixed error that comes back blocks.
+ * verdict no longer observes it, so a fixed error that comes back blocks. The
+ * record is private: callers ask {@link originReader} or {@link takeOrigins}.
  */
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { ANY_POSITION, retainRecordedFindings } from "../finding-identity.js";
 import { lineHashOf, stampLineHashes } from "../line-alignment.js";
-import type { Diagnostic, ModifiedRange } from "./types.js";
+import type { FactStore } from "./fact-store.js";
+import type {
+	Diagnostic,
+	ModifiedRange,
+	OriginUnknownReason,
+} from "./types.js";
+
+/** The name every seed copy starts with, a package folder's after its dot. */
+export const SEED_COPY_PREFIX = "pi-lens-seed-";
 
 /**
  * The dispatch runners whose findings the seed covers: the lanes
@@ -71,7 +88,7 @@ export const PRE_EDIT_SEED_RUNNER_IDS: ReadonlySet<string> = new Set([
  * #5553 r2: the two lanes whose findings a dispatch with an edit span reports
  * only near the touched lines. Their seed entries describe the whole file, so
  * they classify a dispatch that read the whole file and no other
- * (`classifyPreExisting`).
+ * ({@link weigh}).
  */
 const PRE_EDIT_EDIT_GATED_RUNNER_IDS: ReadonlySet<string> = new Set([
 	"ast-grep-napi",
@@ -116,17 +133,111 @@ export function isPreEditSeedRunner(
  */
 export const MAX_PRE_EDIT_SEED_FINDINGS = 1_000;
 
-/** The session fact holding a file's seed (absolute, normalized path). */
-export function preEditSeedFactKey(filePath: string): string {
-	return `session.preEdit.${filePath}`;
+/**
+ * What pi-lens knows of a file's linter findings before its first edit.
+ * `entries` are what the linters reported on the old text: old. A linter in
+ * `answered` judged all of it. Any other did not, for the reason in `silent`,
+ * else `rest`; `standIns` are what each dispatch since the edit has seen of it
+ * beside `entries`, once it `looked`.
+ */
+interface PreEditRecord {
+	entries: readonly Diagnostic[];
+	standIns: readonly Diagnostic[];
+	answered: ReadonlySet<string>;
+	silent: ReadonlySet<string>;
+	rest: OriginUnknownReason;
+	looked: ReadonlySet<string>;
+	/** Whether the edit-gated lanes were asked too. */
+	spanless: boolean;
+}
+
+const recordKey = (filePath: string) => `session.preEdit.${filePath}`;
+const absentKey = (filePath: string) => `session.preEditAbsent.${filePath}`;
+
+const recordOf = (facts: FactStore, filePath: string) =>
+	facts.getBoundedSessionFact<PreEditRecord>(recordKey(filePath));
+
+/** Why nobody knows how old this linter's findings are; `undefined`: it answered. */
+function unknownReason(
+	seed: PreEditRecord | undefined,
+	runnerId: string,
+): OriginUnknownReason | undefined {
+	if (!seed || !isPreEditSeedRunner(runnerId, seed.spanless))
+		return "no-capture";
+	if (seed.answered.has(runnerId)) return undefined;
+	return seed.silent.has(runnerId) ? "no-answer" : seed.rest;
+}
+
+/** Whether the linters' answer about the file's old text is in. */
+export function hasPreEditAnswer(facts: FactStore, filePath: string): boolean {
+	const seed = recordOf(facts, filePath);
+	return seed !== undefined && seed.answered.size + seed.silent.size > 0;
+}
+
+/** The linters' answer about the old text is not in, for this reason. */
+export function notePreEditUnknown(
+	facts: FactStore,
+	filePath: string,
+	reason: OriginUnknownReason,
+	spanless: boolean,
+): void {
+	facts.setBoundedSessionFact(recordKey(filePath), {
+		entries: [],
+		standIns: [],
+		answered: new Set(),
+		silent: new Set(),
+		looked: new Set(),
+		rest: reason,
+		spanless,
+	} satisfies PreEditRecord);
 }
 
 /**
- * #6625: the session fact saying a file did not exist when its first writer
- * was about to run, so every finding of its first dispatch is new.
+ * #6625: the file did not exist when its first writer was about to run, so
+ * every finding of its first dispatch is new.
  */
-export function preEditAbsentFactKey(filePath: string): string {
-	return `session.preEditAbsent.${filePath}`;
+export function notePreEditAbsent(facts: FactStore, filePath: string): void {
+	facts.setBoundedSessionFact(absentKey(filePath), true);
+}
+
+/** Whether {@link notePreEditAbsent} was said of the file. */
+export function wasAbsentBeforeEdit(
+	facts: FactStore,
+	filePath: string,
+): boolean {
+	return facts.hasBoundedSessionFact(absentKey(filePath));
+}
+
+/** What the linters said of the old text. */
+export interface PreEditAnswer {
+	content: string;
+	blockers: readonly Diagnostic[];
+	/** The warnings `--lens-warnings-as-errors` raises on an edited line. */
+	warnings: readonly Diagnostic[];
+	/** The linters that were asked, and those of them that gave a verdict. */
+	asked: readonly string[];
+	answered: ReadonlySet<string>;
+}
+
+/** Put the linters' answer in the record. Returns how many findings are old. */
+export function installPreEditAnswer(
+	facts: FactStore,
+	filePath: string,
+	spanless: boolean,
+	{ content, blockers, warnings, asked, answered }: PreEditAnswer,
+): number {
+	// A run that reached no full verdict still saw what it reported.
+	const old = seedFromCapture(blockers, content, spanless, warnings);
+	facts.setBoundedSessionFact(recordKey(filePath), {
+		entries: old,
+		standIns: [],
+		answered,
+		silent: new Set(asked.filter((id) => !answered.has(id))),
+		rest: "no-capture",
+		looked: new Set(),
+		spanless,
+	} satisfies PreEditRecord);
+	return old.length;
 }
 
 /**
@@ -137,7 +248,7 @@ export function preEditAbsentFactKey(filePath: string): string {
  * its blocking findings are, so a warning the line already had is
  * pre-existing at the first write, as a linter error there is (#4483).
  */
-export function seedFromCapture(
+function seedFromCapture(
 	findings: readonly Diagnostic[],
 	content: string,
 	spanless = false,
@@ -170,100 +281,169 @@ export function coversEveryLine(
 	return next > lineCount;
 }
 
-/**
- * Split `current` (this dispatch's blocking findings) into the ones the seed
- * holds and the rest, and return the seed the next dispatch reads.
- *
- * `answered` is the set of runners that reached a verdict in this dispatch:
- * a seeded entry whose runner did not stays seeded. A matched entry is
- * replaced by its current copy, stamped with its line in `content`.
- *
- * `reported` (G3, PR #5909 verify) is what the dispatch still reports below
- * the blocking tier: the warnings `--lens-warnings-as-errors` left advisory.
- * Such a copy keeps its seeded entry, under the same line-text rule, but is
- * not pre-existing: it blocks nothing to excuse. An entry its runner stops
- * reporting at either tier retires.
- *
- * `modifiedRanges` is the dispatch's edit span. A span that leaves lines of
- * `content` out (a host `edit`) makes the edit-gated lanes report only the
- * lines it touched, so the seed's whole-file entries of those lanes cannot
- * tell an inherited finding from an identical one the edit added 30 lines
- * away, and a stale entry (a no-op writer's, a read-only tool's, a line the
- * edit fixed) would excuse it. Such a dispatch neither classifies by them nor
- * keeps them; a later whole-file dispatch is judged without them, as before
- * #5553 (fail closed, #5583 review F1). No span, or one that covers every line
- * (a write's), is a whole-file dispatch: it reports every finding, so the
- * count rule above refuses the extra one.
- */
-export function classifyPreExisting(
-	seed: readonly Diagnostic[],
-	current: readonly Diagnostic[],
-	content: string,
-	answered: ReadonlySet<string>,
-	modifiedRanges?: readonly ModifiedRange[],
-	reported: readonly Diagnostic[] = [],
-): { preExisting: Diagnostic[]; nextSeed: Diagnostic[] } {
-	const lines = content.split(/\r?\n/);
-	const candidates = [...current, ...reported];
-	const kept = seededFindings(
-		seed,
-		candidates,
-		{
-			count: lines.length,
-			hashAt: (line) => {
-				const text = lines[line - 1];
-				return text === undefined ? undefined : lineHashOf(text);
-			},
-		},
-		answered,
-		modifiedRanges,
-	);
-	const observed = new Set<Diagnostic>(candidates);
-	const blocking = new Set<Diagnostic>(current);
-	return {
-		preExisting: kept.filter((d) => blocking.has(d)),
-		nextSeed: stampLineHashes(kept, content, (d) => observed.has(d)),
-	};
-}
-
-/** The lines of the bytes `current` was observed in, by their text's hash. */
+/** The lines of the bytes findings were observed in, by their text's hash. */
 export interface HashedLines {
 	count: number;
 	hashAt: (line: number) => number | undefined;
 }
 
+/** {@link HashedLines} of a text. */
+function hashedLines(content: string): HashedLines {
+	const lines = content.split(/\r?\n/);
+	return {
+		count: lines.length,
+		hashAt: (line) => {
+			const text = lines[line - 1];
+			return text === undefined ? undefined : lineHashOf(text);
+		},
+	};
+}
+
+/** The findings of one answer that are not new. */
+export interface Origins {
+	/** The file held them before its first edit this session. */
+	old: ReadonlySet<Diagnostic>;
+	/** Nobody knows, and why. */
+	unknown: ReadonlyMap<Diagnostic, OriginUnknownReason>;
+}
+
+/** One answer about the file, as {@link weigh} reads it. */
+interface OriginQuestion {
+	rows: readonly Diagnostic[];
+	/** The text, or its lines: a late answer's evidence keeps no file text. */
+	lines: string | HashedLines;
+	/** The runners that reached a verdict in it. */
+	answered: ReadonlySet<string>;
+	/**
+	 * The edit span. One that leaves lines of the file out (a host `edit`)
+	 * makes the edit-gated lanes report only the lines it touched, so their
+	 * whole-file entries cannot tell an inherited finding from an identical one
+	 * the edit added 30 lines away, and a stale entry would excuse it. Such an
+	 * answer neither reads nor keeps them (fail closed, #5583 review F1).
+	 */
+	ranges?: readonly ModifiedRange[] | undefined;
+}
+
 /**
- * The matching half of {@link classifyPreExisting}: the entries of `current`
- * the seed holds, and the seeded entries no answered runner has judged. #6625:
- * it takes line hashes, so a late answer's evidence keeps no file text.
+ * The one place that decides a finding's origin. A finding is matched to an
+ * entry by identity and line text, one finding per entry, then to a stand-in if
+ * no entry took it. One whose runner did not answer stays; a matched one is
+ * replaced by its current copy.
  */
-export function seededFindings(
-	seed: readonly Diagnostic[],
-	current: readonly Diagnostic[],
-	lines: HashedLines,
-	answered: ReadonlySet<string>,
-	modifiedRanges?: readonly ModifiedRange[],
-): Diagnostic[] {
+function weigh(
+	seed: PreEditRecord | undefined,
+	question: OriginQuestion,
+): Origins & Pick<PreEditRecord, "entries" | "standIns"> {
+	const lines =
+		typeof question.lines === "string"
+			? hashedLines(question.lines)
+			: question.lines;
 	const spanGated =
-		modifiedRanges !== undefined &&
-		modifiedRanges.length > 0 &&
-		!coversEveryLine(modifiedRanges, lines.count);
-	const usable = (d: Diagnostic): boolean =>
-		!spanGated ||
-		d.runnerId === undefined ||
-		!PRE_EDIT_EDIT_GATED_RUNNER_IDS.has(d.runnerId);
-	const candidates = current.filter(
-		(d) =>
-			d.runnerId !== undefined &&
-			PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(d.runnerId),
+		question.ranges !== undefined &&
+		question.ranges.length > 0 &&
+		!coversEveryLine(question.ranges, lines.count);
+	const runnerOf = (d: Diagnostic) => d.runnerId ?? "";
+	const readsFile = (d: Diagnostic) =>
+		!spanGated || !PRE_EDIT_EDIT_GATED_RUNNER_IDS.has(runnerOf(d));
+	const reasonFor = (d: Diagnostic) => unknownReason(seed, runnerOf(d));
+	const rows = question.rows.flatMap((d) => {
+		if (!PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(runnerOf(d)) || !readsFile(d))
+			return [];
+		const lineHash = d.line === undefined ? undefined : lines.hashAt(d.line);
+		return [
+			{ d, stamped: { ...d, ...(lineHash !== undefined && { lineHash }) } },
+		];
+	});
+	const observed = rows.map(({ stamped }) => stamped);
+	const match = (prior: readonly Diagnostic[], seen: readonly Diagnostic[]) =>
+		retainRecordedFindings(prior, seen, {
+			positionOf: () => ANY_POSITION,
+			keepUnobserved: (d) => !question.answered.has(runnerOf(d)),
+			matchesAnywhere: (from, to) =>
+				from.lineHash !== undefined && from.lineHash === to.lineHash,
+		}).kept;
+	const entries = match((seed?.entries ?? []).filter(readsFile), observed);
+	const reported = new Set(entries);
+	const rest = observed.filter((d) => !reported.has(d));
+	const firstLook = (d: Diagnostic) =>
+		reasonFor(d) !== undefined && !seed?.looked.has(runnerOf(d));
+	const standIns = match(
+		[
+			...(seed?.standIns ?? []).filter((d) => readsFile(d) && !firstLook(d)),
+			...rest.filter(firstLook),
+		],
+		rest,
 	);
-	return retainRecordedFindings(seed.filter(usable), candidates, {
-		positionOf: () => ANY_POSITION,
-		keepUnobserved: (d) =>
-			d.runnerId === undefined || !answered.has(d.runnerId),
-		matchesAnywhere: (prior, observed) =>
-			prior.lineHash !== undefined &&
-			observed.line !== undefined &&
-			prior.lineHash === lines.hashAt(observed.line),
-	}).kept;
+	const stoodIn = new Set(standIns);
+	const old = new Set<Diagnostic>();
+	const unknown = new Map<Diagnostic, OriginUnknownReason>();
+	for (const { d, stamped } of rows) {
+		if (reported.has(stamped)) old.add(d);
+		const reason = stoodIn.has(stamped) ? reasonFor(d) : undefined;
+		if (reason !== undefined) unknown.set(d, reason);
+	}
+	return { old, unknown, entries, standIns };
+}
+
+/**
+ * The file's origins as they stand now, for an answer that comes later: a write
+ * may replace them first. It changes nothing.
+ */
+export function originReader(
+	facts: FactStore,
+	filePath: string,
+): (question: OriginQuestion) => Origins {
+	const seed = recordOf(facts, filePath);
+	return (question) => weigh(seed, question);
+}
+
+/**
+ * The origins of one dispatch's findings. `reported` (G3, PR #5909 verify) is
+ * what it still reports below the blocking tier: such a finding keeps its entry
+ * and blocks nothing to excuse. The next dispatch reads what this one kept.
+ */
+export function takeOrigins(
+	facts: FactStore,
+	filePath: string,
+	question: OriginQuestion & { reported: readonly Diagnostic[] },
+): Origins & { asked: boolean } {
+	const seed = recordOf(facts, filePath);
+	const { old, unknown, entries, standIns } = weigh(seed, {
+		...question,
+		// One finding may be in both, and is one finding.
+		rows: [...new Set([...question.rows, ...question.reported])],
+	});
+	if (seed)
+		facts.setBoundedSessionFact(recordKey(filePath), {
+			...seed,
+			entries,
+			// Bounds what is stored, never how this answer is judged.
+			standIns: standIns.slice(0, MAX_PRE_EDIT_SEED_FINDINGS),
+			looked: new Set([...seed.looked, ...question.answered]),
+		} satisfies PreEditRecord);
+	const blocking = new Set(question.rows);
+	return {
+		old: new Set([...old].filter((d) => blocking.has(d))),
+		// Only what holds is told its age.
+		unknown: new Map([...unknown].filter(([d]) => blocking.has(d))),
+		asked: seed !== undefined,
+	};
+}
+
+/**
+ * `d`, saying that nobody knows whether it is new and why. One pi-lens never
+ * asked about (`no-capture`) reads as it always did.
+ */
+export function withUnknownOrigin(
+	d: Diagnostic,
+	{ unknown }: Origins,
+): Diagnostic {
+	const reason = unknown.get(d);
+	if (reason === undefined || reason === "no-capture") return d;
+	recordDegradationOnce({
+		kind: "pre-edit-capture-incomplete",
+		subject: `${d.filePath}:${d.runnerId ?? d.tool}`,
+		reason,
+	});
+	return { ...d, originUnknown: reason };
 }

@@ -112,7 +112,6 @@ function makeClient(
 		notify: {
 			announceCreated: () => undefined,
 			open: recorded,
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),
@@ -283,6 +282,15 @@ describe("#3405 — a save is not debounced away with the push it rides on", () 
 			expect(opens).toHaveLength(1);
 			expect(opens[0]?.[5]).toBe(false);
 			expect(saves).toEqual([[file, true, "const x = 1;\n"]]);
+			// #6758: the record of the touch names the server. The refactor to one
+			// record per server once spread this id into its letters, and no test
+			// saw it.
+			const { getRecentLoggedPhases } =
+				await import("../../../clients/latency-logger.js");
+			const savedIds = getRecentLoggedPhases()
+				.filter(({ phase }) => phase === "lsp_touch_file")
+				.map(({ metadata }) => metadata?.savedServerIds);
+			expect(savedIds).toEqual([["typescript"], undefined]);
 		},
 	);
 

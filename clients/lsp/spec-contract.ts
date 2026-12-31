@@ -241,7 +241,7 @@ export const SPEC_RULES = [
 		section: "#textDocument_pullDiagnostics",
 		since: "3.17",
 		quote: "A server can only return `unchanged` if result IDs are provided.",
-		sends: ["textDocument/diagnostic", "workspace/diagnostic"],
+		sends: ["textDocument/diagnostic"],
 		kind: "spec",
 		expected:
 			"a server returns an `unchanged` report only for a pull that carried a previous result id; otherwise a full report",

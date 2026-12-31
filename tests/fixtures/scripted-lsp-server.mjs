@@ -19,7 +19,9 @@
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
 // `delayMs` after each open or change. With `importers` (URIs), a push that
 // found `items` publishes them for those documents too, the way a server
-// reports an importer it was never sent again (#6500).
+// reports an importer it was never sent again (#6500). `importersOnly` gives
+// them the set, an empty one too, and the document itself an empty one (#6745).
+// `firstOnly` with `push` publishes only for the first bytes of a document.
 // `onSetChange` with `push` is docker-language-server as measured (#5961): a
 // `didChange` publishes only when the finding set differs from the last one
 // published, and `didClose` publishes a version-less empty set.
@@ -40,6 +42,7 @@ const published = new Map();
 const versions = new Map();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
+const firstBytes = new Map();
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
 if (fs.existsSync(deadMarker)) process.exit(1);
 
@@ -60,10 +63,11 @@ function control() {
 	}
 }
 
-function diagnostic({ severity, message, line = 0 }) {
+function diagnostic({ severity, message, line = 0, code }) {
 	return {
 		severity,
 		message,
+		...(code !== undefined && { code }),
 		source: "scripted",
 		range: { start: { line, character: 0 }, end: { line, character: 1 } },
 	};
@@ -73,6 +77,9 @@ function publish(uri, version, onlyIfChanged) {
 	const script = control();
 	const { push, delayMs, whenText, items = [], importers = [] } = script;
 	if (!push || script.silent) return;
+	// `firstOnly`: a server that answers only about the bytes it saw first.
+	if (!firstBytes.has(uri)) firstBytes.set(uri, documents.get(uri));
+	if (script.firstOnly && documents.get(uri) !== firstBytes.get(uri)) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
 	const diagnostics = found ? items.map(diagnostic) : [];
@@ -81,15 +88,19 @@ function publish(uri, version, onlyIfChanged) {
 	if (script.silentClean && set === (published.get(uri) ?? "[]") && !found)
 		return;
 	published.set(uri, set);
-	const notify = (target, targetVersion) =>
+	const notify = (target, targetVersion, set = diagnostics) =>
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
-			params: { uri: target, version: targetVersion, diagnostics },
+			params: { uri: target, version: targetVersion, diagnostics: set },
 		});
 	setTimeout(() => {
-		notify(uri, script.noVersion ? undefined : version);
-		if (!found) return;
+		notify(
+			uri,
+			script.noVersion ? undefined : version,
+			script.importersOnly ? [] : diagnostics,
+		);
+		if (!found && !script.importersOnly) return;
 		for (const importer of importers) notify(importer, undefined);
 	}, delayMs ?? 0);
 }

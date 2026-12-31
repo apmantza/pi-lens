@@ -63,6 +63,8 @@ const EXPECTED_PERMISSIONS: Record<
 			"pi-load": { contents: "read" },
 			"lsp-handshake": { contents: "read" },
 			"mise-repro": { contents: "read" },
+			// refs #6475: checkout, then the script downloads a public release.
+			"standalone-pi": { contents: "read" },
 			"host-range-smoke": { contents: "read", actions: "read" },
 		},
 	},

@@ -122,7 +122,7 @@ describe("jscpd-client", () => {
 		}
 	});
 
-	it("suppresses failed installs until the session resets", async () => {
+	it("does not repeat a failed install inside its cooldown, and re-arms on a session reset", async () => {
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
 		const safeSpawnMod = await import("../../clients/safe-spawn.js");
 		vi.mocked(safeSpawnMod.safeSpawnAsync).mockResolvedValue({

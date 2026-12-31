@@ -12,8 +12,6 @@ import {
 	resolveRubocopCommand,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { getAutofixCapability, getRubocopCommand } from "../../tool-policy.js";
@@ -116,12 +114,11 @@ function parseRubocopJson(
 	if (!output) return null;
 	const autofix = getAutofixCapability("rubocop");
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const file of output.files) {
 		// #3295: `.rubocop.yml` `Include:`/`inherit_from` can widen the run past
 		// the argv, and each result carries its own `path`.
-		if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget)) {
+		if (file.path && !sink.isTarget(cwd, file.path, filePath)) {
 			continue;
 		}
 		for (const offense of file.offenses) {

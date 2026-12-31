@@ -147,7 +147,6 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	sweepDocumentDrift: SYNC,
 	_driftTrackedCountForTests: STATUS,
 	openFile: SYNC,
-	updateFile: SYNC,
 	getDiagnosticsHealth:
 		"returns the health record a diagnostics read left, not rows; the routes that read it are pinned by the matrix",
 	definition: NAVIGATION,
@@ -179,7 +178,6 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 		"warms the server a `runWorkspaceDiagnostics` group gates on; only that entry member calls it",
 	supportsLSP: STATUS,
 	describeTouchCandidates: STATUS,
-	hasWarmLSP: STATUS,
 	hasLSP: STATUS,
 	isSpawnInFlight: STATUS,
 	// #4532: a read-only accessor the bash `tool_result` install look asks for
@@ -262,10 +260,15 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 			exempt:
 				"#6094, #6369, #6417: the one read-only cache probe of the commit gate, turn end and the final settle, for the servers an edit's touch already named; it creates no client, starts no switched-off server, and gives no verdict itself. Pinned by tests/clients/late-answer-drain.test.ts",
 		},
+	"clients/late-answer-drain.ts#dependentsAnsweredSince:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6745: the same read-only cache probe, for the dependents a cascade already asked about; it creates no client and only takes an answered one off the 'not covered' line. Pinned by tests/clients/cascade-answer-before-cascade-6500.test.ts",
+		},
 	"clients/late-answer-drain.ts#hasStoredLateAnswer:readCachedDiagnosticsForServers":
 		{
 			exempt:
-				"#6162: the same read-only cache probe as readLateAnswers', asked only for a pair still owed an answer; it creates no client and says only that a newer answer is stored. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
+				"#6162: the same read-only cache probe as readLateAnswers', asked for the pairs held; it creates no client and says only that a newer answer is stored. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
 		},
 	"clients/late-answer-drain.ts#readLateAnswers:confirmCachedAnswer": {
 		exempt:
@@ -308,6 +311,15 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	'clients/lsp/capabilities.ts#adaptLspService:"getAllDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
+	"clients/lsp/file-changes.ts#FileChanges:getDiagnostics": {
+		exempt:
+			"#6758: reads a live client's stored diagnostics inside `touchFile`'s missing-module check (it lived in index.ts); it starts no server and gives no verdict of its own",
+	},
+	'clients/lsp/document-drift.ts#DocumentDriftSync:touchFile{clientScope: "all", diagnostics: "none"}':
+		{
+			exempt:
+				"#6758: the drift and head-move content pushes (they lived in index.ts); they ask for no diagnostics, reach only servers already holding the file and give no verdict",
+		},
 	'clients/lsp/capabilities.ts#adaptLspService:"getDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
@@ -321,17 +333,6 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	'clients/lsp/capabilities.ts#adaptLspService:"runWorkspaceDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
-	// #4485: the expiry read of an outstanding touch's own client, held by a
-	// WeakRef, so a dead client is never revived.
-	"clients/lsp/cascade-tier.ts#readTouchedClient:getAllDiagnostics": {
-		exempt:
-			"an LSPClient's own getAllDiagnostics on the client the touch was sent to, read through a WeakRef at expiry: it starts nothing",
-	},
-	"clients/lsp/cascade-tier.ts#reconcileOutstandingCascadeTouches:getAllDiagnostics":
-		{
-			exempt:
-				"an LSPClient's own getAllDiagnostics on a warm client (spawned.client), not the service: it starts nothing",
-		},
 	// #6236: moved out of clients/lsp/index.ts with WorkspaceSweep; exercised
 	// through the existing lens_diagnostics mode=full and lsp_diagnostics routes.
 	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "primary", diagnostics: "document"}':
@@ -816,13 +817,13 @@ describe("the primary-unavailable note's cause (#4403)", () => {
 				})?.text ?? "";
 
 			expect(note(["json"], ["json"])).toContain(
-				"(it is disabled in config by lsp.disabledServers)",
+				"(it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 			);
 			expect(note(["yaml"], [])).toContain(
 				"(it could not be started, or was still starting)",
 			);
 			expect(note(["json", "yaml"], ["json"])).toContain(
-				"(it could not be started, was still starting, or is disabled in config by lsp.disabledServers)",
+				"(it could not be started, was still starting, or is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 			);
 		},
 		scaledTestTimeout(10_000),
@@ -933,11 +934,11 @@ describe("the navigation reader (#4403)", () => {
 // missing), they answered "No results", ok, as if the file had been read.
 describe("navigation operations on a file no primary answers for (#4403 N4, V5)", () => {
 	const NAV_DISABLED =
-		"No LSP server available for a.json: Primary LSP (json) did not answer (it is disabled in config by lsp.disabledServers).";
+		"No LSP server available for a.json: Primary LSP (json) did not answer (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled).";
 	const NAV_UNSTARTED =
 		"No LSP server available for a.json: no language server answered (it could not be started, or was still starting).";
 	const NAV_FALLBACK =
-		"No LSP server available for a.ts: Primary LSP (typescript) did not answer (it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting).";
+		"No LSP server available for a.ts: Primary LSP (typescript) did not answer (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled, and its fallback could not be started, or was still starting).";
 	const noServer = (text: string): string[] =>
 		["hover", "documentSymbol"].map(
 			(operation) => `${operation} ok=false status=no_server: ${text}`,
@@ -1362,9 +1363,6 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 						},
 						ctx,
 					);
-					const { flushDebouncedToolResults } =
-						await import("../../clients/runtime-tool-result.js");
-					await flushDebouncedToolResults();
 					pi.setFlag("no-lsp", false);
 					pi.setFlag("lens-actionable-warnings", true);
 					pi.setFlag("lens-actionable-warning-actions", true);

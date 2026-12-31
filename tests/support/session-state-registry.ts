@@ -83,12 +83,6 @@ import {
 	isWorkspaceSweepActive,
 } from "../../clients/lsp/workspace-sweep-hold.js";
 import {
-	_getCascadeTierSweepCountersForTests,
-	_getOutstandingCascadeTouchesForTests,
-	recordOutstandingCascadeTouch,
-	resetCascadeTierSessionState,
-} from "../../clients/lsp/cascade-tier.js";
-import {
 	_getPosixCaseSensitivityCacheSizeForTests,
 	isSameOrWithin,
 	resetLSPCaseSensitivityState,
@@ -429,8 +423,9 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 		"turn-warnings",
 		"turn-warnings",
 	],
-	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
+	"clients/turn-end/lanes/dead-code.ts": ["dead-code-late-scans"],
+	"clients/turn-end/lanes/knip.ts": ["knip-carried-files"],
 	"index.ts": ["ident:BLOCKER_LEDGER_CELL", "ident:READ_GUARD_CELL"],
 };
 
@@ -575,56 +570,6 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		resetName: "resetCascadePendingNeighbors",
 		reason:
 			"#4487: cascade neighbour errors this session's agent was shown and no later observation cleared; the next session's agent was never shown them, and the tree may have changed between sessions.",
-	},
-	{
-		id: "cascade-tier:outstandingTouches",
-		module: "lsp/cascade-tier.ts",
-		state:
-			"_outstandingTouches, _expiredSinceLastSweep, _evictedSinceLastSweep",
-		policy: "session_start",
-		ownerKey: "session",
-		sessionSeamException:
-			"one process BoundedFifoMap keyed by normalized file path, with no session in the key; a reconcile answers whichever session drains it (shape 72 member, no open issue)",
-		resetName: "resetCascadeTierSessionState",
-		reason:
-			"#1910: the tier-3 cascade outstanding-touch registry and its sweep-scoped expired/evicted counters are a per-SESSION claim about touches THIS session fired. #1899 bounded the registry between sweeps but, by its own review, left the session boundary unwired — a session replacement inherited the prior session's outstanding touches, and a stray eviction/expiry landing between a sweep and the boundary attributed its count to the next session's first reconcile gauge. Previously the whole file was blanket-exempted (#1909 review F4: 'cascade-tier registration and outstanding-touch bookkeeping'); this entry replaces that blanket claim with the real reset now that one exists. `_reconcileTaskRegistered` and the `_enabledCache` kill-switch memo are deliberately still NOT covered by a reset — the former is idempotent quiet-window-task registration (same shape as the other publisher-registration exemptions in this file), and the latter is a memo of the `PI_LENS_TIER_AWARE_CASCADE` env var, unaffected by a session boundary.",
-		probe: {
-			// Arms all THREE pieces of state the reset claims to cover, not just
-			// the map: an ancient touch trips the age prune (bumps `expired` on
-			// the next record), and CAP+1 fresh touches trip the size cap (bumps
-			// `evicted`). A probe that only checked the map would stay green if a
-			// future counter were added and left out of the reset — this one
-			// would not (review round, F2).
-			arm: () => {
-				const base = Date.now();
-				recordOutstandingCascadeTouch({
-					filePath: "/probe/session-state-registry-ancient.ts",
-					serverId: "session-state-registry-probe",
-					// Mirrors OUTSTANDING_TOUCH_MAX_AGE_MS in clients/lsp/cascade-tier.ts.
-					touchedAt: base - 15 * 60_000 - 1,
-				});
-				// Mirrors MAX_OUTSTANDING_TOUCHES in clients/lsp/cascade-tier.ts; the
-				// (CAP + 1)th record both prunes the ancient entry above and evicts
-				// the oldest surviving one.
-				const CAP = 256;
-				for (let i = 0; i <= CAP; i++) {
-					recordOutstandingCascadeTouch({
-						filePath: `/probe/session-state-registry-f${i}.ts`,
-						serverId: "session-state-registry-probe",
-						touchedAt: base - CAP + i,
-					});
-				}
-			},
-			isArmed: () => {
-				const counters = _getCascadeTierSweepCountersForTests();
-				return (
-					_getOutstandingCascadeTouchesForTests().length === 0 &&
-					counters.expired === 0 &&
-					counters.evicted === 0
-				);
-			},
-			reset: () => resetCascadeTierSessionState(),
-		},
 	},
 	{
 		id: "collect-later-tier:observedRunners",
@@ -2190,6 +2135,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: capabilities adapted per LSP service of the pool shared across sessions",
 		reason: "a WeakMap keyed by the LSP service object",
 	},
+	"lsp/cascade-tier.ts": {
+		ownerKey:
+			"process-wide: one environment switch, the same for every session",
+		reason:
+			"_enabledCache: a memo of PI_LENS_TIER_AWARE_CASCADE, which a session boundary does not change",
+	},
 	"lsp/client-registry.ts": {
 		ownerKey:
 			"process-wide: the shared LSP client pool, kept warm across sessions by design",
@@ -2215,7 +2166,20 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"lsp/document-drift.ts": {
 		ownerKey:
 			"process-wide: per-connection document sync bookkeeping of the shared LSP pool",
-		reason: "synced document records and pending resyncs of one LSP connection",
+		reason:
+			"synced document records and pending resyncs of one LSP service (#6758: its `DocumentDriftSync`, cleared by shutdown)",
+	},
+	"lsp/document-notify-queue.ts": {
+		ownerKey:
+			"process-wide: one queue per LSP client, which is shared across sessions by design",
+		reason:
+			"per-connection send order of each document (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would drop the sends of a warm server.",
+	},
+	"lsp/file-changes.ts": {
+		ownerKey:
+			"process-wide: one changed-file owner per LSP service of the pool shared across sessions, built and torn down with that service",
+		reason:
+			"#6758: the changed-file records moved here from lsp/index.ts with no change. They are class fields of the one FileChanges an LSPService holds; resetLSPService (run at session_start) drops the service and them with it.",
 	},
 	"lsp/jvm-runtime.ts": {
 		ownerKey:
@@ -2227,6 +2191,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: keyed by project root and tagged with the degradation ledger generation",
 		reason:
 			"refusedRoots: the refusal sentences of the ledger generation; a new generation reads none and replaces the map on its first refusal, bounded like the ledger entries",
+	},
+	"lsp/open-documents.ts": {
+		ownerKey:
+			"process-wide: one OpenDocuments per LSP client, which is shared across sessions by design",
+		reason:
+			"per-connection record of what that server was told about each file (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would desync it from a warm server's open documents. Its flagged symbols are the retention budget constants and the per-client sets and maps of the class.",
 	},
 	"lsp/opengrep-private-root.ts": {
 		ownerKey:
@@ -2255,6 +2225,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the file-watch event queue of one LSP connection in the shared pool",
 		reason:
 			"pending watched-file events for one connection, flushed on a timer",
+	},
+	"lsp/watched-files.ts": {
+		ownerKey:
+			"process-wide: per-connection record of what that server was told about files on disk",
+		reason:
+			"per-connection watched-files batch and Created/Deleted memory (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would announce paths to a warm server a second time.",
 	},
 	"lsp/wire-observability.ts": {
 		ownerKey:
@@ -2452,7 +2428,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"runtime-tool-result.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"inFlightPipelines, lastAnalyzedStateByFile and debouncedPipelines are keyed by file path with no session in the key, so two live sessions editing one file share a pipeline flight, a last-analyzed turn index and a debounce slot",
+			"inFlightPipelines and lastAnalyzedStateByFile are keyed by file path with no session in the key, so two live sessions editing one file share a pipeline flight and a last-analyzed turn index",
 		reason: "in-flight pipeline and last-analyzed memo, per file and per call",
 	},
 	"security-scan-client.ts": {
@@ -2491,6 +2467,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey:
 			"process-wide: a per-listing memo discarded with the directory listing",
 		reason: "case-folded entry names memoised on one DirectoryListing",
+	},
+	"staged-delta.ts": {
+		ownerKey:
+			"process-wide: the linter gaps a commit refusal stated, shared like the spawn-timeout pause that causes most of them",
+		reason:
+			"#6759: every key of `toldGaps` starts with the degradation ledger's generation, which `resetDegradationLedger` moves at session_start, so an entry a previous session left is unreachable and the gate refuses once again; the set is capped at 5000 entries",
 	},
 	"subagent-mode.ts": {
 		ownerKey:
@@ -2840,7 +2822,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp-budget.ts": 0,
 	"lsp/aux-notify-pacer.ts": 5,
 	"lsp/capabilities.ts": 1,
-	"lsp/cascade-tier.ts": 1,
+	// 1 -> 0 (#6745): the outstanding-touch registry is gone.
+	"lsp/cascade-tier.ts": 0,
 	// #6638: 20 -> 22 for `startAttemptCounts` and `slowStartKeys`, the
 	// slow-start retry pause and marker of the shared client pool; same lifetime
 	// as `failureCounts`.
@@ -2870,7 +2853,13 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/created-import-targets.ts": 0,
 	// #5036 N1: `DocumentDriftTracker.synced` + `DocumentDriftTracker.pendingResync`
 	// (class fields) + `SKIPPED.queued` (a module-level literal's member).
-	"lsp/document-drift.ts": 3,
+	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
+	"lsp/document-drift.ts": 4,
+	"lsp/document-notify-queue.ts": 2,
+	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
+	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
+	// they go with the service.
+	"lsp/file-changes.ts": 4,
 	// #2372 slice 3: 2 -> 1. The never-mutated `OPTIONAL_LSP_SERVER_IDS` set
 	// moved to lsp/client-registry.ts with the spawn path that reads it; that
 	// module exports no reset, so the scan does not flag it.
@@ -2885,7 +2874,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// about a session, so nothing resets it. A weak map: it goes with its client.
 	// #6706: 13 -> 14, `watchedAnnouncementHashes`, a bounded field of the
 	// service like its sibling map: it goes with the service.
-	"lsp/index.ts": 14,
+	// #6758: 14 -> 11, the four changed-file maps moved to lsp/file-changes.ts;
+	// the service gained its `fileChanges` field.
+	"lsp/index.ts": 11,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
@@ -2895,6 +2886,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6162 added `lateRequests`, the bounded per-file-and-server request count
 	// (4 → 5), cleared by the same reset.
 	"lsp/launch.ts": 1,
+	// #6758: the retention budget moved here from lsp/client.ts with the records.
+	"lsp/open-documents.ts": 9,
 	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,
@@ -2911,6 +2904,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/session-roots.ts": 0,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
+	// #6758: the per-connection records moved from lsp/client.ts.
+	"lsp/watched-files.ts": 5,
 	// #6322: per-connection observer WeakMap and bounded pending maps; see
 	// EXEMPT_SESSION_STATE_FILES.
 	"lsp/wire-observability.ts": 9,
@@ -3049,7 +3044,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"runtime-coordinator.ts": 23,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
-	"runtime-tool-result.ts": 3,
+	"runtime-tool-result.ts": 2,
 	// #2455 fix round 4, F2: the twin of `go-client.ts` above — the process's
 	// ONE `RustClient` plus `resetRustAvailability`, moved off
 	// `dispatch/runners/rust-clippy.ts`. That file keeps
@@ -3110,6 +3105,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"slow-fs.ts": 1,
 	"smells-rollup.ts": 1,
 	"source-walker.ts": 1,
+	"staged-delta.ts": 1,
 	"startup-scan.ts": 1,
 	"startup-timing.ts": 0,
 	"subagent-mode.ts": 0,

@@ -37,6 +37,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { evidenceFields } from "../../support/diagnostic-evidence-fields.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const P = normalizeMapKey("/project/p.ts");
 const Q = normalizeMapKey("/project/q.ts");
@@ -65,9 +66,7 @@ const K: Row = {
 
 /**
  * What each clear does to path P's entry in each field. Q is open for the
- * resync and retraction and closed for the refresh; its only changes are the
- * refresh's whole-map drop of `workspacePullResultCache` and the client-wide
- * `toldRevision` (asserted below).
+ * resync and retraction and closed for the refresh, and never changes.
  * The WeakMaps are keyed by the answer object, so they keep their entry and
  * it goes with the answer.
  */
@@ -93,18 +92,6 @@ const ROWS: Readonly<Record<string, Row>> = {
 	documentPullDiagnosticTimestamps: { ...K, resync: "drop", refresh: "drop" },
 	documentPullDiagnosticsBySource: { ...K, resync: "drop", refresh: "drop" },
 	pullResultIds: { ...K, resync: "drop", refresh: "drop" },
-	pullGenerations: {
-		...K,
-		resync: "bump",
-		refresh: "bump",
-		retainedClose: "bump",
-	},
-	pullRequestSequences: K,
-	pullAnswerSerials: K,
-	lastPullRequestSequence: K,
-	abandonedPullRequests: K,
-	toldRevision: { ...K, refresh: "bump" },
-	workspacePullResultCache: { ...K, resync: "drop", refresh: "drop" },
 	pullAnswerVersions: K,
 	documentPullOutcome: K,
 	documentPullRequestedPaths: { ...K, resync: "drop", refresh: "drop" },
@@ -155,8 +142,9 @@ function seed(options: { openQ: boolean }): Seeded {
 		const push = p === P ? [] : [finding("q push")];
 		const pull = [finding(`${p} pull`)];
 		answers.set(p, { push, pull });
-		state.documentVersions.set(p, 2);
-		if (p === P || options.openQ) state.openDocuments.add(p);
+		openDocumentRecords(state).documentVersions.set(p, 2);
+		if (p === P || options.openQ)
+			openDocumentRecords(state).openDocuments.add(p);
 		evidence.pushDiagnostics.set(p, push);
 		evidence.pushDiagnosticTimestamps.set(p, 100);
 		evidence.pendingDiagnostics.set(p, {
@@ -186,17 +174,6 @@ function seed(options: { openQ: boolean }): Seeded {
 		);
 		evidence.pullResultIds.set(p, "r0");
 		evidence.pullResultIds.set(`${p}${SEP}${SOURCE}`, "r1");
-		evidence.pullGenerations?.set(p, 0);
-		evidence.pullRequestSequences?.set(p, 2);
-		evidence.pullAnswerSerials?.set(p, 2);
-		(evidence.abandonedPullRequests ??= new Map()).set(p, [
-			{ told: 0, request: Promise.resolve() },
-		]);
-		evidence.workspacePullResultCache.set(p, {
-			uri: `file://${p}`,
-			resultId: "w",
-			diagnostics: pull,
-		});
 		(evidence.pullAnswerVersions ??= new WeakMap()).set(pull, 3);
 		(evidence.documentPullRequestedPaths ??= new Set()).add(p);
 		evidence.diagnosticsVersionsByPath.set(p, 5);
@@ -216,8 +193,6 @@ function seed(options: { openQ: boolean }): Seeded {
 		});
 	}
 	evidence.diagnosticsVersion = 7;
-	evidence.lastPullRequestSequence = 3;
-	evidence.toldRevision = 2;
 	evidence.documentPullOutcome = "answered";
 	return { state, answers, fired };
 }
@@ -259,7 +234,6 @@ function view(seeded: Seeded, field: string, p: string): string {
 		if (!value.has(p)) return "has:false";
 		return `has:true ${valueOf(seeded, p, entry)}`;
 	}
-	if (field === "toldRevision") return `n:${String(value)}`;
 	if (value instanceof Set) return `has:${String(value.has(p))}`;
 	return `v:${String(value)}`;
 }
@@ -370,6 +344,9 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 			const before = new Map(
 				fields.map((f) => [f, [view(seeded, f, P), view(seeded, f, Q)]]),
 			);
+			// #6758: the pull owner keeps the request records; a reply in flight
+			// for P may be stored only while its content still stands.
+			const stands = [P, Q].map((p) => seeded.state.pulls.watchContent(p));
 			await RUN[clear](seeded.state);
 			const got: Record<string, Effect | "partial"> = {};
 			const want: Record<string, Effect> = {};
@@ -380,15 +357,14 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 				got[f] = effectOf(bp, view(seeded, f, P));
 				want[f] = ROWS[f]?.[clear] ?? "keep";
 				gotQ[f] = effectOf(bq, view(seeded, f, Q));
-				wantQ[f] =
-					clear === "refresh" && f === "workspacePullResultCache"
-						? "drop"
-						: clear === "refresh" && f === "toldRevision"
-							? "bump"
-							: "keep";
+				wantQ[f] = "keep";
 			}
 			expect(got).toEqual(want);
 			expect(gotQ).toEqual(wantQ);
+			expect(stands.map((stand) => stand())).toEqual([
+				clear === "retract",
+				true,
+			]);
 		},
 	);
 

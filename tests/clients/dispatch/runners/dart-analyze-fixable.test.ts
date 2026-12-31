@@ -1,3 +1,4 @@
+import { FILE_SINK } from "../../../support/finding-sink.js";
 import { describe, expect, it } from "vitest";
 import {
 	DART_FIXABLE_RULES,
@@ -56,7 +57,12 @@ describe("parseDartMachineOutput — fixable propagation (#112 slice)", () => {
 			}),
 		].join("\n");
 
-		const diags = parseDartMachineOutput(raw, "lib/main.dart", process.cwd());
+		const diags = parseDartMachineOutput(
+			raw,
+			"lib/main.dart",
+			process.cwd(),
+			FILE_SINK,
+		);
 		expect(diags).toHaveLength(3);
 		for (const d of diags) {
 			expect(d.tool).toBe("dart");
@@ -86,7 +92,12 @@ describe("parseDartMachineOutput — fixable propagation (#112 slice)", () => {
 			}),
 		].join("\n");
 
-		const diags = parseDartMachineOutput(raw, "lib/main.dart", process.cwd());
+		const diags = parseDartMachineOutput(
+			raw,
+			"lib/main.dart",
+			process.cwd(),
+			FILE_SINK,
+		);
 		expect(diags).toHaveLength(2);
 		for (const d of diags) {
 			expect(d.fixable).toBe(false);
@@ -103,7 +114,12 @@ describe("parseDartMachineOutput — fixable propagation (#112 slice)", () => {
 			col: 5,
 			message: "Promoted to error by analysis_options.",
 		});
-		const diags = parseDartMachineOutput(raw, "lib/main.dart", process.cwd());
+		const diags = parseDartMachineOutput(
+			raw,
+			"lib/main.dart",
+			process.cwd(),
+			FILE_SINK,
+		);
 		expect(diags).toHaveLength(1);
 		expect(diags[0].severity).toBe("error");
 		expect(diags[0].semantic).toBe("blocking");
@@ -130,17 +146,22 @@ describe("parseDartMachineOutput — fixable propagation (#112 slice)", () => {
 			}),
 		].join("\n");
 
-		const diags = parseDartMachineOutput(raw, "lib/main.dart", process.cwd());
+		const diags = parseDartMachineOutput(
+			raw,
+			"lib/main.dart",
+			process.cwd(),
+			FILE_SINK,
+		);
 		expect(diags).toHaveLength(1);
 		expect(diags[0].message).toContain("right file");
 	});
 
 	it("handles empty input gracefully", () => {
-		expect(parseDartMachineOutput("", "lib/main.dart", process.cwd())).toEqual(
-			[],
-		);
 		expect(
-			parseDartMachineOutput("\n\n", "lib/main.dart", process.cwd()),
+			parseDartMachineOutput("", "lib/main.dart", process.cwd(), FILE_SINK),
+		).toEqual([]);
+		expect(
+			parseDartMachineOutput("\n\n", "lib/main.dart", process.cwd(), FILE_SINK),
 		).toEqual([]);
 	});
 

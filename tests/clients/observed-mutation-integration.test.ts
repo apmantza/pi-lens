@@ -1566,10 +1566,7 @@ describe("#2449 review round 3 — the async settle never reorders registration"
 		// one (#1086's composite key, and the dedupe that rides on it).
 		const env = setupTestEnvironment("pi-lens-2449-settle-order-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
-		const previousDebounce = process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		// Route through inFlightPipelines rather than the debounce coalescer.
-		delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		try {
 			const filePath = path.join(env.tmpDir, "race.ts");
 			fs.writeFileSync(filePath, "export const z = 1;\n");
@@ -1627,9 +1624,6 @@ describe("#2449 review round 3 — the async settle never reorders registration"
 		} finally {
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
-			if (previousDebounce === undefined)
-				delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-			else process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounce;
 			env.cleanup();
 		}
 	});
@@ -2047,7 +2041,6 @@ describe("#2464 — the observed-settle path also dispatches pipeline analysis",
 					cacheManager,
 				}),
 				readGuard,
-				_bypassDebounce: true,
 			});
 			expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(dispatchesSoFar);
 		} finally {
@@ -2349,10 +2342,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 		// where the classified chain has deduped since #1086.
 		const env = setupTestEnvironment("pi-lens-2464-f1-concurrent-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
-		const previousDebounce = process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		// Route through inFlightPipelines rather than the debounce coalescer.
-		delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		try {
 			const filePath = path.join(env.tmpDir, "concurrent.ts");
@@ -2405,9 +2395,6 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			ungatePipeline(vi.mocked(runPipeline));
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
-			if (previousDebounce === undefined)
-				delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-			else process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounce;
 			env.cleanup();
 		}
 	});
@@ -2425,9 +2412,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 		// entry again, evicting live C. D then found nothing to dedup against.
 		const env = setupTestEnvironment("pi-lens-2464-f1-eviction-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
-		const previousDebounce = process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		try {
 			const filePath = path.join(env.tmpDir, "eviction.ts");
@@ -2528,9 +2513,6 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 			ungatePipeline(vi.mocked(runPipeline));
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
-			if (previousDebounce === undefined)
-				delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-			else process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounce;
 			env.cleanup();
 		}
 	});
@@ -2542,9 +2524,7 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 		// dispatched a second pipeline for a state nothing had changed since.
 		const env = setupTestEnvironment("pi-lens-2464-f1-latch-");
 		const previousDataDir = process.env.PILENS_DATA_DIR;
-		const previousDebounce = process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
-		delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		try {
 			const filePath = path.join(env.tmpDir, "latched.ts");
@@ -2590,9 +2570,6 @@ describe("#2464 review round 3 — F1: the observed dispatch shares the classifi
 		} finally {
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
-			if (previousDebounce === undefined)
-				delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-			else process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounce;
 			env.cleanup();
 		}
 	});
@@ -3772,7 +3749,6 @@ describe("#5551 r2: the classified chain marks its write handled once, before it
 			const chain = handleToolResult({
 				...deps,
 				sessionId: "s-2430",
-				_bypassDebounce: true,
 			} as Parameters<typeof handleToolResult>[0]);
 			await waitFor(
 				() => parked,

@@ -11,9 +11,10 @@
  * selects every fixture that runs it); none selects every fixture. Prints the
  * plan as JSON; exits 64 on a name that selects nothing.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { programFixtures, select } from "./select.mjs";
+import { programFixtures, refusal, select } from "./select.mjs";
 
 const [root, layerList, ...names] = process.argv.slice(2);
 const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
@@ -39,30 +40,43 @@ function serversOf(fx) {
 }
 
 // #6475: the linter layer is alone, so its names pick no server to provision.
-const linterPopulation = async () => ({
-	linters: (await load("scripts/lib/smoke-linter-events.mjs"))
-		.linterNames()
-		.map((lang) => ({ lang })),
-});
+// A `--ref` from before the whole-project rows has only the per-file names.
+const linterPopulation = async () => {
+	const scanners = "scripts/lib/smoke-scanner-events.mjs";
+	const names = fs.existsSync(path.join(root, scanners))
+		? (await load(scanners)).nightlyNames()
+		: (await load("scripts/lib/smoke-linter-events.mjs")).linterNames();
+	return { linters: names.map((lang) => ({ lang })) };
+};
+// #6475: a fixture table's layer starts no server either.
+const tables = {
+	format: "FORMAT_FIXTURES",
+	autofix: "AUTOFIX_FIXTURES",
+	"test-runners": "TEST_RUNNER_FIXTURES",
+};
+const alone = layerList === "linters" || Object.hasOwn(tables, layerList);
 const LAYERS =
 	layerList === "linters"
 		? await linterPopulation()
-		: {
-				lsp: harness.LSP_FIXTURES,
-				"lsp-gate": harness.lspGatePopulation().gated,
-				"lens-full": harness.lensFullPopulation(),
-				"lsp-cascade": CASCADE_FIXTURES,
-				"lsp-budgets": harness.productionBudgetPopulation(),
-			};
+		: alone
+			? { [layerList]: harness[tables[layerList]] }
+			: {
+					lsp: harness.LSP_FIXTURES,
+					"lsp-gate": harness.lspGatePopulation().gated,
+					"lens-full": harness.lensFullPopulation(),
+					"lsp-cascade": CASCADE_FIXTURES,
+					"lsp-budgets": harness.productionBudgetPopulation(),
+					"lsp-late-delivery": harness.lateDeliveryPopulation(),
+				};
 
 const { layers, servers, unknown } = select(
 	LAYERS,
 	layerList.split(","),
 	names,
-	layerList === "linters" ? () => [] : serversOf,
+	alone ? () => [] : serversOf,
 );
 if (unknown.length > 0) {
-	console.error(`no fixture and no server is named: ${unknown.join(", ")}`);
+	console.error(refusal(unknown, LAYERS, alone));
 	process.exit(64);
 }
 // #6634: the fixture `tools` are installer ids; the program file is the

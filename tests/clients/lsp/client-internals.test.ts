@@ -1,10 +1,11 @@
 /**
  * LSP Client Internals Tests
  *
- * Tests clientWaitForDiagnostics, handleNotifyOpen, and handleNotifyChange
+ * Tests clientWaitForDiagnostics, and handleNotifyOpen
  * directly with mock LSPClientState to avoid spawning real language servers.
  */
 
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,20 +43,17 @@ import {
 	applyDynamicCapabilities,
 	bumpDiagnosticsVersion,
 	CLIENT_CAPABILITIES,
-	clientRequestWorkspaceDiagnostics,
 	clearDiagnosticsForPath,
 	clientShutdown,
 	clientWaitForDiagnostics,
 	closeDocument,
 	diagnosticsVersionForPath,
 	normalizeClientWorkspaceEdit,
-	handleNotifyChange,
 	handleNotifyExternalChange,
 	navRequest,
 	resolveConfigurationSection,
 	runServerCommand,
 	setupIncomingHandlers,
-	stripDiagnosticNoiseLines,
 	handleNotifyOpen,
 	type LSPClientState,
 	type LSPDiagnostic,
@@ -69,6 +67,7 @@ import {
 import { exceedsLspSyncLimits } from "../../../clients/lsp/content-limits.js";
 import { RUNTIME_CONFIG } from "../../../clients/runtime-config.js";
 import { applyWorkspaceEdit } from "../../../clients/lsp/edits.js";
+import { stripDiagnosticNoiseLines } from "../../../clients/lsp/position-encoding.js";
 import type { LspMutationContext } from "../../../clients/lsp-mutation.js";
 // #1667: the LSPClientState fixture moved to a shared module so the
 // multi-identifier pull tests reuse it instead of maintaining a copy.
@@ -285,7 +284,10 @@ describe("client workspace edit normalization", () => {
 		const filePath = path.join(root, "file.ts");
 		fs.writeFileSync(filePath, "old\n", "utf-8");
 		const state = createMockState({ root, positionEncoding: "utf-16" });
-		state.documentVersions.set(normalizeMapKey(filePath), 7);
+		openDocumentRecords(state).documentVersions.set(
+			normalizeMapKey(filePath),
+			7,
+		);
 		try {
 			const normalized = await normalizeClientWorkspaceEdit(state, {
 				documentChanges: [
@@ -326,7 +328,10 @@ describe("client workspace edit normalization", () => {
 			const filePath = path.join(root, "file.ts");
 			fs.writeFileSync(filePath, "old\n", "utf-8");
 			const state = createMockState({ root, positionEncoding });
-			state.documentVersions.set(normalizeMapKey(filePath), 1);
+			openDocumentRecords(state).documentVersions.set(
+				normalizeMapKey(filePath),
+				1,
+			);
 			try {
 				await expect(
 					normalizeClientWorkspaceEdit(state, {
@@ -628,8 +633,8 @@ describe("stripDiagnosticNoiseLines", () => {
 describe("clientShutdown", () => {
 	it("settles superseded callers and cancels unwritten work without running it (#2357)", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		const writeGate = gatedPromise<void>();
 		let didChangeCalls = 0;
 		vi.mocked(state.connection.sendNotification).mockImplementation(
@@ -642,21 +647,27 @@ describe("clientShutdown", () => {
 		);
 
 		try {
-			const first = handleNotifyChange(state, TEST_FILE, "v1");
+			const first = handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
 			await waitFor(
 				() => didChangeCalls,
 				(calls) => calls === 1,
 			);
 			let pendingSettled = 0;
-			const second = handleNotifyChange(state, TEST_FILE, "v2").finally(
-				() => pendingSettled++,
-			);
-			const newest = handleNotifyChange(state, TEST_FILE, "v3").finally(
-				() => pendingSettled++,
-			);
+			const second = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v2",
+				"typescript",
+			).finally(() => pendingSettled++);
+			const newest = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v3",
+				"typescript",
+			).finally(() => pendingSettled++);
 
 			await clientShutdown(state, { fast: true });
-			expect(state.notifyChangeQueues.size).toBe(0);
+			expect(openDocumentRecords(state).queue.notifyChangeQueues.size).toBe(0);
 			expect(didChangeCalls).toBe(1);
 			await waitFor(
 				() => pendingSettled,
@@ -666,6 +677,8 @@ describe("clientShutdown", () => {
 			// Round 1 N2: cancelled, never sent — not a landed write.
 			await expect(second).resolves.toBe(false);
 			await expect(newest).resolves.toBe(false);
+			// Nothing is open at a server this client no longer talks to.
+			expect(state.documents.openPaths()).toEqual([]);
 
 			writeGate.resolve();
 			await expect(first).resolves.toBe(true);
@@ -724,8 +737,11 @@ describe("closeDocument", () => {
 		const state = createMockState({
 			projectIdentityProbedFiles: new Set([TEST_KEY, "/project/other.ts"]),
 		});
-		state.openDocuments.add(TEST_KEY);
-		state.openDocumentUris?.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocumentUris.set(
+			TEST_KEY,
+			pathToFileURL(TEST_FILE).href,
+		);
 
 		await closeDocument(state, TEST_FILE);
 
@@ -738,6 +754,20 @@ describe("closeDocument", () => {
 	// #3481: the last-sent read stamp lives per path for the document's open
 	// lifetime, like `documentVersions`; without the close cleanup it would
 	// keep one entry per path ever synced for the client's whole life.
+	// Recurrence: the version and open time of a closed lifetime outlive it, so
+	// a late notice matches a version no document has (#6506).
+	it("drops the closed file's version and open time", async () => {
+		const state = createMockState();
+		await handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
+		expect(state.documents.versions.get(TEST_KEY)).toBe(0);
+		expect(state.documents.openedAt(TEST_KEY)).toEqual(expect.any(Number));
+
+		await closeDocument(state, TEST_FILE);
+
+		expect(state.documents.versions.get(TEST_KEY)).toBeUndefined();
+		expect(state.documents.openedAt(TEST_KEY)).toBeUndefined();
+	});
+
 	it("forgets the closed file's last-sent read stamp (#3481)", async () => {
 		const state = createMockState();
 		await handleNotifyOpen(
@@ -750,11 +780,15 @@ describe("closeDocument", () => {
 			false,
 			7,
 		);
-		expect(state.sentReadStamps.get(TEST_KEY)).toBe(7);
+		expect(openDocumentRecords(state).queue.sentReadStamps.get(TEST_KEY)).toBe(
+			7,
+		);
 
 		await closeDocument(state, TEST_FILE);
 
-		expect(state.sentReadStamps.has(TEST_KEY)).toBe(false);
+		expect(openDocumentRecords(state).queue.sentReadStamps.has(TEST_KEY)).toBe(
+			false,
+		);
 	});
 });
 
@@ -766,7 +800,7 @@ describe("handleNotifyOpen", () => {
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const didOpenCall = calls.find((c) => c[0] === "textDocument/didOpen");
 		expect(didOpenCall).toBeDefined();
-		expect(state.openDocuments.has(TEST_KEY)).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(TEST_KEY)).toBe(true);
 	});
 
 	it("coalesces same-file didOpen bursts to the newest content (#2357)", async () => {
@@ -834,7 +868,7 @@ describe("handleNotifyOpen", () => {
 		// document has none, so it is one addressable line to BOTH records.
 		expect(sendCall?.[0].metadata.contentLineCount).toBe(1);
 
-		await handleNotifyChange(state, TEST_FILE, "a\rb\rd");
+		await handleNotifyOpen(state, TEST_FILE, "a\rb\rd", "typescript");
 
 		const didChange = [
 			...vi.mocked(state.connection.sendNotification).mock.calls,
@@ -897,7 +931,7 @@ describe("handleNotifyOpen", () => {
 			let doc = sequence % 5 === 0 ? "" : randomText(pool);
 			for (let step = 0; step < 25; step++) {
 				logLatencyMock.mockClear();
-				await handleNotifyChange(state, TEST_FILE, doc);
+				await handleNotifyOpen(state, TEST_FILE, doc, "typescript");
 
 				const lines = doc.split(/\r\n|\r|\n/);
 				const lastLineLength = lines[lines.length - 1].length;
@@ -910,7 +944,8 @@ describe("handleNotifyOpen", () => {
 					lfCount + 1,
 				);
 				expect(
-					state.documentContentHashes.get(TEST_KEY)?.lastLine,
+					openDocumentRecords(state).documentContentHashes.get(TEST_KEY)
+						?.lastLine,
 					label,
 				).toEqual({
 					index: lines.length - 1,
@@ -921,9 +956,10 @@ describe("handleNotifyOpen", () => {
 				// recomputed here independently, so a future fold that hashed
 				// anything else (a normalized text, a byte copy built for the scan)
 				// reds on a corpus that carries CRLF, lone CR, and astral glyphs.
-				expect(state.documentContentHashes.get(TEST_KEY)?.hash, label).toBe(
-					createHash("sha256").update(doc).digest("hex"),
-				);
+				expect(
+					openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+					label,
+				).toBe(createHash("sha256").update(doc).digest("hex"));
 				// And the sync bound's line count is still the split it replaced.
 				expect(exceedsLspSyncLimits(doc).tooLarge, label).toBe(
 					Buffer.byteLength(doc, "utf-8") >
@@ -1131,10 +1167,10 @@ describe("handleNotifyOpen", () => {
 		expect(calls.some((c) => c[0] === "workspace/didChangeWatchedFiles")).toBe(
 			false,
 		);
-		expect(state.watchQueue.size).toBe(1);
+		expect(state.watched.size).toBe(1);
 
 		// flushing the debounce window emits a single batched notification.
-		state.watchQueue.flush();
+		state.watched.flush();
 		calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const watched = calls.find(
 			(c) => c[0] === "workspace/didChangeWatchedFiles",
@@ -1152,9 +1188,9 @@ describe("handleNotifyOpen", () => {
 			"const y = 2;",
 			"typescript",
 		);
-		expect(state.watchQueue.size).toBe(2);
+		expect(state.watched.size).toBe(2);
 
-		state.watchQueue.flush();
+		state.watched.flush();
 		const watchedCalls = vi
 			.mocked(state.connection.sendNotification)
 			.mock.calls.filter((c) => c[0] === "workspace/didChangeWatchedFiles");
@@ -1167,15 +1203,15 @@ describe("handleNotifyOpen", () => {
 
 	it("sends didChange on re-open", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const didChangeCall = calls.find((c) => c[0] === "textDocument/didChange");
 		expect(didChangeCall).toBeDefined();
-		expect(state.documentVersions.get(TEST_KEY)).toBe(1);
+		expect(openDocumentRecords(state).documentVersions.get(TEST_KEY)).toBe(1);
 	});
 
 	it("does nothing when client is not alive", async () => {
@@ -1187,12 +1223,12 @@ describe("handleNotifyOpen", () => {
 
 	it("tracks pending opens until didOpen completes", async () => {
 		const state = createMockState();
-		expect(state.pendingOpens.has(TEST_KEY)).toBe(false);
+		expect(openDocumentRecords(state).pendingOpens.has(TEST_KEY)).toBe(false);
 
 		await handleNotifyOpen(state, TEST_FILE, "const x = 1;", "typescript");
 
-		expect(state.pendingOpens.has(TEST_KEY)).toBe(false);
-		expect(state.openDocuments.has(TEST_KEY)).toBe(true);
+		expect(openDocumentRecords(state).pendingOpens.has(TEST_KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(TEST_KEY)).toBe(true);
 	});
 
 	it("clears diagnostics on open", async () => {
@@ -1332,9 +1368,12 @@ describe("#3543 — a touch resolves true only when its content was sent", () =>
 			row.serverId ? { serverId: row.serverId } : {},
 		);
 		if (row.opened) {
-			state.openDocuments.add(TEST_KEY);
-			state.documentVersions.set(TEST_KEY, 0);
-			state.openDocumentUris?.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
+			openDocumentRecords(state).openDocuments.add(TEST_KEY);
+			openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
+			openDocumentRecords(state).openDocumentUris.set(
+				TEST_KEY,
+				pathToFileURL(TEST_FILE).href,
+			);
 		}
 		vi.mocked(state.connection.sendNotification).mockImplementation(
 			async (method) => {
@@ -1346,11 +1385,15 @@ describe("#3543 — a touch resolves true only when its content was sent", () =>
 		const touch =
 			row.via === "open"
 				? handleNotifyOpen(state, TEST_FILE, "v1", "typescript", false, true)
-				: handleNotifyChange(state, TEST_FILE, "v1");
+				: handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
 		// The queue starts its run on a microtask: this death lands first.
 		if (row.deadBeforeRun) state.isConnected = false;
 
 		await expect(touch).resolves.toBe(row.sent);
+		// A resync that stops between its didClose and didOpen leaves the
+		// document closed, not open with no bytes at the server.
+		if (row.dieOn === "textDocument/didClose")
+			expect(state.documents.isOpen(TEST_KEY)).toBe(false);
 	});
 });
 
@@ -1371,9 +1414,9 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		expect(calls.some((c) => c[0] === "workspace/didChangeWatchedFiles")).toBe(
 			false,
 		);
-		expect(state.watchQueue.size).toBe(1);
+		expect(state.watched.size).toBe(1);
 
-		state.watchQueue.flush();
+		state.watched.flush();
 		calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const watched = calls.find(
 			(c) => c[0] === "workspace/didChangeWatchedFiles",
@@ -1390,13 +1433,13 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		const files = Array.from({ length: 25 }, (_, i) => `/project/gen-${i}.ts`);
 		for (const f of files) handleNotifyExternalChange(state, f, 3);
 
-		expect(state.watchQueue.size).toBe(25);
+		expect(state.watched.size).toBe(25);
 		expect(state.connection.sendNotification).not.toHaveBeenCalledWith(
 			"workspace/didChangeWatchedFiles",
 			expect.anything(),
 		);
 
-		state.watchQueue.flush();
+		state.watched.flush();
 		const watchedCalls = vi
 			.mocked(state.connection.sendNotification)
 			.mock.calls.filter((c) => c[0] === "workspace/didChangeWatchedFiles");
@@ -1407,12 +1450,12 @@ describe("handleNotifyExternalChange (#1668)", () => {
 	});
 
 	it("uses the tracked open-document URI when the path is already open", () => {
-		const state = createMockState({ openDocumentUris: new Map() });
+		const state = createMockState();
 		const uri = "file:///project/app.ts?variant=1";
-		state.openDocumentUris?.set(TEST_KEY, uri);
+		openDocumentRecords(state).openDocumentUris.set(TEST_KEY, uri);
 
 		handleNotifyExternalChange(state, TEST_FILE, 1);
-		state.watchQueue.flush();
+		state.watched.flush();
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const watched = calls.find(
@@ -1427,40 +1470,40 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		const state = createMockState({ isConnected: false });
 		handleNotifyExternalChange(state, TEST_FILE, 3);
 
-		expect(state.watchQueue.size).toBe(0);
+		expect(state.watched.size).toBe(0);
 		expect(state.connection.sendNotification).not.toHaveBeenCalled();
 	});
 });
 
-describe("handleNotifyChange", () => {
+describe("handleNotifyOpen on an open document", () => {
 	it("sends didChange when document is open", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const didChangeCall = calls.find((c) => c[0] === "textDocument/didChange");
 		expect(didChangeCall).toBeDefined();
-		expect(state.documentVersions.get(TEST_KEY)).toBe(1);
+		expect(openDocumentRecords(state).documentVersions.get(TEST_KEY)).toBe(1);
 	});
 
-	it("falls back to didOpen when document not yet open", async () => {
+	it("sends didOpen when document not yet open", async () => {
 		const state = createMockState();
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const didOpenCall = calls.find((c) => c[0] === "textDocument/didOpen");
 		expect(didOpenCall).toBeDefined();
-		expect(state.openDocuments.has(TEST_KEY)).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(TEST_KEY)).toBe(true);
 	});
 
 	it("clears stale diagnostics before sending change", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
@@ -1482,7 +1525,7 @@ describe("handleNotifyChange", () => {
 			},
 		]);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
 		expect(state.evidence.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
@@ -1490,15 +1533,15 @@ describe("handleNotifyChange", () => {
 
 	it("does nothing when client is not alive", async () => {
 		const state = createMockState({ isConnected: false });
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		expect(state.connection.sendNotification).not.toHaveBeenCalled();
 	});
 
 	it("coalesces a same-file burst before a non-draining write starts (#2357)", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		const writeGate = gatedPromise<void>();
 		vi.mocked(state.connection.sendNotification).mockImplementation(
 			async () => writeGate.promise,
@@ -1507,15 +1550,24 @@ describe("handleNotifyChange", () => {
 
 		try {
 			let settled = 0;
-			const first = handleNotifyChange(state, TEST_FILE, "v1").finally(
-				() => settled++,
-			);
-			const second = handleNotifyChange(state, TEST_FILE, "v2").finally(
-				() => settled++,
-			);
-			const newest = handleNotifyChange(state, TEST_FILE, "v3").finally(
-				() => settled++,
-			);
+			const first = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v1",
+				"typescript",
+			).finally(() => settled++);
+			const second = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v2",
+				"typescript",
+			).finally(() => settled++);
+			const newest = handleNotifyOpen(
+				state,
+				TEST_FILE,
+				"v3",
+				"typescript",
+			).finally(() => settled++);
 			await Promise.resolve();
 
 			const writes = vi
@@ -1547,8 +1599,8 @@ describe("handleNotifyChange", () => {
 
 	it("rejects a started write while continuing with the newer pending entry (#2357)", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		const firstWrite = gatedPromise<void>();
 		let didChangeCalls = 0;
 		vi.mocked(state.connection.sendNotification).mockImplementation(
@@ -1563,12 +1615,12 @@ describe("handleNotifyChange", () => {
 		);
 
 		try {
-			const first = handleNotifyChange(state, TEST_FILE, "v1");
+			const first = handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
 			await waitFor(
 				() => didChangeCalls,
 				(calls) => calls === 1,
 			);
-			const newer = handleNotifyChange(state, TEST_FILE, "v2");
+			const newer = handleNotifyOpen(state, TEST_FILE, "v2", "typescript");
 			firstWrite.resolve();
 
 			await expect(first).rejects.toThrow("first didChange failed");
@@ -1578,7 +1630,7 @@ describe("handleNotifyChange", () => {
 				{ timeoutMs: 1_000 },
 			);
 			await expect(newer).resolves.toBe(true);
-			expect(state.notifyChangeQueues.size).toBe(0);
+			expect(openDocumentRecords(state).queue.notifyChangeQueues.size).toBe(0);
 		} finally {
 			firstWrite.resolve();
 		}
@@ -1587,15 +1639,18 @@ describe("handleNotifyChange", () => {
 	it("keeps different files independent while coalescing each file (#2357)", async () => {
 		const state = createMockState();
 		const otherFile = "/project/other.ts";
-		state.openDocuments.add(TEST_KEY);
-		state.openDocuments.add(normalizeMapKey(otherFile));
-		state.documentVersions.set(TEST_KEY, 0);
-		state.documentVersions.set(normalizeMapKey(otherFile), 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(normalizeMapKey(otherFile));
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).documentVersions.set(
+			normalizeMapKey(otherFile),
+			0,
+		);
 
-		const a1 = handleNotifyChange(state, TEST_FILE, "a1");
-		const a2 = handleNotifyChange(state, TEST_FILE, "a2");
-		const b1 = handleNotifyChange(state, otherFile, "b1");
-		const b2 = handleNotifyChange(state, otherFile, "b2");
+		const a1 = handleNotifyOpen(state, TEST_FILE, "a1", "typescript");
+		const a2 = handleNotifyOpen(state, TEST_FILE, "a2", "typescript");
+		const b1 = handleNotifyOpen(state, otherFile, "b1", "typescript");
+		const b2 = handleNotifyOpen(state, otherFile, "b2", "typescript");
 		await Promise.all([a1, a2, b1, b2]);
 
 		const writes = vi
@@ -1972,7 +2027,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 	it("drops a late push whose version lags the current document version, without poisoning the cache", async () => {
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		// Simulate two edits having already landed (didChange bumped this twice).
-		state.documentVersions.set(TEST_KEY, 2);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 2);
 
 		// A push that arrives late, still reporting analysis of the FIRST edit.
 		emitPublishDiagnostics({
@@ -2003,7 +2058,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 
 	it("caches a push whose version matches the current document version (no false-positive drops)", async () => {
 		const { state, emitPublishDiagnostics } = createCapturingState();
-		state.documentVersions.set(TEST_KEY, 2);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 2);
 
 		emitPublishDiagnostics({
 			uri: pathToFileURL(TEST_FILE).href,
@@ -2060,10 +2115,12 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		const content = "const x = 1;\n";
 		// Mirror production: the document is open and a didChange sends version 2,
 		// fingerprinting the exact payload text at send time (never a disk read).
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 1);
-		await handleNotifyChange(state, TEST_FILE, content);
-		expect(state.documentContentHashes.get(TEST_KEY)).toEqual({
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 1);
+		await handleNotifyOpen(state, TEST_FILE, content, "typescript");
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY),
+		).toEqual({
 			version: 2,
 			hash: hashDiagnosticContent(content),
 			changedAtMs: expect.any(Number),
@@ -2097,8 +2154,8 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 	it("records NO binding for a superseded push — server lags a didChange (T2)", async () => {
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		// Two edits landed; the latest sent version is 2 with its own fingerprint.
-		state.documentVersions.set(TEST_KEY, 2);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 2);
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 2,
 			hash: hashDiagnosticContent("const x = 2;\n"),
 		});
@@ -2129,8 +2186,8 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		resetDegradationLedger();
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		state.positionEncoding = "utf-8";
-		state.documentVersions.set(TEST_KEY, 1);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 1);
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent("const café = 1;\n"),
 			text: "const café = 1;\n",
@@ -2163,7 +2220,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		// Even with a sent fingerprint on record, a version-less publish must not
 		// bind — otherwise version-less servers would change behavior.
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: hashDiagnosticContent("const x = 1;\n"),
 		});
@@ -2190,10 +2247,10 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 
 	it("binds version but no contentHash when the sent fingerprint is for a different version (I3 fallback → unknown)", async () => {
 		const { state, emitPublishDiagnostics } = createCapturingState();
-		state.documentVersions.set(TEST_KEY, 2);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 2);
 		// The only fingerprint we hold is for an OLDER version (1) — cannot bind
 		// version 2's content, so contentHash is left undefined → verifier "unknown".
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent("old"),
 		});
@@ -2238,15 +2295,15 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		setupIncomingHandlers(state, undefined);
 
 		// The document is already open (an earlier resync established it at v3).
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 3);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 3);
 
 		// Resync #1 (content_A): opengrep reopen path carries the version FORWARD.
 		await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "plaintext");
-		expect(state.documentVersions.get(TEST_KEY)).toBe(4);
+		expect(openDocumentRecords(state).documentVersions.get(TEST_KEY)).toBe(4);
 		// Resync #2 (content_B): version advances again — no reuse of 0.
 		await handleNotifyOpen(state, TEST_FILE, "const a = 2;\n", "plaintext");
-		expect(state.documentVersions.get(TEST_KEY)).toBe(5);
+		expect(openDocumentRecords(state).documentVersions.get(TEST_KEY)).toBe(5);
 
 		// opengrep's LATE publish still analyzing resync #1 echoes the stale v4.
 		handler?.({
@@ -2289,7 +2346,10 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 			Object.defineProperty(state, "launchVariant", { value: "native-ts7" });
 			// Document opened 90s ago — pre-fix, durationMs on the SETTLED record
 			// was hardcoded to this age.
-			state.documentOpenedAt.set(TEST_KEY, Date.now() - 90_000);
+			openDocumentRecords(state).documentOpenedAt.set(
+				TEST_KEY,
+				Date.now() - 90_000,
+			);
 
 			pullSequenceEvents.length = 0;
 			emitPublishDiagnostics({
@@ -2354,7 +2414,10 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 			// so a real first result uses the bounded debounce path.
 			Object.defineProperty(state, "serverId", { value: "typescript" });
 			Object.defineProperty(state, "launchVariant", { value: "classic" });
-			state.documentOpenedAt.set(TEST_KEY, Date.now() - 90_000);
+			openDocumentRecords(state).documentOpenedAt.set(
+				TEST_KEY,
+				Date.now() - 90_000,
+			);
 
 			pullSequenceEvents.length = 0;
 			emitPublishDiagnostics({
@@ -2533,7 +2596,10 @@ describe("logTypeScriptPullSettle — pull-settle record shape (#1639)", () => {
 		// Document opened 90s ago — pre-fix, durationMs was hardcoded to this
 		// age, so a settle that actually took milliseconds read as a >60s
 		// "duration" (the session evidence: 147/239 records read this way).
-		state.documentOpenedAt.set(TEST_KEY, Date.now() - 90_000);
+		openDocumentRecords(state).documentOpenedAt.set(
+			TEST_KEY,
+			Date.now() - 90_000,
+		);
 		state.connection.sendRequest = vi
 			.fn()
 			.mockResolvedValue({ kind: "full", items: [] });
@@ -2647,8 +2713,8 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		// Mirror production: the document was opened/changed before the pull, so
 		// `documentContentHashes` already holds the exact fingerprint the pull's
 		// answer is presumed to describe — no extra disk read needed.
-		state.openDocuments.add(TEST_KEY);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent(content),
 		});
@@ -2678,8 +2744,8 @@ describe("pull-diagnostics content binding (#1104)", () => {
 	it("an 'unchanged' report (same resultId) inherits the prior diagnostics AND binding instead of reading as clean", async () => {
 		const state = pullState();
 		const content = "const x = 1;\n";
-		state.openDocuments.add(TEST_KEY);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent(content),
 		});
@@ -2724,8 +2790,8 @@ describe("pull-diagnostics content binding (#1104)", () => {
 
 	it("clearDiagnosticsForPath (a resync) drops the pull resultId basis so a later pull cannot inherit stale content", async () => {
 		const state = pullState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent("const x = 1;\n"),
 		});
@@ -2738,157 +2804,10 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		expect(state.evidence.pullResultIds.get(TEST_KEY)).toBe("r1");
 
 		// A resync (didChange) clears diagnostic state for the path.
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;\n");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;\n", "typescript");
 
 		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
 		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics content binding (#1104)", () => {
-	function pullSupportState(): LSPClientState {
-		return createMockState({
-			serverId: "typescript",
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "object",
-			},
-		});
-	}
-
-	// #3505 (b): a "full" item is bound to the bytes pi-lens SENT the server,
-	// never to a read of the disk after the answer. That post-hoc hash
-	// described the post-edit bytes whenever the file was written while the
-	// server was answering, so the sweep cached the pre-edit verdict as bound
-	// to them. Each case writes the file while the request is in flight.
-	describe("binds a 'full' item to the bytes pi-lens sent (#3505 b)", () => {
-		const SENT = "const y = 2;\n";
-		const EDITED = "const y = (\n";
-
-		async function pullWhileEditing(
-			setup: (state: LSPClientState, key: string) => void,
-			itemVersion: number | null,
-		) {
-			const state = pullSupportState();
-			const filePath = path.join(
-				os.tmpdir(),
-				`pi-lens-3505b-${process.pid}-${Math.random().toString(36).slice(2)}.ts`,
-			);
-			fs.writeFileSync(filePath, SENT);
-			try {
-				setup(state, normalizeMapKey(filePath));
-				const uri = pathToFileURL(filePath).href;
-				state.connection.sendRequest = vi.fn(async () => {
-					// A parallel tool call writes while the server answers.
-					fs.writeFileSync(filePath, EDITED);
-					return {
-						items: [
-							{
-								uri,
-								kind: "full",
-								version: itemVersion,
-								resultId: "wr1",
-								items: [],
-							},
-						],
-					};
-				});
-				const report = await clientRequestWorkspaceDiagnostics(state, 1000);
-				return report?.[0]?.contentHash;
-			} finally {
-				fs.rmSync(filePath, { force: true });
-			}
-		}
-
-		const openAndSent =
-			(version: number) => (state: LSPClientState, key: string) => {
-				state.openDocuments.add(key);
-				state.documentContentHashes.set(key, {
-					version,
-					hash: hashDiagnosticContent(SENT),
-				});
-			};
-
-		it("binds an open document's answer at the version pi-lens last sent", async () => {
-			expect(await pullWhileEditing(openAndSent(2), 2)).toBe(
-				hashDiagnosticContent(SENT),
-			);
-		});
-
-		it("leaves the answer unbound when the reported version is not the one pi-lens last sent", async () => {
-			expect(await pullWhileEditing(openAndSent(2), 1)).toBeUndefined();
-			expect(await pullWhileEditing(openAndSent(2), null)).toBeUndefined();
-		});
-
-		it("leaves the answer unbound for a document pi-lens never sent", async () => {
-			expect(await pullWhileEditing(() => {}, 2)).toBeUndefined();
-		});
-
-		it("leaves the answer unbound for a document pi-lens has since closed", async () => {
-			// The sent record outlives the close (`clearDiagnosticsForPath`), but a
-			// closed document is read from disk again by the server.
-			const closed = (state: LSPClientState, key: string) => {
-				openAndSent(2)(state, key);
-				state.openDocuments.delete(key);
-			};
-			expect(await pullWhileEditing(closed, 2)).toBeUndefined();
-		});
-	});
-
-	it("an 'unchanged' item inherits the prior pull's diagnostics + contentHash and echoes previousResultIds on the next request", async () => {
-		const state = pullSupportState();
-		const filePath = path.join(os.tmpdir(), `pi-lens-1104b-${Date.now()}.ts`);
-		fs.writeFileSync(filePath, "const y = 2;\n");
-		try {
-			const uri = pathToFileURL(filePath).href;
-			// #3505 (b): an open document at the sent version, so the first
-			// answer carries a binding for the second to inherit.
-			state.openDocuments.add(normalizeMapKey(filePath));
-			state.documentContentHashes.set(normalizeMapKey(filePath), {
-				version: 1,
-				hash: hashDiagnosticContent("const y = 2;\n"),
-			});
-			const sendRequest = vi.fn().mockResolvedValueOnce({
-				items: [
-					{
-						uri,
-						kind: "full",
-						version: 1,
-						resultId: "wr1",
-						items: [
-							{
-								severity: 1,
-								message: "boom",
-								range: {
-									start: { line: 0, character: 0 },
-									end: { line: 0, character: 0 },
-								},
-							},
-						],
-					},
-				],
-			});
-			state.connection.sendRequest = sendRequest;
-			const first = await clientRequestWorkspaceDiagnostics(state, 1000);
-			const firstHash = first?.[0]?.contentHash;
-			expect(firstHash).toBe(hashDiagnosticContent("const y = 2;\n"));
-			expect(first?.[0]?.diagnostics.length).toBe(1);
-
-			sendRequest.mockResolvedValueOnce({
-				items: [{ uri, kind: "unchanged", resultId: "wr1" }],
-			});
-			const second = await clientRequestWorkspaceDiagnostics(state, 1000);
-
-			expect(second?.[0]?.diagnostics.length).toBe(1);
-			expect(second?.[0]?.contentHash).toBe(firstHash);
-			expect(sendRequest.mock.calls[1]?.[1]).toMatchObject({
-				previousResultIds: [{ uri, value: "wr1" }],
-			});
-		} finally {
-			fs.rmSync(filePath, { force: true });
-		}
 	});
 });
 
@@ -2923,8 +2842,8 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
 			"push result",
 		);
-		expect(state.pullFailureHistory.length).toBeGreaterThanOrEqual(1);
-		expect(state.pullFailureHistory[0]).toMatchObject({
+		expect(state.pulls.failures().length).toBeGreaterThanOrEqual(1);
+		expect(state.pulls.failures()[0]).toMatchObject({
 			method: "textDocument/diagnostic",
 			code: 500,
 			message: "server unavailable",
@@ -2951,7 +2870,7 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 
 			await clientWaitForDiagnostics(state, TEST_FILE, 20);
 
-			expect(state.pullFailureHistory).toHaveLength(0);
+			expect(state.pulls.failures()).toHaveLength(0);
 		},
 	);
 
@@ -2971,15 +2890,15 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 
 		await clientWaitForDiagnostics(state, TEST_FILE, 20);
 
-		expect(state.pullFailureHistory.length).toBeGreaterThan(0);
+		expect(state.pulls.failures().length).toBeGreaterThan(0);
 	});
 });
 
 describe("shutdown protocol race fixture (#1292)", () => {
 	it("handles dynamic registration and ignores a late publish after didClose", async () => {
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 1);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 1);
 		_evidenceStateForTests(state).diagnosticBindings.set(TEST_KEY, {
 			version: 1,
 			contentHash: "existing",
@@ -3003,7 +2922,7 @@ describe("shutdown protocol race fixture (#1292)", () => {
 			([method]) => method === "workspace/workspaceFolders",
 		)?.[1] as (() => unknown) | undefined;
 		await closeDocument(state, TEST_FILE);
-		expect(state.openDocuments.has(TEST_KEY)).toBe(false);
+		expect(openDocumentRecords(state).openDocuments.has(TEST_KEY)).toBe(false);
 		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 		state.isDestroyed = true;
 		expect(() => folders?.()).not.toThrow();
@@ -3072,10 +2991,10 @@ describe("navRequest — per-request timeout ceiling (#365)", () => {
 	it("drops a single-file result when the document version advances mid-request", async () => {
 		const state = createMockState();
 		const key = normalizeMapKey(TEST_FILE);
-		state.documentVersions.set(key, 1);
+		openDocumentRecords(state).documentVersions.set(key, 1);
 		// An edit lands while the request is in flight → the reply is stale.
 		state.connection.sendRequest = vi.fn(async () => {
-			state.documentVersions.set(key, 2);
+			openDocumentRecords(state).documentVersions.set(key, 2);
 			return [{ title: "stale action" }];
 		});
 
@@ -3422,176 +3341,6 @@ describe("applyDynamicCapabilities", () => {
 
 		expect(() => applyDynamicCapabilities(state)).not.toThrow();
 		expect(state.workspaceDiagnosticsSupport.mode).toBe("push-only");
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics — position-encoding version guard (#6233)", () => {
-	it("converts only the current sent version and keeps raw offsets with a record for a stale answer", async () => {
-		resetDegradationLedger();
-		const state = createMockState({
-			positionEncoding: "utf-8",
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "object",
-			},
-		});
-		const sentText = "café x\n";
-		const stalePath = "/project/stale-version.ts";
-		const currentPath = "/project/current-version.ts";
-		for (const filePath of [stalePath, currentPath]) {
-			const key = normalizeMapKey(filePath);
-			state.documentVersions.set(key, 1);
-			state.openDocuments.add(key);
-			state.documentContentHashes.set(key, {
-				version: 1,
-				hash: hashDiagnosticContent(sentText),
-				text: sentText,
-			});
-		}
-		vi.mocked(state.connection.sendRequest).mockResolvedValue({
-			items: [
-				{
-					uri: pathToFileURL(stalePath).href,
-					kind: "full",
-					version: 0,
-					items: [
-						{
-							severity: 1,
-							message: "stale answer",
-							range: {
-								start: { line: 0, character: 6 },
-								end: { line: 0, character: 7 },
-							},
-						},
-					],
-				},
-				{
-					uri: pathToFileURL(currentPath).href,
-					kind: "full",
-					version: 1,
-					items: [
-						{
-							severity: 1,
-							message: "current answer",
-							range: {
-								start: { line: 0, character: 6 },
-								end: { line: 0, character: 7 },
-							},
-						},
-					],
-				},
-			],
-		});
-
-		try {
-			const out = await clientRequestWorkspaceDiagnostics(state, 1000);
-			const byPath = (filePath: string) =>
-				out?.find((entry) => entry.filePath === filePath)?.diagnostics[0];
-			// The stale version answer keeps the raw wire offset (6); converting
-			// against version 1's text would shift it to 5.
-			expect(byPath(stalePath)?.range.start.character).toBe(6);
-			expect(byPath(stalePath)?.range.end.character).toBe(7);
-			// The answer for the sent version converts against the same text: the
-			// UTF-8 byte offset 6 is UTF-16 character 5 ('x' after 'é').
-			expect(byPath(currentPath)?.range.start.character).toBe(5);
-			expect(byPath(currentPath)?.range.end.character).toBe(6);
-			const group = getDegradationSummary().find(
-				(entry) => entry.kind === "lsp-position-content-missing",
-			);
-			expect(group?.count).toBe(1);
-		} finally {
-			resetDegradationLedger();
-		}
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics — real report parsing", () => {
-	function reportItem(absPath: string, kind: string, diags: unknown[] = []) {
-		return { uri: pathToFileURL(absPath).href, version: 1, kind, items: diags };
-	}
-	function diag(message: string) {
-		return {
-			severity: 1,
-			message,
-			range: {
-				start: { line: 0, character: 0 },
-				end: { line: 0, character: 3 },
-			},
-		};
-	}
-
-	it("parses a WorkspaceDiagnosticReport into per-file diagnostics", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "object",
-			},
-		});
-		vi.mocked(state.connection.sendRequest).mockResolvedValue({
-			items: [
-				reportItem("/project/a.ts", "full", [diag("boom"), diag("bang")]),
-				reportItem("/project/b.ts", "full", []),
-				// "unchanged" carries no items — must be skipped, not returned empty.
-				reportItem("/project/c.ts", "unchanged"),
-			],
-		});
-
-		const out = await clientRequestWorkspaceDiagnostics(state, 1000);
-
-		expect(state.connection.sendRequest).toHaveBeenCalledWith(
-			"workspace/diagnostic",
-			{ previousResultIds: [] },
-			expect.anything(),
-		);
-		expect(out).toBeDefined();
-		const byName = (name: string) =>
-			out?.find((r) => r.filePath.split("\\").join("/").endsWith(name));
-		expect(byName("a.ts")?.diagnostics).toHaveLength(2);
-		expect(byName("b.ts")?.diagnostics).toHaveLength(0);
-		expect(byName("c.ts")).toBeUndefined(); // unchanged → skipped
-	});
-
-	it("returns undefined without sending when the server doesn't advertise workspace pull", async () => {
-		const state = createMockState(); // workspaceDiagnostics: false by default
-		const out = await clientRequestWorkspaceDiagnostics(state, 1000);
-		expect(out).toBeUndefined();
-		expect(state.connection.sendRequest).not.toHaveBeenCalled();
-	});
-
-	it("returns undefined on a malformed report (no items array)", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "object",
-			},
-		});
-		vi.mocked(state.connection.sendRequest).mockResolvedValue({ nope: true });
-		expect(
-			await clientRequestWorkspaceDiagnostics(state, 1000),
-		).toBeUndefined();
-	});
-
-	it("returns undefined when the request throws or yields nothing (dead/timeout)", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "object",
-			},
-		});
-		vi.mocked(state.connection.sendRequest).mockRejectedValue(
-			new Error("dead"),
-		);
-		expect(
-			await clientRequestWorkspaceDiagnostics(state, 1000),
-		).toBeUndefined();
 	});
 });
 

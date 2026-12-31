@@ -7,7 +7,7 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { pathsEqual } from "../../path-utils.js";
+import { pathsEqual, findNearestContaining } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { stripAnsi } from "../../sanitize.js";
@@ -19,7 +19,7 @@ import type {
 } from "../types.js";
 import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
+import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
@@ -102,6 +102,13 @@ const rustClippyRunner: RunnerDefinition = {
 	appliesTo: ["rust"],
 	priority: PRIORITY.SPECIALIZED_ANALYSIS,
 	timeoutMs: 90_000,
+	// The same marker walk `run()` gates on, so `effective_config` names no
+	// clippy that would only skip.
+	requiresConfig: (cwd) =>
+		resolveToolCwd("runner", "rust-clippy", join(cwd, "lib.rs"), {
+			cwd,
+			suppressTelemetry: true,
+		}).marker === "Cargo.toml",
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Resolve cargo path using platform-aware lookup (handles ~/.cargo/bin on Windows)
@@ -116,7 +123,7 @@ const rustClippyRunner: RunnerDefinition = {
 			// not drive an install. Skip this turn and let the policy re-probe once
 			// its cooldown expires (#1494).
 			if (clippyProbe.getVerdict(ctx.cwd).outcome === "transient") {
-				return { status: "skipped", diagnostics: [], semantic: "none" };
+				return skipped("probe-incomplete");
 			}
 			return toolAbsentSkip(ctx.cwd, { checker: clippyProbe });
 		}
@@ -130,7 +137,7 @@ const rustClippyRunner: RunnerDefinition = {
 		const cargoResolution = resolveRunnerCwdWithReason(ctx, "rust-clippy");
 		const cargoDir = cargoResolution.cwd;
 		if (cargoResolution.marker !== "Cargo.toml") {
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			return skipped("not-configured");
 		}
 
 		/** One `cargo clippy` run, read down to the edited file's findings. */
@@ -161,11 +168,25 @@ const rustClippyRunner: RunnerDefinition = {
 			// Parse JSON output. span.file is relative to the package root, so pass
 			// the cargo dir to resolve diagnostics to absolute paths for filtering.
 			const artifacts: CargoArtifact[] = [];
-			const { diagnostics: allDiagnostics, report } = readReport(
-				raw,
-				(output, sink) =>
-					parseClippyOutput(output, ctx.filePath, cargoDir, sink, artifacts),
-			);
+			// #6761: in a workspace member cargo names files from the workspace
+			// root, not from the member it ran in.
+			// Asked only below another Cargo.toml: nothing else can be a member.
+			let root = cargoDir;
+			if (
+				raw.includes('"compiler-message"') &&
+				findNearestContaining(dirname(cargoDir), ["Cargo.toml"])
+			) {
+				const located = await safeSpawnAsync(
+					cargoExe,
+					["locate-project", "--workspace", "--message-format", "plain"],
+					{ cwd: cargoDir, timeout: 10_000, cooldown: false },
+				);
+				// Unanswered, a member's paths name no file: the run reads unchecked.
+				const manifest = located.stdout.trim();
+				if (manifest.endsWith("Cargo.toml")) root = dirname(manifest);
+			}
+			const absEdited = resolve(ctx.filePath);
+			let allDiagnostics: Diagnostic[] = [];
 
 			// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
 			// a crate-mate's pre-existing diagnostic must NOT fail the edited file's
@@ -175,21 +196,34 @@ const rustClippyRunner: RunnerDefinition = {
 			// member already had the right BASE (`parseClippyOutput` resolves
 			// `span.file` against `cargoDir`); what it lacked was the on-disk
 			// identity predicate.
-			const absEdited = resolve(ctx.filePath);
 			// `--all-targets` compiles a library twice (plain and test), and both
 			// report the same finding.
-			const diagnostics = [
-				...new Map(
-					allDiagnostics
-						.filter((d) => pathsEqual(resolve(cargoDir, d.filePath), absEdited))
-						.map((d) => [
-							`${d.severity}:${d.id}:${d.line}:${d.column}:${d.message}`,
+			const { diagnostics, report } = readReport(raw, (output, sink) => {
+				const all = parseClippyOutput(
+					output,
+					ctx.filePath,
+					root,
+					sink,
+					artifacts,
+				);
+				if (all === null || all === EMPTY_REPORT) return all;
+				allDiagnostics = [...all];
+				const mine = all.filter((d) =>
+					sink.isTarget(root, d.filePath, absEdited),
+				);
+				const unique = [
+					...new Map(
+						mine.map((d) => [
+							[d.severity, d.id, d.line, d.column, d.message].join(":"),
 							d,
 						]),
-				).values(),
-			];
+					).values(),
+				];
+				return hasEntries(unique) ? unique : EMPTY_REPORT;
+			});
 			const outcome = classifyRunOutcome({ result, output: raw });
 			return {
+				root,
 				result,
 				raw,
 				artifacts,
@@ -249,7 +283,7 @@ const rustClippyRunner: RunnerDefinition = {
 							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
 					);
 		const rejectedConfig = refused && {
-			file: resolve(cargoDir, refused.filePath),
+			file: resolve(pass.root, refused.filePath),
 			detail: refused.message,
 		};
 		// A cut-short run is `did-not-run` below, whatever it said first.
@@ -298,6 +332,14 @@ const rustClippyRunner: RunnerDefinition = {
 		// diagnostics, after faultIfCutShort returns failed/did-not-run. No finding
 		// for the edited file is clean: cargo printed its message stream above (or
 		// findings for crate-mates only).
+		if (report.kind === "unplaced")
+			return finishParsedRun({
+				tool: "rust-clippy",
+				ctx,
+				result,
+				diagnostics: [],
+				report,
+			});
 		if (!hasEntries(diagnostics)) {
 			// #6733: a file no compiled target read was not analysed, and a test
 			// build that failed elsewhere vouches for nothing.

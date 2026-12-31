@@ -142,7 +142,7 @@ const FROZEN_BASELINE_PATH = "tests/support/flake-shape-baseline-frozen.json";
 
 /** sha256 of the mint's canonical JSON (formatting and line endings do not count). */
 const FROZEN_BASELINE_DIGEST =
-	"406a80c14aa52bfc18be6170e013e4bee876c9058e40f059cd1073e55cee5ce5";
+	"8800ceb5f206e138dab620c2c310e97b50ac2aecc3fcefa7148e6cd16def3807";
 
 const FROZEN_BASELINE_SOURCE = fs.readFileSync(
 	path.join(repoRoot, FROZEN_BASELINE_PATH),
@@ -396,6 +396,19 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"an install ask to the download boundary is only observable as the ensureTool call itself; the passthrough runs the real installer, and every ladder, trust and lookup above it is real",
 		},
+	// 2026-12-31 (#2372): the registry snapshot drives the real loader and
+	// registry compile; it reads what would be launched and what is reported.
+	"in-process-mock:clients/config-golden-layouts.test.ts::clients/config-resolve":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the record report is the user-notice sink; the double keeps the real call and copies the records, whose file and tier the snapshot pins",
+		},
+	"in-process-mock:clients/config-golden-layouts.test.ts::clients/lsp/launch": {
+		detector: "in-process-mock",
+		reason:
+			"the launcher is the child-process boundary; the asserted effect is the program, argv and env each compiled server hands to it",
+	},
 	// 2026-10-29 (#4990): the demoted channel's policy pass writes its
 	// inline_blocker_policy row through logLatency; turn_end logs more phases
 	// after it than the five-phase ring keeps, and test mode skips the file
@@ -405,6 +418,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"the inline_blocker_policy row goes through logLatency; turn_end logs more phases after it than the five the getRecentLoggedPhases ring keeps, and test mode skips the file sink, so a passed-through spy is the only reader",
+		},
+	// 2026-12-30 (#6772): the budget a source walk runs out of is 200k
+	// directory entries, too large to build as a fixture.
+	"in-process-mock:clients/dependency-checker-scan-project-cycles.test.ts::clients/source-filter":
+		{
+			detector: "in-process-mock",
+			reason:
+				"a walk cut short at 200k entries is no fixture; the walk is real in every other case",
 		},
 	// 2026-10-21 (#4638 review): the behaviour under test is the post-write
 	// runner admission of a server answer, so the capability seam hands it a
@@ -636,6 +657,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the lsp_aux_wait_outcome row is outside the getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the file sink, so a passed-through logLatency wrapper (vi.doMock, undone after the case) is the only reader of the auxiliary outcome label (#5911 r2)",
 		},
+	// 2026-12-30 (#6165): one silence gate for three scopes; the client factory
+	// is the only replaced module.
+	"in-process-mock:clients/lsp/silence-gate-scopes.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"a language server is a spawned process; the cells where the scopes differ need a primary that stays silent, answers late, loses a send or throws on a capability read, which a real server cannot be made to do on demand. The service, its gate and the server list seam are real (#6165)",
+		},
 	// 2026-10-23 (#4785 F4): the touch's verdict over the real wait, publish
 	// handler and clear; only the client factory, which spawns the server, is
 	// replaced by a client over a real state.
@@ -859,6 +888,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "never-settling-wait",
 		reason:
 			"the interrupt witness must hold a real child open until SIGINT; replacing the wait with a settled promise would erase the lifecycle under test",
+	},
+	// #6745: which of two questions an answer is to is read from real stamps, so
+	// the steps are held apart by the freshness gate's own tolerance.
+	"raw-timer-wait:clients/cascade-answer-before-cascade-6500.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the server's publish stamps and the file times are real and compared past the freshness gate's tolerance; a fake clock moves neither the child nor the disk",
 	},
 	// #5452 r2 F2: the abort lands 200 ms into a real child's run, the one
 	// timed wait the abort case needs. Sorted before clients/lsp/.
@@ -2381,6 +2417,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"git resolves core.hooksPath per worktree at its own process boundary; the real script and husky binary are the subject",
 	},
+	// 2026-12-31 (#6475): only a real process shows that named ESM imports take
+	// a patch of node:child_process; header on the file states why.
+	"real-process-spawn:scripts/smoke-linter-events.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"hideSpawns patches node:child_process for a whole process; only a real child shows that named ESM imports take the patch, and leaves the test worker unpatched",
+	},
 	// #6129 F7: the defect is the CLI handshake phase's own process abort —
 	// one row's FixtureCommandResolutionError exiting 2 before shutdown,
 	// census and report — and only the real entry point shows that exit code
@@ -2593,11 +2636,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand",
 	},
-	"service-double:clients/lsp/cascade-tier-backlog.test.ts::LSPClientInfo": {
-		detector: "service-double",
-		reason:
-			"a language-server client is a spawned process; the expiry and peek reads are driven by what the client an outstanding touch holds has published",
-	},
 	// 2026-10-15 (#4449): the registry's capacity, lease and idle paths read a
 	// client's liveness and busy answers; a real language server cannot be made
 	// to give them on demand.
@@ -2643,6 +2681,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the #707 sync-confirm race and the R8 aux-grace race are driven by what the client's wait resolves and when its sync commands answer, which the cases script while the push phase runs the real clientWaitForDiagnostics over a real state",
 		},
+	// 2026-12-30 (#6165): see the in-process-mock entry for this file.
+	"service-double:clients/lsp/silence-gate-scopes.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the gate reads the client's stored answer, capabilities and send result, which the cases set to drive each scope's cell (#6165)",
+	},
 	// 2026-10-23 (#4785 F4): see the in-process-mock entry for this file.
 	"service-double:clients/lsp/silent-clean-auxiliary.test.ts::LSPClientInfo": {
 		detector: "service-double",
@@ -2702,11 +2746,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// 2026-11-19 (#5702): the deferred retention sweep joins no awaitable from
 	// the hook (a setImmediate plus an async sweep), so the wiring pin and the
 	// phase-record read-back join it with real-time waits.
-	"ungoverned-wait-for:clients/head-move-resync-4476.test.ts": {
-		detector: "ungoverned-wait-for",
-		reason:
-			"the restart's spawn-gate window is between real server processes: one server's shutdown, the cache clock, and a restart that ends after the bounded tool_call hook returns expose no awaitable, so vi.waitFor joins them",
-	},
 	"ungoverned-wait-for:clients/late-answer-drain-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
@@ -2854,6 +2893,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"the fast POSIX shutdown sends SIGTERM and returns without awaiting the child's exit, and that exit exposes no awaitable, so vi.waitFor polls /proc for the owned child to leave",
+	},
+	// 2026-12-31 (#6776): one edit through both hosts, compared.
+	"ungoverned-wait-for:support/one-edit-hosts.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6776: the graph build and a real server's late answer reach pi-lens from a background task or another process with no event either host offers; the wait ends on the file or log row",
 	},
 	"ungoverned-wait-for:tools/symbol-search.test.ts": {
 		detector: "ungoverned-wait-for",
@@ -4155,6 +4200,10 @@ describe("flake-shape scan — raw-timer-wait", () => {
 		[
 			"named timers/promises import",
 			'import { setTimeout as timer } from "node:timers/promises"; export function pause(ms: number) { return timer(ms); }',
+		],
+		[
+			"rebound timer import inside a nested call",
+			'import { setTimeout as timer } from "node:timers/promises"; const wait = timer; report(wait(10));',
 		],
 		[
 			"namespace timers/promises import",
