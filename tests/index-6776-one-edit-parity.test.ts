@@ -9,7 +9,7 @@
  * Recurrence: #4938 and #6776. A rule was changed in one of the two paths and
  * the other kept the old answer, with every test of either path green.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	type Answer,
 	PROBE,
@@ -509,8 +509,13 @@ describe.skipIf(ambientSocketNameIsShared())("one edit, pi and MCP", () => {
 	const LATE = "a late answer";
 	let late: Awaited<ReturnType<typeof run>>;
 	beforeAll(async () => {
+		// Each scenario waits for the graph file; it need not take 1.5 s.
+		vi.stubEnv("PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS", "50");
 		late = await run(LATE);
 	}, LIMIT);
+	afterAll(() => {
+		vi.unstubAllEnvs();
+	});
 
 	it.each(Object.entries(CASES))(
 		"%s",

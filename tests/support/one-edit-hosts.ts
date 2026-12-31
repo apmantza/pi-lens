@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { vi } from "vitest";
 import { getProjectDataDir } from "../../clients/file-utils.js";
+import { turnEndStatusPathForCwd } from "../../clients/mcp/ipc.js";
 import { AUTOMATION_FRAMING } from "../../clients/runtime-context.js";
 import { McpHarness } from "../mcp/harness.js";
 import { execFileSync } from "./git-fixture-env.js";
@@ -46,8 +47,6 @@ const LANGUAGE_SERVER = path.join(
 	REPO,
 	"tests/fixtures/scripted-lsp-server.mjs",
 );
-/** The graph file tells when the graph is built; it need not take 1.5 s. */
-const GRAPH_SAVE_DELAY = "PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS";
 const HOOK_BIN = path.join(REPO, "mcp", "analyze-cli.js");
 
 /** One `edit` (a text and what replaces it), or a `write` of the whole file. */
@@ -429,7 +428,6 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 		step(search),
 		endTurn(),
 	);
-	vi.stubEnv(GRAPH_SAVE_DELAY, "50");
 	const session = await startPiSession({
 		root,
 		cwd: proj,
@@ -516,10 +514,17 @@ function hook(
 	env: Record<string, string>,
 	payload: Record<string, unknown>,
 ): Promise<string> {
+	const scannerTmp = path.join(path.dirname(proj), "scanner-tmp");
+	fs.mkdirSync(scannerTmp, { recursive: true });
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [HOOK_BIN], {
 			cwd: proj,
-			env: { ...process.env, ...env },
+			env: {
+				...process.env,
+				...env,
+				PI_LENS_TEST_SCANNER_TMPDIR: scannerTmp,
+				PI_LENS_TEST_SCANNER_HARNESS: "1",
+			},
 			stdio: ["pipe", "pipe", "ignore"],
 		});
 		let out = "";
@@ -548,7 +553,6 @@ export async function throughMcp(
 		PI_LENS_TEST_MODE: "0",
 		PI_LENS_ALLOW_SLOW_FS_SCAN: "1",
 		PI_LENS_WARM_STALENESS_CHECK: "0",
-		[GRAPH_SAVE_DELAY]: "50",
 	};
 	const server = new McpHarness({ cwd: proj, env, defaultTimeoutMs: 60_000 });
 	try {
@@ -646,5 +650,7 @@ export async function throughMcp(
 		};
 	} finally {
 		server.dispose();
+		// The Stop hook's status file is in the temp folder itself.
+		fs.rmSync(turnEndStatusPathForCwd(proj), { force: true });
 	}
 }
