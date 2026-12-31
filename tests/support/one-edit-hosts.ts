@@ -533,7 +533,11 @@ function hook(
 			out += chunk;
 		});
 		child.on("error", reject);
-		child.on("close", () => resolve(out));
+		child.on("close", (code, signal) =>
+			code === 0
+				? resolve(out)
+				: reject(new Error(`the hook ended with ${signal ?? code}: ${out}`)),
+		);
 		child.stdin.end(JSON.stringify({ cwd: proj, ...payload }));
 	});
 }
