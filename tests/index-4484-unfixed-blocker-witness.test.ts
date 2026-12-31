@@ -5443,6 +5443,22 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		expect(await s.endTurn()).toContain(still);
 	}, 120_000);
 
+	it("names the tool that reports it once the next write has its answer", async () => {
+		const quieted = DEAD + " // eslint-disable-line";
+		const { s, quiet } = await ownsLate("late-then-on-time", DEAD, quieted);
+		expect(quiet).toContain("waiting for the language server");
+		boundary.lsp.mode = "answer";
+		await answerNow();
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 1,
+		});
+		const next = await s.write(quieted + "\n\n");
+		expect(next).toContain("eslint is silent; typescript still reports it");
+		expect(next).not.toContain("waiting for");
+	}, 120_000);
+
 	it("releases it when the server's late answer does not report it", async () => {
 		const { s } = await ownsLate("late-clean", DEAD, "const x = 1;");
 		expect(await s.commitBlocked()).toBe(true);

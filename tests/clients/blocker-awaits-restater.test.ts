@@ -304,6 +304,38 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		expect(settle({})).toBe(1);
 	});
 
+	it("its own tool's silence leaves it while the other answer is due", () => {
+		const w = waiting("ts");
+		const own = {
+			runnerId: "eslint",
+			observed: [],
+			reported: [],
+			markedAtMs: Date.now(),
+			sha256: hashContentBytes(Buffer.from(w.c.text)),
+		};
+		expect(w.runtime.blockers.retireUnobservedRunnerBlockers(w.file, own)).toBe(
+			0,
+		);
+		expect(
+			w.runtime.blockers.retireInlineBlockerOnConfirmedClean(
+				w.file,
+				undefined,
+				["eslint"],
+			),
+		).toBe(false);
+	});
+
+	it("a wait on the language-server runner lasts while one server owes", async () => {
+		const w = waiting("ts", ["lsp"]);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => new Map(),
+		} as never);
+		w.mark();
+		expect((await w.commit()).block).toBe(true);
+		await w.answer([w.c.other]);
+		expect((await w.commit()).block).toBe(false);
+	});
+
 	it("a copy recorded as its own blocker takes the waiting row's place", () => {
 		const w = waiting("ts");
 		const copy = row({
@@ -334,6 +366,17 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		await installLspServiceDouble({});
 		// The pair is gone: no server was asked, or the store dropped it.
 		expect((await waiting("ts").commit()).block).toBe(false);
+		// The server is known to stay silent about these bytes.
+		const mute = waiting("ts");
+		markPendingLatePrimaryCoverage(
+			mute.file,
+			["typescript"],
+			Date.now() - 1,
+			undefined,
+			session,
+			true,
+		);
+		expect((await mute.commit()).block).toBe(false);
 		// The pair is past its re-arm bound.
 		const spent = waiting("ts");
 		await installLspServiceDouble({
@@ -341,7 +384,10 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		} as never);
 		spent.mark();
 		expect((await spent.commit()).block).toBe(true);
-		const [pair] = peekLatePrimaryPairsToSettle();
+		const pair = peekLatePrimaryPairsToSettle().find(
+			(open) => open.filePath === spent.file,
+		);
+		if (!pair) throw new Error("the spent pair is not in the store");
 		expect(holdsRecordedRow(spent.runtime, pair, session)).toBe(true);
 		const later = Date.now() + readLateAuxRearmTtlMs();
 		vi.spyOn(Date, "now").mockReturnValue(later);
