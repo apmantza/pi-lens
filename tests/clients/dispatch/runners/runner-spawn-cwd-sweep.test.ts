@@ -372,7 +372,7 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"forks the review worker with `process.execPath`; the project it must analyse is passed explicitly as the `--cwd=<dir>` argv flag, so the child's own directory is not the channel",
 	],
 	[
-		"clients/go-client.ts#goFilesBeside:67e9259e~32b2c2ae",
+		"clients/go-client.ts#goFilesBeside:412a3914~1d197c5f",
 		"#6775: goList's first argument is its cwd, here the file's own directory: the package asked about is `.`, and go finds the module above it itself",
 	],
 	[

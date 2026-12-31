@@ -108,11 +108,11 @@ async function goList(
 	}
 }
 
-/** The other `.go` files of the file's directory, by name. */
+/** The other `.go` files of the file's directory. */
 const goSiblings = (filePath: string) =>
-	goPackageFiles(path.dirname(filePath))
-		?.map((file) => path.basename(file))
-		.filter((name) => name !== path.basename(filePath));
+	goPackageFiles(path.dirname(filePath))?.filter(
+		(file) => !pathsEqual(file, filePath),
+	);
 
 /**
  * The files of its directory a copy of `filePath` needs beside it to be judged
@@ -125,23 +125,24 @@ const goSiblings = (filePath: string) =>
 export async function goFilesBeside(
 	filePath: string,
 ): Promise<string[] | undefined> {
-	const listed = await goList(path.dirname(filePath), ".", [
+	const dir = path.dirname(filePath);
+	const listed = await goList(dir, ".", [
 		"XTestEmbedFiles",
 		...GO_LIST_FILES,
 		...GO_LIST_OTHER_FILES,
 	]);
 	if (!listed) return undefined;
+	const itself = (name: string) =>
+		pathsEqual(path.resolve(dir, name), filePath);
 	const external = listedFiles(listed, ["XTestGoFiles"]);
-	const isExternal = external.includes(path.basename(filePath));
+	const isExternal = external.some(itself);
 	const names = [
-		...(goSiblings(filePath) ?? []),
+		...(goSiblings(filePath) ?? []).map((file) => path.basename(file)),
 		...listedFiles(listed, [...GO_LIST_FILES, ...GO_LIST_OTHER_FILES]),
 		...(isExternal ? listedFiles(listed, ["XTestEmbedFiles"]) : []),
 	];
 	return names.filter(
-		(name) =>
-			name !== path.basename(filePath) &&
-			(isExternal || !external.includes(name)),
+		(name) => !itself(name) && (isExternal || !external.includes(name)),
 	);
 }
 

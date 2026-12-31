@@ -775,11 +775,18 @@ describe("golangci-lint judges the package (#6775)", () => {
 		// test-only names are missing there, and would break the whole copy.
 		it("takes external tests along only for one of them", async () => {
 			const listing = { XTestGoFiles: ["a_test.go", "lib_test.go"] };
-			const files = { "pkg/a_test.go": "package pkg_test\n" };
+			const files = {
+				"pkg/a_test.go": "package pkg_test\n",
+				"pkg/lib_test.go": "package pkg_test\n",
+			};
 			await staged({ listing }, files);
-			expect(Object.keys(held)).not.toContain("a_test.go");
+			expect(Object.keys(held).sort()).toEqual(["lib.go", "other.go"]);
 			await staged({ listing, name: "lib_test.go" }, files);
-			expect(Object.keys(held)).toContain("a_test.go");
+			expect(Object.keys(held).sort()).toEqual([
+				"a_test.go",
+				"lib_test.go",
+				"other.go",
+			]);
 		});
 
 		it.each([
