@@ -35,6 +35,8 @@ interface KindCase {
 	dependent: string;
 	/** The second definition of the same name, which makes the name ambiguous. */
 	second: Record<string, string>;
+	/** #6814: a Python name no import binds stays unproven even when unique. */
+	uniqueIsUnproven?: true;
 }
 
 const KINDS: KindCase[] = [
@@ -57,6 +59,7 @@ const KINDS: KindCase[] = [
 		edit: ["lib.py", "def foo(x):", "def foo(x, y):"],
 		dependent: "app.py",
 		second: { "other.py": "def foo():\n    return 0\n" },
+		uniqueIsUnproven: true,
 	},
 	{
 		kind: "ruby (autoloaded constant)",
@@ -177,6 +180,14 @@ describe("a dependent reached by name alone (#5055)", () => {
 		describe(c.kind, () => {
 			it("control: a unique definition resolves the reference and the dependent is a neighbour", async () => {
 				const { run, touched } = await cascadeAfterEdit(c, {});
+				if (c.uniqueIsUnproven) {
+					// The note must hold for one definition too.
+					expect(run.indeterminate?.detail).toContain(
+						"nothing proves which definition they mean",
+					);
+					expect(touched).toEqual([]);
+					return;
+				}
 				expect(run.skipReason).toBe("clean");
 				expect(run.neighborCount).toBe(1);
 				expect(touched).toEqual([c.dependent]);

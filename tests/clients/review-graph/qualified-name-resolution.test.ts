@@ -481,3 +481,133 @@ describe("#6814 a submodule named in a from-import is a file import", () => {
 		expect(report.imports?.internal).toContain("pkg/mod.py");
 	});
 });
+
+// Recurrence pinned (#6814): a lone `def notify` answered every
+// `self.cond.notify()`, so an unrelated file became a dependency.
+describe("#6814 a Python reference links only where a binding can reach", () => {
+	const TARGET = {
+		"pkg/__init__.py": "from pkg.mod import run_mod\n",
+		"pkg/mod.py": "def run_mod():\n    return 1\n",
+		"pkg/through.py": "from pkg.mod import run_mod as other\n",
+		"pkg/bare_init/__init__.py": "",
+	};
+
+	async function linked(files: Record<string, string>): Promise<boolean> {
+		const project = await pythonProject({ ...TARGET, ...files });
+		return project.graph.edges.some((edge) => {
+			const from = project.graph.nodes.get(edge.from)?.filePath;
+			const to = project.graph.nodes.get(edge.to);
+			return (
+				edge.kind === "references" &&
+				edge.resolution === "exact" &&
+				from !== undefined &&
+				project.rel(from) === "app.py" &&
+				to?.symbolName === "run_mod" &&
+				to.filePath !== undefined
+			);
+		});
+	}
+
+	it.each([
+		[
+			"a bare name bound by from-import",
+			"from pkg.mod import run_mod\nrun_mod()\n",
+		],
+		["a re-export", "from pkg import run_mod\nrun_mod()\n"],
+		["a star import", "from pkg.mod import *\nrun_mod()\n"],
+		["a star through a package", "from pkg import *\nrun_mod()\n"],
+		[
+			"a function-local import",
+			"def f():\n    from pkg.mod import run_mod\n\ndef g():\n    run_mod()\n",
+		],
+		[
+			"a conditional import",
+			"try:\n    from pkg.mod import run_mod\nexcept ImportError:\n    pass\nrun_mod()\n",
+		],
+		["a submodule receiver", "from pkg import mod\nmod.run_mod()\n"],
+		["an aliased submodule", "from pkg import mod as m\nm.run_mod()\n"],
+		["a dotted module", "import pkg.mod\npkg.mod.run_mod()\n"],
+		["an aliased module", "import pkg.mod as m\nm.run_mod()\n"],
+		["an imported value", "from pkg.through import helper\nhelper.run_mod()\n"],
+		[
+			"an unknown receiver behind an import path",
+			"import pkg.through\n\ndef f(engine):\n    engine.run_mod()\n",
+		],
+		[
+			"an imported base",
+			"from pkg.through import Base\n\nclass C(Base):\n    def f(self):\n        self.run_mod()\n",
+		],
+		["a call expression receiver", "import pkg.through\nmake().run_mod()\n"],
+	])("links %s", async (_name, source) => {
+		expect(await linked({ "app.py": source })).toBe(true);
+	});
+
+	it.each([
+		["a bare name no import binds", "run_mod()\n"],
+		[
+			"a bare name bound elsewhere",
+			"from os import run_mod\nimport pkg.mod\nrun_mod()\n",
+		],
+		[
+			"a bare name behind an import path only",
+			"import pkg.through\nrun_mod()\n",
+		],
+		[
+			"a receiver with no import path",
+			"def f(self):\n    self.cond.run_mod()\n",
+		],
+		[
+			"a receiver bound to a library",
+			"import jax\nimport pkg.through\njax.run_mod()\n",
+		],
+		[
+			"a dotted receiver bound to a library",
+			"import urllib.request\nimport pkg.through\nurllib.request.run_mod()\n",
+		],
+		[
+			"a value imported from a library",
+			"from x import Request\nimport pkg.through\nRequest.run_mod()\n",
+		],
+		[
+			"another submodule's name",
+			"from pkg import bare_init\nimport pkg.through\nbare_init.run_mod()\n",
+		],
+	])("refuses %s", async (_name, source) => {
+		expect(await linked({ "app.py": source })).toBe(false);
+	});
+
+	it.each([
+		["a module", "from inner.tool import go\ngo()\n", true],
+		["a submodule receiver", "from inner import tool\ntool.go()\n", true],
+		["another name", "from inner.other import go\ngo()\n", false],
+	])(
+		"reads an import through a sys.path folder as %s",
+		async (_name, source, expected) => {
+			const project = await pythonProject({
+				"lib/inner/tool.py": "def go():\n    return 1\n",
+				"run/app.py": source,
+			});
+			expect(
+				project.graph.edges.some(
+					(edge) => edge.kind === "references" && edge.resolution === "exact",
+				),
+			).toBe(expected);
+		},
+	);
+
+	it("leaves a package-scope Go call linked", async () => {
+		const project = await pythonProject({
+			"go.mod": "module example.com/m\n",
+			"a.go": "package m\n\nfunc caller() { helperFn() }\n",
+			"b.go": "package m\n\nfunc helperFn() {}\n",
+		});
+		expect(
+			project.graph.edges.some(
+				(edge) =>
+					edge.kind === "references" &&
+					edge.resolution === "exact" &&
+					project.graph.nodes.get(edge.to)?.symbolName === "helperFn",
+			),
+		).toBe(true);
+	});
+});

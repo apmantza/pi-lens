@@ -70,6 +70,7 @@ import {
 	resolveProjectReferenceImport,
 	resolveWorkspacePackageImport,
 } from "./import-resolvers.js";
+import { pythonBindingCheck } from "./python-bindings.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 import {
 	buildReverseDependencyIndexFromGraph,
@@ -4594,6 +4595,7 @@ function addTreeSitterFile(
 				line: ref.line,
 				column: ref.column,
 				referenceKind: ref.referenceKind ?? "unknown",
+				...(ref.receiver !== undefined && { receiver: ref.receiver }),
 			},
 			// Always starts bare-name-only (the extractor has no scope/type info);
 			// resolveDeferredSymbolEdges may upgrade this to "exact" below.
@@ -5410,6 +5412,21 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			symbolNameToIds.set(name, withoutConstructors(graph, ids));
 	}
 
+	const pythonReaches = pythonBindingCheck(graph);
+	// #6814: in Python a lone same-named definition proves nothing by itself;
+	// the file must be able to reach it. Other languages keep name uniqueness.
+	const unproven = (edge: ReviewGraphEdge, candidate: string): boolean => {
+		const from = graph.nodes.get(edge.from);
+		const file = graph.nodes.get(candidate)?.filePath;
+		if (from?.language !== "python" || !file) return false;
+		return !pythonReaches(
+			edge.from,
+			graph.nodes.get(edge.to)?.symbolName ?? "",
+			edge.metadata?.receiver as string | undefined,
+			`file:${file}`,
+		);
+	};
+
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold
 	// the old objects go stale. Callers that keep the indexes live (the
 	// incremental path, which no longer reindexes afterwards) need each
@@ -5440,7 +5457,7 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 				return resolved;
 			}
 		}
-		if (candidates.length === 1) {
+		if (candidates.length === 1 && !unproven(edge, candidates[0])) {
 			// Exactly one same-named real symbol exists graph-wide: the bare-name
 			// match is provably unambiguous (refs #655 — resolution confidence).
 			const resolved: ReviewGraphEdge = {
@@ -5451,7 +5468,8 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			replacements.push([edge, resolved]);
 			return resolved;
 		}
-		// 0 or 2+ candidates (and no import hint narrowed it): stays on the
+		// 0 or 2+ candidates (and no import hint narrowed it), or a Python name
+		// no binding can reach: stays on the
 		// unresolved placeholder, resolution stays "name-only" (set at edge
 		// creation) — a consumer must not treat this edge's target as a
 		// confirmed graph node.

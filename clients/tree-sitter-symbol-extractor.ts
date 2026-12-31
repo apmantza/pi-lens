@@ -1054,6 +1054,21 @@ function parseImportMatch(match: any): ImportRef[] {
 	return imports;
 }
 
+/** #6814: the dotted name a Python attribute call is made on, from the nodes. */
+// biome-ignore lint/suspicious/noExplicitAny: tree-sitter match
+function pythonReceiver(match: any): string | undefined {
+	// biome-ignore lint/suspicious/noExplicitAny: tree-sitter capture
+	const method = match.captures.find((c: any) => c.name === "callMethod");
+	if (!method) return undefined;
+	const parts: string[] = [];
+	let node = method.node.parent.childForFieldName("object");
+	while (node?.type === "attribute") {
+		parts.unshift(node.childForFieldName("attribute").text);
+		node = node.childForFieldName("object");
+	}
+	return node?.type === "identifier" ? [node.text, ...parts].join(".") : "";
+}
+
 /** #6814: the names a Python import statement binds, from the source node. */
 // biome-ignore lint/suspicious/noExplicitAny: tree-sitter node
 function pythonBindings(sourceNode: any): PythonBinding[] {
@@ -1193,6 +1208,9 @@ export class TreeSitterSymbolExtractor {
 		if (this.refQuery) {
 			for (const match of this.queryMatches(this.refQuery, tree.rootNode)) {
 				const ref = this.parseRefMatch(match, relativePath);
+				if (ref && this.languageId === "python") {
+					ref.receiver = pythonReceiver(match);
+				}
 				if (ref) refs.push(ref);
 			}
 		}

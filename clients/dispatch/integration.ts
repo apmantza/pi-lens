@@ -2077,7 +2077,7 @@ export async function computeCascadeForFile(
 							: "";
 					impact.indeterminate = {
 						reason: "unresolved_reference",
-						detail: `${unplaced.length} file(s) reference a changed symbol by name alone, and several definitions share the name: ${shown}${more}`,
+						detail: `${unplaced.length} file(s) reference a changed symbol by name alone, and nothing proves which definition they mean: ${shown}${more}`,
 						unplacedReferrerCount: unplaced.length,
 					};
 				}
