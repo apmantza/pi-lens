@@ -5,7 +5,7 @@
  *
  * Moved verbatim out of `clients/lsp/client.ts` (C1a). The functions take the
  * client's `LSPClientState` because several also read its document state
- * (`documentVersions`, `documentContentHashes`) and identity (`serverId`).
+ * (`documentVersions`, `documents`) and identity (`serverId`).
  * This module imports only types from client.ts, so the runtime graph has no
  * cycle (`.dependency-cruiser.cjs` `no-client-cycles`).
  */
@@ -1321,7 +1321,7 @@ export function clearDiagnosticsForPath(
 	dataOf(state).ownNoticeEchoes?.delete(normalizedPath);
 	// #1095: a cleared path must never serve a stale content binding alongside a
 	// later publish — drop it with the diagnostics it described. (The last-sent
-	// `documentContentHashes` record is intentionally retained: it describes what
+	// `documents` record is intentionally retained: it describes what
 	// we sent, which the NEXT publish for that version still needs to bind to.)
 	dataOf(state).diagnosticBindings?.delete(normalizedPath);
 	// #1531: the per-path publication stamp describes diagnostics that no longer
@@ -1696,7 +1696,7 @@ export function storePushAnswer(
 	if (docVersion === undefined) {
 		evidence.diagnosticBindings.delete(normalizedPath);
 	} else {
-		const sent = state.documentContentHashes.get(normalizedPath);
+		const sent = state.documents.sent(normalizedPath);
 		evidence.diagnosticBindings.set(normalizedPath, {
 			version: docVersion,
 			contentHash: sent && sent.version === docVersion ? sent.hash : undefined,
@@ -1816,7 +1816,7 @@ export function stampPullAnswer(
 	bumpDiagnosticsVersion(state, normalizedPath);
 	const evidence = dataOf(state);
 	evidence.diagnosticBindings.set(normalizedPath, {
-		contentHash: state.documentContentHashes.get(normalizedPath)?.hash,
+		contentHash: state.documents.sent(normalizedPath)?.hash,
 	});
 	evidence.pullAnswerVersions ??= new WeakMap();
 	evidence.pullAnswerVersions.set(answer, evidence.diagnosticsVersion);

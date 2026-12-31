@@ -432,7 +432,7 @@ const OWNER_STATE_READS: ReadonlySet<string> = new Set([
 	"answerRules",
 	"configLoadFailure",
 	"diagnosticEmitter",
-	"documentContentHashes",
+	"documents",
 	"documentVersions",
 	"dynamicRegistrations",
 	"evidence",

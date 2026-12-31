@@ -2186,6 +2186,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"refusedRoots: the refusal sentences of the ledger generation; a new generation reads none and replaces the map on its first refusal, bounded like the ledger entries",
 	},
+	"lsp/open-documents.ts": {
+		ownerKey:
+			"process-wide: one OpenDocuments per LSP client, which is shared across sessions by design",
+		reason:
+			"per-connection record of what that server was last sent (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would desync it from a warm server's open documents. Its two flagged symbols are the retention budget constants and the class they bound.",
+	},
 	"lsp/opengrep-private-root.ts": {
 		ownerKey:
 			"process-wide: the private folders this OS process still has to remove at exit",
@@ -2862,6 +2868,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6162 added `lateRequests`, the bounded per-file-and-server request count
 	// (4 → 5), cleared by the same reset.
 	"lsp/launch.ts": 1,
+	// #6758: the retention budget moved here from lsp/client.ts with the records.
+	"lsp/open-documents.ts": 2,
 	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,
