@@ -382,4 +382,41 @@ describe("the age of a recorded row after a late answer", () => {
 		const bare = unknown([finding(1, "shellcheck")]);
 		expect(ageNow(facts, FILE, bare)).toBeUndefined();
 	});
+
+	it("leaves the rows of a linter nobody asked as they are", () => {
+		const rows = recorded("eslint", 1);
+		const facts = late(rows, []);
+		expect(ageNow(facts, FILE, unknown(rows))).toBeUndefined();
+	});
+
+	// An error the agent adds is new, also when the linter gave no full verdict
+	// or was not asked again: its first look at the file is over.
+	it.each([
+		[
+			"a partial answer",
+			(facts: FactStore) =>
+				answered(content, [finding(1, "shellcheck")], {
+					facts,
+					silent: ["shellcheck"],
+				}),
+			["shellcheck"],
+		],
+		[
+			"no second run",
+			(facts: FactStore) =>
+				notePreEditUnknown(facts, FILE, "over-limit", false),
+			[],
+		],
+	])("counts an error added after %s as new", (_name, end, old) => {
+		const facts = new FactStore();
+		notePreEditUnknown(facts, FILE, "no-answer", false);
+		dispatched(facts, content, [finding(1, "shellcheck")]);
+		end(facts);
+		const rows = [finding(1, "shellcheck"), finding(2, "shellcheck")];
+		const now = dispatched(facts, content, rows);
+		expect(now.old).toEqual(old);
+		expect(now.unknown.map(([d]) => d)).toEqual(
+			old.length > 0 ? [] : [rows[0]],
+		);
+	});
 });

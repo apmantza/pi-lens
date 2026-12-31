@@ -2367,9 +2367,8 @@ export class BlockerLedger {
 	/** Take what the snapshot shows; a missing file's record stays (#6746). */
 	consumeInlineBlockers(): InlineBlockerRecord[] {
 		const entries = this.getInlineBlockersSnapshot();
-		const taken = new Set(entries.map((entry) => entry.filePath));
 		this.rebuildInlineBlockers((_filePath, blocker) =>
-			taken.has(blocker.filePath) ? undefined : blocker,
+			entries.includes(blocker) ? undefined : blocker,
 		);
 		return entries;
 	}

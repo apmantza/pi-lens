@@ -307,13 +307,13 @@ const MAX_PRE_EDIT_CAPTURES = 4;
  * #4483: the runs whose linters answer about a file's old text after its first
  * edit, each with that text in memory and in its copy.
  */
-const lateAnswersRunning = new Map<string, () => void>();
+const lateAnswersRunning = new Set<() => void>();
 const MAX_LATE_ANSWERS = 4;
 const MAX_LATE_ANSWER_BYTES = 1024 * 1024;
 
 /** The session ended: nobody waits for its late answers. */
 export function stopLateAnswers(): void {
-	for (const stop of lateAnswersRunning.values()) stop();
+	for (const stop of lateAnswersRunning) stop();
 	lateAnswersRunning.clear();
 }
 
@@ -4033,8 +4033,11 @@ export async function capturePreEditLinterFindings(
 	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.
+	// The late run asks the same linters, also one the write's own check has
+	// started by then, which reads as `collect-later`.
+	let asked: string[] = [];
 	const admit = (id: string): boolean =>
-		classifyObservedRunner(projectRoot, id) === "inline";
+		asked.includes(id) || classifyObservedRunner(projectRoot, id) === "inline";
 	unknown("no-answer");
 	const lanes: SeedLaneArgs = [
 		filePath,
@@ -4060,7 +4063,7 @@ export async function capturePreEditLinterFindings(
 	}
 	const run = prepared.run;
 	const { ctx } = run;
-	const asked = run.groups.flatMap((g) => g.runnerIds);
+	asked = run.groups.flatMap((g) => g.runnerIds);
 	const install = (from: SeedLaneRun, result: DispatchResult) => {
 		const silent = new Set(result.inconclusiveSources?.runnerIds);
 		const ran = new Set(result.latencyReport?.runners.map((r) => r.runnerId));
@@ -4083,7 +4086,6 @@ export async function capturePreEditLinterFindings(
 		// A reset stops the capture through its own controller.
 		if (readInTime && !controller.signal.aborted && session.isCurrent())
 			void answerLate(run, lanes, {
-				keyPath,
 				session,
 				install,
 				overLimit: () => unknown("over-limit"),
@@ -4135,10 +4137,9 @@ export async function capturePreEditLinterFindings(
  * dispatches could not tell the age of, so it installs no earlier look.
  */
 async function answerLate(
-	{ before, content, groups }: SeedLaneRun,
+	{ before, content }: SeedLaneRun,
 	lanes: SeedLaneArgs,
 	to: {
-		keyPath: string;
 		session: { isCurrent(): boolean };
 		install(run: SeedLaneRun, result: DispatchResult): LateAnswerCounts;
 		overLimit(): void;
@@ -4159,27 +4160,22 @@ async function answerLate(
 		controller.abort();
 		if (run) dropSeedCopy(run);
 	};
-	lateAnswersRunning.set(to.keyPath, stop);
+	lateAnswersRunning.add(stop);
 	const ask = async (): Promise<
 		Partial<LateAnswerCounts> & { result: string }
 	> => {
-		const asked = new Set(groups.flatMap((group) => group.runnerIds));
-		const again: SeedLaneArgs = [...lanes];
-		// A linter now known to be slow is still one that was asked.
-		again[7] = (id) => asked.has(id);
-		const prepared = await prepareSeedLaneRun(again, {
+		const prepared = await prepareSeedLaneRun(lanes, {
 			dir: nodePath.dirname(filePath),
 			read: async () => ({ content }),
 		});
 		if ("skip" in prepared) return { result: prepared.skip };
 		run = prepared.run;
-		if (controller.signal.aborted) return { result: "session-ended" };
-		const answer = await dispatchSeedLanes(prepared.run, preEditCaptureFacts);
+		const answer = await dispatchSeedLanes(run, preEditCaptureFacts);
 		if (controller.signal.aborted || !to.session.isCurrent())
 			return { result: "session-ended" };
 		if (!nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath)))
 			return { result: "file-gone" };
-		return { result: "answered", ...to.install(prepared.run, answer) };
+		return { result: "answered", ...to.install(run, answer) };
 	};
 	try {
 		// The caller's own scope has ended by now: each child would be refused.
@@ -4199,8 +4195,7 @@ async function answerLate(
 			});
 	} finally {
 		if (run) dropSeedCopy(run);
-		if (lateAnswersRunning.get(to.keyPath) === stop)
-			lateAnswersRunning.delete(to.keyPath);
+		lateAnswersRunning.delete(stop);
 	}
 }
 

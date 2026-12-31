@@ -15,6 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { normalizeLoggedPath, toDisplayPath } from "../clients/path-utils.js";
+import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
 	commitAttempt,
 	endTurn,
@@ -298,6 +299,27 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(io.asked()).toHaveLength(2);
 	});
 
+	// Trap 1 again: the next write finds no blocker, since the error is old by
+	// then, and its clean verdict once read as a fix.
+	it("a write after the answer does not claim the old error resolved", async () => {
+		const io = project("kept", { "src/b.ts": OLD });
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD)),
+			io.whenRunning(step(commitAttempt())),
+			io.onceAnswered(write(b, edited(OLD, 3))),
+			endTurn(),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		await handle.prompt("go on");
+		const run = said(handle);
+		expect(blocked(run.bash)).toEqual([true]);
+		expect(run.writes[1]).toContain("The same 1 error as before is still in");
+		expect(run.all).not.toMatch(/resolved this turn/i);
+	});
+
 	it("a later write's equal error holds when the answer came in time", async () => {
 		const io = project("intime", { "src/b.ts": OLD, release: "" });
 		const b = io.at("src/b.ts");
@@ -333,19 +355,24 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			io.onceAnswered(step(commitAttempt()), 2),
 			write(d, edited(CLEAN, 3)),
 			step(commitAttempt()),
+			write(d, edited(OLD, 4)),
+			step(commitAttempt()),
 			endTurn(),
 			endTurn(),
 		]);
 		await handle.prompt("edit them");
 		await handle.prompt("go on");
 		const run = said(handle);
-		expect(blocked(run.bash)).toEqual([true, true, false]);
+		expect(blocked(run.bash)).toEqual([true, true, false, true]);
 		expect(run.bash[1]).toContain("1 issue(s)");
 		expect(run.bash[1]).not.toContain(UNKNOWN_AGE);
-		expect(run.notes[0]).toContain(
+		// A later message has other news, and does not tell the old error again.
+		expect(run.notes.length).toBeGreaterThan(1);
+		expect(run.notes.filter((note) => note.includes(OLDER))).toHaveLength(1);
+		expect(run.notes.join("\n")).toContain(
 			`Still unfixed in ${toDisplayPath("src/d.ts")}: 1 blocker`,
 		);
-		expect(run.notes[0]).toContain(
+		expect(run.notes.join("\n")).toContain(
 			`already in ${toDisplayPath("src/b.ts")} before`,
 		);
 	});
@@ -400,15 +427,19 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			write(b, edited(OLD)),
 			endTurn(),
 			endTurn(),
+			endTurn(),
 			step(commitAttempt()),
 			endTurn(),
 		]);
 		await handle.prompt("edit it");
-		await io.answer();
 		await handle.prompt("go on");
+		await io.answer();
 		await handle.prompt("and on");
+		await handle.prompt("commit it");
 		const run = said(handle);
 		expect(run.notes.filter((note) => note.includes(OLDER))).toHaveLength(1);
+		// The stored refusal names the error, and no reminder may repeat it.
+		expect(run.notes.join("\n")).not.toContain(BLOCKER_REMINDER_HEADING);
 		expect(blocked(run.bash)).toEqual([false]);
 	});
 
@@ -459,6 +490,21 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		// The next session asked for itself: the error was there at its own start.
 		expect(run.writes[0]).toContain(OLDER);
 		expect(await io.lateRows()).toEqual([]);
+	});
+
+	// A quit starts no next session, whose start would stop the run.
+	it("a quit leaves no copy of the old text", async () => {
+		const io = project("quit", { "src/b.ts": OLD });
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD)),
+			io.whenRunning(endTurn()),
+		]);
+		await handle.prompt("edit it");
+		expect(io.copies()).toHaveLength(1);
+		await handle.dispose();
+		expect(io.copies()).toEqual([]);
 	});
 
 	it("drops the answer about a file deleted meanwhile", async () => {

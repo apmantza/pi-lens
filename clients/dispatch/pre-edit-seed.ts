@@ -248,9 +248,7 @@ export function installPreEditAnswer(
 	const entries = [...seen.filter((d) => !looked.has(runnerOf(d))), ...taken];
 	facts.setBoundedSessionFact(recordKey(filePath), {
 		entries,
-		standIns: standIns.filter(
-			(d) => !taken.includes(d) && !answered.has(runnerOf(d)),
-		),
+		standIns: standIns.filter((d) => !taken.includes(d)),
 		answered,
 		silent: new Set(asked.filter((id) => !answered.has(id))),
 		rest: "no-capture",

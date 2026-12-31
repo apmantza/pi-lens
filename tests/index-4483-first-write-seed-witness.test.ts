@@ -1247,6 +1247,113 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		await s.end();
 	});
 
+	// Seen under load: the write's own check starts in the moment the bound
+	// lapses, and a linter in flight reads as `collect-later`. The late run then
+	// left out the very linter that owed the answer, and its error stayed of
+	// unknown age.
+	it("asks the slow linter again while the write's own check runs it", async () => {
+		const s = await openSession("beside", "scripts/beside.sh", OLD_ERROR);
+		const pi = { getFlag: () => undefined };
+		const controller = new AbortController();
+		/** The next shellcheck run: `out` once it started, until `answer`. */
+		const held = () => {
+			let answer!: () => void;
+			const out = new Promise<void>((running) => {
+				boundary.sh.settle = () => {
+					running();
+					return new Promise((resolve) => {
+						answer = resolve;
+					});
+				};
+			});
+			return { out, answer: () => answer() };
+		};
+		const old = held();
+		const capture = capturePreEditLinterFindings(
+			s.target,
+			tmpDir,
+			pi,
+			{ isCurrent: () => true },
+			controller.signal,
+		);
+		await old.out;
+		controller.abort();
+		const own = held();
+		const write = dispatchLintWithResult(
+			s.target,
+			tmpDir,
+			pi,
+			undefined,
+			undefined,
+			{ writeIndex: 1 },
+		);
+		await own.out;
+		old.answer();
+		expect(await capture).toEqual({ outcome: "discarded", reason: "aborted" });
+		await expect
+			.poll(() => rows(s.target, "pre_edit_late_answer"))
+			.toEqual([
+				{
+					result: "answered",
+					metadata: expect.objectContaining({
+						runners: expect.stringContaining("shellcheck"),
+					}),
+				},
+			]);
+		own.answer();
+		await write;
+		await s.end();
+	});
+
+	// A late answer releases a hold, so it may only judge the old text itself.
+	it.for([
+		// The bound lapsed before the capture read a byte (a cold start): by then
+		// the file can hold the agent's text.
+		["read after the bound lapsed", true, Buffer.from(OLD_ERROR)],
+		// The copy is written as UTF-8, so it would not hold these bytes.
+		[
+			"that is not UTF-8",
+			false,
+			Buffer.concat([Buffer.from(OLD_ERROR), Buffer.from([0x23, 0xe9, 0x0a])]),
+		],
+	] as const)(
+		"asks nobody again about text %s",
+		async ([name, lapsed, text]) => {
+			const s = await openSession(
+				`again-${lapsed}`,
+				`scripts/again-${lapsed}.sh`,
+				OLD_ERROR,
+			);
+			fs.writeFileSync(s.target, text);
+			const controller = new AbortController();
+			if (lapsed) controller.abort();
+			boundary.sh.settle = async () => controller.abort();
+			let copies = 0;
+			boundary.sh.copies = async () => {
+				copies += 1;
+			};
+			expect(
+				await capturePreEditLinterFindings(
+					s.target,
+					tmpDir,
+					{ getFlag: () => undefined },
+					{ isCurrent: () => true },
+					controller.signal,
+				),
+				name,
+			).toEqual({ outcome: "discarded", reason: "aborted" });
+			boundary.sh.settle = undefined;
+			// A run on a copy would have started and answered before this one ends.
+			await dispatchLintWithResult(s.target, tmpDir, {
+				getFlag: () => undefined,
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(copies).toBe(0);
+			expect(await rows(s.target, "pre_edit_late_answer")).toEqual([]);
+			await s.end();
+		},
+	);
+
 	it("session reset cancels held captures before their unchanged bytes can seed", async () => {
 		// #4543: clearing the facts alone let old work install into the new session.
 		const s = await openSession("reset-r2", "scripts/reset-r2.sh", OLD_ERROR);
