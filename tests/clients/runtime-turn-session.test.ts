@@ -2316,7 +2316,7 @@ describe("turn_end test runner — stale results are cached, not discarded", () 
 				getTestRunTarget: () => ({
 					testFile,
 					runner: "vitest",
-					config: {} as any,
+					config: RUNNERS.vitest,
 					strategy: "related" as const,
 				}),
 				runTestFileAsync: () => runPromise,
@@ -2410,7 +2410,7 @@ describe("turn_end test runner — stale results are cached, not discarded", () 
 						getTestRunTarget: () => ({
 							testFile,
 							runner: "vitest",
-							config: {},
+							config: RUNNERS.vitest,
 							strategy: "related" as const,
 						}),
 						runTestFileAsync: () => run,
@@ -2462,7 +2462,7 @@ describe("turn_end test runner — stale results are cached, not discarded", () 
 				getTestRunTarget: () => ({
 					testFile,
 					runner: "vitest",
-					config: {},
+					config: RUNNERS.vitest,
 					strategy: "related" as const,
 				}),
 				runTestFileAsync: () =>
@@ -2553,7 +2553,7 @@ describe("turn_end test runner — stale results are cached, not discarded", () 
 						getTestRunTarget: () => ({
 							testFile,
 							runner: "vitest",
-							config: {},
+							config: RUNNERS.vitest,
 							strategy: "related" as const,
 						}),
 						runTestFileAsync: () => run,
@@ -2611,7 +2611,7 @@ describe("turn_end test runner — stale results are cached, not discarded", () 
 				getTestRunTarget: () => ({
 					testFile,
 					runner: "vitest",
-					config: {} as any,
+					config: RUNNERS.vitest,
 					strategy: "related" as const,
 				}),
 				runTestFileAsync: async () => ({
@@ -2717,7 +2717,7 @@ describe("turn_end test runner — a runner-error result does not clear a real g
 						getTestRunTarget: () => ({
 							testFile: goTestFile,
 							runner: "go",
-							config: {} as any,
+							config: RUNNERS.vitest,
 							strategy: "related" as const,
 						}),
 						runTestFileAsync: async () => runnerErrorResult,
@@ -2808,7 +2808,7 @@ describe("turn_end test runner — a runner-error-only batch does not itself blo
 						getTestRunTarget: () => ({
 							testFile: goTestFile,
 							runner: "go",
-							config: {} as any,
+							config: RUNNERS.vitest,
 							strategy: "related" as const,
 						}),
 						runTestFileAsync: async () => runnerErrorResult,
@@ -2934,7 +2934,7 @@ describe("turn_end test runner — a runner-error-only batch does not itself blo
 							return {
 								testFile,
 								runner: "go",
-								config: {} as any,
+								config: RUNNERS.vitest,
 								strategy: "related" as const,
 							};
 						},
@@ -3016,7 +3016,7 @@ describe("turn_end test runner — a runner-error-only batch does not itself blo
 						getTestRunTarget: () => ({
 							testFile: goTestFile,
 							runner: "go",
-							config: {} as any,
+							config: RUNNERS.vitest,
 							strategy: "related" as const,
 						}),
 						runTestFileAsync: async () => ({
@@ -3101,7 +3101,7 @@ async function logLineFor(
 					getTestRunTarget: () => ({
 						testFile,
 						runner: "vitest",
-						config: {} as any,
+						config: RUNNERS.vitest,
 						strategy: "related" as const,
 					}),
 					runTestFileAsync: async () => ({
@@ -3242,7 +3242,7 @@ describe("turn_end test runner — cascade neighbors get their own test companio
 					return {
 						testFile: fooTestFile,
 						runner: "vitest",
-						config: {} as any,
+						config: RUNNERS.vitest,
 						strategy: "related" as const,
 					};
 				}
@@ -3250,7 +3250,7 @@ describe("turn_end test runner — cascade neighbors get their own test companio
 					return {
 						testFile: barTestFile,
 						runner: "vitest",
-						config: {} as any,
+						config: RUNNERS.vitest,
 						strategy: "related" as const,
 					};
 				}
