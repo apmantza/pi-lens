@@ -319,6 +319,13 @@
       "late-aux-drain",
       "lsp-server-content"
     ],
+    "clients/lsp/capability-detection.ts": [
+      "lsp-rename-edit",
+      "lsp-diagnostics-freshness"
+    ],
+    "clients/lsp/position-encoding.ts": [
+      "lsp-server-content"
+    ],
     "clients/lsp/server-launch.ts": [
       "session-lifecycle",
       "format-drain",
