@@ -175,7 +175,9 @@ All notable changes to pi-lens will be documented in this file.
 - **A linter that did not check a file no longer reports it clean.** Ignored
   files read as skipped (yamllint, sqlfluff, ruff, biome). Clippy now checks
   test targets and names a file no target compiles. A failed madge run is not
-  cached as "no cycles", and a linter that times out says so once. (refs #6733)
+  cached as "no cycles", and a linter that times out says so once. One gap
+  remains: with no Node on PATH, a skipped Markdown check can still show the file
+  as clean. (refs #6733)
 
 - **A linter that rejected its config, or never read it, is not clean.** The notice
   names the config. Covers clippy, taplo, PSScriptAnalyzer and others. htmlhint now uses a project's `.htmlhintrc`. A slow clippy
