@@ -599,6 +599,19 @@ describe("#6814 a Python reference links only where a binding can reach", () => 
 		},
 	);
 
+	it("refuses a sys.path import that two files could answer", async () => {
+		const project = await pythonProject({
+			"lib/inner/tool.py": "def go():\n    return 1\n",
+			"other/inner/tool.py": "x = 1\n",
+			"run/app.py": "from inner.tool import go\ngo()\n",
+		});
+		expect(
+			project.graph.edges.some(
+				(edge) => edge.kind === "references" && edge.resolution === "exact",
+			),
+		).toBe(false);
+	});
+
 	it("leaves a package-scope Go call linked", async () => {
 		const project = await pythonProject({
 			"go.mod": "module example.com/m\n",
