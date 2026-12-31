@@ -448,6 +448,11 @@ describe("trivy skips for secrets and dependencies (#6772)", () => {
 				Target: "package-lock.json",
 				Vulnerabilities: [{ VulnerabilityID: "CVE-2", PkgName: "b" }],
 			},
+			// A source folder that only looks like build output.
+			{
+				Target: "Build/package-lock.json",
+				Vulnerabilities: [{ VulnerabilityID: "CVE-3", PkgName: "c" }],
+			},
 		],
 	});
 
@@ -480,6 +485,7 @@ describe("trivy skips for secrets and dependencies (#6772)", () => {
 				expect(result.secrets.map((s) => s.file)).toEqual(["dist/bundle.js"]);
 				expect(result.findings.map((f) => f.vulnerabilityId)).toEqual([
 					"CVE-2",
+					"CVE-3",
 				]);
 				expect(result.licenses).toEqual([]);
 			} finally {

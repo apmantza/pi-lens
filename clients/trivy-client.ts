@@ -49,7 +49,6 @@ import {
 	peekPiLensProjectConfig,
 } from "./project-lens-config.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
-import { isExcludedDirName } from "./file-utils.js";
 import {
 	isUnderDir,
 	normalizeMapKey,
@@ -57,6 +56,7 @@ import {
 	toPosix,
 } from "./path-utils.js";
 import {
+	getScratchTreeDirNames,
 	getSecretsLaneSkipGlobs,
 	nestedWorktreeOffsets,
 } from "./scratch-tree-policy.js";
@@ -370,12 +370,16 @@ export function worktreeSkipDirs(
 	return skips;
 }
 
-/** Whether a report target lies under a tree the dependency scan leaves out. */
+/**
+ * Whether a report target lies under a tree the dependency scan leaves out.
+ * Letter case counts, as in trivy's own `--skip-dirs`: `Build/` can be source.
+ */
 function inExcludedTree(target: string | undefined): boolean {
 	const folders = toPosix(target ?? "")
 		.split("/")
 		.slice(0, -1);
-	return folders.some((folder) => isExcludedDirName(folder));
+	const left = getScratchTreeDirNames();
+	return folders.some((folder) => left.includes(folder));
 }
 
 // --- Client ---
