@@ -3408,7 +3408,7 @@ export class TestRunnerClient {
 		// only: a locked output or a missing SDK carries no source position.
 		const compileError =
 			runner === "dotnet" && exitCode !== 0 && failed === 0
-				? /^[ \t]*(.+\.(?:cs|fs))(\(\d+,\d+\): error (?:CS|FS)\d+: .*?)(?: \[[^\]\n]*\])?$/m.exec(
+				? /^[ \t]*(\S.*\.(?:cs|fs))(\(\d+,\d+\): error (?:CS|FS)\d+: .*?)(?: \[[^\]\n]*\])?$/m.exec(
 						output,
 					)
 				: null;

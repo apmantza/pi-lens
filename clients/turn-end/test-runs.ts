@@ -370,7 +370,7 @@ interface TestBatch {
 	deferrals: TurnDeferrals;
 	targets: readonly SelectedTarget[];
 	/** The targets each run answers for, by the test file its result names. */
-	covered: ReadonlyMap<string, readonly SelectedTarget[]>;
+	covered: Map<string, readonly SelectedTarget[]>;
 	/** `getFileSeq` of each target's source at launch, by target. */
 	launchSeqs: ReadonlyMap<SelectedTarget, number | undefined>;
 	firedAtTurn: number;
@@ -863,7 +863,7 @@ function launchBatch(
 		sessionId,
 		deferrals,
 		targets,
-		covered: new Map([...runs.values()].map((run) => [run[0].testFile, run])),
+		covered: new Map(),
 		launchSeqs,
 		firedAtTurn,
 		generation,
@@ -882,8 +882,13 @@ function launchBatch(
 		// Both bounds, per AGENTS.md: a wall budget AND the ambient abort signal
 		// the rest of the spawn layer already honours.
 		signal: getAmbientAbortSignal(),
-		run: ([target, ...covered], batchSignal) =>
-			runInFileProject(target.testFile, cwd, () =>
+		run: (group, batchSignal) => {
+			// A file deleted while its group waited for a slot names no run and
+			// answers for nothing; the run belongs to the files still there.
+			const live = group.filter(({ testFile }) => fs.existsSync(testFile));
+			const [target, ...covered] = live.length > 0 ? live : group;
+			batch.covered.set(target.testFile, [target, ...covered]);
+			return runInFileProject(target.testFile, cwd, () =>
 				testRunnerClient.runTestFileAsync(target.testFile, target.testRoot, {
 					runner: target.runner,
 					config: target.config,
@@ -901,7 +906,8 @@ function launchBatch(
 					// through `npx` (a network fetch) or a bare interpreter.
 					requireOwnInstall: target.testRoot !== cwd,
 				}),
-			),
+			);
+		},
 	})
 		.then((outcome) =>
 			settleBatch(batch, { ...outcome, deferred: outcome.deferred.flat() }),

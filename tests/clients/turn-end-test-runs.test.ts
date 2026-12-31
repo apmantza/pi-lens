@@ -559,6 +559,24 @@ describe("targets that would start the same command share one run", () => {
 		expect(turn.record()?.content).toContain("2 test target(s)");
 	});
 
+	// CodeRabbit on #6827: the group's first file named the run, so deleting it
+	// while the group waited for a slot dropped the run of the files beside it.
+	it("runs from a file that is still there", async () => {
+		const [gone, kept] = project("last", "ATests", "BTests");
+		const turn = dotnetTurn(async () => {
+			fs.rmSync(gone, { force: true });
+			return fails;
+		});
+		const busy = ["a", "b", "c", "d"].flatMap((name) => project(name, "T"));
+		await turn.end([...busy, gone, kept]);
+		await turn.batchStored;
+		expect(turn.ran).toHaveLength(5);
+		expect(turn.ran).toContain("BTests.cs");
+		const held = names(turn.gate()?.testFailureFiles);
+		expect(held).toContain("BTests.cs");
+		expect(held).not.toContain("ATests.cs");
+	});
+
 	it("starts one run for each project folder", async () => {
 		const turn = dotnetTurn(async () => passes);
 		await turn.end([...project("one", "ATests"), ...project("two", "ATests")]);
