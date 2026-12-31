@@ -59,6 +59,8 @@ on:
       - "scripts/install-selftest.mjs"
       - "scripts/lib/web-tree-sitter-dir.mjs" # #1185: the selftest's grammar probe
       - "scripts/rpc-load-check.mjs"
+      - "scripts/standalone-pi-smoke.mjs"
+      - "scripts/lib/standalone-pi-rows.mjs"
       - "scripts/lib/latency-log-phases.mjs" # #4401: the session smoke imports it
       # #4291: the rest of PR_SMOKE_PATHS (scripts/ci-changed-files.mjs). Every
       # entry of that list sits in this filter verbatim, or a PR touching only

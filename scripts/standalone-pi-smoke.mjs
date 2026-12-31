@@ -15,12 +15,14 @@
  * The pin is PI_STANDALONE_VERSION and PI_STANDALONE_SHA256 in
  * .github/workflows/install-smoke.yml, beside PI_HOST_FLOOR_VERSION.
  *
- * Usage: node scripts/standalone-pi-smoke.mjs [--extension <built pi-lens>]
- *   TMPDIR holds the download cache and the scratch. Linux x64 only.
+ * Usage: node scripts/standalone-pi-smoke.mjs [--extension <built pi-lens>] [--keep]
+ *   TMPDIR holds the download cache and the scratch. Linux x64 only. The
+ *   scratch is removed when the run ends, red or interrupted too, unless
+ *   `--keep`.
  * Exit 0: every row passed or is a recorded known defect; 1: a row is red.
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -30,7 +32,12 @@ import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
-import { isStandaloneHost, judgeRun } from "./lib/standalone-pi-rows.mjs";
+import {
+	isStandaloneHost,
+	judgeRun,
+	NODE_GONE,
+	SCANNERS,
+} from "./lib/standalone-pi-rows.mjs";
 import {
 	startFakeProvider,
 	startRpcSession,
@@ -49,7 +56,7 @@ const EXPECTED_TOOLS = ["markdownlint-cli2", "stylelint"];
  * Downloaded, not npm: every later session gets a copy, the ones without Node
  * too, so no row depends on how fast a 160 MB scanner arrives.
  */
-const EXPECTED_BINARIES = ["opengrep", "typos-lsp"];
+const EXPECTED_BINARIES = SCANNERS.map((s) => s.binary);
 /** A session that has not ended by then is stopped and judged on what it has. */
 const SESSION_TIMEOUT_MS = 150_000;
 
@@ -79,11 +86,18 @@ async function standalonePi({ version, sha256 }, scratch) {
 			signal: AbortSignal.timeout(300_000),
 		});
 		if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-		fs.writeFileSync(archive, Buffer.from(await response.arrayBuffer()));
+		// Another run may be writing this cache: only a checked file gets the name.
+		const part = `${archive}.${randomUUID()}.part`;
+		try {
+			fs.writeFileSync(part, Buffer.from(await response.arrayBuffer()));
+			const got = sha256Of(part);
+			if (got !== sha256)
+				throw new Error(`checksum mismatch for ${url}: ${got}`);
+			fs.renameSync(part, archive);
+		} finally {
+			fs.rmSync(part, { force: true });
+		}
 	}
-	const actual = sha256Of(archive);
-	if (actual !== sha256)
-		throw new Error(`checksum mismatch for ${archive}: ${actual}`);
 	const unpacked = fs.mkdtempSync(path.join(scratch, "pi-"));
 	execFileSync("tar", ["-xzf", archive, "-C", unpacked], { cwd: scratch });
 	return path.join(unpacked, "pi", "pi");
@@ -215,7 +229,15 @@ async function session(name, run, options) {
 	const home = path.join(root, "home");
 	const lensHome = path.join(root, "lens-home");
 	const tmp = path.join(root, "tmp");
-	for (const dir of [project, path.join(home, ".pi-lens"), lensHome, tmp])
+	const pins = scratchHomeEnv(home, lensHome);
+	for (const dir of [
+		project,
+		path.join(home, ".pi-lens"),
+		// opengrep exits 2 when this names a missing folder.
+		pins.XDG_CONFIG_HOME,
+		lensHome,
+		tmp,
+	])
 		fs.mkdirSync(dir, { recursive: true });
 	for (const [file, content] of Object.entries(PROJECT_FILES))
 		fs.writeFileSync(path.join(project, file), content);
@@ -237,7 +259,7 @@ async function session(name, run, options) {
 	);
 	const env = {
 		...process.env,
-		...scratchHomeEnv(home, lensHome),
+		...pins,
 		PILENS_DATA_DIR: lensHome,
 		PI_LENS_CONFIG_PATH: config,
 		PI_CODING_AGENT_DIR: path.join(root, "agent"),
@@ -274,6 +296,7 @@ async function session(name, run, options) {
 		timeouts: [],
 		latency: [],
 		leftovers: [],
+		expectedNotices: options.expectedNotices ?? [],
 	};
 	const waitFor = async (wait, ms) => {
 		const deadline = Date.now() + ms;
@@ -356,6 +379,9 @@ async function session(name, run, options) {
 		await until("the second turn to end", () => ended >= 2);
 		for (const wait of options.after ?? []) await waitFor(wait, 30_000);
 	} finally {
+		if (pi.exited)
+			evidence.exitedEarly = `code ${pi.exited.code}, signal ${pi.exited.signal}`;
+		evidence.turnsEnded = ended;
 		pi.child.stdin.end();
 		for (let waited = 0; !pi.exited && waited < 8000; waited += 50)
 			await new Promise((r) => setTimeout(r, 50));
@@ -400,7 +426,7 @@ export default function () {
 }
 `;
 
-export async function run({ extension = REPO } = {}) {
+export async function run({ extension = REPO, keep = false } = {}) {
 	if (process.platform !== "linux" || process.arch !== "x64") {
 		console.log("FAIL: the pinned release is Linux x64 only");
 		return 1;
@@ -413,13 +439,48 @@ export async function run({ extension = REPO } = {}) {
 		),
 	);
 	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-pi-run-"));
+	console.log(`scratch: ${scratch}`);
+	const cleanup = () => {
+		for (const { pid } of processesUnder(scratch)) {
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {}
+		}
+		if (!keep)
+			fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+	};
+	const stop = (signal) => {
+		cleanup();
+		process.exit(128 + os.constants.signals[signal]);
+	};
+	process.once("SIGINT", stop);
+	process.once("SIGTERM", stop);
+	try {
+		return await runRows({ scratch, pin, extension, began });
+	} finally {
+		process.off("SIGINT", stop);
+		process.off("SIGTERM", stop);
+		cleanup();
+	}
+}
+
+async function runRows({ scratch, pin, extension, began }) {
 	const piBin = await standalonePi(pin, scratch);
 	const template = path.join(scratch, "template");
 	fs.mkdirSync(template);
 	execFileSync(
 		"npm",
 		["install", "--no-audit", "--no-fund", "--ignore-scripts", ...PROJECT_DEPS],
-		{ cwd: template, stdio: "ignore", timeout: 300_000 },
+		{
+			cwd: template,
+			stdio: "ignore",
+			timeout: 300_000,
+			env: {
+				...process.env,
+				...scratchHomeEnv(path.join(scratch, "home")),
+				npm_config_cache: path.join(scratch, "npm-cache"),
+			},
+		},
 	);
 	const hostProbe = path.join(scratch, "host-probe.mjs");
 	fs.writeFileSync(hostProbe, HOST_PROBE);
@@ -487,6 +548,7 @@ export async function run({ extension = REPO } = {}) {
 	const noNode = pathWithoutNode(scratch);
 	const npmTools = path.join(provision.lensHome, "tools");
 	const binaries = path.join(provision.lensHome, "bin");
+	const expectedNotices = [`warning notice: ${NODE_GONE}`];
 	const plan = [
 		[
 			"edits",
@@ -501,10 +563,19 @@ export async function run({ extension = REPO } = {}) {
 			},
 		],
 		["commit", { npmTools, binaries, steps: COMMIT_STEPS }],
-		["no-node-fresh", { binaries, path: noNode, steps: PROVISION_STEPS }],
+		[
+			"no-node-fresh",
+			{ binaries, path: noNode, steps: PROVISION_STEPS, expectedNotices },
+		],
 		[
 			"no-node-installed",
-			{ npmTools, binaries, path: noNode, steps: PROVISION_STEPS },
+			{
+				npmTools,
+				binaries,
+				path: noNode,
+				steps: PROVISION_STEPS,
+				expectedNotices,
+			},
 		],
 	];
 	const sessions = { provision };
@@ -529,20 +600,19 @@ export async function run({ extension = REPO } = {}) {
 		for (const line of evidence.timeouts ?? [])
 			console.log(`note (${name}): ${line}`);
 	}
-	console.log(
-		`rows took ${Math.round((Date.now() - rowsBegan) / 1000)}s; scratch: ${scratch}`,
-	);
-	if (code === 0) fs.rmSync(scratch, { recursive: true, force: true });
+	console.log(`rows took ${Math.round((Date.now() - rowsBegan) / 1000)}s`);
 	return code;
 }
 
 if (isMainModule(import.meta.url)) {
-	const [flag, extension, ...rest] = process.argv.slice(2);
+	const args = process.argv.slice(2);
+	const keep = args.includes("--keep");
+	const [flag, extension, ...rest] = args.filter((a) => a !== "--keep");
 	if (flag && (flag !== "--extension" || !extension || rest.length)) {
-		console.log("usage: standalone-pi-smoke.mjs [--extension <dir>]");
+		console.log("usage: standalone-pi-smoke.mjs [--extension <dir>] [--keep]");
 		process.exit(2);
 	}
-	run({ extension }).then(
+	run({ extension, keep }).then(
 		(code) => process.exit(code),
 		(err) => {
 			console.log(`ERROR: ${err?.stack || err}`);

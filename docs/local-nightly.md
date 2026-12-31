@@ -110,6 +110,6 @@ node scripts/standalone-pi-smoke.mjs --extension <another built pi-lens>
 
 This runs pi-lens inside the official standalone pi, where `process.execPath` is pi and not Node (#6794). It needs Linux x64, `npm`, `git` and the network, and no container, model or credentials. It downloads the release that `.github/workflows/install-smoke.yml` pins (`PI_STANDALONE_VERSION`), checks its sha256 before it unpacks it, and judges each row on what pi showed the agent and on pi-lens's own logs. The `Standalone pi smoke` job in that workflow runs the same command each night.
 
-Set `TMPDIR` to a folder on disk: the download cache and the scratch are under it. A red run keeps its scratch and prints the path. Every home, data and agent folder is inside the scratch.
+Set `TMPDIR` to a folder on disk: the download cache and the scratch are under it. The run prints the scratch path and removes the scratch when it ends, also when it is red or interrupted; `--keep` keeps it. Every home, data and agent folder is inside the scratch.
 
-A `KNOWN-DEFECT` row is a wrong answer that is recorded and not yet fixed. It turns red when the answer changes, so that the row is updated. On 2026-12-31 both such rows are about a machine without Node: no skipped check says that Node is missing.
+A `KNOWN-DEFECT` row is a wrong answer that is recorded and not yet fixed. It turns red when the answer changes, so that the row is updated. On 2026-12-31 the three such rows are about a machine without Node: a false clean, skipped linters that are not named, and language servers that do not say Node is missing.

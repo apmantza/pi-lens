@@ -10,7 +10,11 @@
  *     steps: { <id>: { text, isError, later } },  one scripted tool call each
  *     latency: [record],        pi-lens's latency.log
  *     timeouts: [string],       waits that ran out
- *     leftovers: [string] }     processes still alive after the session
+ *     leftovers: [string],      processes still alive after the session
+ *     failures: [string],       rpc-load-check's reading of the RPC stream
+ *     expectedNotices: [string], failure prefixes this session causes on purpose
+ *     turnsEnded: number,       of the two prompts sent
+ *     exitedEarly: string }     set when pi left before it was told to
  * `text` is the tool result; `later` is every message pi sent the model after it.
  */
 
@@ -22,6 +26,37 @@ export function isStandaloneHost(host) {
 }
 
 const seen = (step) => `${step?.text ?? ""}\n${step?.later ?? ""}`;
+
+/** The notice a session without Node causes on purpose. */
+export const NODE_GONE = "pi-lens: no Node.js found";
+
+/** The scanners the normal session must hear from: LSP server id and binary. */
+export const SCANNERS = [
+	{ serverId: "opengrep", binary: "opengrep" },
+	{ serverId: "typos", binary: "typos-lsp" },
+];
+
+/** A tool result without pi's own wording around pi-lens's answer. */
+const answer = (step) =>
+	step.text
+		.split("\n\n⚠ BLIND WRITE")[0]
+		.replace(/^Successfully wrote to [^\s⚠✓]+/, "")
+		.replace(/ · \d+ms/, "")
+		.trim();
+
+/**
+ * Which of `tools` the text names, as `name` or `name (reason)`. A name in the
+ * list of runners still pending does not report the tool absent. `later` is
+ * JSON, so its line breaks are read back first.
+ */
+export function namedTools(text, tools) {
+	const told = String(text)
+		.replaceAll("\\n", "\n")
+		.replace(/⏳ Pending runners \(reported at turn end\):[^\n]*/g, "");
+	return tools.filter((tool) =>
+		new RegExp(`(?<![\\w-])${tool}(?![\\w-])`).test(told),
+	);
+}
 
 const rowsOf = (latency, runnerId, fileName) =>
 	latency.filter(
@@ -137,6 +172,18 @@ export const judgeGraphWorker = (evidence) =>
 export const judgeSnapshotWorker = (evidence) =>
 	savedByWorker(evidence, "project_snapshot_persist");
 
+/** A scanner answered for a file of this session; installed is not enough. */
+export const judgeScanner = (serverId) => (evidence) =>
+	(evidence?.latency ?? []).some(
+		(r) =>
+			r.phase === "lsp_aux_wait_outcome" &&
+			r.metadata?.outcomes?.some(
+				(o) => o.serverId === serverId && o.outcome === "answered",
+			),
+	)
+		? pass
+		: fail(`the ${serverId} scanner never answered for a file`);
+
 /** pi-lens's own tools installed by npm while pi is the host. */
 export function judgeInstall(evidence) {
 	const missing = (evidence?.expectedTools ?? []).filter(
@@ -182,9 +229,7 @@ function judgeNoNode(evidence, wrongAnswer) {
 		return fail(
 			`stylelint is not named to the agent: ${excerpt(evidence.steps.css.text)}`,
 		);
-	const told = (evidence.notices ?? []).filter((n) =>
-		n.includes("no Node.js found"),
-	);
+	const told = (evidence.notices ?? []).filter((n) => n.includes(NODE_GONE));
 	if (told.length !== 1)
 		return fail(`the user was told about Node ${told.length} times, not once`);
 	if (!wrongAnswer) return pass;
@@ -202,7 +247,8 @@ export const judgeNoNodeFresh = (evidence) => judgeNoNode(evidence);
 /** Node gone after the tools were installed: a file with errors reads clean. */
 export const judgeNoNodeInstalled = (evidence) =>
 	judgeNoNode(evidence, ({ md }) =>
-		md.text.includes("Markdown clean")
+		answer(md) === "✓ Markdown clean" &&
+		!namedTools(seen(md), ["markdownlint"]).length
 			? '"✓ Markdown clean" for a file with two MD012 errors; markdownlint was skipped'
 			: undefined,
 	);
@@ -213,32 +259,61 @@ export const judgeNoNodeInstalled = (evidence) =>
  */
 export const judgeNoNodeUnnamed = (evidence) =>
 	judgeNoNode(evidence, (steps) =>
-		Object.values(steps).some((s) => /markdownlint:|oxlint:/.test(seen(s)))
+		Object.values(steps).some(
+			(s) => namedTools(seen(s), ["markdownlint", "oxlint"]).length,
+		)
 			? undefined
 			: "markdownlint and oxlint are skipped and the agent is never told their names",
 	);
 
+const TS_SILENT =
+	"⚠ JavaScript/TypeScript unconfirmed — no primary language server answered (it could not be started, or was still starting)";
+
 /** The language servers npm installs do not say Node is what they lack. */
 export const judgeNoNodeLanguageServer = (evidence) =>
 	judgeNoNode(evidence, ({ ts, graph }) =>
-		graph.text.includes(
-			"no primary language server answered (it could not be started, or was still starting)",
-		) && !seen(ts).includes("Node.js")
+		answer(graph) === TS_SILENT &&
+		![ts, graph].some((s) => seen(s).includes("Node.js"))
 			? 'TypeScript reads "no primary language server answered (it could not be started, or was still starting)"; Node is not named'
 			: undefined,
 	);
 
-export function judgeNoLeftovers(evidence) {
-	const left = evidence?.leftovers ?? [];
-	return left.length
-		? fail(`still running after the session: ${left.join(", ")}`)
-		: pass;
+/**
+ * Whether a session ran as it should, whatever its rows say: on the standalone
+ * pi, both prompts settled, pi still there at the end, no error or warning
+ * notice and no extension error beyond those the session expects, and no
+ * process left behind.
+ */
+export function judgeSession(evidence) {
+	if (!evidence || evidence.error)
+		return fail(`gave no evidence: ${evidence?.error ?? ""}`);
+	const expected = evidence.expectedNotices ?? [];
+	const problems = (evidence.failures ?? []).filter(
+		(f) => !expected.some((prefix) => f.startsWith(prefix)),
+	);
+	if (!isStandaloneHost(evidence))
+		problems.push(
+			`the host is not the standalone pi: execPath=${evidence.execPath} bun=${evidence.bun}`,
+		);
+	if (evidence.exitedEarly) problems.push(`pi exited: ${evidence.exitedEarly}`);
+	if (!(evidence.turnsEnded >= 2))
+		problems.push(`${evidence.turnsEnded ?? 0} of 2 turns settled`);
+	if (evidence.leftovers?.length)
+		problems.push(
+			`still running after the session: ${evidence.leftovers.join(", ")}`,
+		);
+	return problems.length ? fail(problems.join("; ")) : pass;
 }
 
 /** Row id, the session that yields its evidence, and its judge. */
 export const ROWS = [
 	["load", "edits", judgeLoad],
 	["install", "provision", judgeInstall],
+	...SCANNERS.map(({ serverId }) => [
+		`scanner-${serverId}`,
+		"edits",
+		judgeScanner(serverId),
+	]),
 	["markdown", "edits", judgeMarkdown],
 	["css", "edits", judgeCss],
 	["typescript", "edits", judgeTypeScript],
@@ -256,7 +331,8 @@ export const ROWS = [
 export const DECLARED_SKIPS = {};
 
 /**
- * The verdict: one result per row, plus a leftover row per session. A row whose
+ * The verdict: one result per row, plus one for each session that did not run
+ * as it should. A row whose
  * session produced no evidence is a failure, and so is an undeclared skip.
  */
 export function judgeRun(sessions, rows = ROWS, declared = DECLARED_SKIPS) {
@@ -272,9 +348,9 @@ export function judgeRun(sessions, rows = ROWS, declared = DECLARED_SKIPS) {
 		return { id, ...judge(evidence) };
 	});
 	for (const [name, evidence] of Object.entries(sessions)) {
-		const left = judgeNoLeftovers(evidence);
-		if (left.status === "fail")
-			results.push({ id: `leftovers:${name}`, ...left });
+		const session = judgeSession(evidence);
+		if (session.status === "fail")
+			results.push({ id: `session:${name}`, ...session });
 	}
 	const bad = results.filter(
 		(r) => r.status === "fail" || (r.status === "skip" && !r.declared),
