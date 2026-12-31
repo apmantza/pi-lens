@@ -1039,3 +1039,61 @@ export function createDiskBindingCache(): DiskBindingCache {
 		},
 	};
 }
+
+/**
+ * One contributor's answer, as the touch returns it: frozen in the merge tick,
+ * or the tsserver confirm's answer in its place.
+ */
+export interface AnswerAtMerge {
+	readonly diags: import("./client.js").LSPDiagnostic[];
+	readonly pathVersion?: number | undefined;
+	/** When the client stored it, or when the confirm answered. */
+	readonly publishedAt?: number | undefined;
+	/** `AnswerBacklog.heldEmptyMs` (#6704). */
+	readonly heldEmptyMs?: number | undefined;
+}
+
+/**
+ * #5040, #6704: the answers a merge reports that the servers did not renew
+ * inside the touch. A push-only server that already holds these bytes gets no
+ * send, so its stored answer may predate the caller's own change. The oldest
+ * one is named, and the caller, who alone knows what changed, judges it. A
+ * publication past the pre-touch version is the touch's own answer. Callers
+ * leave auxiliaries out: their findings are local to the file (#1720).
+ */
+export function answersNotRenewed(
+	contributors: readonly {
+		readonly serverId: string;
+		/** The server re-checks a document sent again with the same bytes. */
+		readonly rechecks: boolean;
+		readonly versionBeforeTouch: number | undefined;
+		readonly merged: AnswerAtMerge | undefined;
+	}[],
+): Pick<TouchFileResult, "reusedAnswer" | "heldEmptyAnswer"> {
+	const found: Pick<TouchFileResult, "reusedAnswer" | "heldEmptyAnswer"> = {};
+	for (const {
+		serverId,
+		rechecks,
+		versionBeforeTouch,
+		merged,
+	} of contributors) {
+		if (rechecks && merged?.heldEmptyMs !== undefined)
+			found.heldEmptyAnswer = { serverId, forMs: merged.heldEmptyMs };
+		if (
+			versionBeforeTouch !== undefined &&
+			merged?.pathVersion !== undefined &&
+			merged.pathVersion > versionBeforeTouch
+		)
+			continue;
+		const publishedAt = merged?.publishedAt;
+		if (publishedAt === undefined) continue;
+		if (found.reusedAnswer && found.reusedAnswer.publishedAt <= publishedAt)
+			continue;
+		found.reusedAnswer = {
+			serverId,
+			publishedAt,
+			...(rechecks && { rechecks: true as const }),
+		};
+	}
+	return found;
+}

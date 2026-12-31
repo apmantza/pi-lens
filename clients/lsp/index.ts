@@ -95,6 +95,8 @@ import {
 } from "./notify-delivery.js";
 import type { LspMutationContext } from "../lsp-mutation.js";
 import {
+	type AnswerAtMerge,
+	answersNotRenewed,
 	attributeDiagnostics,
 	auxiliaryCoverageGap,
 	auxiliaryPublicationEvidence,
@@ -320,19 +322,6 @@ export const TOUCH_DEBOUNCE_MS = nonNegativeIntEnv(
  * file-level key gave a multi-server scope.
  */
 const RECENT_TOUCH_CAP = 800;
-
-/**
- * One contributor's answer, as the touch returns it: frozen in the merge tick,
- * or the tsserver confirm's answer in its place.
- */
-interface AnswerAtMerge {
-	readonly diags: import("./client.js").LSPDiagnostic[];
-	readonly pathVersion?: number | undefined;
-	/** When the client stored it, or when the confirm answered. */
-	readonly publishedAt?: number | undefined;
-	/** `AnswerBacklog.heldEmptyMs` (#6704). */
-	readonly heldEmptyMs?: number | undefined;
-}
 
 /**
  * #1783: does this client hold the document open? Tolerates a client that does
@@ -6394,61 +6383,27 @@ export class LSPService {
 				result.binding = binding;
 			}
 
-			// #5040: WHICH contributor's answer this merge reports without having
-			// refreshed it. A push-only server that already holds these bytes has its
-			// notify skipped (`shouldSkipNotify`), so `clearDiagnosticsForPath` never runs
-			// and the cache entry this merge reads may predate the caller's own change.
-			// Name the oldest such entry so a caller that owns the edit clock can decide
-			// whether the answer describes the state after that change — never inferred
-			// here, because only the caller knows what changed. A publication that landed
-			// for the path inside this touch (`getDiagnosticsVersionForPath` past the
-			// pre-notify baseline, which covers push AND pull) or the #707 sync confirm
-			// (`syncConfirmed`, a command answer rather than a cached observation) is the
-			// touch's OWN answer and is never reported here. Auxiliaries are excluded:
-			// their findings are file-local, so an edit elsewhere cannot invalidate them
-			// (#1720), and the coverage gap already speaks for their silence. That
-			// exclusion is defensive and unreachable from the cascade, the only reader:
-			// its touch is primary-scoped, so no auxiliary is ever spawned on it, and
-			// no test pins the line. Likewise the oldest-wins pick below only has two
-			// candidates under a `clientScope: "all"` touch, which no reader makes.
+			// #5040, #6704: what the merge reports without the server having renewed
+			// it. A sync confirm is a command's answer, never a cached one.
 			if (collected !== undefined && !syncConfirmed) {
-				let reusedAnswer: TouchFileResult["reusedAnswer"];
-				for (const entry of spawned) {
-					if (isAuxiliary(entry.info)) continue;
-					if (notifyWriteTimedOutServerIds.includes(entry.info.id)) continue;
-					// The pre-notify per-path version this touch already read: a
-					// publication past it, at the moment `collected` was merged, landed
-					// inside the touch and is in `collected`.
-					const versionBeforeTouch = diagnosticBaselines.get(entry.client);
-					const merged = answerAtMerge.get(entry.client);
-					const rechecks = answersUnchangedResend(
-						serverTraits(entry.info).resendRecheck,
-					);
-					if (rechecks && merged?.heldEmptyMs !== undefined)
-						result.heldEmptyAnswer = {
-							serverId: entry.info.id,
-							forMs: merged.heldEmptyMs,
-						};
-					if (
-						versionBeforeTouch !== undefined &&
-						merged?.pathVersion !== undefined &&
-						merged.pathVersion > versionBeforeTouch
-					)
-						continue;
-					const publishedAt = merged?.publishedAt;
-					if (publishedAt === undefined) continue;
-					if (
-						reusedAnswer === undefined ||
-						publishedAt < reusedAnswer.publishedAt
-					) {
-						reusedAnswer = {
-							serverId: entry.info.id,
-							publishedAt,
-							...(rechecks && { rechecks: true as const }),
-						};
-					}
-				}
-				if (reusedAnswer) result.reusedAnswer = reusedAnswer;
+				const askedPrimaries = spawned.filter(
+					({ info }) =>
+						!isAuxiliary(info) &&
+						!notifyWriteTimedOutServerIds.includes(info.id),
+				);
+				Object.assign(
+					result,
+					answersNotRenewed(
+						askedPrimaries.map(({ client, info }) => ({
+							serverId: info.id,
+							rechecks: answersUnchangedResend(
+								serverTraits(info).resendRecheck,
+							),
+							versionBeforeTouch: diagnosticBaselines.get(client),
+							merged: answerAtMerge.get(client),
+						})),
+					),
+				);
 			}
 
 			// The recent-touches entries are recorded per server inside the notify-write

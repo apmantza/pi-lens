@@ -91,6 +91,16 @@ describe("asking an importer again (#6704)", () => {
 		},
 	);
 
+	it("keeps the first touch and stops when the second send was not possible", async () => {
+		expect(
+			await ask([preEdit, undefined, answer], { answeredResend: ["java"] }),
+		).toMatchObject({
+			touch: preEdit,
+			reasons: ["pre-edit"],
+			answered: false,
+		});
+	});
+
 	it("never asks a third time", async () => {
 		expect(
 			(await ask([preEdit, ranOut, held, answer], { answeredResend: ["java"] }))
