@@ -98,6 +98,17 @@ describe.skipIf(process.platform === "win32")(
 			expect(cause()).toBe("unstarted");
 		});
 
+		it("does not blame Node when it was found and the start failed", async () => {
+			const bin = path.join(env.tmpDir, "bin");
+			fs.mkdirSync(bin);
+			fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", {
+				mode: 0o755,
+			});
+			vi.stubEnv("PATH", bin);
+			await start(() => getToolPath("typescript-language-server"));
+			expect(cause()).toBe("unstarted");
+		});
+
 		it("forgets it once a later start succeeds", async () => {
 			await start(() => getToolPath("typescript-language-server"));
 			await start(async () => "started");

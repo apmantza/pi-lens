@@ -609,9 +609,12 @@ const UNSAID_SKIP_REASONS = [
 	"runtime-missing",
 ] as const;
 
+/** What the notice says of a runner cut off at its own time limit. */
+const CUT_SHORT = "it did not finish in time";
+
 /**
  * #6733: a linter that did not check the file for a reason only the agent can
- * act on, whichever other checker answered. A timed-out or paused linter is
+ * act on, whichever other checker answered. A timed-out, cut-off or paused linter is
  * said once per session and linter; a file no target compiles, or a linter with
  * no time left, once per file, and a linter whose runtime is missing once per
  * session. Any of them leaves the file unconfirmed on every write.
@@ -627,16 +630,21 @@ export function buildCoverageNotice(
 	for (const row of runnerLatencies) {
 		const timedOut =
 			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
+		// The runner's own time ran out before its child's did, so nothing is
+		// paused: a late answer may still land.
+		const cutShort = !timedOut && row.failureKind === "timeout";
 		const reason = timedOut
 			? "paused-after-timeout"
-			: UNSAID_SKIP_REASONS.find((r) => r === row.skipReason);
+			: cutShort
+				? CUT_SHORT
+				: UNSAID_SKIP_REASONS.find((r) => r === row.skipReason);
 		if (!reason) continue;
-		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
+		const stated = `${row.runnerId}: ${reason === CUT_SHORT ? reason : SKIP_REASON_PHRASE[reason]}`;
 		unanswered.push(stated);
 		// Its own notice already says the retry is pending, not that it is paused.
 		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
 			continue;
-		const perRunner = timedOut || reason === "runtime-missing";
+		const perRunner = timedOut || cutShort || reason === "runtime-missing";
 		const key = `${ctx.sessionId ?? ""}\0${reason}:${perRunner ? row.runnerId : ctx.filePath}`;
 		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);

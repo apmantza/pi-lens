@@ -586,6 +586,59 @@ describe.skipIf(process.platform === "win32")(
 			}
 		});
 
+		// Recurrence (#6818 review): ruff's 30 s budget lapses before its child's
+		// 30 s timeout, and that write read as clean.
+		it("does not call the file clean when the runner's own time ran out", async () => {
+			const run = async (name: string, failed: boolean) => {
+				const file = write(name, "a = 1\n");
+				const ctx = createDispatchContext(
+					file,
+					env.tmpDir,
+					{ getFlag: () => false },
+					new FactStore(),
+				);
+				const registry = new RunnerRegistry();
+				registry.register({
+					...answersClean("ruff-lint"),
+					timeoutMs: 1,
+					run: () =>
+						failed
+							? Promise.resolve({
+									status: "failed",
+									diagnostics: [],
+									semantic: "blocking",
+									failureKind: "blocking_diagnostics",
+								})
+							: new Promise(() => {}),
+				});
+				registry.register(answersClean("pyright"));
+				return dispatchForFile(
+					ctx,
+					[{ mode: "all", runnerIds: ["pyright", "ruff-lint"] }],
+					registry,
+				);
+			};
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const late = async (name: string) => {
+					const pending = run(name, false);
+					await vi.advanceTimersByTimeAsync(120_000);
+					return pending;
+				};
+				const first = await late("a.py");
+				const second = await late("b.py");
+				expect(first.output).toContain("ruff-lint: it did not finish in time");
+				expect(first.output).not.toContain("paused");
+				expect(second.output).not.toContain("did not finish in time");
+				expect(first.verdict.checked).toBe(false);
+				expect(second.verdict.checked).toBe(false);
+				// A linter that answered with an error did check the file.
+				expect((await run("a.py", true)).verdict.checked).toBe(true);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it("does not call a linter paused while its retry is pending", async () => {
 			const started = path.join(env.tmpDir, "yamllint-started");
 			stub("yamllint", [
@@ -607,19 +660,21 @@ describe.skipIf(process.platform === "win32")(
 			);
 			const registry = new RunnerRegistry();
 			registry.register({ ...yamllintRunner, timeoutMs: 120_000 });
+			registry.register(answersClean("lsp"));
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			try {
 				const pending = dispatchForFile(
 					ctx,
-					[{ mode: "all", runnerIds: [yamllintRunner.id] }],
+					[{ mode: "all", runnerIds: ["lsp", yamllintRunner.id] }],
 					registry,
 				);
 				await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
 					timeout: 10_000,
 				});
 				await vi.advanceTimersByTimeAsync(16_000);
-				const { output, warnings } = await pending;
+				const { output, warnings, verdict } = await pending;
 				expect(output).toContain("one background retry is pending");
+				expect(verdict.checked).toBe(false);
 				// #6162: a "not checked" notice is no code-quality warning.
 				const notice = warnings.filter((d) =>
 					d.id.startsWith("withheld-compile:"),
