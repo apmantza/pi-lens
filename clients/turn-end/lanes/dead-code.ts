@@ -17,6 +17,7 @@ import {
 	type DeadCodeResult,
 	formatDeadCodeDelta,
 } from "../../dead-code-client.js";
+import { fromTurnStateKey } from "../../cache-manager.js";
 import { logDeadCodeScan } from "../../dead-code-logger.js";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
 import { deadCodeIssueToProjectDiagnostic } from "../../project-diagnostics/runner-adapters/dead-code.js";
@@ -35,7 +36,6 @@ import {
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
 	withRowForFailureWrite,
-	scannedPath,
 	sessionDisplayPath,
 } from "../project-scan.js";
 
@@ -204,12 +204,11 @@ export async function runTurnEndDeadCode(
 		meta.skipped = true;
 		meta.reason = "project_not_trusted";
 	} else {
-		// Built only once a client has claimed this project: scannedPath
-		// walks every ancestor to the filesystem root on a miss, and an all-JS
-		// repo should pay nothing per turn.
+		// Built only once a client has claimed this project, so an all-JS repo
+		// pays nothing per turn.
 		let modified: Set<string> | null = null;
 		const modifiedFiles = () =>
-			(modified ??= new Set(turn.files.map((f) => scannedPath(cwd, f))));
+			(modified ??= new Set(turn.files.map((f) => fromTurnStateKey(cwd, f))));
 		const reasons: string[] = [];
 		const run = {
 			turn,

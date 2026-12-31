@@ -411,7 +411,7 @@ describe("alignment diff truth (#5076)", () => {
 		[
 			"Verdict and coverage wording",
 			"clients/dispatch/dispatcher.ts",
-			"function buildCoverageNotice(",
+			"buildCoverageNotice(",
 		],
 		[
 			"Tool parameter shapes across pi tools and MCP tools",

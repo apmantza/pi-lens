@@ -14,7 +14,11 @@ import {
 	formatCodeQualityWarningsAdvisory,
 	writeCodeQualityWarningsReport,
 } from "./code-quality-warnings.js";
-import type { CacheEntry, CacheManager } from "./cache-manager.js";
+import {
+	type CacheEntry,
+	type CacheManager,
+	fromTurnStateKey,
+} from "./cache-manager.js";
 import {
 	blockerPartitionFields,
 	logCarriedDrops,
@@ -45,10 +49,7 @@ import {
 import { compareOrdinal } from "./string-utils.js";
 
 import type { DependencyChecker } from "./dependency-checker.js";
-import {
-	resolveRunnerPath,
-	toRunnerDisplayPath,
-} from "./dispatch/runner-context.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { displayedMessage } from "./finding-identity.js";
 import {
 	admitsProjectWideFindings,
@@ -570,7 +571,7 @@ async function composeTurnEnd(
 	const files = ownFiles;
 	const worklist: TurnWorklist = {
 		cwd,
-		files: files.map((file) => path.resolve(cwd, file)),
+		files: files.map((file) => fromTurnStateKey(cwd, file)),
 		owner: currentOwner,
 		sessionId: turnStateSessionId,
 	};
@@ -1912,16 +1913,11 @@ async function composeTurnEnd(
 				// fresh as any line; a file edited again this turn is simply fresh.
 				const impactFiles = files.slice(0, 5);
 				const impactFileKeys = new Set(
-					impactFiles.map((file) =>
-						normalizeMapKey(resolveRunnerPath(cwd, file)),
-					),
+					impactFiles.map((file) => fromTurnStateKey(cwd, file)),
 				);
 				const reOfferedImpactFiles = takeParked<string>(
 					carryLane("call-graph"),
-				).filter(
-					(file) =>
-						!impactFileKeys.has(normalizeMapKey(resolveRunnerPath(cwd, file))),
-				);
+				).filter((file) => !impactFileKeys.has(fromTurnStateKey(cwd, file)));
 				/** Files that contributed a line to the part. */
 				const shownImpactFiles: string[] = [];
 				for (const filePath of [...impactFiles, ...reOfferedImpactFiles]) {
@@ -1930,16 +1926,11 @@ async function composeTurnEnd(
 					// and persisted graphs can contain either slash style/casing. Compare
 					// through the shared normalized path seam; keep the original filePath
 					// only for display and diagnostics.
-					const changedFileKey = normalizeMapKey(
-						resolveRunnerPath(cwd, filePath),
-					);
+					const changedFileKey = fromTurnStateKey(cwd, filePath);
 					const fileCallerKeys = [...runtime.callGraph.callers.keys()].filter(
 						(k) => {
 							const graphFilePath = parseSymbolKey(k).filePath;
-							return (
-								normalizeMapKey(resolveRunnerPath(cwd, graphFilePath)) ===
-								changedFileKey
-							);
+							return fromTurnStateKey(cwd, graphFilePath) === changedFileKey;
 						},
 					);
 					for (const calleeKey of fileCallerKeys.slice(0, 3)) {
@@ -1954,7 +1945,7 @@ async function composeTurnEnd(
 							const callerFile = parseSymbolKey(r.symbolKey).filePath;
 							return (
 								!callerFile ||
-								!isTestRoleCollateral(resolveRunnerPath(cwd, callerFile))
+								!isTestRoleCollateral(fromTurnStateKey(cwd, callerFile))
 							);
 						});
 						if (results.length > 0) {
@@ -2073,7 +2064,7 @@ async function composeTurnEnd(
 	const t4 = Date.now();
 	const modifiedRangesByFile = new Map(
 		Object.entries(turnState.files).map(([file, state]) => [
-			normalizeMapKey(resolveRunnerPath(cwd, file)),
+			fromTurnStateKey(cwd, file),
 			state.modifiedRanges,
 		]),
 	);
@@ -2081,7 +2072,7 @@ async function composeTurnEnd(
 	const fileSeqByPath = new Map<string, number>();
 	if (getFileSeq) {
 		for (const file of files) {
-			const filePath = normalizeMapKey(resolveRunnerPath(cwd, file));
+			const filePath = fromTurnStateKey(cwd, file);
 			fileSeqByPath.set(filePath, getFileSeq.call(runtime, filePath));
 		}
 	}
@@ -3084,7 +3075,7 @@ async function composeTurnEnd(
 		const emitTurnFindings = (): void =>
 			emitLensTurnFindings({
 				cwd,
-				filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
+				filePaths: files.map((file) => fromTurnStateKey(cwd, file)),
 				sessionId: deliverySessionId,
 				turnIndex: runtime.turnIndex,
 				blockerSections: blockerParts.length,
@@ -3271,7 +3262,7 @@ async function composeTurnEnd(
 				{ path: string; role: "affected" | "cited" }
 			>();
 			const add = (file: string, role: "affected" | "cited"): void => {
-				const resolved = resolveRunnerPath(cwd, file);
+				const resolved = fromTurnStateKey(cwd, file);
 				const key = advisoryPathKey(resolved, cwd);
 				if (!byKey.has(key)) byKey.set(key, { path: resolved, role });
 			};
@@ -3324,11 +3315,11 @@ async function composeTurnEnd(
 					: undefined;
 			const affectedFiles = [
 				...(existingGuard?.affectedFiles ?? []),
-				...files.map((file) => resolveRunnerPath(cwd, file)),
+				...files.map((file) => fromTurnStateKey(cwd, file)),
 				...cascadeResults.flatMap((result) =>
 					result.neighbors
 						.filter((neighbor) => neighbor.diagnostics.length > 0)
-						.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
+						.map((neighbor) => fromTurnStateKey(cwd, neighbor.filePath)),
 				),
 			];
 			const own: BlockerPartition[] = blockingContent
@@ -3374,11 +3365,11 @@ async function composeTurnEnd(
 			});
 		} else {
 			const allAffectedFiles = [
-				...files.map((file) => resolveRunnerPath(cwd, file)),
+				...files.map((file) => fromTurnStateKey(cwd, file)),
 				...cascadeResults.flatMap((result) =>
 					result.neighbors
 						.filter((neighbor) => neighbor.diagnostics.length > 0)
-						.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
+						.map((neighbor) => fromTurnStateKey(cwd, neighbor.filePath)),
 				),
 			];
 			const affectedFiles = [...new Set(allAffectedFiles)].slice(
