@@ -310,6 +310,11 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		exempt:
 			"#6758: reads a live client's stored diagnostics inside `touchFile`'s missing-module check (it lived in index.ts); it starts no server and gives no verdict of its own",
 	},
+	'clients/lsp/document-drift.ts#DocumentDriftSync:touchFile{clientScope: "all", diagnostics: "none"}':
+		{
+			exempt:
+				"#6758: the drift and head-move content pushes (they lived in index.ts); they ask for no diagnostics, reach only servers already holding the file and give no verdict",
+		},
 	'clients/lsp/capabilities.ts#adaptLspService:"getDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},

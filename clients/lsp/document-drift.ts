@@ -91,10 +91,21 @@
 import nodeFs from "node:fs";
 import { hashContentBytes } from "../content-stamp.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
+import path from "node:path";
 import { normalizeMapKey } from "../path-utils.js";
 import { createSingleFlight, type SingleFlight } from "../single-flight.js";
 import { publishDiskChangeChunked } from "../disk-changes.js";
-import { recordDegradationOnce } from "../degradation-ledger.js";
+import { exceedsLspSyncLimits } from "./content-limits.js";
+import { hashDiagnosticContent } from "./diagnostic-binding.js";
+import {
+	getReverseDepsFromIndex,
+	loadReverseDependencyIndexFromSnapshot,
+	type ReverseDependencyIndex,
+} from "../reverse-deps.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import type { LSPClientInfo } from "./client.js";
 import type { ClientRegistry, SpawnedServer } from "./client-registry.js";
@@ -864,6 +875,20 @@ export interface DocumentDriftHost {
 	clients(): ReadonlyMap<string, LSPClientInfo>;
 	registry: Pick<ClientRegistry, "resolveServerRoot">;
 	serversWithLiveReaderRoots(filePath: string): LSPServerInfo[];
+	checkDestroyed(): boolean;
+	/** The service's content push, asked for no diagnostics. */
+	touchFile(
+		filePath: string,
+		content: string,
+		options: {
+			diagnostics: "none";
+			source: "drift_resync" | "head_move_primary";
+			clientScope: "all";
+			excludeServerIds: Set<string>;
+			readStamp: number | undefined;
+			saved: boolean;
+		},
+	): Promise<unknown>;
 }
 
 /**
@@ -908,26 +933,8 @@ export class DocumentDriftSync {
 		this.tracker.forget(filePath);
 	}
 
-	enqueueResync(
-		filePaths: readonly string[],
-		options?: { saved?: boolean },
-	): void {
-		this.tracker.enqueueResync(filePaths, options);
-	}
-
-	get pendingResyncCount(): number {
-		return this.tracker.pendingResyncCount;
-	}
-
 	get size(): number {
 		return this.tracker.size;
-	}
-
-	sweep(
-		deps: DriftSweepDeps,
-		options: DriftSweepOptions,
-	): Promise<DriftSweepResult> {
-		return this.tracker.sweep(deps, options);
 	}
 
 	clear(): void {
@@ -956,7 +963,7 @@ export class DocumentDriftSync {
 	 * refusal, never the pass its result (a HEAD move's drift answer awaits the
 	 * same pass), and is recorded once.
 	 */
-	async publishHeartbeat(filePaths: readonly string[]): Promise<void> {
+	private async publishHeartbeat(filePaths: readonly string[]): Promise<void> {
 		const byRoot = new Map<string, Set<string>>();
 		for (const filePath of filePaths) {
 			for (const client of this.liveHolders(filePath)) {
@@ -1000,7 +1007,7 @@ export class DocumentDriftSync {
 		);
 	}
 
-	everyHolderHas(
+	private everyHolderHas(
 		filePath: string,
 		contentHash: string,
 		saved: boolean,
@@ -1074,6 +1081,230 @@ export class DocumentDriftSync {
 			content,
 			at,
 			contentFingerprint?.() ?? fingerprintDocumentContent(content),
+		);
+	}
+
+	/**
+	 * Re-sync the open views affected by one recovered Git tree change. The
+	 * recovery seam already owns the changed-path set, so this deliberately
+	 * reads only the cached reverse-import index and never runs another diff.
+	 *
+	 * #3828 r3: `saved` makes the push of each changed path a save (the caller
+	 * wrote it); the importers added here are never saves. The answer names
+	 * what this pass did to each changed path, keyed as given: `unheld` when no
+	 * live client holds it, `deferred` when the pass did not reach it (it stays
+	 * queued, with its save), else the pass's own disposition.
+	 */
+	async resyncGitChangedFiles(
+		changedPaths: readonly string[],
+		/**
+		 * #4493 `maxPasses`: forced passes this call may run, serially, while a
+		 * target it queued is still waiting; each pass keeps the per-pass cap. A
+		 * HEAD move passes more than one so its held documents heal before its
+		 * tool_result returns; the default is the one paced pass (#2817 r2 F1).
+		 */
+		options: { saved?: boolean; maxPasses?: number } = {},
+	): Promise<ReadonlyMap<string, DriftDisposition>> {
+		const dispositions = new Map<string, DriftDisposition>();
+		if (this.host.checkDestroyed() || changedPaths.length === 0) {
+			return dispositions;
+		}
+		const targets = new Set<string>();
+		/** Each changed path as given, to the target it resolves to. */
+		const changed = new Map<string, string>();
+		/** Loading an index parses the whole project snapshot, so once per root. */
+		const indexes = new Map<string, ReverseDependencyIndex | null>();
+		for (const changedPath of changedPaths) {
+			const resolved = path.resolve(changedPath);
+			for (const server of this.host.serversWithLiveReaderRoots(resolved)) {
+				const root = await this.host.registry.resolveServerRoot(
+					server,
+					resolved,
+				);
+				if (!root) continue;
+				const rootKey = normalizeMapKey(root);
+				let index = indexes.get(rootKey);
+				if (index === undefined) {
+					index = loadReverseDependencyIndexFromSnapshot({ cwd: root });
+					indexes.set(rootKey, index);
+				}
+				for (const importer of index
+					? getReverseDepsFromIndex(index, resolved)
+					: []) {
+					targets.add(importer);
+				}
+			}
+			targets.add(resolved);
+			changed.set(changedPath, resolved);
+		}
+		const openTargets = [...targets].filter((filePath) =>
+			this.hasLiveClientHoldingDocument(filePath),
+		);
+		const written = new Set(changed.values());
+		this.tracker.enqueueResync(
+			openTargets.filter((filePath) => !written.has(filePath)),
+		);
+		this.tracker.enqueueResync(
+			openTargets.filter((filePath) => written.has(filePath)),
+			{ saved: options.saved === true },
+		);
+		let pass: DriftSweepResult | undefined;
+		let passes = 0;
+		/** What the passes did to each queued target, the latest pass winning. */
+		const reached = new Map<string, DriftDisposition>();
+		const waiting = (filePath: string): boolean => {
+			const disposition = reached.get(normalizeMapKey(filePath));
+			return disposition === undefined || disposition === "deferred";
+		};
+		for (let n = 0; n < Math.max(1, options.maxPasses ?? 1); n++) {
+			pass = await this.sweepDocumentDrift({ force: true });
+			passes += 1;
+			for (const [key, disposition] of pass?.queued ?? [])
+				reached.set(key, disposition);
+			if (!pass || !openTargets.some(waiting)) break;
+		}
+		logLatency({
+			type: "phase",
+			phase: "lsp_external_change_resync",
+			filePath: changedPaths[0] ?? "",
+			durationMs: 0,
+			metadata: {
+				changedCount: changedPaths.length,
+				enqueued: openTargets.length,
+				deferred: pass?.deferred ?? this.tracker.pendingResyncCount,
+				// #4493 r2 F3: the forced passes this call ran (it stops once no
+				// queued target is waiting).
+				passes,
+			},
+		});
+		for (const [changedPath, resolved] of changed) {
+			dispositions.set(
+				changedPath,
+				openTargets.includes(resolved)
+					? (reached.get(normalizeMapKey(resolved)) ?? "deferred")
+					: "unheld",
+			);
+		}
+		return dispositions;
+	}
+
+	/**
+	 * #1783: disk-drift backstop. Stat one batch of the documents a language
+	 * server currently holds, and re-push any whose bytes on disk no longer
+	 * match what the server was last given.
+	 *
+	 * Why this exists: an edit made outside the tracked write/edit path (a
+	 * bash-tool bulk edit) sends no `didChange`, so the server keeps publishing
+	 * pre-edit diagnostics with nothing to correct it. The resync-on-read path
+	 * only fires for a file the session reads again; a file that is edited and
+	 * never re-read stayed stale for the life of the server.
+	 *
+	 * Hot-path contract: callers fire this WITHOUT awaiting it. It is
+	 * rate-limited to one pass per drift-check interval (10s default),
+	 * stats at most 64 documents per pass, reads only the ones whose stat
+	 * already diverged, and issues at most 4 resyncs per pass serially. So the
+	 * steady-state cost on the touch path is zero, and the worst-case cost of a
+	 * pass is 64 stats plus up to 4 reads, off the caller's critical path.
+	 *
+	 * Never spawns: a document with no live client already holding it open has
+	 * no stale view to correct, so its record is dropped instead of resynced.
+	 */
+	async sweepDocumentDrift(
+		options: DriftSweepOptions = {},
+	): Promise<DriftSweepResult | undefined> {
+		if (this.host.checkDestroyed()) return undefined;
+		return this.tracker.sweep(
+			{
+				resync: async (filePath, content, _driftAgeMs, readStamp, saved) => {
+					// A file past the sync bound is never framed to a server (every other
+					// writer skips it). Returning false keeps the old record, so the pass
+					// reports a failed resync and retries once the file is small again.
+					if (exceedsLspSyncLimits(content).tooLarge) return false;
+					// Reuse the normal touch path so the resync inherits the existing
+					// per-server notify-write budget, the #743 backpressure demotion and
+					// the client-lease machinery. diagnostics:"none" keeps it a pure
+					// content push — the next genuine query gets correct diagnostics
+					// because the server's view is now right, not because this call
+					// waited for them.
+					//
+					// Scope "all" MINUS the servers that are not holding this document:
+					// the resync must cover every view that is actually stale, primary
+					// and auxiliary alike, and the exclusion set is what keeps that from
+					// spawning anything (see serverIdsNotHoldingDocument). The write is
+					// still one per held server through the same bounded notify path, so
+					// the per-pass resync cap continues to bound the total writes.
+					await this.host.touchFile(filePath, content, {
+						diagnostics: "none",
+						source: "drift_resync",
+						clientScope: "all",
+						excludeServerIds: await this.serverIdsNotHoldingDocument(filePath),
+						readStamp,
+						// #3828 r3: a target its caller queued as a save; #4535: every
+						// changed file the stat backstop heals.
+						saved: saved === true,
+					});
+					// touchFile swallows a rejected or timed-out notify write so the
+					// caller's edit keeps moving, so its return proves nothing about
+					// whether the heal landed. The drift record is stamped in exactly
+					// one place — recordFullyCoveredSync, and only on full coverage —
+					// so "did the record advance to this content" IS the answer.
+					// #6582: a touch that had nothing to send stamps nothing, so the
+					// servers' own records answer for it. A save it owes counts too:
+					// nothing but this recovery sends it again.
+					return (
+						this.tracker.peek(filePath)?.fingerprint ===
+							fingerprintDocumentContent(content) ||
+						this.everyHolderHas(
+							filePath,
+							hashDiagnosticContent(content),
+							saved === true,
+						)
+					);
+				},
+				// #4503: the tracker's own `holdsDocument` answers this same question
+				// (wired once, where the tracker is built), so the pass does not repeat
+				// the wiring here.
+				onChangedOnDisk: (filePaths) => this.publishHeartbeat(filePaths),
+				onDrift: (event) => {
+					// A clean re-stamp, a deleted file and a closed document are all
+					// normal bookkeeping, not degradations. Only a real resync — or a
+					// heal the pacing had to defer — earns a record.
+					if (
+						event.disposition === "unchanged" ||
+						event.disposition === "vanished" ||
+						event.disposition === "unheld"
+					) {
+						return;
+					}
+					// Bounded record, per-file so the identity of the stuck document
+					// survives aggregation. `incrementDegradationCount` keeps one entry
+					// per file with an exact repeat tally instead of N entries.
+					incrementDegradationCount({
+						kind: "lsp-document-drift",
+						subject: event.filePath,
+						reason:
+							event.disposition === "deferred"
+								? `disk drift deferred by resync pacing after ${event.driftAgeMs}ms`
+								: event.disposition === "failed"
+									? `resync FAILED after ${event.driftAgeMs}ms of untracked disk drift; view still stale (${event.syncedSize}->${event.diskSize} bytes)`
+									: `resynced after ${event.driftAgeMs}ms of untracked disk drift (${event.syncedSize}->${event.diskSize} bytes)`,
+					});
+					logLatency({
+						type: "phase",
+						phase: "lsp_document_drift",
+						filePath: event.filePath,
+						// An AGE (now minus the document's last sync), not a span (#5379).
+						ageMs: event.driftAgeMs,
+						metadata: {
+							disposition: event.disposition,
+							driftAgeMs: event.driftAgeMs,
+							syncedSize: event.syncedSize,
+							diskSize: event.diskSize,
+						},
+					});
+				},
+			},
+			options,
 		);
 	}
 }

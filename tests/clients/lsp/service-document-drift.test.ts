@@ -397,11 +397,16 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		const isJoined = new Promise<void>((resolve) => {
 			joined = resolve;
 		});
-		const sweep = service.sweepDocumentDrift.bind(service);
-		vi.spyOn(service, "sweepDocumentDrift").mockImplementation((options) => {
-			if (options?.force && ++forcedSweeps === 2) joined();
-			return sweep(options);
-		});
+		const { documentDrift } = service as unknown as {
+			documentDrift: Pick<typeof service, "sweepDocumentDrift">;
+		};
+		const sweep = documentDrift.sweepDocumentDrift.bind(documentDrift);
+		vi.spyOn(documentDrift, "sweepDocumentDrift").mockImplementation(
+			(options) => {
+				if (options?.force && ++forcedSweeps === 2) joined();
+				return sweep(options);
+			},
+		);
 		const running = service.sweepDocumentDrift({ force: true });
 		await isParked;
 		const resync = service.resyncGitChangedFiles([late], { saved: true });

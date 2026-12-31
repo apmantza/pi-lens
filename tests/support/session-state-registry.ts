@@ -2216,7 +2216,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"lsp/document-drift.ts": {
 		ownerKey:
 			"process-wide: per-connection document sync bookkeeping of the shared LSP pool",
-		reason: "synced document records and pending resyncs of one LSP connection",
+		reason:
+			"synced document records and pending resyncs of one LSP service (#6758: its `DocumentDriftSync`, cleared by shutdown)",
 	},
 	"lsp/file-changes.ts": {
 		ownerKey:
@@ -2878,7 +2879,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/created-import-targets.ts": 0,
 	// #5036 N1: `DocumentDriftTracker.synced` + `DocumentDriftTracker.pendingResync`
 	// (class fields) + `SKIPPED.queued` (a module-level literal's member).
-	"lsp/document-drift.ts": 3,
+	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
+	"lsp/document-drift.ts": 4,
 	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
 	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
 	// they go with the service.
