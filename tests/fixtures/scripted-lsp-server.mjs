@@ -20,6 +20,7 @@
 // `delayMs` after each open or change. With `importers` (URIs), a push that
 // found `items` publishes them for those documents too, the way a server
 // reports an importer it was never sent again (#6500).
+// `firstOnly` with `push` publishes only for the first bytes of a document.
 // `onSetChange` with `push` is docker-language-server as measured (#5961): a
 // `didChange` publishes only when the finding set differs from the last one
 // published, and `didClose` publishes a version-less empty set.
@@ -40,6 +41,7 @@ const published = new Map();
 const versions = new Map();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
+const firstBytes = new Map();
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
 if (fs.existsSync(deadMarker)) process.exit(1);
 
@@ -74,6 +76,9 @@ function publish(uri, version, onlyIfChanged) {
 	const script = control();
 	const { push, delayMs, whenText, items = [], importers = [] } = script;
 	if (!push || script.silent) return;
+	// `firstOnly`: a server that answers only about the bytes it saw first.
+	if (!firstBytes.has(uri)) firstBytes.set(uri, documents.get(uri));
+	if (script.firstOnly && documents.get(uri) !== firstBytes.get(uri)) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
 	const diagnostics = found ? items.map(diagnostic) : [];
