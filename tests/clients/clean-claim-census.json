@@ -1350,9 +1350,6 @@
    "`turn_end: actionable warning report failed: ${err}`",
    "\"code_quality_warnings_report\"",
    "`turn_end: code quality warning report failed: ${err}`",
-   "`turn_end: late-auxiliary probe failed: ${err}`",
-   "\"notify-stall-replacement-unavailable\"",
-   "\"late_auxiliary_findings\"",
    "` (${entry.blockerCount} blocker(s)${clause})`",
    "\"blockers_found\"",
    "\"stale_secrets_pending\"",
@@ -1367,7 +1364,6 @@
    "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
-   "\"gave up\"",
    "\"recheckBlockersOfChangedImports\"",
    "\"deferred-runner-note-dropped\"",
    "\"failed\"",
@@ -1478,16 +1474,12 @@
    "\"lsp\"",
    "\"dispatch\"",
    "\"advisory_injected\"",
-   "\"turn-end:late-aux\"",
-   "\"turn-end:late-aux-rearm\"",
-   "\"utf-8\"",
    "`… and ${dropped} more`",
    "`${label}: `",
    "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",
    "`${head}${display}${tail}`",
    "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" — no action required this turn\"}:\\n${raw}`",
    "\"tool_result\"",
-   "\"late_auxiliary_holds\"",
    "\"turn-end-sections-held\"",
    "\"turn-end\"",
    "`${outcome.held} one-shot section(s) cut by the turn-end cap, kept pending for the next turn`",
@@ -1503,14 +1495,6 @@
    "`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`",
    "`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`",
    "\"deferred-servers\"",
-   "\"notify-stall\"",
-   "\"ceiling\"",
-   "\"client-gone\"",
-   "\"late-primary-client-gone\"",
-   "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
-   "\"late-auxiliary-never-published-at-rearm-ceiling\"",
-   "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
-   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\"",
    "\"retry\""
   ]
  },
@@ -2053,6 +2037,34 @@
    "\"gitleaks\"",
    "\"trivy\"",
    "`${e.file}|${e.rule}|${e.source}`"
+  ]
+ },
+ "clients/turn-end/late-answers.ts": {
+  "claim": {},
+  "finding": [
+   "\"notify-stall-replacement-unavailable\"",
+   "\"late_auxiliary_findings\""
+  ],
+  "neutral": [
+   "`turn_end: late-auxiliary probe failed: ${err}`",
+   "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
+   "\"gave up\"",
+   "\"turn-end:late-aux\"",
+   "\"turn-end:late-aux-rearm\"",
+   "\"utf-8\"",
+   "\"late_auxiliary_holds\"",
+   "\"notify-stall\"",
+   "\"ceiling\"",
+   "\"client-gone\"",
+   "\"late-primary-client-gone\"",
+   "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
+   "\"late-auxiliary-never-published-at-rearm-ceiling\"",
+   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\"",
+   "\"turn_end\"",
+   "\"\"",
+   "\"detailed\"",
+   "\"dropped\"",
+   "\"phase\""
   ]
  },
  "clients/turn-end/message-cap.ts": {

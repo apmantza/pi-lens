@@ -1135,10 +1135,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
 	// 13 -> 9 (#6165): the dead-code lane's four moved with it.
 	"clients/runtime-turn.ts": {
-		silent: 9,
-		sites: "630be26eccdb974c",
+		silent: 6,
+		sites: "68886cfe76f61397",
 		reason: PRE_RULE,
-	}, // :338, :350, :423, :791, :3789, :3923, :4343, :4382, :4749
+	}, // :288, :300, :373, :598, :3060, :3194
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
 	// 19 -> 18 (#5985 F9): runner teardown's own `kill(pgid, 0)` probe and its
@@ -1276,6 +1276,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "2e9b6e4b2cbd3379",
 		reason: PRE_RULE,
 	}, // :37
+	// #6758: the late drain's three, moved from the composer.
+	"clients/turn-end/late-answers.ts": {
+		silent: 3,
+		sites: "82f054c203a09fbd",
+		reason: PRE_RULE,
+	},
 	"clients/turn-end/delivery-holds.ts": {
 		silent: 1,
 		sites: "85c2292adf3feb59",

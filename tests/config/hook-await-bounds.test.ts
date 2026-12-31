@@ -1703,25 +1703,21 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"read, the same double-count the secrets lane's entry below avoids.",
 		owner: "#3274",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:43ee684b~58f62e62": {
+	"clients/runtime-turn.ts#composeTurnEnd:6f4fcd37~7af7fbd7": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"The shared recovery drain bounds its one notify send against the same turn-end deadline and deps.signal; its registered bounded call replaces the inline recovery bound.",
-		owner: "#6369",
+			"The late-answer drain (`clients/turn-end/late-answers.ts`). Its reads " +
+			"share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and " +
+			"deps.signal (#6162, #6417), and its recovery send is bounded by the " +
+			"turn-end deadline and deps.signal (#6369).",
+		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:7de9c262~03f2bd00": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
 			"The dead-code lane (`clients/turn-end/lanes/dead-code.ts`). It waits on the project-code admission, bounded as the knip lane's is, and on each client's scan under `awaitScan` (registered in BOUNDED_CALL_SITES).",
-		owner: "#2523 slice 2",
-	},
-	"clients/runtime-turn.ts#composeTurnEnd:8972783d~d54aa6f4": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`readLateAnswers`, started for every file at once (#6162): the cached read, as before, plus #6417's asks and #6162's requests, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:9167ea7d~7f6889da": {
@@ -2630,6 +2626,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/turn-end/lanes/knip.ts",
 	"clients/turn-end/lanes/madge.ts",
 	"clients/turn-end/lanes/secrets.ts",
+	"clients/turn-end/late-answers.ts",
 	"clients/turn-end/settle.ts",
 	"clients/turn-end/test-runs.ts",
 	"clients/turn-finding-entries.ts",
@@ -3453,6 +3450,8 @@ const TURN_END_UNBOUNDED_AWAITS: Readonly<Record<string, number>> = {
 	"clients/turn-end/lanes/knip.ts": 3,
 	"clients/turn-end/lanes/madge.ts": 2,
 	"clients/turn-end/lanes/secrets.ts": 2,
+	// The late drain: its reads, its one recovery send and `tell` itself.
+	"clients/turn-end/late-answers.ts": 3,
 	"clients/turn-end/settle.ts": 1,
 	"clients/turn-end/test-runs.ts": 7,
 };
