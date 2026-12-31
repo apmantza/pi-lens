@@ -742,8 +742,9 @@ describe("dispatch.disabledRunners — dispatch", () => {
 		clearCoverageNoticeState();
 		const result = await dispatchForFile(ctx, fallbackGroup, registry);
 
-		expect(result.output).toContain("lsp.disabledServers");
-		expect(result.output).toContain("dispatch.disabledRunners");
+		expect(result.output).toContain(
+			"Primary LSP (csharp) is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled and runner (dotnet-build) by dispatch.disabledRunners",
+		);
 		expect(uncheckedReason(result)).toContain("dispatch.disabledRunners");
 	});
 
