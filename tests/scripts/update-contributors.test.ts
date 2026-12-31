@@ -321,7 +321,7 @@ describe("update-contributors main", () => {
 			2,
 		)}\n`;
 	function repo(readme: string) {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contrib-"));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-contrib-"));
 		dirs.push(dir);
 		const rc = path.join(dir, ".all-contributorsrc");
 		const md = path.join(dir, "README.md");
