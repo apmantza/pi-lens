@@ -144,8 +144,11 @@ describe("a degraded formatter selection is not cached (#1539)", () => {
 			pathLookups({ rubocop: "stall", standardrb: "found" }),
 		);
 
-		// standardrb wins this pass, but only because rubocop was never asked.
-		expect(await names(cwd, filePath)).toEqual(["standardrb"]);
+		// standardrb wins this pass only because rubocop was never asked, so it
+		// must not rewrite the file: nothing runs, and the reason is data (#4909).
+		const first = await getFormattersForFile(filePath, cwd);
+		expect(first).toHaveLength(0);
+		expect(first.notAsked).toEqual(["rubocop"]);
 
 		// The verdict must not outlive rubocop's cooldown. Pre-fix the non-empty
 		// result was cached, and `detectionCache` is invalidated only by a config
@@ -191,6 +194,26 @@ describe("a degraded formatter selection is not cached (#1539)", () => {
 		safeSpawnAsync.mockClear();
 		expect(await names(cwd, filePath)).toEqual(["standardrb"]);
 		expect(safeSpawnAsync).not.toHaveBeenCalled();
+	});
+});
+
+describe("a stalled configured formatter is logged as not asked (#4909)", () => {
+	it("names the probe timeout, not an unavailable formatter", async () => {
+		const { cwd, filePath } = rustProject();
+		fs.writeFileSync(
+			path.join(cwd, ".pi-lens.json"),
+			JSON.stringify({
+				languages: { rust: { format: { formatter: "rustfmt" } } },
+			}),
+		);
+		safeSpawnAsync.mockImplementation(pathLookups({ rustfmt: "stall" }));
+
+		const selection = await getFormattersForFile(filePath, cwd);
+
+		expect(selection.notAsked).toEqual(["rustfmt"]);
+		expect(selections()[0]?.metadata).toMatchObject({
+			reason: "probe-timeout",
+		});
 	});
 });
 
