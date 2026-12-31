@@ -46,6 +46,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../../clients/lsp/wait-policy/strategies.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const FILE = "/project/app.py";
 const KEY = normalizeMapKey(FILE);
@@ -539,7 +540,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 			const arm = armHandler("opengrep", "auxiliary");
 			const { state, publish, emitted } = arm;
 			// Sends the path expects, so the cap on counted publications is not hit.
-			state.documentVersions.set(KEY, 9);
+			openDocumentRecords(state).documentVersions.set(KEY, 9);
 			if (kind === "clearing empty" || kind === "same-send empty") {
 				// The finding is stored under the state the cell starts in (a
 				// pre-failure or pre-refresh scan), then the state is entered.
@@ -548,7 +549,8 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 				settle();
 				if (stateName === "C") states.C(arm);
 				// The next send of the path, as a resync records it.
-				if (kind === "clearing empty") state.documentVersions.set(KEY, 10);
+				if (kind === "clearing empty")
+					openDocumentRecords(state).documentVersions.set(KEY, 10);
 			} else {
 				states[stateName](arm);
 			}
@@ -569,7 +571,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 		// message, then `[]` again. Neither empty may be stored; both answer a
 		// send, so the backlog stays balanced.
 		const arm = armHandler("opengrep", "auxiliary");
-		arm.state.documentVersions.set(KEY, 9);
+		openDocumentRecords(arm.state).documentVersions.set(KEY, 9);
 		arm.publish({ uri: uri(FILE), diagnostics: [] });
 		arm.showMessage(1, FATAL);
 		arm.publish({ uri: uri(FILE), diagnostics: [] });
@@ -585,7 +587,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 		// against the state known when the timer fires, so neither arrival order
 		// stores an empty from a server whose config then failed.
 		const arm = armHandler("opengrep", "auxiliary");
-		arm.state.documentVersions.set(KEY, 9);
+		openDocumentRecords(arm.state).documentVersions.set(KEY, 9);
 		arm.rulesRefreshed();
 		arm.publish({ uri: uri(FILE), diagnostics: [] });
 		arm.showMessage(1, FATAL);
@@ -615,7 +617,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 	it("a language-role server is never gated by the failure", () => {
 		// A server without the #4763 marker, so only the #4764 gate is in play.
 		const arm = armHandler("fake-language", "language");
-		arm.state.documentVersions.set(KEY, 9);
+		openDocumentRecords(arm.state).documentVersions.set(KEY, 9);
 		arm.showMessage(1, FATAL);
 		arm.publish({ uri: uri(FILE), diagnostics: [] });
 		settle();
@@ -676,7 +678,7 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 				role === "auxiliary" ? "opengrep" : "fake-language",
 				role,
 			);
-			arm.state.documentVersions.set(KEY, 9);
+			openDocumentRecords(arm.state).documentVersions.set(KEY, 9);
 			// Rules loaded, so the auxiliary's empty is a stored answer (#4763
 			// holds it otherwise).
 			if (role === "auxiliary") arm.rulesRefreshed();
@@ -721,7 +723,7 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 		// server's empties would read clean again. The state is not a record, so
 		// the cap never decides it.
 		const arm = armHandler("opengrep", "auxiliary");
-		arm.state.documentVersions.set(KEY, 9);
+		openDocumentRecords(arm.state).documentVersions.set(KEY, 9);
 		for (let index = 0; index < MAX_TRACKED_SERVER_MESSAGES; index += 1) {
 			arm.showMessage(3, `indexing folder ${index}`);
 		}
@@ -740,7 +742,7 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 		// quotes the same words (a server echoing an earlier attempt) must not
 		// blind a scanner whose rules loaded.
 		const arm = armHandler("opengrep", "auxiliary");
-		arm.state.documentVersions.set(KEY, 9);
+		openDocumentRecords(arm.state).documentVersions.set(KEY, 9);
 		arm.rulesRefreshed();
 		arm.showMessage(3, FATAL);
 		arm.publish({ uri: uri(FILE), diagnostics: [] });

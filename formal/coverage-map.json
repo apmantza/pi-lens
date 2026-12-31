@@ -322,6 +322,9 @@
       "lsp-rename-edit",
       "lsp-diagnostics-freshness"
     ],
+    "clients/lsp/document-notify-queue.ts": [
+      "lsp-server-content"
+    ],
     "clients/lsp/open-documents.ts": [
       "lsp-server-content"
     ],

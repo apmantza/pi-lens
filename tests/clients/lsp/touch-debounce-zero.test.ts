@@ -26,6 +26,7 @@ import * as clientModule from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const { getServersForFileWithConfig, createLSPClient } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -70,7 +71,7 @@ function makeServer(id: string, ext: string, root: string) {
 function makeClient(serverId: string, root: string) {
 	const state = createMockState({ root, serverId });
 	const holds = (filePath: string) =>
-		state.openDocuments.has(normalizeMapKey(filePath));
+		openDocumentRecords(state).openDocuments.has(normalizeMapKey(filePath));
 	const client = {
 		serverId,
 		root,

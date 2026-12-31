@@ -157,7 +157,10 @@ const htmlhintRunner: RunnerDefinition = {
 			(out, sink) =>
 				entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd, target, sink)),
 			// `--format unix` prints nothing for a clean file (fixture htmlhint/real).
-			{ silentWhenClean: true },
+			{
+				silentWhenClean: true,
+				rejectedConfig: refusedHtmlhintConfig(output),
+			},
 		);
 		if (run.skipped) return run.skipped;
 
@@ -168,7 +171,6 @@ const htmlhintRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
-			rejectedConfig: refusedHtmlhintConfig(output),
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

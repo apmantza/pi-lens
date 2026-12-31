@@ -860,7 +860,7 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/zig-check.ts#zigCheckRunner:4075614e": STATUS,
 	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:38eb8f9f": SILENT,
 	"clients/dispatch/runners/fish-indent.ts#fishIndentRunner:38eb8f9f": SILENT,
-	"clients/dispatch/runners/htmlhint.ts#htmlhintRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/htmlhint.ts#htmlhintRunner:317fa71b": SILENT,
 	"clients/dispatch/runners/mypy.ts#mypyRunner:62a0819d": SILENT,
 	"clients/dispatch/runners/shfmt.ts#shfmtRunner:38eb8f9f": SILENT,
 	"clients/dispatch/runners/spellcheck.ts#spellcheckRunner:317fa71b": SILENT,

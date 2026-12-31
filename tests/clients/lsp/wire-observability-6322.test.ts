@@ -27,6 +27,7 @@ import {
 import type { LatencyEntry } from "../../../clients/latency-logger.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 function records() {
 	const entries: LatencyEntry[] = [];
@@ -815,7 +816,7 @@ describe("safeSendRequest release-before-cancel with wire observer (#6325 F6)", 
 		});
 		applyDynamicCapabilities(state);
 		state.serverStatus = { quiescent: true, failed: false, revision: 1 };
-		state.documentVersions.set(normalizeMapKey(file), 1);
+		openDocumentRecords(state).documentVersions.set(normalizeMapKey(file), 1);
 
 		const outcome = await clientWaitForDiagnostics(state, file, 40);
 

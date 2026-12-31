@@ -45,6 +45,7 @@ import {
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 let tmpDir: string;
 const file = (name: string) => path.join(tmpDir, name);
@@ -105,7 +106,7 @@ describe("#5700 open-document cap: the victim", () => {
 		).toBe(true);
 		await open(state, "c.ts");
 		await waitFor(
-			() => state.openDocuments.size,
+			() => openDocumentRecords(state).openDocuments.size,
 			(n) => n === 2,
 		);
 
@@ -116,7 +117,10 @@ describe("#5700 open-document cap: the victim", () => {
 			"didOpen c.ts",
 			"didClose b.ts",
 		]);
-		expect([...state.openDocuments]).toEqual([key("a.ts"), key("c.ts")]);
+		expect([...openDocumentRecords(state).openDocuments]).toEqual([
+			key("a.ts"),
+			key("c.ts"),
+		]);
 	});
 
 	// Recurrence: a close still in flight leaves its document in
@@ -137,7 +141,7 @@ describe("#5700 open-document cap: the victim", () => {
 		await open(state, "d.ts");
 		close.resolve();
 		await waitFor(
-			() => state.openDocuments.size,
+			() => openDocumentRecords(state).openDocuments.size,
 			(n) => n <= 2,
 		);
 		await new Promise((resolve) => setImmediate(resolve));
@@ -150,7 +154,10 @@ describe("#5700 open-document cap: the victim", () => {
 			"didOpen d.ts",
 			"didClose b.ts",
 		]);
-		expect([...state.openDocuments]).toEqual([key("c.ts"), key("d.ts")]);
+		expect([...openDocumentRecords(state).openDocuments]).toEqual([
+			key("c.ts"),
+			key("d.ts"),
+		]);
 	});
 
 	// Recurrence: the close runs detached, so a rejected didClose became an
@@ -183,8 +190,16 @@ describe("#5700 open-document cap: the victim", () => {
 			`  ⚠ lsp-open-document-cap-close-failed: 1 — ${state.serverId}:close-failed: a didClose past the cap failed; the document stays open (count: 1)`,
 		]);
 
+		// The cap's own row names the cap it enforced.
+		expect(
+			getDegradationSummary()
+				.filter((group) => group.kind === "lsp-open-document-cap")
+				.flatMap((group) => group.latestReasons.map((r) => r.reason)),
+		).toEqual([expect.stringContaining("past the cap of 1;")]);
 		expect(order).toEqual(["didOpen a.ts", "didOpen b.ts"]);
-		expect(state.openDocuments.has(key("a.ts"))).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(key("a.ts"))).toBe(
+			true,
+		);
 		resetDegradationLedger();
 	});
 
@@ -223,7 +238,9 @@ describe("#5700 open-document cap: the victim", () => {
 			"didOpen b.ts",
 			"didChange a.ts",
 		]);
-		expect(state.openDocuments.has(key("a.ts"))).toBe(true);
+		expect(openDocumentRecords(state).openDocuments.has(key("a.ts"))).toBe(
+			true,
+		);
 	});
 
 	it("leaves a document alone while its publish is still settling", async () => {
