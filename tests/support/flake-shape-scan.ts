@@ -288,9 +288,9 @@ const HELPER_MODULE_SUFFIXES: Record<string, readonly string[]> = {
 	execSync: ["node:child_process", "child_process"],
 };
 
-function mockedModules(source: string): Set<string> {
+function mockedModules({ source, stripped }: ScanContext): Set<string> {
 	const modules = new Set<string>();
-	for (const match of codeMatches(source, MOCK_CALL)) {
+	for (const match of codeMatches(source, MOCK_CALL, stripped)) {
 		modules.add(match[1]);
 	}
 	return modules;
@@ -356,28 +356,28 @@ function kitIsMocked(kit: string, modules: ReadonlySet<string>): boolean {
  * mock's fakes.
  */
 function kitSpawnHits(
-	source: string,
-	stripped: string,
+	{ source, stripped }: ScanContext,
+	withStrings: string,
 	mocks: ReadonlySet<string>,
 ): FlakeHit[] {
 	const sourceLines = source.split("\n");
 	const hits = new Map<number, FlakeHit>();
 	const named = new Set<string>();
 	const hitImport = (kit: string, index: number): void => {
-		const lineIdx = stripped.slice(0, index).split("\n").length - 1;
+		const lineIdx = withStrings.slice(0, index).split("\n").length - 1;
 		hits.set(lineIdx, {
 			line: lineIdx + 1,
 			text: (sourceLines[lineIdx] ?? "").trim(),
 			reason: `${kit} import (its helpers spawn real children)`,
 		});
 	};
-	for (const match of stripped.matchAll(KIT_MODULE_SPECIFIER)) {
+	for (const match of withStrings.matchAll(KIT_MODULE_SPECIFIER)) {
 		const kit = match[2];
 		if (kitIsMocked(kit, mocks)) continue;
 		named.add(kit);
 		hitImport(kit, match.index ?? 0);
 	}
-	for (const match of stripped.matchAll(IMPORT_CLAUSE)) {
+	for (const match of withStrings.matchAll(IMPORT_CLAUSE)) {
 		const imported = match[1].split(",").map(
 			(item) =>
 				item
@@ -397,7 +397,7 @@ function kitSpawnHits(
 	for (const [kit, names] of Object.entries(SPAWNING_KIT_HELPERS)) {
 		if (!named.has(kit)) continue;
 		const calls = new RegExp(`\\b(${names.join("|")})\\s*\\(`, "g");
-		for (const match of codeMatches(source, calls)) {
+		for (const match of codeMatches(source, calls, stripped)) {
 			const lineIdx = source.slice(0, match.index ?? 0).split("\n").length - 1;
 			if (hits.has(lineIdx)) continue;
 			hits.set(lineIdx, {
@@ -478,15 +478,17 @@ export function scanRealProcessSpawn(
 	source: string,
 	context?: ScanContext,
 ): FlakeHit[] {
-	const stripped = stripSource(source, { strings: "keep" });
+	// codeMatches ignores quoted calls. Import and argv checks need strings intact.
+	const scan = context ?? scanContext(source);
+	const withStrings = stripSource(source, { strings: "keep" });
 	const spawnCandidate = /\b(?:spawn|exec|fork)\s*\(|child_process/i.test(
-		stripped,
+		withStrings,
 	);
 	const sharedRoot =
 		context && spawnCandidate ? syntaxRoot(context) : context?.root;
-	const lines = stripped.split("\n");
+	const lines = withStrings.split("\n");
 	const hits = new Map<number, FlakeHit>();
-	const mocks = mockedModules(source);
+	const mocks = mockedModules(scan);
 	const childProcessMocked = [...mocks].some(
 		(module) => module === "node:child_process" || module === "child_process",
 	);
@@ -521,8 +523,12 @@ export function scanRealProcessSpawn(
 		}
 	}
 
-	if (/child_process/.test(stripped)) {
-		for (const match of codeMatches(source, IMPORT_ACTUAL_CALL)) {
+	if (/child_process/.test(withStrings)) {
+		for (const match of codeMatches(
+			source,
+			IMPORT_ACTUAL_CALL,
+			scan.stripped,
+		)) {
 			if (!importActualReadsChildProcess(source, match)) continue;
 			const lineIdx = source.slice(0, match.index ?? 0).split("\n").length - 1;
 			if (hits.has(lineIdx)) continue;
@@ -534,7 +540,11 @@ export function scanRealProcessSpawn(
 		}
 	}
 
-	for (const match of codeMatches(source, SUPPORT_SPAWN_HELPER_CALL)) {
+	for (const match of codeMatches(
+		source,
+		SUPPORT_SPAWN_HELPER_CALL,
+		scan.stripped,
+	)) {
 		if (childProcessMocked || helperIsMocked(match[1], mocks)) continue;
 		const lineIdx = source.slice(0, match.index ?? 0).split("\n").length - 1;
 		if (!hits.has(lineIdx)) {
@@ -547,7 +557,11 @@ export function scanRealProcessSpawn(
 	}
 	// #5100: do not guess which client methods will reach sg.
 	if (!Object.hasOwn(AST_GREP_SPAWN_EXEMPTIONS, file)) {
-		for (const match of codeMatches(source, /\bnew\s+AstGrepClient\s*\(/g)) {
+		for (const match of codeMatches(
+			source,
+			/\bnew\s+AstGrepClient\s*\(/g,
+			scan.stripped,
+		)) {
 			const lineIdx = source.slice(0, match.index ?? 0).split("\n").length - 1;
 			hits.set(lineIdx, {
 				line: lineIdx + 1,
@@ -557,7 +571,7 @@ export function scanRealProcessSpawn(
 		}
 	}
 	if (!childProcessMocked) {
-		for (const hit of kitSpawnHits(source, stripped, mocks)) {
+		for (const hit of kitSpawnHits(scan, withStrings, mocks)) {
 			if (!hits.has(hit.line - 1)) hits.set(hit.line - 1, hit);
 		}
 	}
@@ -590,9 +604,9 @@ const EXPECT_ARG = /\bexpect\(\s*([^)]*)\)/;
 export function scanElapsedTimeAssertion(
 	_file: string,
 	source: string,
-	_context?: ScanContext,
+	context?: ScanContext,
 ): FlakeHit[] {
-	const stripped = stripSource(source, { strings: "blank" });
+	const stripped = (context ?? scanContext(source)).stripped;
 	const lines = stripped.split("\n");
 
 	const clockDerived = new Set<string>();
@@ -662,7 +676,13 @@ function timerBindings(
 	const local = new Set(["setTimeout", "setInterval"]);
 	const namespaces = new Set<string>();
 	const syntax = root ?? parse(Lang.TypeScript, source).root();
-	const visit = (node: SgNode): void => {
+	// Keep imports and declarations interleaved in source order: a later
+	// alias can depend on a binding the same pass just found.
+	for (const node of syntax.findAll({
+		rule: {
+			any: [{ kind: "import_statement" }, { kind: "variable_declarator" }],
+		},
+	})) {
 		if (node.kind() === "import_statement") {
 			const module = node
 				.field("source")
@@ -726,9 +746,7 @@ function timerBindings(
 			)
 				local.add(name.text());
 		}
-		for (const child of node.children()) visit(child);
-	};
-	visit(syntax);
+	}
 	return { local, namespaces };
 }
 
@@ -811,32 +829,28 @@ export function scanRawTimerWait(
 	});
 	if (!needsTimerAst(scan)) return hits;
 	const root = syntaxRoot(scan);
-	const visit = (node: SgNode): void => {
-		if (node.kind() === "call_expression") {
-			const fn = node.field("function");
-			const isLocal =
-				fn?.kind() === "identifier" &&
-				bindings.local.has(fn.text()) &&
-				!new Set(["setTimeout", "setInterval"]).has(fn.text());
-			const isNamespace =
-				fn?.kind() === "member_expression" &&
-				bindings.namespaces.has(fn.field("object")?.text() ?? "") &&
-				["setTimeout", "setInterval"].includes(
-					fn.field("property")?.text() ?? "",
-				);
-			const line = node.range().start.line;
-			if ((isLocal || isNamespace) && !stateAtLine[line]) {
-				if (!hits.some((hit) => hit.line === line))
-					hits.push({
-						line: line + 1,
-						text: lines[line]?.trim() ?? "",
-						reason: "aliased raw timer call outside vi.useFakeTimers()",
-					});
-			}
+	for (const node of root.findAll({ rule: { kind: "call_expression" } })) {
+		const fn = node.field("function");
+		const isLocal =
+			fn?.kind() === "identifier" &&
+			bindings.local.has(fn.text()) &&
+			!new Set(["setTimeout", "setInterval"]).has(fn.text());
+		const isNamespace =
+			fn?.kind() === "member_expression" &&
+			bindings.namespaces.has(fn.field("object")?.text() ?? "") &&
+			["setTimeout", "setInterval"].includes(
+				fn.field("property")?.text() ?? "",
+			);
+		const line = node.range().start.line;
+		if ((isLocal || isNamespace) && !stateAtLine[line]) {
+			if (!hits.some((hit) => hit.line === line))
+				hits.push({
+					line: line + 1,
+					text: lines[line]?.trim() ?? "",
+					reason: "aliased raw timer call outside vi.useFakeTimers()",
+				});
 		}
-		for (const child of node.children()) visit(child);
-	};
-	visit(root);
+	}
 	hits.sort((a, b) => a.line - b.line);
 	return hits;
 }
@@ -859,9 +873,9 @@ const WAIT_FOR_CALL = /\bvi\.waitFor\s*\(/;
 export function scanUngovernedWaitFor(
 	_file: string,
 	source: string,
-	_context?: ScanContext,
+	context?: ScanContext,
 ): FlakeHit[] {
-	const stripped = stripSource(source, { strings: "blank" });
+	const stripped = (context ?? scanContext(source)).stripped;
 	const lines = stripped.split("\n");
 	const stateAtLine = fakeTimersStateAtLine(lines);
 
