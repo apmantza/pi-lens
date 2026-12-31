@@ -441,8 +441,19 @@ interface ServerTouch extends SpawnedServer {
 	readonly inherited: boolean;
 	/** A send of this file was already running when the touch decided its own. */
 	readonly sendUnderWay: boolean;
-	/** The server holds these bytes from a recent touch, so nothing is sent. */
-	readonly skipped: boolean;
+	/**
+	 * What became of this touch's bytes. `skipped`: a recent touch landed them, so
+	 * nothing was sent. `deferred`: an earlier write still held the auxiliary's slot
+	 * (#1459). `superseded`: the queue sent something else, or nothing (#3481).
+	 * `timedOut`: no landing inside the write budget, or the write was rejected.
+	 */
+	send:
+		| "pending"
+		| "skipped"
+		| "landed"
+		| "deferred"
+		| "superseded"
+		| "timedOut";
 	/** #3405: its id, when a skipped server was owed a save and got it alone. */
 	readonly saved: string | undefined;
 	/** #1531: this file's publication stamp before the send. */
@@ -3582,7 +3593,7 @@ export class LSPService {
 					).get(info.id),
 					inherited: clientsInheritedByTouch.has(client),
 					sendUnderWay,
-					skipped,
+					send: skipped ? "skipped" : "pending",
 					saved,
 					baseline: readPathVersion(client),
 					owedAtEntry: auxAnswerBacklog(entry)?.owedSends,
@@ -3590,7 +3601,7 @@ export class LSPService {
 					carried: diags.length > 0 ? { diags, binding } : undefined,
 				};
 			});
-			const notifySkipped = touches.every((entry) => entry.skipped);
+			const notifySkipped = touches.every(({ send }) => send === "skipped");
 			const savedServerIds = touches.flatMap(({ saved }) => saved ?? []);
 			// #6294: a skipped server's stored answer may predate the re-check that
 			// another file's save starts (replayed at once, it kept the finding a
@@ -3599,7 +3610,9 @@ export class LSPService {
 			// Read when an answer is judged due, not before the send: a save that
 			// lands during this touch counts (#6495).
 			const lastSaveAt = (entry: ServerTouch): number =>
-				entry.skipped ? this.otherFileSavedAt(entry.client, filePath) : 0;
+				entry.send === "skipped"
+					? this.otherFileSavedAt(entry.client, filePath)
+					: 0;
 			// #1549/#1586: does this auxiliary's publication describe exactly the bytes
 			// this touch carries? THE coverage predicate — every door reads it, so a
 			// scanner can never be named uncovered while its findings ride along in
@@ -3639,7 +3652,7 @@ export class LSPService {
 			const storedAuxAnswer = (
 				entry: ServerTouch,
 			): StoredAuxiliaryAnswer | undefined => {
-				if (!entry.skipped) return undefined;
+				if (entry.send !== "skipped") return undefined;
 				const backlog = auxAnswerBacklog(entry);
 				const sent = entry.client.getSentContent?.(filePath);
 				return {
@@ -3686,21 +3699,11 @@ export class LSPService {
 			// proceed — the diagnostics wait below is separately bounded and simply
 			// returns no fresh diagnostics for the server(s) that stalled.
 			//
-			// Holds the serverId of every server whose write did NOT land in time.
-			// The file-level `notifyWriteTimedOut` (logged below) means "at least one
-			// server timed out"; this list carries the per-server detail the
-			// demonstratedReady gate reads so a healthy sibling stays eligible.
-			const notifyWriteTimedOutServerIds: string[] = [];
-			// #1459: auxiliaries whose resync was DEFERRED because the gate already had
-			// one outstanding write for that server. They carry no evidence about this
-			// content, so they join the coverage gap below.
-			const notifyDeferredServerIds: string[] = [];
-			// #3481: servers whose queue did not send this touch's content: a later
-			// read was sent instead, or the path is closing or was renamed away
-			// (#3477), or the client died or its transport refused the write
-			// (#3543). The touch must not stamp the drift record, and its
-			// lsp_touch_file row names them.
-			const supersededServerIds: string[] = [];
+			// The rows and the result name servers in the order their writes settled,
+			// which is this list's order, not the record's.
+			const settledSends: ServerTouch[] = [];
+			const sentAs = (send: ServerTouch["send"]): string[] =>
+				serverIdsOf(settledSends.filter((entry) => entry.send === send));
 			if (!notifySkipped) {
 				const budget = notifyWriteBudgetMs();
 				// #1459: how long a queued auxiliary may wait for its resync slot. Bounded
@@ -3738,7 +3741,7 @@ export class LSPService {
 						// that landed. Pushing again would clear its diagnostic cache for
 						// nothing — leave its debounce entry (and its original timestamp)
 						// alone so the window still expires naturally.
-						if (entry.skipped) return;
+						if (entry.send === "skipped") return;
 						// Same identity as the broken/demonstratedReady maps.
 						const clientKey = await this.demonstratedReadyKeyFor(
 							entry.info,
@@ -3785,27 +3788,18 @@ export class LSPService {
 									)
 									.then((sent) => sent !== false),
 						);
-						if (write.outcome === "deferred") {
-							// #1459: the auxiliary's resync slot stayed taken, so this
-							// touch reports the scanner as uncovered.
-							notifyDeferredServerIds.push(entry.info.id);
-							return;
-						}
-						if (write.outcome === "landed") {
+						entry.send =
+							write.outcome === "rejected" ? "timedOut" : write.outcome;
+						settledSends.push(entry);
+						if (entry.send === "landed") {
 							// #1253: record the debounce entry for THIS server only, and only
 							// because its own write landed. A server whose write timed out or
 							// rejected falls through without an entry, so the next touch
 							// re-pushes it instead of laundering the failure into a later
 							// touch that looks fully delivered (which the silent-clean gates
-							// would then read as a confirmed clean).
+							// would then read as a confirmed clean). #3481: nor does a
+							// superseded one, so a revert to `content` is sent.
 							this.markTouched(filePath, entry.info.id, entry.client);
-						} else if (write.outcome === "superseded") {
-							// #3481: the server does not hold `content` (a later read, a
-							// closing/closed path, or a dead client, #3543), so no debounce
-							// entry either: a revert to `content` must be sent.
-							supersededServerIds.push(entry.info.id);
-						} else {
-							notifyWriteTimedOutServerIds.push(entry.info.id);
 						}
 					}),
 				);
@@ -3820,41 +3814,37 @@ export class LSPService {
 				// its older `syncedAt` and older fingerprint keep the document eligible,
 				// so the next sweep re-pushes it at full scope instead of going blind.
 				//
-				// BOTH exit lists, not just the timed-out one. The #1459 gate defers an
-				// auxiliary whose previous write is still outstanding, and that server
-				// leaves the write loop early without ever joining
-				// `notifyWriteTimedOutServerIds`. Reading only that list let a deferred
-				// scanner's untouched view be stamped as covered — the same laundering
-				// through a different door.
+				// Every other `send` refuses the stamp, a #1459 deferral included: its
+				// auxiliary still holds its previous view.
 				this.documentDrift.recordFullyCoveredSync(
 					filePath,
 					content,
 					touches,
-					notifyWriteTimedOutServerIds.length === 0 &&
-						notifyDeferredServerIds.length === 0 &&
-						supersededServerIds.length === 0,
+					touches.every(({ send }) => send === "landed" || send === "skipped"),
 					startedAt,
 					contentFingerprint,
 				);
-				if (notifyWriteTimedOutServerIds.length > 0) {
-					logLatency({
-						type: "phase",
-						phase: "lsp_notify_timeout",
-						filePath: normalizedPath,
-						durationMs: Date.now() - startedAt,
-						metadata: {
-							source,
-							clientScope,
-							serverCount: touches.length,
-							timedOutServerIds: notifyWriteTimedOutServerIds,
-						},
-					});
-				}
 			}
+			const notifyWriteTimedOutServerIds = sentAs("timedOut");
+			const supersededServerIds = sentAs("superseded");
 			// File-level flag: at least one server's write timed out. Kept as the
 			// observability summary (`lsp_touch_file.notifyWriteTimedOut`); the
 			// `inconclusive` verdict reads the PRIMARY-scoped flag below (#1549).
 			const notifyWriteTimedOut = notifyWriteTimedOutServerIds.length > 0;
+			if (notifyWriteTimedOut) {
+				logLatency({
+					type: "phase",
+					phase: "lsp_notify_timeout",
+					filePath: normalizedPath,
+					durationMs: Date.now() - startedAt,
+					metadata: {
+						source,
+						clientScope,
+						serverCount: touches.length,
+						timedOutServerIds: notifyWriteTimedOutServerIds,
+					},
+				});
+			}
 			// #1549: the honesty verdict is decided from the PRIMARY population only.
 			// An auxiliary that missed a deadline is a named coverage gap, never an
 			// inconclusive touch — see `resolveTouchVerdict` (diagnostic-binding.ts).
@@ -3864,9 +3854,6 @@ export class LSPService {
 				notifyWriteTimedOutServerIds.filter((id) => primaryServerIds.has(id));
 			const primaryNotifyWriteTimedOut =
 				primaryNotifyWriteTimedOutServerIds.length > 0;
-			// #1459: read by the diagnostics wait and the merge below — a deferred
-			// server is neither waited on nor read from.
-			const deferredResyncServerIds = new Set(notifyDeferredServerIds);
 
 			let diagnosticsTimedOut = false;
 			// #1549: every server (any role) that produced no publication evidence when
@@ -4010,7 +3997,7 @@ export class LSPService {
 					primaries: primaryEntries,
 					answered: (entry) =>
 						entry.client.getAllDiagnostics().has(normalizedPath),
-					superseded: (entry) => supersededServerIds.includes(entry.info.id),
+					superseded: (entry) => entry.send === "superseded",
 					onlyAskSettles,
 					snapshots: () => this.getCapabilitySnapshots(filePath),
 					cascadeTier: (snapshots) =>
@@ -4273,7 +4260,7 @@ export class LSPService {
 				const timeoutMs = Math.max(
 					0,
 					...touches
-						.filter((e) => !deferredResyncServerIds.has(e.info.id))
+						.filter((e) => e.send !== "deferred")
 						.map((e) => timeoutFor(e.client.serverId)),
 				);
 
@@ -4512,7 +4499,7 @@ export class LSPService {
 					});
 					const outcome = (): AuxiliaryWaitOutcome => {
 						// #1459: never sent these bytes and not waited on, so not "silent".
-						if (deferredResyncServerIds.has(serverId)) return "deferred";
+						if (entry.send === "deferred") return "deferred";
 						if (!raced) return "cut_off";
 						if (published) return "answered";
 						// #6041: the stamp moved while an earlier send was still owed, so it
@@ -4614,7 +4601,7 @@ export class LSPService {
 					// budget and would flip the touch to `inconclusive`, discarding a
 					// primary answer that IS trustworthy. It contributes no wait; the
 					// coverage gap below is what reports its absence.
-					if (deferredResyncServerIds.has(entry.info.id)) {
+					if (entry.send === "deferred") {
 						return Promise.resolve(undefined);
 					}
 					const serverTimeout = perServerWaitTimeouts[entryIndex];
@@ -4665,7 +4652,7 @@ export class LSPService {
 						// own `abortSignal` in `cancelOptions` still wins.
 						const signalOptions = {
 							abortSignal: touchAbortSignal,
-							...(entry.skipped && {
+							...(entry.send === "skipped" && {
 								syncHeldDocuments,
 							}),
 							...cancelOptions,
@@ -4685,9 +4672,11 @@ export class LSPService {
 						// which was sent nothing, has nothing to wait for, unless a
 						// later save of another file may still change it (#6294).
 						return (
-							entry.skipped && answerDueMs <= 0 && auxCoversThisContent(entry)
+							entry.send === "skipped" &&
+							answerDueMs <= 0 &&
+							auxCoversThisContent(entry)
 								? Promise.resolve(undefined)
-								: (!entry.skipped || answerDueMs > 0) &&
+								: (entry.send !== "skipped" || answerDueMs > 0) &&
 									  Number.isFinite(baseline)
 									? entry.client.waitForDiagnostics(
 											filePath,
@@ -5452,7 +5441,7 @@ export class LSPService {
 					// it cannot have "timed out" — it is already reported as a coverage gap.
 					const waited = touches.filter(
 						(entry) =>
-							!deferredResyncServerIds.has(entry.info.id) &&
+							entry.send !== "deferred" &&
 							!diagnosticsUnsupportedServerIds.includes(entry.info.id),
 					);
 					const unanswered = waited.filter((entry) =>
@@ -5620,7 +5609,7 @@ export class LSPService {
 			// Which DEFERRED auxiliaries this touch genuinely carries no evidence from.
 			// The deferral itself only proves the gate did not send these bytes on THIS
 			// touch; whether the scanner has reported on them is a content-hash question.
-			const uncoveredDeferredServerIds = notifyDeferredServerIds.filter(
+			const uncoveredDeferredServerIds = sentAs("deferred").filter(
 				(serverId) => !auxCoveredAtMerge.has(serverId),
 			);
 			// An AUXILIARY whose notify write never landed still holds the previous
@@ -5638,7 +5627,7 @@ export class LSPService {
 				.filter(
 					(entry) =>
 						entry.auxiliary &&
-						notifyWriteTimedOutServerIds.includes(entry.info.id) &&
+						entry.send === "timedOut" &&
 						!auxCoveredAtMerge.has(entry.info.id),
 				)
 				.map((entry) => entry.info.id);
@@ -5913,7 +5902,7 @@ export class LSPService {
 						serverId,
 						options.sessionId,
 					);
-					if (marked && supersededServerIds.includes(serverId)) continue;
+					if (marked && entry.send === "superseded") continue;
 					const inline = answerAtMerge.get(entry.client)!;
 					const strategy = getStrategy(
 						serverId,
@@ -6048,7 +6037,7 @@ export class LSPService {
 					(entry) =>
 						entry.auxiliary &&
 						(diagnosticsUnansweredServerIds.includes(entry.info.id) ||
-							notifyWriteTimedOutServerIds.includes(entry.info.id)) &&
+							entry.send === "timedOut") &&
 						!auxCoveredAtMerge.has(entry.info.id),
 				)
 				.map((entry) => entry.info.id);
@@ -6168,11 +6157,10 @@ export class LSPService {
 			// would have set `diagnosticsTimedOut`, and the gates that clear that flag
 			// retract its attribution precisely because they certified its silence AS the
 			// answer (`retractPrimaryTimeoutAttribution`).
-			const notifyTimedOutServerIds = new Set(notifyWriteTimedOutServerIds);
 			const uncoveredServerIds = new Set(unconfirmedServerIds);
 			if (diagnosticsMode !== "none" && !diagnosticsTimedOut) {
 				for (const entry of touches) {
-					if (notifyTimedOutServerIds.has(entry.info.id)) continue;
+					if (entry.send === "timedOut") continue;
 					if (uncoveredServerIds.has(entry.info.id)) continue;
 					const key = await this.demonstratedReadyKeyFor(entry.info, filePath);
 					// #3502: only for the client still registered under the key. One
@@ -6361,9 +6349,8 @@ export class LSPService {
 			// #5040, #6704: what the merge reports without the server having renewed
 			// it. A sync confirm is a command's answer, never a cached one.
 			if (collected !== undefined && !syncConfirmed) {
-				const askedPrimaries = touches.filter(
-					({ info, auxiliary }) =>
-						!auxiliary && !notifyWriteTimedOutServerIds.includes(info.id),
+				const askedPrimaries = primaryEntries.filter(
+					({ send }) => send !== "timedOut",
 				);
 				Object.assign(
 					result,
