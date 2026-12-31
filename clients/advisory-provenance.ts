@@ -321,8 +321,8 @@ export function validateAdvisoryProvenance(
 //     Unreadable is not absent; a missed drop is noise, a wrong drop is a lost
 //     secret.
 //   - Bounded cost: findings are deduped by their RAW cited string first —
-//     zero filesystem work — before anything pays for `resolveRunnerPath`'s
-//     ancestor walk or `normalizeMapKey`'s realpath. A first cut that deduped
+//     zero filesystem work — before anything pays for the realpath in
+//     `resolveRunnerPath`'s `normalizeMapKey`. A first cut that deduped
 //     by the resolved/canonical key instead still ran that expensive step
 //     once per FINDING, not once per unique path, because the dedup lookup
 //     came after the cost it was meant to avoid: #1461's live 126-finding

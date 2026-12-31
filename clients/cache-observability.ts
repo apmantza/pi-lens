@@ -1800,10 +1800,10 @@ function canonicalJsonValue(value: unknown, seen: Set<object>): string {
 	if (value === null) return "null";
 	const kind = typeof value;
 	if (kind === "string") return JSON.stringify(value);
-	if (kind === "number")
-		return Number.isFinite(value as number) ? String(value) : "null";
+	if (typeof value === "number")
+		return Number.isFinite(value) ? String(value) : "null";
 	if (kind === "boolean") return (value as boolean) ? "true" : "false";
-	if (kind === "bigint") return JSON.stringify(String(value));
+	if (typeof value === "bigint") return JSON.stringify(String(value));
 	// undefined, function and symbol serialize as absent (object) or null
 	// (array); both callers below decide which, matching JSON.stringify.
 	if (kind !== "object") return "null";

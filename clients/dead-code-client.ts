@@ -19,7 +19,6 @@ import { hasKindExtension } from "./file-kinds.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { resolve } from "node:path";
 import {
 	extractTomlTableSection,
 	parseTomlStringArray,
@@ -238,7 +237,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	recentHardFailure(cwd: string): string | null {
 		const root = this.resolveProjectRoot(cwd || process.cwd());
 		if (!root) return null;
-		return this.hardFailures.recent(resolve(root));
+		return this.hardFailures.recent(path.resolve(root));
 	}
 
 	private get minConfidence(): number {

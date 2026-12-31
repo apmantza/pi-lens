@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { dirname, extname, resolve } from "node:path";
+import { dirname, extname } from "node:path";
 import { normalizeToml } from "./cargo-manifest.js";
 import { TOOLS } from "./installer/index.js";
 import { isJstsFactFile, TERRAGRUNT_FILENAMES } from "./file-kinds.js";
@@ -1974,7 +1974,7 @@ const LINT_RUNNER_CONFIGS: ReadonlyMap<LintRunnerName, ToolConfigId> = new Map<
  */
 export function projectLintChoice(filePath: string): ProjectChoice | undefined {
 	const runners = getLinterPolicyForFile(filePath)?.runnerNames ?? [];
-	const start = dirname(resolve(filePath));
+	const start = dirname(path.resolve(filePath));
 	for (const runner of runners) {
 		// ktlint has no config file of its own: a project chooses it through
 		// Spotless or the ktlint Gradle plugin, the detectors pi-lens already
@@ -2009,7 +2009,7 @@ export function projectAutofixChoice(
 	const ext = extname(filePath).toLowerCase();
 	if (
 		(ext === ".kt" || ext === ".kts") &&
-		hasKtfmtConfig(dirname(resolve(filePath)))
+		hasKtfmtConfig(dirname(path.resolve(filePath)))
 	)
 		return { tool: "ktfmt" };
 	return lint;

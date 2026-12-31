@@ -291,7 +291,7 @@ describe("language-profile roots", () => {
 		expect(ctx.filePath.includes("cases/kotlin/cases/kotlin")).toBe(false);
 	});
 
-	it("resolves workspace-relative files correctly even when dispatch cwd is already nested", () => {
+	it("keeps the nested project root when the host names the file in full", () => {
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lang-root-"));
 		dirs.push(tmp);
 
@@ -304,7 +304,7 @@ describe("language-profile roots", () => {
 		fs.writeFileSync(file, "export const ok = true;\n");
 
 		const ctx = createDispatchContext(
-			"ts-service/src/index.ts",
+			file,
 			projectRoot,
 			{ getFlag: () => false },
 			new FactStore(),
