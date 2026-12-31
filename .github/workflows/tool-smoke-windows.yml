@@ -194,14 +194,14 @@ jobs:
           # shellcheck disable=SC2086  # ROWS is a space-separated row list
           node scripts/smoke-tools.mjs --install --verbose --min-pass=20 $ROWS 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-tool.log"
 
-      - name: Test-runner layer (planted failing test reported failing)
+      - name: Test-runner layer (what the agent is told)
         id: test_runners
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         shell: bash
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-test-runners.log"
+          node scripts/smoke-tools.mjs --test-runners vitest-latest jest-latest pytest-latest go-test --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-windows-test-runners.log"
 
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer

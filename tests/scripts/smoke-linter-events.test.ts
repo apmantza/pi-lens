@@ -30,6 +30,7 @@ import {
 	NOT_LINTERS,
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
+import { SCANNER_EVENTS } from "../../scripts/lib/smoke-scanner-events.mjs";
 import { observe } from "../../scripts/lib/smoke-scanner-run.mjs";
 import {
 	AUTOFIX_FIXTURES,
@@ -276,6 +277,79 @@ describe("declaring a row", () => {
 
 // #6744: a `.prisma` edit with no prisma reached `npx --no prisma`, and no
 // nightly event hid a tool, so nothing showed what a linter says without one.
+// Recurrence (#6475): the Windows nightly read the vitest entry as stale, the
+// Linux one still needed it.
+describe("a defect of one platform", () => {
+	const known = {
+		"a/failing": { issue: 1, got: "clean" as const, platforms: ["linux"] },
+	};
+	const ok = { kind: "ok" as const, detail: "good" };
+	const wrong = {
+		kind: "wrong" as const,
+		got: "clean" as const,
+		detail: "bad",
+	};
+	const on = (platform: string, judged: typeof ok | typeof wrong) =>
+		declare("a", "failing", judged, { skips: {}, known, platform }).state;
+
+	it("excuses its answer there and nowhere else", () => {
+		expect(on("linux", wrong)).toBe("known-defect");
+		expect(on("win32", wrong)).toBe("fail");
+	});
+
+	it("is stale only where it holds", () => {
+		expect(on("linux", ok)).toBe("fail");
+		expect(on("win32", ok)).toBe("pass");
+	});
+});
+
+// Recurrence (#6475): govulncheck read a corrected project as failing for four
+// standard-library advisories of the runner's toolchain.
+describe("a live advisory database's clean read", () => {
+	const planted = "govulncheck:GO-1";
+	const read = (rules: string[], event = "fixed") =>
+		observe(
+			{
+				text: "go.mod",
+				ran: true,
+				diagnostics: rules.map((rule) => ({
+					rule,
+					filePath: "/p/go.mod",
+				})),
+			},
+			{ event, root: "/p", advisories: { tool: "govulncheck", planted } },
+		);
+
+	it.each(["fixed", "ignored"])(
+		"%s: names another advisory and reads clean",
+		(event) => {
+			const seen = read(["govulncheck:GO-2"], event);
+			expect(seen.unplanted).toEqual(["govulncheck:GO-2"]);
+			expect(judgeEvent("fixed", seen).kind).toBe("ok");
+		},
+	);
+
+	it.each([
+		["the planted id", planted],
+		["another kind of finding", "trivy-secret:github-pat"],
+	])("still fails on %s", (_name, rule) => {
+		const seen = read(["govulncheck:GO-2", rule]);
+		expect(judgeEvent("fixed", seen).kind).toBe("wrong");
+	});
+
+	it("drops nothing from a row that must find", () => {
+		expect(read(["govulncheck:GO-2"], "planted").unplanted).toEqual([]);
+	});
+
+	it("is declared by the scanners that fetch their database", () => {
+		expect(
+			Object.entries(SCANNER_EVENTS)
+				.filter(([, spec]) => spec.liveAdvisories)
+				.map(([tool]) => tool),
+		).toEqual(["trivy", "govulncheck"]);
+	});
+});
+
 describe("the absent event", () => {
 	/** Linters whose installer id is not their runner id. */
 	const TOOL_OF: Record<string, string> = {
@@ -337,8 +411,8 @@ describe("the absent event", () => {
 // it off PATH did not hide it and the `absent` row ran it.
 describe("a hidden command, spawned by its full path", () => {
 	it.each([
-		["node", "ENOENT ENOENT ENOENT false true"],
-		["go", "ran ran ran true true"],
+		["node", "ENOENT ENOENT ENOENT false true false"],
+		["go", "ran ran ran true true false"],
 	])("with %s hidden reads %s", (hidden, expected) => {
 		const lib = pathToFileURL(
 			path.resolve("scripts/lib/smoke-absent.mjs"),
@@ -348,7 +422,7 @@ describe("a hidden command, spawned by its full path", () => {
 		fs.mkdirSync(named);
 		const code = `
 			import { spawn, spawnSync, execFileSync } from "node:child_process";
-			import { existsSync } from "node:fs";
+			import fs, { existsSync, writeFileSync } from "node:fs";
 			import { hideSpawns } from ${JSON.stringify(lib)};
 			hideSpawns([${JSON.stringify(hidden)}]);
 			const node = process.execPath;
@@ -361,7 +435,12 @@ describe("a hidden command, spawned by its full path", () => {
 					.on("exit", () => done("ran"));
 			});
 			const dir = ${JSON.stringify(named)};
-			process.stdout.write([sync, file, async, existsSync(node), existsSync(dir)].join(" "));
+			const seen = [sync, file, async, existsSync(node), existsSync(dir)];
+			// A hidden file that cannot be stat'ed stays hidden (#6475, Windows).
+			const locked = dir + "/" + ${JSON.stringify(hidden)};
+			writeFileSync(locked, "");
+			fs.statSync = () => { throw new Error("EACCES"); };
+			process.stdout.write([...seen, existsSync(locked)].join(" "));
 		`;
 		const out = spawnSync(
 			process.execPath,

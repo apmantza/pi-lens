@@ -34,3 +34,14 @@ export function select(populations, wantedLayers, names, serversOf) {
 	const servers = [...new Set(all.filter(picked).flatMap(serversOf))].sort();
 	return { layers, servers, unknown };
 }
+
+/**
+ * What an unknown name is answered with. A table layer's names are its rows, so
+ * they are listed; an LSP layer also takes server ids.
+ */
+export function refusal(unknown, populations, listed) {
+	const said = `no fixture and no server is named: ${unknown.join(", ")}`;
+	if (!listed) return said;
+	const names = Object.values(populations).flat();
+	return `${said}; there are ${[...new Set(names.map((fx) => fx.lang))].join(", ")}`;
+}

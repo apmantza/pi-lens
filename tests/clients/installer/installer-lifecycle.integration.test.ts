@@ -1,3 +1,4 @@
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
@@ -32,9 +33,9 @@ function writeFakeNpm(dir: string): {
 			'const { spawn } = require("node:child_process");',
 			'fs.appendFileSync(process.env.FAKE_NPM_COUNTER, "install\\n");',
 			'if (process.env.FAKE_NPM_SLOW === "1") {',
-			' const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+			` const child = spawn(process.execPath, ["-e", "${HANG_SOURCE}"], { stdio: "ignore" });`,
 			" fs.writeFileSync(process.env.FAKE_NPM_CHILD_PID, String(child.pid));",
-			" setInterval(() => {}, 1000);",
+			` ${HANG_SOURCE}`,
 			// #2722: a layout PLAN (a JSON file of {path, content, mode} entries,
 			// written by the test in TypeScript) rather than more generated-source
 			// escaping — the intelephense case has to lay down a whole package tree

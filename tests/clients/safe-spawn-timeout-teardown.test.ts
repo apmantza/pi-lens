@@ -27,10 +27,10 @@ import {
 } from "../../clients/spawn-timeout-cooldown.js";
 import { flushLatencyLog } from "../../clients/latency-logger.js";
 import { getGlobalPiLensDir } from "../../clients/file-utils.js";
+import { HANG_SOURCE } from "../support/hang-child.mjs";
 
-const WEDGED = "setInterval(() => {}, 1_000_000);";
-const WEDGED_SIGTERM_IMMUNE =
-	"process.on('SIGTERM', () => {}); setInterval(() => {}, 1_000_000);";
+const WEDGED = HANG_SOURCE;
+const WEDGED_SIGTERM_IMMUNE = `process.on('SIGTERM', () => {}); ${HANG_SOURCE}`;
 
 const OUTCOMES = ["exited", "killed-by-signal", "escalate-kill"] as const;
 

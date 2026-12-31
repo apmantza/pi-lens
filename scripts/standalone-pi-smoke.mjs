@@ -353,7 +353,8 @@ async function session(name, run, options) {
 	});
 	let ended = 0;
 	pi.onMessage((m) => {
-		if (m.type === "agent_end") ended++;
+		// Pi can go on after `agent_end` (a retry, a queued message); this one is last.
+		if (m.type === "agent_settled") ended++;
 	});
 	const deadline = Date.now() + SESSION_TIMEOUT_MS;
 	const until = async (what, probe) => {

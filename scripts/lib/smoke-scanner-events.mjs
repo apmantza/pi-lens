@@ -9,6 +9,12 @@
  * corrected project with a config the tool rejects; `crash` names the binary
  * replaced by one that dies; `turn` is the turn-end story; `awkward` runs on
  * every tool. `{ none: "<reason>" }` marks a combination that cannot exist.
+ *
+ * `liveAdvisories` marks a tool that judges against an advisory database it
+ * fetches, so a corrected project gains findings with time. Its clean reads
+ * (`fixed`, `ignored`) are judged on the planted id alone: that one must be
+ * gone, and every other advisory id (`<tool>:<id>`) is printed in the row. A
+ * finding of any other kind still fails the row.
  */
 
 import { linterNames } from "./smoke-linter-events.mjs";
@@ -259,6 +265,7 @@ export const SCANNER_EVENTS = {
 	trivy: {
 		tools: ["trivy"],
 		cacheKey: "trivy",
+		liveAdvisories: true,
 		project: trivyProject("1.2.5"),
 		planted: { file: "package-lock.json", rule: "trivy:CVE-2021-44906" },
 		also: {
@@ -283,10 +290,12 @@ export const SCANNER_EVENTS = {
 	govulncheck: {
 		tools: [],
 		cacheKey: "govulncheck",
+		liveAdvisories: true,
 		setup: ["go", "mod", "tidy"],
 		project: goProject("v0.3.7", GO_MAIN),
 		planted: { file: "main.go", rule: "govulncheck:GO-2022-1059" },
 		// No dependency at all: every `x/text` version gains advisories in time.
+		// The Go standard library of the runner's toolchain still does.
 		fixed: {
 			"go.mod": "module scan-fixture\n\ngo 1.22\n",
 			"main.go": 'package main\n\nfunc main() {\n\tprintln("ok")\n}\n',

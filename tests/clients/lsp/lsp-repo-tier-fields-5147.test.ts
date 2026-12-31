@@ -62,6 +62,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 const dirs: string[] = [];
 const pids: number[] = [];
@@ -96,7 +97,7 @@ for (const key of ["GLOBAL_ENV", "PROJECT_ENV"]) env[key] = process.env[key] ?? 
 fs.writeFileSync(record, JSON.stringify({ argv: rest, env }));
 process.stdin.on("end", () => process.exit(0));
 process.stdin.resume();
-setInterval(() => {}, 1000);
+${HANG_SOURCE}
 `;
 
 type Trust = "trusted" | "untrusted" | "unknown";
