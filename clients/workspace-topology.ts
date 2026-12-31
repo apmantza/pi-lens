@@ -407,18 +407,22 @@ function walkToNearestMatch(
 	matches: (markers: DirectoryMarkers) => boolean,
 	capMetadata: Record<string, unknown>,
 	homeDir: string,
+	onDirectory?: (dir: string) => void,
 ): string | undefined {
 	const key = walkCacheKey(startDir, cacheSuffix);
 	const cached = walkCache.get(key);
 	if (cached) {
 		const startDirMtime = cached.dirMtimes[0];
+		// A tracking caller records each visited marker as evidence for the
+		// result. Recheck ancestor directories before replaying a tracked miss.
 		const isFresh =
-			cached.dir === undefined
+			cached.dir === undefined && onDirectory === undefined
 				? startDirMtime !== undefined &&
 					Date.now() - cached.walkedAtMs < FRESHNESS_CADENCE_MS &&
 					safeDirMtimeMs(startDirMtime.dir) === startDirMtime.mtimeMs
 				: dirMtimesStillFresh(cached.dirMtimes);
 		if (isFresh) {
+			if (onDirectory) for (const { dir } of cached.dirMtimes) onDirectory(dir);
 			touchWalk(key, cached);
 			return cached.dir;
 		}
@@ -439,6 +443,7 @@ function walkToNearestMatch(
 			});
 			break;
 		}
+		onDirectory?.(dir);
 		const markers = getDirectoryMarkers(dir);
 		dirMtimes.push({ dir, mtimeMs: markers.dirMtimeMs });
 		if (matches(markers)) {
@@ -484,7 +489,8 @@ function walkToNearestMatch(
  * Cached per `(startDir, markerKey)`. Hits are invalidated when any visited
  * directory's mtime changes. Misses are revalidated against `startDir`'s mtime
  * and the shared freshness cadence, so ancestor marker changes are eventually
- * found without unrelated ancestor churn forcing a re-walk.
+ * found without unrelated ancestor churn forcing a re-walk. A caller that
+ * records the visited directories validates every visited directory on a miss.
  */
 export function findNearestDirWithMarker(
 	startDir: string,
@@ -493,6 +499,7 @@ export function findNearestDirWithMarker(
 		"dir" | "dirMtimeMs" | "entryNames" | "entryFileNames"
 	>,
 	homeDir: string = os.homedir(),
+	onDirectory?: (dir: string) => void,
 ): string | undefined {
 	return walkToNearestMatch(
 		startDir,
@@ -500,6 +507,7 @@ export function findNearestDirWithMarker(
 		(markers) => Boolean(markers[markerKey]),
 		{ markerKey },
 		homeDir,
+		onDirectory,
 	);
 }
 
@@ -621,8 +629,14 @@ export function findPiLensConfigMarkerInDir(
 export function findGoverningTsconfigDir(
 	startDir: string,
 	homeDir: string = os.homedir(),
+	onDirectory?: (dir: string) => void,
 ): string | undefined {
-	return findNearestDirWithMarker(startDir, "tsconfigPath", homeDir);
+	return findNearestDirWithMarker(
+		startDir,
+		"tsconfigPath",
+		homeDir,
+		onDirectory,
+	);
 }
 
 export interface WorkspaceManifestMarkers {

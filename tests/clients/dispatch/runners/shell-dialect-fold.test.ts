@@ -145,6 +145,12 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 				options.laneAnswers === false
 					? undefined
 					: { diags: [], confirmation: "confirmed" },
+			// #6815: the answering server is live, rooted at the project.
+			getCapabilitySnapshots: (async () =>
+				["bash", "shuck", "toml", "zshz"].map((serverId) => ({
+					serverId,
+					root: tmpDir,
+				}))) as never,
 		});
 		const {
 			makeRunnerCtx,

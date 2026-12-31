@@ -49,6 +49,7 @@ import {
 } from "../../../clients/project-trust.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
+import * as lspConfig from "../../../clients/lsp/config.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 // The real binaries' output for the two fixture files (shellcheck 0.10 and
@@ -76,6 +77,26 @@ const { safeSpawnAsync, lintCalls } = vi.hoisted(() => {
 						fix: null,
 					},
 				]),
+				stderr: "",
+			};
+		}
+		if (name.startsWith("pyright") && args[0] === "--outputjson") {
+			lintCalls.push("pyright");
+			return {
+				error: null,
+				status: 1,
+				stdout: JSON.stringify({
+					summary: { filesAnalyzed: 1 },
+					generalDiagnostics: [
+						{
+							file: String(args.at(-1)),
+							severity: "error",
+							message: '"x" is not defined',
+							rule: "reportUndefinedVariable",
+							range: { start: { line: 0, character: 0 } },
+						},
+					],
+				}),
 				stderr: "",
 			};
 		}
@@ -107,6 +128,12 @@ vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
+/** The shell and toml servers live at `root()`; `undefined` is no server. */
+const liveAt = (root: () => string | undefined) => async () => {
+	const at = root();
+	return at ? ["bash", "toml"].map((serverId) => ({ serverId, root: at })) : [];
+};
+
 /** The language server behind the LSP service: what its touch answered. */
 const touchFile = vi.fn();
 
@@ -122,6 +149,7 @@ function plantExecutable(file: string): void {
 describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 	const savedPath = process.env.PATH;
+	let serverRoot: string | undefined;
 	const planted: string[] = [];
 
 	beforeEach(() => {
@@ -129,7 +157,13 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		const pathDir = path.join(env.tmpDir, "pathbin");
 		// shellcheck is on PATH, as the bash server needs it to embed the lint;
 		// neither server is, so master's PATH gate read both as absent.
-		plantExecutable(path.join(pathDir, "shellcheck"));
+		// Windows resolves a bare name only with an executable suffix (#6670).
+		plantExecutable(
+			path.join(
+				pathDir,
+				process.platform === "win32" ? "shellcheck.cmd" : "shellcheck",
+			),
+		);
 		process.env.PATH = pathDir;
 		// pi-lens's store holds both servers (and the taplo the CLI resolves).
 		const store = getGlobalPiLensDir();
@@ -143,8 +177,13 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		lintCalls.length = 0;
 		touchFile.mockReset();
 		installLspService(
-			makeLspServiceDouble({ supportsLSP: () => true, touchFile }) as never,
+			makeLspServiceDouble({
+				supportsLSP: () => true,
+				touchFile,
+				getCapabilitySnapshots: liveAt(() => serverRoot) as never,
+			}) as never,
 		);
+		serverRoot = env.tmpDir;
 		resetDispatchAvailabilityState();
 		setProjectTrustState("trusted");
 	});
@@ -160,6 +199,7 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		kind: Extract<FileKind, "shell" | "toml">,
 		body: string,
 		piLensJson?: Record<string, unknown>,
+		fileDir = "",
 	): Promise<DispatchResult> {
 		const root = env.tmpDir;
 		if (piLensJson)
@@ -167,7 +207,12 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 				path.join(root, ".pi-lens.json"),
 				JSON.stringify(piLensJson),
 			);
-		const file = path.join(root, kind === "shell" ? "a.sh" : "bad.toml");
+		const file = path.join(
+			root,
+			fileDir,
+			kind === "shell" ? "a.sh" : "bad.toml",
+		);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, body);
 		const pi = { getFlag: (flag: string) => flag === "no-delta" };
 		const ctx = createDispatchContext(
@@ -215,6 +260,34 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
 			"shellcheck",
 		);
+	});
+
+	// #6815: the answer counts only under the configuration the command reads.
+	it.each([
+		["shell", ".shellcheckrc", "disable=SC2086\n"],
+		["toml", ".taplo.toml", "exclude = []\n"],
+	] as const)(
+		"runs the %s CLI when its config sits below the server's root, or no server is live",
+		async (kind, name, text) => {
+			touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+			serverRoot = path.dirname(env.tmpDir);
+			fs.writeFileSync(path.join(env.tmpDir, name), text);
+			await dispatch(kind, kind === "shell" ? SHELL_BODY : TOML_BODY);
+			expect(lintCalls).toEqual([cli[kind]]);
+			lintCalls.length = 0;
+			serverRoot = undefined;
+			await dispatch(kind, kind === "shell" ? SHELL_BODY : TOML_BODY);
+			expect(lintCalls).toEqual([cli[kind]]);
+		},
+	);
+
+	// shellcheck searches from the script's folder, the server from its root.
+	it("runs shellcheck when a config beside the script is below the root", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		fs.mkdirSync(path.join(env.tmpDir, "sub"));
+		fs.writeFileSync(path.join(env.tmpDir, "sub", ".shellcheckrc"), "");
+		await dispatch("shell", SHELL_BODY, undefined, "sub");
+		expect(lintCalls).toEqual(["shellcheck"]);
 	});
 
 	// V6-1: the operator turned the lsp runner off; its group records a config
@@ -323,5 +396,191 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		const result = await dispatch("toml", TOML_BODY);
 		expect(lintCalls).toEqual(["taplo"]);
 		expect(rules(result)).toEqual(["taplo:taplo"]);
+	});
+});
+
+// #6815: the reported edit paid for Pyright twice (3.8 s server, 2.3 s command,
+// the same 17 errors). The command is skipped only for the Pyright server's own
+// conclusive answer: the `python` row also launches basedpyright and ty, and
+// jedi stands in for it.
+describe("the pyright command skips only on the Pyright server's answer (#6815)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	const planted: string[] = [];
+	const answer = {
+		diags: [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+				severity: 1,
+				message: '"x" is not defined',
+				source: "Pyright",
+				code: "reportUndefinedVariable",
+				serverId: "python",
+			},
+		],
+		confirmation: "confirmed",
+	};
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-cover-pyright-6815-");
+		const file = path.join(
+			getGlobalPiLensDir(),
+			"tools",
+			"node_modules",
+			".bin",
+			"pyright",
+		);
+		plantExecutable(file);
+		planted.push(file);
+		lintCalls.length = 0;
+		touchFile.mockReset();
+		resetDispatchAvailabilityState();
+		setProjectTrustState("trusted");
+	});
+
+	afterEach(() => {
+		for (const file of planted.splice(0)) fs.rmSync(file, { force: true });
+		resetProjectTrust();
+		vi.restoreAllMocks();
+		env.cleanup();
+	});
+
+	/** A `custom` row claims the command through its own `covers`. */
+	async function dispatchPython(
+		launchVariant: string | undefined,
+		rootDir = "",
+		custom = false,
+		fileDir = "",
+	): Promise<DispatchResult> {
+		if (custom)
+			vi.spyOn(lspConfig, "getServersForFileWithConfig").mockReturnValue([
+				{ id: "python", custom: true, covers: ["pyright"] } as never,
+			]);
+		installLspService(
+			makeLspServiceDouble({
+				supportsLSP: () => true,
+				touchFile,
+				getCapabilitySnapshots: (async () => [
+					{
+						serverId: "python",
+						root: path.join(env.tmpDir, rootDir),
+						launchVariant,
+					},
+				]) as never,
+			}) as never,
+		);
+		const file = path.join(env.tmpDir, fileDir, "a.py");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, "x\n");
+		const ctx = createDispatchContext(
+			file,
+			env.tmpDir,
+			{ getFlag: (flag: string) => flag === "no-delta" },
+			new FactStore(),
+			undefined,
+			undefined,
+			env.tmpDir,
+		);
+		const group = getPrimaryDispatchGroup("python", true);
+		if (!group) throw new Error("no primary group for python");
+		const registry = new RunnerRegistry();
+		registerDefaultRunners(registry);
+		return dispatchForFile(ctx, [group], registry, undefined, {
+			dedupeCoverageNotice: false,
+		});
+	}
+
+	const pyrightRow = (r: DispatchResult) =>
+		r.latencyReport?.runners.find((l) => l.runnerId === "pyright");
+
+	it("does not run the command when the Pyright server answered", async () => {
+		touchFile.mockResolvedValue(answer);
+		const result = await dispatchPython("pyright");
+		expect(lintCalls).toEqual([]);
+		expect(pyrightRow(result)?.skipReason).toBe("covered-by-primary");
+		expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+			"pyright",
+		);
+	});
+
+	it("does not run the command when the Pyright server answered clean", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		await dispatchPython("pyright");
+		expect(lintCalls).toEqual([]);
+	});
+
+	// F1: a server rooted below the config answered without it.
+	const strict = '{"typeCheckingMode":"strict"}';
+	const tableOff = '[tool.pyright]\ntypeCheckingMode="off"\n';
+	it.each([
+		["root at the config", { "pyrightconfig.json": strict }, "", false],
+		["root below the config", { "pyrightconfig.json": strict }, "sub", true],
+		["a server above with no config", {}, "..", true],
+		["a [tool.pyright] table", { "pyproject.toml": tableOff }, "sub", true],
+		[
+			"a json config above a nearer table",
+			{ "pyrightconfig.json": strict, "sub/pyproject.toml": tableOff },
+			"sub",
+			true,
+		],
+	] as [string, Record<string, string>, string, boolean][])(
+		"with %s runs the command: %#",
+		async (_why, files, rootDir, runs) => {
+			for (const [name, text] of Object.entries(files)) {
+				fs.mkdirSync(path.join(env.tmpDir, path.dirname(name)), {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(env.tmpDir, name), text);
+			}
+			touchFile.mockResolvedValue(answer);
+			await dispatchPython(
+				"pyright",
+				rootDir,
+				false,
+				rootDir === "sub" ? "sub" : "",
+			);
+			expect(lintCalls).toEqual(runs ? ["pyright"] : []);
+		},
+	);
+
+	// The command started below the config reads the config above it.
+	it("does not run the command from a nested project under a root config", async () => {
+		fs.mkdirSync(path.join(env.tmpDir, "sub"));
+		fs.writeFileSync(path.join(env.tmpDir, "sub", "requirements.txt"), "");
+		fs.writeFileSync(path.join(env.tmpDir, "pyrightconfig.json"), "{}");
+		touchFile.mockResolvedValue(answer);
+		await dispatchPython("pyright", "", false, "sub");
+		expect(lintCalls).toEqual([]);
+	});
+
+	// #6815 F6: a `covers` row is a claim about any launch, not one variant.
+	it("does not run the command for a declared covers row of any launch", async () => {
+		touchFile.mockResolvedValue(answer);
+		await dispatchPython(undefined, "", true);
+		expect(lintCalls).toEqual([]);
+	});
+
+	it.each([
+		["the server is basedpyright, ty or a user override", answer, undefined],
+		["the server is a user override", answer, "override"],
+		["the touch never confirmed", { diags: [] }, "pyright"],
+		["the server never started", undefined, "pyright"],
+		[
+			"jedi stands in for an unavailable Pyright",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveReason: "primary-unavailable",
+				inconclusiveServerIds: ["python"],
+				unconfirmedServerIds: ["python"],
+			},
+			undefined,
+		],
+	])("runs the command when %s", async (_why, touched, variant) => {
+		touchFile.mockResolvedValue(touched);
+		await dispatchPython(variant);
+		expect(lintCalls).toEqual(["pyright"]);
 	});
 });

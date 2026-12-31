@@ -143,6 +143,36 @@ describe("review-graph resumable checkpoint (#936 limit 2)", () => {
 		expect(_readReviewGraphCheckpointForTests(resumeRoot)).toBeNull();
 	});
 
+	it("discards a checkpoint whose project file changed between sessions (#6726)", async () => {
+		// Recurrence: a resumed build keeps import edges resolved under the old config.
+		const config = '{"compilerOptions":{"paths":{"@a":["./src/a.ts"]}}}';
+		const resumeRoot = makeRoot("pi-lens-ckpt-config-", {
+			...SOURCES,
+			"tsconfig.json": config,
+			"src/b.ts": "import { alpha } from '@a';\nexport const beta = alpha;\n",
+		});
+
+		process.env.PI_LENS_GRAPH_CHECKPOINT_TEST_STOP_AFTER = "3";
+		await expect(
+			buildOrUpdateGraph(resumeRoot, [], new FactStore()),
+		).rejects.toThrow(/checkpoint_test_abort/);
+		expect(_readReviewGraphCheckpointForTests(resumeRoot)).not.toBeNull();
+
+		writeFiles(resumeRoot, { "tsconfig.json": config.replace("@a", "@other") });
+		delete process.env.PI_LENS_GRAPH_CHECKPOINT_TEST_STOP_AFTER;
+		clearReviewGraphWorkspaceCache(resumeRoot);
+		clearGraphCache();
+		const spy = vi.spyOn(reviewGraphLogger, "logReviewGraph");
+		await buildOrUpdateGraph(resumeRoot, [], new FactStore());
+
+		expect(spy).toHaveBeenCalledWith(
+			expect.objectContaining({
+				phase: "checkpoint_discarded",
+				reason: "resolver_project_files_changed",
+			}),
+		);
+	});
+
 	it("re-walks a checkpoint entry whose file changed between sessions", async () => {
 		const resumeRoot = makeRoot("pi-lens-ckpt-stale-", SOURCES);
 

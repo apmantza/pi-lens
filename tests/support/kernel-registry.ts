@@ -1219,6 +1219,14 @@ const PROJECT_ROOT: Kernel = {
 			],
 			reason: MODULE_RESOLUTION,
 		},
+		"clients/review-graph/resolver-project-files.ts#marker-list": {
+			sites: ["hasWorkspaceManifest:6edc6887"],
+			reason: MODULE_RESOLUTION,
+		},
+		"clients/review-graph/workspace-modules.ts#marker-list": {
+			sites: ["readModuleGraph:f254a4fe"],
+			reason: MODULE_RESOLUTION,
+		},
 		"clients/runtime-session.ts#root-climb": {
 			sites: ["e29ecbdf", "resolveSnapshotRoot:6a1dcdb3"],
 			reason: SESSION_CLASSIFICATION,
@@ -1397,7 +1405,7 @@ const PROJECT_ROOT: Kernel = {
 		"clients/workspace-topology.ts#root-climb": {
 			sites: [
 				"0319fc78",
-				"findGoverningTsconfigDir:b7500698",
+				"findGoverningTsconfigDir:ddab3f59",
 				"hasBasenameMarker:feabb219",
 				"walkToNearestMatch:029f0d55",
 				"walkToNearestMatch:32386a85",
