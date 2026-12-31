@@ -16,6 +16,7 @@ import {
 } from "../demoted-finding-render.js";
 import { hasAnyDispositionMarks } from "../diagnostic-dispositions.js";
 import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
+import { lateFindingKey } from "../dispatch/utils/lsp-diagnostics.js";
 import {
 	admitBlockerReplay,
 	DEPENDENCY_DRIFT_MAX_DELIVERIES,
@@ -31,6 +32,7 @@ import { absorbLatePrimaryBlockers } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { type BlockerSection, blockerSection } from "../open-blockers.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
+import { pathsEqual } from "../path-utils.js";
 import type { LensToolHost } from "../tool-config.js";
 import type { TranscriptView } from "../transcript-delivery.js";
 import {
@@ -391,6 +393,41 @@ export function liveReplayPart(
 		said: { filePath: blocker.filePath, ...section },
 		demoted: false,
 	};
+}
+
+/**
+ * One file's replay part from the record as it now stands, without the findings
+ * `shown` names; nothing when no record of it is left to say.
+ */
+export function currentReplayPart(args: {
+	deps: BlockerTurnDeps;
+	cwd: string;
+	host: LensToolHost;
+	filePath: string;
+	/** A part of this file is replayed, so a record now stale still counts. */
+	keepStale: boolean;
+	shown?: ReadonlySet<string> | undefined;
+}): ReplayPart | undefined {
+	const { deps, cwd, filePath, shown } = args;
+	const held = deps.runtime.blockers
+		.getInlineBlockersSnapshot({ sessionId: deps.sessionId })
+		.find(
+			(r) => (!r.stale || args.keepStale) && pathsEqual(r.filePath, filePath),
+		);
+	const rest = held?.diagnostics?.filter((d) => !shown?.has(lateFindingKey(d)));
+	if (!held || rest?.length === 0) return undefined;
+	const policy = applyInlineBlockerPolicy(
+		{ ...held, ...(rest && { diagnostics: rest }) },
+		cwd,
+	);
+	if (policy.body === undefined) return undefined;
+	return liveReplayPart(
+		cwd,
+		held,
+		{ ...policy, body: policy.body },
+		args.host,
+		deps.transcript,
+	);
 }
 
 /**

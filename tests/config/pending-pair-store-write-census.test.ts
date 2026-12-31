@@ -91,7 +91,7 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		why: "the client's clear for new text keeps the untold findings, synchronously (#6094)",
 	},
 	drainPendingAuxiliaryCoverage: {
-		file: "clients/runtime-turn.ts",
+		file: "clients/turn-end/late-answers.ts",
 		why: "the turn-end drain takes the whole store before its probe awaits",
 	},
 	withPendingPairClaimsAtSettle: {
@@ -123,15 +123,15 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		why: "#6162: the one late-request sender counts its own asks per file and server",
 	},
 	drainPendingAuxCapEvictedCount: {
-		file: "clients/runtime-turn.ts",
+		file: "clients/turn-end/late-answers.ts",
 		why: "the turn-end drain folds cap evictions into its reconciliation sum",
 	},
 	settleDrainedPendingPair: {
-		file: "clients/runtime-turn.ts",
+		file: "clients/turn-end/late-answers.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
 	},
 	keepCutPair: {
-		file: "clients/runtime-turn.ts",
+		file: "clients/turn-end/late-answers.ts",
 		why: "the hold of a part the size cap cut puts its own pair back with the rows it printed (#6623)",
 	},
 	resetPendingAuxiliaryCoverage: {
@@ -401,8 +401,8 @@ describe("the pending pair store has one write owner (#6206)", () => {
 		],
 		[
 			"shorthand property in the admitted file",
-			"clients/runtime-turn.ts",
-			'import { settleDrainedPendingPair } from "./lsp/pending-aux-coverage.js";\nconst ops = { settleDrainedPendingPair };\nops.settleDrainedPendingPair(p, s);',
+			"clients/turn-end/late-answers.ts",
+			'import { settleDrainedPendingPair } from "../lsp/pending-aux-coverage.js";\nconst ops = { settleDrainedPendingPair };\nops.settleDrainedPendingPair(p, s);',
 			"as a value",
 		],
 		[
@@ -425,8 +425,8 @@ describe("the pending pair store has one write owner (#6206)", () => {
 		).toEqual([]);
 		expect(
 			storeWriteHits(
-				"clients/runtime-turn.ts",
-				'import { settleDrainedPendingPair as settle } from "./lsp/pending-aux-coverage.js";\nsettle(p, v, s);',
+				"clients/turn-end/late-answers.ts",
+				'import { settleDrainedPendingPair as settle } from "../lsp/pending-aux-coverage.js";\nsettle(p, v, s);',
 			),
 		).toEqual([]);
 	});

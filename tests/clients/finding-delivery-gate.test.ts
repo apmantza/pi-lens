@@ -945,6 +945,16 @@ describe("the turn end's blocker sweeps still run behind the composer's call", (
 	});
 });
 
+// #6758: likewise for the two late-answer surfaces. Recurrence: the judgement
+// (freshness and policy) dropped from `turn-end/late-answers.ts` while the
+// composer's call, and so the gate, still passes.
+describe("the late answers are still judged behind the composer's call", () => {
+	it("judges each pair before it is told", () => {
+		const code = stripSource(readSource("clients/turn-end/late-answers.ts"));
+		expect(code).toContain("judgeLateAnswer({");
+	});
+});
+
 describe("finding-delivery-gate sink census (#1634)", () => {
 	it(
 		"every production file with an agent-facing sink is a surface file or classified",
