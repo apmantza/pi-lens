@@ -42,7 +42,7 @@ export interface Reasked {
 	reasons: ReaskReason[];
 	serverId?: string;
 	/** How much longer the held answer would have waited (`cascade.log`). */
-	heldMs?: number;
+	heldMs?: number | undefined;
 	/** The last touch is an answer about the state after the edit. */
 	answered: boolean;
 }
@@ -84,7 +84,7 @@ async function reasonToAsk(
 			reason: ReaskReason;
 			serverId: string;
 			maxWaitMs?: number;
-			heldMs?: number;
+			heldMs?: number | undefined;
 	  }
 	| undefined
 > {
