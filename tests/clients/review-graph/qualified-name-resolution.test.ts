@@ -3,7 +3,6 @@
  * additional `resolution` tiers ("import", "receiver-type") beyond phase 1's
  * bare "exact"/"name-only".
  */
-import { execFileSync } from "node:child_process";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { extractForwardImports } from "../../../clients/blocker-freshness.js";
@@ -727,7 +726,10 @@ describe("#6814 a Python reference links only where a binding can reach", () => 
 		createTempFile(env.tmpDir, "pkg/__init__.py", "");
 		createTempFile(env.tmpDir, "pkg/gen.py", "x = 1\n");
 		createTempFile(env.tmpDir, "app.py", "from pkg import gen\n");
-		execFileSync("git", ["init", "-q"], { cwd: env.tmpDir });
+		// An empty repository by hand: the build's own git reads it.
+		createTempFile(env.tmpDir, ".git/HEAD", "ref: refs/heads/main\n");
+		createTempFile(env.tmpDir, ".git/objects/info/.keep", "");
+		createTempFile(env.tmpDir, ".git/refs/heads/.keep", "");
 		const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
 		const ids = [...graph.nodes.keys()];
 		expect(ids.some((id) => id.endsWith("pkg/gen.py"))).toBe(false);

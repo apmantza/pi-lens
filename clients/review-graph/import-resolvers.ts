@@ -1043,7 +1043,7 @@ export function pythonSysPathImports(files: ReadonlyMap<string, string>) {
 		}
 		const parts = source.split(".");
 		const tail = `/${parts.join("/")}`;
-		const found = (byName.get(parts[parts.length - 1]) ?? []).filter(
+		const found = (byName.get(parts[parts.length - 1] ?? "") ?? []).filter(
 			([module]) =>
 				module.endsWith(tail) &&
 				!files.has(`${module.slice(0, -tail.length)}/__init__.py`),
