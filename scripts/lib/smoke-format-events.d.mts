@@ -40,3 +40,28 @@ export function classifyFormatEvent(
 	target: { success?: boolean; error?: string; outcome?: string } | undefined,
 	unchanged: boolean,
 ): { status: "pass" | "fail" | "skip"; detail: string };
+export function formatCopy(
+	repoRoot: string,
+	formatService: unknown,
+	fx: { dir: string; file: string; formatter: string },
+	files?: Record<string, string>,
+): Promise<{
+	workspace: string;
+	summary: {
+		formatters: { name: string }[];
+		anyChanged: boolean;
+		allSucceeded: boolean;
+	};
+	target: unknown;
+	unchanged: boolean;
+}>;
+export function runFormatEvents(
+	repoRoot: string,
+	formatService: unknown,
+	fx: { lang: string; dir: string; file: string; formatter: string },
+	out: {
+		events: typeof FORMAT_EVENTS;
+		rows: unknown[];
+		expected: { lang: string; runner: string }[];
+	},
+): Promise<void>;

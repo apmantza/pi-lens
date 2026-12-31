@@ -39,6 +39,21 @@ describe("format and autofix verdicts (#6475)", () => {
 		expect(settleRow("powershell", "format", skip).state).toBe(state);
 	});
 
+	// Recurrence: a known defect that hides a different wrong answer, or stays
+	// listed after the product is fixed.
+	it("reads the detekt autofix defect by its exact answer", () => {
+		const fx = { tool: "detekt", expected: "a\n" };
+		const state = (after: string, fixed: number) => {
+			const row = fix(["detekt"], after, fixed);
+			row.before = "fun main() {\n    println(1)\n}";
+			return settleRow("kotlin-detekt", "autofix", classifyAutofixRow(row, fx))
+				.state;
+		};
+		expect(state("fun main() {\n    println(1)\n}", 0)).toBe("known-defect");
+		expect(state("b", 0)).toBe("fail");
+		expect(state("a\n", 1)).toBe("fail");
+	});
+
 	// Recurrence: an autofix row that applied nothing, or the wrong bytes.
 	it.each([
 		["not selected", fix([], "b"), {}, "skip"],

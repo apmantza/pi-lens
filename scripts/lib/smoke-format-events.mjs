@@ -196,7 +196,16 @@ export async function runFormatEvents(
  * Wrong answers the product gives today, keyed `row/layer`, stated exactly.
  * A row that starts to pass, or answers otherwise, is red.
  */
-export const FORMAT_KNOWN_DEFECTS = {};
+export const FORMAT_KNOWN_DEFECTS = {
+	// pi-lens runs `detekt --auto-correct` with no `--plugins`, and no detekt
+	// core rule corrects anything, so it never fixes a file. With a
+	// `formatting:` config detekt exits 3, "Property 'formatting' is misspelled
+	// or does not exist.", and the autofix drops that without a word.
+	"kotlin-detekt/autofix": {
+		issue: 6475,
+		got: 'detekt attempted but applied no fix, or not the expected one: the file is not the expected one: "fun main() {\\n    println(1)\\n}"',
+	},
+};
 
 const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
 
