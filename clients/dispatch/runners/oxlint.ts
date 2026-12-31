@@ -467,8 +467,6 @@ function extractOxlintRule(code: string | undefined): string {
 
 /** The built-in plugins whose rules read the file's own syntax alone. */
 const APART_PLUGINS: readonly string[] = ["eslint", "oxc", "unicorn"];
-/** A config that is code may import the very file it is asked about. */
-const DATA_CONFIGS = [".oxlintrc.json", ".oxlintrc.jsonc", "oxlint.json"];
 
 // An oxlint JSON report carries its `diagnostics` array; a diagnostic with no
 // `filename` is no finding the parser can place, so it makes the report
@@ -518,8 +516,11 @@ export function parseOxlintJson(
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
 	const at = path.dirname(path.resolve(cwd, filePath));
+	// A config that is code (Vite+ has one) may import the file it is asked about.
 	const config = findToolConfig("oxlint", at)?.file;
-	const dataConfig = !config || DATA_CONFIGS.includes(path.basename(config));
+	const dataConfig =
+		(!config || [".json", ".jsonc"].includes(path.extname(config))) &&
+		!hasToolConfig("vitePlus", at);
 	for (const d of parsed.diagnostics) {
 		if (!sink.isTarget(cwd, d.filename, filePath)) {
 			continue;

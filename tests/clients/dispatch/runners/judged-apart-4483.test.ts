@@ -3,12 +3,15 @@
  * recurrence: `import(named)` followed `b.js` -> `a.js` -> `b.js`, read the new
  * `b.js` while it was asked about the old one, and named the agent's error old.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { setupTestEnvironment } from "../../test-utils.js";
 import { parseWithSink } from "../../../support/runner-double.js";
 import { describe, expect, it } from "vitest";
 import { parseOxlintJson } from "../../../../clients/dispatch/runners/oxlint.js";
 import { parseRuffJson } from "../../../../clients/dispatch/runners/ruff.js";
 
-const apart = (code: string | undefined) => {
+const apart = (code: string | undefined, cwd = process.cwd()) => {
 	const raw = JSON.stringify({
 		diagnostics: [
 			{
@@ -29,7 +32,7 @@ const apart = (code: string | undefined) => {
 		start_time: 0.1,
 	});
 	const parsed = parseWithSink(raw, (output, sink) =>
-		parseOxlintJson(output, "a.ts", process.cwd(), sink),
+		parseOxlintJson(output, "a.ts", cwd, sink),
 	);
 	return JSON.stringify(parsed).includes('"judgedApart":true');
 };
@@ -47,6 +50,23 @@ describe("oxlint findings judged from one text", () => {
 	])("%s: %s", (code, expected) => {
 		expect(apart(code)).toBe(expected);
 	});
+});
+
+// A config that is code may import the file, and turn the rule on.
+it.each([
+	[[], true],
+	[["oxlint.json"], true],
+	[["oxlint.config.mts"], false],
+	[["oxlint.json", "vite-plus.json"], false],
+])("oxlint configured by %j: %s", (configs, expected) => {
+	const env = setupTestEnvironment("pi-lens-apart-");
+	try {
+		for (const name of configs)
+			fs.writeFileSync(path.join(env.tmpDir, name), "{}\n");
+		expect(apart("eslint(no-undef)", env.tmpDir)).toBe(expected);
+	} finally {
+		env.cleanup();
+	}
 });
 
 it("ruff judges every finding from one text", () => {
