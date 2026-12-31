@@ -848,10 +848,6 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["03f954f3", "existingDirOf:18efe123"],
 			reason: EXISTING_ANCESTOR,
 		},
-		"clients/dispatch/runner-context.ts#root-climb": {
-			sites: ["03f954f3", "resolveAgainstAncestors:a6e7168c"],
-			reason: EXISTING_ANCESTOR,
-		},
 		"clients/dispatch/runners/helm-lint.ts#root-climb": {
 			sites: ["939136d9", "helmLintRunner:aeec8334"],
 			reason: HELM_CHART_ROOT,

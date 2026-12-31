@@ -11,7 +11,7 @@ import { emitBounded } from "../../../bounded-telemetry.js";
 import { resolveAnalysisRootPath } from "../../../analysis-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { delimiter, resolve as resolveCommandPath } from "node:path";
+import { delimiter } from "node:path";
 import { logSessionStart } from "../../../sessionstart-logger.js";
 import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { isToolInstallDisabled } from "../../../env-utils.js";
@@ -584,7 +584,7 @@ export function resolveAdoptedRootCommand(
 		} else {
 			selected = (process.env.PATH ?? "")
 				.split(delimiter)
-				.map((dir) => resolveCommandPath(cwd, dir, command))
+				.map((dir) => path.resolve(cwd, dir, command))
 				.find((candidate) => {
 					try {
 						fs.accessSync(candidate, fs.constants.X_OK);

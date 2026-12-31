@@ -750,12 +750,13 @@ export function observeConnection(
 ): MessageConnection {
 	const wrapped = Object.assign(Object.create(connection), {
 		sendRequest(method: unknown, ...args: unknown[]) {
+			const declared = (method as { method?: unknown } | null)?.method;
 			const methodName =
 				typeof method === "string"
 					? method
-					: String(
-							(method as { method?: unknown } | null)?.method ?? UNKNOWN_METHOD,
-						);
+					: typeof declared === "string"
+						? declared
+						: UNKNOWN_METHOD;
 			const sent = connection.sendRequest(
 				method as never,
 				...args,

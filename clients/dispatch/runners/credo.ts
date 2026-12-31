@@ -21,6 +21,7 @@ import {
 	type ReportShape,
 	type ReportSink,
 	secondAnswer,
+	reportedPath,
 } from "./utils/tool-failure.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
@@ -78,12 +79,7 @@ export function parseCredoJson(
 	const diagnostics = output.issues.map((issue) => ({
 		id: `credo:${issue.check}:${issue.line_no ?? 1}`,
 		message: `[${issue.check}] ${issue.message}`,
-		filePath:
-			issue.filename && issue.filename.trim()
-				? path.isAbsolute(issue.filename)
-					? issue.filename
-					: path.resolve(cwd, issue.filename)
-				: fallbackPath,
+		filePath: reportedPath(cwd, issue.filename, fallbackPath),
 		line: issue.line_no ?? 1,
 		column: issue.column ?? 1,
 		severity: issue.priority <= 10 ? ("error" as const) : ("warning" as const),

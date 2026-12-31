@@ -130,7 +130,8 @@ import {
 	getProjectIgnoreMatcher,
 	isExcludedDirName,
 } from "./file-utils.js";
-import type { FormatService } from "./format-service.js";
+import type { FormatPhaseResult, FormatService } from "./format-service.js";
+import { formatNotAskedText } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
@@ -1966,7 +1967,7 @@ function buildAllClearOutput(
 	elapsed: number,
 	filePath: string,
 	tellOnce: OnceText,
-	besideErrors: boolean,
+	noCleanLine: boolean,
 ): string {
 	const kind = detectFileKind(filePath);
 	const langLabel = kind
@@ -1992,7 +1993,7 @@ function buildAllClearOutput(
 	}
 	if (verdict.checked && unknown)
 		return `\u26a0 ${langLabel}: no blockers · ${elapsed}ms\n  ${unknown}`;
-	if (verdict.checked && besideErrors) return "";
+	if (verdict.checked && noCleanLine) return "";
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
 		: tellOnce(
@@ -2094,31 +2095,6 @@ function openErrorsBlock(
 	};
 }
 
-export interface FormatPhaseResult {
-	formatChanged: boolean;
-	formattersUsed: string[];
-	formatFailures: string[];
-	/**
-	 * Formatters whose executable was proven absent this run (#2413). Kept apart
-	 * from `formatFailures` so the deferred drain never requeues durable
-	 * unavailability as a transient `format-failed`, and so the user is never
-	 * shown unavailable infrastructure as a code error.
-	 */
-	formatUnavailable: Array<{ formatter: string; reason: string }>;
-	fileContent: string | undefined;
-	/** #3574: the bytes `fileContent` was decoded from. */
-	fileBytes: Buffer | undefined;
-	/** #3481: `performance.now()` taken before `fileContent` was read. */
-	fileReadStamp: number;
-	/**
-	 * #3529: settles once every formatter the service's bound gave up on has
-	 * settled, so a caller can sync what that child wrote after `fileContent`.
-	 */
-	abandoned?: Promise<void>;
-	/** #3503: `Date.now()` taken before `fileContent` was read. */
-	fileReadAtMs: number;
-}
-
 export async function runFormatPhase(
 	filePath: string,
 	getFormatService: () => FormatService,
@@ -2136,6 +2112,7 @@ export async function runFormatPhase(
 	const formatUnavailable: Array<{ formatter: string; reason: string }> = [];
 	let fileContent: string | undefined;
 	let abandoned: Promise<void> | undefined;
+	let formatNotAsked: readonly string[] | undefined;
 
 	const adopted = resolveAnalysisRoot(filePath, sessionRoot) === "adopted";
 	if (adopted)
@@ -2165,6 +2142,7 @@ export async function runFormatPhase(
 				...(ownWrite ? { ownWrite } : {}),
 			});
 			abandoned = result.abandoned;
+			formatNotAsked = result.notAsked;
 			// An unavailable tool is NOT a formatter that ran (#2413): keep it out of
 			// `formattersUsed` (which drives change bookkeeping / turn summaries) and
 			// out of `formatFailures` (which requeues). Record it once, distinctly.
@@ -2244,6 +2222,7 @@ export async function runFormatPhase(
 		formattersUsed,
 		formatFailures,
 		formatUnavailable,
+		...(formatNotAsked && { formatNotAsked }),
 		fileContent,
 		fileBytes,
 		fileReadStamp,
@@ -2652,6 +2631,7 @@ async function analysePipeline(
 	let formattersUsed: string[] = [];
 	let formatFailures: string[] = [];
 	let formattersRefused: string[] = [];
+	let formatNotAsked: readonly string[] | undefined;
 	// #4689: keyed by the path identity. The target arrives in the agent's
 	// spelling, while a whole-package fixer reports from a walk that starts at
 	// the crate's identity directory; the ownership probe below must see both
@@ -2690,6 +2670,7 @@ async function analysePipeline(
 		formatChanged = formatResult.formatChanged;
 		formattersUsed = formatResult.formattersUsed;
 		formatFailures = formatResult.formatFailures;
+		formatNotAsked = formatResult.formatNotAsked;
 		// Named in this reply; the deferred drain counts them at agent end.
 		formattersRefused = formatResult.formatUnavailable
 			.filter(({ reason }) => reason === PROJECT_CODE_REFUSED)
@@ -3406,6 +3387,9 @@ async function analysePipeline(
 	let allClear = false;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
+	// A formatter refused or not asked (#4909) leaves the run incomplete.
+	const formatSkipped =
+		formattersRefused.length > 0 || formatNotAsked !== undefined;
 	// #6776: listed errors say nothing of new warnings or of a check that did not
 	// finish, so the file's status stays beside them. Only the clean line goes.
 	const besideErrors = output === "\n\n" + openErrors.text;
@@ -3421,7 +3405,7 @@ async function analysePipeline(
 			elapsed,
 			filePath,
 			tellOnce,
-			besideErrors,
+			besideErrors || formatSkipped,
 		);
 		// A status already printed is empty.
 		output = [output, status].filter(Boolean).join("\n\n");
@@ -3430,14 +3414,13 @@ async function analysePipeline(
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&
 			!dispatchResult.unknownWarnings &&
-			formattersRefused.length === 0;
+			!formatSkipped;
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a hint renders no text) and no blocker it keeps.
-		// A refused formatter leaves the run incomplete.
 		checkedClean =
 			!besideErrors &&
-			formattersRefused.length === 0 &&
+			!formatSkipped &&
 			dispatchResult.verdict.checked &&
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
 			storedDiagnostics.length === 0;
@@ -3445,6 +3428,8 @@ async function analysePipeline(
 	// #6550: beside the file's own status, never in its place.
 	if (formattersRefused.length > 0)
 		output += `\n\n⚠️ Auto-format not run: ${formattersRefused.join(", ")} (${PROJECT_CODE_REFUSED})`;
+	if (formatNotAsked)
+		output += `\n\n⚠️ ${formatNotAskedText("this file", formatNotAsked)}`;
 
 	phase.end("total", { hasOutput: !!output });
 

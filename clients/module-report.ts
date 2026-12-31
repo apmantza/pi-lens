@@ -686,12 +686,14 @@ function collectImports(
 			if (edge.kind !== "imports") continue;
 			const target = graph.nodes.get(edge.to);
 			if (!target) continue;
+			const named = target.metadata?.source;
+			const source = typeof named === "string" ? named : edge.to;
 			if (target.kind === "external") {
-				external.add(String(target.metadata?.source ?? edge.to));
+				external.add(source);
 			} else if (target.filePath) {
 				internal.add(toDisplayPath(target.filePath, projectRoot));
 			} else {
-				internal.add(String(target.metadata?.source ?? edge.to));
+				internal.add(source);
 			}
 		}
 	}
