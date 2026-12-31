@@ -1,4 +1,8 @@
-/** #6758: changed, created, deleted and returned files, for every server. */
+/**
+ * #6758: changed, created, deleted and returned files, for every server. This
+ * decides which clients to tell; what ONE server is told and has heard is
+ * `watched-files.ts`.
+ */
 
 import { pathBirthtimeMs } from "../path-birth.js";
 import * as nodeFs from "node:fs";
@@ -770,7 +774,7 @@ export class FileChanges {
 	 * this, an importer listed before its new module, or any file of a
 	 * workspace sweep (which looks every file up before it touches any), is
 	 * answered from cache, or by a server that has not heard of the module yet.
-	 * Each client decides which entries are new to it (`watchedTypeForExisting`).
+	 * Each client decides which entries are new to it (`WatchedFiles`).
 	 *
 	 * #4532 gap 13: `importTargets`, the files the caller's targets import
 	 * directly (`importTargetsToAnnounce`), are announced too, and first each

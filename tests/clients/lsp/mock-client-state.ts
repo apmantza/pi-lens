@@ -10,6 +10,7 @@
  */
 
 import { EventEmitter } from "node:events";
+import { pathToFileURL } from "node:url";
 import { vi } from "vitest";
 import type { MessageConnection } from "vscode-jsonrpc";
 import type { LSPClientState } from "../../../clients/lsp/client.js";
@@ -18,7 +19,7 @@ import { getServerById } from "../../../clients/lsp/server.js";
 import { OpenDocuments } from "../../../clients/lsp/open-documents.js";
 import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { TEXT_DOCUMENT_SYNC_KIND_FULL } from "../../../clients/lsp/sync-kind.js";
-import { WatchedFilesQueue } from "../../../clients/lsp/watch-queue.js";
+import { WatchedFiles } from "../../../clients/lsp/watched-files.js";
 
 function createMockConnection(): MessageConnection {
 	return {
@@ -126,7 +127,7 @@ export function createMockState({
 		root: "/project",
 		// biome-ignore lint/suspicious/noExplicitAny: mock process shape
 		lspProcess: createMockLspProcess() as any,
-		watchQueue: undefined as unknown as WatchedFilesQueue,
+		watched: undefined as unknown as WatchedFiles,
 		...overrides,
 	};
 	// #6230: mirror `createLSPClient`, which resolves the reading's rules from
@@ -139,14 +140,50 @@ export function createMockState({
 			state.serverRole,
 		);
 	}
-	// #271: mirror production — the queue flushes a batched didChangeWatchedFiles
-	// through the (mock) connection. Tests drive it via state.watchQueue.flush().
-	if (!state.watchQueue) {
-		state.watchQueue = new WatchedFilesQueue((changes) => {
-			void state.connection.sendNotification(
-				"workspace/didChangeWatchedFiles",
-				{ changes },
-			);
+	// #271: mirror production — the owner flushes a batched didChangeWatchedFiles
+	// through the (mock) connection. Tests drive it via state.watched.flush().
+	if (!state.watched) {
+		state.watched = new WatchedFiles({
+			serverId: state.serverId,
+			root: state.root,
+			launchVariant: state.launchVariant,
+			startedAtMs: state.startedAtMs,
+			get resendRecheck() {
+				return state.resendRecheck;
+			},
+			get skipsOwnOpenNotice() {
+				return state.skipsOwnOpenNotice;
+			},
+			get didCreateFilters() {
+				return state.fileOperationFilters?.didCreate;
+			},
+			isAlive: () =>
+				state.isConnected &&
+				!state.isDestroyed &&
+				!state.lspProcess.process.killed,
+			isOpen: (path) => state.documents.isOpen(path),
+			uri: (filePath, normalizedPath) =>
+				state.documents.uri(normalizedPath) ?? pathToFileURL(filePath).href,
+			registrations: () => state.dynamicRegistrations.values(),
+			canReloadProjects: () => false,
+			sendWatchedChanges: async (changes) => {
+				await state.connection.sendNotification(
+					"workspace/didChangeWatchedFiles",
+					{ changes },
+				);
+				return true;
+			},
+			sendDidCreate: async (uris) => {
+				await state.connection.sendNotification("workspace/didCreateFiles", {
+					files: uris.map((uri) => ({ uri })),
+				});
+				return true;
+			},
+			reloadProjects: async () => false,
+			noteCreations: () => {},
+			noteFlushed: () => {},
+			noteTold: () => {},
+			noteOwnNotice: () => {},
 		});
 	}
 	return state;
