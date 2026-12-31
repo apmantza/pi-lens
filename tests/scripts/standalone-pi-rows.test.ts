@@ -170,6 +170,11 @@ describe("worker saves", () => {
 		["no save", { latency: [] }, "fail"],
 		["another phase", { latency: [save(true, "x")] }, "fail"],
 		["no offloaded field", { latency: [save(undefined)] }, "fail"],
+		[
+			"a row that is no save",
+			{ latency: [save(true), save(undefined)] },
+			"pass",
+		],
 	]);
 	table(judgeSnapshotWorker, [
 		[
@@ -386,6 +391,7 @@ describe("a session, whatever its rows say", () => {
 		["a Node host", { ...settled, execPath: "/usr/bin/node" }, "fail"],
 		["a process left", { ...settled, leftovers: ["node"] }, "fail"],
 		["no evidence", { error: "boom" }, "fail"],
+		["an error beside good evidence", { ...settled, error: "boom" }, "fail"],
 	]);
 });
 
