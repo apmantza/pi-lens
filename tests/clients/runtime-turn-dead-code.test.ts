@@ -93,16 +93,10 @@ async function runTurn(opts: {
 		if (opts.previous) {
 			cacheManager.writeCache(CACHE_KEY, opts.previous, env.tmpDir);
 		}
-		const fromTool = (result: DeadCodeResult): DeadCodeResult => ({
-			...result,
-			scanRoot: path.dirname(env.tmpDir),
-			unusedExports: result.unusedExports.map((found) => ({
-				...found,
-				file: path.join(path.basename(env.tmpDir), found.file ?? ""),
-			})),
-		});
 		const stub = stubClient(
-			opts.toolRanAbove ? fromTool(opts.current) : opts.current,
+			opts.toolRanAbove
+				? { ...opts.current, scanRoot: path.dirname(env.tmpDir) }
+				: opts.current,
 		);
 
 		for (const rel of opts.edited) {
@@ -300,17 +294,18 @@ describe("turn_end dead-code delta", () => {
 	});
 });
 
-// Recurrence #6772: the delta matched vulture's paths against the session
-// folder, so a session below the Python root never heard of its own edit.
+// Recurrence #6772: the delta read vulture's paths against the session folder,
+// so the Python root's `mod.py` named a same-named file below it.
 describe("turn_end dead-code delta from below the project root (#6772)", () => {
-	it("reports the symbol the edit orphaned", async () => {
-		const { advisory } = await runTurn({
+	it("keeps a root finding off the same-named edited file", async () => {
+		const { advisory, analyzeCalls } = await runTurn({
 			previous: scan([]),
 			current: scan([issue("orphaned", 1)]),
 			edited: ["mod.py"],
 			toolRanAbove: true,
 		});
 
-		expect(advisory).toContain("orphaned");
+		expect(analyzeCalls).toBe(1);
+		expect(advisory).not.toContain("orphaned");
 	});
 });

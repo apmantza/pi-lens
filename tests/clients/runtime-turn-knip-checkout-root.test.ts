@@ -322,18 +322,18 @@ describe("#3872 scan root: the checkout that owns the edit", () => {
 	});
 
 	// Recurrence #6772: knip runs in the package root and prints paths from it;
-	// resolved against a session folder below it, no edited file ever matched.
-	it("names an issue from a session below the package root (#6772)", async () => {
-		const file = path.join(main, "src", "a.ts");
-		fs.appendFileSync(file, "export const unusedNew = 3;\n");
-		main = path.join(main, "src");
+	// read from a session folder below, the root's `a.ts` named the folder's.
+	it("keeps a package-root issue off the same-named session file (#6772)", async () => {
+		write(main, "a.ts", "export const unusedRoot = 3;\n");
+		const edited = write(main, "pkg/a.ts", "export const used = 1;\n");
+		main = path.join(main, "pkg");
 		runtime.projectRoot = main;
-		edit(file);
+		edit(edited);
 
 		const advisory = await turnEnd();
 
-		expect(advisory).toContain("unusedNew");
-		expect(advisory).not.toContain(path.join("src", "src"));
+		expect(knipProcess.spawns.map((s) => s.cwd)).toEqual([path.dirname(main)]);
+		expect(advisory).not.toContain("unusedRoot");
 	});
 
 	it("scans each distinct checkout once per turn and records the roots beyond the cap", async () => {
