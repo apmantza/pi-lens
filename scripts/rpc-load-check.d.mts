@@ -32,6 +32,22 @@ export function startRpcSession(
 		stderr?: "pipe" | "inherit";
 	},
 ): RpcSession;
+export function startFakeProvider(
+	reply?: (body: {
+		messages?: unknown[];
+	}) =>
+		| { content?: string; toolCall?: { name: string; args: unknown } }
+		| Promise<{ content?: string; toolCall?: { name: string; args: unknown } }>,
+): Promise<{
+	server: import("node:http").Server;
+	state: { requests: number };
+	port: number;
+}>;
+export function writeAgentDir(
+	agentDir: string,
+	port: number,
+	linkAmbientPackages: boolean,
+): void;
 export function run(
 	piBin: string,
 	options: { extension?: string; failWorker?: boolean },

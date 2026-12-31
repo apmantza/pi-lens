@@ -42,6 +42,7 @@ import {
 	detectPythonEnvironment,
 } from "./python-environment.js";
 import {
+	basenameForShape,
 	direntsHaveMarkerGlobMatch,
 	findNearestMarkerRootDetailed,
 	type MarkerRootResult,
@@ -588,7 +589,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		// #4806: the .NET marker seam, not a private copy of it.
 		configFiles: [...DOTNET_CSHARP_ROOT_MARKERS],
 		command: "dotnet",
-		args: (_testFile, _cwd) => ["test", "--no-build"],
+		// Rebuild edits without triggering an implicit restore on every run (#6797).
+		args: (_testFile, _cwd) => ["test", "--no-restore"],
 		parseJson: false,
 	},
 	gradle: {
@@ -3366,17 +3368,52 @@ export class TestRunnerClient {
 		}
 
 		if (passed === 0 && failed === 0 && skipped === 0 && exitCode === 0) {
+			// Without restored test SDK props, dotnet can silently skip the project (#6797).
+			if (runner === "dotnet" && !output.trim()) {
+				return this.emptyResult(
+					testFile,
+					"",
+					runner,
+					"dotnet test produced no output. Check that the test project has been restored.",
+				);
+			}
 			passed = 1;
 		}
 
 		if (failures.length === 0 && failed > 0) {
+			const lines = output.split("\n");
+			// A build warning can match "fail" before VSTest names the test.
+			const testLine =
+				runner === "dotnet" && lines.find((l) => /^[ \t]*Failed .+ \[/.test(l));
 			const firstLine =
-				output
-					.split("\n")
-					.find((l) => /fail|error|exception/i.test(l))
+				(testLine || lines.find((l) => /fail|error|exception/i.test(l)))
 					?.trim()
 					.slice(0, 300) || `Tests failed for runner ${runner}`;
-			failures.push({ name: `${runner} failure`, message: firstLine });
+			const failure: TestFailure = {
+				name: `${runner} failure`,
+				message: firstLine,
+			};
+			// VSTest runs the project. Match the test's own frame before the
+			// first summary, never a helper or a second failure (#6797).
+			if (runner === "dotnet" && dotnetSummary?.[1] === "1") {
+				const blocks = stdout
+					.slice(0, dotnetSummary.index)
+					.split(/^[ \t]*Failed /m, 3);
+				if (blocks.length === 2) {
+					const name = /^(\S+) \[/.exec(blocks[1]!)?.[1];
+					for (const frame of blocks[1]!.matchAll(
+						/^[ \t]*at (\S+)\(\) in (.+\.(?:cs|fs)):line (\d+)$/gm,
+					)) {
+						if (frame[1] !== name) continue;
+						// A structured location would put this line on the dispatched file.
+						failure.name = name!;
+						failure.message =
+							"at " + basenameForShape(frame[2]!) + ":" + frame[3];
+						break;
+					}
+				}
+			}
+			failures.push(failure);
 		}
 
 		this.log(

@@ -1858,7 +1858,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/lib/win32-gate-population.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; main catches the throw and returns 1, failing the pull request enumeration instead of running the plain subset; #6122 [open-sites:1]",
 	"scripts/lib/test-runner-smoke.mjs":
-		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:4]",
+		"spawnSync reads error,status on its own spawn result, and execFileSync throws into the row's catch, so a failed child is not a clean run; #6475 [open-sites:3]",
 	"scripts/lint-js-advisory.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/local-nightly.mjs":
@@ -1907,6 +1907,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, and at execFileSync@64 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/rpc-load-check.mjs":
 		"spawn reads exit on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/standalone-pi-smoke.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the run aborts rather than judging rows without an unpacked pi or a project; [open-sites:2]",
 	"scripts/run-all-ts-rules-posthog.mjs":
 		"execSync throws on a nonzero exit, and at execSync@35 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/run-harness.mjs":
@@ -1935,7 +1937,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/trace-validate-session-lifecycle.mjs":
 		"spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/update-contributors.mjs":
-		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:3]",
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:2]",
 	"scripts/upsert-tracking-issue.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
 	"scripts/with-memory-watch.mjs":

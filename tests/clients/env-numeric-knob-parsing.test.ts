@@ -518,7 +518,7 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		const client = await import("../../clients/lsp/client.js");
 		const { spawnAbortScope } = await import("../../clients/safe-spawn.js");
 		// An unknown server id takes the default strategy: a 250 ms retry budget.
-		const state = pullClientState("fake-unknown");
+		const state = await freshPullState("fake-unknown");
 		await registerTwoPullSources(client, state);
 		// Every pull stays open until the test ends; the race alone can end it.
 		const held: Array<(answer: unknown) => void> = [];
@@ -589,7 +589,7 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		vi.resetModules();
 		const client = await import("../../clients/lsp/client.js");
 		// The unknown server takes the default 250 ms retry budget, inside the wait.
-		const state = answering(pullClientState("fake-unknown"), CLEAN_PULL);
+		const state = answering(await freshPullState("fake-unknown"), CLEAN_PULL);
 		let settled = false;
 		const delays = await armedDelays(async () => {
 			await client.clientWaitForDiagnostics(state, PULL_FILE, 300, {
@@ -661,6 +661,16 @@ function pullClientState(serverId: string): LSPClientState {
 	});
 	openDocumentRecords(state).openDocuments.add(PULL_KEY);
 	return state;
+}
+
+/** `pullClientState` with the pull owner the case's `vi.resetModules` loaded:
+ * it reads the request timeout when it is evaluated, and the fixture's static
+ * import is older than the knob. */
+async function freshPullState(serverId: string): Promise<LSPClientState> {
+	const { createPullRequests } = await import("../../clients/lsp/pull.js");
+	return Object.assign(pullClientState(serverId), {
+		pulls: createPullRequests(),
+	});
 }
 
 /** Register two named diagnostic sources through the real capability handler. */
@@ -750,9 +760,9 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 		// The per-request bound is `min(PULL_REQUEST_TIMEOUT_MS, budget)`, so the
 		// caller's budget is past the ceiling and the knob decides.
 		"PI_LENS_LSP_PULL_REQUEST_TIMEOUT_MS",
-		(client) =>
+		async (client) =>
 			client.clientWaitForDiagnostics(
-				answering(pullClientState("typescript"), CLEAN_PULL),
+				answering(await freshPullState("typescript"), CLEAN_PULL),
 				PULL_FILE,
 				Number.MAX_SAFE_INTEGER,
 				{ pullOnly: true },

@@ -48,6 +48,7 @@ import {
 	toComparablePath,
 } from "../../scripts/lib/worktree-hygiene.mjs";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
+import { HANG_SOURCE } from "../support/hang-child.mjs";
 
 describe("parseArgs", () => {
 	it("defaults to a non-destructive-by-omission configuration", () => {
@@ -2543,7 +2544,7 @@ describe("SubagentStop hook, end to end (#2486)", () => {
 				"pr-9002",
 			);
 
-			const sleeperSource = "setInterval(() => {}, 1000);\n";
+			const sleeperSource = `${HANG_SOURCE}\n`;
 			const agentSleeper = path.join(
 				worktree,
 				"tests",

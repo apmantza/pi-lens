@@ -126,6 +126,8 @@ const CELLS: Record<string, Cell> = {
 	"local-nightly.mjs": {},
 	// The nightly's crash child. No tool name: the usage line and exit 2.
 	"lib/smoke-scanner-run.mjs": {},
+	// The absent-tool child. No output path: the usage line and exit 2.
+	"lib/test-runner-smoke.mjs": {},
 	"lsp-refresh-landing.mjs": {},
 	// Unknown flag: the usage line and exit 2, no report written.
 	"merge-lcov.mjs": {},
@@ -161,6 +163,8 @@ const CELLS: Record<string, Cell> = {
 	"smoke-sg-no-bash.mjs": { env: { MSYSTEM: "MINGW64" } },
 	"smoke-tools.mjs": {},
 	"tool-smoke-windows-rows.mjs": {},
+	// Unknown flag: the usage line and exit 2, no download and no pi.
+	"standalone-pi-smoke.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
 	// No arguments: the usage error, no file read.

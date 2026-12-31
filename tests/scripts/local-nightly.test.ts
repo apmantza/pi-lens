@@ -19,6 +19,7 @@ import {
 } from "../../scripts/lib/local-nightly.mjs";
 import {
 	programFixtures,
+	refusal,
 	select,
 } from "../../scripts/local-nightly/select.mjs";
 import { TOOLS } from "../../clients/installer/index.js";
@@ -401,5 +402,24 @@ describe("the image", () => {
 		expect(copied.length).toBeGreaterThan(0);
 		const cli = read("local-nightly.mjs");
 		for (const file of copied) expect(cli).toContain(`"${file}"`);
+	});
+});
+
+// #6808 review: the docs say an unknown row name is answered with the names.
+describe("refusal", () => {
+	const populations = {
+		"test-runners": [{ lang: "go-test" }, { lang: "rspec" }],
+	};
+
+	it("lists a table layer's rows beside the unknown names", () => {
+		expect(refusal(["bogus"], populations, true)).toBe(
+			"no fixture and no server is named: bogus; there are go-test, rspec",
+		);
+	});
+
+	it("lists none for the LSP layers, where a name can be a server", () => {
+		expect(refusal(["bogus"], populations, false)).toBe(
+			"no fixture and no server is named: bogus",
+		);
 	});
 });

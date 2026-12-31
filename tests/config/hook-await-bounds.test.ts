@@ -2415,7 +2415,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`withDeadline` fires once and can end a millisecond early.",
 		owner: "#6387",
 	},
-	"race:clients/lsp/index.ts#LSPService:41c0b191~56c015fc": {
+	"race:clients/lsp/index.ts#LSPService:41c0b191~3a67aa96": {
 		family: "hand-rolled-race",
 		site: "off-hook",
 		reason:

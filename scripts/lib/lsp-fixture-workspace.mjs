@@ -406,6 +406,8 @@ export function withScratchHome(opts = {}) {
 	sweepScratchDirs(SCRATCH_DIR_ROOT, tmpPrefix);
 	const dir = claimScratchDir(SCRATCH_DIR_ROOT, tmpPrefix);
 	const pin = scratchHomeEnv(dir);
+	// opengrep exits 2 when this names a missing folder.
+	fs.mkdirSync(pin.XDG_CONFIG_HOME, { recursive: true });
 	const priorEnv = Object.fromEntries(
 		Object.keys(pin).map((key) => [key, process.env[key]]),
 	);

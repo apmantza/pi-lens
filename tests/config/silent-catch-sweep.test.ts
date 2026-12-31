@@ -674,10 +674,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	},
 	"clients/lsp/client.ts": {
-		silent: 25,
-		sites: "1a6412472e030713",
+		silent: 24,
+		sites: "99634dc31aec7d02",
 		reason: PRE_RULE,
-	}, // 26 -> 25 (#6758): the notify queue's catch moved to
+	}, // 25 -> 24 (#6758): the pull-diagnostics handler moved to pull.ts.
+	// 26 -> 25 (#6758): the notify queue's catch moved to
 	// document-notify-queue.ts, so the total is unchanged.
 	// 29 -> 28 (#6758): the workspace pull and its catch are deleted.
 	// 28 -> 26 (#6758): the two rename-filter catches moved to
@@ -698,14 +699,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "9cdbac74ede06198",
 		reason: PRE_RULE,
 	}, // :620, :634
-	// #6234: the one handler of client.ts's pinned set that moved with the
-	// evidence store (`trackAbandonedPullRequest`'s `release`); client.ts's
-	// row dropped it, so the total is unchanged.
-	"clients/lsp/diagnostic-evidence.ts": {
-		silent: 1,
-		sites: "00e1444a1d626d77",
-		reason: PRE_RULE,
-	}, // :978
 	// 7 (#6758): the two catches of `resyncHeldPrimaries`, moved from index.ts.
 	"clients/lsp/document-notify-queue.ts": {
 		silent: 1,
@@ -751,9 +744,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 13 (#6758): the three rename catches moved to clients/lsp/rename-file.ts.
 	// 16 (#6758): the catches of `documentIsOpenOn`, `announceCreatedFiles` and
 	// `syncClosedFiles` moved, unchanged, to clients/lsp/file-changes.ts (its row below).
+	// 11 (#6758): same handlers; touchFile's steps now loop over one record per
+	// server, so two of them have new site names.
 	"clients/lsp/index.ts": {
 		silent: 11,
-		sites: "d67da078d1fdba49",
+		sites: "5e816a8aded559ff",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -772,6 +767,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	},
 	// #6758: the catches of `renameFile`, `runRenameNotify` and
 	// `destinationUriPreservingSpelling`, moved unchanged from index.ts.
+	// #6758: client.ts's pull handler and diagnostic-evidence.ts's
+	// abandoned-pull release, moved with the pull owner; both rows dropped one.
+	"clients/lsp/pull.ts": {
+		silent: 2,
+		sites: "ba489a7120222ba9",
+		reason: PRE_RULE,
+	},
 	"clients/lsp/rename-file.ts": {
 		silent: 3,
 		sites: "661dd8ea5e10d6c7",

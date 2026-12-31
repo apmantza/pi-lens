@@ -4,15 +4,18 @@
 // Population: merged-PR authors (code; doc/test when every changed file is
 // docs/tests) and issue authors (bug for bug-labelled or bug-shaped titles,
 // ideas for feature/enhancement). The owner and bots are excluded. Only adds
-// types, never removes, so a second run is a no-op.
+// types, never removes, so a second run is a no-op. It also orders the list
+// (merged PRs, issues opened, previous order), keeps the owner out of it and
+// writes the top contributors line between the README's TOP-CONTRIBUTORS markers.
 //
 // Usage: node scripts/update-contributors.mjs [--dry-run]
-//   --dry-run  print planned adds/type changes with the justifying numbers.
-// The pure logic is exported and tested (tests/scripts/update-contributors.test.ts)
-// with recorded gh JSON; only main() touches gh / all-contributors-cli.
+//   --dry-run  print the planned changes and the top line; write nothing.
+// The logic is exported and tested (tests/scripts/update-contributors.test.ts)
+// with recorded gh JSON; main() takes gh and all-contributors-cli as arguments.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 const BOT_LOGIN = /^app\/|\[bot\]$/;
@@ -108,6 +111,86 @@ export function formatPlan(plan) {
 		.join("\n");
 }
 
+/** Items per author login, compared without letter case. */
+function countByLogin(items) {
+	const counts = new Map();
+	for (const { author } of items) {
+		const key = author?.login?.toLowerCase();
+		if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
+	return counts;
+}
+
+/**
+ * A sorted copy without the owner: merged PRs, issues opened, then the order
+ * given (the sort is stable). The owner is the one entry ever dropped.
+ */
+export function orderContributors(contributors, { prs, issues, owner }) {
+	const merged = countByLogin(prs);
+	const opened = countByLogin(issues);
+	const rank = ({ login }) => {
+		const key = login.toLowerCase();
+		return [merged.get(key) ?? 0, opened.get(key) ?? 0];
+	};
+	const others = contributors.filter(
+		(c) => c.login.toLowerCase() !== owner.toLowerCase(),
+	);
+	return others.sort((a, b) => {
+		const x = rank(a);
+		const y = rank(b);
+		return y[0] - x[0] || y[1] - x[1];
+	});
+}
+
+/** Logins listed more than once (lower case). */
+export function duplicateLogins(contributors) {
+	const logins = contributors.map((c) => c.login.toLowerCase());
+	return [...new Set(logins.filter((l, i) => logins.indexOf(l) !== i))];
+}
+
+/** The people with the most merged PRs, without the owner and bots. */
+export function topContributors({ prs, issues, owner }, size = 5) {
+	const merged = countByLogin(prs);
+	const opened = countByLogin(issues);
+	const people = new Map();
+	for (const { author } of prs) {
+		const login = author?.login;
+		if (!login || isBot(login, author.is_bot)) continue;
+		const key = login.toLowerCase();
+		if (key === owner.toLowerCase()) continue;
+		people.set(key, { login, count: merged.get(key) });
+	}
+	return [...people]
+		.sort(
+			([a, x], [b, y]) =>
+				y.count - x.count ||
+				(opened.get(b) ?? 0) - (opened.get(a) ?? 0) ||
+				a.localeCompare(b),
+		)
+		.slice(0, size)
+		.map(([, person]) => person);
+}
+
+export function formatTopContributors(top) {
+	const links = top.map(
+		({ login, count }) => `[${login}](https://github.com/${login}) (${count})`,
+	);
+	return `Most merged pull requests: ${links.join(", ")}`;
+}
+
+const TOP_START = "<!-- TOP-CONTRIBUTORS:START -->";
+const TOP_END = "<!-- TOP-CONTRIBUTORS:END -->";
+
+/** Replace what sits between the two markers; they stay outside the generated list. */
+export function setTopLine(readme, line) {
+	const start = readme.indexOf(TOP_START);
+	const end = readme.indexOf(TOP_END);
+	if (start === -1 || end < start) {
+		throw new Error(`README.md needs ${TOP_START} followed by ${TOP_END}`);
+	}
+	return `${readme.slice(0, start + TOP_START.length)}\n${line}\n${readme.slice(end)}`;
+}
+
 const LIST_LIMIT = 5000;
 
 /** A list that comes back exactly at the limit may be truncated; refuse to plan from it. */
@@ -164,20 +247,35 @@ export function loadLists(run, repo) {
 	return { prs, issues };
 }
 
-function main(argv) {
+function allContributors(args, dir) {
+	execFileSync("npx", ["--yes", "all-contributors-cli", ...args], {
+		cwd: dir,
+		stdio: "inherit",
+	});
+}
+
+export function main(
+	argv,
+	{ dir = ".", run = gh, cli = allContributors, log = console.log } = {},
+) {
 	const dry = argv.includes("--dry-run");
-	const rc = JSON.parse(readFileSync(".all-contributorsrc", "utf8"));
+	const rcPath = join(dir, ".all-contributorsrc");
+	const readmePath = join(dir, "README.md");
+	const readRc = () => JSON.parse(readFileSync(rcPath, "utf8"));
+	const rc = readRc();
+	// Fail on missing markers before anything is read from GitHub or written.
+	setTopLine(readFileSync(readmePath, "utf8"), "");
 	const repo = `${rc.projectOwner}/${rc.projectName}`;
 	const existing = Object.fromEntries(
 		rc.contributors.map((c) => [c.login, c.contributions]),
 	);
-	const { prs, issues } = loadLists(gh, repo);
+	const { prs, issues } = loadLists(run, repo);
 	const filesByPr = {};
 	for (const pr of prs) {
 		const login = pr.author?.login;
 		if (!login || isBot(login, pr.author?.is_bot) || login === rc.projectOwner)
 			continue;
-		filesByPr[pr.number] = gh([
+		filesByPr[pr.number] = run([
 			"pr",
 			"view",
 			String(pr.number),
@@ -187,25 +285,41 @@ function main(argv) {
 			"files",
 		]).files.map((f) => f.path);
 	}
-	const plan = planContributions({
-		prs,
-		issues,
-		filesByPr,
-		existing,
-		owner: rc.projectOwner,
-	});
-	console.log(formatPlan(plan));
-	if (dry || plan.length === 0) return;
-	for (const p of plan) {
-		execFileSync(
-			"npx",
-			["--yes", "all-contributors-cli", "add", p.login, p.add.join(",")],
-			{ stdio: "inherit" },
+	const counted = { prs, issues, owner: rc.projectOwner };
+	// The new list, or null when its entries and order stay as they are.
+	const reordered = (list) => {
+		const ordered = orderContributors(list, counted);
+		return ordered.length === list.length &&
+			ordered.every((c, i) => c === list[i])
+			? null
+			: ordered;
+	};
+	const plan = planContributions({ ...counted, filesByPr, existing });
+	log(formatPlan(plan));
+	const duplicates = duplicateLogins(rc.contributors);
+	if (duplicates.length > 0)
+		log(`duplicate logins (kept): ${duplicates.join(", ")}`);
+	const top = formatTopContributors(topContributors(counted));
+	if (dry) {
+		if (reordered(rc.contributors))
+			log("the list order changes (the owner is never listed)");
+		log(top);
+		return;
+	}
+	for (const p of plan) cli(["add", p.login, p.add.join(",")], dir);
+	// Read again: each add rewrote the file and appended new people.
+	const next = readRc();
+	const ordered = reordered(next.contributors);
+	if (ordered) {
+		writeFileSync(
+			rcPath,
+			`${JSON.stringify({ ...next, contributors: ordered }, null, 2)}\n`,
 		);
 	}
-	execFileSync("npx", ["--yes", "all-contributors-cli", "generate"], {
-		stdio: "inherit",
-	});
+	cli(["generate"], dir);
+	const readme = readFileSync(readmePath, "utf8");
+	const updated = setTopLine(readme, top);
+	if (updated !== readme) writeFileSync(readmePath, updated);
 }
 
 if (isMainModule(import.meta.url)) {

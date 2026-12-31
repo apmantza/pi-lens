@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { removeTempDirSync } from "./test-utils.js";
+import { HANG_SOURCE } from "../support/hang-child.mjs";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -90,7 +91,7 @@ function runQuit(
 		let identityCorrect=true;
 		if (${JSON.stringify(mode)} === 'child-identity') {
 			const { readProcessStart } = await import(${JSON.stringify(pathToFileURL(path.resolve("clients/process-snapshot.js")).href)});
-			const kid=cp.spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+			const kid=cp.spawn(process.execPath,['-e','${HANG_SOURCE}'],{stdio:'ignore'});
 			await new Promise(resolve=>kid.once('spawn',resolve));
 			try {
 				const expected=await readProcessStart(kid.pid,{timeoutMs:1000});

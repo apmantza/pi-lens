@@ -379,6 +379,19 @@ describe("#2870 runner selection is per file kind", () => {
 		expect(isExcludedTestTarget(javaTarget!.testFile, project)).toBe(true);
 	});
 
+	// #6797: a previous green build must not hide a failing or uncompilable edit.
+	it("rebuilds edited .NET tests without restoring packages", () => {
+		const root = makeRoot("pi-lens-6797-dotnet-");
+		write(root, "App.csproj");
+		const test = write(root, "WidgetTests.cs", "class WidgetTests {}\n");
+		const target = new TestRunnerClient(false).detectRunner(root, test);
+		expect(target?.runner).toBe("dotnet");
+		const args = target!.config.args(test, root);
+		expect(args).not.toContain("--no-build");
+		expect(args[0]).toBe("test");
+		expect(args).toContain("--no-restore");
+	});
+
 	// Recurrence guarded (#4806, shape "rule re-derived beside its owner"): the
 	// dotnet runner kept its own marker list (`*.csproj`, `*.sln`) and its own
 	// glob-to-RegExp matcher beside the .NET marker seam

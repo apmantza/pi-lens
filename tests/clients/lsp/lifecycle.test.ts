@@ -11,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { launchLSP } from "../../../clients/lsp/launch.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 // Every test here spawns a real OS process (launchLSP uses `shell: true` on
 // Windows → cmd.exe). In isolation the whole file runs in <4s, but under the
@@ -42,7 +43,7 @@ describe("LSP Launch", () => {
 				os.tmpdir(),
 				`pi-lens-test-${Date.now()}.js`,
 			);
-			fs.writeFileSync(scriptPath, "setInterval(() => {}, 60000);");
+			fs.writeFileSync(scriptPath, HANG_SOURCE);
 
 			const proc = await launchLSP(process.execPath, [scriptPath]);
 
@@ -86,7 +87,7 @@ describe("LSP Launch", () => {
 				os.tmpdir(),
 				`pi-lens-test-${Date.now()}.js`,
 			);
-			fs.writeFileSync(scriptPath, "setInterval(() => {}, 60000);");
+			fs.writeFileSync(scriptPath, HANG_SOURCE);
 
 			const proc = await launchLSP(process.execPath, [scriptPath]);
 
