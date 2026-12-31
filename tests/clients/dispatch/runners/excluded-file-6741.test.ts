@@ -735,7 +735,7 @@ describe("golangci-lint judges the package (#6775)", () => {
 		// copy itself was linted without its siblings and passed unjudged.
 		it("judges a copy among its siblings in a folder go does not list", async () => {
 			const result = await staged(
-				{},
+				{ listing: { GoFiles: ["lib.go", "other.go"] } },
 				{ "pkg/lib.go": "package pkg // disk\n" },
 			);
 			expect(held).toEqual({
