@@ -13,8 +13,9 @@ export declare function observe(
 		root: string;
 		file?: string;
 		refusal?: readonly string[];
+		advisories?: false | { tool: string; planted?: string };
 	},
-): Observation;
+): Observation & { unplanted?: string[] };
 export declare function runScannerEvents(
 	tool: string,
 	sinks: {
@@ -22,5 +23,6 @@ export declare function runScannerEvents(
 		expected: unknown[];
 		snapshotTree: (root: string) => unknown;
 		verbose?: boolean;
+		scan?: (event: string, tool: string, root: string) => Promise<unknown>;
 	},
 ): Promise<void>;
