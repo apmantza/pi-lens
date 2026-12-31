@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runPreflight } from "../../scripts/pr-preflight.mjs";
+import { scratchHomeEnv } from "../../scripts/lib/scratch-home-env.mjs";
 import { scratchEnv } from "../../scripts/release-qa.mjs";
 
 const CHILD_REPORT = `process.stdout.write(JSON.stringify({
@@ -52,6 +53,14 @@ beforeEach(() => {
 
 afterEach(() => {
 	fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+// Recurrence (#6475): the standalone pi check pinned XDG_CONFIG_HOME to a folder
+// nobody had made. opengrep 2.2.0 then exits 2 on every call, so pi-lens never
+// installed it and the check ran without the scanner.
+it("the pinned config directory exists before a child starts", () => {
+	const env = scratchHomeEnv(path.join(scratch, "home"));
+	expect(fs.statSync(env.XDG_CONFIG_HOME).isDirectory()).toBe(true);
 });
 
 describe("#4789 child environment pins HOME and the XDG dirs, not only PI_LENS_HOME", () => {

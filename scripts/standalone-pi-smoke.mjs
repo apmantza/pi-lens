@@ -45,6 +45,11 @@ const PROJECT_DEPS = [
 	"@typescript/native@npm:typescript@7.1.2",
 ];
 const EXPECTED_TOOLS = ["markdownlint-cli2", "stylelint"];
+/**
+ * Downloaded, not npm: every later session gets a copy, the ones without Node
+ * too, so no row depends on how fast a 160 MB scanner arrives.
+ */
+const EXPECTED_BINARIES = ["opengrep", "typos-lsp"];
 /** A session that has not ended by then is stopped and judged on what it has. */
 const SESSION_TIMEOUT_MS = 150_000;
 
@@ -218,16 +223,13 @@ async function session(name, run, options) {
 		recursive: true,
 		verbatimSymlinks: true,
 	});
-	if (options.tools) {
-		// A tool that did not install is the rows' finding, not a crash here.
-		for (const dir of ["tools", "bin"].filter((d) =>
-			fs.existsSync(path.join(options.tools, d)),
-		))
-			fs.cpSync(path.join(options.tools, dir), path.join(lensHome, dir), {
+	// A tool that did not install is the rows' finding, not a crash here.
+	for (const from of [options.npmTools, options.binaries])
+		if (from && fs.existsSync(from))
+			fs.cpSync(from, path.join(lensHome, path.basename(from)), {
 				recursive: true,
 				verbatimSymlinks: true,
 			});
-	}
 	const config = path.join(home, ".pi-lens", "config.json");
 	fs.writeFileSync(
 		config,
@@ -453,6 +455,15 @@ export async function run({ extension = REPO } = {}) {
 						),
 					),
 			},
+			{
+				what: "the downloaded scanners",
+				until: () =>
+					EXPECTED_BINARIES.every((t) =>
+						fs.existsSync(
+							path.join(scratch, "provision", "lens-home", "bin", t),
+						),
+					),
+			},
 		],
 	});
 	if (!isStandaloneHost(provision)) {
@@ -474,11 +485,14 @@ export async function run({ extension = REPO } = {}) {
 		: [];
 
 	const noNode = pathWithoutNode(scratch);
+	const npmTools = path.join(provision.lensHome, "tools");
+	const binaries = path.join(provision.lensHome, "bin");
 	const plan = [
 		[
 			"edits",
 			{
-				tools: provision.lensHome,
+				npmTools,
+				binaries,
 				steps: EDIT_STEPS,
 				after: [
 					phaseRow("review_graph_persist"),
@@ -486,11 +500,11 @@ export async function run({ extension = REPO } = {}) {
 				],
 			},
 		],
-		["commit", { tools: provision.lensHome, steps: COMMIT_STEPS }],
-		["no-node-fresh", { path: noNode, steps: PROVISION_STEPS }],
+		["commit", { npmTools, binaries, steps: COMMIT_STEPS }],
+		["no-node-fresh", { binaries, path: noNode, steps: PROVISION_STEPS }],
 		[
 			"no-node-installed",
-			{ tools: provision.lensHome, path: noNode, steps: PROVISION_STEPS },
+			{ npmTools, binaries, path: noNode, steps: PROVISION_STEPS },
 		],
 	];
 	const sessions = { provision };
