@@ -10,6 +10,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 
+/** What a spawn of a hidden command is turned into: a file that is not there. */
+export const HIDDEN_COMMAND = path.join(path.sep, "pi-lens-hidden-command");
+
 /**
  * In this process, a spawn of a hidden command fails as a missing one, however
  * it is spelled. PATH cannot hide the install places a client names in full
@@ -17,7 +20,6 @@ import path from "node:path";
  */
 export function hideSpawns(hidden) {
 	const names = new Set(hidden);
-	const gone = path.join(path.sep, "pi-lens-hidden-command");
 	const hides = (command) => {
 		const name = path.basename(String(command)).toLowerCase();
 		return names.has(name.replace(/\.(exe|cmd|bat)$/, ""));
@@ -25,12 +27,20 @@ export function hideSpawns(hidden) {
 	// A client may take a file it finds for an installed tool without running
 	// it (the toolchain sweep does). A directory of that name is no command.
 	const exists = fs.existsSync;
+	// One that cannot be stat'ed counts as the command, so it stays hidden.
+	const isFile = (target) => {
+		try {
+			return fs.statSync(target).isFile();
+		} catch {
+			return true;
+		}
+	};
 	fs.existsSync = (target) =>
-		exists(target) && !(hides(target) && fs.statSync(target).isFile());
+		exists(target) && !(hides(target) && isFile(target));
 	for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
 		const real = childProcess[method];
 		childProcess[method] = (command, ...rest) =>
-			real(hides(command) ? gone : command, ...rest);
+			real(hides(command) ? HIDDEN_COMMAND : command, ...rest);
 	}
 	syncBuiltinESMExports();
 }
@@ -45,6 +55,16 @@ export function hiddenPath(searchPath, hidden, shadowRoot) {
 			`${name}.bat`,
 		]),
 	);
+	// A directory that cannot be listed stays only when it provably holds none.
+	const mayHold = (dir) =>
+		[...names].some((name) => {
+			try {
+				fs.lstatSync(path.join(dir, name));
+				return true;
+			} catch (err) {
+				return err.code !== "ENOENT" && err.code !== "ENOTDIR";
+			}
+		});
 	return searchPath
 		.split(path.delimiter)
 		.filter(Boolean)
@@ -53,17 +73,24 @@ export function hiddenPath(searchPath, hidden, shadowRoot) {
 			try {
 				entries = fs.readdirSync(dir);
 			} catch {
-				return dir;
+				return mayHold(dir) ? "" : dir;
 			}
 			if (!entries.some((entry) => names.has(entry))) return dir;
 			const shadow = path.join(shadowRoot, String(index));
 			fs.mkdirSync(shadow, { recursive: true });
 			for (const entry of entries) {
-				if (!names.has(entry))
+				if (names.has(entry)) continue;
+				try {
 					fs.symlinkSync(path.join(dir, entry), path.join(shadow, entry));
+				} catch (err) {
+					// Windows stats the target first, and an app execution alias
+					// refuses that. Left out, it is only one more command not found.
+					if (err.code !== "EACCES") throw err;
+				}
 			}
 			return shadow;
 		})
+		.filter(Boolean)
 		.join(path.delimiter);
 }
 

@@ -36,14 +36,6 @@ export const SCANNERS = [
 	{ serverId: "typos", binary: "typos-lsp" },
 ];
 
-/** A tool result without pi's own wording around pi-lens's answer. */
-const answer = (step) =>
-	step.text
-		.split("\n\n⚠ BLIND WRITE")[0]
-		.replace(/^Successfully wrote to [^\s⚠✓]+/, "")
-		.replace(/ · \d+ms/, "")
-		.trim();
-
 /**
  * Which of `tools` the text names, as `name` or `name (reason)`. A name in the
  * list of runners still pending does not report the tool absent. `later` is
@@ -205,13 +197,11 @@ const NPM_LINTERS = [
 ];
 
 /**
- * What every session without Node must get right, whatever else it gets wrong:
- * each npm linter's durable row says `runtime-missing`, stylelint is named to
- * the agent, and the user is told about Node exactly once. A known defect is
- * judged only on top of this, on the exact wrong answer: any other answer is
- * red, so a fixed one gets promoted to a required row.
+ * What every session without Node must get right: each npm linter's durable row
+ * says `runtime-missing`, stylelint is named to the agent, and the user is told
+ * about Node exactly once. `missing` adds what one row also needs.
  */
-function judgeNoNode(evidence, wrongAnswer) {
+function judgeNoNode(evidence, missing) {
 	for (const id of ["md", "css", "ts", "graph"]) {
 		const { missing } = step(evidence, id);
 		if (missing) return missing;
@@ -232,50 +222,40 @@ function judgeNoNode(evidence, wrongAnswer) {
 	const told = (evidence.notices ?? []).filter((n) => n.includes(NODE_GONE));
 	if (told.length !== 1)
 		return fail(`the user was told about Node ${told.length} times, not once`);
-	if (!wrongAnswer) return pass;
-	const wrong = wrongAnswer(evidence.steps);
-	return wrong
-		? { status: "known-defect", detail: wrong }
-		: fail(
-				`the recorded wrong answer changed (make this a required row if it is now right): ${excerpt(evidence.steps.md.text)} ${excerpt(evidence.steps.ts.text)}`,
-			);
+	const gap = missing?.(evidence.steps);
+	return gap ? fail(gap) : pass;
 }
 
 /** No Node, nothing installed. */
 export const judgeNoNodeFresh = (evidence) => judgeNoNode(evidence);
 
-/** Node gone after the tools were installed: a file with errors reads clean. */
+/** Node gone after the tools were installed: a file with errors never reads clean. */
 export const judgeNoNodeInstalled = (evidence) =>
 	judgeNoNode(evidence, ({ md }) =>
-		answer(md) === "✓ Markdown clean" &&
+		seen(md).includes("✓ Markdown clean") ||
 		!namedTools(seen(md), ["markdownlint"]).length
-			? '"✓ Markdown clean" for a file with two MD012 errors; markdownlint was skipped'
+			? `markdownlint did not check doc.md and the answer does not say so: ${excerpt(md.text)}`
 			: undefined,
 	);
 
-/**
- * markdownlint and oxlint are skipped, and nothing the agent reads names them.
- * The notice around the gap differs from run to run, so it is not pinned.
- */
+/** Every skipped linter is named to the agent. */
 export const judgeNoNodeUnnamed = (evidence) =>
-	judgeNoNode(evidence, (steps) =>
-		Object.values(steps).some(
-			(s) => namedTools(seen(s), ["markdownlint", "oxlint"]).length,
-		)
-			? undefined
-			: "markdownlint and oxlint are skipped and the agent is never told their names",
-	);
+	judgeNoNode(evidence, (steps) => {
+		const unnamed = ["markdownlint", "oxlint"].filter(
+			(id) =>
+				!Object.values(steps).some((s) => namedTools(seen(s), [id]).length),
+		);
+		return unnamed.length
+			? `never named to the agent: ${unnamed.join(", ")}`
+			: undefined;
+	});
 
-const TS_SILENT =
-	"⚠ JavaScript/TypeScript unconfirmed — no primary language server answered (it could not be started, or was still starting)";
-
-/** The language servers npm installs do not say Node is what they lack. */
+/** A language server npm installs says Node is what it lacks. */
 export const judgeNoNodeLanguageServer = (evidence) =>
-	judgeNoNode(evidence, ({ ts, graph }) =>
-		answer(graph) === TS_SILENT &&
-		![ts, graph].some((s) => seen(s).includes("Node.js"))
-			? 'TypeScript reads "no primary language server answered (it could not be started, or was still starting)"; Node is not named'
-			: undefined,
+	judgeNoNode(evidence, ({ graph }) =>
+		seen(graph).includes("it needs Node.js, and none was found")
+			? undefined
+			: `TypeScript does not say it needs Node: ${excerpt(graph.text)}`,
 	);
 
 /**

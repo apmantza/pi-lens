@@ -22,6 +22,7 @@ import { spawnAbortScope } from "../../../clients/safe-spawn.js";
 import { isProcessAlive } from "../../support/process-tree.js";
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 describe("resolveRebuildScript", () => {
 	it("selects build:dist for a server running from a dist layout", () => {
@@ -192,7 +193,7 @@ describe("analyzeFileFresh", () => {
 					'import { spawn } from "node:child_process";',
 					'const child = spawn("sleep", ["20"], { stdio: ["ignore", "inherit", "inherit"] });',
 					"writeFileSync(PIDFILE, String(child.pid));",
-					"setInterval(() => {}, 1000);",
+					HANG_SOURCE,
 				].join("\n"),
 			);
 			expect(error).toBe("fresh analyze timed out after 2000ms");
@@ -231,7 +232,7 @@ describe("analyzeFileFresh", () => {
 				"\t}",
 				"};",
 				"pump();",
-				"setInterval(() => {}, 1000);",
+				HANG_SOURCE,
 			].join("\n"),
 		);
 		const outcome = await analyzeFileFresh(worker, "/x/app.ts", "/x");

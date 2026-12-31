@@ -485,12 +485,12 @@ jobs:
       # tests/config/tool-smoke-notify-gate.test.ts, mutation-proofed by
       # deleting this exact line.
       #
-      # #5257: the test-runner canary rows ride this step (and its log, outcome
-      # and notifier row). Each plants one failing test (vitest and jest at
-      # their LATEST version, pytest, go test) and requires `TestRunnerClient`
-      # to report it failing; a missing toolchain is a SKIPPED row with its
-      # reason. Both commands run even when the first is red, and the step's
-      # status is the worse of the two.
+      # #5257, #6475: the test-runner rows ride this step (and its log, outcome
+      # and notifier row). Each supported runner gets four events through
+      # `TestRunnerClient`: a failing, a passing, a broken and a tool-less run
+      # (vitest, jest and pytest at their LATEST version). A skip fails the row,
+      # a missing toolchain included. Every command runs even when an earlier
+      # one is red, and one red command makes the step red.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
         # #6475: 216 s was the slowest of 15 runs without the linter events
@@ -508,8 +508,8 @@ jobs:
           # Last on PATH here, so this pass still runs the copies pi-lens
           # installs.
           PATH="$PATH:$RUNNER_TEMP/linters/bin" node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
-          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           export PATH="$RUNNER_TEMP/linters/bin:$PATH"
+          node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --linters --install --verbose --min-pass=80 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --autofix --install --verbose --min-pass=12 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"

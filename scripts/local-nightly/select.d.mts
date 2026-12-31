@@ -15,3 +15,8 @@ export function select<F extends Fixture>(
 	names: string[],
 	serversOf: (fixture: F) => string[],
 ): { layers: Record<string, string[]>; servers: string[]; unknown: string[] };
+export function refusal(
+	unknown: string[],
+	populations: Record<string, Fixture[]>,
+	listed: boolean,
+): string;

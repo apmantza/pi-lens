@@ -55,6 +55,7 @@ import {
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { withEnv } from "../../support/with-env.js";
 import { isGone } from "../../support/pid-gone.js";
+import { HANG_SOURCE } from "../../support/hang-child.mjs";
 
 const children: ChildProcess[] = [];
 
@@ -121,7 +122,7 @@ function outlivedLeaderRows() {
 
 /** A real child in its OWN process group, so `-pid` is a real group id. */
 function spawnDetachedSleeper(): ChildProcess {
-	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+	const child = spawn(process.execPath, ["-e", HANG_SOURCE], {
 		detached: true,
 		stdio: "ignore",
 	});

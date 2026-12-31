@@ -8,9 +8,10 @@
  * prove runCdp/runChrome in scripts/playground-verify-rule.mjs bound the
  * wait instead of hanging forever.
  */
+import { hang } from "../support/hang-child.mjs";
 
 process.on("SIGTERM", () => {
 	// Ignore — stay alive so the parent must escalate to a forceful kill.
 });
 
-setInterval(() => {}, 60_000);
+hang();

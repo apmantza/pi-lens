@@ -19,6 +19,7 @@ import { acquireTestLock } from "../../scripts/lib/suite-lock.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 import { spawnResult } from "../support/spawn-result.js";
+import { HANG_MS, HANG_SOURCE } from "../support/hang-child.mjs";
 
 // flake-shape: real-process-spawn — the contract is the CLI over a real Git
 // repo: it cuts detached worktrees, runs a real `npm run build` and a real
@@ -1372,7 +1373,9 @@ describe.concurrent("prove-diff HEAD control: `failed` needs the file green at H
 		"vitest.config.mjs":
 			'export default { test: { globalSetup: ["./teardown.mjs"] } };\n',
 		"teardown.mjs":
-			'import { existsSync } from "node:fs";\nexport default () => async () => {\n\tif (!existsSync("src/added.mjs")) return;\n\tif (process.env.PROVE_TEARDOWN === "throw") throw new Error("teardown threw at HEAD");\n\tif (process.env.PROVE_TEARDOWN === "hang") await new Promise(() => setInterval(() => {}, 1000));\n};\n',
+			'import { existsSync } from "node:fs";\nexport default () => async () => {\n\tif (!existsSync("src/added.mjs")) return;\n\tif (process.env.PROVE_TEARDOWN === "throw") throw new Error("teardown threw at HEAD");\n\tif (process.env.PROVE_TEARDOWN === "hang") await new Promise(() => setTimeout(() => process.exit(0), ' +
+			HANG_MS +
+			"));\n};\n",
 	};
 
 	it.skipIf(process.platform === "win32")(
@@ -1670,7 +1673,7 @@ describe.concurrent("prove-diff interruption and timeout", () => {
 						'\t\tif (!existsSync(process.env.PROVE_MARKER) || !readFileSync(process.env.PROVE_MARKER, "utf8").trim()) return;',
 						"\t\tclearInterval(wait);",
 						'\t\tprocess.kill(Number(process.env.PROVE_DIFF_PID), "SIGINT");',
-						"\t\tsetInterval(() => {}, 1000);",
+						"\t\t" + HANG_SOURCE,
 						"\t}, 20);",
 						"}",
 					].join("\n"),

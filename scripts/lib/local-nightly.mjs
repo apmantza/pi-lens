@@ -24,6 +24,7 @@ export const LINTER_LAYER = "linters";
 export const TABLE_LAYERS = {
 	"--formatters": "format",
 	"--autofix": "autofix",
+	"--test-runners": "test-runners",
 };
 
 export const EXIT = {

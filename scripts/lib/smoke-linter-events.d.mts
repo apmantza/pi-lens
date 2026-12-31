@@ -107,7 +107,11 @@ export function declare(
 	judged: Judgement,
 	lists?: {
 		skips?: Record<string, string>;
-		known?: Record<string, { issue: number; got: Answer }>;
+		known?: Record<
+			string,
+			{ issue: number; got: Answer; platforms?: string[] }
+		>;
+		platform?: string;
 	},
 ): { state: string; detail: string };
 export const AWKWARD_ROOT: string;

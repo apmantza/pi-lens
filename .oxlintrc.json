@@ -27,6 +27,69 @@
       }
     },
     {
+      "files": ["clients/pipeline.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 2641, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["clients/runtime-turn.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 2411, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["clients/runtime-tool-result.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 3453, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["clients/dispatch/dispatcher.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 2295, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["clients/dispatch/integration.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 3207, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["tools/lens-diagnostics.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 3934, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
+      "files": ["tools/lsp-diagnostics.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 3343, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
       "files": ["index.ts", "clients/**", "tools/**", "mcp/**"],
       "rules": {
         "no-restricted-properties": [
