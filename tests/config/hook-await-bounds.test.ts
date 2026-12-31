@@ -2610,6 +2610,12 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/lsp/config.ts",
 	"clients/lsp/server-launch.ts",
 	"clients/lsp/server-roots.ts",
+	// The three clients/mcp/ modules were reached through lens-engine's
+	// re-exports, which the one-hop walk does not follow. mcp/server.ts now
+	// imports them directly (#6776); their awaits are unchanged.
+	"clients/mcp/analyze.ts",
+	"clients/mcp/ipc.ts",
+	"clients/mcp/review.ts",
 	"clients/metrics/complexity-baseline.ts",
 	"clients/ndjson-logger.ts",
 	"clients/observed-mutation.ts",
