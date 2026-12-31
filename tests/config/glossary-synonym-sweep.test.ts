@@ -375,7 +375,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 23 -> 24 (#6118): the flight's first-use budget reads the entry's latch
 		// outcome (`cache.latch.getOutcome()`) at flight start — the same
 		// per-cwd availability state the entry already owns.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 24,
+		// 24 -> 25 (#6794): the same entry keeps the rejected probe's exit status.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 25,
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,

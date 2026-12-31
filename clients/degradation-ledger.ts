@@ -1906,6 +1906,8 @@ export type DegradationKind =
 	 * reads repeatedly shows as a rising count.
 	 */
 	| "native-read-raced-writer"
+	/** `node-runtime-missing`: #6794: pi is not Node and no `node` was found on PATH, so a pi-lens script did not run. Once per session. */
+	| "node-runtime-missing"
 	/**
 	 * `observed-mutation-budget`: #2430: an observational capture — the pre-snapshot, the post-diff, or the
 	 * `agent_settled` sweep — hit its per-turn wall-clock budget, timed out, or

@@ -862,7 +862,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"probe-rejected": "a binary it runs was found but refused to run",
 	"trust-refused":
 		"it can run the project's own code, and pi has not trusted the project",
-	"runtime-missing": "a runtime it needs is not installed",
+	"runtime-missing":
+		"a runtime it needs (such as Node.js or Java) is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
 	"paused-after-timeout": "its run timed out this session, so it is paused",

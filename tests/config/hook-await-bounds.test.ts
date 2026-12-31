@@ -1640,6 +1640,24 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"bounded(); the batch check is unbounded above its spawns.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-turn.ts#composeTurnEnd:0bd09d0c~ea0855b7": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"`settleTurnCascade` (`clients/turn-end/cascade.ts`). Its one wait is " +
+			"the parked computes, bounded by CASCADE_SETTLE_TIMEOUT_MS capped by " +
+			"the turn_end wall budget and deps.signal (#6758 moved it, unchanged).",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#composeTurnEnd:146d222a~1e0a427e": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The cascade's telling (`clients/turn-end/cascade.ts`). Its one read, " +
+			"which dependents answered since, is bounded by the turn_end wall " +
+			"budget and deps.signal (#6745, #6758 moved it, unchanged).",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#composeTurnEnd:156451e5~bf99fb9e": {
 		family: "hook-await",
 		site: "turn_end",
@@ -3156,13 +3174,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the 1.5 s wall half still bounds the #6560 import re-check.",
 	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:9256e1fe~67c7ff0d": {
-		work: "outlives:parked cascade computes (taken at the call, written back fenced)",
-		signal:
-			"`cascadeSettleSignal` is the live turn_end abort signal from " +
-			"`TurnEndDeps.signal`; direct harnesses may omit it, leaving the " +
-			"explicit turn_end wall cap as the remaining bound for parked computes.",
-	},
 	"call:clients/runtime-turn.ts#composeTurnEnd:c900b7a9~67c7ff0d": {
 		work: "pure-read",
 		signal:
@@ -3170,14 +3181,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the wall-clock half still bounds the drain. The drain is the " +
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
-	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:d1943a12~67c7ff0d": {
-		work: "pure-read",
-		signal:
-			"`answeredSignal` is the live `turn_end` ctx.signal from " +
-			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
-			"only in direct unit harnesses, where the turn_end wall budget still " +
-			"bounds the #6745 read of which dependents answered.",
 	},
 
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {
@@ -3209,6 +3212,21 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"unit harnesses, where the turn_end wall budget still bounds the " +
 			"#6094 late-primary absorb. The lane re-probes at drain if the " +
 			"absorb is abandoned, so an expiry here loses no answer.",
+	},
+	"call:clients/turn-end/cascade.ts#settleTurnCascade:9256e1fe~67c7ff0d": {
+		work: "outlives:parked cascade computes (taken at the call, written back fenced)",
+		signal:
+			"`cascadeSettleSignal` is the live turn_end abort signal from " +
+			"`TurnEndDeps.signal`; direct harnesses may omit it, leaving the " +
+			"explicit turn_end wall cap as the remaining bound for parked computes.",
+	},
+	"call:clients/turn-end/cascade.ts#tellUnconfirmed:d1943a12~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`answeredSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6745 read of which dependents answered.",
 	},
 	"call:clients/turn-end/lanes/madge.ts#checkTurnEndCircularImports:deca3270~67c7ff0d":
 		{

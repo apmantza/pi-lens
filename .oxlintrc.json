@@ -29,6 +29,14 @@
     {
       "files": ["index.ts", "clients/**", "tools/**", "mcp/**"],
       "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "process",
+            "property": "execPath",
+            "message": "a standalone pi is not Node: ask nodeProgram() in clients/node-runtime.ts (#6794)"
+          }
+        ],
         "no-restricted-imports": [
           "error",
           {

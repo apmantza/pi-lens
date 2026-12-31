@@ -2062,7 +2062,10 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		const edit = await s.edit("echo c", "echo d # SCAN_WARN says new");
 		expect(edit).toContain("L3: [Semgrep:rule-x] says old");
 		expect(edit).not.toContain("L2: [Semgrep:rule-x]");
-		expect(edit).not.toContain("says new");
+		// #6776: the listed error does not silence the write's own new warning,
+		// and it is not counted as a warning itself.
+		expect(edit).toContain("Shell: 1 new warning, no blockers");
+		expect(edit).toContain("L4: says new");
 		expect(
 			(await rows(s.target, "dispatch_complete")).at(-1)?.metadata,
 		).toMatchObject({ heldBackNotes: 1, totalDiagnostics: 2 });
