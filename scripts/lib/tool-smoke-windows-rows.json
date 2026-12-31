@@ -31,6 +31,7 @@
 	"excluded": {
 		"tool": {},
 		"format": {
+			"rust": "the Windows runner has rustup with no default toolchain; the Linux nightly runs this row (#6475)",
 			"swift": "swiftformat is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"nix": "nixfmt is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"csharp": "csharpier is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",

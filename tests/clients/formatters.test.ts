@@ -24,6 +24,9 @@ import {
 	cmakeFormatFormatter,
 	cljfmtFormatter,
 	clearFormatterRuntimeState,
+	cueFormatter,
+	gleamFormatter,
+	terragruntHclFormatter,
 	formatFile,
 	diagnosticTail,
 	getFormattersForFile,
@@ -371,6 +374,51 @@ describe("resolveCommand — a working PATH binary needs no managed lookup (#276
 			} finally {
 				managedSpy.mockRestore();
 				process.env.PATH = originalPath;
+			}
+		},
+	);
+});
+
+// #6475: the Windows nightly installed cue and terragrunt into pi-lens's own
+// bin, which is not on PATH there, and selected no formatter.
+describe("a formatter pi-lens installed, off PATH (#6475)", () => {
+	it.each([
+		["cue", cueFormatter, "main.cue", ["fmt"]],
+		[
+			"terragrunt",
+			terragruntHclFormatter,
+			"terragrunt.hcl",
+			["hcl", "fmt", "--file"],
+		],
+		["gleam", gleamFormatter, "main.gleam", ["format"]],
+	] as const)(
+		"selects and runs the managed %s",
+		async (toolId, formatter, fileName, args) => {
+			fs.writeFileSync(path.join(tmpDir, "gleam.toml"), "");
+			const managed = path.join(
+				tmpDir,
+				"managed-bin",
+				isWin ? toolId + ".exe" : toolId,
+			);
+			makeFakeExe(managed);
+			const installer = await import("../../clients/installer/index.js");
+			const spy = vi
+				.spyOn(installer, "getToolPath")
+				.mockImplementation(async (id) =>
+					id === toolId ? managed : undefined,
+				);
+			try {
+				await withIsolatedPath(async () => {
+					const filePath = fileIn(tmpDir, fileName);
+					expect(await formatter.detect(tmpDir)).toBe(true);
+					expect(await formatter.resolveCommand?.(filePath, tmpDir)).toEqual([
+						managed,
+						...args,
+						filePath,
+					]);
+				});
+			} finally {
+				spy.mockRestore();
 			}
 		},
 	);

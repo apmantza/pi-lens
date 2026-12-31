@@ -349,8 +349,9 @@ describe("formatFile classifies an unavailable tool distinctly from a failure (#
 			fs.writeFileSync(filePath, "locals   {}\n");
 			const { formatFile, terragruntHclFormatter } = await loadFormatters();
 
-			safeSpawnAsync.mockImplementation(async () => {
-				fs.writeFileSync(filePath, "locals {}\n");
+			safeSpawnAsync.mockImplementation(async (_command, args) => {
+				// Only the format spawn writes; the ladder probes the version first.
+				if (args.includes("fmt")) fs.writeFileSync(filePath, "locals {}\n");
 				return { status: 0, stdout: "", stderr: "" };
 			});
 			const changedResult = await formatFile(filePath, terragruntHclFormatter);

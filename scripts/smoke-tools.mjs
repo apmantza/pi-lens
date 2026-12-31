@@ -587,6 +587,9 @@ const FIXTURES = [
 		targets: ["go-vet"],
 		tools: [],
 		expectDiagnostic: true,
+		// #6475: the Windows subset runs without --step2, where a vet that read
+		// nothing passed. The type error is the one finding.
+		expectDiagnosticCount: 1,
 	},
 	{
 		lang: "powershell",
