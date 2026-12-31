@@ -3,11 +3,13 @@
  * merged pi-lens config, validated where the runtime validates it. Pure: it
  * reads no file, reports nothing and starts no process.
  */
+import { merge } from "../config-core/merge.js";
 import {
 	type Provenance,
 	provenanceFor,
 	tierPrecedence,
 } from "../config-core/provenance.js";
+import type { ConfigObject } from "../config-core/schema.js";
 import {
 	lspSectionOf,
 	lspSectionOfDocument,
@@ -281,85 +283,15 @@ function nearness(resolution: LspResolution, pointer: string): number {
 	return nearest;
 }
 
-/** One spelling of a launcher: its fields and the pointer they are under. */
-interface Spelling {
-	readonly fields: Record<string, unknown>;
-	readonly pointer: string;
-}
-
-/** The leaves of an object written nearer than `floor`. */
-function nearerThan(
-	resolution: LspResolution,
-	{ fields, pointer }: Spelling,
-	floor: number,
-): Record<string, unknown> {
-	const kept: [string, unknown][] = [];
-	for (const [key, value] of Object.entries(fields)) {
-		const at = `${pointer}/${key}`;
-		const object = asRecord(value);
-		if (object) {
-			const inner = nearerThan(
-				resolution,
-				{ fields: object, pointer: at },
-				floor,
-			);
-			if (Object.keys(inner).length > 0) kept.push([key, inner]);
-		} else if (nearness(resolution, at) > floor) {
-			kept.push([key, value]);
-		}
-	}
-	return Object.fromEntries(kept);
-}
-
-/**
- * Two spellings of one launcher, merged key by key as `merge()` merges two
- * tiers: objects recursively, else the nearer source. Within one file
- * `serverOverrides` wins.
- */
-function mergeSpellings(
-	resolution: LspResolution,
-	server: Spelling,
-	override: Spelling,
-): Record<string, unknown> {
-	const merged = { ...server.fields, ...override.fields };
-	for (const [key, mine] of Object.entries(server.fields)) {
-		const at = `${server.pointer}/${key}`;
-		const overrideAt = `${override.pointer}/${key}`;
-		const left = asRecord(mine);
-		const right = asRecord(override.fields[key]);
-		if (left && right) {
-			merged[key] = mergeSpellings(
-				resolution,
-				{ fields: left, pointer: at },
-				{ fields: right, pointer: overrideAt },
-			);
-		} else if (Object.hasOwn(override.fields, key)) {
-			// One side is not an object. It replaces what farther files wrote,
-			// also the leaves under the nearer object.
-			const mineWins =
-				nearness(resolution, at) > nearness(resolution, overrideAt);
-			const value = mineWins ? mine : override.fields[key];
-			const object = asRecord(value);
-			merged[key] = object
-				? nearerThan(
-						resolution,
-						{ fields: object, pointer: mineWins ? at : overrideAt },
-						nearness(resolution, mineWins ? overrideAt : at),
-					)
-				: value;
-		}
-	}
-	return merged;
-}
-
 /**
  * The launcher fields of an `lsp.servers` entry, in the override's form: `args`
- * joins this entry's own `command`, and alone it has none to join.
+ * (the merged entry's) joins a `command`, and alone it has none to join.
  */
 function launcherFields(
 	entry: Record<string, unknown>,
+	args: unknown,
 ): Record<string, unknown> {
-	const { command, args, env, initializationOptions } = entry;
+	const { command, env, initializationOptions } = entry;
 	const launcher =
 		command !== undefined && Array.isArray(args)
 			? [command, args].flat()
@@ -403,8 +335,14 @@ function reportUnusedSettings(
 			else if (builtin && key === "args" && entry.command === undefined)
 				note(at, `${name}.args has no effect without ${name}.command`);
 		}
-		// An entry the schema refused is empty here and has its own record.
-		if (!builtin && keys.length > 0 && !Array.isArray(entry.extensions))
+		// An entry that only turns its server off starts nothing on purpose. One
+		// the schema refused holds no more than that, and has its own record.
+		if (
+			!builtin &&
+			entry.enabled !== false &&
+			keys.some((key) => key !== "enabled") &&
+			!(Array.isArray(entry.extensions) && entry.extensions.length > 0)
+		)
 			note(
 				`${SERVERS_POINTER}/${id}`,
 				`${name} is not a built-in server and lists no extensions; no server is started`,
@@ -432,16 +370,46 @@ function reportUnusedSettings(
 	}
 }
 
-/** One file's value for one leaf of one server, in one spelling. */
+/** One file's entry for one server, in one spelling. */
 interface Written {
-	readonly value: string;
+	readonly id: string;
+	readonly spelling: "servers" | "serverOverrides";
+	readonly fields: Record<string, unknown>;
 	readonly file: string;
 	readonly tier: Provenance["tier"];
 	readonly legacy: boolean;
-	readonly spelling: "servers" | "serverOverrides";
-	readonly id: string;
-	readonly field: string;
-	readonly rank: number;
+}
+
+/**
+ * Every server entry the files wrote, in the merge's order: the farther tier
+ * first and, inside one file, `serverOverrides` last. A built-in's entries are
+ * in the override's form. The merged launcher and the collision report both
+ * read this one list, so they cannot name different winners.
+ */
+function writtenEntries(
+	resolution: LspResolution,
+	section: Record<string, unknown>,
+): Written[] {
+	const merged = asRecord(section.servers);
+	const ordered = [...resolution.documents].sort(
+		(a, b) => tierPrecedence(a.tier) - tierPrecedence(b.tier),
+	);
+	return ordered.flatMap((document) => {
+		const own = lspSectionOfDocument(document);
+		return (["servers", "serverOverrides"] as const).flatMap((spelling) =>
+			Object.entries(asRecord(own[spelling]) ?? {}).flatMap(([id, raw]) => {
+				const entry = asRecord(raw);
+				const builtin = getServerById(id) !== undefined;
+				if (!entry || (!builtin && spelling === "serverOverrides")) return [];
+				const fields =
+					builtin && spelling === "servers"
+						? launcherFields(entry, asRecord(merged?.[id])?.args)
+						: entry;
+				const { file, tier, location } = document;
+				return [{ id, spelling, fields, file, tier, legacy: location.legacy }];
+			}),
+		);
+	});
 }
 
 function leaves(value: unknown, path: string[]): [string, string][] {
@@ -455,57 +423,33 @@ function leaves(value: unknown, path: string[]): [string, string][] {
 
 /**
  * A setting that lost to the other spelling, or to or from a legacy file
- * (#2372). Precedence is the merge's: the nearer file, and inside one file
- * `serverOverrides`. Project over global in one spelling is ordinary layering
- * and is not reported.
+ * (#2372). Project over global in one spelling is ordinary layering and is not
+ * reported, and neither is `enabled`: a `false` wins from any file.
  */
 function reportCollisions(
-	resolution: LspResolution,
+	entries: readonly Written[],
 	problems: LspConfigProblems,
 ): void {
-	const written = new Map<string, Written[]>();
-	const { documents } = resolution;
-	documents.forEach((document, place) => {
-		const section = lspSectionOfDocument(document);
-		for (const spelling of ["servers", "serverOverrides"] as const) {
-			for (const [id, raw] of Object.entries(
-				asRecord(section[spelling]) ?? {},
-			)) {
-				const entry = asRecord(raw);
-				const builtin = getServerById(id) !== undefined;
-				if (!entry || (!builtin && spelling === "serverOverrides")) continue;
-				const fields =
-					builtin && spelling === "servers" ? launcherFields(entry) : entry;
-				for (const [path, value] of leaves(fields, [])) {
-					const at = `${id}\0${path}`;
-					const list = written.get(at) ?? [];
-					list.push({
-						value,
-						file: document.file,
-						tier: document.tier,
-						legacy: document.location.legacy,
-						spelling,
-						id,
-						field: (JSON.parse(path) as string[])[0],
-						rank:
-							(tierPrecedence(document.tier) * (documents.length + 1) + place) *
-								2 +
-							(spelling === "serverOverrides" ? 1 : 0),
-					});
-					written.set(at, list);
-				}
-			}
+	const written = new Map<string, [Written, string, string][]>();
+	for (const entry of entries) {
+		for (const [path, value] of leaves(entry.fields, [])) {
+			const [field] = JSON.parse(path) as string[];
+			if (field === "enabled") continue;
+			const at = `${entry.id}\0${path}`;
+			const list = written.get(at) ?? [];
+			list.push([entry, field, value]);
+			written.set(at, list);
 		}
-	});
+	}
 	const seen = new Set<string>();
 	for (const list of written.values()) {
-		const winner = list.reduce((a, b) => (b.rank > a.rank ? b : a));
-		for (const loser of list) {
-			if (loser === winner || loser.value === winner.value) continue;
+		const [winner, , kept] = list[list.length - 1];
+		for (const [loser, field, value] of list) {
+			if (value === kept) continue;
 			const spelled = loser.spelling !== winner.spelling;
 			if (!spelled && !loser.legacy && !winner.legacy) continue;
-			const name = `lsp.${loser.spelling}.${loser.id}.${loser.field}`;
-			const key = `/lsp/${loser.spelling}/${loser.id}/${loser.field}`;
+			const name = `lsp.${loser.spelling}.${loser.id}.${field}`;
+			const key = `/lsp/${loser.spelling}/${loser.id}/${field}`;
 			if (seen.has(`${loser.file}\0${key}`)) continue;
 			seen.add(`${loser.file}\0${key}`);
 			problems.ignored.push({
@@ -513,7 +457,7 @@ function reportCollisions(
 				key,
 				file: loser.file,
 				tier: loser.tier,
-				reason: `${name} is overridden by lsp.${winner.spelling}.${winner.id}.${winner.field} in ${winner.file}`,
+				reason: `${name} is overridden by lsp.${winner.spelling}.${winner.id}.${field} in ${winner.file}`,
 			});
 		}
 	}
@@ -567,6 +511,7 @@ export function resolveLspConfig(
 	const builtinFields: Record<string, readonly string[]> = {};
 	const writtenOverrides = asRecord(section.serverOverrides);
 	const overrides = { ...writtenOverrides };
+	const entries = writtenEntries(resolution, section);
 	const denied: string[] = Array.isArray(section.disabledServers)
 		? knownDisabledServerIds(
 				section.disabledServers as string[],
@@ -582,18 +527,21 @@ export function resolveLspConfig(
 			continue;
 		}
 		builtinFields[id] = Object.keys(entry);
-		overrides[id] = mergeSpellings(
-			resolution,
-			{ fields: launcherFields(entry), pointer: `${SERVERS_POINTER}/${id}` },
-			{
-				fields: asRecord(overrides[id]) ?? {},
-				pointer: `${OVERRIDES_POINTER}/${id}`,
-			},
-		);
+		// Both spellings, file by file, as `merge()` merges two tiers.
+		overrides[id] = merge(
+			entries
+				.filter((written) => written.id === id)
+				.map(({ tier, file, fields }) => ({
+					tier,
+					file,
+					value: fields as ConfigObject,
+				})),
+			{ type: "object" },
+		).value;
 	}
 	if (problems) {
 		reportUnusedSettings(section, problems);
-		reportCollisions(resolution, problems);
+		reportCollisions(entries, problems);
 	}
 	if (servers) config.servers = coversValidatedServers(custom, problems);
 	if (Object.keys(builtinFields).length > 0) {

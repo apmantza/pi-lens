@@ -11,6 +11,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { merge } from "../../../clients/config-core/merge.js";
+import type { ConfigValue } from "../../../clients/config-core/schema.js";
+import { resolvePiLensConfig } from "../../../clients/config-resolve.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -24,6 +27,7 @@ import {
 	resetLSPConfigStateForTests,
 	resetLSPConfigWarnCache,
 } from "../../../clients/lsp/config.js";
+import { resolveLspConfig } from "../../../clients/lsp/resolved-config.js";
 import { setProjectTrustState } from "../../../clients/project-trust.js";
 import { wireUserNotifier } from "../../../clients/user-notify.js";
 import { useConfigPath } from "../../support/global-config.js";
@@ -188,8 +192,8 @@ describe("a setting that does nothing is named (#2372)", () => {
 		],
 		[
 			"a custom server with no extensions",
-			servers({ rsut: { command: "x" } }),
-			"lsp.servers.rsut is not a built-in server and lists no extensions",
+			servers({ mine: { command: "x" } }),
+			"lsp.servers.mine is not a built-in server and lists no extensions",
 		],
 		[
 			"enabled under serverOverrides",
@@ -265,31 +269,161 @@ describe("a setting that lost a collision is named (#2372)", () => {
 		expect(run.heard()).toEqual([]);
 	});
 
-	// #6784 F1: object, scalar, object in three files merged the farthest
-	// object's keys back in.
-	const spell = {
-		servers: (k: unknown) =>
-			servers({ rust: { initializationOptions: { k } } }),
-		serverOverrides: (k: unknown) =>
-			lsp({ serverOverrides: { rust: { initializationOptions: { k } } } }),
-	};
+	// Both directions: a denial wins from any file, so no `enabled` lost.
 	it.each([
-		["servers", "serverOverrides", "servers"],
-		["serverOverrides", "servers", "serverOverrides"],
-	] as const)(
-		"lets the nearest object stand alone: %s, %s, %s",
-		async (a, b, c) => {
-			const run = await session({
-				global: spell[a]({ a: 1 }),
-				project: spell[b](5),
-				nested: spell[c]({ b: 2 }),
-			});
+		["a legacy false under a project true", true, false],
+		["a legacy true under a project false", false, true],
+	])("does not call enabled overridden: %s", async (_n, project, legacy) => {
+		const run = await session({
+			project: servers({ cust: entry({ enabled: project }) }),
+			legacy: { servers: { cust: entry({ enabled: legacy }) } },
+		});
 
-			expect(run.override("rust")).toEqual({
-				initializationOptions: { k: { b: 2 } },
-			});
-		},
-	);
+		expect(run.denied("cust")).toBe(true);
+		expect(run.heard()).toEqual([]);
+	});
+
+	it("names a field once when several of its keys lost", async () => {
+		const run = await session({
+			project: lsp({
+				servers: { rust: { env: { A: "1", B: "1" } } },
+				serverOverrides: { rust: { env: { A: "2", B: "2" } } },
+			}),
+		});
+
+		const view = await effectiveConfig({ cwd: run.cwd, homeDir: run.home });
+
+		expect(run.heard()).toHaveLength(1);
+		expect(view.recordCounts.PILENS_CFG_0005).toBe(1);
+	});
+
+	it("joins the merged args to a command another file wrote", async () => {
+		const run = await session({
+			global: servers({ rust: { command: "ra" } }),
+			project: servers({ rust: { args: ["-v"] } }),
+		});
+
+		expect(run.override("rust")).toEqual({ command: ["ra", "-v"] });
+	});
+
+	it("reports no collision for an override that names no built-in", async () => {
+		const run = await session({
+			project: lsp({
+				servers: { cust: entry({ env: { A: "1" } }) },
+				serverOverrides: { cust: { env: { A: "2" } } },
+			}),
+		});
+
+		expect(run.heard()).toHaveLength(1);
+		expect(run.heard()[0]).toContain("names no built-in server");
+	});
+
+	it("compares a built-in's command with its args", async () => {
+		const run = await session({
+			project: lsp({
+				servers: { rust: { command: "ra", args: ["-v"] } },
+				serverOverrides: { rust: { command: ["ra", "-v"] } },
+			}),
+		});
+
+		expect(run.override("rust")).toEqual({ command: ["ra", "-v"] });
+		expect(run.heard()).toEqual([]);
+	});
+});
+
+describe("a server that only turns something off is not missing extensions (#2372)", () => {
+	it.each([
+		["enabled: false alone", { enabled: false }],
+		["a refused command beside enabled: false", { enabled: false, command: 5 }],
+		["a refused command alone", { command: 5, extensions: [".zz"] }],
+		["a refused command beside enabled: true", { enabled: true, command: 5 }],
+		["a disabled full entry", { enabled: false, command: "x" }],
+	])("says nothing about extensions for %s", async (_n, mine) => {
+		const run = await session({ project: servers({ mine }) });
+
+		expect(run.heard().join("\n")).not.toContain("lists no extensions");
+	});
+
+	it("names an empty extensions list", async () => {
+		const run = await session({
+			project: servers({ mine: entry({ extensions: [] }) }),
+		});
+
+		expect(run.heard()).toHaveLength(1);
+		expect(run.heard()[0]).toContain("lists no extensions");
+	});
+});
+
+describe("two spellings merge as merge() merges files in order (#2372)", () => {
+	// Recurrence: merging the spellings from provenance was wrong three times
+	// (#6784 twice, then a scalar in both spellings before an object).
+	const SHAPES = [undefined, 1, [2], { a: 3 }, {}] as const;
+	const TIERS = ["global", "project", "nested"] as const;
+
+	it("agrees for every shape in both spellings in three files", () => {
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-cells-"));
+		dirs.push(home);
+		const cwd = path.join(home, "proj", "sub");
+		const globalDir = path.join(home, ".pi-lens");
+		const globalConfigPath = path.join(globalDir, "config.json");
+		const files = {
+			global: globalConfigPath,
+			project: path.join(home, "proj", ".pi-lens.json"),
+			nested: path.join(cwd, ".pi-lens.json"),
+		};
+		fs.mkdirSync(cwd, { recursive: true });
+		fs.mkdirSync(globalDir, { recursive: true });
+		const written = new Map<string, string>();
+		const wrong: string[] = [];
+		const total = SHAPES.length ** (TIERS.length * 2);
+
+		for (let cell = 0; cell < total; cell++) {
+			let rest = cell;
+			const next = () => {
+				const shape = SHAPES[rest % SHAPES.length];
+				rest = Math.floor(rest / SHAPES.length);
+				return shape;
+			};
+			const inOrder: { tier: "global" | "project"; value: ConfigValue }[] = [];
+			for (const tier of TIERS) {
+				const section: Record<string, unknown> = {};
+				for (const spelling of ["servers", "serverOverrides"]) {
+					const k = next();
+					if (k === undefined) continue;
+					const fields = { initializationOptions: { k } };
+					section[spelling] = { rust: fields };
+					inOrder.push({
+						tier: tier === "global" ? "global" : "project",
+						value: fields as ConfigValue,
+					});
+				}
+				const text = JSON.stringify({ lsp: section });
+				if (written.get(tier) !== text) {
+					fs.writeFileSync(files[tier], text);
+					written.set(tier, text);
+				}
+			}
+
+			const got = resolveLspConfig(
+				resolvePiLensConfig({
+					cwd,
+					homeDir: home,
+					globalDir,
+					globalConfigPath,
+				}),
+			).serverOverrides?.rust?.initializationOptions;
+			const expected = (
+				merge(inOrder, { type: "object" }).value as
+					| Record<string, unknown>
+					| undefined
+			)?.initializationOptions;
+			if (JSON.stringify(got) !== JSON.stringify(expected))
+				wrong.push(`${cell}: ${JSON.stringify(got)}`);
+		}
+
+		expect(wrong.slice(0, 5)).toEqual([]);
+		expect(wrong).toHaveLength(0);
+	}, 120_000);
 });
 
 describe("no record quotes a value (#2372)", () => {
