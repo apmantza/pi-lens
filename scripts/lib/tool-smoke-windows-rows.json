@@ -31,6 +31,8 @@
 	"excluded": {
 		"tool": {},
 		"format": {
+			"swift": "swiftformat is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
+			"nix": "nixfmt is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"csharp": "csharpier is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"fsharp": "fantomas is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"terraform": "terraform is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",

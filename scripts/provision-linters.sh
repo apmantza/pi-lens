@@ -62,3 +62,10 @@ gem install standard --version 1.57.0 --install-dir "$dir/gems" --no-document
 printf '#!/bin/sh\nGEM_PATH="%s:$(ruby -e "puts Gem.path.join(%%q(:))")" exec "%s/bin/standardrb" "$@"\n' \
   "$dir/gems" "$dir/gems" >"$dir/bin/standardrb"
 chmod +x "$dir/bin/standardrb"
+get nixfmt aa029247ab89c897e2f3948463967553f902f86e86e3402fa28cb29c4a44f745 \
+  https://github.com/NixOS/nixfmt/releases/download/v1.5.0/nixfmt
+install -m 755 nixfmt "$dir/bin/nixfmt"
+get swiftformat.zip 948ceac1e546861725c884027d67af936ceeea0e28ef52d269893e625559ce32 \
+  https://github.com/nicklockwood/SwiftFormat/releases/download/0.64.8/swiftformat_linux.zip
+unzip -q swiftformat.zip
+install -m 755 swiftformat_linux "$dir/bin/swiftformat"

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	classifyAutofixRow,
+	classifyFormatRow,
 	settleRow,
 } from "../../scripts/lib/smoke-format-events.mjs";
 
@@ -41,5 +42,17 @@ describe("format and autofix verdicts (#6475)", () => {
 		["applied", fix(["t"], "b"), {}, "pass"],
 	])("%s", (_name, row, fx, status) => {
 		expect(classifyAutofixRow(row, { tool: "t", ...fx }).status).toBe(status);
+	});
+
+	// Recurrence: a no-evidence row that passes on a rewrite, or on a missing
+	// binary, proves nothing about the agreement gate (#3005).
+	it.each([
+		[false, "project tool agreement could not be established", "pass"],
+		[true, "project tool agreement could not be established", "fail"],
+		[false, "Cannot spawn ruff", "fail"],
+	])("decline row: changed=%s %s", (changed, error, status) => {
+		const target = { changed, error, outcome: "unavailable", success: true };
+		const fx = { formatter: "ruff", expect: "decline" };
+		expect(classifyFormatRow(target, fx).status).toBe(status);
 	});
 });

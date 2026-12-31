@@ -3451,6 +3451,27 @@ const FORMAT_FIXTURES = [
 		formatter: "clang-format",
 		tools: [],
 	},
+	{
+		lang: "nix",
+		dir: "tests/fixtures/format-smoke/nix",
+		file: "messy.nix",
+		formatter: "nixfmt",
+		tools: [],
+	},
+	{
+		lang: "terragrunt",
+		dir: "tests/fixtures/format-smoke/terragrunt",
+		file: "terragrunt.hcl",
+		formatter: "terragrunt-hcl",
+		tools: ["terragrunt"],
+	},
+	{
+		lang: "swift",
+		dir: "tests/fixtures/format-smoke/swift",
+		file: "messy.swift",
+		formatter: "swiftformat",
+		tools: [],
+	},
 	// No evidence, one row per bucket that needs some: pi-lens must not write.
 	{
 		lang: "no-evidence-node",
