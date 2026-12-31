@@ -14,6 +14,7 @@
  * line's text. UTF-16 is the identity (and the hot path — no work, no I/O).
  */
 
+import type { OpenDocuments } from "./open-documents.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import type { LSPDiagnostic, LSPHover } from "./client.js";
 import { lspLineTextAt } from "./content-scan.js";
@@ -119,10 +120,7 @@ export function characterOffsetFromEncoding(
  *  text last sent for each document. */
 export interface RangeSource {
 	readonly positionEncoding: PositionEncoding;
-	readonly documentContentHashes: ReadonlyMap<
-		string,
-		{ version: number; hash: string; text?: string | undefined }
-	>;
+	readonly documents: Pick<OpenDocuments, "sent">;
 }
 
 export function stripDiagnosticNoiseLines(message: string): string {
@@ -159,7 +157,7 @@ function normalizeLspDiagnostic(diagnostic: LSPDiagnostic): LSPDiagnostic {
  * back at its own server boundary ({@link toWireDiagnostics}).
  *
  * The line text is the content content pi-lens SENT for the answered version
- * (`state.documentContentHashes`), not the file on disk: a disk change between
+ * (`state.documents`), not the file on disk: a disk change between
  * didOpen/didChange and the server's answer would otherwise convert wire
  * offsets against bytes the server never analysed. When no content exists
  * for that version, the raw wire range is kept and marked not converted, so
@@ -170,7 +168,7 @@ const INGESTED_RANGE_CONTENT = Symbol("lsp-ingested-range-content");
 
 /** Reference to the sent-content binding a converted row was measured
  * against. Only the reference rides on the stored row; the binding text
- * stays in `state.documentContentHashes` under its 128-entry/64 MiB bound. */
+ * stays in `state.documents` under its 128-entry/64 MiB bound. */
 interface RangeContentRef {
 	pathKey: string;
 	version: number;
@@ -211,7 +209,7 @@ function sentContentBinding(
 	answeredVersion?: number | null,
 ): SentContentBinding | undefined {
 	const pathKey = normalizeMapKey(filePath);
-	const sent = source.documentContentHashes.get(pathKey);
+	const sent = source.documents.sent(pathKey);
 	if (sent?.text === undefined) return undefined;
 	if (answeredVersion != null && sent.version !== answeredVersion)
 		return undefined;
@@ -227,7 +225,7 @@ function bindingTextOf(
 	source: RangeSource,
 	ref: RangeContentRef,
 ): string | undefined {
-	const sent = source.documentContentHashes.get(ref.pathKey);
+	const sent = source.documents.sent(ref.pathKey);
 	if (sent?.text === undefined) return undefined;
 	if (sent.hash !== ref.hash) return undefined;
 	return sent.text;
