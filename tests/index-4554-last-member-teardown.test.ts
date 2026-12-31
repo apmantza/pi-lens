@@ -58,7 +58,6 @@ import {
 	type LspServiceOverrides,
 } from "./support/lsp-service-double.js";
 import type { CascadeRun } from "../clients/cascade-types.js";
-import { normalizeMapKey } from "../clients/path-utils.js";
 import { aliveServerHolder } from "./support/lsp-status-repaint.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -1046,79 +1045,6 @@ describe("#6296 cascade cell disposal and reconcile owner", () => {
 		expect(disposedScope.isLive()).toBe(true);
 		expect(coordinator.consumeCascadeRuns(disposedScope)).toEqual([]);
 		await shutdown(pi, next);
-		await shutdown(pi, primary);
-	}, 45_000);
-
-	it("appends a quiet-window reconcile's run to the touch owner's scope (#6296 F1/F4)", async () => {
-		const neighbor = path.join(project, "cascade-neighbor.ts");
-		fs.writeFileSync(neighbor, "export const n = 1;\n");
-		const touchedAt = Date.now() - 100;
-		const client = {
-			serverId: "typescript",
-			getAllDiagnostics: () =>
-				new Map([
-					[
-						normalizeMapKey(neighbor),
-						{
-							ts: touchedAt + 50,
-							diags: [
-								{
-									severity: 1,
-									message: "owner append error",
-									range: {
-										start: { line: 0, character: 0 },
-										end: { line: 0, character: 1 },
-									},
-								},
-							],
-						},
-					],
-				]),
-		};
-		const { pi } = await bootActivation({
-			getWarmClientForFile: async () => ({ client }),
-		});
-		const primary = makeCtx({ cwd: project, sessionId: "c-owner-primary" });
-		const secondary = makeCtx({
-			cwd: project,
-			sessionId: "c-owner-secondary",
-		});
-		await start(pi, primary);
-		await start(pi, secondary);
-		const { scopeOfSession } = await import("../clients/session-scope.js");
-		const secondaryScope = scopeOfSession("c-owner-secondary");
-		if (!secondaryScope) throw new Error("secondary scope was not bound");
-		const { RuntimeCoordinator } =
-			await import("../clients/runtime-coordinator.js");
-		const turnSpy = vi.spyOn(RuntimeCoordinator.prototype, "beginTurn");
-		await pi.emit("turn_start", { type: "turn_start" }, primary);
-		const coordinator = turnSpy.mock.contexts[0];
-		if (!(coordinator instanceof RuntimeCoordinator))
-			throw new Error("turn_start did not reach the real coordinator");
-		const { recordOutstandingCascadeTouch } =
-			await import("../clients/lsp/cascade-tier.js");
-		recordOutstandingCascadeTouch({
-			filePath: neighbor,
-			serverId: "typescript",
-			touchedAt,
-			client: new WeakRef(client),
-			owner: secondaryScope,
-		} as never);
-		const { getLSPService } = await import("../clients/lsp/capabilities.js");
-		getLSPService();
-		const { runQuietWindow } = await import("../clients/quiet-window.js");
-		await runQuietWindow({
-			runtime: coordinator,
-			dbg: () => {},
-			cwd: project,
-		});
-		expect(
-			coordinator.consumeCascadeRuns(secondaryScope).map((r) => r.filePath),
-		).toEqual([neighbor]);
-		expect(coordinator.consumeCascadeRuns(coordinator.sessionScope)).toEqual(
-			[],
-		);
-		await shutdown(pi, secondary);
 		await shutdown(pi, primary);
 	}, 45_000);
 });

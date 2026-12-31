@@ -73,7 +73,7 @@ describe("cascade-logger", () => {
 
 	it("passes a non-path sentinel through unchanged instead of resolving it against cwd", () => {
 		logCascade({
-			phase: "cascade_tier3_reconcile",
+			phase: "cascade_result",
 			filePath: "<quiet-window>",
 		});
 

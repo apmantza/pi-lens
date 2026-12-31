@@ -60,7 +60,6 @@ import {
 } from "./language-profile.js";
 import { logLatency } from "./latency-logger.js";
 import { runLogCleanup } from "./log-cleanup.js";
-import { resetCascadeTierSessionState } from "./lsp/cascade-tier.js";
 import type { LSPShutdownOptions } from "./lsp/client.js";
 import { initLSPConfig, loadLSPConfig } from "./lsp/config.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "./lsp/workspace-diagnostics-session.js";
@@ -3119,14 +3118,6 @@ export async function handleSessionStart(
 	// to clear, and loading the analyzer graph in order to reset nothing is the
 	// interactive-path cost this issue removes.
 	deps.bootstrap.peek()?.knipClient.resetSessionState?.();
-	// #1910: the tier-3 cascade outstanding-touch registry and its
-	// sweep-scoped expired/evicted counters (clients/lsp/cascade-tier.ts) are
-	// a per-SESSION claim about touches THIS session fired. #1899 bounded the
-	// registry between sweeps but, by its own review, left the session
-	// boundary unwired — a session replacement inherited the prior session's
-	// outstanding touches and misattributed a stray expiry/eviction to the
-	// next session's first reconcile gauge.
-	resetCascadeTierSessionState();
 	runtime.resetForSession(sessionStartMs);
 	sessionGenerationAtStart = runtime.sessionGeneration;
 	logLatency({

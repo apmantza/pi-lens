@@ -59,6 +59,7 @@ import {
 } from "../../../clients/git-guard.js";
 import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { hasResolvableNodeModules } from "../../../clients/lsp/environment-gap.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import {
 	resetWorkspaceDiagnosticsCacheSession,
@@ -82,7 +83,10 @@ import {
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	oweDependentAnswer,
 	pendingPairServed,
+	keepSettledPrimaryPair,
+	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -827,6 +831,102 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	// #4532, moved here from the quiet-window lane #6745 deleted: a dependent's
+	// environment gap holds nothing, and the real error beside it stays.
+	it("does not record a dependent's missing install in a root with none (#4532)", async () => {
+		const env = setupTestEnvironment("pi-lens-late-dependent-gap-") as any;
+		try {
+			expect(hasResolvableNodeModules(env.tmpDir)).toBe(false);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "neighbor.ts");
+			fs.writeFileSync(file, "const marked = 1;\nconst other = 2;\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			const row = (line: number, code: number, message: string) => ({
+				severity: 1,
+				source: "typescript",
+				code,
+				message,
+				range: { start: { line, character: 0 }, end: { line, character: 5 } },
+			});
+			const gap = row(
+				0,
+				2307,
+				"Cannot find module 'node:crypto' or its corresponding type declarations.",
+			);
+			let diags = [gap];
+			oweDependentAnswer(file, "typescript", Date.now() - 500, "s4532");
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["typescript", { diags, publishedAt: Date.now() }]]),
+			);
+			getLSPService();
+			const absorb = () =>
+				absorbLatePrimaryBlockers(runtime, env.tmpDir, "s4532");
+			await absorb();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			diags = [gap, row(1, 2345, "nobody marked this")];
+			await absorb();
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toEqual(["nobody marked this"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6745): an answer to the first of two questions was dated by
+	// the second, so a change between them did not count.
+	it.each([
+		{ answers: "first", publishedAgoMs: 1_500, holds: false },
+		{ answers: "second", publishedAgoMs: 100, holds: true },
+	])(
+		"an answer to the $answers of two questions is dated by that question (#6745)",
+		async ({ publishedAgoMs, holds }) => {
+			const env = setupTestEnvironment("pi-lens-late-two-questions-") as any;
+			try {
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				const file = path.join(env.tmpDir, "main.rs");
+				fs.writeFileSync(file, "fn main() {}\n");
+				const now = Date.now();
+				const changed = new Date(now - 2_000);
+				fs.utimesSync(file, changed, changed);
+				oweDependentAnswer(file, "rust", now - 3_000, "s2q");
+				oweDependentAnswer(file, "rust", now - 1_000, "s2q");
+				const range = {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 2 },
+				};
+				readCachedDiagnosticsForServers.mockImplementation(
+					async () =>
+						new Map([
+							[
+								"rust",
+								{
+									diags: [{ severity: 1, message: "late error", range }],
+									publishedAt: now - publishedAgoMs,
+								},
+							],
+						]),
+				);
+				getLSPService();
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir, "s2q");
+				expect(
+					evaluateGitGuard(runtime, new CacheManager(false), env.tmpDir).block,
+				).toBe(holds);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("the tool_call commit path absorbs the late primary error before the guard (#6094)", async () => {
 		const env = setupTestEnvironment("pi-lens-late-primary-toolcall-") as any;
 		try {
@@ -1135,6 +1235,36 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			env.cleanup();
 		}
 	});
+
+	// Recurrence (#6745): the empty set a server sends before its check ended an
+	// error when the grace counted from the first of two questions.
+	it.each([
+		{ askedAgainAgoMs: 100, keeps: true },
+		{ askedAgainAgoMs: 4_000, keeps: false },
+	])(
+		"the begin grace counts from the last question, asked $askedAgainAgoMs ms ago (#6745)",
+		async ({ askedAgainAgoMs, keeps }) => {
+			const { env, runtime, file } = setupGateEnv("pi-lens-late-grace-");
+			try {
+				const now = Date.now();
+				let diags = lateError();
+				readCachedDiagnosticsForServers.mockImplementation(
+					async () => new Map([["rust", { diags, publishedAt: Date.now() }]]),
+				);
+				oweDependentAnswer(file, "rust", now - 5_000, "grace");
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir, "grace");
+				const held = () =>
+					runtime.blockers.getInlineBlockerDiagnostics(file)?.length ?? 0;
+				expect(held()).toBe(1);
+				oweDependentAnswer(file, "rust", now - askedAgainAgoMs, "grace");
+				diags = [];
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir, "grace");
+				expect(held()).toBe(keeps ? 1 : 0);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 
 	it("a primary pair keeps its producing session across drains (#6094 CR)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
@@ -1721,6 +1851,10 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				undefined,
 				"session-a",
 			);
+			keepSettledPrimaryPair(peekLatePrimaryPairsToSettle()[0]!, {
+				publishedAtMs: mark + 1,
+				keys: ["told before"],
+			});
 			cacheManager.addModifiedRange(
 				file,
 				{ start: 1, end: 1 },
@@ -1748,6 +1882,10 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect(probeCalls).toBe(2);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			// #6745: the server took the error back, so it is news if it returns.
+			expect(
+				peekLatePrimaryPairsToSettle().map((p) => [...(p.toldKeys ?? [])]),
+			).toEqual([[]]);
 			expect(
 				runtime.blockers.getInlineBlockerDiagnostics?.(file),
 			).toBeUndefined();
@@ -3076,6 +3214,8 @@ interface ReplayStep {
 	when: string;
 	atMs: number;
 	messages: string[];
+	/** The code of every message; "1" by default. */
+	code?: number;
 	/** The one 0-based span every message is at; else message N is on line N. */
 	at?: { line: number; endLine: number };
 	/** A second publication for the same text, after a progress that begins
@@ -3125,7 +3265,7 @@ function simReplayServer(
 				diagnostics: messages.map((message, row) => ({
 					severity: message.startsWith("WARN") ? 2 : 1,
 					source,
-					code: "1",
+					code: step.code ?? "1",
 					message,
 					range: {
 						start: { line: step.at?.line ?? row, character: 0 },
@@ -3221,9 +3361,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	 * command says of it (the same by default). A server with no version has that
 	 * command, as typescript-language-server does, unless it is `push-only`.
 	 */
-	function serve(steps: ReplayStep[], versionless = false) {
+	function serve(steps: ReplayStep[], versionless = false, source?: string) {
 		const sim = simReplayServer(steps, {
 			versionless,
+			...(source && { source }),
 			syncCommand: versionless && offersCommand && serverId !== "push-only",
 		});
 		servers.push(sim);
@@ -3413,6 +3554,12 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		).toBe(true);
 	}
 
+	let latest: number | undefined;
+	const cachedAnswer = async () =>
+		(
+			await service.readCachedDiagnosticsForServers(file, new Set([serverId]))
+		).get(serverId);
+
 	// Recurrence (#6734): the report read a primary's late error as holding the
 	// commit after an on-time fix in the same turn.
 	it("releases the commit in the same turn when a primary's late error is fixed on time", async () => {
@@ -3467,6 +3614,54 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
 		expect((await settle()) ?? "").not.toContain("ERR-ONE");
 	}, 40_000);
+
+	// Recurrence (#4532, #6769 review F3): a missing install refused the commit
+	// when the server said it late, and passed when it said it in time.
+	it.each(["late", "in time, and again late"])(
+		"a missing install the server names %s holds no commit and is no blocker (#4532)",
+		async (when) => {
+			const GAP =
+				"Cannot find module 'node:crypto' or its corresponding types.";
+			const inTime = when !== "late";
+			serve(
+				[
+					{
+						when: "'x'",
+						atMs: inTime ? 50 : LATE_MS,
+						messages: [GAP],
+						code: 2307,
+						...(inTime && { then: { atMs: LATE_MS, messages: [GAP] } }),
+					},
+				],
+				false,
+				"typescript",
+			);
+			expect(hasResolvableNodeModules(env.tmpDir)).toBe(false);
+			await warmPipeline();
+			if (inTime) vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
+			else fakeClock();
+			const told = await edit(BROKEN);
+			expect(told.includes("node:crypto")).toBe(inTime);
+			vi.unstubAllEnvs();
+			if (inTime) {
+				expect(await commitBlocked()).toBe(false);
+				const first = (await cachedAnswer())!.publishedAt!;
+				expect(
+					await until(() => {
+						void cachedAnswer().then((now) => (latest = now?.publishedAt));
+						return (latest ?? 0) > first;
+					}, 15_000),
+				).toBe(true);
+			} else await published();
+			expect(await commitBlocked()).toBe(false);
+			expect(rows()).toEqual([]);
+			const text = await turnEnd();
+			expect(text).not.toContain("STOP");
+			// Told in time, so it is not said again, nor counted as a new note.
+			if (inTime) expect(text).not.toContain("typescript on main.ts");
+		},
+		40_000,
+	);
 
 	it("fix, clean answer late: turn end drops it and says Resolved once", async () => {
 		await errorThenLateAnswer([]);

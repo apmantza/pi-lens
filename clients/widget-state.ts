@@ -1612,6 +1612,8 @@ type OwedServerState = "deferred" | "unproven" | "gave up";
 interface OwedRequest {
 	readonly filePath: string;
 	readonly serverId: string;
+	/** The file's own send. #6745: not a later question another file's edit
+	 *  asked, whose silence says nothing of the write the note is about. */
 	readonly markedAtMs: number;
 }
 

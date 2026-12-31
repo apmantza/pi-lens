@@ -10,15 +10,6 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import "../support/trusted-project.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import { buildResolvedFoundCascadeRun } from "../../clients/cascade-format.js";
-import {
-	_getOutstandingCascadeTouchesForTests,
-	_resetCascadeTierReconcileRegistrationForTests,
-	_resetOutstandingCascadeTouchesForTests,
-	recordOutstandingCascadeTouch,
-	registerCascadeTierReconcileTask,
-} from "../../clients/lsp/cascade-tier.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	_resetBuiltinQuietWindowRegistrationForTests,
 	_resetQuietWindowEnabledForTests,
@@ -33,10 +24,7 @@ import {
 } from "../../clients/degradation-ledger.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
-import {
-	cascadeCellFor,
-	RuntimeCoordinator,
-} from "../../clients/runtime-coordinator.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import {
 	beginScope,
@@ -125,8 +113,6 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		_resetQuietWindowTasksForTests();
 		_resetBuiltinQuietWindowRegistrationForTests();
 		_resetQuietWindowEnabledForTests();
-		_resetCascadeTierReconcileRegistrationForTests();
-		_resetOutstandingCascadeTouchesForTests();
 		runtime = new RuntimeCoordinator();
 		runtime.projectRoot = env.tmpDir;
 		cacheManager = new CacheManager(false);
@@ -447,177 +433,6 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		]);
 	});
 
-	it("reconciles a secondary touch's answered turn_end peek into that secondary, not the primary (F1/F4)", async () => {
-		const neighbor = path.join(env.tmpDir, "peek-neighbor.ts");
-		fs.writeFileSync(neighbor, "export const n = 1;\n");
-		registerCascadeTierReconcileTask(
-			() => ({ getWarmClientForFile: async () => undefined }) as any,
-			{
-				onResolvedFound: (found) => {
-					const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
-					if (run) runtime.appendCascadeRun(run, found.owner);
-				},
-			},
-		);
-		const touchedAt = Date.now() - 100;
-		const client = {
-			serverId: "typescript",
-			getAllDiagnostics: () =>
-				new Map([
-					[
-						normalizeMapKey(neighbor),
-						{
-							ts: touchedAt + 50,
-							diags: [
-								{
-									severity: 1,
-									message: "secondary peek error",
-									range: {
-										start: { line: 0, character: 0 },
-										end: { line: 0, character: 1 },
-									},
-								},
-							],
-						},
-					],
-				]),
-		};
-		recordOutstandingCascadeTouch({
-			filePath: neighbor,
-			serverId: "typescript",
-			touchedAt,
-			client: new WeakRef(client),
-			owner: secondary,
-		} as any);
-
-		const secondaryContent = await endTurn("secondary");
-		expect(secondaryContent).toContain("secondary peek error");
-		const primaryContent = await endTurn("primary");
-		expect(primaryContent).not.toContain("secondary peek error");
-	});
-
-	it("reconciles a secondary touch's answered quiet window into that secondary, not the primary (F1)", async () => {
-		const neighbor = path.join(env.tmpDir, "quiet-neighbor.ts");
-		fs.writeFileSync(neighbor, "export const n = 2;\n");
-		registerBuiltinQuietWindowTasks(() => runtime);
-		const touchedAt = Date.now() - 100;
-		const warm = {
-			getWarmClientForFile: async () => ({
-				client: {
-					serverId: "typescript",
-					getAllDiagnostics: () =>
-						new Map([
-							[
-								normalizeMapKey(neighbor),
-								{
-									ts: touchedAt + 50,
-									diags: [
-										{
-											severity: 1,
-											message: "secondary quiet error",
-											range: {
-												start: { line: 0, character: 0 },
-												end: { line: 0, character: 1 },
-											},
-										},
-									],
-								},
-							],
-						]),
-				},
-			}),
-		};
-		registerCascadeTierReconcileTask(() => warm as any, {
-			onResolvedFound: (found) => {
-				const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
-				if (run) runtime.appendCascadeRun(run, found.owner);
-			},
-		});
-		recordOutstandingCascadeTouch({
-			filePath: neighbor,
-			serverId: "typescript",
-			touchedAt,
-			owner: secondary,
-		} as any);
-
-		await runQuietWindow({
-			runtime,
-			dbg: () => {},
-			sessionId: "secondary-session",
-		});
-		const secondaryContent = await endTurn("secondary");
-		expect(secondaryContent).toContain("secondary quiet error");
-		const primaryContent = await endTurn("primary");
-		expect(primaryContent).not.toContain("secondary quiet error");
-	});
-
-	it("keeps both owners' claims when two scopes touch the same neighbour path (#6296 r4 F1)", async () => {
-		const neighbor = path.join(env.tmpDir, "shared-neighbor.ts");
-		fs.writeFileSync(neighbor, "export const shared = 1;\n");
-		const touchedAt = Date.now() - 100;
-		const client = {
-			serverId: "typescript",
-			getAllDiagnostics: () =>
-				new Map([
-					[
-						normalizeMapKey(neighbor),
-						{
-							ts: touchedAt + 50,
-							diags: [
-								{
-									severity: 1,
-									message: "shared neighbor error",
-									range: {
-										start: { line: 0, character: 0 },
-										end: { line: 0, character: 1 },
-									},
-								},
-							],
-						},
-					],
-				]),
-		};
-		registerCascadeTierReconcileTask(
-			() =>
-				({
-					getWarmClientForFile: async () => ({ client }),
-				}) as any,
-			{
-				onResolvedFound: (found) => {
-					const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
-					if (run && found.owner && found.ownerCell)
-						runtime.appendCascadeRun(run, {
-							scope: found.owner,
-							cell: found.ownerCell,
-						});
-					else if (run) runtime.appendCascadeRun(run, found.owner);
-				},
-			},
-		);
-		for (const owner of [runtime.sessionScope, secondary]) {
-			recordOutstandingCascadeTouch({
-				filePath: neighbor,
-				serverId: "typescript",
-				touchedAt,
-				client: new WeakRef(client),
-				owner,
-			} as any);
-		}
-		expect(_getOutstandingCascadeTouchesForTests()).toHaveLength(2);
-		await runQuietWindow({
-			runtime,
-			dbg: () => {},
-			sessionId: "primary-session",
-		});
-		expect(
-			runtime.consumeCascadeRuns(runtime.sessionScope).map((r) => r.filePath),
-		).toEqual([neighbor]);
-		expect(
-			runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
-		).toEqual([neighbor]);
-		retireScope(runtime.sessionScope, "test");
-	});
-
 	it("drops an active settle's run when clearCascadeState swaps its owner cell (#6296)", async () => {
 		const run = runFor(env.tmpDir, "cleared-settle", "cleared settle error");
 		const gate = gatedPromise<CascadeRun>();
@@ -642,83 +457,6 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		);
 		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
 			`${secondary.scopeId}:settle run`,
-		);
-	});
-
-	it("drops an outstanding touch recorded with a cleared owner's stale cell (#6296)", () => {
-		const staleCell = cascadeCellFor(secondary, true);
-		runtime.clearCascadeState(secondary);
-		recordOutstandingCascadeTouch({
-			filePath: path.join(env.tmpDir, "stale-touch.ts"),
-			serverId: "typescript",
-			touchedAt: Date.now() - 10,
-			owner: secondary,
-			ownerCell: staleCell,
-		} as any);
-		expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
-		const stale = getDegradationSummary().find(
-			(group) => group.kind === "cascade-cell-stale",
-		);
-		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
-			`${secondary.scopeId}:outstanding touch`,
-		);
-	});
-
-	it("drops a cleared owner's outstanding touch at reconcile delivery (#6296)", async () => {
-		const neighbor = path.join(env.tmpDir, "cleared-neighbor.ts");
-		fs.writeFileSync(neighbor, "export const c = 1;\n");
-		const touchedAt = Date.now() - 100;
-		const warm = {
-			getWarmClientForFile: async () => ({
-				client: {
-					serverId: "typescript",
-					getAllDiagnostics: () =>
-						new Map([
-							[
-								normalizeMapKey(neighbor),
-								{
-									ts: touchedAt + 50,
-									diags: [
-										{
-											severity: 1,
-											message: "cleared neighbor error",
-											range: {
-												start: { line: 0, character: 0 },
-												end: { line: 0, character: 1 },
-											},
-										},
-									],
-								},
-							],
-						]),
-				},
-			}),
-		};
-		registerCascadeTierReconcileTask(() => warm as any, {
-			onResolvedFound: (found) => {
-				const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
-				if (run) runtime.appendCascadeRun(run, found.owner);
-			},
-		});
-		recordOutstandingCascadeTouch({
-			filePath: neighbor,
-			serverId: "typescript",
-			touchedAt,
-			owner: secondary,
-		} as any);
-		runtime.clearCascadeState(secondary);
-		await runQuietWindow({
-			runtime,
-			dbg: () => {},
-			sessionId: "secondary-session",
-		});
-		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
-		expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
-		const stale = getDegradationSummary().find(
-			(group) => group.kind === "cascade-cell-stale",
-		);
-		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
-			`${secondary.scopeId}:reconcile delivery`,
 		);
 	});
 

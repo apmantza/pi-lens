@@ -38,12 +38,18 @@ import {
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 	isForeignDrainedPair,
+	keepSettledPrimaryPair,
+	dependentAnswered,
+	oweDependentAnswer,
+	questionAskedAt,
 	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+
+import { getRecentLoggedPhases } from "../../../clients/latency-logger.js";
 
 beforeEach(() => {
 	resetPendingAuxiliaryCoverage();
@@ -900,5 +906,144 @@ describe("the pair cap with a mark for every primary (#6094)", () => {
 		fill(100, 101);
 		expect(held().some((f) => f.endsWith("untold.md"))).toBe(false);
 		expect(owed()).toBe(1);
+	});
+});
+
+describe("the answer a dependent's server owes (#6745)", () => {
+	const DEPENDENT = "/p/user.go";
+	const pairs = () => peekLatePrimaryPairsToSettle();
+
+	// Recurrence (#6769 review F4): the pair behind a live blocker went first,
+	// and the server's clean answer no longer released the commit.
+	it("evicts a pair that told an error after those that told and owe nothing", () => {
+		const files = () => pairs().map((pair) => pair.filePath);
+		const tell = (file: string) => {
+			oweDependentAnswer(file, "gopls", 100, "s1", 50);
+			keepSettledPrimaryPair(pairs().at(-1)!, {
+				publishedAtMs: 200,
+				keys: ["k"],
+			});
+		};
+		tell("/p/told-0.go");
+		for (let i = 1; i <= MAX_PENDING_AUX_ENTRIES; i += 1)
+			oweDependentAnswer(`/p/owed-${i}.go`, "gopls", 100, "s1", 50);
+		expect(files()).toContain("/p/told-0.go");
+		expect(files()).not.toContain("/p/owed-1.go");
+		for (let i = 1; i <= MAX_PENDING_AUX_ENTRIES; i += 1)
+			tell(`/p/told-${i}.go`);
+		expect(files()).toHaveLength(MAX_PENDING_AUX_ENTRIES);
+		expect(files()).not.toContain("/p/told-0.go");
+		expect(files()).toContain("/p/told-1.go");
+	});
+
+	it("keeps the first question's mark, and starts its time limit again", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 900, "s1", 50);
+		expect(pairs()).toMatchObject([
+			{ markedAtMs: 100, lastRearmedAtMs: 900, rearmCount: 0 },
+		]);
+	});
+
+	// Recurrence (#6769 review F2): a mark for newer text kept the older second
+	// question, so an error about that text read as older than the text.
+	it("a newer mark is the question, not an older second question", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 900, "s1", 50);
+		expect(questionAskedAt(pairs()[0]!, 500)).toBe(100);
+		expect(questionAskedAt(pairs()[0]!, 950)).toBe(900);
+		markPendingLatePrimaryCoverage(DEPENDENT, ["gopls"], 2_000);
+		expect(pairs()).toHaveLength(1);
+		expect(questionAskedAt(pairs()[0]!, 2_500)).toBe(2_000);
+		expect(questionAskedAt(pairs()[0]!)).toBe(2_000);
+	});
+
+	// Recurrence (#6769 review F2): an edit whose cascade was answered in time
+	// left the pair at the older question.
+	it("an answer in time moves the question of this session's pair only", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s2", 50);
+		dependentAnswered(DEPENDENT, 900, "s1");
+		// A slower cascade of an earlier edit ends after it.
+		dependentAnswered(DEPENDENT, 500, "s1");
+		dependentAnswered("/p/none.go", 900, "s1");
+		const asked = pairs().map((pair) => [
+			pair.sessionId,
+			questionAskedAt(pair),
+		]);
+		expect(new Map(asked as [string, number][])).toEqual(
+			new Map([
+				["s1", 900],
+				["s2", 100],
+			]),
+		);
+	});
+
+	// Recurrence (#6745 r3): the older of two cascades ended last, and the
+	// question, or the time limit a turn end had moved, went back.
+	it.each([
+		["the same text", 50],
+		["text changed after the mark", 500_000],
+	])("an older question never moves the pair back (%s)", (_name, changedAt) => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100_000, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 300_000, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 200_000, "s1", changedAt);
+		expect(questionAskedAt(pairs()[0]!)).toBe(300_000);
+		oweDependentAnswer(DEPENDENT, "gopls", 300_000, "s1", changedAt);
+		expect(questionAskedAt(pairs()[0]!)).toBe(300_000);
+	});
+
+	it("a newer question asked before a turn end's re-arm keeps the later time limit", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		expect(rearmPendingAuxiliaryCoverage(pairs()[0]!, 900)).toBe(true);
+		// The same question once more is no new wait.
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		expect(pairs()).toMatchObject([{ rearmCount: 1 }]);
+		oweDependentAnswer(DEPENDENT, "gopls", 500, "s1", 50);
+		expect(questionAskedAt(pairs()[0]!)).toBe(500);
+		expect(pairs()).toMatchObject([{ lastRearmedAtMs: 900, rearmCount: 0 }]);
+	});
+
+	it("asks anew once the dependent's own text changed", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100_000, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 900_000, "s1", 500_000);
+		expect(pairs()).toMatchObject([{ markedAtMs: 900_000, noAnswerDue: true }]);
+	});
+
+	it("takes over the pair the cascade's own touch left with no session", () => {
+		markPendingLatePrimaryCoverage(DEPENDENT, ["gopls"], 100);
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		expect(pairs().map((pair) => pair.sessionId)).toEqual(["s1"]);
+		// A question that names no session makes no second pair.
+		oweDependentAnswer(DEPENDENT, "gopls", 200, undefined, 50);
+		expect(pairs().map((pair) => pair.sessionId)).toEqual(["s1"]);
+	});
+
+	it("records at a session reset how many answers were still owed", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer("/p/told.go", "gopls", 100, "s1", 50);
+		const told = pairs().find((pair) => pair.filePath.endsWith("told.go"));
+		keepSettledPrimaryPair(told!, { publishedAtMs: 200, keys: ["k"] });
+		// A second file was told one answer, and an edit took its untold one.
+		oweDependentAnswer("/p/carried.go", "gopls", 100, "s1", 50);
+		const carried = pairs().find((pair) =>
+			pair.filePath.endsWith("carried.go"),
+		);
+		keepSettledPrimaryPair(carried!, { publishedAtMs: 200, keys: ["k"] });
+		const start = { line: 0, character: 0 };
+		carryUntoldFindings(
+			"/p/carried.go",
+			"gopls",
+			[{ message: "untold", severity: 1, range: { start, end: start } }],
+			300,
+		);
+		resetPendingAuxiliaryCoverage();
+		const [row] = getRecentLoggedPhases(1);
+		expect(row).toMatchObject({
+			phase: "late_primary_pairs_dropped",
+			metadata: { count: 2 },
+		});
+		// Nothing owed, nothing recorded.
+		resetPendingAuxiliaryCoverage();
+		expect(getRecentLoggedPhases(1)[0]).toBe(row);
 	});
 });
