@@ -9,9 +9,7 @@
 
 import { createSubsystemLogger } from "./extension-log.js";
 import * as path from "node:path";
-import { readBoundedFile } from "./bounded-file-read.js";
 import { relativeInside } from "./path-utils.js";
-import { safeSpawnAsync } from "./safe-spawn.js";
 import {
 	type ToolchainAvailability,
 	createToolchainAvailability,
@@ -50,47 +48,6 @@ export function goPackageArg(
 	if (relative === undefined) return undefined;
 	const slash = relative.lastIndexOf("/");
 	return slash < 0 ? "." : `./${relative.slice(0, slash)}`;
-}
-
-/**
- * Could the build leave this file out of its package? A cheap superset of Go's
- * ways to do it (a `_GOOS`/`_GOARCH` name, a build line, cgo), so that `go
- * list`, which decides, is not spawned for every other file.
- */
-function mayBeLeftOut(filePath: string): boolean {
-	if (path.basename(filePath).includes("_")) return true;
-	const text = readBoundedFile(filePath).text ?? "";
-	return ["go:build", "+build", '"C"'].some((part) => text.includes(part));
-}
-
-/**
- * Does the build leave `filePath` out of the package `pkg` (a build tag or an
- * OS or architecture name suffix)? A tool given the package then says nothing
- * about it. A `go list` that gives no readable answer reads as `false`.
- */
-export async function goBuildIgnores(
-	root: string,
-	pkg: string,
-	filePath: string,
-): Promise<boolean> {
-	if (!mayBeLeftOut(filePath)) return false;
-	const goExe = await goClient.findGoPathAsync();
-	if (!goExe) return false;
-	const listed = await safeSpawnAsync(
-		goExe,
-		["list", "-e", "-json=IgnoredGoFiles", pkg],
-		{ cwd: root, timeout: 30_000 },
-	);
-	try {
-		const answer = JSON.parse(listed.stdout) as { IgnoredGoFiles?: unknown };
-		return (
-			Array.isArray(answer.IgnoredGoFiles) &&
-			answer.IgnoredGoFiles.includes(path.basename(filePath))
-		);
-	} catch {
-		// none: no answer keeps the package argument, and the tool's run records itself.
-		return false;
-	}
 }
 
 // --- Client ---

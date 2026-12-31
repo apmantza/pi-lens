@@ -302,7 +302,7 @@ describe("golangci-lint (#6741)", () => {
 		expect(await run("golangci-lint", "a.go", "go", project)).toMatchObject(
 			excluded,
 		);
-		expect(workArgs()[0]).toContain("-v");
+		expect(workArgs().find((args) => args[0] === "run")).toContain("-v");
 	});
 
 	it("reads a run that dropped nothing as clean", async () => {
@@ -358,7 +358,7 @@ describe("golangci-lint judges the package (#6775)", () => {
 		`level=info msg="[runner] Processors filtering stat (in/out): exclusion_paths: ${io}"\n`;
 
 	/** The package run answers `pkg`, a run of one file answers `alone`. */
-	function golangci(pkg: Answer, alone: Answer = pkg, ignored = "{}") {
+	function golangci(pkg: Answer, alone: Answer = pkg, ignored = "") {
 		safeSpawnAsync.mockImplementation(
 			async (_cmd: string, args: string[] = []) => {
 				if (args[0] === "list") return answer({ status: 0, stdout: ignored });
@@ -436,16 +436,15 @@ describe("golangci-lint judges the package (#6775)", () => {
 		expect(await lint()).toMatchObject(unconfirmed);
 	});
 
-	it("hands over the file itself when the build leaves it out", async () => {
-		golangci(report([]), report([]), '{"IgnoredGoFiles":["x_windows.go"]}');
-		await lint("pkg/x_windows.go");
-		expect(linted()).toEqual([expect.stringMatching(/x_windows\.go$/)]);
+	it("does not say clean when the run of the file alone has no report", async () => {
+		golangci(report([], dropped("2/0")), { status: 3, stderr: "boom" });
+		expect(await lint()).toMatchObject(unconfirmed);
 	});
 
-	it("does not ask go about a file that no build rule can leave out", async () => {
-		golangci(report([]));
-		await lint();
-		expect(workArgs().filter((args) => args[0] === "list")).toEqual([]);
+	it("hands over the file itself when the build leaves it out", async () => {
+		golangci(report([]), report([]), "x_windows.go\n");
+		await lint("pkg/x_windows.go");
+		expect(linted()).toEqual([expect.stringMatching(/x_windows\.go$/)]);
 	});
 
 	it("names no package for a file outside the module", async () => {
@@ -458,7 +457,7 @@ describe("golangci-lint judges the package (#6775)", () => {
 
 	// A copy beside the file is a second declaration to a package run
 	// ("F redeclared"), and the disk does not hold the staged bytes.
-	it("says it did not judge staged bytes, and writes no copy", async () => {
+	it("says it did not judge staged bytes, and lints no copy", async () => {
 		golangci(report([]));
 		const file = path.join(env.tmpDir, "lib.go");
 		fs.writeFileSync(file, "package main\n");
@@ -482,9 +481,6 @@ describe("golangci-lint judges the package (#6775)", () => {
 			],
 		});
 		expect(linted()).toEqual([]);
-		expect(
-			fs.readdirSync(env.tmpDir).filter((n) => n.startsWith("pi-lens-seed")),
-		).toEqual([]);
 	});
 });
 

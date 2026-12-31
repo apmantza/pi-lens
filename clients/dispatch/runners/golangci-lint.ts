@@ -10,11 +10,12 @@
  * that haven't opted in.
  */
 
+import * as path from "node:path";
 import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { goBuildIgnores, goPackageArg } from "../../go-client.js";
+import { goClient, goPackageArg } from "../../go-client.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -126,19 +127,14 @@ function compilerLines(issue: GolangciIssue): GolangciIssue[] {
 		return [issue];
 	const lines = issue.Text.split("\n").flatMap((line) => {
 		const found = GO_VET_LINE.exec(line);
-		return found
-			? [
-					{
-						...issue,
-						Text: found[4],
-						Pos: {
-							Filename: found[1],
-							Line: Number(found[2]),
-							Column: Number(found[3]),
-						},
-					},
-				]
-			: [];
+		if (!found) return [];
+		const [, filename = "", at, column, text = ""] = found;
+		const Pos = {
+			Filename: filename,
+			Line: Number(at),
+			Column: Number(column),
+		};
+		return [{ ...issue, Text: text, Pos }];
 	});
 	return lines.length > 0 ? lines : [issue];
 }
@@ -214,15 +210,21 @@ function droppedByExclusion(run: { stderr?: string }): boolean {
 	return stat !== null && Number(stat[1]) > Number(stat[2]);
 }
 
-/** A package that does not type-check was not linted beyond that. */
-function hasTypecheckIssue(run: { stdout?: string }): boolean {
-	let found = false;
+/** The report's issues, or `undefined` when the run wrote no readable report. */
+function reportedIssues(run: {
+	stdout?: string;
+}): readonly GolangciIssue[] | undefined {
+	let issues: readonly GolangciIssue[] | undefined;
 	readReport(run.stdout ?? "", (raw, sink) => {
-		const issues = sink.json(raw, GOLANGCI_REPORT)?.Issues ?? [];
-		found = issues.some((issue) => issue.FromLinter === "typecheck");
+		issues = sink.json(raw, GOLANGCI_REPORT)?.Issues ?? undefined;
 		return null;
 	});
-	return found;
+	return issues;
+}
+
+/** A package that does not type-check was not linted beyond that. */
+function isTypecheck(issue: GolangciIssue): boolean {
+	return issue.FromLinter === "typecheck";
 }
 
 // Exported for the parser unit tests (#112 golangci-lint slice).
@@ -256,8 +258,20 @@ const golangciRunner: RunnerDefinition = {
 		// alone (#6775). A file no package argument covers (outside the module,
 		// or left out of the build) is given by itself.
 		const pkg = goPackageArg(cwd, ctx.filePath);
-		const ignored =
-			pkg !== undefined && (await goBuildIgnores(cwd, pkg, ctx.filePath));
+		// `go list` says which files the build leaves out of the package.
+		let ignored = false;
+		const goExe =
+			pkg === undefined ? undefined : await goClient.findGoPathAsync();
+		if (pkg !== undefined && goExe) {
+			const listed = await safeSpawnAsync(
+				goExe,
+				["list", "-e", "-f", '{{join .IgnoredGoFiles "\\n"}}', pkg],
+				{ cwd, timeout: 30000 },
+			);
+			ignored = (listed.stdout ?? "")
+				.split("\n")
+				.includes(path.basename(ctx.filePath));
+		}
 		const target = pkg !== undefined && !ignored ? pkg : ctx.filePath;
 
 		// v2 (the major the installer downloads) removed `--out-format`: it exits
@@ -319,7 +333,10 @@ const golangciRunner: RunnerDefinition = {
 		if (parsed.skipped) return parsed.skipped;
 		// A package that does not build was not linted: errors of this file are
 		// delivered, and none of them is not a clean file.
-		if (parsed.diagnostics.length === 0 && hasTypecheckIssue(result))
+		if (
+			parsed.diagnostics.length === 0 &&
+			reportedIssues(result)?.some(isTypecheck)
+		)
 			return skipped("build-failed");
 
 		// #6741: findings the path exclusions dropped may be this file's. One
@@ -331,10 +348,7 @@ const golangciRunner: RunnerDefinition = {
 				const alone = await lint(ctx.filePath);
 				if (droppedByExclusion(alone)) analysed = false;
 				// The file cannot be compiled alone, so no run could say.
-				else if (
-					hasTypecheckIssue(alone) ||
-					(alone.status !== 0 && alone.status !== 1)
-				)
+				else if (reportedIssues(alone)?.some(isTypecheck) !== false)
 					return skipped("read-unconfirmed");
 			}
 		}
