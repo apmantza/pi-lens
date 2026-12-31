@@ -140,8 +140,8 @@ function lastDidChangeParams(state: LSPClientState): {
 describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 	it("serializes overlapping Incremental changes per path (#2113)", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
@@ -194,8 +194,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("does not overwrite a newer mirror when a lower version is recorded (#2113)", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 2,
 			hash: "newer",
@@ -214,8 +214,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("Full sync kind: unchanged whole-document event", async () => {
 		const state = createMockState({ syncKind: 1 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
@@ -225,8 +225,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("None sync kind: unchanged whole-document event", async () => {
 		const state = createMockState({ syncKind: 0 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
@@ -236,8 +236,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("Incremental sync kind: sends a ranged full-document replace, not a shapeless event", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		// Prime the previously-sent content the way didOpen would.
 		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
@@ -264,8 +264,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("Incremental sync kind with no retained previous text falls back to whole-document (self-heals)", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		// No prior documentContentHashes entry for this path.
 
 		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
@@ -310,8 +310,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("counts a lone-CR line ending as a real line break, not part of the previous line (#1669 review F6)", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		// Classic Mac (lone \r, no \n) line ending between two lines. A plain
 		// `.split("\n")` sees this as ONE line (`"line0\rline1"`) — pre-fix, the
 		// computed range would end at `{ line: 0, character: "line0\rline1".length }`
@@ -340,7 +340,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		);
 		for (const filePath of paths) {
 			const key = normalizeMapKey(filePath);
-			incremental.openDocuments.add(key);
+			openDocumentRecords(incremental).openDocuments.add(key);
 			await handleNotifyOpen(
 				incremental,
 				filePath,
@@ -378,7 +378,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const full = createMockState({ syncKind: 1 });
 		for (const filePath of paths.slice(0, 3)) {
 			const key = normalizeMapKey(filePath);
-			full.openDocuments.add(key);
+			openDocumentRecords(full).openDocuments.add(key);
 			await handleNotifyOpen(full, filePath, `text-${filePath}`, "typescript");
 		}
 		expect(
@@ -402,7 +402,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const state = createMockState({ syncKind: 2 });
 		const now = vi.spyOn(Date, "now");
 		const key = normalizeMapKey(TEST_FILE);
-		state.openDocuments.add(key);
+		openDocumentRecords(state).openDocuments.add(key);
 		now.mockReturnValue(1000);
 		await handleNotifyOpen(state, TEST_FILE, "first\n", "typescript");
 		now.mockReturnValue(2000);
@@ -433,7 +433,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			index++
 		) {
 			const filePath = `/project/evict-3827-${index}.ts`;
-			state.openDocuments.add(normalizeMapKey(filePath));
+			openDocumentRecords(state).openDocuments.add(normalizeMapKey(filePath));
 			await handleNotifyOpen(state, filePath, `text-${index}`, "typescript");
 		}
 		const evicted = openDocumentRecords(state).documentContentHashes.get(key);
@@ -463,8 +463,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const bigB = "b".repeat(20 * 1024 * 1024);
 		const pathA = "/project/big-a.ts";
 		const pathB = "/project/big-b.ts";
-		state.openDocuments.add(normalizeMapKey(pathA));
-		state.openDocuments.add(normalizeMapKey(pathB));
+		openDocumentRecords(state).openDocuments.add(normalizeMapKey(pathA));
+		openDocumentRecords(state).openDocuments.add(normalizeMapKey(pathB));
 
 		await handleNotifyOpen(state, pathA, bigA, "typescript");
 		await handleNotifyOpen(state, pathB, bigB, "typescript");
@@ -489,7 +489,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			(_, index) => `/project/lru-${index}.ts`,
 		);
 		for (const filePath of paths) {
-			state.openDocuments.add(normalizeMapKey(filePath));
+			openDocumentRecords(state).openDocuments.add(normalizeMapKey(filePath));
 			await handleNotifyOpen(state, filePath, `text-${filePath}`, "typescript");
 		}
 		// Filled exactly to the cap — no eviction has happened yet.
@@ -510,7 +510,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		// One brand-new path pushes entries one past the cap, forcing exactly
 		// one eviction.
 		const extraPath = "/project/lru-extra.ts";
-		state.openDocuments.add(normalizeMapKey(extraPath));
+		openDocumentRecords(state).openDocuments.add(normalizeMapKey(extraPath));
 		await handleNotifyOpen(state, extraPath, `text-${extraPath}`, "typescript");
 
 		// FIFO (the delete-before-set removed) would evict paths[0] — it was
@@ -523,8 +523,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 
 	it("#2065 preserves an incremental edit round trip for retained text", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		await handleNotifyOpen(state, TEST_FILE, "before\ncontent", "typescript");
 		await handleNotifyOpen(state, TEST_FILE, "after\ncontent", "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
@@ -684,7 +684,7 @@ describe("#3601: when a send last changed a document's bytes", () => {
 		const clock = vi.spyOn(Date, "now").mockReturnValue(5_000);
 		try {
 			for (const filePath of paths) {
-				state.openDocuments.add(normalizeMapKey(filePath));
+				openDocumentRecords(state).openDocuments.add(normalizeMapKey(filePath));
 				await handleNotifyOpen(state, filePath, "x\n", "typescript");
 			}
 		} finally {
@@ -775,8 +775,8 @@ describe("#2066 one JS document pass per send", () => {
 			syncKind: 2,
 			positionEncoding: testCase.encoding,
 		});
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
@@ -822,7 +822,7 @@ describe("#2066 one JS document pass per send", () => {
 			(_, index) => `/project/carried-${index}.ts`,
 		);
 		for (const filePath of paths) {
-			state.openDocuments.add(normalizeMapKey(filePath));
+			openDocumentRecords(state).openDocuments.add(normalizeMapKey(filePath));
 			await handleNotifyOpen(state, filePath, "a\r\nb\n", "typescript");
 		}
 
@@ -1103,7 +1103,7 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 
 	it("keeps the caller's fingerprint on the didChange of an already-open document", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 		await handleNotifyOpen(
 			state,
 			TEST_FILE,
@@ -1125,7 +1125,7 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 
 	it("keeps the caller's fingerprint when an open of a held document sends a didChange", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 		await handleNotifyOpen(
 			state,
 			TEST_FILE,
@@ -1166,7 +1166,7 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 		// `opengrep` re-syncs by didClose + didOpen (`reopenOnResync`), a fifth
 		// `recordSentContent` site with its own branch.
 		const state = createMockState({ serverId: "opengrep" });
-		state.openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
 		await handleNotifyOpen(
 			state,
 			TEST_FILE,
@@ -1189,8 +1189,8 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", () => {
 	it("does not update documentContentHashes when the didChange notification is swallowed as a stream error", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
@@ -1218,8 +1218,8 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 
 	it("does update documentContentHashes once the send genuinely succeeds", async () => {
 		const state = createMockState({ syncKind: 2 });
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: "irrelevant",
@@ -1245,8 +1245,11 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 				diagnosticProviderKind: "documentDiagnosticProvider",
 			},
 		});
-		state.openDocuments.add(TEST_KEY);
-		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocumentUris!.set(
+			TEST_KEY,
+			pathToFileURL(TEST_FILE).href,
+		);
 		_evidenceStateForTests(state).pullResultIds.set(
 			TEST_KEY,
 			"stale-result-id",
@@ -1465,8 +1468,11 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 	});
 	it("does not re-pull under push-only mode (a pull request there would just be refused)", async () => {
 		const state = createMockState(); // default workspaceDiagnosticsSupport.mode = "push-only"
-		state.openDocuments.add(TEST_KEY);
-		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).openDocumentUris!.set(
+			TEST_KEY,
+			pathToFileURL(TEST_FILE).href,
+		);
 		_evidenceStateForTests(state).pullResultIds.set(
 			TEST_KEY,
 			"stale-result-id",
@@ -1504,8 +1510,11 @@ describe("workspace/diagnostic/refresh caps simultaneous re-pulls (#1669 review 
 		for (let i = 0; i < DOC_COUNT; i++) {
 			const filePath = `/project/concurrency-file-${i}.ts`;
 			const key = normalizeMapKey(filePath);
-			state.openDocuments.add(key);
-			state.openDocumentUris!.set(key, pathToFileURL(filePath).href);
+			openDocumentRecords(state).openDocuments.add(key);
+			openDocumentRecords(state).openDocumentUris!.set(
+				key,
+				pathToFileURL(filePath).href,
+			);
 		}
 
 		let inFlight = 0;
@@ -1565,8 +1574,11 @@ describe("workspace/diagnostic/refresh coalesces a burst into one trailing rerun
 		for (let i = 0; i < DOC_COUNT; i++) {
 			const filePath = `/project/burst-file-${i}.ts`;
 			const key = normalizeMapKey(filePath);
-			state.openDocuments.add(key);
-			state.openDocumentUris!.set(key, pathToFileURL(filePath).href);
+			openDocumentRecords(state).openDocuments.add(key);
+			openDocumentRecords(state).openDocumentUris!.set(
+				key,
+				pathToFileURL(filePath).href,
+			);
 		}
 
 		let inFlight = 0;
@@ -1648,8 +1660,11 @@ describe("workspace/diagnostic/refresh coalesces a burst into one trailing rerun
 		for (let i = 0; i < DOC_COUNT; i++) {
 			const filePath = `/project/r1b-file-${i}.ts`;
 			const key = normalizeMapKey(filePath);
-			state.openDocuments.add(key);
-			state.openDocumentUris!.set(key, pathToFileURL(filePath).href);
+			openDocumentRecords(state).openDocuments.add(key);
+			openDocumentRecords(state).openDocumentUris!.set(
+				key,
+				pathToFileURL(filePath).href,
+			);
 		}
 
 		// Every "textDocument/diagnostic" pull hangs until THIS test releases

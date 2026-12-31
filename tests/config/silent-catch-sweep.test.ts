@@ -674,10 +674,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	},
 	"clients/lsp/client.ts": {
-		silent: 26,
-		sites: "f4494dcc0dabae37",
+		silent: 25,
+		sites: "1a6412472e030713",
 		reason: PRE_RULE,
-	}, // 29 -> 28 (#6758): the workspace pull and its catch are deleted.
+	}, // 26 -> 25 (#6758): the notify queue's catch moved to
+	// document-notify-queue.ts, so the total is unchanged.
+	// 29 -> 28 (#6758): the workspace pull and its catch are deleted.
 	// 28 -> 26 (#6758): the two rename-filter catches moved to
 	// capability-detection.ts, so the total is unchanged.
 	// 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
@@ -705,6 +707,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :978
 	// 7 (#6758): the two catches of `resyncHeldPrimaries`, moved from index.ts.
+	"clients/lsp/document-notify-queue.ts": {
+		silent: 1,
+		sites: "90880f50dd5c506f",
+		reason: PRE_RULE,
+	},
 	"clients/lsp/document-drift.ts": {
 		silent: 7,
 		sites: "3c4ec135bb3c79b1",

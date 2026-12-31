@@ -44,6 +44,7 @@ import {
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const FILE = "/project/app.py";
 const KEY = normalizeMapKey(FILE);
@@ -212,7 +213,7 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 
 		await closeDocument(state, DOC);
 		await handleNotifyOpen(state, DOC, "b", "typescript");
-		expect(state.documentVersions.get(DOC_KEY)).toBe(0);
+		expect(openDocumentRecords(state).documentVersions.get(DOC_KEY)).toBe(0);
 		publish({ uri: DOC_URI, diagnostics: [] });
 		vi.advanceTimersByTime(SETTLE_MS);
 		expect(state.evidence.pushDiagnostics.get(DOC_KEY)).toEqual([]);

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getGlobalPiLensDir } from "../../../clients/file-utils.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const TEST_FILE = "/project/app.ts";
 const TEST_KEY = normalizeMapKey(TEST_FILE);
@@ -33,8 +34,8 @@ describe("document notification telemetry (#2357)", () => {
 		]);
 		flushLatencyLog = latencyLogger.flushLatencyLog;
 		const state = createMockState();
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await Promise.all([
 			handleNotifyOpen(state, TEST_FILE, "v1", "typescript"),
@@ -67,8 +68,8 @@ describe("document notification telemetry (#2357)", () => {
 		flushLatencyLog = latencyLogger.flushLatencyLog;
 		const state = createMockState();
 		state.saveOptions = { includeText: false };
-		state.openDocuments.add(TEST_KEY);
-		state.documentVersions.set(TEST_KEY, 0);
+		openDocumentRecords(state).openDocuments.add(TEST_KEY);
+		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
 
 		await Promise.all([
 			handleNotifyOpen(state, TEST_FILE, "v1", "typescript"),
