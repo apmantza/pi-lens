@@ -20,10 +20,18 @@ import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.j
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
+const logLatency = vi.fn();
 
 vi.mock("../../../clients/lsp/client.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../../clients/lsp/client.js")>()),
 	createLSPClient,
+}));
+
+vi.mock("../../../clients/latency-logger.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../clients/latency-logger.js")
+	>()),
+	logLatency,
 }));
 
 const ROOT = "C:/repo";
@@ -272,6 +280,7 @@ describe("#3405 — a save is not debounced away with the push it rides on", () 
 	it.each(["document", "none"] as const)(
 		"sends only the save for a saved touch over an unsaved push of the same bytes (%s)",
 		async (diagnostics) => {
+			logLatency.mockClear();
 			const { opens, saves } = await touchSameBytes(
 				[
 					{ ...POST_WRITE_TOUCH, diagnostics },
@@ -282,6 +291,14 @@ describe("#3405 — a save is not debounced away with the push it rides on", () 
 			expect(opens).toHaveLength(1);
 			expect(opens[0]?.[5]).toBe(false);
 			expect(saves).toEqual([[file, true, "const x = 1;\n"]]);
+			// #6758: the record of the touch names the server. The refactor to one
+			// record per server once spread this id into its letters, and no test
+			// saw it.
+			const savedIds = logLatency.mock.calls
+				.map(([row]) => row)
+				.filter(({ phase }) => phase === "lsp_touch_file")
+				.map(({ metadata }) => metadata.savedServerIds);
+			expect(savedIds).toEqual([undefined, ["typescript"]]);
 		},
 	);
 

@@ -98,6 +98,7 @@ import {
 import type { LspMutationContext } from "../lsp-mutation.js";
 import {
 	type AnswerAtMerge,
+	type AuxiliaryWaitEvidence,
 	answersNotRenewed,
 	attributeDiagnostics,
 	auxiliaryCoverageGap,
@@ -484,6 +485,24 @@ interface ServerTouch extends SpawnedServer {
 	 * a later end never hides an earlier one.
 	 */
 	readonly ends: Set<WaitEnd>;
+	/** What an auxiliary said once its wait was over, on a collecting touch. */
+	waitRow: AuxiliaryWaitEvidence | undefined;
+	/** #2810: a turn-end drain can still deliver this auxiliary's findings. */
+	late: boolean;
+	/**
+	 * The wait lapsed and the server had said nothing: `unanswered`. `readClean`
+	 * once a gate certified a primary's silence as its answer (#1549). Its late
+	 * answer is still collected (#6094).
+	 */
+	silence: "unanswered" | "readClean" | undefined;
+	/** The merge's facts, all read in its own tick (#1586). `covered`: its
+	 * publication describes exactly these bytes. `unbound`: the publication may
+	 * answer an earlier send (#6041). `dropped`: the merge withholds it. */
+	covered: boolean;
+	unbound: boolean;
+	dropped: boolean;
+	/** What the merge took from it. */
+	answer: AnswerAtMerge | undefined;
 }
 
 /**
@@ -3626,9 +3645,10 @@ export class LSPService {
 			// acquire a rule of its own by writing the comparison inline. A binding with
 			// no `contentHash` (version-less publish) fails closed: `undefined` never
 			// equals a hash.
+			const touchContentHash = contentHash;
 			const bindingMatchesTouchContent = (
 				binding: StoredDiagnosticBinding | undefined,
-			): boolean => binding?.contentHash === contentHash;
+			): boolean => binding?.contentHash === touchContentHash;
 			const touches = spawned.map((entry): ServerTouch => {
 				const { client, info } = entry;
 				const auxiliary = isAuxiliary(info);
@@ -3645,9 +3665,9 @@ export class LSPService {
 				const binding = auxiliary
 					? client.getDiagnosticBinding?.(filePath)
 					: undefined;
-				const boundBeforeSend = bindingMatchesTouchContent(binding);
+				const bound = bindingMatchesTouchContent(binding);
 				const diags =
-					boundBeforeSend && options.collectDiagnostics
+					bound && options.collectDiagnostics
 						? client.getDiagnostics(filePath)
 						: [];
 				return {
@@ -3664,7 +3684,7 @@ export class LSPService {
 					saved,
 					baseline: readPathVersion(client),
 					owedAtEntry: auxAnswerBacklog(entry)?.owedSends,
-					boundBeforeSend,
+					boundBeforeSend: bound,
 					carried: diags.length > 0 ? { diags, binding } : undefined,
 					budgetMs: 0,
 					waitMs: 0,
@@ -3673,6 +3693,13 @@ export class LSPService {
 					wait: Promise.resolve(),
 					noDiagnostics: false,
 					ends: new Set(),
+					waitRow: undefined,
+					late: false,
+					silence: undefined,
+					covered: false,
+					unbound: false,
+					dropped: false,
+					answer: undefined,
 				};
 			});
 			const notifySkipped = touches.every(({ send }) => send === "skipped");
@@ -3712,7 +3739,7 @@ export class LSPService {
 			// a touch, so two doors that ask at two instants can disagree — and the merge
 			// ACTS on its answer by dropping findings, which a later answer cannot undo.
 			// Every door that shares the merge's consequences therefore reads ONE frozen
-			// evaluation (`auxCoveredAtMerge`, below), taken immediately before the merge
+			// evaluation (`covered`, below), taken immediately before the merge
 			// and never re-asked afterwards. The only callers of this function are that
 			// freeze and the two aux wait-outcome producers, whose rows describe their own
 			// instant and are reconciled against the freeze before anything is claimed.
@@ -3924,26 +3951,15 @@ export class LSPService {
 			// inconclusive touch — see `resolveTouchVerdict` (diagnostic-binding.ts).
 			const primaryEntries = touches.filter((entry) => !entry.auxiliary);
 			const auxiliaryEntries = touches.filter((entry) => entry.auxiliary);
-			const primaryServerIds = new Set(serverIdsOf(primaryEntries));
-			const primaryNotifyWriteTimedOutServerIds =
-				notifyWriteTimedOutServerIds.filter((id) => primaryServerIds.has(id));
+			const primaryNotifyWriteTimedOutServerIds = serverIdsOf(
+				settledSends.filter(
+					(entry) => !entry.auxiliary && entry.send === "timedOut",
+				),
+			);
 			const primaryNotifyWriteTimedOut =
 				primaryNotifyWriteTimedOutServerIds.length > 0;
 
 			let diagnosticsTimedOut = false;
-			// #1549: every server (any role) that produced no publication evidence when
-			// the diagnostics wait lapsed. Read three ways: the primary members decide
-			// `diagnosticsTimedOut` and are the `inconclusiveServerIds` attribution, the
-			// auxiliary members join the coverage gap, and no member may be marked
-			// `demonstratedReady`. Empty when the wait did not lapse.
-			let diagnosticsUnansweredServerIds: string[] = [];
-			// #1549: the primary subset of the list above, captured when the wait lapsed
-			// so the attribution survives the silent-clean/sync gates clearing the flag.
-			let diagnosticsUnansweredPrimaryServerIds: string[] = [];
-			// #6094 slice 3: every primary whose wait ended with no publication,
-			// kept when a clean-confirm gate retracts it below: its late answer is
-			// still collected.
-			let missedWaitPrimaryIds: string[] = [];
 			// #5487: the first message of a primary whose workspace failed to load.
 			let loadFailureDetail: string | undefined;
 			// #1549: a gate that certifies silence AS the answer (the tsserver sync
@@ -3953,10 +3969,8 @@ export class LSPService {
 			// Auxiliary members are left in place: nothing certified them, and they are
 			// what the coverage gap reports.
 			const retractPrimaryTimeoutAttribution = (): void => {
-				diagnosticsUnansweredPrimaryServerIds = [];
-				diagnosticsUnansweredServerIds = diagnosticsUnansweredServerIds.filter(
-					(id) => !primaryServerIds.has(id),
-				);
+				for (const entry of primaryEntries)
+					if (entry.silence === "unanswered") entry.silence = "readClean";
 			};
 			// #6055: the facts `judgeSilence` reads for one outstanding primary.
 			// `confirmSilence` decides only the tier.
@@ -4019,21 +4033,6 @@ export class LSPService {
 					});
 				},
 			});
-			// R8 (#714): server ids of aux-role servers whose push wait was cut off by
-			// the aux grace window. Undefined when no aux was cut off (primary-only
-			// paths never set this). Logged in lsp_touch_file metadata.
-			let auxCutOffServerIds: string[] | undefined;
-			// #1493: aux-role servers this touch carries NO evidence from — the cut-off
-			// set above PLUS the ones that stayed silent through their own budget with
-			// no stored publication for this content. This is what narrows the
-			// confirmation; `auxCutOffServerIds` stays cut_off-only so the R8 latency
-			// field keeps its original meaning.
-			let auxUnconfirmedServerIds: string[] | undefined;
-			// #2810: the auxiliaries this touch handed to the collect-later store —
-			// exactly the servers whose findings a turn-end drain can still deliver.
-			// Written by the ONE producer that marks them, from the same array it
-			// marks, so the promise the agent is shown cannot drift from the store.
-			let lateDeliveryServerIds: string[] | undefined;
 			// #707: tsserver sync clean-confirm state. `tsserverSyncEligible` is the
 			// full gate (evaluated once, before the wait); `tsserverSyncConfirmed`
 			// holds the sync commands' answer when the racing confirm won the wait
@@ -5025,8 +5024,10 @@ export class LSPService {
 										// ignoring sibling paths.
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 
+										const row = auxWaitRow(entry, raced);
+										entry.waitRow = row;
 										return {
-											...auxWaitRow(entry, raced),
+											...row,
 											budgetMs,
 											elapsedMs,
 											// #1458 S3: elapsed measured from BEFORE the primary wait
@@ -5038,15 +5039,6 @@ export class LSPService {
 										};
 									}),
 								);
-								const unfinished = outcomes
-									.filter((outcome) => outcome.outcome === "cut_off")
-									.map((outcome) => outcome.serverId);
-								if (unfinished.length > 0) auxCutOffServerIds = unfinished;
-								// #1493: one policy over both no-answer shapes. Lives in
-								// diagnostic-binding.ts so no consumer re-derives the rule from
-								// an outcome string.
-								const uncovered = auxiliaryCoverageGap(outcomes);
-								if (uncovered.length > 0) auxUnconfirmedServerIds = uncovered;
 								// #2001/#2002 collect-later: an auxiliary with NO publication
 								// evidence for this content (`cut_off` — our grace timer won; or
 								// `silent` — its own budget lapsed with nothing published) may still
@@ -5058,62 +5050,53 @@ export class LSPService {
 								// answer is already carried), and DEFERRED servers never received
 								// this content at all (#1459) — their cache describes the PREVIOUS
 								// revision and probing it would replay stale findings.
-								const collectLaterServerIds = outcomes
-									.filter(
-										(o) =>
-											!o.publishedThisContent &&
-											(o.outcome === "cut_off" ||
-												o.outcome === "silent" ||
-												// #5911 r2: was labelled silent, and keeps its mark.
-												o.outcome === "died" ||
-												// #5911 r3: labelled aborted, and keeps the silent mark.
-												o.outcome === "aborted") &&
-											// #2324 R2-A/R3-A: ast-grep's napi fallback is a
-											// SECOND producer of coverage for this exact pair,
-											// dispatched CONCURRENTLY with this whole touch
-											// (dispatcher.ts's Promise.all groups) — not just
-											// concurrently with this wait. On a COLD touch,
-											// getClientsForFile's spawn+handshake (above, before
-											// waitStartedAt is ever captured) can itself take
-											// long enough that napi's near-instant Gate-B check
-											// records coverage BEFORE waitStartedAt — the
-											// issue's own 68ms race shape. Baseline on startedAt
-											// instead: stamped at touchFile's own entry, before
-											// ANY spawn work, so it is the earliest instant this
-											// touch's own napi run could possibly predate. Still
-											// excludes a stale record from an EARLIER touch,
-											// which is all the staleness guard needs.
-											!(
-												o.serverId === "ast-grep" &&
-												napiFallbackCoveredSince(filePath, startedAt)
-											),
-									)
-									.map((o) => o.serverId);
-								if (collectLaterServerIds.length > 0) {
-									lateDeliveryServerIds = collectLaterServerIds;
+								for (const [index, entry] of auxiliaryEntries.entries()) {
+									const { serverId, outcome, publishedThisContent } =
+										outcomes[index];
+									entry.late =
+										!publishedThisContent &&
+										(outcome === "cut_off" ||
+											outcome === "silent" ||
+											// #5911 r2: was labelled silent, and keeps its mark.
+											outcome === "died" ||
+											// #5911 r3: labelled aborted, and keeps the silent mark.
+											outcome === "aborted") &&
+										// #2324 R2-A/R3-A: ast-grep's napi fallback is a
+										// SECOND producer of coverage for this exact pair,
+										// dispatched CONCURRENTLY with this whole touch
+										// (dispatcher.ts's Promise.all groups) — not just
+										// concurrently with this wait. On a COLD touch,
+										// getClientsForFile's spawn+handshake (above, before
+										// waitStartedAt is ever captured) can itself take
+										// long enough that napi's near-instant Gate-B check
+										// records coverage BEFORE waitStartedAt — the
+										// issue's own 68ms race shape. Baseline on startedAt
+										// instead: stamped at touchFile's own entry, before
+										// ANY spawn work, so it is the earliest instant this
+										// touch's own napi run could possibly predate. Still
+										// excludes a stale record from an EARLIER touch,
+										// which is all the staleness guard needs.
+										!(
+											serverId === "ast-grep" &&
+											napiFallbackCoveredSince(filePath, startedAt)
+										);
+									if (!entry.late) continue;
 									// #3482: the baseline is this touch's entry, before any
 									// spawn or notify, not the end of this wait (an edit
 									// inside the wait would predate it); the scanner was
 									// sent `content`, so any later disk edit is stale. Each
 									// pair is also bound to the backlog its scanner still
 									// had to publish.
-									for (const serverId of collectLaterServerIds) {
-										markPendingAuxiliaryCoverage(
-											filePath,
-											[serverId],
-											startedAt,
-											undefined,
-											undefined,
-											captureAuxPublicationBacklog(
-												auxiliaryEntries.find(
-													(entry) => entry.info.id === serverId,
-												)?.client,
-												filePath,
-											),
-											undefined,
-											options.sessionId,
-										);
-									}
+									markPendingAuxiliaryCoverage(
+										filePath,
+										[serverId],
+										startedAt,
+										undefined,
+										undefined,
+										captureAuxPublicationBacklog(entry.client, filePath),
+										undefined,
+										options.sessionId,
+									);
 								}
 								for (const { serverId, outcome } of outcomes) {
 									if (outcome === "not_covered")
@@ -5238,13 +5221,11 @@ export class LSPService {
 				if (!hasTouchAuxiliaries && options.collectDiagnostics === true) {
 					if (auxiliaryEntries.length > 0) {
 						const outcomes = auxiliaryEntries.map((entry) => ({
-							...auxWaitRow(entry),
+							...(entry.waitRow = auxWaitRow(entry)),
 							budgetMs: entry.budgetMs,
 							elapsedMs: waitedMs,
 							elapsedSinceNotifyMs: waitedMs,
 						}));
-						const uncovered = auxiliaryCoverageGap(outcomes);
-						if (uncovered.length > 0) auxUnconfirmedServerIds = uncovered;
 						logLatency({
 							type: "phase",
 							phase: "lsp_aux_wait_outcome",
@@ -5312,11 +5293,7 @@ export class LSPService {
 							? auxiliaryCoverageGap([auxWaitRow(entry)]).length > 0
 							: !answeredForThisTouch(entry),
 					);
-					diagnosticsUnansweredServerIds = unanswered.map((e) => e.info.id);
-					diagnosticsUnansweredPrimaryServerIds = unanswered
-						.filter((entry) => !entry.auxiliary)
-						.map((e) => e.info.id);
-					missedWaitPrimaryIds = [...diagnosticsUnansweredPrimaryServerIds];
+					for (const entry of unanswered) entry.silence = "unanswered";
 					// Fail-safe: a touch with no waited-on primary has no primary answer to
 					// preserve, so it keeps the pre-#1549 touch-wide verdict rather than
 					// absolving itself on an auxiliary's evidence.
@@ -5326,7 +5303,7 @@ export class LSPService {
 					);
 					diagnosticsTimedOut =
 						(!hasWaitedPrimary && !hasUnsupportedPrimary) ||
-						diagnosticsUnansweredPrimaryServerIds.length > 0;
+						unanswered.some((entry) => !entry.auxiliary);
 					// #5097: a wait the caller's Esc ended is no budget that lapsed. The
 					// verdict above stays what it is (no answer, so inconclusive), and
 					// the budget rows below are for lapses only: written for an abort
@@ -5376,7 +5353,7 @@ export class LSPService {
 								// inconclusive) or only to auxiliaries (a named coverage gap, with
 								// the primary's findings intact). Without these two fields a
 								// forensic sweep cannot tell the two apart at all.
-								unansweredServerIds: diagnosticsUnansweredServerIds,
+								unansweredServerIds: serverIdsOf(unanswered),
 								attributedToPrimary: diagnosticsTimedOut,
 							},
 						});
@@ -5461,17 +5438,6 @@ export class LSPService {
 			// That is #1459's blackout reading as scanned-clean — the overclaim direction,
 			// and the worse one. A drop is an action; a later answer cannot undo it, so
 			// the naming must be settled from the same instant that authorized it.
-			const auxCoveredAtMerge = new Set(
-				touches
-					.filter((entry) => auxCoversThisContent(entry))
-					.map((entry) => entry.info.id),
-			);
-			// Which DEFERRED auxiliaries this touch genuinely carries no evidence from.
-			// The deferral itself only proves the gate did not send these bytes on THIS
-			// touch; whether the scanner has reported on them is a content-hash question.
-			const uncoveredDeferredServerIds = sentAs("deferred").filter(
-				(serverId) => !auxCoveredAtMerge.has(serverId),
-			);
 			// An AUXILIARY whose notify write never landed still holds the previous
 			// content's findings — nothing cleared its cache — and before this change that
 			// touch was blanket `inconclusive`, so no consumer read the merged array. Now
@@ -5483,15 +5449,7 @@ export class LSPService {
 			// timeout-preserves-last-known-diagnostics semantics, and its write failure
 			// makes the touch inconclusive anyway, so no consumer reads the array as
 			// current.
-			const staleWriteAuxiliaryServerIds = touches
-				.filter(
-					(entry) =>
-						entry.auxiliary &&
-						entry.send === "timedOut" &&
-						!auxCoveredAtMerge.has(entry.info.id),
-				)
-				.map((entry) => entry.info.id);
-			// #1586: every contribution this merge withholds, in one set. The merged
+			// #1586: `dropped` is every contribution this merge withholds. The merged
 			// BINDING reads it too (#1459's door, which filtered the raw deferral set and
 			// so excluded the fingerprint of a deferred-but-covered scanner whose findings
 			// the merge had just kept) — a dropped contributor must lose its findings and
@@ -5501,16 +5459,6 @@ export class LSPService {
 			// attribute (a send of other bytes was owed when it landed) holds findings
 			// no version ties to these bytes. It loses them here, this touch and every
 			// later one that reads the same stored publication (#6060 review F8).
-			const unboundAuxiliaryServerIds = touches.flatMap((entry) =>
-				auxEarlierSendMayAnswer(entry) && !auxCoveredAtMerge.has(entry.info.id)
-					? [entry.info.id]
-					: [],
-			);
-			const droppedAuxiliaryServerIds = new Set([
-				...uncoveredDeferredServerIds,
-				...staleWriteAuxiliaryServerIds,
-				...unboundAuxiliaryServerIds,
-			]);
 			// #5040: the version and publish stamp of each contributor, read in the
 			// SAME tick as the cache snapshot below. `reusedAnswer` describes what
 			// `collected` holds, so it must be decided from these, never from a read
@@ -5523,19 +5471,37 @@ export class LSPService {
 			// then let an auxiliary that published meanwhile into a result whose
 			// coverage was decided without it. #6094: the late-pair mark reads this
 			// record as well, so a finding counts as told only if the caller got it.
-			const answerAtMerge = new Map<LSPClientInfo, AnswerAtMerge>(
-				options.collectDiagnostics
-					? touches.map((entry) => [
-							entry.client,
-							{
-								diags: entry.client.getDiagnostics(filePath),
-								pathVersion: readPathVersion(entry.client),
-								publishedAt: entry.client.getDiagnosticsPublishedAt?.(filePath),
-								heldEmptyMs:
-									entry.client.getAnswerBacklogForPath?.(filePath)?.heldEmptyMs,
-							},
-						])
-					: [],
+			for (const entry of touches) {
+				const { auxiliary, send } = entry;
+				entry.covered = auxCoversThisContent(entry);
+				entry.unbound = !entry.covered && auxEarlierSendMayAnswer(entry);
+				entry.dropped =
+					entry.unbound ||
+					(!entry.covered &&
+						(send === "deferred" || (auxiliary && send === "timedOut")));
+			}
+			// Every drop is decided before the first answer is read.
+			if (options.collectDiagnostics)
+				for (const entry of touches) {
+					const { client } = entry;
+					entry.answer = {
+						diags: client.getDiagnostics(filePath),
+						pathVersion: readPathVersion(client),
+						publishedAt: client.getDiagnosticsPublishedAt?.(filePath),
+						heldEmptyMs:
+							client.getAnswerBacklogForPath?.(filePath)?.heldEmptyMs,
+					};
+				}
+			// Which DEFERRED auxiliaries this touch genuinely carries no evidence from.
+			// The deferral itself only proves the gate did not send these bytes on THIS
+			// touch; whether the scanner has reported on them is a content-hash question.
+			const uncoveredDeferredServerIds = serverIdsOf(
+				settledSends.filter(
+					({ send, covered }) => send === "deferred" && !covered,
+				),
+			);
+			const coveredServerIds = serverIdsOf(
+				touches.filter(({ covered }) => covered),
 			);
 			// #707: when the racing sync confirm won the wait, its answer IS the raced
 			// primary's contribution: the file's real syntactic + semantic state
@@ -5544,9 +5510,8 @@ export class LSPService {
 			// other contributor (the auxiliaries of a with-auxiliary touch) merges
 			// from its cache as always.
 			const mergeCollected = (syncAnswer: AnswerAtMerge | undefined) => {
-				const syncPrimary = primaryEntries[0]?.client;
-				if (syncAnswer && syncPrimary)
-					answerAtMerge.set(syncPrimary, syncAnswer);
+				if (syncAnswer && primaryEntries[0])
+					primaryEntries[0].answer = syncAnswer;
 				return mergeLspDiagnostics([
 					// #1459: a DEFERRED server's cache still holds the PREVIOUS
 					// content's findings — the resync that would have cleared it never
@@ -5554,15 +5519,10 @@ export class LSPService {
 					// its line numbers) as this touch's answer, the one hazard the
 					// gate itself creates. Drop them; the gap is reported instead.
 					// #1586: unless the scanner has since published for exactly these
-					// bytes — `droppedAuxiliaryServerIds` is the one frozen answer the
+					// bytes — `dropped` is the one frozen answer the
 					// coverage naming and the merged binding read too.
-					...touches.flatMap((entry) =>
-						droppedAuxiliaryServerIds.has(entry.info.id)
-							? []
-							: attributeDiagnostics(
-									entry.info.id,
-									answerAtMerge.get(entry.client)!.diags,
-								),
+					...touches.flatMap(({ info, dropped, answer }) =>
+						dropped ? [] : attributeDiagnostics(info.id, answer!.diags),
 					),
 					...touches.flatMap(({ info, carried }) =>
 						carried ? attributeDiagnostics(info.id, carried.diags) : [],
@@ -5624,9 +5584,7 @@ export class LSPService {
 					);
 					if (syncResult !== undefined) {
 						// #6094: the command answered; nothing later is owed.
-						missedWaitPrimaryIds = missedWaitPrimaryIds.filter(
-							(id) => id !== primaryEntries[0]?.info.id,
-						);
+						primaryEntries[0].silence = undefined;
 						// Sync answered — confirmed result (clean or with diagnostics).
 						// Clear the timed-out flag so the touch is no longer inconclusive.
 						diagnosticsTimedOut = false;
@@ -5763,21 +5721,18 @@ export class LSPService {
 						options.sessionId,
 					);
 					if (marked && entry.send === "superseded") continue;
-					const inline = answerAtMerge.get(entry.client)!;
+					const inline = entry.answer!;
 					const strategy = getStrategy(
 						serverId,
 						entry.client.getLaunchVariant?.(),
 					);
-					const missed = missedWaitPrimaryIds.includes(serverId);
+					const missed = entry.silence !== undefined;
 					// A server that checks under progress answers empty first; its
 					// check still owes the answer.
 					const owed =
 						inline.diags.length === 0 &&
 						(missed || strategy.workDoneProgress === true);
-					const silentClean =
-						owed &&
-						missed &&
-						!diagnosticsUnansweredPrimaryServerIds.includes(serverId);
+					const silentClean = owed && entry.silence === "readClean";
 					if (silentClean) entry.client.noteSilenceReadClean?.(filePath);
 					// Only an edit or a one-file query pairs an answer it received: a
 					// sweep would fill the store.
@@ -5832,7 +5787,9 @@ export class LSPService {
 				primaryUnavailableCause: unanswered.cause,
 				primaryNotifyWriteTimedOutServerIds,
 				diagnosticsTimedOut,
-				diagnosticsUnansweredServerIds: diagnosticsUnansweredPrimaryServerIds,
+				diagnosticsUnansweredServerIds: serverIdsOf(
+					primaryEntries.filter(({ silence }) => silence === "unanswered"),
+				),
 				loadingServerIds: serverIdsOf(
 					touches.filter(({ ends }) => ends.has("unanswered-loading")),
 				),
@@ -5896,38 +5853,42 @@ export class LSPService {
 			// `auxCoversThisContent` predicate the merge uses — one rule, so a scanner
 			// cannot be named uncovered while its findings ride along in `.diags`, or the
 			// reverse. The Set dedups against the ids `auxiliaryCoverageGap` reported.
-			const auxNoAnswerServerIds = touches
-				.filter(
-					(entry) =>
-						entry.auxiliary &&
-						(diagnosticsUnansweredServerIds.includes(entry.info.id) ||
-							entry.send === "timedOut") &&
-						!auxCoveredAtMerge.has(entry.info.id),
-				)
-				.map((entry) => entry.info.id);
+			const auxNoAnswerServerIds = serverIdsOf(
+				auxiliaryEntries.filter(
+					({ silence, send, covered }) =>
+						(silence === "unanswered" || send === "timedOut") && !covered,
+				),
+			);
+			// #1493: one policy over both no-answer shapes (`auxiliaryCoverageGap`), read
+			// off the wait's own rows. R8 (#714): the ones the grace cut off.
+			const waitRows = auxiliaryEntries.flatMap(({ waitRow }) => waitRow ?? []);
+			const auxUnconfirmedServerIds = auxiliaryCoverageGap(waitRows);
+			const auxCutOffServerIds = waitRows
+				.filter(({ outcome }) => outcome === "cut_off")
+				.map(({ serverId }) => serverId);
 			// #1586: whatever the doors contributed, the RESULT's coverage claim is
 			// settled from the MERGE's frozen evaluation — never a fresh one, which is
-			// what made this an overclaim in review (see `auxCoveredAtMerge`). The
+			// what made this an overclaim in review (see `covered`). The
 			// per-door filters above are not redundant with this one: they shape the
 			// `lsp_scanner_coverage_gap` fields, which each answer "what did THIS door
 			// see", while this settles "what does the touch speak for". It matters most
 			// for `auxUnconfirmedServerIds`, decided when the aux wait ended and therefore
 			// strictly BEFORE the merge — reconciling it here is what keeps a scanner from
 			// being named while the merge kept its findings. A breaker-skipped scanner
-			// never reached `spawned`, so it is not in the covered set and stays named:
+			// never became a touch record, so it is not in the covered set and stays named:
 			// fail closed.
 			const unconfirmedServerIds = [
 				...new Set([
-					...(auxUnconfirmedServerIds ?? []),
+					...auxUnconfirmedServerIds,
 					...auxNoAnswerServerIds,
 					...uncoveredDeferredServerIds,
 					// #6041: the merge dropped these findings after the wait's row read
 					// them answered, so the touch cannot speak for the scanner.
-					...unboundAuxiliaryServerIds,
+					...serverIdsOf(touches.filter(({ unbound }) => unbound)),
 					...brokenSkippedServerIds,
 					...policySkippedServerIds,
 				]),
-			].filter((serverId) => !auxCoveredAtMerge.has(serverId));
+			].filter((serverId) => !coveredServerIds.includes(serverId));
 			const coverageGap = unconfirmedServerIds.length > 0;
 			// The record that proves a blackout is no longer read as clean: one row per
 			// touch that a scanner did not cover, naming the scanner and the reason.
@@ -6089,8 +6050,8 @@ export class LSPService {
 			// "not named" is no evidence an auxiliary answered; only this list is.
 			// #5812 r5: a conclusive touch names them too, so a write's verdict can
 			// speak for an auxiliary's pending cascade row.
-			if (collected !== undefined && auxCoveredAtMerge.size > 0) {
-				result.answeredServerIds = [...auxCoveredAtMerge];
+			if (collected !== undefined && coveredServerIds.length > 0) {
+				result.answeredServerIds = coveredServerIds;
 			}
 			// #6175: every primary server declares it reports no diagnostics. A fact
 			// about the primary only, recorded beside any auxiliary answer or gap.
@@ -6191,7 +6152,7 @@ export class LSPService {
 						...touches
 							.filter(
 								(entry) =>
-									!droppedAuxiliaryServerIds.has(entry.info.id) &&
+									!entry.dropped &&
 									!(syncConfirmed && entry === primaryEntries[0]),
 							)
 							.map((entry) => entry.client.getDiagnosticBinding?.(filePath)),
@@ -6212,13 +6173,13 @@ export class LSPService {
 				Object.assign(
 					result,
 					answersNotRenewed(
-						askedPrimaries.map(({ client, info, baseline }) => ({
+						askedPrimaries.map(({ info, baseline, answer }) => ({
 							serverId: info.id,
 							rechecks: answersUnchangedResend(
 								serverTraits(info).resendRecheck,
 							),
 							versionBeforeTouch: baseline,
-							merged: answerAtMerge.get(client),
+							merged: answer,
 						})),
 					),
 				);
@@ -6239,7 +6200,7 @@ export class LSPService {
 			// skip, an ast-grep already covered by its napi fallback — keeps the
 			// honest "silent, diagnostics are incomplete" half.
 			const lateDeliveryPending = unconfirmedServerIds.filter((serverId) =>
-				(lateDeliveryServerIds ?? []).includes(serverId),
+				auxiliaryEntries.some(({ info, late }) => late && info.id === serverId),
 			);
 			if (lateDeliveryPending.length > 0) {
 				result.deferredServerIds = lateDeliveryPending;
@@ -6323,14 +6284,14 @@ export class LSPService {
 					// the aux grace window (primary settled clean + aux timed out in grace).
 					// Absent when no aux was cut off. These servers' diagnostics are
 					// advisory-only and will surface on the next edit from their cache.
-					...(auxCutOffServerIds !== undefined && { auxCutOffServerIds }),
+					...(auxCutOffServerIds.length > 0 && { auxCutOffServerIds }),
 					// #1493: the full set the confirmation was narrowed on — the cut-off
 					// ids plus every auxiliary that stayed silent with nothing published
 					// for this content. Absent when the touch speaks for every server.
 					// This is the join key for the issue's observability contract: a
 					// `silent` row in `lsp_aux_wait_outcome` must appear here, on a touch
 					// whose `confirmation` is `"partial"`.
-					...(auxUnconfirmedServerIds !== undefined && {
+					...(auxUnconfirmedServerIds.length > 0 && {
 						auxUnconfirmedServerIds,
 					}),
 					// #1459: scanners this touch does not speak for because their breaker

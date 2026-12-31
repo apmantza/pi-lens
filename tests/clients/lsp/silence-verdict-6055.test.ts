@@ -12,7 +12,7 @@
  *
  * Recurrences:
  * - F1, per-edit path: the #5306 exclusion kept a silent primary's expired wait
- *   out of `expiredWaitServerIds`, so when an auxiliary's budget was larger the
+ *   out of the expired waits, so when an auxiliary's budget was larger the
  *   lapse was never seen and the edit read `✓ Lua clean` with the error kept.
  * - F2, tool path: the #799 primary gate and the #814 all gate never asked
  *   whether the client still held an unwithdrawn finding, so `lsp_diagnostics`
