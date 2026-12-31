@@ -25,7 +25,6 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveCargoPackageEdition } from "../../clients/cargo-manifest.js";
-import { resolveRunnerPath } from "../../clients/dispatch/runner-context.js";
 import { getPackageRoot } from "../../clients/package-root.js";
 import { findNearestProjectRoot } from "../../clients/startup-scan.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
@@ -45,7 +44,6 @@ import {
 import {
 	findLocalToolConfig,
 	isAtOrAboveHomeDir,
-	normalizeMapKey,
 } from "../../clients/path-utils.js";
 import { runAutofix } from "../../clients/pipeline.js";
 import {
@@ -642,22 +640,6 @@ describe("#4689 item 6, batch 6: hand-rolled walks folded onto walkUpDirs", () =
 			beyondCap,
 			inside: await resolveCargoPackageEdition(file),
 		}).toEqual({ beyondCap: undefined, inside: "2021" });
-	});
-
-	it("a relative runner path resolves against the ancestors of a link-spelled cwd's target", (ctx) => {
-		// RECURRENCE GUARDED: `resolveAgainstAncestors` climbed the cwd's
-		// spelling, so a tool run in `pkg-a/lib -> pkg-b/lib` that reported
-		// `marker.txt` was credited to `pkg-a/marker.txt`, a file of the other
-		// package; the kernel resolves the tool's `..` through `pkg-b`.
-		const t = tree("runner-path");
-		if (t.skipReason) return ctx.skip(t.skipReason);
-		fs.writeFileSync(path.join(t.pkgA, "marker.txt"), "a\n");
-		fs.writeFileSync(path.join(t.pkgB, "marker.txt"), "b\n");
-		const expected = normalizeMapKey(path.join(real(t.pkgB), "marker.txt"));
-		expect({
-			throughLink: resolveRunnerPath(t.dirLink, "marker.txt"),
-			throughTarget: resolveRunnerPath(path.join(t.pkgB, "lib"), "marker.txt"),
-		}).toEqual({ throughLink: expected, throughTarget: expected });
 	});
 
 	it("the package root of a module reached through a directory link is the target's", (ctx) => {

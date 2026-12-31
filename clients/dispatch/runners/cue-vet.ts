@@ -325,7 +325,8 @@ export function filterToTouchedFile(
 ): Diagnostic[] | undefined {
 	if (errors.length === 0) return undefined;
 	// `cue vet` always runs in the touched file's own directory, so the vet cwd
-	// joined with the bare file name IS the dispatched file.
+	// joined with the bare file name IS the dispatched file (#6375).
+	const vetted = path.join(vetCwd, fileName);
 	const withLocation = errors.filter((error) => error.locations.length > 0);
 	const unattributable = errors.filter((error) => error.locations.length === 0);
 	if (withLocation.length === 0) return undefined;
@@ -340,7 +341,7 @@ export function filterToTouchedFile(
 			toDiagnostic(
 				`cue-vet-${diagnostics.length + 1}-${match.line}`,
 				error.message,
-				fileName,
+				vetted,
 				match.line,
 				match.column,
 			),
@@ -355,7 +356,7 @@ export function filterToTouchedFile(
 			toDiagnostic(
 				`cue-vet-unattributed-${diagnostics.length + 1}`,
 				error.message,
-				fileName,
+				vetted,
 				1,
 				1,
 			),

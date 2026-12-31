@@ -872,6 +872,46 @@ describe("cue-vet reported-path attribution (#3278)", () => {
 	});
 });
 
+// ── #6375: the folder a reported name belongs to is the folder the tool ran in ──
+describe("cue-vet reported path names the folder cue ran in (#6375)", () => {
+	const nested: Member = {
+		...cueVet,
+		file: "sub/config.cue",
+		sibling: "config.cue",
+	};
+
+	// RECURRENCE GUARDED: cue vet runs in the file's own folder and the runner
+	// stamped the bare name, which the dispatcher resolved against ITS folder:
+	// the same-named file at the project root.
+	it("names the dispatched file, not a same-named one at the root", async () => {
+		expectAttached(await dispatch(nested, () => "./config.cue"), nested);
+	});
+});
+
+// A control, green before #6375 too: the linter config sits above the package.
+describe("mypy configured above the package (#6375)", () => {
+	const mypy: Member = {
+		name: "mypy",
+		attached: { status: "failed", semantic: "blocking" },
+		runnerId: "mypy",
+		modulePath: "../../../../clients/dispatch/runners/mypy.js",
+		file: "member/app.py",
+		sibling: "app.py",
+		fileContent: "x = 1\n",
+		prepare(root) {
+			fs.writeFileSync(path.join(root, "mypy.ini"), "[mypy]\n");
+		},
+		output: (reported) => ({
+			status: 1,
+			stdout: reported + ":4:5: error: bad type (" + MARKER + ")  [misc]\n",
+		}),
+	};
+
+	it("names the dispatched file from the folder mypy ran in", async () => {
+		expectAttached(await dispatch(mypy, cwdRelative(mypy)), mypy);
+	});
+});
+
 // ── the eight argv-echo members — two-directional contract pins ──────────────
 
 describe("rust-clippy reported-path attribution (#3278)", () => {
