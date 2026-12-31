@@ -62,6 +62,7 @@ import {
 	renderWidget,
 } from "../../../clients/widget-state.js";
 import { analyzeFile } from "../../../clients/mcp/analyze.js";
+import { analyzeForSession } from "../../../clients/mcp/hook-edit.js";
 import {
 	_resetHostVersionFloorForTests,
 	declareNoPiHost,
@@ -729,9 +730,9 @@ describe("analyzeFile", () => {
 		expect(getFileDiagnosticSummaries().length).toBe(0);
 	});
 
-	it("registers the file into turn-state when registerTurnState is set (#A)", async () => {
+	it("puts a file the session asks about on the worklist (#A)", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
-		await analyzeFile(tsFile, tmpDir, { registerTurnState: true });
+		await analyzeForSession(tsFile, tmpDir, {});
 		const turnState = new CacheManager().readTurnState(tmpDir);
 		expect(Object.keys(turnState.files).length).toBe(1);
 	});
@@ -750,7 +751,7 @@ describe("analyzeFile", () => {
 		cache.writeTurnState(stale, tmpDir);
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 
-		await analyzeFile(tsFile, tmpDir, { registerTurnState: true });
+		await analyzeForSession(tsFile, tmpDir, {});
 
 		const state = cache.readTurnState(tmpDir);
 		expect(state.sessionId).toMatch(/^mcp-/);
@@ -1015,9 +1016,7 @@ describe("analyzeFile", () => {
 			fs.mkdirSync(path.join(home, ".git"));
 			const homeFile = path.join(home, "app.ts");
 			fs.writeFileSync(homeFile, "export const a = 1;\n");
-			const result = await analyzeFile("app.ts", "~", {
-				registerTurnState: true,
-			});
+			const result = await analyzeForSession("app.ts", "~", {});
 			expect(result.filePath).toBe(homeFile);
 			expect(vi.mocked(dispatchForFile).mock.calls[0][0].cwd).toBe(home);
 			expect(Object.keys(new CacheManager().readTurnState(home).files)).toEqual(

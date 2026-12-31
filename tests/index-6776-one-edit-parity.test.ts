@@ -9,13 +9,18 @@
  * Recurrence: #4938 and #6776. A rule was changed in one of the two paths and
  * the other kept the old answer, with every test of either path green.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { requestWarmAnalyze } from "../clients/mcp/ipc.js";
 import {
 	type Answer,
 	CALLER,
+	editAsClaudeCode,
 	PROBE,
 	pathWithoutCue,
 	type Scenario,
+	startHookedProject,
 	throughMcp,
 	throughPi,
 } from "./support/one-edit-hosts.js";
@@ -84,23 +89,11 @@ const unchecked = (what: string, file = T) =>
 	`${gap(what, file)} | ${unverified(1, `paths=["<proj>/${file}"]`)}`;
 const NO_FILES = `No files diagnosed yet this session. | ${unverified(0, "with the changed paths")}`;
 
-// Both hosts, every analysed edit.
-const ranges = (pi: string[], mcp: string[]) =>
-	differs(
-		"known defect: the whole file counts as edited and its imports as changed (#6776)",
-		pi.map((list) => `pi: ${list}`),
-		mcp.map((list) => `mcp: ${list}`),
-	);
-const changed = (...rows: string[]) => [
+/** The change log of a run: its rows, and one project sequence step for each. */
+const logged = (...rows: string[]) => [
 	...rows,
 	`project seq ${rows.map((_, at) => at + 1).join(",")}`,
 ];
-const logged = (...rows: string[]) =>
-	differs<string[]>(
-		"known defect: no change-log row, so no project sequence step (#6776)",
-		changed(...rows),
-		[],
-	);
 /** pi's latency rows of one analysed edit, and the hook's. */
 const PRE = "dispatch dispatch_complete before the edit";
 const RUN = "dispatch dispatch_complete";
@@ -146,7 +139,7 @@ const cleanEdit: Row = {
 	told: [""],
 	notice: quiet(TICK),
 	turnEnd: [""],
-	worklist: ranges([`${T} 3-5`], [`${T} 1-6 importsChanged`]),
+	worklist: [`${T} 3-5`],
 	blockerRecord: "none",
 	commit: "ran",
 	changeLog: logged(`agent-edit ${T} 3-5 file seq 1`),
@@ -162,7 +155,7 @@ const cleanEdit: Row = {
 	editRow: edits("edit"),
 };
 const longer: Partial<Row> = {
-	worklist: ranges([`${T} 3-6`], [`${T} 1-7 importsChanged`]),
+	worklist: [`${T} 3-6`],
 	changeLog: logged(`agent-edit ${T} 3-6 file seq 1`),
 };
 /** pi leaves a file with a blocker out of the graph; the hook's host has it. */
@@ -198,7 +191,7 @@ const newError: Partial<Row> = {
 	runners: "lsp:succeeded tree-sitter:failed",
 };
 const far: Partial<Row> = {
-	worklist: ranges([`${T} 34-36`], [`${T} 1-37 importsChanged`]),
+	worklist: [`${T} 34-36`],
 	changeLog: logged(`agent-edit ${T} 34-36 file seq 1`),
 };
 /** pi recovers what a shell command wrote; nothing calls the hook for it. */
@@ -207,12 +200,12 @@ const SHELL =
 const shellWrite: Partial<Row> = {
 	told: differs(SHELL, ["error L4 RULE-FINDING"], [""]),
 	notice: differs(SHELL, [ADVISED], [""]),
-	worklist: differs(SHELL, [`pi: ${T} 1-7`], ["empty"]),
+	worklist: differs(SHELL, [`${T} 1-7`], ["empty"]),
 	blockerRecord: differs(SHELL, `held: ${T}`, "none"),
 	commit: differs(SHELL, "refused", "ran"),
 	changeLog: differs<string[]>(
 		SHELL,
-		changed(`agent-write ${T} 1-7 file seq 1`),
+		logged(`agent-write ${T} 1-7 file seq 1`),
 		[],
 	),
 	session: differs(SHELL, `${report(RULE)} | ${HELD}`, NO_FILES),
@@ -341,7 +334,7 @@ const CASES: Record<
 					"🔴 1 blocking  1W  cwd=<proj> | 🔴 L1: RULE-FINDING [rule]",
 				),
 			),
-			worklist: ranges([`${T} 34-37`], [`${T} 1-38 importsChanged`]),
+			worklist: [`${T} 34-37`],
 			changeLog: logged(`agent-edit ${T} 34-37 file seq 1`),
 			runners: differs(
 				"stated reason: pi's rule check judges the edited lines, and the dispatcher tells what it withheld",
@@ -388,10 +381,7 @@ const CASES: Record<
 				],
 				["", ""],
 			),
-			worklist: ranges(
-				[`${T} 3-6`, `${T} 4-4`],
-				[`${T} 1-7 importsChanged`, `${T} 1-6 importsChanged`],
-			),
+			worklist: [`${T} 3-6`, `${T} 4-4`],
 			changeLog: logged(
 				`agent-edit ${T} 3-6 file seq 1`,
 				`agent-edit ${T} 4-4 file seq 2`,
@@ -399,6 +389,39 @@ const CASES: Record<
 			runners:
 				"lsp:succeeded lsp:succeeded tree-sitter:failed tree-sitter:succeeded",
 			editRow: edits("edit", "edit"),
+		},
+	},
+	"a linked path": {
+		files: { [T]: base },
+		links: { lnk: "src" },
+		turns: [[["lnk/target.ts", ...clean]]],
+		// One worklist entry for the real file; the change log keeps the spelling
+		// the agent used, and neither index has the edit under its real name.
+		row: {
+			changeLog: logged("agent-edit lnk/target.ts 3-5 file seq 1"),
+			wordIndex: "does not find the edit",
+		},
+	},
+	"a file outside the project": {
+		files: { [T]: base, "../outside.ts": base },
+		turns: [[["../outside.ts", ...clean]]],
+		row: {
+			notice: differs(
+				"stated reason: silence would read as clean to an agent without pi's status line",
+				[""],
+				[expect.stringContaining("the file is outside this session's project")],
+			),
+			worklist: ["empty"],
+			changeLog: [],
+			session: differs(
+				"stated reason: only the hook's host was asked about the file, so only it lists it as unchecked",
+				NO_FILES,
+				expect.stringContaining("the file is outside this session's project"),
+			),
+			graph: "semantic.source=review-graph",
+			wordIndex: "does not find the edit",
+			runners: "",
+			editRow: "none",
 		},
 	},
 	"an ignored file": {
@@ -463,7 +486,7 @@ const CASES: Record<
 				`${RUN}, edit completed`,
 				RUN,
 			),
-			worklist: ranges(["q.cue 2-2"], ["q.cue 1-3 importsChanged"]),
+			worklist: ["q.cue 2-2"],
 			changeLog: logged("agent-edit q.cue 2-2 file seq 1"),
 			graph: "semantic.source=none",
 			// The edit does not name PROBE.
@@ -498,7 +521,7 @@ const CASES: Record<
 				`src/user.ts  🔴 1 blocking  cwd=<proj> | 🔴 L1: IMPORTER-FINDING [scripted:1] | Summary (2 files diagnosed this session): | 🔴 1 blocking error`,
 				CLEAN,
 			),
-			worklist: ranges([`${T} 2-2`], [`${T} 1-5 importsChanged`]),
+			worklist: [`${T} 2-2`],
 			changeLog: logged(`agent-edit ${T} 2-2 file seq 1`),
 			wordIndex: cleanEdit.wordIndex,
 		},
@@ -562,10 +585,7 @@ const CASES: Record<
 				`${report(RULE, 2)} | ${HELD} | ${gap("no analyzer handles this file type", "notes.txt")}`,
 				`${report(RULE, 2)} | ${gap("no analyzer handles this file type", "notes.txt")}`,
 			),
-			worklist: ranges(
-				[`notes.txt 3-5; ${T} 3-6`],
-				[`notes.txt 1-6 importsChanged; ${T} 1-7 importsChanged`],
-			),
+			worklist: [`notes.txt 3-5; ${T} 3-6`],
 			changeLog: logged(
 				"agent-edit notes.txt 3-5 file seq 1",
 				`agent-edit ${T} 3-6 file seq 1`,
@@ -590,10 +610,7 @@ const CASES: Record<
 			),
 			graph: "semantic.source=review-graph f used by 1",
 			turnEnd: ["", ""],
-			worklist: ranges(
-				[`${T} 3-6`, `${T} 1-7`],
-				[`${T} 1-7 importsChanged`, `${T} 1-7 importsChanged`],
-			),
+			worklist: [`${T} 3-6`, `${T} 1-7`],
 			changeLog: logged(
 				`agent-edit ${T} 3-6 file seq 1`,
 				`agent-write ${T} 1-7 file seq 2`,
@@ -690,6 +707,127 @@ describe.skipIf(ambientSocketNameIsShared())("one edit, pi and MCP", () => {
 		LIMIT,
 	);
 });
+
+// The deliveries only a hook has: an event reported twice, late or without the
+// lines, by a hook of another version, or beside a live pi session. Recurrence
+// (#6776): every one of these counted the whole file and logged nothing.
+describe.skipIf(ambientSocketNameIsShared())(
+	"what the after-edit hook records",
+	() => {
+		const TEXT = `import a from "x";\n${"// line\n".repeat(20)}one\ntwo\nthree\n`;
+		const WHOLE = "1-25 importsChanged";
+		const NAMES = "twice again gone odd failed old held".split(" ");
+		const file = (name: string) => `src/${name}.ts`;
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		const change = (name: string, from: string, to?: string) =>
+			editAsClaudeCode(path.join(project.proj, file(name)), from, to);
+		beforeAll(async () => {
+			project = await startHookedProject(
+				fixture.root,
+				Object.fromEntries(NAMES.map((name) => [file(name), TEXT])),
+			);
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it("two edits of one file in one turn: both, once each", async () => {
+			await project.edited(change("twice", "one\n", "1\n"));
+			await project.edited(change("twice", "three\n", "3\n"));
+			expect(project.recordOf(file("twice"))).toEqual({
+				worklist: "src/twice.ts 22-22,24-24",
+				changeLog: [
+					"agent-edit src/twice.ts 22-22 file seq 1",
+					"agent-edit src/twice.ts 24-24 file seq 2",
+				],
+			});
+		});
+
+		it("one edit reported by two hooks side by side: once", async () => {
+			const event = change("again", "one\n", "1\n");
+			await Promise.all([project.edited(event), project.edited(event)]);
+			expect(project.recordOf(file("again"))).toEqual({
+				worklist: "src/again.ts 22-22",
+				changeLog: ["agent-edit src/again.ts 22-22 file seq 1"],
+			});
+		});
+
+		it("a written file that is gone: a change, with no line to check", async () => {
+			const event = change("gone", "one\n");
+			fs.unlinkSync(path.join(project.proj, file("gone")));
+			await project.edited(event);
+			expect(project.recordOf(file("gone"))).toEqual({
+				worklist: "no entry",
+				changeLog: ["agent-write src/gone.ts no range file seq 1"],
+			});
+		});
+
+		it.each([
+			["odd", "a patch that does not add up", { structuredPatch: [{}] }],
+			["failed", "an answer that is an error text", "String not found"],
+		])("%s: %s counts the whole file", async (name, _why, answer) => {
+			await project.edited({
+				...change(name, "one\n", "1\n"),
+				tool_response: answer,
+			});
+			expect(project.recordOf(file(name))).toEqual({
+				worklist: `${file(name)} ${WHOLE}`,
+				changeLog: [`agent-edit ${file(name)} 1-25 file seq 1`],
+			});
+		});
+
+		// A hook of the version before sends the file and the folder only.
+		it("an old hook: the worklist entry it always got", async () => {
+			change("old", "one\n", "1\n");
+			const at = path.join(project.proj, file("old"));
+			const reply = await requestWarmAnalyze(project.proj, at);
+			expect(reply?.filePath).toBe(at);
+			expect(project.recordOf(file("old"))).toEqual({
+				worklist: `src/old.ts ${WHOLE}`,
+				changeLog: [],
+			});
+		});
+
+		it("beside a live pi session: in this session's own part of the worklist", async () => {
+			const pi = {
+				files: {
+					"src/pi.ts": {
+						modifiedRanges: [{ start: 1, end: 1 }],
+						importsChanged: false,
+						lastEdit: new Date().toISOString(),
+					},
+				},
+				turnCycles: 0,
+				maxCycles: 3,
+				lastUpdated: new Date().toISOString(),
+				sessionId: "pi-live",
+				owner: {
+					kind: "pi",
+					id: "pi-live",
+					pid: process.pid,
+					lastSeen: new Date().toISOString(),
+				},
+			};
+			fs.writeFileSync(project.turnState, JSON.stringify(pi));
+			await project.edited(change("held", "one\n", "1\n"));
+			const { sessions, ...envelope } = JSON.parse(
+				fs.readFileSync(project.turnState, "utf8"),
+			);
+			expect(envelope).toMatchObject({ files: pi.files, owner: pi.owner });
+			expect(Object.values(sessions)).toEqual([
+				expect.objectContaining({
+					owner: expect.objectContaining({ kind: "mcp" }),
+					files: {
+						"src/held.ts": expect.objectContaining({
+							modifiedRanges: [{ start: 22, end: 22 }],
+						}),
+					},
+				}),
+			]);
+			expect(project.recordOf(file("held")).changeLog).toEqual([
+				"agent-edit src/held.ts 22-22 file seq 1",
+			]);
+		});
+	},
+);
 
 // Recurrence: a row left behind by a fix. Both sides then read alike and the
 // table still counts a defect nobody has.

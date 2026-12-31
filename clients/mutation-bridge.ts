@@ -56,7 +56,11 @@ import {
 	type AnalysisRootMode,
 	canWriteAnalysisRoot,
 } from "./analysis-root.js";
-import type { CacheManager, ModifiedRange } from "./cache-manager.js";
+import type {
+	CacheManager,
+	ModifiedRange,
+	TurnStateOwner,
+} from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import { logLatency } from "./latency-logger.js";
@@ -246,8 +250,11 @@ export interface MutationBridgeDeps {
 			importsChanged: boolean,
 			cwd: string,
 			sessionId?: string | null,
+			ownerKind?: TurnStateOwner["kind"],
 		) => unknown;
 	};
+	/** Who holds the worklist entry; without it the writing pi session does. */
+	turnOwner?: Pick<TurnStateOwner, "kind" | "id">;
 	/** Workspace root used for turn-state and change-log bookkeeping. */
 	getProjectRoot(): string;
 	/** Formatter/language root for this file — the deferred pass's cwd. */
@@ -720,7 +727,8 @@ function applyTurnAndChangeLog(
 					range,
 					entry.importsChanged ?? false,
 					projectRoot,
-					entry.sessionId ?? runtime.telemetrySessionId,
+					deps.turnOwner?.id ?? entry.sessionId ?? runtime.telemetrySessionId,
+					...(deps.turnOwner ? [deps.turnOwner.kind] : []),
 				);
 		});
 	}
@@ -1099,7 +1107,7 @@ function runAdmittedMutation(
 }
 
 /** What a coordinator-side writer names to build its deps. */
-interface CoordinatorWrite {
+export interface CoordinatorWrite {
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;
 	session: LineageHandle;
@@ -1109,6 +1117,8 @@ interface CoordinatorWrite {
 	source: ProjectChangeSource;
 	/** #4943: the session that owns the records. */
 	sessionId: string | undefined;
+	/** The worklist's owner, for a host that is not a pi session (#6776). */
+	turnOwner?: Pick<TurnStateOwner, "kind" | "id">;
 	getFlag: (name: string, filePath?: string) => unknown;
 	dbg: (msg: string) => void;
 }
@@ -1141,6 +1151,7 @@ function coordinatorDeps(
 				),
 		}),
 		getCacheManager: () => args.cacheManager,
+		...(args.turnOwner && { turnOwner: args.turnOwner }),
 		getProjectRoot: () => args.turnStateCwd,
 		getDispatchCwd: () => args.turnStateCwd,
 		countFileLines,

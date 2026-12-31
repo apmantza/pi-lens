@@ -739,10 +739,25 @@ export function requestWarmCodeActions(
 	);
 }
 
+/** What the after-edit hook forwards of the edit its payload tells of (#6776). */
+export interface HookEdit {
+	/** The payload's `tool_name`. */
+	tool: string;
+	/** The payload's `tool_use_id`: one per edit, however many hooks report it. */
+	id?: string;
+	/** An `Edit`'s `structuredPatch`, as sent. The server judges it. */
+	patch?: unknown;
+}
+
 /** One IPC request: analyze a file in the warm server process. */
 export interface WarmAnalyzeRequest {
 	file: string;
 	cwd: string;
+	/**
+	 * Present when the file was just edited. A server older than the field reads
+	 * past it, and a hook older than the field asks as `pilens_analyze` does.
+	 */
+	edit?: HookEdit;
 }
 
 // v2 adds an explicit receipt acknowledgement. A v1 server must reject rather
@@ -966,6 +981,7 @@ export function requestWarmAnalyze(
 	cwd: string,
 	file: string,
 	timeoutMs = 30_000,
+	edit?: HookEdit,
 ): Promise<McpAnalyzeResult | undefined> {
 	const endpoint = ipcPathForCwd(cwd);
 	if (!boundUnixSocketKeepsIdentity(endpoint))
@@ -989,7 +1005,7 @@ export function requestWarmAnalyze(
 		timer.unref();
 
 		socket.on("connect", () => {
-			const request: WarmAnalyzeRequest = { file, cwd };
+			const request: WarmAnalyzeRequest = { file, cwd, ...(edit && { edit }) };
 			socket.write(`${JSON.stringify(request)}\n`);
 		});
 		socket.on(
