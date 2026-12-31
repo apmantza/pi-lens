@@ -73,7 +73,7 @@ describe("install-diagnostics", () => {
 		const out = formatInstallDiagnostics(collectInstallDiagnostics(), {
 			code: "ERR_LOAD",
 		});
-		expect(out).toContain('LOAD ERROR: {"code":"ERR_LOAD"}');
+		expect(out).toContain("LOAD ERROR: { code: 'ERR_LOAD' }");
 	});
 
 	it("formats a paste-able block with the cause and a report URL", () => {
