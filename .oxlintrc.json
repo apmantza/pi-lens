@@ -150,7 +150,7 @@
       }
     },
     {
-      "files": ["i18n.ts"],
+      "files": ["./i18n.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -324,7 +324,7 @@
       }
     },
     {
-      "files": ["index.ts", "tools/**", "clients/deps/pi-tui.ts"],
+      "files": ["./index.ts", "tools/**", "clients/deps/pi-tui.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
