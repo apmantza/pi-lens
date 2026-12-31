@@ -2509,7 +2509,7 @@ function carryRecordedBlockers(
 			...row
 		} = d;
 		// An edited line has no position; the delta compares line numbers too.
-		const here = { ...row, line: typeof at === "number" ? at : d.line };
+		const here = { ...row, ...(typeof at === "number" && { line: at }) };
 		const copy = wholeRun.find((other) => reportsSameProblem(here, other));
 		if (copy === undefined) {
 			// #6603: silence clears it only once nobody still owes this write an

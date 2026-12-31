@@ -294,7 +294,7 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 			markedAtMs: Date.now(),
 			sha256: hashContentBytes(Buffer.from(w.c.text)),
 		};
-		const settle = (over: object) =>
+		const settle = (over: Record<string, readonly string[]>) =>
 			w.runtime.blockers.retireUnobservedRunnerBlockers(w.file, {
 				...run,
 				...over,
