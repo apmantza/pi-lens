@@ -25,8 +25,8 @@ import { addWholeFilesToWorklist, getMcpSessionContext } from "./session.js";
 const recordedCalls = new BoundedSet<string>(256);
 const dbg = createSubsystemLogger("mcp-hook-edit", "error");
 
-const isLine = (value: unknown, min: number): value is number =>
-	Number.isSafeInteger(value) && (value as number) >= min;
+const isLine = (value: unknown): value is number =>
+	Number.isSafeInteger(value) && (value as number) >= 0;
 
 /**
  * The changed lines of one patch hunk, numbered as pi's own diff numbers them:
@@ -36,7 +36,7 @@ const isLine = (value: unknown, min: number): value is number =>
 function changedLines(hunk: unknown): number[] | undefined {
 	const { oldStart, oldLines, newStart, newLines, lines } = (hunk ??
 		{}) as Record<string, unknown>;
-	if (!isLine(oldStart, 0) || !isLine(newStart, 0) || !Array.isArray(lines))
+	if (!isLine(oldStart) || !isLine(newStart) || !Array.isArray(lines))
 		return undefined;
 	const changed: number[] = [];
 	let before = oldStart;

@@ -373,11 +373,12 @@ describe("analyzeFile", () => {
 
 		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "app.ts\n");
 		invalidateProjectIgnoreMatcherForPath(path.join(tmpDir, ".gitignore"));
-		const result = await analyzeFile(tsFile, tmpDir);
+		const result = await analyzeForSession(tsFile, tmpDir, {});
 
 		expect(result.ignored).toMatchObject({
 			reason: "ignored by project ignore config",
 		});
+		expect(new CacheManager().readTurnState(tmpDir).files).toEqual({});
 		expect(vi.mocked(dispatchForFile)).not.toHaveBeenCalled();
 		expect(getFileDiagnosticSummaries()).toEqual([
 			expect.objectContaining({ filePath: tsFile, blocking: 1 }),
@@ -742,7 +743,7 @@ describe("analyzeFile", () => {
 	// that threw lost the edit. Two edits without an id are two edits.
 	it("keeps an edit whose analysis throws, and each edit without an id", async () => {
 		vi.mocked(dispatchForFile).mockRejectedValue(new Error("no dispatch"));
-		for (const id of [undefined, ""])
+		for (const id of [undefined, undefined, "", ""])
 			await expect(
 				analyzeForSession(tsFile, tmpDir, {}, { tool: "Write", id }),
 			).rejects.toThrow("no dispatch");
@@ -750,6 +751,8 @@ describe("analyzeFile", () => {
 			Object.keys(new CacheManager().readTurnState(tmpDir).files),
 		).toHaveLength(1);
 		expect(readProjectChanges(tmpDir).map((row) => row.source)).toEqual([
+			"agent-write",
+			"agent-write",
 			"agent-write",
 			"agent-write",
 		]);

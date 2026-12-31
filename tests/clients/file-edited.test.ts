@@ -221,9 +221,12 @@ describe("readHookEdit", () => {
 		],
 		["a wrong old count", [{ ...DELETION, oldLines: 7 }]],
 		["a wrong new count", [{ ...DELETION, newLines: 6 }]],
-		["a start that is no line", [{ ...DELETION, newStart: "8" }]],
+		["a start that is no line", [{ ...DELETION, newStart: -1 }]],
 		["an old start that is no line", [{ ...DELETION, oldStart: -1 }]],
-		["lines that are no list", [{ ...DELETION, lines: "x" }]],
+		[
+			"lines that are no list",
+			[{ ...DELETION, oldLines: 1, newLines: 0, lines: "-" }],
+		],
 		[
 			"a line of another kind",
 			[{ ...DELETION, lines: ["@@", ...DELETION.lines] }],

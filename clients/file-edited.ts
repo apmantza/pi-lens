@@ -45,8 +45,8 @@ function changesOf({ filePath, lines, importsChanged }: FileEdited): {
 	importsChanged: boolean;
 } {
 	const named = typeof lines === "string" ? undefined : lines;
-	if (named && (named.length === 0 || importsChanged !== undefined))
-		return { hunks: named, importsChanged: importsChanged ?? false };
+	if (named && importsChanged !== undefined)
+		return { hunks: named, importsChanged };
 	const read = readBoundedFile(filePath);
 	if (read.kind === "missing") return { hunks: [], importsChanged: false };
 	const { text } = read;
