@@ -188,4 +188,14 @@ describe("on a Node host", () => {
 			Reflect.deleteProperty(process.versions, name);
 		}
 	});
+
+	it("is not a single-executable application, or a runtime with another name", () => {
+		const sea = vi
+			.spyOn(process, "getBuiltinModule")
+			.mockReturnValue({ isSea: () => true } as never);
+		expect(hostNodeDir()).toBeUndefined();
+		sea.mockRestore();
+		vi.spyOn(process, "release", "get").mockReturnValue({ name: "other" });
+		expect(hostNodeDir()).toBeUndefined();
+	});
 });
