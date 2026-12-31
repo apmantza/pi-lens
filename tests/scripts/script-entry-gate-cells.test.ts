@@ -124,6 +124,8 @@ const CELLS: Record<string, Cell> = {
 	// Its main is the child half; an empty stdin fails before pi loads.
 	"lib/drive-late-delivery.mjs": { args: ["--child"] },
 	"local-nightly.mjs": {},
+	// The nightly's crash child. No tool name: the usage line and exit 2.
+	"lib/smoke-scanner-run.mjs": {},
 	"lsp-refresh-landing.mjs": {},
 	// Unknown flag: the usage line and exit 2, no report written.
 	"merge-lcov.mjs": {},
