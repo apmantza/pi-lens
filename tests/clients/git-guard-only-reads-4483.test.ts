@@ -28,7 +28,7 @@ describe("commandOnlyReads", () => {
 		"echo `touch b.ts`",
 		'cat "$(sed -i s/a/b/ a.ts)"',
 		"git diff --output=a.ts",
-		"git diff --outpu a.ts",
+		"git diff --out a.ts",
 		"git log $OPTS",
 		"git checkout .",
 		"git commit -m x",
