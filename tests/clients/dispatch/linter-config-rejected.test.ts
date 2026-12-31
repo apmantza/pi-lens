@@ -177,18 +177,25 @@ describe.skipIf(process.platform === "win32")(
 			"",
 		].join("\n");
 
-		it("names a config hadolint 2.20 refuses, and the commit gate accepts it", async () => {
-			stub("hadolint", [`  *) ${say(HADOLINT_220_REFUSED, 1, 2)} ;;`]);
-			const { row, result } = await dispatch(
-				write("Dockerfile", "FROM a\n"),
-				hadolintRunner,
-			);
-			expect(row?.skipReason).toBe("config-rejected");
-			expect(result.output).toContain("hadolint rejected /p/.hadolint.yaml");
-			expect(unansweredAtCommit("hadolint", row)?.accepts).toBe(
-				"config-rejected",
-			);
-		});
+		it.each(["/p/.hadolint.yaml", "/p/O'Brien/.hadolint.yaml"])(
+			"names %s, which hadolint 2.20 refuses, and the commit gate accepts it",
+			async (config) => {
+				const refusal = HADOLINT_220_REFUSED.replace(
+					"/p/.hadolint.yaml",
+					config,
+				);
+				stub("hadolint", [`  *) ${say(refusal, 1, 2)} ;;`]);
+				const { row, result } = await dispatch(
+					write("Dockerfile", "FROM a\n"),
+					hadolintRunner,
+				);
+				expect(row?.skipReason).toBe("config-rejected");
+				expect(result.output).toContain(`hadolint rejected ${config}`);
+				expect(unansweredAtCommit("hadolint", row)?.accepts).toBe(
+					"config-rejected",
+				);
+			},
+		);
 
 		it.each([
 			["unknown wording", "Error reading your config\n", "exit 1"],

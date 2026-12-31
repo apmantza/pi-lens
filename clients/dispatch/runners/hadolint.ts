@@ -88,7 +88,8 @@ function refusedHadolintConfig(
 		.find((raw) => raw.startsWith(HADOLINT_CONFIG_REFUSED));
 	if (!line) return undefined;
 	const rest = line.slice(HADOLINT_CONFIG_REFUSED.length);
-	return { file: rest.slice(0, rest.indexOf("'")), detail: line };
+	// The closing quote is the one before the colon: a path may hold its own.
+	return { file: rest.slice(0, rest.indexOf("':")), detail: line };
 }
 
 const hadolintRunner: RunnerDefinition = {
