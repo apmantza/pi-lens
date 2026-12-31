@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import { GovulncheckClient } from "../../clients/govulncheck-client.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
@@ -170,6 +171,11 @@ describe.each(["trivy", "govulncheck"] as const)(
 					const data =
 						source === "scan" ? await scan(scanner, p.cwd) : oldRecord(scanner);
 					p.cacheManager.writeCache(scanner, data, p.cwd);
+					// The scan stores the full name, so no later reader needs the folder.
+					if (source === "scan")
+						expect(JSON.stringify(data)).toContain(
+							JSON.stringify(normalizeMapKey(path.join(p.real, "app", "x.go"))),
+						);
 
 					const line = findingLine(await turnEnd(p), scanner);
 
