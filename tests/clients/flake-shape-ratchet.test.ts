@@ -396,6 +396,19 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"an install ask to the download boundary is only observable as the ensureTool call itself; the passthrough runs the real installer, and every ladder, trust and lookup above it is real",
 		},
+	// 2026-12-31 (#2372): the registry snapshot drives the real loader and
+	// registry compile; it reads what would be launched and what is reported.
+	"in-process-mock:clients/config-golden-layouts.test.ts::clients/config-resolve":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the record report is the user-notice sink; the double keeps the real call and copies the records, whose file and tier the snapshot pins",
+		},
+	"in-process-mock:clients/config-golden-layouts.test.ts::clients/lsp/launch": {
+		detector: "in-process-mock",
+		reason:
+			"the launcher is the child-process boundary; the asserted effect is the program, argv and env each compiled server hands to it",
+	},
 	// 2026-10-29 (#4990): the demoted channel's policy pass writes its
 	// inline_blocker_policy row through logLatency; turn_end logs more phases
 	// after it than the five-phase ring keeps, and test mode skips the file
@@ -2395,6 +2408,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"git resolves core.hooksPath per worktree at its own process boundary; the real script and husky binary are the subject",
+	},
+	// 2026-12-31 (#6475): only a real process shows that named ESM imports take
+	// a patch of node:child_process; header on the file states why.
+	"real-process-spawn:scripts/smoke-linter-events.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"hideSpawns patches node:child_process for a whole process; only a real child shows that named ESM imports take the patch, and leaves the test worker unpatched",
 	},
 	// #6129 F7: the defect is the CLI handshake phase's own process abort —
 	// one row's FixtureCommandResolutionError exiting 2 before shutdown,

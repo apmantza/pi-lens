@@ -8165,7 +8165,10 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		const announceSpy = vi.spyOn(service as any, "announceToSiblings");
+		const announceSpy = vi.spyOn(
+			(service as any).fileChanges,
+			"announceToSiblings",
+		);
 		const markTouchedSpy = vi.spyOn(service as any, "markTouched");
 		const ensureSpy = vi.spyOn(
 			(service as any).clientRegistry,

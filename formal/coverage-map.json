@@ -289,6 +289,11 @@
     "clients/lsp/launch.ts": [
       "instance-reaper"
     ],
+    "clients/lsp/file-changes.ts": [
+      "lsp-diagnostics-freshness",
+      "lsp-idle-reset",
+      "store-freshness"
+    ],
     "clients/lsp/index.ts": [
       "lsp-crash",
       "lsp-idle-reset",

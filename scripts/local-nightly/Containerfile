@@ -65,7 +65,7 @@ RUN userdel --remove ubuntu 2>/dev/null; useradd --create-home --uid 1000 --user
 
 # The linters pi-lens does not install, for `--linters`.
 COPY provision-linters.sh /opt/local-nightly/
-RUN PATH=/opt/node/bin:$PATH /opt/local-nightly/provision-linters.sh /opt/linters && chmod -R a+rX /opt/linters
+RUN PATH=/opt/node/bin:/opt/go/bin:$PATH /opt/local-nightly/provision-linters.sh /opt/linters && chmod -R a+rX /opt/linters
 
 # NIX_IGNORE_SYMLINK_STORE: /nix is a link into the volume, so nixd is kept.
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \

@@ -2444,11 +2444,11 @@ export function resetSessionScopedState(
 	// a tool installed mid-session or a differently-scoped managed bin) are
 	// picked up fresh.
 	resetSafeSpawnWindowsCommandCache();
-	// #1266: install-failure suppression in dispatch runner availability
-	// checkers (`noteInstallFailure`) is meant to last only until "the next
-	// session", per #1222 — but nothing called the reset helper, so a
-	// transient install failure (npm registry blip, locked file) suppressed
-	// the tool for the rest of the process lifetime. Clear it here, same
+	// #1266: the install-retry ladder of the dispatch runner availability
+	// checkers (`noteInstallFailure`) ends after its last attempt, and only
+	// "the next session" re-arms it (#1222) — but nothing called the reset
+	// helper, so a few failed installs (npm registry blip, locked file) turned
+	// the tool off for the rest of the process lifetime. Clear it here, same
 	// boundary as the other per-session caches on this line.
 	resetDispatchAvailabilityState();
 	// Runner collect-later observations and their late findings are session

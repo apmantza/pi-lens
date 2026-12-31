@@ -11,6 +11,7 @@
  * selects every fixture that runs it); none selects every fixture. Prints the
  * plan as JSON; exits 64 on a name that selects nothing.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { programFixtures, select } from "./select.mjs";
@@ -39,11 +40,14 @@ function serversOf(fx) {
 }
 
 // #6475: the linter layer is alone, so its names pick no server to provision.
-const linterPopulation = async () => ({
-	linters: (await load("scripts/lib/smoke-linter-events.mjs"))
-		.linterNames()
-		.map((lang) => ({ lang })),
-});
+// A `--ref` from before the whole-project rows has only the per-file names.
+const linterPopulation = async () => {
+	const scanners = "scripts/lib/smoke-scanner-events.mjs";
+	const names = fs.existsSync(path.join(root, scanners))
+		? (await load(scanners)).nightlyNames()
+		: (await load("scripts/lib/smoke-linter-events.mjs")).linterNames();
+	return { linters: names.map((lang) => ({ lang })) };
+};
 const LAYERS =
 	layerList === "linters"
 		? await linterPopulation()

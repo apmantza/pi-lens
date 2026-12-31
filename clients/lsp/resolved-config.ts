@@ -1,336 +1,300 @@
-/** Pure public LSP config model for #2416 slice 1.
- *
- * This module is deliberately a consumer of config-core, not a loader. It
- * validates and normalizes inputs but never reads files, warns, caches, or
- * starts a process. Existing LSP consumers continue using their projection.
+/**
+ * The resolved LSP settings model (#2372, #2416): the `lsp` namespace of the
+ * merged pi-lens config, validated where the runtime validates it. Pure: it
+ * reads no file, reports nothing and starts no process.
  */
-import { LEGACY_ROOT_LSP_KEYS } from "../config-locations.js";
-import { PI_LENS_CONFIG_SCHEMA } from "../config-schema.js";
-import { resolveConfig, type RawConfigSource } from "../config-core/resolve.js";
-import {
-	MAX_MIGRATION_RECORDS,
-	MigrationRecordCollector,
-	boundedKeyLabel,
-	migrationSubject,
-	type MigrationRecord,
-} from "../config-core/records.js";
 import type { Provenance } from "../config-core/provenance.js";
-import { customServerSpecsOf } from "./config.js";
-import { isAuxiliary, type LspServerRole } from "./server-traits.js";
-import { toPosix } from "../path-utils.js";
+import {
+	lspSectionOf,
+	type PiLensConfigResolution,
+} from "../config-resolve.js";
+import {
+	isKnownRunnerId,
+	runnerIdentityPopulated,
+} from "../dispatch/known-runner-ids.js";
+import { type LanguageConfig, languageConfigOf } from "../language-config.js";
+import { getServerById } from "./server.js";
 
-export interface ResolvedLspServer {
-	readonly kind: "custom" | "override";
-	readonly name: string;
-	readonly enabled: boolean;
-	readonly role: LspServerRole;
-	readonly command?: readonly [string, ...string[]];
-	readonly args?: readonly string[];
-	readonly extensions?: readonly string[];
-	readonly rootMarkers?: readonly string[];
-	readonly env?: Readonly<Record<string, string>>;
-	readonly initializationOptions?: Readonly<Record<string, unknown>>;
-	readonly covers?: readonly string[];
+export interface CustomServerConfig {
+	name: string;
+	extensions: string[];
+	/**
+	 * The launcher: a bare command (default args `["--stdio"]`) or the
+	 * canonical argv array the docs show (#5127) — head is the program, the
+	 * rest precedes `args`, and no default `--stdio` is appended.
+	 */
+	command: string | readonly string[];
+	args?: string[];
+	rootMarkers?: string[];
+	env?: Record<string, string>;
+	initializationOptions?: Record<string, unknown>;
+	/**
+	 * Dispatch runner ids this server subsumes (#3968): while this server is
+	 * a file's selected primary LSP, the runners it names defer to the warm
+	 * lane (`lspPrimaryCoversFile`,
+	 * `clients/dispatch/runners/utils/runner-helpers.ts` — the builtin facts
+	 * table `clients/lsp/server-covers.ts` is the builtin rows' spelling of
+	 * the same fact). Values are runner ids projected from the dispatch
+	 * registry's own registrations — a member the registry does not know is
+	 * dropped at load with a visible `PILENS_CFG_0005` record and the server
+	 * still registers, its LSP lane being independent of the claim. The
+	 * ARRAY shape (`array` of `string`) is enforced by the published schema
+	 * (`clients/config-schema.ts`), so a value reaching here is `string[]`;
+	 * an empty array carries no claim. Across tiers the nearest tier that
+	 * sets the field supplies the whole array (the core's default `replace`
+	 * strategy) — the field belongs to the server entry's definition, never
+	 * a union of two tiers' claims.
+	 */
+	covers?: string[];
+}
+
+/**
+ * Per-server initializationOptions overrides for built-in servers.
+ * Keys are built-in server IDs (e.g. "rust", "nix", "bash", "python", "go").
+ */
+export interface ServerInitOverride {
+	command?: string | string[];
+	env?: Record<string, string>;
+	/**
+	 * Deep-merged onto the server's built-in initializationOptions defaults.
+	 * User values win on key conflicts at every nesting level.
+	 */
+	initializationOptions?: Record<string, unknown>;
 }
 
 export interface ResolvedLspConfig {
-	readonly enabled?: boolean;
-	readonly warmFiles: readonly string[];
-	readonly disabledServers: readonly string[];
-	readonly servers: Readonly<Record<string, ResolvedLspServer>>;
-	readonly provenance: ReadonlyMap<string, Provenance>;
+	servers?: Record<string, CustomServerConfig>;
+	/**
+	 * Override initializationOptions for built-in servers.
+	 * Keys are built-in server IDs (e.g. "rust", "nix", "bash", "python").
+	 * Each entry's `initializationOptions` is deep-merged onto the server's
+	 * built-in defaults so you only need to specify the keys you want to change.
+	 */
+	serverOverrides?: Record<string, ServerInitOverride>;
+	/**
+	 * Denied server ids. An id that names neither a built-in server nor a
+	 * server declared under `lsp.servers` is dropped at load, with a
+	 * `PILENS_CFG_0005` notice (#5141).
+	 */
+	disabledServers?: string[];
+	/** Files to open at session start to seed lazy LSP indexing (e.g., clangd). */
+	warmFiles?: string[];
+	/** Non-enumerable source map attached by loadLSPConfig. */
+	readonly __provenance?: ReadonlyMap<string, Provenance>;
+	/**
+	 * Non-enumerable `languages` projection (#195) attached by `resolveLspConfig`,
+	 * from the SAME value as the rest of this config. Not validated against the
+	 * registry yet: `compileLspRegistry` keeps only a usable `lsp.server`.
+	 */
+	readonly __languages?: LanguageConfig;
 }
 
-export interface ResolveLspConfigOptions {
-	readonly sources: readonly RawConfigSource[];
-	readonly maxRecords?: number;
+/**
+ * One custom server's `covers` claim refused in whole or part at load.
+ *
+ * A refusal is per SERVER ENTRY (not per member): the record names the
+ * claim's pointer and carries the counts, so a misspelled runner id is
+ * visible (`PILENS_CFG_0005`) while the server itself still registers.
+ */
+export interface CoversClaimRefusal {
+	/** The server id whose covers claim was refused in whole or part. */
+	readonly serverId: string;
+	/** How many members the resolved claim carried. */
+	readonly declaredCount: number;
+	/** How many members survived (runner ids the registry knows). */
+	readonly keptCount: number;
 }
 
-export interface ResolvedLspConfigResult {
-	readonly value: ResolvedLspConfig;
-	readonly records: readonly MigrationRecord[];
-	readonly provenance: ReadonlyMap<string, Provenance>;
+/** A covers claim accepted WITHOUT validation — no runner registry yet. */
+export interface CoversClaimUnvalidated {
+	readonly serverId: string;
 }
 
-function object(value: unknown): Record<string, unknown> | undefined {
+/**
+ * The covers-validation side channel of {@link resolveLspConfig}.
+ *
+ * The projection must stay the ONE place a resolved value becomes an
+ * `ResolvedLspConfig` (#2427), and the records it generates need the resolution's
+ * provenance (which file, which tier), which the projection itself does not
+ * carry. So the projection VALIDATES (drops what must not reach the gates)
+ * and reports INTO this collector; `loadLSPConfig` — the one funnel, which
+ * has the resolution — turns the entries into records (`coversClaimRecords`)
+ * and the bounded ledger row (`recordCoversUnvalidated`). A caller that
+ * passes no collector gets the same validated projection silently.
+ */
+export interface LspConfigProblems {
+	readonly refusals: CoversClaimRefusal[];
+	readonly unvalidated: CoversClaimUnvalidated[];
+	/**
+	 * `lsp.disabledServers` members that name no server, in resolved order
+	 * (#5141). `index` is the member's position in the resolved array, where
+	 * its provenance pointer lives.
+	 */
+	readonly unknownDisabled: { readonly id: string; readonly index: number }[];
+}
+
+export function newLspConfigProblems(): LspConfigProblems {
+	return { refusals: [], unvalidated: [], unknownDisabled: [] };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: undefined;
 }
 
-function stringItems(value: unknown): string[] {
-	if (!Array.isArray(value)) return [];
-	return value.reduce<string[]>((out, item) => {
-		if (typeof item === "string") out.push(item);
-		return out;
-	}, []);
-}
-
-function makeMigrationRecord(
-	source: RawConfigSource,
-	key: string,
-	reason: string,
-): MigrationRecord {
-	const safeKey = boundedKeyLabel(key);
-	return {
-		code: "PILENS_CFG_0005",
-		file: source.file ?? "",
-		key: safeKey,
-		subject: migrationSubject(source.file ?? "", safeKey),
-		reason,
-		tier: source.tier,
-	};
-}
-
-function isLegacyLspFile(file: string | undefined): boolean {
-	if (!file) return false;
-	const normalized = toPosix(file);
-	return (
-		/(?:^|\/)(?:pi-lens|pi-lsp)\.json$/.test(normalized) ||
-		normalized.endsWith(["", ".pi-lens", "lsp.json"].join("/"))
-	);
-}
-
-function canonicalizeSource(source: RawConfigSource): {
-	readonly source: RawConfigSource;
-	readonly migrationKeys: readonly string[];
-} {
-	const input = object(source.value);
-	if (!input) return { source, migrationKeys: [] };
-	const legacy = Object.fromEntries(
-		LEGACY_ROOT_LSP_KEYS.reduce<[string, unknown][]>((out, key) => {
-			if (Object.hasOwn(input, key)) out.push([key, input[key]]);
-			return out;
-		}, []),
-	);
-	if (Object.keys(legacy).length === 0) return { source, migrationKeys: [] };
-	const canonical = object(input.lsp) ?? {};
-	const rest = { ...input };
-	for (const key of Object.keys(legacy)) delete rest[key];
-	const mergedLsp = { ...legacy, ...canonical };
-	return {
-		source: { ...source, value: { ...rest, lsp: mergedLsp } },
-		migrationKeys: Object.keys(legacy),
-	};
-}
-
-function normalizeServer(
-	id: string,
-	input: unknown,
-	source: RawConfigSource,
-	records: MigrationRecord[],
-): ResolvedLspServer | undefined {
-	const entry = object(input);
-	if (!entry) {
-		records.push(
-			makeMigrationRecord(
-				source,
-				`/lsp/servers/${id}`,
-				"server entry must be an object",
-			),
-		);
-		return undefined;
-	}
-	const command = entry.command;
-	let argv: readonly [string, ...string[]] | undefined;
-	if (Array.isArray(command)) {
-		if (
-			command.length > 0 &&
-			command.every((part) => typeof part === "string") &&
-			command[0] !== ""
-		) {
-			argv = command as [string, ...string[]];
-		} else {
-			records.push(
-				makeMigrationRecord(
-					source,
-					`/lsp/servers/${id}/command`,
-					"command must be a non-empty argv array",
-				),
-			);
-			return undefined;
+/**
+ * The pointer of a server entry's covers claim, spelled the way `merge()`
+ * spells its provenance keys (JSON pointer into the RESOLVED value).
+ */
+/**
+ * THE resolved value's `lsp.servers` object, each entry's covers claim
+ * validated against the dispatch registry's runner ids (#3968).
+ *
+ * Fail-closed on IDENTITY, never on registration: an unknown runner member
+ * is dropped from the claim (wholly when nothing survives, so the field is
+ * gone rather than an empty claim) and the server keeps every other field —
+ * its LSP lane is independent of what it claims to subsume. When no runner
+ * registry has populated the process yet (the first session's load races
+ * the fire-and-forget dispatch warm-up), the claim is accepted UNVALIDATED
+ * and the skip is reported into the collector — dropped there, it would be
+ * silent nondeterminism; `known-runner-ids.ts` names why that arm fails
+ * open rather than closed.
+ */
+function coversValidatedServers(
+	servers: Record<string, unknown>,
+	problems: LspConfigProblems | undefined = undefined,
+): Record<string, CustomServerConfig> {
+	const out: Record<string, CustomServerConfig> = {};
+	for (const [id, raw] of Object.entries(servers)) {
+		const entry = raw as CustomServerConfig;
+		// An empty (or absent) array carries no claim — nothing to validate,
+		// nothing to record; the configured no-claim entry rides through so
+		// `effective_config` still shows the server as configured.
+		if (!entry.covers?.length) {
+			out[id] = entry;
+			continue;
 		}
-	} else if (typeof command === "string" && command.length > 0) {
-		const args = entry.args === undefined ? ["--stdio"] : entry.args;
-		if (
-			!Array.isArray(args) ||
-			!args.every((part) => typeof part === "string")
-		) {
-			records.push(
-				makeMigrationRecord(
-					source,
-					`/lsp/servers/${id}/args`,
-					"args must be an array of strings",
-				),
-			);
-			return undefined;
+		if (!runnerIdentityPopulated()) {
+			problems?.unvalidated.push({ serverId: id });
+			out[id] = entry;
+			continue;
 		}
-		argv = [command, ...args] as [string, ...string[]];
-	} else if (command !== undefined) {
-		records.push(
-			makeMigrationRecord(
-				source,
-				`/lsp/servers/${id}/command`,
-				"command must be a string or argv array",
-			),
-		);
-		return undefined;
+		const kept: string[] = [];
+		for (const member of entry.covers) {
+			if (isKnownRunnerId(member)) kept.push(member);
+		}
+		if (kept.length === entry.covers.length) {
+			out[id] = entry;
+			continue;
+		}
+		problems?.refusals.push({
+			serverId: id,
+			declaredCount: entry.covers.length,
+			keptCount: kept.length,
+		});
+		const { covers: _dropped, ...rest } = entry;
+		out[id] = kept.length > 0 ? { ...rest, covers: kept } : rest;
 	}
-	const extensions = entry.extensions;
-	const rootMarkers = entry.rootMarkers;
-	if (
-		extensions !== undefined &&
-		(!Array.isArray(extensions) ||
-			!extensions.every((x) => typeof x === "string"))
-	) {
-		records.push(
-			makeMigrationRecord(
-				source,
-				`/lsp/servers/${id}/extensions`,
-				"extensions must be an array of strings",
-			),
-		);
-		return undefined;
-	}
-	if (
-		rootMarkers !== undefined &&
-		(!Array.isArray(rootMarkers) ||
-			!rootMarkers.every((x) => typeof x === "string"))
-	) {
-		records.push(
-			makeMigrationRecord(
-				source,
-				`/lsp/servers/${id}/rootMarkers`,
-				"rootMarkers must be an array of strings",
-			),
-		);
-		return undefined;
-	}
-	const env = entry.env;
-	const envObject = object(env);
-	if (
-		env !== undefined &&
-		(!envObject || Object.values(envObject).some((x) => typeof x !== "string"))
-	) {
-		records.push(
-			makeMigrationRecord(
-				source,
-				`/lsp/servers/${id}/env`,
-				"env values must be strings",
-			),
-		);
-		return undefined;
-	}
-	const initializationOptions = entry.initializationOptions;
-	if (initializationOptions !== undefined && !object(initializationOptions)) {
-		records.push(
-			makeMigrationRecord(
-				source,
-				`/lsp/servers/${id}/initializationOptions`,
-				"initializationOptions must be an object",
-			),
-		);
-		return undefined;
-	}
-	return {
-		kind: argv ? "custom" : "override",
-		name:
-			typeof entry.name === "string" && entry.name.length > 0 ? entry.name : id,
-		enabled: entry.enabled !== false,
-		// The ONE place the public model's role value is produced. `entry` is an
-		// unvalidated config record, so the decision goes through `isAuxiliary`,
-		// whose exhaustive switch over `LspServerRole` is the compile gate a third
-		// role trips (#1488) — not a comparison against the literal here.
-		role: isAuxiliary(entry) ? "auxiliary" : "language",
-		...(argv ? { command: argv } : {}),
-		...(Array.isArray(entry.args) ? { args: entry.args as string[] } : {}),
-		...(extensions ? { extensions: extensions as string[] } : {}),
-		...(rootMarkers ? { rootMarkers: rootMarkers as string[] } : {}),
-		...(envObject ? { env: envObject as Record<string, string> } : {}),
-		...(initializationOptions
-			? {
-					initializationOptions: initializationOptions as Record<
-						string,
-						unknown
-					>,
-				}
-			: {}),
-		...(Array.isArray(entry.covers)
-			? { covers: entry.covers as string[] }
-			: {}),
-	};
+	return out;
 }
 
-export function resolveLspConfig(
-	options: ResolveLspConfigOptions,
-): ResolvedLspConfigResult {
-	const prepared = options.sources.map(canonicalizeSource);
-	const resolution = resolveConfig<Record<string, unknown>>({
-		sources: prepared.map(({ source }) => source),
-		schema: PI_LENS_CONFIG_SCHEMA,
-		maxRecords: options.maxRecords,
+/**
+ * The deny list a loaded config carries: each member that names a built-in
+ * server or a server declared under `lsp.servers` (#5141). A member that names
+ * neither is dropped, because it matches no server and would otherwise read as
+ * a server the operator turned off, and it goes into the collector for the
+ * funnel to report. The resolver's deny union already folds duplicate members
+ * (`resolveArrayDeny`), so each unknown id reaches here once.
+ *
+ * A non-string member is kept as it always was. The schema does not type the
+ * items of `lsp.disabledServers` (`LSP_KEY_TYPES` is `array`), and such a member
+ * matches no server either way.
+ */
+function knownDisabledServerIds(
+	members: readonly unknown[],
+	declared: Record<string, unknown> | undefined,
+	problems: LspConfigProblems | undefined,
+): unknown[] {
+	const kept: unknown[] = [];
+	members.forEach((member, index) => {
+		if (typeof member !== "string") {
+			kept.push(member);
+			return;
+		}
+		if (
+			getServerById(member) !== undefined ||
+			(declared !== undefined && Object.hasOwn(declared, member))
+		) {
+			kept.push(member);
+			return;
+		}
+		problems?.unknownDisabled.push({ id: member, index });
 	});
-	const collector = new MigrationRecordCollector(
-		options.maxRecords ?? MAX_MIGRATION_RECORDS,
-		resolution.droppedRecordCount,
-	);
-	for (const record of resolution.records) collector.add(record);
-	const seenMigrationRecords = new Set<string>();
-	for (const item of prepared) {
-		for (const key of item.migrationKeys) {
-			const code = isLegacyLspFile(item.source.file)
-				? "PILENS_CFG_0003"
-				: "PILENS_CFG_0002";
-			const safeKey = boundedKeyLabel(key);
-			const identity = `${code}\0${item.source.file ?? ""}\0${safeKey}`;
-			if (seenMigrationRecords.has(identity)) continue;
-			seenMigrationRecords.add(identity);
-			collector.add({
-				code,
-				file: item.source.file ?? "",
-				key: safeKey,
-				subject: migrationSubject(item.source.file ?? "", safeKey),
-				canonicalKey: `lsp.${key}`,
-				reason: `deprecated LSP ${code === "PILENS_CFG_0003" ? "file location" : "key"}; use lsp.${safeKey}`,
-				tier: item.source.tier,
-			});
-		}
+	return kept;
+}
+
+/**
+ * THE one reader of the merged `lsp` settings (#2372): the loader, the
+ * registry compiler's global fallback and `effectiveConfig` all call it, so a
+ * derived config and a session-registered one cannot disagree about what a
+ * document means.
+ *
+ * It takes the resolution `resolvePiLensConfig` produced and never merges,
+ * discovers or re-reads a file, so provenance is the resolution's own. It
+ * decides no trust: `compileLspRegistry` (`config.ts`) gates each field by that
+ * provenance, so server entries keep every key the files wrote.
+ */
+export function resolveLspConfig(
+	resolution: Pick<
+		PiLensConfigResolution,
+		"value" | "provenance" | "documents"
+	>,
+	problems?: LspConfigProblems,
+): ResolvedLspConfig {
+	const { value, provenance } = resolution;
+	const section = lspSectionOf(value);
+	const config: ResolvedLspConfig = {};
+	const servers = asRecord(section.servers);
+	if (servers) config.servers = coversValidatedServers(servers, problems);
+	const serverOverrides = asRecord(section.serverOverrides);
+	if (serverOverrides) {
+		config.serverOverrides = serverOverrides as Record<
+			string,
+			ServerInitOverride
+		>;
 	}
-	const lsp = object(resolution.resolved.value?.lsp) ?? {};
-	const servers = object(lsp.servers) ?? {};
-	const normalizedServers: Record<string, ResolvedLspServer> = {};
-	const serverRecords: MigrationRecord[] = [];
-	for (const [id, entry] of Object.entries(servers)) {
-		const normalized = normalizeServer(
-			id,
-			entry,
-			options.sources[0] ?? { tier: "project", value: {} },
-			serverRecords,
-		);
-		if (normalized) normalizedServers[id] = normalized;
+	if (Array.isArray(section.disabledServers)) {
+		config.disabledServers = knownDisabledServerIds(
+			section.disabledServers,
+			servers,
+			problems,
+		) as string[];
 	}
-	for (const record of serverRecords) collector.add(record);
-	const records = collector.records;
-	// The existing covers projection is the one validator for runner identities.
-	const covered = customServerSpecsOf({ lsp: { servers: normalizedServers } });
-	for (const [id, server] of Object.entries(covered)) {
-		if (server.covers)
-			normalizedServers[id] = {
-				...normalizedServers[id],
-				covers: server.covers,
-			};
+	if (Array.isArray(section.warmFiles)) {
+		config.warmFiles = section.warmFiles as string[];
 	}
-	const disabled = stringItems(lsp.disabledServers);
-	const warmFiles = stringItems(lsp.warmFiles);
-	return {
-		value: {
-			...(typeof lsp.enabled === "boolean" ? { enabled: lsp.enabled } : {}),
-			warmFiles,
-			disabledServers: disabled,
-			servers: normalizedServers,
-			provenance: resolution.resolved.provenance,
-		},
-		records,
-		provenance: resolution.resolved.provenance,
-	};
+	Object.defineProperty(config, "__provenance", {
+		value: provenance,
+		enumerable: false,
+	});
+	// The `languages` namespace (#195) rides the same projection, so the
+	// session registry and the `effective_config` query read it from one
+	// definition. Its records are the loader's to report (`loadLSPConfig`),
+	// not this pure projection's. The documents rank overlapping `files`
+	// entries nearest first, as the lint and format reads do (#5838 r4 F1).
+	const languages = languageConfigOf({
+		value,
+		provenance,
+		records: [],
+		documents: resolution.documents,
+		inspectedConfigSources: [],
+	}).config;
+	if (languages) {
+		Object.defineProperty(config, "__languages", {
+			value: languages,
+			enumerable: false,
+		});
+	}
+	return config;
 }

@@ -5,8 +5,35 @@
  * environment, so the user's installs are never touched.
  */
 
+import childProcess from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+
+/**
+ * In this process, a spawn of a hidden command fails as a missing one, however
+ * it is spelled. PATH cannot hide the install places a client names in full
+ * (`/usr/local/go/bin/go`), and a list of them would be this host's only.
+ */
+export function hideSpawns(hidden) {
+	const names = new Set(hidden);
+	const gone = path.join(path.sep, "pi-lens-hidden-command");
+	const hides = (command) => {
+		const name = path.basename(String(command)).toLowerCase();
+		return names.has(name.replace(/\.(exe|cmd|bat)$/, ""));
+	};
+	// A client may take a file it finds for an installed tool without running
+	// it (the toolchain sweep does). A directory of that name is no command.
+	const exists = fs.existsSync;
+	fs.existsSync = (target) =>
+		exists(target) && !(hides(target) && fs.statSync(target).isFile());
+	for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
+		const real = childProcess[method];
+		childProcess[method] = (command, ...rest) =>
+			real(hides(command) ? gone : command, ...rest);
+	}
+	syncBuiltinESMExports();
+}
 
 /** `$PATH` with every command named in `hidden` gone, in `shadowRoot`. */
 export function hiddenPath(searchPath, hidden, shadowRoot) {

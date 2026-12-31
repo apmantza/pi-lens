@@ -71,16 +71,18 @@ import { type LanguageEntry, resolveLanguage } from "./language-registry.js";
 import { getPiLensGlobalConfigPath } from "./lens-config.js";
 import { peekPiLensProjectConfig } from "./project-lens-config.js";
 import {
-	customServerSpecsOf,
 	disabledServerRecords,
 	explainServersForFile,
-	lspConfigOf,
-	newLspConfigProblems,
 	projectLspChoice,
 	registerLSPConfig,
 	type RegisteredLSPConfig,
 	type ServerSelectionReason,
 } from "./lsp/config.js";
+import {
+	newLspConfigProblems,
+	type ResolvedLspConfig,
+	resolveLspConfig,
+} from "./lsp/resolved-config.js";
 // The shared path-shape-aware containment comparator (#1150/#1152 defect
 // shape) — the SAME one the session-root registry
 // (`clients/lsp/session-roots.ts`) gates enrollment with. A second
@@ -162,7 +164,7 @@ interface RedactedServerSpec {
 	 * value renders so `effective_config` answers "why did this runner defer"
 	 * from the same view that renders the server. `command`/`args`/`env` keep
 	 * their existing redaction untouched. Absent when the entry carries none;
-	 * the runtime loader (`lspConfigOf`) has already dropped unknown runner-id
+	 * the runtime loader (`resolveLspConfig`) has already dropped unknown runner-id
 	 * members from the SESSION's copy, and the core's validation drops
 	 * non-array values at the leaf, so this projects the resolved value's
 	 * claim — a value the runtime will not act on would render only when the
@@ -472,7 +474,7 @@ function decidedByOrNothing(entry: ProvenanceViewEntry | undefined): {
  * half of that failure is gone; the first half — a read-only query enrolling a
  * foreign root at all — is still this surface's own to avoid
  *
- * So the query DERIVES the config instead: `lspConfigOf` (the projection
+ * So the query DERIVES the config instead: `resolveLspConfig` (the projection
  * `loadLSPConfig` returns, minus the notices — rule 2) through the same
  * `registerLSPConfig` conversion, handed to `explainServersForFile` as an
  * explicit argument. Same gate, same answer, no write.
@@ -661,7 +663,7 @@ export async function effectiveConfig(
 	// The unknown `lsp.disabledServers` ids (#5141) are collected by the same
 	// projection the loader runs, into a problems list this query never reports.
 	const lspProblems = newLspConfigProblems();
-	lspConfigOf(resolution.value, lspProblems);
+	const lspModel = resolveLspConfig(resolution, lspProblems);
 
 	const view: EffectiveConfigView = {
 		cwd: homeRelativeCwd,
@@ -733,9 +735,8 @@ export async function effectiveConfig(
 							// `{ absolute, lspConfig }` struct (#2520): `absolute` is already
 							// this branch's narrowed local, so the struct's own field was
 							// carrying the same fact twice.
-							registerLSPConfig(
-								lspConfigOf(resolution.value, undefined, resolution),
-							),
+							registerLSPConfig(lspModel),
+							lspModel.servers ?? {},
 						),
 					}),
 	};
@@ -954,15 +955,14 @@ async function fileView(
 	realHomeDir: string,
 	workspaceCwd: string,
 	lspConfig: RegisteredLSPConfig,
+	// The redacted spec reads the SAME validated entries the gates register,
+	// not the raw section: the covers values rendered here are the claim the
+	// runtime holds (#3968).
+	customServers: NonNullable<ResolvedLspConfig["servers"]>,
 ): Promise<EffectiveFileView> {
 	const language: LanguageEntry | undefined = resolveLanguage(absolute);
 	const kind = detectFileKind(absolute);
 	const section = lspSectionOf(resolved.value);
-	// The redacted spec reads the SAME validated projection the gates register
-	// (`customServerSpecsOf`), not the raw section: the covers values rendered
-	// here are the claim the runtime holds, and a member the loader dropped
-	// cannot render as if it would defer anything (#3968).
-	const customServers = customServerSpecsOf(resolved.value);
 
 	// The provenance that answers "why can I not turn THIS one back on".
 	//

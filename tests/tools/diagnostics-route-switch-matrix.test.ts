@@ -311,6 +311,10 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	'clients/lsp/capabilities.ts#adaptLspService:"getAllDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
+	"clients/lsp/file-changes.ts#FileChanges:getDiagnostics": {
+		exempt:
+			"#6758: reads a live client's stored diagnostics inside `touchFile`'s missing-module check (it lived in index.ts); it starts no server and gives no verdict of its own",
+	},
 	'clients/lsp/capabilities.ts#adaptLspService:"getDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
