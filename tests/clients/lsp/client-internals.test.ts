@@ -677,6 +677,8 @@ describe("clientShutdown", () => {
 			// Round 1 N2: cancelled, never sent — not a landed write.
 			await expect(second).resolves.toBe(false);
 			await expect(newest).resolves.toBe(false);
+			// Nothing is open at a server this client no longer talks to.
+			expect(state.documents.openPaths()).toEqual([]);
 
 			writeGate.resolve();
 			await expect(first).resolves.toBe(true);
@@ -752,6 +754,20 @@ describe("closeDocument", () => {
 	// #3481: the last-sent read stamp lives per path for the document's open
 	// lifetime, like `documentVersions`; without the close cleanup it would
 	// keep one entry per path ever synced for the client's whole life.
+	// Recurrence: the version and open time of a closed lifetime outlive it, so
+	// a late notice matches a version no document has (#6506).
+	it("drops the closed file's version and open time", async () => {
+		const state = createMockState();
+		await handleNotifyOpen(state, TEST_FILE, "v1", "typescript");
+		expect(state.documents.versions.get(TEST_KEY)).toBe(0);
+		expect(state.documents.openedAt(TEST_KEY)).toEqual(expect.any(Number));
+
+		await closeDocument(state, TEST_FILE);
+
+		expect(state.documents.versions.get(TEST_KEY)).toBeUndefined();
+		expect(state.documents.openedAt(TEST_KEY)).toBeUndefined();
+	});
+
 	it("forgets the closed file's last-sent read stamp (#3481)", async () => {
 		const state = createMockState();
 		await handleNotifyOpen(
@@ -1374,6 +1390,10 @@ describe("#3543 — a touch resolves true only when its content was sent", () =>
 		if (row.deadBeforeRun) state.isConnected = false;
 
 		await expect(touch).resolves.toBe(row.sent);
+		// A resync that stops between its didClose and didOpen leaves the
+		// document closed, not open with no bytes at the server.
+		if (row.dieOn === "textDocument/didClose")
+			expect(state.documents.isOpen(TEST_KEY)).toBe(false);
 	});
 });
 
