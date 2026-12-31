@@ -39,7 +39,7 @@ import { deriveProviderFromModelId } from "./model-provider.js";
 import { beginTurnContext, setTurnContextSession } from "./turn-context.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
-import { retireWidgetCitedRows } from "./widget-state.js";
+import { retireWidgetCitedRows, syncWidgetHeldRows } from "./widget-state.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { withDeadline } from "./deadline-utils.js";
 import type { GenerationHandle } from "./generation-guard.js";
@@ -689,6 +689,7 @@ export class RuntimeCoordinator {
 		retireWidgetCitedRows: (filePath, rows) => {
 			retireWidgetCitedRows(filePath, rows);
 		},
+		syncWidgetHeldRows,
 	});
 	// #484: opt-in per-RUN summary of diagnostics/autofixes/formats,
 	// accumulated across the run's turns and consumed once at the
