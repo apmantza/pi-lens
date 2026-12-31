@@ -89,6 +89,7 @@
  */
 
 import nodeFs from "node:fs";
+import fs from "node:fs/promises";
 import { hashContentBytes } from "../content-stamp.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
 import path from "node:path";
@@ -110,6 +111,9 @@ import { logLatency } from "../latency-logger.js";
 import type { LSPClientInfo } from "./client.js";
 import type { ClientRegistry, SpawnedServer } from "./client-registry.js";
 import { documentIsOpenOn } from "./file-changes.js";
+import { getServersForFileWithConfig } from "./config.js";
+import { lspLanguageIdForFile } from "./language-id.js";
+import { isAuxiliary, serverTraits } from "./server-traits.js";
 import type { LSPServerInfo } from "./server.js";
 
 /**
@@ -1084,6 +1088,22 @@ export class DocumentDriftSync {
 		);
 	}
 
+	/** Both re-pushes of disk bytes: every server not excluded, no diagnostics wait. */
+	private pushDiskContent(
+		filePath: string,
+		content: string,
+		options: Omit<
+			Parameters<DocumentDriftHost["touchFile"]>[2],
+			"diagnostics" | "clientScope"
+		>,
+	): Promise<unknown> {
+		return this.host.touchFile(filePath, content, {
+			...options,
+			diagnostics: "none",
+			clientScope: "all",
+		});
+	}
+
 	/**
 	 * Re-sync the open views affected by one recovered Git tree change. The
 	 * recovery seam already owns the changed-path set, so this deliberately
@@ -1233,10 +1253,8 @@ export class DocumentDriftSync {
 					// spawning anything (see serverIdsNotHoldingDocument). The write is
 					// still one per held server through the same bounded notify path, so
 					// the per-pass resync cap continues to bound the total writes.
-					await this.host.touchFile(filePath, content, {
-						diagnostics: "none",
+					await this.pushDiskContent(filePath, content, {
 						source: "drift_resync",
-						clientScope: "all",
 						excludeServerIds: await this.serverIdsNotHoldingDocument(filePath),
 						readStamp,
 						// #3828 r3: a target its caller queued as a save; #4535: every
@@ -1306,5 +1324,137 @@ export class DocumentDriftSync {
 			},
 			options,
 		);
+	}
+
+	/**
+	 * #4493 r2: push the disk bytes of `filePaths` to the PRIMARY servers that
+	 * already hold them, and to no auxiliary. A HEAD move's resync runs this
+	 * first: the primary's view is the one the next read or edit's dispatch
+	 * reads, and an auxiliary's #1714 pacing barrier, waiting out a scanner
+	 * still busy with earlier changes, held the primary's later didChanges back
+	 * past the hook bound when every server went per file (review r1 F1).
+	 * Primaries are not gated, so this costs one write per document. The
+	 * auxiliaries, the importers and the drift records are left to
+	 * {@link resyncGitChangedFiles}, which the caller runs after this. Never
+	 * spawns: a server not holding the document is excluded.
+	 *
+	 * #4528 r1 F1: each client that took a send then answers one request (its
+	 * liveness probe, waited up to `drainMs`). The writes resolve once the
+	 * bytes are in the pipe, not once the server read them; a server still
+	 * working through earlier changes kept publishing checks computed against
+	 * a dependency's old bytes, and a check read right after the sends took
+	 * one. A reply proves every send before it was processed
+	 * (for a server whose replies are `threaded` it proves only liveness).
+	 * `drained` requires measured single-task ordering and a successful probe;
+	 * threaded/unmeasured servers and timeouts are undrained.
+	 *
+	 * #4782: a server may check a document as soon as it reads its change, so a
+	 * dependent sent before its rewritten dependency is checked against the
+	 * dependency's old bytes, and its re-check after the dependency arrives is
+	 * the server's own timer, which can answer after the drain reply. No answer
+	 * carries the dependency's version, so no read can tell. A client whose
+	 * server `rechecks` unchanged bytes is therefore sent each document again,
+	 * after the last one it was sent, before the drain: the server's latest check
+	 * of each follows every change of this pass, and the re-send's version bump
+	 * lets a versioned server's older answer be dropped as superseded. The
+	 * re-send clears the path's stored answer, so the dispatch read waits for
+	 * the answer to it; the drain below runs only for `single-task-ordered`
+	 * clients, and no row declared `rechecks` is one. Both sends carry the stamp
+	 * taken before the read (#3481): a parallel tool's newer read of the same
+	 * path, sent in between, makes the queue drop this pass's older bytes.
+	 */
+	async resyncHeldPrimaries(
+		filePaths: readonly string[],
+		drainMs: number,
+	): Promise<{ sent: number; drained: boolean }> {
+		let sent = 0;
+		const sentTo = new Map<
+			string,
+			{
+				client: LSPClientInfo;
+				ordered: boolean;
+				rechecks: boolean;
+				documents: Array<{
+					filePath: string;
+					content: string;
+					readStamp: number;
+				}>;
+			}
+		>();
+		for (const filePath of filePaths) {
+			if (this.host.checkDestroyed()) break;
+			const servers = getServersForFileWithConfig(filePath);
+			const exclude = await this.serverIdsNotHoldingDocument(filePath);
+			for (const server of servers)
+				if (isAuxiliary(server)) exclude.add(server.id);
+			if (servers.every((server) => exclude.has(server.id))) continue;
+			const readStamp = performance.now();
+			let content: string;
+			try {
+				content = await fs.readFile(filePath, "utf8");
+			} catch {
+				// Gone or unreadable: the drift resync after this reports it vanished.
+				continue;
+			}
+			await this.pushDiskContent(filePath, content, {
+				source: "head_move_primary",
+				// #4535 F2: disk bytes that changed outside pi-lens are a save;
+				// clangd and Pyrefly re-check a dependent only on didSave.
+				saved: true,
+				excludeServerIds: exclude,
+				readStamp,
+			});
+			sent += 1;
+			for (const server of servers) {
+				if (exclude.has(server.id)) continue;
+				const root = await this.host.registry.resolveServerRoot(
+					server,
+					filePath,
+				);
+				const key = root ? `${server.id}:${normalizeMapKey(root)}` : undefined;
+				const client = key ? this.host.clients().get(key) : undefined;
+				if (key && client) {
+					const traits = serverTraits(server);
+					const documents = sentTo.get(key)?.documents ?? [];
+					documents.push({ filePath, content, readStamp });
+					sentTo.set(key, {
+						client,
+						ordered: traits.replyOrdering === "single-task-ordered",
+						rechecks: traits.resendRecheck === "rechecks",
+						documents,
+					});
+				}
+			}
+		}
+		if (sentTo.size === 0) return { sent, drained: true };
+		await Promise.all(
+			[...sentTo.values()].flatMap(({ client, rechecks, documents }) =>
+				(rechecks ? documents : [])
+					.slice(0, -1)
+					.map(({ filePath, content, readStamp }) =>
+						client.notify.open(
+							filePath,
+							content,
+							lspLanguageIdForFile(filePath),
+							undefined,
+							undefined,
+							undefined,
+							readStamp,
+						),
+					),
+			),
+		);
+		const answers = await Promise.all(
+			[...sentTo.values()].map(async ({ client, ordered }) => {
+				// #4528 r2: a threaded or unmeasured reply proves only liveness.
+				if (!ordered) return false;
+				try {
+					return (await client.pingLiveness?.(drainMs)) ?? true;
+				} catch {
+					return false;
+				}
+			}),
+		);
+		return { sent, drained: answers.every(Boolean) };
 	}
 }

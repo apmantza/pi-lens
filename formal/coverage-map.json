@@ -343,7 +343,7 @@
       "late-aux-drain"
     ],
     "clients/lsp/document-drift.ts": [
-      "lsp-server-content"
+      "lsp-server-content", "lsp-diagnostics-freshness"
     ],
     "clients/lsp/wait-policy/strategies.ts": [
       "late-aux-drain",
