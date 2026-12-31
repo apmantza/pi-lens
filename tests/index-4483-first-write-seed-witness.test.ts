@@ -317,6 +317,7 @@ import {
 	resetDispatchBaselines,
 } from "../clients/dispatch/integration.js";
 import {
+	clearLatencyLog,
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../clients/latency-logger.js";
@@ -487,6 +488,10 @@ beforeEach(async () => {
 		hasLSP: async () => boundary.lsp.enabled,
 		touchFile: boundary.lsp.touch,
 	});
+	// The cells together write more than one log file holds: a rotation in the
+	// middle of a cell moved the row it reads into the backup (#6790, shuffled).
+	clearLatencyLog();
+	await flushLatencyLog();
 	process.env.PI_LENS_TEST_MODE = "0";
 	// Each cell is a separate session but shares this temporary project. A
 	// blocker intentionally left by one cell must not become the next cell's

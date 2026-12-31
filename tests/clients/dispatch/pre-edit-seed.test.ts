@@ -118,7 +118,7 @@ describe("the pre-edit record", () => {
 
 		// No span and an empty one both mean the whole file
 		// (`spanOverlapsModifiedRanges`); a write's span is every line.
-		it.each([undefined, [], [{ start: 1, end: 3 }]])(
+		it.each([[undefined], [[]], [[{ start: 1, end: 3 }]]])(
 			"is read by a dispatch of the whole file (span %j)",
 			(span) => {
 				const rows = [finding(3, "tree-sitter")];
