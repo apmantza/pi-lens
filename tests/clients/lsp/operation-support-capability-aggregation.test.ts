@@ -12,6 +12,8 @@
  * request either.
  */
 
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
 	fileOperationFiltersMatch,
 	readFileOperationRegistrations,
@@ -159,13 +161,14 @@ describe("file-operation registration reads", () => {
 	});
 
 	it("matches no local path through a filter for another scheme", async () => {
+		const [from, to] = [path.resolve("/p/a.ts"), path.resolve("/p/b.ts")];
 		const match = (scheme: string) =>
 			fileOperationFiltersMatch(
 				[{ scheme, glob: "**/*.ts", matches: undefined, ignoreCase: false }],
-				"file:///p/a.ts",
-				"file:///p/b.ts",
-				"/p/a.ts",
-				"/p/b.ts",
+				pathToFileURL(from).href,
+				pathToFileURL(to).href,
+				from,
+				to,
 			);
 		expect(await match("untitled")).toBe(false);
 		expect(await match("file")).toBe(true);
