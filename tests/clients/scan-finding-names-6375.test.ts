@@ -160,36 +160,38 @@ function findingLine(content: string, scanner: Scanner): string {
 describe.each(["trivy", "govulncheck"] as const)(
 	"stored %s names keep their scan folder (#6375)",
 	(scanner) => {
-		for (const [name, source, linked] of [
-			["names app/x.go for a fresh scan", "scan", false],
-			["names app/x.go for a fresh scan through a link", "scan", true],
-			["names app/x.go for a record stored with bare names", "old", false],
-		] as const) {
-			it(`names app/x.go for ${name} from a folder named app`, async () => {
-				const p = project(linked);
-				try {
-					const data =
-						source === "scan" ? await scan(scanner, p.cwd) : oldRecord(scanner);
-					p.cacheManager.writeCache(scanner, data, p.cwd);
-					// The scan stores the full name, so no later reader needs the folder.
-					if (source === "scan")
-						expect(JSON.stringify(data)).toContain(
-							JSON.stringify(normalizeMapKey(path.join(p.real, "app", "x.go"))),
-						);
+		async function namesNested(source: "scan" | "old", linked: boolean) {
+			const p = project(linked);
+			try {
+				const data =
+					source === "scan" ? await scan(scanner, p.cwd) : oldRecord(scanner);
+				p.cacheManager.writeCache(scanner, data, p.cwd);
+				// The scan stores the full name, so no later reader needs the folder.
+				if (source === "scan")
+					expect(JSON.stringify(data)).toContain(
+						JSON.stringify(normalizeMapKey(path.join(p.real, "app", "x.go"))),
+					);
 
-					const line = findingLine(await turnEnd(p), scanner);
+				const line = findingLine(await turnEnd(p), scanner);
 
-					expect(line).toContain("app/x.go");
-					if (scanner === "trivy") {
-						// The commit answer blocks; it names no file for a cached scan.
-						const answer = evaluateGitGuard(p.runtime, p.cacheManager, p.cwd);
-						expect(answer.block).toBe(true);
-					}
-				} finally {
-					p.env.cleanup();
+				expect(line).toContain("app/x.go");
+				if (scanner === "trivy") {
+					// The commit answer blocks; it names no file for a cached scan.
+					const answer = evaluateGitGuard(p.runtime, p.cacheManager, p.cwd);
+					expect(answer.block).toBe(true);
 				}
-			});
+			} finally {
+				p.env.cleanup();
+			}
 		}
+
+		it("names app/x.go for a fresh scan", () => namesNested("scan", false));
+
+		it("names app/x.go for a fresh scan through a link", () =>
+			namesNested("scan", true));
+
+		it("names app/x.go for a record stored with bare names", () =>
+			namesNested("old", false));
 
 		it("never names x.go for a file deleted since the scan", async () => {
 			const p = project();
