@@ -13,7 +13,7 @@
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { HIDDEN_COMMAND } from "../../scripts/lib/smoke-absent.mjs";
@@ -88,6 +88,18 @@ describe("judgeRun", () => {
 
 	it("a broken run is right when the answer says it did not run", () => {
 		expect(kind("broken", { didNotRun: true })).toBe("ok");
+	});
+
+	// #6797: a syntax error in a .NET test read as a run that never was, so the
+	// commit gate held nothing.
+	it("a broken .NET run is right only as a failed run that names the file", () => {
+		const dotnet = TEST_RUNNER_ROWS.find((row) => row.id === "dotnet-test")!;
+		const broken = (seen: Seen) =>
+			judgeRun("broken", dotnet, { runner: "dotnet", ...seen }).kind;
+		const text = basename(dotnet.test);
+		expect(broken({ failed: 1, text })).toBe("ok");
+		expect(broken({ failed: 1, text: "build failed" })).toBe("wrong");
+		expect(broken({ failed: 0, text, didNotRun: true })).toBe("wrong");
 	});
 
 	// #6808 review: four absent cells passed with nothing hidden.

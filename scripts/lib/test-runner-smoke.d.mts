@@ -15,6 +15,8 @@ export interface TestRunnerRow {
 	pass: string;
 	fail: string;
 	broken: string;
+	/** A syntax error is a failed run that names the file, not a run that never was. */
+	brokenFails?: boolean;
 	needs?: string[];
 	hide: string[];
 	absentExtra?: Record<string, string>;
@@ -52,6 +54,7 @@ export function judgeRun(
 		test: string;
 		testName: string;
 		hide: string[];
+		brokenFails?: boolean;
 	},
 	seen: RunAnswer,
 ): { kind: "ok" | "wrong"; got: string; detail: string };

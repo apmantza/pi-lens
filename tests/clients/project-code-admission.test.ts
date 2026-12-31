@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RUNNERS } from "../../clients/test-runner-client.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -255,7 +256,7 @@ describe("turn end leaves out the tests of a refused checkout", () => {
 					getTestRunTarget: (file: string) => ({
 						testFile: testOf(file),
 						runner: "vitest",
-						config: undefined,
+						config: RUNNERS.vitest,
 						strategy: "self",
 					}),
 					runTestFileAsync: async (file: string) => {
@@ -350,7 +351,7 @@ describe("a refused test that waits for a retry", () => {
 					getTestRunTarget: (file: string) => ({
 						testFile: testOf(file),
 						runner: "vitest",
-						config: undefined,
+						config: RUNNERS.vitest,
 						strategy: "self",
 					}),
 					runTestFileAsync: async (

@@ -219,6 +219,8 @@ export interface RunnerConfig {
 	// its doc comment for the exact wrapper-convention rule it applies).
 	binName?: string;
 	args: (testFile: string, cwd: string) => string[];
+	/** Variables the child gets on top of the host's. */
+	env?: Readonly<Record<string, string>>;
 	parseJson: boolean;
 	/**
 	 * #5257: the JSON report is written to a file, not stdout. vitest 5 prints
@@ -591,6 +593,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		command: "dotnet",
 		// Rebuild edits without triggering an implicit restore on every run (#6797).
 		args: (_testFile, _cwd) => ["test", "--no-restore"],
+		// The counts line is the only proof a test ran, and SDK 8 translates it.
+		env: { DOTNET_CLI_UI_LANGUAGE: "en" },
 		parseJson: false,
 	},
 	gradle: {
@@ -717,6 +721,36 @@ export function stripWrapperArgs(binName: string, args: string[]): string[] {
 	return args;
 }
 
+/** What the runner's cwd is resolved from, for the run and its key (#2871). */
+function spawnCwdRoots(config: RunnerConfig, testRoot: string) {
+	return {
+		cwd: path.resolve(testRoot),
+		rootMarkers: config.spawnCwdMarkers ?? config.configFiles,
+	};
+}
+
+/**
+ * What a run of this target would start. Targets with the same key share one
+ * run (#6797): derived from the command line, so a runner whose arguments
+ * ignore the test file is covered without declaring it.
+ */
+export function testRunKey(target: {
+	testFile: string;
+	testRoot: string;
+	runner: string;
+	config: RunnerConfig;
+}): string {
+	const { testFile, testRoot, runner, config } = target;
+	const { cwd } = resolveToolCwd(
+		"runner",
+		runner,
+		path.resolve(testFile),
+		spawnCwdRoots(config, testRoot),
+	);
+	const args = config.args(testFile, cwd);
+	return JSON.stringify([runner, config.command, args, cwd, testRoot]);
+}
+
 // --- Client ---
 
 const MAX_FAILED_TARGETS_PER_RUNNER = 32;
@@ -740,6 +774,11 @@ interface TestRunRequest {
 	 * ambient turn signal exactly as before.
 	 */
 	signal?: AbortSignal;
+	/**
+	 * #6797: further test files of the same `testRunKey`. This run's result is
+	 * their result too, in the failed-first list as for `testFile`.
+	 */
+	alsoCovers?: readonly string[];
 	/**
 	 * #3871 r2: the directory failure locations are rendered relative to. The
 	 * dispatch root is the checkout that owns the test, but the reader is in the
@@ -773,6 +812,8 @@ interface FailedTargetStateRecord {
 interface FailedTargetEntry {
 	displayPath: string;
 	sequence: number;
+	/** The last run failed. False: it gave no answer (#6797). */
+	failed: boolean;
 }
 
 interface FailedTargetSelection {
@@ -1855,14 +1896,28 @@ export class TestRunnerClient {
 			);
 		}
 
+		const settle = (result: TestResult): TestResult => {
+			for (const covered of [absoluteTestFile, ...(request.alsoCovers ?? [])])
+				this.recordResult({
+					cwd,
+					runner,
+					testFile: covered,
+					result,
+					turnIndex,
+				});
+			return result;
+		};
+
 		// #5257: the per-run scratch directory a file-reporting runner writes its
 		// JSON report into; removed in the `finally` below on every exit path.
 		let reportDir: string | undefined;
 		try {
-			const spawnCwd = resolveToolCwd("runner", runner, absoluteTestFile, {
-				cwd: path.resolve(cwd),
-				rootMarkers: config.spawnCwdMarkers ?? config.configFiles,
-			}).cwd;
+			const spawnCwd = resolveToolCwd(
+				"runner",
+				runner,
+				absoluteTestFile,
+				spawnCwdRoots(config, cwd),
+			).cwd;
 			const resolved = await this.resolveExec(
 				runner,
 				config,
@@ -1873,10 +1928,10 @@ export class TestRunnerClient {
 			);
 			const { command, env, ownInstall } = resolved;
 			if (requireOwnInstall && !ownInstall) {
-				return {
+				return settle({
 					...this.emptyResult(absoluteTestFile, "", runner),
 					notRun: "no-runner-install",
-				};
+				});
 			}
 			// #5257: never the project tree (vitest 5's default report path) and
 			// never a fixed name: one directory per run, under the scanner scratch
@@ -1899,7 +1954,7 @@ export class TestRunnerClient {
 			const result = await safeSpawnAsync(command, args, {
 				cwd: spawnCwd,
 				timeout: 60000,
-				env,
+				env: config.env ? { ...(env ?? process.env), ...config.env } : env,
 				// ONE neutral-cwd seam for npx/bunx fallbacks (#4193, #4268
 				// acceptance 3); a resolved runner binary keeps the project cwd.
 				...(command === "npx" || command === "bunx"
@@ -1927,11 +1982,13 @@ export class TestRunnerClient {
 
 			if (result.error) {
 				this.log(`Runner error: ${result.error.message}`);
-				return this.emptyResult(
-					absoluteTestFile,
-					"",
-					runner,
-					`Runner error: ${result.error.message}`,
+				return settle(
+					this.emptyResult(
+						absoluteTestFile,
+						"",
+						runner,
+						`Runner error: ${result.error.message}`,
+					),
 				);
 			}
 
@@ -2005,17 +2062,12 @@ export class TestRunnerClient {
 					break;
 			}
 
-			this.recordResult({
-				cwd,
-				runner,
-				testFile: absoluteTestFile,
-				result: parsed,
-				turnIndex,
-			});
-			return parsed;
+			return settle(parsed);
 		} catch (err: any) {
 			this.log(`Run error: ${err.message}`);
-			return this.emptyResult(absoluteTestFile, "", runner, err.message);
+			return settle(
+				this.emptyResult(absoluteTestFile, "", runner, err.message),
+			);
 		} finally {
 			if (reportDir !== undefined) {
 				fs.rmSync(reportDir, { recursive: true, force: true });
@@ -2149,7 +2201,9 @@ export class TestRunnerClient {
 	 * Retire confirmed-missing or foreign-checkout failed-first entries, then
 	 * return one usable target. A bounded prefix is checked; remaining candidates
 	 * carry over to the next selection instead of adding unbounded synchronous
-	 * filesystem work to turn_end. Related/self targets keep priority.
+	 * filesystem work to turn_end. Related/self targets keep priority. An entry
+	 * whose last run gave no answer comes after the failed ones, and never takes
+	 * the place of a related or self target (#6797).
 	 */
 	private retireIneligibleFailedTargets(
 		selection: FailedTargetSelection,
@@ -2211,11 +2265,13 @@ export class TestRunnerClient {
 			if (selected) return selected;
 		}
 
-		for (const [identity, entry] of failedTargets) {
-			if (inspected.has(identity)) continue;
-			if (checked >= MAX_FAILED_TARGET_CHECKS_PER_SELECTION) break;
-			const selected = inspect(identity, entry);
-			if (selected) return selected;
+		for (const failed of (relatedAbs ?? selfAbs) ? [true] : [true, false]) {
+			for (const [identity, entry] of failedTargets) {
+				if (entry.failed !== failed || inspected.has(identity)) continue;
+				if (checked >= MAX_FAILED_TARGET_CHECKS_PER_SELECTION) break;
+				const selected = inspect(identity, entry);
+				if (selected) return selected;
+			}
 		}
 
 		if (failedTargets.size === 0) this.deleteFailedRoot(cwd, runner);
@@ -3056,7 +3112,9 @@ export class TestRunnerClient {
 		cwd: string = path.dirname(testFile),
 		spawnCwd: string = cwd,
 	): TestResult {
-		const output = `${stdout}\n${stderr}`;
+		// Colour codes would hide the line starts the .NET selectors anchor on.
+		const plainStdout = stripAnsi(stdout);
+		const output = `${plainStdout}\n${stripAnsi(stderr)}`;
 		const lower = output.toLowerCase();
 
 		let passed = 0;
@@ -3086,9 +3144,21 @@ export class TestRunnerClient {
 			matched = true;
 		}
 
-		const dotnetSummary = output.match(
+		const vstestSummary = output.match(
 			/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+)/i,
 		);
+		// Microsoft.Testing.Platform prints the same three counts as a block.
+		const mtpSummary =
+			runner === "dotnet"
+				? output.match(
+						/^ {2}total: \d+\s+failed: (\d+)\s+succeeded: (\d+)\s+skipped: (\d+)/m,
+					)
+				: null;
+		// Its `error: N` line counts modules that never ran (protocol mismatch):
+		// with no failed test, those zeros are no answer.
+		const mtpNotRun =
+			mtpSummary?.[1] === "0" && /^ {2}error: [1-9]/m.test(output);
+		const dotnetSummary = mtpNotRun ? null : (vstestSummary ?? mtpSummary);
 		if (dotnetSummary) {
 			failed = Number.parseInt(dotnetSummary[1], 10);
 			passed = Number.parseInt(dotnetSummary[2], 10);
@@ -3333,9 +3403,20 @@ export class TestRunnerClient {
 		// apply: a run that produced real go counts or a real `--- FAIL:` is a
 		// verdict, never a runner error, even if a later package failed to
 		// build.
+		// #6797: a project that does not compile is a failed run, not a runner
+		// that could not start. MSBuild's `file(line,col): error CSnnnn` form
+		// only: a locked output or a missing SDK carries no source position.
+		const compileError =
+			runner === "dotnet" && exitCode !== 0 && failed === 0
+				? /^[ \t]*(\S.*\.(?:cs|fs))(\(\d+,\d+\): error (?:CS|FS)\d+: .*?)(?: \[[^\]\n]*\])?$/m.exec(
+						output,
+					)
+				: null;
+
 		const runnerError =
 			exitCode !== 0 &&
 			!matched &&
+			!compileError &&
 			goFailNames.length === 0 &&
 			(lower.includes("error") || goInfraVerdict)
 				? `Runner ${runner} exited with ${exitCode}`
@@ -3363,7 +3444,10 @@ export class TestRunnerClient {
 		// reports through `formatResult`'s runner-error branch, which requires
 		// `passed === 0 && failed === 0` to stay reachable, and forcing
 		// `failed` to 1 here would make it unreachable again (#1487).
-		if (exitCode !== 0 && failed === 0 && !runnerError) {
+		// MTP exits 8 when no test ran (none, or all skipped). VSTest exits 0
+		// there, and neither is a pass or a failure.
+		const mtpNoTests = exitCode === 8 && mtpSummary !== null;
+		if (exitCode !== 0 && failed === 0 && !runnerError && !mtpNoTests) {
 			failed = 1;
 		}
 
@@ -3377,7 +3461,9 @@ export class TestRunnerClient {
 					"dotnet test produced no output. Check that the test project has been restored.",
 				);
 			}
-			passed = 1;
+			// dotnet prints a counts line for every project that ran a test, so
+			// without one nothing passed (#6797).
+			if (runner !== "dotnet") passed = 1;
 		}
 
 		if (failures.length === 0 && failed > 0) {
@@ -3386,7 +3472,10 @@ export class TestRunnerClient {
 			const testLine =
 				runner === "dotnet" && lines.find((l) => /^[ \t]*Failed .+ \[/.test(l));
 			const firstLine =
-				(testLine || lines.find((l) => /fail|error|exception/i.test(l)))
+				(compileError
+					? basenameForShape(compileError[1]!) + compileError[2]
+					: testLine || lines.find((l) => /fail|error|exception/i.test(l))
+				)
 					?.trim()
 					.slice(0, 300) || `Tests failed for runner ${runner}`;
 			const failure: TestFailure = {
@@ -3396,7 +3485,7 @@ export class TestRunnerClient {
 			// VSTest runs the project. Match the test's own frame before the
 			// first summary, never a helper or a second failure (#6797).
 			if (runner === "dotnet" && dotnetSummary?.[1] === "1") {
-				const blocks = stdout
+				const blocks = plainStdout
 					.slice(0, dotnetSummary.index)
 					.split(/^[ \t]*Failed /m, 3);
 				if (blocks.length === 2) {
@@ -3806,11 +3895,20 @@ export class TestRunnerClient {
 			failedTargets.set(target, {
 				displayPath: targetPath,
 				sequence: ++this.failedTargetSequence,
+				failed: true,
 			});
 			return;
 		}
 
-		if (failedTargets.delete(target) && failedTargets.size === 0) {
+		const entry = failedTargets.get(target);
+		if (!entry) return;
+		failedTargets.delete(target);
+		// A pass or a skip answers and retires the file. No answer keeps it, last,
+		// so a file that never answers cannot hide the next one.
+		const skippedOnly = !result.error && result.skipped > 0;
+		if (!isCompletedPassResult(result) && !skippedOnly) {
+			failedTargets.set(target, { ...entry, failed: false });
+		} else if (failedTargets.size === 0) {
 			this.deleteFailedRoot(cwd, runner);
 		}
 	}

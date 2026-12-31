@@ -33,6 +33,7 @@ const logHome = await vi.hoisted(async () => {
 	return home;
 });
 
+import { RUNNERS } from "../../clients/test-runner-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -126,7 +127,7 @@ describe("#6208 a secondary session's turn end runs no tests", () => {
 				return {
 					testFile,
 					runner: "vitest",
-					config: undefined,
+					config: RUNNERS.vitest,
 					strategy: "self",
 				};
 			},
@@ -233,7 +234,7 @@ async function twoGenerations(second: SecondOutcome) {
 		getTestRunTarget: () => ({
 			testFile,
 			runner: "vitest",
-			config: undefined,
+			config: RUNNERS.vitest,
 			strategy: "self",
 		}),
 		runTestFileAsync: async () => {
