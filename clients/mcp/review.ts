@@ -7,6 +7,7 @@
  * `pilens_analyze mode=fresh` measures the just-built code first-hand.
  */
 
+import { NO_NODE_MESSAGE, nodeProgram } from "../node-runtime.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -40,7 +41,7 @@ export interface FreshAnalyzeOutcome {
 
 /**
  * Fork `node <workerPath>` to analyze a file in a fresh process, through the
- * one spawn seam. `process.execPath` goes in as the command and the worker
+ * one spawn seam. {@link nodeProgram} goes in as the command and the worker
  * path as an argument, so an interpreter path containing spaces is safe on
  * Windows: `safeSpawnAsync` spawns an `.exe` directly, with no shell.
  *
@@ -64,7 +65,10 @@ export async function analyzeFileFresh(
 	const args = [workerPath, `--file=${file}`, `--cwd=${cwd}`];
 	if (options.flags) args.push(`--flags=${JSON.stringify(options.flags)}`);
 
-	const run = await safeSpawnAsync(process.execPath, args, {
+	const node = nodeProgram(cwd);
+	if (node === undefined) return { error: NO_NODE_MESSAGE };
+
+	const run = await safeSpawnAsync(node, args, {
 		timeout: timeoutMs,
 		resourceLabel: "mcp-fresh-analyze",
 		ignoreAmbientSignal: true,

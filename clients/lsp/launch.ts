@@ -7,6 +7,7 @@
  * - Package manager execution
  */
 
+import { hostNodeDir, NO_NODE_MESSAGE, nodeProgram } from "../node-runtime.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	type ChildProcess,
@@ -371,7 +372,7 @@ function getLiveWindowsPathAsync(): Promise<string> {
 
 async function buildAugmentedPath(basePath?: string): Promise<string> {
 	const candidates: string[] = [];
-	const nodeDir = path.dirname(process.execPath);
+	const nodeDir = hostNodeDir();
 	if (nodeDir) {
 		candidates.push(nodeDir);
 	}
@@ -576,13 +577,16 @@ function bypassPs1OnWindows(
 			const relPath = match[1].replace(/[/\\]/g, path.sep);
 			const jsPath = path.resolve(path.dirname(ps1Path), "..", relPath);
 			if (fs.existsSync(jsPath)) {
+				const node = nodeProgram();
+				if (node === undefined) throw noNodeError();
 				return {
-					command: process.execPath,
+					command: node,
 					args: [jsPath, ...args],
 				};
 			}
 		}
-	} catch {
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") throw err;
 		// Can't read PS1 — no bypass available
 	}
 
@@ -1456,6 +1460,10 @@ export async function launchLSP(
 	};
 }
 
+function noNodeError(): Error {
+	return Object.assign(new Error(NO_NODE_MESSAGE), { code: "ENOENT" });
+}
+
 /**
  * Spawn via Node.js directly
  */
@@ -1464,5 +1472,13 @@ export async function launchViaNode(
 	args: string[] = [],
 	options: SpawnOptions = {},
 ): Promise<LSPProcess> {
-	return launchLSP(process.execPath, [scriptPath, ...args], options);
+	const cwd = String(options.cwd ?? process.cwd());
+	const node = nodeProgram(cwd, options.env);
+	if (node === undefined) {
+		throw await classifySpawnFailure(noNodeError(), {
+			command: scriptPath,
+			cwd,
+		});
+	}
+	return launchLSP(node, [scriptPath, ...args], options);
 }

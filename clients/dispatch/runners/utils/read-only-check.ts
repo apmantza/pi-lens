@@ -26,6 +26,7 @@
  * - `cannot`: no project setting makes the check write; the reason names the
  *   documentation or probe.
  */
+import { NO_NODE_MESSAGE, nodeProgram } from "../../../node-runtime.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBoundedFileAsync } from "../../../bounded-file-read.js";
@@ -176,7 +177,11 @@ export type ReadOnlyChildRequest = ReadOnlyBaseRequest<ReadOnlyChildTool>;
 
 export type ReadOnlyCheckResult =
 	| { kind: "spawn"; command: string; args: string[]; input?: Buffer }
-	| { kind: "not-checked"; reason: string };
+	| {
+			kind: "not-checked";
+			reason: string;
+			skipReason: "read-only-check-unavailable" | "runtime-missing";
+	  };
 
 /** The package entry to import, or null when no candidate names `packageName`. */
 function packageEntryAt(dir: string, packageName: string): string | null {
@@ -368,12 +373,21 @@ export async function readOnlyChildInvocation(
 	if (!entry) {
 		return {
 			kind: "not-checked",
+			skipReason: "read-only-check-unavailable",
 			reason: `no ${row.packageName} package sits beside ${request.command} or in the managed tools tree`,
+		};
+	}
+	const node = nodeProgram(request.cwd);
+	if (node === undefined) {
+		return {
+			kind: "not-checked",
+			skipReason: "runtime-missing",
+			reason: NO_NODE_MESSAGE,
 		};
 	}
 	return {
 		kind: "spawn",
-		command: process.execPath,
+		command: node,
 		args: [
 			resolvePackagePath(import.meta.url, "config/read-only-check/run.mjs"),
 			request.tool,

@@ -1822,6 +1822,8 @@ export type DegradationKind =
 	 * existing install logs and lock-loss has its dedicated kind.
 	 */
 	| "managed-tool-install"
+	/** `node-runtime-missing`: #6794: pi is not Node and no `node` was found on PATH, so a pi-lens script did not run. Once per session. */
+	| "node-runtime-missing"
 	/**
 	 * `managed-tool-refresh`: A managed npm tool's periodic version refresh did not complete, or the
 	 * refresh state file could not be read (#1730). The tool keeps serving on

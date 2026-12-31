@@ -108,6 +108,7 @@ function manifestDirsForEntry(entryPath: string | undefined): string[] {
  */
 function hostPackageCandidates(): string[] {
 	const candidates: string[] = [];
+	// oxlint-disable-next-line no-restricted-properties -- finds the host's own files, runs nothing
 	const execDir = path.dirname(process.execPath);
 	if (fs.existsSync(path.join(execDir, "package.json")))
 		candidates.push(execDir);

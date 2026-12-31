@@ -195,7 +195,7 @@ const stylelintRunner: RunnerDefinition = {
 			args: ["--formatter", "json", ctx.filePath],
 		});
 		if (invocation.kind === "not-checked") {
-			return skipped("read-only-check-unavailable");
+			return skipped(invocation.skipReason);
 		}
 		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 20000,
