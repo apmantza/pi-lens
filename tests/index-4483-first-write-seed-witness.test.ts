@@ -34,6 +34,7 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from "vitest";
 
@@ -320,6 +321,7 @@ import extension from "../index.js";
 import { resetDegradationLedger } from "../clients/degradation-ledger.js";
 import {
 	askLateAnswers,
+	stopLateAnswers,
 	capturePreEditLinterFindings,
 	dispatchLintWithResult,
 	resetDispatchBaselines,
@@ -352,8 +354,86 @@ import {
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 } from "../clients/lsp/pending-aux-coverage.js";
+import { ageNow } from "../clients/dispatch/pre-edit-seed.js";
+import { sessionFacts } from "../clients/dispatch/session-facts.js";
+import { stampLineHashes } from "../clients/line-alignment.js";
 import { settlePendingRunnerFindingsForTests } from "../clients/dispatch/pending-runner-findings.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
+
+const checkWrite = (file: string) =>
+	dispatchLintWithResult(
+		file,
+		tmpDir,
+		{ getFlag: () => undefined },
+		undefined,
+		undefined,
+		{ writeIndex: 1 },
+	);
+
+/** Long enough for a late run that did not wait to start or to settle. */
+async function fewReads(file: string): Promise<void> {
+	for (let i = 0; i < 200; i++) await fs.promises.readFile(file);
+}
+
+/**
+ * #4483: shellcheck was too slow for the capture of `s.target`, and the turn has
+ * ended while the write's check still runs, until `checked`.
+ */
+async function tooSlow(
+	s: { target: string },
+	onAsked: () => Promise<void> = async () => {},
+) {
+	/** The next shellcheck run: `out` once it started, until `answer`. */
+	const held = () => {
+		let answer = (): void => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const out = new Promise<void>((running) => {
+			boundary.sh.settle = () => {
+				running();
+				return answered;
+			};
+		});
+		return { out, answer };
+	};
+	const controller = new AbortController();
+	const old = held();
+	const capture = capturePreEditLinterFindings(
+		s.target,
+		tmpDir,
+		{ getFlag: () => undefined },
+		{ isCurrent: () => true },
+		controller.signal,
+	);
+	await old.out;
+	controller.abort();
+	const own = held();
+	old.answer();
+	expect(await capture).toEqual({ outcome: "discarded", reason: "aborted" });
+	let asked = 0;
+	boundary.sh.copies = async () => {
+		asked += 1;
+		await onAsked();
+	};
+	// The check can outlast the turn: a tool result waits 10 s for it.
+	let checked = (): void => {};
+	const pipeline = new Promise<void>((resolve) => {
+		checked = resolve;
+	});
+	askLateAnswers(() => pipeline);
+	return {
+		held,
+		checked,
+		asked: () => asked,
+		async write() {
+			const written = checkWrite(s.target);
+			await own.out;
+			own.answer();
+			return written;
+		},
+	};
+}
 
 // Recurrence prevented (#6790 review F6): each of these reads as "the linter
 // answered about the old text, so this is new" or as "nobody was asked" when
@@ -1267,79 +1347,81 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 	// lapses, and a linter in flight reads as `collect-later`. The late run then
 	// left out the very linter that owed the answer, and its error stayed of
 	// unknown age.
-	it("asks the slow linter again once the write's own check has run it", async () => {
-		const s = await openSession("beside", "scripts/beside.sh", OLD_ERROR);
-		const pi = { getFlag: () => undefined };
-		const controller = new AbortController();
-		/** The next shellcheck run: `out` once it started, until `answer`. */
-		const held = () => {
-			let answer!: () => void;
-			const out = new Promise<void>((running) => {
-				boundary.sh.settle = () => {
-					running();
-					return new Promise((resolve) => {
-						answer = resolve;
-					});
-				};
+	it.for(["its own check was slow", "another file's check runs it"])(
+		"asks the slow linter again once the write's own check has run it (%s)",
+		async (now) => {
+			const s = await openSession("beside", "scripts/beside.sh", OLD_ERROR);
+			const { write, held, checked, asked } = await tooSlow(s);
+			await write();
+			if (now === "its own check was slow") {
+				// Past 5 s a linter leaves the write path; the question stays.
+				onTestFinished(resetObservedRunnerLatency);
+				observeRunnerLatency({
+					projectRoot: tmpDir,
+					runnerId: "shellcheck",
+					durationMs: 6_000,
+				});
+				await fewReads(s.target);
+				expect(asked()).toBe(0);
+				checked();
+			} else {
+				const beside = held();
+				const other = path.join(path.dirname(s.target), "other.sh");
+				fs.writeFileSync(other, OLD_ERROR);
+				const otherWrite = checkWrite(other);
+				await beside.out;
+				checked();
+				await fewReads(s.target);
+				expect(asked()).toBe(0);
+				beside.answer();
+				await otherWrite;
+			}
+			await expect
+				.poll(() => rows(s.target, "pre_edit_late_answer"))
+				.toEqual([
+					{
+						result: "answered",
+						metadata: expect.objectContaining({
+							runners: expect.stringContaining("shellcheck"),
+						}),
+					},
+				]);
+			await s.end();
+		},
+	);
+
+	// Recurrence prevented (#4483): a copy of the old text written for a session
+	// that is gone, or its answer taken for the next session's.
+	it.for(["waits", "runs"])(
+		"asks and settles nothing for a session that ended while it %s",
+		async (at) => {
+			const s = await openSession(
+				`ended-${at}`,
+				`scripts/ended-${at}.sh`,
+				OLD_ERROR,
+			);
+			const { write, checked, asked } = await tooSlow(s, async () => {
+				if (at === "runs") stopLateAnswers();
 			});
-			return { out, answer: () => answer() };
-		};
-		const old = held();
-		const capture = capturePreEditLinterFindings(
-			s.target,
-			tmpDir,
-			pi,
-			{ isCurrent: () => true },
-			controller.signal,
-		);
-		await old.out;
-		controller.abort();
-		const own = held();
-		old.answer();
-		expect(await capture).toEqual({ outcome: "discarded", reason: "aborted" });
-		let asked = 0;
-		boundary.sh.copies = async () => {
-			asked += 1;
-		};
-		// The check can outlast the turn: a tool result waits 10 s for it.
-		let checked = (): void => {};
-		const pipeline = new Promise<void>((resolve) => {
-			checked = resolve;
-		});
-		askLateAnswers(() => pipeline);
-		const dispatch = (file: string) =>
-			dispatchLintWithResult(file, tmpDir, pi, undefined, undefined, {
-				writeIndex: 1,
-			});
-		const write = dispatch(s.target);
-		await own.out;
-		own.answer();
-		await write;
-		// Another file's write runs the same linter by then.
-		const beside = held();
-		const other = path.join(path.dirname(s.target), "other.sh");
-		fs.writeFileSync(other, OLD_ERROR);
-		const otherWrite = dispatch(other);
-		await beside.out;
-		boundary.sh.settle = undefined;
-		checked();
-		// A run that did not wait would have started within these reads.
-		for (let i = 0; i < 200; i++) await fs.promises.readFile(s.target);
-		expect(asked).toBe(0);
-		beside.answer();
-		await otherWrite;
-		await expect
-			.poll(() => rows(s.target, "pre_edit_late_answer"))
-			.toEqual([
-				{
-					result: "answered",
-					metadata: expect.objectContaining({
-						runners: expect.stringContaining("shellcheck"),
-					}),
-				},
-			]);
-		await s.end();
-	});
+			const { blockers } = await write();
+			if (at === "waits") stopLateAnswers();
+			// A copy written after the end stays if the host exits at that moment.
+			const written = new Set<string | null>();
+			const watcher = fs.watch(path.dirname(s.target), (_, name) =>
+				written.add(name),
+			);
+			onTestFinished(() => watcher.close());
+			checked();
+			if (at === "runs") await expect.poll(asked).toBe(1);
+			await fewReads(s.target);
+			expect(asked()).toBe(at === "runs" ? 1 : 0);
+			if (at === "waits") expect([...written]).toEqual([]);
+			expect(blockers.map((d) => d.originUnknown)).toEqual(["no-answer"]);
+			const stored = stampLineHashes(blockers, OLD_ERROR, () => true);
+			expect(ageNow(sessionFacts, s.target, stored)).toBeUndefined();
+			await s.end();
+		},
+	);
 
 	// A late answer releases a hold, so it may only judge the old text itself.
 	it.for([

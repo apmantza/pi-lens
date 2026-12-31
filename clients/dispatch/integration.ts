@@ -4196,9 +4196,8 @@ async function answerLate(
 	const ask = async (): Promise<
 		Partial<LateAnswerCounts> & { result: string }
 	> => {
-		await (
-			await turnEnd
-		)(filePath);
+		const checked = await turnEnd;
+		await checked(filePath);
 		const written = await to.written();
 		if (controller.signal.aborted || !to.session.isCurrent())
 			return { result: "session-ended" };
