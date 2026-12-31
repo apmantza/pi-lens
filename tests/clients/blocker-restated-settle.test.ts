@@ -90,7 +90,7 @@ const ledger = (rows: Diagnostic[], file = FILE, root?: string) => {
 		settle: (
 			source: { serverId: string } | { runnerId: string },
 			reported: Diagnostic[],
-			over: object = {},
+			over: { reported?: undefined } = {},
 		) =>
 			runtime.blockers.retireUnobservedRunnerBlockers(file, {
 				...(source as { serverId: string }),
