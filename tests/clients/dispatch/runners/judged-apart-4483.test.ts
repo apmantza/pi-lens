@@ -82,6 +82,8 @@ it("ruff judges every finding from one text", () => {
 		},
 	]);
 	expect(
-		parseWithSink(raw, (output, sink) => parseRuffJson(output, "a.py", sink)),
+		parseWithSink(raw, (output, sink) =>
+			parseRuffJson(output, "a.py", sink, false),
+		),
 	).toMatchObject([{ judgedApart: true }]);
 });

@@ -167,7 +167,7 @@ describe("one look that holds an install and declaration changes", () => {
 		// Seed the record, then make both changes between two looks: an install
 		// stamp and an edited declaration file, in ONE publish.
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 2\n");
+		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 1, changed\n");
 		fs.writeFileSync(declaration, "declare const G: string;\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
@@ -189,7 +189,7 @@ describe("one look that holds an install and declaration changes", () => {
 	it("restarts once and sends no event when the look saw only the install", async () => {
 		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 1\n");
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 2\n");
+		fs.writeFileSync(path.join(tmp, "pnpm-lock.yaml"), "v: 1, changed\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
 		expect(seen[0].sources).toEqual(["install"]);
@@ -213,11 +213,13 @@ describe("one look that holds an install and declaration changes", () => {
 });
 
 describe("install detection uses exact lockfile names (#6649)", () => {
+	// The look compares inode, size and mtime: the change must alter the size,
+	// because two quick writes can share one mtime (Windows, #4909).
 	async function expectInstallPublished(name: string): Promise<void> {
 		const lockfile = path.join(tmp, name);
 		fs.writeFileSync(lockfile, "v: 1\n");
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(lockfile, "v: 2\n");
+		fs.writeFileSync(lockfile, "v: 1, changed\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
 		expect(seen).toHaveLength(1);
@@ -229,7 +231,7 @@ describe("install detection uses exact lockfile names (#6649)", () => {
 		const lockfile = path.join(tmp, name);
 		fs.writeFileSync(lockfile, "v: 1\n");
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
-		fs.writeFileSync(lockfile, "v: 2\n");
+		fs.writeFileSync(lockfile, "v: 1, changed\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
 		expect(seen).toEqual([]);
