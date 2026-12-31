@@ -633,11 +633,13 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 		// the resolved list while the SAME message still told the agent the file
 		// was unresolved; the filter then dropped the entry AND the consume
 		// cleared it, so the agent kept a STOP block for a clean file forever.
+		// #6745 r3: the message is written from the store after the last wait, so
+		// it says the file is resolved and no longer lists it as unresolved.
 		for (const lensGuard of [false, true]) {
 			it(
 				lensGuard
-					? "carries a retirement that lands during turn-end processing under lens-guard"
-					: "carries a retirement that lands during turn-end processing to the next turn_end",
+					? "says a retirement that lands during turn-end processing under lens-guard"
+					: "says a retirement that lands during turn-end processing in the same message",
 				async () => {
 					const env = setupTestEnvironment("pi-lens-3218-during-");
 					try {
@@ -682,8 +684,10 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 						);
 						spy.mockRestore();
 
-						expect(first).toContain("Unresolved from this turn — a.ts");
-						expect(first).not.toContain("Resolved");
+						expect(first).toContain(
+							"Resolved this turn: a.ts (2 blocker(s) cleared by the 9th write)",
+						);
+						expect(first).not.toContain("Unresolved");
 
 						runtime.beginTurn();
 						cacheManager.addModifiedRange(
@@ -700,17 +704,68 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 							lensGuard,
 						);
 
-						expect(second).toContain(
-							"Resolved since the last report: a.ts (2 blocker(s) cleared by the 9th write)",
-						);
-						expect(second).not.toContain("Unresolved");
-						expect(second).not.toContain("Resolved this turn");
-						expect(resolvedBlockerFileCounts()).toEqual([0, 1]);
+						expect(second).not.toContain("esolved");
+						expect(resolvedBlockerFileCounts()).toEqual([1, 0]);
 					} finally {
 						env.cleanup();
 					}
 				},
 			);
+		}
+	});
+
+	// Recurrence (#6745 r3): the replay parts are written again after the scans.
+	// A record another session's sweep makes stale meanwhile must not vanish
+	// from the message, and a stale note already written is not contradicted.
+	it.each([
+		["a blocker made stale during the turn end stays listed", false],
+		["a stale note's retirement waits for the next turn end", true],
+	])("%s (#6745)", async (_name, staleBefore) => {
+		const env = setupTestEnvironment("pi-lens-6745-stale-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "session-3218" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const target = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(target, "const a = 1;\nconst b = 2;\n");
+			runtime.bumpFileSeq(target);
+			const { blockers } = runtime;
+			blockers.recordInlineBlockers(
+				target,
+				SUMMARY,
+				3,
+				["lsp"],
+				[1, 2],
+				undefined,
+				blockerDiagnostics(2),
+			);
+			if (staleBefore) blockers.markInlineBlockerStale(target);
+			const range = { start: 1, end: 1 };
+			const edited = () =>
+				cacheManager.addModifiedRange(target, range, false, env.tmpDir);
+			edited();
+			const consume = runtime.consumeCascadeRuns.bind(runtime);
+			const spy = vi
+				.spyOn(runtime, "consumeCascadeRuns")
+				.mockImplementation(() => {
+					if (staleBefore) blockers.clearInlineBlockers(target, 9);
+					else blockers.markInlineBlockerStale(target);
+					return consume();
+				});
+			const first = await runTurnEnd(runtime, cacheManager, env.tmpDir);
+			spy.mockRestore();
+			expect(first).toContain("a.ts");
+			expect(first).toContain("blocker 0");
+			expect(first).not.toContain("Resolved");
+			if (!staleBefore) return;
+			runtime.beginTurn();
+			edited();
+			expect(await runTurnEnd(runtime, cacheManager, env.tmpDir)).toContain(
+				"Resolved since the last report: a.ts",
+			);
+		} finally {
+			env.cleanup();
 		}
 	});
 

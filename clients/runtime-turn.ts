@@ -867,13 +867,6 @@ async function composeTurnEnd(
 		BlockerSection & { filePath: string }
 	>();
 	/**
-	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
-	 * after a clean settle, by the snapshot record's own `filePath`. The
-	 * message no longer lists them as unresolved, so their resolution notice
-	 * is not held for the next turn end.
-	 */
-	const prunedReplayPaths = new Set<string>();
-	/**
 	 * #1622 review M2: findings the freshness gate demoted. A third tier between
 	 * blockers and advisories — not a blocker, because the cached coordinate is
 	 * untrustworthy; not an advisory, because the advisory label reads "no action
@@ -2187,186 +2180,8 @@ async function composeTurnEnd(
 			},
 		});
 	}
-	// #4487: pending neighbour errors no run observed this turn. A
-	// neighbour error the agent was shown stays pending until a fresh
-	// observation lacks it; a turn whose cascade did not cover the neighbour
-	// says so in one line per neighbour instead of going silent (which reads
-	// as resolved). Blocker tier, like the section the errors came from;
-	// derived from the record each turn, so a cut line needs no hold. Only
-	// turns that reach this merge render it (a read-only turn with no runs
-	// returns earlier).
-	const pendingCandidates = listCascadePendingNeighbors().filter((entry) => {
-		const key = normalizeMapKey(entry.filePath);
-		if (editedKeys.has(key)) return false;
-		if (lastObserver.has(key) && !primaryUnanswered.has(key)) return false;
-		return isUnderDir(entry.filePath, cwd);
-	});
-	// #4495 (review F1, round 3): each entry is a claim about the file's
-	// content at `checkedAt`, the earliest moment it could have been read. The
-	// shared freshness gate judges it against the file: gone (`dropped`), the
-	// claim is moot and is forgotten silently; written after `checkedAt` by
-	// something pi never saw (`stale`: git checkout, an external editor or
-	// formatter), pi cannot tell a fix from a touch without a re-check, so the
-	// line says once that it changed and was not re-checked, and the entry is
-	// forgotten when that line is delivered; otherwise (`live`) the errors
-	// stay unresolved. Quiet: the gate's own rows name a demotion, and this
-	// store drops or announces, so it writes `cascade_pending_gated` instead.
-	// An unreadable path fails open (live); the stat budget equals the
-	// record's cap, so it cannot be spent here.
-	const { "cascade-pending-neighbors": pendingGate } =
-		gateFindingsByPathFreshness({
-			cwd,
-			quiet: true,
-			sources: {
-				"cascade-pending-neighbors": {
-					findings: pendingCandidates,
-					citedPath: (entry) => entry.filePath,
-					scannedAtOf: (entry) => entry.checkedAt,
-				},
-			},
-		});
-	// #5344: a mark made AFTER the delivery that wrote the record must clear
-	// the pending line too, or a false-positive the agent already dismissed
-	// keeps gating at blocker tier until some later turn re-observes the
-	// neighbour. The record keeps each error's disposition identity, so the
-	// render re-judges the stored errors through the SAME seam the knip,
-	// dead-code and security lanes use (`filterFindingsByDisposition`: the same
-	// anchors, plus the `tool`-omitted spelling an agent marking from the
-	// rendered cascade line carries) rather than a second filter. Only `live`
-	// entries are re-judged: a `stale` entry's claim is about bytes pi never
-	// saw, so its strict anchor cannot be re-derived from current content and
-	// its line stays (fail open — the next observation settles it). The one
-	// filtered list feeds both the text and the blocker tier, so a line hidden
-	// from the agent cannot still gate, and a gate that counts it cannot hide
-	// it. A policy drop never destroys the entry: a lifted mark returns the
-	// line, and a fresh observation still labels the error by its first turn.
-	type PendingNeighborEntry = (typeof pendingGate.live)[number];
-	const livePendingErrors = pendingGate.live.flatMap((entry) => entry.errors);
-	const pendingSurvivors = new Set(
-		filterFindingsByDisposition(livePendingErrors, cwd, (stored) => stored)
-			.kept,
-	);
-	const unresolvedPending: Array<{
-		entry: PendingNeighborEntry;
-		errors: number;
-	}> = [];
-	// Every entry with a dismissed error, fully or partly: the row names each
-	// file the drop touched, so a partial drop is not attributed to no file.
-	const disposedEntries: PendingNeighborEntry[] = [];
-	let disposedPendingErrors = 0;
-	for (const entry of pendingGate.live) {
-		const errors = entry.errors.reduce(
-			(count, stored) => (pendingSurvivors.has(stored) ? count + 1 : count),
-			0,
-		);
-		disposedPendingErrors += entry.errors.length - errors;
-		if (errors < entry.errors.length) disposedEntries.push(entry);
-		if (errors > 0) unresolvedPending.push({ entry, errors });
-	}
-	// The rendered list stays the gate's own arm: the disposition check may
-	// only drop entries from it, never re-order or replace them.
-	const undisposedEntries = new Set(
-		unresolvedPending.map((pending) => pending.entry),
-	);
-	const unresolvedNeighbors = pendingGate.live.flatMap((entry) =>
-		undisposedEntries.has(entry) ? [entry] : [],
-	);
-	const changedNeighbors = pendingGate.stale;
-	// The forget set is the gate's own verdict (gone or rewritten outside pi),
-	// NOT the disposition-filtered list: a policy drop hides a line, it does
-	// not retire the record (#5344), so an entry whose every error is marked
-	// stays pending and comes back if the mark is lifted.
-	const gateKept = new Set([...pendingGate.live, ...changedNeighbors]);
-	const deletedNeighbors: typeof pendingCandidates = [];
-	for (const entry of pendingCandidates) {
-		if (gateKept.has(entry)) continue;
-		deletedNeighbors.push(entry);
-		forgetCascadePendingNeighbor(entry.filePath);
-	}
-	const maxShown = RUNTIME_CONFIG.pipeline.cascadeMaxFiles;
-	const pendingAge = (checkedAt: number) =>
-		formatCacheAgeLabel(checkedAt > 0 ? checkedAt : undefined);
-	const pendingBlocks: string[] = [];
-	let unresolvedShown = 0;
-	if (unresolvedNeighbors.length > 0) {
-		const lines = unresolvedPending
-			.slice(-maxShown)
-			.reverse()
-			.map(
-				(pending) =>
-					`  • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`,
-			);
-		unresolvedShown = lines.length;
-		const more = unresolvedNeighbors.length - lines.length;
-		if (more > 0) lines.push(`  ... and ${more} more neighbor file(s)`);
-		pendingBlocks.push(
-			`📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone:\n${lines.join("\n")}`,
-		);
-	}
-	// Only the named entries are forgotten on delivery; the rest stay changed
-	// and are named on a later turn.
-	const changedShown = changedNeighbors.slice(-maxShown).reverse();
-	if (changedShown.length > 0) {
-		const lines = changedShown.map(
-			(entry) =>
-				`  • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`,
-		);
-		const more = changedNeighbors.length - changedShown.length;
-		if (more > 0) lines.push(`  ... and ${more} more neighbor file(s)`);
-		pendingBlocks.push(
-			`📐 Cascade errors from an earlier turn whose file changed outside pi since they were checked — not re-checked, named this once:\n${lines.join("\n")}`,
-		);
-	}
-	if (pendingBlocks.length > 0) {
-		const pendingSection = pendingBlocks.join("\n");
-		// @delivery-surface: runtime-turn:cascade-pending-errors
-		blockerParts.push(pendingSection);
-		// #4617: the lines name these neighbours, not an edited file.
-		citePart(pendingSection, [
-			...unresolvedNeighbors.slice(-maxShown).map((entry) => entry.filePath),
-			...changedShown.map((entry) => entry.filePath),
-		]);
-		if (changedShown.length > 0) {
-			// Peek-then-commit: a cut line keeps its entries for the next turn.
-			deliveryHolds.push({
-				part: pendingSection,
-				onDelivered: () => {
-					for (const entry of changedShown) {
-						forgetCascadePendingNeighbor(entry.filePath);
-					}
-				},
-			});
-		}
-		logCascade({
-			phase: "cascade_pending_rendered",
-			filePath: cascadeLogFilePath,
-			metadata: {
-				neighbors: unresolvedNeighbors.length,
-				shown: unresolvedShown,
-				changed: changedShown.length,
-			},
-		});
-	}
-	if (
-		changedNeighbors.length + deletedNeighbors.length + disposedPendingErrors >
-		0
-	) {
-		logCascade({
-			phase: "cascade_pending_gated",
-			filePath: cascadeLogFilePath,
-			metadata: {
-				changed: changedNeighbors.length,
-				deleted: deletedNeighbors.length,
-				// #5344: a pending error the project has marked is dropped from
-				// the line, so the drop stays countable (#1616's suppressed
-				// bucket: a finding must not vanish with no trace).
-				disposed: disposedPendingErrors,
-				changedPaths: changedNeighbors.slice(0, 10).map((e) => e.filePath),
-				deletedPaths: deletedNeighbors.slice(0, 10).map((e) => e.filePath),
-				disposedPaths: disposedEntries.slice(0, 10).map((e) => e.filePath),
-			},
-		});
-	}
+	// #6745: the pending section's place; it is written after the last await.
+	const pendingAt = blockerParts.length;
 
 	// Fix B (#3167/#3168 F4): a coverage advisory computed from a CARRIED
 	// indeterminate run describes the previous turn's evidence — label it so
@@ -3737,12 +3552,12 @@ async function composeTurnEnd(
 		return settled;
 	};
 	/**
-	 * #6094 r13 (E8, Ez; Et): the drain changed this file's blocker record
-	 * after the replay snapshot. Re-render its replay part from the live
+	 * #6094 r13 (E8, Ez; Et): re-render this file's replay part from the live
 	 * record through the one renderer, so this turn's message and persisted
-	 * record say what the commit gate reads. A file left with no record
-	 * keeps the R7-T3 prune, and its resolution notice rides this message
-	 * (Ea6W7).
+	 * record say what the commit gate reads. A file left with no record is no
+	 * longer listed, and its resolution notice rides this message. A record
+	 * made stale since the snapshot keeps its place; one that already was is in
+	 * the advisory tier.
 	 */
 	const refreshLatePrimaryReplay = (
 		filePath: string,
@@ -3752,15 +3567,13 @@ async function composeTurnEnd(
 			const partPath = replayedBlockers.get(part)?.filePath;
 			return partPath !== undefined && pathsEqual(partPath, filePath);
 		});
-		const removedPath =
-			at < 0 ? undefined : replayedBlockers.get(blockerParts[at]!)?.filePath;
 		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
 		if (replaced !== undefined) {
 			replayedBlockers.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
-			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
+			.find((r) => (!r.stale || at >= 0) && pathsEqual(r.filePath, filePath));
 		const rest = held?.diagnostics?.filter(
 			(d) => !shown.has(lateFindingKey(d)),
 		);
@@ -3784,13 +3597,10 @@ async function composeTurnEnd(
 				),
 				at < 0 ? undefined : at,
 			);
-		} else if (
-			replaced !== undefined &&
-			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
-		) {
-			if (removedPath !== undefined) prunedReplayPaths.add(removedPath);
 		}
 	};
+	/** Files whose recorded blockers the drain changed. */
+	const lateReconciled = new Set<string>();
 	let lateAuxDelivered = 0;
 	const auxLate = { old: 0, unknown: 0 };
 	let lateAuxStale = 0;
@@ -4101,7 +3911,7 @@ async function composeTurnEnd(
 								{ kept: [], partial: false, ...lateVerdict },
 								drainSessionId,
 							);
-							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
+							if (outcome.retired > 0) lateReconciled.add(lateAuxPath);
 						}
 						if (lateVerdict.kind === "clean") lateAuxCleanConfirmed += 1;
 						else lateAuxUnconfirmed += 1;
@@ -4169,7 +3979,7 @@ async function composeTurnEnd(
 							drainSessionId,
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
-							refreshLatePrimaryReplay(lateAuxPath);
+							lateReconciled.add(lateAuxPath);
 					}
 					// CR J3: the replay above delivers blocking survivors; the
 					// advisory carries only the rest. #6734: a file whose entry is
@@ -4355,21 +4165,210 @@ async function composeTurnEnd(
 		});
 	}
 
+	// #6745: any reader can end an error while the scans and the drain run: this
+	// turn end, a commit check, another cascade. So what the message and the
+	// commit gate's record say of a held error is written here, from the stores,
+	// with no await left before the message.
+	// #4487: pending neighbour errors no run observed this turn. A
+	// neighbour error the agent was shown stays pending until a fresh
+	// observation lacks it; a turn whose cascade did not cover the neighbour
+	// says so in one line per neighbour instead of going silent (which reads
+	// as resolved). Blocker tier, like the section the errors came from;
+	// derived from the record each turn, so a cut line needs no hold. Only
+	// turns that reach this merge render it (a read-only turn with no runs
+	// returns earlier).
+	const pendingCandidates = listCascadePendingNeighbors().filter((entry) => {
+		const key = normalizeMapKey(entry.filePath);
+		if (editedKeys.has(key)) return false;
+		if (lastObserver.has(key) && !primaryUnanswered.has(key)) return false;
+		return isUnderDir(entry.filePath, cwd);
+	});
+	// #4495 (review F1, round 3): each entry is a claim about the file's
+	// content at `checkedAt`, the earliest moment it could have been read. The
+	// shared freshness gate judges it against the file: gone (`dropped`), the
+	// claim is moot and is forgotten silently; written after `checkedAt` by
+	// something pi never saw (`stale`: git checkout, an external editor or
+	// formatter), pi cannot tell a fix from a touch without a re-check, so the
+	// line says once that it changed and was not re-checked, and the entry is
+	// forgotten when that line is delivered; otherwise (`live`) the errors
+	// stay unresolved. Quiet: the gate's own rows name a demotion, and this
+	// store drops or announces, so it writes `cascade_pending_gated` instead.
+	// An unreadable path fails open (live); the stat budget equals the
+	// record's cap, so it cannot be spent here.
+	const { "cascade-pending-neighbors": pendingGate } =
+		gateFindingsByPathFreshness({
+			cwd,
+			quiet: true,
+			sources: {
+				"cascade-pending-neighbors": {
+					findings: pendingCandidates,
+					citedPath: (entry) => entry.filePath,
+					scannedAtOf: (entry) => entry.checkedAt,
+				},
+			},
+		});
+	// #5344: a mark made AFTER the delivery that wrote the record must clear
+	// the pending line too, or a false-positive the agent already dismissed
+	// keeps gating at blocker tier until some later turn re-observes the
+	// neighbour. The record keeps each error's disposition identity, so the
+	// render re-judges the stored errors through the SAME seam the knip,
+	// dead-code and security lanes use (`filterFindingsByDisposition`: the same
+	// anchors, plus the `tool`-omitted spelling an agent marking from the
+	// rendered cascade line carries) rather than a second filter. Only `live`
+	// entries are re-judged: a `stale` entry's claim is about bytes pi never
+	// saw, so its strict anchor cannot be re-derived from current content and
+	// its line stays (fail open — the next observation settles it). The one
+	// filtered list feeds both the text and the blocker tier, so a line hidden
+	// from the agent cannot still gate, and a gate that counts it cannot hide
+	// it. A policy drop never destroys the entry: a lifted mark returns the
+	// line, and a fresh observation still labels the error by its first turn.
+	type PendingNeighborEntry = (typeof pendingGate.live)[number];
+	const livePendingErrors = pendingGate.live.flatMap((entry) => entry.errors);
+	const pendingSurvivors = new Set(
+		filterFindingsByDisposition(livePendingErrors, cwd, (stored) => stored)
+			.kept,
+	);
+	const unresolvedPending: Array<{
+		entry: PendingNeighborEntry;
+		errors: number;
+	}> = [];
+	// Every entry with a dismissed error, fully or partly: the row names each
+	// file the drop touched, so a partial drop is not attributed to no file.
+	const disposedEntries: PendingNeighborEntry[] = [];
+	let disposedPendingErrors = 0;
+	for (const entry of pendingGate.live) {
+		const errors = entry.errors.reduce(
+			(count, stored) => (pendingSurvivors.has(stored) ? count + 1 : count),
+			0,
+		);
+		disposedPendingErrors += entry.errors.length - errors;
+		if (errors < entry.errors.length) disposedEntries.push(entry);
+		if (errors > 0) unresolvedPending.push({ entry, errors });
+	}
+	// The rendered list stays the gate's own arm: the disposition check may
+	// only drop entries from it, never re-order or replace them.
+	const undisposedEntries = new Set(
+		unresolvedPending.map((pending) => pending.entry),
+	);
+	const unresolvedNeighbors = pendingGate.live.flatMap((entry) =>
+		undisposedEntries.has(entry) ? [entry] : [],
+	);
+	const changedNeighbors = pendingGate.stale;
+	// The forget set is the gate's own verdict (gone or rewritten outside pi),
+	// NOT the disposition-filtered list: a policy drop hides a line, it does
+	// not retire the record (#5344), so an entry whose every error is marked
+	// stays pending and comes back if the mark is lifted.
+	const gateKept = new Set([...pendingGate.live, ...changedNeighbors]);
+	const deletedNeighbors: typeof pendingCandidates = [];
+	for (const entry of pendingCandidates) {
+		if (gateKept.has(entry)) continue;
+		deletedNeighbors.push(entry);
+		forgetCascadePendingNeighbor(entry.filePath);
+	}
+	const maxShown = RUNTIME_CONFIG.pipeline.cascadeMaxFiles;
+	const pendingAge = (checkedAt: number) =>
+		formatCacheAgeLabel(checkedAt > 0 ? checkedAt : undefined);
+	const pendingBlocks: string[] = [];
+	let unresolvedShown = 0;
+	if (unresolvedNeighbors.length > 0) {
+		const lines = unresolvedPending
+			.slice(-maxShown)
+			.reverse()
+			.map(
+				(pending) =>
+					`  • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`,
+			);
+		unresolvedShown = lines.length;
+		const more = unresolvedNeighbors.length - lines.length;
+		if (more > 0) lines.push(`  ... and ${more} more neighbor file(s)`);
+		pendingBlocks.push(
+			`📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone:\n${lines.join("\n")}`,
+		);
+	}
+	// Only the named entries are forgotten on delivery; the rest stay changed
+	// and are named on a later turn.
+	const changedShown = changedNeighbors.slice(-maxShown).reverse();
+	if (changedShown.length > 0) {
+		const lines = changedShown.map(
+			(entry) =>
+				`  • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`,
+		);
+		const more = changedNeighbors.length - changedShown.length;
+		if (more > 0) lines.push(`  ... and ${more} more neighbor file(s)`);
+		pendingBlocks.push(
+			`📐 Cascade errors from an earlier turn whose file changed outside pi since they were checked — not re-checked, named this once:\n${lines.join("\n")}`,
+		);
+	}
+	if (pendingBlocks.length > 0) {
+		const pendingSection = pendingBlocks.join("\n");
+		// @delivery-surface: runtime-turn:cascade-pending-errors
+		blockerParts.splice(pendingAt, 0, pendingSection);
+		// #4617: the lines name these neighbours, not an edited file.
+		citePart(pendingSection, [
+			...unresolvedNeighbors.slice(-maxShown).map((entry) => entry.filePath),
+			...changedShown.map((entry) => entry.filePath),
+		]);
+		if (changedShown.length > 0) {
+			// Peek-then-commit: a cut line keeps its entries for the next turn.
+			deliveryHolds.push({
+				part: pendingSection,
+				onDelivered: () => {
+					for (const entry of changedShown) {
+						forgetCascadePendingNeighbor(entry.filePath);
+					}
+				},
+			});
+		}
+		logCascade({
+			phase: "cascade_pending_rendered",
+			filePath: cascadeLogFilePath,
+			metadata: {
+				neighbors: unresolvedNeighbors.length,
+				shown: unresolvedShown,
+				changed: changedShown.length,
+			},
+		});
+	}
+	if (
+		changedNeighbors.length + deletedNeighbors.length + disposedPendingErrors >
+		0
+	) {
+		logCascade({
+			phase: "cascade_pending_gated",
+			filePath: cascadeLogFilePath,
+			metadata: {
+				changed: changedNeighbors.length,
+				deleted: deletedNeighbors.length,
+				// #5344: a pending error the project has marked is dropped from
+				// the line, so the drop stays countable (#1616's suppressed
+				// bucket: a finding must not vanish with no trace).
+				disposed: disposedPendingErrors,
+				changedPaths: changedNeighbors.slice(0, 10).map((e) => e.filePath),
+				deletedPaths: deletedNeighbors.slice(0, 10).map((e) => e.filePath),
+				disposedPaths: disposedEntries.slice(0, 10).map((e) => e.filePath),
+			},
+		});
+	}
+
+	const liveReplayPaths = blockerParts.flatMap(
+		(part) => replayedBlockers.get(part)?.filePath ?? [],
+	);
+	// A replaced session's records are gone from the store, not fixed.
+	if (runtime.isCurrentSession(holdScope.scopeId))
+		for (const filePath of new Set([...liveReplayPaths, ...lateReconciled]))
+			refreshLatePrimaryReplay(filePath);
+
 	// #3218 criterion 2: files whose inline blocker a fresh clean verdict
 	// retired during the turn. The coordinator's retire seam recorded which
 	// file, how many blockers, and the retiring write; this composer only
 	// formats them. Consumed HERE, once, so a retire is delivered exactly once
 	// (the coordinator clears its list and the line cannot re-serve).
 	const unresolvedKeys = new Set<string>();
-	for (const record of unresolvedBlockers) {
-		const { filePath } = record;
-		if (prunedReplayPaths.has(filePath)) continue;
+	for (const { filePath } of replayedBlockers.values())
 		unresolvedKeys.add(normalizeMapKey(path.resolve(filePath)));
-	}
-	// A file this message still lists under `Unresolved` is HELD for the next
-	// turn_end, not dropped: a retire that landed after the snapshot above
-	// (the awaits between it and here) is real, and discarding it leaves the
-	// agent holding a STOP block for a file that is clean.
+	// A file this message still lists (a stale blocker's note, which no refresh
+	// rewrites) is HELD for the next turn_end, not dropped: the retire is real,
+	// and discarding it leaves the agent with a note for a file that is clean.
 	const formatResolvedTail = (dropped: number) => `… and ${dropped} more`;
 	const resolvedTailMax = formatResolvedTail(Number.MAX_SAFE_INTEGER).length;
 	const resolvedShareChars =

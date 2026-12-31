@@ -987,6 +987,7 @@ describe("the answer a dependent's server owes (#6745)", () => {
 		oweDependentAnswer(DEPENDENT, "gopls", 100_000, "s1", 50);
 		oweDependentAnswer(DEPENDENT, "gopls", 300_000, "s1", 50);
 		oweDependentAnswer(DEPENDENT, "gopls", 200_000, "s1", changedAt);
+		expect(questionAskedAt(pairs()[0]!)).toBe(300_000);
 		oweDependentAnswer(DEPENDENT, "gopls", 300_000, "s1", changedAt);
 		expect(questionAskedAt(pairs()[0]!)).toBe(300_000);
 	});
@@ -994,6 +995,9 @@ describe("the answer a dependent's server owes (#6745)", () => {
 	it("a newer question asked before a turn end's re-arm keeps the later time limit", () => {
 		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
 		expect(rearmPendingAuxiliaryCoverage(pairs()[0]!, 900)).toBe(true);
+		// The same question once more is no new wait.
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		expect(pairs()).toMatchObject([{ rearmCount: 1 }]);
 		oweDependentAnswer(DEPENDENT, "gopls", 500, "s1", 50);
 		expect(questionAskedAt(pairs()[0]!)).toBe(500);
 		expect(pairs()).toMatchObject([{ lastRearmedAtMs: 900, rearmCount: 0 }]);

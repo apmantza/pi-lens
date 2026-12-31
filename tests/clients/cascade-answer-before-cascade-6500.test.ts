@@ -18,9 +18,12 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BiomeClient } from "../../clients/biome-client.js";
-import { listCascadePendingNeighbors } from "../../clients/cascade-format.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import { resetCascadePendingNeighbors } from "../../clients/cascade-format.js";
+import {
+	listCascadePendingNeighbors,
+	recordDeliveredCascadeNeighbor,
+	resetCascadePendingNeighbors,
+} from "../../clients/cascade-format.js";
 import {
 	computeCascadeForFile,
 	dispatchLintWithResult,
@@ -244,25 +247,30 @@ async function turnEnd(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	sessionId?: string,
+	/** Runs while the turn end waits for its project scan. */
+	duringScan?: () => Promise<unknown>,
 ): Promise<string> {
 	await handleTurnEnd({
 		ctxCwd: env.tmpDir,
-		getFlag: () => false,
+		getFlag: (name: string) => name === "lens-guard" && !!duringScan,
 		dbg: () => {},
 		runtime,
 		cacheManager,
 		sessionId,
 		knipClient: {
 			ensureAvailable: async () => false,
-			analyze: async () => ({
-				success: true,
-				issues: [],
-				unusedExports: [],
-				unusedFiles: [],
-				unusedDeps: [],
-				unlistedDeps: [],
-				summary: "skipped",
-			}),
+			analyze: async () => {
+				await duringScan?.();
+				return {
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					unlistedDeps: [],
+					summary: "skipped",
+				};
+			},
 		},
 		deadCodeClients: [],
 		depChecker: { ensureAvailable: async () => false },
@@ -582,8 +590,8 @@ async function lateDependent(serverId?: string) {
 		);
 		setScript({ importers: [] });
 	};
-	const endTurn = async (as = session) => {
-		const told = await turnEnd(runtime, cacheManager, as);
+	const endTurn = async (as = session, duringScan?: () => Promise<unknown>) => {
+		const told = await turnEnd(runtime, cacheManager, as, duringScan);
 		runtime.beginTurn();
 		return told;
 	};
@@ -604,7 +612,16 @@ async function lateDependent(serverId?: string) {
 			cacheManager,
 			lensGuardEnabled: true,
 		});
-	return { ...files, runtime, change, say, endTurn, commit, settle };
+	return {
+		...files,
+		runtime,
+		cacheManager,
+		change,
+		say,
+		endTurn,
+		commit,
+		settle,
+	};
 }
 
 const NOT_COVERED = "a clean cascade result does not cover them";
@@ -1068,4 +1085,97 @@ it("a late clean answer ends the panel's row a silent server's cascade told (#67
 	await say([]);
 	await endTurn();
 	expect(getFileDiagnostics(importer)).toEqual([]);
+}, 20_000);
+
+/** A write of a file that no recorded error is about. */
+function editUnrelated(cacheManager: CacheManager) {
+	const file = path.join(env.tmpDir, "unrelated.go");
+	fs.writeFileSync(file, "package z\n");
+	cacheManager.addModifiedRange(
+		file,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+		"session-6745",
+	);
+}
+
+// Recurrence (#6745 r3): the turn end writes what it holds before the project
+// scans, and an error that ended while they ran was still told, and kept in the
+// commit's record. Its own read ends it, or another reader does.
+it.each([
+	["the cascade's error", "the turn end", true, false],
+	["the cascade's error", "a commit check", true, true],
+	["a held blocker", "the turn end", false, false],
+	["a held blocker", "a commit check", false, true],
+])(
+	"does not tell %s that %s read as fixed during the scans (#6745)",
+	async (_error, _reader, inTime, other) => {
+		const { cacheManager, change, say, endTurn, commit } =
+			await lateDependent();
+		await change(AFTER, undefined, undefined, async () => {
+			if (inTime) await say(BROKEN);
+		});
+		if (inTime) {
+			expect(await endTurn()).toContain(ERROR);
+			await change(BEFORE);
+		} else {
+			await say(BROKEN);
+			expect(await commit()).toBe(true);
+			// An edit of the changed file itself would make the blocker stale.
+			editUnrelated(cacheManager);
+		}
+		const told = await endTurn(undefined, async () => {
+			await say([]);
+			if (other) await commit();
+		});
+		const record = cacheManager.readCache<{ blockerContent?: string }>(
+			"turn-end-findings",
+			env.tmpDir,
+		)?.data;
+		for (const text of [told, record?.blockerContent ?? ""]) {
+			expect(text).not.toContain("still unresolved");
+			expect(text).not.toContain("STOP");
+		}
+		expect(await commit()).toBe(false);
+	},
+	20_000,
+);
+
+it("keeps telling the pending error that did not end during the scans (#6745)", async () => {
+	const { importer, cacheManager, change, say, endTurn } =
+		await lateDependent();
+	await change(AFTER, undefined, undefined, () => say(BROKEN));
+	expect(await endTurn()).toContain(ERROR);
+	const other = path.join(env.tmpDir, "other.go");
+	fs.writeFileSync(other, "package other\n");
+	const held = getFileDiagnostics(importer)?.[0];
+	recordDeliveredCascadeNeighbor(
+		other,
+		[{ ...held!, id: "other", filePath: other } as never],
+		0,
+		Date.now(),
+	);
+	await change(BEFORE);
+	cacheManager.writeCache(
+		"gitleaks",
+		{
+			success: true,
+			scannedAt: new Date(Date.now() + 60_000).toISOString(),
+			findings: [
+				{ ruleId: "aws", file: other, startLine: 1, description: "AWS key" },
+			],
+		},
+		env.tmpDir,
+	);
+	const told = await endTurn(undefined, () => say([]));
+	expect(told).toContain("still unresolved");
+	// It keeps its place before a scan's blockers, which the message cap cuts
+	// first.
+	expect(told).toContain("secrets detected");
+	expect(told.indexOf("still unresolved")).toBeLessThan(
+		told.indexOf("secrets detected"),
+	);
+	expect(told).toContain("other.go: 1 error(s) unresolved");
+	expect(told).not.toContain("importer.go: 1 error(s)");
 }, 20_000);
