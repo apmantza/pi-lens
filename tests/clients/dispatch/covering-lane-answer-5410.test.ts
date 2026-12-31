@@ -199,6 +199,7 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		kind: Extract<FileKind, "shell" | "toml">,
 		body: string,
 		piLensJson?: Record<string, unknown>,
+		fileDir = "",
 	): Promise<DispatchResult> {
 		const root = env.tmpDir;
 		if (piLensJson)
@@ -206,7 +207,12 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 				path.join(root, ".pi-lens.json"),
 				JSON.stringify(piLensJson),
 			);
-		const file = path.join(root, kind === "shell" ? "a.sh" : "bad.toml");
+		const file = path.join(
+			root,
+			fileDir,
+			kind === "shell" ? "a.sh" : "bad.toml",
+		);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, body);
 		const pi = { getFlag: (flag: string) => flag === "no-delta" };
 		const ctx = createDispatchContext(
@@ -274,6 +280,15 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 			expect(lintCalls).toEqual([cli[kind]]);
 		},
 	);
+
+	// shellcheck searches from the script's folder, the server from its root.
+	it("runs shellcheck when a config beside the script is below the root", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		fs.mkdirSync(path.join(env.tmpDir, "sub"));
+		fs.writeFileSync(path.join(env.tmpDir, "sub", ".shellcheckrc"), "");
+		await dispatch("shell", SHELL_BODY, undefined, "sub");
+		expect(lintCalls).toEqual(["shellcheck"]);
+	});
 
 	// V6-1: the operator turned the lsp runner off; its group records a config
 	// skip and no result, so nothing answered.
@@ -437,6 +452,7 @@ describe("the pyright command skips only on the Pyright server's answer (#6815)"
 		launchVariant: string | undefined,
 		rootDir = "",
 		custom = false,
+		fileDir = "",
 	): Promise<DispatchResult> {
 		if (custom)
 			vi.spyOn(lspConfig, "getServersForFileWithConfig").mockReturnValue([
@@ -455,7 +471,8 @@ describe("the pyright command skips only on the Pyright server's answer (#6815)"
 				]) as never,
 			}) as never,
 		);
-		const file = path.join(env.tmpDir, "a.py");
+		const file = path.join(env.tmpDir, fileDir, "a.py");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, "x\n");
 		const ctx = createDispatchContext(
 			file,
@@ -518,10 +535,25 @@ describe("the pyright command skips only on the Pyright server's answer (#6815)"
 				fs.writeFileSync(path.join(env.tmpDir, name), text);
 			}
 			touchFile.mockResolvedValue(answer);
-			await dispatchPython("pyright", rootDir);
+			await dispatchPython(
+				"pyright",
+				rootDir,
+				false,
+				rootDir === "sub" ? "sub" : "",
+			);
 			expect(lintCalls).toEqual(runs ? ["pyright"] : []);
 		},
 	);
+
+	// The command started below the config reads the config above it.
+	it("does not run the command from a nested project under a root config", async () => {
+		fs.mkdirSync(path.join(env.tmpDir, "sub"));
+		fs.writeFileSync(path.join(env.tmpDir, "sub", "requirements.txt"), "");
+		fs.writeFileSync(path.join(env.tmpDir, "pyrightconfig.json"), "{}");
+		touchFile.mockResolvedValue(answer);
+		await dispatchPython("pyright", "", false, "sub");
+		expect(lintCalls).toEqual([]);
+	});
 
 	// #6815 F6: a `covers` row is a claim about any launch, not one variant.
 	it("does not run the command for a declared covers row of any launch", async () => {
