@@ -189,12 +189,12 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/dependency-checker.ts:runMadgeSpawn",
 	"clients/dependency-checker.ts:runMadgeSpawn",
 	"clients/dependency-checker.ts:runScanProject",
-	"clients/dispatch/integration.ts:ensureSeedCopyExcluded",
 	"clients/dispatch/runners/biome-check.ts:resolveBiomeFixKinds",
 	"clients/dispatch/runners/helm-lint.ts:lintChart",
 	"clients/dispatch/runners/helm-render.ts:runIacPass",
 	"clients/dispatch/runners/helm-render.ts:renderAndValidate",
 	"clients/dispatch/runners/psscriptanalyzer.ts:spawnPs",
+	"clients/dispatch/seed-lanes.ts:ensureSeedCopyExcluded",
 	"clients/git-check-attr.ts:runGitAttributeRead",
 	"clients/git-tracked-ignore.ts:fetchUntrackedIgnoredIds",
 	"clients/git-tracked-ignore.ts:fetchTrackedFiles",
@@ -380,7 +380,7 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"#6775: goList's first argument is its cwd, here goLintTarget's `root`: the golangci-lint runner's resolveRunnerCwd result",
 	],
 	[
-		"clients/dispatch/integration.ts#prepareSeedLaneRun:b19ca78a~b19ca78a",
+		"clients/dispatch/seed-lanes.ts#prepareSeedLaneRun:b19ca78a~b19ca78a",
 		"#5621: the call to ensureSeedCopyExcluded passes the directory the seed copy is about to be written in (the given file's own directory); the `git rev-parse --git-common-dir` behind it asks which repository holds that directory, the query's subject, and resolves no project configuration",
 	],
 	[
@@ -438,7 +438,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"#5553: cwd is the directory the agent's own git command runs in (the session cwd after any literal `cd` the planner followed), so the replayed `git commit --dry-run` resolves the repository and the pathspecs exactly as the real command will; a tool-cwd root would change both",
 	],
 	[
-		"clients/dispatch/integration.ts#ensureSeedCopyExcluded:1404b4b3~7e9cb37a",
+		"clients/dispatch/seed-lanes.ts#ensureSeedCopyExcluded:1404b4b3~7e9cb37a",
 		"#5621: cwd is ensureSeedCopyExcluded's own `dir` parameter, the directory the seed copy goes in; `git rev-parse --git-common-dir` reports on the repository that holds it, so a marker root would answer about a different repository. Its one caller is the checked site (the no-cwd row for prepareSeedLaneRun)",
 	],
 	[

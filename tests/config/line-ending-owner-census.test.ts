@@ -220,7 +220,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/dead-code-client.ts regex x1": OUTPUT,
 	"clients/diagnostic-dispositions.ts regex x2": HOST_LINES,
 	"clients/dispatch/indent-detect.ts regex x1": ANALYSIS,
-	"clients/dispatch/integration.ts regex x1": CONFIG,
 	"clients/dispatch/pre-edit-seed.ts regex x1": HOST_LINES,
 	"clients/dispatch/runners/actionlint.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/cpp-check.ts regex x2": OUTPUT,
@@ -239,6 +238,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/dispatch/runners/utils/spawn-outcome.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/utils/tool-failure.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/zig-check.ts regex x1": OUTPUT,
+	"clients/dispatch/seed-lanes.ts regex x1": CONFIG,
 	"clients/dispatch/suppress-writer.ts regex x1":
 		"writes a suppression comment in the target line's own ending: it reads the line's trailing CR, which `lineEndingAtLine` ties to CRLF (a lone-CR file is LF there by design)",
 	"clients/dispatch/suppress-writer.ts string x4":

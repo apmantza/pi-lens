@@ -45,8 +45,8 @@ const ADMITTED: Record<string, string> = {
 		"spawn outcome routed through skipUnlessToolRan; parser owns report reading",
 	"clients/ast-grep-client.ts":
 		"documented ast-grep CLI findings/error exit contract",
-	"clients/dispatch/integration.ts":
-		"integration harness process exit checks, not a dispatch analysis outcome",
+	"clients/dispatch/seed-lanes.ts":
+		"git rev-parse exit of the seed copy's exclude line, not a dispatch analysis outcome",
 	"clients/lsp/client.ts":
 		"child process exitCode liveness checks, not a dispatch analysis outcome",
 	"clients/file-utils.ts":

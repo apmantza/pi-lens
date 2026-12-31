@@ -701,15 +701,26 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "dispatch-integration:sessionCaches",
 		module: "dispatch/integration.ts",
-		state:
-			"primaryFilesThisTurn, sessionSlopRuleCounts, preEditCaptureFacts, stagedDeltaFacts, lateAnswers",
+		state: "primaryFilesThisTurn, sessionSlopRuleCounts, stagedDeltaFacts",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
 			"FactStore keeps one process-wide session-fact map and file-fact map keyed by fact id and path, plus per-process slop counters, with no session in any key (shape 72 member, no open issue)",
 		resetName: "resetDispatchBaselines",
 		reason:
-			"Every one of these is a claim about the tree as this session found it, and `lateAnswers` (#4483) is stopped and cleared by `stopLateAnswers`, which a quit calls too; `preEditCaptureFacts` (#4483) and `stagedDeltaFacts` (#5553) are cleared by a method call inside this same reset, so the reset is the registered seam.",
+			"Every one of these is a claim about the tree as this session found it; `stagedDeltaFacts` (#5553) is cleared by a method call inside this same reset, so the reset is the registered seam.",
+	},
+	{
+		id: "dispatch-seed-lanes:captures",
+		module: "dispatch/seed-lanes.ts",
+		state: "preEditCaptureFacts, preEditCapturesInFlight, lateAnswers",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"FactStore keeps one process-wide file-fact map keyed by path, with no session in any key (shape 72 member, no open issue)",
+		resetName: "resetPreEditCaptures",
+		reason:
+			"A capture reads the tree as this session found it (#4483). The reset clears its facts, aborts the running ones (each releases its own slot after teardown) and stops the late answers, which a quit does too (`stopLateAnswers`).",
 	},
 	{
 		id: "dispatch-session-facts:sessionFacts",
@@ -1918,6 +1929,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: language suffixes derived once at import from the bundled rule corpus, the same for every session",
 		reason: "the suffix set is extended only while the module loads",
 	},
+	"dispatch/runner-selection.ts": {
+		ownerKey: "process-wide: file kinds fixed at import",
+		reason:
+			"LSP_CAPABLE_KINDS and SPOTBUGS_SUPPORTED_KINDS are constant lookups; the runner registry is registration state, re-derived every process start",
+	},
 	"dispatch/runners/ast-grep-literal-anchors.ts": {
 		ownerKey:
 			"process-wide: a WeakMap keyed by parsed YamlRule object, dropped with the rule",
@@ -2692,15 +2708,12 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// file's other constant lookups above — SWEEP_HEURISTIC_LIMITS item 5.
 	// #4485: the recently-clean neighbour cache is deleted (11 -> 10); the
 	// pending record in cascade-format.ts replaces it.
-	// #4483 (10 -> 12): `preEditCaptureFacts`, the pre-edit capture's file
-	// facts, cleared by `resetDispatchBaselines` (the sessionCaches entry); and
-	// `preEditCapturesInFlight`, which holds an entry only while that file's
-	// capture runs (at most four); reset aborts each controller and each capture
-	// releases its slot after teardown, preventing overlap across resets.
 	// #5553 (8 -> 9): `stagedDeltaFacts`, the commit gate's staged read's own
 	// file facts, cleared by `resetDispatchBaselines` (the sessionCaches entry);
 	// each file's facts are released when its lane run settles.
-	"dispatch/integration.ts": 9,
+	// #4483 (9 -> 5): the captures' state moved to seed-lanes.ts, the language
+	// server's kinds to runner-selection.ts.
+	"dispatch/integration.ts": 5,
 	// #3968: the runner-id identity leaf beside the dispatcher — one Set fed
 	// by `RunnerRegistry.register` and re-derived at every process start
 	// (registration state, not session state); see the file-level exemption
@@ -2711,6 +2724,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6734 added `running` (3 → 4), reset by `resetLateDelta`.
 	"dispatch/late-delta.ts": 4,
 	"dispatch/rule-id-normalize.ts": 1,
+	"dispatch/runner-selection.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
 	// (`BINDING_BY_EXTENSION`, `LSP_ONLY_RULE_LANGUAGES`) (5 → 7). Both are
@@ -2735,6 +2749,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5097: 7 -> 6, the per-cwd install map became a createSingleFlight instance.
 	"dispatch/runners/utils/runner-helpers.ts": 6,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
+	// #4483: `preEditCaptureFacts`, `preEditCapturesInFlight` (at most four; a
+	// capture holds its entry until its own teardown, across a reset too) and
+	// `lateAnswers`, all of the captures entry above.
+	"dispatch/seed-lanes.ts": 3,
 	"dispatch/session-facts.ts": 1,
 	"disposition-publish.ts": 0,
 	"env-utils.ts": 1,

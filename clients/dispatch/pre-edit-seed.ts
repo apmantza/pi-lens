@@ -5,7 +5,7 @@
  * first dispatch, so that dispatch called every finding new and stopped the
  * agent on linter errors it never touched. The `tool_call` of the first
  * classified write or edit runs the file's inline linters over the bytes still
- * on disk (`capturePreEditLinterFindings`, clients/dispatch/integration.ts)
+ * on disk (`capturePreEditLinterFindings`, clients/dispatch/seed-lanes.ts)
  * and installs their blocking findings here, once. Every later dispatch of
  * the file reports a blocking linter finding that matches one of them as
  * pre-existing instead of as a blocker.

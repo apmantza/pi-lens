@@ -45,9 +45,9 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// adds its own file before its linters run and deletes it in `finally`.
 	"clients/dispatch/late-delta.ts#deltaSession:fb762f62":
 		"`running`: one entry per file with a post-write dispatch in flight; dispatchForFile releases it in finally, and resetLateDelta clears it",
-	"clients/dispatch/integration.ts#preEditCaptureFacts:3fc075f7":
+	"clients/dispatch/seed-lanes.ts#preEditCaptureFacts:3fc075f7":
 		"one key per pre-edit capture still running; the capture deletes its own key in finally once its linters settle (each runner has its own spawn timeout)",
-	"clients/dispatch/integration.ts#MAX_PRE_EDIT_CAPTURES:1f9a7961":
+	"clients/dispatch/seed-lanes.ts#MAX_PRE_EDIT_CAPTURES:1f9a7961":
 		"one run for each file first edited in a turn, with at most 1 MB of its old text: turn end settles every run and each deletes its own entry in finally; stopped at session end",
 	// #4403 round 5 (V1): the primaries whose cascade "no language server
 	// answered" line was delivered. Keyed by LSP server id, written only for a
