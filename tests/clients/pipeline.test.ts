@@ -2331,6 +2331,34 @@ describe("Pipeline", () => {
 			tool: "lsp",
 		};
 
+		// #6776 F5: an error a tool still observes is listed from `openErrors` and
+		// is in no stored row, so neither flag can learn of it elsewhere. A true flag
+		// drops the listed line as "clean" or says the worktree edit found nothing.
+		it("a listed error alone is told and leaves the run not clean", async () => {
+			const filePath = createTempFile(tmpDir, "listed.ts", "const x = 1;");
+			const listed: Diagnostic = {
+				...warning,
+				filePath,
+				severity: "error",
+				reportedSeverity: "error",
+			};
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				Object.assign(cleanDispatch(answered), {
+					openErrors: [listed],
+					stillObserved: [listed],
+				}),
+			);
+			const result = await runPipeline(
+				createMockContext(filePath),
+				createMockDeps(),
+			);
+			expect(result.output).toContain(listed.message);
+			expect([result.told?.allClear, result.checkedClean]).toEqual([
+				false,
+				false,
+			]);
+		});
+
 		it("shows a new warning instead of clean without blocking the write", async () => {
 			const result = await writeWarnings([warning]);
 			expect(result.output).toMatch(
