@@ -1640,7 +1640,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"bounded(); the batch check is unbounded above its spawns.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:0bd09d0c~ea0855b7": {
+	"clients/runtime-turn.ts#composeTurnEnd:0bd09d0c~4dec7e00": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
