@@ -744,9 +744,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 13 (#6758): the three rename catches moved to clients/lsp/rename-file.ts.
 	// 16 (#6758): the catches of `documentIsOpenOn`, `announceCreatedFiles` and
 	// `syncClosedFiles` moved, unchanged, to clients/lsp/file-changes.ts (its row below).
+	// 11 (#6758): same handlers; touchFile's steps now loop over one record per
+	// server, so two of them have new site names.
 	"clients/lsp/index.ts": {
 		silent: 11,
-		sites: "d67da078d1fdba49",
+		sites: "5e816a8aded559ff",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
