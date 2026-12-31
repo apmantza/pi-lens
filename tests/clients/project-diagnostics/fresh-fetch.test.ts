@@ -510,6 +510,31 @@ describe("a full report in a project pi does not trust", () => {
 });
 
 describe("fetchFreshProjectDiagnostics (#585)", () => {
+	// Recurrence #6772: knip's paths start at the folder it ran in.
+	it("resolves a knip path against the folder knip ran in (#6772)", async () => {
+		const clients = makeClients({
+			knipResult: {
+				success: true,
+				analyzed: true,
+				scanRoot: path.dirname(path.resolve(tmp)),
+				issues: [{ type: "file", name: "dead.ts", file: "dead.ts" }],
+				summary: "ok",
+			},
+		});
+
+		const result = await fetchFreshProjectDiagnostics(
+			makeCacheManager(),
+			tmp,
+			clients,
+		);
+
+		expect(
+			result.diagnostics
+				.filter((d) => d.runner === "knip")
+				.map((d) => d.filePath),
+		).toEqual([path.join(path.dirname(path.resolve(tmp)), "dead.ts")]);
+	});
+
 	it("runs knip fresh and writes its result to cache", async () => {
 		const cacheManager = makeCacheManager();
 		const clients = makeClients({
@@ -626,7 +651,8 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 
 	// Recurrence: #6530 F2, madge on a project it does not read was named as
 	// a run that did not analyse.
-	it("madge that does not apply to the project says nothing", async () => {
+	// #6772: it was listed as fetched fresh, which reads as scanned and clean.
+	it("madge that does not apply to the project is cold with its reason, never partial", async () => {
 		const { clients, cacheManager } = arrangeHeavyweightLane("madge");
 		const bag: unknown = clients;
 		const fn = (
@@ -638,7 +664,9 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		expect(result.cold).not.toContain("madge");
+		expect(result.cold).toContain("madge");
+		expect(result.coldReasons?.madge).toContain("no JavaScript or TypeScript");
+		expect(result.timings?.madge).toBeUndefined();
 		expect(result.partial).not.toContain("madge");
 	});
 

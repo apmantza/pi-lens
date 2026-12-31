@@ -674,7 +674,7 @@ describe("project diagnostics adapters", () => {
 		).toEqual([]);
 	});
 
-	it("anchors a govulncheck finding at the first traced source frame", () => {
+	it("anchors a govulncheck finding at the project's traced source frame", () => {
 		const [diag] = govulncheckResultToProjectDiagnostics(tmp, {
 			success: true,
 			scannedAt: "",
@@ -685,8 +685,14 @@ describe("project diagnostics adapters", () => {
 					fixedVersion: "0.23.0",
 					summary: "HTTP/2 flood",
 					trace: [
+						// #6772: a dependency's frame carries its module version and
+						// comes before the project's own.
+						{
+							version: "v0.7.0",
+							filename: "vendor/x/net/http2.go",
+							line: 10,
+						},
 						{ filename: "internal/server.go", line: 88 },
-						{ filename: "vendor/x/net/http2.go", line: 10 },
 					],
 				},
 			],

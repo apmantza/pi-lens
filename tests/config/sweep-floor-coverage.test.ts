@@ -163,6 +163,9 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/bounded-pid-file-lock.test.ts":
 		"lock behavior cases; it lists one lock directory and asserts an empty " +
 		"degradation ledger, not a production population sweep",
+	// #6772: node:fs refuses the listing of named folders.
+	"tests/clients/dependency-checker-scan-project-cycles.test.ts":
+		"mocks node:fs readdir for EACCES fault-injection cases (#6772); its empty-result assertions probe one gate, not a production population sweep",
 	"tests/clients/bundled-resource-health.test.ts":
 		"mocks node:fs's readdirSync for one EACCES fault-injection case and asserts notify/degradation counts with toHaveLength(0); not a registered-or-fail production population sweep (#2636, same shape as skills-resolver.test.ts below)",
 	"tests/clients/bus-producer-coverage.test.ts":

@@ -184,6 +184,11 @@ export const SECRETS_LANE_SCRATCH_DIR_NAMES: readonly string[] = [
 	"__pycache__",
 ];
 
+/** The secrets tier as `**\/name/**` globs, for trivy's `--skip-dirs`. */
+export function getSecretsLaneSkipGlobs(): string[] {
+	return SECRETS_LANE_SCRATCH_DIR_NAMES.map((name) => `**/${name}/**`);
+}
+
 /**
  * The regex source that matches `root` itself, either separator, no anchor and
  * no tail. gitleaks's `File` keeps the spelling of `--source` joined with the
