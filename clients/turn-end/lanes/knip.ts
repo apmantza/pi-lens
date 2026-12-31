@@ -9,7 +9,7 @@
  * every turn); `lens_diagnostics` has it.
  */
 
-import type { CacheEntry } from "../../cache-manager.js";
+import { type CacheEntry, fromTurnStateKey } from "../../cache-manager.js";
 import { stableFindingKey } from "../../dead-code-client.js";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
 import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
@@ -31,7 +31,6 @@ import {
 	type ProjectScanTurn,
 	remainingTurnEndMs,
 	readScanBaseline,
-	scannedPath,
 	sessionDisplayPath,
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
@@ -240,7 +239,7 @@ function applyScan(
 			result.issues,
 			previous?.data?.issues ?? [],
 			issueKey,
-			new Set(edited.map((file) => scannedPath(turn.cwd, file))),
+			new Set(edited.map((file) => fromTurnStateKey(turn.cwd, file))),
 		);
 		const issues = { all: result.issues, fresh, parked };
 		deliverDelta(turn, { root, scanRoot }, issues, meta);

@@ -155,6 +155,21 @@ function getTurnStatePath(cwd: string): string {
 
 // --- Cache Manager ---
 
+/**
+ * The file a turn-state key names, as a map key. `toTurnStateKey` stores it
+ * relative to the turn's `cwd`, or absolute outside it, so no folder is ever
+ * guessed (#6375). The result is `normalizeMapKey`'s identity: a link in the
+ * path is followed, `..` after a link is read as the kernel reads it, a deleted
+ * file keeps its spelled tail under its nearest existing folder (lowercased on
+ * Windows when no earlier spelling is known).
+ */
+export function fromTurnStateKey(cwd: string, stored: string): string {
+	// `path.resolve` would fold an absolute path's `..` before the link.
+	return normalizeMapKey(
+		path.isAbsolute(stored) ? stored : path.resolve(cwd, stored),
+	);
+}
+
 export class CacheManager {
 	private log: (msg: string) => void;
 
