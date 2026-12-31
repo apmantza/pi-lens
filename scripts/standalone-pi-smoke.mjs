@@ -518,8 +518,12 @@ export async function run({ extension = REPO } = {}) {
 }
 
 if (isMainModule(import.meta.url)) {
-	const at = process.argv.indexOf("--extension");
-	run({ extension: at > 0 ? process.argv[at + 1] : undefined }).then(
+	const [flag, extension, ...rest] = process.argv.slice(2);
+	if (flag && (flag !== "--extension" || !extension || rest.length)) {
+		console.log("usage: standalone-pi-smoke.mjs [--extension <dir>]");
+		process.exit(2);
+	}
+	run({ extension }).then(
 		(code) => process.exit(code),
 		(err) => {
 			console.log(`ERROR: ${err?.stack || err}`);

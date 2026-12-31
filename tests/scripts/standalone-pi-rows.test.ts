@@ -11,6 +11,7 @@ import {
 	judgeBadCommit,
 	judgeCleanCommit,
 	judgeGraphWorker,
+	judgeInstall,
 	judgeMarkdown,
 	judgeNoNodeFresh,
 	judgeNoNodeInstalled,
@@ -45,6 +46,7 @@ describe("isStandaloneHost", () => {
 			false,
 		);
 		expect(isStandaloneHost({})).toBe(false);
+		expect(isStandaloneHost({ bun: "1.4.4" })).toBe(false);
 	});
 });
 
@@ -88,6 +90,12 @@ describe("the rows", () => {
 				]),
 			).status,
 		).toBe("fail");
+		expect(
+			judgeTypeScript({ ...evidence([]), steps: { ts: step("wrote") } }).status,
+		).toBe("fail");
+		expect(judgeTypeScript({ ...evidence([]), latency: [] }).status).toBe(
+			"fail",
+		);
 	});
 
 	it("tells a refusal for the lint error from a refusal for no answer", () => {
@@ -102,6 +110,9 @@ describe("the rows", () => {
 		expect(judgeBadCommit(blocked).status).toBe("pass");
 		expect(judgeBadCommit(unknown).status).toBe("fail");
 		expect(judgeBadCommit(commit("done", false)).status).toBe("fail");
+		expect(judgeBadCommit(commit("COMMIT BLOCKED: MD012", false)).status).toBe(
+			"fail",
+		);
 		expect(judgeCleanCommit(unknown).status).toBe("fail");
 		expect(judgeCleanCommit(commit("done", false)).status).toBe("pass");
 	});
@@ -116,6 +127,13 @@ describe("the rows", () => {
 			judgeGraphWorker({ latency: [save(true), save(false)] }).status,
 		).toBe("fail");
 		expect(judgeGraphWorker({ latency: [] }).status).toBe("fail");
+	});
+
+	it("needs every managed tool npm was asked for", () => {
+		const install = (installedTools: string[]) =>
+			judgeInstall({ expectedTools: ["stylelint"], installedTools }).status;
+		expect(install(["stylelint"])).toBe("pass");
+		expect(install([])).toBe("fail");
 	});
 
 	it("turns a known-defect row red once Node is named", () => {
@@ -137,6 +155,9 @@ describe("the rows", () => {
 			"required row",
 		);
 		expect(judgeNoNodeInstalled(files("something else")).status).toBe("fail");
+		expect(judgeNoNodeFresh(files("markdownlint did not run")).status).toBe(
+			"fail",
+		);
 	});
 });
 
