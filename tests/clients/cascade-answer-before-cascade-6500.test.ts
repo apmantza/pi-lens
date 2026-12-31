@@ -74,6 +74,10 @@ import {
 } from "../../clients/widget-state.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
+// Each cascade that a server leaves unanswered waits its real silent-push limit
+// (about 1 s), and a test makes up to five of them.
+vi.setConfig({ testTimeout: 20_000 });
+
 vi.mock("../../clients/dispatch/integration.js", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("../../clients/dispatch/integration.js")
@@ -917,7 +921,7 @@ it("an error the second edit's cascade told in time is not told again as stale (
 	expect(next).not.toContain(STALE_LINE_MARKER);
 	expect(next).toContain("STOP");
 	expect(await endTurn()).toBe("");
-}, 20_000);
+});
 
 it("a new error is current at its first telling after the dependent's text changed (#6745)", async () => {
 	const { importer, change, say, endTurn, commit } = await lateDependent();
@@ -935,7 +939,7 @@ it("a new error is current at its first telling after the dependent's text chang
 	const told = await endTurn();
 	expect(told).toContain(ERROR);
 	expect(told).not.toContain(STALE_LINE_MARKER);
-}, 20_000);
+});
 
 it("a late clean answer ends the panel's row of an error a cascade told in time (#6745)", async () => {
 	const { importer, change, say, endTurn } = await lateDependent();
@@ -951,7 +955,7 @@ it("a late clean answer ends the panel's row of an error a cascade told in time 
 	await say([]);
 	await endTurn();
 	expect(getFileDiagnostics(importer)).toEqual([]);
-}, 20_000);
+});
 
 it("releases the commit when the repair is told after 50 other dependents were asked about (#6745)", async () => {
 	const { change, say, endTurn, commit } = await lateDependent();
@@ -969,7 +973,7 @@ it("releases the commit when the repair is told after 50 other dependents were a
 	await gap();
 	await say([]);
 	expect(await commit()).toBe(false);
-}, 20_000);
+});
 
 it("a stored answer to another session is no reason to read on a quiet turn (#6745)", async () => {
 	const { change, say } = await lateDependent();
@@ -977,7 +981,7 @@ it("a stored answer to another session is no reason to read on a quiet turn (#67
 	await say(BROKEN);
 	expect(await hasStoredLateAnswer("session-6745")).toBe(false);
 	expect(await hasStoredLateAnswer("other-6745")).toBe(true);
-}, 20_000);
+});
 
 /** The next cascade read of `file` ends when the test says so, answer and all. */
 function holdNextTouch(file: string) {
@@ -1020,7 +1024,7 @@ it("an older cascade that finishes last does not make a newer edit's answer old 
 	expect(times(await endTurn(), ERROR)).toBe(1);
 	expect(await commit()).toBe(true);
 	expect(await endTurn()).not.toContain(STALE_LINE_MARKER);
-}, 20_000);
+});
 
 // Recurrence (#6745 r3): the dependent's own check started before the edit and
 // ended after its cascade, and its mark dropped the edit's later question.
@@ -1058,7 +1062,7 @@ it("a dependent's own check that ends last does not make a newer edit's answer o
 	expect(await endTurn()).toContain(ERROR);
 	expect(await commit()).toBe(true);
 	expect(await endTurn()).not.toContain(STALE_LINE_MARKER);
-}, 20_000);
+});
 
 // Recurrence (#6745 r3): a server that is silent when a file is clean is read
 // from the client itself, and its row named no server; no later answer of that
@@ -1085,7 +1089,7 @@ it("a late clean answer ends the panel's row a silent server's cascade told (#67
 	await say([]);
 	await endTurn();
 	expect(getFileDiagnostics(importer)).toEqual([]);
-}, 20_000);
+});
 
 /** A write of a file that no recorded error is about. */
 function editUnrelated(cacheManager: CacheManager) {
@@ -1178,4 +1182,4 @@ it("keeps telling the pending error that did not end during the scans (#6745)", 
 	);
 	expect(told).toContain("other.go: 1 error(s) unresolved");
 	expect(told).not.toContain("importer.go: 1 error(s)");
-}, 20_000);
+});
