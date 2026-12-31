@@ -1771,6 +1771,8 @@ describe("lsp server policy", () => {
 		const spawned = await PythonServer.spawn(tmp, { allowInstall: true });
 
 		expect(spawned).toBeDefined();
+		// #6815: only this launch may stand in for the `pyright` command.
+		expect(spawned?.launchVariant).toBe("pyright");
 		expect(ensureTool).toHaveBeenCalledWith("pyright", { allowInstall: true });
 		expect(
 			launchLSP.mock.calls.some(
@@ -1946,6 +1948,7 @@ describe("lsp server policy", () => {
 		try {
 			const spawned = await PythonServer.spawn(tmp, { allowInstall: true });
 			expect(spawned).toBeDefined();
+			expect(spawned?.launchVariant).toBeUndefined();
 			expect(
 				launchLSP.mock.calls.some(([command]) => command === basedpyrightPath),
 			).toBe(true);
