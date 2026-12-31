@@ -6,8 +6,7 @@
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 
-import { goClient } from "../../go-client.js";
-import { relativeInside } from "../../path-utils.js";
+import { goClient, goPackageArg } from "../../go-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
@@ -39,25 +38,12 @@ const goVetRunner: RunnerDefinition = {
 			return toolAbsentSkip(ctx.cwd);
 		}
 
-		// Vet the package containing the file from the module root.
-		//
-		// `go vet <one-file.go>` compiles that file in isolation, so same-package
-		// symbols defined in sibling files read as false `undefined: X`, and when
-		// the spawn cwd is outside the module the run also reports
-		// `go.mod file not found` (#263). ctx.cwd is the go.mod module root
-		// (resolveLanguageRootForFile, markers ["go.mod"]), so vet the file's
-		// package from there.
+		// Vet the package containing the file from the module root. ctx.cwd is the
+		// go.mod module root (resolveLanguageRootForFile, markers ["go.mod"]). A
+		// file outside it (unexpected) vets the root package; the filename filter
+		// below still prevents mis-attribution.
 		const cwd = resolveRunnerCwd(ctx, "go-vet");
-		const fileRel = relativeInside(cwd, ctx.filePath);
-		const pkgPath =
-			fileRel === undefined
-				? // File isn't under ctx.cwd (unexpected — ctx.cwd is the go.mod root).
-					// Vet the root package as a safe fallback rather than emit `./../x`;
-					// the filename filter below still prevents mis-attribution.
-					"."
-				: fileRel.includes("/")
-					? "./" + fileRel.slice(0, fileRel.lastIndexOf("/"))
-					: ".";
+		const pkgPath = goPackageArg(cwd, ctx.filePath) ?? ".";
 
 		const result = await safeSpawnAsync(goExe, ["vet", pkgPath], {
 			timeout: 30000,

@@ -60,7 +60,9 @@ import {
 	preEditAbsentFactKey,
 	preEditSeedFactKey,
 	seedFromCapture,
+	SEED_COPY_PREFIX,
 } from "./pre-edit-seed.js";
+import { isUnconfiguredLinter } from "./language-lint.js";
 import { TOOL_PLANS } from "./plan.js";
 import {
 	emptyDispatchResult,
@@ -154,7 +156,9 @@ import {
 } from "../lsp/implicit-scope.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import {
+	existingRealPath,
 	isExternalOrVendorFile,
+	isUnderDir,
 	normalizeMapKey,
 	toPosix,
 	uriToDiskPath,
@@ -4141,17 +4145,26 @@ interface SeedLaneRun {
 	content: string;
 	/** Whether the lanes read them from `ctx.filePath` (the file or its copy). */
 	bytesOnDisk: boolean;
-	/** The copy written beside the file for the run; the caller removes it. */
-	copy?: string;
+	/** The copy written for the run; the caller removes it. */
+	copy?: SeedCopy;
+}
+
+/** Where a copy of given bytes goes. */
+interface SeedCopy {
+	file: string;
+	/** What is made in the file's directory: `file` itself, or its folder. */
+	root: string;
 }
 
 /**
  * #5616, #5621: bytes the file does not hold, for a run that lints them.
  * `read` supplies them (HEAD's copy of a credited write, an index blob), and
- * `dir` is where a copy would sit when a lane needs one.
+ * `dir` is where a copy would sit when a lane needs one. `movedFrom` is the
+ * path a replayed `git mv` takes the file from, still on disk.
  */
 interface GivenBytes {
 	dir: string;
+	movedFrom?: string | undefined;
 	read(): Promise<PreEditBytes>;
 }
 
@@ -4159,9 +4172,9 @@ interface GivenBytes {
  * #4483, #5553: the lanes a capture runs over one file's bytes. The pre-edit
  * capture seeds with their blockers; the commit gate's staged-delta read
  * (`collectStagedLaneBlockers`) judges them. `admit` keeps a runner (the
- * capture keeps the inline tier); `copyAt` is where a copy of given bytes
+ * capture keeps the inline tier); `copyDir` is where a copy of given bytes
  * would be written, judged with `filePath`'s kind and lanes. It is returned
- * as `copyAt` only when a selected runner reads the disk (no
+ * as `copy` only when a selected runner reads the disk (no
  * `lintsGivenContent`, #5621) and takes the lanes' path then; otherwise the
  * lanes keep `filePath` and take the bytes as content. `skip` is why no lane
  * applies. Reads no bytes (#5616: a credited script write's seed reads its
@@ -4176,13 +4189,13 @@ function selectSeedLanes(
 	spanless: boolean,
 	facts: FactStore,
 	admit: (runnerId: string) => boolean,
-	copyAt?: string,
+	copyDir?: string,
 ):
 	| { skip: PreEditCaptureSkip }
 	| {
 			ctx: DispatchContext;
 			groups: SeedLaneRun["groups"];
-			copyAt?: string;
+			copy?: SeedCopy;
 	  } {
 	const created = createDispatchContext(
 		filePath,
@@ -4226,16 +4239,21 @@ function selectSeedLanes(
 	if (groups.length === 0)
 		return { skip: attributeGenerated ? "generated" : "no-linter" };
 	// An unregistered id reads the disk too: refusing it content is the safe side.
-	const readsDisk =
-		copyAt !== undefined &&
-		groups.some((group) =>
-			group.runnerIds.some(
-				(id) => sessionRunnerRegistry.get(id)?.lintsGivenContent !== true,
-			),
-		);
-	return readsDisk
-		? { ctx: { ...base, filePath: normalizeMapKey(copyAt) }, groups, copyAt }
-		: { ctx: base, groups };
+	const readsDisk = groups.some((group) =>
+		group.runnerIds.some(
+			(id) => sessionRunnerRegistry.get(id)?.lintsGivenContent !== true,
+		),
+	);
+	if (copyDir === undefined || !readsDisk) return { ctx: base, groups };
+	const readsPackage = groups.some((group) =>
+		group.runnerIds.some((id) => sessionRunnerRegistry.get(id)?.packageFiles),
+	);
+	const copy = seedCopyAt(copyDir, filePath, readsPackage);
+	return {
+		ctx: { ...base, filePath: normalizeMapKey(copy.file) },
+		groups,
+		copy,
+	};
 }
 
 /**
@@ -4249,24 +4267,71 @@ function existingDirOf(file: string): string {
 	return start;
 }
 
-/** Remove the copy a run wrote beside the file, if it wrote one. */
-function dropSeedCopy(run: SeedLaneRun): void {
-	if (run.copy) nodeFs.rmSync(run.copy, { force: true });
+/** Remove the copy a run wrote, if it wrote one. */
+function dropSeedCopy({ copy }: { copy?: SeedCopy }): void {
+	if (copy) nodeFs.rmSync(copy.root, { force: true, recursive: true });
 }
-
-/** A name for a copy of given bytes in `dir`, for the one run. */
-function seedCopyName(dir: string, filePath: string): string {
-	return nodePath.join(
-		dir,
-		`pi-lens-seed-${randomBytes(4).toString("hex")}.${nodePath.basename(filePath)}`,
-	);
-}
-
-/** The name every seed copy starts with, as one git exclude pattern. */
-const SEED_COPY_EXCLUDE = "pi-lens-seed-*";
 
 /**
- * #5621: keep a seed copy out of `git add -A`. Adds {@link SEED_COPY_EXCLUDE}
+ * The place of one run's copy of given bytes in `dir`: beside the file or,
+ * for a kind judged by package (`packageFiles`, #6775), under the file's own
+ * name in a folder. Go tools pass over a folder whose name starts with a dot
+ * unless it is named to them, so no other run or build sees the copy.
+ */
+function seedCopyAt(
+	dir: string,
+	filePath: string,
+	ownFolder: boolean,
+): SeedCopy {
+	const id = SEED_COPY_PREFIX + randomBytes(4).toString("hex");
+	const name = nodePath.basename(filePath);
+	const root = nodePath.join(dir, ownFolder ? `.${id}` : `${id}.${name}`);
+	return { root, file: ownFolder ? nodePath.join(root, name) : root };
+}
+
+/** The most one copy takes along; a larger package is refused, not judged. */
+const SEED_SIBLING_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Write `content` to `copy`, with the named files of `dir` beside it as the
+ * disk has them (#5621, #6775). `false`: not written, and nothing is left. A
+ * link out of `dir` is not followed, and no copy is judged without the file.
+ */
+async function writeGivenBytes(
+	copy: SeedCopy,
+	content: string,
+	dir: string,
+	siblings: readonly string[],
+): Promise<boolean> {
+	try {
+		if (copy.root !== copy.file) nodeFs.mkdirSync(copy.root);
+		nodeFs.writeFileSync(copy.file, content, { flag: "wx" });
+		const files = siblings.map((name) => {
+			const from = existingRealPath(nodePath.join(dir, name));
+			if (!from || !isUnderDir(from, dir))
+				throw new Error("sibling not copied: " + name);
+			return { name, from, bytes: nodeFs.statSync(from).size };
+		});
+		if (files.reduce((sum, { bytes }) => sum + bytes, 0) > SEED_SIBLING_BYTES)
+			throw new Error("package not copied: " + dir);
+		for (const { name, from } of files) {
+			const to = nodePath.join(copy.root, name);
+			nodeFs.mkdirSync(nodePath.dirname(to), { recursive: true });
+			const mode = nodeFs.constants.COPYFILE_FICLONE;
+			await nodeFs.promises.copyFile(from, to, mode);
+		}
+		return true;
+	} catch {
+		// none: the caller's `copy-unwritable` is the record. A write that fails
+		// after the file was created (a size limit, a full disk) leaves a partial
+		// copy the exclude line hides from `git status`, so it goes too.
+		dropSeedCopy({ copy });
+		return false;
+	}
+}
+
+/**
+ * #5621: keep a seed copy out of `git add -A`. Adds one pattern for its name
  * to the repository's local exclude file (`info/exclude` of the common git
  * dir, which a linked worktree shares), once and only when absent: never a
  * tracked `.gitignore`, never committed. Outside a repository there is nothing
@@ -4275,7 +4340,11 @@ const SEED_COPY_EXCLUDE = "pi-lens-seed-*";
  * The read and the append run with no await between them, so two seeds of one
  * process cannot both append.
  */
-async function ensureSeedCopyExcluded(dir: string): Promise<void> {
+async function ensureSeedCopyExcluded(
+	dir: string,
+	copy: SeedCopy,
+): Promise<void> {
+	const pattern = `${copy.root === copy.file ? "" : "."}${SEED_COPY_PREFIX}*`;
 	try {
 		const found = await safeSpawnAsync(
 			"git",
@@ -4299,14 +4368,11 @@ async function ensureSeedCopyExcluded(dir: string): Promise<void> {
 		const held = nodeFs.existsSync(excludeFile)
 			? nodeFs.readFileSync(excludeFile, "utf8")
 			: "";
-		if (held.split(/\r?\n/).some((line) => line.trim() === SEED_COPY_EXCLUDE))
-			return;
+		if (held.split(/\r?\n/).some((line) => line.trim() === pattern)) return;
 		nodeFs.mkdirSync(nodePath.dirname(excludeFile), { recursive: true });
 		nodeFs.appendFileSync(
 			excludeFile,
-			(held === "" || held.endsWith("\n") ? "" : "\n") +
-				SEED_COPY_EXCLUDE +
-				"\n",
+			(held === "" || held.endsWith("\n") ? "" : "\n") + pattern + "\n",
 		);
 	} catch (failure) {
 		recordDegradationOnce({
@@ -4321,19 +4387,16 @@ async function ensureSeedCopyExcluded(dir: string): Promise<void> {
  * {@link selectSeedLanes}, then the bytes the lanes lint, read once. From
  * disk, or `given` (#5616, #5621): handed to the lanes as `ctx.givenContent`
  * when every runner takes content (`lintsGivenContent`), so nothing is written
- * beside the file; otherwise written beside it under a `pi-lens-seed-` name
- * for the one run, which a linter that reads the disk reads under the
- * project's config. The caller removes `run.copy`.
+ * beside the file; otherwise written where {@link seedCopyAt} says for the
+ * one run, which a linter that reads the disk reads under the project's
+ * config. The caller drops the copy ({@link dropSeedCopy}).
  */
 async function prepareSeedLaneRun(
 	args: SeedLaneArgs,
 	given?: GivenBytes,
 ): Promise<{ skip: PreEditCaptureSkip } | { run: SeedLaneRun }> {
 	const [filePath] = args;
-	const lanes = selectSeedLanes(
-		...args,
-		given && seedCopyName(given.dir, filePath),
-	);
+	const lanes = selectSeedLanes(...args, given?.dir);
 	if ("skip" in lanes) return lanes;
 	if (!given) {
 		let before: Buffer;
@@ -4356,7 +4419,8 @@ async function prepareSeedLaneRun(
 	if (earlier === "unreadable") return { skip: "unreadable" };
 	const { content } = earlier;
 	const before = Buffer.from(content, "utf8");
-	if (lanes.copyAt === undefined)
+	const { copy } = lanes;
+	if (copy === undefined)
 		return {
 			run: {
 				...lanes,
@@ -4366,20 +4430,28 @@ async function prepareSeedLaneRun(
 				bytesOnDisk: false,
 			},
 		};
-	await ensureSeedCopyExcluded(given.dir);
-	try {
-		nodeFs.writeFileSync(lanes.copyAt, content, { flag: "wx" });
-	} catch {
-		// A write that fails after the file was created (a size limit, a full
-		// disk) leaves a partial copy the exclude line hides from `git status`:
-		// remove it, as the commit gate's own writer did (#5621).
-		nodeFs.rmSync(lanes.copyAt, { force: true });
-		// none: the skip reason is the record; recordPreEditCapture logs it.
-		return { skip: "copy-unwritable" };
+	// The directory a `git mv` will make has no siblings yet: its source's do.
+	const beside =
+		given.dir === nodePath.dirname(filePath)
+			? filePath
+			: (given.movedFrom ?? filePath);
+	const dir = nodePath.dirname(beside);
+	const siblings = new Set<string>();
+	for (const id of lanes.groups.flatMap((group) => group.runnerIds)) {
+		// Turned off by the configuration: it reads no copy, so it may refuse none.
+		if (lanes.ctx.disabledRunnerIds?.has(id)) continue;
+		if (isUnconfiguredLinter(lanes.ctx.configuredLint, id)) continue;
+		const needs = sessionRunnerRegistry.get(id)?.packageFiles;
+		if (!needs) continue;
+		const files = await needs({ ...lanes.ctx, filePath: beside });
+		if (!files) return { skip: "copy-unwritable" };
+		for (const name of files)
+			if (nodePath.join(dir, name) !== given.movedFrom) siblings.add(name);
 	}
-	return {
-		run: { ...lanes, before, content, bytesOnDisk: true, copy: lanes.copyAt },
-	};
+	await ensureSeedCopyExcluded(given.dir, copy);
+	if (!(await writeGivenBytes(copy, content, dir, [...siblings])))
+		return { skip: "copy-unwritable" };
+	return { run: { ...lanes, before, content, bytesOnDisk: true } };
 }
 
 /** Dispatch the lanes of a prepared run, releasing the file's facts after. */
@@ -4408,8 +4480,9 @@ async function dispatchSeedLanes(
  * #5553: the blocking findings of the seeded lanes (linters, and the
  * edit-gated ast-grep and tree-sitter lanes read whole) over the bytes
  * `filePath` holds now, or over `stagedContent` (an index blob) judged as
- * `filePath` (#5621: through stdin where every lane takes content, else a copy
- * beside the file, as `prepareSeedLaneRun` says): the commit gate's own read of a file the commit
+ * `filePath` (#5621: through stdin where every lane takes content, else a
+ * copy, as `prepareSeedLaneRun` says; `movedFrom` is where a `git mv` of the
+ * same command takes it from): the commit gate's own read of a file the commit
  * carries, whoever wrote it. Read-only: it installs no seed and takes no delta
  * baseline, and runs on a fact store of its own so a capture of the same file
  * never shares its facts. Every seeded runner runs, a collect-later one
@@ -4423,6 +4496,7 @@ export async function collectStagedLaneBlockers(
 	workspaceRoot: string,
 	pi: PiAgentAPI,
 	stagedContent?: string,
+	movedFrom?: string,
 ): Promise<
 	| {
 			outcome: "ran";
@@ -4450,6 +4524,7 @@ export async function collectStagedLaneBlockers(
 			? undefined
 			: {
 					dir: existingDirOf(filePath),
+					movedFrom,
 					read: async () => ({ content: stagedContent }),
 				},
 	);
@@ -4466,7 +4541,9 @@ export async function collectStagedLaneBlockers(
 	const unanswered = (result.inconclusiveSources?.runnerIds ?? []).flatMap(
 		(id) => unansweredAtCommit(id, rows.get(id)) ?? [],
 	);
-	return { outcome: "ran", blockers: result.blockers, unanswered };
+	// Every finding is this file's; one of a copy still names the copy.
+	const blockers = result.blockers.map((d) => ({ ...d, filePath }));
+	return { outcome: "ran", blockers, unanswered };
 }
 
 /** Per-runner outcome captured while driving the real dispatch path. */
