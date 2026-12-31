@@ -754,7 +754,9 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 				}
 
 				if (validateOnly) {
-					const validation = effectiveRule?.trim()
+					const validation: Awaited<
+						ReturnType<typeof astGrepClient.validatePattern>
+					> = effectiveRule?.trim()
 						? await astGrepClient.validateRule(effectiveRule, executionOptions)
 						: await astGrepClient.validatePattern(pattern, lang, {
 								selector,

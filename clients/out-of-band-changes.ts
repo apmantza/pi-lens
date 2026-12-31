@@ -52,7 +52,8 @@ import {
 	statSync,
 } from "node:fs";
 import * as os from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import * as path from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isSessionBookkeepingRoot } from "./analysis-root.js";
 import type { InlineBlockerRecord } from "./blocker-ledger.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -768,7 +769,7 @@ async function walkScope(
 	 */
 	const addSources = (dir: string, entries: readonly Dirent[]) => {
 		if (!sources) return;
-		const below = toPosix(relative(root, dir));
+		const below = toPosix(path.relative(root, dir));
 		const dirKey = below ? `${rootKey}/${below}` : rootKey;
 		const reading = watchers.filter((watcher) => {
 			if (`${dirKey}/`.startsWith(`${watcher.root}/`)) return true;
@@ -1508,7 +1509,7 @@ function planWatcherOutside(
 
 function ownWalkReaches(rootKey: string, realDir: string): boolean {
 	if (!isWithinPathShape(realDir, rootKey)) return false;
-	const rel = toPosix(relative(rootKey, realDir));
+	const rel = toPosix(path.relative(rootKey, realDir));
 	if (rel === "") return true;
 	return rel.split("/").every((segment) => !isExcludedDirName(segment));
 }
@@ -2478,7 +2479,7 @@ async function lookOnce(
 			// directory.
 			configs: configChanges.map(
 				(change) =>
-					`${CHANGE_TYPE[change.type as 1 | 2 | 3]}:${toPosix(relative(root, change.filePath))}`,
+					`${CHANGE_TYPE[change.type as 1 | 2 | 3]}:${toPosix(path.relative(root, change.filePath))}`,
 			),
 		},
 	});

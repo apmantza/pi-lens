@@ -17,7 +17,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolve as resolvePath } from "node:path";
 import { readProjectJson } from "./json-cache-read.js";
 import {
 	type AvailabilityLatch,
@@ -682,7 +681,7 @@ export function localBinPath(
 
 function refuseLocalBin(tool: string, root: string): LocalBinTrustRefusal {
 	const trust = getProjectTrustState() as "untrusted" | "unknown";
-	const resolvedRoot = resolvePath(root);
+	const resolvedRoot = path.resolve(root);
 	const subject = `project-local-binary:${resolvedRoot}:${tool}`;
 	if (
 		recordDegradationOnce({

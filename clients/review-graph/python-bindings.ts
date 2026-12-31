@@ -28,7 +28,8 @@ export function pythonBindingCheck(graph: ReviewGraph) {
 				const list = index.get(edge.from) ?? [];
 				index.set(edge.from, list);
 				const node = graph.nodes.get(edge.to);
-				const source = String(edge.metadata?.source ?? "");
+				const named = edge.metadata?.source;
+				const source = typeof named === "string" ? named : "";
 				const unresolved = !node?.filePath && edge.metadata?.binds;
 				const to = (unresolved ? sysPathFile(source) : undefined) ?? edge.to;
 				for (const bind of (edge.metadata?.binds as PythonBinding[]) ?? []) {

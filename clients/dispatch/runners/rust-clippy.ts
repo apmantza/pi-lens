@@ -6,7 +6,8 @@
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import * as path from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathsEqual, findNearestContaining } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -186,7 +187,7 @@ const rustClippyRunner: RunnerDefinition = {
 				const manifest = located.stdout.trim();
 				if (manifest.endsWith("Cargo.toml")) root = dirname(manifest);
 			}
-			const absEdited = resolve(ctx.filePath);
+			const absEdited = path.resolve(ctx.filePath);
 			let allDiagnostics: Diagnostic[] = [];
 
 			// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
@@ -235,7 +236,7 @@ const rustClippyRunner: RunnerDefinition = {
 			};
 		};
 
-		const absEdited = resolve(ctx.filePath);
+		const absEdited = path.resolve(ctx.filePath);
 		const started = Date.now();
 		let pass = await runClippy([], CLIPPY_BUDGET_MS);
 
@@ -284,7 +285,7 @@ const rustClippyRunner: RunnerDefinition = {
 							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
 					);
 		const rejectedConfig = refused && {
-			file: resolve(pass.root, refused.filePath),
+			file: path.resolve(pass.root, refused.filePath),
 			detail: refused.message,
 		};
 		// A cut-short run is `did-not-run` below, whatever it said first.
@@ -408,7 +409,9 @@ function compiledFile(
 			if (own === undefined) continue;
 			read = true;
 			const root = unit.slice(0, unit.length - own.length) || ".";
-			if (sources.some((source) => pathsEqual(resolve(root, source), file)))
+			if (
+				sources.some((source) => pathsEqual(path.resolve(root, source), file))
+			)
 				return true;
 		}
 	}

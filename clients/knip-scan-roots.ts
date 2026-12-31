@@ -7,7 +7,7 @@
  * hook-await-bounds.test.ts`) for the sake of one synchronous function.
  */
 
-import { resolve } from "node:path";
+import * as path from "node:path";
 import { pathsEqual } from "./path-utils.js";
 import {
 	type GitCheckout,
@@ -55,7 +55,7 @@ export function resolveKnipScanRoots(
 	for (const file of modifiedFiles) {
 		const owner = resolveLinkedWorktreeOwner(
 			session,
-			resolve(sessionCwd, file),
+			path.resolve(sessionCwd, file),
 		);
 		if (owner === null) {
 			sessionOwnsEdit = true;

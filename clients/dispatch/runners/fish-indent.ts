@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { resolve } from "node:path";
+import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -58,7 +58,7 @@ function parseSyntaxErrors(
 		// fish 3.3.1 prints an absolute argv path as `~` + that path
 		// (`~/home/u/x.fish`), and 3.1 abbreviates HOME to `~`; both end in the
 		// checked file's own path. Another file's header still fails this test.
-		const wanted = resolve(cwd, filePath);
+		const wanted = path.resolve(cwd, filePath);
 		if (
 			!(reported.startsWith("~/") && wanted.endsWith(reported.slice(1))) &&
 			!sink.isTarget(cwd, reported, filePath)
@@ -218,7 +218,10 @@ const fishIndentRunner: RunnerDefinition = {
 			.find(
 				(l) =>
 					l.trim() &&
-					!pathsEqual(resolve(cwd, l.trim()), resolve(cwd, ctx.filePath)),
+					!pathsEqual(
+						path.resolve(cwd, l.trim()),
+						path.resolve(cwd, ctx.filePath),
+					),
 			);
 		if (stderrLine) {
 			// Any other stderr is an I/O error such as `Opening "x" failed` (4.9.3

@@ -576,7 +576,10 @@ export function parseGitleaksReport(raw: string): GitleaksFinding[] {
 		const startLine =
 			typeof e.StartLine === "number"
 				? e.StartLine
-				: Number.parseInt(String(e.StartLine ?? ""), 10);
+				: Number.parseInt(
+						typeof e.StartLine === "string" ? e.StartLine : "",
+						10,
+					);
 		if (!ruleId || !file || !Number.isFinite(startLine)) continue;
 		findings.push({
 			ruleId,
