@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
+import { HIDDEN_COMMAND } from "../../scripts/lib/smoke-absent.mjs";
 import { TEST_RUNNER_DEFECTS } from "../../scripts/lib/test-runner-defects.mjs";
 import {
 	evaluateTestRunnerRow,
@@ -37,7 +38,15 @@ afterEach(() => {
 		rmSync(root, { recursive: true, force: true });
 });
 
-const ROW = { id: "r", runner: "go", test: "a_test.go", testName: "TestA" };
+const ROW = {
+	id: "r",
+	runner: "go",
+	test: "a_test.go",
+	testName: "TestA",
+	hide: ["go"],
+};
+// What the client says when it starts a command the row hid.
+const GONE = `Runner error: spawn ${HIDDEN_COMMAND} ENOENT`;
 
 type Seen = {
 	runner?: string;
@@ -69,14 +78,31 @@ describe("judgeRun", () => {
 	});
 
 	it.each(["broken", "absent"])(
-		"a %s run is right only when the answer says it did not run",
+		"a %s run is wrong when it reads as a run",
 		(event) => {
-			expect(kind(event, { didNotRun: true })).toBe("ok");
 			// The #5257 shape: an empty clean run.
 			expect(kind(event, { passed: 0, failed: 0 })).toBe("wrong");
 			expect(kind(event, { passed: 1, completed: true })).toBe("wrong");
 		},
 	);
+
+	it("a broken run is right when the answer says it did not run", () => {
+		expect(kind("broken", { didNotRun: true })).toBe("ok");
+	});
+
+	// #6808 review: four absent cells passed with nothing hidden.
+	it("an absent run is right only when the answer says a hidden command is gone", () => {
+		const absent = (error: string) =>
+			kind("absent", { didNotRun: true, error });
+		expect(absent(GONE)).toBe("ok");
+		expect(absent("Could not read go test output (no report)")).toBe("wrong");
+		expect(absent("Runner error: spawn ./gradlew ENOENT")).toBe("wrong");
+		// Windows finds no program before the spawn and names it itself.
+		expect(absent("Runner error: spawn go ENOENT")).toBe(
+			process.platform === "win32" ? "ok" : "wrong",
+		);
+		expect(kind("absent", { error: GONE })).toBe("wrong");
+	});
 
 	it("another runner than the row's is never right", () => {
 		expect(kind("broken", { runner: "jest", didNotRun: true })).toBe("wrong");
@@ -90,7 +116,6 @@ describe("evaluateTestRunnerRow", () => {
 		pass: "pass",
 		fail: "fail",
 		broken: "broken",
-		hide: [],
 	};
 
 	it("asks the four events, each with its own test content", async () => {
@@ -108,7 +133,7 @@ describe("evaluateTestRunnerRow", () => {
 							text: "TestA a_test.go",
 						};
 			},
-			absent: async () => ({ runner: "go", didNotRun: true }),
+			absent: async () => ({ runner: "go", didNotRun: true, error: GONE }),
 		};
 		const rows = await evaluateTestRunnerRow(row, { newRoot, ...answers });
 		expect(contents).toEqual(["fail", "pass", "broken"]);
@@ -138,7 +163,7 @@ describe("evaluateTestRunnerRow", () => {
 			observe: async () => {
 				throw new Error("boom");
 			},
-			absent: async () => ({ runner: "go", didNotRun: true }),
+			absent: async () => ({ runner: "go", didNotRun: true, error: GONE }),
 		});
 		expect(threw.map((r) => r.state)).toEqual(["fail", "fail", "fail", "pass"]);
 	});
@@ -162,6 +187,41 @@ describe("evaluateTestRunnerRow", () => {
 });
 
 describe("TEST_RUNNER_ROWS", () => {
+	// The gradle client starts the wrapper, so hiding `gradle` alone proved nothing.
+	it("hides the program the gradle client starts", () => {
+		const gradle = TEST_RUNNER_ROWS.find((r) => r.id === "gradle-test");
+		expect(gradle?.hide).toContain("gradlew");
+	});
+
+	// #6808 review: vitest's and jest's answer names no tool, hidden or not.
+	it.each(["vitest", "jest"])(
+		"states the %s absent answer only while its fetch is off",
+		async (runner) => {
+			const row = TEST_RUNNER_ROWS.find((r) => r.id === `${runner}-latest`);
+			const state = async (offline: boolean) => {
+				const rows = await evaluateTestRunnerRow(
+					{ ...row!, install: undefined, version: undefined },
+					{
+						newRoot,
+						observe: async () => ({ runner }),
+						absent: async () => ({
+							runner,
+							passed: 0,
+							failed: 0,
+							didNotRun: true,
+							offline,
+							error: `Could not read ${runner} test output (no report)`,
+						}),
+					},
+				);
+				return rows.find((r) => r.runner === "absent")?.state;
+			};
+			expect(row?.absentExtra).toEqual({ npm_config_offline: "true" });
+			expect(await state(true)).toBe("known-defect");
+			expect(await state(false)).toBe("fail");
+		},
+	);
+
 	it("has one row for every runner the client supports", () => {
 		const client = readFileSync(
 			resolve(ROOT, "clients/test-runner-client.ts"),
@@ -215,9 +275,10 @@ describe("scheduled workflows", () => {
 			steps("tool-smoke.yml").find((step) => step.id === "tool_layer")?.run ??
 			"";
 		expect(run).toContain("smoke-tools.mjs --test-runners --verbose");
-		expect(run.indexOf('export PATH="$RUNNER_TEMP/linters/bin:')).toBeLessThan(
-			run.indexOf("--test-runners"),
-		);
+		const exported = 'export PATH="$RUNNER_TEMP/linters/bin:';
+		// Without this, a deleted export gives -1, which is below every position.
+		expect(run).toContain(exported);
+		expect(run.indexOf(exported)).toBeLessThan(run.indexOf("--test-runners"));
 		expect(run).toContain("set -o pipefail");
 		// Every command runs; a red one must not hide the next, nor be lost.
 		const commands = run

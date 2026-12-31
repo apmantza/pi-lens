@@ -10,6 +10,9 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 
+/** What a spawn of a hidden command is turned into: a file that is not there. */
+export const HIDDEN_COMMAND = path.join(path.sep, "pi-lens-hidden-command");
+
 /**
  * In this process, a spawn of a hidden command fails as a missing one, however
  * it is spelled. PATH cannot hide the install places a client names in full
@@ -17,7 +20,6 @@ import path from "node:path";
  */
 export function hideSpawns(hidden) {
 	const names = new Set(hidden);
-	const gone = path.join(path.sep, "pi-lens-hidden-command");
 	const hides = (command) => {
 		const name = path.basename(String(command)).toLowerCase();
 		return names.has(name.replace(/\.(exe|cmd|bat)$/, ""));
@@ -38,7 +40,7 @@ export function hideSpawns(hidden) {
 	for (const method of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
 		const real = childProcess[method];
 		childProcess[method] = (command, ...rest) =>
-			real(hides(command) ? gone : command, ...rest);
+			real(hides(command) ? HIDDEN_COMMAND : command, ...rest);
 	}
 	syncBuiltinESMExports();
 }

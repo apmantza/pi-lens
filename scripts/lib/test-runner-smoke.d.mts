@@ -18,7 +18,6 @@ export interface TestRunnerRow {
 	needs?: string[];
 	hide: string[];
 	absentExtra?: Record<string, string>;
-	absentWithout?: string[];
 	install?: (root: string) => string | null;
 	version?: (root: string) => string | undefined;
 }
@@ -31,6 +30,7 @@ export interface RunAnswer {
 	error?: string;
 	completed?: boolean;
 	didNotRun?: boolean;
+	offline?: boolean;
 	text?: string;
 }
 
@@ -47,7 +47,12 @@ export function observeRun(run: {
 
 export function judgeRun(
 	event: string,
-	rowDef: { runner: string; test: string; testName: string },
+	rowDef: {
+		runner: string;
+		test: string;
+		testName: string;
+		hide: string[];
+	},
 	seen: RunAnswer,
 ): { kind: "ok" | "wrong"; got: string; detail: string };
 

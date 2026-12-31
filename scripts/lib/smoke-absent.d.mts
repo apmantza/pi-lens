@@ -1,4 +1,6 @@
 /** See `smoke-absent.mjs`. */
+/** What a hidden command is spawned as. */
+export const HIDDEN_COMMAND: string;
 export function hiddenPath(
 	searchPath: string,
 	hidden: readonly string[],

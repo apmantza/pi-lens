@@ -9,7 +9,8 @@
  *   failing  a failing test is counted, and the text names the test and its file
  *   passing  a passing test is a completed pass, and the text says passed
  *   broken   a syntax error is never a pass: the answer says the run did not happen
- *   absent   with the tool not findable, the same
+ *   absent   with the tool not findable, the same, and the answer says the
+ *            command it started is not there
  *
  * The npm and pip runners install at their LATEST version, not the repo pin:
  * the point is to see the next major before a user does. The others use what
@@ -25,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainModule } from "./is-main-module.mjs";
 import { safeRm } from "./safe-rm.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./scratch-dir.mjs";
-import { absentEnv, hideSpawns } from "./smoke-absent.mjs";
+import { absentEnv, HIDDEN_COMMAND, hideSpawns } from "./smoke-absent.mjs";
 import { declare } from "./smoke-linter-events.mjs";
 import { TEST_RUNNER_DEFECTS } from "./test-runner-defects.mjs";
 
@@ -134,7 +135,8 @@ const exTest = (body) =>
  * One row per runner. `files` is the project without its test, `test` the test
  * file, `pass`/`fail`/`broken` its contents. `needs` is the toolchain, `hide`
  * the commands the `absent` event makes unfindable, `install` what follows the
- * passing project (an error string, or null).
+ * passing project (an error string, or null). vitest and jest start through
+ * `npx`, so they hide nothing and only turn the fetch off.
  */
 export const TEST_RUNNER_ROWS = [
 	{
@@ -264,9 +266,8 @@ export const TEST_RUNNER_ROWS = [
 			// A wrapper that runs the provisioned gradle and downloads nothing.
 			gradlew: '#!/bin/sh\nexec gradle --offline "$@"\n',
 		},
-		hide: ["gradle"],
-		// Without a wrapper there is nothing the client can start.
-		absentWithout: ["gradlew"],
+		// The client starts the wrapper, never `gradle`.
+		hide: ["gradle", "gradlew"],
 		install: (root) => {
 			const tools = toolsRoot();
 			if (!tools) return "the provision-linters.sh tools are not on PATH";
@@ -362,8 +363,25 @@ export async function observeRun({ root, testFile }) {
 		error: result.error ?? "",
 		completed: isCompletedPassResult(result),
 		didNotRun: isRunnerErrorResult(result),
+		offline: process.env.npm_config_offline === "true",
 		text: client.formatResult(result),
 	};
+}
+
+/**
+ * The `absent` rule for every runner: the client says the command it started
+ * is not there. Only a hidden one is turned into `HIDDEN_COMMAND`; on Windows
+ * a command that PATH no longer holds is refused before the spawn, by name.
+ */
+function saysToolMissing(rowDef, error) {
+	const gone =
+		process.platform === "win32"
+			? [HIDDEN_COMMAND, ...rowDef.hide]
+			: [HIDDEN_COMMAND];
+	return (
+		rowDef.hide.length > 0 &&
+		gone.some((name) => error === `Runner error: spawn ${name} ENOENT`)
+	);
 }
 
 /** Judge one event's answer. `got` is the wrong answer a defect entry states. */
@@ -378,7 +396,7 @@ export function judgeRun(event, rowDef, seen) {
 				seen.failed > 0 && !seen.error && namesTest && namesFile === true,
 			passing: seen.completed === true && text.includes("passed"),
 			broken: seen.didNotRun === true,
-			absent: seen.didNotRun === true,
+			absent: seen.didNotRun === true && saysToolMissing(rowDef, seen.error),
 		}[event] === true;
 	const got = [
 		`runner=${seen.runner}`,
@@ -386,6 +404,9 @@ export function judgeRun(event, rowDef, seen) {
 		`failed=${seen.failed}`,
 		`error=${seen.error ? "yes" : "no"}`,
 		...(event === "failing" ? [`test=${namesTest}`, `file=${namesFile}`] : []),
+		...(event === "absent"
+			? [`offline=${seen.offline === true}`, `reason=${seen.error}`]
+			: []),
 	].join(" ");
 	const said = `${text} ${seen.error ?? ""}`.replace(/\s+/g, " ").trim();
 	return {
@@ -460,13 +481,7 @@ export async function evaluateTestRunnerRow(
 			let seen;
 			if (event === "absent") {
 				const bare = newRoot();
-				const without = rowDef.absentWithout ?? [];
-				writeFiles(
-					bare,
-					Object.fromEntries(
-						Object.entries(project).filter(([rel]) => !without.includes(rel)),
-					),
-				);
+				writeFiles(bare, project);
 				seen = await absent(rowDef, bare);
 			} else {
 				const content = { failing: "fail", passing: "pass", broken: "broken" };

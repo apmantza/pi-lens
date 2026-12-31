@@ -53,11 +53,11 @@ node scripts/local-nightly.mjs --test-runners=all
 node scripts/local-nightly.mjs --test-runners=cargo-test,rspec
 ```
 
-Each row of `TEST_RUNNER_ROWS` (`scripts/lib/test-runner-smoke.mjs`) is a small project for one runner that pi-lens supports. The row asks the real client for four answers: a failing test (named with its file), a passing run, a broken test file (never passed), and a runner that cannot be found (the same). A skip is a red row. A wrong answer that the product gives today is stated exactly in `scripts/lib/test-runner-defects.mjs`. The tools come from `scripts/provision-linters.sh`, except vitest, jest and pytest, which each run installs at their newest version.
+Each row of `TEST_RUNNER_ROWS` (`scripts/lib/test-runner-smoke.mjs`) is a small project for one runner that pi-lens supports. The row asks the real client for four answers: a failing test (named with its file), a passing run, a broken test file (never passed), and a runner that cannot be found (never passed, and the answer says the command is not there). A skip is a red row. A wrong answer that the product gives today is stated exactly in `scripts/lib/test-runner-defects.mjs`. The tools come from `scripts/provision-linters.sh`, except vitest, jest and pytest, which each run installs at their newest version.
 
 ## Run one row
 
-To check one tool, name its row with the option for its table: `--linters=<linter>`, `--formatters=<fixture>`, `--autofix=<fixture>` or `--test-runners=<row>`. For a language server, name the server or the fixture. A name that the table does not have prints the names that it does.
+To check one tool, name its row with the option for its table: `--linters=<linter>`, `--formatters=<fixture>`, `--autofix=<fixture>` or `--test-runners=<row>`. For a language server, name the server or the fixture. A name that the table does not have prints the names that it does. An unknown language server or fixture name is printed back with no list.
 
 ## Read the result
 

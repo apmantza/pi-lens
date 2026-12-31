@@ -84,6 +84,29 @@ describe("hiddenPath over a directory that cannot be listed", () => {
 		}
 	};
 
+	// An empty PATH entry is the current directory on POSIX (#6808 review).
+	it("leaves no empty entry where it was, before a kept directory", () => {
+		const env = setupTestEnvironment("pi-lens-hidden-path-");
+		try {
+			const dir = pathDir(env.tmpDir, "python");
+			const kept = path.join(env.tmpDir, "kept");
+			fs.mkdirSync(kept);
+			const list = fs.readdirSync;
+			vi.spyOn(fs, "readdirSync").mockImplementation(((target: string) => {
+				if (target === dir) throw failing("EACCES");
+				return list(target);
+			}) as typeof fs.readdirSync);
+			const built = hiddenPath(
+				[dir, kept].join(path.delimiter),
+				["python"],
+				path.join(env.tmpDir, "shadow"),
+			);
+			expect(built.split(path.delimiter)).toEqual([kept]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("drops it when it holds the program", () => {
 		expect(unlisted("python")).toBe("");
 	});
