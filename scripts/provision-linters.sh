@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The linters pi-lens does not install, for the linter nightly (#6475): the
+# The linters and formatters pi-lens does not install, for the nightly (#6475): the
 # local image and `.github/workflows/tool-smoke.yml` both run this. Each goes
 # under <dir>, and <dir>/bin must be on PATH. typos is the version lint.yml
 # runs; phpstan is the version of the captured runner fixture.
@@ -43,3 +43,22 @@ GOPATH="$work/go" GOFLAGS=-modcacherw GOBIN="$dir/bin" \
   go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 npm install --global --prefix "$dir" eslint@9 prisma@7 --no-audit --no-fund
+
+# The formatters pi-lens does not install, for the format rows (#6475).
+get terraform.zip 33ac217458ba8b44ce2813553083bc132c9a07e41a79c2e3627977682d283093 \
+  https://releases.hashicorp.com/terraform/1.14.0/terraform_1.14.0_linux_amd64.zip
+unzip -q terraform.zip terraform -d "$dir/bin"
+get ormolu.zip 367eb4969986504cf171f71f91e24ea5d7d9d97c41701e8e6eef9b642fd0d201 \
+  https://github.com/tweag/ormolu/releases/download/0.9.0.0/ormolu-x86_64-linux.zip
+unzip -q ormolu.zip ormolu -d "$dir/bin"
+chmod +x "$dir/bin/ormolu"
+echo 'clang-format==23.1.8 --hash=sha256:c19d177badee30701cdfc7d943102a806bf8455bd5061efda2082f68752ef843' >clang-format.txt
+python3 -m pip install --no-deps --require-hashes --target "$dir/clang-format" -r clang-format.txt
+ln -sf "$dir/clang-format/clang_format/data/bin/clang-format" "$dir/bin/clang-format"
+# NuGet and RubyGems verify what they download; the version is the pin.
+dotnet tool install csharpier --version 1.4.3 --tool-path "$dir/bin"
+dotnet tool install fantomas --version 8.1.8 --tool-path "$dir/bin"
+gem install standard --version 1.57.0 --install-dir "$dir/gems" --no-document
+printf '#!/bin/sh\nGEM_PATH="%s:$(ruby -e "puts Gem.path.join(%%q(:))")" exec "%s/bin/standardrb" "$@"\n' \
+  "$dir/gems" "$dir/gems" >"$dir/bin/standardrb"
+chmod +x "$dir/bin/standardrb"

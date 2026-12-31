@@ -17,6 +17,15 @@ export const LAYERS = [
 /** The linter layer (#6475), alone: it starts no language server. */
 export const LINTER_LAYER = "linters";
 
+/**
+ * The other layers that start no language server (#6475): each runs alone,
+ * `<flag>=<names|all>`, as `smoke-tools.mjs --<layer>`.
+ */
+export const TABLE_LAYERS = {
+	"--formatters": "format",
+	"--autofix": "autofix",
+};
+
 export const EXIT = {
 	ok: 0,
 	red: 1,
@@ -78,6 +87,20 @@ const OPTIONS = {
 			);
 		o.linters = names.includes("all") ? [] : names;
 	},
+	// The names are the harness's own rows, so the plan refuses an unknown one.
+	...Object.fromEntries(
+		Object.entries(TABLE_LAYERS).map(([flag, layer]) => [
+			flag,
+			(o, v) => {
+				const names = v.split(",");
+				o.tables.push({
+					flag,
+					layer,
+					names: names.includes("all") ? [] : names,
+				});
+			},
+		]),
+	),
 	"--layers": (o, v) => {
 		o.layers = v.split(",");
 		const unknown = o.layers.filter((layer) => !LAYERS.includes(layer));
@@ -106,6 +129,7 @@ export function parseOptions(argv) {
 		out: null,
 		refresh: null,
 		linters: null,
+		tables: [],
 	};
 	let all = false;
 	for (const arg of argv) {
@@ -126,17 +150,25 @@ export function parseOptions(argv) {
 		}
 	}
 	if (options.command !== "run") return options;
-	if (options.linters) {
+	const alone = [
+		...(options.linters
+			? [{ flag: "--linters", layer: LINTER_LAYER, names: options.linters }]
+			: []),
+		...options.tables,
+	];
+	if (alone.length > 0) {
+		const [{ flag, layer, names }] = alone;
 		if (
+			alone.length > 1 ||
 			all ||
 			options.names.length > 0 ||
 			argv.some((a) => a.startsWith("--layers="))
 		)
 			throw new UsageError(
-				"--linters takes no server, fixture, --all or --layers",
+				`${flag} takes no server, fixture, --all, --layers or second such flag`,
 			);
-		options.layers = [LINTER_LAYER];
-		options.names = options.linters;
+		options.layers = [layer];
+		options.names = names;
 		return options;
 	}
 	if (all === options.names.length > 0)

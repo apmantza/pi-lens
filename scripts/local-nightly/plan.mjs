@@ -48,23 +48,28 @@ const linterPopulation = async () => {
 		: (await load("scripts/lib/smoke-linter-events.mjs")).linterNames();
 	return { linters: names.map((lang) => ({ lang })) };
 };
+// #6475: a fixture table's layer starts no server either.
+const tables = { format: "FORMAT_FIXTURES", autofix: "AUTOFIX_FIXTURES" };
+const alone = layerList === "linters" || Object.hasOwn(tables, layerList);
 const LAYERS =
 	layerList === "linters"
 		? await linterPopulation()
-		: {
-				lsp: harness.LSP_FIXTURES,
-				"lsp-gate": harness.lspGatePopulation().gated,
-				"lens-full": harness.lensFullPopulation(),
-				"lsp-cascade": CASCADE_FIXTURES,
-				"lsp-budgets": harness.productionBudgetPopulation(),
-				"lsp-late-delivery": harness.productionBudgetPopulation(),
-			};
+		: alone
+			? { [layerList]: harness[tables[layerList]] }
+			: {
+					lsp: harness.LSP_FIXTURES,
+					"lsp-gate": harness.lspGatePopulation().gated,
+					"lens-full": harness.lensFullPopulation(),
+					"lsp-cascade": CASCADE_FIXTURES,
+					"lsp-budgets": harness.productionBudgetPopulation(),
+					"lsp-late-delivery": harness.productionBudgetPopulation(),
+				};
 
 const { layers, servers, unknown } = select(
 	LAYERS,
 	layerList.split(","),
 	names,
-	layerList === "linters" ? () => [] : serversOf,
+	alone ? () => [] : serversOf,
 );
 if (unknown.length > 0) {
 	console.error(`no fixture and no server is named: ${unknown.join(", ")}`);

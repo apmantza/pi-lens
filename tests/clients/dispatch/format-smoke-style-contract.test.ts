@@ -84,7 +84,7 @@ describe("format-smoke fixtures honor the style-preserving contract (#1144)", ()
 		expect(new Set(pinned.map((fx) => fx.formatter))).toEqual(STYLE_PINNING);
 	});
 
-	it.each(pinned.filter((fx) => fx.expect !== "preserve"))(
+	it.each(pinned.filter((fx) => !fx.expect))(
 		"$lang/$formatter supplies style evidence so a rewrite is reachable",
 		(fx) => {
 			const dir = path.join(repoRoot, fx.dir);
@@ -152,13 +152,24 @@ describe("format-smoke fixtures honor the style-preserving contract (#1144)", ()
 	});
 
 	it("keeps a fixture that pins the refusal itself", () => {
-		const preserve = FORMAT_FIXTURES.filter((fx) => fx.expect === "preserve");
+		// A row with expectedCwd preserves because of an ignore file, not style.
+		const preserve = FORMAT_FIXTURES.filter(
+			(fx) => fx.expect === "preserve" && !fx.expectedCwd,
+		);
 		expect(preserve.length).toBeGreaterThan(0);
 		for (const fx of preserve) {
 			const dir = path.join(repoRoot, fx.dir);
 			const content = fs.readFileSync(path.join(dir, fx.file), "utf8");
 			expect(hasDetectableIndentation(content)).toBe(false);
-			expect(hasFormatterConfig(dir)).toBe(false);
+			// package.json and its lockfile are the tool's agreement evidence
+			// (#3005), not a style choice.
+			expect(
+				fs
+					.readdirSync(dir)
+					.filter(
+						(entry) => entry !== "package.json" && CONFIG_FILES.has(entry),
+					),
+			).toEqual([]);
 		}
 	});
 });

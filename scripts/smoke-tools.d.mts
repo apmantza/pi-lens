@@ -222,8 +222,12 @@ export interface FormatFixture {
 	 * "reformat" (default) — the formatter must rewrite the mis-formatted file.
 	 * "preserve" — #1144's style-preserving refusal: the formatter is selected
 	 * but must leave an unconfigured, style-less file byte-identical.
+	 * "decline" (#6475) — no evidence the project chose the tool: leave the file
+	 * alone and say why.
 	 */
-	expect?: "reformat" | "preserve";
+	expect?: "reformat" | "preserve" | "decline";
+	/** The directory the formatter must be spawned in (#2777). */
+	expectedCwd?: string;
 }
 export interface FormatResult {
 	success: boolean;
