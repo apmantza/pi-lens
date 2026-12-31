@@ -28,6 +28,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestEnvironment } from "./test-utils.js";
 import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { circularDepsToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/madge.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -680,6 +681,36 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 				);
 			} finally {
 				fs.chmodSync(dir, 0o755);
+			}
+		},
+	);
+});
+
+// Recurrence #6772: "could not read a folder" is the walk's answer. A folder
+// that is gone is not one, and both collectors must say the same.
+describe("the source walk reports a folder it could not read (#6772)", () => {
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"marks an unreadable root and not a missing one, sync and async",
+		async () => {
+			const {
+				collectSourceFilesWithBudget,
+				collectSourceFilesWithBudgetAsync,
+			} = await import("../../clients/source-filter.js");
+			const env = setupTestEnvironment("pi-lens-walk-unreadable-");
+			const locked = path.join(env.tmpDir, "locked");
+			fs.mkdirSync(locked, { mode: 0o100 });
+			try {
+				const gone = path.join(env.tmpDir, "gone");
+				for (const collect of [
+					collectSourceFilesWithBudget,
+					collectSourceFilesWithBudgetAsync,
+				]) {
+					expect((await collect(locked)).directoryUnreadable).toBe(true);
+					expect((await collect(gone)).directoryUnreadable).toBeUndefined();
+				}
+			} finally {
+				fs.chmodSync(locked, 0o755);
+				env.cleanup();
 			}
 		},
 	);
