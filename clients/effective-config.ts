@@ -72,6 +72,7 @@ import { peekPiLensProjectConfig } from "./project-lens-config.js";
 import {
 	disabledServerRecords,
 	explainServersForFile,
+	ignoredEntryRecords,
 	projectLspChoice,
 	registerLSPConfig,
 	type RegisteredLSPConfig,
@@ -695,13 +696,14 @@ export async function effectiveConfig(
 		// The unknown `dispatch.disabledRunners` ids are records too: the pure
 		// `disabledRunnersOf` derives them without reporting (this query is not a
 		// dispatch), so a typo'd id shows here even where notifications are off.
-		// The unknown `lsp.disabledServers` ids are the same, through the pure
-		// `disabledServerRecords` (#5141).
+		// The unknown `lsp.disabledServers` ids and the ignored server-entry
+		// settings are the same, through the pure record builders (#5141, #2372).
 		recordCounts: countBy(
 			[
 				...resolution.records,
 				...disabledRunnersOf(policyResolution).records,
 				...disabledServerRecords(resolution, lspProblems),
+				...ignoredEntryRecords(resolution, lspProblems),
 			],
 			(record) => record.code,
 		),

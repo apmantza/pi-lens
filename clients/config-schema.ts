@@ -47,6 +47,7 @@ import {
 	DENY_KEY,
 	type DenyPolicy,
 	MERGE_STRATEGY_KEY,
+	REFUSE_ENTRY_KEY,
 } from "./config-core/schema.js";
 import {
 	flagConfigSectionKeys,
@@ -100,6 +101,15 @@ const LSP_KEY_TYPES: Readonly<Record<string, "object" | "array">> = {
 
 export { LSP_KEY_TYPES };
 
+/** The fields the schema names on an `lsp.servers` / `lsp.serverOverrides` entry. */
+export function lspEntryFields(
+	section: "servers" | "serverOverrides",
+): readonly string[] {
+	const node =
+		section === "servers" ? lspServerEntryNode() : lspServerOverrideNode();
+	return Object.keys(node.properties as Record<string, unknown>);
+}
+
 /**
  * The canonical `lsp.*` keys that carry a DENIAL rather than an ordinary value
  * (#2427).
@@ -131,6 +141,34 @@ const LSP_KEY_DENY: Readonly<Record<string, DenyPolicy>> = {
 function denyAnnotation(key: string): { [DENY_KEY]?: DenyPolicy } {
 	const policy = LSP_KEY_DENY[key];
 	return policy === undefined ? {} : { [DENY_KEY]: policy };
+}
+
+/**
+ * The two fields that build a server's command line (#2372). A value they do
+ * not take refuses the whole entry in that file (`x-refuse-entry`): nothing is
+ * launched on part of a command.
+ */
+function commandNode(): ConfigSchemaNode {
+	const tier = { [STABILITY_TIER_KEY]: "experimental" } as const;
+	const program = { type: "string", minLength: 1, ...tier };
+	return {
+		// The string form is accepted for the compatibility window; argv is
+		// the canonical form.
+		anyOf: [
+			program,
+			{
+				type: "array",
+				minItems: 1,
+				prefixItems: [program],
+				items: { type: "string", ...tier },
+				...tier,
+			},
+		],
+		description:
+			"a non-empty string, or an array of strings that starts with the program",
+		[REFUSE_ENTRY_KEY]: true,
+		...tier,
+	};
 }
 
 /**
@@ -180,12 +218,17 @@ function lspServerEntryNode(): ConfigSchemaNode {
 				enum: ["language", "auxiliary"],
 				[STABILITY_TIER_KEY]: "experimental",
 			},
-			// `command` accepts string here solely for the compatibility window;
-			// argv is the canonical form.
-			command: { [STABILITY_TIER_KEY]: "experimental" },
+			command: commandNode(),
 			args: {
-				type: "array",
-				items: { type: "string", [STABILITY_TIER_KEY]: "experimental" },
+				anyOf: [
+					{
+						type: "array",
+						items: { type: "string", [STABILITY_TIER_KEY]: "experimental" },
+						[STABILITY_TIER_KEY]: "experimental",
+					},
+				],
+				description: "an array of strings",
+				[REFUSE_ENTRY_KEY]: true,
 				[STABILITY_TIER_KEY]: "experimental",
 			},
 			extensions: {
@@ -221,7 +264,7 @@ function lspServerOverrideNode(): ConfigSchemaNode {
 		additionalProperties: true,
 		[STABILITY_TIER_KEY]: "experimental",
 		properties: {
-			command: { [STABILITY_TIER_KEY]: "experimental" },
+			command: commandNode(),
 			env: {
 				type: "object",
 				additionalProperties: {
@@ -254,6 +297,9 @@ function lspNamespace(): ConfigSchemaNode {
 		const declared = LSP_KEY_TYPES[key];
 		properties[key] = {
 			...(declared ? { type: declared } : {}),
+			...(declared === "array"
+				? { items: { type: "string", [STABILITY_TIER_KEY]: "experimental" } }
+				: {}),
 			[STABILITY_TIER_KEY]: "experimental",
 			...(declared === "object"
 				? key === "servers"
