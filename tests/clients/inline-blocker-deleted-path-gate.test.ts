@@ -39,8 +39,13 @@ import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../support/trusted-project.js";
+import type { FunctionCallGraph } from "../../clients/call-graph.js";
+import { evaluateGitGuard } from "../../clients/git-guard.js";
+import { initLensEventsGetter } from "../../clients/lens-events.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
-import { CacheManager } from "../../clients/cache-manager.js";
+import { CacheManager, fromTurnStateKey } from "../../clients/cache-manager.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { formatDiagnostics } from "../../clients/dispatch/utils/format-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -128,9 +133,10 @@ function dispatchWith(blockers: Diagnostic[]) {
 function toolResultDeps(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
+	flags = ["no-lsp"],
 ) {
 	return {
-		getFlag: (name: string) => name === "no-lsp",
+		getFlag: (name: string) => flags.includes(name),
 		dbg: () => {},
 		runtime,
 		cacheManager,
@@ -180,9 +186,10 @@ async function edit(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	filePath: string,
+	flags?: string[],
 ): Promise<string> {
 	const returned = await handleToolResult({
-		...toolResultDeps(runtime, cacheManager),
+		...toolResultDeps(runtime, cacheManager, flags),
 		event: {
 			toolName: "edit",
 			input: { path: filePath },
@@ -465,4 +472,267 @@ describe("#4733 r2: the pipeline marks a whole-file verdict only for a dispatch 
 		]);
 		expect(settled).toEqual(["every running runner answered"]);
 	});
+});
+
+function put(file: string): string {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, "const x = 1;\n");
+	return file;
+}
+
+const keys = (...files: string[]) => files.map(normalizeMapKey).sort();
+
+// #6375: a turn-state key is relative to the turn's cwd, or absolute outside
+// it. The turn end used to resolve it with the runner-path guess, which walks up
+// the parents for a missing file and trims a folder name that repeats: a deleted
+// `config.ts` became the parent folder's `config.ts`, and `app/app/mod.py`
+// became `app/mod.py`, in the record the commit gate reads.
+describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
+	let root: string;
+	let cwd: string;
+	let targetsAsked: string[];
+	let madgeAsked: string[];
+
+	beforeEach(() => {
+		root = fs.realpathSync(tmpDir);
+		cwd = tmpDir = path.join(root, "app");
+		fs.mkdirSync(cwd);
+		targetsAsked = [];
+		madgeAsked = [];
+		clearLastAnalyzedStateCache();
+		// Every edit of `live.ts` blocks; any other file is clean.
+		vi.mocked(dispatchLintWithResult).mockImplementation((async (
+			filePath: string,
+		) =>
+			dispatchWith(
+				filePath.endsWith("live.ts")
+					? [blockingDiagnostic(filePath, 1, LIVE_MARKER, "lsp")]
+					: [],
+			)) as never);
+	});
+
+	const editGuarded = (s: ReturnType<typeof newSession>, file: string) =>
+		edit(s.runtime, s.cacheManager, file, ["no-lsp", "lens-guard"]);
+
+	async function guardedTurnEnd(s: ReturnType<typeof newSession>) {
+		await handleTurnEnd({
+			...turnEndDeps(s.runtime, s.cacheManager),
+			getFlag: (name: string) =>
+				name === "lens-guard" || name === "lens-turn-end-madge",
+			depChecker: {
+				ensureAvailable: async () => true,
+				checkFilesBatch: async (files: string[]) => {
+					madgeAsked.push(...files);
+					return { results: new Map(), stats: {} };
+				},
+			},
+			testRunnerClient: {
+				getTestRunTarget: (file: string) => {
+					targetsAsked.push(normalizeMapKey(file));
+					return null;
+				},
+			},
+		} as unknown as Parameters<typeof handleTurnEnd>[0]);
+		const record = s.cacheManager.readCache<{
+			content: string;
+			affectedFiles: string[];
+			blockingFiles: string[];
+			provenance?: { files: Array<{ path: string }> };
+		}>("turn-end-findings", cwd)?.data;
+		const commit = evaluateGitGuard(s.runtime, s.cacheManager, cwd);
+		return {
+			text: record?.content ?? "",
+			// The record keeps native separators on Windows.
+			affected: (record?.affectedFiles ?? []).map(normalizeMapKey),
+			blocking: (record?.blockingFiles ?? []).map(normalizeMapKey),
+			stamped: (record?.provenance?.files ?? []).map((f) =>
+				normalizeMapKey(f.path),
+			),
+			commit: String(commit.block) + " " + (commit.reason ?? ""),
+		};
+	}
+
+	it("names the deleted file, not the namesake one folder up", async () => {
+		const outside = put(path.join(root, "config.ts"));
+		const config = put(path.join(cwd, "config.ts"));
+		const live = put(path.join(cwd, "live.ts"));
+		const s = newSession();
+		s.runtime.callGraph = {
+			callees: new Map(),
+			callers: new Map([[config + ":doThing", new Set([live + ":run"])]]),
+			edges: [
+				{
+					callerKey: live + ":run",
+					calleeKey: config + ":doThing",
+					weight: 1,
+					evidenceCount: 1,
+				},
+			],
+			inDegree: new Map(),
+			unresolvedRefs: 0,
+			totalRefs: 1,
+			coverage: { complete: true },
+			builtAt: new Date().toISOString(),
+		} as unknown as FunctionCallGraph;
+		await editGuarded(s, config);
+		await editGuarded(s, live);
+		s.cacheManager.addModifiedRange(
+			config,
+			{ start: 1, end: 1 },
+			true,
+			cwd,
+			"pi-lens-3190",
+			"pi",
+		);
+		fs.rmSync(config);
+		const published: string[] = [];
+		initLensEventsGetter(() => (_name: string, payload: unknown) => {
+			const event = payload as { cwd: string; filePaths?: string[] };
+			// Another case's late delivery can still publish.
+			if (event.cwd === cwd) published.push(...(event.filePaths ?? []));
+		});
+
+		const got = await guardedTurnEnd(s);
+		// The bus publishes on a later tick.
+		await new Promise((resolve) => setImmediate(resolve));
+		initLensEventsGetter(undefined);
+
+		const expected = keys(config, live);
+		expect([...published].sort()).toEqual(expected);
+		expect(madgeAsked).toEqual([normalizeMapKey(config)]);
+		expect([...got.affected].sort()).toEqual(expected);
+		expect([...got.blocking].sort()).toEqual(expected);
+		expect(got.affected).not.toContain(normalizeMapKey(outside));
+		expect(got.text).toContain(LIVE_MARKER);
+		expect(got.text).toContain("doThing");
+		expect(got.commit).toContain("true ");
+		expect(got.commit).not.toContain(outside);
+		expect(targetsAsked).not.toContain(normalizeMapKey(outside));
+		expect(targetsAsked).toContain(normalizeMapKey(config));
+	});
+
+	it("keeps a folder name that repeats the cwd's (app/app/mod.py)", async () => {
+		const trimmed = put(path.join(cwd, "mod.py"));
+		const real = put(path.join(cwd, "app", "mod.py"));
+		const live = put(path.join(cwd, "live.ts"));
+		const s = newSession();
+		await editGuarded(s, real);
+		await editGuarded(s, live);
+		s.runtime.recordCodeQualityWarnings([
+			{
+				id: "cq:1",
+				filePath: real,
+				displayPath: "app/mod.py",
+				line: 1,
+				severity: "warning",
+				tool: "ast-grep",
+				rule: "too-long",
+				message: "function too long",
+				category: "maintainability",
+				origin: "dispatch",
+			},
+		]);
+
+		const got = await guardedTurnEnd(s);
+
+		expect([...got.affected].sort()).toEqual(keys(real, live));
+		expect(got.affected).not.toContain(normalizeMapKey(trimmed));
+		expect(targetsAsked).toContain(normalizeMapKey(real));
+		expect(targetsAsked).not.toContain(normalizeMapKey(trimmed));
+		// The write stamp is looked up by the same identity.
+		const report = s.cacheManager.readCache<{
+			files: Array<{ fileSeq?: number }>;
+		}>("code-quality-warnings", cwd)?.data;
+		expect(report?.files[0]?.fileSeq).toBe(1);
+	});
+
+	it("stamps the file a scan named from the cwd (app/app/x.go)", async () => {
+		const trimmed = put(path.join(cwd, "x.go"));
+		const real = put(path.join(cwd, "app", "x.go"));
+		const live = put(path.join(cwd, "live.ts"));
+		const s = newSession();
+		await editGuarded(s, live);
+		s.cacheManager.writeCache(
+			"govulncheck",
+			{
+				success: true,
+				scannedAt: new Date(Date.now() + 60_000).toISOString(),
+				findings: [
+					{
+						osv: "GO-2024-1111",
+						module: "example.com/module",
+						trace: [{ filename: "app/x.go", line: 1 }],
+					},
+				],
+			},
+			cwd,
+		);
+
+		const got = await guardedTurnEnd(s);
+
+		expect(got.text).toContain("GO-2024-1111");
+		expect(got.stamped).toContain(normalizeMapKey(real));
+		expect(got.stamped).not.toContain(normalizeMapKey(trimmed));
+	});
+
+	it.each([
+		[
+			"a file through a linked folder",
+			() => {
+				put(path.join(cwd, "real", "x.ts"));
+				fs.symlinkSync(
+					path.join(cwd, "real"),
+					path.join(cwd, "link"),
+					"junction",
+				);
+				return path.join(cwd, "link", "x.ts");
+			},
+		],
+		["a file outside the cwd", () => put(path.join(root, "other", "x.ts"))],
+		[
+			"a file in a nested project",
+			() => {
+				put(path.join(cwd, "pkg", "package.json"));
+				return put(path.join(cwd, "pkg", "src", "x.ts"));
+			},
+		],
+	])("names %s", async (_name, make) => {
+		const file = make();
+		const live = put(path.join(cwd, "live.ts"));
+		const s = newSession();
+		await editGuarded(s, live);
+		if (file.startsWith(cwd + path.sep)) await editGuarded(s, file);
+		// A call from a sub-folder (`lsp-mutation.ts`) records a sibling under
+		// the project root, with an absolute key.
+		else
+			s.cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				cwd,
+				"pi-lens-3190",
+				"pi",
+				root,
+			);
+
+		const got = await guardedTurnEnd(s);
+
+		expect([...got.affected].sort()).toEqual(keys(file, live));
+		expect(got.commit).toContain("true ");
+		expect(targetsAsked).toContain(normalizeMapKey(file));
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"keeps the kernel's reading of `..` after a link in an absolute path",
+		() => {
+			put(path.join(root, "other", "f.ts"));
+			put(path.join(root, "f.ts"));
+			fs.mkdirSync(path.join(root, "other", "dir"));
+			fs.symlinkSync(path.join(root, "other", "dir"), path.join(cwd, "link"));
+
+			expect(fromTurnStateKey(cwd, cwd + "/link/../f.ts")).toBe(
+				normalizeMapKey(path.join(root, "other", "f.ts")),
+			);
+		},
+	);
 });

@@ -7,14 +7,14 @@
  * call each, not the three stages of `lane.ts`.
  */
 
-import * as path from "node:path";
-import type { CacheEntry, CacheManager } from "../cache-manager.js";
+import {
+	type CacheEntry,
+	type CacheManager,
+	fromTurnStateKey,
+} from "../cache-manager.js";
 import { bounded } from "../deadline-utils.js";
 import { filterFindingsByDisposition } from "../dispatch/finding-policy.js";
-import {
-	resolveRunnerPath,
-	toRunnerDisplayPath,
-} from "../dispatch/runner-context.js";
+import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
 import { isHardFailureSummary } from "../hard-failure-summary.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { logLatency } from "../latency-logger.js";
@@ -215,12 +215,9 @@ export function storeScanUnlessWorse(
 	return false;
 }
 
-/**
- * The file a tool or the turn's worklist named under `scanRoot`. Joined first: the runner
- * lookup alone drops a leading folder named like the root (`app/app/mod.py`).
- */
+/** The file a tool named under `scanRoot`: relative to it, or absolute. */
 export function scannedPath(scanRoot: string, file: string): string {
-	return resolveRunnerPath(scanRoot, path.resolve(scanRoot, file));
+	return fromTurnStateKey(scanRoot, file);
 }
 
 /**

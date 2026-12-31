@@ -19,16 +19,13 @@ import {
 	snapshotAdvisoryProvenance,
 } from "../advisory-provenance.js";
 import { emitBounded } from "../bounded-telemetry.js";
-import type { CacheManager } from "../cache-manager.js";
+import { type CacheManager, fromTurnStateKey } from "../cache-manager.js";
 import type { CascadeResult } from "../cascade-types.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
-import {
-	resolveRunnerPath,
-	toRunnerDisplayPath,
-} from "../dispatch/runner-context.js";
+import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
 import {
 	clearGitGuardTestFailure,
 	mergeGitGuardTestFailure,
@@ -490,16 +487,14 @@ function testCandidates({
 	for (const file of files) {
 		add({
 			display: file,
-			abs: resolveRunnerPath(cwd, file),
+			abs: fromTurnStateKey(cwd, file),
 			isNeighbor: false,
 		});
 	}
 	for (const { filePath } of cascadeResults.flatMap((r) => r.neighbors)) {
 		add({
 			display: filePath,
-			abs: path.isAbsolute(filePath)
-				? filePath
-				: resolveRunnerPath(cwd, filePath),
+			abs: fromTurnStateKey(cwd, filePath),
 			isNeighbor: true,
 		});
 	}
