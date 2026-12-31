@@ -219,6 +219,13 @@ export interface Diagnostic {
 	 */
 	restatedBy?: { runnerId?: string; serverId?: string };
 	/**
+	 * #6603: a recorded blocker whose own tool went silent while these runners or
+	 * servers, which can report the same problem, still owe this write's answer.
+	 * Each answer without it drops its id; the last one retires the blocker, a
+	 * copy turns it into `restatedBy`.
+	 */
+	awaiting?: readonly string[];
+	/**
 	 * #5784: a recorded blocker this write kept because its source gave no
 	 * verdict for it (`carryRecordedBlockers`' `keepUnobserved` arm): the id of
 	 * that language server, else that runner. Only a carry sets it, so an

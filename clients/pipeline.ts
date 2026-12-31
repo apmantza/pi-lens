@@ -12,6 +12,7 @@
  *   7. Cascade diagnostics (other files with errors, LSP only)
  */
 
+import { owedRestaters } from "./owed-restatement.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import {
 	admitBlockerReplay,
@@ -2366,10 +2367,11 @@ function buildEnrichedBlockerOutput(
  * would retire stays while any row of the whole run, held-back ones included,
  * states its problem (`reportsSameProblem`). When that row is itself an
  * observed blocker it takes the record; else the recorded row stays, at that
- * row's place, until its tool answers without it (`restatedBy`).
+ * row's place, until its tool answers without it (`restatedBy`). While a tool
+ * that can report the problem still owes its answer, the row stays `awaiting` it.
  */
 function carryRecordedBlockers(
-	prior: readonly Diagnostic[],
+	recordedBefore: readonly Diagnostic[],
 	observed: readonly Diagnostic[],
 	dispatchResult: Pick<
 		DispatchResult,
@@ -2390,8 +2392,12 @@ function carryRecordedBlockers(
 	matched: ReadonlySet<Diagnostic>;
 	reported: ReadonlyMap<Diagnostic, Diagnostic>;
 } {
-	if (prior.length === 0)
+	if (recordedBefore.length === 0)
 		return { carried: [], matched: new Set(), reported: new Map() };
+	// Who owes an answer is this write's to say.
+	const prior: readonly Diagnostic[] = recordedBefore.map(
+		({ awaiting: _awaiting, ...d }) => d,
+	);
 	const stillPromoted = recordedFindingsStillReported(
 		prior.flatMap((d) =>
 			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
@@ -2494,24 +2500,33 @@ function carryRecordedBlockers(
 	const keptRecorded = new Set(kept);
 	for (const d of retired) {
 		const at = positionOf(d);
-		// An edited line has no position; the delta compares line numbers too.
-		const here = { ...d, line: typeof at === "number" ? at : d.line };
-		const copy = wholeRun.find((other) => reportsSameProblem(here, other));
-		if (copy === undefined) continue;
-		keptRecorded.add(d);
-		if (observedNow.has(copy)) {
-			matched.add(copy);
-			continue;
-		}
 		const {
 			recheckRunning: _recheck,
 			unconfirmedBy: _unconfirmed,
 			positionStale: _stale,
 			lineHash: _hash,
+			restatedBy: _restated,
 			...row
-		} = here;
+		} = d;
+		// An edited line has no position; the delta compares line numbers too.
+		const here = { ...row, line: typeof at === "number" ? at : d.line };
+		const copy = wholeRun.find((other) => reportsSameProblem(here, other));
+		if (copy === undefined) {
+			// #6603: silence clears it only once nobody still owes this write an
+			// answer that may repeat it.
+			const awaiting = owedRestaters(here, filePath, [...rechecking]);
+			if (awaiting === undefined) continue;
+			keptRecorded.add(d);
+			carried.push({ ...here, awaiting });
+			continue;
+		}
+		keptRecorded.add(d);
+		if (observedNow.has(copy)) {
+			matched.add(copy);
+			continue;
+		}
 		carried.push({
-			...row,
+			...here,
 			...(copy.column !== undefined && { column: copy.column }),
 			restatedBy: {
 				...(copy.runnerId !== undefined && { runnerId: copy.runnerId }),

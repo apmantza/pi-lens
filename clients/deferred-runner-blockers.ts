@@ -403,6 +403,7 @@ export function retireSettledRunnerBlockers(
 			),
 			markedAtMs: pending.markedAtMs,
 			sha256: bytes ? hashContentBytes(bytes) : undefined,
+			reported: pending.result?.diagnostics ?? [],
 			...(obs.answeredServerIds !== undefined && {
 				answeredServerIds: obs.answeredServerIds,
 			}),

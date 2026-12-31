@@ -21,7 +21,11 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import type { Diagnostic } from "./dispatch/types.js";
-import { findingClassKey } from "./dispatch/rule-id-normalize.js";
+import {
+	findingClassKey,
+	mayRestate,
+	reportsSameProblem,
+} from "./dispatch/rule-id-normalize.js";
 import {
 	ANY_POSITION,
 	foldedFindingIdentity,
@@ -34,6 +38,7 @@ import {
 	inlineBlockerSourceOf,
 	inlineBlockerSources,
 	isCrossFileBlocker,
+	restatementClause,
 } from "./inline-blocker-fields.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import { normalizeMapKey } from "./path-utils.js";
@@ -53,7 +58,18 @@ export function gateCountedRecords(
 	return records.flatMap((entry) =>
 		entry.policySuppressed
 			? []
-			: [{ filePath: entry.filePath, summary: entry.summary.trim() }],
+			: [
+					{
+						filePath: entry.filePath,
+						// #6603: first, so the gate's cut keeps the tool that holds it.
+						summary: [
+							...new Set(
+								entry.diagnostics?.flatMap((d) => restatementClause(d) ?? []),
+							),
+							entry.summary.trim(),
+						].join("\n"),
+					},
+				],
 	);
 }
 
@@ -80,6 +96,62 @@ export function narrowedRecord(
 		sources: inlineBlockerSources(kept),
 		lines: inlineBlockerLines(kept, existing.filePath),
 	};
+}
+
+/** `d` awaiting `ids`: itself when nothing changed, gone when none is left. */
+function withAwaiting(
+	d: Diagnostic,
+	ids: readonly string[],
+): Diagnostic | undefined {
+	if (ids.length === d.awaiting?.length) return d;
+	return ids.length === 0 ? undefined : { ...d, awaiting: ids };
+}
+
+/**
+ * #6603: what one answer about the recorded bytes makes of a blocker awaiting
+ * it. A copy of the problem confirms it, or takes its place when that copy is
+ * recorded itself; an answer without one ends the wait for that source.
+ */
+function answerAwaiting(
+	d: Diagnostic,
+	awaiting: readonly string[],
+	run: RowSource & {
+		reported?: readonly Diagnostic[];
+		unconfirmedServerIds?: readonly string[];
+		answeredServerIds?: readonly string[];
+	},
+	recorded: readonly Diagnostic[],
+): Diagnostic | undefined {
+	const may = (id: string) => mayRestate(d, id);
+	const source = run.serverId ?? run.runnerId;
+	const answers = (id: string) =>
+		id === source ||
+		(id === "lsp" && run.serverId !== undefined && may(source));
+	if (run.reported === undefined || !awaiting.some(answers)) return d;
+	const copy = run.reported.find((other) =>
+		reportsSameProblem(d, { ...other, filePath: d.filePath }),
+	);
+	if (copy !== undefined) {
+		if (recorded.some((r) => r !== d && reportsSameProblem(r, d)))
+			return undefined;
+		const { awaiting: _awaiting, ...row } = d;
+		return {
+			...row,
+			...(copy.column !== undefined && { column: copy.column }),
+			restatedBy: copy.serverId
+				? { serverId: copy.serverId }
+				: { runnerId: copy.runnerId ?? source },
+		};
+	}
+	if (
+		run.unconfirmedServerIds?.some(may) ||
+		(run.answeredServerIds !== undefined && !run.answeredServerIds.some(may))
+	)
+		return d;
+	return withAwaiting(
+		d,
+		awaiting.filter((id) => !answers(id)),
+	);
 }
 
 /** Who speaks: a collect-later runner's run, or one language server's answer. */
@@ -548,6 +620,8 @@ export interface BlockerLedgerOwner {
 	 * module's freshness record, so importing it here would close a cycle.
 	 */
 	retireWidgetCitedRows(filePath: string, rows: readonly Diagnostic[]): void;
+	/** #6603: likewise, for the rows another tool holds (`syncWidgetHeldRows`). */
+	syncWidgetHeldRows(filePath: string, rows: readonly Diagnostic[]): void;
 }
 
 /**
@@ -953,19 +1027,26 @@ export class BlockerLedger {
 			unconfirmedServerIds?: readonly string[];
 			/** A run with no primary verdict speaks only for these servers. */
 			answeredServerIds?: readonly string[];
+			/** #6603: every row of the answer, for the blockers awaiting it. */
+			reported?: readonly Diagnostic[];
 		},
 	): number {
 		const key = filePath;
-		const existing = this._pendingInlineBlockers.get(key);
+		const recorded = this._pendingInlineBlockers.get(key);
 		if (
-			!existing?.diagnostics ||
+			!recorded?.diagnostics ||
 			run.sha256 === undefined ||
-			existing.recordedHash !== run.sha256 ||
-			existing.recordedAtMs === undefined ||
-			run.markedAtMs < (existing.rewrittenAtMs ?? existing.recordedAtMs) ||
-			run.markedAtMs < (existing.importsCheckedAtMs ?? 0)
+			recorded.recordedHash !== run.sha256 ||
+			recorded.recordedAtMs === undefined ||
+			run.markedAtMs < (recorded.rewrittenAtMs ?? recorded.recordedAtMs) ||
+			run.markedAtMs < (recorded.importsCheckedAtMs ?? 0)
 		)
 			return 0;
+		const settled = this.settleAwaiting(recorded, (d, awaiting) =>
+			answerAwaiting(d, awaiting, run, recorded.diagnostics ?? []),
+		);
+		const existing = this._pendingInlineBlockers.get(key);
+		if (!existing?.diagnostics) return settled;
 		const unconfirmed = new Set(run.unconfirmedServerIds);
 		const answered = new Set(run.answeredServerIds);
 		// #4484 round 3: the run is about the recorded bytes, so a recorded
@@ -975,6 +1056,7 @@ export class BlockerLedger {
 			!ownsRow(run, d) ||
 			// #6603: one runner's settled run cannot say the other tool went quiet.
 			d.restatedBy !== undefined ||
+			d.awaiting !== undefined ||
 			(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
 			(run.answeredServerIds !== undefined &&
 				(d.serverId === undefined || !answered.has(d.serverId)));
@@ -999,18 +1081,65 @@ export class BlockerLedger {
 						return row;
 					}),
 				});
-			return 0;
+			return settled;
 		}
+		this.keepRows(existing, kept);
+		return settled + retired.length;
+	}
+
+	/** Store what a settle left of a record; an emptied one is resolved. */
+	private keepRows(existing: InlineBlockerRecord, kept: Diagnostic[]): void {
 		if (kept.length === 0) {
 			this.noteResolvedBlockerFile(existing, undefined, false);
-			this._pendingInlineBlockers.delete(key);
-			return retired.length;
+			this._pendingInlineBlockers.delete(existing.filePath);
+			return;
 		}
 		this._pendingInlineBlockers.set(
-			key,
+			existing.filePath,
 			narrowedRecord(existing, kept, this.ctx.projectRoot()),
 		);
-		return retired.length;
+	}
+
+	/**
+	 * #6603: judge each blocker that awaits another tool's answer. `judge`
+	 * returns the row as it now stands, the same row for no change, or
+	 * `undefined` to retire it. The one write to an awaiting row after the
+	 * pipeline recorded it, so the panel's copy is written here too.
+	 */
+	private settleAwaiting(
+		existing: InlineBlockerRecord,
+		judge: (
+			d: Diagnostic,
+			awaiting: readonly string[],
+		) => Diagnostic | undefined,
+	): number {
+		const rows = existing.diagnostics ?? [];
+		const kept = rows.flatMap((d) =>
+			d.awaiting === undefined ? [d] : (judge(d, d.awaiting) ?? []),
+		);
+		if (kept.length === rows.length && kept.every((d, i) => d === rows[i]))
+			return 0;
+		this.keepRows(existing, kept);
+		this.ctx.syncWidgetHeldRows(existing.filePath, kept);
+		return rows.length - kept.length;
+	}
+
+	/**
+	 * #6603: drop every awaited id that no longer owes an answer, so a server
+	 * that never answers cannot hold a commit. Returns the files it released.
+	 */
+	releaseUnowed(
+		owes: (filePath: string, d: Diagnostic, id: string) => boolean,
+	): { filePath: string; retired: number }[] {
+		return this.peekInlineBlockers().map((entry) => ({
+			filePath: entry.filePath,
+			retired: this.settleAwaiting(entry, (d, awaiting) =>
+				withAwaiting(
+					d,
+					awaiting.filter((id) => owes(entry.filePath, d, id)),
+				),
+			),
+		}));
 	}
 
 	/**
@@ -1712,7 +1841,8 @@ export class BlockerLedger {
 		if (!existing.sources || existing.sources.length === 0) return false;
 		const covered = new Set(coveredSources ?? []);
 		// #6603: a row another tool still reports outlives one tool's clean check.
-		const restated = (d: Diagnostic) => d.restatedBy !== undefined;
+		const restated = (d: Diagnostic) =>
+			d.restatedBy !== undefined || d.awaiting !== undefined;
 		if (
 			existing.sources.every((source) => covered.has(source)) &&
 			!existing.diagnostics?.some(restated)

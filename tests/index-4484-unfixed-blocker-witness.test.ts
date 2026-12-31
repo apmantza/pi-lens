@@ -521,6 +521,7 @@ const boundary = vi.hoisted(() => {
 			["ERR_ME", "no-unreachable"],
 			["unusedVar", "no-unused-vars"],
 			["#unusedMember", "no-unused-vars"],
+			["LONE_ME", "no-debugger"],
 		];
 		return fs
 			.readFileSync(file, "utf8")
@@ -5376,4 +5377,79 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		expect(quiet).toContain("🔴 STOP — 1 issue(s)");
 		expect(quiet).not.toContain("still unfixed");
 	});
+
+	// Recurrence (#6603 r2): the server answered after the write, so the silent
+	// linter cleared the row, the commit went through, and the server's hint
+	// that would have held it came too late.
+	const ownsLate = async (name: string, bad: string, silenced: string) => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+		});
+		const dir = "p6603-" + name;
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-" + name,
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write(bad + "\n")).toContain("🔴 STOP");
+		observeRunnerLatency({
+			projectRoot: tmpDir,
+			runnerId: "lsp",
+			durationMs: 6_000,
+		});
+		boundary.lsp.mode = "hold";
+		onTestFinished(() => {
+			boundary.lsp.mode = "answer";
+		});
+		const quiet = await s.write(silenced + "\n");
+		expect(quiet).not.toContain("🔴 STOP");
+		return { s, quiet };
+	};
+	const answerNow = async () => {
+		for (const release of boundary.lsp.held.splice(0)) release();
+		await settlePendingRunnerFindingsForTests();
+	};
+	const DEAD = "const x = WARN_ME;";
+
+	it("waits for the server that may still report it, then says it does", async () => {
+		const { s, quiet } = await ownsLate(
+			"late-hint",
+			DEAD,
+			DEAD + " // eslint-disable-line",
+		);
+		const waiting = "eslint is silent; waiting for the language server";
+		expect(quiet).toContain(waiting);
+		expect(await s.commitReason()).toContain(waiting);
+		expect(await s.sessionDiagnostics()).toContain(waiting);
+		await answerNow();
+		const still = "eslint is silent; typescript still reports it";
+		expect(await s.commitReason()).toContain(still);
+		expect(await s.sessionDiagnostics()).toContain(still);
+		// One problem, one row in the panel.
+		expect(getFileDiagnostics(s.target)).toHaveLength(1);
+		expect(await s.endTurn()).toContain(still);
+	}, 120_000);
+
+	it("releases it when the server's late answer does not report it", async () => {
+		const { s } = await ownsLate("late-clean", DEAD, "const x = 1;");
+		expect(await s.commitBlocked()).toBe(true);
+		await answerNow();
+		expect(await s.commitBlocked()).toBe(false);
+		expect(getFileDiagnostics(s.target) ?? []).toEqual([]);
+	}, 120_000);
+
+	it("clears a rule no other tool repeats at once, the server late or not", async () => {
+		const { s } = await ownsLate(
+			"own-rule",
+			"LONE_ME();",
+			"LONE_ME(); // eslint-disable-line",
+		);
+		expect(await s.commitBlocked()).toBe(false);
+	}, 120_000);
 });

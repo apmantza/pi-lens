@@ -302,7 +302,85 @@ const TRIVY_HADOLINT_PAIRS: ReadonlySet<string> = new Set(
  * The delta and the recorded-blocker carry ask this (#6603).
  */
 export function reportsSameProblem(a: Diagnostic, b: Diagnostic): boolean {
-	return restatesFinding(a, b) || restatesFinding(b, a);
+	const key = findingClassKey(a);
+	return (
+		(key !== undefined && key === findingClassKey(b)) ||
+		restatesFinding(a, b) ||
+		restatesFinding(b, a)
+	);
+}
+
+/** The tool of the tables above that a server's or runner's id stands for. */
+const SERVER_TOOLS: ReadonlyMap<string, string> = new Map([
+	["typescript", "ts"],
+	["vue", "ts"],
+	["svelte", "ts"],
+	["deno", "ts"],
+	["python", "pyright"],
+	["bash", "shellcheck"],
+	["ruby", "rubocop"],
+	["rust", "rust-clippy"],
+]);
+const RUNNER_TOOLS: ReadonlyMap<string, string> = new Map([
+	["biome-check-json", "biome"],
+	["ruff-lint", "ruff"],
+]);
+/** The lint runner whose analyzer a server's `<source>:` prefix names. */
+const ANALYZER_SOURCES: ReadonlyMap<string, string> = new Map([
+	["shellcheck", "shellcheck"],
+	["RuboCop", "rubocop"],
+	["clippy", "rust-clippy"],
+	["rustc", "rust-clippy"],
+]);
+
+/**
+ * Whether the server or runner `sourceId` could report `row`'s problem, by the
+ * row's rule alone: some row of that source would pass
+ * {@link reportsSameProblem}. `lsp`, the runner, speaks for every server.
+ */
+export function mayRestate(
+	row: Pick<Diagnostic, "tool" | "rule">,
+	sourceId: string,
+): boolean {
+	const { tool, rule } = row;
+	if (!rule) return false;
+	if (sourceId === "lsp")
+		return [...SERVER_TOOLS.keys()].some((id) => mayRestate(row, id));
+	const fromServer = SERVER_TOOLS.has(sourceId);
+	if (tool === "lsp" && fromServer) return false;
+	const other =
+		SERVER_TOOLS.get(sourceId) ?? RUNNER_TOOLS.get(sourceId) ?? sourceId;
+	if (other === tool && !fromServer) return false;
+	const [source = "", code = ""] = rule.split(":");
+	if (tool === "lsp" && ANALYZER_SOURCES.has(source))
+		return ANALYZER_SOURCES.get(source) === other;
+	if (fromServer && sameAnalyzerRule(tool, rule) !== undefined)
+		return other === tool;
+	if (tool === "hadolint" || tool === "trivy-config")
+		return [...TRIVY_HADOLINT_PAIRS].some((pair) => {
+			const [check, dl] = pair.split(" ");
+			return tool === "hadolint"
+				? other === "trivy-config" && dl === rule
+				: other === "hadolint" && check === rule;
+		});
+	const cls = findingClassOf(row);
+	const lint = cls ?? LINT_PROBLEMS.get(`${tool} ${rule}`);
+	if (other === "ts")
+		return (
+			lint !== undefined &&
+			[...TS_CODES.values()].some((problems) => problems.includes(lint))
+		);
+	const classes = [...(FINDING_CLASS_RULES.get(other)?.values() ?? [])];
+	if (cls !== undefined) return classes.includes(cls);
+	const stated =
+		tool === "lsp" && TS_SOURCES.includes(source) ? TS_CODES.get(code) : [];
+	return (stated ?? []).some(
+		(problem) =>
+			classes.some((c) => c === problem) ||
+			[...LINT_PROBLEMS].some(
+				([key, p]) => p === problem && key.startsWith(`${other} `),
+			),
+	);
 }
 
 /**

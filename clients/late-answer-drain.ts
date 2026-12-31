@@ -51,6 +51,7 @@ import {
 	startsRequest,
 } from "./dispatch/late-delta.js";
 import { type Diagnostic, isOutsideEditScope } from "./dispatch/types.js";
+import { awaitsPair, releaseUnowedRestatements } from "./owed-restatement.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
 import { normalizeMapKey, pathsEqual, toDisplayPath } from "./path-utils.js";
@@ -623,8 +624,9 @@ export function holdsRecordedRow(
 		.some(
 			(entry) =>
 				pathsEqual(entry.filePath, pair.filePath) &&
-				entry.diagnostics?.some((row) =>
-					ownsRow({ serverId: pair.serverId }, row),
+				entry.diagnostics?.some(
+					(row) =>
+						ownsRow({ serverId: pair.serverId }, row) || awaitsPair(row, pair),
 				),
 		);
 }
@@ -695,6 +697,7 @@ export function reconcileLateAnswer(
 		})),
 		markedAtMs,
 		sha256: diskHash,
+		reported: kept.map((d) => ({ ...d, serverId: d.serverId ?? serverId })),
 	});
 	// #6417: `lens_diagnostics mode=all` lists the widget's rows, so the same
 	// answer replaces this server's rows there, as a write of the edit whose
@@ -922,11 +925,6 @@ export async function absorbLatePrimaryBlockers(
 		retiredFiles: string[];
 	}
 > {
-	const pairs = peekLatePrimaryPairsToSettle(true);
-	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
-	const service = peekOwnedLspService<LateAnswerService>();
-	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
-	const sessionGeneration = runtime.sessionGeneration;
 	let recorded = 0;
 	let retired = 0;
 	const retiredFiles: string[] = [];
@@ -935,6 +933,13 @@ export async function absorbLatePrimaryBlockers(
 		retired += count;
 		if (!retiredFiles.includes(filePath)) retiredFiles.push(filePath);
 	};
+	for (const released of releaseUnowedRestatements(runtime))
+		noteRetired(released.filePath, released.retired);
+	const pairs = peekLatePrimaryPairsToSettle(true);
+	const service = peekOwnedLspService<LateAnswerService>();
+	if (pairs.length === 0 || !service)
+		return { recorded, retired, retiredFiles };
+	const sessionGeneration = runtime.sessionGeneration;
 	const confirmBy = deadlineAfter(LATE_CONFIRM_BUDGET_MS);
 	const byFile = new Map<string, typeof pairs>();
 	for (const pair of pairs) {

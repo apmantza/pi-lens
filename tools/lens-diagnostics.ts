@@ -5249,7 +5249,8 @@ async function formatAllMode(
 			const label = d.rule ?? d.tool;
 			const tag = label ? ` [${label}]` : "";
 			const flaggedTag = d.flagged ? " 📌 flagged-to-fix" : "";
-			const msg = d.message.replace(/\s+/g, " ").trim();
+			const heldNote = d.heldNote ? ` (${d.heldNote})` : "";
+			const msg = (d.message + heldNote).replace(/\s+/g, " ").trim();
 			// #1641: a demoted past-EOF entry no longer has a trustworthy line —
 			// show the marker instead of a coordinate that doesn't exist in the
 			// current file, matching the #1622/#1627 stale-line render convention.

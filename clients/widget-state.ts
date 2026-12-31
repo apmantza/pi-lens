@@ -23,7 +23,10 @@ import { fitLine } from "./tui-fit.js";
 import { WriteOrderingGuard } from "./write-ordering-guard.js";
 import { collectForwardImportMtimes } from "./blocker-freshness.js";
 import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
-import { isCrossFileBlocker } from "./inline-blocker-fields.js";
+import {
+	isCrossFileBlocker,
+	restatementClause,
+} from "./inline-blocker-fields.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
 import { recordBlockerFreshnessUnknown } from "./blocker-ledger.js";
 import { PAST_EOF_STALE_MARKER } from "./diagnostic-line-freshness.js";
@@ -324,6 +327,11 @@ export interface WidgetDiagnostic {
 	unconfirmedBy?: string;
 	recheckRunning?: true;
 	serverId?: string;
+	/**
+	 * #6603: who holds this blocker now that its own tool went silent
+	 * (`restatementClause`), beside the message: the text is identity.
+	 */
+	heldNote?: string;
 	/**
 	 * Round 2 (#6146 thread 5): the dispatch runner that produced this row
 	 * (`Diagnostic.runnerId`, e.g. `biome-check-json` for a `tool: "biome"`
@@ -1701,6 +1709,8 @@ interface RawWidgetDiagnostic {
 	recheckRunning?: true;
 	serverId?: string;
 	runnerId?: string;
+	restatedBy?: { runnerId?: string; serverId?: string };
+	awaiting?: readonly string[];
 	fixable?: boolean | undefined;
 }
 
@@ -1715,6 +1725,7 @@ function normalizeDiagnostics(
 ): WidgetDiagnostic[] {
 	return diagnostics.map((d) => {
 		const rule = d.rule ?? d.id;
+		const heldNote = restatementClause(d);
 		return {
 			severity: d.severity ?? "info",
 			semantic: d.semantic,
@@ -1743,6 +1754,7 @@ function normalizeDiagnostics(
 				}),
 			}),
 			...(d.serverId !== undefined && { serverId: d.serverId }),
+			...(heldNote !== undefined && { heldNote }),
 			// Preserved so the stored row canonicalizes to
 			// the same rule identity as its raw LSP row.
 			...(d.source !== undefined && { source: d.source }),
@@ -3240,12 +3252,43 @@ export function retireWidgetCitedRows(
 	);
 	const kept = rec.allDiagnostics.filter((row) => !gone.has(citedRowKey(row)));
 	const dropped = rec.allDiagnostics.length - kept.length;
-	if (dropped === 0) return 0;
-	rec.allDiagnostics = kept;
-	rec.diagnostics = capStoredDiagnostics(kept);
-	rec.diagnosticCounts = countDiagnostics(kept);
-	requestRender();
+	if (dropped > 0) storeNarrowedRows(rec, kept);
 	return dropped;
+}
+
+function storeNarrowedRows(rec: FileRecord, rows: WidgetDiagnostic[]): void {
+	rec.allDiagnostics = rows;
+	rec.diagnostics = capStoredDiagnostics(rows);
+	rec.diagnosticCounts = countDiagnostics(rows);
+	requestRender();
+}
+
+/**
+ * #6603: make the rows another tool holds say what the commit gate's record of
+ * the file says: `recorded` is its rows now. A held row it dropped leaves; one
+ * it kept takes its note. Not a diagnostics write, as above.
+ */
+export function syncWidgetHeldRows(
+	filePath: string,
+	recorded: readonly RawWidgetDiagnostic[],
+): void {
+	const rec = files.get(fileMapKey(filePath));
+	if (!rec) return;
+	const key = (row: WidgetDiagnostic) => `${row.line}:${findingIdentity(row)}`;
+	const notes = new Map(
+		normalizeDiagnostics(filePath, recorded, 0).map((row) => [
+			key(row),
+			row.heldNote,
+		]),
+	);
+	storeNarrowedRows(
+		rec,
+		rec.allDiagnostics.flatMap(({ heldNote, ...row }) => {
+			if (heldNote === undefined) return [row];
+			const note = notes.get(key(row));
+			return note === undefined ? [] : [{ ...row, heldNote: note }];
+		}),
+	);
 }
 
 /** @internal Test-only helpers. Do not use in production code. */
@@ -3671,7 +3714,8 @@ export function renderWidget(
 				1,
 				w - visibleWidth(prefix) - visibleWidth(staleTag),
 			);
-			const msg = fitLine(d.message, msgWidth, "…");
+			const text = d.heldNote ? `${d.heldNote}: ${d.message}` : d.message;
+			const msg = fitLine(text, msgWidth, "…");
 			lines.push(fitLine(`${prefix}${msg}${staleTag}`, w));
 		}
 	}
