@@ -383,23 +383,29 @@ describe("lsp.servers entries in the running registry (#2372)", () => {
 		expect(oneFile.python(), "one file").toEqual(merged);
 	});
 
-	// Two project files are one tier, so the nearer file has to decide.
-	it("lets the nearer of two project files win", async () => {
-		const { cwd } = workspace(
-			{},
-			{ lsp: { serverOverrides: { python: { command: "outer" } } } },
-		);
-		const inner = path.join(cwd, "pkg");
-		fs.mkdirSync(inner);
-		fs.writeFileSync(
-			path.join(inner, ".pi-lens.json"),
-			JSON.stringify(servers({ python: { command: "inner" } })),
-		);
+	// Every nested project file has the same tier, so the nearer file has to
+	// decide between two of them.
+	it("lets the nearer of two nested project files win", async () => {
+		const { cwd } = workspace({}, servers({ python: { command: "root" } }));
+		const outer = path.join(cwd, "pkg");
+		const inner = path.join(outer, "app");
+		fs.mkdirSync(inner, { recursive: true });
+		for (const [dir, lsp] of [
+			[outer, { serverOverrides: { python: { command: "outer" } } }],
+			[inner, { servers: { python: { command: "inner" } } }],
+		] as const) {
+			fs.writeFileSync(
+				path.join(dir, ".pi-lens.json"),
+				JSON.stringify({ lsp }),
+			);
+		}
 		setProjectTrustState("trusted");
-		await initLSPConfig(inner);
-		expect(
-			getServerInitOverride("python", path.join(inner, "a.py"))?.command,
-		).toBe("inner");
+		const launcher = async (dir: string) => {
+			await initLSPConfig(dir);
+			return getServerInitOverride("python", path.join(dir, "a.py"))?.command;
+		};
+		expect(await launcher(inner)).toBe("inner");
+		expect(await launcher(outer)).toBe("outer");
 	});
 
 	// The list and the flag can both deny one server, from different tiers.
