@@ -15,6 +15,7 @@ import {
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
 
 const FILE = "/project/app.ts";
@@ -41,7 +42,7 @@ interface Sent {
 }
 
 /** Every pull stays open until the test answers it. */
-function holdPulls(state: LSPClientState): Sent[] {
+function holdPulls(state: LSPClientState, onSent?: () => void): Sent[] {
 	const sent: Sent[] = [];
 	state.connection.sendRequest = vi.fn(
 		(
@@ -61,6 +62,7 @@ function holdPulls(state: LSPClientState): Sent[] {
 					one.cancelled = true;
 				});
 				sent.push(one);
+				onSent?.();
 			});
 		},
 	) as unknown as typeof state.connection.sendRequest;
@@ -158,11 +160,14 @@ describe("#6758 pull owner guards", () => {
 				},
 			],
 		});
-		const sent = holdPulls(state);
+		const both = gatedPromise<void>();
+		const sent: Sent[] = holdPulls(state, () => {
+			if (sent.length === 2) both.resolve();
+		});
 		const waiting = clientWaitForDiagnostics(state, FILE, 1000, {
 			pullOnly: true,
 		});
-		await vi.waitFor(() => expect(sent).toHaveLength(2));
+		await both.promise;
 
 		await handler("client/unregisterCapability")({
 			unregisterations: [{ id: "semantic-1" }],
