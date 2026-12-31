@@ -1969,6 +1969,7 @@ const LSP_FIXTURES = [
 			severity: "warning",
 			server: "powershell",
 			line: 3,
+			code: "PSUseDeclaredVarsMoreThanAssignments",
 			message: "The variable 'unused' is assigned but never used.",
 		},
 		phases: {
@@ -3078,6 +3079,7 @@ const LSP_FIXTURES = [
 			severity: "warning",
 			server: "ast-grep",
 			line: 5,
+			code: "no-sort-without-comparator",
 			message: ".sort()/.toSorted() without a compare function",
 		},
 		dir: "tests/fixtures/tool-smoke/ast-grep-baseline",
