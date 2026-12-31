@@ -286,6 +286,14 @@ export function main(
 		]).files.map((f) => f.path);
 	}
 	const counted = { prs, issues, owner: rc.projectOwner };
+	// The new list, or null when its entries and order stay as they are.
+	const reordered = (list) => {
+		const ordered = orderContributors(list, counted);
+		return ordered.length === list.length &&
+			ordered.every((c, i) => c === list[i])
+			? null
+			: ordered;
+	};
 	const plan = planContributions({ ...counted, filesByPr, existing });
 	log(formatPlan(plan));
 	const duplicates = duplicateLogins(rc.contributors);
@@ -293,17 +301,16 @@ export function main(
 		log(`duplicate logins (kept): ${duplicates.join(", ")}`);
 	const top = formatTopContributors(topContributors(counted));
 	if (dry) {
+		if (reordered(rc.contributors))
+			log("the list order changes (the owner is never listed)");
 		log(top);
 		return;
 	}
 	for (const p of plan) cli(["add", p.login, p.add.join(",")], dir);
 	// Read again: each add rewrote the file and appended new people.
 	const next = readRc();
-	const ordered = orderContributors(next.contributors, counted);
-	if (
-		ordered.length !== next.contributors.length ||
-		ordered.some((c, i) => c !== next.contributors[i])
-	) {
+	const ordered = reordered(next.contributors);
+	if (ordered) {
 		writeFileSync(
 			rcPath,
 			`${JSON.stringify({ ...next, contributors: ordered }, null, 2)}\n`,

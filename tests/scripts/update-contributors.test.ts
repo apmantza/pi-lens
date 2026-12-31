@@ -400,6 +400,22 @@ describe("update-contributors main", () => {
 		expect(calls).toEqual([]);
 	});
 
+	it("--dry-run reports a new order when nobody is added", () => {
+		const { deps, rc } = repo(marked);
+		const preview = (logins: string[]) => {
+			fs.writeFileSync(rc, rcText(logins));
+			const lines: string[] = [];
+			main(["--dry-run"], {
+				...deps,
+				log: (line: string) => lines.push(line),
+			});
+			return lines.some((line) => line.includes("list order changes"));
+		};
+		expect(preview(["low", "new"])).toBe(true);
+		expect(preview(["new", "low", "Owner"])).toBe(true);
+		expect(preview(["new", "low"])).toBe(false);
+	});
+
 	it("fails on missing markers before anything is written", () => {
 		const { deps, calls, read } = repo("no markers\n");
 		const before = read();
