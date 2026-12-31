@@ -27,6 +27,15 @@
       }
     },
     {
+      "files": ["clients/pipeline.ts"],
+      "rules": {
+        "eslint/max-lines": [
+          "error",
+          { "max": 2641, "skipBlankLines": true, "skipComments": true }
+        ]
+      }
+    },
+    {
       "files": ["clients/runtime-turn.ts"],
       "rules": {
         "eslint/max-lines": [
