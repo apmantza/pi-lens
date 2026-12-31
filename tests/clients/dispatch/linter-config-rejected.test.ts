@@ -5,7 +5,7 @@
  *
  * Drives the REAL dispatcher and runners against stub binaries on PATH that
  * replay what the real tools printed (cargo clippy 0.1.100, cue 0.18.1, dart
- * 3.14.5, htmlhint 1.9.2, hadolint 2.19.0, taplo 0.10.0, ktlint 2.0.0, Elixir
+ * 3.14.5, htmlhint 1.9.2, hadolint 2.19.0 and 2.20.0, taplo 0.10.0, ktlint 2.0.0, Elixir
  * 1.18.6, PSScriptAnalyzer 1.23.0). POSIX-only: shebang stubs.
  */
 import * as fs from "node:fs";
@@ -32,7 +32,10 @@ import ruffRunner from "../../../clients/dispatch/runners/ruff.js";
 import { PROJECT_FILE_MAX_BYTES } from "../../../clients/bounded-file-read.js";
 import taploRunner from "../../../clients/dispatch/runners/taplo.js";
 import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
-import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
+import {
+	type RunnerDefinition,
+	unansweredAtCommit,
+} from "../../../clients/dispatch/types.js";
 import { formatFile, taploFormatter } from "../../../clients/formatters.js";
 import { resetSpawnTimeoutCooldowns } from "../../../clients/spawn-timeout-cooldown.js";
 import { yamllintConfigIgnoresFiles } from "../../../clients/tool-config-presence.js";
@@ -157,6 +160,49 @@ describe.skipIf(process.platform === "win32")(
 			expect(first.result.output).toContain("Error parsing your config file");
 			expect((await run()).result.output).not.toContain("hadolint rejected");
 			expect(config).toBeTruthy();
+		});
+
+		// hadolint 2.20.0 on `ignored: [`: exit 1, unquoted, no report. Recurrence:
+		// it read as `did-not-run`, which the commit gate refuses every time.
+		const HADOLINT_220_REFUSED = [
+			"Error parsing your config file in  '/p/.hadolint.yaml':",
+			"It should contain one of the keys 'override', 'ignored'",
+			"or 'trustedRegistries'. For example:",
+			"",
+			"ignored:",
+			"\t- DL3000",
+			"",
+			"Unexpected '",
+			"'",
+			"",
+		].join("\n");
+
+		it("names a config hadolint 2.20 refuses, and the commit gate accepts it", async () => {
+			stub("hadolint", [`  *) ${say(HADOLINT_220_REFUSED, 1, 2)} ;;`]);
+			const { row, result } = await dispatch(
+				write("Dockerfile", "FROM a\n"),
+				hadolintRunner,
+			);
+			expect(row?.skipReason).toBe("config-rejected");
+			expect(result.output).toContain("hadolint rejected /p/.hadolint.yaml");
+			expect(unansweredAtCommit("hadolint", row)?.accepts).toBe(
+				"config-rejected",
+			);
+		});
+
+		it.each([
+			["unknown wording", "Error reading your config\n", "exit 1"],
+			// Cut short: whatever it said first, the run did not finish.
+			["a refusal from a killed run", HADOLINT_220_REFUSED, "kill -TERM $$"],
+		])("hadolint: %s stays a failed run", async (_, stderr, end) => {
+			const printed = say(stderr, 0, 2).replace("exit 0", () => end);
+			stub("hadolint", [`  *) ${printed} ;;`]);
+			const { row } = await dispatch(
+				write("Dockerfile", "FROM a\n"),
+				hadolintRunner,
+			);
+			expect(row?.skipReason).not.toBe("config-rejected");
+			expect(unansweredAtCommit("hadolint", row)?.refuseOnce).toBe(false);
 		});
 
 		it("delivers findings from a default-settings run beside the notice", async () => {
@@ -322,23 +368,27 @@ describe.skipIf(process.platform === "win32")(
 			stub("ktlint", [`  *log-level=debug*) ${debug} ;;`, `  *) ${lint} ;;`]);
 		}
 
-		it("ktlint: a refused .editorconfig is a rejected config", async () => {
-			const config = write(".editorconfig", "[*.{kt\n");
-			ktlint(
-				say(
-					`Exception in thread "main" java.util.concurrent.ExecutionException: org.ec4j.core.parser.ParseException: path:${config}:3:3: Glob pattern not closed.\n`,
-					1,
-					2,
-				),
-				":",
-			);
-			const { row, result } = await dispatch(
-				write("A.kt", "class A\n"),
-				ktlintRunner,
-			);
-			expect(row?.skipReason).toBe("config-rejected");
-			expect(result.output).toContain(`ktlint rejected ${config}`);
-		});
+		// 99 is outside ktlint's exit table: the refusal still wins (#6475).
+		it.each([1, 99])(
+			"ktlint: a refused .editorconfig is a rejected config at exit %i",
+			async (exit) => {
+				const config = write(".editorconfig", "[*.{kt\n");
+				ktlint(
+					say(
+						`Exception in thread "main" java.util.concurrent.ExecutionException: org.ec4j.core.parser.ParseException: path:${config}:3:3: Glob pattern not closed.\n`,
+						exit,
+						2,
+					),
+					":",
+				);
+				const { row, result } = await dispatch(
+					write("A.kt", "class A\n"),
+					ktlintRunner,
+				);
+				expect(row?.skipReason).toBe("config-rejected");
+				expect(result.output).toContain(`ktlint rejected ${config}`);
+			},
+		);
 
 		it.each([
 			[
