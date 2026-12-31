@@ -92,6 +92,30 @@ describe("test-runner-client", () => {
 		expect(result.failed).toBe(1);
 	});
 
+	it("prefers the VSTest failure line over a build warning (#6797)", () => {
+		const client = new TestRunnerClient(false) as any;
+		const warning =
+			"FailureTests.cs(7,3): warning MSTEST0025: Use 'Assert.IsTrue' instead of 'Assert.AreEqual'";
+		const parse = (runner: string, line: string) =>
+			client.parseGenericRunnerOutput(
+				[
+					warning,
+					line,
+					"     at Sample.FailureTests.Planted() in FailureTests.cs:line 7",
+					"Failed! - Failed: 1, Passed: 0, Skipped: 0",
+				].join("\r\n"),
+				"",
+				1,
+				"FailureTests.cs",
+				runner,
+			).failures[0].message;
+
+		const failure = "  Failed Planted [12 ms]";
+		expect(parse("dotnet", failure)).toBe("Failed Planted [12 ms]");
+		expect(parse("dotnet", "Failed to collect coverage")).toBe(warning);
+		expect(parse("cargo", failure)).toBe(warning);
+	});
+
 	it("locates a single VSTest failure by its own stack frame (#6797)", () => {
 		const client = new TestRunnerClient(false) as any;
 		const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-6797-");

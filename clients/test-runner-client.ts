@@ -42,6 +42,7 @@ import {
 	detectPythonEnvironment,
 } from "./python-environment.js";
 import {
+	basenameForShape,
 	direntsHaveMarkerGlobMatch,
 	findNearestMarkerRootDetailed,
 	type MarkerRootResult,
@@ -3380,10 +3381,12 @@ export class TestRunnerClient {
 		}
 
 		if (failures.length === 0 && failed > 0) {
+			const lines = output.split("\n");
+			// A build warning can match "fail" before VSTest names the test.
+			const testLine =
+				runner === "dotnet" && lines.find((l) => /^[ \t]*Failed .+ \[/.test(l));
 			const firstLine =
-				output
-					.split("\n")
-					.find((l) => /fail|error|exception/i.test(l))
+				(testLine || lines.find((l) => /fail|error|exception/i.test(l)))
 					?.trim()
 					.slice(0, 300) || `Tests failed for runner ${runner}`;
 			const failure: TestFailure = {
@@ -3405,7 +3408,7 @@ export class TestRunnerClient {
 						// A structured location would put this line on the dispatched file.
 						failure.name = name!;
 						failure.message =
-							"at " + path.win32.basename(frame[2]!) + ":" + frame[3];
+							"at " + basenameForShape(frame[2]!) + ":" + frame[3];
 						break;
 					}
 				}
