@@ -69,6 +69,7 @@ import {
 	startTurnEndTests,
 	type TestRunTurn,
 } from "../../clients/turn-end/test-runs.js";
+import { setAmbientAbortSignal } from "../../clients/safe-spawn.js";
 import { RUNNERS, TestRunnerClient } from "../../clients/test-runner-client.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -544,6 +545,51 @@ describe("the .NET child speaks English", () => {
 	});
 });
 
+/** The real turn end with the real client; only the child process is faked. */
+function guardedTurnEnds(cwd: string) {
+	setProjectTrustState("trusted");
+	const runtime = new RuntimeCoordinator();
+	runtime.projectRoot = cwd;
+	const cacheManager = new CacheManager(false);
+	let done: () => void = () => {};
+	const turn: TestRunTurn = {
+		runtime,
+		cacheManager,
+		testRunnerClient: new TestRunnerClient(false),
+		getFlag: (name) => name === "lens-guard",
+		dbg: (line) => {
+			if (
+				/all tests passed|no completed|failure\(s\) cached|partial test/.test(
+					line,
+				)
+			)
+				done();
+		},
+	};
+	/** Ends one turn, waits for its batch, and answers the held files. */
+	const end = async (files: string[]): Promise<string[]> => {
+		const stored = new Promise<void>((resolve) => {
+			done = resolve;
+		});
+		await startTurnEndTests(turn, {
+			cwd,
+			files,
+			cascadeResults: [],
+			admission: projectCodeAdmission(cwd),
+		});
+		await stored;
+		return (
+			cacheManager.readCache<{ testFailureFiles?: string[] }>(
+				"turn-end-findings",
+				cwd,
+			)?.data.testFailureFiles ?? []
+		)
+			.map((file) => path.basename(file))
+			.sort();
+	};
+	return { client: turn.testRunnerClient, end };
+}
+
 // Recurrence (#6797): a shared run told the failed-first list about its first
 // file only, so after a source fix the other files were never rerun and their
 // commit block stayed for good.
@@ -565,46 +611,15 @@ describe("a shared run reaches failed-first for every file it covers", () => {
 	] as const)(
 		"lifts every block through later green %s runs",
 		async (runner, marker, testSuffix, ext) => {
-			setProjectTrustState("trusted");
 			const cwd = makeRoot("pi-lens-6797-ledger-");
 			write(cwd, marker, "module example.com/x\n");
 			const [a, b] = ["a", "b"].map((name) => write(cwd, name + testSuffix));
+			// No test of its own, so a file that gave no answer may run for it.
 			const source = write(cwd, "d" + ext);
-			write(cwd, "d" + testSuffix);
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = cwd;
-			const cacheManager = new CacheManager(false);
-			let done: () => void = () => {};
-			const turn: TestRunTurn = {
-				runtime,
-				cacheManager,
-				testRunnerClient: new TestRunnerClient(false),
-				getFlag: (name) => name === "lens-guard",
-				dbg: (line) => {
-					if (/all tests passed|no completed|failure\(s\) cached/.test(line))
-						done();
-				},
-			};
-			const end = async (files: string[], status: number, stdout: string) => {
+			const turns = guardedTurnEnds(cwd);
+			const end = (files: string[], status: number, stdout: string) => {
 				spawnResult = { stdout, stderr: "", status };
-				const stored = new Promise<void>((resolve) => {
-					done = resolve;
-				});
-				await startTurnEndTests(turn, {
-					cwd,
-					files,
-					cascadeResults: [],
-					admission: projectCodeAdmission(cwd),
-				});
-				await stored;
-				return (
-					cacheManager.readCache<{ testFailureFiles?: string[] }>(
-						"turn-end-findings",
-						cwd,
-					)?.data.testFailureFiles ?? []
-				)
-					.map((file) => path.basename(file))
-					.sort();
+				return turns.end(files);
 			};
 			const both = [path.basename(a!), path.basename(b!)];
 
@@ -619,9 +634,189 @@ describe("a shared run reaches failed-first for every file it covers", () => {
 			// And one green run of both retires both.
 			await end([a!, b!], 1, red[runner]);
 			expect(await end([a!, b!], 0, green[runner])).toEqual([]);
-			expect(
-				turn.testRunnerClient.getTestRunTarget(source, cwd)?.strategy,
-			).not.toBe("failed-first");
+			expect(turns.client.getTestRunTarget(source, cwd)).toBeNull();
 		},
 	);
+});
+
+// Recurrence (#6797): a failed test the user then skipped, or one whose runner
+// no longer answered, ran in place of the edited file's own test on every edit.
+describe("which failed test file may take the place of an edited file's test", () => {
+	type Child = (options?: SafeSpawnOptions) => Promise<SpawnResult>;
+	type Answer = Record<string, unknown> | Child;
+	const passed = { numPassedTests: 1, numFailedTests: 0 };
+	const failed = { numPassedTests: 0, numFailedTests: 1 };
+	const none = { numPassedTests: 0, numFailedTests: 0 };
+	const skipped = { ...none, numPendingTests: 1 };
+	const cannotStart: Child = async () => ({
+		stdout: "",
+		stderr: "",
+		status: null,
+		error: new Error("spawn ENOENT"),
+	});
+
+	/** A vitest project: a, b, e with a test file, c and f without one. */
+	function project() {
+		const cwd = makeRoot("pi-lens-6797-front-");
+		write(cwd, "package.json", '{"devDependencies":{"vitest":"*"}}');
+		for (const name of ["a", "b", "e"]) write(cwd, name + ".test.js");
+		for (const name of ["a", "b", "c", "e", "f"]) write(cwd, name + ".js");
+		const answers: Record<string, Answer> = {};
+		let ran: string[] = [];
+		safeSpawnAsync.mockImplementation(async (_command, args, options) => {
+			const file = path.basename(
+				args.find((arg) => arg.endsWith(".test.js")) ?? "",
+			);
+			ran.push(file);
+			const answer = answers[file] ?? passed;
+			if (typeof answer === "function") return answer(options);
+			const report = args.find((arg) => arg.startsWith("--outputFile="));
+			fs.writeFileSync(
+				report!.slice("--outputFile=".length),
+				JSON.stringify(answer),
+			);
+			return { stdout: "", stderr: "", status: 0 };
+		});
+		const turns = guardedTurnEnds(cwd);
+		return {
+			answers,
+			held: (...names: string[]) =>
+				turns.end(names.map((name) => path.join(cwd, name))),
+			/** The test files one turn end runs. */
+			runs: async (...names: string[]) => {
+				ran = [];
+				await turns.end(names.map((name) => path.join(cwd, name)));
+				return ran.sort();
+			},
+			/** The target of an edit that has no test of its own. */
+			withoutOwnTest: () => {
+				const target = turns.client.getTestRunTarget(
+					path.join(cwd, "c.js"),
+					cwd,
+				);
+				return target && path.basename(target.testFile);
+			},
+			client: turns.client,
+			cwd,
+		};
+	}
+
+	it.each<[string, Answer, string[], string | null]>([
+		["passed", passed, [], null],
+		["only skipped", skipped, ["a.test.js"], null],
+		["ran no test", none, ["a.test.js"], "a.test.js"],
+		[
+			"skipped tests beside a runner error",
+			{ ...skipped, success: false },
+			["a.test.js"],
+			"a.test.js",
+		],
+		[
+			"left no report",
+			async () => ({ stdout: "", stderr: "", status: 1 }),
+			["a.test.js"],
+			"a.test.js",
+		],
+		["could not start", cannotStart, ["a.test.js"], "a.test.js"],
+		[
+			"threw",
+			() => Promise.reject(new Error("EMFILE")),
+			["a.test.js"],
+			"a.test.js",
+		],
+	])(
+		"a file whose last run %s leaves the edited file its own test",
+		async (_name, answer, held, withoutOwnTest) => {
+			const { answers, held: end, runs, withoutOwnTest: next } = project();
+			answers["a.test.js"] = failed;
+			expect(await end("a.test.js")).toEqual(["a.test.js"]);
+			answers["a.test.js"] = answer;
+			expect(await end("a.test.js")).toEqual(held);
+
+			// Each of two edits keeps its own test, a source or a test file.
+			expect(await runs("b.js", "e.test.js")).toEqual([
+				"b.test.js",
+				"e.test.js",
+			]);
+			expect(next()).toBe(withoutOwnTest);
+		},
+	);
+
+	it("a file whose last run failed still goes first, after a missing answer too", async () => {
+		const { answers, runs } = project();
+		answers["a.test.js"] = failed;
+		expect(await runs("a.test.js")).toEqual(["a.test.js"]);
+		expect(await runs("b.js")).toEqual(["a.test.js"]);
+		answers["a.test.js"] = cannotStart;
+		expect(await runs("b.js")).toEqual(["a.test.js"]);
+		expect(await runs("b.js")).toEqual(["b.test.js"]);
+		answers["a.test.js"] = failed;
+		expect(await runs("a.js")).toEqual(["a.test.js"]);
+		expect(await runs("b.js")).toEqual(["a.test.js"]);
+	});
+
+	it("runs a failed file before one that gave no answer", async () => {
+		const { answers, runs, withoutOwnTest } = project();
+		answers["a.test.js"] = failed;
+		answers["e.test.js"] = failed;
+		await runs("a.test.js", "e.test.js");
+		answers["e.test.js"] = cannotStart;
+		await runs("e.test.js");
+		// a passes and fails again, so it is recorded after e.
+		answers["a.test.js"] = passed;
+		await runs("a.test.js");
+		answers["a.test.js"] = failed;
+		await runs("a.test.js");
+		expect(withoutOwnTest()).toBe("a.test.js");
+	});
+
+	it("a file that never answers does not hide the next one, and runs once per turn", async () => {
+		const { answers, runs } = project();
+		answers["a.test.js"] = failed;
+		answers["e.test.js"] = failed;
+		await runs("a.test.js", "e.test.js");
+		answers["a.test.js"] = cannotStart;
+		answers["e.test.js"] = cannotStart;
+		await runs("a.test.js");
+		await runs("e.test.js");
+		expect(await runs("c.js", "f.js")).toEqual(["a.test.js"]);
+		expect(await runs("c.js", "f.js")).toEqual(["e.test.js"]);
+	});
+
+	it("a run the batch cut leaves the next edit its own test", async () => {
+		const { answers, runs } = project();
+		answers["a.test.js"] = failed;
+		await runs("a.test.js");
+		const user = new AbortController();
+		setAmbientAbortSignal(user.signal);
+		answers["a.test.js"] = (options) =>
+			new Promise((resolve) => {
+				options!.signal!.addEventListener("abort", () =>
+					resolve(cannotStart()),
+				);
+				user.abort();
+			});
+		try {
+			await runs("a.test.js");
+		} finally {
+			setAmbientAbortSignal(undefined);
+		}
+		// The deferral list runs the cut file, and b keeps its own test.
+		answers["a.test.js"] = cannotStart;
+		expect(await runs("b.js")).toEqual(["a.test.js", "b.test.js"]);
+	});
+
+	it("a worktree run refused for want of an install is no answer", async () => {
+		const { answers, runs, client, cwd, withoutOwnTest } = project();
+		answers["a.test.js"] = failed;
+		await runs("a.test.js");
+		const refused = await client.runTestFileAsync(
+			path.join(cwd, "a.test.js"),
+			cwd,
+			{ runner: "vitest", config: RUNNERS.vitest!, requireOwnInstall: true },
+		);
+		expect(refused.notRun).toBe("no-runner-install");
+		expect(await runs("b.js")).toEqual(["b.test.js"]);
+		expect(withoutOwnTest()).toBe("a.test.js");
+	});
 });

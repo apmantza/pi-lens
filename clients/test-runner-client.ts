@@ -812,6 +812,8 @@ interface FailedTargetStateRecord {
 interface FailedTargetEntry {
 	displayPath: string;
 	sequence: number;
+	/** The last run failed. False: it gave no answer (#6797). */
+	failed: boolean;
 }
 
 interface FailedTargetSelection {
@@ -1894,6 +1896,18 @@ export class TestRunnerClient {
 			);
 		}
 
+		const settle = (result: TestResult): TestResult => {
+			for (const covered of [absoluteTestFile, ...(request.alsoCovers ?? [])])
+				this.recordResult({
+					cwd,
+					runner,
+					testFile: covered,
+					result,
+					turnIndex,
+				});
+			return result;
+		};
+
 		// #5257: the per-run scratch directory a file-reporting runner writes its
 		// JSON report into; removed in the `finally` below on every exit path.
 		let reportDir: string | undefined;
@@ -1914,10 +1928,10 @@ export class TestRunnerClient {
 			);
 			const { command, env, ownInstall } = resolved;
 			if (requireOwnInstall && !ownInstall) {
-				return {
+				return settle({
 					...this.emptyResult(absoluteTestFile, "", runner),
 					notRun: "no-runner-install",
-				};
+				});
 			}
 			// #5257: never the project tree (vitest 5's default report path) and
 			// never a fixed name: one directory per run, under the scanner scratch
@@ -1968,11 +1982,13 @@ export class TestRunnerClient {
 
 			if (result.error) {
 				this.log(`Runner error: ${result.error.message}`);
-				return this.emptyResult(
-					absoluteTestFile,
-					"",
-					runner,
-					`Runner error: ${result.error.message}`,
+				return settle(
+					this.emptyResult(
+						absoluteTestFile,
+						"",
+						runner,
+						`Runner error: ${result.error.message}`,
+					),
 				);
 			}
 
@@ -2046,18 +2062,12 @@ export class TestRunnerClient {
 					break;
 			}
 
-			for (const covered of [absoluteTestFile, ...(request.alsoCovers ?? [])])
-				this.recordResult({
-					cwd,
-					runner,
-					testFile: covered,
-					result: parsed,
-					turnIndex,
-				});
-			return parsed;
+			return settle(parsed);
 		} catch (err: any) {
 			this.log(`Run error: ${err.message}`);
-			return this.emptyResult(absoluteTestFile, "", runner, err.message);
+			return settle(
+				this.emptyResult(absoluteTestFile, "", runner, err.message),
+			);
 		} finally {
 			if (reportDir !== undefined) {
 				fs.rmSync(reportDir, { recursive: true, force: true });
@@ -2191,7 +2201,9 @@ export class TestRunnerClient {
 	 * Retire confirmed-missing or foreign-checkout failed-first entries, then
 	 * return one usable target. A bounded prefix is checked; remaining candidates
 	 * carry over to the next selection instead of adding unbounded synchronous
-	 * filesystem work to turn_end. Related/self targets keep priority.
+	 * filesystem work to turn_end. Related/self targets keep priority. An entry
+	 * whose last run gave no answer comes after the failed ones, and never takes
+	 * the place of a related or self target (#6797).
 	 */
 	private retireIneligibleFailedTargets(
 		selection: FailedTargetSelection,
@@ -2253,11 +2265,13 @@ export class TestRunnerClient {
 			if (selected) return selected;
 		}
 
-		for (const [identity, entry] of failedTargets) {
-			if (inspected.has(identity)) continue;
-			if (checked >= MAX_FAILED_TARGET_CHECKS_PER_SELECTION) break;
-			const selected = inspect(identity, entry);
-			if (selected) return selected;
+		for (const failed of (relatedAbs ?? selfAbs) ? [true] : [true, false]) {
+			for (const [identity, entry] of failedTargets) {
+				if (entry.failed !== failed || inspected.has(identity)) continue;
+				if (checked >= MAX_FAILED_TARGET_CHECKS_PER_SELECTION) break;
+				const selected = inspect(identity, entry);
+				if (selected) return selected;
+			}
 		}
 
 		if (failedTargets.size === 0) this.deleteFailedRoot(cwd, runner);
@@ -3881,14 +3895,20 @@ export class TestRunnerClient {
 			failedTargets.set(target, {
 				displayPath: targetPath,
 				sequence: ++this.failedTargetSequence,
+				failed: true,
 			});
 			return;
 		}
 
-		// Retired by the same answer that lifts the commit block: a run that
-		// proved no pass keeps the file here, so failed-first can still rerun it.
-		if (!isCompletedPassResult(result)) return;
-		if (failedTargets.delete(target) && failedTargets.size === 0) {
+		const entry = failedTargets.get(target);
+		if (!entry) return;
+		failedTargets.delete(target);
+		// A pass or a skip answers and retires the file. No answer keeps it, last,
+		// so a file that never answers cannot hide the next one.
+		const skippedOnly = !result.error && result.skipped > 0;
+		if (!isCompletedPassResult(result) && !skippedOnly) {
+			failedTargets.set(target, { ...entry, failed: false });
+		} else if (failedTargets.size === 0) {
 			this.deleteFailedRoot(cwd, runner);
 		}
 	}
