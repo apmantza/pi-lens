@@ -9,8 +9,8 @@
 
 import { createSubsystemLogger } from "./extension-log.js";
 import * as path from "node:path";
-import { readBoundedFile } from "./bounded-file-read.js";
-import { relativeInside } from "./path-utils.js";
+import { pathsEqual, relativeInside } from "./path-utils.js";
+import { safeSpawnAsync } from "./safe-spawn.js";
 import {
 	type ToolchainAvailability,
 	createToolchainAvailability,
@@ -51,15 +51,42 @@ export function goPackageArg(
 	return slash < 0 ? "." : `./${relative.slice(0, slash)}`;
 }
 
+/** The `go list` fields that name the files a build of a package loads. */
+const GO_LIST_FILES = ["GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"]
+	.map((field) => "{{range ." + field + "}}{{println .}}{{end}}")
+	.join("");
+
 /**
- * Could the build leave this file out of its package? A cheap superset of Go's
- * ways to do it (a `_GOOS`/`_GOARCH` name, a build line, cgo), so that `go
- * list`, which decides, is not asked about every other file.
+ * What a lint of `filePath` is given: its package's argument, or the file
+ * itself (#6775). The package needs positive evidence: `go list`, with the
+ * build tags the linter uses, names the file among the files it loads. No tags
+ * (`undefined`: unknown), no go, a failed or cut `go list`, and a directory no
+ * argument can name all answer the file.
  */
-export function mayBeLeftOut(filePath: string): boolean {
-	if (path.basename(filePath).includes("_")) return true;
-	const text = readBoundedFile(filePath).text ?? "";
-	return ["go:build", "+build", '"C"'].some((part) => text.includes(part));
+export async function goLintTarget(
+	root: string,
+	filePath: string,
+	buildTags: readonly string[] | undefined,
+	deadlineAt: number,
+): Promise<string> {
+	const pkg = goPackageArg(root, filePath);
+	if (pkg === undefined || buildTags === undefined) return filePath;
+	const goExe = await goClient.findGoPathAsync();
+	if (!goExe) return filePath;
+	const tags = buildTags.length > 0 ? ["-tags", buildTags.join(",")] : [];
+	const listed = await safeSpawnAsync(
+		goExe,
+		["list", "-e", ...tags, "-f", GO_LIST_FILES, pkg],
+		{ cwd: root, timeout: 30_000, deadlineAt },
+	);
+	const loads =
+		listed.status === 0 &&
+		(listed.stdout ?? "")
+			.split("\n")
+			.some(
+				(name) => name && pathsEqual(path.resolve(root, pkg, name), filePath),
+			);
+	return loads ? pkg : filePath;
 }
 
 // --- Client ---

@@ -4,4 +4,4 @@ audience: user
 area: runners
 ---
 
-- **golangci-lint checks the whole package of an edited Go file.** It was given one file, so in a package of several files it reported a false `undefined:` and hid the real findings. It does not judge staged or HEAD bytes that differ from the disk any more, and says so. (refs #6775)
+- **golangci-lint checks the whole package of an edited Go file.** It was given one file, so in a package of several files it reported a false `undefined:` and hid the real findings. For that file's findings the config's issue caps are now off. (refs #6775)

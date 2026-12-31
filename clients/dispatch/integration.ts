@@ -4224,7 +4224,11 @@ function selectSeedLanes(
 			),
 		);
 	return readsDisk
-		? { ctx: { ...base, filePath: normalizeMapKey(copyAt) }, groups, copyAt }
+		? {
+				ctx: { ...base, filePath: normalizeMapKey(copyAt), judgesCopy: true },
+				groups,
+				copyAt,
+			}
 		: { ctx: base, groups };
 }
 

@@ -615,9 +615,7 @@ export interface RunnerDefinition {
 	 * tool reads them from stdin under the file's real path, or the runner reads
 	 * them from the `file.content` fact. A runner without it reads the disk
 	 * through its tool's path argument, so a run that includes one is given a
-	 * copy of the bytes beside the file instead (`prepareSeedLaneRun`). A
-	 * runner that judges a whole package declares it too and skips as
-	 * `not-on-disk`: a copy beside the file is a second declaration to it (#6775).
+	 * copy of the bytes beside the file instead (`prepareSeedLaneRun`).
 	 */
 	lintsGivenContent?: true;
 	/**
@@ -680,7 +678,6 @@ export const RUNNER_SKIP_REASONS = [
 	"not-tried",
 	"read-unconfirmed",
 	"file-too-large",
-	"not-on-disk",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -844,8 +841,6 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"not-tried": "there was no time left to check it",
 	"read-unconfirmed": "the tool did not say whether it read it",
 	"file-too-large": "the file is over its size limit",
-	"not-on-disk":
-		"it checks the whole package on disk, which does not hold these bytes",
 };
 
 /**
@@ -1568,6 +1563,11 @@ export interface DispatchContext {
 	 * whose every runner declares `lintsGivenContent`, and read only by those.
 	 */
 	readonly givenContent?: string;
+	/**
+	 * #6775: `filePath` is a copy of given bytes written beside the original,
+	 * so a runner that reads whole packages must read it alone.
+	 */
+	readonly judgesCopy?: true;
 	/**
 	 * #4509: the runners that hold a recorded blocker on this file when the
 	 * dispatch starts. A recorded blocker is judged only by a run of its own

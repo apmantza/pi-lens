@@ -356,14 +356,33 @@ describe("golangci-lint judges the package (#6775)", () => {
 	]);
 	const dropped = (io: string) =>
 		`level=info msg="[runner] Processors filtering stat (in/out): exclusion_paths: ${io}"\n`;
+	/** The `-v` lines a run writes while it loads packages. */
+	const loading =
+		'level=info msg="[loader] Go packages loading at mode 8767"\n';
+	const tagsLine = (tags: string) =>
+		`level=info msg="[loader] Using build tags: [${tags}]"\n`;
+	const every = ["lib.go", "other.go"];
 
-	/** The package run answers `pkg`, a run of one file answers `alone`. */
-	function golangci(pkg: Answer, alone: Answer = pkg, ignored = "") {
+	/**
+	 * The package run answers `pkg`, a run of one file answers `alone`, and
+	 * `go list` names `loaded` as the package's files.
+	 */
+	function golangci(
+		pkg: Answer,
+		alone: Answer = pkg,
+		loaded: string[] = every,
+		{ said = loading, listStatus = 0 } = {},
+	) {
 		safeSpawnAsync.mockImplementation(
 			async (_cmd: string, args: string[] = []) => {
-				if (args[0] === "list") return answer({ status: 0, stdout: ignored });
+				if (args[0] === "list")
+					return answer({
+						status: listStatus,
+						stdout: loaded.join("\n") + "\n",
+					});
 				if (args[0] !== "run") return answer({ status: 0 });
-				return answer(args.at(-1)?.endsWith(".go") ? alone : pkg);
+				const given = args.at(-1)?.endsWith(".go") ? alone : pkg;
+				return answer({ ...given, stderr: said + (given.stderr ?? "") });
 			},
 		);
 	}
@@ -371,8 +390,12 @@ describe("golangci-lint judges the package (#6775)", () => {
 		workArgs()
 			.filter((args) => args[0] === "run")
 			.map((args) => args.at(-1));
+	const listed = () => workArgs().filter((args) => args[0] === "list");
+	const itself = (name: string) =>
+		expect.stringMatching(new RegExp(`${name.replace(".", "\\.")}$`));
 	const lint = (file = "pkg/lib.go", files: Record<string, string> = {}) =>
 		run("golangci-lint", file, "go", { ...project, ...files });
+	const typecheck = issue("pkg/lib.go", 6, 12, "undefined: h", "typecheck");
 
 	it("hands the file's package over and keeps only this file's findings", async () => {
 		golangci(
@@ -420,7 +443,7 @@ describe("golangci-lint judges the package (#6775)", () => {
 	it("reads a clean file beside an excluded sibling as checked", async () => {
 		golangci(report([], dropped("2/0")), report([]));
 		expect(await lint()).toMatchObject(clean);
-		expect(linted()).toEqual(["./pkg", expect.stringMatching(/lib\.go$/)]);
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
 	});
 
 	it("reads an excluded file beside clean siblings as not checked", async () => {
@@ -429,10 +452,7 @@ describe("golangci-lint judges the package (#6775)", () => {
 	});
 
 	it("does not say clean when the file alone cannot say", async () => {
-		golangci(
-			report([], dropped("2/0")),
-			report([issue("pkg/lib.go", 6, 12, "undefined: h", "typecheck")]),
-		);
+		golangci(report([], dropped("2/0")), report([typecheck]));
 		expect(await lint()).toMatchObject(unconfirmed);
 	});
 
@@ -441,16 +461,118 @@ describe("golangci-lint judges the package (#6775)", () => {
 		expect(await lint()).toMatchObject(unconfirmed);
 	});
 
-	it("hands over the file itself when the build leaves it out", async () => {
-		golangci(report([]), report([]), "x_windows.go\n");
-		await lint("pkg/x_windows.go");
-		expect(linted()).toEqual([expect.stringMatching(/x_windows\.go$/)]);
+	it("asks no second time when the run of the file alone dropped its findings", async () => {
+		golangci(report([]), report([], dropped("1/0")), []);
+		expect(await lint()).toMatchObject(excluded);
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
+		expect(listed()).toHaveLength(1);
 	});
 
-	it("does not ask go about a file that no build rule can leave out", async () => {
-		golangci(report([]));
+	// Recurrence (#6781 F1, F5, F6): a file Go did not name as left out was
+	// read as covered, and the package run said nothing about it.
+	it("hands over the file itself unless go list names it", async () => {
+		golangci(report([]), report([issue("pkg/lib.go", 6, 11, unchecked)]), [
+			"other.go",
+		]);
+		const verdict = await lint();
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
+		expect(verdict.diagnostics).toEqual([
+			expect.objectContaining({ line: 6, rule: "errcheck" }),
+		]);
+	});
+
+	it("asks go with the build tags the run says it uses", async () => {
+		golangci(report([]), report([]), every, {
+			said: loading + tagsLine("integration e2e"),
+		});
 		await lint();
-		expect(workArgs().filter((args) => args[0] === "list")).toEqual([]);
+		expect(listed()[0]).toContain("-tags");
+		expect(listed()[0]?.[listed()[0]!.indexOf("-tags") + 1]).toBe(
+			"integration,e2e",
+		);
+	});
+
+	it.each([
+		["the run does not say it loaded packages", ""],
+		["the tags line has another form", `${loading}Using build tags: a b\n`],
+	])("hands over the file when %s", async (_why, said) => {
+		golangci(report([]), report([]), every, { said });
+		await lint();
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
+		expect(listed()).toEqual([]);
+	});
+
+	it("hands over the file when go list fails", async () => {
+		golangci(report([]), report([]), every, { listStatus: 1 });
+		await lint();
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
+	});
+
+	// Recurrence (#6781 F2): one broken test package hid every finding.
+	it("judges the file alone when a sibling breaks the package", async () => {
+		golangci(brokenSibling, report([issue("pkg/lib.go", 6, 11, unchecked)]));
+		const verdict = await lint();
+		expect(linted()).toEqual(["./pkg", itself("lib.go")]);
+		expect(verdict.diagnostics).toEqual([
+			expect.objectContaining({ line: 6, rule: "errcheck" }),
+		]);
+	});
+
+	it("drops a lone run's typecheck complaints and keeps the rest", async () => {
+		golangci(
+			report([]),
+			report([typecheck, issue("pkg/lib.go", 6, 11, unchecked)]),
+			[],
+		);
+		expect((await lint()).diagnostics).toEqual([
+			expect.objectContaining({ rule: "errcheck" }),
+		]);
+	});
+
+	it("skips a lone run that says only typecheck", async () => {
+		golangci(report([]), report([typecheck]), []);
+		expect(await lint()).toMatchObject({
+			status: "skipped",
+			skipReason: "build-failed",
+		});
+	});
+
+	// Recurrence (#6781 F4): these guards had no test.
+	it.each([
+		[
+			"a typecheck issue with a column",
+			"typecheck",
+			4,
+			"pkg/lib.go:3:2: in it",
+		],
+		["another linter's issue at column 0", "lll", 0, "pkg/lib.go:3:2: in it"],
+		["a typecheck issue with no compiler line", "typecheck", 0, "broken"],
+	])(
+		"keeps %s as one finding where it is",
+		async (_what, linter, column, text) => {
+			golangci(report([issue("pkg/lib.go", 1, column, text, linter)]));
+			expect((await lint()).diagnostics).toEqual([
+				expect.objectContaining({
+					line: 1,
+					column,
+					message: `${linter}: ${text}`,
+				}),
+			]);
+		},
+	);
+
+	it("bounds every spawn by one deadline inside the runner's limit", async () => {
+		golangci(report([]));
+		const before = Date.now();
+		await lint();
+		const after = Date.now();
+		const deadlines = safeSpawnAsync.mock.calls
+			.filter(([, args]) => ["run", "list"].includes((args as string[])[0]!))
+			.map(([, , options]) => (options as { deadlineAt: number }).deadlineAt);
+		expect(deadlines).toHaveLength(2);
+		expect(new Set(deadlines).size).toBe(1);
+		expect(deadlines[0]).toBeGreaterThanOrEqual(before + 80_000);
+		expect(deadlines[0]).toBeLessThan(after + 90_000);
 	});
 
 	it("names no package for a file outside the module", async () => {
@@ -461,10 +583,17 @@ describe("golangci-lint judges the package (#6775)", () => {
 		expect(goPackageArg(root, path.join(root, "a", "b", "c.go"))).toBe("./a/b");
 	});
 
-	// A copy beside the file is a second declaration to a package run
-	// ("F redeclared"), and the disk does not hold the staged bytes.
-	it("says it did not judge staged bytes, and lints no copy", async () => {
-		golangci(report([]));
+	// Recurrence (#6781 F3): bytes that differ from the disk were not judged,
+	// so the same commit passed the second time. A copy beside the file is a
+	// second declaration to a package run, so the copy is linted alone.
+	it("judges staged bytes on a copy linted alone", async () => {
+		safeSpawnAsync.mockImplementation(
+			async (_cmd: string, args: string[] = []) => {
+				if (args[0] !== "run") return answer({ status: 0 });
+				const copy = args.at(-1)!;
+				return answer(report([issue(copy, 3, 6, unchecked)], loading));
+			},
+		);
 		const file = path.join(env.tmpDir, "lib.go");
 		fs.writeFileSync(file, "package main\n");
 		fs.writeFileSync(path.join(env.tmpDir, ".golangci.yml"), 'version: "2"\n');
@@ -476,17 +605,11 @@ describe("golangci-lint judges the package (#6775)", () => {
 			{ getFlag: () => undefined } as never,
 			"package main\n\nfunc main() {}\n",
 		);
-		expect(result).toMatchObject({
-			outcome: "ran",
-			unanswered: [
-				{
-					runnerId: "golangci-lint",
-					accepts: "not-on-disk",
-					text: "golangci-lint (it checks the whole package on disk, which does not hold these bytes)",
-				},
-			],
-		});
-		expect(linted()).toEqual([]);
+		expect(result).toMatchObject({ outcome: "ran", unanswered: [] });
+		expect(linted()).toEqual([
+			expect.stringMatching(/pi-lens-seed-.*lib\.go$/),
+		]);
+		expect(listed()).toEqual([]);
 	});
 });
 
