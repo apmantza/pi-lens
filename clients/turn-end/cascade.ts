@@ -83,7 +83,6 @@ export interface CascadeTurnEnd {
 	results: CascadeResult[];
 	/** The one file the turn's cascade log rows are filed under. */
 	readonly logFilePath: string;
-	readonly turn: number;
 	/** True when an edit or an observation this turn answers for `filePath`. */
 	speaksFor(filePath: string): boolean;
 	/** The result of the run that observed `filePath` last. */
@@ -331,7 +330,6 @@ export async function settleTurnCascade(
 	return {
 		results: indexed.cascadeResults,
 		logFilePath: indexed.cascadeLogFilePath,
-		turn: indexed.cascadeTurn,
 		speaksFor: (filePath) => {
 			const key = normalizeMapKey(filePath);
 			return (
