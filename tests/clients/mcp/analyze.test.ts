@@ -72,6 +72,7 @@ import {
 	unchecked,
 	verdictUncheckedReason,
 } from "../../../clients/dispatch/types.js";
+import { readProjectChanges } from "../../../clients/project-changes.js";
 import { getFileDiagnostics } from "../../../clients/widget-state.js";
 import { createLensDiagnosticMarkTool } from "../../../tools/lens-diagnostic-mark.js";
 import { createCaseAliasFixture, pinFixtureHome } from "../test-utils.js";
@@ -735,6 +736,23 @@ describe("analyzeFile", () => {
 		await analyzeForSession(tsFile, tmpDir, {});
 		const turnState = new CacheManager().readTurnState(tmpDir);
 		expect(Object.keys(turnState.files).length).toBe(1);
+	});
+
+	// Recurrence (#6776): the entry was taken after the dispatch, so a dispatch
+	// that threw lost the edit. Two edits without an id are two edits.
+	it("keeps an edit whose analysis throws, and each edit without an id", async () => {
+		vi.mocked(dispatchForFile).mockRejectedValue(new Error("no dispatch"));
+		for (const id of [undefined, ""])
+			await expect(
+				analyzeForSession(tsFile, tmpDir, {}, { tool: "Write", id }),
+			).rejects.toThrow("no dispatch");
+		expect(
+			Object.keys(new CacheManager().readTurnState(tmpDir).files),
+		).toHaveLength(1);
+		expect(readProjectChanges(tmpDir).map((row) => row.source)).toEqual([
+			"agent-write",
+			"agent-write",
+		]);
 	});
 
 	it("claims a stale pi worklist with an explicit MCP owner without null-erasing it", async () => {

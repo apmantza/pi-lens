@@ -806,24 +806,29 @@ describe.skipIf(ambientSocketNameIsShared())(
 					lastSeen: new Date().toISOString(),
 				},
 			};
-			fs.writeFileSync(project.turnState, JSON.stringify(pi));
 			await project.edited(change("held", "one\n", "1\n"));
+			const ours = fs.readFileSync(project.turnState, "utf8");
+			fs.writeFileSync(project.turnState, JSON.stringify(pi));
+			await project.edited(change("held", "two\n", "2\n"));
 			const { sessions, ...envelope } = JSON.parse(
 				fs.readFileSync(project.turnState, "utf8"),
 			);
+			// The other cases read this session's worklist, in any order.
+			fs.writeFileSync(project.turnState, ours);
 			expect(envelope).toMatchObject({ files: pi.files, owner: pi.owner });
 			expect(Object.values(sessions)).toEqual([
 				expect.objectContaining({
 					owner: expect.objectContaining({ kind: "mcp" }),
 					files: {
 						"src/held.ts": expect.objectContaining({
-							modifiedRanges: [{ start: 22, end: 22 }],
+							modifiedRanges: [{ start: 23, end: 23 }],
 						}),
 					},
 				}),
 			]);
 			expect(project.recordOf(file("held")).changeLog).toEqual([
 				"agent-edit src/held.ts 22-22 file seq 1",
+				"agent-edit src/held.ts 23-23 file seq 2",
 			]);
 		});
 	},

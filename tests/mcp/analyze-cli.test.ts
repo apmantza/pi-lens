@@ -1523,6 +1523,79 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 	},
 );
 
+// Recurrence prevented: #6776. The hook sent the file alone, so the server could
+// not tell an edit from a question and logged none. The stub answers as a server
+// built before the field does: it reads past what it does not know.
+describe.skipIf(WORKSPACE_NAME_SHARED)(
+	"pi-lens-analyze tells the server of the edit (#6776)",
+	() => {
+		const patch = [{ oldStart: 1 }];
+		it.each([
+			{
+				name: "an Edit: its id and its patch, unjudged",
+				said: {
+					hook_event_name: "PostToolUse",
+					tool_name: "Edit",
+					tool_use_id: "toolu_1",
+					tool_response: { structuredPatch: patch, originalFile: "secret" },
+				},
+				edit: { tool: "Edit", id: "toolu_1", patch },
+			},
+			{
+				name: "a Write: no patch, for it wrote the whole file",
+				said: {
+					hook_event_name: "PostToolUse",
+					tool_name: "Write",
+					tool_response: { structuredPatch: patch },
+				},
+				edit: { tool: "Write" },
+			},
+			{
+				name: "an answer without an object, by a tool without a name",
+				said: { hook_event_name: "PostToolUse", tool_response: null },
+				edit: { tool: "unnamed" },
+			},
+			{
+				name: "another event: no edit",
+				said: { hook_event_name: "PreToolUse", tool_name: "Edit" },
+				edit: undefined,
+			},
+		])("$name", async ({ said, edit }) => {
+			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-cli-edit-"));
+			const file = path.join(cwd, "a.ts");
+			const counts = {
+				diagnostics: 1,
+				blockers: 0,
+				warnings: 1,
+				advisories: 0,
+				fixed: 0,
+			};
+			const stub = await startWarmAnalyzeStub(cwd, {
+				filePath: file,
+				cwd,
+				counts,
+				diagnostics: [
+					{ line: 1, semantic: "warning", tool: "t", message: "found it" },
+				],
+			});
+			try {
+				const run = await runBin(
+					["--hook"],
+					JSON.stringify({ cwd, tool_input: { file_path: file }, ...said }),
+				);
+				expect(run.code).toBe(0);
+				expect(run.stdout).toContain("found it");
+				expect(stub.requests).toEqual([
+					edit === undefined ? { file, cwd } : { file, cwd, edit },
+				]);
+			} finally {
+				await stub.close();
+				removeTempDirSync(cwd);
+			}
+		});
+	},
+);
+
 // Recurrence prevented: #5287. The CLI exited silent on `counts.diagnostics ===
 // 0` alone. The verdict is the only thing that makes zero findings a clean file:
 // a completed check is silent, an unchecked one is named, and a reply from a
