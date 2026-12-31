@@ -174,29 +174,20 @@ export interface CascadeRun {
 	 */
 	indeterminate?: CascadeIndeterminate;
 	/**
-	 * #3168 F3: the #1444 publish stamp of the resolved-found observation this
-	 * run was built from (`publishedAt`, threaded through the resolved-found
-	 * plumb). The carried-render age label renders from it. Absent on the
-	 * deferred-compute re-park arm, which has no stamp and falls to the
-	 * neutral wording.
-	 */
-	observedAt?: number;
-	/**
 	 * #4495 round 3: the earliest moment the content behind this run's
 	 * neighbour diagnostics could have been read: in lane the moment the edit
 	 * was sent, which bounds a cached snapshot or fallback (an active touch
-	 * carries its own read time on the neighbour), or a late answer's
-	 * pre-notify touch stamp. The pending record keeps it as
-	 * `checkedAt`, so a file written after it (by anything pi never saw) is
-	 * known to have changed since the check. `observedAt` is the publish stamp
-	 * and only labels a carried run's age.
+	 * carries its own read time on the neighbour). The pending record keeps it
+	 * as `checkedAt`, so a file written after it (by anything pi never saw) is
+	 * known to have changed since the check. It also labels a carried run's
+	 * age; a re-parked deferred compute has none and reads "age unknown".
 	 */
 	checkedAt?: number;
 	/**
 	 * #1443: how many turn boundaries this run has survived without being
 	 * consumed. Stamped by `RuntimeCoordinator.beginTurn` when it carries a run
 	 * appended after the previous turn_end's `consumeCascadeRuns` (the
-	 * quiet-window reconcile's late re-injection). The carry is bounded to ONE
+	 * quiet window's settle of a deferred compute). The carry is bounded to ONE
 	 * turn — beginTurn drops (and logs) anything that would reach 2. The
 	 * turn-end origin filter does NOT read this field to decide whether to
 	 * keep or reject a run (see `getFilesChangedSince` in runtime-turn.ts for

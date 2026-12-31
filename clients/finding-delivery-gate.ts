@@ -969,31 +969,14 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"a carried indeterminate run is labeled `(carried N turns · <age>)` " +
 			"(#3167, #3168 F4 — dropped on mixed carried/fresh buckets). The age " +
 			"half reads `scan age unknown` on this surface today: no indeterminate-" +
-			"run producer stamps `observedAt` (only the resolved-found plumb does, " +
-			"`clients/cascade-format.ts`), and one unstamped carried run collapses " +
+			"run producer stamps `checkedAt`, and one unstamped carried run collapses " +
 			"the whole bucket's age rather than claiming the stamped runs' (#3168 " +
 			"F13). The carry COUNT is always real.",
 		"live",
 		["withCarryLabel("],
 		{ evidenceMin: 3 },
 	),
-	// #3102: the cold-neighbour cascade run is BUILT here, in the quiet-window
-	// reconcile (`onResolvedFound` in index.ts), a turn earlier than the
-	// `runtime-turn:cascade-blocker` render that finally carries it — so it is
-	// its own delivery lane, and it was the one that rendered raw LSP findings
-	// with no policy filter at all. The evidence is the CALL TEXT of the shared
-	// filter (#3088 round-2 F4): a bare `applyFindingPolicy` would also be
-	// satisfied by the import line.
-	"cascade-format:resolved-found-run": gated(
-		"clients/cascade-format.ts",
-		"Cold-neighbour ERROR diagnostics formatted into the turn-end cascade " +
-			"run by `buildResolvedFoundCascadeRun` (quiet-window reconcile of a " +
-			"cascade touch that skipped its in-lane wait).",
-		["applyFindingPolicy"],
-		["applyFindingPolicy(retained, {"],
-	),
-	// #3157: the IN-LANE cascade — a different delivery lane from the
-	// quiet-window run above, and the one #3102's sweep cleared WRONGLY. Its four
+	// #3157: the IN-LANE cascade, the lane #3102's sweep cleared WRONGLY. Its four
 	// display sites (passive cold snapshot, fresh touch, touch-error fallback,
 	// degraded fallback) assemble `CascadeNeighborResult.diagnostics` and reach
 	// the agent through `formatCascadeNeighborDiagnostics` without ever entering

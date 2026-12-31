@@ -176,6 +176,8 @@ function listTypeScriptFiles(target: string): string[] {
 export const UNBOUNDED_FAILURE_PHASE_REASONS: Record<string, string> = {
 	sections_dropped:
 		"One record per basis per rewrite of the `turn-end-findings` row that removes the sections it names (a write, a settled turn end, or the turn-end composer's write), logged by the write and never by a read, so each dropped section is recorded once and volume follows the row's writes (#4738, #4750).",
+	late_primary_pairs_dropped:
+		"One record per session reset, carrying the count of owed answers the reset dropped.",
 	agent_end_concurrent_secondary_skip:
 		"One record per `agent_end`, which fires at most once per turn.",
 	astgrep_napi_unsupported_rules_skipped:
@@ -194,8 +196,6 @@ export const UNBOUNDED_FAILURE_PHASE_REASONS: Record<string, string> = {
 		"One record per autofix resync the caller bailed on, so at most one per edit.",
 	path_attribution_missing:
 		"One record per `tool_result` with no recorded resolution basis, bounded by the turn's tool calls.",
-	cascade_tier3_reconcile_error:
-		"One record per tier-3 reconcile pass, and the cascade budget already caps those per turn.",
 	cross_process_lsp_budget_degraded:
 		"One record per cross-process budget evaluation, which runs on the LSP spawn path rather than per file.",
 	finding_path_stat_budget_exhausted:
