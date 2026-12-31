@@ -129,6 +129,10 @@ const BULK_EDITED = "export const answer = 42;\nexport const extra = 7;\n";
 /** EXACTLY as long as ORIGINAL: only the mtime half of the key can see it. */
 const SAME_LENGTH_EDIT = "export const answer = 41;\nconst unused = 2;\n";
 
+// The two tests that fill the record cap write one real file per record: over
+// 5 s on a Windows runner, and a timed-out one leaves its folder behind.
+vi.setConfig({ testTimeout: 60_000 });
+
 describe("LSPService disk-drift backstop (#1783)", () => {
 	let dir: string;
 	let file: string;
