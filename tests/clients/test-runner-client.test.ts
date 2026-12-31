@@ -92,6 +92,57 @@ describe("test-runner-client", () => {
 		expect(result.failed).toBe(1);
 	});
 
+	it("locates a single VSTest failure by its own stack frame (#6797)", () => {
+		const client = new TestRunnerClient(false) as any;
+		const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-6797-");
+		cleanups.push(cleanup);
+		const source = path.join(tmpDir, "Calc Test.cs");
+		fs.writeFileSync(source, "");
+		const parse = (runner: string, count: number, frame: string) =>
+			client.parseGenericRunnerOutput(
+				[
+					"  Failed CalcTest.Planted [7 ms]",
+					"  Stack Trace:",
+					"     at Helper.Check() in Helper.cs:line 9",
+					frame,
+					`Failed! - Failed: ${count}, Passed: 0, Skipped: 0`,
+				].join("\r\n"),
+				"",
+				1,
+				path.join(tmpDir, "Other.cs"),
+				runner,
+			);
+		const frame = `     at CalcTest.Planted() in ${source}:line 4`;
+		const result = parse(
+			"dotnet",
+			1,
+			frame + "\n" + frame.replace("line 4", "line 8"),
+		);
+		expect(result.failures[0]).toMatchObject({
+			name: "CalcTest.Planted",
+			message: "at Calc Test.cs:4",
+		});
+		// Diagnostics bind a structured line to Other.cs, the dispatched file.
+		expect(result.failures[0].location).toBeUndefined();
+		expect(client.formatResult(result)).toContain("at Calc Test.cs:4");
+
+		const duplicate = "  Failed CalcTest.Planted [9 ms]\n" + frame;
+		for (const other of [
+			parse("dotnet", 1, ""),
+			parse("dotnet", 1, duplicate),
+			parse("dotnet", 1, frame + "\n" + duplicate),
+			parse(
+				"dotnet",
+				1,
+				"Failed! - Failed: 1, Passed: 0, Skipped: 0\n" + frame,
+			),
+			parse("dotnet", 2, frame),
+			parse("cargo", 1, frame),
+		]) {
+			expect(other.failures[0].message).toBe("Failed CalcTest.Planted [7 ms]");
+		}
+	});
+
 	it("renders text-runner failure locations from the session display root (#3871 V2)", () => {
 		const client = new TestRunnerClient(false) as any;
 		const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-3871-v2-");
@@ -763,6 +814,21 @@ describe("test-runner-client", () => {
 			expect(result.error).toBe("Runner cargo exited with 1");
 			expect(result.passed).toBe(0);
 			expect(result.failed).toBe(0);
+		});
+
+		it("reports a silent dotnet exit as unverified (#6797)", () => {
+			const result = parse("", 0, "dotnet");
+			expect(result.passed).toBe(0);
+			expect(result.failed).toBe(0);
+			expect(result.error).toContain("dotnet test produced no output");
+			expect(new TestRunnerClient(false).formatResult(result)).toContain(
+				"Could not run tests",
+			);
+		});
+
+		it("keeps the success fallback for other runners and nonempty dotnet output", () => {
+			expect(parse("", 0, "cargo").passed).toBe(1);
+			expect(parse("Tests erfolgreich.", 0, "dotnet").passed).toBe(1);
 		});
 
 		it("does not invent a failure name for a runner-start error", () => {
