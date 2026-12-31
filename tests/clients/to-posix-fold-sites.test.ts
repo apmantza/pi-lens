@@ -17,9 +17,8 @@
  * broken is a vacuous witness and was deleted):
  * - `path.relative(...)` folds, whose output carries a backslash only on win32
  *   (a POSIX literal backslash in a name is already folded upstream by
- *   `normalizeMapKey`): finding-identity.ts `relativeFile`, runner-context.ts
- *   `toRunnerDisplayPath`, cache-manager.ts `toTurnStateKey`, lsp/edits.ts
- *   `relativeToCwd`, lsp/index.ts rename description,
+ *   `normalizeMapKey`): finding-identity.ts `relativeFile`, cache-manager.ts
+ *   `toTurnStateKey`, lsp/edits.ts `relativeToCwd`, lsp/index.ts rename description,
  *   actionable-warnings.ts `legacyActionableWarningId`,
  *   test-runner-client.ts glob path, file-utils.ts `displayProjectDataPath`.
  * - private, no exported route that carries a backslash, or a constant input:

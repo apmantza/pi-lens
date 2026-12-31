@@ -10,6 +10,7 @@ import { noteDeleteOperands } from "./agent-delete.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import {
 	adoptMissingRecordBlockers,
+	commandOnlyReads,
 	evaluateGitGuard,
 	isGitCommitOrPushAttempt,
 	resolveCommitScope,
@@ -117,6 +118,9 @@ import {
 	resolveToolCallCorrelationId,
 } from "./tool-event.js";
 import { captureWriterSeeds, type WriterSeedDeps } from "./pre-edit-capture.js";
+import { noteMayHaveChanged } from "./dispatch/pre-edit-seed.js";
+import { sessionFacts } from "./dispatch/session-facts.js";
+import { declaredToolWrites, piLensCallReads } from "./tool-config.js";
 
 // #5419 F1: the same positive-or-default read as lsp/index.ts
 // NAV_CLIENT_WAIT_TIMEOUT_MS. The tool-call knob wins when it is set, and the nav
@@ -514,12 +518,41 @@ async function captureOpaqueBaseline(
 	};
 }
 
+/**
+ * #4483: the files a tool call may change, now or after its result (a process it
+ * leaves behind). All but the forms known to read or to name their file:
+ * `unknown`.
+ */
+function mayChange({
+	event,
+	ctx,
+	runtime,
+}: ToolCallDeps): string[] | "unknown" {
+	const { toolName = "", input } = event as {
+		toolName?: string;
+		input?: Record<string, unknown>;
+	};
+	const { path: raw, command } = input ?? {};
+	const writes = declaredToolWrites(toolName);
+	if (writes === "none" || piLensCallReads(toolName, input)) return [];
+	if (toolName === "bash" && typeof command === "string")
+		return commandOnlyReads(command) ? [] : "unknown";
+	const file =
+		writes === "named" && typeof raw === "string"
+			? resolveToolCallFilePath(raw, ctx.cwd, runtime.projectRoot)?.path
+			: undefined;
+	return file === undefined ? "unknown" : [file];
+}
+
 export async function handleToolCall(
 	deps: ToolCallDeps,
 ): Promise<ToolCallResult> {
+	let changes: string[] | "unknown" = "unknown";
 	try {
+		changes = mayChange(deps);
 		const result = await handleToolCallImpl(deps);
 		if (result && (result as { block?: boolean }).block) {
+			changes = [];
 			// Review F2 — this cleanup gets its OWN catch, and it is not optional
 			// tidiness. By the time it runs, `result` is a FINAL `{ block: true }`
 			// verdict: the read guard has already refused an edit-without-read, or
@@ -580,6 +613,8 @@ export async function handleToolCall(
 		// tool now executes (this returns "no opinion"), so its paired
 		// `tool_result` still arrives and claims the record exactly once.
 		return undefined;
+	} finally {
+		noteMayHaveChanged(sessionFacts, changes);
 	}
 }
 

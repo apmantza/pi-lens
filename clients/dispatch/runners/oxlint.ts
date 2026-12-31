@@ -7,9 +7,10 @@
  * Requires: oxlint (npm install -g oxlint)
  */
 
+import * as path from "node:path";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
-import { hasToolConfig } from "../../tool-config-presence.js";
+import { findToolConfig, hasToolConfig } from "../../tool-config-presence.js";
 import { findLocalBinUpwards, localBinPath } from "../../package-manager.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
@@ -132,6 +133,14 @@ const oxlintRunner: RunnerDefinition = {
 	appliesTo: ["jsts"],
 	priority: PRIORITY.LINT_SECONDARY,
 	skipTestFiles: false,
+	configIsCode(dir) {
+		const config = findToolConfig("oxlint", dir)?.file;
+		return (
+			hasToolConfig("vitePlus", dir) ||
+			(config !== undefined &&
+				![".json", ".jsonc"].includes(path.extname(config).toLowerCase()))
+		);
+	},
 	policySkip(ctx) {
 		const resolution = resolveToolCwd("runner", "oxlint", ctx.filePath, ctx);
 		return oxlintPolicySkip(
@@ -464,6 +473,9 @@ function extractOxlintRule(code: string | undefined): string {
 	return code.slice(open + 1, close);
 }
 
+/** The built-in plugins whose rules read the file's own syntax alone. */
+const APART_PLUGINS: readonly string[] = ["eslint", "oxc", "unicorn"];
+
 // An oxlint JSON report carries its `diagnostics` array; a diagnostic with no
 // `filename` is no finding the parser can place, so it makes the report
 // unreadable (#6216). The fields the parser defaults stay optional.
@@ -531,6 +543,10 @@ export function parseOxlintJson(
 			semantic: semanticFor(severity),
 			tool: "oxlint",
 			rule,
+			// An import rule, a type-aware one and a project's own plugin read more.
+			...(APART_PLUGINS.includes(d.code?.split("(")[0] ?? "") && {
+				judgedApart: true as const,
+			}),
 			// Oxlint's help text is rule-specific guidance ("Remove the debugger
 			// statement", "Consider removing this declaration"). Surface it as a
 			// fix suggestion so the warning becomes actionable instead of falling

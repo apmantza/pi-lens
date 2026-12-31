@@ -22,7 +22,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
-import { normalizeFilePath } from "./path-utils.js";
+import { normalizeFilePath, resolveUnfolded } from "./path-utils.js";
 import { isTestProcessTargetingRealHome } from "./probe-home-state.js";
 import { redactSecrets } from "./redact/secrets.js";
 
@@ -454,7 +454,7 @@ function registerWriter(state: NdjsonWriterState): void {
 }
 
 function normalizeLogPath(file: string): string {
-	return normalizeFilePath(path.resolve(file));
+	return normalizeFilePath(resolveUnfolded(file));
 }
 
 function writeQueueItemSync(state: NdjsonWriterState, item: QueueItem): void {

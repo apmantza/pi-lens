@@ -3,6 +3,7 @@ import {
 	normalizeHostToolPath,
 	normalizeMapKey,
 	relativeInside,
+	resolveUnfolded,
 } from "../path-utils.js";
 
 /**
@@ -13,16 +14,14 @@ import {
 export function resolveRunnerPath(folder: string, filePath: string): string {
 	// #4576: a host spelling (`~/x`, `file://…`) is normalized once at entry.
 	const named = normalizeHostToolPath(filePath);
-	// #4689: an absolute spelling goes to `normalizeMapKey` as it is.
-	// `path.resolve` folds a `..` after a directory link lexically, where the
-	// kernel opens the link target's parent.
+	// #4689: no `..` is folded here; after a linked folder it names another file.
 	return normalizeMapKey(
-		path.isAbsolute(named) ? named : path.resolve(folder, named),
+		path.isAbsolute(named) ? named : resolveUnfolded(named, folder),
 	);
 }
 
 export function toRunnerDisplayPath(cwd: string, filePath: string): string {
-	const cwdKey = normalizeMapKey(path.resolve(cwd));
+	const cwdKey = normalizeMapKey(resolveUnfolded(cwd));
 	const fileKey = resolveRunnerPath(cwd, filePath);
 	return relativeInside(cwdKey, fileKey) || fileKey;
 }

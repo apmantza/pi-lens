@@ -281,7 +281,8 @@ export function restatementClause(
 /** Why pi-lens cannot say whether a linter finding is old, as an agent reads it. */
 const ORIGIN_UNKNOWN_WHY = {
 	"no-answer": "pi-lens has no verdict from it on the old text",
-	"over-limit": "pi-lens checks the old text of four files at a time",
+	"over-limit":
+		"pi-lens checks the old text of four files at a time, each up to 1 MB",
 	"no-capture": undefined,
 } as const satisfies Record<OriginUnknownReason, string | undefined>;
 

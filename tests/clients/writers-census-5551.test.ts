@@ -398,7 +398,7 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "no-write",
 		why: 'the string "fs" is a boundary-category label, not a module',
 	},
-	"clients/dispatch/integration.ts": {
+	"clients/dispatch/seed-lanes.ts": {
 		sites: 7,
 		cls: "state",
 		why: "two writers. Given bytes (a credited script write's HEAD copy, the commit gate's staged blob) are written beside the file under a pi-lens-seed- name (Go: in a .pi-lens-seed- folder with copies of the package's other files, #6775) for one seed run only when a lane of the run reads the disk, and removed when the run ends or when its own write fails after creating it (#5616, #5621). Before that copy exists, one line `pi-lens-seed-*` (`.pi-lens-seed-*` for the folder) is added to the repository's local info/exclude (the git common dir's, never a tracked .gitignore), once and only when absent (#5621)",

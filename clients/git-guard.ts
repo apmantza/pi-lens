@@ -1444,6 +1444,38 @@ function substitutionWrites(simple: DecodedSimpleCommand): string | undefined {
 	return `\`${head.text}\``;
 }
 
+/** One of the ways to write git's `--output=<file>`, cut short or not. */
+const isOutputOption = (word: string) =>
+	word.startsWith("--o") && "--output".startsWith(word.split("=")[0] ?? "");
+
+/**
+ * #4483: whether a bash command runs nothing but commands known to read. `false`
+ * for all it cannot place: an output redirection, a word the shell expands, a
+ * group or function body, a variable or git option before the verb but `-C`.
+ */
+export function commandOnlyReads(command: string): boolean {
+	const canonical = canonicalizeGuardCommand(command);
+	const { bodies, complete } = guardSubstitutions(canonical);
+	const reads = ({ words, output, grouping }: DecodedSimpleCommand) => {
+		const [head = "cd", ...rest] = words.map((word) => word.text);
+		return (
+			!output &&
+			!grouping &&
+			!words.some((word) => word.hidden || isOutputOption(word.text)) &&
+			(head === "cd" ||
+				READ_ONLY_COMMANDS.includes(head) ||
+				(SCOPE_GIT_HEADS.includes(head) &&
+					READ_ONLY_GIT_VERBS.includes(rest[rest[0] === "-C" ? 2 : 0] ?? "")))
+		);
+	};
+	return (
+		complete &&
+		[canonical, ...bodies.map(({ body }) => body)]
+			.flatMap(decodeShellCommand)
+			.every(reads)
+	);
+}
+
 /** Commands that only read: {@link SCOPE_NEUTRAL_COMMANDS}, `ls` and `pwd`. */
 const READ_ONLY_COMMANDS: readonly string[] = [
 	...SCOPE_NEUTRAL_COMMANDS,
@@ -3431,6 +3463,9 @@ export function evaluateGitGuard(
 		for (const retired of [
 			...runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId }),
 			...changed.retired,
+			// #4483: a slow linter's answer may have come since the turn end wrote
+			// the cache.
+			...runtime.blockers.errorsOlderThanSession(sessionId),
 		]) {
 			resyncGitGuardAfterRetire({
 				runtime,

@@ -5142,6 +5142,33 @@ describe("lens_diagnostics paths", () => {
 		}
 	});
 
+	// #6375: a finding spelled through a linked folder and `..` belongs to the
+	// file the system opens, not to the one the text folds to.
+	it.skipIf(process.platform === "win32")(
+		"mode=all: paths filter matches a finding spelled through a linked folder",
+		async () => {
+			mockSummaries.length = 0;
+			const cwd = fs.realpathSync(
+				fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-diag-link-")),
+			);
+			try {
+				fs.mkdirSync(path.join(cwd, "other", "sub"), { recursive: true });
+				fs.mkdirSync(path.join(cwd, "other", "repo"));
+				fs.writeFileSync(path.join(cwd, "other", "repo", "keep.ts"), "");
+				fs.symlinkSync(path.join(cwd, "other", "sub"), path.join(cwd, "link"));
+				mockSummaries.push(sum(`${cwd}/link/../repo/keep.ts`, { warnings: 1 }));
+				const result = await run(
+					makeTool(),
+					{ mode: "all", paths: [path.join(cwd, "other", "repo")] },
+					cwd,
+				);
+				expect(String(result.content[0].text)).toContain("keep.ts");
+			} finally {
+				removeTempDirSync(cwd);
+			}
+		},
+	);
+
 	it("mode=delta: paths filter shows only listed files' findings", async () => {
 		const tool = makeTool({
 			"actionable-warnings": {

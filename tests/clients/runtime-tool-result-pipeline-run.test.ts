@@ -13,7 +13,10 @@ import {
 	bindSessionId,
 	retireScope,
 } from "../../clients/session-scope.js";
-import { handleToolResult } from "../../clients/runtime-tool-result.js";
+import {
+	handleToolResult,
+	pipelinesOver,
+} from "../../clients/runtime-tool-result.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 vi.mock("../../clients/pipeline.js", async (importOriginal) => ({
@@ -201,6 +204,53 @@ describe("tool_result path-keyed maps: divergent-spelling collapse (#1086)", () 
 					entry.includes("skipping duplicate concurrent state"),
 				),
 			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence prevented (#4483): a check that outlasts its tool result is still
+	// running at the turn end, and a second run of its linter slowed it by half.
+	it("pipelinesOver waits for the file's running pipeline", async () => {
+		const env = setupTestEnvironment("pi-lens-pipelines-over-");
+		try {
+			const filePath = path.join(env.tmpDir, "slow.ts");
+			fs.writeFileSync(filePath, "export const x = 1;\n");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			const { runPipeline } = await import("../../clients/pipeline.js");
+			const order: string[] = [];
+			let finish = (): void => {};
+			const finished = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			let start = (): void => {};
+			const started = new Promise<void>((resolve) => {
+				start = resolve;
+			});
+			vi.mocked(runPipeline).mockImplementation(async () => {
+				start();
+				await finished;
+				order.push("pipeline");
+				return {
+					output: "✓ no blockers",
+					hasBlockers: false,
+					isError: false,
+					fileModified: false,
+					checkedClean: false,
+				};
+			});
+			const pending = handleToolResult(
+				makeDeps(filePath, runtime, new CacheManager(false)),
+			);
+			await started;
+			const over = pipelinesOver(filePath).then(() => order.push("over"));
+			// Another file's writes are none of its business.
+			await pipelinesOver(path.join(env.tmpDir, "other.ts"));
+			finish();
+			await Promise.all([pending, over]);
+			expect(order).toEqual(["pipeline", "over"]);
 		} finally {
 			env.cleanup();
 		}

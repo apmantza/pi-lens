@@ -37,6 +37,38 @@ function idsInMergedDir(mergedDir: string): string[] {
 }
 
 describe("ast-grep baseline sgconfig", () => {
+	// #6375: the config root of a project spelled through a linked folder and
+	// `..` is the folder the system opens, so its project rules are loaded.
+	it.skipIf(process.platform === "win32")(
+		"loads project rules of a root spelled through a linked folder",
+		() => {
+			const base = fs.realpathSync(
+				fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sgconfig-link-")),
+			);
+			try {
+				const rules = path.join(base, "other", "repo", "rules");
+				const ruleDir = path.join(rules, "ast-grep-rules", "rules");
+				fs.mkdirSync(ruleDir, { recursive: true });
+				fs.writeFileSync(
+					path.join(ruleDir, "linked.yml"),
+					"id: linked-rule\nlanguage: TypeScript\nmessage: L\nrule:\n  pattern: linked($$$)\n",
+				);
+				fs.mkdirSync(path.join(base, "other", "sub"));
+				fs.symlinkSync(
+					path.join(base, "other", "sub"),
+					path.join(base, "link"),
+				);
+				const config = resolveBaselineSgconfig(`${base}/link/../repo`);
+				expect(idsInMergedDir(soleRuleDir(config as string))).toContain(
+					"linked-rule",
+				);
+			} finally {
+				fs.rmSync(base, { recursive: true, force: true });
+				_resetBaselineSgconfigForTests();
+			}
+		},
+	);
+
 	it("loads user rules between project and bundled rules", () => {
 		const root = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-sgconfig-user-project-"),

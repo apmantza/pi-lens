@@ -341,6 +341,8 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 				after: old.replace('r = "hi"', 'r = use("hi")'),
 				flags: { "no-delta": false },
 				mute: true,
+				// The run with no verdict must end within the wait for the old text.
+				warm: true,
 			},
 		);
 		expect(run.rechecks).toHaveLength(2);

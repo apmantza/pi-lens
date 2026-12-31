@@ -306,6 +306,7 @@ import {
 	clearLastAnalyzedStateCache,
 	handleToolExecutionEnd,
 	handleToolResult,
+	pipelinesOver,
 	publishSettledSweepDrift,
 } from "./clients/runtime-tool-result.js";
 import { collectSettledLateAnswers } from "./clients/late-answer-drain.js";
@@ -4472,6 +4473,7 @@ function activateExtension(
 			surfaceHandlerCrash("turn_end", turnEndErr, { dbg });
 		} finally {
 			setAmbientAbortSignal(undefined);
+			loadedDispatchIntegration?.askLateAnswers(pipelinesOver);
 		}
 	};
 	pi.on("turn_end", wrapSessionEventHandler("turn_end", onTurnEnd, { dbg }));
@@ -5095,6 +5097,7 @@ function activateExtension(
 			}
 
 			cancelLSPIdleReset();
+			loadedDispatchIntegration?.stopLateAnswers();
 			// Registration intent ends synchronously; quit leaves row removal to
 			// the exit listener after the awaited registry join (#6081).
 			// #5699: on a quit the entry outlives this call while LSP children
