@@ -66,11 +66,12 @@ export function parseMypyOutput(
 		if (level === "note") return REPORT_LINE; // skip contextual notes
 		const severity = level === "error" ? "error" : "warning";
 		const rule = errorCode ?? "mypy";
-		const { filePath, note } = reportedPath(ranIn, file, fallbackPath);
+		const placed = reportedPath(ranIn, file, fallbackPath);
 		return {
 			id: `mypy-${lineNum}-${rule}`,
-			message: note + (errorCode ? `[${errorCode}] ${message}` : message),
-			filePath,
+			message:
+				placed.note + (errorCode ? `[${errorCode}] ${message}` : message),
+			filePath: placed.filePath,
 			line: Number(lineNum),
 			column: col ? Number(col) : 1,
 			severity,

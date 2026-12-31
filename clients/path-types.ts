@@ -31,6 +31,7 @@ export type ResolveResult =
 	| { readonly ok: false; readonly reason: "unc" };
 
 export function toolBaseDir(folder: string): BaseDir {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	return folder as unknown as BaseDir;
 }
 
@@ -43,19 +44,23 @@ export function resolveReported(
 	base: BaseDir,
 	reported: string,
 ): ResolveResult {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	const folder = base as unknown as string;
 	if (isUncPath(reported) && !isUncPath(folder))
 		return { ok: false, reason: "unc" };
 	const disk = path.isAbsolute(reported)
 		? reported
 		: resolveUnfolded(reported, folder);
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	return { ok: true, disk: disk as unknown as DiskPath };
 }
 
 export function diskPathForSyscall(disk: DiskPath): string {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	return disk as unknown as string;
 }
 
 export function pathKeyOf(disk: DiskPath): PathKey {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	return normalizeMapKey(diskPathForSyscall(disk)) as unknown as PathKey;
 }

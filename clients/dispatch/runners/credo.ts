@@ -79,15 +79,11 @@ export function parseCredoJson(
 	if (!output) return null;
 	const ranIn = toolBaseDir(cwd);
 	const diagnostics = output.issues.map((issue) => {
-		const { filePath, note } = reportedPath(
-			ranIn,
-			issue.filename,
-			fallbackPath,
-		);
+		const placed = reportedPath(ranIn, issue.filename, fallbackPath);
 		return {
 			id: `credo:${issue.check}:${issue.line_no ?? 1}`,
-			message: `${note}[${issue.check}] ${issue.message}`,
-			filePath,
+			message: `${placed.note}[${issue.check}] ${issue.message}`,
+			filePath: placed.filePath,
 			line: issue.line_no ?? 1,
 			column: issue.column ?? 1,
 			severity:
