@@ -47,6 +47,7 @@ import {
 	type GatedPromise,
 } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const FILE = "/project/src/app.ts";
 const KEY = normalizeMapKey(FILE);
@@ -91,9 +92,9 @@ function harness(
 ): Harness {
 	const state = createMockState({ serverId: options.serverId ?? "yaml" });
 	state.operationSupport.documentSymbol = options.documentSymbol ?? true;
-	state.openDocuments.add(KEY);
-	state.openDocumentUris?.set(KEY, URI);
-	state.documentVersions.set(KEY, 0);
+	openDocumentRecords(state).openDocuments.add(KEY);
+	openDocumentRecords(state).openDocumentUris.set(KEY, URI);
+	openDocumentRecords(state).documentVersions.set(KEY, 0);
 	const wire: string[] = [];
 	const change = gatedPromise<void>();
 	const fence = gatedPromise<unknown>();
@@ -258,8 +259,8 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		const h = harness();
 		(h.state as { serverId: string }).serverId = serverId;
 		if (!open) {
-			h.state.openDocuments.delete(KEY);
-			h.state.documentVersions.delete(KEY);
+			openDocumentRecords(h.state).openDocuments.delete(KEY);
+			openDocumentRecords(h.state).documentVersions.delete(KEY);
 		}
 		await primed(h, false);
 		h.change.resolve();

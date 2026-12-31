@@ -112,13 +112,8 @@ describe("format smoke installer wiring", () => {
 		expect(result).toBe(0);
 		// The REAL service accepted each scratch workspace as the session: it
 		// started one formatter child per fixture instead of refusing the file.
-		// The oxfmt fixture is the one exception: it ships a package.json with no
-		// lockfile, so the real agreement gate declines before any spawn (the
-		// nightly shows the same skip row).
 		expect(spawned.map((row) => path.basename(row.file)).sort()).toEqual(
-			FORMAT_FIXTURES.filter(
-				(fx) => langs.includes(fx.lang) && fx.formatter !== "oxfmt",
-			)
+			FORMAT_FIXTURES.filter((fx) => langs.includes(fx.lang))
 				.map((fx) => path.basename(fx.file))
 				.sort(),
 		);

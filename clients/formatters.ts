@@ -96,6 +96,7 @@ import {
 import {
 	getFormatterPolicyForFile,
 	getSmartDefaultFormatterName,
+	getToolCommandSpec,
 	shouldAutoInstallTool,
 	hasKtfmtConfig,
 	hasKtlintConfig,
@@ -787,7 +788,13 @@ async function resolveManagedFormatterCommand(
 	const local = findLocal && cwd ? await findLocal(toolId, cwd) : null;
 	if (local) return [local, ...args, filePath];
 	const found = await resolveFormatterToolCommand(toolId, filePath);
-	const installed = found.command ?? (await getToolPath(toolId));
+	// A tool with no `TOOL_COMMAND_SPECS` row has no ladder above, so PATH is
+	// asked here: the formatter's version decides the bytes it writes, and a
+	// missing row must not put the managed copy first (#6475).
+	const installed =
+		found.command ??
+		(getToolCommandSpec(toolId) ? null : await which(toolId)) ??
+		(await getToolPath(toolId));
 	return installed ? [installed, ...args, filePath] : ladderMiss(found, toolId);
 }
 
@@ -1520,11 +1527,14 @@ export const gleamFormatter: FormatterInfo = {
 	name: "gleam",
 	command: ["gleam", "format", "$FILE"],
 	extensions: [".gleam"],
+	resolveCommand: managedFormatterResolver("gleam", ["format"]),
 	async detect(cwd: string, options?: FormatterDetectOptions) {
 		// Present if gleam.toml exists (any Gleam project)
 		if (!options?.named && (await findUp(["gleam.toml"], cwd)).length === 0)
 			return false;
-		return (await which("gleam")) !== null;
+		return managedToolDetect("gleam", undefined, async () =>
+			Boolean(await which("gleam")),
+		)(cwd);
 	},
 };
 
@@ -1559,9 +1569,16 @@ export const terragruntHclFormatter: FormatterInfo = {
 	// Strict (the #1337 default): verified exit 0 on a successful in-place format
 	// against terragrunt v1.1.2. A binary predating the `hcl` command group exits
 	// nonzero and touches nothing, which unguarded reads as "already formatted".
-	async detect(_cwd: string) {
-		return (await which("terragrunt")) !== null;
-	},
+	resolveCommand: managedFormatterResolver("terragrunt", [
+		"hcl",
+		"fmt",
+		"--file",
+	]),
+	detect: managedToolDetect(
+		"terragrunt",
+		undefined,
+		async () => (await which("terragrunt")) !== null,
+	),
 };
 
 export const phpCsFixerFormatter: FormatterInfo = {
@@ -1769,9 +1786,12 @@ export const cueFormatter: FormatterInfo = {
 	// v0.17.1).
 	command: ["cue", "fmt", "$FILE"],
 	extensions: [".cue"],
-	async detect(_cwd: string) {
-		return (await which("cue")) !== null;
-	},
+	resolveCommand: managedFormatterResolver("cue", ["fmt"]),
+	detect: managedToolDetect(
+		"cue",
+		undefined,
+		async () => (await which("cue")) !== null,
+	),
 };
 
 /**

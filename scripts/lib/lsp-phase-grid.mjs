@@ -45,7 +45,7 @@ export const RUN = "run";
  */
 export const PRISMA_NESTED = {
 	exempt:
-		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #5956",
+		"a nested copy joins the root's multi-file Prisma schema and redeclares its datasource and model; the phase needs a sibling project root #6475",
 };
 
 /**
