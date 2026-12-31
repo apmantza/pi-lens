@@ -644,6 +644,7 @@ export async function effectiveConfig(
 	const resolved = {
 		value: resolution.value,
 		provenance: reportedResolution.provenance,
+		documents: resolution.documents,
 	};
 
 	// The redacted document list and the per-tier counts come from the SHARED
@@ -952,8 +953,10 @@ function languagePolicyView(
 
 async function fileView(
 	absolute: string,
+	// The dispatch policy's resolution (no legacy file beside a canonical one),
+	// then the LSP loader's wide one, legacy files included.
 	resolution: PiLensConfigResolution,
-	resolved: Resolved<Record<string, unknown>>,
+	resolved: Pick<PiLensConfigResolution, "value" | "provenance" | "documents">,
 	homeDir: string,
 	realHomeDir: string,
 	workspaceCwd: string,
@@ -969,7 +972,7 @@ async function fileView(
 	// server: the tier that denied it, never only the first one that denied
 	// anything (#2427 review round 2, F2).
 	const decidedByDeny = (id: string): ProvenanceViewEntry | undefined =>
-		viewOf(serverDenialSource(resolution, id), homeDir, realHomeDir);
+		viewOf(serverDenialSource(resolved, id), homeDir, realHomeDir);
 
 	// The SAME lookup the gates make (`languagePolicyForFile` over the
 	// registered policies), so the entry named here is the one that decided.

@@ -461,6 +461,21 @@ describe("lsp.servers entries in the running registry (#2372)", () => {
 		},
 	);
 
+	// The LSP loader still honours a legacy file beside a canonical one, so the
+	// view names it too; the dispatch policy's resolution drops that file.
+	it("names a legacy file that turned a server off beside a canonical one", async () => {
+		const { home, cwd } = workspace({}, { format: { enabled: true } });
+		fs.writeFileSync(
+			path.join(cwd, "pi-lsp.json"),
+			JSON.stringify({ disabledServers: ["python"] }),
+		);
+		const file = path.join(cwd, "a.py");
+		const view = await effectiveConfig({ cwd, file, homeDir: home });
+		if (!view.file || "error" in view.file) throw new Error("no view");
+		const python = view.file.servers.find((entry) => entry.id === "python");
+		expect(python?.decidedBy?.file).toMatch(/pi-lsp\.json$/);
+	});
+
 	// A launcher override changes how a built-in starts, not whether it is
 	// selected, so the view must not credit it with the selection.
 	it("credits a launcher override with no selection", async () => {
