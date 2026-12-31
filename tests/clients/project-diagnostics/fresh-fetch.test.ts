@@ -510,6 +510,31 @@ describe("a full report in a project pi does not trust", () => {
 });
 
 describe("fetchFreshProjectDiagnostics (#585)", () => {
+	// Recurrence #6772: knip's paths start at the folder it ran in.
+	it("resolves a knip path against the folder knip ran in (#6772)", async () => {
+		const clients = makeClients({
+			knipResult: {
+				success: true,
+				analyzed: true,
+				scanRoot: path.dirname(path.resolve(tmp)),
+				issues: [{ type: "file", name: "dead.ts", file: "dead.ts" }],
+				summary: "ok",
+			},
+		});
+
+		const result = await fetchFreshProjectDiagnostics(
+			makeCacheManager(),
+			tmp,
+			clients,
+		);
+
+		expect(
+			result.diagnostics
+				.filter((d) => d.runner === "knip")
+				.map((d) => d.filePath),
+		).toEqual([path.join(path.dirname(path.resolve(tmp)), "dead.ts")]);
+	});
+
 	it("runs knip fresh and writes its result to cache", async () => {
 		const cacheManager = makeCacheManager();
 		const clients = makeClients({

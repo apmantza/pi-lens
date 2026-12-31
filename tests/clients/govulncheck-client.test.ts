@@ -226,6 +226,35 @@ describe("real govulncheck output (#6772)", () => {
 		expect(diagnostic.line).toBe(10);
 	});
 
+	// Recurrence #6772: the line named the program's entry point, not the call
+	// into the dependency. Frame order and the standard library's version field
+	// are as real govulncheck prints them.
+	it("anchors on the call into the dependency, not the entry point (#6772)", () => {
+		const frame = (filename: string, line: number, version?: string) => ({
+			module: version ? "dep" : "demo",
+			version,
+			function: "f",
+			position: { filename, line },
+		});
+		const trace = [
+			frame("language/parse.go", 144, "v0.3.5"),
+			frame("internal/db/db.go", 6),
+			frame("src/sort/sort.go", 56, "v1.27.5"),
+			frame("main.go", 4),
+		];
+		const [finding] =
+			parseGovulncheckJson(
+				`{"config":{}}{"finding":${JSON.stringify({ osv: "GO-1", trace })}}`,
+			) ?? [];
+
+		expect(
+			govulncheckFindingToProjectDiagnostic("/proj", finding),
+		).toMatchObject({
+			filePath: path.resolve("/proj", "internal/db/db.go"),
+			line: 6,
+		});
+	});
+
 	it("anchors an imported-only vulnerability at go.mod and says it is not called", () => {
 		const [finding] = parseGovulncheckJson(captured("imp")) ?? [];
 		const diagnostic = govulncheckFindingToProjectDiagnostic("/proj", finding);

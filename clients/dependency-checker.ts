@@ -1127,13 +1127,26 @@ export class DependencyChecker {
 		// declarations stay out. #6772: the question is put to the project's
 		// file list (ignore rules applied), not to the top folder. The walk
 		// stops at the first file; one that ran out of budget proves no absence.
+		// A compiled twin counts: madge reads `a.mjs` whether `a.mts` exists.
 		const sources = collectSourceFilesWithBudget(projectRoot, {
 			extensions: MADGE_EXTENSIONS.map((ext) => `.${ext}`),
 			includeGenerated: true,
+			includeBuildArtifacts: true,
 			maxFiles: 1,
 		});
 		if (sources.files.length === 0 && !sources.entryBudgetExceeded) {
-			return { circular: [], count: 0, notApplicable: true };
+			if (!sources.directoryUnreadable) {
+				return { circular: [], count: 0, notApplicable: true };
+			}
+			// madge prints `[]` for a folder it cannot read, so running it would
+			// read as "no cycles". The scan has no answer.
+			recordDegradationOnce({
+				kind: "runner-empty-result",
+				subject: `madge:${projectRoot}`,
+				reason:
+					"a folder could not be read and no source file was found; madge not run",
+			});
+			return { circular: [], count: 0 };
 		}
 
 		if (!(await this.ensureAvailable(projectRoot))) {

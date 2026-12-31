@@ -21,6 +21,7 @@ import {
 	getDeadCodeClients,
 	type DeadCodeResult,
 } from "../../clients/dead-code-client.js";
+import { deadCodeResultToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/dead-code.js";
 import { safeSpawn } from "../../clients/safe-spawn.js";
 import { gatedPromise } from "../support/fault-injection.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
@@ -440,6 +441,47 @@ describe("PythonDeadCodeClient stamps its run's read time (#3600)", () => {
 		} finally {
 			spawn.mockRestore();
 			vi.useRealTimers();
+			removeTempDirSync(tmpDir);
+		}
+	});
+});
+
+// Recurrence #6772: vulture ran in the project root and its paths were resolved
+// against the session folder below it, naming `sub/sub/lib.py`.
+describe("PythonDeadCodeClient run from below the project root (#6772)", () => {
+	it("names the file vulture read and keeps the baseline key", async () => {
+		const safeSpawnModule = await import("../../clients/safe-spawn.js");
+		const { tmpDir } = setupTestEnvironment("pi-lens-deadcode-subdir-");
+		const spawn = vi
+			.spyOn(safeSpawnModule, "safeSpawnAsync")
+			.mockResolvedValue({
+				error: undefined,
+				status: 3,
+				stdout: "sub/lib.py:1: unused function 'f' (60% confidence)\n",
+				stderr: "",
+			});
+		try {
+			fs.writeFileSync(path.join(tmpDir, "requirements.txt"), "requests\n");
+			const session = path.join(tmpDir, "sub");
+			fs.mkdirSync(session);
+			const client = new PythonDeadCodeClient(false);
+			vi.spyOn(
+				client as unknown as { ensureAvailable: () => Promise<boolean> },
+				"ensureAvailable",
+			).mockResolvedValue(true);
+
+			const result = await client.analyze(session);
+
+			expect(
+				deadCodeResultToProjectDiagnostics(session, result).map(
+					(d) => d.filePath,
+				),
+			).toEqual([path.join(path.resolve(tmpDir), "sub", "lib.py")]);
+			expect(deadCodeIssues(result).map(deadCodeIssueKey)).toEqual([
+				`export:${path.join("sub", "lib.py")}:f`,
+			]);
+		} finally {
+			spawn.mockRestore();
 			removeTempDirSync(tmpDir);
 		}
 	});

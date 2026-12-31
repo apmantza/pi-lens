@@ -64,6 +64,11 @@ export interface DeadCodeIssue {
 
 /** Uniform result shape (mirrors KnipResult's buckets). */
 export interface DeadCodeResult extends AnalysedRootSignal {
+	/**
+	 * The folder the tool ran in: what a relative `issue.file` starts from.
+	 * Absent on a result cached before #6772 and on a run that spawned nothing.
+	 */
+	scanRoot?: string;
 	success: boolean;
 	language: string;
 	unusedExports: DeadCodeIssue[];
@@ -445,7 +450,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 		if (existing) return existing;
 		const promise = this.runAnalyze(key).then((result) => {
 			this.hardFailures.settle(key, result);
-			return result;
+			return { ...result, scanRoot: key };
 		});
 		const wrapped = promise.finally(() => {
 			// Identity-guarded release (#1968, #1967's pattern): delete only if

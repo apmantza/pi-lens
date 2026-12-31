@@ -386,10 +386,12 @@ function deliverDelta(
 		note("no_previous_scan");
 		return;
 	}
+	// vulture's paths start at the folder it ran in, not at the session's.
+	const scanRoot = result.scanRoot ?? cwd;
 	const fresh = sources.flatMap(({ previousScan, ...source }) =>
 		previousScan?.success
 			? newIssuesInFiles(
-					cwd,
+					source.result.scanRoot ?? cwd,
 					deadCodeIssues(source.result),
 					deadCodeIssues(previousScan),
 					deadCodeIssueKey,
@@ -403,7 +405,8 @@ function deliverDelta(
 		"dead-code",
 		{ all, fresh, parked },
 		deadCodeIssueKey,
-		(issue) => deadCodeIssueToProjectDiagnostic(cwd, issue, result.language),
+		(issue) =>
+			deadCodeIssueToProjectDiagnostic(scanRoot, issue, result.language),
 	);
 	run.suppressed += suppressed;
 	// Every finding on this scan was marked: a PUSH surface stays silent rather
@@ -416,7 +419,7 @@ function deliverDelta(
 		tier: "advisory",
 		family: "dead-code",
 		part: formatDeadCodeDelta(kept, result.language),
-		cites: issueFiles(cwd, kept),
+		cites: issueFiles(scanRoot, kept),
 		lane,
 		shown: kept.slice(0, DEAD_CODE_DELTA_MAX_SHOWN),
 		isReOffer,

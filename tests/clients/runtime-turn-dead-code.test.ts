@@ -78,6 +78,8 @@ async function runTurn(opts: {
 	previous: DeadCodeResult | null;
 	current: DeadCodeResult;
 	edited: string[];
+	/** The tool ran one folder above the session and prints paths from there. */
+	toolRanAbove?: boolean;
 }): Promise<{
 	advisory: string;
 	analyzeCalls: number;
@@ -91,7 +93,17 @@ async function runTurn(opts: {
 		if (opts.previous) {
 			cacheManager.writeCache(CACHE_KEY, opts.previous, env.tmpDir);
 		}
-		const stub = stubClient(opts.current);
+		const fromTool = (result: DeadCodeResult): DeadCodeResult => ({
+			...result,
+			scanRoot: path.dirname(env.tmpDir),
+			unusedExports: result.unusedExports.map((found) => ({
+				...found,
+				file: path.join(path.basename(env.tmpDir), found.file ?? ""),
+			})),
+		});
+		const stub = stubClient(
+			opts.toolRanAbove ? fromTool(opts.current) : opts.current,
+		);
 
 		for (const rel of opts.edited) {
 			const abs = path.join(env.tmpDir, rel);
@@ -285,5 +297,20 @@ describe("turn_end dead-code delta", () => {
 		// The scan still runs — it seeds the baseline for the next turn.
 		expect(analyzeCalls).toBe(1);
 		expect(advisory).not.toContain("Newly unused Python symbols");
+	});
+});
+
+// Recurrence #6772: the delta matched vulture's paths against the session
+// folder, so a session below the Python root never heard of its own edit.
+describe("turn_end dead-code delta from below the project root (#6772)", () => {
+	it("reports the symbol the edit orphaned", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			toolRanAbove: true,
+		});
+
+		expect(advisory).toContain("orphaned");
 	});
 });

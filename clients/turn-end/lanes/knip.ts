@@ -233,17 +233,19 @@ function applyScan(
 	const parked = (["blocker", "advisory"] as const).flatMap((tier) =>
 		turn.takeParked<KnipIssue>(parkingLane(root, tier)),
 	);
+	// knip's paths start at the folder it ran in, which can be above `root`.
+	const scanRoot = result.scanRoot ?? root;
 	if (result.issues.length > 0) {
 		const edited = [...turn.files, ...(carried.get(root) ?? [])];
 		const fresh = newIssuesInFiles(
-			root,
+			scanRoot,
 			result.issues,
 			previous?.data?.issues ?? [],
 			issueKey,
 			new Set(edited.map((file) => resolveRunnerPath(turn.cwd, file))),
 		);
 		const issues = { all: result.issues, fresh, parked };
-		deliverDelta(turn, root, issues, meta);
+		deliverDelta(turn, { root, scanRoot }, issues, meta);
 	}
 	// #4166 J1: a joined scan's delta is delivered like any other, but this
 	// turn's edits are carried to the root's next scan; the row written above
@@ -269,7 +271,7 @@ const parkingLane = (root: string, tier: "blocker" | "advisory"): string =>
 
 function deliverDelta(
 	turn: ProjectScanTurn,
-	root: string,
+	{ root, scanRoot }: { root: string; scanRoot: string },
 	issues: { all: KnipIssue[]; fresh: KnipIssue[]; parked: KnipIssue[] },
 	meta: KnipTurnMeta,
 ): void {
@@ -278,7 +280,7 @@ function deliverDelta(
 		"knip",
 		issues,
 		issueKey,
-		(issue) => knipIssueToProjectDiagnostic(root, issue),
+		(issue) => knipIssueToProjectDiagnostic(scanRoot, issue),
 	);
 	meta.newIssues = issues.fresh.length;
 	if (reOffered > 0) meta.reOffered = reOffered;
@@ -286,7 +288,9 @@ function deliverDelta(
 	// Issue files are relative to the scan root; the agent reads paths relative
 	// to the session.
 	const displayPath = (file: string): string =>
-		toDisplayPath(toRunnerDisplayPath(turn.cwd, resolveRunnerPath(root, file)));
+		toDisplayPath(
+			toRunnerDisplayPath(turn.cwd, resolveRunnerPath(scanRoot, file)),
+		);
 	const deliver = (
 		tier: "blocker" | "advisory",
 		header: string,
@@ -304,7 +308,7 @@ function deliverDelta(
 		if (tier === "blocker" && first) {
 			part += `  First location: ${displayPath(first)}\n`;
 		}
-		const cites = issueFiles(root, listed);
+		const cites = issueFiles(scanRoot, listed);
 		const lane = parkingLane(root, tier);
 		turn.deliver({ tier, family: "knip", part, cites, lane, shown, isReOffer });
 	};

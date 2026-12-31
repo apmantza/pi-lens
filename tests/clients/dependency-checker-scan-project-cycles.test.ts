@@ -28,6 +28,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { circularDepsToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/madge.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -640,4 +641,46 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 
 		expect(result.analyzed).toBe(true);
 	});
+
+	// Recurrence #6772: the walk drops `a.mjs` beside `a.mts` as compiled output,
+	// but madge reads it (and finds cycles between such files).
+	it("analyses a project whose only madge-readable files have source twins (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeRootFiles(["a.mjs", "a.mts", "b.cjs", "b.cts"]);
+
+		const result = await new DependencyChecker().scanProject(tmp);
+
+		expect(result.analyzed).toBe(true);
+		expect(scanSpawns()).toHaveLength(1);
+	});
+
+	// Recurrence #6772: an unreadable folder walked as empty, so the project read
+	// as one with no source, and session start cached that.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+		["root", "."],
+		["subfolder", "src"],
+	])(
+		"gives no answer when the unreadable %s could hold the source (#6772)",
+		async (_name, locked) => {
+			const { DependencyChecker } =
+				await import("../../clients/dependency-checker.js");
+			fs.mkdirSync(path.join(tmp, "src"));
+			fs.writeFileSync(path.join(tmp, "src", "a.ts"), "export const a = 1;\n");
+			const dir = path.join(tmp, locked);
+			fs.chmodSync(dir, 0o100);
+			try {
+				const result = await new DependencyChecker().scanProject(tmp);
+
+				expect(result.notApplicable).toBeUndefined();
+				expect(result.analyzed).toBeUndefined();
+				expect(scanSpawns()).toHaveLength(0);
+				expect(getDegradationSummary()).toContainEqual(
+					expect.objectContaining({ kind: "runner-empty-result" }),
+				);
+			} finally {
+				fs.chmodSync(dir, 0o755);
+			}
+		},
+	);
 });

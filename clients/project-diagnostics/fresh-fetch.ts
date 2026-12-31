@@ -556,7 +556,10 @@ export async function fetchFreshProjectDiagnostics(
 			});
 			record(
 				"knip",
-				knipIssuesToProjectDiagnostics(analysisRoot, result.issues ?? []),
+				knipIssuesToProjectDiagnostics(
+					result.scanRoot ?? analysisRoot,
+					result.issues ?? [],
+				),
 				Date.now() - startMs,
 				true,
 				result,
