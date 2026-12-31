@@ -78,7 +78,7 @@ interface RegisteredTask {
 	fn: QuietWindowTask;
 }
 
-// Module-level registry so future work (#458 Tier-3 reconcile, #236
+// Module-level registry so future work (#236
 // enrichment) can plug into the same scheduler without touching it.
 const _tasks: RegisteredTask[] = [];
 

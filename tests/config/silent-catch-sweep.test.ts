@@ -658,11 +658,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "6ee390a8e1f70391",
 		reason: PRE_RULE,
 	}, // :225
-	"clients/lsp/cascade-tier.ts": {
-		silent: 1,
-		sites: "23fad8aaf9227825",
-		reason: PRE_RULE,
-	}, // :342
 	"clients/lsp/client-registry.ts": {
 		silent: 7,
 		sites: "87d3431cc7f32995",
