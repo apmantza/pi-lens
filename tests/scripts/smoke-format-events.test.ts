@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	classifyAutofixRow,
 	classifyFormatRow,
@@ -12,6 +12,8 @@ const fix = (attempted: string[], after: string, fixedCount = 1) => ({
 });
 
 describe("format and autofix verdicts (#6475)", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
 	// Recurrence: 24 of 37 format rows skipped and the job stayed green.
 	it("fails a skip that nothing declares", () => {
 		const skip = { status: "skip", detail: "tool not installed" };
@@ -30,7 +32,6 @@ describe("format and autofix verdicts (#6475)", () => {
 		vi.stubEnv("GITHUB_ACTIONS", value);
 		const skip = { status: "skip", detail: "tool not installed" };
 		expect(settleRow("powershell", "format", skip).state).toBe(state);
-		vi.unstubAllEnvs();
 	});
 
 	// Recurrence: an autofix row that applied nothing, or the wrong bytes.
