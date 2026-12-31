@@ -54,7 +54,6 @@ import {
 	realpathOrResolve,
 	relativeInside,
 	toProjectRelativePath,
-	resolveUnfolded,
 } from "../path-utils.js";
 import { collectProjectSourceFilesWithBudgetAsync } from "../project-scan-policy.js";
 import { getReviewGraphMaxFilesDerived } from "../project-scale.js";
@@ -229,7 +228,7 @@ const _sourcePathMemos = new BoundedLruCache<string, SourcePathMemo>(
 );
 
 function sourcePathMemo(cwd: string): SourcePathMemo {
-	const key = normalizeMapKey(resolveUnfolded(cwd));
+	const key = normalizeMapKey(path.resolve(cwd));
 	const existing = _sourcePathMemos.get(key);
 	if (existing) return existing;
 	const memo: SourcePathMemo = {
@@ -349,7 +348,7 @@ function clearWorkspaceGraphTimer(entry: {
  * unchanged.
  */
 function buildCacheWorkspaceKey(cwd: string): string {
-	return normalizeMapKey(resolveUnfolded(cwd));
+	return normalizeMapKey(path.resolve(cwd));
 }
 
 /**
@@ -1120,7 +1119,7 @@ function logCwdWorktreeMismatchOnce(
 	_cwdWorktreeCheckedCwds.add(key);
 	const identity = resolveIdentity(cwd);
 	if (!identity) return; // not a git repo — nothing to compare against
-	if (identity.worktreeRoot === normalizeFilePath(resolveUnfolded(cwd))) return;
+	if (identity.worktreeRoot === normalizeFilePath(path.resolve(cwd))) return;
 	logLatency({
 		type: "phase",
 		phase: "review_graph_cwd_worktree_mismatch",
@@ -1732,7 +1731,7 @@ export async function getGraphSourceFiles(
 	// root: the walk follows no links below it, and one call replaces a
 	// realpath per walked file.
 	const walkRoot = path.resolve(cwd);
-	const realRoot = normalizeMapKey(resolveUnfolded(cwd));
+	const realRoot = normalizeMapKey(walkRoot);
 	const walkStartedAt = Date.now();
 	const {
 		files: collected,

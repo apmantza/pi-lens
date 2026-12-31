@@ -11,8 +11,10 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { advisoryPathKey } from "../../clients/advisory-provenance.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { mergeDeferredTargets } from "../../clients/deferred-test-targets.js";
 import { toRunnerDisplayPath } from "../../clients/dispatch/runner-context.js";
 import { parseUntrackedIgnoredOutput } from "../../clients/git-tracked-ignore.js";
+import { opaqueBaselineSlot } from "../../clients/opaque-mutation-scan.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	buildReverseDependencyIndexFromSnapshot,
@@ -84,6 +86,20 @@ describe.skipIf(process.platform === "win32")(
 			expect([...parseUntrackedIgnoredOutput("a.ts\n", spelled)]).toEqual([
 				normalizeMapKey(path.join(repo, "a.ts")),
 			]);
+		});
+
+		it("holds one deferred test target for both spellings of a test file", () => {
+			const target = (testFile: string) => ({ testFile }) as never;
+			expect(
+				mergeDeferredTargets(
+					[target(path.join(repo, "a.ts"))],
+					[target(`/a.ts`)],
+				),
+			).toHaveLength(1);
+		});
+
+		it("finds a mutation baseline recorded under the root's real name", () => {
+			expect(opaqueBaselineSlot(spelled, 1)).toBe(opaqueBaselineSlot(repo, 1));
 		});
 	},
 );

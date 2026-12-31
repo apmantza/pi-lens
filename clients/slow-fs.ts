@@ -32,7 +32,7 @@ import { BoundedLruCache } from "./bounded-cache.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { positiveIntEnv } from "./env-utils.js";
-import { normalizeFilePath, resolveUnfolded } from "./path-utils.js";
+import { normalizeFilePath } from "./path-utils.js";
 
 /** Default median-stat threshold (microseconds) above which a workspace is
  * classified as slow FS. Measured anchor: 9p ≈ 1300µs/stat, native NTFS/ext4
@@ -127,7 +127,7 @@ export function getSlowFsVerdict(cwd: string): SlowFsProbeResult {
 		return { slow: true, medianStatMicros: 0, samples: 0 };
 	}
 
-	const key = normalizeFilePath(resolveUnfolded(cwd));
+	const key = normalizeFilePath(path.resolve(cwd));
 	const cached = slowFsVerdictCache.get(key);
 	if (cached) return cached;
 

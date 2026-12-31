@@ -36,7 +36,6 @@ import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	realpathOrResolve,
-	resolveUnfolded,
 } from "./path-utils.js";
 import { createSingleFlight, type SingleFlight } from "./single-flight.js";
 import { splitIdentifierWords } from "./string-utils.js";
@@ -2664,7 +2663,7 @@ const buildStatuses = new Map<string, WordIndexBuildStatus>();
 // walk is, so `"."` and `link/..` name the project walked. A build derives its
 // key once, at entry: after an await the link or the process cwd may have moved.
 function buildStatusKey(root: string): string {
-	return normalizeMapKey(resolveUnfolded(root));
+	return normalizeMapKey(path.resolve(root));
 }
 
 export function getWordIndexBuildStatus(

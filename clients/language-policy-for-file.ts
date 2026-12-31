@@ -15,11 +15,7 @@
 
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
-import {
-	normalizeFilePath,
-	normalizeMapKey,
-	resolveUnfolded,
-} from "./path-utils.js";
+import { normalizeFilePath, normalizeMapKey } from "./path-utils.js";
 import {
 	GLOBAL_CONFIG_LOCATIONS,
 	getPiLensGlobalConfigPath,
@@ -56,7 +52,7 @@ const cacheCounters = { hits: 0, misses: 0 };
 
 /** The cached (or freshly resolved) policy map for `filePath`'s directory. */
 function cachedLanguageConfig(filePath: string): CachedLanguageConfig {
-	const dir = dirname(resolveUnfolded(filePath));
+	const dir = dirname(resolve(filePath));
 	// One entry per directory identity, however the path is spelled.
 	const key = normalizeMapKey(dir);
 	const cached = languageConfigCache.get(key);
