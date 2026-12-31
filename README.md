@@ -492,7 +492,6 @@ Most merged pull requests: [AngriestBird](https://github.com/AngriestBird) (117)
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/Anatidaephobic"><img src="https://avatars.githubusercontent.com/u/19380080?v=4" width="100px;" alt=""/><br /><sub><b>Anatidaephobic</b></sub></a><br /><a href="#bug-Anatidaephobic" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/amchen2310"><img src="https://avatars.githubusercontent.com/u/12051704?v=4" width="100px;" alt=""/><br /><sub><b>chen</b></sub></a><br /><a href="#bug-amchen2310" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="http://jasonrimmer.com/"><img src="https://avatars.githubusercontent.com/u/629?v=4" width="100px;" alt=""/><br /><sub><b>Jason Rimmer</b></sub></a><br /><a href="#bug-jrimmer" title="Bug reports">🐛</a></td>
-      <td align="center" valign="top" width="14.28%"><a href="https://github.com/nanaxx131-gif"><img src="https://avatars.githubusercontent.com/u/310295749?v=4" width="100px;" alt=""/><br /><sub><b>nanaxx131-gif</b></sub></a><br /><a href="#bug-nanaxx131-gif" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>
