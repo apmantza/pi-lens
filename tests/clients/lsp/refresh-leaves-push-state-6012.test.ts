@@ -308,7 +308,7 @@ describe("replacement pull evidence (#6114)", () => {
 			await vi.advanceTimersByTimeAsync(0);
 			if (named) last.resolve(order === "last" ? invalid : { ...clean, items });
 			await vi.advanceTimersByTimeAsync(200);
-			expect(state.pullFailureHistory).toHaveLength(1);
+			expect(state.pulls.failures()).toHaveLength(1);
 			expect(await wait).toBe(items.length ? "answered" : "deadline-expired");
 			expect(diagnosticsVersionForPath(state, TEST_KEY) > baseline).toBe(
 				items.length > 0,

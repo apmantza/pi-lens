@@ -330,7 +330,7 @@
   records the `quiescent` flag with a change revision (`LSPClientState.serverStatus`,
   `clients/lsp/client.ts`). An empty pull report from a server that was loading
   when the request left, or whose readiness changed while it was in flight, is
-  never stored as an answer (`pullDiagnosticSource`, the one primitive touch,
+  never stored as an answer (`pullDiagnosticSource` in `clients/lsp/pull.ts`, the one primitive touch,
   refresh re-pulls and sweeps share); an empty `publishDiagnostics` received
   while `quiescent` is false is dropped; the touch's first pull waits for
   quiescence inside the touch budget (`pullDiagnosticsWhenReady`). Every
