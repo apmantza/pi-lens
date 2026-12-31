@@ -3030,7 +3030,7 @@ async function dispatchHeld(
 			],
 		});
 		preEditSeed = origins.asked;
-		preExisting = [...rows, ...stillObserved].filter((d) => origins.old.has(d));
+		preExisting = rows.filter((d) => origins.old.has(d));
 		const notOld = (from: Diagnostic[]) =>
 			from.flatMap((d) =>
 				origins.old.has(d) ? [] : [withUnknownOrigin(d, origins)],
