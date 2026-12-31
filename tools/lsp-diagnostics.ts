@@ -102,6 +102,7 @@ import {
 	combinePrimaryUnavailableCauses,
 	hashDiagnosticContent,
 	PRIMARY_UNAVAILABLE_CAUSE,
+	serverLacksNode,
 	primaryUnavailableCause,
 	touchPrimaryAnswered,
 	touchCoverageGap,
@@ -1476,7 +1477,8 @@ function describeLaunchNotFound(
 ): string | undefined {
 	const outcome =
 		serverId === undefined ? undefined : getLspLaunchNotFound(serverId);
-	return outcome === undefined
+	// Without Node the binary is beside the point: the cause says Node.
+	return outcome === undefined || serverLacksNode(serverId as string)
 		? undefined
 		: `${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(", ")}); install it or put it on PATH`;
 }

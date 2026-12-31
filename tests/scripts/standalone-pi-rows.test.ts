@@ -220,11 +220,11 @@ describe("install and scanners", () => {
 	});
 });
 
-// Recurrence: #6794's final shape. Without Node a skipped linter must say so;
-// what still does not is recorded exactly, so any other answer shows.
+// Recurrence: #6794's final shape, and #6475's three wrong answers on a host
+// without Node: a false clean, unnamed linters, a server that names no cause.
 const RUNTIME = "a runtime it needs (such as Node.js or Java) is not installed";
 const TS_SILENT =
-	"no primary language server answered (it could not be started, or was still starting)";
+	"no primary language server answered (it needs Node.js, and none was found: install it)";
 const UNCONFIRMED = `Successfully wrote to index.ts⚠ JavaScript/TypeScript unconfirmed — ${TS_SILENT}`;
 const BLIND = "\n\n⚠ BLIND WRITE — editing `x`";
 const FILES: Array<[string, string]> = [
@@ -243,7 +243,8 @@ type Change = Partial<
 const noNode = (change: Change = {}): SessionEvidence => {
 	const steps: Record<string, ReturnType<typeof step>> = {
 		md: step(
-			change.md ?? "Successfully wrote to doc.md✓ Markdown clean · 25ms",
+			change.md ??
+				`Successfully wrote to doc.md⚠ Markdown unconfirmed — not checked (markdownlint: ${RUNTIME}; oxlint: ${RUNTIME})`,
 		),
 		css: step(change.css ?? `stylelint: ${RUNTIME}`),
 		ts: step(change.ts ?? "analysis unavailable"),
@@ -303,50 +304,44 @@ describe("namedTools", () => {
 	});
 });
 
-describe("known defects accept the recorded answer and no other", () => {
+describe("without Node: a gap is never clean and always named", () => {
 	table(judgeNoNodeInstalled, [
-		["the false clean", noNode(), "known-defect"],
-		["no clean claim", noNode({ md: "analysis unavailable" }), "fail"],
+		["all named", noNode(), "pass"],
 		[
-			"clean and warned in the result",
+			"the false clean",
+			noNode({ md: "Successfully wrote to doc.md✓ Markdown clean · 2ms" }),
+			"fail",
+		],
+		[
+			"clean beside the name",
 			noNode({ md: "✓ Markdown clean · 2ms\n\nmarkdownlint: x" }),
 			"fail",
 		],
-		[
-			"clean, warned later",
-			noNode({ later: "markdownlint (not installed)" }),
-			"fail",
-		],
-		[
-			"clean and a scanner silent",
-			noNode({ md: "✓ Markdown clean · 2ms\n\ncoverage: typos silent" }),
-			"fail",
-		],
+		["markdownlint unnamed", noNode({ md: "analysis unavailable" }), "fail"],
 		["a session that is not right", noNode({ notices: [] }), "fail"],
 	]);
 	table(judgeNoNodeUnnamed, [
-		["neither named", noNode(), "known-defect"],
-		["markdownlint named", noNode({ later: "markdownlint: x" }), "fail"],
-		["oxlint named", noNode({ ts: "oxlint (timed out)" }), "fail"],
+		["both named", noNode(), "pass"],
+		["neither named", noNode({ md: "x" }), "fail"],
+		["only markdownlint", noNode({ md: "markdownlint: x" }), "fail"],
+		["only oxlint", noNode({ md: "oxlint: x" }), "fail"],
+		[
+			"named later",
+			noNode({ md: "x", later: "markdownlint: y, oxlint: y" }),
+			"pass",
+		],
 	]);
 	table(judgeNoNodeLanguageServer, [
-		["Node not named", noNode(), "known-defect"],
+		["Node named", noNode(), "pass"],
 		[
-			"another graph answer",
-			noNode({ graph: "⚠ JavaScript/TypeScript unconfirmed — x" }),
+			"the silent answer",
+			noNode({
+				graph:
+					"no primary language server answered (it could not be started, or was still starting)",
+			}),
 			"fail",
 		],
-		[
-			"the graph says more",
-			noNode({ graph: `${UNCONFIRMED} and more` }),
-			"fail",
-		],
-		["ts names Node", noNode({ ts: "needs Node.js" }), "fail"],
-		[
-			"the graph names Node outside its answer",
-			noNode({ graph: `${UNCONFIRMED}${BLIND} Node.js` }),
-			"fail",
-		],
+		["another reason", noNode({ graph: "needs Node.js" }), "fail"],
 	]);
 });
 

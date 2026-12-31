@@ -163,6 +163,7 @@ export type LSPWorkspaceUnconfirmedReason =
 	// #4403 round 4: the operator disabled the primary and its `fallbackFor`
 	// alternate could not start, or was still starting. A retry may help.
 	| "primary_disabled_fallback"
+	| "primary_no_node"
 	// #6083: the touch completed without a deadline lapse, but the primary
 	// did not answer — a custom primary with no pull provider has published
 	// nothing for this file. Retrying after it publishes may help; until
@@ -176,6 +177,7 @@ const SWEEP_REASON_FOR_CAUSE: Record<
 > = {
 	unstarted: "primary_unavailable",
 	either: "primary_unavailable",
+	noNode: "primary_no_node",
 	trustRefused: "primary_trust_refused",
 	eitherTrust: "primary_trust_mixed",
 	disabled: "primary_disabled",
@@ -458,9 +460,9 @@ export interface WorkspaceWarmupResult {
 	 * (`trust-refused`). Absent otherwise: the sweep then derives the cause
 	 * from the ids as before.
 	 */
-	trustRefusedCause?: Extract<
+	statedCause?: Extract<
 		PrimaryUnavailableCause,
-		"trustRefused" | "eitherTrust"
+		"trustRefused" | "eitherTrust" | "noNode"
 	>;
 }
 
@@ -789,8 +791,11 @@ export class WorkspaceSweep {
 			return cold;
 		};
 
-		let trustRefusedCause:
-			| Extract<PrimaryUnavailableCause, "trustRefused" | "eitherTrust">
+		let statedCause:
+			| Extract<
+					PrimaryUnavailableCause,
+					"trustRefused" | "eitherTrust" | "noNode"
+			  >
 			| undefined;
 		const runWarmupTouch = async (attempt: number): Promise<void> => {
 			if (options.signal?.aborted) return;
@@ -839,8 +844,10 @@ export class WorkspaceSweep {
 				options.signal,
 			);
 			const stated = warmed?.primaryUnavailableCause;
-			trustRefusedCause =
-				stated === "trustRefused" || stated === "eitherTrust"
+			statedCause =
+				stated === "trustRefused" ||
+				stated === "eitherTrust" ||
+				stated === "noNode"
 					? stated
 					: undefined;
 			const coldServerIds = stillColdServerIds();
@@ -881,7 +888,7 @@ export class WorkspaceSweep {
 		// pays no backoff and no second attempt.
 		if (
 			failedServerIds.length > 0 &&
-			trustRefusedCause === undefined &&
+			statedCause === undefined &&
 			!options.signal?.aborted
 		) {
 			const backoffMs = warmupRetryBackoffMs();
@@ -908,11 +915,7 @@ export class WorkspaceSweep {
 			getAmbientAbortSignal()?.aborted === true;
 		// #6098: a refusal is not cached cold: the cached skip carries no cause,
 		// and the next sweep's own refused touch is instant and states it again.
-		if (
-			failedServerIds.length > 0 &&
-			!abandoned &&
-			trustRefusedCause === undefined
-		) {
+		if (failedServerIds.length > 0 && !abandoned && statedCause === undefined) {
 			// #799: record the negative cache so a LATER sweep this session
 			// skips straight past re-paying this warm-up (initial + retry).
 			// Cleared automatically the moment the server demonstrates
@@ -931,7 +934,7 @@ export class WorkspaceSweep {
 		return {
 			performedWarmup: true,
 			failedServerIds,
-			...(trustRefusedCause !== undefined && { trustRefusedCause }),
+			...(statedCause !== undefined && { statedCause }),
 		};
 	}
 
@@ -1760,7 +1763,7 @@ export class WorkspaceSweep {
 									timedOut: true,
 									unconfirmedReason:
 										SWEEP_REASON_FOR_CAUSE[
-											warmup.trustRefusedCause ??
+											warmup.statedCause ??
 												primaryUnavailableCause(
 													[...warmup.failedServerIds, ...disabledServerIds],
 													disabledServerIds,

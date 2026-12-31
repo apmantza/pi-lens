@@ -1409,11 +1409,19 @@ function withRejectedNotice(
 	};
 }
 
+/** The skips said to the agent whichever other checker answered. */
+const UNSAID_SKIP_REASONS = [
+	"not-compiled",
+	"not-tried",
+	"runtime-missing",
+] as const;
+
 /**
  * #6733: a linter that did not check the file for a reason only the agent can
  * act on, whichever other checker answered. A timed-out or paused linter is
  * said once per session and linter; a file no target compiles, or a linter with
- * no time left, once per file. The verdict stays `checkedVerdict`'s.
+ * no time left, once per file, and a linter whose runtime is missing once per
+ * session. Any of them leaves the file unconfirmed on every write.
  */
 function buildCoverageNotice(
 	ctx: DispatchContext,
@@ -1422,28 +1430,24 @@ function buildCoverageNotice(
 ): CoverageNotice {
 	const result = buildRefusedCoverageNotice(ctx, runnerLatencies, dedupe);
 	const unsaid: string[] = [];
+	const unanswered: string[] = [];
 	for (const row of runnerLatencies) {
 		const timedOut =
 			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
-		if (
-			!timedOut &&
-			row.skipReason !== "not-compiled" &&
-			row.skipReason !== "not-tried"
-		)
-			continue;
+		const reason = timedOut
+			? "paused-after-timeout"
+			: UNSAID_SKIP_REASONS.find((r) => r === row.skipReason);
+		if (!reason) continue;
+		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
+		unanswered.push(stated);
 		// Its own notice already says the retry is pending, not that it is paused.
 		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
 			continue;
-		const reason = timedOut
-			? "paused-after-timeout"
-			: row.skipReason === "not-tried"
-				? "not-tried"
-				: "not-compiled";
-		const key = `${ctx.sessionId ?? ""}\0${reason}:${timedOut ? row.runnerId : ctx.filePath}`;
+		const perRunner = timedOut || reason === "runtime-missing";
+		const key = `${ctx.sessionId ?? ""}\0${reason}:${perRunner ? row.runnerId : ctx.filePath}`;
 		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);
 		// The primary notice may already state it for this runner.
-		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
 		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
 	}
 	const lines =
@@ -1465,10 +1469,21 @@ function buildCoverageNotice(
 		if (dedupe) coverageNoticeSeen.add(notice.key);
 		lines.push(notice.line);
 	}
-	if (lines.length === 0) return result;
+	// Whoever else answered, the file is not clean while one of these has not
+	// checked it, on the writes where the notice is no longer repeated too.
+	const judged =
+		unanswered.length > 0 && result.verdict.checked
+			? {
+					...result,
+					verdict: unchecked(
+						`not checked (${[...new Set(unanswered)].join("; ")})`,
+					),
+				}
+			: result;
+	if (lines.length === 0) return judged;
 	const line = lines.join(" ");
 	return {
-		...result,
+		...judged,
 		notice: result.notice
 			? { ...result.notice, message: `${result.notice.message} ${line}` }
 			: {

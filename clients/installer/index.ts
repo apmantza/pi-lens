@@ -47,7 +47,7 @@
  * - GitHub releases (platform-specific binaries → ~/.pi-lens/bin/)
  */
 
-import { hostNodeDir } from "../node-runtime.js";
+import { hostNodeDir, nodeProgram } from "../node-runtime.js";
 import {
 	existsSync,
 	readFileSync,
@@ -3724,6 +3724,7 @@ export async function getToolPath(
 		opts?.storeOnly === true,
 	);
 	lastResolveTransient.set(toolId, sawTransient);
+	askForNode(toolId, result);
 	return result;
 }
 
@@ -7407,6 +7408,15 @@ export async function installTool(
  * on behalf of an untrusted project. A caller with no adopted host decision
  * (`"unknown"`) is unaffected.
  */
+/**
+ * #6794: without Node an npm tool cannot be installed, verified or run. Asked
+ * for its effect: a server start that came here empty-handed hears it
+ * (`startNotingNode`).
+ */
+function askForNode(toolId: string, found: string | undefined): void {
+	if (!found && getToolInstallStrategy(toolId) === "npm") nodeProgram();
+}
+
 export async function ensureTool(
 	toolId: string,
 	opts?: { forceReinstall?: boolean; allowInstall?: boolean },
@@ -7425,9 +7435,12 @@ export async function ensureTool(
 		});
 		// AFTER the discovery pass, which clears the per-attempt record on entry.
 		noteInstallAttempt(toolId, "declined", `project trust: ${denialReason}`);
+		askForNode(toolId, discovered);
 		return discovered;
 	}
-	return ensureToolResolved(toolId, opts);
+	const ensured = await ensureToolResolved(toolId, opts);
+	askForNode(toolId, ensured);
+	return ensured;
 }
 
 async function ensureToolResolved(

@@ -511,6 +511,8 @@ export const SERVER_TURNED_OFF_BY =
  */
 export const PRIMARY_UNAVAILABLE_CAUSE = {
 	unstarted: "it could not be started, or was still starting",
+	noNode:
+		"it needs Node.js, and none was found: install Node.js, put `node` on PATH, then restart pi",
 	trustRefused: "it was refused because the project is not trusted",
 	disabled: `it is ${SERVER_TURNED_OFF_BY}`,
 	disabledFallback: `it is ${SERVER_TURNED_OFF_BY}, and its fallback could not be started, or was still starting`,
@@ -519,6 +521,19 @@ export const PRIMARY_UNAVAILABLE_CAUSE = {
 } as const;
 
 export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
+
+/** Language server ids whose latest start failed for want of Node. */
+const serversLackingNode = new Set<string>();
+
+/** The client registry's word on each start (`startNotingNode`). */
+export function noteServerLacksNode(serverId: string, lacked: boolean): void {
+	if (lacked) serversLackingNode.add(serverId);
+	else serversLackingNode.delete(serverId);
+}
+
+export function serverLacksNode(serverId: string): boolean {
+	return serversLackingNode.has(serverId);
+}
 
 /**
  * #4403: the cause for primaries that did not answer, from the ids that did
@@ -543,7 +558,9 @@ export function primaryUnavailableCause(
 	if (serverIds.some(wasRefused))
 		return serverIds.every(wasRefused) ? "trustRefused" : "eitherTrust";
 	const disabled = new Set(disabledServerIds);
-	if (disabled.size === 0) return "unstarted";
+	if (disabled.size === 0)
+		// `some`: a `fallbackFor` alternate (deno for typescript) is listed too.
+		return serverIds.some(serverLacksNode) ? "noNode" : "unstarted";
 	if (serverIds.every((id) => disabled.has(id))) return "disabled";
 	const fallback = new Set(fallbackServerIds);
 	return serverIds.every((id) => disabled.has(id) || fallback.has(id))

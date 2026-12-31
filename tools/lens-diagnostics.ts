@@ -2724,6 +2724,7 @@ const UNCONFIRMED_REASON_SENTENCE: Record<UnconfirmedDisplayReason, string> = {
 		"the file is outside every initialized session project root, so no language server was asked",
 	// #4403: the per-file note's wording, one sentence per cause.
 	primary_unavailable: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.unstarted})`,
+	primary_no_node: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.noNode})`,
 	primary_trust_refused: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.trustRefused})`,
 	primary_trust_mixed: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.eitherTrust})`,
 	primary_disabled: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabled})`,
@@ -2753,6 +2754,7 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<UnconfirmedDisplayReason, string> =
 		stale_risk: "incomplete look for another program's changes",
 		outside_project_root: "outside project root",
 		primary_unavailable: "no primary started",
+		primary_no_node: "no primary, Node.js missing",
 		primary_trust_refused: "primary refused, project not trusted",
 		primary_trust_mixed: "primary refused (project not trusted) or not started",
 		primary_disabled: "primary disabled in config",
