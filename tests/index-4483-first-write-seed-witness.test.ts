@@ -355,7 +355,6 @@ import {
 	markPendingAuxiliaryCoverage,
 } from "../clients/lsp/pending-aux-coverage.js";
 import { ageNow } from "../clients/dispatch/pre-edit-seed.js";
-import { sessionFacts } from "../clients/dispatch/session-facts.js";
 import { stampLineHashes } from "../clients/line-alignment.js";
 import { settlePendingRunnerFindingsForTests } from "../clients/dispatch/pending-runner-findings.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
@@ -1418,6 +1417,8 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			if (at === "waits") expect([...written]).toEqual([]);
 			expect(blockers.map((d) => d.originUnknown)).toEqual(["no-answer"]);
 			const stored = stampLineHashes(blockers, OLD_ERROR, () => true);
+			const { sessionFacts } =
+				await import("../clients/dispatch/session-facts.js");
 			expect(ageNow(sessionFacts, s.target, stored)).toBeUndefined();
 			await s.end();
 		},
