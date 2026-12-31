@@ -375,6 +375,8 @@ interface Written {
 	readonly id: string;
 	readonly spelling: "servers" | "serverOverrides";
 	readonly fields: Record<string, unknown>;
+	/** The `args` this file wrote for a built-in; `fields` joins the merged ones. */
+	readonly args?: unknown;
 	readonly file: string;
 	readonly tier: Provenance["tier"];
 	readonly legacy: boolean;
@@ -391,22 +393,20 @@ function writtenEntries(
 	section: Record<string, unknown>,
 ): Written[] {
 	const merged = asRecord(section.servers);
-	const ordered = [...resolution.documents].sort(
-		(a, b) => tierPrecedence(a.tier) - tierPrecedence(b.tier),
-	);
-	return ordered.flatMap((document) => {
+	return resolution.documents.flatMap((document) => {
 		const own = lspSectionOfDocument(document);
 		return (["servers", "serverOverrides"] as const).flatMap((spelling) =>
 			Object.entries(asRecord(own[spelling]) ?? {}).flatMap(([id, raw]) => {
 				const entry = asRecord(raw);
 				const builtin = getServerById(id) !== undefined;
 				if (!entry || (!builtin && spelling === "serverOverrides")) return [];
-				const fields =
-					builtin && spelling === "servers"
-						? launcherFields(entry, asRecord(merged?.[id])?.args)
-						: entry;
 				const { file, tier, location } = document;
-				return [{ id, spelling, fields, file, tier, legacy: location.legacy }];
+				const from = { id, spelling, file, tier, legacy: location.legacy };
+				if (!builtin || spelling === "serverOverrides")
+					return [{ ...from, fields: entry }];
+				const { args } = entry;
+				const fields = launcherFields(entry, asRecord(merged?.[id])?.args);
+				return [{ ...from, fields, args }];
 			}),
 		);
 	});
@@ -432,7 +432,11 @@ function reportCollisions(
 ): void {
 	const written = new Map<string, [Written, string, string][]>();
 	for (const entry of entries) {
-		for (const [path, value] of leaves(entry.fields, [])) {
+		const own =
+			entry.args === undefined
+				? entry.fields
+				: { ...entry.fields, args: entry.args };
+		for (const [path, value] of leaves(own, [])) {
 			const [field] = JSON.parse(path) as string[];
 			if (field === "enabled") continue;
 			const at = `${entry.id}\0${path}`;

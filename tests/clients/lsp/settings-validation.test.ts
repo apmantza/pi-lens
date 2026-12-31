@@ -256,11 +256,34 @@ describe("a setting that lost a collision is named (#2372)", () => {
 		expect(run.heard()[0]).toContain("lsp.servers.cust.command is overridden");
 	});
 
+	// Recurrence: a built-in's args were compared only through a command that
+	// already held the winner's.
+	it.each([
+		["without a command", {}],
+		["beside the same command", { command: "ra" }],
+	])("names a built-in's legacy args that lost %s", async (_n, command) => {
+		const run = await session({
+			global: servers({ rust: { command: "ra" } }),
+			project: servers({ rust: { args: ["-p"] } }),
+			legacy: { servers: { rust: { ...command, args: ["-l"] } } },
+		});
+
+		expect(run.override("rust")).toEqual({ command: ["ra", "-p"] });
+		expect(run.heard()).toHaveLength(1);
+		expect(run.heard()[0]).toContain("lsp.servers.rust.args is overridden");
+	});
+
 	it("says nothing for global then project, or for equal and separate keys", async () => {
 		const run = await session({
-			global: servers({ cust: entry(), rust: { env: { A: "1" } } }),
+			global: servers({
+				cust: entry(),
+				rust: { command: "ra", args: ["-g"], env: { A: "1" } },
+			}),
 			project: lsp({
-				servers: { cust: entry({ command: ["other"] }) },
+				servers: {
+					cust: entry({ command: ["other"] }),
+					rust: { args: ["-p"] },
+				},
 				serverOverrides: { rust: { env: { B: "2" } } },
 			}),
 			legacy: { servers: { cust: { extensions: [".zz"] } } },
