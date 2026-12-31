@@ -7,9 +7,10 @@
  * Requires: oxlint (npm install -g oxlint)
  */
 
+import * as path from "node:path";
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
-import { hasToolConfig } from "../../tool-config-presence.js";
+import { findToolConfig, hasToolConfig } from "../../tool-config-presence.js";
 import { findLocalBinUpwards, localBinPath } from "../../package-manager.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
@@ -466,6 +467,8 @@ function extractOxlintRule(code: string | undefined): string {
 
 /** The built-in plugins whose rules read the file's own syntax alone. */
 const APART_PLUGINS: readonly string[] = ["eslint", "oxc", "unicorn"];
+/** A config that is code may import the very file it is asked about. */
+const DATA_CONFIGS = [".oxlintrc.json", ".oxlintrc.jsonc", "oxlint.json"];
 
 // An oxlint JSON report carries its `diagnostics` array; a diagnostic with no
 // `filename` is no finding the parser can place, so it makes the report
@@ -514,6 +517,9 @@ export function parseOxlintJson(
 	const parsed = sink.json(trimmed, OXLINT_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
+	const at = path.dirname(path.resolve(cwd, filePath));
+	const config = findToolConfig("oxlint", at)?.file;
+	const dataConfig = !config || DATA_CONFIGS.includes(path.basename(config));
 	for (const d of parsed.diagnostics) {
 		if (!sink.isTarget(cwd, d.filename, filePath)) {
 			continue;
@@ -535,9 +541,10 @@ export function parseOxlintJson(
 			tool: "oxlint",
 			rule,
 			// An import rule, a type-aware one and a project's own plugin read more.
-			...(APART_PLUGINS.includes(d.code?.split("(")[0] ?? "") && {
-				judgedApart: true as const,
-			}),
+			...(dataConfig &&
+				APART_PLUGINS.includes(d.code?.split("(")[0] ?? "") && {
+					judgedApart: true as const,
+				}),
 			// Oxlint's help text is rule-specific guidance ("Remove the debugger
 			// statement", "Consider removing this declaration"). Surface it as a
 			// fix suggestion so the warning becomes actionable instead of falling

@@ -56,7 +56,7 @@ if (process.argv.includes("--version")) { console.log("Version: 1.0.0"); process
 const target = process.argv.at(-1);
 const text = fs.readFileSync(target, "utf8");
 const answer = () => {
-	const gone = ["src/util.ts", ".oxlintrc.json"].some((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("GONE"));
+	const gone = ["src/util.ts", ".oxlintrc.json", "oxlint.config.ts"].some((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("GONE"));
 	const bad = (l) => l.includes("BAD") ? "eslint(no-bad)" : gone && l.includes("helper(") ? "eslint(no-undef)" : l.includes("IMPORT") && "import(named)";
 	const diagnostics = text.split("\\n").flatMap((l, i) => bad(l) ? [{
 		message: "Bad call", code: bad(l), severity: "error", causes: [], url: "", help: "",
@@ -639,6 +639,25 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			);
 			expect(run.notes.join("\n")).not.toContain(OLDER);
 		});
+
+	// The recurrence: the late run judged the old text by the rule that the edit
+	// of this same file had just turned on, and called the error old.
+	it("an error in a config that is code keeps its unknown age", async () => {
+		const io = project("code-config", { "oxlint.config.ts": USES });
+		fs.renameSync(io.at(".oxlintrc.json"), io.at("other.json"));
+		const file = io.at("oxlint.config.ts");
+		const handle = await io.start([
+			read(file),
+			write(file, `${edited(USES)}// GONE\n`),
+			step(commitAttempt()),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const run = said(handle);
+		expect(blocked(run.bash)).toEqual([true, true]);
+		expect(run.bash[1]).toContain(UNKNOWN_AGE);
+	});
 
 	// The late run may have read the other file while it was changed.
 	it("another file changed and changed back still holds the error", async () => {

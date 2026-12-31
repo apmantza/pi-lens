@@ -129,10 +129,6 @@ function parseEslintJson(
 				semantic: semanticFor(severity),
 				tool: "eslint",
 				rule: msg.ruleId ?? undefined,
-				// ESLint's own rules read one file; a plugin's (`import/named`) may not.
-				...(msg.ruleId?.includes("/") === false && {
-					judgedApart: true as const,
-				}),
 				fixable: !!msg.fix,
 				autoFixAvailable: !!msg.fix && (autofix?.safePipelineAutofix ?? false),
 				fixKind:

@@ -431,16 +431,16 @@ describe("JSON runner outcome seam (#1816)", () => {
 
 // #4483, the recurrence: a rule that follows an import read the new text of the
 // file through another one, and its error was called older than the session.
+// ESLint's config is code, which may import the file, so no finding counts.
 describe("findings judged from one text (#4483)", () => {
 	it.each([
-		["eslint", "no-alert", true],
-		["eslint", "import/named", undefined],
-		["golangci-lint", "govet", true],
-	] as const)("%s %s: %s", async (tool, rule, expected) => {
+		["eslint", undefined],
+		["golangci-lint", true],
+	] as const)("%s: %s", async (tool, expected) => {
 		const observed = await dispatchOutcome(tool, {
 			error: null,
 			status: 1,
-			stdout: wire[tool].replace("no-alert", rule),
+			stdout: wire[tool],
 			stderr: "",
 		});
 		expect(

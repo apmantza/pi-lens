@@ -184,8 +184,9 @@
   (`onlyMayHaveChanged`): a tool call notes what it may write before it runs
   (`noteMayHaveChanged`; a command not known to read is `unknown`), and so does
   every disk change. Otherwise the age stays unknown (`project-changed`). A
-  finding whose rule can read back into the file through an import has no
-  `Diagnostic.judgedApart`, and its linter gives no late answer. That
+  finding whose rule, or whose linter's config, can read the file itself through
+  an import has no `Diagnostic.judgedApart` (ESLint: none has), and its linter
+  gives no late answer. That
   answer goes into the same record and settles only what was found up to then.
   The blocker record keeps its rows as they were stamped; each read of it asks
   the owner (`ageNow`). Old: the hold ends, and turn end says once that the
