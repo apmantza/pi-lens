@@ -2077,8 +2077,11 @@ async function configuredFormatters(
 		name === null ? undefined : ALL_FORMATTERS.find((f) => f.name === name);
 	if (name !== null && formatter === undefined)
 		reportUnknownFormatter(policy, key);
-	const available =
-		formatter !== undefined && (await formatterAvailable(formatter, cwd));
+	const verdict: CandidateVerdict =
+		formatter === undefined
+			? "missing"
+			: await formatterAvailable(formatter, cwd);
+	const available = verdict === "available";
 	logLatency({
 		type: "phase",
 		phase: "formatter_selected",
@@ -2093,7 +2096,22 @@ async function configuredFormatters(
 			languageKey: key,
 		},
 	});
-	return available && formatter ? [{ ...formatter, named: true }] : [];
+	if (!formatter || verdict === "missing") return [];
+	if (verdict === "unreachable") return notAsked([formatter.name]);
+	return [{ ...formatter, named: true }];
+}
+
+/**
+ * The formatters for one file. An empty list alone means none applies. With
+ * `notAsked`, a preferred formatter's lookup gave no answer (#4909): nothing
+ * may write the file, and it is not formatted yet.
+ */
+export type FormatterSelection = FormatterInfo[] & {
+	notAsked?: readonly string[];
+};
+
+function notAsked(names: readonly string[]): FormatterSelection {
+	return Object.assign([] as FormatterInfo[], { notAsked: names });
 }
 
 /**
@@ -2105,11 +2123,14 @@ async function configuredFormatters(
 function formatterAvailable(
 	formatter: FormatterInfo,
 	cwd: string,
-): Promise<boolean> {
-	if (shouldAutoInstallTool(formatter.name)) return Promise.resolve(true);
+): Promise<CandidateVerdict> {
+	if (shouldAutoInstallTool(formatter.name))
+		return Promise.resolve("available");
 	// A detection that threw is not this formatter being available.
-	return detectCandidate(formatter, cwd, { named: true }).then(
-		(candidate) => candidate.detected && !("error" in candidate),
+	return detectCandidate(formatter, cwd, { named: true }).then((candidate) =>
+		"error" in candidate && candidate.detected
+			? "missing"
+			: candidate.outcome.verdict,
 	);
 }
 
@@ -2149,7 +2170,7 @@ function reportUnknownFormatter(
 export async function getFormattersForFile(
 	filePath: string,
 	cwd: string,
-): Promise<FormatterInfo[]> {
+): Promise<FormatterSelection> {
 	// The opt-in `languages.<id>.format` policy (#195), ahead of the cache: a
 	// file it governs never reads or writes the extension-keyed detection cache.
 	const policy = languagePolicyForFilePath(filePath);
@@ -2396,8 +2417,15 @@ export async function getFormattersForFile(
 
 	// Provisional either way: not cached, so the next pass re-detects once the
 	// cooldown expires and the preferred formatter's recovery takes effect
-	// without waiting on a config-file edit.
-	if (provisional) return enabled;
+	// without waiting on a config-file edit. A runner-up is not used either: it
+	// would rewrite the file in another style than the project's (#4909).
+	if (poisonedByTransientProbe)
+		return notAsked(
+			candidateOutcomes.flatMap((o) =>
+				o.stalledCommands.length > 0 ? [o.name] : [],
+			),
+		);
+	if (degradedSelection) return notAsked(unreachablePreferred);
 
 	// Store the list of enabled formatter names in cache
 	const enabledNames = enabled.map((f) => f.name);

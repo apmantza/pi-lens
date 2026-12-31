@@ -144,8 +144,11 @@ describe("a degraded formatter selection is not cached (#1539)", () => {
 			pathLookups({ rubocop: "stall", standardrb: "found" }),
 		);
 
-		// standardrb wins this pass, but only because rubocop was never asked.
-		expect(await names(cwd, filePath)).toEqual(["standardrb"]);
+		// standardrb wins this pass only because rubocop was never asked, so it
+		// must not rewrite the file: nothing runs, and the reason is data (#4909).
+		const first = await getFormattersForFile(filePath, cwd);
+		expect(first).toHaveLength(0);
+		expect(first.notAsked).toEqual(["rubocop"]);
 
 		// The verdict must not outlive rubocop's cooldown. Pre-fix the non-empty
 		// result was cached, and `detectionCache` is invalidated only by a config
