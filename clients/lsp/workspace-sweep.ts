@@ -460,9 +460,9 @@ export interface WorkspaceWarmupResult {
 	 * (`trust-refused`). Absent otherwise: the sweep then derives the cause
 	 * from the ids as before.
 	 */
-	statedCause?: Extract<
+	trustRefusedCause?: Extract<
 		PrimaryUnavailableCause,
-		"trustRefused" | "eitherTrust" | "noNode"
+		"trustRefused" | "eitherTrust"
 	>;
 }
 
@@ -791,11 +791,8 @@ export class WorkspaceSweep {
 			return cold;
 		};
 
-		let statedCause:
-			| Extract<
-					PrimaryUnavailableCause,
-					"trustRefused" | "eitherTrust" | "noNode"
-			  >
+		let trustRefusedCause:
+			| Extract<PrimaryUnavailableCause, "trustRefused" | "eitherTrust">
 			| undefined;
 		const runWarmupTouch = async (attempt: number): Promise<void> => {
 			if (options.signal?.aborted) return;
@@ -844,10 +841,8 @@ export class WorkspaceSweep {
 				options.signal,
 			);
 			const stated = warmed?.primaryUnavailableCause;
-			statedCause =
-				stated === "trustRefused" ||
-				stated === "eitherTrust" ||
-				stated === "noNode"
+			trustRefusedCause =
+				stated === "trustRefused" || stated === "eitherTrust"
 					? stated
 					: undefined;
 			const coldServerIds = stillColdServerIds();
@@ -888,7 +883,7 @@ export class WorkspaceSweep {
 		// pays no backoff and no second attempt.
 		if (
 			failedServerIds.length > 0 &&
-			statedCause === undefined &&
+			trustRefusedCause === undefined &&
 			!options.signal?.aborted
 		) {
 			const backoffMs = warmupRetryBackoffMs();
@@ -915,7 +910,11 @@ export class WorkspaceSweep {
 			getAmbientAbortSignal()?.aborted === true;
 		// #6098: a refusal is not cached cold: the cached skip carries no cause,
 		// and the next sweep's own refused touch is instant and states it again.
-		if (failedServerIds.length > 0 && !abandoned && statedCause === undefined) {
+		if (
+			failedServerIds.length > 0 &&
+			!abandoned &&
+			trustRefusedCause === undefined
+		) {
 			// #799: record the negative cache so a LATER sweep this session
 			// skips straight past re-paying this warm-up (initial + retry).
 			// Cleared automatically the moment the server demonstrates
@@ -934,7 +933,7 @@ export class WorkspaceSweep {
 		return {
 			performedWarmup: true,
 			failedServerIds,
-			...(statedCause !== undefined && { statedCause }),
+			...(trustRefusedCause !== undefined && { trustRefusedCause }),
 		};
 	}
 
@@ -1763,7 +1762,7 @@ export class WorkspaceSweep {
 									timedOut: true,
 									unconfirmedReason:
 										SWEEP_REASON_FOR_CAUSE[
-											warmup.statedCause ??
+											warmup.trustRefusedCause ??
 												primaryUnavailableCause(
 													[...warmup.failedServerIds, ...disabledServerIds],
 													disabledServerIds,

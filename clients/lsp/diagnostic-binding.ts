@@ -1,3 +1,4 @@
+import { BoundedSet } from "../bounded-cache.js";
 import * as fs from "node:fs";
 import { hashContentBytes } from "../content-stamp.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
@@ -523,7 +524,7 @@ export const PRIMARY_UNAVAILABLE_CAUSE = {
 export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
 
 /** Language server ids whose latest start failed for want of Node. */
-const serversLackingNode = new Set<string>();
+const serversLackingNode = new BoundedSet<string>(128);
 
 /** The client registry's word on each start (`startNotingNode`). */
 export function noteServerLacksNode(serverId: string, lacked: boolean): void {

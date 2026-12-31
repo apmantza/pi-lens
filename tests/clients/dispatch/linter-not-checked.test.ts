@@ -579,6 +579,8 @@ describe.skipIf(process.platform === "win32")(
 				const second = await run();
 				expect(first.output).toContain("ruff-lint: its run timed out");
 				expect(second.output).not.toContain("its run timed out");
+				// #6475: silent is not clean.
+				expect(second.verdict.checked).toBe(false);
 			} finally {
 				vi.useRealTimers();
 			}
@@ -650,6 +652,104 @@ describe.skipIf(process.platform === "win32")(
 			expect(second.row?.skipReason).toBe("paused-after-timeout");
 			expect(first.result.output).toContain("yamllint: its run timed out");
 			expect(second.result.output).not.toContain("yamllint: its run timed out");
+		});
+
+		// Recurrence (#6475): without Node, markdownlint was skipped, the file read
+		// "Markdown clean" and the agent never read the linter's name.
+		const lacksNode: RunnerDefinition = {
+			...answersClean("markdownlint"),
+			run: async () => ({
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+				skipReason: "runtime-missing",
+			}),
+		};
+		const finds: RunnerDefinition = {
+			...answersClean("pyright"),
+			run: async () => ({
+				status: "failed",
+				diagnostics: [
+					{
+						id: "bug:1",
+						message: "a finding beside the gap",
+						filePath: path.join(env.tmpDir, "a.py"),
+						line: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "pyright",
+					},
+				],
+				semantic: "blocking",
+			}),
+		};
+
+		async function withoutNode(
+			others: RunnerDefinition[],
+			session: string,
+			name = "a.py",
+			dedupeCoverageNotice?: boolean,
+		) {
+			const made = createDispatchContext(
+				write(name, "a\n"),
+				env.tmpDir,
+				{ getFlag: () => false },
+				new FactStore(),
+			);
+			const ctx = { ...made, sessionId: session };
+			const registry = new RunnerRegistry();
+			const runners = [...others, lacksNode];
+			for (const runner of runners) registry.register(runner);
+			return dispatchForFile(
+				ctx,
+				[{ mode: "all", runnerIds: runners.map((r) => r.id) }],
+				registry,
+				undefined,
+				{ dedupeCoverageNotice },
+			);
+		}
+		const NAMED = "markdownlint: a runtime it needs";
+
+		it.each([
+			["another checker answered", [answersClean("pyright")]],
+			["no other checker answered", []],
+		])(
+			"names a linter without its runtime once a session when %s",
+			async (_, others) => {
+				const first = await withoutNode(others, "s1");
+				const second = await withoutNode(others, "s1", "b.py");
+				const later = await withoutNode(others, "s2");
+				expect(first.output).toContain(NAMED);
+				expect(second.output).not.toContain(NAMED);
+				expect(later.output).toContain(NAMED);
+				// An answer that was already unchecked keeps its own reason.
+				if (others.length === 0)
+					expect(first.verdict).not.toMatchObject({
+						reason: expect.stringContaining("not checked ("),
+					});
+				expect([first, second, later].map((r) => r.verdict.checked)).toEqual([
+					false,
+					false,
+					false,
+				]);
+			},
+		);
+
+		it("names it on every pull, beside the other linter's findings", async () => {
+			for (let pull = 0; pull < 2; pull++) {
+				const result = await withoutNode([finds], "s1", "a.py", false);
+				expect(result.output).toContain("a finding beside the gap");
+				expect(result.output).toContain(NAMED);
+			}
+		});
+
+		it("says nothing when every linter has its runtime", async () => {
+			const result = await dispatch(
+				write("a.py", "a\n"),
+				answersClean("pyright"),
+			);
+			expect(result.result.output).not.toContain("a runtime it needs");
+			expect(result.result.verdict.checked).toBe(true);
 		});
 	},
 );

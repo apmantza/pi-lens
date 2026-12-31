@@ -3694,6 +3694,15 @@ const lastResolveTransient = new Map<string, boolean>();
 const lastInstallResolutionId = new Map<string, string>();
 
 /**
+ * #6794: without Node an npm tool cannot be installed, verified or run. Asked
+ * for its effect: a server start that came here empty-handed hears it
+ * (`startNotingNode`).
+ */
+function askForNode(toolId: string, found: string | undefined): void {
+	if (!found && getToolInstallStrategy(toolId) === "npm") nodeProgram();
+}
+
+/**
  * True when the tool path `getToolPath` most recently returned for `toolId`
  * was selected after a candidate tier failed transiently — a stalled or
  * unspawnable probe, never a clean "not found". Such a selection may be a
@@ -7408,15 +7417,6 @@ export async function installTool(
  * on behalf of an untrusted project. A caller with no adopted host decision
  * (`"unknown"`) is unaffected.
  */
-/**
- * #6794: without Node an npm tool cannot be installed, verified or run. Asked
- * for its effect: a server start that came here empty-handed hears it
- * (`startNotingNode`).
- */
-function askForNode(toolId: string, found: string | undefined): void {
-	if (!found && getToolInstallStrategy(toolId) === "npm") nodeProgram();
-}
-
 export async function ensureTool(
 	toolId: string,
 	opts?: { forceReinstall?: boolean; allowInstall?: boolean },
@@ -7435,12 +7435,9 @@ export async function ensureTool(
 		});
 		// AFTER the discovery pass, which clears the per-attempt record on entry.
 		noteInstallAttempt(toolId, "declined", `project trust: ${denialReason}`);
-		askForNode(toolId, discovered);
 		return discovered;
 	}
-	const ensured = await ensureToolResolved(toolId, opts);
-	askForNode(toolId, ensured);
-	return ensured;
+	return ensureToolResolved(toolId, opts);
 }
 
 async function ensureToolResolved(
