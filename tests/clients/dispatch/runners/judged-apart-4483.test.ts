@@ -6,6 +6,7 @@
 import { parseWithSink } from "../../../support/runner-double.js";
 import { describe, expect, it } from "vitest";
 import { parseOxlintJson } from "../../../../clients/dispatch/runners/oxlint.js";
+import { parseRuffJson } from "../../../../clients/dispatch/runners/ruff.js";
 
 const apart = (code: string | undefined) => {
 	const raw = JSON.stringify({
@@ -46,4 +47,17 @@ describe("oxlint findings judged from one text", () => {
 	])("%s: %s", (code, expected) => {
 		expect(apart(code)).toBe(expected);
 	});
+});
+
+it("ruff judges every finding from one text", () => {
+	const raw = JSON.stringify([
+		{
+			code: "F821",
+			message: "Undefined name",
+			location: { row: 1, column: 1 },
+		},
+	]);
+	expect(
+		parseWithSink(raw, (output, sink) => parseRuffJson(output, "a.py", sink)),
+	).toMatchObject([{ judgedApart: true }]);
 });

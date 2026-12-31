@@ -757,6 +757,7 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 	it("a turn that writes nothing tells what the answer settled", async () => {
 		const io = project("quiet", { "src/b.ts": OLD });
 		const b = io.at("src/b.ts");
+		const c = io.at("src/c.ts");
 		const handle = await io.start([
 			read(b),
 			write(b, edited(OLD)),
@@ -765,12 +766,17 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			endTurn(),
 			step(commitAttempt()),
 			endTurn(),
+			write(c, "export const c = 1; // BAD\n"),
+			endTurn(),
+			endTurn(),
 		]);
 		await handle.prompt("edit it");
 		await handle.prompt("go on");
 		await io.answer();
 		await handle.prompt("and on");
 		await handle.prompt("commit it");
+		// Told once: a turn end that has something else to say says that alone.
+		await handle.prompt("another file");
 		const run = said(handle);
 		expect(run.notes.filter((note) => note.includes(OLDER))).toHaveLength(1);
 		// The stored refusal names the error, and no reminder may repeat it.

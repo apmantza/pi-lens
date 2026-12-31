@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Diagnostic } from "../../../../clients/dispatch/types.js";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 import { plantGateConfig } from "../../../support/gate-config-fixtures.js";
 import { setupTestEnvironment } from "../../test-utils.js";
@@ -426,4 +427,24 @@ describe("JSON runner outcome seam (#1816)", () => {
 			});
 		});
 	}
+});
+
+// #4483, the recurrence: a rule that follows an import read the new text of the
+// file through another one, and its error was called older than the session.
+describe("findings judged from one text (#4483)", () => {
+	it.each([
+		["eslint", "no-alert", true],
+		["eslint", "import/named", undefined],
+		["golangci-lint", "govet", true],
+	] as const)("%s %s: %s", async (tool, rule, expected) => {
+		const observed = await dispatchOutcome(tool, {
+			error: null,
+			status: 1,
+			stdout: wire[tool].replace("no-alert", rule),
+			stderr: "",
+		});
+		expect(
+			observed.diagnostics.map((d) => (d as Diagnostic).judgedApart),
+		).toEqual([expected]);
+	});
 });
