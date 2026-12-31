@@ -89,6 +89,7 @@ import type {
 	LSPDiagnostic,
 	LSPOperationSupport,
 	LSPShutdownOptions,
+	PushWaitOutcome,
 } from "./client.js";
 import {
 	notifyContentDelivered,
@@ -475,7 +476,64 @@ interface ServerTouch extends SpawnedServer {
 	/** Ends the wait once another answer decided it (#5895 r6). */
 	cancel: AbortController | undefined;
 	wait: Promise<unknown>;
+	/** #6175: it declares that it reports no diagnostics, and nothing says else. */
+	noDiagnostics: boolean;
+	/**
+	 * Every way its waits ended. One touch can wait on a server twice, for the
+	 * shared first-contact probe and then for this file, and each end counts, so
+	 * a later end never hides an earlier one.
+	 */
+	readonly ends: Set<WaitEnd>;
 }
+
+/**
+ * How a wait ended: the client's own outcome, or one the touch adds.
+ * `no-diagnostics`: there was nothing to wait for. `cut-off`: the hook's
+ * deadline came first. `unmeasured`, `errored`: the first-contact probe ended
+ * without measuring the server (#5895 r10), or threw. `load-failed`: the
+ * workspace failed to load. The last two say what an unanswered primary
+ * announced about its loading when its wait ended (#5487).
+ */
+type WaitEnd =
+	| PushWaitOutcome
+	| "no-diagnostics"
+	| "cut-off"
+	| "unmeasured"
+	| "errored"
+	| "load-failed"
+	| "unanswered-loading"
+	| "unanswered-load-failed";
+
+/**
+ * #5306, #5895 r9: a primary whose wait ended without an answer. Fails closed:
+ * an end that is not named here reads as unanswered. An auxiliary's is a named
+ * coverage gap (#1549), never the touch's timeout.
+ */
+const endedUnanswered = ({ auxiliary, ends }: ServerTouch): boolean =>
+	!auxiliary &&
+	[...ends].some(
+		(end) =>
+			end !== "answered" &&
+			end !== "cancelled" &&
+			end !== "load-failed" &&
+			end !== "errored",
+	);
+
+/**
+ * #5895 r9: a wait that ended before its budget lapsed (the client died, the
+ * caller aborted it, a race cancelled it), so no timeout is recorded for it.
+ */
+const endedBeforeLapse = ({ auxiliary, ends }: ServerTouch): boolean =>
+	ends.has("cancelled") ||
+	ends.has("aborted") ||
+	ends.has("client-died") ||
+	ends.has("not-covered") ||
+	ends.has("load-failed") ||
+	ends.has("errored") ||
+	(!auxiliary &&
+		(ends.has("no-diagnostics") ||
+			ends.has("cut-off") ||
+			ends.has("unmeasured")));
 
 const serverIdsOf = (entries: readonly SpawnedServer[]): string[] =>
 	entries.map((entry) => entry.info.id);
@@ -3613,6 +3671,8 @@ export class LSPService {
 					graceMs: 0,
 					cancel: undefined,
 					wait: Promise.resolve(),
+					noDiagnostics: false,
+					ends: new Set(),
 				};
 			});
 			const notifySkipped = touches.every(({ send }) => send === "skipped");
@@ -3884,11 +3944,7 @@ export class LSPService {
 			// kept when a clean-confirm gate retracts it below: its late answer is
 			// still collected.
 			let missedWaitPrimaryIds: string[] = [];
-			// #5487: the primaries whose wait lapsed while they still announced they
-			// were loading (a subset of the lapsed waits).
-			const loadingExpiredServerIds = new Set<string>();
-			// #5487: and those whose workspace failed to load, with the first message.
-			const loadFailedExpiredServerIds = new Set<string>();
+			// #5487: the first message of a primary whose workspace failed to load.
 			let loadFailureDetail: string | undefined;
 			// #1549: a gate that certifies silence AS the answer (the tsserver sync
 			// confirm, either silent-clean gate) retracts the primary attribution with it —
@@ -4038,28 +4094,26 @@ export class LSPService {
 				});
 				return true;
 			};
-			let diagnosticsUnsupportedServerIds: string[] = [];
-			let noDiagnosticsServerIds: string[] = [];
+			// The custom servers without diagnostics, in the order they were found out:
+			// by their capabilities before the wait, then by their silence (#5895).
+			let unsupported = new Set<ServerTouch>();
 			if (diagnosticsMode !== "none") {
 				// #6175: ask each server's declaration once, after its negotiated
 				// capabilities: a pull provider or an observed publish keeps the wait.
-				noDiagnosticsServerIds = touches
-					.filter((entry) => {
-						try {
-							return serverReportsNoDiagnostics(entry.info, {
-								workspaceDiagnosticsSupport:
-									entry.client.getWorkspaceDiagnosticsSupport(),
-								diagnosticsPublished: this.state.diagnosticsPublished.has(
-									entry.info.id,
-								),
-								rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
-							});
-						} catch {
-							// none: capability uncertainty keeps the ordinary wait.
-							return false;
-						}
-					})
-					.map((entry) => entry.info.id);
+				for (const entry of touches) {
+					try {
+						entry.noDiagnostics = serverReportsNoDiagnostics(entry.info, {
+							workspaceDiagnosticsSupport:
+								entry.client.getWorkspaceDiagnosticsSupport(),
+							diagnosticsPublished: this.state.diagnosticsPublished.has(
+								entry.info.id,
+							),
+							rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
+						});
+					} catch {
+						// none: capability uncertainty keeps the ordinary wait.
+					}
+				}
 				// Resolution: env wins so users can tune the cap without rebuilding.
 				// Otherwise, on the single-server hot path (primary scope), use that
 				// server's own strategy budget (wait-policy/strategies.ts) so a fast server
@@ -4326,15 +4380,15 @@ export class LSPService {
 							},
 						);
 						if (snapshots !== undefined) {
-							diagnosticsUnsupportedServerIds = touches
-								.filter(
+							unsupported = new Set(
+								touches.filter(
 									(entry) =>
 										classifyServerWaitTier(
 											entry.info.id,
 											snapshots.find((s) => s.serverId === entry.info.id),
 										) === "diagnostics-unsupported",
-								)
-								.map((entry) => entry.info.id);
+								),
+							);
 						}
 					} catch {
 						// Capability uncertainty fails closed and retains the wait.
@@ -4377,47 +4431,6 @@ export class LSPService {
 					if (graced || (tsserverSyncEligible && entry === primaryEntries[0]))
 						entry.cancel = new AbortController();
 				}
-				const firstContactCutOffServerIds = new Set<string>();
-				const firstContactErroredServerIds = new Set<string>();
-				// #5306: PRIMARIES whose client wait RETURNED "deadline-expired" and
-				// whose silence is not a clean answer. The verdict below reads this
-				// outcome, not only the elapsed time, which misses a lapse that ends
-				// before the slowest server's budget: a pull stops at its own 10 s cap
-				// inside a 30 s `waitMs` or after a failed pull, and a push primary
-				// lapses its own budget while opengrep's larger one still runs.
-				// A silent-on-clean (`tier3-silent`) primary is left out: its silence
-				// within its budget is its clean answer, and scope "with-auxiliary" has
-				// no silent-clean gate to restore it. An auxiliary is left out: its
-				// lapse is a named coverage gap (#1549), never the touch's timeout.
-				const expiredWaitServerIds = new Set<string>();
-				// #5895 r9: the primaries among them whose wait ended without a
-				// lapse: the client died ("client-died"), or (r10) a shared
-				// first-contact probe ended unmeasured. Unanswered like a lapse,
-				// silent-on-clean included (a dead server's silence answers nothing),
-				// but nothing timed out: they write no timeout record. A death has its
-				// own (`lsp_server_unexpected_exit`, the #1969 close entry, or the
-				// `lsp_client_shutdown` row of a teardown we asked for).
-				const unlapsedWaitServerIds = new Set<string>();
-				// #5911 r2 (F3): every server, auxiliaries included, whose own wait
-				// settled "client-died". It is unlapsed too, so a dead auxiliary is
-				// never charged a timeout, and both auxiliary outcome rows label it
-				// "died", never "silent" (a scanner that had the bytes and said nothing).
-				const diedWaitServerIds = new Set<string>();
-				// #5911 r3 (G2): every server whose own wait settled "aborted", the
-				// caller's abort ending it before its budget. Both auxiliary outcome
-				// rows read it, so an aborted wait is never labelled "silent" (which
-				// means the server's own budget lapsed with nothing published).
-				const abortedWaitServerIds = new Set<string>();
-				// #6506: the server has nothing to say about these bytes.
-				const notCoveredWaitServerIds = new Set<string>();
-				// #5895 r10 (CodeRabbit AKf0K): custom servers whose first-contact
-				// probe ended without measuring the server's silence (a death, a
-				// race loser's cancel, a caller abort, or a value the probe does not
-				// know). The primary path's latch reads this set; the touch-level
-				// latch loop can run before a cut first-contact AUXILIARY's probe
-				// ends, so that auxiliary is still latched as on master (#5911 state
-				// table row 9, R-auxlatch).
-				const firstContactUnmeasuredServerIds = new Set<string>();
 				const answeredForThisTouch = (entry: ServerTouch): boolean => {
 					if (onlyAskSettles(entry)) return false;
 					// #6015: the sync confirm answered for the primary it raced, which
@@ -4478,9 +4491,9 @@ export class LSPService {
 						// the publication to this send.
 						if (auxiliaryPublicationEvidence(stampEvidence))
 							return covers ? "answered" : "unbound";
-						if (diedWaitServerIds.has(serverId)) return "died";
-						if (abortedWaitServerIds.has(serverId)) return "aborted";
-						if (notCoveredWaitServerIds.has(serverId)) return "not_covered";
+						if (entry.ends.has("client-died")) return "died";
+						if (entry.ends.has("aborted")) return "aborted";
+						if (entry.ends.has("not-covered")) return "not_covered";
 						return "silent";
 					};
 					return {
@@ -4513,19 +4526,15 @@ export class LSPService {
 				const armWait = (entry: ServerTouch): Promise<unknown> => {
 					if (
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
-						diagnosticsUnsupportedServerIds.includes(entry.info.id)
+						unsupported.has(entry)
 					) {
 						return Promise.resolve(undefined);
 					}
 					// #6175: a declared no-diagnostics primary is not waited on, and its
-					// outcome is the one a timed-out primary produces on master. Mark it
-					// expired+unlapsed so the wait-outcome block derives that outcome
-					// without recording a timeout it did not have.
-					if (noDiagnosticsServerIds.includes(entry.info.id)) {
-						if (!entry.auxiliary) {
-							expiredWaitServerIds.add(entry.info.id);
-							unlapsedWaitServerIds.add(entry.info.id);
-						}
+					// outcome is the one a timed-out primary produces on master, without
+					// recording a timeout it did not have.
+					if (entry.noDiagnostics) {
+						entry.ends.add("no-diagnostics");
 						return Promise.resolve(undefined);
 					}
 					// #1459: a DEFERRED server never received this content, so its version
@@ -4652,24 +4661,11 @@ export class LSPService {
 							// abort ended, never lapsed, so it writes no timeout count. Its
 							// coverage gap is unchanged: the auxiliary outcome row is decided
 							// from evidence, not from here.
-							if (outcome === "cancelled" || outcome === "aborted") {
-								unlapsedWaitServerIds.add(entry.info.id);
-							}
-							if (outcome === "aborted") {
-								abortedWaitServerIds.add(entry.info.id);
-							}
+							if (outcome) entry.ends.add(outcome);
 							if (
 								entry.client.readinessBlock?.()?.reason === "server-load-failed"
 							) {
-								unlapsedWaitServerIds.add(entry.info.id);
-							}
-							if (outcome === "client-died") {
-								unlapsedWaitServerIds.add(entry.info.id);
-								diedWaitServerIds.add(entry.info.id);
-							}
-							if (outcome === "not-covered") {
-								unlapsedWaitServerIds.add(entry.info.id);
-								notCoveredWaitServerIds.add(entry.info.id);
+								entry.ends.add("load-failed");
 							}
 							// #6055: a silent-on-clean primary's lapse is recorded like any
 							// other. Whether its silence is clean is `judgeSilence`'s question,
@@ -4677,14 +4673,13 @@ export class LSPService {
 							// read an edit that kept its error clean whenever an auxiliary's
 							// budget outlasted the primary's.
 							if (unanswered && !entry.auxiliary) {
-								expiredWaitServerIds.add(entry.info.id);
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
 								const block = entry.client.readinessBlock?.(filePath);
 								if (block?.reason === "server-loading") {
-									loadingExpiredServerIds.add(entry.info.id);
+									entry.ends.add("unanswered-loading");
 								} else if (block?.reason === "server-load-failed") {
-									loadFailedExpiredServerIds.add(entry.info.id);
+									entry.ends.add("unanswered-load-failed");
 									loadFailureDetail ??= block.detail;
 								}
 							}
@@ -4834,25 +4829,10 @@ export class LSPService {
 								});
 					return callerWait
 						.then((outcome) => {
-							if (outcome === undefined) {
-								firstContactCutOffServerIds.add(entry.info.id);
-								if (!entry.auxiliary) {
-									expiredWaitServerIds.add(entry.info.id);
-									unlapsedWaitServerIds.add(entry.info.id);
-								}
-							} else if (outcome === "errored") {
-								firstContactErroredServerIds.add(entry.info.id);
-								// #5940 (F9): an error is no lapse: no timeout record.
-								unlapsedWaitServerIds.add(entry.info.id);
-							} else if (outcome === "unmeasured") {
-								firstContactUnmeasuredServerIds.add(entry.info.id);
-								// Every touch sharing the probe reads it as the touch that
-								// started it does: unanswered, and no timeout to record.
-								if (!entry.auxiliary) {
-									expiredWaitServerIds.add(entry.info.id);
-									unlapsedWaitServerIds.add(entry.info.id);
-								}
-							}
+							// Every touch sharing the probe reads its end as the touch that
+							// started it does.
+							if (outcome !== "answered" && outcome !== "silent")
+								entry.ends.add(outcome ?? "cut-off");
 							return undefined;
 						})
 						.finally(() => {
@@ -5165,37 +5145,28 @@ export class LSPService {
 						});
 				await pushWait;
 				const waitedMs = Date.now() - waitStartedAt;
-				const firstContactCustomServerIds = touches
-					.filter(
-						(entry) =>
-							entry.info.custom === true &&
-							!this.state.diagnosticsPublished.has(entry.info.id) &&
-							!this.state.diagnosticsUnsupported.has(entry.info.id) &&
-							!firstContactCutOffServerIds.has(entry.info.id) &&
-							!firstContactErroredServerIds.has(entry.info.id) &&
-							!firstContactUnmeasuredServerIds.has(entry.info.id) &&
-							entry.client.getWorkspaceDiagnosticsSupport().mode !== "pull",
-					)
-					.map((entry) => entry.info.id);
-				for (const serverId of firstContactCustomServerIds) {
-					const entry = touches.find(
-						(candidate) => candidate.info.id === serverId,
-					);
-					if (!entry || answeredForThisTouch(entry)) continue;
-					if (!this.latchDiagnosticsUnsupported(serverId)) continue;
-					diagnosticsUnsupportedServerIds.push(serverId);
-				}
-				for (const entry of touches) {
+				// #5895 r10: a probe that ended without measuring the server's silence
+				// latches nothing. A cut first-contact AUXILIARY's probe can end after
+				// this loop, so that one is still latched (#5911 state table row 9).
+				const customEntries = touches.filter(
+					({ info }) => info.custom === true,
+				);
+				for (const entry of customEntries) {
 					if (
-						entry.info.custom === true &&
-						this.state.diagnosticsUnsupported.has(entry.info.id)
-					) {
-						diagnosticsUnsupportedServerIds.push(entry.info.id);
-					}
+						!this.state.diagnosticsPublished.has(entry.info.id) &&
+						!this.state.diagnosticsUnsupported.has(entry.info.id) &&
+						!entry.ends.has("cut-off") &&
+						!entry.ends.has("errored") &&
+						!entry.ends.has("unmeasured") &&
+						entry.client.getWorkspaceDiagnosticsSupport().mode !== "pull" &&
+						!answeredForThisTouch(entry) &&
+						this.latchDiagnosticsUnsupported(entry.info.id)
+					)
+						unsupported.add(entry);
 				}
-				diagnosticsUnsupportedServerIds = [
-					...new Set(diagnosticsUnsupportedServerIds),
-				];
+				for (const entry of customEntries)
+					if (this.state.diagnosticsUnsupported.has(entry.info.id))
+						unsupported.add(entry);
 				// #1533: the same auxiliary coverage evidence for a collecting touch that
 				// did NOT enter the aux-grace wait — in practice `clientScope: "all"`, the
 				// batch/directory scan surface. Auxiliaries ARE spawned on that scope
@@ -5289,23 +5260,23 @@ export class LSPService {
 				// primary reads answered (`answeredForThisTouch`).
 				if (
 					waitedMs + 20 >= timeoutMs ||
-					firstContactErroredServerIds.size > 0 ||
-					expiredWaitServerIds.size > 0 ||
+					touches.some(({ ends }) => ends.has("errored")) ||
+					touches.some(endedUnanswered) ||
 					primaryEntries.some(onlyAskSettles)
 				) {
 					// #5895 r9: something lapsed besides a dead client's wait. Only
 					// then are the timeout records below true.
 					const lapsed =
 						waitedMs + 20 >= timeoutMs ||
-						[...expiredWaitServerIds].some(
-							(serverId) => !unlapsedWaitServerIds.has(serverId),
+						touches.some(
+							(entry) => endedUnanswered(entry) && !endedBeforeLapse(entry),
 						);
 					// Within ~20 ms of the configured budget we treat it as a timeout;
 					// the LSP didn't beat the cap. Diagnostics that arrive late still
 					// land in the client's cache and surface on the next edit.
 					//
 					// #5306: a primary's client wait that RETURNED "deadline-expired" is
-					// a lapsed wait whatever the clock says (`expiredWaitServerIds`, which
+					// a lapsed wait whatever the clock says (`endedUnanswered`, which
 					// excludes auxiliaries; #6055 dropped its silent-on-clean exclusion). Elapsed time
 					// alone read it as a confirmed clean whenever another server's budget
 					// was larger. Whether the server still answered is decided below from
@@ -5334,9 +5305,7 @@ export class LSPService {
 					// A deferred server was never sent this content and is not waited on, so
 					// it cannot have "timed out" — it is already reported as a coverage gap.
 					const waited = touches.filter(
-						(entry) =>
-							entry.send !== "deferred" &&
-							!diagnosticsUnsupportedServerIds.includes(entry.info.id),
+						(entry) => entry.send !== "deferred" && !unsupported.has(entry),
 					);
 					const unanswered = waited.filter((entry) =>
 						entry.auxiliary
@@ -5352,11 +5321,8 @@ export class LSPService {
 					// preserve, so it keeps the pre-#1549 touch-wide verdict rather than
 					// absolving itself on an auxiliary's evidence.
 					const hasWaitedPrimary = waited.some((entry) => !entry.auxiliary);
-					const hasUnsupportedPrimary = diagnosticsUnsupportedServerIds.some(
-						(serverId) =>
-							touches.some(
-								(entry) => entry.info.id === serverId && !entry.auxiliary,
-							),
+					const hasUnsupportedPrimary = primaryEntries.some((entry) =>
+						unsupported.has(entry),
 					);
 					diagnosticsTimedOut =
 						(!hasWaitedPrimary && !hasUnsupportedPrimary) ||
@@ -5369,7 +5335,7 @@ export class LSPService {
 					// whose only unanswered servers died writes no row at all, even
 					// when a death inside the last 20 ms made the clock read a lapse.
 					const anyUnansweredLapsed = unanswered.some(
-						(entry) => !unlapsedWaitServerIds.has(entry.info.id),
+						(entry) => !endedBeforeLapse(entry),
 					);
 					if (
 						touchAbortSignal?.aborted !== true &&
@@ -5377,7 +5343,7 @@ export class LSPService {
 						anyUnansweredLapsed
 					) {
 						for (const entry of unanswered) {
-							if (unlapsedWaitServerIds.has(entry.info.id)) continue;
+							if (endedBeforeLapse(entry)) continue;
 							incrementDegradationCount({
 								kind: "lsp-diagnostics-timeout",
 								// `info.id` is the authoritative server identity carried by
@@ -5867,8 +5833,12 @@ export class LSPService {
 				primaryNotifyWriteTimedOutServerIds,
 				diagnosticsTimedOut,
 				diagnosticsUnansweredServerIds: diagnosticsUnansweredPrimaryServerIds,
-				loadingServerIds: [...loadingExpiredServerIds],
-				loadFailedServerIds: [...loadFailedExpiredServerIds],
+				loadingServerIds: serverIdsOf(
+					touches.filter(({ ends }) => ends.has("unanswered-loading")),
+				),
+				loadFailedServerIds: serverIdsOf(
+					touches.filter(({ ends }) => ends.has("unanswered-load-failed")),
+				),
 				...(loadFailureDetail !== undefined && { loadFailureDetail }),
 			});
 			const inconclusive = verdict.inconclusive;
@@ -6126,25 +6096,18 @@ export class LSPService {
 			// about the primary only, recorded beside any auxiliary answer or gap.
 			const primaryNoDiagnostics =
 				collected !== undefined &&
-				noDiagnosticsServerIds.length > 0 &&
 				primaryEntries.length > 0 &&
-				primaryEntries.every((entry) =>
-					noDiagnosticsServerIds.includes(entry.info.id),
-				);
-			if (primaryNoDiagnostics && collected !== undefined) {
+				primaryEntries.every((entry) => entry.noDiagnostics);
+			if (primaryNoDiagnostics) {
 				// #6175: the one extra field wording reads; the outcome above is the
 				// same one a timed-out primary produces on master.
 				result.primaryNoDiagnostics = true;
 			}
-			const primaryDiagnosticsUnsupported =
-				diagnosticsUnsupportedServerIds.some((serverId) =>
-					touches.some(
-						(entry) => entry.info.id === serverId && !entry.auxiliary,
-					),
-				);
-			if (diagnosticsUnsupportedServerIds.length > 0) {
-				result.diagnosticsUnsupportedServerIds =
-					diagnosticsUnsupportedServerIds;
+			const primaryDiagnosticsUnsupported = primaryEntries.some((entry) =>
+				unsupported.has(entry),
+			);
+			if (unsupported.size > 0) {
+				result.diagnosticsUnsupportedServerIds = serverIdsOf([...unsupported]);
 			}
 
 			if (collected !== undefined && inconclusive) {
@@ -6312,7 +6275,11 @@ export class LSPService {
 					}),
 					notifySkipped,
 					notifyWriteTimedOut,
-					...(noDiagnosticsServerIds.length > 0 && { noDiagnosticsServerIds }),
+					...(touches.some((entry) => entry.noDiagnostics) && {
+						noDiagnosticsServerIds: serverIdsOf(
+							touches.filter((entry) => entry.noDiagnostics),
+						),
+					}),
 					// #743: per-server detail — which servers' writes actually timed out.
 					// Absent when none did. `notifyWriteTimedOut` is the file-level "at
 					// least one" summary.
