@@ -1503,6 +1503,7 @@ describe("classifyChangedFiles macos", () => {
 		"clients/path-utils.ts",
 		"clients/lsp/launch.ts",
 		"clients/lsp/client.ts",
+		"clients/lsp/capability-detection.ts",
 		"clients/process-bridge.ts",
 		"clients/diagnostic-dispositions.ts",
 		"clients/host-tool-path.ts",
