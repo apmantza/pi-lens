@@ -401,7 +401,11 @@ describe("PATH before the managed formatter (#6475)", () => {
 			const spy = vi.spyOn(installer, "getToolPath").mockResolvedValue(managed);
 			try {
 				await withPathShim(toolId, async () => {
-					const shim = path.join(tmpDir, "shims", isWin ? `.cmd` : toolId);
+					const shim = path.join(
+						tmpDir,
+						"shims",
+						isWin ? `${toolId}.cmd` : toolId,
+					);
 					if (!isWin) fs.writeFileSync(shim, script);
 					const command = await formatter.resolveCommand?.(
 						fileIn(tmpDir, fileName),
