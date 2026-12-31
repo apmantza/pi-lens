@@ -9,6 +9,7 @@
 
 import { createSubsystemLogger } from "./extension-log.js";
 import * as path from "node:path";
+import { goPackageFiles } from "./lsp/implicit-scope.js";
 import { pathsEqual, relativeInside } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import {
@@ -59,20 +60,89 @@ const GO_LIST_FILES = [
 	"XTestGoFiles",
 ] as const;
 
-type GoListed = { Error?: unknown } & Partial<
-	Record<(typeof GO_LIST_FILES)[number], string[]>
->;
+/** The ones that name what a package's own `.go` files include or embed. */
+const GO_LIST_OTHER_FILES = [
+	"CFiles",
+	"CXXFiles",
+	"MFiles",
+	"HFiles",
+	"FFiles",
+	"SFiles",
+	"SwigFiles",
+	"SwigCXXFiles",
+	"SysoFiles",
+	"EmbedFiles",
+	"TestEmbedFiles",
+];
 
-/** One package's `go list -json`; no report, or a load error, names no file. */
-function loadedFiles(stdout: string): string[] {
+interface GoListed {
+	Error?: unknown;
+	[files: string]: unknown;
+}
+
+const listedFiles = (listed: GoListed, fields: readonly string[]) =>
+	fields.flatMap((field) => (listed[field] as string[] | undefined) ?? []);
+
+/** One package's `go list -json`; no readable report names nothing. `undefined`: cut. */
+async function goList(
+	cwd: string,
+	pkg: string,
+	fields: readonly string[],
+	tags: readonly string[] = [],
+	deadlineAt?: number,
+): Promise<GoListed | undefined> {
+	const goExe = await goClient.findGoPathAsync();
+	if (!goExe) return {};
+	const args = ["list", "-e", "-json=" + ["Error", ...fields].join(",")];
+	if (tags.length > 0) args.push("-tags", tags.join(","));
+	const run = await safeSpawnAsync(goExe, [...args, pkg], {
+		cwd,
+		timeout: 30_000,
+		...(deadlineAt !== undefined && { deadlineAt }),
+	});
 	try {
-		const listed = JSON.parse(stdout) as GoListed;
-		if (listed.Error) return [];
-		return GO_LIST_FILES.flatMap((field) => listed[field] ?? []);
+		return JSON.parse(run.stdout ?? "") as GoListed;
 	} catch {
-		// none: an unreadable answer is the file alone, which its run reports.
-		return [];
+		// none: no file is named, and the caller's own run states the failure.
+		return run.status === null ? undefined : {};
 	}
+}
+
+/** The other `.go` files of the file's directory, by name. */
+const goSiblings = (filePath: string) =>
+	goPackageFiles(path.dirname(filePath))
+		?.map((file) => path.basename(file))
+		.filter((name) => name !== path.basename(filePath));
+
+/**
+ * The files of its directory a copy of `filePath` needs beside it to be judged
+ * as part of its package (#6775): the other `.go` files, and what `go list`
+ * says they include or embed. External tests (`package x_test`) come only with
+ * one of their own: they import the package on disk, where a name only its
+ * tests export is missing, and would break the copy. `undefined`: `go list`
+ * was cut, so a missing file could pass for an error of this one.
+ */
+export async function goFilesBeside(
+	filePath: string,
+): Promise<string[] | undefined> {
+	const listed = await goList(path.dirname(filePath), ".", [
+		"XTestEmbedFiles",
+		...GO_LIST_FILES,
+		...GO_LIST_OTHER_FILES,
+	]);
+	if (!listed) return undefined;
+	const external = listedFiles(listed, ["XTestGoFiles"]);
+	const isExternal = external.includes(path.basename(filePath));
+	const names = [
+		...(goSiblings(filePath) ?? []),
+		...listedFiles(listed, [...GO_LIST_FILES, ...GO_LIST_OTHER_FILES]),
+		...(isExternal ? listedFiles(listed, ["XTestEmbedFiles"]) : []),
+	];
+	return names.filter(
+		(name) =>
+			name !== path.basename(filePath) &&
+			(isExternal || !external.includes(name)),
+	);
 }
 
 /**
@@ -90,20 +160,61 @@ export async function goLintTarget(
 ): Promise<string> {
 	const pkg = goPackageArg(root, filePath);
 	if (pkg === undefined || buildTags === undefined) return filePath;
-	const goExe = await goClient.findGoPathAsync();
-	if (!goExe) return filePath;
-	const tags = buildTags.length > 0 ? ["-tags", buildTags.join(",")] : [];
-	const fields = ["Error", ...GO_LIST_FILES].join(",");
-	const listed = await safeSpawnAsync(
-		goExe,
-		["list", "-e", ...tags, "-json=" + fields, pkg],
-		{ cwd: root, timeout: 30_000, deadlineAt },
-	);
-	// A failed or cut run leaves no whole report, so no file is named.
-	const loads = loadedFiles(listed.stdout ?? "").some((name) =>
+	const listed =
+		(await goList(root, pkg, GO_LIST_FILES, buildTags, deadlineAt)) ?? {};
+	const loads = listedFiles(listed, GO_LIST_FILES).some((name) =>
 		pathsEqual(path.resolve(root, pkg, name), filePath),
 	);
-	return loads ? pkg : filePath;
+	return loads && !listed.Error ? pkg : filePath;
+}
+
+const GO_NAME = String.raw`[\p{L}_][\p{L}\p{Nd}_]*`;
+/**
+ * A type named without a package, so declared in the file's own: a sibling may
+ * add its methods. The compiler's predeclared types take none.
+ */
+const GO_LOCAL_TYPE = String.raw`\*?(?!(?:any|bool|byte|comparable|complex64|complex128|error|float32|float64|int|int8|int16|int32|int64|map|rune|string|uint|uint8|uint16|uint32|uint64|uintptr)\b)${GO_NAME}(?:\[.*\])?`;
+
+/** go/types' own wording (go 1.27) for a name or method it does not find. */
+const GO_UNSEEN = [
+	`^undefined: ${GO_NAME}$`,
+	String.raw`^\S.* undefined \(type ${GO_LOCAL_TYPE} has no (?:field or )?method `,
+	String.raw`(?:^|: |\n\t)${GO_LOCAL_TYPE} does not (?:implement|satisfy) .*\(missing method `,
+	String.raw`^impossible type .* cannot have dynamic type ${GO_LOCAL_TYPE} \(missing method `,
+].map((form) => new RegExp(form, "su"));
+/** In a test file: a name the tested package may export from another test. */
+const GO_TESTED_NAME = new RegExp(
+	String.raw`^undefined: ${GO_NAME}\.${GO_NAME}$`,
+	"u",
+);
+/** A file only the given bytes embed, so the list for the copy missed it. */
+const GO_NOT_EMBEDDED = /^pattern .*: no matching files found$/;
+
+/**
+ * Whether a compile error of `filePath` may only say what its run did not see
+ * (#6775). A file built `alone` lacks its siblings, so any name or method they
+ * could declare; a copy of given bytes, which only a hidden folder holds,
+ * lacks the test-only names of the package on disk and a newly embedded file.
+ * Any wording not listed is the file's own error, so an unknown one is
+ * reported.
+ */
+export function goErrorUnjudged(
+	message: string,
+	filePath: string,
+	alone: boolean,
+): boolean {
+	const copied = path.basename(path.dirname(filePath)).startsWith(".");
+	if (copied && GO_NOT_EMBEDDED.test(message)) return true;
+	const forms = [
+		...(alone ? GO_UNSEEN : []),
+		...(filePath.endsWith("_test.go") && (alone || copied)
+			? [GO_TESTED_NAME]
+			: []),
+	];
+	return (
+		forms.some((form) => form.test(message)) &&
+		goSiblings(filePath)?.length !== 0
+	);
 }
 
 // --- Client ---

@@ -619,6 +619,14 @@ export interface RunnerDefinition {
 	 */
 	lintsGivenContent?: true;
 	/**
+	 * #6775: the tool judges the file's whole package, so a copy beside the file
+	 * would declare every name twice, for this run and for a run of any other
+	 * file there. A copy of given bytes then goes in a hidden folder of its own,
+	 * beside copies of the files this names (relative to the file's directory).
+	 * `undefined`: nobody knows them, and no copy is judged without them.
+	 */
+	packageFiles?: (ctx: DispatchContext) => Promise<string[] | undefined>;
+	/**
 	 * Execute the runner. A `succeeded` answer is a {@link RunnerVerdict}, which
 	 * only this module's builders produce (#5258, #6205).
 	 */
@@ -1563,11 +1571,6 @@ export interface DispatchContext {
 	 * whose every runner declares `lintsGivenContent`, and read only by those.
 	 */
 	readonly givenContent?: string;
-	/**
-	 * #6775: `filePath` is a copy of given bytes written beside the original,
-	 * so a runner that reads whole packages must read it alone.
-	 */
-	readonly judgesCopy?: true;
 	/**
 	 * #4509: the runners that hold a recorded blocker on this file when the
 	 * dispatch starts. A recorded blocker is judged only by a run of its own

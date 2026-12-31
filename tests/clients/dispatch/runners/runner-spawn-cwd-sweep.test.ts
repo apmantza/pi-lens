@@ -199,6 +199,8 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/git-tracked-ignore.ts:fetchUntrackedIgnoredIds",
 	"clients/git-tracked-ignore.ts:fetchTrackedFiles",
 	"clients/gitleaks-client.ts:runScan",
+	"clients/go-client.ts:goList",
+	"clients/go-client.ts:goList",
 	"clients/govulncheck-client.ts:runScan",
 	"clients/installer/index.ts:runCommand",
 	"clients/jscpd-client.ts:runScan",
@@ -370,7 +372,15 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"forks the review worker with `process.execPath`; the project it must analyse is passed explicitly as the `--cwd=<dir>` argv flag, so the child's own directory is not the channel",
 	],
 	[
-		"clients/dispatch/integration.ts#prepareSeedLaneRun:ce8d9e31~ce8d9e31",
+		"clients/go-client.ts#goFilesBeside:67e9259e~32b2c2ae",
+		"#6775: goList's first argument is its cwd, here the file's own directory: the package asked about is `.`, and go finds the module above it itself",
+	],
+	[
+		"clients/go-client.ts#goLintTarget:81f81951~81f81951",
+		"#6775: goList's first argument is its cwd, here goLintTarget's `root`: the golangci-lint runner's resolveRunnerCwd result",
+	],
+	[
+		"clients/dispatch/integration.ts#prepareSeedLaneRun:b19ca78a~b19ca78a",
 		"#5621: the call to ensureSeedCopyExcluded passes the directory the seed copy is about to be written in (the given file's own directory); the `git rev-parse --git-common-dir` behind it asks which repository holds that directory, the query's subject, and resolves no project configuration",
 	],
 	[
@@ -412,8 +422,8 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/go-client.ts#goLintTarget:45d2a39f~7afe370f",
-		"#6775: cwd is goLintTarget's own `root` parameter; its one caller, the golangci-lint runner, passes its resolveRunnerCwd result, so `go list` answers for the module that run lints",
+		"clients/go-client.ts#goList:9121ac20~dbf27697",
+		"#6775: cwd is goList's own parameter. goLintTarget passes the golangci-lint runner's resolveRunnerCwd result, so `go list` answers for the module that run lints; goFilesBeside passes the file's own directory, the package it asks about",
 	],
 	[
 		"clients/git-check-attr.ts#runGitAttributeRead:5b69fb58~dbf27697",

@@ -533,20 +533,83 @@ describe("golangci-lint judges the package (#6775)", () => {
 		]);
 	});
 
-	it("drops a lone run's typecheck complaints and keeps the rest", async () => {
+	const sibling = { "pkg/other.go": "package pkg\n" };
+	const alone = (text: string, more: object[] = []) =>
 		golangci(
 			report([]),
-			report([typecheck, issue("pkg/lib.go", 6, 11, unchecked)]),
+			report([issue("pkg/lib.go", 6, 12, text, "typecheck"), ...more]),
 			[],
 		);
-		expect((await lint()).diagnostics).toEqual([
-			expect.objectContaining({ rule: "errcheck" }),
+
+	// Recurrence (#6781 F9): a file linted alone lost its own compile errors,
+	// because every typecheck message of such a run was dropped. The messages
+	// are go 1.27's, as golangci-lint 2.16.0 printed them.
+	it.each([
+		'cannot use "s" (untyped string constant) as int value in return statement',
+		"expected ')', found '{'",
+		"declared and not used: x",
+		"undefined: os.Nope",
+		"x.foo undefined (type int has no field or method foo)",
+		"f.Nope undefined (type *os.File has no field or method Nope)",
+		"cannot use f (variable of type *os.File) as I value in variable declaration: *os.File does not implement I (missing method M)",
+		"cannot use t (variable of struct type T) as I value in variable declaration: T does not implement I (wrong type for method M)",
+		"a wording no go version has used yet",
+	])("delivers a lone file's own compile error: %s", async (text) => {
+		alone(text);
+		const verdict = await lint("pkg/lib.go", sibling);
+		expect(verdict).toMatchObject({ status: "succeeded" });
+		expect(verdict.diagnostics).toEqual([
+			expect.objectContaining({ line: 6, message: `typecheck: ${text}` }),
 		]);
 	});
 
-	it("skips a lone run that says only typecheck", async () => {
-		golangci(report([]), report([typecheck]), []);
-		expect(await lint()).toMatchObject({
+	it.each([
+		"undefined: h",
+		"t.elsewhere undefined (type T has no field or method elsewhere)",
+		"t.f undefined (type *T has no field or method f, but does have method F)",
+		"k.f undefined (type K[int] has no field or method f)",
+		"cannot use t (variable of struct type T) as I value in variable declaration: T does not implement I (missing method M)",
+		"T does not satisfy I (missing method M)",
+		"impossible type assertion: r.(S)\n\tS does not implement io.Reader (missing method Read)",
+		"impossible type switch case: r (variable of interface type io.Reader) cannot have dynamic type S (missing method Read)",
+	])(
+		"does not judge what a sibling may declare, nor say clean: %s",
+		async (text) => {
+			alone(text);
+			expect(await lint("pkg/lib.go", sibling)).toMatchObject({
+				status: "skipped",
+				skipReason: "build-failed",
+				diagnostics: [],
+			});
+		},
+	);
+
+	it("delivers a finding beside a complaint it cannot judge, as not checked", async () => {
+		alone("undefined: h", [issue("pkg/lib.go", 6, 11, unchecked)]);
+		expect(await lint("pkg/lib.go", sibling)).toMatchObject({
+			status: "skipped",
+			skipReason: "build-failed",
+			semantic: "warning",
+			diagnostics: [expect.objectContaining({ rule: "errcheck" })],
+		});
+	});
+
+	it("delivers a missing name when no other Go file could declare it", async () => {
+		alone("undefined: h");
+		expect((await lint()).diagnostics).toEqual([
+			expect.objectContaining({ message: "typecheck: undefined: h" }),
+		]);
+	});
+
+	it("does not judge a lone test file on a name of the tested package", async () => {
+		golangci(
+			report([]),
+			report([
+				issue("pkg/lib_test.go", 6, 12, "undefined: lib.Exp", "typecheck"),
+			]),
+			[],
+		);
+		expect(await lint("pkg/lib_test.go", sibling)).toMatchObject({
 			status: "skipped",
 			skipReason: "build-failed",
 		});
@@ -598,33 +661,199 @@ describe("golangci-lint judges the package (#6775)", () => {
 		expect(goPackageArg(root, path.join(root, "a", "b", "c.go"))).toBe("./a/b");
 	});
 
-	// Recurrence (#6781 F3): bytes that differ from the disk were not judged,
-	// so the same commit passed the second time. A copy beside the file is a
-	// second declaration to a package run, so the copy is linted alone.
-	it("judges staged bytes on a copy linted alone", async () => {
-		safeSpawnAsync.mockImplementation(
-			async (_cmd: string, args: string[] = []) => {
-				if (args[0] !== "run") return answer({ status: 0 });
-				const copy = args.at(-1)!;
-				return answer(report([issue(copy, 3, 6, unchecked)], loading));
-			},
-		);
-		const file = path.join(env.tmpDir, "lib.go");
-		fs.writeFileSync(file, "package main\n");
-		fs.writeFileSync(path.join(env.tmpDir, ".golangci.yml"), 'version: "2"\n');
-		const { collectStagedLaneBlockers } =
-			await import("../../../../clients/dispatch/integration.js");
-		const result = await collectStagedLaneBlockers(
-			file,
-			env.tmpDir,
-			{ getFlag: () => undefined } as never,
-			"package main\n\nfunc main() {}\n",
-		);
-		expect(result).toMatchObject({ outcome: "ran", unanswered: [] });
-		expect(linted()).toEqual([
-			expect.stringMatching(/pi-lens-seed-.*lib\.go$/),
-		]);
-		expect(listed()).toEqual([]);
+	describe("given bytes", () => {
+		const at = (...parts: string[]) => path.join(env.tmpDir, "pkg", ...parts);
+		const seeds = () =>
+			fs.readdirSync(at()).filter((name) => name.includes("pi-lens-seed-"));
+		/** What the folder of the copy holds while it is linted. */
+		let held: Record<string, string>;
+		let beside: string[];
+
+		/** Judge `content` as `name`'s; its run says `texts`. */
+		async function staged(
+			{ name = "lib.go", texts = [[unchecked]] as string[][], listing = {} },
+			files: Record<string, string> = {},
+			movedFrom?: string,
+		) {
+			held = {};
+			beside = [];
+			const hold = (root: string, under = "") => {
+				for (const one of fs.readdirSync(path.join(root, under), {
+					withFileTypes: true,
+				})) {
+					const rel = path.posix.join(under, one.name);
+					if (one.isDirectory()) hold(root, rel);
+					else held[rel] = fs.readFileSync(path.join(root, rel), "utf8");
+				}
+			};
+			safeSpawnAsync.mockImplementation(
+				async (_cmd: string, args: string[] = [], opts?: { cwd: string }) => {
+					if (args[0] === "list") {
+						if (listing === "cut")
+							return { ...answer({ status: 0 }), status: null };
+						const inCopy = args.at(-1) !== ".";
+						const loaded = inCopy ? { GoFiles: [name] } : listing;
+						return answer({ status: 0, stdout: JSON.stringify(loaded) });
+					}
+					// No repository to exclude the copy from.
+					if (args[0] === "rev-parse") return answer({ status: 128 });
+					if (args[0] !== "run") return answer({ status: 0 });
+					const given = path.resolve(opts!.cwd, args.at(-1)!);
+					const folder = given.endsWith(".go") ? path.dirname(given) : given;
+					hold(folder);
+					beside = fs.readdirSync(at());
+					const issues = texts.map(([text, linter]) => ({
+						...issue(path.join(folder, name), 3, 6, text!, linter),
+						Severity: "error",
+					}));
+					return answer(report(issues, loading));
+				},
+			);
+			for (const [one, content] of Object.entries({
+				".golangci.yml": 'version: "2"\nseverity:\n  default: error\n',
+				"pkg/other.go": "package pkg\n",
+				...files,
+			})) {
+				const target = path.join(env.tmpDir, one);
+				fs.mkdirSync(path.dirname(target), { recursive: true });
+				if (!fs.existsSync(target)) fs.writeFileSync(target, content);
+			}
+			const { collectStagedLaneBlockers } =
+				await import("../../../../clients/dispatch/integration.js");
+			return collectStagedLaneBlockers(
+				at(name),
+				env.tmpDir,
+				{ getFlag: () => undefined } as never,
+				"package pkg // staged\n",
+				movedFrom && at(movedFrom),
+			);
+		}
+		const cannotCopy = { outcome: "skipped", reason: "copy-unwritable" };
+
+		// Recurrence (#6781 F8): the copy lay in the package, so a run of another
+		// staged file saw every name twice and lost that file's findings; the
+		// copy itself was linted without its siblings and passed unjudged.
+		it("judges a copy among its siblings in a folder go does not list", async () => {
+			const result = await staged(
+				{},
+				{ "pkg/lib.go": "package pkg // disk\n" },
+			);
+			expect(held).toEqual({
+				"lib.go": "package pkg // staged\n",
+				"other.go": "package pkg\n",
+			});
+			// A name with a leading dot is what the go tools pass over.
+			expect(linted()).toEqual([
+				expect.stringMatching(/^\.\/pkg\/\.pi-lens-seed-[0-9a-f]{8}$/),
+			]);
+			expect(beside.filter((name) => !name.startsWith("."))).toEqual([
+				"lib.go",
+				"other.go",
+			]);
+			expect(result).toMatchObject({
+				outcome: "ran",
+				unanswered: [],
+				blockers: [{ line: 3, rule: "errcheck", filePath: at("lib.go") }],
+			});
+			expect(seeds()).toEqual([]);
+		});
+
+		it("takes along what go says the package includes and embeds", async () => {
+			await staged(
+				{ listing: { HFiles: ["c.h"], EmbedFiles: ["d/x.txt"] } },
+				{ "pkg/c.h": "h", "pkg/d/x.txt": "x", "pkg/notes.md": "n" },
+			);
+			expect(Object.keys(held).sort()).toEqual([
+				"c.h",
+				"d/x.txt",
+				"lib.go",
+				"other.go",
+			]);
+		});
+
+		// An external test in the copy imports the package on disk, whose
+		// test-only names are missing there, and would break the whole copy.
+		it("takes external tests along only for one of them", async () => {
+			const listing = { XTestGoFiles: ["a_test.go", "lib_test.go"] };
+			const files = { "pkg/a_test.go": "package pkg_test\n" };
+			await staged({ listing }, files);
+			expect(Object.keys(held)).not.toContain("a_test.go");
+			await staged({ listing, name: "lib_test.go" }, files);
+			expect(Object.keys(held)).toContain("a_test.go");
+		});
+
+		it.each([
+			["a name of the tested package", "lib_test.go", "undefined: pkg.Exp"],
+			[
+				"a file only the staged bytes embed",
+				"lib.go",
+				"pattern x.txt: no matching files found",
+			],
+		])("does not judge a copy on %s", async (_what, name, text) => {
+			expect(
+				await staged({ name, texts: [[text, "typecheck"]] }),
+			).toMatchObject({
+				outcome: "ran",
+				blockers: [],
+				unanswered: [{ runnerId: "golangci-lint", accepts: "build-failed" }],
+			});
+		});
+
+		it("takes the source's siblings when a git mv makes the directory", async () => {
+			await staged(
+				{ name: "sub/new.go", texts: [] },
+				{ "pkg/lib.go": "package pkg\n" },
+				"lib.go",
+			);
+			expect(Object.keys(held).sort()).toEqual(["new.go", "other.go"]);
+		});
+
+		it("judges no copy when go list was cut", async () => {
+			expect(await staged({ listing: "cut" })).toEqual(cannotCopy);
+			expect(linted()).toEqual([]);
+		});
+
+		it("judges no copy without a sibling it cannot take along", async () => {
+			expect(await staged({ listing: { EmbedFiles: ["gone"] } })).toEqual(
+				cannotCopy,
+			);
+			expect(seeds()).toEqual([]);
+		});
+
+		it("follows no link out of the package", async () => {
+			fs.mkdirSync(at(), { recursive: true });
+			fs.writeFileSync(path.join(env.tmpDir, "out.go"), "package pkg\n");
+			fs.symlinkSync(path.join(env.tmpDir, "out.go"), at("link.go"));
+			expect(await staged({ listing: { GoFiles: ["link.go"] } })).toEqual(
+				cannotCopy,
+			);
+			expect(seeds()).toEqual([]);
+		});
+
+		it("copies no package over 64 MiB", async () => {
+			fs.mkdirSync(at(), { recursive: true });
+			fs.writeFileSync(at("big.go"), "");
+			fs.truncateSync(at("big.go"), 64 * 1024 * 1024 + 1);
+			expect(await staged({})).toEqual(cannotCopy);
+			expect(seeds()).toEqual([]);
+		});
+
+		it("asks go nothing in a project without a golangci-lint config", async () => {
+			await staged({}, { ".golangci.yml": "" });
+			expect(listed()).not.toEqual([]);
+			safeSpawnAsync.mockClear();
+			fs.unlinkSync(path.join(env.tmpDir, ".golangci.yml"));
+			const { collectStagedLaneBlockers } =
+				await import("../../../../clients/dispatch/integration.js");
+			const result = await collectStagedLaneBlockers(
+				at("lib.go"),
+				env.tmpDir,
+				{ getFlag: () => undefined } as never,
+				"package pkg // staged\n",
+			);
+			expect(result).toMatchObject({ outcome: "ran", unanswered: [] });
+			expect(listed()).toEqual([]);
+		});
 	});
 });
 

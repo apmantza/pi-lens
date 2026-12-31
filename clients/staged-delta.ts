@@ -324,6 +324,8 @@ interface Candidate {
 	committedId: string;
 	/** The committed bytes are the working file's (git's Y is blank). */
 	fromWork: boolean;
+	/** Where a replayed `git mv` takes it from ({@link Repo.moved}). */
+	movedFrom?: string | undefined;
 	baseIds: string[];
 }
 
@@ -727,10 +729,12 @@ async function judgeCarried(
 		// Equal to a base: the commit adds nothing to this file (a file a merge
 		// brings in, a file `--amend` keeps as HEAD has it).
 		if (baseIds.includes(committedId)) continue;
+		const movedFrom = repo.moved.get(entry.file);
 		candidates.push({
 			abs: path.resolve(top, entry.file),
 			committedId,
 			fromWork: work >= 0,
+			movedFrom: movedFrom && path.resolve(top, movedFrom),
 			baseIds,
 		});
 	}
@@ -823,6 +827,7 @@ async function judgeFile(
 		deps.projectRoot,
 		{ getFlag: deps.getFlag },
 		candidate.fromWork ? undefined : committed,
+		candidate.movedFrom,
 	);
 	if (run.outcome === "skipped") {
 		if (run.reason === "unreadable") return degraded("file_unreadable", file);

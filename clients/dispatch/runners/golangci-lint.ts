@@ -14,7 +14,12 @@ import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { goLintTarget, goPackageArg } from "../../go-client.js";
+import {
+	goErrorUnjudged,
+	goFilesBeside,
+	goLintTarget,
+	goPackageArg,
+} from "../../go-client.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -140,16 +145,15 @@ function compilerLines(issue: GolangciIssue): GolangciIssue[] {
 
 /**
  * `null` is "this output is no golangci-lint report" (#5258); `EMPTY_REPORT`
- * is a report that was read and holds nothing for this file. A run of the file
- * `alone` does not see its siblings, so its `typecheck` complaints are no
- * findings (#6775).
+ * is a report that was read and holds nothing for this file. `unseen` says
+ * which compile errors this run cannot judge (#6775); the rest are findings.
  */
 function parseGolangciJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
 	sink: ReportSink,
-	alone = false,
+	unseen: (message: string) => boolean = () => false,
 ): ReportAnswer<Diagnostic> {
 	const output = sink.json(raw, GOLANGCI_REPORT);
 	if (!output) return null;
@@ -164,11 +168,9 @@ function parseGolangciJson(
 	// base path — the `cwd` we spawned it in — and `path.resolve` with no
 	// base resolved it against the EXTENSION's cwd instead.
 	// A package run reports its sibling files too: theirs are not this file's.
-	const judged = output.Issues.filter(
-		(issue) => !(alone && isTypecheck(issue)),
-	);
-	const own = judged.flatMap(compilerLines).filter((issue) => {
-		if (sink.isTarget(cwd, issue.Pos.Filename, filePath)) return true;
+	const own = output.Issues.flatMap(compilerLines).filter((issue) => {
+		if (sink.isTarget(cwd, issue.Pos.Filename, filePath))
+			return !(isTypecheck(issue) && unseen(issue.Text));
 		sink.otherFile({
 			file: issue.Pos.Filename,
 			line: issue.Pos.Line,
@@ -259,6 +261,10 @@ const golangciRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	timeoutMs: 90_000,
 	requiresConfig: (cwd) => hasToolConfig("golangci-lint", cwd),
+	packageFiles: async (ctx) =>
+		hasToolConfig("golangci-lint", resolveRunnerCwd(ctx, "golangci-lint"))
+			? goFilesBeside(ctx.filePath)
+			: [],
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "golangci-lint");
@@ -275,9 +281,6 @@ const golangciRunner: RunnerDefinition = {
 		if (!cmd) return toolAbsentSkip(cwd, { id: "golangci-lint" });
 
 		const deadlineAt = Date.now() + RUN_BUDGET_MS;
-		// A copy of given bytes is a second declaration to its package.
-		const pkg = ctx.judgesCopy ? undefined : goPackageArg(cwd, ctx.filePath);
-
 		// v2 (the major the installer downloads) removed `--out-format`: it exits
 		// 3 "unknown flag" (#4455). JSON now comes from `--output.json.path`, and
 		// the run stats go to stdout after the document unless switched off,
@@ -312,7 +315,7 @@ const golangciRunner: RunnerDefinition = {
 		// Run on the file's package: given one file, golangci-lint compiles it
 		// alone (#6775). The package run says which build tags it used; the file
 		// is run by itself when that build does not load it.
-		let target = pkg ?? ctx.filePath;
+		let target = goPackageArg(cwd, ctx.filePath) ?? ctx.filePath;
 		let verbose = await lint(target);
 		if (target !== ctx.filePath) {
 			const answer = await goLintTarget(
@@ -331,6 +334,13 @@ const golangciRunner: RunnerDefinition = {
 		// skipped. `parseStreams` keeps stderr as the parse input when stdout is
 		// absent so tool errors cannot be mistaken for a clean file.
 		const judge = () => {
+			let partly = false;
+			const unseen = (message: string) => {
+				const alone = target === ctx.filePath;
+				const dropped = goErrorUnjudged(message, ctx.filePath, alone);
+				partly ||= dropped;
+				return dropped;
+			};
 			// The `-v` log is no part of the report or of a failure's text.
 			const result = {
 				...verbose,
@@ -346,14 +356,7 @@ const golangciRunner: RunnerDefinition = {
 					// EXIT TABLE (golangci-lint v2 docs https://golangci-lint.run/docs/welcome/quick-start/; 2.14.0 exits 1 on findings and 3 on an unknown flag): 0 clean; 1 findings; 2 error; 3 error; 4 error; 5 error; other nonzero rejected.
 					exitCodes: { ran: [1, 2, 3, 4, 5] },
 				},
-				(raw, sink) =>
-					parseGolangciJson(
-						raw,
-						ctx.filePath,
-						cwd,
-						sink,
-						target === ctx.filePath,
-					),
+				(raw, sink) => parseGolangciJson(raw, ctx.filePath, cwd, sink, unseen),
 				{ parseStreams: "stdout-else-stderr" },
 			);
 			// A package that does not build was not linted: errors of this file
@@ -362,7 +365,7 @@ const golangciRunner: RunnerDefinition = {
 				!parsed.skipped &&
 				parsed.diagnostics.length === 0 &&
 				reportedIssues(result)?.some(isTypecheck) === true;
-			return { result, parsed, broken };
+			return { result, parsed, broken, partly };
 		};
 		let run = judge();
 		// A sibling broke the package: the file alone may still be judged.
@@ -387,7 +390,7 @@ const golangciRunner: RunnerDefinition = {
 					return skipped("read-unconfirmed");
 			}
 		}
-		return finishParsedRun({
+		const verdict = finishParsedRun({
 			tool: "golangci-lint",
 			ctx,
 			result,
@@ -397,6 +400,11 @@ const golangciRunner: RunnerDefinition = {
 			// clean excluded file stays clean, since golangci-lint did analyse it.
 			analysed,
 		});
+		if (!run.partly) return verdict;
+		// Most linters do not run behind a compile error, so after one this run
+		// cannot judge the file is not checked; what was found is delivered.
+		const { diagnostics, semantic } = verdict;
+		return { ...skipped("build-failed"), diagnostics, semantic };
 	},
 };
 
