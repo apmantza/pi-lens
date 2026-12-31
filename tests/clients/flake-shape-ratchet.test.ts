@@ -2886,6 +2886,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the fast POSIX shutdown sends SIGTERM and returns without awaiting the child's exit, and that exit exposes no awaitable, so vi.waitFor polls /proc for the owned child to leave",
 	},
+	// 2026-12-31 (#6776): one edit through both hosts, compared.
+	"ungoverned-wait-for:support/one-edit-hosts.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6776: the graph build and a real server's late answer reach pi-lens from a background task or another process with no event either host offers; the wait ends on the file or log row",
+	},
 	"ungoverned-wait-for:tools/symbol-search.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
