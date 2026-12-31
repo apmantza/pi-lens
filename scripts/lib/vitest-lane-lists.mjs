@@ -140,6 +140,8 @@ export const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/service-rename-file.test.ts",
 	// #6055: the clean-confirm gates read the client's push-finding record after a real publish stream (flake-shape admission).
 	"tests/clients/lsp/silence-verdict-6055.test.ts",
+	// #6475: the silent-server table, one real scripted server per cell.
+	"tests/clients/lsp/silent-server-table.test.ts",
 	// #2556: spawns the fake server with a `--config` argument and reads the
 	// client's registry row for that child (flake-shape admission,
 	// real-process-spawn; the row is in flake-shape-baseline.json).

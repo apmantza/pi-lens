@@ -238,8 +238,8 @@
   `dedupeCoverageNotice: false` so every call carries the notice and the push
   latch stays untouched (#3791). The warm hook deliberately repeats the notice
   on every edit, matching its cold hook route. A primary off in
-  `lsp.disabledServers` gets one "disabled in config" note per server per
-  session instead of the per-file notice.
+  `lsp.disabledServers`, or by `enabled: false`, gets one "disabled in config"
+  note per server per session instead of the per-file notice.
 - `pilens:files:touched` publishers are `clients/pipeline.ts` and
   `clients/runtime-agent-end.ts`; `clients/agent-nudge.ts` is the subscriber.
   `clients/lsp-mutation.ts` has an optional callback but is not a publisher until
