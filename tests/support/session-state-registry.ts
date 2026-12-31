@@ -2163,6 +2163,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"the scan rollup is one process singleton cell with a single cwd field, so concurrent sessions fold into one tally that its snapshot reports as this session's",
 		reason: "the producer tally of the created-import scan",
 	},
+	"lsp/diagnostic-binding.ts": {
+		ownerKey: "process-wide: one LSP service and server registry per process",
+		reason:
+			"#6475: the server ids whose latest start failed for want of Node, a mirror of that start's outcome that the next start overwrites. It is read only after a touch, and a session_start recreates the LSP service, so a touch after it starts the server again first. Bounded set of server ids.",
+	},
 	"lsp/document-drift.ts": {
 		ownerKey:
 			"process-wide: per-connection document sync bookkeeping of the shared LSP pool",
@@ -2846,6 +2851,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `EMPTY_CONFIG.serverOverrides` (the module-level literal's members).
 	"lsp/config.ts": 3,
 	"lsp/created-import-targets.ts": 0,
+	"lsp/diagnostic-binding.ts": 1,
 	// #5036 N1: `DocumentDriftTracker.synced` + `DocumentDriftTracker.pendingResync`
 	// (class fields) + `SKIPPED.queued` (a module-level literal's member).
 	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
