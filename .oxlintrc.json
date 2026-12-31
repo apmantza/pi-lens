@@ -58,7 +58,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 2865, "skipBlankLines": true, "skipComments": true }
+          { "max": 2295, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -76,7 +76,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 4007, "skipBlankLines": true, "skipComments": true }
+          { "max": 3934, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -85,7 +85,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3360, "skipBlankLines": true, "skipComments": true }
+          { "max": 3343, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },

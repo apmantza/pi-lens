@@ -452,6 +452,15 @@
       "execFile:getconf via tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts:318"
     ]
   },
+  "clients/lsp/no-node-cause.test.ts": {
+    "reason": "The real service starts every server the registry lists for a .ts file, to read the cause the agent gets on a pi without Node; the children are absent under a PATH holding only the fake host, so each ends ENOENT, and mocking the launcher would remove the path under test.",
+    "routes": [
+      "spawn:ast-grep via async tests/clients/lsp/no-node-cause.test.ts:169",
+      "spawn:deno via async tests/clients/lsp/no-node-cause.test.ts:169",
+      "spawn:opengrep via async tests/clients/lsp/no-node-cause.test.ts:169",
+      "spawn:typos-lsp via async tests/clients/lsp/no-node-cause.test.ts:169"
+    ]
+  },
   "clients/lsp/opengrep-offline-findings-4765.integration.test.ts": {
     "reason": "real opengrep language-server child, reached through spawnClient and refreshOpengrepRulePack: the #4765 witness is that an offline rule pack still answers findings, which needs the server to actually parse. Lane: lsp-spawn-heavy (#4765 added the file after the census was cut, and it reaches spawn through the kit helper rather than a named import, so the static name list never saw it).",
     "routes": [
