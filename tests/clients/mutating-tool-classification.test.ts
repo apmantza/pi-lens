@@ -265,6 +265,43 @@ describe("#2423 acceptance 1 — a third-party edit reaches the bookkeeping chai
 		}
 	});
 
+	// Recurrence (#6776): the box around two distant hunks also reads as an edit
+	// of every line between them.
+	it("records each range of an edit of two places", async () => {
+		await stubPipeline();
+		const env = setupTestEnvironment("pi-lens-6776-two-places-");
+		try {
+			const filePath = path.join(env.tmpDir, "two.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const cacheManager = new CacheManager(false);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.setTelemetryIdentity({ sessionId: "s-6776-two-places" });
+			runtime.beginTurn();
+			const place = (anchor: string) => ({
+				set_line: { anchor, new_text: "x" },
+			});
+			const event = {
+				toolName: "hashline_edit",
+				toolCallId: "call-two-places",
+				input: { path: filePath, operations: [place("1:ab"), place("4:ab")] },
+				content: [{ type: "text", text: "edited" }],
+			};
+			runPreflight(event, filePath);
+			await handleToolResult(toolResultDeps({ event, runtime, cacheManager }));
+
+			const [entry] = Object.values(
+				cacheManager.readTurnState(env.tmpDir).files,
+			);
+			expect(entry?.modifiedRanges).toEqual([
+				{ start: 1, end: 1 },
+				{ start: 4, end: 4 },
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("still ignores a tool that neither names nor shapes a mutation", async () => {
 		await stubPipeline();
 		const env = setupTestEnvironment("pi-lens-2423-negative-");

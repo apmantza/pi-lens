@@ -964,10 +964,6 @@ function changesOfCall(
 		return {
 			lines: mutation.editRanges.map(([start, end]) => ({ start, end })),
 		};
-	if (mutation.touchedLines) {
-		const [start, end] = mutation.touchedLines;
-		return { lines: [{ start, end }] };
-	}
 	return { lines: mutation.provenance === "declared" ? "unknown" : [] };
 }
 
