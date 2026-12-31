@@ -5,6 +5,7 @@
  * ends when theirs does: an answer, the pair's re-arm bound, or a run with no
  * verdict.
  */
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	isRunnerRecheckQueued,
 	peekSettledRunnerFindings,
@@ -17,7 +18,7 @@ import {
 	type PendingAuxCoverageEntry,
 	peekLatePrimaryPairsToSettle,
 } from "./lsp/pending-aux-coverage.js";
-import { pathsEqual } from "./path-utils.js";
+import { normalizeMapKey, pathsEqual } from "./path-utils.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 /** The servers of these pairs that may still answer about the file. */
@@ -67,14 +68,15 @@ export function awaitsPair(
 
 /**
  * Release the blockers whose awaited answer will not come. A settled run no
- * reader has judged still owes: the gate and turn end judge it next.
+ * reader has judged still owes: the gate and turn end judge it next. Recorded:
+ * the commit gate opens here without an answer.
  */
 export function releaseUnowedRestatements(
 	runtime: RuntimeCoordinator,
 ): { filePath: string; retired: number }[] {
 	const pairs = peekLatePrimaryPairsToSettle();
 	const settled = peekSettledRunnerFindings();
-	return runtime.blockers.releaseUnowed(
+	const released = runtime.blockers.releaseUnowed(
 		(filePath, row, id) =>
 			isRunnerRecheckQueued(filePath, id) ||
 			settled.some(
@@ -84,4 +86,13 @@ export function releaseUnowedRestatements(
 				(server) => server === id || (id === "lsp" && mayRestate(row, server)),
 			),
 	);
+	for (const { filePath, retired } of released)
+		if (retired > 0)
+			recordDegradationOnce({
+				kind: "late-answer-unconfirmed",
+				subject: `released:${normalizeMapKey(filePath)}`,
+				reason:
+					"no tool that could still report the blocker answered, so it no longer holds the commit",
+			});
+	return released;
 }

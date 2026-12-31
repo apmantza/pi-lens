@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
 import {
 	mayRestate,
@@ -28,6 +29,7 @@ import {
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { getOwnedLspService } from "../../clients/lsp/service-singleton.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
 	getFileDiagnostics,
@@ -160,6 +162,14 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 			other: { source: "Pyright", code: "reportMissingImports" },
 		},
 	};
+	const releasedUnanswered = (file: string) =>
+		getDegradationSummary().some(
+			(group) =>
+				group.kind === "late-answer-unconfirmed" &&
+				group.latestReasons.some(
+					({ subject }) => subject === `released:${normalizeMapKey(file)}`,
+				),
+		);
 	/** The state the write leaves: a waiting row, and the server's open pair. */
 	const waiting = (kind: keyof typeof CASES, awaiting?: string[]) => {
 		const c = CASES[kind];
@@ -267,6 +277,7 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 			await w.answer([w.c.other]);
 			expect((await w.commit()).block).toBe(false);
 			expect(getFileDiagnostics(w.file)?.some((d) => d.heldNote)).toBe(false);
+			expect(releasedUnanswered(w.file)).toBe(false);
 		},
 	);
 
@@ -394,5 +405,7 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		// A waiting row does not keep a spent pair alive.
 		expect(holdsRecordedRow(spent.runtime, pair, session)).toBe(false);
 		expect((await spent.commit()).block).toBe(false);
+		// The gate opened without an answer, and says so.
+		expect(releasedUnanswered(spent.file)).toBe(true);
 	});
 });
