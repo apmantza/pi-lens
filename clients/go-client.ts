@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { goPackageFiles } from "./lsp/implicit-scope.js";
 import { pathsEqual, relativeInside } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
+import { processCutShort } from "./dispatch/runners/utils/spawn-outcome.js";
 import {
 	type ToolchainAvailability,
 	createToolchainAvailability,
@@ -104,7 +105,7 @@ async function goList(
 		return JSON.parse(run.stdout ?? "") as GoListed;
 	} catch {
 		// none: no file is named, and the caller's own run states the failure.
-		return run.status === null ? undefined : {};
+		return processCutShort(run) ? undefined : {};
 	}
 }
 

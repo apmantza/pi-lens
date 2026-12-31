@@ -154,6 +154,7 @@ import {
 } from "../lsp/implicit-scope.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import {
+	existingRealPath,
 	isExternalOrVendorFile,
 	isUnderDir,
 	normalizeMapKey,
@@ -4306,13 +4307,15 @@ async function writeGivenBytes(
 	try {
 		if (copy.root !== copy.file) nodeFs.mkdirSync(copy.root);
 		nodeFs.writeFileSync(copy.file, content, { flag: "wx" });
-		const home = nodeFs.realpathSync(dir);
-		let bytes = 0;
-		for (const name of siblings) {
-			const from = nodeFs.realpathSync(nodePath.join(dir, name));
-			bytes += nodeFs.statSync(from).size;
-			if (!isUnderDir(from, home) || bytes > SEED_SIBLING_BYTES)
+		const files = siblings.map((name) => {
+			const from = existingRealPath(nodePath.join(dir, name));
+			if (!from || !isUnderDir(from, dir))
 				throw new Error("sibling not copied: " + name);
+			return { name, from, bytes: nodeFs.statSync(from).size };
+		});
+		if (files.reduce((sum, { bytes }) => sum + bytes, 0) > SEED_SIBLING_BYTES)
+			throw new Error("package not copied: " + dir);
+		for (const { name, from } of files) {
 			const to = nodePath.join(copy.root, name);
 			nodeFs.mkdirSync(nodePath.dirname(to), { recursive: true });
 			const mode = nodeFs.constants.COPYFILE_FICLONE;

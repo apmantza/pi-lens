@@ -100,6 +100,12 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"behavior table over four report clients; its readdir checks one scratch parent for leftovers, not a source population sweep",
 	// #5594: the overlay seam's behaviour table. Its readdir checks that one run
 	// left nothing in its own scratch parent, so there is no source population.
+	// #6775: the Go copy's behaviour cells. Their readdir lists what one run
+	// held, or left, in its own scratch package.
+	"tests/clients/dispatch/runners/excluded-file-6741.test.ts":
+		"runner behaviour cells; its readdir lists one scratch Go package and the copy a run made of it, not a source population sweep",
+	"tests/index-5553-staged-delta-gate.test.ts":
+		"commit-gate behaviour cells; its readdir lists one scratch Go package while a copy is open (#6775), not a source population sweep",
 	// #5621: the seed-copy behaviour cells. Their readdir checks that one failed
 	// copy write left no `pi-lens-seed-*` file in its own scratch repo.
 	"tests/clients/dispatch/seed-content-mode-5621.test.ts":
