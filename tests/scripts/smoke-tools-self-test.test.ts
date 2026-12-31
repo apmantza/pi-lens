@@ -318,7 +318,9 @@ describe.skipIf(process.platform === "win32")(
 					"secondProject",
 					"confirmedClean",
 				])
-					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✓ /);
+					// Late (◷) is a right answer on a busy machine. The budgets row
+					// above judges lateness.
+					expect(run.cell("lua", ` ${phase}`)).toMatch(/^[✓◷] /);
 				expect(run.status).toBe(0);
 			},
 			TEST_TIMEOUT_MS,

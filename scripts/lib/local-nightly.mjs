@@ -17,6 +17,15 @@ export const LAYERS = [
 /** The linter layer (#6475), alone: it starts no language server. */
 export const LINTER_LAYER = "linters";
 
+/**
+ * The other layers that start no language server (#6475): each runs alone,
+ * `<flag>=<names|all>`, as `smoke-tools.mjs --<layer>`.
+ */
+export const TABLE_LAYERS = {
+	"--formatters": "format",
+	"--autofix": "autofix",
+};
+
 export const EXIT = {
 	ok: 0,
 	red: 1,
@@ -36,6 +45,17 @@ const number = (name, value, { min, integer }) => {
 		);
 	return n;
 };
+
+/**
+ * The names a layer flag asks for; none means all. `all` stands alone, so a
+ * name beside it is refused instead of dropped.
+ */
+function askedNames(flag, v) {
+	const names = v.split(",");
+	if (!names.includes("all")) return names;
+	if (names.length > 1) throw new UsageError(`${flag} takes all or names`);
+	return [];
+}
 
 const OPTIONS = {
 	"--repeat": (o, v) => {
@@ -69,15 +89,25 @@ const OPTIONS = {
 		o.refresh = v;
 	},
 	"--linters": (o, v) => {
-		const names = v.split(",");
 		const valid = nightlyNames();
-		const unknown = names.filter((n) => n !== "all" && !valid.includes(n));
+		const unknown = v
+			.split(",")
+			.filter((n) => n !== "all" && !valid.includes(n));
 		if (unknown.length > 0)
 			throw new UsageError(
 				`no linter is named ${unknown.map((n) => `"${n}"`).join(", ")}; --linters takes all or ${valid.join(", ")}`,
 			);
-		o.linters = names.includes("all") ? [] : names;
+		o.linters = askedNames("--linters", v);
 	},
+	// The names are the harness's own rows, so the plan refuses an unknown one.
+	...Object.fromEntries(
+		Object.entries(TABLE_LAYERS).map(([flag, layer]) => [
+			flag,
+			(o, v) => {
+				o.tables.push({ flag, layer, names: askedNames(flag, v) });
+			},
+		]),
+	),
 	"--layers": (o, v) => {
 		o.layers = v.split(",");
 		const unknown = o.layers.filter((layer) => !LAYERS.includes(layer));
@@ -106,6 +136,7 @@ export function parseOptions(argv) {
 		out: null,
 		refresh: null,
 		linters: null,
+		tables: [],
 	};
 	let all = false;
 	for (const arg of argv) {
@@ -126,17 +157,25 @@ export function parseOptions(argv) {
 		}
 	}
 	if (options.command !== "run") return options;
-	if (options.linters) {
+	const alone = [
+		...(options.linters
+			? [{ flag: "--linters", layer: LINTER_LAYER, names: options.linters }]
+			: []),
+		...options.tables,
+	];
+	if (alone.length > 0) {
+		const [{ flag, layer, names }] = alone;
 		if (
+			alone.length > 1 ||
 			all ||
 			options.names.length > 0 ||
 			argv.some((a) => a.startsWith("--layers="))
 		)
 			throw new UsageError(
-				"--linters takes no server, fixture, --all or --layers",
+				`${flag} takes no server, fixture, --all, --layers or second such flag`,
 			);
-		options.layers = [LINTER_LAYER];
-		options.names = options.linters;
+		options.layers = [layer];
+		options.names = names;
 		return options;
 	}
 	if (all === options.names.length > 0)

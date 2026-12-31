@@ -147,9 +147,10 @@ export const parseRuffOutput = createLineParser({
 /**
  * One `go vet` finding line: `file:line:col: message`. A type error (the
  * compiler stopped before any analyzer ran) arrives as
- * `vet: file:line:col: message`; the prefix is not part of the path (#4451).
+ * `vet: file:line:col: message`, `vet.exe: ` on Windows (vet prints its own
+ * program name); the prefix is not part of the path (#4451, #6475).
  */
-export const GO_VET_LINE = /^(?:vet:\s+)?(.+?):(\d+):(\d+):\s*(.+)/; // NOSONAR S8786: one line of go vet output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
+export const GO_VET_LINE = /^(?:vet(?:\.exe)?:\s+)?(.+?):(\d+):(\d+):\s*(.+)/; // NOSONAR S8786: one line of go vet output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
 
 /**
  * Parse Go vet output: file:line:col: message
