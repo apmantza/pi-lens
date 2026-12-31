@@ -64,11 +64,14 @@ import {
 	importSourceNameParts,
 	jsTsCandidatePaths,
 	resolveAliasedImport,
+	resolveImportRef,
+	type ImportMemo,
 	resolveImportToFiles,
 	resolvePackageImports,
 	resolveProjectReferenceImport,
 	resolveWorkspacePackageImport,
 } from "./import-resolvers.js";
+import { pythonBindingCheck } from "./python-bindings.js";
 import {
 	loadResolverProjectFiles,
 	type ResolverInputStamp,
@@ -102,6 +105,7 @@ import {
 	type ExtractedSymbols,
 	symbolExtractionGrammar,
 	TreeSitterSymbolExtractor,
+	type PythonBinding,
 } from "../tree-sitter-symbol-extractor.js";
 import { isSfcFile, readSfcScript } from "../sfc-script.js";
 import { withTreeSitterRoot } from "../tree-sitter-shared.js";
@@ -185,7 +189,9 @@ import {
 // v13 (#3811): JS/TS re-exports give `imports` edges, and import edges carry the
 // names they ask for; a v12 snapshot has neither for unchanged files. Dart
 // export/part, C/C++ include, Ruby require and shell source edges carry them too.
-export const REVIEW_GRAPH_VERSION = "v13";
+// v14 (#6814): Python import edges carry what they bind, `from pkg import mod`
+// links the submodule, and a reference is linked only when a binding proves it.
+export const REVIEW_GRAPH_VERSION = "v14";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -4548,6 +4554,7 @@ function addTreeSitterFile(
 	languageId: string,
 	extracted: ExtractedSymbols,
 	ignoredIds?: ReadonlySet<string>,
+	imports?: ImportMemo,
 ): void {
 	const normalized = normalizeMapKey(filePath);
 	const hintPath = toProjectRelativePath(normalized, cwd);
@@ -4635,6 +4642,7 @@ function addTreeSitterFile(
 				line: ref.line,
 				column: ref.column,
 				referenceKind: ref.referenceKind ?? "unknown",
+				...(ref.receiver !== undefined && { receiver: ref.receiver }),
 			},
 			// Always starts bare-name-only (the extractor has no scope/type info);
 			// resolveDeferredSymbolEdges may upgrade this to "exact" below.
@@ -4648,18 +4656,25 @@ function addTreeSitterFile(
 	// import-resolvers.ts); on success emit real file→file edges like jsts/cxx.
 	// An unresolvable source (stdlib, third-party, namespace-only langs) falls
 	// back to an UNRESOLVED external/module node — never a fabricated file edge.
-	for (const imp of extracted.imports) {
+	const parts = extracted.imports.flatMap((imp) =>
+		resolveImportRef(cwd, filePath, languageId, imp, imports).map(
+			(part, index) => ({
+				...part,
+				line: imp.line,
+				carried: imp.carried,
+				isModule: index === 0,
+			}),
+		),
+	);
+	for (const imp of parts) {
 		// #694: drop any resolved target that's untracked-AND-gitignored (a build
 		// artifact with no surviving source twin) BEFORE deciding resolved vs
 		// unresolved — a fully-filtered-out result falls through to the same
 		// unresolved module/external placeholder below, never a fabricated
 		// ignored-file node.
-		const resolved = resolveImportToFiles(
-			cwd,
-			filePath,
-			languageId,
-			imp.source,
-		).filter((target) => !ignoredIds?.has(target));
+		const resolved = imp.targets.filter((target) => !ignoredIds?.has(target));
+		// #6814: what the statement binds, for the reference resolver.
+		const bound = imp.binds && { source: imp.source, binds: imp.binds };
 		if (resolved.length > 0) {
 			for (const target of resolved) {
 				const toNode = ensureFileNode(
@@ -4677,11 +4692,13 @@ function addTreeSitterFile(
 						line: imp.line,
 						source: imp.source,
 						...(imp.carried && { reexported: "*" }),
+						...bound,
 					},
 				});
 			}
 			continue;
 		}
+		if (!imp.isModule) continue;
 		const isRelative = imp.source.startsWith(".");
 		const targetId = `${isRelative ? "module" : "external"}:${imp.source}`;
 		if (!graph.nodes.has(targetId)) {
@@ -4696,7 +4713,7 @@ function addTreeSitterFile(
 			from: fileNodeId,
 			to: targetId,
 			kind: "imports",
-			metadata: { line: imp.line },
+			metadata: { line: imp.line, ...bound },
 		});
 	}
 }
@@ -4953,6 +4970,7 @@ async function addFileToGraph(
 	file: string,
 	ignoredIds: ReadonlySet<string> | undefined,
 	contentOverride: string | null,
+	imports?: ImportMemo,
 ): Promise<void> {
 	const kind = detectFileKind(file);
 	if (!kind || !MAIN_KINDS.has(kind)) return;
@@ -5009,7 +5027,15 @@ async function addFileToGraph(
 	// #3605: remember a file a wasm trap cost, so a later build retries it.
 	if (extracted.wasmTrap) _wasmTrappedFiles.set(file, extracted.wasmTrap);
 	else _wasmTrappedFiles.delete(file);
-	addTreeSitterFile(graph, cwd, file, languageId, extracted, ignoredIds);
+	addTreeSitterFile(
+		graph,
+		cwd,
+		file,
+		languageId,
+		extracted,
+		ignoredIds,
+		imports,
+	);
 	// Zero symbols consults the warm/open LSP fallback REGARDLESS of whether
 	// the symbols came from shared IR or direct extraction (#955 review): a
 	// degraded extractor (defs query failed to compile — init() deliberately
@@ -5271,7 +5297,40 @@ function importersResolvingTo(
 			}
 		}
 	}
+	addSubmoduleImporters(graph, cwd, created, names, importers);
 	return [...importers];
+}
+
+/**
+ * #6814: the Python importers of a created submodule. Their package resolved
+ * already, so they hold no placeholder: only the names on the import edge.
+ */
+function addSubmoduleImporters(
+	graph: ReviewGraph,
+	cwd: string,
+	created: ReadonlySet<string>,
+	names: ReadonlySet<string>,
+	importers: Set<string>,
+): void {
+	for (const edge of graph.edges) {
+		const binds = edge.metadata?.binds as PythonBinding[] | undefined;
+		if (!binds?.some((bind) => bind.name && names.has(bind.name))) continue;
+		const importerPath = graph.nodes.get(edge.from)?.filePath;
+		if (!importerPath || importers.has(importerPath)) continue;
+		_rebuildCounters.createdImportResolutions++;
+		const source = edge.metadata?.source as string;
+		const parts = resolveImportRef(cwd, importerPath, "python", {
+			source,
+			binds,
+		});
+		if (
+			parts.some((part) =>
+				part.targets.some((target) => created.has(normalizeMapKey(target))),
+			)
+		) {
+			importers.add(importerPath);
+		}
+	}
 }
 
 async function updateGraphFiles(
@@ -5411,6 +5470,21 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			symbolNameToIds.set(name, withoutConstructors(graph, ids));
 	}
 
+	const pythonReaches = pythonBindingCheck(graph);
+	// #6814: in Python a lone same-named definition proves nothing by itself;
+	// the file must be able to reach it. Other languages keep name uniqueness.
+	const unproven = (edge: ReviewGraphEdge, candidate: string): boolean => {
+		const from = graph.nodes.get(edge.from);
+		const file = graph.nodes.get(candidate)?.filePath;
+		if (from?.language !== "python" || !file) return false;
+		return !pythonReaches(
+			edge.from,
+			graph.nodes.get(edge.to)?.symbolName ?? "",
+			edge.metadata?.receiver as string | undefined,
+			`file:${file}`,
+		);
+	};
+
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold
 	// the old objects go stale. Callers that keep the indexes live (the
 	// incremental path, which no longer reindexes afterwards) need each
@@ -5441,7 +5515,7 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 				return resolved;
 			}
 		}
-		if (candidates.length === 1) {
+		if (candidates.length === 1 && !unproven(edge, candidates[0])) {
 			// Exactly one same-named real symbol exists graph-wide: the bare-name
 			// match is provably unambiguous (refs #655 — resolution confidence).
 			const resolved: ReviewGraphEdge = {
@@ -5452,7 +5526,8 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			replacements.push([edge, resolved]);
 			return resolved;
 		}
-		// 0 or 2+ candidates (and no import hint narrowed it): stays on the
+		// 0 or 2+ candidates (and no import hint narrowed it), or a Python name
+		// no binding can reach: stays on the
 		// unresolved placeholder, resolution stays "name-only" (set at edge
 		// creation) — a consumer must not treat this edge's target as a
 		// confirmed graph node.
@@ -6309,11 +6384,13 @@ async function _doBuildGraph(
 	let filesSinceCheckpoint = 0;
 	let lastCheckpointMs = Date.now();
 	let extractedCount = 0;
+	// #6814: many files of one folder import the same names; this pass only.
+	const imports: ImportMemo = new Map();
 	const extractFiles = async (): Promise<void> => {
 		for (const file of filesToExtract) {
 			const { content, hash } = readHashedContent(file);
 			fileHashes.set(file, hash);
-			await addFileToGraph(graph, cwd, file, ignoredIds, content);
+			await addFileToGraph(graph, cwd, file, ignoredIds, content, imports);
 			if (normalizedChangedSet.has(file)) {
 				upsertChangedSymbols(graph, facts, file);
 			}

@@ -437,7 +437,12 @@ export async function resolveAndLaunch(
 	spec: ResolveAndLaunchSpec,
 	allowInstall: boolean | undefined,
 ): Promise<
-	| { process: LSPProcess; source: "direct" | "managed" | "package-manager" }
+	| {
+			process: LSPProcess;
+			source: "direct" | "managed" | "package-manager";
+			/** The candidate that launched; absent after a managed install. */
+			command?: string;
+	  }
 	| undefined
 > {
 	const generation = lspLaunchAvailabilityGeneration.capture();
@@ -554,7 +559,7 @@ export async function resolveAndLaunch(
 					},
 				});
 			}
-			return { process: proc, source: "direct" };
+			return { process: proc, source: "direct", command };
 		} catch (err) {
 			if (staleLaunch(generation, `${toolLabel}:launchLSP:${command}`)) {
 				return undefined;

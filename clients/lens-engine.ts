@@ -1,17 +1,16 @@
 /**
  * LensEngine — the single internal-facing seam for pi-lens host adapters.
  *
- * The maintainability rule: host adapters (the MCP server today; index.ts can
- * adopt incrementally) talk ONLY to this module, never reaching into pi-lens
- * internals directly. So when an internal API is refactored, the break surfaces
- * HERE (one file, TypeScript-loud), not scattered across the adapter. New
- * mirrored capabilities (cascade, call-graph, …) get a method here and the
- * adapter just routes to it — coupling stays capped at this interface instead of
- * growing per tool.
+ * The maintainability rule: a host adapter reaches the engine through this
+ * module, not through pi-lens internals. So when an internal API is refactored,
+ * the break surfaces HERE (one file, TypeScript-loud), not scattered across the
+ * adapter. New mirrored capabilities (cascade, call-graph, …) get a method here
+ * and the adapter just routes to it.
  *
- * It re-exports the per-concern facades (analyze / review / session / ipc) and
- * adds thin wrappers over the remaining internal reach-ins (latency, project
- * scan, LSP status, diagnostic stats, LSP config).
+ * It re-exports the host-neutral facades and adds thin wrappers over the
+ * remaining internal reach-ins (latency, project scan, LSP status, diagnostic
+ * stats, LSP config). The MCP host imports its own modules (clients/mcp/)
+ * directly: the engine does not pass a host's code on (#6776).
  */
 
 import * as path from "node:path";
@@ -57,36 +56,6 @@ import {
 
 // --- Facades (re-exported so adapters import only this module) ---------------
 
-export { analyzeFile, type McpAnalyzeResult } from "./mcp/analyze.js";
-export { createMcpHost } from "./mcp/host-shim.js";
-export {
-	boundUnixSocketKeepsIdentity,
-	boundUnixSocketPath,
-	createWarmIpcLineReader,
-	createWarmIpcRequestQueue,
-	ipcPathForCwd,
-	probeIpcSocketListener,
-	readTurnEndStatus,
-	unlinkStaleUnixSocket,
-	withIpcClaimLock,
-	WARM_TURN_END_SCHEMA_VERSION,
-	type WarmAnalyzeRequest,
-	type WarmTurnEndRequest,
-	type WarmTurnEndResponse,
-} from "./mcp/ipc.js";
-export {
-	analyzeFileFresh,
-	canRebuildPiLens,
-	resolveRebuildScript,
-	runRebuild,
-	summarizeScan,
-} from "./mcp/review.js";
-export {
-	acknowledgeTurnEnd,
-	runSessionStart,
-	runTurnEnd,
-	runTurnEndForIpc,
-} from "./mcp/session.js";
 export {
 	moduleReport,
 	readEnclosing,

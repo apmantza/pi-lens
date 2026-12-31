@@ -21,6 +21,7 @@ import { hashText } from "../../finding-identity.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
+import { coveredByPrimary } from "./utils/primary-cover.js";
 import type {
 	Diagnostic,
 	DispatchContext,
@@ -78,6 +79,10 @@ const pyrightRunner: RunnerDefinition = {
 	timeoutMs: 75_000,
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
+		// #6815: the Pyright server's answer on these bytes is this command's.
+		const covered = await coveredByPrimary(ctx, "pyright");
+		if (covered) return covered;
+
 		// Always allow pyright CLI fallback even when LSP is enabled.
 		// LSP can be present but still fail transiently for a file; in that case,
 		// pyright provides a resilient second signal path.

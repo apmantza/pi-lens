@@ -114,6 +114,230 @@
       }
     },
     {
+      "files": ["clients/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["clients/lsp/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's TUI"},
+              {"regex": "^(\\.\\./){2,}index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["./i18n.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's TUI"},
+              {"regex": "^\\./index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["clients/dispatch/runners/lsp.ts", "clients/log-cleanup.ts", "clients/warm-attach.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "!**/mcp/ipc.js", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host; this file's exception goes in no numbered step yet: the neutral IPC primitives move below both users"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["clients/lens-engine.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "!**/mcp/analyze.js", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host; this file's exception goes in layer step 3"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["clients/partial-edit-apply.ts", "clients/read-guard-tool-lines.ts", "clients/runtime-tool-result.ts", "clients/tool-config.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**", "!@earendil-works/pi-coding-agent"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages; this file may import pi-coding-agent until layer step 10"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["clients/tui-fit.ts", "clients/widget-state.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["clients/tool-render.ts", "clients/transcript-delivery.ts", "clients/turn-summary-render.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi's tools/"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the MCP host"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**", "!@earendil-works/pi-coding-agent"], "message": "layer rule, AGENTS.md (#6776): the shared engine does not import pi packages; this file may import pi-coding-agent until layer step 10"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the shared engine does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["mcp/**", "clients/mcp/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's tools/"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["mcp/analyze-format.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**", "!**/tools/render-compact.js"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's tools/; this file's exception goes in layer step 11"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["mcp/tool-arguments.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**", "!**/tools/render-compact.js", "!**/tools/shared.js"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's tools/; this file's exception goes in layer step 11"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["mcp/server.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/tools/**", "!**/tools/ast-grep-replace.js", "!**/tools/ast-grep-search.js", "!**/tools/effective-config.js", "!**/tools/lens-diagnostics.js", "!**/tools/lsp-navigation.js", "!**/tools/module-report.js", "!**/tools/project-report.js", "!**/tools/render-compact.js", "!**/tools/shared.js", "!**/tools/symbol-search.js"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's tools/; this file's exception goes in layer step 11"},
+              {"group": ["@earendil-works/pi-*", "@earendil-works/pi-*/**"], "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi packages"},
+              {"regex": "(^|/)pi-tui\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import pi's TUI"},
+              {"regex": "^(\\.\\./)+index\\.js$", "message": "layer rule, AGENTS.md (#6776): the MCP host does not import the pi entry point"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["./index.ts", "tools/**", "clients/deps/pi-tui.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {"regex": "/lsp/index\\.js$", "message": "use clients/lsp/capabilities.ts (#2372/#277)"},
+              {"group": ["**/mcp/**", "@modelcontextprotocol/**"], "message": "layer rule, AGENTS.md (#6776): the pi host does not import the MCP host"}
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["tests/**/*.ts", "tests/**/*.tsx"],
       "rules": {
         "typescript/no-floating-promises": "error",

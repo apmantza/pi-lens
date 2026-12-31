@@ -20,10 +20,10 @@
  * Refs: #131 (Mode 3), #130
  */
 
-import { isAbsolute } from "node:path";
+import { fromTurnStateKey } from "./cache-manager.js";
 import type { ActionableWarningRecord } from "./actionable-warnings.js";
 import type { GitleaksFinding } from "./gitleaks-client.js";
-import { normalizeHostToolPath, normalizeMapKey } from "./path-utils.js";
+import { normalizeHostToolPath } from "./path-utils.js";
 
 /** The scanners that can flag a secret, in display/priority order. */
 type SecretSource = "gitleaks" | "trivy" | "ast-grep";
@@ -64,19 +64,15 @@ export function isSecretWarning(warning: ActionableWarningRecord): boolean {
 }
 
 /**
- * Location key used to collapse the same secret across sources. gitleaks
- * reports an absolute path and trivy one relative to its scan root (#5459), so
- * a relative file is joined to the scan cwd before its identity is taken. The
- * cwd's basename and its ancestors never re-anchor it (#5459 review F1).
+ * Location key used to collapse the same secret across sources (#5459). A
+ * relative file starts at `cwd`, never at its basename or an ancestor.
  */
 export function secretLocationKey(
 	file: string,
 	line: number,
 	cwd: string,
 ): string {
-	const spelled = normalizeHostToolPath(file);
-	const identity = isAbsolute(spelled) ? spelled : `${cwd}/${spelled}`;
-	return `${normalizeMapKey(identity)}:${line}`;
+	return `${fromTurnStateKey(cwd, normalizeHostToolPath(file))}:${line}`;
 }
 
 export function fromGitleaks(findings: GitleaksFinding[]): SecretFinding[] {

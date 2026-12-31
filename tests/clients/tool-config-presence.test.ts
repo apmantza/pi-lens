@@ -191,6 +191,23 @@ describe("tool-config-presence: what counts as config", () => {
 		expect(configured("ruff", { ".ruff.toml": "" })).toBe(true);
 	});
 
+	// #6815 F2: `[tool.ruff.lint]` alone read as no config, so the bundled
+	// rules ran over the project's own.
+	it.each([
+		["ruff", "[tool.ruff.lint]\n"],
+		["black", "[tool.black.extra]\n"],
+		["sqlfluff", "[tool.sqlfluff.core]\ndialect='ansi'\n"],
+		["yamllint", "[tool.yamllint.rules]\n"],
+		["mypy", "[[tool.mypy.overrides]]\n"],
+	] as [ToolConfigId, string][])(
+		"reads a %s sub-table as the parent table",
+		(tool, toml) => {
+			expect(configured(tool, { "pyproject.toml": toml })).toBe(true);
+			const lookAlike = toml.replace(`tool.${tool}`, `tool.${tool}ian`);
+			expect(configured(tool, { "pyproject.toml": lookAlike })).toBe(false);
+		},
+	);
+
 	it("takes file-presence tools by every spelling the tool reads", () => {
 		for (const name of [
 			"detekt.yml",

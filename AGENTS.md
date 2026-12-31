@@ -66,6 +66,11 @@ writes, dispatches LSP and CLI runners, stores diagnostics, and exposes pi and
 MCP tools. The host adapters are `index.ts` and `mcp/server.ts`; internal work
 flows through `clients/lens-engine.ts` or the appropriate client seam.
 
+Layers: the engine (`clients/`, `i18n.ts`) imports no host, and the pi host
+(`index.ts`, `tools/`, pi packages) and the MCP host (`mcp/`, `clients/mcp/`)
+do not import each other. `.oxlintrc.json` enforces it; its per-file exceptions
+only shrink.
+
 Analysis-root invariant: `clients/analysis-root.ts` is the sole classifier for
 out-of-session edits. A marked project may be adopted for LSP and per-file
 linters, but adopted roots are separate from session roots, capped at two with
@@ -460,6 +465,7 @@ owner to call and extend even where its concern also appears under
 | Durable read/modify/write | `clients/durable-store.ts` (`readDurableStore`, `commitDurableStore`, `commitDurableStoreAsync`, `jsonObjectStore`) | An unlocked read-modify-write of a shared record. |
 | Degradation records | `clients/degradation-ledger.ts` (`recordDegradation`, `recordDegradationOnce`, `incrementDegradationCount`) | A free-form log or warning where a bounded ledger record belongs. |
 | Which files depend on this file through imports, re-exports and includes followed? | `clients/review-graph/query.ts` (`importDependentFiles`, `computeImpactCascade`, `computeTransitiveImpact`) | A walk over `imports` edges beside `importDependents`, which misses the importers behind a re-export. |
+| Which files does a Python import statement name, and can a file reach a definition its reference only names? | `clients/review-graph/import-resolvers.ts` (`resolveImportRef`); `clients/review-graph/python-bindings.ts` (`pythonBindingCheck`) | A `resolveImportToFiles` call on a Python source that drops the submodules it names, or a Python link from a unique name alone. |
 | Project and own-store JSON read | `clients/json-cache-read.ts` (`readProjectJson`, `readProjectJsonAsync`, `readOwnJson`) | A private try/parse/catch that reads a broken own store as absent. |
 | NDJSON logging | `clients/ndjson-logger.ts` (`createNdjsonLogger`) | A bespoke synchronous append logger on a hot path. |
 | Bounded in-memory caches | `clients/bounded-cache.ts` (`BoundedFifoMap`, `BoundedLruCache`, `BoundedSet`) | An unbounded module-level Map or Set beside a bounded container. |

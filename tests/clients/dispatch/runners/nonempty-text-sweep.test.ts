@@ -160,7 +160,7 @@ describe("a blank-but-not-empty field keeps its finding (#6250 r4 F2 sweep)", ()
 			]),
 			// The runner's own JSON branch (ruff.ts: `json !== null && hasEntries`).
 			(o, s) => {
-				const json = parseRuffJson(o, "a.py", s);
+				const json = parseRuffJson(o, "a.py", s, false);
 				return json !== null && hasEntries(json) ? json : null;
 			},
 		);
@@ -219,7 +219,7 @@ describe("a blank-but-not-empty field keeps its finding (#6250 r4 F2 sweep)", ()
 					},
 				]),
 				(o, s) => {
-					const json = parseRuffJson(o, "a.py", s);
+					const json = parseRuffJson(o, "a.py", s, false);
 					return json !== null && hasEntries(json) ? json : null;
 				},
 			),

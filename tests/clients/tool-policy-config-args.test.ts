@@ -6,6 +6,7 @@ import { resolvePackagePath } from "../../clients/package-root.js";
 import {
 	biomeConfigArgs,
 	markdownlintConfigArgs,
+	ruffBundledCodeMayBlock,
 	ruffConfigArgs,
 } from "../../clients/tool-policy.js";
 
@@ -28,6 +29,19 @@ describe("shared lint/autofix config-args builders (#1247)", () => {
 
 	afterEach(() => {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	// #6815 F4: CPython refuses these files, so the bundled rules may block on them.
+	it.each([
+		["F404", true],
+		["F407", true],
+		["F622", true],
+		["E999", true],
+		["F507", false],
+		["F901", false],
+		["F401", false],
+	])("lets bundled ruff code %s block: %s", (code, blocks) => {
+		expect(ruffBundledCodeMayBlock(code)).toBe(blocks);
 	});
 
 	describe("markdownlintConfigArgs", () => {

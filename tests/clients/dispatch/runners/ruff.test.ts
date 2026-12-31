@@ -121,6 +121,62 @@ describe("ruff runner", () => {
 		}
 	});
 
+	// #6815: recurrence — ruff's JSON says `"severity":"error"` for every code,
+	// so under the package's own config an import order blocked like a syntax
+	// error. `null` and `invalid-syntax` are how ruff spells a parse failure.
+	it.each([
+		["bundled", "I001", "warning"],
+		["bundled", "E741", "warning"],
+		["bundled", "F401", "warning"],
+		["bundled", "S108", "warning"],
+		["bundled", "F821", "error"],
+		["bundled", "F632", "error"],
+		["bundled", "F706", "error"],
+		["bundled", "E902", "error"],
+		["bundled", "invalid-syntax", "error"],
+		["bundled", null, "error"],
+		["project", "I001", "error"],
+		["project", "E741", "error"],
+		["project", "F821", "error"],
+		["project", "I001", "warning", "warning"],
+	] as const)(
+		"under the %s config ruff's %s is a %s (#6815)",
+		async (config, code, severity, reported: string = "error") => {
+			const env = setupTestEnvironment("pi-lens-ruff-severity-");
+			try {
+				if (config === "project")
+					fs.writeFileSync(path.join(env.tmpDir, "ruff.toml"), "");
+				const filePath = path.join(env.tmpDir, "sample.py");
+				fs.writeFileSync(filePath, "import os\n");
+				safeSpawnAsync.mockResolvedValue({
+					error: null,
+					status: 1,
+					stdout: JSON.stringify([
+						{
+							code,
+							message: "found",
+							filename: filePath,
+							location: { row: 1, column: 1 },
+							severity: reported,
+						},
+					]),
+					stderr: "",
+				});
+				const runner = (
+					await import("../../../../clients/dispatch/runners/ruff.js")
+				).default;
+
+				const result = await runner.run(
+					createCtx(filePath, env.tmpDir) as never,
+				);
+
+				expect(result.diagnostics.map((d) => d.severity)).toEqual([severity]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("preserves valid findings on status 2 (#1816)", async () => {
 		const env = setupTestEnvironment("pi-lens-ruff-status-2-findings-");
 		try {

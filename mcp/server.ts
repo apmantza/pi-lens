@@ -46,15 +46,6 @@ import {
 	renderDegradationLines,
 } from "../clients/degradation-ledger.js";
 import {
-	acknowledgeTurnEnd,
-	analyzeFile,
-	analyzeFileFresh,
-	boundUnixSocketKeepsIdentity,
-	boundUnixSocketPath,
-	canRebuildPiLens,
-	createMcpHost,
-	createWarmIpcLineReader,
-	createWarmIpcRequestQueue,
 	diagnosticStats,
 	effectiveConfig,
 	type EffectiveConfigView,
@@ -62,9 +53,7 @@ import {
 	type EffectiveServerDecision,
 	ensureLspConfig,
 	generatedSkipNotice,
-	ipcPathForCwd,
 	isEffectiveFileViewError,
-	probeIpcSocketListener,
 	lspStatus,
 	moduleReport,
 	projectReport,
@@ -72,30 +61,41 @@ import {
 	projectScan,
 	readEnclosing,
 	readSymbol,
-	readTurnEndStatus,
 	recentLatency,
 	renderModuleReportPreset,
 	renderTextProjectReport,
 	resolveModuleReportPreset,
 	renderCompactSymbolSearch,
 	renderLspBrokenStatusLines,
-	resolveRebuildScript,
 	resourceFootprint,
-	runRebuild,
-	runSessionStart,
-	runTurnEnd,
-	runTurnEndForIpc,
 	scanTruncationNotice,
-	summarizeScan,
 	symbolSearch,
 	treeSitterRuntimeStatus,
+} from "../clients/lens-engine.js";
+import { analyzeFile } from "../clients/mcp/analyze.js";
+import { createMcpHost } from "../clients/mcp/host-shim.js";
+import {
+	boundUnixSocketKeepsIdentity,
+	boundUnixSocketPath,
+	createWarmIpcLineReader,
+	createWarmIpcRequestQueue,
+	ipcPathForCwd,
+	probeIpcSocketListener,
+	readTurnEndStatus,
 	unlinkStaleUnixSocket,
 	withIpcClaimLock,
 	WARM_TURN_END_SCHEMA_VERSION,
 	type WarmAnalyzeRequest,
 	type WarmTurnEndRequest,
 	type WarmTurnEndResponse,
-} from "../clients/lens-engine.js";
+} from "../clients/mcp/ipc.js";
+import {
+	analyzeFileFresh,
+	canRebuildPiLens,
+	resolveRebuildScript,
+	runRebuild,
+	summarizeScan,
+} from "../clients/mcp/review.js";
 import { createAstGrepReplaceTool } from "../tools/ast-grep-replace.js";
 import {
 	astGrepDumpCompatibilityResult,
@@ -112,6 +112,10 @@ import {
 } from "../tools/module-report.js";
 import { createSymbolSearchTool } from "../tools/symbol-search.js";
 import {
+	acknowledgeTurnEnd,
+	runSessionStart,
+	runTurnEnd,
+	runTurnEndForIpc,
 	captureMcpSessionGeneration,
 	invalidateMcpSessionIfConfigChanged,
 	peekMcpSessionRuntime,

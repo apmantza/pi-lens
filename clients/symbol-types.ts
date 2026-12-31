@@ -105,6 +105,11 @@ export interface SymbolRef {
 	line: number;
 	column: number;
 	context?: string; // Surrounding line for context
+	/**
+	 * Python attribute calls only (#6814): the dotted name before `.name`, or
+	 * `""` for any other expression. Absent for a bare name.
+	 */
+	receiver?: string;
 	/** Evidence source in the review graph. Undefined means legacy call-graph input. */
 	evidenceKind?: CallGraphEvidenceKind;
 	/** Whether a references edge is call-like, type-only, or unsupported. */

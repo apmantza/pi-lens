@@ -189,7 +189,8 @@ describe("a project-relative cited path is judged against the project root", () 
 						severity: "error",
 					},
 				]),
-				(o, s) => parseRuffJson(o, path.join(projectRoot, "edited.py"), s),
+				(o, s) =>
+					parseRuffJson(o, path.join(projectRoot, "edited.py"), s, false),
 			) ?? []
 		);
 	}

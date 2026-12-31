@@ -7,7 +7,7 @@ import {
 	toProjectRelativePath,
 	resolveUnfolded,
 } from "./path-utils.js";
-import { resolveRunnerPath } from "./dispatch/runner-context.js";
+import { fromTurnStateKey } from "./cache-manager.js";
 import {
 	type FindingPathFacts,
 	freshnessFromMtime,
@@ -555,8 +555,8 @@ function partitionOneSource<T>(
 	// cite the IDENTICAL string with zero filesystem work — the dominant case
 	// (#1460's live record: 126 findings over a handful of distinct `file`
 	// strings). Only a raw string not seen before pays for
-	// `resolveRunnerPath`/`advisoryPathKey`, which folds FS-confirmed spelling
-	// variants (case, separators, ancestor walk-up) into `memo.facts`, the
+	// `fromTurnStateKey`, which folds FS-confirmed spelling
+	// variants (case, separators, links) into `memo.facts`, the
 	// canonical-key map that `statCount` reports. Keying the expensive work by
 	// the RESOLVED path instead of the raw one (the pre-#1461-HIGH-2 shape)
 	// still called it once per finding, since the dedup lookup came after the
@@ -588,14 +588,8 @@ function partitionOneSource<T>(
 		const verdictKey = args.scannedAtOf ? `${cited}\0${scannedAtMs}` : cited;
 		let verdict = rawVerdicts.get(verdictKey);
 		if (verdict === undefined) {
-			// Ancestor-tolerant, same as `toRunnerDisplayPath`'s resolution in
-			// runtime-turn.ts — a bare `path.resolve` here would decide the drop
-			// against a different root than the one used to render the survivor,
-			// dropping findings the display path would have shown correctly
-			// (#1461 HIGH-1). `resolveRunnerPath` already runs its result through
-			// `normalizeMapKey`, so the resolved path IS the canonical key — a
-			// second `advisoryPathKey` pass would re-pay the same realpath cost.
-			const resolved = resolveRunnerPath(args.cwd, cited);
+			// The canonical key; a relative citation starts at `cwd` (#6375).
+			const resolved = fromTurnStateKey(args.cwd, cited);
 			let facts = memo.facts.get(resolved);
 			if (facts === undefined) {
 				if (probed >= memo.limit) {

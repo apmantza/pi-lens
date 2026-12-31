@@ -180,13 +180,16 @@ import {
 	normalizeMapKey,
 } from "./path-utils.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
-import { resolveImportToFiles } from "./review-graph/import-resolvers.js";
+import { resolveImportRef } from "./review-graph/import-resolvers.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
 	getSharedTreeSitterClient,
 	resolveTreeSitterLanguage,
 } from "./tree-sitter-shared.js";
-import { TreeSitterSymbolExtractor } from "./tree-sitter-symbol-extractor.js";
+import {
+	type ImportRef,
+	TreeSitterSymbolExtractor,
+} from "./tree-sitter-symbol-extractor.js";
 
 /**
  * #2982: total bytes the self-drift axis may hash in ONE sweep.
@@ -600,13 +603,13 @@ async function resolveForwardImportsMemoized(
 }
 
 /**
- * #4346: one file's parsed import sources, kept while its mtime, ctime and
+ * #4346: one file's parsed imports, kept while its mtime, ctime and
  * size are unchanged, so a caller that asks on every diagnostics call (the
  * LSP created-module producer, `clients/lsp/created-import-targets.ts`)
  * parses each file version once. #4368 r1: ctime is in the key because a
  * rewrite that keeps the size and restores the mtime (`utimes`) is otherwise
  * invisible; every write and every `utimes` moves ctime. Only the parse is kept: `extractForwardImportPaths`
- * resolves the sources on every call, because a module created since can
+ * resolves them on every call, because a module created since can
  * answer one without the importer changing. The stat is taken before the read,
  * so a write racing the parse leaves a key that no longer matches the disk.
  *
@@ -622,7 +625,7 @@ interface ForwardImportSourceEntry {
 	mtimeMs: number;
 	ctimeMs: number;
 	size: number;
-	sources: string[];
+	refs: ImportRef[];
 	unresolved: ReadonlySet<string>;
 	uncaptured: boolean;
 }
@@ -715,12 +718,13 @@ async function forwardImportSources(
 	);
 	if (!outcome.parsed) return undefined;
 	forwardImportParses++;
-	const sources = [...new Set(outcome.value.map((ref) => ref.source))];
+	const refs = outcome.value;
+	const sources = [...new Set(refs.map((ref) => ref.source))];
 	const entry: ForwardImportSourceEntry = {
 		mtimeMs: stat.mtimeMs,
 		ctimeMs: stat.ctimeMs,
 		size: stat.size,
-		sources,
+		refs,
 		unresolved: memo?.unresolved ?? new Set(),
 		uncaptured:
 			JS_TS_LANGUAGES.has(languageId) &&
@@ -759,8 +763,18 @@ export async function extractForwardImports(
 	if (!entry) return { targets: [], unresolved: [], complete: false };
 	const resolved = new Set<string>();
 	const unresolved = new Set<string>();
-	for (const source of entry.sources) {
-		const targets = resolveImportToFiles(cwd, filePath, languageId, source);
+	for (const ref of entry.refs) {
+		const [own, ...submodules] = resolveImportRef(
+			cwd,
+			filePath,
+			languageId,
+			ref,
+		);
+		const { source } = own;
+		for (const part of submodules) {
+			for (const target of part.targets) resolved.add(target);
+		}
+		const targets = own.targets;
 		if (targets.length === 0) unresolved.add(source);
 		for (const target of targets) {
 			// #4368 r1 row 13: resolved to nothing last time, to `target` now.

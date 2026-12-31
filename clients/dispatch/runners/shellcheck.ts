@@ -28,6 +28,7 @@ import {
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
+import { coveredByPrimary } from "./utils/primary-cover.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -36,8 +37,6 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import {
-	coveringLaneAnswered,
-	lspPrimaryCoversFile,
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
@@ -155,24 +154,8 @@ const shellcheckRunner: RunnerDefinition = {
 		// lane answered this file earlier in the group, its diagnostics are
 		// these — skip the redundant CLI scan. A lane that gave no answer
 		// leaves the CLI to run, so shell coverage never regresses (#5410).
-		const cover = lspPrimaryCoversFile(ctx, "shellcheck");
-		if (
-			cover &&
-			coveringLaneAnswered(ctx, cover) &&
-			(await ctx.hasTool("shellcheck"))
-		) {
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				skipReason: "covered-by-primary",
-				// WHO claimed (#3968 F2): declared (the row's own covers, gated
-				// on the custom row's own command) or builtin-fact.
-				claimSource: cover.claimSource,
-				// #4484 round 8: the lane this skip defers to (it answered).
-				coveredBy: { runnerId: "lsp", serverId: cover.serverId },
-			};
-		}
+		const covered = await coveredByPrimary(ctx, "shellcheck");
+		if (covered && (await ctx.hasTool("shellcheck"))) return covered;
 
 		// #3968 dialect gate — categorical, deliberately independent of covers:
 		// ShellCheck cannot analyze dialects outside SHELLCHECK_DIALECTS (it

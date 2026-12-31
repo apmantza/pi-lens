@@ -108,7 +108,8 @@
   not refuse those bytes again.
 - The shared-checkout guard refuses unsafe worktree mutation when another live
   session and uncommitted work are both proven. It never auto-stashes.
-- `mcp/server.ts` talks to pi-lens through `clients/lens-engine.ts`. A mirrored
+- `mcp/server.ts` talks to the engine through `clients/lens-engine.ts` and
+  imports its own host modules from `clients/mcp/` directly. A mirrored
   capability is one engine method plus one route. MCP transport remains
   hand-rolled and dependency-free.
 - Host SDK imports are type-only, except the one lazy, caught lookup of pi's

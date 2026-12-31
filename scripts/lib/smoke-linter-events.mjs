@@ -94,8 +94,9 @@ export const LINTER_EVENTS = {
 		},
 		planted: {
 			line: 3,
-			severity: "error",
-			source: '`ruff check --output-format=json` (0.17.8): "severity": "error"',
+			severity: "warning",
+			source:
+				"`ruff check --output-format=json` (0.17.8) says error; no project config, so parseRuffJson warns on F401 (#6815)",
 		},
 		row: "python",
 		rule: "F401",

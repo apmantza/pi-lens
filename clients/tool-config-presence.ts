@@ -686,7 +686,14 @@ function findInDir(
 	for (const { file, table } of spec.tomlTables ?? []) {
 		const candidate = path.join(dir, file);
 		const content = readFileContent(candidate);
-		if (content !== undefined && hasTomlTable(content, table)) {
+		// A sub-table (`[tool.ruff.lint]`, `[[tool.mypy.overrides]]`) declares
+		// its parent.
+		const declared = table + String.raw`(?:\.[^\]\n]+)?`;
+		if (
+			content !== undefined &&
+			(hasTomlTable(content, declared) ||
+				hasTomlTable(content, "\\[" + declared + "\\]"))
+		) {
 			return { file: candidate, dir, source: "toml-table" };
 		}
 	}
@@ -748,6 +755,16 @@ export function findToolConfig(
 		if (hit) return hit;
 	}
 	return undefined;
+}
+
+/**
+ * The folder pyright takes its config from when run in `startDir`: the nearest
+ * `pyrightconfig.json` above, which beats any nearer `pyproject.toml`, else the
+ * nearest `[tool.pyright]`.
+ */
+export function pyrightConfigDir(startDir: string): string | undefined {
+	const json = findNearestConfigFile(startDir, "pyrightconfig.json");
+	return json ? path.dirname(json) : findToolConfig("pyright", startDir)?.dir;
 }
 
 /**
