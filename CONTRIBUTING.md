@@ -111,6 +111,7 @@ mechanically enforced rather than relied on.
 - **Contributors list.** Before a release, run `npm run contributors:update -- --dry-run`
   to preview, then `npm run contributors:update` to credit new PR authors and
   issue reporters in `.all-contributorsrc` and the README table (refs #3772).
+  The script also orders the list by activity and leaves the owner out.
 
 ## What belongs here?
 
