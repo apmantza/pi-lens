@@ -55,6 +55,7 @@ import {
 	normalizeMapKey,
 	realpathOrResolve,
 	toPosix,
+	resolveUnfolded,
 } from "./path-utils.js";
 import {
 	getScratchTreeDirNames,
@@ -222,7 +223,7 @@ export function trivyEvidenceFiles(
 	const files = new Set<string>();
 	for (const target of targets) {
 		if (target === undefined || target.trim() === "") continue;
-		const resolved = path.resolve(scanRoot, target);
+		const resolved = resolveUnfolded(target, scanRoot);
 		// #4617 review V3: a declaration outside the scan root is not one this
 		// scan read, so it never decides the label.
 		if (!isUnderDir(resolved, scanRoot)) continue;

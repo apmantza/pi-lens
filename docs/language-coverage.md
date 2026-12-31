@@ -175,7 +175,7 @@ A tool counts as available when the binary exists in the project (`node_modules/
 | Project config | credo | Needs `mix.exs` in the project directory | `credo.ts` |
 | Project config | Formatters: taplo, clang-format, php-cs-fixer, stylua, gleam, and other `config-first` rows; ktfmt; ktlint (format) | Run only when the project has their config | `FORMATTER_POLICY_BY_EXTENSION`, `hasExplicitFormatterConfig` |
 | Opt-in | trivy (IaC scans and session scan) | `trivy.enabled: true` in `.pi-lens.json` | `isTrivyEnabled` in `clients/trivy-client.ts` |
-| Opt-in | SpotBugs | `--lens-spotbugs`, a Java build descriptor, and compiled `.class` files | `withSpotbugsGroup` in `clients/dispatch/integration.ts` |
+| Opt-in | SpotBugs | `--lens-spotbugs`, a Java build descriptor, and compiled `.class` files | `withSpotbugsGroup` in `clients/dispatch/runner-selection.ts` |
 | Opt-in | Helm render validation | `helm.renderValidation.enabled: true`, plus pi project trust | `helm-render.ts` |
 | Opt-in | Commit guard | `--lens-guard` | `lens-guard` in `clients/lens-flag-registry.ts` |
 

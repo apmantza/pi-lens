@@ -105,6 +105,7 @@ export function parseRuffJson(
 			semantic: semanticFor(severity),
 			tool: "ruff",
 			rule: code,
+			judgedApart: true,
 			fixable: toolFixable,
 			autoFixAvailable: toolFixable && (autofix?.safePipelineAutofix ?? false),
 			fixKind:

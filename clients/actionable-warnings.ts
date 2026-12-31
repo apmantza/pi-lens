@@ -20,6 +20,7 @@ import {
 	normalizeMapKey,
 	realpathOrResolve,
 	toPosix,
+	resolveUnfolded,
 } from "./path-utils.js";
 import {
 	bounded,
@@ -925,7 +926,7 @@ export async function buildActionableWarningsReport(
 		const eligible: string[] = [];
 		let outsideRoot = 0;
 		for (const file of args.files) {
-			const filePath = path.resolve(cwd, file);
+			const filePath = resolveUnfolded(file, args.cwd);
 			if (
 				normalizeMapKey(filePath) === normalizeMapKey(cwd) ||
 				!isUnderDir(filePath, cwd)

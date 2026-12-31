@@ -203,7 +203,7 @@ beforeAll(async () => {
 		// seed) and `abandoned` (the 1500 ms spanless bound gave up while the
 		// capture, and its cold cost, was still running; a seeded-only guard
 		// would flake on a slow runner). `discarded` ran the linters too
-		// (integration.ts `dispatchSeedLanes`, then a late check dropped the
+		// (seed-lanes.ts `dispatchSeedLanes`, then a late check dropped the
 		// seed). `skipped` returns before any linter runs, and `failed` is a
 		// capture that threw, so neither completed the warm-up and both red.
 		expect(logLatency).toHaveBeenCalledWith(

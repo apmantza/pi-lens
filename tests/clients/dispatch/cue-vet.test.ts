@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import { FILE_SINK as SINK } from "../../support/finding-sink.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +8,7 @@ import {
 	hasPackageClause,
 	parseCueVetOutput,
 } from "../../../clients/dispatch/runners/cue-vet.js";
+import { FILE_SINK as SINK } from "../../support/finding-sink.js";
 import { makeRunnerCtx } from "../../support/runner-ctx.js";
 
 // The directory `cue vet` runs in — `cue` prints every position relative to
@@ -165,14 +165,18 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 			filterToTouchedFile(errors, "bad-values.cue", VET_CWD, SINK),
 		).toEqual([
 			expect.objectContaining({
-				filePath: "bad-values.cue",
+				filePath: path.join(VET_CWD, "bad-values.cue"),
 				line: 3,
 				column: 11,
 			}),
 		]);
 		// Touching the implicated sibling — still a real signal, at ITS location.
 		expect(filterToTouchedFile(errors, "schema.cue", VET_CWD, SINK)).toEqual([
-			expect.objectContaining({ filePath: "schema.cue", line: 4, column: 8 }),
+			expect.objectContaining({
+				filePath: path.join(VET_CWD, "schema.cue"),
+				line: 4,
+				column: 8,
+			}),
 		]);
 		// An unrelated third file in the same package sees neither.
 		expect(filterToTouchedFile(errors, "unrelated.cue", VET_CWD, SINK)).toEqual(
@@ -214,7 +218,7 @@ describe("filterToTouchedFile (#1522 review round 1, F1)", () => {
 		expect(diagnostics).toBeDefined();
 		expect(diagnostics).toHaveLength(1);
 		expect(diagnostics?.[0].message).toContain("some instances are incomplete");
-		expect(diagnostics?.[0].filePath).toBe("values.cue");
+		expect(diagnostics?.[0].filePath).toBe(path.join(VET_CWD, "values.cue"));
 		expect(diagnostics?.[0].line).toBe(1);
 	});
 

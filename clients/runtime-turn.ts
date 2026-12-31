@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import {
 	type ActionableWarningsReport,
 	type ActionableWarningsAdvisoryFilterResult,
@@ -45,6 +44,7 @@ import {
 	normalizeMapKey,
 	pathsEqual,
 	toDisplayPath,
+	resolveUnfolded,
 } from "./path-utils.js";
 import { compareOrdinal } from "./string-utils.js";
 
@@ -86,6 +86,7 @@ import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
 import {
 	currentReplayPart,
+	formatWriteOrdinal,
 	type ReplayPart,
 	resyncCommitGateForReadOnlyTurn,
 	retireRenderedWidgetDemotions,
@@ -438,25 +439,6 @@ export function cancelLSPIdleReset(): void {
 const RESOLVED_SHARE_OF_CHARS = 0.4;
 const RESOLVED_MAX_LINES = 5;
 
-/**
- * #3218 criterion 2: "1st", "2nd", "3rd", "4th" … for a retiring write's
- * index in the "Resolved this turn" line. A bare `${n}th` reads as "1th".
- */
-function formatWriteOrdinal(n: number): string {
-	const mod100 = n % 100;
-	if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
-	switch (n % 10) {
-		case 1:
-			return `${n}st`;
-		case 2:
-			return `${n}nd`; // spellchecker:disable-line
-		case 3:
-			return `${n}rd`;
-		default:
-			return `${n}th`;
-	}
-}
-
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	await settleTurn(deps, composeTurnEnd);
 }
@@ -687,6 +669,7 @@ async function composeTurnEnd(
 		if (
 			pendingRunnerFindingsSize() === 0 &&
 			!runtime.blockers.hasResolvedBlockerFiles() &&
+			runtime.blockers.errorsOlderThanSession(sessionId).length === 0 &&
 			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
@@ -1545,6 +1528,12 @@ async function composeTurnEnd(
 		if (hold) deliveryHolds.push(hold);
 	};
 	for (const entry of recorded.replay) addReplayPart(entry);
+	for (const { filePath, part, onDelivered } of recorded.older) {
+		// @delivery-surface: runtime-turn:unresolved-inline-blocker
+		advisoryParts.push(part);
+		citePart(part, [filePath]);
+		deliveryHolds.push({ part, onDelivered });
+	}
 
 	const cascade = await settleTurnCascade({
 		runtime,
@@ -2671,7 +2660,7 @@ async function composeTurnEnd(
 	// (the coordinator clears its list and the line cannot re-serve).
 	const unresolvedKeys = new Set<string>();
 	for (const { filePath } of replayedBlockers.values())
-		unresolvedKeys.add(normalizeMapKey(path.resolve(filePath)));
+		unresolvedKeys.add(normalizeMapKey(resolveUnfolded(filePath)));
 	// A file this message still lists (a stale blocker's note, which no refresh
 	// rewrites) is HELD for the next turn_end, not dropped: the retire is real,
 	// and discarding it leaves the agent with a note for a file that is clean.
@@ -2732,7 +2721,7 @@ async function composeTurnEnd(
 		dropped: resolvedBlockerFilesDropped,
 	} = runtime.blockers.consumeResolvedBlockerFiles(
 		(entry) => {
-			if (unresolvedKeys.has(normalizeMapKey(path.resolve(entry.filePath))))
+			if (unresolvedKeys.has(normalizeMapKey(resolveUnfolded(entry.filePath))))
 				return true;
 			const cost = formatResolvedLine(entry).length + 1;
 			if (
@@ -2788,6 +2777,7 @@ async function composeTurnEnd(
 	/** #6623: an error in the part asks for a fix. */
 	const tellsError = (raw: string): boolean => {
 		const split = lateRows.parts.get(raw)?.split;
+		if (recorded.older.some(({ part }) => part === raw)) return true;
 		return (
 			split !== undefined &&
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))
@@ -3148,7 +3138,7 @@ async function composeTurnEnd(
 							runtime
 								.getFileSeqEntries()
 								.map(([filePath, seq]) => [
-									normalizeMapKey(path.resolve(filePath)),
+									normalizeMapKey(resolveUnfolded(filePath)),
 									seq,
 								]),
 						),
@@ -3219,7 +3209,7 @@ async function composeTurnEnd(
 		};
 		const fileSeqByPath: Record<string, number> = {};
 		for (const [filePath, seq] of runtime.getFileSeqEntries()) {
-			fileSeqByPath[normalizeMapKey(path.resolve(filePath))] = seq;
+			fileSeqByPath[normalizeMapKey(resolveUnfolded(filePath))] = seq;
 		}
 		// #4738: read whatever its age; another session's sections ride along,
 		// under either flag.

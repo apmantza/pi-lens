@@ -29,6 +29,8 @@ import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { hashContentBytes } from "./content-stamp.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { noteMayHaveChanged } from "./dispatch/pre-edit-seed.js";
+import { sessionFacts } from "./dispatch/session-facts.js";
 import {
 	DISK_CHANGE_ORIGINS,
 	type DiskChange,
@@ -530,6 +532,8 @@ export const DIAGNOSTICS_CACHE_CONSUMER = "diagnostics-cache";
 export const LSP_CONSUMER = "lsp";
 /** Consumer id of the gone-file records subscriber. */
 export const MOVED_RECORDS_CONSUMER = "moved-records";
+/** Consumer id of the late linter answer about an old text (#4483). */
+export const LATE_LINTER_ANSWER_CONSUMER = "late-linter-answer";
 
 /**
  * Every origin but the heartbeat: its detector is the LSP service resyncing a
@@ -604,4 +608,9 @@ export function ensureDiskChangeSubscribers(): void {
 		DISK_CHANGE_ORIGINS,
 	);
 	subscribeDiskChange(LSP_CONSUMER, lspSubscriber, LSP_ORIGINS);
+	subscribeDiskChange(
+		LATE_LINTER_ANSWER_CONSUMER,
+		({ paths }) => noteMayHaveChanged(sessionFacts, paths),
+		DISK_CHANGE_ORIGINS,
+	);
 }

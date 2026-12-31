@@ -1824,6 +1824,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is what a real bash command does to a real linked worktree, detected by git's own status; a stubbed shell or git answers neither",
 	},
+	"real-process-spawn:index-4483-late-baseline.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"one case is a file that a real sed changes in a real git checkout; its old text comes from git's HEAD, so a stubbed git answers only what it was told",
+	},
 	"real-process-spawn:index-4504-opaque-prescan-root-witness.test.ts": {
 		detector: "real-process-spawn",
 		reason:

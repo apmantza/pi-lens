@@ -4,7 +4,7 @@ import { BoundedFifoMap } from "./bounded-cache.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { withGenerationLockSync } from "./generation-lock.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
 
 export type ProjectChangeSource =
 	| "agent-write"
@@ -322,7 +322,7 @@ function foldEntry(
 ): string | undefined {
 	if (entry.floorRow) return undefined;
 	_sequenceFoldCountForTests++;
-	const key = normalizeMapKey(path.resolve(entry.filePath));
+	const key = normalizeMapKey(resolveUnfolded(entry.filePath));
 	fileSeqByPath.set(key, Math.max(fileSeqByPath.get(key) ?? 0, entry.fileSeq));
 	return key;
 }

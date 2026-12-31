@@ -1242,7 +1242,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`captureGitDirtyPaths` 5s, marker-path queries 3s alongside it, the stat walk's own budget).",
 		owner: "#2050",
 	},
-	"clients/runtime-tool-call.ts#handleToolCall:a2e5cf7a~ab927364": {
+	"clients/runtime-tool-call.ts#handleToolCall:a2e5cf7a~cdd3d247": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1640,7 +1640,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"bounded(); the batch check is unbounded above its spawns.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:0bd09d0c~ea0855b7": {
+	"clients/runtime-turn.ts#composeTurnEnd:0bd09d0c~4dec7e00": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:

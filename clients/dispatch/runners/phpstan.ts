@@ -35,6 +35,7 @@ import {
 	type ReportAnswer,
 	type ReportShape,
 	type ReportSink,
+	reportedPath,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 
@@ -104,12 +105,7 @@ export function parsePhpstanJson(
 	const diagnostics: Diagnostic[] = [];
 
 	for (const [file, fileErrors] of Object.entries(output.files ?? {})) {
-		const filePath =
-			file && file.trim()
-				? path.isAbsolute(file)
-					? file
-					: path.resolve(cwd, file)
-				: fallbackPath;
+		const filePath = reportedPath(cwd, file, fallbackPath);
 		for (const err of fileErrors.messages) {
 			diagnostics.push({
 				id: `phpstan:${err.line ?? 1}:${err.message.slice(0, 40)}`,

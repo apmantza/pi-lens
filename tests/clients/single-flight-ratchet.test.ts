@@ -41,7 +41,7 @@ const EXEMPTIONS: Record<string, string> = {
 	// Skip, not share: a second pre-edit capture of a file while one runs
 	// returns `in-flight` instead of joining it, so a write never waits out the
 	// remaining bound of a capture the tool_call already abandoned.
-	"dispatch/integration.ts:preEditCapturesInFlight":
+	"dispatch/seed-lanes.ts:preEditCapturesInFlight":
 		"skip-not-join by design: a joined capture would make a write wait on an abandoned one, #4483",
 	// Found by review round 1's widened regex: an interface member, which the
 	// modifier-only version of this scan never saw. ClientRegistry's

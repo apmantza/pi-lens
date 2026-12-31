@@ -154,7 +154,7 @@ import {
 } from "./git-guard.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
-import { hashFileBytes } from "./content-stamp.js";
+import { getFileStateHash } from "./content-stamp.js";
 import { scheduleWordIndexPersist } from "./word-index.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import {
@@ -1054,6 +1054,15 @@ function releaseInFlightPipeline(
 	}
 }
 
+/** Settles once the pipelines now in flight for `filePath` are over. */
+export function pipelinesOver(filePath: string): Promise<unknown> {
+	return Promise.allSettled(
+		[...(inFlightPipelines.get(filePath)?.values() ?? [])].map(
+			({ promise }) => promise,
+		),
+	);
+}
+
 export type PipelineDispatchClaim =
 	| { proceed: true }
 	| {
@@ -1173,15 +1182,6 @@ function lastByteIsNewline(filePath: string): boolean {
 		return nodeFs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 0x0a;
 	} finally {
 		nodeFs.closeSync(fd);
-	}
-}
-
-function getFileStateHash(filePath: string): string {
-	try {
-		return hashFileBytes(filePath);
-	} catch (err) {
-		const code = (err as { code?: string }).code ?? "unknown";
-		return `unreadable:${code}`;
 	}
 }
 

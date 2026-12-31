@@ -6,7 +6,7 @@
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathsEqual, findNearestContaining } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -33,6 +33,7 @@ import {
 	type ReportSink,
 	type ShapedReport,
 	skipUnlessToolRan,
+	reportedPath,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -583,11 +584,9 @@ export function parseClippyOutput(
 		// span.file is relative to the package root; resolve to absolute when
 		// the cargo dir is known so callers can filter by edited file (#265 B1).
 		const rawFile = span.file || span.file_name;
-		const filePath = rawFile
-			? cargoDir && !isAbsolute(rawFile)
-				? resolve(cargoDir, rawFile)
-				: rawFile
-			: fallbackPath;
+		const filePath = cargoDir
+			? reportedPath(cargoDir, rawFile, fallbackPath)
+			: rawFile || fallbackPath;
 
 		// #1802: preserve clippy's real six-level vocabulary instead of
 		// collapsing it. See `normalizeClippyLevel` above for the verified
