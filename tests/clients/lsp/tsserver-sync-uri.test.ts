@@ -11,6 +11,7 @@ import {
 	TSSERVER_REQUEST_COMMAND,
 	type TsserverFileRequestArgs,
 } from "../../../clients/lsp/tsserver-sync.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 describe("tsserver-sync file URI encoding (#5943)", () => {
 	const winPath = "C:\\Users\\dev\\repo\\src\\app.ts";
@@ -203,7 +204,10 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 			root: "C:\\repo",
 		});
 		state.advertisedCommands.add(TSSERVER_REQUEST_COMMAND);
-		state.openDocumentUris?.set(normalizeMapKey(longPath), shortUri);
+		openDocumentRecords(state).openDocumentUris.set(
+			normalizeMapKey(longPath),
+			shortUri,
+		);
 		let resolveSent: (params: unknown) => void = () => undefined;
 		const sent = new Promise<unknown>((resolve) => {
 			resolveSent = resolve;

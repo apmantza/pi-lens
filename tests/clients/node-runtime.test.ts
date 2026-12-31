@@ -147,19 +147,19 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 		it("starts nothing and tells the user once", async () => {
 			expect(await readOnly()).toEqual({
 				kind: "not-checked",
-				skipReason: "runtime-missing",
+				noNode: true,
 				reason: NO_NODE_MESSAGE,
 			});
 			await expect(launchViaNode("server.js")).rejects.toThrow(NO_NODE_MESSAGE);
 			expect(await analyzeFileFresh("w.js", "a.ts", env.tmpDir)).toEqual({
 				error: NO_NODE_MESSAGE,
 			});
-			expect(notices).toEqual([`pi-lens: .`]);
+			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
 			expect(
-				getDegradationSummary().filter(
-					(group) => group.kind === "node-runtime-missing",
+				getDegradationSummary().filter((group) =>
+					group.kind.startsWith("node-"),
 				),
-			).toHaveLength(1);
+			).toMatchObject([{ kind: "node-runtime-missing" }]);
 		});
 
 		it("finds a node installed later in the same session", () => {
@@ -187,5 +187,24 @@ describe("on a Node host", () => {
 		} finally {
 			Reflect.deleteProperty(process.versions, name);
 		}
+	});
+
+	it("is not a single-executable application, or a runtime with another name", () => {
+		const sea = vi
+			.spyOn(process, "getBuiltinModule")
+			.mockReturnValue({ isSea: () => true } as never);
+		expect(hostNodeDir()).toBeUndefined();
+		sea.mockRestore();
+		vi.spyOn(process, "release", "get").mockReturnValue({ name: "other" });
+		expect(hostNodeDir()).toBeUndefined();
+	});
+
+	it("records a missing node by name", () => {
+		becomeStandalonePi();
+		vi.stubEnv("PATH", "");
+		expect(nodeProgram(env.tmpDir)).toBeUndefined();
+		expect(getDegradationSummary().map((group) => group.kind)).toContain(
+			"node-runtime-missing",
+		);
 	});
 });

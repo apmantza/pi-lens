@@ -180,7 +180,8 @@ export type ReadOnlyCheckResult =
 	| {
 			kind: "not-checked";
 			reason: string;
-			skipReason: "read-only-check-unavailable" | "runtime-missing";
+			/** No Node to run the child; otherwise its package is missing. */
+			noNode?: true;
 	  };
 
 /** The package entry to import, or null when no candidate names `packageName`. */
@@ -373,7 +374,6 @@ export async function readOnlyChildInvocation(
 	if (!entry) {
 		return {
 			kind: "not-checked",
-			skipReason: "read-only-check-unavailable",
 			reason: `no ${row.packageName} package sits beside ${request.command} or in the managed tools tree`,
 		};
 	}
@@ -381,7 +381,7 @@ export async function readOnlyChildInvocation(
 	if (node === undefined) {
 		return {
 			kind: "not-checked",
-			skipReason: "runtime-missing",
+			noNode: true,
 			reason: NO_NODE_MESSAGE,
 		};
 	}

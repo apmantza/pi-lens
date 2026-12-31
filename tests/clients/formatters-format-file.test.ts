@@ -162,13 +162,18 @@ describe("formatFile", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "terragrunt.hcl");
 			fs.writeFileSync(filePath, "locals {}\n");
-			safeSpawnAsync.mockResolvedValue({
-				status: null,
-				error: new Error("Process timed out after 15000ms"),
-				failure: "timeout",
-				stdout: "",
-				stderr: "",
-			});
+			// The ladder's version probe answers; the format spawn times out.
+			safeSpawnAsync.mockImplementation(async (_command, args) =>
+				args.includes("fmt")
+					? {
+							status: null,
+							error: new Error("Process timed out after 15000ms"),
+							failure: "timeout",
+							stdout: "",
+							stderr: "",
+						}
+					: { status: 0, stdout: "", stderr: "" },
+			);
 
 			const { formatFile, formatter } = await loadFormatFile();
 			const result = await formatFile(filePath, formatter);
@@ -184,8 +189,8 @@ describe("formatFile", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "terragrunt.hcl");
 			fs.writeFileSync(filePath, "locals   {}\n");
-			safeSpawnAsync.mockImplementation(async () => {
-				fs.writeFileSync(filePath, "locals {}\n");
+			safeSpawnAsync.mockImplementation(async (_command, args) => {
+				if (args.includes("fmt")) fs.writeFileSync(filePath, "locals {}\n");
 				return { status: 0, stdout: "", stderr: "" };
 			});
 

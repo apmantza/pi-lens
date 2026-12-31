@@ -46,6 +46,7 @@ import {
 	uriToPath,
 } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 // #6122: the fixture must spell the document the way the HOST names it. A
 // hostless `file:///project/...` URI is not a Windows file URL: Node's win32
@@ -91,9 +92,9 @@ function arm(
 	overrides: Partial<LSPClientState> = {},
 ) {
 	const state: LSPClientState = createMockState({ serverId, ...overrides });
-	state.openDocuments.add(KEY);
-	state.openDocumentUris?.set(KEY, URI);
-	state.documentVersions.set(KEY, version);
+	openDocumentRecords(state).openDocuments.add(KEY);
+	openDocumentRecords(state).openDocumentUris.set(KEY, URI);
+	openDocumentRecords(state).documentVersions.set(KEY, version);
 	setupIncomingHandlers(state, {});
 	const handlers = new Map(
 		vi.mocked(state.connection.onNotification).mock.calls as unknown as Array<

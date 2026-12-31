@@ -27,6 +27,7 @@ import {
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 const FILE = "/project/src/a.ts";
 const KEY = normalizeMapKey(FILE);
@@ -51,9 +52,9 @@ function harness(overrides?: Partial<LSPClientState>): {
 	publish: Publish;
 } {
 	const state = createMockState(overrides);
-	state.openDocuments.add(KEY);
-	state.openDocumentUris?.set(KEY, URI);
-	state.documentVersions.set(KEY, 1);
+	openDocumentRecords(state).openDocuments.add(KEY);
+	openDocumentRecords(state).openDocumentUris.set(KEY, URI);
+	openDocumentRecords(state).documentVersions.set(KEY, 1);
 	setupIncomingHandlers(state, {});
 	const calls = vi.mocked(state.connection.onNotification).mock
 		.calls as unknown as Array<[string, Publish]>;
@@ -269,7 +270,7 @@ describe("#4782: a later receipt in the quiet window outranks the stored answer"
 
 		const { wait, settled } = startWait(state);
 		clearDiagnosticsForPath(state, KEY);
-		state.documentVersions.set(KEY, 2);
+		openDocumentRecords(state).documentVersions.set(KEY, 2);
 		publish({ uri: URI, diagnostics: [STALE], version: 1 });
 		await vi.advanceTimersByTimeAsync(QUIET_MS + 50);
 		publish({ uri: URI, diagnostics: [NEW], version: 2 });

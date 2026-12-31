@@ -158,6 +158,7 @@ import {
 	makeSessionStartEvent,
 } from "./support/host-event-factory.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
+import { scaledTestTimeout } from "./support/test-timeout-scale.js";
 import { useGlobalConfig } from "./support/global-config.js";
 
 const GOLDEN_DIR = path.join(
@@ -380,70 +381,76 @@ function assertGolden(name: string, actual: string): void {
 }
 
 describe("#3190 witness: a retracted deleted-path blocker through pi", () => {
-	it("matches the golden across the retracted and unretracted cells", async () => {
-		// Both cells in ONE case, in this order, so the golden records one
-		// deterministic process history: `index.ts`'s module graph is a process
-		// singleton (the session banner below is once-per-process), and two
-		// separate cases would make each golden depend on whether its sibling
-		// ran first.
-		const retracted = await witnessTurn("retracted", true);
-		const intact = await witnessTurn("intact", false);
+	// #4909: two helm projects, each through a real extension load, a tool
+	// result and a turn end; 8.1 s on a slow runner against the 5 s default.
+	it(
+		"matches the golden across the retracted and unretracted cells",
+		async () => {
+			// Both cells in ONE case, in this order, so the golden records one
+			// deterministic process history: `index.ts`'s module graph is a process
+			// singleton (the session banner below is once-per-process), and two
+			// separate cases would make each golden depend on whether its sibling
+			// ran first.
+			const retracted = await witnessTurn("retracted", true);
+			const intact = await witnessTurn("intact", false);
 
-		const retractedRows = retracted.diagnosticRows.filter(
-			(row) =>
-				typeof row.filePath === "string" &&
-				row.filePath.includes("charts/retracted"),
-		);
-		expect(retractedRows).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					filePath: expect.stringContaining("values.yaml"),
-					shownInline: false,
-					shownToAgent: false,
-				}),
-				expect.objectContaining({
-					filePath: expect.stringContaining("deployment.yaml"),
-					shownInline: true,
-					shownToAgent: true,
-				}),
-			]),
-		);
+			const retractedRows = retracted.diagnosticRows.filter(
+				(row) =>
+					typeof row.filePath === "string" &&
+					row.filePath.includes("charts/retracted"),
+			);
+			expect(retractedRows).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						filePath: expect.stringContaining("values.yaml"),
+						shownInline: false,
+						shownToAgent: false,
+					}),
+					expect.objectContaining({
+						filePath: expect.stringContaining("deployment.yaml"),
+						shownInline: true,
+						shownToAgent: true,
+					}),
+				]),
+			);
 
-		// The real helm-lint runner really ran, once per cell, through the mocked
-		// process boundary — without this the golden could record silence from a
-		// chain that never dispatched anything.
-		//
-		// Review round 2 (M3357-2): counting the calls was not enough. The
-		// reviewer mutated the real runner from `["lint", chartRoot]` to
-		// `["lint", cwd]` and this case stayed green, so a dispatch aimed at the
-		// wrong chart could ride behind the golden. Equality on the WHOLE
-		// recorded call — the resolved helm command, the subcommand and the exact
-		// chart root — in dispatch order, so linting the workspace root, the
-		// other cell's chart, or the two charts in the wrong order all red.
-		expect(spawnRouter.calls.filter((call) => call.args[0] === "lint")).toEqual(
-			[
+			// The real helm-lint runner really ran, once per cell, through the mocked
+			// process boundary — without this the golden could record silence from a
+			// chain that never dispatched anything.
+			//
+			// Review round 2 (M3357-2): counting the calls was not enough. The
+			// reviewer mutated the real runner from `["lint", chartRoot]` to
+			// `["lint", cwd]` and this case stayed green, so a dispatch aimed at the
+			// wrong chart could ride behind the golden. Equality on the WHOLE
+			// recorded call — the resolved helm command, the subcommand and the exact
+			// chart root — in dispatch order, so linting the workspace root, the
+			// other cell's chart, or the two charts in the wrong order all red.
+			expect(
+				spawnRouter.calls.filter((call) => call.args[0] === "lint"),
+			).toEqual([
 				{ command: "helm", args: ["lint", retracted.chartRoot] },
 				{ command: "helm", args: ["lint", intact.chartRoot] },
-			],
-		);
+			]);
 
-		assertGolden(
-			"turn-end-delivery.txt",
-			[
-				"=== cell 1: helm lint reported two blockers; values.yaml was deleted this turn ===",
-				"--- tool_result delivered to the agent ---",
-				retracted.toolResult,
-				"--- turn_end context message ---",
-				retracted.turnEnd,
-				"",
-				"=== cell 2: the same two blockers; every cited file exists ===",
-				"--- tool_result delivered to the agent ---",
-				intact.toolResult,
-				"--- turn_end context message ---",
-				intact.turnEnd,
-			].join("\n"),
-		);
-	});
+			assertGolden(
+				"turn-end-delivery.txt",
+				[
+					"=== cell 1: helm lint reported two blockers; values.yaml was deleted this turn ===",
+					"--- tool_result delivered to the agent ---",
+					retracted.toolResult,
+					"--- turn_end context message ---",
+					retracted.turnEnd,
+					"",
+					"=== cell 2: the same two blockers; every cited file exists ===",
+					"--- tool_result delivered to the agent ---",
+					intact.toolResult,
+					"--- turn_end context message ---",
+					intact.turnEnd,
+				].join("\n"),
+			);
+		},
+		scaledTestTimeout(20_000),
+	);
 
 	/**
 	 * #5008 review round 3 (F6): the count ending the `Still unfixed` line splits

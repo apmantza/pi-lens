@@ -48,7 +48,7 @@ export function nodeProgram(
 			reason: NO_NODE_MESSAGE,
 		})
 	)
-		notifyUserDegradation(`pi-lens: .`);
+		notifyUserDegradation("pi-lens: " + NO_NODE_MESSAGE + ".");
 	return found;
 }
 

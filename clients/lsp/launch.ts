@@ -566,6 +566,7 @@ function bypassPs1OnWindows(
 
 	// 2. Parse the .ps1 to find the JS entry point and invoke via node directly.
 	// npm-generated PS1 pattern: "$basedir/../<package>/bin/cli.js"
+	let entry: string | undefined;
 	try {
 		const content = fs.readFileSync(ps1Path, "utf-8");
 		// Same char class as isCmdShimValid above, and the same note: the trailing
@@ -576,21 +577,16 @@ function bypassPs1OnWindows(
 		if (match) {
 			const relPath = match[1].replace(/[/\\]/g, path.sep);
 			const jsPath = path.resolve(path.dirname(ps1Path), "..", relPath);
-			if (fs.existsSync(jsPath)) {
-				const node = nodeProgram();
-				if (node === undefined) throw noNodeError();
-				return {
-					command: node,
-					args: [jsPath, ...args],
-				};
-			}
+			if (fs.existsSync(jsPath)) entry = jsPath;
 		}
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT") throw err;
+	} catch {
 		// Can't read PS1 — no bypass available
 	}
+	if (entry === undefined) return undefined;
 
-	return undefined;
+	const node = nodeProgram();
+	if (node === undefined) throw noNodeError();
+	return { command: node, args: [entry, ...args] };
 }
 
 /**
