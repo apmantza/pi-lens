@@ -73,20 +73,23 @@ function parseHadolintOutput(
 }
 
 /**
- * hadolint 2.19 exits 0 on a config it cannot read, says this on stderr as one
- * quoted line, and lints with its defaults.
+ * On a config it cannot read, hadolint 2.19 exits 0, says this on stderr as one
+ * quoted line and lints with its defaults. 2.20 exits 1, says it unquoted over
+ * several lines and lints nothing.
  */
-const HADOLINT_CONFIG_REFUSED = "\"Error parsing your config file in  '";
+const HADOLINT_CONFIG_REFUSED = "Error parsing your config file in  '";
 
 function refusedHadolintConfig(
 	stderr: string,
 ): { file: string; detail: string } | undefined {
 	const line = stderr
 		.split("\n")
+		.map((raw) => (raw.startsWith('"') ? raw.slice(1) : raw))
 		.find((raw) => raw.startsWith(HADOLINT_CONFIG_REFUSED));
 	if (!line) return undefined;
 	const rest = line.slice(HADOLINT_CONFIG_REFUSED.length);
-	return { file: rest.slice(0, rest.indexOf("'")), detail: line };
+	// The closing quote is the one before the colon: a path may hold its own.
+	return { file: rest.slice(0, rest.indexOf("':")), detail: line };
 }
 
 const hadolintRunner: RunnerDefinition = {
@@ -121,6 +124,7 @@ const hadolintRunner: RunnerDefinition = {
 				exitCodes: { ran: [1, 2] },
 			},
 			(out, sink) => parseHadolintOutput(out, ctx.filePath, cwd, sink),
+			{ rejectedConfig: refusedHadolintConfig(result.stderr ?? "") },
 		);
 		if (run.skipped) return run.skipped;
 
@@ -131,7 +135,6 @@ const hadolintRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
-			rejectedConfig: refusedHadolintConfig(result.stderr ?? ""),
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {
