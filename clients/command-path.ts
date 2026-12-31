@@ -8,7 +8,10 @@ import {
 	isUntrustedProjectPath,
 	recordProjectCommandRefusal,
 } from "./session-repository.js";
-import { resolveWindowsCommandAdmitted } from "./safe-spawn.js";
+import {
+	resolveWindowsCommandAdmitted,
+	searchPathValue,
+} from "./safe-spawn.js";
 
 /**
  * The first PATH candidate that is a real file with non-zero size (a broken
@@ -32,9 +35,7 @@ export function findCommandOnPath(
 		const stat = statSync(resolved, { throwIfNoEntry: false });
 		return stat && stat.size !== 0 ? resolved : null;
 	}
-	const pathEnv =
-		process.env.PATH || process.env.Path || process.env.path || "";
-	const dirs = pathEnv.split(path.delimiter);
+	const dirs = (searchPathValue(process.env) ?? "").split(path.delimiter);
 
 	// On Unix, probe bare name and extensionless (scripts, symlinks).
 	const names = [command];

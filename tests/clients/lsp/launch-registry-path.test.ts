@@ -138,7 +138,8 @@ describe("Windows registry PATH read (#6431)", () => {
 		const { env } = (
 			call as unknown as [string, string[], { env: NodeJS.ProcessEnv }]
 		)[2];
-		return String(env.Path ?? env.PATH).split(path.delimiter);
+		// The simulated platform is win32, so the value is Windows-delimited.
+		return String(env.Path ?? env.PATH).split(";");
 	}
 
 	// #6431 follow-on: the merged PATH was computed and then dropped. Registry

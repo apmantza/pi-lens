@@ -298,7 +298,7 @@ const SLASH_FOLD_PINS: Readonly<Record<string, number>> = {};
  * is gone: its comparison now asks `pathsEqual`, #1193's on-disk identity
  * seam):
  *
- * - `lsp/launch.ts` — the PATH-entry dedupe key, whose `platform` is an
+ * - `safe-spawn.ts` — the PATH-entry dedupe key, whose `platform` is an
  *   explicit ARGUMENT (`combinePathValuesForPlatform`); the seam reads
  *   `process.platform`, so it cannot express the simulated arm the ubuntu lane
  *   tests. See that function's own doc comment.
@@ -322,9 +322,9 @@ const SLASH_FOLD_PINS: Readonly<Record<string, number>> = {};
  */
 const CASE_FOLD_PINS: Readonly<Record<string, number>> = {
 	"clients/file-role.ts": 1,
-	"clients/lsp/launch.ts": 1,
 	"clients/mcp/ipc.ts": 1,
 	"clients/runtime-tool-call.ts": 1,
+	"clients/safe-spawn.ts": 1,
 };
 
 describe("path transformation single-source-of-truth (#1193)", () => {

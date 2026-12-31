@@ -281,6 +281,26 @@ fi
 		expect(program.result.path).toContain("pipx-bin");
 	});
 
+	// Recurrence (#6168): the installer's own PATH write kept the host's empty
+	// entry.
+	it("adds the installed tool's folder to PATH with no empty entry", async () => {
+		const root = scratchDir();
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		writeFakePythonUserInstall(bin);
+
+		const result = await runInstaller(root, bin, "ruff", {
+			FAKE_USER_BASE: path.join(root, "user-base"),
+			FAKE_PYTHON_LOG: path.join(root, "python.log"),
+			PATH: `${bin}${path.delimiter}`,
+		});
+
+		expect(result.result.path.split(path.delimiter)).toEqual([
+			path.join(root, "user-base", "bin"),
+			bin,
+		]);
+	});
+
 	it("falls through a missing pip3 to python3 -m pip", async () => {
 		const root = scratchDir();
 		const bin = path.join(root, "bin");

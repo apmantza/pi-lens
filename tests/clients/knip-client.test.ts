@@ -66,7 +66,8 @@ describe("knip-client", () => {
 				expect(childPathEntries).toContain(managedEntry);
 			}
 			if (process.platform === "win32") {
-				expect(spawnOptions?.env?.Path).toBe(spawnOptions?.env?.PATH);
+				// #6168: one variable in the child, whatever the parent's casing.
+				expect(spawnOptions?.env?.Path).toBeUndefined();
 			}
 
 			const cacheLocationIndex = (args as string[]).indexOf("--cache-location");

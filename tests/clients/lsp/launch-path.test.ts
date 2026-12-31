@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { combinePathValuesForPlatform } from "../../../clients/lsp/launch.js";
+import {
+	addToProcessSearchPath,
+	combinePathValuesForPlatform,
+	withSearchPath,
+} from "../../../clients/safe-spawn.js";
 
 describe("combinePathValuesForPlatform", () => {
 	it("merges path-like values case-sensitively on unix platforms", () => {
@@ -102,5 +106,40 @@ describe("combinePathValuesForPlatform Windows spellings", () => {
 		);
 
 		expect(merged).toBe('"C:\\Tools";C:\\;C:');
+	});
+});
+
+// #6168: the copies disagreed on the `Path` spelling and on a folder that was
+// already listed.
+describe("withSearchPath and addToProcessSearchPath", () => {
+	it("gives a Windows child one variable, from the parent's last spelling", () => {
+		const env = withSearchPath(
+			{ prepend: ["C:\\tool"] },
+			{ PATH: "", Path: "C:\\sys;c:\\TOOL" },
+			"win32",
+		);
+		expect(Object.entries(env)).toEqual([["PATH", "C:\\tool;C:\\sys"]]);
+	});
+
+	it("leaves a POSIX `Path` variable alone and does not search it", () => {
+		const env = withSearchPath(
+			{ prepend: ["/tool"] },
+			{ Path: "/other" },
+			"linux",
+		);
+		expect(env).toEqual({ PATH: "/tool", Path: "/other" });
+	});
+
+	it("does not move a folder this process already searches", () => {
+		const saved = process.env.PATH;
+		try {
+			process.env.PATH = "/a:/tool:";
+			addToProcessSearchPath("/tool", "linux");
+			expect(process.env.PATH).toBe("/a:/tool:");
+			addToProcessSearchPath("/new", "linux");
+			expect(process.env.PATH).toBe("/new:/a:/tool");
+		} finally {
+			process.env.PATH = saved;
+		}
 	});
 });
