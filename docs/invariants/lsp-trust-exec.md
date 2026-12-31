@@ -322,8 +322,9 @@
   the touch names it (`TouchFileResult.heldEmptyAnswer`, #6704). Both are
   reasons for the cascade to send the document once more, decided only in
   `askUntilAnswered` (`clients/dispatch/cascade-reask.ts`): two sends at most
-  per neighbour and run, inside turn_end's settle window, and only to a server
-  declared to re-check unchanged bytes.
+  per neighbour and run, and only to a server declared to re-check unchanged
+  bytes. The first pre-edit send has its own touch budget. Every other one needs
+  1 s left of turn_end's settle window and waits no longer than that window.
 - A server that announces its readiness is not asked for a verdict before it
   is ready. The client advertises `experimental.serverStatusNotification` and
   records the `quiescent` flag with a change revision (`LSPClientState.serverStatus`,
