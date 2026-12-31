@@ -2141,6 +2141,24 @@ function admitLookup(
 	return refuseProjectFile(executable);
 }
 
+/**
+ * The file a bare `command` names for a child started in `cwd` with `env`,
+ * under {@link admitLookup}: an entry of an untrusted project is skipped or
+ * refused, never answered. `undefined` when nothing admitted is found.
+ */
+export function resolveAdmittedCommand(
+	command: string,
+	cwd: string,
+	env: NodeJS.ProcessEnv,
+): string | undefined {
+	const admission = admitLookup(command, cwd, env);
+	if (!admission.admitted) return undefined;
+	return process.platform === "win32"
+		? resolveWindowsCommandForEnvironment(command, cwd, admission.env)
+				?.resolvedPath
+		: resolveSearchPathCommand(command, admission.env.PATH, cwd);
+}
+
 /** How long one read of a repository's setting names or index may take. */
 const OWN_GIT_READ_MS = 5000;
 

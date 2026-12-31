@@ -587,7 +587,7 @@ describe("a first look is not an event (#6706)", () => {
 	it("says nothing of an announced file that was there", async () => {
 		const p = await settled("announced");
 
-		// Born inside the margin `watchedTypeForExisting` allows, before the
+		// Born inside the margin `typeForExisting` allows, before the
 		// server's start: production's `appeared` record pins it there.
 		const launchedAt = service
 			.closedFileWatchers()

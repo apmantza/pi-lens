@@ -1640,6 +1640,24 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"bounded(); the batch check is unbounded above its spawns.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-turn.ts#composeTurnEnd:0bd09d0c~ea0855b7": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"`settleTurnCascade` (`clients/turn-end/cascade.ts`). Its one wait is " +
+			"the parked computes, bounded by CASCADE_SETTLE_TIMEOUT_MS capped by " +
+			"the turn_end wall budget and deps.signal (#6758 moved it, unchanged).",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#composeTurnEnd:146d222a~1e0a427e": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The cascade's telling (`clients/turn-end/cascade.ts`). Its one read, " +
+			"which dependents answered since, is bounded by the turn_end wall " +
+			"budget and deps.signal (#6745, #6758 moved it, unchanged).",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#composeTurnEnd:156451e5~bf99fb9e": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1703,25 +1721,21 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"read, the same double-count the secrets lane's entry below avoids.",
 		owner: "#3274",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:43ee684b~58f62e62": {
+	"clients/runtime-turn.ts#composeTurnEnd:6f4fcd37~7af7fbd7": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"The shared recovery drain bounds its one notify send against the same turn-end deadline and deps.signal; its registered bounded call replaces the inline recovery bound.",
-		owner: "#6369",
+			"The late-answer drain (`clients/turn-end/late-answers.ts`). Its reads " +
+			"share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and " +
+			"deps.signal (#6162, #6417), and its recovery send is bounded by the " +
+			"turn-end deadline and deps.signal (#6369).",
+		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:7de9c262~03f2bd00": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
 			"The dead-code lane (`clients/turn-end/lanes/dead-code.ts`). It waits on the project-code admission, bounded as the knip lane's is, and on each client's scan under `awaitScan` (registered in BOUNDED_CALL_SITES).",
-		owner: "#2523 slice 2",
-	},
-	"clients/runtime-turn.ts#composeTurnEnd:8972783d~d54aa6f4": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`readLateAnswers`, started for every file at once (#6162): the cached read, as before, plus #6417's asks and #6162's requests, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:9167ea7d~7f6889da": {
@@ -2630,6 +2644,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/turn-end/lanes/knip.ts",
 	"clients/turn-end/lanes/madge.ts",
 	"clients/turn-end/lanes/secrets.ts",
+	"clients/turn-end/late-answers.ts",
 	"clients/turn-end/settle.ts",
 	"clients/turn-end/test-runs.ts",
 	"clients/turn-finding-entries.ts",
@@ -3159,13 +3174,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the 1.5 s wall half still bounds the #6560 import re-check.",
 	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:9256e1fe~67c7ff0d": {
-		work: "outlives:parked cascade computes (taken at the call, written back fenced)",
-		signal:
-			"`cascadeSettleSignal` is the live turn_end abort signal from " +
-			"`TurnEndDeps.signal`; direct harnesses may omit it, leaving the " +
-			"explicit turn_end wall cap as the remaining bound for parked computes.",
-	},
 	"call:clients/runtime-turn.ts#composeTurnEnd:c900b7a9~67c7ff0d": {
 		work: "pure-read",
 		signal:
@@ -3173,14 +3181,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the wall-clock half still bounds the drain. The drain is the " +
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
-	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:d1943a12~67c7ff0d": {
-		work: "pure-read",
-		signal:
-			"`answeredSignal` is the live `turn_end` ctx.signal from " +
-			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
-			"only in direct unit harnesses, where the turn_end wall budget still " +
-			"bounds the #6745 read of which dependents answered.",
 	},
 
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {
@@ -3212,6 +3212,21 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"unit harnesses, where the turn_end wall budget still bounds the " +
 			"#6094 late-primary absorb. The lane re-probes at drain if the " +
 			"absorb is abandoned, so an expiry here loses no answer.",
+	},
+	"call:clients/turn-end/cascade.ts#settleTurnCascade:9256e1fe~67c7ff0d": {
+		work: "outlives:parked cascade computes (taken at the call, written back fenced)",
+		signal:
+			"`cascadeSettleSignal` is the live turn_end abort signal from " +
+			"`TurnEndDeps.signal`; direct harnesses may omit it, leaving the " +
+			"explicit turn_end wall cap as the remaining bound for parked computes.",
+	},
+	"call:clients/turn-end/cascade.ts#tellUnconfirmed:d1943a12~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`answeredSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6745 read of which dependents answered.",
 	},
 	"call:clients/turn-end/lanes/madge.ts#checkTurnEndCircularImports:deca3270~67c7ff0d":
 		{
@@ -3453,6 +3468,8 @@ const TURN_END_UNBOUNDED_AWAITS: Readonly<Record<string, number>> = {
 	"clients/turn-end/lanes/knip.ts": 3,
 	"clients/turn-end/lanes/madge.ts": 2,
 	"clients/turn-end/lanes/secrets.ts": 2,
+	// The late drain: its reads, its one recovery send and `tell` itself.
+	"clients/turn-end/late-answers.ts": 3,
 	"clients/turn-end/settle.ts": 1,
 	"clients/turn-end/test-runs.ts": 7,
 };

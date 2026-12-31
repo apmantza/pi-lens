@@ -34,11 +34,17 @@ import { BoundedFifoMap } from "./bounded-cache.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { normalizeMapKey } from "./path-utils.js";
 
-/** The stat fields a path birth is read from. */
-export type BirthStat = Pick<
-	fs.Stats,
-	"dev" | "ino" | "birthtimeMs" | "ctimeMs"
->;
+/**
+ * The stat fields a path birth is read from. Spelled out, not `Pick<Stats>`:
+ * the evidence-owner census (#6291) reads a mapped type as one that could hold
+ * the client state, and `LSPClientState` reaches this through `watched`.
+ */
+export interface BirthStat {
+	readonly dev: number;
+	readonly ino: number;
+	readonly birthtimeMs: number;
+	readonly ctimeMs: number;
+}
 
 /**
  * Inodes pi-lens installed over an existing path, keyed by the installed

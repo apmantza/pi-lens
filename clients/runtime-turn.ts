@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
 	type ActionableWarningsReport,
@@ -16,14 +15,6 @@ import {
 	writeCodeQualityWarningsReport,
 } from "./code-quality-warnings.js";
 import type { CacheEntry, CacheManager } from "./cache-manager.js";
-import type {
-	CascadeNeighborResult,
-	CascadeResult,
-	CascadeRun,
-	CascadeSectionLayout,
-	CascadeSkipReason,
-	CascadeUnconfirmedReason,
-} from "./cascade-types.js";
 import {
 	blockerPartitionFields,
 	logCarriedDrops,
@@ -44,8 +35,7 @@ import {
 	updateDeliverySlot,
 	type StagedTurnEnd,
 } from "./turn-end-deliveries.js";
-import { cascadeSettleWaitMs } from "./cascade-budget.js";
-import { logCascade, logCascadeDelivery } from "./cascade-logger.js";
+import { logCascade } from "./cascade-logger.js";
 import {
 	isUnderDir,
 	normalizeMapKey,
@@ -94,13 +84,15 @@ import {
 import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
 import {
-	liveReplayPart,
+	currentReplayPart,
 	type ReplayPart,
 	resyncCommitGateForReadOnlyTurn,
 	retireRenderedWidgetDemotions,
 	settleRecordedBlockers,
 	sweepRecordedBlockers,
 } from "./turn-end/blockers.js";
+import { createLateRows, takeLateAnswers } from "./turn-end/late-answers.js";
+import { settleTurnCascade } from "./turn-end/cascade.js";
 import type { KnipClient } from "./knip-client.js";
 import type { DeadCodeClient } from "./dead-code-client.js";
 import { type SessionScope, nextOrderTurn } from "./session-scope.js";
@@ -120,15 +112,11 @@ import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { type BlockerSection } from "./open-blockers.js";
 import {
-	type LateFindingsPart,
 	type SplitRows,
-	type ToldRow,
 	lateFindingsPart,
 	noteDroppedRun,
 	noteLateAnswer,
 	saidRows,
-	settleWarnings,
-	splitLateRows,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import {
@@ -138,7 +126,6 @@ import {
 } from "./turn-end/message-cap.js";
 import { isSubagentSession } from "./subagent-mode.js";
 import type { ResolvedBlockerFile } from "./blocker-ledger.js";
-import { recordedFindingKey } from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import type { LensToolHost } from "./tool-config.js";
@@ -152,40 +139,8 @@ import {
 import { detectFileKind } from "./file-kinds.js";
 import { primaryGroupFor } from "./dispatch/primary-group.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
-import { getLSPService, isGone } from "./lsp/capabilities.js";
-import {
-	type DeliveredLateAnswer,
-	type DrainedPairSettlement,
-	drainPendingAuxCapEvictedCount,
-	drainPendingAuxiliaryCoverage,
-	keepCutPair,
-	isAuxBacklogPublished,
-	isForeignDrainedPair,
-	owesAnswer,
-	pendingAuxiliaryCoverageSize,
-	pendingPairGivenUpReason,
-	canRearmPendingAuxiliary,
-	settleDrainedPendingPair,
-	type PendingAuxCoverageEntry,
-} from "./lsp/pending-aux-coverage.js";
-import {
-	dependentKey,
-	dependentsAnsweredSince,
-	hasStoredLateAnswer,
-	LATE_CONFIRM_BUDGET_MS,
-	readLateAnswers,
-	startLateReads,
-	deliveredLateAnswer,
-	judgeLateAnswer,
-	untoldLateFindings,
-	type LateAnswerEntry,
-	recoverLateAnswer,
-	holdsRecordedRow,
-	reconcileLateAnswer,
-	formatLateAnswerPart,
-	recordLateAnswerGap,
-} from "./late-answer-drain.js";
-import { queueMissingAnswerLine } from "./agent-nudge.js";
+import { getLSPService } from "./lsp/capabilities.js";
+import { hasStoredLateAnswer } from "./late-answer-drain.js";
 import {
 	findingsResult,
 	hasEntries,
@@ -205,16 +160,8 @@ import {
 	runPersistentReverify,
 } from "./persistent-reverify.js";
 import {
-	cascadeCarrySuffix,
-	cascadeStillPresentSince,
-	composeCascadeSection,
 	forgetCascadePendingNeighbor,
-	settleCascadeWrites,
-	formatCascadeNeighborDiagnostics,
 	listCascadePendingNeighbors,
-	markCascadeUnansweredPrimariesDelivered,
-	recordDeliveredCascadeNeighbor,
-	renderCascadeResult,
 } from "./cascade-format.js";
 import {
 	applyPushedFindingPolicyByFile,
@@ -231,7 +178,6 @@ import {
 	IMPORT_RECHECK_WAIT_MS,
 	recheckBlockersOfChangedImports,
 } from "./blocker-recheck.js";
-import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
 import {
 	drainPendingRunnerFindings,
 	dropStaleRunnerFindings,
@@ -239,7 +185,6 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
-import { markLateAnswerRows } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -255,7 +200,6 @@ import {
 	getWidgetDeferredCoverageOwed,
 	recordDeferredRunnerOutcome,
 	recordRunner,
-	settleOwedServer,
 } from "./widget-state.js";
 
 /** Maximum detailed notify-stall coverage-gap rows emitted in one turn. */
@@ -481,86 +425,6 @@ export function cancelLSPIdleReset(): void {
 		pendingSweepRearm.cancelled = true;
 		pendingSweepRearm = null;
 	}
-}
-
-/**
- * #5790: what each field of a cascade section's source holds when the section
- * shows no finding. The tables name every field the render reads; their type
- * makes a new field fail the build until it is classified, and
- * `fieldsHoldCleanValues` refuses a key a table does not hold at run time.
- */
-type CleanValues<T> = { readonly [K in keyof T]-?: (value: T[K]) => boolean };
-const anyValue = (): boolean => true;
-
-const CLEAN_LAYOUT: CleanValues<CascadeSectionLayout> = {
-	cwd: anyValue,
-	noun: anyValue,
-	includeReason: anyValue,
-	// The impact header: importers, files to check next, risk flags.
-	header: anyValue,
-	// Dependents the neighbour budget never walked.
-	truncationLine: (value) => value === "",
-	// Findings the policy input bound never evaluated (#3157).
-	coverageLine: (value) => value === "",
-	policySuppressed: (value) => value === 0,
-};
-
-const CLEAN_NEIGHBOR: CleanValues<CascadeNeighborResult> = {
-	filePath: anyValue,
-	reason: anyValue,
-	lspTouched: anyValue,
-	durationMs: anyValue,
-	// A stamp, not a finding.
-	checkedAt: anyValue,
-	diagnostics: (value) => value.length === 0,
-	// The "inconclusive" note is the form this exists for.
-	inconclusive: anyValue,
-	unconfirmedServerIds: (value) => value === undefined || value.length === 0,
-	primaryUnavailable: (value) => value === undefined,
-};
-
-/** `neighbors` is judged apart: only the owned ones are rendered. */
-const CLEAN_RESULT: CleanValues<Omit<CascadeResult, "neighbors">> = {
-	filePath: anyValue,
-	impact: anyValue,
-	// Composed from the fields judged here.
-	formatted: anyValue,
-	unansweredPrimaries: (value) => value === undefined,
-	layout: (value) =>
-		value !== undefined && fieldsHoldCleanValues(value, CLEAN_LAYOUT),
-};
-
-/** Every key of `value` is in `table`, and every table key holds a clean value. */
-function fieldsHoldCleanValues<T extends object>(
-	value: T,
-	table: CleanValues<T>,
-): boolean {
-	const checks = table as Record<string, (field: unknown) => boolean>;
-	const fields = value as Record<string, unknown>;
-	return (
-		Object.keys(fields).every((key) => Object.hasOwn(checks, key)) &&
-		Object.entries(checks).every(([key, check]) => check(fields[key]))
-	);
-}
-
-/**
- * #5790: true only when the section `result` renders over `ownedNeighbors`
- * shows no finding: every field the render reads holds its clean value
- * (`CLEAN_RESULT`, `CLEAN_LAYOUT`, `CLEAN_NEIGHBOR`). Its text is then the
- * impact header and the inconclusive note. Any other form keeps the section
- * in the commit gate's record.
- */
-function cascadeSectionShowsNoFinding(
-	result: CascadeResult,
-	ownedNeighbors: readonly CascadeNeighborResult[],
-): boolean {
-	const { neighbors: _rendered, ...rest } = result;
-	return (
-		fieldsHoldCleanValues(rest, CLEAN_RESULT) &&
-		ownedNeighbors.every((neighbor) =>
-			fieldsHoldCleanValues(neighbor, CLEAN_NEIGHBOR),
-		)
-	);
 }
 
 /**
@@ -1026,46 +890,9 @@ async function composeTurnEnd(
 				),
 		};
 	};
-	/** #6623: the message's parts with late linter rows, by their text. */
-	const lateParts = new Map<
-		string,
-		{ split: SplitRows; render: (shown?: number) => LateFindingsPart }
-	>();
-	const composedRows = new Map<string, ToldRow>();
-	// The late findings the message tells, set before the holds settle, with
-	// the transcript's record of each; a counted warning has none. A listed row
-	// counts as told only when its whole text is kept, except the first listed
-	// row of the message, where place and rule are enough.
-	const printedLate = new Map<Diagnostic, ToldRow | undefined>();
+	/** The late runner rows and the late answers are told through one owner. */
+	const lateRows = createLateRows(cwd, deps.transcript);
 	let runnerFindingsAlreadyTold = 0;
-	/** #6623, #6625: what to say of these rows; nothing for an empty part. */
-	const splitLate = (
-		found: readonly Diagnostic[],
-		file: string,
-		filePath: string,
-		totals: { old: number; unknown: number },
-	): SplitRows => {
-		const split = splitLateRows(found, {
-			file,
-			filePath,
-			fileOf: (path) => toDisplayPath(toRunnerDisplayPath(cwd, path)),
-			transcript: deps.transcript,
-			composed: composedRows,
-		});
-		totals.old += split.old;
-		totals.unknown += split.unknown.length;
-		for (const row of split.rowOf.values()) composedRows.set(row.id, row);
-		return split;
-	};
-	/**
-	 * The rows the cap cut. A warning among them is remembered
-	 * (`noteCutWarnings`); an error needs no record: the transcript lacks it.
-	 */
-	const settleLateRows = (filePath: string, split: SplitRows): Diagnostic[] => {
-		const printed = (one: Diagnostic) => printedLate.has(one);
-		settleWarnings(filePath, split, printed);
-		return saidRows(split).filter((one) => !printed(one));
-	};
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
 	const projectDiagnosticsSources = new Set<string>();
 
@@ -1488,12 +1315,13 @@ async function composeTurnEnd(
 				);
 				rowsShown = runnerKept.length > advisoryKept.length;
 				if (advisoryKept.length > 0) {
-					splitRows = splitLate(
+					splitRows = lateRows.split(
 						advisoryKept,
 						toDisplayPath(displayPath),
 						pending.filePath,
-						runnerLate,
 					);
+					runnerLate.old += splitRows.old;
+					runnerLate.unknown += splitRows.unknown.length;
 					runnerFindingsAlreadyTold += splitRows.alreadyTold;
 					said = saidRows(splitRows);
 					rowsShown ||= hasEntries(said);
@@ -1523,7 +1351,7 @@ async function composeTurnEnd(
 					shown,
 				});
 			const lateRunnerPart = renderPart().text;
-			lateParts.set(lateRunnerPart, {
+			lateRows.parts.set(lateRunnerPart, {
 				split: splitRows,
 				render: renderPart,
 			});
@@ -1580,12 +1408,12 @@ async function composeTurnEnd(
 				// delivered; the rows the cap cut wait. With no whole row there is
 				// nothing to advance past, so it is not offered again.
 				onDelivered: () => {
-					const cut = settleLateRows(pending.filePath, splitRows);
+					const cut = lateRows.settle(pending.filePath, splitRows);
 					// Reaching here with cut rows means some row was printed.
 					if (cut.length < said.length) requeue(cut, true);
 				},
 				onHeld: () => {
-					const cut = settleLateRows(pending.filePath, splitRows);
+					const cut = lateRows.settle(pending.filePath, splitRows);
 					// A part the cap cut part-way can still have printed a row; one
 					// cut before its first row printed nothing.
 					requeue(said, cut.length < said.length);
@@ -1717,935 +1545,37 @@ async function composeTurnEnd(
 	};
 	for (const entry of recorded.replay) addReplayPart(entry);
 
-	// Drain the deferred cascade computes kicked off this turn (#450). They ran
-	// concurrently off the write hot path; wait a bounded time for them here so
-	// their runs are available to the merge below. A compute still in flight at
-	// the cap is carried over to the next turn_end (never dropped).
-	// #4161: the settle takes the parked computes at the call and writes them
-	// back after its own await; `generation` fences both ends to this turn's
-	// session.
-	const cascadeSettleStart = Date.now();
-	const cascadeSettleSignal = deps.signal;
-	const { settled, timedOut } = (await bounded(
-		runtime.settleCascadeRuns(
-			cascadeSettleWaitMs(),
-			{
-				trackTurnEndClock: true,
-				generation: turnScopeFence,
-			},
-			turnScope,
-		),
-		{
-			ms: HOOK_WALL_BUDGET_MS.turn_end,
-			signal: cascadeSettleSignal,
-			hook: "turn_end",
-			label: "settleCascadeRuns",
-		},
-	)) ?? { settled: 0, timedOut: 0 };
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "cascade_settle_wait",
-		durationMs: Date.now() - cascadeSettleStart,
-		metadata: { settled, timedOut },
+	const cascade = await settleTurnCascade({
+		runtime,
+		cwd,
+		sessionId,
+		signal: deps.signal,
+		files,
+		worklistFiles: worklist.files,
+		turnScope,
+		fence: turnScopeFence,
+		cell: turnCascade,
 	});
-
-	// Merge accumulated cascade results from all pipeline runs this turn.
-	// Two-pass dedup:
-	//   1. Primary-level: dedup by primary file (last writer wins).
-	//   2. Neighbor-level: each neighbor is claimed by the latest cascade result
-	//      that covers it — suppresses stale neighbor state from earlier writes.
-	const t0 = Date.now();
-	const cascadeRuns = (
-		turnScopeFence.guardedWrite("turn-end:cascade-runs", () =>
-			runtime.consumeCascadeRuns(turnScope),
-		) ?? []
-	).filter((run) => {
-		const originSeq = run.origin?.projectSeq;
-		const originTurn = run.origin?.turnSeq;
-		// A deferred result from AFTER a later write is not current state. Old test
-		// fixtures without provenance remain accepted for compatibility.
-		//
-		// #1443: `turnSeq` alone is NOT a supersede signal, and it used to be an
-		// unconditional reject. Every LATE run — one whose compute missed the
-		// settle cap and was re-parked by `settleCascadeRuns`, or was appended
-		// after this turn's predecessor already
-		// consumed (carried across turn_start by `beginTurn`) — is BY DEFINITION
-		// from an earlier turn, so `originTurn === runtime.turnIndex` was always
-		// false for exactly the runs the carry-over was built to preserve. That
-		// contract was dead code: the measured cases were the two
-		// highest-fan-out cascades of the day (38 and 40 neighbours).
-		//
-		// R2 (#1443 follow-up): `projectSeq` alone is NOT a per-file supersede
-		// signal — it is GLOBAL, advancing on every pi-observed write anywhere in
-		// the project. Rejecting on any mismatch meant an edit to an unrelated
-		// file superseded a run that had nothing to do with it, reintroducing the
-		// exact 38/40-neighbour loss #1443 was written to fix, one filter down.
-		// `getFilesChangedSince` (#451) is the honest per-file signal: a run is
-		// superseded only if its own primary file or one of its neighbours was
-		// actually rewritten since it launched. A late-but-not-superseded run is
-		// surfaced; a superseded one is dropped with a RECORD (never silently),
-		// so the loss stays countable.
-		if (originSeq !== undefined) {
-			const changedSince = runtime.getFilesChangedSince(originSeq);
-			if (changedSince.length > 0) {
-				const changedSet = new Set(changedSince);
-				const primaryKey = normalizeMapKey(path.resolve(run.filePath));
-				const neighborKeys = [
-					...(run.result?.neighbors ?? []).map((n) => n.filePath),
-					...(run.selectedNeighborPaths ?? []),
-				].map((filePath) => normalizeMapKey(path.resolve(filePath)));
-				const supersededByOwnFile =
-					changedSet.has(primaryKey) ||
-					neighborKeys.some((k) => changedSet.has(k));
-				if (supersededByOwnFile) {
-					logCascade({
-						phase: "cascade_carry_over_drop",
-						filePath: run.filePath,
-						neighborCount: run.neighborCount,
-						diagnosticCount: run.diagnosticCount,
-						reason: "superseded_by_later_write",
-						metadata: {
-							originProjectSeq: originSeq,
-							projectSeq: runtime.projectSeq,
-							originTurnSeq: originTurn,
-							turnIndex: runtime.turnIndex,
-							carriedTurns: run.carriedTurns,
-							changedFiles: changedSince,
-						},
-					});
-					logCascadeDelivery(run, "superseded", "dropped", {
-						turn: runtime.turnIndex,
-					});
-					return false;
-				}
-			}
-		}
-		return true;
-	});
-	const cascadeResults = cascadeRuns.flatMap((r) =>
-		r.result ? [r.result] : [],
-	);
-	// Fix B (#3167): which results belong to a CARRIED run — the label is
-	// per-result at render time, so the run→result pairing must survive the
-	// flatMap above (which discards the wrapper).
-	// Fix B (#3168 F6): the success-path record — latency.log could not show
-	// the feature ever rendered without it (the only phases were the drop/
-	// settle records). One bounded record per turn, emitted after both render
-	// sections below.
-	let carriedRunsRendered = 0;
-	let labeledAdvisories = 0;
-	const carriedMetaByResult = new Map<
-		NonNullable<(typeof cascadeRuns)[number]["result"]>,
-		{ carriedTurns: number; observedAt: number | undefined }
-	>();
-	// #3813: the run behind each result, so a section the cap cuts can hand
-	// exactly the runs it rendered back to the coordinator.
-	const runByResult = new Map<
-		NonNullable<(typeof cascadeRuns)[number]["result"]>,
-		(typeof cascadeRuns)[number]
-	>();
-	for (const r of cascadeRuns) {
-		if (r.result) runByResult.set(r.result, r);
-		if (r.result && (r.carriedTurns ?? 0) > 0 && r.carriedTurns !== undefined) {
-			carriedMetaByResult.set(r.result, {
-				carriedTurns: r.carriedTurns,
-				observedAt: r.checkedAt,
-			});
-		}
-	}
-	// #3813: `consumeCascadeRuns` drained every run before the cap runs. A run
-	// whose rendering the cap cuts goes back through `appendCascadeRun`, so
-	// `beginTurn` carries it to the next turn_end within its existing one-turn
-	// carry bound. A coverage advisory hands back the run WITHOUT its result:
-	// the section rides ahead of every advisory, so a run whose advisory is cut
-	// may have had its section delivered, and must not deliver it twice.
-	// #1550 class sweep: every cascade record below summarises `cascadeResults`
-	// — runs, which carry their own paths and can be carried across turns
-	// (#1443) — so labelling them with the turn's first EDITED file is the same
-	// mis-attribution the `cascade_indeterminate` fix removes. On a read-only
-	// drain turn `files` is empty and the old `?? cwd` fallback stamped a bare
-	// DIRECTORY as the record's file. These three are turn-level AGGREGATES (no
-	// per-file cause is claimed), so one label suffices; the edited file and cwd
-	// stay as fallbacks.
-	const cascadeLogFilePath = cascadeResults[0]?.filePath ?? files[0] ?? cwd;
-	// #4487: the turn the pending record labels and records against.
-	const cascadeTurn = runtime.turnIndex;
-	// #4487: an edited file's own dispatch reports its errors (with #4484,
-	// the ones still observed as well as the new ones); the cascade record
-	// keeps none for it. #5804: only when a language server answered for that
-	// write. A write with no answer (inconclusive, crashed, timed out,
-	// superseded, never dispatched) says nothing about the errors the record
-	// holds, so they stay, carried to this turn_end (`settleCascadeWrites`).
-	const settleAt = Date.now();
-	const { answered: editedKeys, carried: carriedKeys } = settleCascadeWrites(
-		worklist.files,
-		settleAt,
-	);
-	// The latest result per primary (last writer wins).
-	const seen = new Map<string, CascadeResult>();
-	for (const result of cascadeResults) {
-		seen.set(normalizeMapKey(result.filePath), result);
-	}
-	const keptResults = new Set(seen.values());
-	// #4487: the run that observed each neighbour last this turn. Iterating
-	// in reverse lets the latest claim it first. A run covers a neighbour its
-	// result lists or its `observedNeighborPaths` names, so a later clean run
-	// (which has no result) supersedes an earlier result's errors too. Each
-	// neighbour then renders at most once per turn, from its last observer.
-	const lastObserver = new Map<string, { run: CascadeRun; filePath: string }>();
-	for (const run of [...cascadeRuns].reverse()) {
-		if (run.result && !keptResults.has(run.result)) continue;
-		for (const neighborPath of [
-			...(run.result?.neighbors ?? []).map((n) => n.filePath),
-			...(run.observedNeighborPaths ?? []),
-		]) {
-			const nk = normalizeMapKey(neighborPath);
-			if (!lastObserver.has(nk))
-				lastObserver.set(nk, { run, filePath: neighborPath });
-		}
-	}
-	// #5034 r3 (F8): a neighbour listed because no primary answered for it (its
-	// `fallbackFor` alternate's rows, or none) was delivered, not observed. Its
-	// rows never replace the pending record, and the record's line still renders.
-	// The compute never adds such a neighbour to `observedNeighborPaths`.
-	const primaryUnanswered = new Set<string>();
-	for (const [nk, { run }] of lastObserver) {
-		if (
-			run.result?.neighbors.some(
-				(n) =>
-					normalizeMapKey(n.filePath) === nk &&
-					n.primaryUnavailable !== undefined,
-			)
-		)
-			primaryUnanswered.add(nk);
-	}
-	// #4487: a fresh clean observation clears the neighbour's pending errors
-	// at once; errors are recorded only when the section showing them is
-	// delivered (the cascade section's hold below).
-	for (const [nk, { run, filePath }] of lastObserver) {
-		const observedClean =
-			run.observedNeighborPaths?.some((p) => normalizeMapKey(p) === nk) &&
-			!run.result?.neighbors.some(
-				(n) => normalizeMapKey(n.filePath) === nk && n.diagnostics.length > 0,
-			);
-		if (observedClean) forgetCascadePendingNeighbor(filePath);
-	}
-	if (cascadeResults.length > 0) {
-		const parts: string[] = [];
-		const sectionRuns: Array<(typeof cascadeRuns)[number]> = [];
-		// #1446 item 1: track what actually gets injected — a suppressed result
-		// (real formatted cascade text, but every one of its neighbors was claimed
-		// by a LATER result — see the reverse-iteration ownership pass above) was
-		// previously indistinguishable from "no output"; this counts it explicitly
-		// instead of letting it vanish.
-		let injectedNeighborCount = 0;
-		let injectedDiagnosticCount = 0;
-		let suppressedByOwnership = 0;
-		// #4487: the neighbour errors this section shows, recorded as pending
-		// when it is delivered.
-		const sectionObservations: Array<{
-			filePath: string;
-			diagnostics: CascadeResult["neighbors"][number]["diagnostics"];
-			checkedAt: number | undefined;
-		}> = [];
-		// #4403 round 5 (V1): the servers whose "no language server answered"
-		// line this section shows. They are marked delivered only when the
-		// section reaches the agent (the delivery hold below), so a run
-		// superseded at this turn_end, or a cut section, does not use up the
-		// line.
-		const shownUnansweredServerIds = new Set<string>();
-		const sectionPrimaries: string[] = [];
-		// Round 6 (W2): the kept lines head the section (`renderCascadeResult`).
-		const unansweredLines: string[] = [];
-		// #5790: whether the section shows a finding (see `noFindingParts`).
-		let sectionShowsFinding = false;
-		for (const result of seen.values()) {
-			const ownedNeighbors = result.neighbors.filter(
-				(n) =>
-					lastObserver.get(normalizeMapKey(n.filePath))?.run.result === result,
-			);
-			const ownsAny = ownedNeighbors.length > 0;
-			let rendered =
-				ownsAny && result.formatted
-					? renderCascadeResult(result, shownUnansweredServerIds)
-					: undefined;
-			// #4487: render again from the result's layout when it no longer owns
-			// every neighbour (a later observer shows the rest), or when an error
-			// it shows was first delivered on an earlier turn.
-			const layout = result.layout;
-			if (rendered && layout) {
-				const since = (
-					n: CascadeResult["neighbors"][number],
-					d: CascadeResult["neighbors"][number]["diagnostics"][number],
-				) => cascadeStillPresentSince(n.filePath, d, cascadeTurn);
-				const relabel = ownedNeighbors.some((n) =>
-					n.diagnostics.some((d) => since(n, d) !== undefined),
-				);
-				if (relabel || ownedNeighbors.length < result.neighbors.length) {
-					// @delivery-surface: runtime-turn:cascade-blocker
-					const block = formatCascadeNeighborDiagnostics(
-						layout.cwd,
-						ownedNeighbors,
-						{
-							noun: layout.noun,
-							includeReason: layout.includeReason,
-							stillPresentSince: since,
-						},
-					);
-					rendered = {
-						...rendered,
-						text: composeCascadeSection(block, layout),
-					};
-				}
-			}
-			if (rendered && (rendered.text || rendered.lines.length > 0)) {
-				unansweredLines.push(...rendered.lines);
-				if (!cascadeSectionShowsNoFinding(result, ownedNeighbors))
-					sectionShowsFinding = true;
-				if (rendered.text) {
-					// Fix B (#3167/#3168): a carried run's re-rendered blocker is
-					// labeled so the agent can tell it from a fresh observation —
-					// with the run's own observation age (#3168 F3).
-					const carryMeta = carriedMetaByResult.get(result);
-					const carrySuffix = cascadeCarrySuffix(
-						carryMeta?.carriedTurns,
-						carryMeta?.observedAt,
-					);
-					parts.push(
-						carrySuffix ? `${rendered.text}\n${carrySuffix}` : rendered.text,
-					);
-					if (carrySuffix) carriedRunsRendered += 1;
-				}
-				const sectionRun = runByResult.get(result);
-				if (sectionRun) sectionRuns.push(sectionRun);
-				// #4617: the section speaks for the run's primary file (a neighbour
-				// error it shows is in `affectedFiles` already).
-				sectionPrimaries.push(result.filePath);
-				for (const n of ownedNeighbors) {
-					if (n.diagnostics.length === 0) continue;
-					// #4495 round 3: a neighbour pi edited this turn is reported by
-					// its own dispatch; the record keeps nothing for it, even when a
-					// run read it before the edit. #5804: `editedKeys` holds only the
-					// files whose write a language server answered for.
-					if (editedKeys.has(normalizeMapKey(n.filePath))) continue;
-					if (primaryUnanswered.has(normalizeMapKey(n.filePath))) continue;
-					sectionObservations.push({
-						filePath: n.filePath,
-						diagnostics: n.diagnostics,
-						checkedAt: n.checkedAt ?? sectionRun?.checkedAt,
-					});
-				}
-				injectedNeighborCount += ownedNeighbors.length;
-				injectedDiagnosticCount += ownedNeighbors.reduce(
-					(s, n) => s + n.diagnostics.length,
-					0,
-				);
-			} else if (!ownsAny && result.formatted) {
-				suppressedByOwnership++;
-			}
-		}
-		// Suggest tests for cascade neighbors (files with diagnostics)
-		const neighborFilesWithErrors = cascadeResults
-			.flatMap((r) => r.neighbors)
-			.filter((n) => n.diagnostics.length > 0)
-			.map((n) => n.filePath);
-		const uniqueNeighborFiles = [...new Set(neighborFilesWithErrors)];
-		let testSuggestionCount = 0;
-		if (
-			uniqueNeighborFiles.length > 0 &&
-			typeof testRunnerClient.suggestTestFiles === "function"
-		) {
-			const testSuggestions = testRunnerClient.suggestTestFiles(
-				uniqueNeighborFiles,
-				cwd,
-			);
-			testSuggestionCount = testSuggestions.length;
-			// #1446 item 2: this path previously emitted nothing to any log — a
-			// zero-suggestion outcome (neighbors had errors but no test file
-			// resolved for any of them) is the more interesting case, so it is
-			// recorded on the same phase rather than only logging on a hit.
-			logCascade({
-				phase: "cascade_test_targets",
-				filePath: cascadeLogFilePath,
-				neighborCount: uniqueNeighborFiles.length,
-				metadata: {
-					neighborFiles: uniqueNeighborFiles.slice(0, 10),
-					suggestedTestFiles: testSuggestions
-						.slice(0, 10)
-						.map((s) => s.testFile),
-					runner: testSuggestions[0]?.runner,
-					truncated: testSuggestions.length > 10,
-					zeroSuggestions: testSuggestions.length === 0,
-				},
-			});
-			if (testSuggestions.length > 0) {
-				const testLines = testSuggestions
-					.slice(0, 5)
-					.map(
-						(s) =>
-							`  ${toDisplayPath(toRunnerDisplayPath(cwd, s.testFile))} (${s.runner})`,
-					);
-				let testSection = `🧪 Likely tests for affected neighbors:\n${testLines.join("\n")}`;
-				if (testSuggestions.length > 5) {
-					testSection += `\n  ... and ${testSuggestions.length - 5} more`;
-				}
-				parts.push(testSection);
-				sectionShowsFinding = true;
-				// #4617: the lines name test files, so the joined section speaks for
-				// them too (the "and N more" line stands for the whole list).
-				sectionPrimaries.push(...testSuggestions.map((s) => s.testFile));
-			}
-		}
-		if (unansweredLines.length > 0) parts.unshift(unansweredLines.join("\n"));
-		if (parts.length > 0) {
-			const section = parts.join("\n\n");
-			// @delivery-surface: runtime-turn:cascade-blocker
+	const telling = cascade.tell({
+		testRunnerClient,
+		tellSection: (section, files, showsFinding) => {
+			// @delivery-surface: runtime-turn:cascade-section
 			blockerParts.push(section);
-			if (!sectionShowsFinding) noFindingParts.add(section);
-			citePart(section, sectionPrimaries);
-			const shownServerIds = [...shownUnansweredServerIds];
-			deliveryHolds.push({
-				part: section,
-				// #6296 r6: this onHeld restore lands through the turn-entry
-				// cascade cell and fences itself in writeCascadeCell, never the
-				// coordinator's holdScope; every other callback keeps holdScope.
-				onDelivered: () => {
-					for (const run of sectionRuns) {
-						logCascadeDelivery(run, "delivered", "delivered", {
-							turn: runtime.turnIndex,
-						});
-					}
-					markCascadeUnansweredPrimariesDelivered(shownServerIds);
-					// #4487: peek-then-commit. What the agent was shown is pending
-					// until a fresh observation clears it. #4495 round 3: stamped
-					// with the run's read bound, never the delivery time, which
-					// would postdate a write landing between the read and now. A
-					// run with no read bound records 0, so it never passes the
-					// freshness gate as unchanged. #5804: a file pi wrote with no
-					// server answer is stamped no earlier than the settle, like the
-					// record the settle kept for it (#5812 verify F4).
-					for (const o of sectionObservations) {
-						const readBound = o.checkedAt ?? 0;
-						recordDeliveredCascadeNeighbor(
-							o.filePath,
-							o.diagnostics,
-							cascadeTurn,
-							carriedKeys.has(normalizeMapKey(o.filePath))
-								? Math.max(readBound, settleAt)
-								: readBound,
-						);
-					}
-				},
-				onHeldSelfFenced: true,
-				onHeld: () => {
-					for (const run of sectionRuns)
-						runtime.appendCascadeRun(run, turnCascade);
-				},
-			});
-			// #1446 item 1: proves the cascade section reached `blockerParts` —
-			// i.e. it was QUEUED for persistence into the turn-end advisory — not
-			// that it reached the agent. The counters alone (cascade_result,
-			// cascade_turn_end) never confirmed even that much, only computation.
-			// Actual delivery happens later, via consumeTurnEndFindings/
-			// peekTurnEndFindings, and can still be suppressed after this point
-			// (e.g. allFilesDeleted, cross-turn dedup, or the session ending
-			// before the next turn_end drains it) — this record does not prove
-			// the agent ever saw the text.
-			logCascade({
-				phase: "cascade_injected",
-				filePath: cascadeLogFilePath,
-				neighborCount: injectedNeighborCount,
-				diagnosticCount: injectedDiagnosticCount,
-				metadata: {
-					sectionChars: section.length,
-					testSuggestionCount,
-					suppressedByOwnership,
-				},
-			});
-		}
-		logCascade({
-			phase: "cascade_turn_end",
-			filePath: cascadeLogFilePath,
-			neighborCount: cascadeResults.reduce((s, r) => s + r.neighbors.length, 0),
-			diagnosticCount: cascadeResults.reduce(
-				(s, r) =>
-					s + r.neighbors.reduce((ns, n) => ns + n.diagnostics.length, 0),
-				0,
-			),
-			metadata: {
-				fileCount: cascadeResults.length,
-				mergedResults: seen.size,
-			},
-		});
-	}
+			if (!showsFinding) noFindingParts.add(section);
+			citePart(section, files);
+		},
+		tellGap: (advisory, files) => {
+			// @delivery-surface: runtime-turn:cascade-gap-notes
+			advisoryParts.push(advisory);
+			citePart(advisory, files);
+		},
+		holds: deliveryHolds,
+	});
+	const cascadeResults = cascade.results;
 	// #6745: the pending section's place; it is written after the last await.
 	const pendingAt = blockerParts.length;
 
-	// Fix B (#3167/#3168 F4): a coverage advisory computed from a CARRIED
-	// indeterminate run describes the previous turn's evidence — label it so
-	// the absence-of-coverage statement is not read as current. A MIXED
-	// bucket (some carried, some fresh) is left UNLABELED: a Math.max
-	// suffix on the finished multi-line advisory would attach the carry to
-	// a file that was not carried.
-	const withCarryLabel = (
-		advisory: string | undefined,
-		runs: ReadonlyArray<{ carriedTurns?: number; checkedAt?: number }>,
-	): string | undefined => {
-		if (advisory === undefined) return undefined;
-		const carried = runs.filter((r) => (r.carriedTurns ?? 0) > 0);
-		if (carried.length === 0 || carried.length !== runs.length) {
-			return advisory;
-		}
-		// #3168 F13: the bucket's age is the OLDEST carried observation, and
-		// only when EVERY carried run carries one. A `Math.min` sentinel
-		// (`?? Number.MAX_SAFE_INTEGER`) silently ignored the unstamped runs
-		// and stated a confident age for a bucket that contains an unaged
-		// one; one missing stamp collapses the age half to the helper's
-		// neutral "scan age unknown" wording instead.
-		const stamps = carried.map((r) => r.checkedAt);
-		const observedAt = stamps.every((s): s is number => s !== undefined)
-			? Math.min(...stamps)
-			: undefined;
-		const suffix = cascadeCarrySuffix(carried[0]?.carriedTurns, observedAt);
-		if (!suffix) return advisory;
-		labeledAdvisories += 1;
-		// #3168 F11: newline, as the blocker path does above. A space join
-		// welded the suffix onto the LAST bullet of a multi-bullet advisory,
-		// so the carry label read as a property of that one file.
-		return `${advisory}\n${suffix}`;
-	};
-	// #3813: drain-then-restore. A cut coverage advisory hands its runs back
-	// for the next turn WITHOUT their results (the section rides ahead of every
-	// advisory and may have been delivered) and without what the other
-	// advisories and the pending record read from them (#4485/#4487), so one
-	// cut advisory does not bring back another.
-	const holdAdvisory = (
-		advisory: string | undefined,
-		runs: readonly CascadeRun[],
-		keep: "indeterminate" | "unconfirmed",
-	): void => {
-		if (advisory === undefined) return;
-		deliveryHolds.push({
-			part: advisory,
-			onHeldSelfFenced: true,
-			onHeld: () => {
-				for (const run of runs) {
-					const restored: CascadeRun = { ...run, result: undefined };
-					delete restored.observedNeighborPaths;
-					if (keep !== "indeterminate") delete restored.indeterminate;
-					if (keep !== "unconfirmed") delete restored.unconfirmed;
-					runtime.appendCascadeRun(restored, turnCascade);
-				}
-			},
-		});
-	};
-
-	// #1023: surface an HONEST note whenever a cascade run could not compute
-	// downstream impact (degraded/over-cap graph, missing node, a thrown compute,
-	// or a deliberately budget-truncated neighbor set) — never a silent all-clear
-	// (#533). This goes to the ADVISORY tier,
-	// NOT the blocker tier: in an over-cap monorepo the graph is `skipped` on
-	// every edit, so a blocker would fire hard and never clear turn state every
-	// turn (over-escalation — the mirror of the silent-all-clear bug). Advisory
-	// still reaches the agent, just without the blocker mechanics. Keyed strictly
-	// off the `indeterminate` marker threaded by the compute; a healthy build
-	// with a genuinely empty dependent set carries no marker and stays silent
-	// (over-correction guard).
-	const indeterminateRuns = cascadeRuns.filter((r) => r.indeterminate);
-	if (indeterminateRuns.length > 0) {
-		// #1104 (review P3 on PR #1143, rides with the resultId main body): this
-		// preamble used to hardcode a graph-unavailability frame for EVERY
-		// indeterminate reason. That's accurate for `graph_degraded`/
-		// `missing_node`/`error` (the graph really couldn't produce a dependent
-		// set), but `lsp_binding_rejected` is a DIFFERENT failure shape — the
-		// graph WAS available and dependents WERE derived; only their LSP
-		// diagnostics display was withheld because a fallback snapshot's content
-		// binding didn't match current disk. Saying "the review graph was
-		// unavailable" for that case mis-attributes the cause. Bucket by reason
-		// family so each gets its own accurate frame.
-		const buildAdvisory = (
-			runs: typeof indeterminateRuns,
-			frame: {
-				lead: (fileCount: number, reasons: string) => string;
-				fallbackDetail: (r: (typeof indeterminateRuns)[number]) => string;
-			},
-			/** #4617: receives the run paths the advisory names. */
-			named: string[],
-		): string | undefined => {
-			if (runs.length === 0) return undefined;
-			const byDetail = new Map<string, string[]>();
-			const runPathOf = new Map<string, string>();
-			for (const r of runs) {
-				const detail = r.indeterminate?.detail ?? frame.fallbackDetail(r);
-				const files = byDetail.get(detail) ?? [];
-				const display = toDisplayPath(toRunnerDisplayPath(cwd, r.filePath));
-				files.push(display);
-				runPathOf.set(display, r.filePath);
-				byDetail.set(detail, files);
-			}
-			const lines: string[] = [];
-			for (const [detail, filesRaw] of byDetail) {
-				const files = [...new Set(filesRaw)];
-				// The line shows five files per reason; the rest are counted, not named.
-				for (const display of files.slice(0, 5)) {
-					named.push(runPathOf.get(display) ?? display);
-				}
-				const shown = files.slice(0, 5).join(", ");
-				const more = files.length > 5 ? ` (+${files.length - 5} more)` : "";
-				lines.push(`  • ${detail}: ${shown}${more}`);
-			}
-			const fileCount = new Set(runs.map((r) => normalizeMapKey(r.filePath)))
-				.size;
-			const reasons = [...byDetail.keys()].join("; ");
-			return `${frame.lead(fileCount, reasons)}\n${lines.join("\n")}`;
-		};
-
-		// #1445: `excluded_by_role` (test files excluded from the graph BY DESIGN,
-		// #260) is never agent-facing — it is not a graph failure, and #1080
-		// already excludes test-role files from every neighbor surface, so "a
-		// clean result does not cover them" would itself be a false claim. It
-		// stays visible in the `cascade_indeterminate` log below (metadata-only,
-		// info-level) so the log can tell an intentional exclusion from a real
-		// graph gap, but it never reaches `buildAdvisory`/the agent.
-		const graphRuns = indeterminateRuns.filter(
-			(r) =>
-				r.indeterminate?.reason !== "lsp_binding_rejected" &&
-				r.indeterminate?.reason !== "excluded_by_role" &&
-				r.indeterminate?.reason !== "budget_truncated" &&
-				r.indeterminate?.reason !== "unresolved_reference" &&
-				r.indeterminate?.budget === undefined,
-		);
-		// #5055: the graph WAS available and found its dependents; only files that
-		// reference a changed symbol by an ambiguous name were left unplaced. Its
-		// own frame, for the same reason as the binding bucket: "the review graph
-		// was unavailable" would misname the cause.
-		const referenceRuns = indeterminateRuns.filter(
-			(r) =>
-				r.indeterminate?.reason === "unresolved_reference" &&
-				r.indeterminate?.budget === undefined,
-		);
-		const bindingRuns = indeterminateRuns.filter(
-			(r) =>
-				r.indeterminate?.reason === "lsp_binding_rejected" &&
-				r.indeterminate?.budget === undefined,
-		);
-		// Budget coverage can be merged into a graph or binding marker, so its
-		// advisory bucket follows the evidence rather than replacing that reason.
-		const budgetRuns = indeterminateRuns.filter(
-			(r) =>
-				r.indeterminate?.reason === "budget_truncated" ||
-				r.indeterminate?.budget !== undefined,
-		);
-
-		// Factual/informational phrasing — the advisory tier wraps this with an
-		// "ℹ️ Advisory — no action required this turn:" label, so an imperative
-		// ("review dependents manually") would contradict it. The #533 substance
-		// stays: a clean cascade result does NOT cover these files' dependents.
-		const graphNamed: string[] = [];
-		const graphAdvisory = withCarryLabel(
-			buildAdvisory(
-				graphRuns,
-				{
-					lead: (fileCount, reasons) =>
-						`Cascade could not compute downstream impact for ${fileCount} edited file(s) this turn — ` +
-						`the review graph was unavailable (${reasons}), so their dependents were not ` +
-						`cascade-checked and a clean cascade result does not cover them.`,
-					fallbackDetail: (r) =>
-						r.indeterminate?.reason === "missing_node"
-							? "changed file not in the review graph"
-							: "review graph unavailable",
-				},
-				graphNamed,
-			),
-			graphRuns,
-		);
-		// @delivery-surface: runtime-turn:cascade-coverage-advisory
-		if (graphAdvisory) advisoryParts.push(graphAdvisory);
-		if (graphAdvisory) citePart(graphAdvisory, graphNamed);
-		holdAdvisory(graphAdvisory, graphRuns, "indeterminate");
-
-		const referenceNamed: string[] = [];
-		const referenceAdvisory = withCarryLabel(
-			buildAdvisory(
-				referenceRuns,
-				{
-					// The bullet below carries the cause and the files, so the lead
-					// does not say it again.
-					lead: (fileCount) =>
-						`Cascade could not place every dependent of ${fileCount} edited file(s) this turn, ` +
-						`so a clean cascade result does not cover them.`,
-					fallbackDetail: () =>
-						"some files reference a changed symbol by an ambiguous name",
-				},
-				referenceNamed,
-			),
-			referenceRuns,
-		);
-		// @delivery-surface: runtime-turn:cascade-coverage-advisory
-		if (referenceAdvisory) advisoryParts.push(referenceAdvisory);
-		if (referenceAdvisory) citePart(referenceAdvisory, referenceNamed);
-		holdAdvisory(referenceAdvisory, referenceRuns, "indeterminate");
-
-		const bindingNamed: string[] = [];
-		const bindingAdvisory = withCarryLabel(
-			buildAdvisory(
-				bindingRuns,
-				{
-					lead: (fileCount, reasons) =>
-						`Cascade identified dependents for ${fileCount} edited file(s) this turn, but their ` +
-						`diagnostics could not be freshly confirmed (${reasons}) and were withheld — a clean ` +
-						`cascade result does not cover them.`,
-					fallbackDetail: () =>
-						"cascade diagnostics withheld (binding rejected)",
-				},
-				bindingNamed,
-			),
-			bindingRuns,
-		);
-		// @delivery-surface: runtime-turn:cascade-coverage-advisory
-		if (bindingAdvisory) advisoryParts.push(bindingAdvisory);
-		if (bindingAdvisory) citePart(bindingAdvisory, bindingNamed);
-		holdAdvisory(bindingAdvisory, bindingRuns, "indeterminate");
-
-		const budgetNamed: string[] = [];
-		const budgetAdvisory = withCarryLabel(
-			buildAdvisory(
-				budgetRuns,
-				{
-					lead: (fileCount, reasons) =>
-						`Cascade checked the selected neighbors for ${fileCount} edited file(s) this turn, ` +
-						`but some eligible dependents were not checked because the cascade budget ` +
-						`was exhausted (${reasons}); a clean cascade result does not cover them.`,
-					fallbackDetail: (r) => {
-						const budget = r.indeterminate?.budget;
-						if (!budget) return "cascade budget omitted eligible dependents";
-						const detail = `cascade budget checked ${budget.selectedCount} of ${budget.eligibleCount} eligible dependents (${budget.truncatedCount} omitted)`;
-						return budget.transitiveTruncated
-							? `${detail}; transitive expansion was capped before all eligible dependents were enumerated`
-							: detail;
-					},
-				},
-				budgetNamed,
-			),
-			budgetRuns,
-		);
-		// @delivery-surface: runtime-turn:cascade-coverage-advisory
-		if (budgetAdvisory) advisoryParts.push(budgetAdvisory);
-		if (budgetAdvisory) citePart(budgetAdvisory, budgetNamed);
-		holdAdvisory(budgetAdvisory, budgetRuns, "indeterminate");
-
-		const fileCount = new Set(
-			indeterminateRuns.map((r) => normalizeMapKey(r.filePath)),
-		).size;
-		// #1550: attribute each reason to the file that PRODUCED it. This record
-		// used to stamp `filePath: files[0] ?? cwd` — the turn's first EDITED file
-		// — and a bare `reasons` array with no file association. The two sets are
-		// disjoint: a run can be carried across turns (#1443), and an edited file
-		// can skip the graph entirely (markdown/JSON return `non_code` before
-		// computeImpactCascade ever runs). So the log blamed a file that could not
-		// have produced the reason — a markdown file credited with `missing_node`,
-		// a non-test source file credited with `excluded_by_role` — and the defect
-		// read as "concentrated on test files" only because the first edited file
-		// of a turn usually is one. `fileCount` and the agent-facing advisory
-		// already keyed off `r.filePath`; only this record's labels did not.
-		const byFile = indeterminateRuns.map((r) => ({
-			file: toRunnerDisplayPath(cwd, r.filePath),
-			reason: r.indeterminate?.reason,
-			...(r.indeterminate?.detail && { detail: r.indeterminate.detail }),
-			...(r.indeterminate?.budget && { budget: r.indeterminate.budget }),
-			...(r.indeterminate?.diagnostic && {
-				diagnostic: r.indeterminate.diagnostic,
-			}),
-			...(r.indeterminate?.unplacedReferrerCount !== undefined && {
-				unplacedReferrerCount: r.indeterminate.unplacedReferrerCount,
-			}),
-		}));
-		logCascade({
-			phase: "cascade_indeterminate",
-			// The first indeterminate run's own file. `files[0] ?? cwd` survives only
-			// as a last resort for a run with no path at all.
-			filePath: indeterminateRuns[0]?.filePath ?? files[0] ?? cwd,
-			metadata: {
-				fileCount,
-				reasons: indeterminateRuns.map((r) => r.indeterminate?.reason),
-				byFile: byFile.slice(0, 20),
-				...(byFile.length > 20 && { byFileTruncated: byFile.length - 20 }),
-			},
-		});
-	}
-
-	// #4485: selected neighbours a run touched but got no answer for within
-	// its bound. One advisory line per server, aggregated over the turn's
-	// runs: a neighbour a later run observed drops out, and so does one the
-	// turn edited (its own dispatch answers for it). Advisory tier, the
-	// #1023 doctrine: an unanswered neighbour is a coverage gap, not a
-	// finding. Not repeated next turn: the drain below tells a late answer, and
-	// one that came before this line (#6745) is not a gap any more.
-	const unconfirmedRuns = cascadeRuns.filter((r) => r.unconfirmed);
-	if (unconfirmedRuns.length > 0) {
-		// Aliased so this `bounded()` site keys apart from the scanner read's.
-		const answeredSignal = deps.signal;
-		const answeredLate =
-			(await bounded(
-				dependentsAnsweredSince(cwd, sessionId ?? runtime.telemetrySessionId),
-				{
-					ms: HOOK_WALL_BUDGET_MS.turn_end,
-					signal: answeredSignal,
-					hook: "turn_end",
-					label: "dependents-answered",
-				},
-			)) ?? new Set<string>();
-		const runOrder = new Map(cascadeRuns.map((r, i) => [r, i]));
-		// #5040: keyed by server AND reason, because one server can leave one
-		// neighbour unanswered and another holding a pre-edit answer in the same
-		// turn — merging the two would word one cause's paths with the other's
-		// sentence (defect shape 24).
-		const byServer = new Map<
-			string,
-			{
-				serverId: string;
-				reason: CascadeUnconfirmedReason;
-				waitMs: number;
-				primaries: Set<string>;
-				paths: Map<string, string>;
-				/** #4617: display path to the path the line names. */
-				raw: Map<string, string>;
-			}
-		>();
-		for (const run of unconfirmedRuns) {
-			for (const group of run.unconfirmed?.servers ?? []) {
-				for (const neighborPath of group.paths) {
-					const nk = normalizeMapKey(neighborPath);
-					if (editedKeys.has(nk)) continue;
-					if (answeredLate.has(dependentKey(group.serverId, neighborPath)))
-						continue;
-					const observer = lastObserver.get(nk)?.run;
-					if (
-						observer &&
-						(runOrder.get(observer) ?? -1) > (runOrder.get(run) ?? -1)
-					)
-						continue;
-					// A record from before #5040 carries no reason; it is the #4485
-					// no-answer shape it was written as.
-					const reason: CascadeUnconfirmedReason = group.reason ?? "no-answer";
-					const bucketKey = `${reason}:${group.serverId}`;
-					const bucket = byServer.get(bucketKey) ?? {
-						serverId: group.serverId,
-						reason,
-						waitMs: group.waitMs,
-						primaries: new Set<string>(),
-						paths: new Map<string, string>(),
-						raw: new Map<string, string>(),
-					};
-					bucket.waitMs = Math.max(bucket.waitMs, group.waitMs);
-					const primaryDisplay = toDisplayPath(
-						toRunnerDisplayPath(cwd, run.filePath),
-					);
-					const neighborDisplay = toDisplayPath(
-						toRunnerDisplayPath(cwd, neighborPath),
-					);
-					bucket.primaries.add(primaryDisplay);
-					bucket.paths.set(nk, neighborDisplay);
-					bucket.raw.set(primaryDisplay, run.filePath);
-					bucket.raw.set(neighborDisplay, neighborPath);
-					byServer.set(bucketKey, bucket);
-				}
-			}
-		}
-		const capped = (items: string[], max: number): string =>
-			items.length > max
-				? `${items.slice(0, max).join(", ")} (+${items.length - max} more)`
-				: items.join(", ");
-		const blocks: string[] = [];
-		/** #4617: the files the lines name, as `capped` shows them. */
-		const unconfirmedNamed: string[] = [];
-		let pathCount = 0;
-		for (const bucket of byServer.values()) {
-			const serverId = bucket.serverId;
-			const paths = [...bucket.paths.values()];
-			for (const display of [
-				...[...bucket.primaries].slice(0, 3),
-				...paths.slice(0, 5),
-			]) {
-				unconfirmedNamed.push(bucket.raw.get(display) ?? display);
-			}
-			pathCount += paths.length;
-			const within = bucket.waitMs > 0 ? ` within ${bucket.waitMs} ms` : "";
-			const dependents = capped([...bucket.primaries], 3);
-			// #5040: one sentence per cause. A reused pre-edit answer DID arrive,
-			// so the no-answer wording would be false for it.
-			const cause =
-				bucket.reason === "pre-edit-answer"
-					? `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-						`but its cached answer predates this edit; a clean cascade result does not cover them.`
-					: bucket.reason === "no-answer"
-						? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
-							`but no answer arrived${within}; a clean cascade result does not cover them.`
-						: `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-							`but ${bucket.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`;
-			blocks.push(`${cause}\n  • ${serverId}: ${capped(paths, 5)}`);
-		}
-		if (blocks.length > 0) {
-			const pendingAdvisory = withCarryLabel(
-				blocks.join("\n"),
-				unconfirmedRuns,
-			);
-			// @delivery-surface: runtime-turn:cascade-coverage-advisory
-			if (pendingAdvisory) advisoryParts.push(pendingAdvisory);
-			if (pendingAdvisory) citePart(pendingAdvisory, unconfirmedNamed);
-			holdAdvisory(pendingAdvisory, unconfirmedRuns, "unconfirmed");
-			logCascade({
-				phase: "cascade_unconfirmed_rendered",
-				filePath: cascadeLogFilePath,
-				metadata: {
-					// `servers` stays the distinct server count it was before the
-					// buckets were keyed by cause; `groups` counts the cause buckets.
-					servers: new Set([...byServer.values()].map((b) => b.serverId)).size,
-					groups: byServer.size,
-					paths: pathCount,
-					runs: unconfirmedRuns.length,
-				},
-			});
-		}
-	}
-
-	// Fix B (#3168 F6): the success-path record — see the counters above.
-	if (carriedRunsRendered > 0 || labeledAdvisories > 0) {
-		logCascade({
-			phase: "cascade_carry_rendered",
-			filePath: cascadeLogFilePath,
-			metadata: { carriedRunsRendered, labeledAdvisories },
-		});
-	}
-
-	const cascadeSkipped: Record<CascadeSkipReason, number> = {
-		blockers: 0,
-		non_code: 0,
-		no_neighbors: 0,
-		clean: 0,
-		indeterminate: 0,
-		error: 0,
-	};
-	for (const r of cascadeRuns) {
-		if (r.skipReason)
-			cascadeSkipped[r.skipReason] = (cascadeSkipped[r.skipReason] ?? 0) + 1;
-	}
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "cascade_merge",
-		durationMs: Date.now() - t0,
-		metadata: {
-			runsTotal: cascadeRuns.length,
-			resultCount: cascadeResults.length,
-			neighborCount: cascadeRuns.reduce((s, r) => s + r.neighborCount, 0),
-			diagnosticCount: cascadeRuns.reduce((s, r) => s + r.diagnosticCount, 0),
-			skipped: cascadeSkipped,
-		},
-	});
+	if (telling) await telling;
 
 	const admission = projectCodeAdmission(cwd);
 	// Both scans run BEFORE the projectDiagnosticsDelta write below, or a turn
@@ -3495,74 +2425,14 @@ async function composeTurnEnd(
 
 	cacheManager.incrementTurnCycle(cwd, currentOwner, turnStateSessionId);
 
-	// #2001/#2002: collect-later delivery for auxiliary LSP servers whose
-	// aux-grace window expired without a publication (opengrep on Windows:
-	// ~8s per scan against a 2s grace — the scanner's eventual findings sat
-	// in its client cache, agent-invisible). Probe each pending pair through
-	// the read-only cache seam (never spawns), freshness-gate the result
-	// against when the pair was marked, and deliver survivors as an advisory.
-	// A pair whose client is alive but has STILL published nothing re-arms
-	// (baseline preserved, TTL anchor advanced) until the re-arm TTL; a dead
-	// client drops silently.
-	const lateAuxStart = Date.now();
-	// #2168: cap evictions retire a pair before any drain can observe it — read
-	// and reset that count here so it folds into this turn's reconciliation
-	// sum instead of the pair vanishing uncounted.
-	// #4161: both belong to the session current now; a replaced one takes none.
-	const lateAuxDrain = isSecondarySession
-		? {
-				drainedPairs: drainPendingAuxiliaryCoverage(),
-				lateAuxCapEvicted: drainPendingAuxCapEvictedCount(),
-			}
-		: (holdScope.guardedWrite("turn-end:late-aux", () => ({
-				drainedPairs: drainPendingAuxiliaryCoverage(),
-				lateAuxCapEvicted: drainPendingAuxCapEvictedCount(),
-			})) ?? { drainedPairs: [], lateAuxCapEvicted: 0 });
-	const { drainedPairs, lateAuxCapEvicted } = lateAuxDrain;
-	// CR J9 / ETUrf: the draining turn's session is its deps id, else the
-	// coordinator's telemetry identity (the form `turnSessionId` uses above).
-	const drainSessionId = sessionId ?? runtime.telemetrySessionId;
-	/**
-	 * #6206: every write back to the store after the probe's await goes
-	 * through the store's one settle operation, which owns the order (a
-	 * foreign pair back verbatim, then the budget, then the live-entry
-	 * check). #4161: the write lands only in this session; a dropped one is
-	 * the stale-write row's, never a `rearmed` count (#4168 F2). One subject
-	 * for the store (#4168 F3): the row's count carries how many.
-	 */
-	// #6471 (F6): the rows the pair's own release can retire.
-	const holdsRecordedBlocker =
-		(pair: (typeof drainedPairs)[number]) => (): boolean =>
-			holdsRecordedRow(runtime, pair, drainSessionId);
-	const settleLateAux = (
-		pair: (typeof drainedPairs)[number],
-		delivered?: DeliveredLateAnswer,
-	): DrainedPairSettlement => {
-		const settled = settleDrainedPendingPair(pair, {
-			drainSessionId,
-			delivered,
-			holdsRecordedBlocker: holdsRecordedBlocker(pair),
-			guard: isSecondarySession
-				? undefined
-				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
-		});
-		// #6626: the pair is spent, so its file's note stops waiting on it.
-		if (settled === "expired" || settled === "ceiling")
-			settleOwedServer(pair, "gave up");
-		return settled;
-	};
 	/**
 	 * #6094 r13 (E8, Ez; Et): re-render this file's replay part from the live
-	 * record through the one renderer, so this turn's message and persisted
-	 * record say what the commit gate reads. A file left with no record is no
-	 * longer listed, and its resolution notice rides this message. A record
-	 * made stale since the snapshot keeps its place; one that already was is in
-	 * the advisory tier.
+	 * record, so this turn's message and persisted record say what the commit
+	 * gate reads. A file left with no record is no longer listed, and its
+	 * resolution notice rides this message. A record made stale since the
+	 * snapshot keeps its place; one that already was is in the advisory tier.
 	 */
-	const refreshLatePrimaryReplay = (
-		filePath: string,
-		shown = new Set<string>(),
-	): void => {
+	const refreshReplayPart = (filePath: string, shown?: Set<string>): void => {
 		const at = blockerParts.findIndex((part) => {
 			const partPath = replayedBlockers.get(part)?.filePath;
 			return partPath !== undefined && pathsEqual(partPath, filePath);
@@ -3571,599 +2441,46 @@ async function composeTurnEnd(
 		if (replaced !== undefined) {
 			replayedBlockers.delete(replaced);
 		}
-		const held = runtime.blockers
-			.getInlineBlockersSnapshot({ sessionId })
-			.find((r) => (!r.stale || at >= 0) && pathsEqual(r.filePath, filePath));
-		const rest = held?.diagnostics?.filter(
-			(d) => !shown.has(lateFindingKey(d)),
-		);
-		const policy =
-			held && rest?.length !== 0
-				? applyInlineBlockerPolicy(
-						{ ...held, ...(rest && { diagnostics: rest }) },
-						cwd,
-					)
-				: undefined;
-		if (held && policy?.body !== undefined) {
-			// The new part takes the old one's place: behind the cascade section
-			// the message cap would cut it.
-			addReplayPart(
-				liveReplayPart(
-					cwd,
-					held,
-					{ ...policy, body: policy.body },
-					host,
-					deps.transcript,
-				),
-				at < 0 ? undefined : at,
-			);
-		}
-	};
-	/** Files whose recorded blockers the drain changed. */
-	const lateReconciled = new Set<string>();
-	let lateAuxDelivered = 0;
-	const auxLate = { old: 0, unknown: 0 };
-	let lateAuxStale = 0;
-	let lateAuxMissing = 0;
-	let lateAuxRearmed = 0;
-	// #6206: delivered blockers' pairs kept for their release (the keep and
-	// each later turn end's re-keep); never in `rearmed` or `stuckPairs`.
-	let lateAuxPairsKept = 0;
-	// #3482: informational, like `probeFailed` — the pair still resolves
-	// through rearmed/expired/ceilingExhausted.
-	let lateAuxBacklogPending = 0;
-	let lateAuxClientGone = 0;
-	let lateAuxProbeFailed = 0;
-	let lateAuxCleanConfirmed = 0;
-	// #6597: an empty publication its server has not confirmed.
-	let lateAuxUnconfirmed = 0;
-	let lateAuxExpired = 0;
-	let lateAuxCeilingExhausted = 0;
-	let lateAuxAnswered = 0;
-	let lateAuxRecovered = 0;
-	let lateAuxRecoveryFailed = 0;
-	let lateAuxNotifyStallDemoted = 0;
-	// #3813: what the turn-end holds did with pairs the cap cut, after the drain's
-	// own row above was already logged (see `settleHolds`).
-	let lateAuxHoldRearmed = 0;
-	// #6206: a delivered part's blocker pair kept once the delivery landed.
-	let lateAuxHoldKept = 0;
-	/** The drain's own buckets for a settled waiting pair. */
-	const countLateAuxSettlement = (settled: DrainedPairSettlement): void => {
-		if (settled === "rearmed") lateAuxRearmed += 1;
-		else if (settled === "kept") lateAuxPairsKept += 1;
-		else if (settled === "expired") lateAuxExpired += 1;
-		else if (settled === "ceiling") lateAuxCeilingExhausted += 1;
-	};
-	// #3102: dropped by the shared finding-policy stack (inline `pi-lens-ignore`
-	// / stored disposition / `.pi-lens.json` rule policy) and, separately, by the
-	// auxiliary profile's OWN native suppression inside `retagAuxiliaryDiagnostics`.
-	// Both are reported in the one bounded per-turn record below — a drop is
-	// never silent (shape 10).
-	let lateAuxDispositionSuppressed = 0;
-	let lateAuxAuxSuppressed = 0;
-	const lateAuxCoverageGapPairs: Array<{
-		filePath: string;
-		serverId: string;
-		role: PendingAuxCoverageEntry["role"];
-		markedAtMs: number;
-		kind: "notify-stall" | "ceiling" | "client-gone";
-		/** #6645 r4: the pair's own late-open give-up reason. */
-		reason?: string;
-		unattributed?: boolean;
-	}> = [];
-	let lateAuxCoverageGapDetailCount = 0;
-	let lateAuxCoverageGapDropCount = 0;
-	const lateAuxStuckPairs: Array<{ filePath: string; serverId: string }> = [];
-	if (drainedPairs.length > 0) {
-		const lateObserverDeadline = Date.now() + HOOK_WALL_BUDGET_MS.turn_end;
-		const lateConfirmBy = Date.now() + LATE_CONFIRM_BUDGET_MS;
-		const byFile = new Map<string, typeof drainedPairs>();
-		for (const pair of drainedPairs) {
-			const list = byFile.get(pair.filePath);
-			if (list) list.push(pair);
-			else byFile.set(pair.filePath, [pair]);
-		}
-		try {
-			const service = getLSPService();
-			const reads = startLateReads(byFile, (filePath, filePairs) =>
-				readLateAnswers({
-					service,
-					runtime,
-					filePath,
-					pairs: filePairs,
-					sessionId: drainSessionId,
-					confirmBy: lateConfirmBy,
-					signal: deps.signal,
-					requested: lateRequested,
-					storedOnly: storedLateOnly,
-				}),
-			);
-			for (const [lateAuxPath, pairs] of byFile) {
-				let cached: Map<string, LateAnswerEntry>;
-				try {
-					cached = await (reads.get(lateAuxPath) as Promise<typeof cached>);
-				} catch {
-					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
-					// tells us nothing about the pair's content, so treat it like the
-					// "still scanning" branch below — re-arm under the SAME
-					// ceiling/TTL bound rather than dropping the coverage outright.
-					// `probeFailed` stays an honest per-turn failure count; it is
-					// informational (like `stale`/`missing`), not a terminal bucket,
-					// since the pair itself still resolves through rearmed/
-					// ceilingExhausted/expired below.
-					lateAuxProbeFailed += pairs.length;
-					// CR ETUrf / EHS3S: the settle restores a foreign pair
-					// verbatim even when the probe rejects.
-					for (const pair of pairs) countLateAuxSettlement(settleLateAux(pair));
-					continue;
-				}
-				const displayLateAuxPath = toDisplayPath(
-					toRunnerDisplayPath(cwd, lateAuxPath),
-				);
-				// #3102: the file's CURRENT bytes, for the two content-bound halves
-				// of the policy stack (inline `pi-lens-ignore` and the STRICT
-				// `false-positive` anchor) and for the auxiliary profile's own
-				// native suppression. Read at most ONCE per file per drain, lazily:
-				// a turn that drains nothing, finds no live client, re-arms, or
-				// confirms clean pays no I/O at all, and a file with several pending
-				// servers pays one read for all of them. Measured cost on the one
-				// file that does publish: 0.10-0.20 ms typical, 4.0 ms worst case
-				// (a 180 KB file, 5 findings, a populated disposition store) against
-				// the 3000 ms `HOOK_WALL_BUDGET_MS.turn_end`. A read failure yields
-				// `undefined`: the content-free half still applies and nothing is
-				// hidden on an I/O error (shape 48).
-				let lateAuxContentRead = false;
-				let lateAuxContentValue: string | undefined;
-				let lateAuxContentReadStamp: number | undefined;
-				const readLateAuxContent = (): string | undefined => {
-					if (!lateAuxContentRead) {
-						lateAuxContentRead = true;
-						lateAuxContentReadStamp = performance.now();
-						try {
-							lateAuxContentValue = fs.readFileSync(lateAuxPath, "utf-8");
-						} catch {
-							lateAuxContentValue = undefined;
-						}
-					}
-					return lateAuxContentValue;
-				};
-				for (const pair of pairs) {
-					// #6094: a primary pair rides this same drain; the role routes
-					// wording, the blocker recording, and the aux-only branches.
-					const isPrimaryPair = pair.role === "primary";
-					// CR J9 / #6427 C3.1: another session's pair (primary or
-					// auxiliary) is not this turn's to consume — restore it verbatim
-					// for its producing session's turn end.
-					if (isForeignDrainedPair(pair, drainSessionId)) {
-						// EHS3S: restore verbatim, at any count/TTL — retirement is
-						// the producing session's turn end (or the session reset),
-						// never a bystander's drain.
-						settleLateAux(pair);
-						continue;
-					}
-					const cachedEntry = cached.get(pair.serverId);
-					// #6626: the session may be replaced while the read above waits.
-					const lateVerdict = judgeLateAnswer({
-						recordable: runtime.isCurrentSession(holdScope.scopeId),
-						pair,
-						entry: cachedEntry,
-						cwd,
-						readContent: readLateAuxContent,
-						// #6471: past its re-arm bound the pair leaves with this read.
-						final: !canRearmPendingAuxiliary(pair),
-						recordedBlockers: () =>
-							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
-					});
-					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
-						lateAuxClientGone += 1;
-						settleOwedServer(pair, "gave up");
-						// #6644: a primary pair whose spawn failed (or client vanished)
-						// ends as a recorded gap, never as a clean answer.
-						if (isPrimaryPair && owesAnswer(pair) && !isGone(pair.filePath)) {
-							const givenUpReason = pendingPairGivenUpReason(pair);
-							lateAuxCoverageGapPairs.push({
-								filePath: pair.filePath,
-								serverId: pair.serverId,
-								role: pair.role,
-								markedAtMs: pair.markedAtMs,
-								kind: "client-gone",
-								...(givenUpReason !== undefined && {
-									reason: givenUpReason,
-								}),
-							});
-						}
-						continue;
-					}
-					if (lateVerdict.kind === "demoted") {
-						// #2356: notify-stall teardown is a transient absence while the
-						// breaker cools down, but only for a pair marked before teardown.
-						lateAuxNotifyStallDemoted += 1;
-						const settled = settleLateAux(pair);
-						countLateAuxSettlement(settled);
-						if (settled === "rearmed") {
-							if (lateAuxStuckPairs.length < 20)
-								lateAuxStuckPairs.push({
-									filePath: pair.filePath,
-									serverId: pair.serverId,
-								});
-						} else if (settled === "expired" || settled === "ceiling") {
-							lateAuxCoverageGapPairs.push({
-								filePath: pair.filePath,
-								serverId: pair.serverId,
-								role: pair.role,
-								markedAtMs: pair.markedAtMs,
-								kind: "notify-stall",
-							});
-						}
-						continue;
-					}
-					// #6230: every receipt of an ambiguous version-less burst has
-					// arrived, so waiting cannot repair attribution. Owe one fresh
-					// send of the latest content through the service's notify seam;
-					// the content-read failure skips the send and the pair stays on
-					// its existing re-arm/expiry path.
-					if (lateVerdict.kind === "recover") {
-						const recoveryContent = readLateAuxContent();
-						const recoveryReadStamp = lateAuxContentReadStamp;
-						if (
-							!storedLateOnly &&
-							recoveryContent !== undefined &&
-							recoveryReadStamp !== undefined
-						) {
-							const recovery = await recoverLateAnswer({
-								service,
-								filePath: lateAuxPath,
-								serverId: pair.serverId,
-								content: recoveryContent,
-								readStamp: recoveryReadStamp,
-								deadline: lateObserverDeadline,
-								signal: deps.signal,
-								hook: "turn_end",
-							});
-							if (recovery.recovered) lateAuxRecovered += 1;
-							if (recovery.failed) {
-								lateAuxRecoveryFailed += 1;
-								dbg(
-									`turn_end: late-auxiliary recovery failed: ${recovery.error}`,
-								);
-								const settled = settleLateAux(pair);
-								countLateAuxSettlement(settled);
-								if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
-									lateAuxStuckPairs.push({
-										filePath: pair.filePath,
-										serverId: pair.serverId,
-									});
-								continue;
-							}
-						}
-					}
-					if (
-						lateVerdict.kind === "waiting" ||
-						lateVerdict.kind === "recover"
-					) {
-						// #3482: a publish inside the backlog is counted beside the
-						// verdict that keeps the pair waiting.
-						if (!isAuxBacklogPublished(pair)) lateAuxBacklogPending += 1;
-						// Still scanning (or published nothing yet) — keep waiting
-						// so a scan finishing before the NEXT turn end still
-						// delivers. Two clocks, deliberately decoupled: the
-						// freshness baseline (`markedAtMs`) NEVER moves — it is what
-						// the delivery gate stats against — while the re-arm TTL is
-						// anchored on `lastRearmedAtMs`, advanced by every successful
-						// empty probe: the scanner is demonstrably alive, just slow.
-						const settled = settleLateAux(pair);
-						countLateAuxSettlement(settled);
-						if (
-							!storedLateOnly &&
-							isPrimaryPair &&
-							(settled === "rearmed" || settled === "kept")
-						)
-							void service.reconcilePendingPrimaryOpen(
-								lateAuxPath,
-								pair.serverId,
-							);
-						if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
-							lateAuxStuckPairs.push({
-								filePath: pair.filePath,
-								serverId: pair.serverId,
-							});
-						// #6471: a primary's cache can hold an older publication, or
-						// one still held back, so any drop without a delivery counts.
-						// A primary that leaves by its TTL is as unanswered as one at
-						// the ceiling; an auxiliary's TTL expiry records none.
-						if (
-							(settled === "ceiling" ||
-								(isPrimaryPair && settled === "expired")) &&
-							owesAnswer(pair) &&
-							(isPrimaryPair || cachedEntry.publishedAt === undefined)
-						)
-							lateAuxCoverageGapPairs.push({
-								filePath: pair.filePath,
-								serverId: pair.serverId,
-								role: pair.role,
-								markedAtMs: pair.markedAtMs,
-								kind: "ceiling",
-								unattributed: cachedEntry.unattributed,
-							});
-						continue;
-					}
-
-					if (
-						lateVerdict.kind === "clean" ||
-						lateVerdict.kind === "unconfirmed"
-					) {
-						if (lateVerdict.kind === "clean")
-							noteLateAnswer(lateAuxPath, pair.serverId, []);
-						// #6417: an auxiliary's clean answer retires its rows too; the
-						// file is read only when it has some.
-						if (
-							lateVerdict.kind === "clean" &&
-							runtime.isCurrentSession(holdScope.scopeId) &&
-							(isPrimaryPair || holdsRecordedRow(runtime, pair, drainSessionId))
-						) {
-							// CR R7-T3: the absorb ran before the drain, so a clean settle
-							// that landed in between retires the recorded rows through the
-							// one reconcile the absorb calls, before the pair is consumed.
-							const outcome = reconcileLateAnswer(
-								runtime,
-								pair,
-								{ kept: [], partial: false, ...lateVerdict },
-								drainSessionId,
-							);
-							if (outcome.retired > 0) lateReconciled.add(lateAuxPath);
-						}
-						if (lateVerdict.kind === "clean") lateAuxCleanConfirmed += 1;
-						else lateAuxUnconfirmed += 1;
-						// #6094: the server may still replace an empty answer, so the
-						// pair stays for the finding, watermarked with this one.
-						if (isPrimaryPair)
-							countLateAuxSettlement(
-								settleLateAux(pair, {
-									publishedAtMs: cachedEntry.publishedAt,
-									keys: [],
-									clean: lateVerdict.kind === "clean",
-								}),
-							);
-						continue;
-					}
-					lateAuxAuxSuppressed += lateVerdict.auxSuppressed;
-					lateAuxStale += lateVerdict.stale;
-					lateAuxMissing += lateVerdict.missing;
-					if (lateVerdict.kind === "stale") {
-						countLateAuxSettlement(settleLateAux(pair));
-						continue;
-					}
-					// #6645 r5: a partial answer holds only part of the error set; it
-					// cannot establish that an earlier error is gone, for either role.
-					if (!lateVerdict.partial)
-						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
-					if (lateVerdict.live === 0) {
-						// #6471: a partial answer concludes nothing, a held pair stays.
-						// #6094: a finished one of a primary may still be replaced.
-						const read =
-							isPrimaryPair && !lateVerdict.partial
-								? deliveredLateAnswer(cachedEntry.publishedAt, lateVerdict)
-								: undefined;
-						if (
-							(lateVerdict.partial || read) &&
-							settleLateAux(pair, read) === "kept"
-						)
-							lateAuxPairsKept += 1;
-						else lateAuxAnswered += 1;
-						continue;
-					}
-					const lateAnswer = lateVerdict;
-					const lateAuxKept = lateAnswer.kept;
-					const lateAuxSuppressedHere = lateAnswer.suppressed;
-					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
-					/**
-					 * #6206 (Ea6Y_), #6471: delivering a primary answer keeps the pair,
-					 * watermarked with this publication, as settle does; a later
-					 * publish then has a pair to tell the rest or release the gate.
-					 */
-					const delivered = isPrimaryPair
-						? deliveredLateAnswer(cachedEntry.publishedAt, lateAnswer)
-						: undefined;
-					if (runtime.isCurrentSession(holdScope.scopeId)) {
-						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
-						// absorb calls — record the blocking survivors and retire the
-						// rows this server no longer reports (a warning-only or fully
-						// suppressed answer retires the error) — then re-render this
-						// file's replay part, which was rendered before this probe, so
-						// this turn's message carries what the gate now holds.
-						const outcome = reconcileLateAnswer(
-							runtime,
-							pair,
-							lateAnswer,
-							drainSessionId,
-						);
-						if (outcome.recorded > 0 || outcome.retired > 0)
-							lateReconciled.add(lateAuxPath);
-					}
-					// CR J3: the replay above delivers blocking survivors; the
-					// advisory carries only the rest. #6734: a file whose entry is
-					// stale has no live replay, so only what the turn's replay
-					// already read stays out. #6206 (6249 F1), #6471: of a kept
-					// pair's newer publication, only what is new.
-					const onFile = (row: { filePath: string }): boolean =>
-						pathsEqual(row.filePath, lateAuxPath);
-					const liveReplay = runtime.blockers
-						.getInlineBlockersSnapshot({ sessionId })
-						.some((row) => !row.stale && onFile(row));
-					const replayed = new Set(
-						unresolvedBlockers
-							.filter(onFile)
-							.flatMap((row) => row.diagnostics ?? [])
-							.map(recordedFindingKey),
-					);
-					// A replaced session records nothing, so it replays nothing.
-					const current = runtime.isCurrentSession(holdScope.scopeId);
-					const advisoryKept = untoldLateFindings(pair, lateAuxKept).filter(
-						(f) =>
-							f.semantic !== "blocking" ||
-							(current && !liveReplay && !replayed.has(recordedFindingKey(f))),
-					);
-					const split = splitLate(
-						markLateAnswerRows(lateAuxPath, advisoryKept),
-						displayLateAuxPath,
-						lateAuxPath,
-						auxLate,
-					);
-					const said = saidRows(split);
-					if (said.length === 0) {
-						// Nothing new, or every finding was suppressed. This is a PUSH
-						// surface: silence after a mark is the mark working, not a clean
-						// verdict, so the count rides the bounded per-turn record below
-						// instead of re-announcing the suppression every single turn.
-						lateAuxAnswered += 1;
-						if (delivered)
-							countLateAuxSettlement(settleLateAux(pair, delivered));
-						continue;
-					}
-					lateAuxDelivered += split.listed.length;
-					lateAuxAnswered += 1;
-					// #1616 suppressed-bucket rule: a delivery that still has
-					// something to say states what it dropped, once per delivery.
-					const renderPart = (shown?: number) =>
-						formatLateAnswerPart({
-							serverId: pair.serverId,
-							displayPath: displayLateAuxPath,
-							split,
-							suppressed: lateAuxSuppressedHere,
-							carried: lateAnswer.carried,
-							shown,
-						});
-					const lateAuxPart = renderPart().text;
-					lateParts.set(lateAuxPart, { split, render: renderPart });
-					if (isPrimaryPair) {
-						// @delivery-surface: runtime-turn:late-primary-findings
-						advisoryParts.push(lateAuxPart);
-						// #4617: the part is about this file, which a no-write turn did not edit.
-						citePart(lateAuxPart, [lateAuxPath]);
-					} else {
-						// @delivery-surface: runtime-turn:late-auxiliary-findings
-						advisoryParts.push(lateAuxPart);
-						// #4617: the part is about this file, which a no-write turn did not edit.
-						citePart(lateAuxPart, [lateAuxPath]);
-					}
-					// #3813, #6623: the drain cleared the pair. The rows the cap cut put
-					// it back, with its baseline unmoved, so the next reader judges the
-					// same answer again and tells the rest. The answer is here, so that
-					// spends no re-arm budget and has no time limit: it ends when the
-					// rows are told or the file changes.
-					const keepUntold = (rows: readonly Diagnostic[]) => {
-						const left = new Set(rows.map(lateFindingKey));
-						const told = lateAuxKept
-							.map(lateFindingKey)
-							.filter((key) => !left.has(key));
-						if (keepCutPair(pair, told)) lateAuxHoldRearmed += 1;
-					};
-					deliveryHolds.push({
-						part: lateAuxPart,
-						onDelivered: () => {
-							// A part that leads the message and cannot fit counts as
-							// delivered, though the cap cut some of its rows. With no row
-							// of it printed, the pair is not restored: keeping it would
-							// lead every message the same way and starve later answers.
-							const cut = settleLateRows(lateAuxPath, split);
-							if (cut.length > 0 && cut.length < said.length) {
-								keepUntold(cut);
-								return;
-							}
-							// #6206: a delivered primary part keeps the pair, as the
-							// branch above does.
-							if (!delivered) return;
-							const settled = settleDrainedPendingPair(pair, {
-								drainSessionId,
-								delivered,
-								holdsRecordedBlocker: holdsRecordedBlocker(pair),
-							});
-							if (settled === "kept") lateAuxHoldKept += 1;
-						},
-						// Every row, printed or not: the entry may not reach the
-						// transcript, and the transcript leaves out the ones it shows.
-						onHeld: () => {
-							settleLateRows(lateAuxPath, split);
-							keepUntold(said);
-						},
-					});
-				}
-			}
-		} catch (err) {
-			dbg(`turn_end: late-auxiliary probe failed: ${err}`);
-		}
-		// #2356: a demoted scanner that never gets replaced remains a coverage
-		// gap. Re-raise it once when the existing bounded late-pair window closes,
-		// preserving the server/file identity in both the ledger and latency row.
-		for (const pair of lateAuxCoverageGapPairs) {
-			const isNotifyStall = pair.kind === "notify-stall";
-			const emitted = recordLateAnswerGap({
-				pair,
-				reason:
-					pair.kind === "client-gone"
-						? (pair.reason ?? "late-primary-client-gone")
-						: isNotifyStall
-							? "notify-stall-replacement-unavailable"
-							: pair.role === "primary"
-								? "late-primary-no-settled-answer-at-rearm-ceiling"
-								: pair.unattributed
-									? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
-									: "late-auxiliary-never-published-at-rearm-ceiling",
-				turnIndex: runtime.turnIndex,
-				sessionId: drainSessionId ?? "",
-				reRaised: isNotifyStall,
-			});
-			if (emitted) lateAuxCoverageGapDetailCount += 1;
-			else lateAuxCoverageGapDropCount += 1;
-		}
-		queueMissingAnswerLine(
-			turnScope,
-			lateAuxCoverageGapPairs.map((pair) => pair.serverId),
-		);
-		logLatency({
-			type: "phase",
-			toolName: "turn_end",
-			filePath: cwd,
-			phase: "late_auxiliary_findings",
-			durationMs: Date.now() - lateAuxStart,
-			metadata: {
-				pending: drainedPairs.length,
-				pairCreated: drainedPairs.length + lateAuxCapEvicted,
-				pendingAfter: pendingAuxiliaryCoverageSize(),
-				delivered: lateAuxDelivered,
-				deltaOld: auxLate.old,
-				deltaUnknown: auxLate.unknown,
-				stale: lateAuxStale,
-				missing: lateAuxMissing,
-				rearmed: lateAuxRearmed,
-				kept: lateAuxPairsKept,
-				backlogPending: lateAuxBacklogPending,
-				clientGone: lateAuxClientGone,
-				probeFailed: lateAuxProbeFailed,
-				cleanConfirmed: lateAuxCleanConfirmed,
-				unconfirmed: lateAuxUnconfirmed,
-				expired: lateAuxExpired,
-				ceilingExhausted: lateAuxCeilingExhausted,
-				answered: lateAuxAnswered,
-				recovered: lateAuxRecovered,
-				recoveryFailed: lateAuxRecoveryFailed,
-				dispositionSuppressed: lateAuxDispositionSuppressed,
-				auxSuppressed: lateAuxAuxSuppressed,
-				notifyStallDemoted: lateAuxNotifyStallDemoted,
-				coverageGapReRaised: lateAuxCoverageGapPairs.filter(
-					(pair) => pair.kind === "notify-stall",
-				).length,
-				coverageGapAtCeiling: lateAuxCoverageGapPairs.filter(
-					(pair) => pair.kind === "ceiling",
-				).length,
-				coverageGapReRaisedDetailed: lateAuxCoverageGapDetailCount,
-				coverageGapReRaisedDropped: lateAuxCoverageGapDropCount,
-				capEvicted: lateAuxCapEvicted,
-				stuckPairs: lateAuxStuckPairs,
-			},
+		const fresh = currentReplayPart({
+			deps,
+			cwd,
+			host,
+			filePath,
+			keepStale: at >= 0,
+			shown,
 		});
-	}
+		// The new part takes the old one's place: behind the cascade section
+		// the message cap would cut it.
+		if (fresh) addReplayPart(fresh, at < 0 ? undefined : at);
+	};
+	const late = takeLateAnswers({
+		runtime,
+		sessionId,
+		signal: deps.signal,
+		dbg,
+		cwd,
+		turnScope,
+		holdScope,
+		isSecondarySession,
+		storedLateOnly,
+		lateRequested,
+		unresolvedBlockers,
+		rows: lateRows,
+		holds: deliveryHolds,
+		// #4617: each part is about its file, which a no-write turn did not edit.
+		tellPart: (part, filePath, primary) => {
+			if (primary) {
+				// @delivery-surface: runtime-turn:late-primary-findings
+				advisoryParts.push(part);
+				citePart(part, [filePath]);
+			} else {
+				// @delivery-surface: runtime-turn:late-auxiliary-findings
+				advisoryParts.push(part);
+				citePart(part, [filePath]);
+			}
+		},
+	});
+	if (late.tell) await late.tell();
 
 	// #6745: any reader can end an error while the scans and the drain run: this
 	// turn end, a commit check, another cascade. So what the message and the
@@ -4178,9 +2495,7 @@ async function composeTurnEnd(
 	// turns that reach this merge render it (a read-only turn with no runs
 	// returns earlier).
 	const pendingCandidates = listCascadePendingNeighbors().filter((entry) => {
-		const key = normalizeMapKey(entry.filePath);
-		if (editedKeys.has(key)) return false;
-		if (lastObserver.has(key) && !primaryUnanswered.has(key)) return false;
+		if (cascade.speaksFor(entry.filePath)) return false;
 		return isUnderDir(entry.filePath, cwd);
 	});
 	// #4495 (review F1, round 3): each entry is a claim about the file's
@@ -4321,7 +2636,7 @@ async function composeTurnEnd(
 		}
 		logCascade({
 			phase: "cascade_pending_rendered",
-			filePath: cascadeLogFilePath,
+			filePath: cascade.logFilePath,
 			metadata: {
 				neighbors: unresolvedNeighbors.length,
 				shown: unresolvedShown,
@@ -4335,7 +2650,7 @@ async function composeTurnEnd(
 	) {
 		logCascade({
 			phase: "cascade_pending_gated",
-			filePath: cascadeLogFilePath,
+			filePath: cascade.logFilePath,
 			metadata: {
 				changed: changedNeighbors.length,
 				deleted: deletedNeighbors.length,
@@ -4355,8 +2670,8 @@ async function composeTurnEnd(
 	);
 	// A replaced session's records are gone from the store, not fixed.
 	if (runtime.isCurrentSession(holdScope.scopeId))
-		for (const filePath of new Set([...liveReplayPaths, ...lateReconciled]))
-			refreshLatePrimaryReplay(filePath);
+		for (const filePath of new Set([...liveReplayPaths, ...late.reconciled]))
+			refreshReplayPart(filePath);
 
 	// #3218 criterion 2: files whose inline blocker a fresh clean verdict
 	// retired during the turn. The coordinator's retire seam recorded which
@@ -4465,23 +2780,23 @@ async function composeTurnEnd(
 	const carried = [...resolvedParts, ...blockerParts].join("\n\n");
 	if (capTurnEndMessage(carried) === carried) {
 		for (const { filePath } of Array.from(replayedBlockers.values())) {
-			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
-			if (!cascade?.formatted) continue;
+			const shownResult = cascade.shownResultFor(filePath);
+			if (!shownResult?.formatted) continue;
 			const shown = new Set(
-				cascade.neighbors
+				shownResult.neighbors
 					.filter((n) => pathsEqual(n.filePath, filePath))
 					.flatMap((n) => n.diagnostics)
 					.filter((d) => displayedMessage(d.message) === d.message)
 					.map(lateFindingKey),
 			);
-			refreshLatePrimaryReplay(filePath, shown);
+			refreshReplayPart(filePath, shown);
 		}
 	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
 	/** #6623: an error in the part asks for a fix. */
 	const tellsError = (raw: string): boolean => {
-		const split = lateParts.get(raw)?.split;
+		const split = lateRows.parts.get(raw)?.split;
 		return (
 			split !== undefined &&
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))
@@ -4492,10 +2807,10 @@ async function composeTurnEnd(
 	// another server's never-told rows.
 	const latePartSlots = advisoryParts
 		.map((raw, index) => ({ raw, index }))
-		.filter(({ raw }) => lateParts.has(raw));
+		.filter(({ raw }) => lateRows.parts.has(raw));
 	if (latePartSlots.length > 1) {
 		const hasUntold = (raw: string): boolean => {
-			const split = lateParts.get(raw)?.split;
+			const split = lateRows.parts.get(raw)?.split;
 			return (
 				split !== undefined &&
 				split.listed.some((one) => !split.toldBefore.has(one))
@@ -4548,14 +2863,14 @@ async function composeTurnEnd(
 			const joined = composedParts.map(({ text }) => text).join("\n\n");
 			const capChars = turnEndKeptChars(joined);
 			let keptChars = capChars;
-			printedLate.clear();
+			lateRows.printed.clear();
 			let at = 0;
 			let fits = true;
 			let firstListed = true;
 			for (const part of composedParts) {
 				if (at >= keptChars) break;
 				const end = at + part.text.length;
-				const late = lateParts.get(part.raw);
+				const late = lateRows.parts.get(part.raw);
 				if (late) {
 					const { split, render } = late;
 					const cutPart = end > keptChars;
@@ -4589,7 +2904,7 @@ async function composeTurnEnd(
 					}
 					for (const row of printed) {
 						const rowTold = split.rowOf.get(row.finding);
-						printedLate.set(
+						lateRows.printed.set(
 							row.finding,
 							rowTold && row.listed && start + row.end > keptChars
 								? { ...rowTold, cut: true }
@@ -4670,7 +2985,9 @@ async function composeTurnEnd(
 		// #3813: judge every hold against what the cap keeps, before the
 		// message is final: the marker names how many parts were held.
 		const { joined, keptChars } = fitLateParts();
-		const printedRows = [...printedLate.values()].flatMap((row) => row ?? []);
+		const printedRows = [...lateRows.printed.values()].flatMap(
+			(row) => row ?? [],
+		);
 		const holdPlan = planDeliveryHolds({
 			holds: deliveryHolds,
 			parts: composedParts,
@@ -4692,22 +3009,7 @@ async function composeTurnEnd(
 				onFault: (cause) => dbg(`turn_end: delivery hold failed: ${cause}`),
 			});
 			heldSections = outcome.held;
-			if (lateAuxHoldRearmed + lateAuxHoldKept > 0) {
-				// One row per turn: the `late_auxiliary_findings` row was logged
-				// before the cap ran, so a hold's re-arm (or loss) is only here.
-				logLatency({
-					type: "phase",
-					toolName: "turn_end",
-					filePath: cwd,
-					phase: "late_auxiliary_holds",
-					durationMs: 0,
-					metadata: {
-						rearmed: lateAuxHoldRearmed,
-						kept: lateAuxHoldKept,
-						pendingAfter: pendingAuxiliaryCoverageSize(),
-					},
-				});
-			}
+			late.logHolds();
 			if (outcome.held > 0) {
 				// One counted row per turn, never one per held part.
 				incrementDegradationCount({

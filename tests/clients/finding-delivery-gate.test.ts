@@ -85,6 +85,9 @@ const EXPECTED_SURFACE_IDS = [
 	// surface, and records blockers the commit gate reads.
 	"runtime-turn:late-primary-findings",
 	"runtime-turn:late-runner-findings",
+	// #6758: the composer's pushes of what `turn-end/cascade.ts` words.
+	"runtime-turn:cascade-section",
+	"runtime-turn:cascade-gap-notes",
 	"runtime-turn:cascade-blocker",
 	// #4487: earlier-turn cascade errors not re-checked this turn.
 	"runtime-turn:cascade-pending-errors",
@@ -289,8 +292,9 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 			]);
 			expect(filesOf("cascade neighbour render")).toEqual([
 				"clients/dispatch/integration.ts",
-				// #4487: the turn_end re-render of a partly-owned or labeled section.
-				"clients/runtime-turn.ts",
+				// #4487: the turn_end re-render of a partly-owned or labeled section
+				// (#6758: in the turn-end cascade module).
+				"clients/turn-end/cascade.ts",
 			]);
 		},
 		TREE_WALK_TIMEOUT_MS,
@@ -942,6 +946,16 @@ describe("the turn end's blocker sweeps still run behind the composer's call", (
 		const code = stripSource(readSource("clients/turn-end/blockers.ts"));
 		expect(code).toContain("sweepInlineBlockerPastEof(");
 		expect(code).toContain("sweepInlineBlockerFreshness(");
+	});
+});
+
+// #6758: likewise for the two late-answer surfaces. Recurrence: the judgement
+// (freshness and policy) dropped from `turn-end/late-answers.ts` while the
+// composer's call, and so the gate, still passes.
+describe("the late answers are still judged behind the composer's call", () => {
+	it("judges each pair before it is told", () => {
+		const code = stripSource(readSource("clients/turn-end/late-answers.ts"));
+		expect(code).toContain("judgeLateAnswer({");
 	});
 });
 

@@ -368,8 +368,8 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"`gem install <gem> --bindir <pi-lens bin>` — installs into pi-lens's own bin directory",
 	],
 	[
-		"clients/mcp/review.ts#analyzeFileFresh:12cbe8fa",
-		"forks the review worker with `process.execPath`; the project it must analyse is passed explicitly as the `--cwd=<dir>` argv flag, so the child's own directory is not the channel",
+		"clients/mcp/review.ts#analyzeFileFresh:bd5b9b73",
+		"forks the review worker with `nodeProgram`; the project it must analyse is passed explicitly as the `--cwd=<dir>` argv flag, so the child's own directory is not the channel",
 	],
 	[
 		"clients/go-client.ts#goFilesBeside:412a3914~1d197c5f",

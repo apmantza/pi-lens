@@ -181,10 +181,12 @@ describe("turn-end part provenance census (#4617)", () => {
 	const source = fs.readFileSync(path.join(REPO_ROOT, COMPOSER), "utf8");
 	const seams = scanTierPushes(source);
 
-	// The floor is the count the #4954 F2 remainder found by hand (25). A
-	// pattern that stopped matching would otherwise read as a clean tree.
+	// The floor is the count the #4954 F2 remainder found by hand (25), less the
+	// four #6758 folded when the cascade's six pushes became two (the section
+	// and one for every coverage note). A pattern that stopped matching would
+	// otherwise read as a clean tree.
 	it("derives the whole tier-push population from the composer", () => {
-		expect(seams.length).toBeGreaterThanOrEqual(25);
+		expect(seams.length).toBeGreaterThanOrEqual(21);
 	});
 
 	it("every tier push is declared by its own block", () => {

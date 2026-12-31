@@ -230,7 +230,10 @@
  *     `tests/mcp/server.smoke.test.ts`.
  */
 
-import { restatementClause } from "./inline-blocker-fields.js";
+import {
+	originUnknownNotes,
+	restatementClause,
+} from "./inline-blocker-fields.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import type { Diagnostic } from "./dispatch/types.js";
@@ -308,7 +311,7 @@ export function dispositionSuppressedLine(
 /** #5784: what the gate's sentence reads off one blocker the carry kept. */
 export type UnconfirmedBlockerRow = Pick<
 	Diagnostic,
-	"unconfirmedBy" | "serverId" | "recheckRunning"
+	"unconfirmedBy" | "serverId" | "recheckRunning" | "line" | "originUnknown"
 > &
 	Parameters<typeof restatementClause>[0];
 
@@ -348,6 +351,8 @@ export function unconfirmedBlockerNote(
 				return clause === undefined ? [] : [`${clause}.`];
 			}),
 		),
+		// #4483: and one whose age nobody knows says why.
+		...originUnknownNotes(blockers),
 	].filter((note) => note !== undefined);
 	return notes.length === 0 ? undefined : notes.join(" ");
 }
@@ -735,6 +740,7 @@ function labeled(
 }
 
 const RUNTIME_TURN_FILE = "clients/runtime-turn.ts";
+const CASCADE_FILE = "clients/turn-end/cascade.ts";
 const LENS_DIAGNOSTICS_FILE = "tools/lens-diagnostics.ts";
 
 export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
@@ -890,6 +896,9 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 	// round-2 F4, the evidence is the CALL TEXT of that filter, which exists
 	// nowhere else in this file: a bare `applyFindingPolicy` would also be
 	// satisfied by an import line or an unrelated caller.
+	// #6758: this surface and the primary one below each claim the composer's one
+	// call into the late answers. That they are judged behind that call is pinned
+	// in `tests/clients/finding-delivery-gate.test.ts`.
 	"runtime-turn:late-auxiliary-findings": gated(
 		RUNTIME_TURN_FILE,
 		"Turn-end late-auxiliary LSP findings (collect-later probe of aux " +
@@ -898,8 +907,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// one the late-RUNNER lane needed are now one `applyPushedFindingPolicy`
 		// call, so the gate and the evidence name that call. Same stack, same
 		// identities — only the spelling moved.
-		["judgeLateAnswer"],
-		["lateAnswer.kept"],
+		["takeLateAnswers"],
+		["takeLateAnswers({"],
 	),
 	// #6094: a primary server's late answer rides the SAME drain as its
 	// auxiliary twin (one population in the pending store, one loop), but
@@ -911,8 +920,8 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		RUNTIME_TURN_FILE,
 		"Turn-end late primary LSP findings (collect-later probe of primary " +
 			"client caches whose checking work published after a clean verdict).",
-		["judgeLateAnswer"],
-		["lateAnswer.kept"],
+		["takeLateAnswers"],
+		["takeLateAnswers({"],
 	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
@@ -932,8 +941,25 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["judgeDeferredRunnerFindings("],
 		{ evidenceMin: 4 },
 	),
-	"runtime-turn:cascade-blocker": labeled(
+	// #6758: the composer's push of the section and of the coverage notes
+	// `turn-end/cascade.ts` words. Each claims the one call; the labelling
+	// behind it is the `cascade-blocker` and `cascade-coverage-advisory` rows'.
+	"runtime-turn:cascade-section": labeled(
 		RUNTIME_TURN_FILE,
+		"Turn-end push of the cascade neighbor section.",
+		"Worded and age-labelled by `clients/turn-end/cascade.ts` (#6758).",
+		"live",
+		["cascade.tell("],
+	),
+	"runtime-turn:cascade-gap-notes": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end push of the cascade coverage-gap advisories.",
+		"Worded and age-labelled by `clients/turn-end/cascade.ts` (#6758).",
+		"live",
+		["cascade.tell("],
+	),
+	"runtime-turn:cascade-blocker": labeled(
+		CASCADE_FILE,
 		"Turn-end 🧪 cascade neighbor blocker.",
 		"Cascade results settle synchronously this turn where possible " +
 			"(`settleCascadeRuns`), but an unsettled compute can carry over to a " +
@@ -961,7 +987,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["unresolvedNeighbors", "changedShown"],
 	),
 	"runtime-turn:cascade-coverage-advisory": labeled(
-		RUNTIME_TURN_FILE,
+		CASCADE_FILE,
 		"Turn-end cascade-coverage-gap advisories (graph/binding/budget).",
 		"Explains what the cascade check could NOT confirm this turn — not a " +
 			"finding with a cited path, an absence-of-coverage disclosure computed " +
