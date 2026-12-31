@@ -51,8 +51,21 @@ function createShellCtx(filePath: string, cwd: string) {
 	};
 }
 
+// #6815: a covered skip needs a live server, rooted where the file is.
+async function installServers() {
+	const { installLspServiceDouble } =
+		await import("../../../support/lsp-service-seam.js");
+	await installLspServiceDouble({
+		getCapabilitySnapshots: (async (file: string) =>
+			["bash", "shuck", "toml"].map((serverId) => ({
+				serverId,
+				root: path.dirname(file),
+			}))) as never,
+	});
+}
+
 describe("shellcheck runner", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
 		vi.resetModules();
 		safeSpawn.mockReset();
 		safeSpawnAsync.mockReset();
@@ -61,6 +74,7 @@ describe("shellcheck runner", () => {
 		safeSpawnAsync.mockImplementation((...args: Parameters<typeof safeSpawn>) =>
 			Promise.resolve(safeSpawn(...args)),
 		);
+		await installServers();
 	});
 
 	it("adds --severity info when no .shellcheckrc exists (surfaces SC2086, #213)", async () => {
@@ -280,6 +294,8 @@ describe("shellcheck runner", () => {
  * own lint flow.
  */
 describe("shell dialect ownership (#3968)", () => {
+	beforeEach(installServers);
+
 	const COVER_BASH_MATCH = {
 		serverId: "bash",
 		claimSource: "builtin-fact",
