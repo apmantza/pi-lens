@@ -94,6 +94,7 @@ import {
 	realpathOrResolve,
 	toDisplayPath,
 	toProjectRelativePath,
+	resolveUnfolded,
 } from "../clients/path-utils.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
 import {
@@ -129,13 +130,11 @@ import {
 	formatCacheAgeOld,
 	formatNotRunEntry,
 } from "../clients/project-diagnostics/extractors.js";
-import type {
-	FreshProjectDiagnosticsResult,
-	ProjectRunnerCoverage,
-} from "../clients/project-diagnostics/fresh-fetch.js";
 import {
 	ANALYZER_IDS,
 	fetchFreshProjectDiagnostics,
+	type FreshProjectDiagnosticsResult,
+	type ProjectRunnerCoverage,
 } from "../clients/project-diagnostics/fresh-fetch.js";
 import { loadBootstrapClients } from "../clients/bootstrap.js";
 import {
@@ -2326,8 +2325,7 @@ interface PathsScope {
 /**
  * Resolves the `paths` entries into a scope predicate. Returns `undefined` when
  * the caller sent none (callers then fall back to no restriction). The entries
- * arrive from `readPathsArgument` (#5041): admitted, absolute and host-resolved
- * already, so this function owns the filesystem classification only.
+ * arrive from `readPathsArgument` (#5041), already admitted and host-resolved.
  */
 function resolvePathsScope(entries: string[]): PathsScope | undefined {
 	if (entries.length === 0) return undefined;
@@ -2363,9 +2361,9 @@ function resolvePathsScope(entries: string[]): PathsScope | undefined {
 	const dirPrefixes = dirEntries.map((d) => normalizeFilePath(d));
 
 	const includeExplicitFile = (filePath: string): boolean =>
-		fileKeys.has(normalizeFilePath(path.resolve(filePath)));
+		fileKeys.has(normalizeFilePath(resolveUnfolded(filePath)));
 	const includeFile = (filePath: string): boolean => {
-		const key = normalizeFilePath(path.resolve(filePath));
+		const key = normalizeFilePath(resolveUnfolded(filePath));
 		if (fileKeys.has(key)) return true;
 		return dirPrefixes.some((prefix) => isWithinForm(key, prefix));
 	};

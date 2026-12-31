@@ -9,7 +9,6 @@
  * flight) or dropped as superseded.
  */
 
-import * as path from "node:path";
 import {
 	cascadeCarrySuffix,
 	cascadeStillPresentSince,
@@ -37,7 +36,11 @@ import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { dependentKey, dependentsAnsweredSince } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { TOUCH_INCONCLUSIVE_REASON_PHRASE } from "../lsp/diagnostic-binding.js";
-import { normalizeMapKey, toDisplayPath } from "../path-utils.js";
+import {
+	normalizeMapKey,
+	toDisplayPath,
+	resolveUnfolded,
+} from "../path-utils.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { SessionScope } from "../session-scope.js";
 import type { TestRunnerClient } from "../test-runner-client.js";
@@ -241,11 +244,11 @@ function keepUnsuperseded(
 		const changedSince = runtime.getFilesChangedSince(originSeq);
 		if (changedSince.length > 0) {
 			const changedSet = new Set(changedSince);
-			const primaryKey = normalizeMapKey(path.resolve(run.filePath));
+			const primaryKey = normalizeMapKey(resolveUnfolded(run.filePath));
 			const neighborKeys = [
 				...(run.result?.neighbors ?? []).map((n) => n.filePath),
 				...(run.selectedNeighborPaths ?? []),
-			].map((filePath) => normalizeMapKey(path.resolve(filePath)));
+			].map((filePath) => normalizeMapKey(resolveUnfolded(filePath)));
 			const supersededByOwnFile =
 				changedSet.has(primaryKey) ||
 				neighborKeys.some((k) => changedSet.has(k));

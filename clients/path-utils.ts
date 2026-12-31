@@ -596,6 +596,23 @@ export function isGone(filePath: string): boolean {
 }
 
 /**
+ * `path.resolve` that folds no `..` (#6375): after a linked folder, the file the
+ * system opens is not the one the text names, so the owner must be handed the
+ * spelling whole. Windows folds `..` before it follows a link, so it keeps
+ * `path.resolve`.
+ */
+export function resolveUnfolded(
+	filePath: string,
+	base = process.cwd(),
+): string {
+	if (process.platform === "win32") return path.resolve(base, filePath);
+	if (path.isAbsolute(filePath)) return filePath.replace(/^\/+/, "/");
+	const from = path.isAbsolute(base) ? base : process.cwd() + "/" + base;
+	const folder = from.replace(/\/+$/, "");
+	return filePath ? folder + "/" + filePath : folder || "/";
+}
+
+/**
  * Join `relativePath` (slash-separated) under `base`, using the path shape of
  * `base` so a Windows-shaped registration spelling is joined with win32 rules
  * and a POSIX-shaped spelling with posix rules on every host.

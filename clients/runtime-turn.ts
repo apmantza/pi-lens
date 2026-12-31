@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import {
 	type ActionableWarningsReport,
 	type ActionableWarningsAdvisoryFilterResult,
@@ -45,6 +44,7 @@ import {
 	normalizeMapKey,
 	pathsEqual,
 	toDisplayPath,
+	resolveUnfolded,
 } from "./path-utils.js";
 import { compareOrdinal } from "./string-utils.js";
 
@@ -2671,7 +2671,7 @@ async function composeTurnEnd(
 	// (the coordinator clears its list and the line cannot re-serve).
 	const unresolvedKeys = new Set<string>();
 	for (const { filePath } of replayedBlockers.values())
-		unresolvedKeys.add(normalizeMapKey(path.resolve(filePath)));
+		unresolvedKeys.add(normalizeMapKey(resolveUnfolded(filePath)));
 	// A file this message still lists (a stale blocker's note, which no refresh
 	// rewrites) is HELD for the next turn_end, not dropped: the retire is real,
 	// and discarding it leaves the agent with a note for a file that is clean.
@@ -2732,7 +2732,7 @@ async function composeTurnEnd(
 		dropped: resolvedBlockerFilesDropped,
 	} = runtime.blockers.consumeResolvedBlockerFiles(
 		(entry) => {
-			if (unresolvedKeys.has(normalizeMapKey(path.resolve(entry.filePath))))
+			if (unresolvedKeys.has(normalizeMapKey(resolveUnfolded(entry.filePath))))
 				return true;
 			const cost = formatResolvedLine(entry).length + 1;
 			if (
@@ -3148,7 +3148,7 @@ async function composeTurnEnd(
 							runtime
 								.getFileSeqEntries()
 								.map(([filePath, seq]) => [
-									normalizeMapKey(path.resolve(filePath)),
+									normalizeMapKey(resolveUnfolded(filePath)),
 									seq,
 								]),
 						),
@@ -3219,7 +3219,7 @@ async function composeTurnEnd(
 		};
 		const fileSeqByPath: Record<string, number> = {};
 		for (const [filePath, seq] of runtime.getFileSeqEntries()) {
-			fileSeqByPath[normalizeMapKey(path.resolve(filePath))] = seq;
+			fileSeqByPath[normalizeMapKey(resolveUnfolded(filePath))] = seq;
 		}
 		// #4738: read whatever its age; another session's sections ride along,
 		// under either flag.
