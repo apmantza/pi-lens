@@ -141,10 +141,12 @@ function checked(d: Diagnostic): Diagnostic {
 	return row;
 }
 
+/** The one id a source goes by: its server, else its runner. */
+const sourceIdOf = (by: BlockerHolder) => by.serverId ?? by.runnerId;
+
 /** Is it `d`'s own tool that `unconfirmedBy` names? */
 const ownUnconfirmed = (d: Diagnostic) =>
-	d.unconfirmedBy !== undefined &&
-	d.unconfirmedBy === (d.serverId ?? d.runnerId);
+	d.unconfirmedBy !== undefined && d.unconfirmedBy === sourceIdOf(d);
 
 /** One answer about the recorded bytes, as a held blocker reads it. */
 export interface HeldAnswer {
@@ -174,27 +176,21 @@ export function decideHeld(
 		!isCrossFileBlocker(other, file, root);
 	const copies = reported.filter(states);
 	if (copies.length > 0 && standing.some(states)) return undefined;
-	const heldBy: BlockerHolder[] = [];
-	const hold = (h: BlockerHolder) => {
-		if (
-			!heldBy.some(
-				(o) => (o.serverId ?? o.runnerId) === (h.serverId ?? h.runnerId),
-			)
-		)
-			heldBy.push(h);
-	};
-	for (const { runnerId, serverId } of copies)
-		hold(serverId === undefined ? { runnerId } : { runnerId: "lsp", serverId });
 	const due = d.heldBy.filter((h) => !answered(h, d));
-	due.forEach(hold);
+	const repeats = copies.map(({ runnerId, serverId }) =>
+		serverId === undefined ? { runnerId } : { runnerId: "lsp", serverId },
+	);
+	// One entry per source; a copy outranks what the source still owes.
+	const bySource = new Map(
+		[...due, ...repeats].map((h) => [sourceIdOf(h), h] as const),
+	);
+	const heldBy: BlockerHolder[] = [...bySource.values()];
 	const { heldBy: _held, ...own } = d;
 	if (heldBy.length === 0) return ownUnconfirmed(d) ? own : undefined;
 	const markStands =
-		ownUnconfirmed(d) ||
-		due.some((h) => (h.serverId ?? h.runnerId) === d.unconfirmedBy);
+		ownUnconfirmed(d) || due.some((h) => sourceIdOf(h) === d.unconfirmedBy);
 	const next = {
 		...(markStands ? own : checked(own)),
-		...(copies[0]?.column !== undefined && { column: copies[0].column }),
 		heldBy,
 	};
 	return isDeepStrictEqual(next, d) ? d : next;

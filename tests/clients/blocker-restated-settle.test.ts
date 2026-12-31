@@ -218,6 +218,13 @@ describe("#6603: the state table of a held blocker", () => {
 		expect(l.state()).toEqual([]);
 	});
 
+	it("its holder's answer ends 'not checked' when the holder gave no verdict", () => {
+		const l = ledger([{ ...held(TS), unconfirmedBy: "typescript" }]);
+		l.settle({ serverId: "typescript" }, [hint]);
+		expect(l.state()).toEqual([STILL]);
+		expect(l.rows()[0]?.unconfirmedBy).toBeUndefined();
+	});
+
 	it("only a wait expires", () => {
 		const l = ledger([held(owes(TS), BIOME)]);
 		l.runtime.blockers.releaseUnowed(() => false);

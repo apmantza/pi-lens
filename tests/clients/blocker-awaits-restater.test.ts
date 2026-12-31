@@ -341,6 +341,35 @@ describe("#6603: a late server and the blocker that awaits it", () => {
 		expect(releasedUnanswered(w.file)).toBe(false);
 	});
 
+	// Recurrence (CR ETUqz): a reader that outlives its session settles nothing
+	// in the next one, whose own stored answers it has not read.
+	it("a read that ends in the next session releases none of its blockers", async () => {
+		const w = waiting("ts");
+		w.mark();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () => {
+				const kept = w.runtime.blockers.peekInlineBlockers()[0];
+				w.runtime.resetForSession();
+				resetPendingAuxiliaryCoverage();
+				w.runtime.blockers.recordInlineBlockers(
+					w.file,
+					"STOP",
+					1,
+					["eslint"],
+					[1],
+					undefined,
+					kept?.diagnostics,
+				);
+				return new Map();
+			},
+		} as never);
+		getOwnedLspService();
+		const generation = w.runtime.sessionGeneration;
+		await absorbLatePrimaryBlockers(w.runtime, path.dirname(w.file), session);
+		expect(w.runtime.sessionGeneration).not.toBe(generation);
+		expect(w.runtime.blockers.peekInlineBlockers()).toHaveLength(1);
+	});
+
 	// Recurrence (PR #6778 V8): the filter could go without a red. A server that
 	// answered these bytes owes nothing, though its pair stays in the store.
 	it("a server whose answer was told owes none", () => {
