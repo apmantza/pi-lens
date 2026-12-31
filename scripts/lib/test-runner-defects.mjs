@@ -3,6 +3,9 @@
  * `<row>/<event>`. `got` is the exact answer: any other wrong one fails, and a
  * right one fails as a stale entry. Reproduce with
  * `node scripts/local-nightly.mjs --test-runners=<row>`.
+ *
+ * An entry with `platforms` (`process.platform` values) holds only there: on
+ * any other one the row must pass. `declare` reads it.
  */
 const issue = 6797;
 
@@ -19,7 +22,13 @@ const noName = (runner) => ({
 });
 
 export const TEST_RUNNER_DEFECTS = {
-	"vitest-latest/failing": noFile("vitest"),
+	// Vitest on Windows names the file.
+	"vitest-latest/failing": {
+		...noFile("vitest"),
+		platforms: ["linux", "darwin"],
+	},
+	// The Windows runner answers with no name and no file.
+	"pytest-latest/failing": { ...noName("pytest"), platforms: ["win32"] },
 	"jest-latest/failing": noFile("jest"),
 	"go-test/failing": noFile("go"),
 	"cargo-test/failing": noName("cargo"),

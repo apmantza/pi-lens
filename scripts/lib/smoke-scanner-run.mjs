@@ -124,7 +124,20 @@ async function fullScan(tool, root) {
  * the planted file, and a finding the report does not name is not told. A
  * refusal with its reason is an answer only where the config or binary is bad.
  */
-export function observe(scan, { event, root, file, refusal: expected }) {
+export function observe(
+	scan,
+	{ event, root, file, refusal: expected, advisories },
+) {
+	// `advisories`: the tool and planted rule of a `liveAdvisories` row.
+	const unplanted =
+		advisories && (event === "fixed" || event === "ignored")
+			? scan.diagnostics.filter(
+					(d) =>
+						d.rule.startsWith(`${advisories.tool}:`) &&
+						d.rule !== advisories.planted,
+				)
+			: [];
+	const found = scan.diagnostics.filter((d) => !unplanted.includes(d));
 	const refusal = scan.refused;
 	if (event === "broken" || event === "crash") {
 		// A normal scan, or a tool that never started, is no answer to either.
@@ -151,7 +164,7 @@ export function observe(scan, { event, root, file, refusal: expected }) {
 			skipReason: "did-not-answer",
 			diagnostics: [],
 		};
-	const told = scan.diagnostics.filter((d) => {
+	const told = found.filter((d) => {
 		const rel = path.relative(root, path.resolve(root, d.filePath));
 		return (
 			(file === undefined || rel === file) &&
@@ -161,7 +174,7 @@ export function observe(scan, { event, root, file, refusal: expected }) {
 	// Clean means nothing at all: findings elsewhere are their own answer.
 	const answer = told.length
 		? told
-		: scan.diagnostics.map((d) => ({
+		: found.map((d) => ({
 				...d,
 				rule: `${d.rule} in ${path.relative(root, path.resolve(root, d.filePath))}`,
 				line: undefined,
@@ -170,7 +183,8 @@ export function observe(scan, { event, root, file, refusal: expected }) {
 		status: "succeeded",
 		// A clean answer counts only when a scan was stored.
 		inconclusive: (event === "fixed" || event === "ignored") && !scan.ran,
-		elsewhere: !told.length && scan.diagnostics.length > 0,
+		elsewhere: !told.length && found.length > 0,
+		unplanted: unplanted.map((d) => d.rule),
 		diagnostics: answer.map((d) => ({
 			rule: d.rule,
 			line: d.line,
@@ -346,6 +360,7 @@ export async function runScannerEvents(
 				root: made.root,
 				file,
 				refusal: spec.refusal[name],
+				advisories: spec.liveAdvisories && { tool, planted: want.rule },
 			});
 			const as = judgeAs ?? (name === "crash" ? "broken" : name);
 			const judged = judgeEvent(as, seen, {
@@ -353,6 +368,8 @@ export async function runScannerEvents(
 				sameRule: true,
 				...judging,
 			});
+			if (seen.unplanted?.length)
+				judged.detail += ` [advisories not planted: ${seen.unplanted.join(", ")}]`;
 			if (verbose)
 				console.error(
 					`[${tool} ${event}] ${judged.kind}: ${judged.detail} ${scan.refused ?? ""}`,
