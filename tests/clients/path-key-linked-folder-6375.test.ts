@@ -8,16 +8,20 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { advisoryPathKey } from "../../clients/advisory-provenance.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { mergeDeferredTargets } from "../../clients/deferred-test-targets.js";
 import { toRunnerDisplayPath } from "../../clients/dispatch/runner-context.js";
+import { recordMutationThroughSeam } from "../../clients/mutation-bridge.js";
+import { readLatestProjectSequence } from "../../clients/project-changes.js";
+import { countFileLines } from "../../clients/read-guard-tool-lines.js";
 import { parseUntrackedIgnoredOutput } from "../../clients/git-tracked-ignore.js";
 import { opaqueBaselineSlot } from "../../clients/opaque-mutation-scan.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	buildReverseDependencyIndexFromSnapshot,
+	getAffectedFilesFromIndex,
 	getReverseDepsFromIndex,
 } from "../../clients/reverse-deps.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -48,7 +52,10 @@ describe.skipIf(process.platform === "win32")(
 			fs.writeFileSync(path.join(repo, "a.ts"), "export const a = 1;\n");
 		});
 
-		afterEach(() => removeTempDirSync(base));
+		afterEach(() => {
+			vi.unstubAllEnvs();
+			removeTempDirSync(base);
+		});
 
 		it("finds the importers of a file named through the link", () => {
 			const a = normalizeMapKey(path.join(repo, "a.ts"));
@@ -101,5 +108,75 @@ describe.skipIf(process.platform === "win32")(
 		it("finds a mutation baseline recorded under the root's real name", () => {
 			expect(opaqueBaselineSlot(spelled, 1)).toBe(opaqueBaselineSlot(repo, 1));
 		});
+
+		it("counts turn state and importers for a file named through the link", () => {
+			const a = normalizeMapKey(path.join(repo, "a.ts"));
+			const b = normalizeMapKey(path.join(repo, "b.ts"));
+			const index = buildReverseDependencyIndexFromSnapshot({
+				projectRoot: repo,
+				generatedAt: "",
+				files: {},
+				reverseDeps: { [a]: [b] },
+			} as never);
+			const linked = spelled + "/a.ts";
+			expect(getAffectedFilesFromIndex(index!, linked)).toEqual([b]);
+			expect(new CacheManager().toTurnStateKey(linked, repo)).toBe("a.ts");
+		});
+
+		it("replays a change under the file the counter counted", () => {
+			vi.stubEnv("PILENS_DATA_DIR", path.join(base, "data"));
+			const real = path.join(repo, "pkg", "a.ts");
+			fs.mkdirSync(path.join(repo, "pkg", "sub"), { recursive: true });
+			fs.writeFileSync(real, "export const a = 1;\n");
+			fs.symlinkSync(path.join(repo, "pkg", "sub"), path.join(repo, "in"));
+			const linked = repo + "/in/../a.ts";
+			const { runtime, deps } = bridge();
+
+			recordMutationThroughSeam({ filePath: linked, kind: "write" }, deps);
+			runtime.recordProjectMutations({
+				paths: [linked],
+				source: "external",
+				cwd: repo,
+			});
+
+			expect(runtime.getFileSeq(real)).toBe(2);
+			const replayed = readLatestProjectSequence(repo).fileSeqByPath;
+			expect([...replayed]).toEqual([[normalizeMapKey(real), 2]]);
+		});
+
+		it("keeps a file a link puts outside the project out of the turn state", () => {
+			vi.stubEnv("PILENS_DATA_DIR", path.join(base, "data"));
+			const outside = path.join(base, "outside");
+			fs.mkdirSync(path.join(outside, "sub"), { recursive: true });
+			fs.writeFileSync(path.join(outside, "a.ts"), "export const a = 1;\n");
+			fs.symlinkSync(path.join(outside, "sub"), path.join(repo, "out"));
+			const { cacheManager, deps } = bridge();
+
+			recordMutationThroughSeam(
+				{ filePath: repo + "/out/../a.ts", kind: "write" },
+				deps,
+			);
+
+			expect(Object.keys(cacheManager.readTurnState(repo).files)).toEqual([]);
+		});
+
+		/** The mutation bridge of a session rooted at the project. */
+		function bridge() {
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = repo;
+			runtime.setTelemetryIdentity({ sessionId: "s-6375" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const deps = {
+				getRuntime: () => runtime as never,
+				getCacheManager: () => cacheManager,
+				getProjectRoot: () => repo,
+				getDispatchCwd: () => repo,
+				countFileLines,
+				isRecordable: () => true,
+				dbg: () => {},
+			};
+			return { runtime, cacheManager, deps };
+		}
 	},
 );

@@ -1048,7 +1048,7 @@ export class RuntimeCoordinator {
 						sessionId: this.turnSession(args.sessionId),
 						turnIndex: this.turnIndex,
 						source: args.source,
-						filePath: path.resolve(args.filePath),
+						filePath: resolveUnfolded(args.filePath),
 						fileSeq: logged.fileSeq,
 						changedRange: args.changedRange,
 					};
@@ -1107,7 +1107,7 @@ export class RuntimeCoordinator {
 						sessionId: this.telemetrySessionId,
 						turnIndex: this.turnIndex,
 						source: args.source,
-						filePath: path.resolve(paths[index] as string),
+						filePath: resolveUnfolded(paths[index] as string),
 						fileSeq: bump.fileSeq,
 					}));
 				});

@@ -214,7 +214,12 @@ export class CacheManager {
 		const root = resolveUnfolded(projectRoot);
 		const abs = resolveUnfolded(filePath, root);
 		if (normalizeMapKey(abs) === normalizeMapKey(root)) return false;
-		return isUnderDir(abs, root);
+		// `isUnderDir` also reads the spelling, which cancels `..` as text: hand
+		// it the file the key names when the two can differ (#6375).
+		return isUnderDir(
+			abs.split("/").includes("..") ? normalizeMapKey(abs) : abs,
+			root,
+		);
 	}
 
 	getTurnFileState(filePath: string, cwd: string): TurnFileState | undefined {
