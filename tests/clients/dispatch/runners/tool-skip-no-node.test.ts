@@ -9,7 +9,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import markdownlintRunner from "../../../../clients/dispatch/runners/markdownlint.js";
-import { toolAbsentSkip } from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
+import {
+	resolveToolCommandWithInstallFallback,
+	toolAbsentSkip,
+} from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
 import {
 	resetUserNotifier,
 	wireUserNotifier,
@@ -138,6 +141,20 @@ describe.skipIf(process.platform === "win32")(
 			);
 
 			expect(await runMarkdownlint()).toBe("probe-rejected");
+			expect(notices).toEqual([]);
+		});
+
+		// #6798: the exception for 127 once covered every tool, so a present but
+		// broken Java read as a missing runtime, which a commit may pass over.
+		it("keeps a java that exited 127 as probe-rejected without node", async () => {
+			installOnPath("java", "#!/bin/sh\nexit 127\n");
+
+			expect(
+				await resolveToolCommandWithInstallFallback(env.tmpDir, "java"),
+			).toBeFalsy();
+			expect(
+				toolAbsentSkip(env.tmpDir, { id: "java", runtime: true }).skipReason,
+			).toBe("probe-rejected");
 			expect(notices).toEqual([]);
 		});
 

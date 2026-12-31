@@ -183,7 +183,7 @@ export interface ToolSkipSource {
  * | verdict | reason |
  * | --- | --- |
  * | transient (probe timeout, host stall, unspawnable finder, retries spent), or a bad workspace | `probe-incomplete` |
- * | non-installable (found, rejected its version probe), unless it exited 127 and there is no Node (#6794) | `probe-rejected` |
+ * | non-installable (found, rejected its version probe), unless an npm tool exited 127 and there is no Node (#6794) | `probe-rejected` |
  * | cause `policy-denied`, or trust refused the project binary the runner's own lookup found | `trust-refused` |
  * | missing otherwise, or no verdict, for a runtime the tool needs, or an npm tool on a host with no Node (#6794) | `runtime-missing` |
  * | missing otherwise, or no verdict, the managed install is off and the installer would install the tool | `install-disabled` |
@@ -203,10 +203,19 @@ export function toolAbsentSkip(
 	const verdict = ownVerdict ? tool.verdict : checker?.getVerdict(cwd);
 	if (verdict?.outcome === "transient" || verdict?.cause === "bad-cwd")
 		return skipped("probe-incomplete");
-	// #6794: 127 is `env` failing to find a shim's interpreter; without Node
-	// that rejection says nothing about the tool, so the Node question goes first.
-	const rejected = verdict?.outcome === "non-installable";
-	if (rejected && verdict?.probeStatus !== 127)
+	// #6794: without Node an npm tool cannot be installed, verified or run.
+	const managed =
+		tool.id && (getToolCommandSpec(tool.id)?.managedToolId ?? tool.id);
+	const lacksNode = (): boolean =>
+		!!managed &&
+		getToolInstallStrategy(managed) === "npm" &&
+		nodeProgram(cwd) === undefined;
+	// 127 is `env` failing to find a shim's interpreter: where that is the
+	// missing Node, the rejection says nothing about the tool itself.
+	if (
+		verdict?.outcome === "non-installable" &&
+		!(verdict.probeStatus === 127 && lacksNode())
+	)
 		return skipped("probe-rejected");
 	if (
 		verdict?.cause === "policy-denied" ||
@@ -214,17 +223,7 @@ export function toolAbsentSkip(
 		checker?.projectBinaryRefused?.(cwd) === true
 	)
 		return skipped("trust-refused");
-	// #6794: without Node an npm tool cannot be installed, verified or run.
-	const managed =
-		tool.id && (getToolCommandSpec(tool.id)?.managedToolId ?? tool.id);
-	if (
-		tool.runtime === true ||
-		(managed &&
-			getToolInstallStrategy(managed) === "npm" &&
-			nodeProgram(cwd) === undefined)
-	)
-		return skipped("runtime-missing");
-	if (rejected) return skipped("probe-rejected");
+	if (tool.runtime === true || lacksNode()) return skipped("runtime-missing");
 	return skipped(
 		isToolInstallDisabled() &&
 			tool.id !== undefined &&
