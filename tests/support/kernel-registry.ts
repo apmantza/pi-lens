@@ -590,7 +590,7 @@ const PROJECT_JSON_READ: Kernel = {
 			reason: OWN + " (the fix worklog, one JSON object per line)",
 		},
 		"clients/govulncheck-client.ts#json-parse-of-file-text": {
-			sites: ["splitJsonStream:6e84c195", "extractBalancedObjects:746b5fab"],
+			sites: ["readJsonValues:7fcc1073"],
 			reason: NOT_A_FILE + " (govulncheck JSON stream on stdout)",
 		},
 		"clients/grammar-source.ts#json-parse-of-file-text": {

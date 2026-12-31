@@ -20,6 +20,7 @@ import type {
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { markDisposition } from "../../clients/diagnostic-dispositions.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -78,6 +79,17 @@ async function runTurn(opts: {
 	previous: DeadCodeResult | null;
 	current: DeadCodeResult;
 	edited: string[];
+	/** The tool ran one folder above the session and prints paths from there. */
+	toolRanAbove?: boolean;
+	/** As above, and each path leads back down into the session folder. */
+	toolRanFromParent?: boolean;
+	/**
+	 * Each issue is in a folder named like the scan root (`app/app/mod.py`),
+	 * beside the root's own `mod.py`; the edit is to the inner one.
+	 */
+	nested?: boolean;
+	/** The user marked this symbol of `mod.py` as a false positive. */
+	marked?: string;
 }): Promise<{
 	advisory: string;
 	analyzeCalls: number;
@@ -91,9 +103,35 @@ async function runTurn(opts: {
 		if (opts.previous) {
 			cacheManager.writeCache(CACHE_KEY, opts.previous, env.tmpDir);
 		}
-		const stub = stubClient(opts.current);
+		const fromParent: DeadCodeResult = {
+			...opts.current,
+			scanRoot: path.dirname(env.tmpDir),
+			unusedExports: opts.current.unusedExports.map((found) => ({
+				...found,
+				file: path.posix.join(path.basename(env.tmpDir), found.file ?? ""),
+			})),
+		};
+		const base = path.basename(env.tmpDir);
+		const edited = opts.nested
+			? opts.edited.map((rel) => path.join(base, rel))
+			: opts.edited;
+		if (opts.nested) {
+			fs.writeFileSync(path.join(env.tmpDir, "mod.py"), "x = 1\n");
+		}
+		const stub = stubClient(
+			opts.nested
+				? {
+						...fromParent,
+						scanRoot: env.tmpDir,
+					}
+				: opts.toolRanFromParent
+					? fromParent
+					: opts.toolRanAbove
+						? { ...opts.current, scanRoot: path.dirname(env.tmpDir) }
+						: opts.current,
+		);
 
-		for (const rel of opts.edited) {
+		for (const rel of edited) {
 			const abs = path.join(env.tmpDir, rel);
 			fs.mkdirSync(path.dirname(abs), { recursive: true });
 			fs.writeFileSync(abs, "x = 1\n");
@@ -102,6 +140,22 @@ async function runTurn(opts: {
 				{ start: 1, end: 1 },
 				false,
 				env.tmpDir,
+			);
+		}
+
+		if (opts.marked) {
+			const filePath = path.join(env.tmpDir, "mod.py");
+			markDisposition(
+				env.tmpDir,
+				{
+					cwd: env.tmpDir,
+					filePath,
+					rule: "dead-code:export",
+					message: "Unused function " + opts.marked,
+					line: 1,
+					content: fs.readFileSync(filePath, "utf8"),
+				},
+				"false-positive",
 			);
 		}
 
@@ -285,5 +339,67 @@ describe("turn_end dead-code delta", () => {
 		// The scan still runs — it seeds the baseline for the next turn.
 		expect(analyzeCalls).toBe(1);
 		expect(advisory).not.toContain("Newly unused Python symbols");
+	});
+});
+
+// Recurrence #6772: the delta read vulture's paths against the session folder,
+// so the Python root's `mod.py` named a same-named file below it.
+describe("turn_end dead-code delta from below the project root (#6772)", () => {
+	it("keeps a root finding off the same-named edited file", async () => {
+		const { advisory, analyzeCalls } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			toolRanAbove: true,
+		});
+
+		expect(analyzeCalls).toBe(1);
+		expect(advisory).not.toContain("orphaned");
+	});
+});
+
+// Recurrence #6772: the advisory printed vulture's own path, which names no file
+// from a session folder below the folder vulture ran in.
+describe("turn_end dead-code paths from below the project root (#6772)", () => {
+	it("prints the path the session can open", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			toolRanFromParent: true,
+		});
+
+		expect(advisory).toContain("  mod.py:1 — unused function orphaned");
+	});
+
+	// The mark is keyed on the file the user sees, not on a path resolved
+	// against the session folder.
+	it("stays silent about a marked finding", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			toolRanFromParent: true,
+			marked: "orphaned",
+		});
+
+		expect(advisory).not.toContain("orphaned");
+	});
+});
+
+// Recurrence #6772: the runner's path lookup drops a leading folder named like
+// the root it starts from, so `app/app/mod.py` was read as `app/mod.py`.
+describe("turn_end dead-code in a folder named like the root (#6772)", () => {
+	it("reports the file vulture named", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			nested: true,
+		});
+
+		expect(advisory).toMatch(
+			/ {2}pi-lens-dead-code-turn-[^/\\]+[/\\]mod\.py:1 — unused function orphaned/,
+		);
 	});
 });

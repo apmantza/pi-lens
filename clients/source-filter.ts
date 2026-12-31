@@ -36,6 +36,7 @@ import {
 	type DirectoryListing,
 	shouldRecurseIntoDir,
 	walkTreeRecursiveSync,
+	type WalkVisitor,
 	walkTreeStackAsync,
 } from "./source-walker.js";
 
@@ -221,6 +222,11 @@ export interface SourceCollectionOptions {
 	includeNamedFiles?: boolean;
 	/** Keep generated/codegen files instead of filtering them (default: false) */
 	includeGenerated?: boolean;
+	/**
+	 * Keep a compiled file that has a source twin (`a.mjs` beside `a.mts`), for
+	 * a caller whose tool reads the compiled one (default: false).
+	 */
+	includeBuildArtifacts?: boolean;
 	/** Keep declaration stubs such as .d.ts (default: false) */
 	includeDeclarationFiles?: boolean;
 	/** Inspect a small header prefix for generated-code banners (default: true) */
@@ -319,6 +325,11 @@ function createKeptFilesAccumulator(
 export interface SourceCollectionResult {
 	files: string[];
 	entryBudgetExceeded: boolean;
+	/**
+	 * A directory could not be read, so `files` proves nothing about what is
+	 * absent (#6772).
+	 */
+	directoryUnreadable?: true;
 	/**
 	 * Observability counters for #1107 (phase 1 — counting only, no behavior
 	 * change; the content-probe escape hatch for name-only matches is phase 2).
@@ -713,7 +724,10 @@ function classifyEntry(
 		// changes what gets skipped) so an invisible coverage hole (a real
 		// `src/gen.ts` silently dropped by the name heuristic) is at least
 		// visible via `SourceCollectionResult` and the walk's rollup log line.
-		if (isBuildArtifact(fullPath, probeCache, siblings)) {
+		if (
+			options?.includeBuildArtifacts !== true &&
+			isBuildArtifact(fullPath, probeCache, siblings)
+		) {
 			if (skipCounters) skipCounters.buildArtifactSkips += 1;
 			return {};
 		}
@@ -827,7 +841,11 @@ export function collectSourceFilesWithBudget(
 	// then trips on the following entry, matching the pre-#761 loop exactly.
 	let lastSiblings: DirectoryListing | undefined;
 	let lastFolder = rootDir;
-	walkTreeRecursiveSync(rootDir, (entry, fullPath, siblings) => {
+	let directoryUnreadable = false;
+	const onUnreadable = (): void => {
+		directoryUnreadable = true;
+	};
+	const visit: WalkVisitor = (entry, fullPath, siblings) => {
 		if (kept.isFull()) return "stop"; // hard cap (#250)
 		if (!chargeEntryBudget(budget)) return "stop"; // entry budget (#760)
 		const folder =
@@ -856,7 +874,8 @@ export function collectSourceFilesWithBudget(
 			if (kept.isFull()) return "stop";
 		}
 		return "skip";
-	});
+	};
+	walkTreeRecursiveSync(rootDir, visit, onUnreadable);
 	attributeBatch.flush(attributeHost);
 	const attributeResult = attributeBatch.attributeResult(
 		kept.list().length,
@@ -866,6 +885,7 @@ export function collectSourceFilesWithBudget(
 	return {
 		files: kept.list(),
 		entryBudgetExceeded: budget.exceeded,
+		...(directoryUnreadable ? { directoryUnreadable: true as const } : {}),
 		generatedOrArtifactSkips: skipCounters.generatedOrArtifactSkips,
 		buildArtifactSkips: skipCounters.buildArtifactSkips,
 		generatedDirSkips: skipCounters.generatedDirSkips,
@@ -947,6 +967,7 @@ export async function collectSourceFilesWithBudgetAsync(
 	// but preserved verbatim, so both stay byte-identical to their pre-#761 form.
 	let lastSiblings: DirectoryListing | undefined;
 	let lastFolder = rootDir;
+	let directoryUnreadable = false;
 	await walkTreeStackAsync(
 		rootDir,
 		(entry, fullPath, siblings) => {
@@ -983,6 +1004,9 @@ export async function collectSourceFilesWithBudgetAsync(
 			return "skip";
 		},
 		{
+			onUnreadable: () => {
+				directoryUnreadable = true;
+			},
 			// 50 entries/chunk keeps the worst-case synchronous burst under ~40ms
 			// even on a cold scan where every kept file pays the 4 KB generated-
 			// header read (measured on a 2k-file fixture). Larger values regress
@@ -1004,6 +1028,7 @@ export async function collectSourceFilesWithBudgetAsync(
 	return {
 		files: kept.list(),
 		entryBudgetExceeded: budget.exceeded,
+		...(directoryUnreadable ? { directoryUnreadable: true as const } : {}),
 		generatedOrArtifactSkips: skipCounters.generatedOrArtifactSkips,
 		buildArtifactSkips: skipCounters.buildArtifactSkips,
 		generatedDirSkips: skipCounters.generatedDirSkips,
