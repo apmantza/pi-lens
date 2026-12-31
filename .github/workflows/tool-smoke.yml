@@ -798,11 +798,11 @@ jobs:
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
         # #6475: 18 s was the slowest of 14 runs; installs need the margin.
-        timeout-minutes: 5
+        timeout-minutes: 10
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
+          PATH="$RUNNER_TEMP/linters/bin:$PATH" node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
 
       # Nightly `lens_diagnostics mode=full` row (#2780): the clean gate above
       # drives `lsp_diagnostics`; this drives `lens_diagnostics`, the default

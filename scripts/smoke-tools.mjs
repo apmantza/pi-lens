@@ -856,7 +856,7 @@ const FIXTURES = [
  * yet. Every row carries a cell for every phase (`scripts/lib/lsp-phase-grid.mjs`).
  */
 const NOT_BUILT = {
-	exempt: "the phase runner is not built for this row yet #5956",
+	exempt: "the phase runner is not built for this row yet #6475",
 };
 
 /**
@@ -2174,11 +2174,11 @@ const LSP_FIXTURES = [
 			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
-					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #6475",
 			},
 			confirmedClean: {
 				exempt:
-					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
+					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #6475",
 			},
 		},
 		kit: {
@@ -2816,7 +2816,7 @@ const LSP_FIXTURES = [
 			"cmake-language-server 0.1.11 has no diagnostics: the word does not occur in its source and it sends no publishDiagnostics",
 		phases: {
 			appears: {
-				exempt: "cmake-language-server documents no diagnostics provider #5956",
+				exempt: "cmake-language-server documents no diagnostics provider #6475",
 			},
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
