@@ -1998,7 +1998,7 @@ export interface LSPClientState {
  */
 const ACTIVE_CLIENTS_FAMILY = "lsp-client.active-clients";
 /** Bump when the cell's shape changes. */
-const ACTIVE_CLIENTS_VERSION = 1;
+const ACTIVE_CLIENTS_VERSION = 2;
 
 function activeLspClientSet(): Set<LSPClientState> {
 	return getProcessSingleton(
