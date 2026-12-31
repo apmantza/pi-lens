@@ -118,7 +118,7 @@ describe("RuffClient.ensureAvailable() — in-flight dedupe (#120)", () => {
 		}
 	});
 
-	it("suppresses failed installs until the session resets", async () => {
+	it("does not repeat a failed install inside its cooldown, and re-arms on a session reset", async () => {
 		safeSpawnAsync.mockResolvedValue({
 			status: 1,
 			error: Object.assign(new Error("not found"), { code: "ENOENT" }),
