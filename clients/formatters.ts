@@ -2089,7 +2089,7 @@ async function configuredFormatters(
 		durationMs: 0,
 		metadata: {
 			formatter: available ? (formatter?.name ?? null) : null,
-			reason: configuredFormatterReason(name, available),
+			reason: configuredFormatterReason(name, verdict),
 			outcome: "miss" satisfies FormatterSelectionOutcome,
 			cached: false,
 			cwd,
@@ -2126,21 +2126,22 @@ function formatterAvailable(
 ): Promise<CandidateVerdict> {
 	if (shouldAutoInstallTool(formatter.name))
 		return Promise.resolve("available");
-	// A detection that threw is not this formatter being available.
-	return detectCandidate(formatter, cwd, { named: true }).then((candidate) =>
-		"error" in candidate && candidate.detected
-			? "missing"
-			: candidate.outcome.verdict,
+	// A detection that threw detected nothing, so it is never "available".
+	return detectCandidate(formatter, cwd, { named: true }).then(
+		(candidate) => candidate.outcome.verdict,
 	);
 }
 
 /** The `formatter_selected` reason for a configured-language decision. */
 function configuredFormatterReason(
 	name: string | null,
-	available: boolean,
+	verdict: CandidateVerdict,
 ): string {
 	if (name === null) return "disabled-for-language";
-	return available ? "configured-for-language" : "configured-unavailable";
+	if (verdict === "unreachable") return "probe-timeout";
+	return verdict === "available"
+		? "configured-for-language"
+		: "configured-unavailable";
 }
 
 /**

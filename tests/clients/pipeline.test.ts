@@ -37,6 +37,7 @@ import {
 	runPipeline,
 } from "../../clients/pipeline.js";
 import {
+	appendToldLine,
 	readTranscript,
 	toldRow,
 	withToldTexts,
@@ -73,6 +74,9 @@ import {
 	wireDiagnosticsBusEmitter,
 } from "../../clients/diagnostics-publish.js";
 
+/** Binaries whose PATH lookup times out. */
+const stalledLookups = vi.hoisted(() => new Set<string>());
+
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import("../../clients/safe-spawn.js")>();
@@ -84,6 +88,18 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 				args: readonly string[],
 				options?: Parameters<typeof actual.safeSpawnAsync>[2],
 			) => {
+				if (
+					(command === "which" || command === "where") &&
+					stalledLookups.has(args[0] ?? "")
+				)
+					return {
+						stdout: "",
+						stderr: "",
+						status: null,
+						error: new Error("Process timed out after 5000ms"),
+						failure: "timeout",
+						spawnFailure: { kind: "timeout" },
+					};
 				if (command === "cargo" && args[0] === "--version") {
 					return { stdout: "cargo 1.82.0", stderr: "", status: 0 };
 				}
@@ -2357,6 +2373,51 @@ describe("Pipeline", () => {
 				false,
 				false,
 			]);
+		});
+
+		// #4909: a format nobody could ask for is not a clean run, or the shown
+		// line drops as "clean" and takes the sentence with it.
+		it("a format skipped on a stalled lookup is told and leaves the run not clean", async () => {
+			const filePath = createTempFile(tmpDir, "lib.rs", "fn main() {}\n");
+			createTempFile(tmpDir, "Cargo.toml", "[package]\nname='a'\n");
+			const { clearFormatterCache } =
+				await import("../../clients/formatters.js");
+			clearFormatterCache();
+			stalledLookups.add("rustfmt");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				cleanDispatch(answered),
+			);
+			try {
+				const result = await runPipeline(
+					createMockContext(filePath, {
+						getFlag: (name: string) => name === "immediate-format",
+					}),
+					createMockDeps({
+						getFormatService: () => getFormatService("stalled-lookup", true),
+					}),
+				);
+
+				expect([result.told?.allClear, result.checkedClean]).toEqual([
+					false,
+					false,
+				]);
+				expect(result.output).not.toContain(" clean · ");
+				const shown: unknown[] = [];
+				appendToldLine(
+					{ appendEntry: (_type, data) => shown.push(data) },
+					{
+						before: new Set(),
+						content: [{ text: result.output }],
+						told: [{ text: result.output, ...result.told }],
+						file: filePath,
+						blocked: false,
+					},
+				);
+				expect(JSON.stringify(shown)).toContain("Auto-format did not run");
+			} finally {
+				stalledLookups.clear();
+				clearFormatterCache();
+			}
 		});
 
 		it("shows a new warning instead of clean without blocking the write", async () => {

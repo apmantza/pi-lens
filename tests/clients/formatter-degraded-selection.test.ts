@@ -197,6 +197,26 @@ describe("a degraded formatter selection is not cached (#1539)", () => {
 	});
 });
 
+describe("a stalled configured formatter is logged as not asked (#4909)", () => {
+	it("names the probe timeout, not an unavailable formatter", async () => {
+		const { cwd, filePath } = rustProject();
+		fs.writeFileSync(
+			path.join(cwd, ".pi-lens.json"),
+			JSON.stringify({
+				languages: { rust: { format: { formatter: "rustfmt" } } },
+			}),
+		);
+		safeSpawnAsync.mockImplementation(pathLookups({ rustfmt: "stall" }));
+
+		const selection = await getFormattersForFile(filePath, cwd);
+
+		expect(selection.notAsked).toEqual(["rustfmt"]);
+		expect(selections()[0]?.metadata).toMatchObject({
+			reason: "probe-timeout",
+		});
+	});
+});
+
 describe("the poison guard sees every binary a detect probed (#1539)", () => {
 	it("does not claim a stall for a candidate this pass never probed", async () => {
 		// The binding case for replacing the `command[0]` derivation, and the one

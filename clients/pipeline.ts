@@ -126,11 +126,8 @@ import {
 	getProjectIgnoreMatcher,
 	isExcludedDirName,
 } from "./file-utils.js";
-import {
-	type FormatService,
-	type FormatPhaseResult,
-	formatNotAskedText,
-} from "./format-service.js";
+import type { FormatPhaseResult, FormatService } from "./format-service.js";
+import { formatNotAskedText } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
@@ -1966,7 +1963,7 @@ function buildAllClearOutput(
 	elapsed: number,
 	filePath: string,
 	tellOnce: OnceText,
-	besideErrors: boolean,
+	noCleanLine: boolean,
 ): string {
 	const kind = detectFileKind(filePath);
 	const langLabel = kind
@@ -1992,7 +1989,7 @@ function buildAllClearOutput(
 	}
 	if (verdict.checked && unknown)
 		return `\u26a0 ${langLabel}: no blockers · ${elapsed}ms\n  ${unknown}`;
-	if (verdict.checked && besideErrors) return "";
+	if (verdict.checked && noCleanLine) return "";
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
 		: tellOnce(
@@ -3409,6 +3406,9 @@ async function analysePipeline(
 	let allClear = false;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
+	// A formatter refused or not asked (#4909) leaves the run incomplete.
+	const formatSkipped =
+		formattersRefused.length > 0 || formatNotAsked !== undefined;
 	// #6776: listed errors say nothing of new warnings or of a check that did not
 	// finish, so the file's status stays beside them. Only the clean line goes.
 	const besideErrors = output === "\n\n" + openErrors.text;
@@ -3424,7 +3424,7 @@ async function analysePipeline(
 			elapsed,
 			filePath,
 			tellOnce,
-			besideErrors,
+			besideErrors || formatSkipped,
 		);
 		// A status already printed is empty.
 		output = [output, status].filter(Boolean).join("\n\n");
@@ -3433,14 +3433,13 @@ async function analysePipeline(
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&
 			!dispatchResult.unknownWarnings &&
-			formattersRefused.length === 0;
+			!formatSkipped;
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a hint renders no text) and no blocker it keeps.
-		// A refused formatter leaves the run incomplete.
 		checkedClean =
 			!besideErrors &&
-			formattersRefused.length === 0 &&
+			!formatSkipped &&
 			dispatchResult.verdict.checked &&
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
 			storedDiagnostics.length === 0;
