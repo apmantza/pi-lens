@@ -431,11 +431,16 @@ describe("a linter the capture got no verdict from", () => {
 	});
 
 	const canLock = process.platform !== "win32" && process.getuid?.() !== 0;
-	it.each([
-		["unreadable", false, async () => "unreadable" as const],
-		["copy-unwritable", true, async () => ({ content: "BAD_SH\n" })],
-	])("asked but got no bytes (%s)", async (skip, lock, before) => {
-		if (lock && !canLock) return;
+	it.for([
+		["unreadable", false, async (): Promise<"unreadable"> => "unreadable"],
+		[
+			"copy-unwritable",
+			true,
+			async (): Promise<{ content: string }> => ({ content: "BAD_SH\n" }),
+		],
+	] as const)("asked but got no bytes (%s)", async (cell, context) => {
+		const [skip, lock, before] = cell;
+		context.skip(lock && !canLock);
 		let dir = "";
 		try {
 			expect(

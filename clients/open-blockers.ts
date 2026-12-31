@@ -114,7 +114,7 @@ export function blockerSection(
 				deadLines,
 			);
 		// #4483: `body` already says below its rows why nobody knows an age.
-		const note = noteOn(rows.map((d) => ({ ...d, originUnknown: undefined })));
+		const note = noteOn(rows.map(({ originUnknown: _said, ...d }) => d));
 		return `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${body}${note === undefined ? "" : `\n  ${note}`}`;
 	};
 	const { keptDiagnostics } = policy;
