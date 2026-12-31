@@ -1767,6 +1767,43 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 
 	// Recurrence (#4487): a turn whose cascade did not cover a neighbour with
 	// known errors said nothing about it, which reads as resolved.
+	// Recurrence (#6800 review): a replaced run counted as the neighbour's last
+	// observer, so an error it saw got neither its own row nor the unresolved line.
+	it("a neighbour only a replaced run saw keeps its unresolved line", async () => {
+		const env = setupTestEnvironment("cascade-6758-replaced-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			const cacheManager = new CacheManager(false);
+			const a = path.join(env.tmpDir, "a.ts");
+			const x = path.join(env.tmpDir, "x.ts");
+			const y = path.join(env.tmpDir, "y.ts");
+			const runOf = async (neighbor: string, message: string) => ({
+				filePath: a,
+				result: await computedResult(env.tmpDir, a, [[neighbor, [message]]]),
+				neighborCount: 1,
+				diagnosticCount: 1,
+				checkedAt: Date.now(),
+			});
+
+			runtime.beginTurn();
+			edit(cacheManager, a, env.tmpDir);
+			runtime.appendCascadeRun(await runOf(x, "error in x"));
+			expect(await turnEndOf(runtime, cacheManager, env.tmpDir)).toContain(
+				"error in x",
+			);
+
+			runtime.beginTurn();
+			edit(cacheManager, a, env.tmpDir);
+			runtime.appendCascadeRun(await runOf(x, "error in x"));
+			runtime.appendCascadeRun(await runOf(y, "error in y"));
+			const second = await turnEndOf(runtime, cacheManager, env.tmpDir);
+			expect(second).toContain("error in y");
+			expect(second).toMatch(/x\.ts: 1 error\(s\) unresolved/);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("a pending neighbour error no cascade covered this turn renders one unresolved line until a fresh observation clears it", async () => {
 		const env = setupTestEnvironment("cascade-4487-unresolved-");
 		try {

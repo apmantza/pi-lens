@@ -2238,6 +2238,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"pending watched-file events for one connection, flushed on a timer",
 	},
+	"lsp/watched-files.ts": {
+		ownerKey:
+			"process-wide: per-connection record of what that server was told about files on disk",
+		reason:
+			"per-connection watched-files batch and Created/Deleted memory (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would announce paths to a warm server a second time.",
+	},
 	"lsp/wire-observability.ts": {
 		ownerKey:
 			"process-wide: per-connection wire counters and observer maps of the shared LSP client pool, torn down with the connection",
@@ -2906,6 +2912,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/session-roots.ts": 0,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
+	// #6758: the per-connection records moved from lsp/client.ts.
+	"lsp/watched-files.ts": 5,
 	// #6322: per-connection observer WeakMap and bounded pending maps; see
 	// EXEMPT_SESSION_STATE_FILES.
 	"lsp/wire-observability.ts": 9,

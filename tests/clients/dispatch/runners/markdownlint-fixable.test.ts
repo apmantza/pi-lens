@@ -102,6 +102,33 @@ describe("markdownlint runner — fixable metadata", () => {
 		}
 	});
 
+	// #6794: a standalone pi with no node ran nothing, and says which is missing.
+	it("skips as runtime-missing on a standalone pi with no node", async () => {
+		const env = setupTestEnvironment("pi-lens-markdownlint-no-node-");
+		Object.defineProperty(process.versions, "bun", {
+			value: "1.4.4",
+			configurable: true,
+		});
+		try {
+			const filePath = path.join(env.tmpDir, "README.md");
+			fs.writeFileSync(filePath, "x\n");
+			plantCli2(env.tmpDir);
+			vi.stubEnv("PATH", "");
+
+			const runner = (
+				await import("../../../../clients/dispatch/runners/markdownlint.js")
+			).default;
+			const result = await runner.run(createCtx(filePath, env.tmpDir) as never);
+
+			expect(result.skipReason).toBe("runtime-missing");
+			expect(safeSpawnAsync).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(process.versions, "bun");
+			vi.unstubAllEnvs();
+			env.cleanup();
+		}
+	});
+
 	it("marks known-fixable MD rules as fixable with a fixSuggestion", async () => {
 		const env = setupTestEnvironment("pi-lens-markdownlint-fixable-");
 		try {

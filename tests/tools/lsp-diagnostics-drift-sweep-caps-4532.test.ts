@@ -227,6 +227,9 @@ describe("the pre-answer sweep reaches every held document (#4532 gap 13)", () =
 		fs.writeFileSync(other, "export const other = 1;\n");
 		await hold(big);
 		await hold(other);
+		// `hold` returns once the bytes are written, before the server has read
+		// them. An answer about the later file proves the trace has both opens.
+		await diagnose(dir, other);
 		const opened = textLines(dir, "big.ts").length;
 		expect(opened).toBe(1);
 

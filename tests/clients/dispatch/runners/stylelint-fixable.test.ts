@@ -44,6 +44,34 @@ describe("stylelint runner — fixable metadata", () => {
 		safeSpawnAsync.mockReset();
 	});
 
+	// #6794: a standalone pi with no node ran nothing, and says which is missing.
+	it("skips as runtime-missing on a standalone pi with no node", async () => {
+		const env = setupTestEnvironment("pi-lens-stylelint-no-node-");
+		Object.defineProperty(process.versions, "bun", {
+			value: "1.4.4",
+			configurable: true,
+		});
+		try {
+			const filePath = path.join(env.tmpDir, "sample.css");
+			fs.writeFileSync(filePath, "x\n");
+			writePresenceStub(env.tmpDir, "stylelint");
+			// Holds the package stub and no node.
+			vi.stubEnv("PATH", env.tmpDir);
+
+			const runner = (
+				await import("../../../../clients/dispatch/runners/stylelint.js")
+			).default;
+			const result = await runner.run(createCtx(filePath, env.tmpDir) as never);
+
+			expect(result.skipReason).toBe("runtime-missing");
+			expect(safeSpawnAsync).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(process.versions, "bun");
+			vi.unstubAllEnvs();
+			env.cleanup();
+		}
+	});
+
 	it("marks known-fixable rules as fixable with a fixSuggestion", async () => {
 		const env = setupTestEnvironment("pi-lens-stylelint-fixable-");
 		try {

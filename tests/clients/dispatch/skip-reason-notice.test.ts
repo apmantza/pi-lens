@@ -355,7 +355,10 @@ describe("a missing tool is recorded once per (runner, reason) per session (#525
 			"trust-refused",
 			"it can run the project's own code, and pi has not trusted the project",
 		],
-		["runtime-missing", "a runtime it needs is not installed"],
+		[
+			"runtime-missing",
+			"a runtime it needs (such as Node.js or Java) is not installed",
+		],
 	] as const)(
 		"records %s as its own cause, never as a missing tool",
 		async (reason, phrase) => {

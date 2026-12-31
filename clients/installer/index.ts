@@ -47,6 +47,7 @@
  * - GitHub releases (platform-specific binaries → ~/.pi-lens/bin/)
  */
 
+import { hostNodeDir } from "../node-runtime.js";
 import {
 	existsSync,
 	readFileSync,
@@ -6406,6 +6407,7 @@ async function installNpmTool(
 		const isWindows = installerPlatform() === "win32";
 		const pm = await resolveNodePackageManager(TOOLS_DIR);
 		const testNpmScript = testNpmScriptOverride();
+		// oxlint-disable-next-line no-restricted-properties -- test-only script, run by the Node test host
 		const pmCommand = testNpmScript ? process.execPath : pmBinary(pm);
 		// Use --ignore-scripts unless the package explicitly needs postinstall
 		// (e.g. biome downloads a platform-specific native binary via postinstall).
@@ -7712,7 +7714,7 @@ export async function getToolEnvironment(): Promise<NodeJS.ProcessEnv> {
 	const currentPath =
 		process.env.PATH || process.env.Path || process.env.path || "";
 	const separator = process.platform === "win32" ? ";" : ":";
-	const nodeDir = path.dirname(process.execPath);
+	const nodeDir = hostNodeDir();
 	const withNode = nodeDir
 		? `${nodeDir}${separator}${currentPath}`
 		: currentPath;
