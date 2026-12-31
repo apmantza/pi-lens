@@ -62,7 +62,7 @@ export const WATCH_BIRTH_MARGIN_MS = 100;
  * already knew, so it is Changed.
  *
  * - The caller announces Created to one client at most once per path (the
- *   client's `createdAnnounced` memory), so this answers only "is the path
+ *   `WatchedFiles` memory), so this answers only "is the path
  *   newer than the client".
  * - An unknown client start (`Infinity`) compares below the cutoff and falls
  *   back to the pre-#4320 answer, Changed.
