@@ -7,7 +7,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
-import { parseGoVetOutput } from "../../../../clients/dispatch/runners/utils/diagnostic-parsers.js";
+import {
+	GO_VET_LINE,
+	parseGoVetOutput,
+} from "../../../../clients/dispatch/runners/utils/diagnostic-parsers.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
 // vi.hoisted keeps these available when the mock factories run below.
@@ -133,6 +136,26 @@ describe("go-vet runner", () => {
 		expect(res.diagnostics).toHaveLength(1);
 		expect(res.diagnostics[0].line).toBe(4);
 		expect(res.diagnostics[0].filePath).toBe("/m/sub/b.go");
+	});
+
+	// #6475: vet prefixes its own program name, `vet.exe` on Windows. Read as
+	// part of the path, the edited file's compile error was about no file.
+	it("reads a compile error that Windows vet prefixes with `vet.exe: `", async () => {
+		const reported = [".", "sub", "b.go"].join(path.sep);
+		safeSpawnAsync.mockResolvedValue(
+			goResult("", 1, "# demo\nvet.exe: " + reported + ":4:5: undefined: x\n"),
+		);
+		const res = await runner.default.run(makeCtx("/m/sub/b.go", "/m"));
+		expect(res.diagnostics).toHaveLength(1);
+		expect(res.diagnostics[0]).toMatchObject({
+			line: 4,
+			filePath: "/m/sub/b.go",
+			message: "undefined: x",
+		});
+		// The backslash spelling, which only a Windows host resolves to a file.
+		expect("vet.exe: .\\bad.go:8:21: x".match(GO_VET_LINE)?.[1]).toBe(
+			".\\bad.go",
+		);
 	});
 
 	it("returns succeeded when only a sibling file has issues", async () => {

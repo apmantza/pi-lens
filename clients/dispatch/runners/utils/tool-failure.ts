@@ -335,12 +335,20 @@ declare class OwnedReading {
  */
 export type ReportReading = OwnedReading & {
 	readonly kind: "not-a-report" | "nothing" | "entries" | "unplaced";
+	/** The config refusal {@link parseToolRun} was given (#6475). */
+	readonly rejectedConfig?: ConfigRejection;
 };
 
-function reading(kind: ReportReading["kind"]): ReportReading {
+function reading(
+	kind: ReportReading["kind"],
+	rejectedConfig?: ConfigRejection,
+): ReportReading {
 	// SAFETY: the brand is type-only (nothing exists at runtime); this module
 	// is the one place a reading is minted, from the kinds it decided itself.
-	return { kind } as unknown as ReportReading;
+	return {
+		kind,
+		...(rejectedConfig && { rejectedConfig }),
+	} as unknown as ReportReading;
 }
 
 /**
@@ -699,6 +707,12 @@ export interface ParseToolRunOptions extends ReadReportOptions {
 	 * `input.output` and `parseOutput`.
 	 */
 	parseStreams?: "stdout-else-stderr";
+	/**
+	 * The tool's own refusal of its config, as the runner read it. It wins over
+	 * a failed run, which some versions exit with (#6475); a cut-short run stays
+	 * `did-not-run`. It travels on `report` to `finishParsedRun`.
+	 */
+	rejectedConfig?: ConfigRejection | undefined;
 }
 
 export interface ParsedToolRun<D> {
@@ -739,7 +753,11 @@ export function parseToolRun<D>(
 			: stdoutElseStderr(input.result);
 	const classified =
 		streamed === undefined ? input : { ...input, output: streamed };
-	const toolFailed = skipUnlessToolRan(tool, classified, options.fields);
+	const refused = options.rejectedConfig;
+	const toolFailed =
+		refused && !processCutShort(input.result)
+			? null
+			: skipUnlessToolRan(tool, classified, options.fields);
 	if (toolFailed)
 		return {
 			skipped: toolFailed,
@@ -762,7 +780,12 @@ export function parseToolRun<D>(
 		parsedCount: diagnostics.length,
 		fields: options.fields,
 	});
-	return { skipped: null, diagnostics, report, parsedNothing };
+	return {
+		skipped: null,
+		diagnostics,
+		report: reading(report.kind, refused),
+		parsedNothing,
+	};
 }
 
 /** `parseStreams: "stdout-else-stderr"` (#5411): see {@link ParseToolRunOptions}. */
@@ -897,13 +920,10 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 	const raw = `${input.result.stdout ?? ""}${input.result.stderr ?? ""}`;
 	const status = input.result.status ?? null;
 
+	const refusal = input.report?.rejectedConfig ?? input.rejectedConfig;
 	const rejectedConfig =
-		input.rejectedConfig &&
-		rejectedConfigFacts(
-			input.tool,
-			path.dirname(input.ctx.filePath),
-			input.rejectedConfig,
-		);
+		refusal &&
+		rejectedConfigFacts(input.tool, path.dirname(input.ctx.filePath), refusal);
 	if (rejectedConfig && !hasEntries(input.diagnostics))
 		return { ...skipped("config-rejected"), rejectedConfig };
 

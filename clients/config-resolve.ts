@@ -664,6 +664,21 @@ export function resolveOnePiLensConfigDocument(
 }
 
 /**
+ * One document's own `lsp` section, spelled and validated as the merge sees it
+ * (legacy root keys under `lsp`). The document's records are the resolution's
+ * to report, not this read's.
+ */
+export function lspSectionOfDocument(
+	document: ConfigDocument,
+): Record<string, unknown> {
+	const { resolved } = resolveConfig<Record<string, unknown>>({
+		sources: configSources([document]),
+		schema: PI_LENS_CONFIG_SCHEMA,
+	});
+	return lspSectionOf(resolved.value ?? {});
+}
+
+/**
  * The anchor for a record list produced from these documents: the
  * highest-precedence one — the file whose values would have won, and the one a
  * user reading a config notice is looking at.
