@@ -535,7 +535,7 @@ describe("lsp launch", () => {
 		});
 		// Relative, so the answer needs the launch's cwd as well as its env.
 		const entry = path.join("..", "tools");
-		const withNode = { cwd: project, env: { PATH: entry, Path: entry } };
+		const withNode = { cwd: project, env: { PATH: entry } };
 
 		try {
 			// Only `launch.ts`'s import-time platform is stubbed: the lookup runs
