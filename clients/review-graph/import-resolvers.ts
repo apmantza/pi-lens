@@ -187,7 +187,7 @@ const JSTS_INDEX_FILES = [...JSTS_TS_EXTENSIONS, ...JSTS_JS_EXTENSIONS].map(
 
 function stripJstsExtension(specifier: string): string {
 	return isJstsFactFile(specifier)
-		? specifier.slice(0, -path.extname(specifier).length)
+		? specifier.slice(0, -path.extname(specifier).toLowerCase().length)
 		: specifier;
 }
 
