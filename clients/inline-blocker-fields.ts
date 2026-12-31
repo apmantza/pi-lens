@@ -280,10 +280,19 @@ export function restatementClause(
 
 /** Why pi-lens cannot say whether a linter finding is old, as an agent reads it. */
 const ORIGIN_UNKNOWN_WHY = {
-	"no-answer": "it gave no verdict on the old text",
+	"no-answer": "pi-lens has no verdict from it on the old text",
 	"over-limit": "pi-lens checks the old text of four files at a time",
 	"no-capture": undefined,
 } as const satisfies Record<OriginUnknownReason, string | undefined>;
+
+/** The short label a row carries where the sentence would hide its message. */
+export function originUnknownLabel(d: {
+	originUnknown?: OriginUnknownReason | undefined;
+}): string | undefined {
+	return d.originUnknown && ORIGIN_UNKNOWN_WHY[d.originUnknown]
+		? "age unknown"
+		: undefined;
+}
 
 /**
  * #4483: which of these blockers may be older than the session's first edit,

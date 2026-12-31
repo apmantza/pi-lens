@@ -29,8 +29,9 @@
  * Origin: this module alone says whether a blocking linter finding is old, new
  * or of unknown age, and why it is unknown ({@link OriginUnknownReason}). A
  * linter that has not answered about the old text says nothing, never "clean,
- * so new". Its findings at the first dispatch after the edit stand in for its
- * entries, so what a later edit adds is new and not of unknown age.
+ * so new". What it did report on the old text is old. Its other findings at the
+ * first dispatch after the edit stand in for the rest, so what a later edit
+ * adds is new and not of unknown age.
  *
  * Lifetime: the record sits beside the delta baseline in the dispatch session
  * facts and is cleared with it at a primary or sequential `session_start`
@@ -133,13 +134,15 @@ export function isPreEditSeedRunner(
 export const MAX_PRE_EDIT_SEED_FINDINGS = 1_000;
 
 /**
- * What pi-lens knows of a file's linter findings before its first edit. A
- * linter in `answered` judged the old text, and its `entries` are old. Any
- * other linter did not, for the reason in `silent`, else `rest`; its entries
- * are what each dispatch since the edit has seen of it, once it `looked`.
+ * What pi-lens knows of a file's linter findings before its first edit.
+ * `entries` are what the linters reported on the old text: old. A linter in
+ * `answered` judged all of it. Any other did not, for the reason in `silent`,
+ * else `rest`; `standIns` are what each dispatch since the edit has seen of it
+ * beside `entries`, once it `looked`.
  */
 interface PreEditRecord {
 	entries: readonly Diagnostic[];
+	standIns: readonly Diagnostic[];
 	answered: ReadonlySet<string>;
 	silent: ReadonlySet<string>;
 	rest: OriginUnknownReason;
@@ -180,10 +183,10 @@ export function notePreEditUnknown(
 ): void {
 	facts.setBoundedSessionFact(recordKey(filePath), {
 		entries: [],
+		standIns: [],
 		answered: new Set(),
 		silent: new Set(),
 		looked: new Set(),
-		...recordOf(facts, filePath),
 		rest: reason,
 		spanless,
 	} satisfies PreEditRecord);
@@ -223,11 +226,11 @@ export function installPreEditAnswer(
 	spanless: boolean,
 	{ content, blockers, warnings, asked, answered }: PreEditAnswer,
 ): number {
-	const old = seedFromCapture(blockers, content, spanless, warnings).filter(
-		(d) => answered.has(d.runnerId ?? ""),
-	);
+	// A run that reached no full verdict still saw what it reported.
+	const old = seedFromCapture(blockers, content, spanless, warnings);
 	facts.setBoundedSessionFact(recordKey(filePath), {
 		entries: old,
+		standIns: [],
 		answered,
 		silent: new Set(asked.filter((id) => !answered.has(id))),
 		rest: "no-capture",
@@ -323,13 +326,14 @@ interface OriginQuestion {
 
 /**
  * The one place that decides a finding's origin. A finding is matched to an
- * entry by identity and line text, one finding per entry. An entry whose runner
- * did not answer stays; a matched one is replaced by its current copy.
+ * entry by identity and line text, one finding per entry, then to a stand-in if
+ * no entry took it. One whose runner did not answer stays; a matched one is
+ * replaced by its current copy.
  */
 function weigh(
 	seed: PreEditRecord | undefined,
 	question: OriginQuestion,
-): Origins & { entries: Diagnostic[] } {
+): Origins & Pick<PreEditRecord, "entries" | "standIns"> {
 	const lines =
 		typeof question.lines === "string"
 			? hashedLines(question.lines)
@@ -350,31 +354,35 @@ function weigh(
 			{ d, stamped: { ...d, ...(lineHash !== undefined && { lineHash }) } },
 		];
 	});
-	const firstLook = (d: Diagnostic) =>
-		reasonFor(d) !== undefined && !seed?.looked.has(runnerOf(d));
-	const entries = retainRecordedFindings(
-		[
-			...(seed?.entries ?? []).filter((d) => readsFile(d) && !firstLook(d)),
-			...rows.flatMap(({ stamped }) => (firstLook(stamped) ? [stamped] : [])),
-		],
-		rows.map(({ stamped }) => stamped),
-		{
+	const observed = rows.map(({ stamped }) => stamped);
+	const match = (prior: readonly Diagnostic[], seen: readonly Diagnostic[]) =>
+		retainRecordedFindings(prior, seen, {
 			positionOf: () => ANY_POSITION,
 			keepUnobserved: (d) => !question.answered.has(runnerOf(d)),
-			matchesAnywhere: (prior, observed) =>
-				prior.lineHash !== undefined && prior.lineHash === observed.lineHash,
-		},
-	).kept;
-	const held = new Set(entries);
+			matchesAnywhere: (from, to) =>
+				from.lineHash !== undefined && from.lineHash === to.lineHash,
+		}).kept;
+	const entries = match((seed?.entries ?? []).filter(readsFile), observed);
+	const reported = new Set(entries);
+	const rest = observed.filter((d) => !reported.has(d));
+	const firstLook = (d: Diagnostic) =>
+		reasonFor(d) !== undefined && !seed?.looked.has(runnerOf(d));
+	const standIns = match(
+		[
+			...(seed?.standIns ?? []).filter((d) => readsFile(d) && !firstLook(d)),
+			...rest.filter(firstLook),
+		],
+		rest,
+	);
+	const stoodIn = new Set(standIns);
 	const old = new Set<Diagnostic>();
 	const unknown = new Map<Diagnostic, OriginUnknownReason>();
 	for (const { d, stamped } of rows) {
-		if (!held.has(stamped)) continue;
-		const reason = reasonFor(d);
-		if (reason === undefined) old.add(d);
-		else unknown.set(d, reason);
+		if (reported.has(stamped)) old.add(d);
+		const reason = stoodIn.has(stamped) ? reasonFor(d) : undefined;
+		if (reason !== undefined) unknown.set(d, reason);
 	}
-	return { old, unknown, entries };
+	return { old, unknown, entries, standIns };
 }
 
 /**
@@ -400,20 +408,24 @@ export function takeOrigins(
 	question: OriginQuestion & { reported: readonly Diagnostic[] },
 ): Origins & { asked: boolean } {
 	const seed = recordOf(facts, filePath);
-	const { old, unknown, entries } = weigh(seed, {
+	const { old, unknown, entries, standIns } = weigh(seed, {
 		...question,
-		rows: [...question.rows, ...question.reported],
+		// One finding may be in both, and is one finding.
+		rows: [...new Set([...question.rows, ...question.reported])],
 	});
 	if (seed)
 		facts.setBoundedSessionFact(recordKey(filePath), {
 			...seed,
 			entries,
+			// Bounds what is stored, never how this answer is judged.
+			standIns: standIns.slice(0, MAX_PRE_EDIT_SEED_FINDINGS),
 			looked: new Set([...seed.looked, ...question.answered]),
 		} satisfies PreEditRecord);
 	const blocking = new Set(question.rows);
 	return {
 		old: new Set([...old].filter((d) => blocking.has(d))),
-		unknown,
+		// Only what holds is told its age.
+		unknown: new Map([...unknown].filter(([d]) => blocking.has(d))),
 		asked: seed !== undefined,
 	};
 }

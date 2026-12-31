@@ -13,8 +13,16 @@ import { describe, expect, it } from "vitest";
 import {
 	MAX_PRE_EDIT_SEED_FINDINGS,
 	installPreEditAnswer,
+	notePreEditUnknown,
 	takeOrigins,
+	withUnknownOrigin,
 } from "../../../clients/dispatch/pre-edit-seed.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import { gateCountedRecords } from "../../../clients/blocker-ledger.js";
+import { formatDiagnostics } from "../../../clients/dispatch/utils/format-utils.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
 import { captureWriterSeeds } from "../../../clients/pre-edit-capture.js";
@@ -133,6 +141,80 @@ describe("the pre-edit record", () => {
 		});
 	});
 
+	// Recurrence prevented (#6790 review B1): a first look at a file a silent
+	// linter floods stored every row in one session fact.
+	it("stores at most that many first-look entries, and judges every row", () => {
+		const lines = MAX_PRE_EDIT_SEED_FINDINGS + 5;
+		const content = Array.from({ length: lines }, () => "BAD_SH").join("\n");
+		const rows = Array.from({ length: lines }, (_, i) =>
+			finding(i + 1, "shellcheck"),
+		);
+		const { facts } = answered(content, [], { silent: ["shellcheck"] });
+		expect(dispatched(facts, content, rows).unknown).toHaveLength(lines);
+		expect(dispatched(facts, content, rows).unknown).toHaveLength(
+			MAX_PRE_EDIT_SEED_FINDINGS,
+		);
+	});
+
+	// Recurrence prevented (#6790 review B2): one finding given as a row and as
+	// reported was stored twice, so a second copy an edit added read as not new.
+	it("stores a finding that is both blocking and reported once", () => {
+		const { facts } = answered("a\na", [], { silent: ["shellcheck"] });
+		const row = finding(1, "shellcheck");
+		takeOrigins(facts, FILE, {
+			rows: [row],
+			reported: [row],
+			lines: "a\nb",
+			answered: new Set(ALL),
+		});
+		const both = [finding(1, "shellcheck"), finding(2, "shellcheck")];
+		expect(dispatched(facts, "a\na", both).unknown).toHaveLength(1);
+	});
+
+	// Recurrence prevented (#6790 review F5): an advisory warning was marked and
+	// recorded as of unknown age; only what holds is.
+	it.each([
+		["no-answer", ["shellcheck"]],
+		["answered", []],
+	])("names no origin for a reported warning (%s)", (_, silent) => {
+		const warning = {
+			...finding(1, "shellcheck"),
+			semantic: "warning" as const,
+		};
+		const facts = new FactStore();
+		installPreEditAnswer(facts, FILE, false, {
+			content: "BAD_SH\n",
+			blockers: [],
+			warnings: [warning],
+			asked: ALL,
+			answered: new Set(ALL.filter((id) => !silent.includes(id))),
+		});
+		const { old, unknown } = takeOrigins(facts, FILE, {
+			rows: [],
+			reported: [warning],
+			lines: "BAD_SH\n",
+			answered: new Set(ALL),
+		});
+		expect([old.size, unknown.size]).toEqual([0, 0]);
+	});
+
+	// A linter nobody asked reads as it did before the record: no mark.
+	it("does not mark a finding of a linter nobody asked", () => {
+		const facts = new FactStore();
+		notePreEditUnknown(facts, FILE, "no-capture", false);
+		const row = finding(1, "shellcheck");
+		const origins = takeOrigins(facts, FILE, {
+			rows: [row],
+			reported: [],
+			lines: "BAD_SH\n",
+			answered: new Set(ALL),
+		});
+		resetDegradationLedger();
+		const empty = getDegradationSummary();
+		expect(withUnknownOrigin(row, origins)).toBe(row);
+		expect(getDegradationSummary()).toEqual(empty);
+	});
+
 	// #4483: a linter with no verdict on the old text read as "clean, so new".
 	it("does not call a finding new when its linter gave no verdict on the old text", () => {
 		const rows = [finding(1, "shellcheck")];
@@ -144,6 +226,29 @@ describe("the pre-edit record", () => {
 		// One the next dispatch does not see is gone: seen again, it is new.
 		dispatched(facts, "ok\n", []);
 		expect(dispatched(facts, "BAD_SH\n", rows).unknown).toEqual([]);
+	});
+});
+
+// Recurrence prevented (#6790 review F2): the commit check put the age sentence
+// above the rows, so its 160 characters named no finding.
+describe("the commit check of a finding of unknown age", () => {
+	it("quotes the finding first and says the age once, below it", () => {
+		const row: Diagnostic = {
+			...finding(1, "shellcheck"),
+			originUnknown: "no-answer",
+		};
+		const [record] = gateCountedRecords([
+			{
+				filePath: FILE,
+				summary: formatDiagnostics([row], "blocking"),
+				diagnostics: [row],
+			} as never,
+		]);
+		const text = record?.summary ?? "";
+		expect(text.split("does not know whether")).toHaveLength(2);
+		expect(text.indexOf(row.message)).toBeLessThan(
+			text.indexOf("does not know whether"),
+		);
 	});
 });
 

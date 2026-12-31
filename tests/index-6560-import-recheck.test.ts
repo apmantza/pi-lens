@@ -325,11 +325,11 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 		);
 		expect(run.rechecks).toHaveLength(2);
 		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
+		// The rows come first; the sentence below them is what the cut drops.
+		expect(run.commits[0]).toMatch(/must be fixed:\n\s+L3: Unsafe/);
 		// The import edit caused the error in the middle: that one is new.
 		expect(
-			run.commits.map((text) =>
-				/does not know whether L.* \(oxlint\) .*: it gave/.test(text),
-			),
+			run.commits.map((text) => /pi-lens does not know whether L/.test(text)),
 		).toEqual([true, false, true, true]);
 	});
 

@@ -39,7 +39,6 @@ import {
 	inlineBlockerSourceOf,
 	inlineBlockerSources,
 	isCrossFileBlocker,
-	originUnknownNotes,
 	restatementClause,
 } from "./inline-blocker-fields.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
@@ -59,8 +58,8 @@ export function gateCountedRecords(
 ): ReadonlyArray<{ readonly filePath: string; readonly summary: string }> {
 	return records.flatMap((entry) => {
 		if (entry.policySuppressed) return [];
-		// #6603, #4483: the tool that holds a blocker, and why nobody knows its
-		// age, go under the heading, so the gate's cut keeps them.
+		// #6603: the tool that holds a blocker goes under the heading, so the
+		// gate's cut keeps it. #4483: why nobody knows its age is below the rows.
 		const [heading = "", ...rows] = entry.summary.trim().split("\n");
 		const holders = new Set(
 			entry.diagnostics?.flatMap((d) => {
@@ -68,16 +67,10 @@ export function gateCountedRecords(
 				return clause === undefined ? [] : [`  ${clause}`];
 			}),
 		);
-		const ages = originUnknownNotes(entry.diagnostics ?? []);
 		return [
 			{
 				filePath: entry.filePath,
-				summary: [
-					heading,
-					...holders,
-					...ages.map((note) => `  ${note}`),
-					...rows,
-				].join("\n"),
+				summary: [heading, ...holders, ...rows].join("\n"),
 			},
 		];
 	});

@@ -26,7 +26,7 @@ import { collectForwardImportMtimes } from "./blocker-freshness.js";
 import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
 import {
 	isCrossFileBlocker,
-	originUnknownNotes,
+	originUnknownLabel,
 	restatementClause,
 } from "./inline-blocker-fields.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
@@ -334,6 +334,8 @@ export interface WidgetDiagnostic {
 	 * (`restatementClause`), beside the message: the text is identity.
 	 */
 	heldNote?: string;
+	/** #4483: said after the message. */
+	ageLabel?: string;
 	/**
 	 * Round 2 (#6146 thread 5): the dispatch runner that produced this row
 	 * (`Diagnostic.runnerId`, e.g. `biome-check-json` for a `tool: "biome"`
@@ -1729,7 +1731,8 @@ function normalizeDiagnostics(
 ): WidgetDiagnostic[] {
 	return diagnostics.map((d) => {
 		const rule = d.rule ?? d.id;
-		const heldNote = restatementClause(d) ?? originUnknownNotes([d])[0];
+		const heldNote = restatementClause(d);
+		const ageLabel = originUnknownLabel(d);
 		return {
 			severity: d.severity ?? "info",
 			semantic: d.semantic,
@@ -1759,6 +1762,7 @@ function normalizeDiagnostics(
 			}),
 			...(d.serverId !== undefined && { serverId: d.serverId }),
 			...(heldNote !== undefined && { heldNote }),
+			...(ageLabel !== undefined && { ageLabel }),
 			// Preserved so the stored row canonicalizes to
 			// the same rule identity as its raw LSP row.
 			...(d.source !== undefined && { source: d.source }),
@@ -3714,14 +3718,15 @@ export function renderWidget(
 					: "";
 			const rule = d.rule ? dim(` ${d.rule}`) : "";
 			const staleTag = d.stale ? dim(` ${STALE_LINE_MARKER}`) : "";
+			const ageTag = d.ageLabel ? dim(` (${d.ageLabel})`) : "";
 			const prefix = `   ${d.stale ? dim("○") : red("●")} ${loc}${rule}  `;
 			const msgWidth = Math.max(
 				1,
-				w - visibleWidth(prefix) - visibleWidth(staleTag),
+				w - visibleWidth(prefix) - visibleWidth(ageTag + staleTag),
 			);
 			const text = d.heldNote ? `${d.heldNote}: ${d.message}` : d.message;
 			const msg = fitLine(text, msgWidth, "…");
-			lines.push(fitLine(`${prefix}${msg}${staleTag}`, w));
+			lines.push(fitLine(`${prefix}${msg}${ageTag}${staleTag}`, w));
 		}
 	}
 

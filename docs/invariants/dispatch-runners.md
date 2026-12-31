@@ -169,11 +169,13 @@
   pre-existing, never as a blocker, unless the inline record already holds
   it. Language servers, type checkers, gated runners and scanners are never
   seeded (maintainer scope, 2026-10-15). A linter that gave no verdict on the
-  old bytes (too slow, crashed, a fifth capture at a time) leaves its findings
-  of unknown age: they block like new ones and the text says why
+  old bytes (too slow, crashed, a fifth capture at a time) leaves the findings
+  it did not report on them of unknown age (those it did report are old): they block like new ones and the text says why
   (`Diagnostic.originUnknown`, set by `withUnknownOrigin` alone, worded by
   `originUnknownNotes`). Silence never reads as "clean, so new". Collect-later linters and the MCP
-  route have no seed, and their findings read as before. Proven by
+  route have no seed, and their findings read as before. A linter's late answer
+  does not count as its first look, so what a later edit adds can still read as
+  of unknown age. Proven by
   `tests/index-4483-first-write-seed-witness.test.ts`.
 - Every writer that names the files it will change takes the same seed before
   it writes (#5553), through `captureWriterSeeds` in `clients/runtime-tool-call.ts`:
