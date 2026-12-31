@@ -1583,6 +1583,9 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 		"dual-spelling",
 	// --- shipped scripts/ ----------------------------------------------
 	"scripts/guard-bash-probe.mjs#childEnv:26482799#PATH": "spread-override",
+	// refs #6475: Linux x64 only (no `Path` spelling to lose); the no-Node
+	// session must replace the host's PATH.
+	"scripts/standalone-pi-smoke.mjs#session:1968ff30#PATH": "spread-override",
 	"scripts/smoke-availability-lifecycle.mjs#main:cc494592#PATH":
 		"live-process-env",
 	// --- test fixtures (tests/) ----------------------------------------

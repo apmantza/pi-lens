@@ -3169,6 +3169,8 @@ async function main() {
 		}),
 	);
 	const env = scratchEnv(scratchRoot);
+	// opengrep exits 2 when this names a missing folder.
+	fs.mkdirSync(env.XDG_CONFIG_HOME, { recursive: true });
 	const projectDir = path.join(scratchRoot, "proj");
 	const evidenceDir = path.join(opts.out, "release-qa-evidence");
 	fs.mkdirSync(evidenceDir, { recursive: true });

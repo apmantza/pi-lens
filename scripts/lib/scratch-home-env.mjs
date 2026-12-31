@@ -8,6 +8,9 @@ import * as path from "node:path";
  * PI_LENS_HOME (default: `home`). Pure: no I/O and no `process.env` reads, so
  * the caller decides whether the pin lands in a child env object or in
  * `process.env` itself.
+ *
+ * It creates no folder. A caller whose child runs opengrep creates
+ * `XDG_CONFIG_HOME` itself: opengrep exits 2 when it names a missing one.
  */
 export function scratchHomeEnv(home, lensHome = home) {
 	return {

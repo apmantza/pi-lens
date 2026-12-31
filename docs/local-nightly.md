@@ -99,3 +99,17 @@ The container installs five servers that the GitHub runner does not have: Haskel
 One registered server has no row: the Vue server, a fallback that answers nothing without the TypeScript server (#5957). The `vue` row runs the TypeScript server with the Vue plugin.
 
 When you register a new server, add its fixture to `LSP_FIXTURES` in `scripts/smoke-tools.mjs`. `tests/clients/lsp/lsp-fixture-coverage.test.ts` fails until the server has a fixture or a listed reason.
+
+## The standalone pi
+
+```
+npm run build:dist
+node scripts/standalone-pi-smoke.mjs
+node scripts/standalone-pi-smoke.mjs --extension <another built pi-lens>
+```
+
+This runs pi-lens inside the official standalone pi, where `process.execPath` is pi and not Node (#6794). It needs Linux x64, `npm`, `git` and the network, and no container, model or credentials. It downloads the release that `.github/workflows/install-smoke.yml` pins (`PI_STANDALONE_VERSION`), checks its sha256 before it unpacks it, and judges each row on what pi showed the agent and on pi-lens's own logs. The `Standalone pi smoke` job in that workflow runs the same command each night.
+
+Set `TMPDIR` to a folder on disk: the download cache and the scratch are under it. The run prints the scratch path and removes the scratch when it ends, also when it is red or interrupted; `--keep` keeps it. Every home, data and agent folder is inside the scratch.
+
+A `KNOWN-DEFECT` row is a wrong answer that is recorded and not yet fixed. It turns red when the answer changes, so that the row is updated. On 2026-12-31 the three such rows are about a machine without Node: a false clean, skipped linters that are not named, and language servers that do not say Node is missing.

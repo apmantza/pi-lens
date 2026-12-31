@@ -184,18 +184,51 @@ function readNdjson(file) {
 	}
 }
 
-/** A minimal OpenAI-compatible streaming completion: one `ok` reply, no tools. */
-function startFakeProvider() {
+/**
+ * A minimal OpenAI-compatible streaming completion. Each request is answered by
+ * `reply(body)`, which may wait before it answers: `{ content }` ends the turn,
+ * `{ toolCall: { name, args } }` makes pi run that tool and ask again. `body`
+ * is the request pi sent. Without `reply`, one `ok` and no tool.
+ */
+export function startFakeProvider(reply = () => ({ content: "ok" })) {
 	const state = { requests: 0 };
 	const server = http.createServer((req, res) => {
-		req.resume();
-		req.on("end", () => {
+		const received = [];
+		req.on("data", (d) => received.push(d));
+		req.on("end", async () => {
 			state.requests++;
+			let body = {};
+			try {
+				body = JSON.parse(Buffer.concat(received).toString("utf8"));
+			} catch {
+				// a reply that ignores the body still answers
+			}
+			const answer = await reply(body);
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			const chunk = (delta, finish) =>
 				`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "fake-model", choices: [{ index: 0, delta, finish_reason: finish ?? null }] })}\n\n`;
-			res.write(chunk({ role: "assistant", content: "ok" }));
-			res.write(chunk({}, "stop"));
+			const call = answer.toolCall;
+			res.write(
+				chunk(
+					call
+						? {
+								role: "assistant",
+								tool_calls: [
+									{
+										index: 0,
+										id: `call_${state.requests}`,
+										type: "function",
+										function: {
+											name: call.name,
+											arguments: JSON.stringify(call.args),
+										},
+									},
+								],
+							}
+						: { role: "assistant", content: answer.content },
+				),
+			);
+			res.write(chunk({}, call ? "tool_calls" : "stop"));
 			res.write(
 				`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "fake-model", choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`,
 			);
@@ -210,7 +243,7 @@ function startFakeProvider() {
 }
 
 /** Private agent dir: the fake provider, plus the ambient packages when no --extension. */
-function writeAgentDir(agentDir, port, linkAmbientPackages) {
+export function writeAgentDir(agentDir, port, linkAmbientPackages) {
 	fs.mkdirSync(agentDir, { recursive: true });
 	fs.writeFileSync(
 		path.join(agentDir, "models.json"),

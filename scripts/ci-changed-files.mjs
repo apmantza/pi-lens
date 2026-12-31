@@ -84,6 +84,9 @@ export const PR_SMOKE_PATHS = [
 	"scripts/rpc-load-check.mjs",
 	"scripts/lib/latency-log-phases.mjs",
 	"tests/fixtures/rpc-load-check/**",
+	// The standalone pi check and its judge (refs #6475).
+	"scripts/standalone-pi-smoke.mjs",
+	"scripts/lib/standalone-pi-rows.mjs",
 	// Host-crash seams the RPC smoke exists to catch (#4401).
 	"scripts/bundle-dist.mjs",
 	"clients/project-snapshot.ts",
