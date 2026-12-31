@@ -42,6 +42,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 import type { FunctionCallGraph } from "../../clients/call-graph.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
+import { initLensEventsGetter } from "../../clients/lens-events.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
 import { CacheManager, fromTurnStateKey } from "../../clients/cache-manager.js";
@@ -490,12 +491,14 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 	let root: string;
 	let cwd: string;
 	let targetsAsked: string[];
+	let madgeAsked: string[];
 
 	beforeEach(() => {
 		root = fs.realpathSync(tmpDir);
 		cwd = tmpDir = path.join(root, "app");
 		fs.mkdirSync(cwd);
 		targetsAsked = [];
+		madgeAsked = [];
 		clearLastAnalyzedStateCache();
 		// Every edit of `live.ts` blocks; any other file is clean.
 		vi.mocked(dispatchLintWithResult).mockImplementation((async (
@@ -514,7 +517,15 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 	async function guardedTurnEnd(s: ReturnType<typeof newSession>) {
 		await handleTurnEnd({
 			...turnEndDeps(s.runtime, s.cacheManager),
-			getFlag: (name: string) => name === "lens-guard",
+			getFlag: (name: string) =>
+				name === "lens-guard" || name === "lens-turn-end-madge",
+			depChecker: {
+				ensureAvailable: async () => true,
+				checkFilesBatch: async (files: string[]) => {
+					madgeAsked.push(...files);
+					return { results: new Map(), stats: {} };
+				},
+			},
 			testRunnerClient: {
 				getTestRunTarget: (file: string) => {
 					targetsAsked.push(normalizeMapKey(file));
@@ -560,11 +571,30 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 		} as unknown as FunctionCallGraph;
 		await editGuarded(s, config);
 		await editGuarded(s, live);
+		s.cacheManager.addModifiedRange(
+			config,
+			{ start: 1, end: 1 },
+			true,
+			cwd,
+			"pi-lens-3190",
+			"pi",
+		);
 		fs.rmSync(config);
+		const published: string[] = [];
+		initLensEventsGetter(() => (_name: string, payload: unknown) => {
+			const event = payload as { cwd: string; filePaths?: string[] };
+			// Another case's late delivery can still publish.
+			if (event.cwd === cwd) published.push(...(event.filePaths ?? []));
+		});
 
 		const got = await guardedTurnEnd(s);
+		// The bus publishes on a later tick.
+		await new Promise((resolve) => setImmediate(resolve));
+		initLensEventsGetter(undefined);
 
 		const expected = keys(config, live);
+		expect([...published].sort()).toEqual(expected);
+		expect(madgeAsked).toEqual([normalizeMapKey(config)]);
 		expect([...got.affected].sort()).toEqual(expected);
 		expect([...got.blocking].sort()).toEqual(expected);
 		expect(got.affected).not.toContain(normalizeMapKey(outside));
