@@ -18,6 +18,7 @@ import {
 	flushReviewGraphPersistsForTests,
 	getCachedReviewGraph,
 	getGraphBuildInfoForGraph,
+	getReviewGraphCacheIdentity,
 	getLastReviewGraphBuildAttempt,
 	getReviewGraphWorkerFallbackReasonForTests,
 	GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT,
@@ -317,6 +318,40 @@ it("refreshes a newly created ancestor tsconfig after an untracked miss (#6726)"
 	} finally {
 		clock.mockRestore();
 	}
+});
+
+it("keeps the build and cache identity over a touch and changes both with the content (#6726)", async () => {
+	// Recurrence: a stat-only stamp made every touch a full build, and a cache
+	// identity without the project files served results from before an edit.
+	const { tmpDir } = makeEnv();
+	const importer = createTempFile(tmpDir, "src/a.ts", "export const a = 1;\n");
+	const config = createTempFile(
+		tmpDir,
+		"tsconfig.json",
+		'{"compilerOptions":{"paths":{"@b":["./src/b.ts"]}}}',
+	);
+	createTempFile(tmpDir, "src/b.ts", "import '@b';\nexport const b = 2;\n");
+	const facts = new FactStore();
+	const build = async () => {
+		const graph = await buildOrUpdateGraph(tmpDir, [importer], facts);
+		return {
+			mode: getGraphBuildInfoForGraph(graph).mode,
+			identity: getReviewGraphCacheIdentity(tmpDir, graph)?.signature,
+		};
+	};
+	const cold = await build();
+
+	const later = new Date(Date.now() + 5_000);
+	fs.utimesSync(config, later, later);
+	expect(await build()).toEqual({ mode: "cached", identity: cold.identity });
+
+	fs.writeFileSync(
+		config,
+		'{"compilerOptions":{"paths":{"@c":["./src/b.ts"]}}}',
+	);
+	const changed = await build();
+	expect(changed.mode).toBe("full");
+	expect(changed.identity).not.toBe(cold.identity);
 });
 
 /**

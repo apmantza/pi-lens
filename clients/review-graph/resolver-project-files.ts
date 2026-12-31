@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBoundedFile } from "../bounded-file-read.js";
+import { CONTENT_HASH_MAX_BYTES, hashContentBytes } from "../content-stamp.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { getProjectIgnoreMatcher, isExcludedDirName } from "../file-utils.js";
 import { readProjectJson } from "../json-cache-read.js";
 
@@ -31,10 +33,66 @@ export function resolverProjectFileSignature(
 		return stat.isDirectory() && !trackDirectory
 			? "directory"
 			: `${stat.mode}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-	} catch {
-		// none: "unavailable" never reads as fresh, so the next build asks again.
-		return "unavailable";
+	} catch (error) {
+		return unavailableStamp(file, error);
 	}
+}
+
+/**
+ * A refusal is a stamp too: an unchanged one compares equal, so it does not
+ * force a build each time, and a change of code or a success rebuilds.
+ */
+function unavailableStamp(file: string, error: unknown): string {
+	const code = (error as NodeJS.ErrnoException | null)?.code ?? "unknown";
+	recordDegradationOnce({
+		kind: "project-file-unreadable",
+		subject: file,
+		reason: `${code}; the import graph could not read it, so nothing in it applies`,
+	});
+	return `unavailable:${code}`;
+}
+
+/**
+ * A recorded file's stamp: `<stat>#<sha256>`, `<stat>#unavailable:<code>` when
+ * it stats but cannot be read, or the stat alone when it has no bytes to hash
+ * or too many. The stat is taken BEFORE the read, so a write in between leaves
+ * an old stat and the next check compares the bytes again.
+ */
+function resolverInputStamp(file: string): string {
+	const stat = resolverProjectFileSignature(file);
+	if (
+		stat === "missing" ||
+		stat === "directory" ||
+		stat.startsWith("unavailable:")
+	)
+		return stat;
+	const read = readBoundedFile(file, {
+		maxBytes: CONTENT_HASH_MAX_BYTES,
+		ownRecord: true,
+	});
+	if (read.kind === "ok") return `${stat}#${hashContentBytes(read.bytes)}`;
+	return read.kind === "unreadable"
+		? `${stat}#${unavailableStamp(file, read.error)}`
+		: stat;
+}
+
+function projectFileFresh(
+	files: Map<string, ResolverInputStamp>,
+	file: string,
+	stamp: string,
+): boolean {
+	const cut = stamp.indexOf("#");
+	const stat = resolverProjectFileSignature(file);
+	if (cut < 0) return stat === stamp;
+	const content = stamp.slice(cut);
+	// A refused read is asked again: the stat need not move when it clears.
+	if (!content.startsWith("#unavailable:") && stat === stamp.slice(0, cut))
+		return true;
+	const current = resolverInputStamp(file);
+	if (!current.endsWith(content)) return false;
+	// Same bytes: keep the new stat, so the next check reads nothing.
+	files.set(file, current);
+	return true;
 }
 
 export function hasWorkspaceManifest(root: string, track = true): boolean {
@@ -81,7 +139,7 @@ export function readResolverWorkspaceMembers(
 export function observeResolverProjectFile(file: string): string {
 	const files = scope.getStore()?.files;
 	if (files && !files.has(file)) {
-		files.set(file, resolverProjectFileSignature(file));
+		files.set(file, resolverInputStamp(file));
 	}
 	return file;
 }
@@ -123,19 +181,14 @@ export function resolverProjectFilesFresh(
 			if (!workspaceMembersFresh(signature)) return false;
 			continue;
 		}
-		if (
-			signature === "unavailable" ||
-			resolverProjectFileSignature(file) !== signature
-		)
-			return false;
+		const map = files as Map<string, ResolverInputStamp>;
+		if (!projectFileFresh(map, file, signature)) return false;
 	}
 	return true;
 }
 
 function workspaceMembersFresh(stamp: WorkspaceMembersStamp): boolean {
 	const current = resolverProjectFileSignature(stamp.dir, true);
-	if (stamp.signature === "unavailable" || current === "unavailable")
-		return false;
 	if (current === stamp.signature) return true;
 	// Newly listed directories matter only if they change workspace membership.
 	const members = workspaceMembers(stamp.cwd, stamp.dir, false);
@@ -185,8 +238,14 @@ export function resolverProjectFilesFingerprint(
 ): string {
 	let fingerprint = fingerprints.get(files);
 	if (fingerprint === undefined) {
+		// A hashed file is named by its content alone, so a new stat over the
+		// same bytes does not change the graph's identity.
+		const identity = [...files].map(([file, stamp]) => [
+			file,
+			typeof stamp === "string" ? stamp.slice(stamp.indexOf("#") + 1) : stamp,
+		]);
 		fingerprint = createHash("sha256")
-			.update(JSON.stringify([...files].sort()))
+			.update(JSON.stringify(identity.sort()))
 			.digest("hex");
 		fingerprints.set(files, fingerprint);
 	}
