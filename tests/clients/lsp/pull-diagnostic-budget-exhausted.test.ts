@@ -513,7 +513,7 @@ describe("#6014 a failed pull is counted; a refused pull makes the server push-o
 			code: -32603,
 		});
 		expect(state.workspaceDiagnosticsSupport.mode).toBe("pull");
-		expect(state.pullFailureHistory).toHaveLength(pulls);
+		expect(state.pulls.failures()).toHaveLength(pulls);
 	});
 
 	// Recurrence: #6014 remainder. The matrix claims `pull` for a server that
