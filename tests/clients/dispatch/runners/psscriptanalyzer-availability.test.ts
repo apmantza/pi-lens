@@ -473,6 +473,22 @@ describe("psscriptanalyzer execution-policy-blocked -File run (#1540)", () => {
 		expect(callsMatching("-File")).toHaveLength(2);
 	});
 
+	// #6475: -Path reads a wildcard pattern, so `build/awk [1] dir` matched no
+	// file and the empty answer read as clean.
+	it("hands the analyzer the file as a literal path", async () => {
+		let script = "";
+		safeSpawnAsync.mockImplementation(async (_cmd, args: string[]) => {
+			const at = args.indexOf("-File");
+			if (at >= 0) script = fs.readFileSync(args[at + 1], "utf8");
+			return ok("[]");
+		});
+		await (await loadRunner()).run(ctx());
+
+		expect(script).toContain("$literal = [WildcardPattern]::Escape($FilePath)");
+		expect(script).toContain("Invoke-ScriptAnalyzer -Path $literal |");
+		expect(script).not.toContain("-Path $FilePath");
+	});
+
 	it("still reports a genuinely clean -File run as succeeded", async () => {
 		const runner = await loadRunner();
 		healthyHost();
