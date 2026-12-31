@@ -14,9 +14,11 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { vi } from "vitest";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { turnEndStatusPathForCwd } from "../../clients/mcp/ipc.js";
+import { getProjectSnapshotPath } from "../../clients/project-snapshot.js";
 import { AUTOMATION_FRAMING } from "../../clients/runtime-context.js";
 import { McpHarness } from "../mcp/harness.js";
 import { execFileSync } from "./git-fixture-env.js";
@@ -539,6 +541,7 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 	const replies: PiFauxReply[] = [
 		step(fauxToolCall("project_report", {})),
 		step(report),
+		endTurn(),
 		step(search),
 		endTurn(),
 	];
@@ -600,6 +603,16 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 	});
 	await session.prompt("warm up");
 	await graphBuilt(() => getProjectDataDir(proj), target);
+	// A search before the index is saved shares the session's live one; a later
+	// one, the usual case, reads a copy of its own.
+	await until("the saved search index", () => {
+		const saved = getProjectSnapshotPath(proj);
+		return (
+			fs.existsSync(saved) &&
+			gunzipSync(fs.readFileSync(saved)).includes('"wordIndex":')
+		);
+	});
+	await session.prompt("search once");
 	const turnEnd: string[] = [];
 	let seen = findingEntries(session).length;
 	for (const turn of scenario.turns.keys()) {
