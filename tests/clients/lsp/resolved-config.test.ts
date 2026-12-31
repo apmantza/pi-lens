@@ -434,6 +434,48 @@ describe("lsp.servers entries in the running registry (#2372)", () => {
 		},
 	);
 
+	// Two nested project files have one tier: the outer file denied it first.
+	it.each(["list", "flag"])(
+		"names the outer of two nested project files when its denial is the %s",
+		async (outerForm) => {
+			const { home, cwd } = workspace({}, {});
+			const outer = path.join(cwd, "pkg");
+			const inner = path.join(outer, "app");
+			fs.mkdirSync(inner, { recursive: true });
+			const forms = [
+				{ lsp: { disabledServers: ["python"] } },
+				servers({ python: { enabled: false } }),
+			];
+			if (outerForm === "flag") forms.reverse();
+			for (const [index, dir] of [outer, inner].entries())
+				fs.writeFileSync(
+					path.join(dir, ".pi-lens.json"),
+					JSON.stringify(forms[index]),
+				);
+			const file = path.join(inner, "a.py");
+			const view = await effectiveConfig({ cwd, file, homeDir: home });
+			if (!view.file || "error" in view.file) throw new Error("no view");
+			const decided = view.file.servers.find((entry) => entry.id === "python")
+				?.decidedBy?.file;
+			expect(decided?.replaceAll("\\", "/")).toMatch(/\/pkg\/\.pi-lens\.json$/);
+		},
+	);
+
+	// A launcher override changes how a built-in starts, not whether it is
+	// selected, so the view must not credit it with the selection.
+	it("credits a launcher override with no selection", async () => {
+		const run = await session(servers({ python: { command: "mine" } }), {});
+		const view = await effectiveConfig({
+			cwd: run.cwd,
+			file: run.at("a.py"),
+			homeDir: run.home,
+		});
+		if (!view.file || "error" in view.file) throw new Error("no view");
+		const python = view.file.servers.find((entry) => entry.id === "python");
+		expect(python?.spec?.command).toBe("mine");
+		expect(python?.decidedBy).toBeUndefined();
+	});
+
 	// Recurrence: two readers of one setting gave two answers.
 	it("gives the registry, the settings view and the language notice one answer", async () => {
 		const global = {

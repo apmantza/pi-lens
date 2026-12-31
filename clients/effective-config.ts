@@ -969,7 +969,7 @@ async function fileView(
 	// server: the tier that denied it, never only the first one that denied
 	// anything (#2427 review round 2, F2).
 	const decidedByDeny = (id: string): ProvenanceViewEntry | undefined =>
-		viewOf(serverDenialSource(resolved, id), homeDir, realHomeDir);
+		viewOf(serverDenialSource(resolution, id), homeDir, realHomeDir);
 
 	// The SAME lookup the gates make (`languagePolicyForFile` over the
 	// registered policies), so the entry named here is the one that decided.

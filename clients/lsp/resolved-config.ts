@@ -330,28 +330,27 @@ function launcherFields(
 
 /**
  * Which file and tier turned server `id` off: its `lsp.disabledServers` member
- * or its `enabled: false`, whichever comes from the farther tier (the first
+ * or its `enabled: false`, whichever comes from the farther source (the first
  * authority to say no, as `config-core/deny.ts` answers it).
  */
 export function serverDenialSource(
-	resolution: Pick<LspResolution, "value" | "provenance">,
+	resolution: LspResolution,
 	id: string,
 ): Provenance | undefined {
 	const section = lspSectionOf(resolution.value);
 	const listed = Array.isArray(section.disabledServers)
 		? section.disabledServers.indexOf(id)
 		: -1;
-	const list =
-		listed < 0
-			? undefined
-			: provenanceFor(resolution, `/lsp/disabledServers/${listed}`);
+	const listAt = `/lsp/disabledServers/${listed}`;
+	const flagAt = `${SERVERS_POINTER}/${id}/enabled`;
+	const list = listed < 0 ? undefined : provenanceFor(resolution, listAt);
 	const entry = asRecord(asRecord(section.servers)?.[id]);
 	const flag =
-		entry?.enabled === false
-			? provenanceFor(resolution, `${SERVERS_POINTER}/${id}/enabled`)
-			: undefined;
+		entry?.enabled === false ? provenanceFor(resolution, flagAt) : undefined;
 	if (!list || !flag) return list ?? flag;
-	return tierPrecedence(flag.tier) < tierPrecedence(list.tier) ? flag : list;
+	return nearness(resolution, flagAt) < nearness(resolution, listAt)
+		? flag
+		: list;
 }
 
 /**
