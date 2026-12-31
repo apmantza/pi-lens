@@ -79,6 +79,26 @@ const { safeSpawnAsync, lintCalls } = vi.hoisted(() => {
 				stderr: "",
 			};
 		}
+		if (name.startsWith("pyright") && args[0] === "--outputjson") {
+			lintCalls.push("pyright");
+			return {
+				error: null,
+				status: 1,
+				stdout: JSON.stringify({
+					summary: { filesAnalyzed: 1 },
+					generalDiagnostics: [
+						{
+							file: String(args.at(-1)),
+							severity: "error",
+							message: '"x" is not defined',
+							rule: "reportUndefinedVariable",
+							range: { start: { line: 0, character: 0 } },
+						},
+					],
+				}),
+				stderr: "",
+			};
+		}
 		if (name.startsWith("taplo") && args[0] === "check") {
 			lintCalls.push("taplo");
 			const file = String(args.at(-1));
@@ -323,5 +343,126 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		const result = await dispatch("toml", TOML_BODY);
 		expect(lintCalls).toEqual(["taplo"]);
 		expect(rules(result)).toEqual(["taplo:taplo"]);
+	});
+});
+
+// #6815: the reported edit paid for Pyright twice (3.8 s server, 2.3 s command,
+// the same 17 errors). The command is skipped only for the Pyright server's own
+// conclusive answer: the `python` row also launches basedpyright and ty, and
+// jedi stands in for it.
+describe("the pyright command skips only on the Pyright server's answer (#6815)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	const planted: string[] = [];
+	const answer = {
+		diags: [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+				severity: 1,
+				message: '"x" is not defined',
+				source: "Pyright",
+				code: "reportUndefinedVariable",
+				serverId: "python",
+			},
+		],
+		confirmation: "confirmed",
+	};
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-cover-pyright-6815-");
+		const file = path.join(
+			getGlobalPiLensDir(),
+			"tools",
+			"node_modules",
+			".bin",
+			"pyright",
+		);
+		plantExecutable(file);
+		planted.push(file);
+		lintCalls.length = 0;
+		touchFile.mockReset();
+		resetDispatchAvailabilityState();
+		setProjectTrustState("trusted");
+	});
+
+	afterEach(() => {
+		for (const file of planted.splice(0)) fs.rmSync(file, { force: true });
+		resetProjectTrust();
+		env.cleanup();
+	});
+
+	async function dispatchPython(
+		launchVariant: string | undefined,
+	): Promise<DispatchResult> {
+		installLspService(
+			makeLspServiceDouble({
+				supportsLSP: () => true,
+				touchFile,
+				getCapabilitySnapshots: async () => [
+					{ serverId: "python", launchVariant },
+				],
+			} as never) as never,
+		);
+		const file = path.join(env.tmpDir, "a.py");
+		fs.writeFileSync(file, "x\n");
+		const ctx = createDispatchContext(
+			file,
+			env.tmpDir,
+			{ getFlag: (flag: string) => flag === "no-delta" },
+			new FactStore(),
+			undefined,
+			undefined,
+			env.tmpDir,
+		);
+		const group = getPrimaryDispatchGroup("python", true);
+		if (!group) throw new Error("no primary group for python");
+		const registry = new RunnerRegistry();
+		registerDefaultRunners(registry);
+		return dispatchForFile(ctx, [group], registry, undefined, {
+			dedupeCoverageNotice: false,
+		});
+	}
+
+	const pyrightRow = (r: DispatchResult) =>
+		r.latencyReport?.runners.find((l) => l.runnerId === "pyright");
+
+	it("does not run the command when the Pyright server answered", async () => {
+		touchFile.mockResolvedValue(answer);
+		const result = await dispatchPython("pyright");
+		expect(lintCalls).toEqual([]);
+		expect(pyrightRow(result)?.skipReason).toBe("covered-by-primary");
+		expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+			"pyright",
+		);
+	});
+
+	it("does not run the command when the Pyright server answered clean", async () => {
+		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		await dispatchPython("pyright");
+		expect(lintCalls).toEqual([]);
+	});
+
+	it.each([
+		["the server is basedpyright, ty or a user override", answer, undefined],
+		["the server is a user override", answer, "override"],
+		["the touch never confirmed", { diags: [] }, "pyright"],
+		["the server never started", undefined, "pyright"],
+		[
+			"jedi stands in for an unavailable Pyright",
+			{
+				diags: [],
+				inconclusive: true,
+				inconclusiveReason: "primary-unavailable",
+				inconclusiveServerIds: ["python"],
+				unconfirmedServerIds: ["python"],
+			},
+			undefined,
+		],
+	])("runs the command when %s", async (_why, touched, variant) => {
+		touchFile.mockResolvedValue(touched);
+		await dispatchPython(variant);
+		expect(lintCalls).toEqual(["pyright"]);
 	});
 });

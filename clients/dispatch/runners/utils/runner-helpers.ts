@@ -25,6 +25,7 @@ import {
 	type GenerationHandle,
 } from "../../../generation-guard.js";
 import { nodeProgram } from "../../../node-runtime.js";
+import type { LspLaunchVariant } from "../../../lsp/server-traits.js";
 import { PathKeyedMap } from "../../../path-keyed-map.js";
 import {
 	isUnderDir,
@@ -248,6 +249,8 @@ export interface PrimaryRunnerCoverage {
 	 * latency row shows who claimed (`covered-by-primary` + `claimSource`).
 	 */
 	claimSource: RunnerClaimSource;
+	/** The answering launch must be this variant ({@link coveredByPrimary}). */
+	launchVariant?: LspLaunchVariant;
 }
 
 /**
@@ -298,6 +301,8 @@ export function lspPrimaryCoversFile(
 	return {
 		serverId: primary.id,
 		claimSource: fact ? "builtin-fact" : "declared",
+		...(!primary.covers &&
+			fact?.launchVariant && { launchVariant: fact.launchVariant }),
 	};
 }
 

@@ -99,6 +99,18 @@ function pythonCheckerRoot(markers: RootMarkerGroups): RootFunction {
 	});
 }
 
+/** #6815: only a `pyright-langserver` launch answers for the `pyright` CLI. */
+function pyrightLaunchVariant(command: string | undefined) {
+	const name = command ? path.basename(command).toLowerCase() : "";
+	return [
+		"pyright-langserver",
+		"pyright-langserver.cmd",
+		"pyright-langserver.exe",
+	].includes(name)
+		? { launchVariant: "pyright" as const }
+		: {};
+}
+
 // One instance for both rows (`lsp:python-jedi` is the same rule), so the
 // Jedi fallback reads the memo the primary server filled.
 const PythonProjectRoot = serverRoot("python", pythonCheckerRoot);
@@ -161,6 +173,7 @@ export const PythonServer: LSPServerInfo = {
 			return {
 				process: projectPyright.process,
 				source: projectPyright.source,
+				...pyrightLaunchVariant(projectPyright.command),
 				initialization: pyrightInitialization(pythonEnvironment?.pythonPath),
 			};
 		}
@@ -200,6 +213,7 @@ export const PythonServer: LSPServerInfo = {
 			return {
 				process: pathPyright.process,
 				source: pathPyright.source,
+				...pyrightLaunchVariant(pathPyright.command),
 				initialization: pyrightInitialization(pythonEnvironment?.pythonPath),
 			};
 		}
@@ -249,6 +263,7 @@ export const PythonServer: LSPServerInfo = {
 		return {
 			process: resolved.process,
 			source,
+			...pyrightLaunchVariant(resolved.command),
 			initialization: pyrightInitialization(pythonEnvironment?.pythonPath),
 		};
 	},

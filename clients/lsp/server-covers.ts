@@ -1,3 +1,5 @@
+import type { LspLaunchVariant } from "./server-traits.js";
+
 /**
  * Builtin runner-cover facts (#3968): dispatch runner capabilities a builtin
  * LSP server subsumes, keyed by server id.
@@ -23,17 +25,22 @@
  *   `C/S/P/X/K` codes).
  * - `toml` embeds the `taplo` linter (the LSP binary IS `taplo`, which is
  *   why the old seam call passed the literal server id `toml`).
+ * - `python` answers as `pyright` (#6815), but only when its launch was
+ *   `pyright-langserver`: the same row also launches basedpyright and ty.
  */
 export interface ServerRunnerCoverFact {
 	/** The dispatch runner ids this server subsumes. */
 	runnerIds: readonly string[];
+	/** The claim holds only for a server launched as this variant. */
+	launchVariant?: LspLaunchVariant;
 }
 
 export const BUILTIN_SERVER_RUNNER_COVERS: ReadonlyMap<
 	string,
 	ServerRunnerCoverFact
-> = new Map([
+> = new Map<string, ServerRunnerCoverFact>([
 	["bash", { runnerIds: ["shellcheck"] }],
 	["shuck", { runnerIds: ["shellcheck"] }],
 	["toml", { runnerIds: ["taplo"] }],
+	["python", { runnerIds: ["pyright"], launchVariant: "pyright" }],
 ]);

@@ -6,7 +6,7 @@
  * `.ts` sources only, never the compiled twins), two detector families:
  *
  *   A. **literal-id self-skip predicates** — a CLI runner calling
- *      `lspPrimaryCoversFile(ctx, "<id>")` with an id that is not the
+ *      `coveredByPrimary(ctx, "<id>")` with an id that is not the
  *      runner's OWN id. The seam's arg is the RUNNER CAPABILITY being
  *      subsumed; asking for another lane's server id was #3968's defect
  *      (the shellcheck runner could never be deferred by a covering shell
@@ -55,7 +55,7 @@ interface RunnerScan {
 	file: string;
 	/** The runner id the file declares (`id: "<id>"` in the RunnerDefinition). */
 	ownId: string | null;
-	/** Every literal first string arg passed to lspPrimaryCoversFile calls. */
+	/** Every literal first string arg passed to coveredByPrimary calls. */
 	coverArgs: string[];
 	/** True when the (blanked) source references the pinned dialect resolver. */
 	referencesDialectResolver: boolean;
@@ -81,7 +81,7 @@ function scanRunner(file: string): RunnerScan {
 		strings: "keep",
 	});
 	const coverArgs = [
-		...blanked.matchAll(/lspPrimaryCoversFile\(\s*ctx\s*,\s*"([^"]+)"/g),
+		...blanked.matchAll(/coveredByPrimary\(\s*ctx\s*,\s*"([^"]+)"/g),
 	].map((m) => m[1] ?? "");
 	return {
 		file: relativePosix(RUNNERS_DIR, file),
@@ -118,7 +118,7 @@ describe("#3968 class sweep — dialect/capability ownership over the runners", 
 						.filter((arg) => arg !== scan.ownId)
 						.map(
 							(arg) =>
-								`${scan.file}: lspPrimaryCoversFile(ctx, "${arg}") — the arg is the RUNNER capability being subsumed (#3968); a server id here can never be deferred away from (the #3968 defect was the literal "bash")`,
+								`${scan.file}: coveredByPrimary(ctx, "${arg}") — the arg is the RUNNER capability being subsumed (#3968); a server id here can never be deferred away from (the #3968 defect was the literal "bash")`,
 						),
 				);
 			// Real floor: the two runners with a covering LSP lane. A third runner
@@ -127,7 +127,7 @@ describe("#3968 class sweep — dialect/capability ownership over the runners", 
 				.filter((scan) => scan.coverArgs.length > 0)
 				.map((scan) => scan.file);
 			assertNonEmptyScan("#3968 covers-call sites", sites.length, 2);
-			expect(sites.sort()).toEqual(["shellcheck.ts", "taplo.ts"]);
+			expect(sites.sort()).toEqual(["pyright.ts", "shellcheck.ts", "taplo.ts"]);
 			expect(violations).toEqual([]);
 		},
 		TREE_WALK_TIMEOUT_MS,

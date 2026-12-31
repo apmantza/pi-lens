@@ -266,7 +266,7 @@ describe("#5416: one undefined name is one blocker", () => {
 						severity: "error",
 					},
 				]),
-				(o, s) => parseRuffJson(o, file, s),
+				(o, s) => parseRuffJson(o, file, s, false),
 			) ?? []
 		);
 	}
@@ -452,7 +452,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 						severity: "error",
 					},
 				]),
-				(o, s) => parseRuffJson(o, file, s),
+				(o, s) => parseRuffJson(o, file, s, false),
 			) ?? []
 		);
 	}
