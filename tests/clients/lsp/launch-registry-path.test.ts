@@ -128,7 +128,7 @@ describe("Windows registry PATH read (#6431)", () => {
 	// Recurrence (#6168 review): a Windows parent spells the variable `Path`.
 	// A launch that reads `.PATH` drops the inherited folders, and one that
 	// spreads a second key leaves the runtime to pick a winner.
-	it("keeps a `Path` parent's folders under one variable", async () => {
+	it("keeps a Windows parent's folders under one variable", async () => {
 		delete process.env.PATH;
 		process.env.Path = systemDir;
 		try {
