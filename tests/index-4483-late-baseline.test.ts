@@ -375,6 +375,44 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(run.notes.join("\n")).not.toContain("Bad call");
 	});
 
+	// tree-sitter reports only errors on the edited lines. The recurrence: one it
+	// left out lost its age, and a script's next write called it new.
+	it("an error outside the edited lines keeps its age", async () => {
+		const debug = `debugger;\n${"//\n".repeat(30)}export const r = 1;\n`;
+		const io = project("outside", {
+			"src/b.ts": debug,
+			"src/s.ts": `// OLD TEXT\n${debug}`,
+		});
+		commitAll(io.proj);
+		const [b, s] = [io.at("src/b.ts"), io.at("src/s.ts")];
+		const edit = (file: string) =>
+			step(
+				fauxToolCall("edit", {
+					path: file,
+					edits: [{ oldText: "r=2", newText: "r=3" }],
+				}),
+			);
+		const handle = await io.start([
+			read(b),
+			bash("sed -i s/r.=.1/r=2/ src/b.ts"),
+			edit(b),
+			bash("sed -i s/r=3/r=4/ src/b.ts"),
+			step(commitAttempt()),
+			// Nobody answers about this file's old text: unknown stays unknown.
+			bash("sed -i -e s/OLD.TEXT/text/ -e s/r.=.1/r=2/ src/s.ts"),
+			read(s),
+			edit(s),
+			step(commitAttempt()),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const run = said(handle);
+		expect(run.bash[0]).toContain(OLDER);
+		expect(run.bash[1]).not.toContain("STOP");
+		expect(blocked([run.bash[2]!, run.bash[4]!])).toEqual([false, true]);
+		expect(run.bash[4]).toContain(UNKNOWN_AGE);
+	});
+
 	// The turn end tells a recorded error only after the marks: an error the
 	// agent called false must not come back because its age is known now.
 	it("does not tell an old error the agent marked as false", async () => {
