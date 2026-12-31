@@ -3638,3 +3638,22 @@ describe("#2522 R2 — the built-in exclusion fails closed", () => {
 		expect(isExcludedTestTarget(target!.testFile, project)).toBe(true);
 	});
 });
+
+// Recurrence (#6781 F7): the go command built its own "./dir" with host
+// separators, a second copy of the package argument.
+describe("go test package argument", () => {
+	const root = path.resolve("mod");
+	const given = (...parts: string[]) =>
+		RUNNERS.go.args(path.resolve(root, ...parts), root).at(-1);
+
+	it("names the package of the test file", () => {
+		expect(given("a", "b", "c_test.go")).toBe("./a/b");
+		expect(given("c_test.go")).toBe(".");
+	});
+
+	it("gives a file outside the run by itself", () => {
+		expect(given("..", "c_test.go")).toBe(
+			path.resolve(root, "..", "c_test.go"),
+		);
+	});
+});

@@ -380,8 +380,11 @@ describe("JSON runner outcome seam (#1816)", () => {
 							"--output.teamcity.path=",
 							"--output.sarif.path=",
 							"--show-stats=false",
+							"--max-issues-per-linter=0",
+							"--max-same-issues=0",
 							"-v",
-							expect.any(String),
+							// The package, not the file (#6775).
+							".",
 						],
 				expect.objectContaining({ cwd: expect.any(String) }),
 			);

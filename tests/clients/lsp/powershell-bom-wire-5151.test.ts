@@ -21,6 +21,7 @@
  * `clients/lsp/diagnostic-binding.ts`).
  */
 
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import { describe, expect, it, vi } from "vitest";
 import {
 	handleNotifyOpen,
@@ -107,7 +108,9 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 	it("Incremental sync retains the wire text as the basis of the next ranged change", async () => {
 		const state = psState({ syncKind: TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL });
 		await handleNotifyOpen(state, FILE, BOM + BODY, "powershell");
-		expect(state.documentContentHashes.get(KEY)?.text).toBe(` ${BODY}`);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(KEY)?.text,
+		).toBe(` ${BODY}`);
 
 		await handleNotifyOpen(state, FILE, BOM + SECOND_BODY, "typescript");
 		const [change] = sent(state, "textDocument/didChange");
@@ -118,7 +121,9 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 			line: 4,
 			character: 0,
 		});
-		expect(state.documentContentHashes.get(KEY)?.text).toBe(` ${SECOND_BODY}`);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(KEY)?.text,
+		).toBe(` ${SECOND_BODY}`);
 	});
 
 	it("didSave text carries the replacement too", async () => {
@@ -157,9 +162,9 @@ describe("#5151 the document text a PowerShell server is sent", () => {
 			);
 			// `boundToCurrentDisk` re-hashes the disk read (BOM included); a hash of
 			// the wire text would make every BOM file read as changed on disk.
-			expect(state.documentContentHashes.get(KEY)?.hash).toBe(
-				hashDiagnosticContent(BOM + BODY),
-			);
+			expect(
+				openDocumentRecords(state).documentContentHashes.get(KEY)?.hash,
+			).toBe(hashDiagnosticContent(BOM + BODY));
 			expect(hashDiagnosticContent(BOM + BODY)).not.toBe(
 				hashDiagnosticContent(` ${BODY}`),
 			);

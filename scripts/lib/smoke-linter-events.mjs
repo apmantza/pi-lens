@@ -1044,8 +1044,12 @@ export const LINTER_EVENTS = {
 			off: { rule: "unused" },
 			files: {
 				".golangci.yml": 'version: "2"\nlinters:\n  disable:\n    - unused\n',
+				// A two-file package (#6775): a run of bad.go alone says only
+				// `undefined: name`.
 				"pkg/bad.go":
-					'package pkg\n\nimport "os"\n\nfunc Run() {\n\tos.Remove("scratch.tmp")\n}\n\nfunc dead() {}\n',
+					'package pkg\n\nimport "os"\n\nfunc Run() {\n\tos.Remove(name())\n}\n\nfunc dead() {}\n',
+				"pkg/name.go":
+					'package pkg\n\nfunc name() string { return "scratch.tmp" }\n',
 			},
 			from: "golangci-lint looks for its config in the working directory and its parents",
 		},
@@ -1054,12 +1058,26 @@ export const LINTER_EVENTS = {
 			source:
 				"`golangci-lint run`: `bad.go:6:11`, no level without a severity config",
 		},
+		otherPlanted: {
+			"golangci-lint-left-out": {
+				line: 8,
+				source:
+					"`golangci-lint run bad.go`: `bad.go:8:11`; `run.build-tags` leaves the file out of its package",
+			},
+			"golangci-lint-broken-sibling": {
+				line: 6,
+				source:
+					"`golangci-lint run bad.go`: `bad.go:6:11`; the package run is a `typecheck` of `broken_test.go`",
+			},
+		},
 		row: "golangci-lint",
 		rule: "errcheck",
 		fixed: {
+			// The clean file needs its sibling (#6775).
 			files: {
 				"bad.go":
-					'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("ok")\n}\n',
+					'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println(name())\n}\n',
+				"name.go": 'package main\n\nfunc name() string { return "ok" }\n',
 			},
 		},
 		ignored: {

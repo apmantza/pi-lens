@@ -155,7 +155,10 @@ describe("conversion against the sent text (#6233)", () => {
 		sent?: { version: number; hash: string; text: string },
 	): RangeSource => ({
 		positionEncoding,
-		documentContentHashes: new Map(sent ? [[normalizeMapKey(file), sent]] : []),
+		documents: {
+			sent: (key: string) =>
+				sent && key === normalizeMapKey(file) ? sent : undefined,
+		},
 	});
 	const diagnostic = () => ({
 		severity: 1 as const,

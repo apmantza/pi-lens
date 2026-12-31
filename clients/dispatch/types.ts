@@ -619,6 +619,14 @@ export interface RunnerDefinition {
 	 */
 	lintsGivenContent?: true;
 	/**
+	 * #6775: the tool judges the file's whole package, so a copy beside the file
+	 * would declare every name twice, for this run and for a run of any other
+	 * file there. A copy of given bytes then goes in a hidden folder of its own,
+	 * beside copies of the files this names (relative to the file's directory).
+	 * `undefined`: nobody knows them, and no copy is judged without them.
+	 */
+	packageFiles?: (ctx: DispatchContext) => Promise<string[] | undefined>;
+	/**
 	 * Execute the runner. A `succeeded` answer is a {@link RunnerVerdict}, which
 	 * only this module's builders produce (#5258, #6205).
 	 */

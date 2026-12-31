@@ -12,6 +12,8 @@
  * boundary). Only the server registry and client construction are doubled.
  */
 
+import { MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES } from "../../../clients/lsp/open-documents.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
@@ -403,9 +405,9 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 
 		// The queue is idle and the server holds the bytes the last touch named.
 		expect(texts().at(-1)).toBe(`didChange:${A}`);
-		expect(state.documentContentHashes.get(FILE)?.hash).toBe(
-			hashDiagnosticContent(A),
-		);
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(FILE)?.hash,
+		).toBe(hashDiagnosticContent(A));
 		expect(held).toHaveLength(0);
 	});
 
@@ -478,7 +480,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		await queueDrained(state);
 		return {
 			contentBearing,
-			hash: state.documentContentHashes.get(FILE)?.hash,
+			hash: openDocumentRecords(state).documentContentHashes.get(FILE)?.hash,
 			last: texts().at(-1),
 		};
 	};
@@ -1094,12 +1096,14 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		// eviction rebuild strips.
 		for (
 			let index = 0;
-			index < clientModule.MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
+			index < MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
 			index++
 		) {
 			await service.openFile(`/repo/evict-${index}.ts`, `text-${index}`);
 		}
-		const stripped = state.documentContentHashes.get(normalizeMapKey(FILE));
+		const stripped = openDocumentRecords(state).documentContentHashes.get(
+			normalizeMapKey(FILE),
+		);
 		expect(
 			stripped?.text,
 			"the fixture must have stripped the payload",
@@ -1149,12 +1153,13 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		// record while FILE's save is still on the wire.
 		for (
 			let index = 0;
-			index < clientModule.MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
+			index < MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES;
 			index++
 		) {
 			await service.openFile(`/repo/evict-late-${index}.ts`, `text-${index}`);
 		}
-		const replacement = state.documentContentHashes.get(key);
+		const replacement =
+			openDocumentRecords(state).documentContentHashes.get(key);
 		expect(
 			replacement?.hash,
 			"the replacement must still name this document's bytes",
@@ -1166,7 +1171,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		release();
 		await savedTouch;
 		await queueDrained(state);
-		const after = state.documentContentHashes.get(key);
+		const after = openDocumentRecords(state).documentContentHashes.get(key);
 		expect(after, "the record must survive the save's completion").toBe(
 			replacement,
 		);

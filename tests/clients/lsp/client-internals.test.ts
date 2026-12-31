@@ -5,6 +5,7 @@
  * directly with mock LSPClientState to avoid spawning real language servers.
  */
 
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -914,7 +915,8 @@ describe("handleNotifyOpen", () => {
 					lfCount + 1,
 				);
 				expect(
-					state.documentContentHashes.get(TEST_KEY)?.lastLine,
+					openDocumentRecords(state).documentContentHashes.get(TEST_KEY)
+						?.lastLine,
 					label,
 				).toEqual({
 					index: lines.length - 1,
@@ -925,9 +927,10 @@ describe("handleNotifyOpen", () => {
 				// recomputed here independently, so a future fold that hashed
 				// anything else (a normalized text, a byte copy built for the scan)
 				// reds on a corpus that carries CRLF, lone CR, and astral glyphs.
-				expect(state.documentContentHashes.get(TEST_KEY)?.hash, label).toBe(
-					createHash("sha256").update(doc).digest("hex"),
-				);
+				expect(
+					openDocumentRecords(state).documentContentHashes.get(TEST_KEY)?.hash,
+					label,
+				).toBe(createHash("sha256").update(doc).digest("hex"));
 				// And the sync bound's line count is still the split it replaced.
 				expect(exceedsLspSyncLimits(doc).tooLarge, label).toBe(
 					Buffer.byteLength(doc, "utf-8") >
@@ -2076,7 +2079,9 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 1);
 		await handleNotifyOpen(state, TEST_FILE, content, "typescript");
-		expect(state.documentContentHashes.get(TEST_KEY)).toEqual({
+		expect(
+			openDocumentRecords(state).documentContentHashes.get(TEST_KEY),
+		).toEqual({
 			version: 2,
 			hash: hashDiagnosticContent(content),
 			changedAtMs: expect.any(Number),
@@ -2111,7 +2116,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		// Two edits landed; the latest sent version is 2 with its own fingerprint.
 		state.documentVersions.set(TEST_KEY, 2);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 2,
 			hash: hashDiagnosticContent("const x = 2;\n"),
 		});
@@ -2143,7 +2148,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		state.positionEncoding = "utf-8";
 		state.documentVersions.set(TEST_KEY, 1);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent("const café = 1;\n"),
 			text: "const café = 1;\n",
@@ -2176,7 +2181,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		// Even with a sent fingerprint on record, a version-less publish must not
 		// bind — otherwise version-less servers would change behavior.
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 0,
 			hash: hashDiagnosticContent("const x = 1;\n"),
 		});
@@ -2206,7 +2211,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		state.documentVersions.set(TEST_KEY, 2);
 		// The only fingerprint we hold is for an OLDER version (1) — cannot bind
 		// version 2's content, so contentHash is left undefined → verifier "unknown".
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent("old"),
 		});
@@ -2661,7 +2666,7 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		// `documentContentHashes` already holds the exact fingerprint the pull's
 		// answer is presumed to describe — no extra disk read needed.
 		state.openDocuments.add(TEST_KEY);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent(content),
 		});
@@ -2692,7 +2697,7 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		const state = pullState();
 		const content = "const x = 1;\n";
 		state.openDocuments.add(TEST_KEY);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent(content),
 		});
@@ -2738,7 +2743,7 @@ describe("pull-diagnostics content binding (#1104)", () => {
 	it("clearDiagnosticsForPath (a resync) drops the pull resultId basis so a later pull cannot inherit stale content", async () => {
 		const state = pullState();
 		state.openDocuments.add(TEST_KEY);
-		state.documentContentHashes.set(TEST_KEY, {
+		openDocumentRecords(state).documentContentHashes.set(TEST_KEY, {
 			version: 1,
 			hash: hashDiagnosticContent("const x = 1;\n"),
 		});
