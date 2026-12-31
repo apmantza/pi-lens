@@ -32,6 +32,7 @@ import type { MessageConnection } from "../deps/vscode-jsonrpc.js";
 // vscode-jsonrpc v9 ships an `exports` map exposing the Node entry as the
 // `./node` subpath (no `.js`); the old `/node.js` file path no longer resolves.
 import { OpenDocuments } from "./open-documents.js";
+import type { DocumentNotifyRun } from "./document-notify-queue.js";
 import {
 	CancellationTokenSource,
 	createMessageConnection,
@@ -1138,88 +1139,12 @@ export interface LSPClientInfo {
 	shutdown(options?: LSPShutdownOptions): Promise<void>;
 }
 
-/**
- * One document-notification queue entry. A queued entry has not started its
- * transport write yet, so replacing it cannot leave the server with a partial
- * protocol message. Once `run` starts, the entry is never replaced; a newer
- * document state waits behind it and supersedes only the still-pending entry.
- */
-interface PendingDocumentNotify {
-	/**
-	 * #4532 gap 9 round 4: this run is `sendDidSaveForHeldDocument` alone, so it
-	 * can neither change the document's bytes nor remove it. It must stay paired
-	 * with `run`: a stale save retains the run it coalesces onto, and with it
-	 * that run's kind, so a save-only flag can never describe a content send.
-	 * The touch gate reads it through `hasNotifyInFlightFor`.
-	 */
-	saveOnly: boolean;
-	/** Resolves `false` when it sent nothing for the path (#3477). */
-	onlyIfOwed?: boolean;
-	run: (
-		coalescedCount: number,
-		saved: boolean,
-		onlyIfOwed?: boolean,
-	) => Promise<NotifyDelivery | boolean | void>;
-	waiters: Array<{
-		/**
-		 * `content: false`: this caller's content was not sent, because a later
-		 * read superseded it (#3481) or the path was closed first (#3477).
-		 */
-		resolve: (delivery: NotifyDelivery) => void;
-		reject: (error: unknown) => void;
-		/** #3481: kept out by a pending entry that was read later. */
-		stale?: boolean;
-	}>;
-	coalescedCount: number;
-	/** #6538: the close of a deleted file, run before `run`; carried on replacement. */
-	closeFirst?: (() => Promise<void>) | undefined;
-	/**
-	 * #3481: when the caller read the content (`performance.now()` taken
-	 * before the read). Undefined for a caller that does not say.
-	 */
-	readStamp?: number | undefined;
-	/**
-	 * #3405: sticky across coalescing. A superseded entry's save intent carries
-	 * onto its replacement — otherwise the post-write sync's save is silently
-	 * dropped whenever the dispatch runner's unsaved touch for the same path
-	 * replaces it before it starts writing, which is the common case when the
-	 * pipeline's write has not landed yet (so no debounce entry exists to skip
-	 * the runner's notify). The replacement carries NEWER disk bytes, which is
-	 * exactly what the save should describe.
-	 */
-	saved: boolean;
-}
-
-/**
- * Per-file queue state. The map itself is per LSP client, so the key pair is
- * effectively (client, normalized path). Different files retain independent
- * queues and therefore retain the existing parallel-send behavior.
- */
 /** #3484: one outstanding diagnostics fence for a path. */
 interface DiagnosticFence {
 	/** Version-less publishes dropped while this fence was out. */
 	dropped: number;
 	/** End it early (a newer fence for the path): cancel the request, record. */
 	supersede: () => void;
-}
-
-interface DocumentNotifyQueue {
-	/**
-	 * The entry whose `run` is on the wire now. Held separately from `pending`
-	 * because the gate needs the KIND of the send still to come, not only that
-	 * one exists: a running save never blocks a skip, a running content send
-	 * does. Cleared only after the run settles. Required with an `undefined`
-	 * member (not optional): the settle path assigns `undefined`, and
-	 * `exactOptionalPropertyTypes` refuses that on an optional field.
-	 */
-	active: PendingDocumentNotify | undefined;
-	pending?: PendingDocumentNotify;
-	running: boolean;
-	/**
-	 * #3477: a close was queued. Touches that arrive before the queue drains
-	 * are for a document being closed (renamed away) and are not sent.
-	 */
-	closing?: boolean;
 }
 
 // --- Constants ---
@@ -1669,15 +1594,6 @@ export interface LSPClientState {
 	readonly documentOpenedAt: Map<string, number>;
 	readonly diagnosticEmitter: EventEmitter;
 	readonly documentVersions: Map<string, number>;
-	/** #2113/#2357: latest-pending same-path document sends; different paths stay parallel. */
-	readonly notifyChangeQueues: Map<string, DocumentNotifyQueue>;
-	/**
-	 * #3481: read stamp of the entry the notify queue last ran for a path. It
-	 * outlives the queue object, so a stale entry that arrives after a newer
-	 * one was sent and its queue retired is still dropped. An unstamped send
-	 * leaves it unchanged; it is cleared with the document on close.
-	 */
-	readonly sentReadStamps: Map<string, number>;
 	/** What the server was last sent for each document: the open-documents owner. */
 	readonly documents: OpenDocuments;
 	readonly openDocuments: Set<string>;
@@ -5257,7 +5173,7 @@ function budgetLeftForStoredAnswer(
 ): number {
 	if (
 		// Something is still to be sent, or a received answer still to be stored.
-		state.notifyChangeQueues.size > 0 ||
+		state.documents.queue.anyBusy() ||
 		state.watchQueue.size > 0 ||
 		state.evidence.pendingDiagnostics.has(normalizedPath) ||
 		// #6524: a clear no send explains arrived, so the answer is unproven.
@@ -5886,7 +5802,7 @@ function closeDeletedDocument(
 ): void {
 	if (
 		!state.openDocuments.has(normalizedPath) &&
-		!state.notifyChangeQueues.has(normalizedPath)
+		!state.documents.queue.busy(normalizedPath)
 	)
 		return;
 	// The close runs ahead of the entry's own (empty) send, and a replacing
@@ -7004,179 +6920,31 @@ async function handleNotifyOpenOnce(
 }
 
 /**
- * Replace only notifications that have not started a transport write. A
- * microtask starts the first entry so a synchronous burst of callers installs
- * one latest entry before any bytes are handed to vscode-jsonrpc. Once an
- * entry starts, it runs to completion; LSP has no cancellation/acknowledgement
- * for notifications, so dropping a started write could violate didOpen before
- * didChange ordering or leave a partial message in the pipe.
+ * {@link DocumentNotifyQueues.enqueue} with this client's send of a stale
+ * entry's save.
  */
 function enqueueDocumentNotify(
 	state: LSPClientState,
 	normalizedPath: string,
-	run: (
-		coalescedCount: number,
-		saved: boolean,
-		onlyIfOwed?: boolean,
-	) => Promise<NotifyDelivery | boolean | void>,
-	saved = false,
+	run: DocumentNotifyRun,
+	saved?: boolean,
 	readStamp?: number,
-	close = false,
-	/**
-	 * #3405: a save with no content (`handleNotifySave`). It never replaces a
-	 * pending entry: it hands that entry its save and keeps the entry's run,
-	 * stamp and count, as a stale read does, so the bytes the server ends with
-	 * cannot change.
-	 */
-	saveOnly = false,
-	onlyIfOwed = false,
-	/**
-	 * #6538: the close of a deleted file. It runs before this entry's send, and
-	 * a replacing entry carries it, as it carries `saved`.
-	 */
+	close?: boolean,
+	saveOnly?: boolean,
+	onlyIfOwed?: boolean,
 	closeFirst?: () => Promise<void>,
 ): Promise<NotifyDelivery> {
-	let queue = state.notifyChangeQueues.get(normalizedPath);
-	if (!queue) {
-		queue = { running: false, active: undefined };
-		state.notifyChangeQueues.set(normalizedPath, queue);
-	}
-	return new Promise<NotifyDelivery>((resolve, reject) => {
-		// #3477: sending this touch after the queued close would re-open the
-		// path, or reach the server as a didChange for a closed document.
-		if (queue!.closing && !close) {
-			resolve({ content: false, save: "none" });
-			return;
-		}
-		const previous = queue?.pending;
-		// Keep superseded callers attached to the replacement's completion. The
-		// notification is dropped, but callers such as the auxiliary backlog
-		// ledger must not observe completion before the newest content is sent.
-		const waiters = previous?.waiters ?? [];
-		if (close) {
-			// The close supersedes unsent touches: their content is never sent.
-			for (const waiter of waiters) waiter.stale = true;
-			queue!.closing = true;
-		}
-		// #3481: last-READ-wins. An entry read before the pending one does not
-		// replace it; its caller waits on the newer send and learns it was stale.
-		// #3544: nor does one read before the content this path last sent. The
-		// runner drops it, and with it the unstamped touch it would replace.
-		const lastSent = state.sentReadStamps.get(normalizedPath);
-		const before = (a: number | undefined, b: number | undefined) =>
-			a !== undefined && b !== undefined && a < b;
-		const stale =
-			previous !== undefined &&
-			(saveOnly ||
-				before(readStamp, previous.readStamp) ||
-				before(readStamp, lastSent));
-		// #3544: a pending stamp older than the last send belongs to bytes the
-		// runner drops; an unstamped replacement must not inherit it.
-		const heldStamp = before(previous?.readStamp, lastSent)
-			? undefined
-			: previous?.readStamp;
-		waiters.push({ resolve, reject, stale });
-		queue!.pending = {
-			closeFirst: closeFirst ?? previous?.closeFirst,
-			run: stale ? previous!.run : run,
-			saveOnly: stale ? previous!.saveOnly : saveOnly,
-			waiters,
-			// A save-only entry coalesces no content send.
-			coalescedCount:
-				(previous?.coalescedCount ?? 0) + (previous && !saveOnly ? 1 : 0),
-			saved: saved || previous?.saved === true,
-			// An explicit save in either entry keeps its notification request.
-			onlyIfOwed:
-				onlyIfOwed && (previous === undefined || previous.onlyIfOwed === true),
-			// An unstamped replacement cannot say how old its bytes are; keeping the
-			// pending stamp keeps an older read arriving next out (#3481 round 1).
-			// A close carries no content, so it never inherits a stamp: the
-			// runner's stale-read drop must not drop the didClose (#3477).
-			readStamp: close
-				? undefined
-				: stale
-					? previous!.readStamp
-					: (readStamp ?? heldStamp),
-		};
-		if (queue!.running) return;
-		queue!.running = true;
-		// Let same-turn callers replace the unwritten entry before the runner
-		// invokes the transport. Different path queues still start independently.
-		void Promise.resolve().then(async () => {
-			try {
-				for (;;) {
-					const next = queue!.pending;
-					if (!next) break;
-					queue!.pending = undefined;
-					queue!.active = next;
-					// Read before the close, which drops the stamp: a read older than
-					// the last send stays stale after it (#6538).
-					const lastSent = state.sentReadStamps.get(normalizedPath);
-					// #6538: first, so no drop or send below can skip the close.
-					if (next.closeFirst) await next.closeFirst();
-					// #3481: an entry read before the content this path last sent
-					// would replace newer bytes with older ones. Drop it; its
-					// callers resolve without claiming a send.
-					if (
-						next.readStamp !== undefined &&
-						lastSent !== undefined &&
-						next.readStamp < lastSent
-					) {
-						// #3405: the save still happened. The server holds newer bytes,
-						// so the save goes out for the document it holds.
-						if (next.saved)
-							await sendDidSaveForHeldDocument(state, normalizedPath);
-						for (const waiter of next.waiters)
-							waiter.resolve({ content: false, save: "none" });
-						continue;
-					}
-					// An unstamped send (a warm-up, an explicit query) cannot say how
-					// old its bytes are, so it leaves the last stamp in place.
-					if (next.readStamp !== undefined)
-						state.sentReadStamps.set(normalizedPath, next.readStamp);
-					try {
-						const raw = await next.run(
-							next.coalescedCount,
-							next.saved,
-							next.onlyIfOwed,
-						);
-						const delivery: NotifyDelivery =
-							typeof raw === "boolean"
-								? { content: raw, save: "none" }
-								: raw === undefined
-									? { content: true, save: "none" }
-									: raw;
-						for (const waiter of next.waiters)
-							waiter.resolve(
-								waiter.stale ? { content: false, save: "none" } : delivery,
-							);
-					} catch (error) {
-						for (const waiter of next.waiters) waiter.reject(error);
-					}
-				}
-			} finally {
-				queue!.active = undefined;
-				queue!.running = false;
-				if (
-					!queue!.pending &&
-					state.notifyChangeQueues.get(normalizedPath) === queue
-				) {
-					state.notifyChangeQueues.delete(normalizedPath);
-				}
-			}
-		});
-	});
-}
-
-/** Drop unwritten document notifications when a client is torn down. */
-function cancelDocumentNotifyQueues(state: LSPClientState): void {
-	for (const queue of state.notifyChangeQueues.values()) {
-		// Never sent: not a landed write, so `touchFile` records nothing for it.
-		for (const waiter of queue.pending?.waiters ?? [])
-			waiter.resolve({ content: false, save: "none" });
-		queue.pending = undefined;
-	}
-	state.notifyChangeQueues.clear();
+	return state.documents.queue.enqueue(
+		normalizedPath,
+		() => sendDidSaveForHeldDocument(state, normalizedPath),
+		run,
+		saved,
+		readStamp,
+		close,
+		saveOnly,
+		onlyIfOwed,
+		closeFirst,
+	);
 }
 
 /**
@@ -7411,7 +7179,7 @@ function enforceOpenDocumentCap(state: LSPClientState): void {
 	for (const victim of state.openDocuments) {
 		if (excess <= 0) break;
 		if (
-			state.notifyChangeQueues.has(victim) ||
+			state.documents.queue.busy(victim) ||
 			state.evidence.pendingDiagnostics.has(victim)
 		)
 			continue;
@@ -7495,7 +7263,7 @@ async function closeDocumentOnce(
 	// (counted as they are dropped) or after a reopen, so the counts span it.
 	carryExpectedPublicationsAcrossClose(state, normalizedPath);
 	state.documentVersions.delete(normalizedPath);
-	state.sentReadStamps.delete(normalizedPath);
+	state.documents.queue.forgetReadStamp(normalizedPath);
 	state.documentOpenedAt.delete(normalizedPath);
 	state.diagnosticPublicationCounts.delete(normalizedPath);
 	// #1412 L1: projectIdentityProbedFiles is a claim-once memo scoped to the
@@ -7617,7 +7385,7 @@ async function clientShutdownOnce(
 	state.openDocumentUris?.clear();
 	// #2357: superseded notifications that have not started writing are moot
 	// once this client is dead; resolve their callers and release the queue.
-	cancelDocumentNotifyQueues(state);
+	state.documents.queue.cancel();
 	// #1412 L1: mirror openDocuments' clear — a shut-down/evicted client's
 	// probe memo is moot along with everything else document-scoped.
 	state.projectIdentityProbedFiles?.clear();
@@ -8489,12 +8257,7 @@ export function hasNotifyInFlightFor(
 	state: LSPClientState,
 	filePath: string,
 ): boolean {
-	const queue = state.notifyChangeQueues.get(normalizeMapKey(filePath));
-	return [queue?.active, queue?.pending].some(
-		(entry) =>
-			entry !== undefined &&
-			(!entry.saveOnly || entry.closeFirst !== undefined),
-	);
+	return state.documents.queue.sendInFlight(normalizeMapKey(filePath));
 }
 
 export async function createLSPClient(options: {
@@ -8780,8 +8543,6 @@ export async function createLSPClient(options: {
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,
 		documentVersions: new Map(),
-		notifyChangeQueues: new Map(),
-		sentReadStamps: new Map(),
 		documents: new OpenDocuments(),
 		openDocuments: new Set(),
 		// #4764: the declared role, so a config-load failure gates only an

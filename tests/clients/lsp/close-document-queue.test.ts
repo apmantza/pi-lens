@@ -36,6 +36,7 @@ import {
 import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 let tmpDir: string;
 let FILE: string;
@@ -409,7 +410,8 @@ describe("#3477 — renameFile closes a document whose open is in flight (trace 
 		await waitFor(
 			() =>
 				renameSettled ||
-				state.notifyChangeQueues.get(KEY)?.pending !== undefined,
+				openDocumentRecords(state).queue.notifyChangeQueues.get(KEY)
+					?.pending !== undefined,
 			(decided) => decided,
 		);
 		open.resolve();

@@ -78,7 +78,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 /** Wait for a path's notify queue to drain through its promise chain. */
 const queueDrained = (state: ReturnType<typeof createMockState>) =>
 	waitFor(
-		() => state.notifyChangeQueues.size,
+		() => openDocumentRecords(state).queue.notifyChangeQueues.size,
 		(size) => size === 0,
 		{ timeoutMs: 2_000, yieldControl: tick },
 	);
@@ -814,7 +814,10 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 			// failure's retry is still to come, so the retry saves THESE bytes.
 			const pushing = service.openFile(FILE, B);
 			await waitFor(
-				() => state.notifyChangeQueues.get(normalizeMapKey(FILE))?.pending,
+				() =>
+					openDocumentRecords(state).queue.notifyChangeQueues.get(
+						normalizeMapKey(FILE),
+					)?.pending,
 				(queued) => queued !== undefined,
 				{ timeoutMs: 2_000, yieldControl: tick },
 			);
@@ -958,13 +961,17 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		});
 		const savedTouch = service.touchFile(FILE, A, { ...touch, saved: true });
 		await waitFor(
-			() => state.notifyChangeQueues.get(FILE)?.pending?.saved === true,
+			() =>
+				openDocumentRecords(state).queue.notifyChangeQueues.get(FILE)?.pending
+					?.saved === true,
 			Boolean,
 			{ timeoutMs: 2_000, yieldControl: tick },
 		);
 		const replacement = service.openFile(FILE, B);
 		await waitFor(
-			() => state.notifyChangeQueues.get(FILE)?.pending?.coalescedCount ?? 0,
+			() =>
+				openDocumentRecords(state).queue.notifyChangeQueues.get(FILE)?.pending
+					?.coalescedCount ?? 0,
 			(n) => n > 0,
 			{ timeoutMs: 2_000, yieldControl: tick },
 		);

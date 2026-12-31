@@ -79,8 +79,6 @@ export function createMockState(
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,
 		documentVersions: new Map(),
-		notifyChangeQueues: new Map(),
-		sentReadStamps: new Map(),
 		documents: new OpenDocuments(),
 		openDocuments: new Set(),
 		// #3310: mirrors createLSPClient's own initial state literal.

@@ -661,7 +661,7 @@ describe("clientShutdown", () => {
 			).finally(() => pendingSettled++);
 
 			await clientShutdown(state, { fast: true });
-			expect(state.notifyChangeQueues.size).toBe(0);
+			expect(openDocumentRecords(state).queue.notifyChangeQueues.size).toBe(0);
 			expect(didChangeCalls).toBe(1);
 			await waitFor(
 				() => pendingSettled,
@@ -755,11 +755,15 @@ describe("closeDocument", () => {
 			false,
 			7,
 		);
-		expect(state.sentReadStamps.get(TEST_KEY)).toBe(7);
+		expect(openDocumentRecords(state).queue.sentReadStamps.get(TEST_KEY)).toBe(
+			7,
+		);
 
 		await closeDocument(state, TEST_FILE);
 
-		expect(state.sentReadStamps.has(TEST_KEY)).toBe(false);
+		expect(openDocumentRecords(state).queue.sentReadStamps.has(TEST_KEY)).toBe(
+			false,
+		);
 	});
 });
 
@@ -1594,7 +1598,7 @@ describe("handleNotifyOpen on an open document", () => {
 				{ timeoutMs: 1_000 },
 			);
 			await expect(newer).resolves.toBe(true);
-			expect(state.notifyChangeQueues.size).toBe(0);
+			expect(openDocumentRecords(state).queue.notifyChangeQueues.size).toBe(0);
 		} finally {
 			firstWrite.resolve();
 		}

@@ -2169,6 +2169,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"synced document records and pending resyncs of one LSP service (#6758: its `DocumentDriftSync`, cleared by shutdown)",
 	},
+	"lsp/document-notify-queue.ts": {
+		ownerKey:
+			"process-wide: one queue per LSP client, which is shared across sessions by design",
+		reason:
+			"per-connection send order of each document (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would drop the sends of a warm server.",
+	},
 	"lsp/file-changes.ts": {
 		ownerKey:
 			"process-wide: one changed-file owner per LSP service of the pool shared across sessions, built and torn down with that service",
@@ -2838,6 +2844,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (class fields) + `SKIPPED.queued` (a module-level literal's member).
 	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
 	"lsp/document-drift.ts": 4,
+	"lsp/document-notify-queue.ts": 2,
 	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
 	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
 	// they go with the service.
@@ -2869,7 +2876,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (4 → 5), cleared by the same reset.
 	"lsp/launch.ts": 1,
 	// #6758: the retention budget moved here from lsp/client.ts with the records.
-	"lsp/open-documents.ts": 2,
+	"lsp/open-documents.ts": 3,
 	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 5,
 	"lsp/ruby-drive-dirs.ts": 1,

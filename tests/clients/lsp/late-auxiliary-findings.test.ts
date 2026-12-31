@@ -99,6 +99,7 @@ import { setupTestEnvironment } from "../test-utils.js";
 import { withPlatform } from "../../support/platform-stub.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import { dispatchEditedLine } from "../../support/late-delta-dispatch.js";
+import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 // The fixed behavior admits 20 detailed gap rows per turn. The regression uses
 // 24 pairs, so a half-fixed cap still exceeds this bound and turns the test red.
@@ -1744,7 +1745,9 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			releaseRecovery();
 			await draining;
 			expect(publicationCountsForPath(scanner.state, key).sent).toBe(3);
-			expect(scanner.state.sentReadStamps.get(key)).toBe(newerReadStamp);
+			expect(
+				openDocumentRecords(scanner.state).queue.sentReadStamps.get(key),
+			).toBe(newerReadStamp);
 		} finally {
 			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
 			else process.env.PI_LENS_TEST_MODE = previousTestMode;

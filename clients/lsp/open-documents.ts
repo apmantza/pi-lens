@@ -6,6 +6,7 @@
  */
 
 import { incrementDegradationCount } from "../degradation-ledger.js";
+import { DocumentNotifyQueues } from "./document-notify-queue.js";
 import { type LastLinePosition, scanDocumentContent } from "./content-scan.js";
 import { convertCharacterOffset } from "./position-encoding.js";
 import { TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL } from "./sync-kind.js";
@@ -81,6 +82,9 @@ interface SentState {
 export type SentDocument = Readonly<SentState>;
 
 export class OpenDocuments {
+	/** The per-file order of the sends that change these documents. */
+	readonly queue = new DocumentNotifyQueues();
+
 	private readonly documentContentHashes = new Map<string, SentState>();
 	/** #2065: full Incremental-sync text is an LRU-like bounded subset of the
 	 * per-path content-binding map. The binding remains after text eviction. */
