@@ -4,4 +4,6 @@ audience: user
 area: tools
 ---
 
-- **Workspace module discovery now includes all registered code kinds.** This covers Java, C#, Kotlin, PHP, Swift, Vue/Svelte, Helm templates, and other registered kinds; the five migrated checks in `workspace-modules.ts`, `import-resolvers.ts`, `dead-code-client.ts`, `rust-client.ts`, and `implicit-scope.ts` now delegate to `clients/file-kinds.ts`. (refs #6376)
+- **A change in one package now reaches dependent packages in more languages.**
+  In a workspace, pi-lens skipped Java, C#, Kotlin, PHP, Swift, Vue and Svelte
+  files when it looked for code that a change could break. (refs #6376)

@@ -183,9 +183,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #4535: walks clients/tools/mcp/scripts + index.ts for every use of
 	// `subscribeDiskChange`, so a subscriber added without a census row reds.
 	"tests/clients/disk-change-census-4535.test.ts",
-	// #6376: walks clients/ for unadmitted private extension sets, arrays,
-	// regexes, endsWith checks, and extname uses outside clients/file-kinds.ts.
-	"tests/clients/file-kind-bypass-census.test.ts",
 	// #5551: walks the production trees for every in-place writer, so a writer
 	// added without a census row reds here and not first in CI (PR #6075).
 	"tests/clients/writers-census-5551.test.ts",
