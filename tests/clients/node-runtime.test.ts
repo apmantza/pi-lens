@@ -154,7 +154,7 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 			expect(await analyzeFileFresh("w.js", "a.ts", env.tmpDir)).toEqual({
 				error: NO_NODE_MESSAGE,
 			});
-			expect(notices).toEqual([`pi-lens: .`]);
+			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
 			expect(
 				getDegradationSummary().filter(
 					(group) => group.kind === "node-runtime-missing",
