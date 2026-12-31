@@ -7950,7 +7950,7 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  * request into release: the bound fires, or the caller's `signal` aborts, and
  * the request is let go once, here, instead of per caller. Omitting it keeps
  * the request pending on purpose, for the callers that watch for the late
- * answer themselves (the pull diagnostics, `abandonedPullRequests`).
+ * answer themselves (the pull diagnostics, `pull.ts`).
  *
  * Transitions (the sender applies them; no caller does). Cancel-and-release
  * kinds are navigation, `codeAction/resolve`, the liveness ping and the
