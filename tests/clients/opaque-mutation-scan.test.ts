@@ -142,6 +142,16 @@ describe("captureFileStats", () => {
 		expect(outcome.unknownReason).toBe("file-cap-exceeded");
 		expect(outcome.scannedCount).toBeGreaterThan(OPAQUE_SCAN_MAX_FILES);
 	});
+
+	// The recurrence (#6807 review C4): the copy was taken out before the count,
+	// so a walk that stopped at its limit read as one that saw every file.
+	it("says so too when a linter's copy is among the files it walked", async () => {
+		fs.writeFileSync(path.join(tmpDir, "pi-lens-seed-0a1b2c3d.a.ts"), "x");
+		for (let i = 0; i < OPAQUE_SCAN_MAX_FILES; i++)
+			fs.writeFileSync(path.join(tmpDir, `f${i}.ts`), "x");
+		const outcome = await captureFileStats(tmpDir);
+		expect(outcome.unknownReason).toBe("file-cap-exceeded");
+	});
 });
 
 describe("diffFileStats", () => {

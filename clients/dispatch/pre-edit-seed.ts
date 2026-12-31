@@ -47,6 +47,7 @@
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { ANY_POSITION, retainRecordedFindings } from "../finding-identity.js";
 import { lineHashOf, stampLineHashes } from "../line-alignment.js";
+import { normalizeMapKey } from "../path-utils.js";
 import type { FactStore } from "./fact-store.js";
 import type {
 	Diagnostic,
@@ -218,6 +219,32 @@ export function wasAbsentBeforeEdit(
 	return facts.hasBoundedSessionFact(absentKey(filePath));
 }
 
+const CHANGED = "session.mayHaveChanged";
+
+/**
+ * #4483: these files may hold other bytes than when the session started: a tool
+ * is about to write them, or pi-lens saw them change. `unknown`: nobody can name
+ * them all. It is never taken back, since a linter may have read them meanwhile.
+ */
+export function noteMayHaveChanged(
+	facts: FactStore,
+	paths: readonly string[] | "unknown",
+): void {
+	const known = facts.getSessionFact<string>(CHANGED);
+	const keys = paths === "unknown" ? [paths] : paths.map(normalizeMapKey);
+	const all = new Set(known === undefined ? keys : [known, ...keys]);
+	if (all.size > 0)
+		facts.setSessionFact(CHANGED, all.size === 1 ? [...all][0] : "unknown");
+}
+
+/**
+ * Whether a linter that reads the project now, but the old text of `filePath`,
+ * reads what it would have read before the session: only then does an error it
+ * reports there prove that the session did not cause it.
+ */
+export const onlyMayHaveChanged = (facts: FactStore, filePath: string) =>
+	[undefined, filePath].includes(facts.getSessionFact<string>(CHANGED));
+
 /** What the linters said of the old text. */
 export interface PreEditAnswer {
 	content: string;
@@ -227,6 +254,8 @@ export interface PreEditAnswer {
 	/** The linters that were asked, and those of them that gave a verdict. */
 	asked: readonly string[];
 	answered: ReadonlySet<string>;
+	/** The new text was on disk: what may rest on that is no answer. */
+	late?: boolean;
 }
 
 /**
@@ -237,15 +266,29 @@ export function installPreEditAnswer(
 	facts: FactStore,
 	filePath: string,
 	spanless: boolean,
-	{ content, blockers, warnings, asked, answered }: PreEditAnswer,
+	answer: PreEditAnswer,
 ): number {
+	const { content, asked, late = false } = answer;
+	const apart = (d: Diagnostic) => !late || d.judgedApart === true;
+	const [blockers, warnings] = [answer.blockers, answer.warnings].map((all) =>
+		all.filter(apart),
+	) as [Diagnostic[], Diagnostic[]];
+	const mixed = [...answer.blockers, ...answer.warnings]
+		.filter((d) => !apart(d))
+		.map(runnerOf);
+	const answered = new Set(
+		[...answer.answered].filter((id) => !mixed.includes(id)),
+	);
 	// A run that reached no full verdict still saw what it reported.
 	const seen = seedFromCapture(blockers, content, spanless, warnings);
 	const { looked = new Set<string>(), standIns = [] } =
 		recordOf(facts, filePath) ?? {};
 	// Of a linter whose findings a dispatch has read, only those still stand.
 	const taken = matchByLine(seen, standIns, () => false);
-	const entries = [...seen.filter((d) => !looked.has(runnerOf(d))), ...taken];
+	const entries = [
+		...seen.filter((d) => !looked.has(runnerOf(d))),
+		...taken.filter((d) => looked.has(runnerOf(d))),
+	];
 	facts.setBoundedSessionFact(recordKey(filePath), {
 		entries,
 		standIns: standIns.filter((d) => !taken.includes(d)),
@@ -501,7 +544,8 @@ export function withUnknownOrigin(
 /**
  * `rows` of the file's blocker record as the linters' answer has them by now:
  * `held` still block, `old` were there before the first edit. Only a row whose
- * age was unknown can change. `undefined`: none did.
+ * age was unknown can change. `undefined`: none did. One entry excuses one row:
+ * the caller that drops an `old` row keeps `held` as it is given.
  */
 export function ageNow(
 	facts: FactStore,
@@ -512,7 +556,11 @@ export function ageNow(
 	const open = rows.filter((d) => d.originUnknown && d.lineHash !== undefined);
 	const seed = open.length > 0 ? recordOf(facts, filePath) : undefined;
 	if (!seed) return undefined;
-	const old = new Set(matchByLine(seed.entries, open, () => false));
+	// A check since the answer paired the entries of a linter that never gave a
+	// full verdict; only that linter's rows are still recorded as unknown.
+	const { entries, answered } = seed;
+	const told = entries.filter((d) => answered.has(runnerOf(d)));
+	const old = new Set(matchByLine(told, open, () => false));
 	let changed = old.size > 0;
 	const held = rows.flatMap((d) => {
 		if (old.has(d)) return [];

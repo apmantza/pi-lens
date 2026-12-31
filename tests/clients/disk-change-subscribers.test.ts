@@ -53,6 +53,11 @@ import {
 	workspaceFileCreatedAtFor,
 } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { lookForOutOfBandChanges } from "../../clients/out-of-band-changes.js";
+import {
+	noteMayHaveChanged,
+	onlyMayHaveChanged,
+} from "../../clients/dispatch/pre-edit-seed.js";
+import { sessionFacts } from "../../clients/dispatch/session-facts.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -462,6 +467,28 @@ describe("the diagnostics cache hears every detector", () => {
 			});
 
 			expect(clock()).toBe(change.at);
+		},
+	);
+});
+
+// The recurrence (#6807 review F1): a file no tool call named had changed, and a
+// linter's late answer called the error it caused older than the session.
+describe("the late answer of a linter (#4483)", () => {
+	it.each(DISK_CHANGE_ORIGINS)(
+		"hears of another file a %s look found",
+		async (origin) => {
+			ensureDiskChangeSubscribers();
+			sessionFacts.clearAll();
+			const own = path.join(tmp, "b.ts");
+			noteMayHaveChanged(sessionFacts, [own]);
+			await publishDiskChange({ root: tmp, origin, paths: [own] });
+			expect(onlyMayHaveChanged(sessionFacts, normalizeMapKey(own))).toBe(true);
+			const other = path.join(tmp, "util.ts");
+			await publishDiskChange({ root: tmp, origin, paths: [other] });
+			expect(onlyMayHaveChanged(sessionFacts, normalizeMapKey(own))).toBe(
+				false,
+			);
+			sessionFacts.clearAll();
 		},
 	);
 });

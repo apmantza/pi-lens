@@ -198,6 +198,8 @@ function parseGolangciJson(
 			semantic: semanticFor(severity),
 			tool: "golangci-lint",
 			rule: issue.FromLinter,
+			// Its `packageFiles` go with the text, and Go has no import cycles.
+			judgedApart: true,
 			defectClass: "correctness",
 			fixable: Boolean(issue.Replacement),
 			fixSuggestion,

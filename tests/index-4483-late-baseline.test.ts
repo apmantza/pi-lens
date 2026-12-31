@@ -1,4 +1,4 @@
-// flake-shape: real-process-spawn — a script changes a file in a real git checkout; its old text is git's HEAD.
+// flake-shape: real-process-spawn — a script changes files in a real git checkout, one that git ignores too.
 /**
  * #4483: a slow linter's answer about the text a file held before its first
  * edit still counts when it comes after that edit.
@@ -44,9 +44,10 @@ const fixture = piSessionFixture();
 beforeAll(() => warmGuardedSession(fixture.root));
 
 /**
- * An error on each line with `BAD`. Text that holds `OLD TEXT` is what a file
- * was before its first edit: each run on it adds a line to `asked`, and answers
- * once the file `release` exists. A run on `SLOW` text takes longer than the wait
+ * An error on each line with `BAD`, by an import rule on one with `IMPORT`, and
+ * on each use of `helper` once `src/util.ts` or the config says `GONE`. Text that
+ * holds `OLD TEXT` is what a file was before its first edit: each run on it adds
+ * a line to `asked`, and answers once the file `release` exists. A run on `SLOW` text takes longer than the wait
  * for the old text, and adds a line when it is done.
  */
 const OXLINT = `#!/usr/bin/env node
@@ -55,8 +56,10 @@ if (process.argv.includes("--version")) { console.log("Version: 1.0.0"); process
 const target = process.argv.at(-1);
 const text = fs.readFileSync(target, "utf8");
 const answer = () => {
-	const diagnostics = text.split("\\n").flatMap((l, i) => l.includes("BAD") ? [{
-		message: "Bad call", code: "eslint(no-bad)", severity: "error", causes: [], url: "", help: "",
+	const gone = ["src/util.ts", ".oxlintrc.json"].some((f) => fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("GONE"));
+	const bad = (l) => l.includes("BAD") ? "eslint(no-bad)" : gone && l.includes("helper(") ? "eslint(no-undef)" : l.includes("IMPORT") && "import(named)";
+	const diagnostics = text.split("\\n").flatMap((l, i) => bad(l) ? [{
+		message: "Bad call", code: bad(l), severity: "error", causes: [], url: "", help: "",
 		filename: target, labels: [{ span: { offset: 0, length: 3, line: i + 1, column: 1 } }], related: [],
 	}] : []);
 	console.log(JSON.stringify({ diagnostics, number_of_files: 1, number_of_rules: 1, threads_count: 1, start_time: 0.01 }));
@@ -118,6 +121,7 @@ function project(name: string, files: Record<string, string>) {
 		fs.existsSync(at("asked"))
 			? fs.readFileSync(at("asked"), "utf8").trim().split("\n")
 			: [];
+	const askedLate = () => asked().filter((l) => l.includes("pi-lens-seed"));
 	const lateRows = async () =>
 		((await handle?.latencyRows())?.rows ?? []).filter(
 			(r) =>
@@ -138,11 +142,11 @@ function project(name: string, files: Record<string, string>) {
 			});
 			return handle;
 		},
-		/** A reply that waits: the second run on the old text is out. */
-		whenRunning: (reply: PiFauxReply, runs = 2): PiFauxReply =>
-			io.after(async () => {
-				await until(() => asked().length >= runs);
-			}, reply),
+		/** The runs on a copy of the old text: Windows may start no other in time. */
+		askedLate,
+		/** A reply that waits: the late run on the old text is out. */
+		whenRunning: (reply: PiFauxReply): PiFauxReply =>
+			io.after(() => until(() => askedLate().length > 0), reply),
 		/** A reply that lets the linter answer about the old text first. */
 		onceAnswered: (reply: PiFauxReply, rows = 1): PiFauxReply =>
 			io.after(() => io.answer(rows), reply),
@@ -254,7 +258,7 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			result: "answered",
 			metadata: { old: 1, runners: expect.stringContaining("oxlint") },
 		});
-		expect(io.asked()).toHaveLength(2);
+		expect(io.askedLate()).toHaveLength(1);
 		expect(io.copies()).toEqual([]);
 	});
 
@@ -293,71 +297,57 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		const handle = await io.start([
 			read(b),
 			write(b, edited(OLD).replace("text", "SLOW")),
-			io.whenRunning(step(commitAttempt()), 3),
+			io.whenRunning(step(commitAttempt())),
 			io.onceAnswered(step(commitAttempt())),
 			endTurn(),
 		]);
 		await handle.prompt("edit it");
-		expect(io.asked()).toEqual([
-			expect.stringContaining("b.ts"),
+		expect(io.asked().slice(-2)).toEqual([
 			"the write's own run is done",
 			expect.stringContaining("pi-lens-seed"),
 		]);
 		expect(blocked(said(handle).bash)).toEqual([true, false]);
 	});
 
-	// Four files may wait at a time, so a kept text must go when no check comes.
-	it("drops the old text of an edit that failed, and its place is free", async () => {
-		const names = [1, 2, 3, 4].map((n) => `src/f${n}.ts`);
-		const io = project("failed", {
-			...Object.fromEntries(names.map((name) => [name, OLD])),
-			"src/b.ts": OLD,
-		});
-		const f1 = io.at("src/f1.ts");
+	it("drops the old text of an edit that failed", async () => {
+		const io = project("failed", { "src/b.ts": OLD });
 		const b = io.at("src/b.ts");
-		for (const name of names) fs.chmodSync(io.at(name), 0o444);
+		fs.chmodSync(b, 0o444);
 		const handle = await io.start([
-			...names.flatMap((name) => [
-				read(io.at(name)),
-				write(io.at(name), edited(OLD)),
-			]),
 			read(b),
 			write(b, edited(OLD)),
-			io.whenRunning(step(commitAttempt()), 6),
-			io.onceAnswered(step(commitAttempt()), 5),
-			io.after(async () => fs.chmodSync(f1, 0o644), write(f1, edited(OLD))),
+			// The wait for the old text may end after the turn of a write that failed.
+			read(b),
+			io.onceAnswered(
+				io.after(async () => fs.chmodSync(b, 0o644), write(b, edited(OLD))),
+			),
 			step(commitAttempt()),
 			endTurn(),
 		]);
-		await handle.prompt("edit them");
+		await handle.prompt("edit it");
 		const run = said(handle);
 		expect((await io.lateRows()).map((row) => row.result)).toEqual([
-			...names.map(() => "not-written"),
-			"answered",
+			"not-written",
 		]);
-		expect(io.asked()).toHaveLength(6);
-		expect(blocked(run.bash)).toEqual([true, false, true]);
-		expect(run.writes[0]).toContain("EACCES");
-		expect(run.bash[2]).toContain(UNKNOWN_AGE);
+		expect(io.askedLate()).toEqual([]);
+		expect(blocked(run.bash)).toEqual([true]);
+		// Windows says EPERM.
+		expect(run.writes[0]).toMatch(/EACCES|EPERM/);
+		expect(run.bash[0]).toContain(UNKNOWN_AGE);
 	});
 
 	// #6776 lists an error outside the edited lines by itself, and the turn end
 	// tells an error whose age came late.
 	it("tells an error that a write already listed once", async () => {
-		const text = `// OLD TEXT\ndebugger;\n${"//\n".repeat(30)}export const r = 1;\n`;
+		const text = `// OLD TEXT\nold(); // BAD\n${"//\n".repeat(30)}export const r = 1;\n`;
 		const io = project("listed", { "src/b.ts": text });
 		const b = io.at("src/b.ts");
-		commitAll(io.proj);
-		const editR = (from: number) =>
-			step(
-				fauxToolCall("edit", {
-					path: b,
-					edits: [{ oldText: `r = ${from}`, newText: `r = ${from + 1}` }],
-				}),
-			);
+		const edit = (oldText: string, newText: string) =>
+			step(fauxToolCall("edit", { path: b, edits: [{ oldText, newText }] }));
+		const editR = (from: number) => edit(`r = ${from}`, `r = ${from + 1}`);
 		const handle = await io.start([
-			bash("sed -i -e 's/OLD TEXT/text/' src/b.ts"),
 			read(b),
+			edit("OLD TEXT", "text"),
 			io.whenRunning(editR(1)),
 			step(commitAttempt()),
 			io.onceAnswered(editR(2)),
@@ -375,14 +365,14 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 			handle.requests.at(-1) as PiMessage[],
 			"edit",
 		).map((result) => result.text);
-		expect(blocked(run.bash.slice(1))).toEqual([true, false]);
-		expect(run.bash[0]).toContain("Debugger statement");
-		expect(edits[0]).toContain("Still unfixed: 1 blocker");
-		for (const text of edits.slice(1)) {
+		expect(blocked(run.bash)).toEqual([true, false]);
+		expect(edits[0]).toContain("Bad call");
+		expect(edits[1]).toContain("Still unfixed: 1 blocker");
+		for (const text of edits.slice(2)) {
 			expect(text).toContain("The same 1 error as before is still in");
-			expect(text).not.toContain("Debugger statement");
+			expect(text).not.toContain("Bad call");
 		}
-		expect(run.notes.join("\n")).not.toContain("Debugger statement");
+		expect(run.notes.join("\n")).not.toContain("Bad call");
 	});
 
 	// The turn end tells a recorded error only after the marks: an error the
@@ -451,7 +441,7 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(run.bash[1]).toMatch(/must be fixed:\n\s+L4: /);
 		expect(run.bash[1]).toContain("1 issue(s)");
 		// Two runs on the old text, however many writes waited for the answer.
-		expect(io.asked()).toHaveLength(2);
+		expect(io.askedLate()).toHaveLength(1);
 	});
 
 	// Trap 1 again: the next write finds no blocker, since the error is old by
@@ -505,41 +495,197 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(run.bash[1]).toMatch(/must be fixed:\n\s+L4: /);
 	});
 
-	// Trap 3: one answer once settled the first write that waited, by that
-	// write's rows.
-	it("each file that waits is settled by its own answer", async () => {
-		const io = project("each", { "src/b.ts": OLD, "src/d.ts": CLEAN });
-		const [b, d] = [io.at("src/b.ts"), io.at("src/d.ts")];
+	/** `b` and `y`: each uses what `src/util.ts` gives, and is clean until it goes. */
+	const USES = "// OLD TEXT\nexport const x = helper();\nexport const r = 1;\n";
+	const UTIL = "export const helper = () => 1;\n";
+	const GONE = "// GONE\n";
+	type Other = (io: ReturnType<typeof project>) => PiFauxReply[];
+	const others: Record<string, { before?: Other; during?: Other }> = {
+		"written before it": {
+			before: (io) => [
+				read(io.at("src/util.ts")),
+				write(io.at("src/util.ts"), GONE),
+			],
+		},
+		"written after it": {
+			during: (io) => [
+				read(io.at("src/util.ts")),
+				write(io.at("src/util.ts"), GONE),
+			],
+		},
+		"written by a script": {
+			before: () => [bash("sed -i s/export/GONE/ src/util.ts")],
+		},
+		"that git ignores, written by a script": {
+			before: () => [
+				bash(
+					"echo src/util.ts >> .git/info/exclude; git rm -q --cached src/util.ts; echo '// GONE' > src/util.ts",
+				),
+			],
+		},
+		"written while the linter runs": {
+			during: (io) => [io.whenRunning(write(io.at("src/util.ts"), GONE))],
+		},
+		"written by a script that outlives its command": {
+			before: () => [
+				bash("(sleep 0.3; echo '// GONE' > src/util.ts) >/dev/null 2>&1 &"),
+			],
+		},
+		"that is its config": {
+			before: (io) => [write(io.at(".oxlintrc.json"), '{"//":"GONE"}\n')],
+		},
+	};
+	// The recurrence (F1, #6807 review): the write that broke `b` was in another
+	// file, the late run read that file as it is now, and the commit passed.
+	for (const [which, { before, during }] of Object.entries(others))
+		it(`an error from another file holds: one ${which}`, async () => {
+			const io = project(`other-${which.replace(/\W+/g, "-")}`, {
+				"src/b.ts": USES,
+				"src/util.ts": UTIL,
+			});
+			commitAll(io.proj);
+			const b = io.at("src/b.ts");
+			const handle = await io.start([
+				...(before?.(io) ?? []),
+				read(b),
+				write(b, edited(USES)),
+				...(during?.(io) ?? []),
+				io.after(
+					async () => {
+						await until(() =>
+							/GONE/.test(
+								["src/util.ts", ".oxlintrc.json"]
+									.map((f) => fs.readFileSync(io.at(f), "utf8"))
+									.join(""),
+							),
+						);
+					},
+					write(b, edited(USES, 3)),
+				),
+				io.onceAnswered(step(commitAttempt())),
+				endTurn(),
+				step(commitAttempt()),
+				endTurn(),
+			]);
+			await handle.prompt("edit it");
+			await handle.prompt("go on");
+			const run = said(handle);
+			expect(blocked(run.bash.slice(-2))).toEqual([true, true]);
+			if (before) expect(run.bash.at(-1)).toContain(UNKNOWN_AGE);
+			expect((await io.lateRows()).map((row) => row.result)).toContain(
+				"project-changed",
+			);
+			expect(run.notes.join("\n")).not.toContain(OLDER);
+		});
+
+	// The late run may have read the other file while it was changed.
+	it("another file changed and changed back still holds the error", async () => {
+		const io = project("reverted", { "src/b.ts": OLD, "src/util.ts": UTIL });
+		const [b, util] = [io.at("src/b.ts"), io.at("src/util.ts")];
 		const handle = await io.start([
 			read(b),
-			read(d),
+			read(util),
 			write(b, edited(OLD)),
-			write(d, edited(OLD)),
-			write(b, edited(OLD, 3)),
-			io.whenRunning(step(commitAttempt()), 4),
-			io.onceAnswered(step(commitAttempt()), 2),
-			write(d, edited(CLEAN, 3)),
+			io.whenRunning(write(util, GONE)),
+			write(util, UTIL),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const run = said(handle);
+		expect(blocked(run.bash)).toEqual([true]);
+		expect((await io.lateRows())[0]).toMatchObject({
+			result: "project-changed",
+		});
+	});
+
+	// Real oxlint 1.99.0: `a.js` re-exports `b.js`, so its import rule blamed the
+	// old copy of `b` for an export that only the new `b` lacks.
+	it("an error whose rule reads other files keeps its unknown age", async () => {
+		const text = `${OLD}export const i = 1; // IMPORT\n`;
+		const io = project("cycle", { "src/b.ts": text });
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			read(b),
+			write(b, edited(text)),
+			io.whenRunning(step(commitAttempt())),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		const run = said(handle);
+		expect(blocked(run.bash)).toEqual([true, true]);
+		expect(run.bash[0]).toContain("2 issue(s)");
+		expect(run.bash[1]).toContain("2 issue(s)");
+		expect(run.bash[1]).toContain(UNKNOWN_AGE);
+	});
+
+	// The recurrence (F2, #6807 review): the telling dropped the old error's row,
+	// and at the next turn end its entry matched the copy the agent had added.
+	it("one old error excuses one of three equal ones, at every turn end", async () => {
+		const io = project("equal", { "src/b.ts": OLD });
+		const b = io.at("src/b.ts");
+		const bad = "export const old = 1; // BAD\n";
+		const handle = await io.start([
+			read(b),
+			write(b, bad + bad + edited(OLD)),
+			io.whenRunning(step(commitAttempt())),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
 			step(commitAttempt()),
-			write(d, edited(OLD, 4)),
+			endTurn(),
+			step(commitAttempt()),
+			endTurn(),
 			step(commitAttempt()),
 			endTurn(),
 			endTurn(),
 		]);
-		await handle.prompt("edit them");
-		await handle.prompt("go on");
+		for (const go of ["edit it", "on", "on", "on", "on"])
+			await handle.prompt(go);
 		const run = said(handle);
-		expect(blocked(run.bash)).toEqual([true, true, false, true]);
-		expect(run.bash[1]).toContain("1 issue(s)");
-		expect(run.bash[1]).not.toContain(UNKNOWN_AGE);
-		// A later message has other news, and does not tell the old error again.
-		expect(run.notes.length).toBeGreaterThan(1);
-		expect(run.notes.filter((note) => note.includes(OLDER))).toHaveLength(1);
-		expect(run.notes.join("\n")).toContain(
-			`Still unfixed in ${toDisplayPath("src/d.ts")}: 1 blocker`,
-		);
-		expect(run.notes.join("\n")).toContain(
-			`already in ${toDisplayPath("src/b.ts")} before`,
-		);
+		expect(run.bash.map((text) => /(\d) issue/.exec(text)?.[1])).toEqual([
+			"3",
+			"2",
+			"2",
+			"2",
+			"2",
+		]);
+		expect(blocked(run.bash)).not.toContain(false);
+		const told = run.notes.filter((note) => note.includes(OLDER));
+		expect(told).toHaveLength(1);
+		// C6: the note asks for the fix, so it may not say that nothing is asked.
+		expect(told[0]).toContain("Fix it too");
+		expect(told[0]).not.toContain("no action required");
+	});
+
+	it("settles a file reached through a link", async () => {
+		const io = project("linked", { "src/b.ts": OLD });
+		fs.symlinkSync(io.at("src"), io.at("lnk"), "junction");
+		const b = io.at("lnk/b.ts");
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD)),
+			io.whenRunning(step(commitAttempt())),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		expect(blocked(said(handle).bash)).toEqual([true, false]);
+	});
+
+	it("text that is not UTF-8 is not asked about, and the log says so", async () => {
+		const io = project("latin", { "src/b.ts": "" });
+		const b = io.at("src/b.ts");
+		fs.writeFileSync(b, Buffer.from(`${OLD}// \xe9\n`, "latin1"));
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD)),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		expect(blocked(said(handle).bash)).toEqual([true]);
+		expect((await io.lateRows())[0]).toMatchObject({ result: "not-utf8" });
 	});
 
 	it("an error written back after the answer is new", async () => {
@@ -608,22 +754,35 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(blocked(run.bash)).toEqual([false]);
 	});
 
-	it("settles a file a script wrote", async () => {
+	// Nothing says what else a command wrote: git lists no ignored file.
+	it("an error in a file a script wrote keeps its unknown age", async () => {
 		const io = project("script", { "src/b.ts": OLD });
 		commitAll(io.proj);
 		const handle = await io.start([
 			bash("sed -i -e 's/OLD TEXT/text/' -e 's/r = 1/r = 2/' src/b.ts"),
-			io.whenRunning(step(commitAttempt())),
 			io.onceAnswered(step(commitAttempt())),
-			endTurn(),
 			endTurn(),
 		]);
 		await handle.prompt("edit it");
-		await handle.prompt("go on");
 		const run = said(handle);
-		expect(run.bash[0]).toContain(UNKNOWN_AGE);
-		expect(blocked(run.bash.slice(1))).toEqual([true, false]);
-		expect(run.notes.join("\n")).toContain(OLDER);
+		expect(blocked(run.bash.slice(1))).toEqual([true]);
+		expect(run.bash[1]).toContain(UNKNOWN_AGE);
+	});
+
+	it("commands that only read leave the answer its say", async () => {
+		const io = project("reading", { "src/b.ts": OLD });
+		commitAll(io.proj);
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			bash("cd src && ls && cat b.ts | grep old; git status"),
+			read(b),
+			write(b, edited(OLD)),
+			io.whenRunning(bash("git diff src/b.ts")),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		expect(blocked(said(handle).bash.slice(2))).toEqual([false]);
 	});
 
 	it("a session that ended takes its run and its copy with it", async () => {
@@ -695,30 +854,6 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		const run = said(handle);
 		expect(blocked(run.bash)).toEqual([true]);
 		expect(run.writes[0]).toContain("1 MB");
-		expect(io.asked()).toHaveLength(1);
-	});
-
-	it("holds the old text of four files at a time", async () => {
-		const names = [1, 2, 3, 4, 5].map((n) => `src/f${n}.ts`);
-		const io = project(
-			"five",
-			Object.fromEntries(names.map((name) => [name, OLD])),
-		);
-		const handle = await io.start([
-			...names.flatMap((name) => [
-				read(io.at(name)),
-				write(io.at(name), edited(OLD)),
-			]),
-			session(),
-			io.onceAnswered(step(commitAttempt()), 4),
-			endTurn(),
-		]);
-		await handle.prompt("edit them");
-		const run = said(handle);
-		// One waiting run each for four files, and the fifth had its first only.
-		expect(io.asked()).toHaveLength(9);
-		expect(blocked(run.bash)).toEqual([true]);
-		expect(run.bash[0]).toContain("1 issue(s)");
-		expect(run.writes[4]).toContain("four files at a time");
+		expect(io.askedLate()).toEqual([]);
 	});
 });

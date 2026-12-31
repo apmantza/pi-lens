@@ -14,7 +14,9 @@ import {
 	MAX_PRE_EDIT_SEED_FINDINGS,
 	ageNow,
 	installPreEditAnswer,
+	noteMayHaveChanged,
 	notePreEditUnknown,
+	onlyMayHaveChanged,
 	takeOrigins,
 	withUnknownOrigin,
 } from "../../../clients/dispatch/pre-edit-seed.js";
@@ -444,5 +446,79 @@ describe("the age of a recorded row after a late answer", () => {
 		expect(now.unknown.map(([d]) => d)).toEqual(
 			old.length > 0 ? [] : [rows[0]],
 		);
+	});
+
+	// The recurrence (#6807 review C3): a finding of a linter that gave no full
+	// verdict in time was stored twice, and excused two errors.
+	it("keeps one entry of a finding that a dispatch saw first", () => {
+		const facts = new FactStore();
+		notePreEditUnknown(facts, FILE, "no-answer", false);
+		const rows = [finding(1, "shellcheck"), finding(2, "shellcheck")];
+		takeOrigins(facts, FILE, {
+			rows,
+			lines: content,
+			answered: new Set(),
+			reported: [],
+		});
+		const { seeded } = answered(content, [rows[0] as Diagnostic], { facts });
+		expect(seeded).toBe(1);
+		expect(dispatched(facts, content, rows).old).toHaveLength(1);
+	});
+
+	// A linter with no full verdict still named an old error, and the next check
+	// paired it: its rows may not be paired with the same entry again.
+	it("takes no age from a linter that gave no full verdict", () => {
+		const rows = recorded("shellcheck", 1, 2);
+		const facts = late(rows, [finding(1, "shellcheck")], ["shellcheck"]);
+		expect(ageNow(facts, FILE, unknown(rows))).toBeUndefined();
+	});
+
+	// The recurrence: an import rule read the old text's importers as they are
+	// now, and its late answer called the agent's error old.
+	it("takes no late answer from a linter with a finding that rests on more", () => {
+		const rows = recorded("shellcheck", 1, 2);
+		const install = (judgedApart?: true) => {
+			const facts = new FactStore();
+			notePreEditUnknown(facts, FILE, "no-answer", false);
+			dispatched(facts, content, rows);
+			installPreEditAnswer(facts, FILE, false, {
+				content,
+				blockers: [
+					{ ...finding(1, "shellcheck"), judgedApart: true },
+					{ ...finding(2, "shellcheck"), ...(judgedApart && { judgedApart }) },
+				],
+				warnings: [],
+				asked: ALL,
+				answered: new Set(ALL),
+				late: true,
+			});
+			return ageNow(facts, FILE, unknown(rows))?.old.length;
+		};
+		expect(install(true)).toBe(2);
+		expect(install()).toBeUndefined();
+	});
+});
+
+// #4483: a late answer may call an error old only while no other file changed.
+describe("what may have changed in the session", () => {
+	it("knows one file, however often it is noted, and never forgets another", () => {
+		const facts = new FactStore();
+		const only = (file = FILE) => onlyMayHaveChanged(facts, file);
+		expect(only()).toBe(true);
+		noteMayHaveChanged(facts, []);
+		noteMayHaveChanged(facts, [FILE]);
+		noteMayHaveChanged(facts, [FILE]);
+		expect(only()).toBe(true);
+		expect(only("/p/b.sh")).toBe(false);
+		noteMayHaveChanged(facts, ["/p/b.sh"]);
+		noteMayHaveChanged(facts, [FILE]);
+		expect(only()).toBe(false);
+	});
+
+	it("is no file alone once a change could not be named", () => {
+		const facts = new FactStore();
+		noteMayHaveChanged(facts, "unknown");
+		noteMayHaveChanged(facts, [FILE]);
+		expect(onlyMayHaveChanged(facts, FILE)).toBe(false);
 	});
 });

@@ -174,11 +174,18 @@
   (`Diagnostic.originUnknown`, set by `withUnknownOrigin` alone, worded by
   `originUnknownNotes`). Silence never reads as "clean, so new". Collect-later linters and the MCP
   route have no seed, and their findings read as before. A linter that was too slow
-  is asked once more about the bytes the capture read (`answerLate`: four files
-  at a time, 1 MB each, stopped with the session). It starts at the turn end,
+  is asked once more about the bytes the capture read (`answerLate`: 1 MB
+  each, stopped with the session). It starts at the turn end,
   when the file's checks and every run of the asked linters are over
   (`askLateAnswers`), so no edit pays for it. If no dispatch checked the write by
-  then, the bytes go and the age stays unknown (`not-written`). That
+  then, the bytes go and the age stays unknown (`not-written`). A linter that
+  runs now reads the project as it is now, so its late answer proves an error
+  old only when nothing else can have changed since the session began
+  (`onlyMayHaveChanged`): a tool call notes what it may write before it runs
+  (`noteMayHaveChanged`; a command not known to read is `unknown`), and so does
+  every disk change. Otherwise the age stays unknown (`project-changed`). A
+  finding whose rule can read back into the file through an import has no
+  `Diagnostic.judgedApart`, and its linter gives no late answer. That
   answer goes into the same record and settles only what was found up to then.
   The blocker record keeps its rows as they were stamped; each read of it asks
   the owner (`ageNow`). Old: the hold ends, and turn end says once that the

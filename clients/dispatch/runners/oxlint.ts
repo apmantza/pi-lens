@@ -464,6 +464,9 @@ function extractOxlintRule(code: string | undefined): string {
 	return code.slice(open + 1, close);
 }
 
+/** The built-in plugins whose rules read the file's own syntax alone. */
+const APART_PLUGINS: readonly string[] = ["eslint", "oxc", "unicorn"];
+
 // An oxlint JSON report carries its `diagnostics` array; a diagnostic with no
 // `filename` is no finding the parser can place, so it makes the report
 // unreadable (#6216). The fields the parser defaults stay optional.
@@ -531,6 +534,10 @@ export function parseOxlintJson(
 			semantic: semanticFor(severity),
 			tool: "oxlint",
 			rule,
+			// An import rule, a type-aware one and a project's own plugin read more.
+			...(APART_PLUGINS.includes(d.code?.split("(")[0] ?? "") && {
+				judgedApart: true as const,
+			}),
 			// Oxlint's help text is rule-specific guidance ("Remove the debugger
 			// statement", "Consider removing this declaration"). Surface it as a
 			// fix suggestion so the warning becomes actionable instead of falling

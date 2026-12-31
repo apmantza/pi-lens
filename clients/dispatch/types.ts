@@ -256,6 +256,12 @@ export interface Diagnostic {
 	 * drops it once the origin is known. Never part of identity.
 	 */
 	originUnknown?: OriginUnknownReason;
+	/**
+	 * #4483: the tool judged this from the text it was given and its config, or
+	 * from a package copied with that text. Asked about an old text it cannot have
+	 * read the present one, through a file that imports it. Set by the runner.
+	 */
+	judgedApart?: true;
 }
 
 /**

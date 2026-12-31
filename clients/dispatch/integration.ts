@@ -63,6 +63,7 @@ import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
+	onlyMayHaveChanged,
 	type PreEditBytes,
 	wasEditSeen,
 	installPreEditAnswer,
@@ -317,7 +318,6 @@ const lateAnswers = new Set<{
 	stop(): void;
 	turnEnded(checked: WritesChecked): void;
 }>();
-const MAX_LATE_ANSWERS = 4;
 const MAX_LATE_ANSWER_BYTES = 1024 * 1024;
 
 /** The session ended: nobody waits for its late answers. */
@@ -4077,7 +4077,11 @@ export async function capturePreEditLinterFindings(
 	const run = prepared.run;
 	const { ctx } = run;
 	asked = run.groups.flatMap((g) => g.runnerIds);
-	const install = (from: SeedLaneRun, result: DispatchResult) => {
+	const install = (
+		from: SeedLaneRun,
+		result: DispatchResult,
+		late?: boolean,
+	) => {
 		const silent = new Set(result.inconclusiveSources?.runnerIds);
 		const ran = new Set(result.latencyReport?.runners.map((r) => r.runnerId));
 		const answered = asked.filter((id) => ran.has(id) && !silent.has(id));
@@ -4090,6 +4094,7 @@ export async function capturePreEditLinterFindings(
 					: [],
 			asked,
 			answered: new Set(answered),
+			...(late && { late }),
 		});
 		return { old, runners: answered.join(",") };
 	};
@@ -4100,7 +4105,8 @@ export async function capturePreEditLinterFindings(
 		if (readInTime && !controller.signal.aborted && session.isCurrent())
 			void answerLate(run, lanes, {
 				session,
-				install,
+				install: (late, answer) => install(late, answer, true),
+				apart: () => onlyMayHaveChanged(sessionFacts, keyPath),
 				written: async () => {
 					await Promise.allSettled(
 						asked.map(async (id) =>
@@ -4168,15 +4174,11 @@ async function answerLate(
 		/** Whether a dispatch checked the write, once no asked linter runs. */
 		written(): Promise<boolean>;
 		overLimit(): void;
+		/** Whether the file is all that may have changed since the session began. */
+		apart(): boolean;
 	},
 ): Promise<void> {
-	// Text that is not UTF-8 cannot be given back as it was.
-	if (!Buffer.from(content, "utf8").equals(before)) return;
-	if (
-		before.length > MAX_LATE_ANSWER_BYTES ||
-		lateAnswers.size >= MAX_LATE_ANSWERS
-	)
-		return to.overLimit();
+	if (before.length > MAX_LATE_ANSWER_BYTES) return to.overLimit();
 	const [filePath, dispatchCwd] = lanes;
 	let started = Date.now();
 	const controller = new AbortController();
@@ -4196,12 +4198,16 @@ async function answerLate(
 	const ask = async (): Promise<
 		Partial<LateAnswerCounts> & { result: string }
 	> => {
+		// Text that is not UTF-8 cannot be given back as it was.
+		if (!Buffer.from(content, "utf8").equals(before))
+			return { result: "not-utf8" };
 		const checked = await turnEnd;
 		await checked(filePath);
 		const written = await to.written();
 		if (controller.signal.aborted || !to.session.isCurrent())
 			return { result: "session-ended" };
 		if (!written) return { result: "not-written" };
+		if (!to.apart()) return { result: "project-changed" };
 		started = Date.now();
 		const prepared = await prepareSeedLaneRun(lanes, {
 			dir: nodePath.dirname(filePath),
@@ -4214,6 +4220,7 @@ async function answerLate(
 			return { result: "session-ended" };
 		if (!nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath)))
 			return { result: "file-gone" };
+		if (!to.apart()) return { result: "project-changed" };
 		return { result: "answered", ...to.install(run, answer) };
 	};
 	try {

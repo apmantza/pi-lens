@@ -1031,15 +1031,9 @@ export class BlockerLedger {
 				if (rows.length === 0) return [];
 				const { filePath, session } = stored;
 				const told = () =>
-					this.rebuildInlineBlockers((_path, now) => {
-						if (!pathsEqual(now.filePath, filePath)) return now;
-						const gone = new Set(this.aged(now).old);
-						const kept = now.diagnostics?.filter((d) => !gone.has(d)) ?? [];
-						if (gone.size === 0) return now;
-						return kept.length > 0
-							? narrowedRecord(now, kept, this.ctx.projectRoot())
-							: undefined;
-					});
+					this.rebuildInlineBlockers((_path, now) =>
+						pathsEqual(now.filePath, filePath) ? this.aged(now).held : now,
+					);
 				return [
 					{
 						filePath,

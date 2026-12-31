@@ -26,8 +26,8 @@ import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import {
-	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	pathsEqual,
 	realpathOrResolve,
 	toDisplayPath,
 } from "./path-utils.js";
@@ -2934,7 +2934,9 @@ async function analysePipeline(
 	const heldBackBlockers = dispatchResult.heldBackBlockers ?? [];
 	// #4483: linter errors the file held before its first edit this session.
 	const seededFindings = dispatchResult.preExisting ?? [];
-	const ownFile = normalizeEphemeralMapKey(filePath);
+	// The runners name the file by its identity, the write by what the agent typed.
+	const isOwnRow = (d: Diagnostic) =>
+		!d.filePath || pathsEqual(d.filePath, filePath);
 	const {
 		carried: carriedBlockers,
 		matched: matchedBlockers,
@@ -2945,8 +2947,7 @@ async function analysePipeline(
 		dispatchResult,
 		filePath,
 		(d) =>
-			d.line === undefined ||
-			(d.filePath && normalizeEphemeralMapKey(d.filePath) !== ownFile)
+			d.line === undefined || !isOwnRow(d)
 				? d.line
 				: anchoring.positionOf({
 						line: d.line,
@@ -3575,12 +3576,7 @@ async function analysePipeline(
 			}),
 		inlineBlockerDiagnostics:
 			recordBlockers.length > 0
-				? stampLineHashes(
-						recordBlockers,
-						fileContent,
-						(d) =>
-							!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
-					)
+				? stampLineHashes(recordBlockers, fileContent, isOwnRow)
 				: undefined,
 		// #5998: a run without authorship records nothing, but what it still
 		// holds re-arms a record the file already has (`rearmOnReobservation`).
@@ -3589,8 +3585,7 @@ async function analysePipeline(
 				reobservedBlockerDiagnostics: stampLineHashes(
 					heldBlockers,
 					fileContent,
-					(d) =>
-						!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
+					isOwnRow,
 				),
 			}),
 		// #4484: what a clear must find empty, whatever the authorship.

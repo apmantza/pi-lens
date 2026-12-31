@@ -414,11 +414,12 @@ export async function captureFileStats(
 				: { maxScanEntries: options.maxScanEntries }),
 		});
 		// #4483: a linter's copy of a file's old text is pi-lens's own. Inside a
-		// repository git's exclude file hides it.
+		// repository git's exclude file hides it. The walk stops at its limit with
+		// the copies counted, so the limit is asked of what it walked.
 		const files = walk.files.filter(
 			(file) => !path.basename(file).startsWith(SEED_COPY_PREFIX),
 		);
-		if (walk.entryBudgetExceeded || files.length > OPAQUE_SCAN_MAX_FILES) {
+		if (walk.entryBudgetExceeded || walk.files.length > OPAQUE_SCAN_MAX_FILES) {
 			// A PARTIAL universe must never read as a confident diff (invariant
 			// 3): writes in the unvisited tail would silently vanish.
 			const unknownReason = walk.entryBudgetExceeded

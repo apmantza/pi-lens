@@ -2804,6 +2804,7 @@ async function composeTurnEnd(
 	/** #6623: an error in the part asks for a fix. */
 	const tellsError = (raw: string): boolean => {
 		const split = lateRows.parts.get(raw)?.split;
+		if (recorded.older.some(({ part }) => part === raw)) return true;
 		return (
 			split !== undefined &&
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))

@@ -1444,6 +1444,29 @@ function substitutionWrites(simple: DecodedSimpleCommand): string | undefined {
 	return `\`${head.text}\``;
 }
 
+/**
+ * #4483: whether a bash command runs nothing but commands known to read. `false`
+ * for all it cannot place: an output redirection, a word the shell expands, a
+ * group or function body. `--o…` is git's `--output`, which writes a file.
+ */
+export function commandOnlyReads(command: string): boolean {
+	const canonical = canonicalizeGuardCommand(command);
+	const { bodies, complete } = guardSubstitutions(canonical);
+	return (
+		complete &&
+		[canonical, ...bodies.map(({ body }) => body)]
+			.flatMap(decodeShellCommand)
+			.every(
+				(simple) =>
+					!simple.output &&
+					!simple.grouping &&
+					!simple.words.some((w) => w.hidden || w.text.startsWith("--o")) &&
+					(simple.words[0]?.text === "cd" ||
+						substitutionWrites(simple) === undefined),
+			)
+	);
+}
+
 /** Commands that only read: {@link SCOPE_NEUTRAL_COMMANDS}, `ls` and `pwd`. */
 const READ_ONLY_COMMANDS: readonly string[] = [
 	...SCOPE_NEUTRAL_COMMANDS,

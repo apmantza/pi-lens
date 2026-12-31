@@ -1032,9 +1032,10 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		await expect
 			.poll(() => rows(s.target, "pre_edit_late_answer"))
 			.toEqual([
-				{ result: "answered", metadata: expect.objectContaining({ old: 1 }) },
+				{ result: "answered", metadata: expect.objectContaining({ old: 0 }) },
 			]);
-		expect(await s.commitBlocked()).toBe(false);
+		// shellcheck may follow a `source` line, so its late answer names no error old.
+		expect(await s.commitBlocked()).toBe(true);
 		await s.write("#!/bin/sh\necho b\n");
 		await s.end();
 	});
@@ -1472,7 +1473,9 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			});
 			await new Promise((resolve) => setImmediate(resolve));
 			expect(copies).toBe(0);
-			expect(await rows(s.target, "pre_edit_late_answer")).toEqual([]);
+			expect(
+				(await rows(s.target, "pre_edit_late_answer")).map((r) => r.result),
+			).toEqual(name === "that is not UTF-8" ? ["not-utf8"] : []);
 			await s.end();
 		},
 	);

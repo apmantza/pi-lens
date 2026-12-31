@@ -1574,13 +1574,6 @@
       "spawn:git via tests/support/handler-verdict.ts:144"
     ]
   },
-  "index-4483-late-baseline.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. The case's verdict is whether a real `git commit` tool call is refused or reaches the shell before and after a slow linter process answers, so a mocked child would not show it.",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1278",
-      "spawn:bash via tests/support/pi-session.ts:1278"
-    ]
-  },
   "index-4632-s4-tool-call-verdict.test.ts": {
     "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
