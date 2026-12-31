@@ -161,9 +161,9 @@ describe.each(["trivy", "govulncheck"] as const)(
 	"stored %s names keep their scan folder (#6375)",
 	(scanner) => {
 		for (const [name, source, linked] of [
-			["a fresh scan", "scan", false],
-			["a fresh scan through a link", "scan", true],
-			["a record stored with bare names", "old", false],
+			["names app/x.go for a fresh scan", "scan", false],
+			["names app/x.go for a fresh scan through a link", "scan", true],
+			["names app/x.go for a record stored with bare names", "old", false],
 		] as const) {
 			it(`names app/x.go for ${name} from a folder named app`, async () => {
 				const p = project(linked);
