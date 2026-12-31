@@ -18,6 +18,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { normalizeLoggedPath, toDisplayPath } from "../clients/path-utils.js";
 import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
+	activateMarkTool,
 	commitAttempt,
 	endTurn,
 	GATE_BLOCK,
@@ -267,6 +268,44 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(run.reads[0]).toContain("🔴");
 		expect(run.reads[0]).not.toContain("age unknown");
 		expect(run.all).not.toContain(OLDER + " " + toDisplayPath("src/b.ts"));
+	});
+
+	// The turn end tells a recorded error only after the marks: an error the
+	// agent called false must not come back because its age is known now.
+	it("does not tell an old error the agent marked as false", async () => {
+		const io = project("marked", { "src/b.ts": OLD });
+		const b = io.at("src/b.ts");
+		const mark = fauxToolCall("lens_diagnostic_mark", {
+			path: b,
+			rule: "no-bad",
+			tool: "oxlint",
+			message: "Bad call (no-bad)",
+			line: 2,
+			disposition: "false-positive",
+			reason: "the linter is wrong here",
+		});
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD)),
+			step(activateMarkTool()),
+			io.whenRunning(step(mark)),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		await handle.prompt("go on");
+		const run = said(handle);
+		const [marked] = toolResults(
+			handle.requests.at(-1) as PiMessage[],
+			"lens_diagnostic_mark",
+		);
+		expect(marked?.text).toContain("marked false-positive");
+		expect(run.writes[0]).toContain("Bad call");
+		expect(await io.lateRows()).toHaveLength(1);
+		expect(blocked(run.bash)).toEqual([false]);
+		expect(run.notes.join("\n")).not.toContain("Bad call");
+		expect(run.notes.join("\n")).not.toContain(OLDER);
 	});
 
 	// Traps 2 and 4: the answer is about the first text, the record about the
