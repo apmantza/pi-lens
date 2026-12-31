@@ -112,6 +112,7 @@ async function fixInImport(
 		flags = {},
 		release = false,
 		mute = false,
+		warm = false,
 	}: {
 		before?: string;
 		after?: string;
@@ -122,6 +123,12 @@ async function fixInImport(
 		release?: boolean;
 		/** The linter gives no verdict on what `b.ts` held before its first edit. */
 		mute?: boolean;
+		/**
+		 * Write another file first. The linter's answer on the old text has 500 ms;
+		 * the session's first one also loads the linters and asks for a version,
+		 * which took longer on Windows (run 52926529956).
+		 */
+		warm?: boolean;
 	} = {},
 ) {
 	const proj = path.join(fixture.root, name, "proj");
@@ -139,11 +146,23 @@ async function fixInImport(
 	file(".oxlintrc.json", "{}\n");
 	const aFile = file("src/a.ts", a(initial));
 	const bFile = file("src/b.ts", before);
+	const cFile = file("src/c.ts", "export const c = 1;\n");
 	const handle = await startPiSession({
 		root: fixture.root,
 		cwd: proj,
 		flags: new Map([...GUARDED_FLAGS, ...Object.entries(flags)]),
 		responses: [
+			...(warm
+				? [
+						step(fauxToolCall("read", { path: cFile })),
+						step(
+							fauxToolCall("write", {
+								path: cFile,
+								content: "export const c = 2;\n",
+							}),
+						),
+					]
+				: []),
 			step(fauxToolCall("read", { path: aFile })),
 			step(fauxToolCall("read", { path: bFile })),
 			step(fauxToolCall("write", { path: bFile, content: after })),
@@ -299,6 +318,7 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 				before: old,
 				after: old.replace('r = "hi"', 'r = use("hi")'),
 				flags: { "no-delta": false },
+				warm: true,
 			},
 		);
 		expect(run.rechecks).toHaveLength(3);
