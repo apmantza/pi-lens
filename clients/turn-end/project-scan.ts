@@ -10,10 +10,14 @@
 import type { CacheEntry, CacheManager } from "../cache-manager.js";
 import { bounded } from "../deadline-utils.js";
 import { filterFindingsByDisposition } from "../dispatch/finding-policy.js";
-import { resolveRunnerPath } from "../dispatch/runner-context.js";
+import {
+	resolveRunnerPath,
+	toRunnerDisplayPath,
+} from "../dispatch/runner-context.js";
 import { isHardFailureSummary } from "../hard-failure-summary.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { logLatency } from "../latency-logger.js";
+import { toDisplayPath } from "../path-utils.js";
 import type { ProjectCodeAdmission } from "../project-code-admission.js";
 import type { ANALYZER_IDS } from "../project-diagnostics/fresh-fetch.js";
 import type { ProjectDiagnostic } from "../project-diagnostics/types.js";
@@ -208,6 +212,20 @@ export function storeScanUnlessWorse(
 	if (!scan.result.success && scan.row?.data.success === true) return true;
 	turn.cacheManager.writeCache(cacheKey, scan.result, root, ...meta);
 	return false;
+}
+
+/**
+ * A path a tool printed from `scanRoot`, as the session reads it: a scan can run
+ * above the session folder, and the agent opens what the advisory says.
+ */
+export function sessionDisplayPath(
+	cwd: string,
+	scanRoot: string,
+	file: string,
+): string {
+	return toDisplayPath(
+		toRunnerDisplayPath(cwd, resolveRunnerPath(scanRoot, file)),
+	);
 }
 
 /** The issues `previous` did not have, in the `modified` files (resolved paths). */

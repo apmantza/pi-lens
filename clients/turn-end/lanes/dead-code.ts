@@ -36,6 +36,7 @@ import {
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
 	withRowForFailureWrite,
+	sessionDisplayPath,
 } from "../project-scan.js";
 
 /** `excludedWorktrees`: linked worktrees the scan was told to leave out (#4117). */
@@ -418,7 +419,14 @@ function deliverDelta(
 	turn.deliver({
 		tier: "advisory",
 		family: "dead-code",
-		part: formatDeadCodeDelta(kept, result.language),
+		part: formatDeadCodeDelta(
+			kept.map((issue) =>
+				issue.file
+					? { ...issue, file: sessionDisplayPath(cwd, scanRoot, issue.file) }
+					: issue,
+			),
+			result.language,
+		),
 		cites: issueFiles(scanRoot, kept),
 		lane,
 		shown: kept.slice(0, DEAD_CODE_DELTA_MAX_SHOWN),

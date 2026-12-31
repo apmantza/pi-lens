@@ -22,7 +22,6 @@ import {
 	MAX_KNIP_ROOTS_PER_TURN,
 	resolveKnipScanRoots,
 } from "../../knip-scan-roots.js";
-import { toDisplayPath } from "../../path-utils.js";
 import { knipIssueToProjectDiagnostic } from "../../project-diagnostics/runner-adapters/knip.js";
 import { type SessionScope, scopeCell } from "../../session-scope.js";
 import {
@@ -35,6 +34,7 @@ import {
 	type ProjectScanTurn,
 	remainingTurnEndMs,
 	readScanBaseline,
+	sessionDisplayPath,
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
 	withRowForFailureWrite,
@@ -285,12 +285,8 @@ function deliverDelta(
 	meta.newIssues = issues.fresh.length;
 	if (reOffered > 0) meta.reOffered = reOffered;
 	meta.dispositionSuppressed = suppressed;
-	// Issue files are relative to the scan root; the agent reads paths relative
-	// to the session.
 	const displayPath = (file: string): string =>
-		toDisplayPath(
-			toRunnerDisplayPath(turn.cwd, resolveRunnerPath(scanRoot, file)),
-		);
+		sessionDisplayPath(turn.cwd, scanRoot, file);
 	const deliver = (
 		tier: "blocker" | "advisory",
 		header: string,

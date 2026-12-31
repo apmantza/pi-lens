@@ -80,6 +80,8 @@ async function runTurn(opts: {
 	edited: string[];
 	/** The tool ran one folder above the session and prints paths from there. */
 	toolRanAbove?: boolean;
+	/** As above, and each path leads back down into the session folder. */
+	toolRanFromParent?: boolean;
 }): Promise<{
 	advisory: string;
 	analyzeCalls: number;
@@ -93,10 +95,20 @@ async function runTurn(opts: {
 		if (opts.previous) {
 			cacheManager.writeCache(CACHE_KEY, opts.previous, env.tmpDir);
 		}
+		const fromParent: DeadCodeResult = {
+			...opts.current,
+			scanRoot: path.dirname(env.tmpDir),
+			unusedExports: opts.current.unusedExports.map((found) => ({
+				...found,
+				file: path.posix.join(path.basename(env.tmpDir), found.file ?? ""),
+			})),
+		};
 		const stub = stubClient(
-			opts.toolRanAbove
-				? { ...opts.current, scanRoot: path.dirname(env.tmpDir) }
-				: opts.current,
+			opts.toolRanFromParent
+				? fromParent
+				: opts.toolRanAbove
+					? { ...opts.current, scanRoot: path.dirname(env.tmpDir) }
+					: opts.current,
 		);
 
 		for (const rel of opts.edited) {
@@ -307,5 +319,20 @@ describe("turn_end dead-code delta from below the project root (#6772)", () => {
 
 		expect(analyzeCalls).toBe(1);
 		expect(advisory).not.toContain("orphaned");
+	});
+});
+
+// Recurrence #6772: the advisory printed vulture's own path, which names no file
+// from a session folder below the folder vulture ran in.
+describe("turn_end dead-code paths from below the project root (#6772)", () => {
+	it("prints the path the session can open", async () => {
+		const { advisory } = await runTurn({
+			previous: scan([]),
+			current: scan([issue("orphaned", 1)]),
+			edited: ["mod.py"],
+			toolRanFromParent: true,
+		});
+
+		expect(advisory).toContain("  mod.py:1 — unused function orphaned");
 	});
 });
