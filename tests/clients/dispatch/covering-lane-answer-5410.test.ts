@@ -400,10 +400,10 @@ describe("the pyright command skips only on the Pyright server's answer (#6815)"
 			makeLspServiceDouble({
 				supportsLSP: () => true,
 				touchFile,
-				getCapabilitySnapshots: async () => [
+				getCapabilitySnapshots: (async () => [
 					{ serverId: "python", launchVariant },
-				],
-			} as never) as never,
+				]) as never,
+			}) as never,
 		);
 		const file = path.join(env.tmpDir, "a.py");
 		fs.writeFileSync(file, "x\n");

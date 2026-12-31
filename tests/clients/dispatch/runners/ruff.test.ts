@@ -138,9 +138,10 @@ describe("ruff runner", () => {
 		["project", "I001", "error"],
 		["project", "E741", "error"],
 		["project", "F821", "error"],
+		["project", "I001", "warning", "warning"],
 	] as const)(
 		"under the %s config ruff's %s is a %s (#6815)",
-		async (config, code, severity) => {
+		async (config, code, severity, reported: string = "error") => {
 			const env = setupTestEnvironment("pi-lens-ruff-severity-");
 			try {
 				if (config === "project")
@@ -156,7 +157,7 @@ describe("ruff runner", () => {
 							message: "found",
 							filename: filePath,
 							location: { row: 1, column: 1 },
-							severity: "error",
+							severity: reported,
 						},
 					]),
 					stderr: "",

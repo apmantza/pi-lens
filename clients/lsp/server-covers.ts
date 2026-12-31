@@ -1,5 +1,3 @@
-import type { LspLaunchVariant } from "./server-traits.js";
-
 /**
  * Builtin runner-cover facts (#3968): dispatch runner capabilities a builtin
  * LSP server subsumes, keyed by server id.
@@ -10,8 +8,8 @@ import type { LspLaunchVariant } from "./server-traits.js";
  * (`clients/lsp/server.ts`) — that import direction closes a dependency
  * cycle through the installer's graph and is forbidden by the
  * `no-client-cycles` boundary rule (dependency-cruiser, #2125). The facts
- * are plain data about the builtin table's own rows, so they need no import
- * at all; `clients/lsp/server.ts` re-exports the type beside
+ * are plain data about the builtin table's own rows, so they need only a type
+ * import; `clients/lsp/server.ts` re-exports the type beside
  * {@link LSPServerInfo} whose `covers` field it complements.
  *
  * A fact is a claim, not a skip: the runner skips only when the server's
@@ -28,6 +26,8 @@ import type { LspLaunchVariant } from "./server-traits.js";
  * - `python` answers as `pyright` (#6815), but only when its launch was
  *   `pyright-langserver`: the same row also launches basedpyright and ty.
  */
+
+import type { LspLaunchVariant } from "./server-traits.js";
 export interface ServerRunnerCoverFact {
 	/** The dispatch runner ids this server subsumes. */
 	runnerIds: readonly string[];
