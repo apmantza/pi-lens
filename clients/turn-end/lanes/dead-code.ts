@@ -19,7 +19,6 @@ import {
 } from "../../dead-code-client.js";
 import { logDeadCodeScan } from "../../dead-code-logger.js";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
-import { resolveRunnerPath } from "../../dispatch/runner-context.js";
 import { deadCodeIssueToProjectDiagnostic } from "../../project-diagnostics/runner-adapters/dead-code.js";
 import { type SessionScope, scopeCell } from "../../session-scope.js";
 import {
@@ -36,6 +35,8 @@ import {
 	type ScanTurnMeta,
 	storeScanUnlessWorse,
 	withRowForFailureWrite,
+	scannedPath,
+	sessionDisplayPath,
 } from "../project-scan.js";
 
 /** `excludedWorktrees`: linked worktrees the scan was told to leave out (#4117). */
@@ -203,12 +204,12 @@ export async function runTurnEndDeadCode(
 		meta.skipped = true;
 		meta.reason = "project_not_trusted";
 	} else {
-		// Built only once a client has claimed this project: resolveRunnerPath
+		// Built only once a client has claimed this project: scannedPath
 		// walks every ancestor to the filesystem root on a miss, and an all-JS
 		// repo should pay nothing per turn.
 		let modified: Set<string> | null = null;
 		const modifiedFiles = () =>
-			(modified ??= new Set(turn.files.map((f) => resolveRunnerPath(cwd, f))));
+			(modified ??= new Set(turn.files.map((f) => scannedPath(cwd, f))));
 		const reasons: string[] = [];
 		const run = {
 			turn,
@@ -386,10 +387,12 @@ function deliverDelta(
 		note("no_previous_scan");
 		return;
 	}
+	// vulture's paths start at the folder it ran in, not at the session's.
+	const scanRoot = result.scanRoot ?? cwd;
 	const fresh = sources.flatMap(({ previousScan, ...source }) =>
 		previousScan?.success
 			? newIssuesInFiles(
-					cwd,
+					source.result.scanRoot ?? cwd,
 					deadCodeIssues(source.result),
 					deadCodeIssues(previousScan),
 					deadCodeIssueKey,
@@ -403,7 +406,8 @@ function deliverDelta(
 		"dead-code",
 		{ all, fresh, parked },
 		deadCodeIssueKey,
-		(issue) => deadCodeIssueToProjectDiagnostic(cwd, issue, result.language),
+		(issue) =>
+			deadCodeIssueToProjectDiagnostic(scanRoot, issue, result.language),
 	);
 	run.suppressed += suppressed;
 	// Every finding on this scan was marked: a PUSH surface stays silent rather
@@ -415,8 +419,15 @@ function deliverDelta(
 	turn.deliver({
 		tier: "advisory",
 		family: "dead-code",
-		part: formatDeadCodeDelta(kept, result.language),
-		cites: issueFiles(cwd, kept),
+		part: formatDeadCodeDelta(
+			kept.map((issue) =>
+				issue.file
+					? { ...issue, file: sessionDisplayPath(cwd, scanRoot, issue.file) }
+					: issue,
+			),
+			result.language,
+		),
+		cites: issueFiles(scanRoot, kept),
 		lane,
 		shown: kept.slice(0, DEAD_CODE_DELTA_MAX_SHOWN),
 		isReOffer,

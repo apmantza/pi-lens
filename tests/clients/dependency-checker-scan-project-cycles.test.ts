@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — #6772: a source walk cut short at 200k entries is no fixture; every other case drives the real walk.
 /**
  * #3428: the whole-project scan read madge's `--circular --json` cycle ARRAY as
  * a dependency GRAPH.
@@ -27,6 +28,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestEnvironment } from "./test-utils.js";
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { circularDepsToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/madge.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -34,6 +37,46 @@ const safeSpawnAsync = vi.fn();
 const findNodeToolBinary = vi.fn();
 const ensureTool = vi.fn();
 
+// Only the #6772 budget case sets this: a 200k-entry tree is no fixture.
+const walk = vi.hoisted(() => ({ cutShort: false }));
+vi.mock("../../clients/source-filter.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/source-filter.js")>();
+	return {
+		...actual,
+		collectSourceFilesWithBudget: (
+			...args: Parameters<typeof actual.collectSourceFilesWithBudget>
+		) =>
+			walk.cutShort
+				? { files: [], entryBudgetExceeded: true }
+				: actual.collectSourceFilesWithBudget(...args),
+	};
+});
+// Folders named here refuse to be listed. A mode bit cannot make one on Windows
+// or as root; the filesystem is the host boundary.
+const locked = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	const refuse = (dir: unknown): void => {
+		if (locked.has(String(dir).split(/[\\/]/).pop() ?? "")) {
+			throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+		}
+	};
+	const overrides = {
+		readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
+			refuse(args[0]);
+			return actual.readdirSync(...args);
+		},
+		promises: {
+			...actual.promises,
+			readdir: async (...args: Parameters<typeof actual.readdirSync>) => {
+				refuse(args[0]);
+				return actual.promises.readdir(...args);
+			},
+		},
+	};
+	return { ...actual, ...overrides, default: { ...actual, ...overrides } };
+});
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	safeSpawnAsync,
@@ -578,5 +621,115 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 		expect(result.count).toBe(0);
 		// No scan spawn: a gated root must not even pay the probe.
 		expect(scanSpawns()).toHaveLength(0);
+	});
+
+	// Recurrence #6772: only the top folder was asked for a source file, so a
+	// `src/` layout was skipped and read as fetched and clean.
+	it("analyses a project whose sources are all below the root (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		fs.mkdirSync(path.join(tmp, "src"));
+		fs.writeFileSync(path.join(tmp, "src", "a.js"), "export const a = 1;\n");
+
+		const result = await new DependencyChecker().scanProject(tmp);
+
+		expect(result.analyzed).toBe(true);
+		expect(scanSpawns()).toHaveLength(1);
+	});
+
+	// Recurrence #6772: a walk that stopped early proves no absence, so it must
+	// not answer "no source".
+	it("runs madge when the source walk ran out of budget (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		walk.cutShort = true;
+		try {
+			const result = await new DependencyChecker().scanProject(tmp);
+			expect(result.notApplicable).toBeUndefined();
+			expect(scanSpawns()).toHaveLength(1);
+		} finally {
+			walk.cutShort = false;
+		}
+	});
+
+	// Recurrence #6772: madge reads generated sources, so a project that holds
+	// only those is not one with no source.
+	it("analyses a project whose only source is generated (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		fs.mkdirSync(path.join(tmp, "generated"));
+		fs.writeFileSync(
+			path.join(tmp, "generated", "a.ts"),
+			"export const a = 1;\n",
+		);
+
+		const result = await new DependencyChecker().scanProject(tmp);
+
+		expect(result.analyzed).toBe(true);
+	});
+
+	// Recurrence #6772: the walk drops `a.mjs` beside `a.mts` as compiled output,
+	// but madge reads it (and finds cycles between such files).
+	it("analyses a project whose only madge-readable files have source twins (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeRootFiles(["a.mjs", "a.mts", "b.cjs", "b.cts"]);
+
+		const result = await new DependencyChecker().scanProject(tmp);
+
+		expect(result.analyzed).toBe(true);
+		expect(scanSpawns()).toHaveLength(1);
+	});
+
+	// Recurrence #6772: an unreadable folder walked as empty, so the project read
+	// as one with no source, and session start cached that.
+	it.each([
+		["root", "."],
+		["subfolder", "locked-src"],
+	])(
+		"gives no answer when the unreadable %s could hold the source (#6772)",
+		async (_name, folder) => {
+			const { DependencyChecker } =
+				await import("../../clients/dependency-checker.js");
+			fs.mkdirSync(path.join(tmp, "locked-src"));
+			fs.writeFileSync(path.join(tmp, "locked-src", "a.ts"), "export {};\n");
+			locked.add(path.basename(path.join(tmp, folder)));
+			try {
+				const result = await new DependencyChecker().scanProject(tmp);
+
+				expect(result.notApplicable).toBeUndefined();
+				expect(result.analyzed).toBeUndefined();
+				expect(scanSpawns()).toHaveLength(0);
+				expect(getDegradationSummary()).toContainEqual(
+					expect.objectContaining({ kind: "runner-empty-result" }),
+				);
+			} finally {
+				locked.clear();
+			}
+		},
+	);
+});
+
+// Recurrence #6772: "could not read a folder" is the walk's answer. A folder
+// that is gone is not one, and both collectors must say the same.
+describe("the source walk reports a folder it could not read (#6772)", () => {
+	it("marks an unreadable root and not a missing one, sync and async", async () => {
+		const { collectSourceFilesWithBudget, collectSourceFilesWithBudgetAsync } =
+			await import("../../clients/source-filter.js");
+		const env = setupTestEnvironment("pi-lens-walk-unreadable-");
+		locked.add(path.basename(env.tmpDir));
+		try {
+			const gone = path.join(env.tmpDir, "gone");
+			for (const collect of [
+				collectSourceFilesWithBudget,
+				collectSourceFilesWithBudgetAsync,
+			]) {
+				expect((await collect(env.tmpDir)).directoryUnreadable).toBe(true);
+				expect((await collect(gone)).directoryUnreadable).toBeUndefined();
+			}
+		} finally {
+			locked.clear();
+			env.cleanup();
+		}
 	});
 });

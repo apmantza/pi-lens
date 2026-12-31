@@ -42,12 +42,24 @@ import { createDeadline, yieldIfOverBudget } from "./cooperative-budget.js";
  * with another process, a broken symlink target, etc.) and every existing
  * caller already treated that as "yields no entries," not a hard failure.
  */
-export function readDirEntriesSafe(dirPath: string): fs.Dirent[] {
+export function readDirEntriesSafe(
+	dirPath: string,
+	onUnreadable?: () => void,
+): fs.Dirent[] {
 	try {
 		return fs.readdirSync(dirPath, { withFileTypes: true });
-	} catch {
+	} catch (err) {
+		reportUnreadable(err, onUnreadable);
 		return [];
 	}
+}
+
+/**
+ * A directory that is gone holds nothing; any other failed read leaves its
+ * content unknown, which a caller that claims absence must be told (#6772).
+ */
+function reportUnreadable(err: unknown, onUnreadable?: () => void): void {
+	if ((err as NodeJS.ErrnoException).code !== "ENOENT") onUnreadable?.();
 }
 
 /**
@@ -67,10 +79,12 @@ export function readDirEntriesSafe(dirPath: string): fs.Dirent[] {
  */
 export async function readDirEntriesSafeAsync(
 	dirPath: string,
+	onUnreadable?: () => void,
 ): Promise<fs.Dirent[]> {
 	try {
 		return await fs.promises.readdir(dirPath, { withFileTypes: true });
-	} catch {
+	} catch (err) {
+		reportUnreadable(err, onUnreadable);
 		return [];
 	}
 }
@@ -246,6 +260,8 @@ export interface AsyncStackWalkOptions extends StackWalkOptions {
 	 * tracked file matching a `.gitignore` pattern isn't dropped.
 	 */
 	beforeWalk?: () => Promise<void>;
+	/** A directory the walk could not read (not one that is gone). */
+	onUnreadable?: () => void;
 }
 
 /**
@@ -336,7 +352,9 @@ export async function walkTreeStackAsync(
 	while (!step.done) {
 		if (step.value !== undefined) {
 			// Directory-read request — satisfy it off the loop. No
-			step = steps.next(await readDirEntriesSafeAsync(step.value));
+			step = steps.next(
+				await readDirEntriesSafeAsync(step.value, opts.onUnreadable),
+			);
 			deadline.reset();
 			continue;
 		}
@@ -357,9 +375,10 @@ export async function walkTreeStackAsync(
 export function walkTreeRecursiveSync(
 	rootDir: string,
 	visit: WalkVisitor,
+	onUnreadable?: () => void,
 ): boolean {
 	function scan(currentDir: string): boolean {
-		const entries = readDirEntriesSafe(currentDir);
+		const entries = readDirEntriesSafe(currentDir, onUnreadable);
 		const listing = new DirectoryListing(entries);
 		for (const entry of entries) {
 			const fullPath = path.join(currentDir, entry.name);
