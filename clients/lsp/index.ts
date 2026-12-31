@@ -466,6 +466,15 @@ interface ServerTouch extends SpawnedServer {
 	readonly carried:
 		| { diags: LSPDiagnostic[]; binding: StoredDiagnosticBinding | undefined }
 		| undefined;
+	/** The server's own deadline for this file. 0 until the waits arm, as below. */
+	budgetMs: number;
+	/** What its wait is armed with: `budgetMs`, longer for a cold auxiliary. */
+	waitMs: number;
+	/** How long the touch waits for an auxiliary once the primaries decided. */
+	graceMs: number;
+	/** Ends the wait once another answer decided it (#5895 r6). */
+	cancel: AbortController | undefined;
+	wait: Promise<unknown>;
 }
 
 const serverIdsOf = (entries: readonly SpawnedServer[]): string[] =>
@@ -3599,6 +3608,11 @@ export class LSPService {
 					owedAtEntry: auxAnswerBacklog(entry)?.owedSends,
 					boundBeforeSend,
 					carried: diags.length > 0 ? { diags, binding } : undefined,
+					budgetMs: 0,
+					waitMs: 0,
+					graceMs: 0,
+					cancel: undefined,
+					wait: Promise.resolve(),
 				};
 			});
 			const notifySkipped = touches.every(({ send }) => send === "skipped");
@@ -3849,7 +3863,8 @@ export class LSPService {
 			// An auxiliary that missed a deadline is a named coverage gap, never an
 			// inconclusive touch — see `resolveTouchVerdict` (diagnostic-binding.ts).
 			const primaryEntries = touches.filter((entry) => !entry.auxiliary);
-			const primaryServerIds = new Set(primaryEntries.map((e) => e.info.id));
+			const auxiliaryEntries = touches.filter((entry) => entry.auxiliary);
+			const primaryServerIds = new Set(serverIdsOf(primaryEntries));
 			const primaryNotifyWriteTimedOutServerIds =
 				notifyWriteTimedOutServerIds.filter((id) => primaryServerIds.has(id));
 			const primaryNotifyWriteTimedOut =
@@ -4062,8 +4077,7 @@ export class LSPService {
 				// without revisiting "all". The one property "all" genuinely needs —
 				// the touch's overall detection deadline is the SLOWEST spawned
 				// server's budget, not the fastest — is unaffected: `timeoutMs` below
-				// is always `Math.max(...spawned.map(timeoutFor))` regardless of which
-				// timeoutFor is selected, so a slow auxiliary still gets to run to its
+				// is always `Math.max(...)` over the budgets, so a slow auxiliary still gets to run to its
 				// own budget before the touch is logged as timed out. What changes is
 				// only that a fast server's *individual* `waitForDiagnostics` call
 				// (further below) now resolves/times out against its own budget
@@ -4073,30 +4087,10 @@ export class LSPService {
 					options.maxDiagnosticsWaitMs ?? options.maxClientWaitMs;
 				const modeFloor = diagnosticsMode === "full" ? 3000 : 1200;
 				// #645: resolve each spawned server's "is this the first same-sweep
-				// touch for it" verdict EXACTLY ONCE up front, before `perServerTimeout`
-				// is defined. `SweepIndexGate.consumeFirstTouch` is side-effecting
-				// (it marks the server seen), and `perServerTimeout` below is invoked
-				// twice per server in this call (once to compute the overall
-				// `timeoutMs` deadline, again inside the wait `Promise.all`) — calling
-				// the gate directly from inside `perServerTimeout` would consume the
-				// "first touch" slot on the first of those two calls and read as
-				// already-warm on the second, silently shortchanging the very touch
-				// that was supposed to get the full budget.
-				const sweepFirstTouch = new Map<string, boolean>();
-				if (options.sweepIndexGate) {
-					for (const entry of touches) {
-						const strategy = getStrategy(
-							entry.client.serverId,
-							entry.client.getLaunchVariant?.(),
-						);
-						if (strategy.workspaceIndexing) {
-							sweepFirstTouch.set(
-								entry.client.serverId,
-								options.sweepIndexGate.consumeFirstTouch(entry.client.serverId),
-							);
-						}
-					}
-				}
+				// touch for it" verdict EXACTLY ONCE: `SweepIndexGate.consumeFirstTouch`
+				// marks the server seen, so `perServerTimeout` runs once per server and
+				// its answer is kept in `budgetMs`. A second read would find the server
+				// already warm and shortchange the touch that was to get the full budget.
 				// #832: workspace-indexing servers that are classified as silent on
 				// clean do not benefit from the generic cold-indexing floor. Their
 				// configured strategy already gives the first sweep touch a bounded
@@ -4139,39 +4133,39 @@ export class LSPService {
 						return false;
 					}
 				};
-				const silentCleanWarmupServers = new Set<string>();
-				if (options.warmupOverride && (options.warmupAttempt ?? 1) <= 1) {
-					for (const entry of touches) {
-						const strategy = getStrategy(
-							entry.client.serverId,
-							entry.client.getLaunchVariant?.(),
-						);
-						if (strategy.workspaceIndexing !== true) continue;
-						if (isSilentOnCleanServer(entry)) {
-							silentCleanWarmupServers.add(entry.client.serverId);
-						}
-					}
-				}
 				// Each server gets its OWN deadline, bounded by the caller cap as a
 				// CEILING (never a floor) — so a clean push-silent primary (typescript
 				// ~1s) can't hold the whole touch to a slow auxiliary's budget, and a
 				// slow aux (opengrep) can't override the per-edit cap. Resolves as soon
 				// as a server publishes; this is just its individual deadline. (#242)
-				const perServerTimeout = (serverId: string): number => {
-					const launchVariant = touches
-						.find((entry) => entry.client.serverId === serverId)
-						?.client.getLaunchVariant?.();
-					const strategy = getStrategy(serverId, launchVariant);
+				const perServerTimeout = (entry: ServerTouch): number => {
+					const { client } = entry;
+					const strategy = getStrategy(
+						client.serverId,
+						client.getLaunchVariant?.(),
+					);
+					const isFirstTouch = strategy.workspaceIndexing
+						? options.sweepIndexGate?.consumeFirstTouch(client.serverId)
+						: undefined;
+					// Env override is a single flat cap so users can tune without rebuilding.
+					if (envWait !== undefined) return envWait;
+					// Fail-safe for any future clientScope this branch hasn't been
+					// taught about yet — keep the old flat resolution rather than
+					// silently mis-budgeting an unrecognized scope.
+					if (
+						touches.length !== 1 &&
+						clientScope !== "with-auxiliary" &&
+						clientScope !== "all"
+					)
+						return callerCap ?? modeFloor;
 					let strategyWait = strategy.aggregateWaitMs;
 					// #645: a `workspaceIndexing` server (marksman) only needs the
 					// full budget for the FIRST same-sweep touch to it — every
 					// subsequent touch in this sweep uses the much shorter warm-wait
 					// instead, since the one-time index build only needs to finish
-					// once. `sweepFirstTouch` only has entries when a sweep gate was
-					// passed in AND the strategy is marked, so a per-edit touch
-					// (no gate) or an unmarked server is completely unaffected.
-					const isFirstTouch = sweepFirstTouch.get(serverId);
-					if (isFirstTouch === false && strategy.workspaceIndexing) {
+					// once. A per-edit touch (no gate) or an unmarked server has no
+					// first-touch verdict and is completely unaffected.
+					if (isFirstTouch === false) {
 						strategyWait =
 							strategy.workspaceIndexingWarmWaitMs ??
 							Math.min(300, strategyWait);
@@ -4187,20 +4181,17 @@ export class LSPService {
 					// client this touch started itself keeps the full
 					// aggregate: its silence is not yet evidence.
 					const quietWindowMs = measuredQuietWindowMs(strategy);
-					if (quietWindowMs !== undefined) {
-						const entry = touches.find((e) => e.client.serverId === serverId);
-						if (
-							entry !== undefined &&
-							(entry.inherited ||
-								(!entry.auxiliary && entry.acquired === "cold-spawn-joined"))
-						) {
-							strategyWait = Math.min(strategyWait, quietWindowMs);
-						}
+					if (
+						quietWindowMs !== undefined &&
+						(entry.inherited ||
+							(!entry.auxiliary && entry.acquired === "cold-spawn-joined"))
+					) {
+						strategyWait = Math.min(strategyWait, quietWindowMs);
 					}
 					if (callerCap !== undefined) {
 						if (options.explicitQuery) {
 							return Math.min(
-								Math.max(callerCap, strategyWait > 0 ? strategyWait : 0),
+								Math.max(callerCap, strategyWait, 0),
 								RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs,
 							);
 						}
@@ -4208,27 +4199,18 @@ export class LSPService {
 						// to act as a FLOOR (give it at least this much, possibly more
 						// if the strategy already wants more) rather than the normal
 						// ceiling — see `warmupOverride` doc on `LSPTouchFileOptions`.
-						if (options.warmupOverride) {
-							// #832: a workspace-indexing server already classified as
-							// silent-on-clean uses its strategy's bounded wait on the first
-							// attempt; the generic cold floor is for servers whose cold work
-							// can eventually produce a push answer (notably TypeScript).
-							if (silentCleanWarmupServers.has(serverId)) {
-								return Math.min(
-									callerCap,
-									strategyWait > 0 ? strategyWait : callerCap,
-								);
-							}
-							// #799: only the FIRST warm-up attempt for a cold server gets the
-							// floor — see the `warmupAttempt` doc on `LSPTouchFileOptions`.
-							if ((options.warmupAttempt ?? 1) > 1) {
-								return Math.min(
-									callerCap,
-									strategyWait > 0 ? strategyWait : callerCap,
-								);
-							}
-							return Math.max(callerCap, strategyWait > 0 ? strategyWait : 0);
-						}
+						// #799: only the FIRST warm-up attempt for a cold server gets the
+						// floor — see the `warmupAttempt` doc on `LSPTouchFileOptions`.
+						// #832: a workspace-indexing server already classified as
+						// silent-on-clean uses its strategy's bounded wait on the first
+						// attempt; the generic cold floor is for servers whose cold work
+						// can eventually produce a push answer (notably TypeScript).
+						if (
+							options.warmupOverride &&
+							(options.warmupAttempt ?? 1) <= 1 &&
+							!(strategy.workspaceIndexing && isSilentOnCleanServer(entry))
+						)
+							return Math.max(callerCap, strategyWait, 0);
 						return Math.min(
 							callerCap,
 							strategyWait > 0 ? strategyWait : callerCap,
@@ -4236,22 +4218,7 @@ export class LSPService {
 					}
 					return strategyWait > 0 ? strategyWait : modeFloor;
 				};
-				let timeoutFor: (serverId: string) => number;
-				if (envWait !== undefined) {
-					// Env override is a single flat cap so users can tune without rebuilding.
-					timeoutFor = () => envWait;
-				} else if (
-					(!useAllClients && touches.length === 1) ||
-					clientScope === "with-auxiliary" ||
-					clientScope === "all"
-				) {
-					timeoutFor = perServerTimeout;
-				} else {
-					// Fail-safe for any future clientScope this branch hasn't been
-					// taught about yet — keep the old flat resolution rather than
-					// silently mis-budgeting an unrecognized scope.
-					timeoutFor = () => callerCap ?? modeFloor;
-				}
+				for (const entry of touches) entry.budgetMs = perServerTimeout(entry);
 				// Detection deadline = the slowest individual server's budget.
 				// #1459: computed over the servers actually WAITED ON. A deferred server
 				// contributes no wait, so including its (typically longest) scanner budget
@@ -4261,7 +4228,7 @@ export class LSPService {
 					0,
 					...touches
 						.filter((e) => e.send !== "deferred")
-						.map((e) => timeoutFor(e.client.serverId)),
+						.map((e) => e.budgetMs),
 				);
 
 				// #707: evaluate the tsserver sync clean-confirm gate BEFORE the wait
@@ -4340,7 +4307,7 @@ export class LSPService {
 				const hasTouchAuxiliaries =
 					clientScope === "with-auxiliary" &&
 					options.collectDiagnostics === true &&
-					touches.some((e) => isAuxiliary(e.info));
+					auxiliaryEntries.length > 0;
 				if (touches.some((entry) => entry.info.custom === true)) {
 					try {
 						const snapshotHook = options.hook ?? "tool_result_edit";
@@ -4374,8 +4341,6 @@ export class LSPService {
 					}
 				}
 
-				// Per-server wait promises (each already bounded by its own
-				// perServerTimeout — unchanged from before R8).
 				let pressureSnapshots: LSPCapabilitySnapshot[] = [];
 				if (shouldPreferPullOnlyDiagnostics()) {
 					try {
@@ -4385,27 +4350,33 @@ export class LSPService {
 					}
 				}
 				const configuredAuxCeilingMs = readEnvAuxGraceMs();
-				const perServerDeclaredTimeouts = touches.map((entry) =>
-					timeoutFor(entry.client.serverId),
-				);
-				const perServerWaitTimeouts = touches.map((entry, entryIndex) => {
-					const declaredServerTimeout = perServerDeclaredTimeouts[entryIndex];
-					const observedSpawnMs = getSuccessfulLspSpawnDurationMs(
-						entry.client.serverId,
-					);
-					return hasTouchAuxiliaries &&
-						entry.auxiliary &&
-						isColdStart(entry.acquired) &&
-						(configuredAuxCeilingMs !== undefined ||
-							(observedSpawnMs !== undefined && observedSpawnMs > 0))
+				for (const entry of touches) {
+					const { serverId } = entry.client;
+					const graced = hasTouchAuxiliaries && entry.auxiliary;
+					const cold = isColdStart(entry.acquired);
+					entry.graceMs = graced
 						? auxWaitBudgetMs(
-								entry.client.serverId,
-								true,
+								serverId,
+								cold,
 								configuredAuxCeilingMs,
-								declaredServerTimeout,
+								entry.budgetMs,
 							)
-						: perServerDeclaredTimeouts[entryIndex];
-				});
+						: entry.budgetMs;
+					entry.waitMs =
+						graced &&
+						cold &&
+						(configuredAuxCeilingMs !== undefined ||
+							(getSuccessfulLspSpawnDurationMs(serverId) ?? 0) > 0)
+							? entry.graceMs
+							: entry.budgetMs;
+					// #5895 r6: a race's loser keeps its deadline timer (and listeners)
+					// armed for up to 24.8 days, so the winner cancels it. The #707 sync
+					// confirm ends the raced primary's wait (#6015: only
+					// `primaryEntries[0]`); the R8 grace ends an auxiliary's it cut off.
+					// A settled wait takes the abort as a no-op.
+					if (graced || (tsserverSyncEligible && entry === primaryEntries[0]))
+						entry.cancel = new AbortController();
+				}
 				const firstContactCutOffServerIds = new Set<string>();
 				const firstContactErroredServerIds = new Set<string>();
 				// #5306: PRIMARIES whose client wait RETURNED "deadline-expired" and
@@ -4524,45 +4495,6 @@ export class LSPService {
 						owedSends: entry.owedAtEntry,
 					};
 				};
-				const perServerRaceBudgets = touches.map((entry, entryIndex) => {
-					return hasTouchAuxiliaries && entry.auxiliary
-						? auxWaitBudgetMs(
-								entry.client.serverId,
-								isColdStart(entry.acquired),
-								configuredAuxCeilingMs,
-								perServerDeclaredTimeouts[entryIndex],
-							)
-						: perServerDeclaredTimeouts[entryIndex];
-				});
-				// #5895 r6: when the #707 sync confirm answers this touch, its signal
-				// cancels the primary's push wait. Before the ceiling clamp an
-				// over-ceiling wait budget armed as 1 ms and died at once; clamped, an
-				// uncleared wait holds a referenced deadline timer (and its listeners)
-				// for up to 24.8 days. When the sync confirm fails the push wait
-				// decides on its own budget, and the signal is aborted only once it
-				// has, so the settled wait takes it as a no-op. #6015: only the raced
-				// primary (`primaryEntries[0]`) takes it; on the with-auxiliary scope
-				// an auxiliary's wait keeps running into its grace.
-				const syncRaceCancel = tsserverSyncEligible
-					? new AbortController()
-					: undefined;
-				const syncRaceSignalOptions = syncRaceCancel && {
-					cancelSignal: syncRaceCancel.signal,
-				};
-				// R8's aux-grace race has the same loser shape (#5895 r6): an aux cut
-				// off at the grace keeps its own clamped deadline timer armed. Each
-				// auxiliary gets its own cancel handle, aborted only when the grace
-				// decides cut_off (a settled wait takes it as a no-op).
-				const auxRaceCancels = hasTouchAuxiliaries
-					? new Map<number, AbortController>()
-					: undefined;
-				if (auxRaceCancels) {
-					for (let auxIndex = 0; auxIndex < touches.length; auxIndex++) {
-						if (isAuxiliary(touches[auxIndex]!.info)) {
-							auxRaceCancels.set(auxIndex, new AbortController());
-						}
-					}
-				}
 				// Primary confirmation deadlines start when the waits arm.
 				const waitArmedAt = Date.now();
 				// #6508: one look at the held documents for all of this touch's waits.
@@ -4578,7 +4510,7 @@ export class LSPService {
 						// none: the wait keeps its whole budget, as before #6508.
 						() => false,
 					));
-				const perServerWaits = touches.map((entry, entryIndex) => {
+				const armWait = (entry: ServerTouch): Promise<unknown> => {
 					if (
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
 						diagnosticsUnsupportedServerIds.includes(entry.info.id)
@@ -4604,7 +4536,6 @@ export class LSPService {
 					if (entry.send === "deferred") {
 						return Promise.resolve(undefined);
 					}
-					const serverTimeout = perServerWaitTimeouts[entryIndex];
 					// #1531: a per-path baseline. `clientWaitForDiagnostics` compares it
 					// against this path's own publication stamp, so a sibling file's
 					// publication on a shared client can no longer end this wait before the
@@ -4612,10 +4543,7 @@ export class LSPService {
 					// honest (`cut_off` means our grace won, `silent` means the server's own
 					// budget lapsed with nothing published).
 					const { baseline } = entry;
-					const waitCancelSignal =
-						(entry === primaryEntries[0]
-							? syncRaceSignalOptions?.cancelSignal
-							: undefined) ?? auxRaceCancels?.get(entryIndex)?.signal;
+					const waitCancelSignal = entry.cancel?.signal;
 					// #5911: the caller's abort as this touch captured it at entry,
 					// handed to the wait so a hook that cleared the ambient slot before
 					// the arm cannot leave it on its full deadline.
@@ -4644,7 +4572,7 @@ export class LSPService {
 					// version-baseline wait even when a sibling was debounced away.
 					const waitForDiagnostics = (
 						cancelOptions = waitCancelOptions,
-						timeoutMs = serverTimeout,
+						timeoutMs = entry.waitMs,
 					): ReturnType<typeof entry.client.waitForDiagnostics> => {
 						// #5940 F12/F13: every wait names the touch's own abort,
 						// undefined included, so the client never falls back to the
@@ -4790,7 +4718,7 @@ export class LSPService {
 									probeSignal,
 									"aborted" as const,
 								),
-								{ ms: serverTimeout, onTimeout: "undefined" },
+								{ ms: entry.waitMs, onTimeout: "undefined" },
 							)
 								.then((outcome) => {
 									logLatency({
@@ -4886,10 +4814,7 @@ export class LSPService {
 											callerDone.signal,
 										) as AbortSignal,
 									},
-									Math.max(
-										0,
-										(serverTimeout ?? 0) - (Date.now() - readStartedAt),
-									),
+									Math.max(0, entry.waitMs - (Date.now() - readStartedAt)),
 								).then(
 									() => outcome,
 									() => {
@@ -4938,14 +4863,17 @@ export class LSPService {
 								reader.controller.abort();
 							}
 						});
-				});
+				};
+				for (const entry of touches) entry.wait = armWait(entry);
+				const waitsOf = (entries: readonly ServerTouch[]) =>
+					Promise.all(entries.map((entry) => entry.wait));
 
 				// #6015: the primaries' phase: every non-auxiliary wait. The #707 sync
 				// confirm decides it on every scope, and the auxiliary grace starts
 				// once it is decided.
-				const primaryPhase: Promise<void> = Promise.all(
-					perServerWaits.filter((_, i) => !isAuxiliary(touches[i].info)),
-				).then(() => {});
+				const primaryPhase: Promise<void> = waitsOf(primaryEntries).then(
+					() => {},
+				);
 				const primaryDecided: Promise<void> = tsserverSyncEligible
 					? (async () => {
 							// #707: a silent-on-clean server never answers a clean file, so
@@ -4980,8 +4908,6 @@ export class LSPService {
 								// `coldSpawnSyncConfirmMs`); the push wait still lapses at its
 								// own budget. Warm and joined touches keep the
 								// budget-to-budget bound above.
-								const primaryBudgetMs =
-									perServerWaitTimeouts[touches.indexOf(primaryEntries[0]!)]!;
 								const coldSyncBoundMs =
 									primaryEntries[0].acquired === "cold-spawn"
 										? getStrategy(
@@ -4990,7 +4916,8 @@ export class LSPService {
 											).coldSpawnSyncConfirmMs
 										: undefined;
 								const primaryDeadlineAt =
-									waitArmedAt + Math.max(primaryBudgetMs, coldSyncBoundMs ?? 0);
+									waitArmedAt +
+									Math.max(primaryEntries[0].waitMs, coldSyncBoundMs ?? 0);
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined
@@ -5032,7 +4959,7 @@ export class LSPService {
 								// answers, before any auxiliary grace, against the raced
 								// primary's own budget.
 								const syncWaitedMs = Date.now() - waitStartedAt;
-								const syncBudgetMs = timeoutFor(primaryClient.serverId);
+								const syncBudgetMs = primaryEntries[0].budgetMs;
 								logLatency({
 									type: "phase",
 									phase: "lsp_tsserver_sync_confirm",
@@ -5054,7 +4981,7 @@ export class LSPService {
 								// decided, so its deadline timer and listeners go with it. After
 								// a failed sync it has settled already; the wait's own listener
 								// removal makes the abort a no-op on a settled wait.
-								syncRaceCancel?.abort();
+								primaryEntries[0].cancel?.abort();
 							}
 						})()
 					: primaryPhase;
@@ -5062,35 +4989,6 @@ export class LSPService {
 				// The push wait — same per-server budget composition as before #707.
 				const pushWait: Promise<void> = hasTouchAuxiliaries
 					? (() => {
-							// Aux waits: auxiliary servers (advisory).
-							const auxWaits = perServerWaits
-								.map((p, i) =>
-									isAuxiliary(touches[i].info)
-										? {
-												promise: p,
-												entry: touches[i],
-												serverId: touches[i].info.id,
-												client: touches[i].client,
-												budgetMs: perServerRaceBudgets[i],
-												root: touches[i].client.root ?? filePath,
-												// #5895 r6: the grace-cut cancel for this aux's loser wait.
-												cancel: auxRaceCancels?.get(i),
-											}
-										: null,
-								)
-								.filter(
-									(
-										x,
-									): x is {
-										promise: Promise<void | undefined>;
-										entry: ServerTouch;
-										serverId: string;
-										root: string;
-										client: LSPClientInfo;
-										budgetMs: number;
-										cancel: AbortController | undefined;
-									} => x !== null,
-								);
 							// After all primaries settle, use the same per-auxiliary budget
 							// that bounded its own diagnostic wait. Warm acquisitions retain
 							// the 2000ms ceiling; cold acquisitions include observed startup.
@@ -5102,12 +5000,10 @@ export class LSPService {
 							// are logged in the latency metadata (lsp_touch_file phase, field
 							// `auxCutOffServerIds`).
 							return primaryDecided.then(async () => {
-								if (auxWaits.length === 0) return;
 								const auxWaitStartedAt = Date.now();
 								const outcomes = await Promise.all(
-									auxWaits.map(async (aux) => {
-										const { budgetMs } = aux;
-
+									auxiliaryEntries.map(async (entry) => {
+										const budgetMs = entry.graceMs;
 										let timer: ReturnType<typeof setTimeout> | undefined;
 										const timeout = new Promise<false>((resolve) => {
 											timer = setTimeout(() => resolve(false), budgetMs);
@@ -5116,14 +5012,14 @@ export class LSPService {
 											}
 										});
 										const raced = await Promise.race([
-											aux.promise.then(() => true as const),
+											entry.wait.then(() => true as const),
 											timeout,
 										]);
 										if (timer) clearTimeout(timer);
 										// #5895 r6: when the grace cut this aux off, its own wait is
 										// the race's loser — cancelled like the #707 sync loser. A
 										// settled wait takes the abort as a no-op.
-										if (!raced) aux.cancel?.abort();
+										if (!raced) entry.cancel?.abort();
 										// #1458 S1: `waitForDiagnostics` RESOLVES on its own timeout
 										// (client.ts) — it never rejects, and a silent scanner that
 										// published nothing looks identical, promise-wise, to one
@@ -5150,7 +5046,7 @@ export class LSPService {
 										const elapsedMs = Date.now() - auxWaitStartedAt;
 
 										return {
-											...auxWaitRow(aux.entry, raced),
+											...auxWaitRow(entry, raced),
 											budgetMs,
 											elapsedMs,
 											// #1458 S3: elapsed measured from BEFORE the primary wait
@@ -5229,8 +5125,9 @@ export class LSPService {
 											undefined,
 											undefined,
 											captureAuxPublicationBacklog(
-												auxWaits.find((aux) => aux.serverId === serverId)
-													?.client,
+												auxiliaryEntries.find(
+													(entry) => entry.info.id === serverId,
+												)?.client,
 												filePath,
 											),
 											undefined,
@@ -5264,9 +5161,7 @@ export class LSPService {
 					: // #6547: no grace on this scope: the auxiliaries run to their own
 						// budgets, beside or after the primaries' phase.
 						primaryDecided.then(async () => {
-							await Promise.all(
-								perServerWaits.filter((_, i) => isAuxiliary(touches[i].info)),
-							);
+							await waitsOf(auxiliaryEntries);
 						});
 				await pushWait;
 				const waitedMs = Date.now() - waitStartedAt;
@@ -5305,7 +5200,7 @@ export class LSPService {
 				// did NOT enter the aux-grace wait — in practice `clientScope: "all"`, the
 				// batch/directory scan surface. Auxiliaries ARE spawned on that scope
 				// (`getClientsForFile` returns every matching server, #573) and each one is
-				// waited on inside `Promise.all(perServerWaits)` on its own per-server
+				// waited on inside `waitsOf(auxiliaryEntries)` on its own per-server
 				// budget, but `hasTouchAuxiliaries` is `with-auxiliary`-only, so no evidence
 				// was ever derived and a silent scanner aggregated as an unqualified
 				// `"confirmed"` — the #1493 false clean surviving on a different scope.
@@ -5370,11 +5265,10 @@ export class LSPService {
 				// captured on, and `undefined` from a double that predates the accessor fails
 				// CLOSED rather than silently reverting to the global counter.
 				if (!hasTouchAuxiliaries && options.collectDiagnostics === true) {
-					const auxEntries = touches.filter((entry) => entry.auxiliary);
-					if (auxEntries.length > 0) {
-						const outcomes = auxEntries.map((entry) => ({
+					if (auxiliaryEntries.length > 0) {
+						const outcomes = auxiliaryEntries.map((entry) => ({
 							...auxWaitRow(entry),
-							budgetMs: timeoutFor(entry.client.serverId),
+							budgetMs: entry.budgetMs,
 							elapsedMs: waitedMs,
 							elapsedSinceNotifyMs: waitedMs,
 						}));
