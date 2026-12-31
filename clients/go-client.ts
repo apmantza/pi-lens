@@ -170,7 +170,7 @@ export async function goLintTarget(
 	return loads && !listed.Error ? pkg : filePath;
 }
 
-const GO_NAME = String.raw`[\p{L}_][\p{L}\p{Nd}_]*`;
+const GO_NAME = String.raw`[\p{L}_][\p{L}\p{Decimal_Number}_]*`;
 /**
  * A type named without a package, so declared in the file's own: a sibling may
  * add its methods. The compiler's predeclared types take none.
