@@ -419,7 +419,8 @@ file that sets it supplies the whole list. pi-lens never merges two lists.
 
 ### What still wins over `languages`
 
-- `lsp.disabledServers` turns a server off even when `languages` names it.
+- `lsp.disabledServers`, or `enabled: false` on an `lsp.servers` entry, turns a
+  server off even when `languages` names it.
 - `dispatch.disabledRunners` turns a linter off even when `languages` lists
   it.
 - The `--no-lsp` flag turns every language server off.

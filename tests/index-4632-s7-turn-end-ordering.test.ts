@@ -79,8 +79,9 @@ const fakeServer = path.join(
 );
 
 const FALLBACK_CAUSE =
-	"it is disabled in config by lsp.disabledServers, and its fallback could not be started, or was still starting";
-const DISABLED_CAUSE = "it is disabled in config by lsp.disabledServers";
+	"it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled, and its fallback could not be started, or was still starting";
+const DISABLED_CAUSE =
+	"it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled";
 const UNSTARTED_CAUSE = "it could not be started, or was still starting";
 
 const cascadeLine = (ids: string, cause: string): string =>
