@@ -886,7 +886,8 @@ function launchBatch(
 			// A file deleted while its group waited for a slot names no run and
 			// answers for nothing; the run belongs to the files still there.
 			const live = group.filter(({ testFile }) => fs.existsSync(testFile));
-			const [target, ...covered] = live.length > 0 ? live : group;
+			const target = live[0] ?? group[0];
+			const covered = (live.length > 0 ? live : group).slice(1);
 			batch.covered.set(target.testFile, [target, ...covered]);
 			return runInFileProject(target.testFile, cwd, () =>
 				testRunnerClient.runTestFileAsync(target.testFile, target.testRoot, {
