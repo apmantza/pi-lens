@@ -28,6 +28,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
+import { withEnv } from "../support/with-env.js";
 const setConfigPath = useConfigPath();
 
 // Same reason as tests/clients/lsp/config.test.ts: the extension log is an
@@ -507,8 +508,14 @@ async function compileLayout(
 	}
 	const startDir = path.join(home, layout.startDir);
 	fs.mkdirSync(startDir, { recursive: true });
-	const previousHome = process.env.PI_LENS_HOME;
-	process.env.PI_LENS_HOME = path.join(home, ".pi-lens");
+	// The layouts set G, R and E. An inherited equal value would drop out of the
+	// launched environment below.
+	const restoreEnv = withEnv({
+		PI_LENS_HOME: path.join(home, ".pi-lens"),
+		G: undefined,
+		R: undefined,
+		E: undefined,
+	});
 	setConfigPath(path.join(home, ".pi-lens", "config.json"));
 
 	const config = await import("../../clients/lsp/config.js");
@@ -583,8 +590,7 @@ async function compileLayout(
 	} finally {
 		trust.resetProjectTrust();
 		runners.resetRunnerIdentityForTests();
-		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
-		else process.env.PI_LENS_HOME = previousHome;
+		restoreEnv();
 	}
 }
 
