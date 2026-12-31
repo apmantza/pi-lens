@@ -3274,7 +3274,8 @@ export function syncWidgetHeldRows(
 ): void {
 	const rec = files.get(fileMapKey(filePath));
 	if (!rec) return;
-	const key = (row: WidgetDiagnostic) => `${row.line}:${findingIdentity(row)}`;
+	const key = (row: WidgetDiagnostic) =>
+		JSON.stringify([row.line ?? null, findingIdentity(row)]);
 	const notes = new Map(
 		normalizeDiagnostics(filePath, recorded, 0).map((row) => [
 			key(row),

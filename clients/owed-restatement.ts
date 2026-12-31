@@ -13,9 +13,9 @@ import { mayRestate } from "./dispatch/rule-id-normalize.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import {
 	canRearmPendingAuxiliary,
+	hasDeliveredAnswer,
 	type PendingAuxCoverageEntry,
 	peekLatePrimaryPairsToSettle,
-	peekPendingLatePrimaryCoverage,
 } from "./lsp/pending-aux-coverage.js";
 import { pathsEqual } from "./path-utils.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
@@ -43,7 +43,12 @@ export function owedRestaters(
 ): readonly string[] | undefined {
 	const ids = [
 		...runnerIds,
-		...owingServers(peekPendingLatePrimaryCoverage(), filePath),
+		...owingServers(
+			peekLatePrimaryPairsToSettle().filter(
+				(pair) => !hasDeliveredAnswer(pair),
+			),
+			filePath,
+		),
 	].filter((id) => mayRestate(row, id));
 	return ids.length === 0 ? undefined : [...new Set(ids)];
 }

@@ -55,22 +55,24 @@ import { WriteOrderingGuard, writeOrderToken } from "./write-ordering-guard.js";
 export function gateCountedRecords(
 	records: readonly InlineBlockerRecord[],
 ): ReadonlyArray<{ readonly filePath: string; readonly summary: string }> {
-	return records.flatMap((entry) =>
-		entry.policySuppressed
-			? []
-			: [
-					{
-						filePath: entry.filePath,
-						// #6603: first, so the gate's cut keeps the tool that holds it.
-						summary: [
-							...new Set(
-								entry.diagnostics?.flatMap((d) => restatementClause(d) ?? []),
-							),
-							entry.summary.trim(),
-						].join("\n"),
-					},
-				],
-	);
+	return records.flatMap((entry) => {
+		if (entry.policySuppressed) return [];
+		// #6603: the tool that holds a blocker goes under the heading, so the
+		// gate's cut keeps it.
+		const [heading = "", ...rows] = entry.summary.trim().split("\n");
+		const holders = new Set(
+			entry.diagnostics?.flatMap((d) => {
+				const clause = restatementClause(d);
+				return clause === undefined ? [] : [`  ${clause}`];
+			}),
+		);
+		return [
+			{
+				filePath: entry.filePath,
+				summary: [heading, ...holders, ...rows].join("\n"),
+			},
+		];
+	});
 }
 
 /**

@@ -5426,6 +5426,13 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		const waiting = "eslint is silent; waiting for the language server";
 		expect(quiet).toContain(waiting);
 		expect(await s.commitReason()).toContain(waiting);
+		// The stored record is what the next request's message is made of.
+		expect(
+			new CacheManager(false).readCache<{ blockerContent?: string }>(
+				"turn-end-findings",
+				tmpDir,
+			)?.data?.blockerContent,
+		).toContain(waiting);
 		expect(await s.sessionDiagnostics()).toContain(waiting);
 		await answerNow();
 		const still = "eslint is silent; typescript still reports it";

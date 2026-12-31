@@ -44,7 +44,7 @@ import {
 	gitVerbIndex,
 } from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
-import type { RefusedBlocker } from "./blocker-ledger.js";
+import { gateCountedRecords, type RefusedBlocker } from "./blocker-ledger.js";
 import type { ToldBlocker, ToldRow } from "./transcript-delivery.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
@@ -2941,7 +2941,7 @@ export function syncGitGuardRecord(
 			? [
 					{
 						sessionId: me,
-						blockerContent: entries
+						blockerContent: gateCountedRecords(entries)
 							.map(
 								(entry) => `${toDisplayPath(entry.filePath)}: ${entry.summary}`,
 							)
