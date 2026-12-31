@@ -397,6 +397,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes fish
 
+      # scripts/provision-linters.sh builds ocamlformat with these (#6475).
+      - name: Install ocaml and opam for ocamlformat
+        run: sudo apt-get install --yes ocaml opam
+
       - name: Install dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
 

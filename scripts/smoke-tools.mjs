@@ -158,6 +158,9 @@ import { safeRm } from "./lib/safe-rm.mjs";
 import {
 	classifyAutofixRow,
 	classifyFormatRow,
+	FORMAT_EVENTS,
+	formatCopy,
+	runFormatEvents,
 	settleRow,
 } from "./lib/smoke-format-events.mjs";
 import {
@@ -3494,6 +3497,13 @@ const FORMAT_FIXTURES = [
 		formatter: "swiftformat",
 		tools: [],
 	},
+	{
+		lang: "ocaml",
+		dir: "tests/fixtures/format-smoke/ocaml",
+		file: "messy.ml",
+		formatter: "ocamlformat",
+		tools: [],
+	},
 	// No evidence, one row per bucket that needs some: pi-lens must not write.
 	{
 		lang: "no-evidence-node",
@@ -3660,11 +3670,16 @@ const AUTOFIX_FIXTURES = [
 		tool: "ktfmt",
 		tools: ["ktfmt"],
 	},
-	// NOTE: detekt --auto-correct (Kotlin) is wired into the autofix policy +
-	// pipeline (config-first, mirroring the detekt runner's invocation) and guarded
-	// by the policy-consistency test, but has no live fixture here: validating it
-	// needs the detekt CLI plus the detekt-formatting plugin, which isn't a simple
-	// install. Live-validation is deferred to a CI job with that toolchain.
+	{
+		// The project opts in to detekt's formatting rules; ktlint is off, so a
+		// fix is detekt's. Needs a Java runtime.
+		lang: "kotlin-detekt",
+		expected: "fun main() {\n    println(1)\n}\n",
+		dir: "tests/fixtures/autofix-smoke/kotlin-detekt",
+		file: "messy.kt",
+		tool: "detekt",
+		tools: [],
+	},
 ];
 
 // Generous cold-spawn / handshake budgets — the harness is not on the hot path,
@@ -9387,6 +9402,8 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 	}
 
 	const rows = liveRows();
+	const events = deps?.events ?? FORMAT_EVENTS;
+	const expected = asked(langs, selected, FORMAT_FIXTURES);
 	for (const fx of tracked(selected)) {
 		await ensureFixtureTools(
 			install ? (fx.tools ?? []) : [],
@@ -9401,8 +9418,6 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 				}
 			},
 		);
-		const workspace = copyDirToTemp(fx.dir);
-		const absFile = path.join(workspace, fx.file);
 		const push = (status, detail) =>
 			rows.push({
 				lang: fx.lang,
@@ -9410,22 +9425,17 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 				...settleRow(fx.lang, "format", { status, detail }),
 				diags: 0,
 			});
+		let workspace;
 		try {
-			// Mirror runFormatPhase: establish the fileTime baseline (recordRead)
-			// before formatting so the external-modification guard doesn't skip.
-			formatService.recordRead(absFile);
-			// The service classifies the file's identity against the session root
-			// (#4689), so the scratch workspace is the session here.
-			const summary = await formatService.formatFile(absFile, {
-				sessionRoot: pathIdentity(workspace),
-			});
+			const run = await formatCopy(repoRoot, formatService, fx);
+			const { summary, target } = run;
+			workspace = run.workspace;
 			const names = summary.formatters.map((f) => f.name);
 			if (verbose) {
 				console.error(
 					`[${fx.lang}] formatters selected: ${names.join(", ") || "(none)"} | anyChanged=${summary.anyChanged} allSucceeded=${summary.allSucceeded}`,
 				);
 			}
-			const target = summary.formatters.find((f) => f.name === fx.formatter);
 			if (!target) {
 				push(
 					"skip",
@@ -9452,13 +9462,16 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			safeRm(workspace);
+			if (workspace) safeRm(workspace);
+			await runFormatEvents(repoRoot, formatService, fx, {
+				events,
+				rows,
+				expected,
+			});
 		}
 	}
 
-	return report(rows, "Format (select → reformat)", {
-		expected: asked(langs, selected, FORMAT_FIXTURES),
-	});
+	return report(rows, "Format (select → reformat)", { expected });
 }
 
 /**

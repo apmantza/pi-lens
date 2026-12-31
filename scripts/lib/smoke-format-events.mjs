@@ -3,6 +3,10 @@
  * nothing fails unless it is declared here with a reason, the linter nightly's
  * rule (`declare`), so these layers cannot read green while every row skips.
  */
+import fs from "node:fs";
+import path from "node:path";
+import { safeRm } from "./safe-rm.mjs";
+import { claimScratchDir, SCRATCH_DIR_ROOT } from "./scratch-dir.mjs";
 import { declare, judgeAutofix } from "./smoke-linter-events.mjs";
 
 /**
@@ -70,6 +74,130 @@ export function classifyFormatRow(target, fx) {
 	};
 }
 
+/**
+ * The harder events of a format row, one per formatter family (#6475): the
+ * Node formatter a project chose by config (prettier), the Rust one pi-lens
+ * defaults to (biome), the Python one (ruff) and a standalone binary (stylua).
+ * Each writes `files` over a copy of its row, so the mis-formatted file the
+ * row itself reformats is the control.
+ *
+ *   excluded  the tool's own ignore setting names the file: the bytes stay
+ *   clean     the file is already formatted: the bytes stay
+ *   broken    the tool's config does not parse: the bytes stay and the
+ *             formatter is told as failed
+ */
+export const FORMAT_EVENTS = {
+	javascript: {
+		excluded: {
+			"biome.json": '{ "files": { "includes": ["**", "!messy.js"] } }\n',
+		},
+		clean: { "messy.js": "const a = 1;\nconsole.log(a);\n" },
+		broken: { "biome.json": "{ broken\n" },
+	},
+	yaml: {
+		excluded: { ".prettierignore": "messy.yaml\n" },
+		clean: { "messy.yaml": "a: 1\nb: 2\n" },
+		broken: { ".prettierrc": "{ broken\n" },
+	},
+	python: {
+		excluded: {
+			"ruff.toml": 'line-length = 88\nextend-exclude = ["messy.py"]\n',
+		},
+		clean: { "messy.py": "def f():\n    return 1\n" },
+		broken: { "ruff.toml": "[format\n" },
+	},
+	lua: {
+		excluded: { ".styluaignore": "messy.lua\n" },
+		clean: { "messy.lua": "local x = { 1, 2, 3 }\nprint(x)\n" },
+		broken: { "stylua.toml": "column_width = \n" },
+	},
+};
+
+/**
+ * One event's verdict from the formatter's typed result and the file's bytes.
+ * An excluded or clean file is no failure; a broken config is one.
+ */
+export function classifyFormatEvent(event, target, unchanged) {
+	if (!target)
+		return { status: "skip", detail: "the formatter was not selected" };
+	if (target.outcome === "unavailable")
+		return {
+			status: "skip",
+			detail: `tool not installed (${target.error ?? "unknown error"})`,
+		};
+	const told = `success=${target.success} outcome=${target.outcome}${target.error ? ` error=${target.error}` : ""}`;
+	if (!unchanged)
+		return { status: "fail", detail: `the file was rewritten (${told})` };
+	const failed = target.success === false;
+	if (failed !== (event === "broken"))
+		return {
+			status: "fail",
+			detail: `the file kept its bytes, ${failed ? "reported failed" : "reported as fine"} (${told})`,
+		};
+	return { status: "pass", detail: `the file kept its bytes (${told})` };
+}
+
+/**
+ * One real format of a copy of a row, with `files` written over it: what the
+ * pipeline's format phase does (`recordRead`, then `formatFile`). The caller
+ * removes `workspace`.
+ */
+export async function formatCopy(repoRoot, formatService, fx, files = {}) {
+	const workspace = claimScratchDir(SCRATCH_DIR_ROOT, "pi-lens-smoke-");
+	try {
+		fs.cpSync(path.join(repoRoot, fx.dir), workspace, { recursive: true });
+		for (const [name, content] of Object.entries(files))
+			fs.writeFileSync(path.join(workspace, name), content);
+		const file = path.join(workspace, fx.file);
+		const before = fs.readFileSync(file);
+		formatService.recordRead(file);
+		// The service classifies the file's identity against the session root
+		// (#4689), so the scratch workspace is the session here.
+		const summary = await formatService.formatFile(file, {
+			sessionRoot: fs.realpathSync.native(workspace),
+		});
+		const target = summary.formatters.find((f) => f.name === fx.formatter);
+		const unchanged = before.equals(fs.readFileSync(file));
+		return { workspace, summary, target, unchanged };
+	} catch (err) {
+		safeRm(workspace);
+		throw err;
+	}
+}
+
+/** Every event of one format row, pushed onto `rows` and `expected`. */
+export async function runFormatEvents(
+	repoRoot,
+	formatService,
+	fx,
+	{ events, rows, expected },
+) {
+	for (const [event, files] of Object.entries(events[fx.lang] ?? {})) {
+		const runner = `${fx.formatter}:${event}`;
+		expected.push({ lang: fx.lang, runner });
+		let verdict;
+		try {
+			const run = await formatCopy(repoRoot, formatService, fx, files);
+			safeRm(run.workspace);
+			verdict = classifyFormatEvent(event, run.target, run.unchanged);
+		} catch (err) {
+			verdict = { status: "fail", detail: `error: ${err?.message ?? err}` };
+		}
+		rows.push({
+			lang: fx.lang,
+			runner,
+			diags: 0,
+			...settleRow(fx.lang, `format-${event}`, verdict),
+		});
+	}
+}
+
+/**
+ * Wrong answers the product gives today, keyed `row/layer`, stated exactly.
+ * A row that starts to pass, or answers otherwise, is red.
+ */
+export const FORMAT_KNOWN_DEFECTS = {};
+
 const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
 
 /** The row state of a verdict, after the declared skips. */
@@ -79,15 +207,18 @@ export function settleRow(
 	{ status, detail },
 	{ skips = process.env.GITHUB_ACTIONS ? {} : DECLARED_FORMAT_SKIPS } = {},
 ) {
-	// No format or autofix row lists a known defect; the linters' table is theirs.
-	const tables = { skips, known: {} };
-	return declare(row, layer, { kind: KINDS[status], detail }, tables);
+	const tables = { skips, known: FORMAT_KNOWN_DEFECTS };
+	const judged = { kind: KINDS[status], detail, got: detail };
+	return declare(row, layer, judged, tables);
 }
 
 /** One autofix row's verdict: the tool must be selected and apply its fix. */
 export function classifyAutofixRow({ before, after, result }, fx) {
 	const attempted = result.attemptedTools.includes(fx.tool);
-	const applied = result.fixedCount > 0 && before !== after;
+	// The tool itself fixed it: `.kt` runs ktlint beside detekt.
+	const applied =
+		result.autofixTools.some((t) => t.startsWith(`${fx.tool}:`)) &&
+		before !== after;
 	const judged = judgeAutofix({
 		attempted,
 		after,

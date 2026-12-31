@@ -100,6 +100,7 @@ describe("format smoke installer wiring", () => {
 				getInstallAttempt,
 				getFormatService: () => getFormatService("smoke-format-install"),
 				onEnsure: (toolId: string) => requests.push(toolId),
+				events: {},
 			},
 		});
 

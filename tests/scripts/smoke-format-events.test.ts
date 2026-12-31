@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	classifyAutofixRow,
+	classifyFormatEvent,
 	classifyFormatRow,
 	settleRow,
 } from "../../scripts/lib/smoke-format-events.mjs";
@@ -8,7 +9,11 @@ import {
 const fix = (attempted: string[], after: string, fixedCount = 1) => ({
 	before: "a",
 	after,
-	result: { attemptedTools: attempted, fixedCount },
+	result: {
+		attemptedTools: attempted,
+		autofixTools: fixedCount ? attempted.map((tool) => `${tool}:1`) : [],
+		fixedCount,
+	},
 });
 
 describe("format and autofix verdicts (#6475)", () => {
@@ -43,6 +48,36 @@ describe("format and autofix verdicts (#6475)", () => {
 		["applied", fix(["t"], "b"), {}, "pass"],
 	])("%s", (_name, row, fx, status) => {
 		expect(classifyAutofixRow(row, { tool: "t", ...fx }).status).toBe(status);
+	});
+
+	// Recurrence: on `.kt` ktlint fixes the file beside detekt, and the detekt
+	// row read that as detekt's own fix.
+	it("fails a fix that another tool applied", () => {
+		const row = fix(["t", "other"], "b");
+		row.result.autofixTools = ["other:1"];
+		expect(classifyAutofixRow(row, { tool: "t" }).status).toBe("fail");
+	});
+
+	// Recurrence: an excluded or clean file rewritten, or a broken config read
+	// as a clean format.
+	const said = (
+		success: boolean,
+		outcome = success ? "unchanged" : "failed",
+	) => ({
+		success,
+		outcome,
+	});
+	it.each([
+		["excluded", said(true), true, "pass"],
+		["excluded", said(true), false, "fail"],
+		["clean", said(false), true, "fail"],
+		["broken", said(false), true, "pass"],
+		["broken", said(false), false, "fail"],
+		["broken", said(true), true, "fail"],
+		["broken", said(true, "unavailable"), true, "skip"],
+		["clean", undefined, true, "skip"],
+	])("%s event: %j unchanged=%s reads %s", (event, target, same, status) => {
+		expect(classifyFormatEvent(event, target, same).status).toBe(status);
 	});
 
 	// Recurrence: a no-evidence row that passes on a rewrite, or on a missing
