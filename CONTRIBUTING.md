@@ -216,7 +216,7 @@ placeholder.
 
 | Area | Entry points | What lives there |
 | ------ | -------------- | ------------------ |
-| Host adapters | `index.ts`, `mcp/server.ts` | pi extension entry and MCP mirror. New capabilities must go through `clients/lens-engine.ts` — never reach into internals from `mcp/server.ts`. |
+| Host adapters | `index.ts`, `mcp/server.ts` | pi extension entry and MCP mirror. New capabilities must go through `clients/lens-engine.ts` — never reach into internals from `mcp/server.ts`. `.oxlintrc.json` refuses an import from the engine into a host, or from one host into the other. |
 | Dispatch | `clients/dispatch/` | Runner registry, groups, diagnostics merging, cascade. |
 | Runners | `clients/dispatch/runners/*.ts` | One file per tool. Registered in `clients/dispatch/runners/index.ts`. |
 | LSP | `clients/lsp/servers/`, `clients/lsp/server.ts`, `clients/lsp/config.ts`, `clients/lsp/wait-policy/strategies.ts` | Language server definitions, custom config, diagnostic strategies. |
