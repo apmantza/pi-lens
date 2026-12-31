@@ -3040,14 +3040,19 @@ async function dispatchHeld(
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
 
 	// #6625: the delta decides whether a warning is told, never whether an
-	// error is.
-	const openErrors = place({
-		status: "succeeded",
-		semantic: "warning",
-		diagnostics: reportable.filter(
-			(d) => isReportedError(d) && d.semantic !== "blocking",
-		),
-	}).diagnostics;
+	// error is. #6776: neither does an edit-range gate. A blocker it withheld is
+	// told as an error that does not block; the pipeline drops one a record
+	// holds. Nobody saw the old bytes for it, so it is not called old.
+	const openErrors = [
+		...place({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: reportable.filter(
+				(d) => isReportedError(d) && d.semantic !== "blocking",
+			),
+		}).diagnostics,
+		...dedupeOverlappingDiagnostics(stillObserved),
+	];
 
 	// Persist full current snapshot for next run (not delta-filtered subset).
 	// Gated on `baselinePathSafe` too: a non-absolute `ctx.filePath` already

@@ -1400,6 +1400,9 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		expect(w2).not.toMatch(/clean/);
 		expect(w2).not.toContain("🔴 STOP");
 		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier \(L3\b/);
+		// #6776: a recorded blocker the edit gate withheld is not also listed
+		// as an error that does not block.
+		expect(w2).not.toContain("does not block");
 		expect(await s.commitBlocked()).toBe(true);
 		const turnEnd = await s.endTurn();
 		expect(turnEnd).toContain("Unresolved from this turn — src/scope-ag.ts:");
@@ -1423,6 +1426,9 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		expect(w2).not.toMatch(/clean/);
 		expect(w2).not.toContain("🔴 STOP");
 		expect(w2).toMatch(/Still unfixed: \d+ blockers? reported earlier \(L2\b/);
+		// #6776: a recorded blocker the edit gate withheld is not also listed
+		// as an error that does not block.
+		expect(w2).not.toContain("does not block");
 		expect(await s.commitBlocked()).toBe(true);
 		const turnEnd = await s.endTurn();
 		expect(turnEnd).toContain("Unresolved from this turn — src/scope-ts.ts:");
@@ -1444,6 +1450,9 @@ describe("#4484 witness, round 2: only evidence retires a recorded blocker", () 
 		);
 		const w1 = await s.edit(AST_GREP_EDITED, [1]);
 		expect(w1).not.toContain("🔴 STOP");
+		// #6776: it is told all the same, not dropped from a file called clean.
+		expect(w1).toContain("1 error in src/scope-pre.ts does not block:");
+		expect(w1).toContain("no-unknown-returns");
 		expect(w1).not.toMatch(/Still unfixed/);
 		expect(await s.commitBlocked()).toBe(false);
 		expect(await s.endTurn()).not.toContain("Unresolved from this turn");
@@ -2112,7 +2121,8 @@ describe("#4484 witness, round 4: no alignment fails closed", () => {
 		const w1 = await s.edit(`${NEU}${OLD}`, [1, 2, 3]);
 		expect(w1).toContain("🔴 STOP");
 		expect(w1).toContain("L2:");
-		expect(w1).not.toContain("L5:");
+		// #6776: the untouched match is told as an error that does not block.
+		expect(w1.split("does not block:")[0]).not.toContain("L5:");
 		const w2 = await s.edit(OLD, [1]);
 		expect(w2).not.toMatch(/Still unfixed/);
 		expect(await s.commitBlocked()).toBe(false);
@@ -2251,7 +2261,8 @@ describe("#4484 witness, round 5: a fallback holds only what its evidence names"
 		// Unaligned, and back under the cap: the owed lines moved by 1100.
 		const w2 = await s.edit(`${PAD}\n${TS_BAD}${AG_PRE}`, padRange);
 		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier \(L1101\b/);
-		expect(w2).not.toContain("unknown");
+		// #6776: told as an error that does not block, never a new STOP.
+		expect(w2).not.toContain("STOP");
 		pendingCleanup = async () => {
 			await s.write(`${TS_OK}${AG_FIXED}`);
 			await s.endTurn();
