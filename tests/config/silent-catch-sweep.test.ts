@@ -1112,15 +1112,15 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :50, :58, :80, :454
 	"clients/review-graph/tsconfig-paths.ts": {
-		silent: 3,
-		sites: "cf7c1db2f6199b26",
+		silent: 2,
+		sites: "54ac4bacef111640",
 		reason: PRE_RULE,
-	}, // :126, :227, :266
+	}, // :263, :302 (#6726 moved the config stat into resolver-project-files.ts)
 	"clients/review-graph/workspace-modules.ts": {
-		silent: 4,
-		sites: "69d1c247a33673d0",
+		silent: 3,
+		sites: "97c6111e485bdea8",
 		reason: PRE_RULE,
-	}, // :98, :142, :224, :250, :264, :285, :297, :461, :496, :507
+	}, // :423, :458, :469 (#6726 moved the folder listing into resolver-project-files.ts)
 	"clients/ruff-client.ts": {
 		silent: 2,
 		sites: "c6acae5db539ae38",

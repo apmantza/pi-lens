@@ -82,6 +82,8 @@ export const DEFAULT_LSP_SERVER_ROLE: LspServerRole = "language";
  * `@effect/tsgo` wrapper around the same typescript-go language server the
  * native TypeScript 7 launch runs, so it shares that launch's measured
  * behaviour (`isTsgoLaunchVariant`).
+ * `"pyright"` (#6815) = the `python` row launched `pyright-langserver`, not
+ * basedpyright or ty.
  * `"override"` = the process came from a user's `serverOverrides.<id>.command`
  * (clients/lsp/config.ts). Per-server behavioural knowledge keyed by server id
  * (`wait-policy/strategies.ts`) was measured on the catalog binary, so
@@ -93,6 +95,7 @@ export type LspLaunchVariant =
 	| "classic"
 	| "native-ts7"
 	| "effect-tsgo"
+	| "pyright"
 	| "override";
 
 /**

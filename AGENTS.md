@@ -66,6 +66,11 @@ writes, dispatches LSP and CLI runners, stores diagnostics, and exposes pi and
 MCP tools. The host adapters are `index.ts` and `mcp/server.ts`; internal work
 flows through `clients/lens-engine.ts` or the appropriate client seam.
 
+Layers: the engine (`clients/`, `i18n.ts`) imports no host, and the pi host
+(`index.ts`, `tools/`, pi packages) and the MCP host (`mcp/`, `clients/mcp/`)
+do not import each other. `.oxlintrc.json` enforces it; its per-file exceptions
+only shrink.
+
 Analysis-root invariant: `clients/analysis-root.ts` is the sole classifier for
 out-of-session edits. A marked project may be adopted for LSP and per-file
 linters, but adopted roots are separate from session roots, capped at two with
@@ -433,6 +438,7 @@ owner to call and extend even where its concern also appears under
 | Is this file a test, generated, config or migration file? | `clients/file-role.ts` (`detectFileRole`, `testGateRole`, `isTestRolePath`, `isTestFileName` for the name alone); `clients/file-utils.ts` (`isTestFile`, the wider skip gate that adds fixtures, mocks and test utilities); `clients/generated-artifacts.ts` (`classifyGeneratedOrArtifactDetailed`, `isGeneratedOrArtifact`) | A private test-name or generated-file check. |
 | Which trees does an external directory-walking scanner skip? | `clients/scratch-tree-policy.ts` (`getScratchTreeGlobPatterns`, `getScratchTreeDirNames`, `getScratchTreeFnmatchPatterns` for vulture, whose patterns are anchored at the project root, `nestedWorktreeOffsets` for linked worktrees, and for a secret scanner only `getSecretsLaneAllowlistPaths`, `getSecretsLaneSkipGlobs` (trivy) and `isUnderSecretsLaneScratchTree`) | A private scratch or cache exclude list, or the broad list on a secret scanner. |
 | Read of a whole project file, with a type check and a size limit | `clients/bounded-file-read.ts` (`readBoundedFile`, `readBoundedFileAsync`) | A bare `readFileSync` of a file the project supplies, or a `stat` size gate before one. |
+| Freshness of the project files import resolution reads | `clients/review-graph/resolver-project-files.ts` (`resolverProjectFilesFresh`, `readResolverJson`, `readResolverText`, `readResolverWorkspaceMembers`, `observeResolverProjectFile`) | A resolver read of a project file outside these recording helpers, or a second stamp of one. |
 | Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
 | Line-ending fold to LF (CRLF and lone CR), and the read guard's line numbering | `clients/host-edit-normalize.ts` (`normalizeToLF`); `clients/read-guard.ts` (`splitLines`, `scanFileLines`) | A `.replace(/\r\n/g, "\n")` copy or any other CR literal beside the owner; a site that needs a different answer is a row in `tests/config/line-ending-owner-census.test.ts` with its reason. |
 

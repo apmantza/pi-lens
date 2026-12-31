@@ -82,6 +82,7 @@ const POLICY_LOOKUPS = [
 	"biomeConfigArgs",
 	"markdownlintConfigArgs",
 	"optionSafeTargetArg",
+	"ruffBundledCodeMayBlock",
 	"ruffConfigArgs",
 	"getLinterPolicyForCwd",
 	"getAutofixCapability",

@@ -51,6 +51,19 @@ function createTomlCtx(filePath: string, cwd: string) {
 	};
 }
 
+// #6815: a covered skip needs a live server, rooted where the file is.
+async function installServers() {
+	const { installLspServiceDouble } =
+		await import("../../../support/lsp-service-seam.js");
+	await installLspServiceDouble({
+		getCapabilitySnapshots: (async (file: string) =>
+			["bash", "shuck", "toml"].map((serverId) => ({
+				serverId,
+				root: path.dirname(file),
+			}))) as never,
+	});
+}
+
 describe("taplo runner", () => {
 	beforeEach(async () => {
 		vi.resetModules();
@@ -65,6 +78,7 @@ describe("taplo runner", () => {
 		safeSpawnAsync.mockImplementation((...args: Parameters<typeof safeSpawn>) =>
 			Promise.resolve(safeSpawn(...args)),
 		);
+		await installServers();
 	});
 
 	it("self-skips (no CLI spawn) when the toml LSP covers the file and its lane answered (#233, #5410)", async () => {

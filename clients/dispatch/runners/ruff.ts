@@ -12,7 +12,11 @@ import { hasToolConfig } from "../../tool-config-presence.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { stripAnsi } from "../../sanitize.js";
-import { getAutofixCapability, ruffConfigArgs } from "../../tool-policy.js";
+import {
+	getAutofixCapability,
+	ruffBundledCodeMayBlock,
+	ruffConfigArgs,
+} from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -68,18 +72,27 @@ const RUFF_REPORT = {
 	},
 } as const satisfies ReportShape;
 
-/** `null` is "this is no ruff JSON report" (#5258); `[]` is a report holding nothing. */
+/**
+ * `null` is "this is no ruff JSON report" (#5258); `[]` is a report holding
+ * nothing. `bundledConfig` says ruff ran under the package's own config, so only
+ * {@link ruffBundledCodeMayBlock} codes stay errors (#6815).
+ */
 export function parseRuffJson(
 	raw: string,
 	filePath: string,
 	sink: ReportSink,
+	bundledConfig: boolean,
 ): Diagnostic[] | null {
 	const parsed = sink.json(raw, RUFF_REPORT);
 	if (!parsed) return null;
 
 	const autofix = getAutofixCapability("ruff");
 	return parsed.map((item, index) => {
-		const severity = item.severity === "error" ? "error" : "warning";
+		const severity =
+			item.severity === "error" &&
+			(!bundledConfig || ruffBundledCodeMayBlock(item.code))
+				? "error"
+				: "warning";
 		const code = item.code || "ruff";
 		const toolFixable = Boolean(item.fix);
 		return {
@@ -157,7 +170,12 @@ const ruffRunner: RunnerDefinition = {
 				// The report is stdout: ruff prints deprecation notices on stderr
 				// beside a valid JSON document (#5411).
 				const output = stripAnsi(rawOutput);
-				const json = parseRuffJson(output, ctx.filePath, sink);
+				const json = parseRuffJson(
+					output,
+					ctx.filePath,
+					sink,
+					configArgs.length > 0,
+				);
 				if (json !== null && hasEntries(json)) return json;
 				const text = parseRuffOutput(output, ctx.filePath, cwd, sink);
 				if (hasEntries(text)) return text;

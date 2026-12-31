@@ -75,6 +75,10 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// the scan so a cache-hit lookup compares strings.
 	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
 		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
+	"clients/review-graph/resolver-project-files.ts#scope:93ee446d":
+		"one fingerprint per live graph input map; weak keys release fingerprints when the graph and its inputs are reclaimed",
+	"clients/review-graph/workspace-modules.ts#_moduleGraphCache:088f031b":
+		"one workspace snapshot per live resolver pass; the weak key is the active pass object, which the published graph does not retain",
 	// #6586: FILE_BINDINGS (the key borrows the preceding declaration name).
 	"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_IMPORTS:f629e1db":
 		"WeakMap keyed by one parsed tree's root node object; an entry is reclaimed with the root, so it cannot grow with files, paths or sessions",

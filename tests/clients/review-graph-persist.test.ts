@@ -3,8 +3,10 @@ import * as path from "node:path";
 import { Worker } from "node:worker_threads";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractForwardImports } from "../../clients/blocker-freshness.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	_resetReviewGraphBuildAttemptsForTests,
 	_setReviewGraphEntryBudgetForTests,
@@ -15,6 +17,8 @@ import {
 	flushReviewGraphPersistsForExitForTests,
 	flushReviewGraphPersistsForTests,
 	getCachedReviewGraph,
+	getGraphBuildInfoForGraph,
+	getReviewGraphCacheIdentity,
 	getLastReviewGraphBuildAttempt,
 	getReviewGraphWorkerFallbackReasonForTests,
 	GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT,
@@ -24,6 +28,7 @@ import {
 	terminateReviewGraphPersistWorkerForTests,
 	waitForReviewGraphPersistsForTests,
 } from "../../clients/review-graph/builder.js";
+import { computeImpactCascade } from "../../clients/review-graph/service.js";
 import { waitFor } from "./interleaving-kit.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { collectMemorySampleSubsystems } from "../../clients/memory-sampler.js";
@@ -70,6 +75,284 @@ function makeEnv() {
 function cachePathFor(cwd: string): string {
 	return path.join(getProjectDataDir(cwd), "cache", "review-graph.json.gz");
 }
+
+const resolverProjectFileCases: ReadonlyArray<{
+	language: string;
+	importer: string;
+	importSource: string;
+	exporter: string;
+	exportSource: string;
+	manifest: string;
+	valid: string;
+	invalid: string;
+	initial?: Readonly<Record<string, string>>;
+}> = [
+	{
+		language: "Dart",
+		importer: "lib/a.dart",
+		importSource: "import 'package:demo/b.dart';\nint a() => b();\n",
+		exporter: "lib/b.dart",
+		exportSource: "int b() => 1;\n",
+		manifest: "pubspec.yaml",
+		valid: "name: demo\n",
+		invalid: "name: other\n",
+	},
+	{
+		language: "Go",
+		importer: "a.go",
+		importSource:
+			'package app\nimport "example.com/demo/value"\nvar A = value.B\n',
+		exporter: "value/b.go",
+		exportSource: "package value\nconst B = 1\n",
+		manifest: "go.mod",
+		valid: "module example.com/demo\n",
+		invalid: "module example.com/other\n",
+	},
+	{
+		language: "TypeScript",
+		importer: "src/a.ts",
+		importSource: 'import { b } from "@value";\nexport const a = b;\n',
+		exporter: "src/b.ts",
+		exportSource: "export const b = 1;\n",
+		manifest: "tsconfig.json",
+		valid: '{"compilerOptions":{"paths":{"@value":["./src/b.ts"]}}}',
+		invalid: '{"compilerOptions":{"paths":{"@other":["./src/b.ts"]}}}',
+	},
+	{
+		language: "TypeScript with inherited paths",
+		importer: "src/a.ts",
+		importSource: 'import { b } from "@value";\nexport const a = b;\n',
+		exporter: "src/b.ts",
+		exportSource: "export const b = 1;\n",
+		initial: { "tsconfig.json": '{"extends":"./aliases.json"}' },
+		manifest: "aliases.json",
+		valid: '{"compilerOptions":{"paths":{"@value":["./src/b.ts"]}}}',
+		invalid: '{"compilerOptions":{"paths":{"@other":["./src/b.ts"]}}}',
+	},
+	{
+		language: "TypeScript with a new workspace member",
+		importer: "src/a.ts",
+		importSource: 'import { b } from "@scope/example";\nexport const a = b;\n',
+		exporter: "src/b.ts",
+		exportSource: "export const b = 1;\n",
+		initial: { "package.json": '{"workspaces":["packages/*"]}' },
+		manifest: "packages/example/package.json",
+		valid: '{"name":"@scope/example","main":"../../src/b.ts"}',
+		invalid: '{"name":"@scope/other","main":"../../src/b.ts"}',
+	},
+];
+
+for (const tier of ["memory", "disk", "sequence"] as const) {
+	describe(`project-file edits refresh ${tier} imports (#6726)`, () => {
+		it.each(resolverProjectFileCases)(
+			"refreshes $language edges without editing the importer",
+			async (row) => {
+				const { tmpDir } = makeEnv();
+				for (const [file, content] of Object.entries(row.initial ?? {})) {
+					createTempFile(tmpDir, file, content);
+				}
+				const importer = createTempFile(tmpDir, row.importer, row.importSource);
+				const exporter = createTempFile(tmpDir, row.exporter, row.exportSource);
+				const manifest = path.join(tmpDir, row.manifest);
+				let seq = 0;
+				const hint: GraphSeqHint | undefined =
+					tier === "sequence"
+						? {
+								projectSeq: () => seq,
+								getFilesChangedSince: () => [manifest],
+							}
+						: undefined;
+				const check = async (present: boolean) => {
+					const graph = await buildOrUpdateGraph(
+						tmpDir,
+						[exporter],
+						new FactStore(),
+						hint,
+					);
+					const from = graph.fileNodes.get(normalizeMapKey(importer));
+					const to = graph.fileNodes.get(normalizeMapKey(exporter));
+					expect(from).toBeDefined();
+					expect(to).toBeDefined();
+					const imports = graph.edgesByFrom.get(from ?? "") ?? [];
+					expect(
+						imports.some((edge) => edge.kind === "imports" && edge.to === to),
+					).toBe(present);
+					if (tier === "disk") {
+						flushReviewGraphPersistsForTests();
+						await waitForReviewGraphPersistsForTests();
+						expect(fs.existsSync(cachePathFor(tmpDir))).toBe(true);
+						clearReviewGraphWorkspaceCache(tmpDir);
+					}
+					seq++;
+				};
+				await check(false);
+				createTempFile(tmpDir, row.manifest, row.valid);
+				await check(true);
+				fs.writeFileSync(manifest, row.invalid);
+				await check(false);
+				fs.writeFileSync(manifest, row.valid);
+				await check(true);
+				fs.unlinkSync(manifest);
+				await check(false);
+			},
+		);
+	});
+}
+
+const examplePackage = '{"name":"@scope/example","main":"../../src/b.ts"}';
+const otherPackage = '{"name":"@scope/other","main":"../../src/b.ts"}';
+
+it.each([
+	{
+		label: "the root workspace globs change",
+		initialMember: examplePackage,
+		file: "package.json",
+		content: '{"workspaces":["other/*"]}',
+		resolved: false,
+	},
+	{
+		label: "a workspace member changes its package name",
+		initialMember: otherPackage,
+		file: "packages/member/package.json",
+		content: examplePackage,
+		resolved: true,
+	},
+	{
+		label: "a manifest appears in a new member directory",
+		initialMember: otherPackage,
+		file: "packages/added/package.json",
+		content: examplePackage,
+		resolved: true,
+	},
+	{
+		label: "a previously absent pnpm workspace takes precedence",
+		initialMember: examplePackage,
+		file: "pnpm-workspace.yaml",
+		content: "packages:\n  - other/*\n",
+		resolved: false,
+	},
+])(
+	"refreshes the first incremental workspace import when $label (#6726)",
+	async (row) => {
+		const { tmpDir } = makeEnv();
+		createTempFile(tmpDir, "package.json", '{"workspaces":["packages/*"]}');
+		createTempFile(tmpDir, "packages/member/package.json", row.initialMember);
+		createTempFile(tmpDir, "other/member/package.json", otherPackage);
+		const importer = createTempFile(
+			tmpDir,
+			"src/a.ts",
+			"export const a = 1;\n",
+		);
+		const exporter = createTempFile(
+			tmpDir,
+			"src/b.ts",
+			"export const b = 2;\n",
+		);
+		const facts = new FactStore();
+		const initial = await buildOrUpdateGraph(tmpDir, [importer], facts);
+		// The cascade path discovers workspaces even though neither source file
+		// has a bare import yet. Keep this cache warm for the next graph build.
+		computeImpactCascade(initial, exporter, tmpDir);
+		createTempFile(tmpDir, row.file, row.content);
+		fs.writeFileSync(
+			importer,
+			'import { b } from "@scope/example";\nexport const a = b;\n',
+		);
+
+		const graph = await buildOrUpdateGraph(tmpDir, [importer], facts);
+		expect(getGraphBuildInfoForGraph(graph).mode).toBe("incremental");
+		const from = graph.fileNodes.get(normalizeMapKey(importer));
+		const to = graph.fileNodes.get(normalizeMapKey(exporter));
+		expect(from).toBeDefined();
+		expect(to).toBeDefined();
+		expect(
+			graph.edgesByFrom
+				.get(from ?? "")
+				?.some((edge) => edge.kind === "imports" && edge.to === to) ?? false,
+		).toBe(row.resolved);
+	},
+);
+
+it("refreshes a newly created ancestor tsconfig after an untracked miss (#6726)", async () => {
+	const { tmpDir } = makeEnv();
+	const importer = createTempFile(tmpDir, "src/a.ts", "export const a = 1;\n");
+	const exporter = createTempFile(tmpDir, "src/b.ts", "export const b = 2;\n");
+	const facts = new FactStore();
+	await buildOrUpdateGraph(tmpDir, [importer], facts);
+	fs.writeFileSync(
+		importer,
+		'import { b } from "@value";\nexport const a = b;\n',
+	);
+	// Keep the miss inside the ordinary walk's freshness window. Advance the
+	// parent directory's mtime explicitly on filesystems with coarse stamps.
+	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+	try {
+		expect(await extractForwardImports(tmpDir, importer)).toMatchObject({
+			targets: [],
+			unresolved: ["@value"],
+			complete: true,
+		});
+		const rootBefore = fs.statSync(tmpDir);
+		createTempFile(
+			tmpDir,
+			"tsconfig.json",
+			'{"compilerOptions":{"paths":{"@value":["./src/b.ts"]}}}',
+		);
+		fs.utimesSync(
+			tmpDir,
+			rootBefore.atime,
+			(rootBefore.mtimeMs + 10_000) / 1000,
+		);
+
+		for (const mode of ["incremental", "cached"]) {
+			const graph = await buildOrUpdateGraph(tmpDir, [importer], facts);
+			expect(getGraphBuildInfoForGraph(graph).mode).toBe(mode);
+			const from = graph.fileNodes.get(normalizeMapKey(importer));
+			const to = graph.fileNodes.get(normalizeMapKey(exporter));
+			expect(from).toBeDefined();
+			expect(to).toBeDefined();
+			expect(graph.edgesByFrom.get(from ?? "")).toContainEqual(
+				expect.objectContaining({ kind: "imports", to }),
+			);
+		}
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+it("keeps the build and cache identity over a touch and changes both with the content (#6726)", async () => {
+	// Recurrence: a stat-only stamp made every touch a full build, and a cache
+	// identity without the project files served results from before an edit.
+	const { tmpDir } = makeEnv();
+	const importer = createTempFile(tmpDir, "src/a.ts", "export const a = 1;\n");
+	const config = createTempFile(
+		tmpDir,
+		"tsconfig.json",
+		'{"compilerOptions":{"paths":{"@b":["./src/b.ts"]}}}',
+	);
+	createTempFile(tmpDir, "src/b.ts", "import '@b';\nexport const b = 2;\n");
+	const facts = new FactStore();
+	const build = async () => {
+		const graph = await buildOrUpdateGraph(tmpDir, [importer], facts);
+		return {
+			mode: getGraphBuildInfoForGraph(graph).mode,
+			identity: getReviewGraphCacheIdentity(tmpDir, graph)?.signature,
+		};
+	};
+	const cold = await build();
+
+	const later = new Date(Date.now() + 5_000);
+	fs.utimesSync(config, later, later);
+	expect(await build()).toEqual({ mode: "cached", identity: cold.identity });
+
+	fs.writeFileSync(
+		config,
+		'{"compilerOptions":{"paths":{"@c":["./src/b.ts"]}}}',
+	);
+	const changed = await build();
+	expect(changed.mode).toBe("full");
+	expect(changed.identity).not.toBe(cold.identity);
+});
 
 /**
  * Wait for the graph persist to land on disk. Shape 86 (#4865): this was a
