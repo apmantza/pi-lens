@@ -543,6 +543,10 @@ describe("#6814 a Python reference links only where a binding can reach", () => 
 	});
 
 	it.each([
+		[
+			"a module receiver that never binds the name",
+			"import pkg.through\npkg.through.run_mod()\n",
+		],
 		["a bare name no import binds", "run_mod()\n"],
 		[
 			"a bare name bound elsewhere",
