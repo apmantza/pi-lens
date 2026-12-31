@@ -273,7 +273,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		for (const spy of Object.values(started))
 			expect(spy).not.toHaveBeenCalled();
 		// Read once: the next quiet turn returns early again.
-		expect(await hasStoredLateAnswer()).toBe(false);
+		expect(await hasStoredLateAnswer(undefined)).toBe(false);
 	}, 30_000);
 
 	it("the stored-answer record names the server", async () => {
@@ -294,7 +294,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await sleep(1200);
 		const [pair] = drainPendingAuxiliaryCoverage();
 		expect(keepCutPair(pair!, [])).toBe(true);
-		expect(await hasStoredLateAnswer()).toBe(true);
+		expect(await hasStoredLateAnswer(undefined)).toBe(true);
 	}, 30_000);
 
 	it("the commit gate reads the late answer and records the blocker", async () => {

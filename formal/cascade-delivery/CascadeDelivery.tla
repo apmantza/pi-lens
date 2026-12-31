@@ -2,9 +2,10 @@
 (***************************************************************************
 What the cascade tells the agent about the import neighbours of an edited
 file, turn after turn (#4485, #4486, #4487): the in-lane compute
-(clients/dispatch/integration.ts computeCascadeForFile), the outstanding
-silent-push touches (clients/lsp/cascade-tier.ts), and the turn_end
-render (clients/runtime-turn.ts handleTurnEnd) with the pending error
+(clients/dispatch/integration.ts computeCascadeForFile), the answers a
+neighbour's server still owes (clients/lsp/pending-aux-coverage.ts
+oweDependentAnswer, read by clients/late-answer-drain.ts; #6745), and the
+turn_end render (clients/runtime-turn.ts handleTurnEnd) with the pending error
 record (clients/cascade-format.ts).
 
 One primary, a fixed set of neighbours, one cascade run per turn. Each
@@ -32,8 +33,9 @@ Actions:
    the bounded in-lane wait, the degraded fallback, the delta.
  - LaterWrite: the primary is rewritten before turn_end, so the run is
    superseded and renders nothing (runtime-turn.ts `getFilesChangedSince`).
- - QuietWindow: optional; reconciles answered outstanding touches.
- - Expire(n): an outstanding touch ages out of the registry.
+ - QuietWindow: optional; a reader before the next turn_end (the commit gate,
+   the settle) takes answered pairs. Until #6745 it was the quiet window.
+ - Expire(n): an owed pair reaches its time limit (8 turn ends or 5 min).
  - OutsideChange(n, k): the neighbour's file is written by something pi
    never saw (git checkout, an external editor or formatter; k = "write",
    whether or not its verdict flips) or deleted (k = "delete"), either
@@ -44,7 +46,7 @@ Actions:
    write, so the write's own dispatch reports what is left; a =
    "unanswered": none did (inconclusive, crashed, timed out, superseded,
    never dispatched).
- - TurnEnd: settle, peek the registry, render the run, the late answers,
+ - TurnEnd: settle, read the owed pairs, render the run, the late answers,
    the unresolved and changed lines, and update the record.
 
 Invariants:
@@ -101,9 +103,9 @@ CONSTANTS
     UnconfirmedMarker,  \* "marked" an unanswered neighbour is named on a pending line
                         \*          (CascadeRun.unconfirmed, the turn_end advisory)
                         \* "none"   it is dropped and the run can read clean
-    ExpiryRead,         \* "peekLog" turn_end peeks the registry and an expiring touch
-                        \*           is read before it is dropped (cascade-tier.ts
-                        \*           peekOutstandingCascadeTouches, deliverResolvedOutcome)
+    ExpiryRead,         \* "peekLog" turn_end reads every owed pair, and a pair at its
+                        \*           limit is judged before it is dropped
+                        \*           (runtime-turn.ts drain, settleDrainedPendingPair)
                         \* "drop"    no peek; expiry drops the touch unread
     Reserve,            \* "record" a delivered error stays pending until observed
                         \*          clean, and turn_end renders it when not re-checked
@@ -428,9 +430,10 @@ LaterWrite ==
                    answered, rc, lastErr, lateQ, rec, shown, recBefore, lost,
                    cacheChg, chg, chgSeen, staleClaim, silentDrop, pw, pq, wr, piDrop>>
 
-\* QuietWindow: quiet-window.ts reconciles answered outstanding touches
-\* (cascade-tier.ts reconcileOutstandingCascadeTouches); the answer reaches
-\* the next turn_end as a cascade run.
+\* QuietWindow: a reader before the next turn_end takes an answered pair
+\* (late-answer-drain.ts absorbLatePrimaryBlockers at the commit gate,
+\* collectSettledLateAnswers at the settle). The model shows the answer at the
+\* next turn_end, where a blocker the reader recorded stands unresolved.
 QuietWindow ==
     /\ QuietFires
     /\ \E n \in Neighbours:
@@ -443,8 +446,8 @@ QuietWindow ==
                    shown, recBefore, freshClean, freshErr, lost, cacheChg, vchg,
                    vmid, chg, chgSeen, staleClaim, silentDrop, pw, pq, wr, piDrop>>
 
-\* Expire(n): cascade-tier.ts prune of an outstanding touch past its
-\* maximum age.
+\* Expire(n): an owed pair past its limit (pending-aux-coverage.ts
+\* settleDrainedPendingPair "expired", "ceiling").
 Expire(n) ==
     /\ reg[n] # 0
     /\ turn - reg[n] >= Expiry
@@ -503,8 +506,8 @@ PiWrite(n, a) ==
                    lost, cacheChg, vchg, vmid, chg, chgSeen, staleClaim,
                    silentDrop, pq, wr, piDrop>>
 
-\* TurnEnd: runtime-turn.ts handleTurnEnd. The registry peek
-\* (peekOutstandingCascadeTouches) moves answered touches to the late queue;
+\* TurnEnd: runtime-turn.ts handleTurnEnd. The late-answer drain moves the
+\* answered pairs to the late queue;
 \* the run's display, the late answers and the unresolved line render; the
 \* record takes what was delivered (recordDeliveredCascadeNeighbor,
 \* forgetCascadePendingNeighbor).

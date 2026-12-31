@@ -666,7 +666,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// beside the `turnSeq`/`writeSeq` it already reads from the same field.
 		// 27 -> 28 (#4250): runner provenance carries the session id through
 		// the existing telemetry context.
-		"clients/pipeline.ts": 28,
+		// 28 -> 29 (#6745): the cascade is told which session asks, the same
+		// `telemetry` field the edit report names.
+		"clients/pipeline.ts": 29,
 		"clients/runtime-tool-result.ts": 1,
 	},
 	version: {

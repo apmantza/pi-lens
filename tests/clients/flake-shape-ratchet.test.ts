@@ -881,6 +881,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the interrupt witness must hold a real child open until SIGINT; replacing the wait with a settled promise would erase the lifecycle under test",
 	},
+	// #6745: which of two questions an answer is to is read from real stamps, so
+	// the steps are held apart by the freshness gate's own tolerance.
+	"raw-timer-wait:clients/cascade-answer-before-cascade-6500.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the server's publish stamps and the file times are real and compared past the freshness gate's tolerance; a fake clock moves neither the child nor the disk",
+	},
 	// #5452 r2 F2: the abort lands 200 ms into a real child's run, the one
 	// timed wait the abort case needs. Sorted before clients/lsp/.
 	"raw-timer-wait:clients/dispatch/runner-spawn-timeout-cooldown.test.ts": {
@@ -2620,11 +2627,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "service-double",
 		reason:
 			"a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand",
-	},
-	"service-double:clients/lsp/cascade-tier-backlog.test.ts::LSPClientInfo": {
-		detector: "service-double",
-		reason:
-			"a language-server client is a spawned process; the expiry and peek reads are driven by what the client an outstanding touch holds has published",
 	},
 	// 2026-10-15 (#4449): the registry's capacity, lease and idle paths read a
 	// client's liveness and busy answers; a real language server cannot be made
