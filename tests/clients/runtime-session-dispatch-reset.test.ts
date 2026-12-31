@@ -42,7 +42,7 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	resetResolvedPathCache: vi.fn(),
 	// Not spawnable: no cached command survives, and the probe below answers
 	// tool-not-found, so the resolver reaches the install path where
-	// noteInstallFailure/suppression lives.
+	// noteInstallFailure's cooldown lives.
 	isSpawnableCommand: vi.fn(async () => false),
 	resetPathWalkMemo: vi.fn(),
 }));
@@ -142,7 +142,7 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 		removeTempDirSync(`${tmpDir}-next`);
 	});
 
-	it("retries a suppressed tool's install after handleSessionStart, not just after calling the reset helper directly", async () => {
+	it("retries a cooling-down tool's install after handleSessionStart, not just after calling the reset helper directly", async () => {
 		const { resolveToolCommandWithInstallFallback } =
 			await import("../../clients/dispatch/runners/utils/runner-helpers.js");
 		const installerMod = await import("../../clients/installer/index.js");
@@ -168,8 +168,8 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 		expect(first).toBeNull();
 		expect(ensureToolMock).toHaveBeenCalledTimes(1);
 
-		// Same-session retry must stay suppressed: the failed install must not
-		// become an install attempt again until the session boundary.
+		// An immediate same-session call must not install again: the failed
+		// install is inside its 5-minute cooldown.
 		const second = await resolveToolCommandWithInstallFallback(
 			tmpDir,
 			"stylelint",
@@ -179,7 +179,7 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 
 		await handleSessionStart(makeDeps(tmpDir));
 
-		// A new session must clear the suppression and retry the install.
+		// A new session must clear the cooldown and retry the install.
 		const third = await resolveToolCommandWithInstallFallback(
 			tmpDir,
 			"stylelint",

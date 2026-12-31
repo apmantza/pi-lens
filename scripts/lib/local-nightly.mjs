@@ -2,7 +2,7 @@
  * What a local nightly run (#6498) means: its options, its rows, its verdict.
  * No process and no file here; `scripts/local-nightly.mjs` owns those.
  */
-import { linterNames } from "./smoke-linter-events.mjs";
+import { nightlyNames } from "./smoke-scanner-events.mjs";
 
 /** The nightly's LSP layers, in its order; `lsp` writes the census the rest read. */
 export const LAYERS = [
@@ -70,7 +70,7 @@ const OPTIONS = {
 	},
 	"--linters": (o, v) => {
 		const names = v.split(",");
-		const valid = linterNames();
+		const valid = nightlyNames();
 		const unknown = names.filter((n) => n !== "all" && !valid.includes(n));
 		if (unknown.length > 0)
 			throw new UsageError(

@@ -2389,6 +2389,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"git resolves core.hooksPath per worktree at its own process boundary; the real script and husky binary are the subject",
 	},
+	// 2026-12-31 (#6475): only a real process shows that named ESM imports take
+	// a patch of node:child_process; header on the file states why.
+	"real-process-spawn:scripts/smoke-linter-events.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"hideSpawns patches node:child_process for a whole process; only a real child shows that named ESM imports take the patch, and leaves the test worker unpatched",
+	},
 	// #6129 F7: the defect is the CLI handshake phase's own process abort —
 	// one row's FixtureCommandResolutionError exiting 2 before shutdown,
 	// census and report — and only the real entry point shows that exit code

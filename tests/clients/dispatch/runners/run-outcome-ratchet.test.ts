@@ -1515,6 +1515,16 @@ interface CensusRow {
 }
 
 /** One census row from the real detectors: used by the census and by plants. */
+/**
+ * Spellings that patch a spawn module instead of starting a child, so no site
+ * or outcome exists to classify. Patching needs the module object: a named
+ * import is read-only.
+ */
+const PATCHES_SPAWN_MODULE: Readonly<Record<string, string>> = {
+	'unclassified spawn spelling at scripts/lib/smoke-absent.mjs:8 (default import of a spawn module): import childProcess from "node:child_process";':
+		"hideSpawns replaces spawn and execFile so a hidden command reads as missing (#6475); it starts nothing itself",
+};
+
 function scanCensusRow(file: string, source: string): CensusRow {
 	const use = primitiveUse(file, source, path.posix.dirname(file));
 	const scan = spawnOutcomeScan(file, source, new Set(use.locals));
@@ -1841,6 +1851,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/lib/server-provenance.mjs":
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/lib/smoke-scanner-run.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the row reads threw and fails; #6475 [open-sites:2]",
 	"scripts/lib/test-history-selection.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
 	"scripts/lib/win32-gate-population.mjs":
@@ -2427,7 +2439,8 @@ describe("spawn sites outside the dispatch runners (#5308)", () => {
 			const unclassified = allCensusRows().flatMap(
 				(row) => row.scan.unclassified,
 			);
-			expect(unclassified).toEqual([]);
+			// An exact match both ways: a reworded or removed import reds too.
+			expect(unclassified).toEqual(Object.keys(PATCHES_SPAWN_MODULE));
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);

@@ -7,6 +7,7 @@ import {
 	findManagedNodeToolBinary,
 	lspPrimaryCoversFile,
 	resolveAvailableOrInstall,
+	resolveManagedToolClient,
 	resolveNodeToolCommand,
 	resolveToolCommand,
 	resolveToolCommandWithInstallFallback,
@@ -608,12 +609,12 @@ describe("runner-helpers availability checker", () => {
 			).resolves.toBeNull();
 		}
 
-		// The first failed install suppresses same-session re-entry, so the
-		// effective retry cap is one attempt per tool and cwd.
+		// The first failed install starts the policy's 5-minute cooldown, so the
+		// calls after it do not install again.
 		expect(installerMod.ensureTool).toHaveBeenCalledTimes(1);
 		expect(logSessionStartSpy).toHaveBeenCalledTimes(1);
 		expect(logSessionStartSpy).toHaveBeenCalledWith(
-			"dispatch availability ruff: install attempt 1 failed; suppressing retries until the next session or a successful install",
+			"dispatch availability ruff: install attempt 1 failed; next retry in 5 min",
 		);
 
 		resetDispatchAvailabilityState();
@@ -623,7 +624,7 @@ describe("runner-helpers availability checker", () => {
 		expect(installerMod.ensureTool).toHaveBeenCalledTimes(2);
 		expect(logSessionStartSpy).toHaveBeenCalledTimes(2);
 		expect(logSessionStartSpy).toHaveBeenLastCalledWith(
-			"dispatch availability ruff: install attempt 1 failed; suppressing retries until the next session or a successful install",
+			"dispatch availability ruff: install attempt 1 failed; next retry in 5 min",
 		);
 	});
 
@@ -661,8 +662,169 @@ describe("runner-helpers availability checker", () => {
 		).resolves.toBeNull();
 		expect(installerMod.ensureTool).toHaveBeenCalledTimes(3);
 		expect(logSessionStartSpy).toHaveBeenLastCalledWith(
-			"dispatch availability ruff: install attempt 1 failed; suppressing retries until the next session or a successful install",
+			"dispatch availability ruff: install attempt 1 failed; next retry in 5 min",
 		);
+	});
+
+	describe("install retry ladder (#6388)", () => {
+		const cwd = process.cwd();
+		const missing = async () => ({ outcome: "missing" as const });
+		const acceptInstalled = (installed: string) => installed;
+
+		beforeEach(async () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			const safeSpawnMod = await import("../../../../clients/safe-spawn.js");
+			vi.mocked(safeSpawnMod.safeSpawnAsync).mockResolvedValue({
+				stdout: "",
+				stderr: "",
+				status: null,
+				error: Object.assign(new Error("spawn missing ENOENT"), {
+					code: "ENOENT",
+				}),
+				failure: "spawn",
+				spawnFailure: missingSpawnFailure(),
+			});
+		});
+		afterEach(() => vi.useRealTimers());
+
+		const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+		const resolvers = [
+			{
+				seam: "resolveAvailableOrInstall",
+				makeResolve: () => {
+					const checker = createAvailabilityChecker("missing-tool-6388");
+					return () => resolveAvailableOrInstall(checker, "ruff", cwd);
+				},
+			},
+			{
+				seam: "resolveManagedToolClient",
+				makeResolve: () => () =>
+					resolveManagedToolClient({
+						toolId: "ruff",
+						cwd,
+						probe: missing,
+						acceptInstalled,
+					}),
+			},
+		];
+
+		it.each(resolvers)(
+			"$seam retries a failed install after 5 minutes, not before",
+			async ({ makeResolve }) => {
+				const { ensureTool } =
+					await import("../../../../clients/installer/index.js");
+				vi.mocked(ensureTool).mockResolvedValue(undefined);
+				const resolve = makeResolve();
+				await resolve();
+				advance(299_999);
+				await resolve();
+				expect(ensureTool).toHaveBeenCalledTimes(1);
+				advance(1);
+				await resolve();
+				expect(ensureTool).toHaveBeenCalledTimes(2);
+			},
+		);
+
+		it.each(resolvers)(
+			"$seam installs at most 3 times when an offline host edits all day",
+			async ({ makeResolve }) => {
+				const { ensureTool } =
+					await import("../../../../clients/installer/index.js");
+				const startedAt = Date.now();
+				const installMinutes: number[] = [];
+				vi.mocked(ensureTool).mockImplementation(async () => {
+					installMinutes.push((Date.now() - startedAt) / 60_000);
+					return undefined;
+				});
+				const resolve = makeResolve();
+				for (let minute = 0; minute < 24 * 60; minute += 1) {
+					await resolve();
+					advance(60_000);
+				}
+				expect(installMinutes).toEqual([0, 5, 15]);
+				expect(logSessionStartSpy).toHaveBeenLastCalledWith(
+					"dispatch availability ruff: install attempt 3 failed; no retry until the next session",
+				);
+
+				resetDispatchAvailabilityState();
+				await resolve();
+				expect(ensureTool).toHaveBeenCalledTimes(4);
+			},
+		);
+
+		it("a retry that installs clears the ladder", async () => {
+			const { ensureTool } =
+				await import("../../../../clients/installer/index.js");
+			const checker = createAvailabilityChecker("missing-tool-6388-ok");
+			vi.mocked(ensureTool).mockResolvedValueOnce(undefined);
+			await resolveAvailableOrInstall(checker, "ruff", cwd);
+			advance(300_000);
+			vi.mocked(ensureTool).mockResolvedValueOnce("/managed/ruff");
+			await expect(
+				resolveAvailableOrInstall(checker, "ruff", cwd),
+			).resolves.toBe("/managed/ruff");
+			vi.mocked(ensureTool).mockResolvedValueOnce(undefined);
+			await resolveAvailableOrInstall(checker, "ruff", cwd);
+			expect(logSessionStartSpy).toHaveBeenLastCalledWith(
+				"dispatch availability ruff: install attempt 1 failed; next retry in 5 min",
+			);
+		});
+
+		it("concurrent resolvers share the retry's one install", async () => {
+			const { ensureTool } =
+				await import("../../../../clients/installer/index.js");
+			const checker = createAvailabilityChecker("missing-tool-6388-join");
+			vi.mocked(ensureTool).mockResolvedValue(undefined);
+			await resolveAvailableOrInstall(checker, "ruff", cwd);
+			advance(300_000);
+			await Promise.all(
+				[1, 2, 3].map(() => resolveAvailableOrInstall(checker, "ruff", cwd)),
+			);
+			expect(ensureTool).toHaveBeenCalledTimes(2);
+		});
+
+		it("callers that joined one failed install climb one rung", async () => {
+			const { ensureTool } =
+				await import("../../../../clients/installer/index.js");
+			// The installer hands every joined caller the same promise.
+			// It fails once the second caller has joined.
+			let failInstall: () => void = () => {};
+			const install = new Promise<undefined>((settle) => {
+				failInstall = () => settle(undefined);
+			});
+			vi.mocked(ensureTool).mockImplementation(() => {
+				if (vi.mocked(ensureTool).mock.calls.length === 2) failInstall();
+				return install;
+			});
+			const resolve = () =>
+				resolveManagedToolClient({
+					toolId: "ruff",
+					cwd,
+					probe: missing,
+					acceptInstalled,
+				});
+			await Promise.all([resolve(), resolve()]);
+			expect(ensureTool).toHaveBeenCalledTimes(2);
+			expect(logSessionStartSpy).toHaveBeenCalledTimes(1);
+			advance(300_000);
+			await resolve();
+			expect(ensureTool).toHaveBeenCalledTimes(3);
+		});
+
+		it("a failure that settles after a session reset does not cool down the new session", async () => {
+			const { ensureTool } =
+				await import("../../../../clients/installer/index.js");
+			const checker = createAvailabilityChecker("missing-tool-6388-reset");
+			vi.mocked(ensureTool).mockImplementationOnce(async () => {
+				resetDispatchAvailabilityState();
+				return undefined;
+			});
+			await resolveAvailableOrInstall(checker, "ruff", cwd);
+			vi.mocked(ensureTool).mockResolvedValueOnce(undefined);
+			await resolveAvailableOrInstall(checker, "ruff", cwd);
+			expect(ensureTool).toHaveBeenCalledTimes(2);
+		});
 	});
 
 	it("lspPrimaryCoversFile: matches the builtin covers fact for the file's primary (#233, #3968)", () => {
@@ -1534,6 +1696,40 @@ describe("managed shim resolution verifies the binary (#1657)", () => {
 				cwdWithNoVenv.cleanup();
 			}
 		} finally {
+			vi.mocked(installerMod.verifyToolBinary).mockReset();
+			vi.mocked(installerMod.verifyToolBinary).mockResolvedValue(true);
+			env.cleanup();
+		}
+	});
+
+	it("spaces re-probes of a stalled shim on the shared ladder, capped at 15 minutes (#6388)", async () => {
+		const installerMod = await import("../../../../clients/installer/index.js");
+		const env = setupTestEnvironment("pi-lens-managed-ladder-");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			process.env.PI_LENS_HOME = env.tmpDir;
+			resetDispatchAvailabilityState();
+			const shim = writeManagedShim(env.tmpDir, "laddertool");
+			vi.mocked(installerMod.verifyToolBinary).mockReset();
+			vi.mocked(installerMod.verifyToolBinary).mockImplementation(
+				async (_bin, _onVersion, onTransient) => {
+					onTransient?.();
+					return false;
+				},
+			);
+			expect(await findManagedNodeToolBinary("laddertool")).toBe(shim);
+			let probes = 1;
+			for (const seconds of [30, 60, 120, 240, 480, 900, 900]) {
+				vi.setSystemTime(Date.now() + seconds * 1000 - 1);
+				await findManagedNodeToolBinary("laddertool");
+				expect(installerMod.verifyToolBinary).toHaveBeenCalledTimes(probes);
+				vi.setSystemTime(Date.now() + 1);
+				await findManagedNodeToolBinary("laddertool");
+				probes += 1;
+				expect(installerMod.verifyToolBinary).toHaveBeenCalledTimes(probes);
+			}
+		} finally {
+			vi.useRealTimers();
 			vi.mocked(installerMod.verifyToolBinary).mockReset();
 			vi.mocked(installerMod.verifyToolBinary).mockResolvedValue(true);
 			env.cleanup();

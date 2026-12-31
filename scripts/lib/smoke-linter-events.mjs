@@ -1453,7 +1453,8 @@ export const DECLARED_SKIPS = {
 /**
  * Defects the nightly knows. Keyed `<linter>/<event>`, or
  * `<linter>/planted:<row>`. `got` is the one wrong answer known: `"clean"` (no
- * finding), `"unreadable"` (a report pi-lens could not read) or the finding's
+ * finding), `"unreadable"` (a report pi-lens could not read), `"elsewhere"` (a
+ * whole-project tool told findings, none in the planted file) or the finding's
  * line and severity. Any other answer is red, and so is an event that passes.
  */
 export const KNOWN_DEFECTS = {
@@ -1607,7 +1608,7 @@ function judgeFindings(seen, { rule, expected, off }, said) {
 		return verdict(
 			"wrong",
 			`expected ${expected?.rule ?? rule ?? "a finding"}; got ${said}`,
-			readsClean(seen) ? "clean" : undefined,
+			seen.elsewhere ? "elsewhere" : readsClean(seen) ? "clean" : undefined,
 		);
 	if (expected && !found.some((d) => meets(d, expected)))
 		return verdict(

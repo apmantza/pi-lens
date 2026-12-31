@@ -96,9 +96,11 @@ import {
 	createAvailabilityLatch,
 	describeInstallAttempt,
 	describeProbeEvidence,
+	installRetryDelayMs,
 	isLatchingOutcome,
 	logAvailabilityDecision,
 	startHostStallSampler,
+	transientRetryDelayMs,
 } from "./availability-policy.js";
 
 export type {
@@ -363,20 +365,11 @@ const managedVerifyInFlight = new Map<string, Promise<ManagedVerdict>>();
  * generous 10s.
  */
 const MANAGED_VERIFY_TIMEOUT_MS = 5000;
-/** First cooldown after a verification that never got a fair run. */
-const MANAGED_VERIFY_COOLDOWN_MS = 60_000;
 /**
  * Ceiling for the cooldown ladder — a shim that keeps stalling is still
  * re-probed every 15 minutes.
  */
 const MANAGED_VERIFY_COOLDOWN_MAX_MS = 15 * 60_000;
-
-function managedVerifyCooldownMs(attempts: number): number {
-	return Math.min(
-		MANAGED_VERIFY_COOLDOWN_MAX_MS,
-		MANAGED_VERIFY_COOLDOWN_MS * 2 ** (attempts - 1),
-	);
-}
 
 async function runManagedVerification(
 	candidate: string,
@@ -420,7 +413,13 @@ async function runManagedVerification(
 			managedBinaryVerdicts.set(stamp, {
 				verdict: "unverified",
 				attempts,
-				retryAtMs: Date.now() + managedVerifyCooldownMs(attempts),
+				retryAtMs:
+					Date.now() +
+					transientRetryDelayMs(
+						attempts,
+						"probe-timeout",
+						MANAGED_VERIFY_COOLDOWN_MAX_MS,
+					),
 			});
 		});
 		return "unverified";
@@ -731,15 +730,16 @@ export async function resolveManagedToolClient<T>(options: {
 	if (probed.outcome !== "missing") return probed;
 	if (!shouldAutoInstallTool(options.toolId)) return probed;
 	const state = installStateFor(options.cwd, options.toolId);
-	if (state.suppressed) return probed;
+	if (isInstallCoolingDown(state)) return probed;
+	const priorAttempts = state.attempts;
 	const installed = await ensureTool(options.toolId);
 	if (!installed) {
-		noteInstallFailure(options.toolId, options.cwd);
+		noteInstallFailure(options.toolId, state, priorAttempts);
 		return probed;
 	}
 	const value = await options.acceptInstalled(installed);
 	if (value === null) {
-		noteInstallFailure(options.toolId, options.cwd);
+		noteInstallFailure(options.toolId, state, priorAttempts);
 		return { outcome: "non-installable" };
 	}
 	noteInstallSuccess(options.toolId, options.cwd);
@@ -911,13 +911,16 @@ export async function discoverManagedTool(
 }
 
 type InstallAttemptState = {
+	/** Failed installs since the session started or the last success. */
 	attempts: number;
-	suppressed: boolean;
+	/** When the last one failed, epoch ms; 0 before any failure, so no wait. */
+	failedAtMs: number;
 };
 
 // This is session-scoped state, not a process-global tool/path cache. The cwd
 // key is normalized by PathKeyedMap and is cleared at session_start. A failed
-// install must not become an install attempt on every eligible file/turn.
+// install must not become an install attempt on every eligible file/turn, so
+// `installRetryDelayMs` spaces the retries and ends them.
 const installAttemptsByCwd = new PathKeyedMap<Map<string, InstallAttemptState>>(
 	normalizeMapKey,
 );
@@ -987,18 +990,38 @@ function installStateFor(cwd: string, toolId: string): InstallAttemptState {
 	}
 	let state = states.get(toolId);
 	if (!state) {
-		state = { attempts: 0, suppressed: false };
+		state = { attempts: 0, failedAtMs: 0 };
 		states.set(toolId, state);
 	}
 	return state;
 }
 
-function noteInstallFailure(toolId: string, cwd: string): void {
-	const state = installStateFor(cwd, toolId);
+/** True while the policy's install ladder owes a wait, or is spent (delay 0). */
+function isInstallCoolingDown(state: InstallAttemptState): boolean {
+	const delayMs = installRetryDelayMs(state.attempts);
+	return delayMs === 0 || Date.now() < state.failedAtMs + delayMs;
+}
+
+/**
+ * Takes the state read before the install, so a failure that settles after a
+ * session reset does not cool down the new session.
+ */
+function noteInstallFailure(
+	toolId: string,
+	state: InstallAttemptState,
+	priorAttempts: number,
+): void {
+	// Callers that joined one install report one failure, not one rung each.
+	if (state.attempts !== priorAttempts) return;
 	state.attempts += 1;
-	state.suppressed = true;
+	state.failedAtMs = Date.now();
+	const delayMs = installRetryDelayMs(state.attempts);
 	logSessionStart(
-		`dispatch availability ${toolId}: install attempt ${state.attempts} failed; suppressing retries until the next session or a successful install`,
+		`dispatch availability ${toolId}: install attempt ${state.attempts} failed; ${
+			delayMs === 0
+				? "no retry until the next session"
+				: `next retry in ${delayMs / 60_000} min`
+		}`,
 	);
 }
 
@@ -1263,7 +1286,7 @@ function emitCompensatingAvailableRow(
 	);
 }
 
-/** Reset availability/install suppression at the session boundary. */
+/** Reset availability verdicts and install cooldowns at the session boundary. */
 export function resetDispatchAvailabilityState(): void {
 	installAttemptsByCwd.clear();
 	resolveInstallFlight.clear();
@@ -2443,9 +2466,10 @@ async function resolveAvailableOrInstallUnshared(
 	if (!shouldAutoInstallTool(toolId)) return null;
 
 	const state = installStateFor(cwd, toolId);
-	if (state.suppressed) {
+	if (isInstallCoolingDown(state)) {
 		return null;
 	}
+	const priorAttempts = state.attempts;
 	const installStartedAt = Date.now();
 	const installed = await ensureTool(toolId);
 	if (installed) {
@@ -2483,7 +2507,7 @@ async function resolveAvailableOrInstallUnshared(
 		);
 		return installed;
 	}
-	noteInstallFailure(toolId, cwd);
+	noteInstallFailure(toolId, state, priorAttempts);
 	return null;
 }
 
