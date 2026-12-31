@@ -37,8 +37,8 @@ export function toolBaseDir(folder: string): BaseDir {
 
 /**
  * The file `reported` names from `base`. A network path from a local folder is
- * refused before any filesystem call: opening it would contact the host it
- * names. A tool whose own folder is on a share names its files that way.
+ * not one of its files, so it is refused before any filesystem call. A tool
+ * whose own folder is on a share names its files that way.
  */
 export function resolveReported(
 	base: BaseDir,
