@@ -69,6 +69,15 @@ import {
 	resolveProjectReferenceImport,
 	resolveWorkspacePackageImport,
 } from "./import-resolvers.js";
+import {
+	loadResolverProjectFiles,
+	type ResolverInputStamp,
+	resolverProjectFilesFingerprint,
+	resolverProjectFilesFresh,
+	withResolverProjectFiles,
+} from "./resolver-project-files.js";
+import { clearModuleGraphCache } from "./workspace-modules.js";
+import { resetWorkspaceTopology } from "../workspace-topology.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 import {
 	buildReverseDependencyIndexFromGraph,
@@ -560,6 +569,7 @@ type SeqFastpathFallback =
 	| "new-file"
 	| "verify-due"
 	| "removed-file"
+	| "resolver-project-files"
 	| "stat-error";
 
 export type GraphBuildInfo = {
@@ -1092,7 +1102,13 @@ export function getReviewGraphCacheIdentity(
 	) {
 		return undefined;
 	}
-	return { version, signature: cached.signature };
+	const files = cached.graph.resolverProjectFiles;
+	return {
+		version,
+		signature: files?.size
+			? `${cached.signature}\0${resolverProjectFilesFingerprint(files)}`
+			: cached.signature,
+	};
 }
 
 // #300 Edge 2: the review-graph's cross-worktree isolation is INCIDENTAL to
@@ -1297,7 +1313,14 @@ function cloneGraph(graph: ReviewGraph): ReviewGraph {
 		// a complete graph (#936 review). The build path additionally refuses a
 		// partial base outright; this keeps any other cloner honest.
 		persistCoverage: graph.persistCoverage,
+		resolverProjectFiles: graph.resolverProjectFiles,
 	};
+}
+
+function trackGraphResolverFiles<T>(graph: ReviewGraph, build: () => T): T {
+	const files = new Map(graph.resolverProjectFiles);
+	graph.resolverProjectFiles = files;
+	return withResolverProjectFiles(files, build);
 }
 
 /** Refresh the content timestamp only when an incremental path changed graph data. */
@@ -1933,6 +1956,7 @@ interface PersistedGraphData {
 	signature: string;
 	fileSignatures?: Array<[string, string]>;
 	fileHashes?: Array<[string, string]>;
+	resolverProjectFiles?: Array<[string, ResolverInputStamp]> | undefined;
 	nodes: Array<[string, ReviewGraphNode]>;
 	edges: ReviewGraphEdge[];
 	/** Honest total-vs-persisted counts for capped snapshots (#936). */
@@ -2051,6 +2075,7 @@ function loadPersistedGraph(
 			symbolNodesByFile: new Map(),
 			changedSymbolsByFile: new Map(),
 			persistCoverage: data.coverage,
+			resolverProjectFiles: loadResolverProjectFiles(data.resolverProjectFiles),
 		};
 		rebuildIndexes(graph);
 		return {
@@ -2250,6 +2275,9 @@ function persistedData(pending: PendingPersist): PersistedGraphData {
 		fileHashes: pending.fileHashes
 			? Array.from(pending.fileHashes.entries())
 			: undefined,
+		resolverProjectFiles: pending.graph.resolverProjectFiles && [
+			...pending.graph.resolverProjectFiles,
+		],
 		nodes: Array.from(pending.graph.nodes.entries()),
 		edges: pending.graph.edges,
 		coverage: stripProcessLocalCoverage(pending.graph.persistCoverage),
@@ -3199,6 +3227,7 @@ interface ReviewGraphCheckpointData {
 	 * extraction. It steers import-edge target resolution, so a change would make
 	 * reused files' edges stale — resume fails open to a cold build on mismatch. */
 	ignoredIdsHash: string;
+	resolverProjectFiles?: Array<[string, ResolverInputStamp]> | undefined;
 	/** PRE-resolution nodes (resolveDeferredSymbolEdges has NOT run). */
 	nodes: Array<[string, ReviewGraphNode]>;
 	/** PRE-resolution edges (cross-file `calls`/`references` still point at
@@ -3239,6 +3268,9 @@ function buildReviewGraphCheckpointData(
 		targetFileCount,
 		processedFiles: Array.from(stampWasmTrapped(processedHashes, true)),
 		ignoredIdsHash: hashIgnoredIds(ignoredIds),
+		resolverProjectFiles: graph.resolverProjectFiles && [
+			...graph.resolverProjectFiles,
+		],
 		nodes: Array.from(graph.nodes.entries()),
 		edges: graph.edges,
 		gitStamp: resolveIdentity(cwd),
@@ -3424,6 +3456,18 @@ function loadReviewGraphCheckpoint(
 		deleteReviewGraphCheckpoint(cwd);
 		return null;
 	}
+	const resolverProjectFiles = loadResolverProjectFiles(
+		data.resolverProjectFiles,
+	);
+	if (!resolverProjectFilesFresh(resolverProjectFiles)) {
+		logReviewGraph({
+			cwd,
+			phase: "checkpoint_discarded",
+			reason: "resolver_project_files_changed",
+		});
+		deleteReviewGraphCheckpoint(cwd);
+		return null;
+	}
 	if (data.gitStamp) {
 		const current = resolveIdentity(cwd);
 		if (current && current.worktreeRoot !== data.gitStamp.worktreeRoot) {
@@ -3448,6 +3492,7 @@ function loadReviewGraphCheckpoint(
 		fileNodes: new Map(),
 		symbolNodesByFile: new Map(),
 		changedSymbolsByFile: new Map(),
+		resolverProjectFiles,
 		persistCoverage: {
 			partial: true,
 			inProgress: true,
@@ -5575,13 +5620,15 @@ async function tryIncrementalFromCache(
 
 	const priorGeneration = cached.graph.buildGeneration;
 	const graph = cloneGraph(cached.graph);
-	const importChanges = await updateGraphFiles(
-		graph,
-		ctx.cwd,
-		filesToUpdate,
-		hashes,
-		ctx.facts,
-		ctx.ignoredIds,
+	const importChanges = await trackGraphResolverFiles(graph, () =>
+		updateGraphFiles(
+			graph,
+			ctx.cwd,
+			filesToUpdate,
+			hashes,
+			ctx.facts,
+			ctx.ignoredIds,
+		),
 	);
 	refreshGraphBuiltAt(graph);
 	// #459: real re-extract ⇒ new generation.
@@ -5671,6 +5718,9 @@ async function trySeqFastpath(
 	}
 	if (!cached || cached.builtAtProjectSeq === undefined) {
 		return { fallback: "no-seq" };
+	}
+	if (!resolverProjectFilesFresh(cached.graph.resolverProjectFiles)) {
+		return { fallback: "resolver-project-files" };
 	}
 
 	// Condition 5: periodic full re-verify safety valve (external edits — IDE, git
@@ -5793,13 +5843,8 @@ async function trySeqFastpath(
 	const graph = cloneGraph(cached.graph);
 	let importChanges: GraphFileImportChange[];
 	try {
-		importChanges = await updateGraphFiles(
-			graph,
-			cwd,
-			filesToUpdate,
-			hashes,
-			facts,
-			ignoredIds,
+		importChanges = await trackGraphResolverFiles(graph, () =>
+			updateGraphFiles(graph, cwd, filesToUpdate, hashes, facts, ignoredIds),
 		);
 	} catch {
 		return { fallback: "stat-error" };
@@ -6091,6 +6136,12 @@ async function _doBuildGraph(
 	if (memCoverage?.partial && memCoverage.capTrimmed !== true) {
 		memCached = undefined;
 	}
+	if (
+		memCached &&
+		!resolverProjectFilesFresh(memCached.graph.resolverProjectFiles)
+	) {
+		memCached = undefined;
+	}
 	if (memCached?.signature === signature) {
 		touchWorkspaceGraph(normalizedCwd);
 		const graph = cloneGraph(memCached.graph);
@@ -6143,9 +6194,15 @@ async function _doBuildGraph(
 	// #202 content-hash confirm below already content-verify the load, and
 	// dropping on every HEAD move would force a full whole-repo rebuild after
 	// each plain `git commit` (HEAD moves, files unchanged).
-	const diskCached = sourceFilesTruncated
+	let diskCached = sourceFilesTruncated
 		? null
 		: loadPersistedGraph(cwd, undefined, resolveIdentity);
+	if (
+		diskCached &&
+		!resolverProjectFilesFresh(diskCached.graph.resolverProjectFiles)
+	) {
+		diskCached = null;
+	}
 	if (diskCached?.signature === signature) {
 		const graph = cloneGraph(diskCached.graph);
 		rebuildIndexes(graph);
@@ -6223,6 +6280,8 @@ async function _doBuildGraph(
 				resolveIdentity,
 			);
 	const graph = resumed?.graph ?? createEmptyGraph();
+	resetWorkspaceTopology();
+	clearModuleGraphCache();
 	const filesToExtract = resumed?.remaining ?? filesToBuild;
 	const treeSitterClient = getSharedTreeSitterClient();
 	// #1941: grow the tree cache to span THIS pass's actual per-parse working
@@ -6316,7 +6375,7 @@ async function _doBuildGraph(
 	};
 	if (treeSitterClient) {
 		await treeSitterClient.withParseCacheMeasurement(
-			extractAndDrainIr,
+			() => trackGraphResolverFiles(graph, extractAndDrainIr),
 			(stats) => {
 				logTreeSitterCacheStats({
 					scope: "review_graph_full",
@@ -6332,7 +6391,7 @@ async function _doBuildGraph(
 			},
 		);
 	} else {
-		await extractAndDrainIr();
+		await trackGraphResolverFiles(graph, extractAndDrainIr);
 	}
 
 	// #936: a changed file that was REUSED from the checkpoint (unchanged content)
