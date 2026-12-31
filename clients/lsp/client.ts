@@ -47,7 +47,6 @@ import {
 	positiveIntEnv,
 } from "../env-utils.js";
 import { logExtension } from "../extension-log.js";
-import { freshnessFromMtime } from "../freshness.js";
 import { releaseWhenGroupGone } from "../held-children.js";
 import { recordLspChild, removeLspChild } from "../instance-registry.js";
 import { logLatency } from "../latency-logger.js";
@@ -56,7 +55,7 @@ import {
 	newLspMutationCorrelationId,
 } from "../lsp-mutation.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
-import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
+import type { BirthStat } from "../path-birth.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import { windowsExe } from "../process-snapshot.js";
 import {
@@ -192,13 +191,6 @@ import {
 } from "./server-traits.js";
 import type { RuleId, ServerDeviations } from "./spec-contract.js";
 import {
-	creationsReportedMissing,
-	importedModuleNames,
-	MISSING_MODULE_NAMES_CHARS_MAX,
-	MISSING_MODULE_NAMES_MAX,
-	missingModuleNames,
-} from "./swallowed-creation.js";
-import {
 	negotiateSaveOptions,
 	negotiateSyncKind,
 	TEXT_DOCUMENT_SYNC_KIND_FULL,
@@ -215,20 +207,14 @@ import {
 } from "./wait-policy/index.js";
 import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
 import {
-	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
 	readWatchRegistration,
-	serverCouldAlreadySee,
 	type WatchedFileRoot,
-	WatchedFilesQueue,
 	type WatchMatcher,
-	watchedChangesFor,
-	watchedTypeForOpen,
-	watchesCreateFor,
 } from "./watch-queue.js";
+import { WatchedFiles, type WatchedFilesHost } from "./watched-files.js";
 import {
-	noteWatchedEventSent,
 	noteWorkspaceFileCreated,
 	workspaceDiagnosticsCacheSessionStart,
 } from "./workspace-diagnostics-session.js";
@@ -243,12 +229,7 @@ export {
 	rebaselineForRulesRefresh,
 } from "./diagnostic-evidence.js";
 
-import {
-	isUnderDir,
-	pathToUri,
-	realpathOrResolve,
-	relativeInside,
-} from "../path-utils.js";
+import { pathToUri, realpathOrResolve, relativeInside } from "../path-utils.js";
 import { writeLspCrashStack } from "./crash-output.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import {
@@ -1809,42 +1790,11 @@ export interface LSPClientState {
 	readonly root: string;
 	readonly lspProcess: LSPProcess;
 	/**
-	 * Per-client debounced `workspace/didChangeWatchedFiles` batcher (#271).
-	 * Two-phase init (needs `state` for its flush closure) — assigned right after
-	 * the state literal, like `workspaceDiagnosticsSupport`.
+	 * What this server is told about files on disk, and what it heard (#6758).
+	 * Two-phase init (its host reads `state`): assigned right after the state
+	 * literal.
 	 */
-	watchQueue: WatchedFilesQueue;
-	/**
-	 * #4320/#5835: paths this client has sent Created for while they existed on
-	 * disk, mapped to the monotonic creation id of the latest announcement. The
-	 * server has heard of them, so a later announcement is Changed. A Deleted
-	 * removes the path. Keeping the latest id after an entry leaves
-	 * `unrefreshedCreations` lets a failed reload reject a stale restore or
-	 * exhaustion record when a newer creation already superseded it. Bounded: an
-	 * evicted path may be announced as Created once more, which a server treats
-	 * as a refresh. Optional for mock states; absent means every new path is
-	 * announced as Created.
-	 */
-	readonly createdAnnounced?: BoundedFifoMap<string, number>;
-	/** #6538: paths this client told of a Deleted, until written again. */
-	readonly deletedPaths?: BoundedFifoMap<string, true>;
-	/** #5835: monotonic per-client counter assigning each Created announcement an identity. */
-	nextCreationId?: number;
-	/**
-	 * #5835: on-disk Created paths not yet answered by a project reload, mapped
-	 * to their creation id, birth time (ms, or announcement time when unknown),
-	 * and reload attempt count. A selector takes the entry when sending a reload;
-	 * a failed reload restores it with the original id and birth while attempts
-	 * remain (max 2), only when that id is still the file's latest in
-	 * `createdAnnounced` and the client is alive. Optional for mock states.
-	 */
-	readonly unrefreshedCreations?: BoundedFifoMap<string, UnrefreshedCreation>;
-	/**
-	 * #5835: per path, the module names its last received publication reports
-	 * missing. Taken at receipt, not from the debounced store, which a resend
-	 * clears and a pending timer has not filled yet. Optional for mock states.
-	 */
-	readonly reportedMissingModules?: BoundedFifoMap<string, string[]>;
+	watched: WatchedFiles;
 }
 
 /**
@@ -1897,7 +1847,7 @@ export interface LSPClientState {
  */
 const ACTIVE_CLIENTS_FAMILY = "lsp-client.active-clients";
 /** Bump when the cell's shape changes. */
-const ACTIVE_CLIENTS_VERSION = 3;
+const ACTIVE_CLIENTS_VERSION = 4;
 
 function activeLspClientSet(): Set<LSPClientState> {
 	return getProcessSingleton(
@@ -2859,7 +2809,7 @@ export function setupIncomingHandlers(
 			// describes an edit the importer has already replaced, and restoring its
 			// names would send a project reload (seconds) for an import that is gone.
 			if (!isSupersededPush())
-				trackMissingModules(state, normalizedPath, newDiags);
+				state.watched.noteReported(normalizedPath, newDiags);
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
 				noteUnwithdrawnPushFinding(state, normalizedPath);
@@ -3505,7 +3455,7 @@ export function setupIncomingHandlers(
 			state.createdAwaitingRefresh?.clear();
 			// A Created still queued: this refresh cannot be about it. Sent now,
 			// it is held again.
-			state.watchQueue.flushIfCreated();
+			state.watched.flushIfCreated();
 			state.diagnosticEmitter.emit(SERVER_STATUS_CHANGED);
 		}
 		// #1669 review F1: clear every on-disk sweep cache this process has
@@ -5158,7 +5108,7 @@ function budgetLeftForStoredAnswer(
 	if (
 		// Something is still to be sent, or a received answer still to be stored.
 		state.documents.queue.anyBusy() ||
-		state.watchQueue.size > 0 ||
+		state.watched.size > 0 ||
 		state.evidence.pendingDiagnostics.has(normalizedPath) ||
 		// #6524: a clear no send explains arrived, so the answer is unproven.
 		recheckOwedForPath(state, normalizedPath) ||
@@ -5757,17 +5707,7 @@ export function handleNotifyExternalChange(
 				? filePath
 				: deletedMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
-	enqueueWatchedChange(
-		state,
-		normalizedPath,
-		uri,
-		type,
-		true,
-		undefined,
-		false,
-		false,
-		owed,
-	);
+	state.watched.changed(normalizedPath, uri, type, owed);
 	if (type === FILE_DELETED)
 		closeDeletedDocument(state, filePath, normalizedPath);
 }
@@ -5816,494 +5756,6 @@ function closeDeletedDocument(
 				},
 			),
 	);
-}
-
-/**
- * #4320: queue a watched-files change and keep the client's Created memory in
- * step: an on-disk Created is remembered, a Deleted forgets the path.
- */
-function enqueueWatchedChange(
-	state: LSPClientState,
-	normalizedPath: string,
-	uri: string,
-	type: number,
-	onDisk = true,
-	birthMs?: number,
-	/**
-	 * #5961: queued beside this client's own didOpen of a document the server
-	 * could already see on disk (`serverCouldAlreadySee`).
-	 */
-	own = false,
-	/** #6524: do the bookkeeping, but send the server nothing. */
-	unsent = false,
-	/** #6706: the server only watches this file (`flushIfOwed`). */
-	owed = false,
-): void {
-	if (type === FILE_CREATED && onDisk) {
-		const id = (state.nextCreationId ?? 0) + 1;
-		state.nextCreationId = id;
-		state.createdAnnounced?.set(normalizedPath, id);
-		// #6538: a path this client told of a Deleted is written again, not new,
-		// so it owes no project reload: tsserver reads it from the watched
-		// events, and a reloadProjects sent within about a second of the delete
-		// left the importer reporting the module missing (measured).
-		if (!state.deletedPaths?.delete(normalizedPath))
-			state.unrefreshedCreations?.set(normalizedPath, {
-				id,
-				birthMs: birthMs ?? Date.now(),
-				attempts: 0,
-			});
-	} else if (type === FILE_DELETED) {
-		state.deletedPaths?.set(normalizedPath, true);
-		state.createdAnnounced?.delete(normalizedPath);
-		state.unrefreshedCreations?.delete(normalizedPath);
-		state.reportedMissingModules?.delete(normalizedPath);
-	}
-	if (unsent && type !== FILE_CREATED) return;
-	if (
-		type === FILE_CREATED &&
-		(unsent ||
-			(!state.documents.isOpen(normalizedPath) &&
-				getStrategy(state.serverId, state.launchVariant)
-					.skipUnopenedCreatedWatch))
-	) {
-		// #6046 CR1: preserve watchQueue's onCreated bookkeeping when the wire
-		// notification is omitted so stale workspace-diagnostics-cache entries
-		// still invalidate and pending project refreshes still fire.
-		noteWorkspaceFileCreated(state.serverId, state.root, [uriToPath(uri)]);
-		refreshProjectForCreations(state);
-		return;
-	}
-	noteCreationsAwaitingRefresh(state, [{ uri, type }]);
-	state.watchQueue.enqueue(uri, type, own, owed);
-}
-
-/**
- * #5835: remember which modules a current publication reports missing for
- * `normalizedPath` (a clean answer forgets them), then reload for a creation
- * those names answer. Names past `MISSING_MODULE_NAMES_MAX` are not kept: a
- * creation of one of them reloads nothing, and the first path that overflows
- * records it once per server.
- */
-function trackMissingModules(
-	state: LSPClientState,
-	normalizedPath: string,
-	diagnostics: ReadonlyArray<{ code?: string | number; message: string }>,
-): void {
-	const { names, dropped } = missingModuleNames(diagnostics);
-	if (dropped > 0) {
-		recordDegradationOnce({
-			kind: "lsp-missing-module-names-capped",
-			subject: state.serverId,
-			reason: `dropped ${dropped} module names past the cap of ${MISSING_MODULE_NAMES_MAX} names or ${MISSING_MODULE_NAMES_CHARS_MAX} characters on one path; a creation of a dropped name does not reload the project`,
-		});
-	}
-	if (names.length === 0) {
-		state.reportedMissingModules?.delete(normalizedPath);
-		return;
-	}
-	state.reportedMissingModules?.set(normalizedPath, names);
-	refreshProjectForCreations(state);
-}
-
-/** #5835: paths named in one `lsp_project_refresh` row. */
-const PROJECT_REFRESH_RECORD_MAX_FILES = 20;
-
-/** #5835: maximum project reload attempts per creation (initial + one retry). */
-const PROJECT_REFRESH_MAX_ATTEMPTS = 2;
-
-/** #5835: one pending creation awaiting a successful project reload. */
-interface UnrefreshedCreation {
-	readonly id: number;
-	readonly birthMs: number;
-	/** Reload attempts already sent for this creation (0 = none, 1 = one failed). */
-	readonly attempts: number;
-}
-
-interface TakenCreation {
-	readonly file: string;
-	readonly id: number;
-	readonly birthMs: number;
-	readonly attempts: number;
-}
-
-function takeAndSendProjectRefresh(
-	state: LSPClientState,
-	pending: BoundedFifoMap<string, UnrefreshedCreation>,
-	files: readonly string[],
-): void {
-	const taken: TakenCreation[] = [];
-	for (const file of files) {
-		const entry = pending.get(file);
-		if (!entry) continue;
-		pending.delete(file);
-		taken.push({
-			file,
-			id: entry.id,
-			birthMs: entry.birthMs,
-			attempts: entry.attempts + 1,
-		});
-	}
-	if (taken.length === 0) return;
-	void sendProjectRefresh(state, taken);
-}
-
-/**
- * #5835: send tsserver `reloadProjects` when the server reports a module
- * missing that this client announced as Created (`swallowed-creation.ts`).
- * Called where a creation reaches the server, so the reload precedes the next
- * send of an importer; and on each publication that reports a missing module,
- * for an importer the server first diagnoses afterwards.
- *
- * Not awaited: tsserver answers requests in order, so a later document send is
- * read after the reload. The server republishes nothing by itself, so the
- * cached answers that depend on the paths are refused once it answers.
- */
-function refreshProjectForCreations(state: LSPClientState): void {
-	const pending = state.unrefreshedCreations;
-	const reported = state.reportedMissingModules;
-	if (!pending?.size || !reported?.size) return;
-	if (!state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)) return;
-	const files = creationsReportedMissing(pending.keys(), reported.values());
-	if (files.length === 0) return;
-	takeAndSendProjectRefresh(state, pending, files);
-}
-
-/**
- * #5835: whether a first open could owe a project reload: a creation is
- * pending and the server can be asked. Read live (after the stat await a
- * creation may have been announced), and before it only to spare a silent open
- * its stat.
- */
-function mayRefreshForFirstOpen(state: LSPClientState): boolean {
-	return (
-		Boolean(state.unrefreshedCreations?.size) &&
-		state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND)
-	);
-}
-
-/**
- * #5835: before a never-opened document's first `didOpen`, reload the project
- * when the document may already have failed the lookup of a pending creation:
- * it imports the creation's stem and its mtime is not newer than the
- * creation's birth, so tsserver could have loaded these bytes from its
- * configured project before the module existed. `reportedMissingModules`
- * holds nothing for a document pi-lens never opened, so the reload is sent
- * ahead of `didOpen` to make the first answer clean instead of one stale
- * TS2307. A document edited after the creation (or not on disk) has no such
- * lookup: the publication reload covers it if the server still reports a miss.
- * A failed reload restores the creation for one retry (max 2 attempts total),
- * and the document's own creation is not an importer predating itself.
- */
-function refreshProjectForFirstOpen(
-	state: LSPClientState,
-	normalizedPath: string,
-	content: string,
-	importerMtimeMs: number,
-): void {
-	const pending = state.unrefreshedCreations;
-	if (!pending) return;
-	const predated: string[] = [];
-	for (const [file, entry] of pending) {
-		if (file === normalizedPath) continue;
-		const { verdict } = freshnessFromMtime({
-			mtimeMs: importerMtimeMs,
-			referenceMs: entry.birthMs,
-			// Both come from one filesystem (or the announcement clock, which the
-			// coarse mtime never leads): no skew to forgive, and the default
-			// 50 ms would read an importer written in the same batch as the
-			// module as one that predates it.
-			toleranceMs: 0,
-		});
-		if (verdict === "fresh") predated.push(file);
-	}
-	// Could not tell what it imports: no speculative reload; the publication
-	// reload repairs a stale answer.
-	const imported = importedModuleNames(content, normalizedPath);
-	if (!imported) return;
-	const files = creationsReportedMissing(predated, [imported]);
-	if (files.length === 0) return;
-	takeAndSendProjectRefresh(state, pending, files);
-}
-
-/**
- * Whether a file name could be covered by a `workspace/didChangeWatchedFiles`
- * watcher the server registered; undefined when it registered none.
- */
-function watchedFileMatcher(
-	state: LSPClientState,
-): ((fileName: string) => boolean) | undefined {
-	const watchers = [...state.dynamicRegistrations.values()].flatMap(
-		(registration) => registration.watchers ?? [],
-	);
-	if (watchers.length === 0) return undefined;
-	return (fileName) => watchers.some((covers) => covers(fileName));
-}
-
-/** #6637: the folder candidates the live watched-files registrations root. */
-function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
-	const byDir = new Map<
-		string,
-		{ matcher: WatchMatcher[]; unreadable?: string }
-	>();
-	for (const registration of state.dynamicRegistrations.values())
-		for (const root of registration.watchedRoots ?? []) {
-			const key = `${root.registeredDir}\0${root.unreadable ?? ""}`;
-			const entry = byDir.get(key) ?? {
-				matcher: [],
-				...(root.unreadable === undefined
-					? {}
-					: { unreadable: root.unreadable }),
-			};
-			entry.matcher.push(root.matcher);
-			byDir.set(key, entry);
-		}
-	return [...byDir].map(([key, { matcher, unreadable }]) => ({
-		registeredDir: key.slice(0, key.indexOf("\0")),
-		matcher: Object.assign(
-			(fileName: string) => matcher.some((candidate) => candidate(fileName)),
-			{
-				acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate),
-				kinds: matcher.reduce((bits, candidate) => bits | candidate.kinds, 0),
-				catchAll: matcher.some((candidate) => candidate.catchAll),
-			},
-		),
-		...(unreadable === undefined ? {} : { unreadable }),
-	}));
-}
-
-/** One `lsp_project_refresh` row per reload, naming the creations it answers. */
-async function sendProjectRefresh(
-	state: LSPClientState,
-	taken: readonly TakenCreation[],
-): Promise<void> {
-	const files = taken.map((entry) => entry.file);
-	const startedAt = Date.now();
-	let ok = false;
-	let failure: string | undefined;
-	try {
-		// No ambient abort signal: this call can run inside a touch's async
-		// context, and an aborted turn must not cancel the server's repair.
-		const response = await safeSendRequest<{ success?: boolean }>(
-			state.connection,
-			"workspace/executeCommand",
-			{
-				command: TSSERVER_REQUEST_COMMAND,
-				arguments: ["reloadProjects", {}],
-			},
-			undefined,
-			undefined,
-			{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
-		);
-		ok = response?.success === true;
-	} catch (cause) {
-		// none: the failure is carried by the `lsp_project_refresh` row below.
-		failure = String(cause);
-	}
-	if (ok) {
-		noteWorkspaceFileCreated(state.serverId, state.root, files);
-	} else if (isClientAlive(state)) {
-		const pending = state.unrefreshedCreations;
-		for (const { file, id, birthMs, attempts } of taken) {
-			// Drop a stale failure if the file was deleted or superseded by a newer creation.
-			if (state.createdAnnounced && state.createdAnnounced.get(file) !== id) {
-				continue;
-			}
-			if (attempts < PROJECT_REFRESH_MAX_ATTEMPTS) {
-				pending?.set(file, { id, birthMs, attempts });
-			} else {
-				recordDegradationOnce({
-					kind: "lsp-project-refresh-retries-exhausted",
-					subject: file,
-					reason: `project reload failed ${attempts} times on ${state.serverId}; creation retry budget spent${failure ? ` (${failure})` : ""}`,
-				});
-			}
-		}
-	}
-	logLatency({
-		type: "phase",
-		phase: "lsp_project_refresh",
-		filePath: state.root,
-		durationMs: Date.now() - startedAt,
-		metadata: {
-			serverId: state.serverId,
-			ok,
-			fileCount: files.length,
-			files: files.slice(0, PROJECT_REFRESH_RECORD_MAX_FILES),
-			...(failure !== undefined && { failure }),
-		},
-	});
-}
-
-/**
- * #4320: the change type for a path that exists on disk. Created only when
- * the path is newer than this client (`watchedTypeForOpen` over its path
- * birth) and this client has not announced it before; Changed otherwise,
- * including when the path's birth is unknown.
- */
-function watchedTypeForExisting(
-	state: LSPClientState,
-	normalizedPath: string,
-	info: BirthStat,
-): number {
-	// #4368 r1 row 13: the path, so a module moved into place (old inode)
-	// answers with when pi-lens first saw it present.
-	const birth = pathBirthtimeMs(info, normalizedPath);
-	if (birth === undefined) return FILE_CHANGED;
-	if (watchedTypeForOpen(birth, state.startedAtMs) !== FILE_CREATED) {
-		return FILE_CHANGED;
-	}
-	return state.createdAnnounced?.has(normalizedPath)
-		? FILE_CHANGED
-		: FILE_CREATED;
-}
-
-/**
- * #6660: the watched-files type for a path the service saw absent and present
- * again. Created when no covering watcher exists or one accepts Create (and
- * `skipUnopenedCreatedWatch` does not hold for an unopened path); Change-only
- * clients take Changed. Never reads `createdAnnounced` or the bounded
- * appearance cache.
- */
-function returnedWatchedType(
-	state: LSPClientState,
-	filePath: string,
-	normalizedPath: string,
-): number {
-	if (
-		!state.documents.isOpen(normalizedPath) &&
-		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
-	) {
-		return FILE_CHANGED;
-	}
-	return watchesCreateFor(
-		state.dynamicRegistrations.values(),
-		basename(filePath),
-	)
-		? FILE_CREATED
-		: FILE_CHANGED;
-}
-
-/**
- * #6660: queue and flush a direct return notice for `filePaths`. The caller
- * (LSPService) already made the once-per-return decision from its absence
- * record; this clears any old announced mark and sends without consulting the
- * per-client memory or the appearance cache. Each returned path matching
- * `fileOperations.didCreate` gets `didCreateFiles` whatever its watched-files
- * type is.
- */
-function handleAnnounceReturned(
-	state: LSPClientState,
-	filePaths: readonly string[],
-): void {
-	if (!isClientAlive(state)) return;
-	const returned: Array<{ filePath: string; uri: string }> = [];
-	for (const filePath of filePaths) {
-		const normalizedPath = normalizeMapKey(filePath);
-		const uri = documentUri(state, filePath, normalizedPath);
-		const type = returnedWatchedType(state, filePath, normalizedPath);
-		enqueueWatchedChange(state, normalizedPath, uri, type, true);
-		returned.push({ filePath, uri });
-		if (type !== FILE_CREATED) {
-			// The return replaces any older announced identity; mark the path as
-			// announced so a later announce/open in the same return cannot add a
-			// second Created event.
-			const id = (state.nextCreationId ?? 0) + 1;
-			state.nextCreationId = id;
-			state.createdAnnounced?.set(normalizedPath, id);
-		}
-	}
-	state.watchQueue.flush();
-	void (async () => {
-		const didCreateUris: string[] = [];
-		for (const { filePath, uri } of returned) {
-			if (
-				await fileOperationFiltersMatch(
-					state.fileOperationFilters?.didCreate,
-					uri,
-					uri,
-					filePath,
-					filePath,
-				)
-			)
-				didCreateUris.push(uri);
-		}
-		if (didCreateUris.length > 0 && isClientAlive(state))
-			await safeSendNotification(state.connection, "workspace/didCreateFiles", {
-				files: didCreateUris.map((uri) => ({ uri })),
-			});
-	})().catch((cause: unknown) => {
-		incrementDegradationCount({
-			kind: "lsp-sibling-announcement",
-			subject: `${state.serverId}:workspace/didCreateFiles`,
-			reason: `didCreateFiles failed: ${String(cause)}`,
-		});
-	});
-}
-
-async function handleAnnounceCreated(
-	state: LSPClientState,
-	entries: ReadonlyArray<CreatedEntry>,
-): Promise<void> {
-	if (!isClientAlive(state)) return;
-	const didCreateUris: string[] = [];
-	for (const { filePath, stat: info, bornAs = FILE_CREATED } of entries) {
-		const normalizedPath = normalizeMapKey(filePath);
-		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
-			continue;
-		}
-		const birthMs = pathBirthtimeMs(info, normalizedPath);
-		const asChanged = bornAs !== FILE_CREATED;
-		// #6706: a watched-only file the server's scan could read was not born to
-		// it (the margin of `watchedTypeForExisting` errs toward Created).
-		if (
-			asChanged &&
-			serverCouldAlreadySee(FILE_CREATED, birthMs, state.startedAtMs)
-		)
-			continue;
-		const uri = documentUri(state, filePath, normalizedPath);
-		enqueueWatchedChange(
-			state,
-			normalizedPath,
-			uri,
-			bornAs,
-			true,
-			birthMs,
-			false,
-			false,
-			// A birth told as Changed leaves before the next document or pull.
-			asChanged,
-		);
-		// #6706: told as Changed, it is still announced: not born to it again.
-		if (asChanged) {
-			// It retires the answers a Created would (the queue records only those).
-			noteWorkspaceFileCreated(state.serverId, state.root, [normalizedPath]);
-			const id = (state.nextCreationId ?? 0) + 1;
-			state.nextCreationId = id;
-			state.createdAnnounced?.set(normalizedPath, id);
-		}
-		// The filters come from the predicate that derives
-		// operationSupport.didCreateFiles (isFileOperationRegistrationOptions),
-		// so a match implies the capability, as for didRenameFiles.
-		if (
-			await fileOperationFiltersMatch(
-				state.fileOperationFilters?.didCreate,
-				uri,
-				uri,
-				filePath,
-				filePath,
-			)
-		) {
-			didCreateUris.push(uri);
-		}
-	}
-	if (didCreateUris.length > 0 && isClientAlive(state)) {
-		await safeSendNotification(state.connection, "workspace/didCreateFiles", {
-			files: didCreateUris.map((uri) => ({ uri })),
-		});
-	}
-	state.watchQueue.flushIfOwed();
-	state.watchQueue.flushIfCreated();
 }
 
 /**
@@ -6595,7 +6047,7 @@ async function sendDocumentChange(
 		},
 	);
 	// #5961: the server keeps older text, so a waiting notice is not held.
-	if (!changeSent) state.watchQueue.release(uri);
+	if (!changeSent) state.watched.documentNotHeld(uri);
 	if (changeSent) {
 		recordSentContent(
 			state,
@@ -6724,7 +6176,7 @@ async function handleNotifyOpenOnce(
 			// #1669 review F7: only mirror the send locally once it actually left
 			// the process — see safeSendNotification's doc comment.
 			// #5961: as in `sendDocumentChange`.
-			if (!reopenSent) state.watchQueue.release(uri);
+			if (!reopenSent) state.watched.documentNotHeld(uri);
 			if (reopenSent)
 				recordSentContent(
 					state,
@@ -6769,12 +6221,12 @@ async function handleNotifyOpenOnce(
 	// Async stat (was a synchronous existsSync on the document-open path — a
 	// stat that blocks the loop during first-read/warm). Absent → 1 (Created).
 	// #4320: a file that exists is Created when it is new to this server and
-	// not yet announced to it (`watchedTypeForExisting`), Changed otherwise.
+	// not yet announced to it (`WatchedFiles.opening`), Changed otherwise.
 	// The old existence-only rule reported every file pi had just written as
 	// Changed, and Pyrefly keeps a failed `import new_module` lookup until it
 	// hears Created.
 	let info: Stats | undefined;
-	if (!silent || mayRefreshForFirstOpen(state)) {
+	if (!silent || state.watched.mayRefreshForFirstOpen()) {
 		try {
 			info = await stat(filePath);
 		} catch {
@@ -6783,64 +6235,14 @@ async function handleNotifyOpenOnce(
 	}
 	// #6660: a returned path's direct watched notice was sent by the service
 	// before this open; this open only sends the document content.
-	if (!silent && !returned) {
-		const onDisk = info !== undefined;
-		const watchedType = info
-			? watchedTypeForExisting(state, normalizedPath, info)
-			: FILE_CREATED;
-		if (
-			info &&
-			watchedType === FILE_CREATED &&
-			(await fileOperationFiltersMatch(
-				state.fileOperationFilters?.didCreate,
-				uri,
-				uri,
-				filePath,
-				filePath,
-			))
-		) {
-			await safeSendNotification(state.connection, "workspace/didCreateFiles", {
-				files: [{ uri }],
-			});
-		}
-		// #271: enqueue instead of sending now — the per-client queue coalesces a
-		// turn's file opens into a single notification, so push-diagnostics servers
-		// re-analyze the project once per burst rather than once per file. didOpen
-		// (below) still carries this file's content immediately, so the open
-		// document is analyzed without waiting on the batched watcher notify.
-		const birthMs = info ? pathBirthtimeMs(info, normalizedPath) : undefined;
-		enqueueWatchedChange(
-			state,
-			normalizedPath,
-			uri,
-			watchedType,
-			onDisk,
-			birthMs,
-			serverCouldAlreadySee(watchedType, birthMs, state.startedAtMs),
-			state.skipsOwnOpenNotice,
-		);
-		// #4535: a server that watches this file may have read its older bytes for
-		// an importer. pyright compares a didOpen with nothing: told of the change
-		// only after it, it answers the importer's pull `unchanged` (measured, 3 of
-		// 3; 0 of 3 with the event first). So the event leaves before the open when
-		// the bytes are newer than the server's start.
-		if (
-			info &&
-			watchedType === FILE_CHANGED &&
-			watchedTypeForOpen(info.mtimeMs, state.startedAtMs) === FILE_CREATED &&
-			watchedFileMatcher(state)?.(basename(filePath))
-		)
-			state.watchQueue.flush();
-		// #5131 round 2: only a config-declared server's notice can be its echo.
-		if (state.holdsOwnNoticeEcho)
-			noteOwnNoticeQueued(state, normalizedPath, uri, 0);
-	}
+	if (!silent && !returned)
+		await state.watched.opening(filePath, normalizedPath, uri, info);
 
 	if (!isClientAlive(state)) return { content: false, save: "none" };
 
 	// Live state, after the stat: a creation announced during it counts.
-	if (info && mayRefreshForFirstOpen(state)) {
-		refreshProjectForFirstOpen(state, normalizedPath, content, info.mtimeMs);
+	if (info && state.watched.mayRefreshForFirstOpen()) {
+		state.watched.refreshForFirstOpen(normalizedPath, content, info.mtimeMs);
 	}
 
 	const openSent = await sendFenced(
@@ -6850,7 +6252,7 @@ async function handleNotifyOpenOnce(
 		"textDocument/didOpen",
 		{ textDocument: { uri, languageId, version: 0, text: content } },
 	);
-	if (openSent) state.watchQueue.markSent(uri);
+	if (openSent) state.watched.documentSent(uri);
 	if (openSent)
 		recordSentContent(
 			state,
@@ -7135,14 +6537,14 @@ async function closeDocumentOnce(
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
 	// #5835: a closed document's last report is no evidence a creation is missed.
-	state.reportedMissingModules?.delete(normalizedPath);
+	state.watched.forgetReported(normalizedPath);
 	if (!state.documents.isOpen(normalizedPath)) {
 		// Not open here, but still closed for this client: see closedAndGone.
 		state.documents.markClosed(normalizedPath);
 		return;
 	}
 	// #5961: a closed document is read from disk, so a waiting notice goes.
-	state.watchQueue.release(documentUri(state, filePath, normalizedPath));
+	state.watched.documentNotHeld(documentUri(state, filePath, normalizedPath));
 	await safeSendNotification(state.connection, "textDocument/didClose", {
 		textDocument: {
 			uri: documentUri(state, filePath, normalizedPath),
@@ -7279,7 +6681,7 @@ async function clientShutdownOnce(
 	state.projectIdentityProbedFiles?.clear();
 	// #271: drop any pending watched-files batch + its timer (a dying client's
 	// queued FS changes are moot, and the timer must not outlive the connection).
-	state.watchQueue?.cancel();
+	state.watched?.cancel();
 	// #5895 r9 (CodeRabbit AHBi-): settle the pending push waits at the dead
 	// transition, not only in the `finally` below: the graceful handshake
 	// awaits two knob-bounded writes first (up to 24.8 days each at the
@@ -8148,6 +7550,66 @@ export function hasNotifyInFlightFor(
 	return state.documents.queue.sendInFlight(normalizeMapKey(filePath));
 }
 
+/** #6758: what {@link WatchedFiles} may ask of its client. */
+function watchedFilesHost(state: LSPClientState): WatchedFilesHost {
+	return {
+		serverId: state.serverId,
+		root: state.root,
+		launchVariant: state.launchVariant,
+		startedAtMs: state.startedAtMs,
+		get resendRecheck() {
+			return state.resendRecheck;
+		},
+		get skipsOwnOpenNotice() {
+			return state.skipsOwnOpenNotice;
+		},
+		get didCreateFilters() {
+			return state.fileOperationFilters?.didCreate;
+		},
+		isAlive: () => isClientAlive(state),
+		isOpen: (path) => state.documents.isOpen(path),
+		uri: (filePath, normalizedPath) =>
+			documentUri(state, filePath, normalizedPath),
+		registrations: () => state.dynamicRegistrations.values(),
+		canReloadProjects: () =>
+			state.advertisedCommands.has(TSSERVER_REQUEST_COMMAND),
+		sendWatchedChanges: (changes) =>
+			safeSendNotification(
+				state.connection,
+				"workspace/didChangeWatchedFiles",
+				{ changes },
+			),
+		sendDidCreate: (uris) =>
+			safeSendNotification(state.connection, "workspace/didCreateFiles", {
+				files: uris.map((uri) => ({ uri })),
+			}),
+		async reloadProjects() {
+			// No ambient abort signal: this call can run inside a touch's async
+			// context, and an aborted turn must not cancel the server's repair.
+			const response = await safeSendRequest<{ success?: boolean }>(
+				state.connection,
+				"workspace/executeCommand",
+				{
+					command: TSSERVER_REQUEST_COMMAND,
+					arguments: ["reloadProjects", {}],
+				},
+				undefined,
+				undefined,
+				{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
+			);
+			return response?.success === true;
+		},
+		noteCreations: (changes) => noteCreationsAwaitingRefresh(state, changes),
+		noteFlushed: (wanted) => noteOwnNoticeFlushed(state, wanted),
+		noteTold: () => noteServerTold(state),
+		noteOwnNotice(normalizedPath, uri) {
+			// #5131 round 2: only a config-declared server's notice can be its echo.
+			if (state.holdsOwnNoticeEcho)
+				noteOwnNoticeQueued(state, normalizedPath, uri, 0);
+		},
+	};
+}
+
 export async function createLSPClient(options: {
 	serverId: string;
 	process: LSPProcess;
@@ -8399,9 +7861,9 @@ export async function createLSPClient(options: {
 	// SAFETY: three fields below are seeded `undefined as unknown as T` because
 	// they cannot be built here. `workspaceDiagnosticsSupport` and
 	// `operationSupport` are derived from the server's `initialize` result, and
-	// `watchQueue`'s flush closure needs `state` itself. Each is assigned
+	// `watched`'s host reads `state` itself. Each is assigned
 	// in this same function before `state` reaches any caller:
-	// `state.watchQueue` on the statement immediately after this literal, and
+	// `state.watched` on the statement immediately after this literal, and
 	// the two capability fields right after the `initialize` handshake
 	// returns. Reorder that and the fields are genuinely `undefined` at their
 	// declared non-optional types.
@@ -8410,11 +7872,6 @@ export async function createLSPClient(options: {
 		isConnected: true,
 		isDestroyed: false,
 		startedAtMs: Date.now(),
-		createdAnnounced: new BoundedFifoMap<string, number>(4096),
-		deletedPaths: new BoundedFifoMap<string, true>(4096),
-		nextCreationId: 0,
-		unrefreshedCreations: new BoundedFifoMap<string, UnrefreshedCreation>(4096),
-		reportedMissingModules: new BoundedFifoMap<string, string[]>(512),
 		shutdownRequested: false,
 		shutdownPromise: undefined,
 		shutdownOptions: undefined,
@@ -8470,62 +7927,14 @@ export async function createLSPClient(options: {
 		launchVariant,
 		root,
 		lspProcess,
-		// two-phase: the flush closure needs `state` (below)
-		// SAFETY: state construction completes before the flush closure can run.
-		watchQueue: undefined as unknown as WatchedFilesQueue,
+		// two-phase: the host reads `state` (below)
+		// SAFETY: assigned on the statement after this literal.
+		watched: undefined as unknown as WatchedFiles,
 	};
 	activeLspClientSet().add(state);
 	if (holdsForRefresh(state)) state.refreshOwedSince = state.startedAtMs;
 
-	// #271: batch per-file workspace/didChangeWatchedFiles into one notification
-	// per debounce window, so an N-file turn re-indexes the server once, not N×.
-	// One clock for a batch: its Created records and its event proofs.
-	let flushedAt = 0;
-	state.watchQueue = new WatchedFilesQueue(
-		(changes) => {
-			flushedAt = Date.now();
-			if (!isClientAlive(state)) return;
-			// #5961: decided here, not at enqueue: a registration or withdrawal
-			// that lands inside the debounce window applies to what is queued.
-			const wanted = watchedChangesFor(
-				changes,
-				state.dynamicRegistrations.values(),
-			);
-			noteCreationsAwaitingRefresh(state, changes);
-			// Before the empty check: an all-held batch must drop its echo entries.
-			noteOwnNoticeFlushed(state, wanted);
-			if (wanted.length === 0) return;
-			const at = flushedAt;
-			const covers = watchedFileMatcher(state);
-			noteServerTold(state);
-			void safeSendNotification(
-				state.connection,
-				"workspace/didChangeWatchedFiles",
-				{ changes: wanted },
-			).then((sent) => {
-				// #6574: only a `silent` server's re-send asks for this proof.
-				if (!sent || !covers || state.resendRecheck !== "silent") return;
-				const told = wanted
-					.filter(({ type }) => type !== FILE_DELETED)
-					.map(({ uri }) => uriToPath(uri))
-					.filter((filePath) => covers(basename(filePath)));
-				noteWatchedEventSent(state.serverId, state.root, told, at);
-			});
-		},
-		undefined,
-		// #4320: a creation can answer an import a cached finding reported missing.
-		// #4346: the paths go with it, so only entries whose dependency scope
-		// holds one are refused.
-		(uris) => {
-			noteWorkspaceFileCreated(
-				state.serverId,
-				state.root,
-				uris.map(uriToPath),
-				flushedAt,
-			);
-			refreshProjectForCreations(state);
-		},
-	);
+	state.watched = new WatchedFiles(watchedFilesHost(state));
 
 	// #4758: `initializationOptions` stays the server's own startup shape, while
 	// the settings tree (what a `workspace/configuration` pull is answered from,
@@ -8763,12 +8172,12 @@ export async function createLSPClient(options: {
 				handleNotifyExternalChange(state, filePath, type, owed);
 			},
 			flushWatched() {
-				if (isClientAlive(state)) state.watchQueue.flush();
+				if (isClientAlive(state)) state.watched.flush();
 			},
 			announceCreated(entries) {
 				// Detached from the touch: a send that throws a non-stream error
 				// is counted with the touch's own announcement failures.
-				handleAnnounceCreated(state, entries).catch((cause: unknown) => {
+				state.watched.announceCreated(entries).catch((cause: unknown) => {
 					incrementDegradationCount({
 						kind: "lsp-sibling-announcement",
 						subject: `${state.serverId}:workspace/didCreateFiles`,
@@ -8777,7 +8186,7 @@ export async function createLSPClient(options: {
 				});
 			},
 			announceReturned(filePaths) {
-				handleAnnounceReturned(state, filePaths);
+				state.watched.announceReturned(filePaths);
 			},
 		},
 
@@ -9121,25 +8530,15 @@ export async function createLSPClient(options: {
 		},
 
 		watchedFileMatcher() {
-			return watchedFileMatcher(state);
+			return state.watched.matcher();
 		},
 
 		watchedFileOwes(filePath, type) {
-			const name = basename(filePath);
-			return [...state.dynamicRegistrations.values()].some((registration) =>
-				registration.watchers?.some(
-					(covers) =>
-						!covers.catchAll &&
-						// FileChangeType 1, 2, 3 are WatchKind bits 1, 2, 4.
-						(type === undefined || (covers.kinds & (1 << (type - 1))) !== 0) &&
-						isUnderDir(filePath, covers.registeredRoot ?? state.root) &&
-						covers(name),
-				),
-			);
+			return state.watched.owes(filePath, type);
 		},
 
 		watchedFileRoots() {
-			return watchedFileRoots(state);
+			return state.watched.roots();
 		},
 
 		hasNotifyInFlight(filePath) {
@@ -9387,7 +8786,7 @@ function sendFenced(
 ): Promise<boolean> {
 	// #6706: a waiting notice about a watched file leaves before the document.
 	if (method === "textDocument/didOpen" || method === "textDocument/didChange")
-		state.watchQueue.flushIfOwed();
+		state.watched.flushIfOwed();
 	const sent = safeSendNotification(state.connection, method, params);
 	armDiagnosticsFence(state, normalizedPath, uri);
 	return sent;

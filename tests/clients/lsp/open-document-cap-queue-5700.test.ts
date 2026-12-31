@@ -1,9 +1,9 @@
 /**
  * #5700: which document the open-document cap closes, and which it must not.
  *
- * Recurrences this file prevents (each guard in `enforceOpenDocumentCap`):
+ * Recurrences this file prevents (each guard in `OpenDocuments.enforceCap`):
  * - recency: a document the agent keeps editing is sent as `didChange`, never
- *   re-opened, so without `noteDocumentSent` it stays at the head of the send
+ *   re-opened, so without `nextVersion` it stays at the head of the send
  *   order and the cap closes the file being worked on instead of a cold one.
  * - live queue: the cap's close is an ordinary entry on the path's notify
  *   queue, and a newer entry replaces an unsent one. Issued while an edit

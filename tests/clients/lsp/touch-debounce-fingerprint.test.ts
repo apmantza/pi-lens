@@ -36,6 +36,7 @@ import { getGlobalPiLensLogDir } from "../../../clients/probe-home-state.js";
 import { waitFor } from "../interleaving-kit.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { WatchedFilesQueue } from "../../../clients/lsp/watch-queue.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 
 const { getServersForFileWithConfig, createLSPClient } = vi.hoisted(() => ({
@@ -113,6 +114,13 @@ async function durableDegradations(): Promise<string[]> {
 		});
 }
 
+// A queued watched-files batch outlives its case: its Created record would
+// retire a later case's answers, so each case drops its own.
+const mockStates: Array<ReturnType<typeof createMockState>> = [];
+afterEach(() => {
+	for (const state of mockStates.splice(0)) state.watched.cancel();
+});
+
 /**
  * `reportRecord: false` builds the client shape #4532 gap 9 F3 is about: one
  * that cannot say what it holds. `reportQueue: false` is the other unanswerable
@@ -130,7 +138,12 @@ async function setup(
 ) {
 	const serverId = options.serverId ?? "typescript";
 	const root = options.root ?? ROOT;
+	// These paths exist on no disk, so an open queues a Created for each. Once
+	// that batch goes out the skip under test rightly no longer applies, and
+	// whether it goes out depends on how slow the host is (#6799).
+	vi.spyOn(WatchedFilesQueue.prototype, "enqueue").mockImplementation(() => {});
 	const state = createMockState({ root, serverId });
+	mockStates.push(state);
 	// The server declared `save`, so a standalone `notify.save` reaches the wire
 	// and the save mark means something (#3405).
 	state.saveOptions = { includeText: false };
@@ -508,6 +521,12 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 
 	// R4 P3: overflow removes oldest evidence; re-pushing refreshes its order.
 	it("bounds touch evidence at 800 and evicts the oldest unrefreshed entry", async () => {
+		// The subject is the touch evidence, not the watched notices: none of
+		// these files is on disk, and each sent Created would retire the answers
+		// before it and re-send them.
+		vi.spyOn(WatchedFilesQueue.prototype, "enqueue").mockImplementation(
+			() => {},
+		);
 		const { service, texts } = await setup();
 		const touch = { diagnostics: "none" as const, source: "test" };
 		const file = (n: number) => `/repo/cap-${n}.ts`;

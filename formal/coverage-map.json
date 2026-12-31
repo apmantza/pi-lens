@@ -328,6 +328,10 @@
     "clients/lsp/open-documents.ts": [
       "lsp-server-content"
     ],
+    "clients/lsp/watched-files.ts": [
+      "lsp-diagnostics-freshness",
+      "lsp-server-content"
+    ],
     "clients/lsp/position-encoding.ts": [
       "lsp-server-content"
     ],

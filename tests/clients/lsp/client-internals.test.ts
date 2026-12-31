@@ -1167,10 +1167,10 @@ describe("handleNotifyOpen", () => {
 		expect(calls.some((c) => c[0] === "workspace/didChangeWatchedFiles")).toBe(
 			false,
 		);
-		expect(state.watchQueue.size).toBe(1);
+		expect(state.watched.size).toBe(1);
 
 		// flushing the debounce window emits a single batched notification.
-		state.watchQueue.flush();
+		state.watched.flush();
 		calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const watched = calls.find(
 			(c) => c[0] === "workspace/didChangeWatchedFiles",
@@ -1188,9 +1188,9 @@ describe("handleNotifyOpen", () => {
 			"const y = 2;",
 			"typescript",
 		);
-		expect(state.watchQueue.size).toBe(2);
+		expect(state.watched.size).toBe(2);
 
-		state.watchQueue.flush();
+		state.watched.flush();
 		const watchedCalls = vi
 			.mocked(state.connection.sendNotification)
 			.mock.calls.filter((c) => c[0] === "workspace/didChangeWatchedFiles");
@@ -1414,9 +1414,9 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		expect(calls.some((c) => c[0] === "workspace/didChangeWatchedFiles")).toBe(
 			false,
 		);
-		expect(state.watchQueue.size).toBe(1);
+		expect(state.watched.size).toBe(1);
 
-		state.watchQueue.flush();
+		state.watched.flush();
 		calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const watched = calls.find(
 			(c) => c[0] === "workspace/didChangeWatchedFiles",
@@ -1433,13 +1433,13 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		const files = Array.from({ length: 25 }, (_, i) => `/project/gen-${i}.ts`);
 		for (const f of files) handleNotifyExternalChange(state, f, 3);
 
-		expect(state.watchQueue.size).toBe(25);
+		expect(state.watched.size).toBe(25);
 		expect(state.connection.sendNotification).not.toHaveBeenCalledWith(
 			"workspace/didChangeWatchedFiles",
 			expect.anything(),
 		);
 
-		state.watchQueue.flush();
+		state.watched.flush();
 		const watchedCalls = vi
 			.mocked(state.connection.sendNotification)
 			.mock.calls.filter((c) => c[0] === "workspace/didChangeWatchedFiles");
@@ -1455,7 +1455,7 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		openDocumentRecords(state).openDocumentUris.set(TEST_KEY, uri);
 
 		handleNotifyExternalChange(state, TEST_FILE, 1);
-		state.watchQueue.flush();
+		state.watched.flush();
 
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const watched = calls.find(
@@ -1470,7 +1470,7 @@ describe("handleNotifyExternalChange (#1668)", () => {
 		const state = createMockState({ isConnected: false });
 		handleNotifyExternalChange(state, TEST_FILE, 3);
 
-		expect(state.watchQueue.size).toBe(0);
+		expect(state.watched.size).toBe(0);
 		expect(state.connection.sendNotification).not.toHaveBeenCalled();
 	});
 });
