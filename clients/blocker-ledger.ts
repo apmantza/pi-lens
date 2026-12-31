@@ -59,7 +59,7 @@ export function gateCountedRecords(
 	return records.flatMap((entry) => {
 		if (entry.policySuppressed) return [];
 		// #6603: the tool that holds a blocker goes under the heading, so the
-		// gate's cut keeps it.
+		// gate's cut keeps it. #4483: why nobody knows its age is below the rows.
 		const [heading = "", ...rows] = entry.summary.trim().split("\n");
 		const holders = new Set(
 			entry.diagnostics?.flatMap((d) => {

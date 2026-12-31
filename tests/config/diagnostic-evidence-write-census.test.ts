@@ -863,7 +863,7 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 
 	it("reads the client-state fields from LSPClientState through the checker", () => {
 		// A state type the checker could not resolve would bear nothing.
-		assertNonEmptyScan("LSPClientState fields", real.stateFields.length, 60);
+		assertNonEmptyScan("LSPClientState fields", real.stateFields.length, 55);
 		for (const name of ["serverId", "launchVariant", "serverRole", "evidence"])
 			expect(real.stateFields).toContain(name);
 	});

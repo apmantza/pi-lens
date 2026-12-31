@@ -250,7 +250,19 @@ export interface Diagnostic {
 	 * identity.
 	 */
 	runnerFault?: true;
+	/**
+	 * #4483: a blocking linter finding pi-lens cannot call old or new, and why.
+	 * It holds like a new one. Set by `withUnknownOrigin` alone; the record
+	 * drops it once the origin is known. Never part of identity.
+	 */
+	originUnknown?: OriginUnknownReason;
 }
+
+/**
+ * #4483: why nobody knows whether a file held a linter finding before its first
+ * edit this session. `no-capture` is a linter nobody asked about the old text.
+ */
+export type OriginUnknownReason = "no-answer" | "over-limit" | "no-capture";
 
 /** #6625: the tool that found `d` called it an error, whether or not it blocks. */
 export function isReportedError(

@@ -40,7 +40,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
 /**
  * `// oxlint: <mode>` in `a.ts` picks the answer about a file that calls
  * `use(`: `unsafe <text>` reports each call, `advise <text>` does so as a
- * warning, `crash` ends with no report,
+ * warning, `crash` ends with no report (as one run does while the file
+ * `mute-once` is there),
  * `slow` waits for the file `release` and then finds nothing, and `ok` finds a
  * warning only.
  */
@@ -70,7 +71,10 @@ const answer = (found) => {
 	console.log(JSON.stringify({ diagnostics, number_of_files: 1, number_of_rules: 1, threads_count: 1, start_time: 0.01 }));
 	process.exitCode = found.length > 0 && !advise ? 1 : 0;
 };
-if (calls.length === 0) answer([]);
+if (calls.length > 0 && fs.existsSync("mute-once")) {
+	fs.rmSync("mute-once");
+	process.exitCode = 101;
+} else if (calls.length === 0) answer([]);
 else if (mode === "crash") { console.error("panicked"); process.exitCode = 101; }
 else if (mode === "slow") {
 	const poll = setInterval(() => {
@@ -107,6 +111,8 @@ async function fixInImport(
 		initial = "unsafe value",
 		flags = {},
 		release = false,
+		mute = false,
+		warm = false,
 	}: {
 		before?: string;
 		after?: string;
@@ -115,6 +121,14 @@ async function fixInImport(
 		flags?: Record<string, boolean>;
 		/** Let a `slow` linter answer between the two turns. */
 		release?: boolean;
+		/** The linter gives no verdict on what `b.ts` held before its first edit. */
+		mute?: boolean;
+		/**
+		 * Write another file first. The linter's answer on the old text has 500 ms;
+		 * the session's first one also loads the linters and asks for a version,
+		 * which took longer on Windows (run 52926529956).
+		 */
+		warm?: boolean;
 	} = {},
 ) {
 	const proj = path.join(fixture.root, name, "proj");
@@ -128,14 +142,27 @@ async function fixInImport(
 	fs.chmodSync(bin, 0o755);
 	file("node_modules/.bin/oxlint.cmd", '@node "%~dp0\\oxlint" %*\r\n');
 	file("package.json", '{"name":"p","private":true}\n');
+	if (mute) file("mute-once", "");
 	file(".oxlintrc.json", "{}\n");
 	const aFile = file("src/a.ts", a(initial));
 	const bFile = file("src/b.ts", before);
+	const cFile = file("src/c.ts", "export const c = 1;\n");
 	const handle = await startPiSession({
 		root: fixture.root,
 		cwd: proj,
 		flags: new Map([...GUARDED_FLAGS, ...Object.entries(flags)]),
 		responses: [
+			...(warm
+				? [
+						step(fauxToolCall("read", { path: cFile })),
+						step(
+							fauxToolCall("write", {
+								path: cFile,
+								content: "export const c = 2;\n",
+							}),
+						),
+					]
+				: []),
 			step(fauxToolCall("read", { path: aFile })),
 			step(fauxToolCall("read", { path: bFile })),
 			step(fauxToolCall("write", { path: bFile, content: after })),
@@ -291,6 +318,7 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 				before: old,
 				after: old.replace('r = "hi"', 'r = use("hi")'),
 				flags: { "no-delta": false },
+				warm: true,
 			},
 		);
 		expect(run.rechecks).toHaveLength(3);
@@ -299,6 +327,30 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 			expect(read).not.toMatch(/L4\b.*Unsafe call/);
 		}
 		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
+	});
+
+	// The recurrence (#4483): a linter with no verdict on the old text read as
+	// "the file was clean", and the re-check told the old error as new.
+	it("keeps saying it does not know how old an error is", async () => {
+		const old = B_BEFORE + 'export const old = use("old");\n';
+		const run = await fixInImport(
+			"unknown-age",
+			["unsafe other", "unsafe value"],
+			{
+				before: old,
+				after: old.replace('r = "hi"', 'r = use("hi")'),
+				flags: { "no-delta": false },
+				mute: true,
+			},
+		);
+		expect(run.rechecks).toHaveLength(2);
+		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
+		// The rows come first; the sentence below them is what the cut drops.
+		expect(run.commits[0]).toMatch(/must be fixed:\n\s+L3: Unsafe/);
+		// The import edit caused the error in the middle: that one is new.
+		expect(
+			run.commits.map((text) => /pi-lens does not know whether L/.test(text)),
+		).toEqual([true, false, true, true]);
 	});
 
 	it("keeps a blocker --lens-warnings-as-errors made of a warning", async () => {
