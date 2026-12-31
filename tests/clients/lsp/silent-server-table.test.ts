@@ -37,6 +37,7 @@ import { setupTestEnvironment } from "../test-utils.js";
 vi.hoisted(() => {
 	vi.stubEnv("PI_LENS_LSP_WARMUP_TIMEOUT_MS", "1000");
 	vi.stubEnv("PI_LENS_LSP_WORKSPACE_PER_FILE_MS", "2000");
+	vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
 });
 
 afterAll(() => vi.unstubAllEnvs());
@@ -74,9 +75,10 @@ const NOT_CONFIRMED =
 	/unconfirmed|not confirmed|not a clean|not fully checked|not checked|no clean result|not available|not the same as|inconclusive|indeterminate|did not (answer|respond)|timed out|unavailable|incomplete|does not cover/i;
 const REASON =
 	/did not (answer|respond)|timed out|timeout|no primary|unavailable|could not|not be started|not installed|no document diagnostics|never answered|not published|predates|silent \(diagnostics|diagnostics-wait|pre-edit-answer|primary-unavailable|cause:/i;
-// #5696: a headline and a list of possible causes state no reason.
+// #5696: a headline and a list of possible causes state no reason, and the
+// full sweep's fixed footer is printed beside a clean answer too.
 const GENERIC =
-	/analysis unavailable|a language tool is missing, timed out, or failed to run/g;
+	/analysis unavailable|a language tool is missing, timed out, or failed to run|absence of their findings is not a clean verdict/gi;
 
 let env: ReturnType<typeof setupTestEnvironment>;
 afterEach(async () => {
@@ -167,12 +169,12 @@ const CLAIMS_CLEAN =
 	/^CLEAN|[Pp]rimary confirmed clean|: confirmed clean|\b[1-9]\d* (?:other )?files? confirmed clean|No (?:\w+ )?issues across|No diagnostics found|✓/;
 
 /** `said` is what a user or agent reads. */
-function judge(route: string, kind: Kind, said: string, held = false): void {
-	if (held) return;
+function judge(route: string, kind: Kind, said: string): void {
+	const stated = said.replace(GENERIC, "");
 	expect({
 		clean: CLAIMS_CLEAN.test(said),
-		notConfirmed: NOT_CONFIRMED.test(said),
-		reason: REASON.test(said.replace(GENERIC, "")),
+		notConfirmed: NOT_CONFIRMED.test(stated),
+		reason: REASON.test(stated),
 		said,
 	}).toMatchObject({
 		clean: false,
@@ -209,7 +211,7 @@ const ROUTES: Record<
 			const flagged = r?.inconclusive === true || r?.primaryAnswered === false;
 			const why = r?.inconclusiveReason ?? r?.skipReason ?? "";
 			const said = `${flagged ? "unconfirmed" : "CLEAN"} ${why}`;
-			judge(route, kind, said, (r?.diags.length ?? 0) > 0);
+			judge(route, kind, said);
 		},
 	},
 	"dispatch runner": {
@@ -224,7 +226,7 @@ const ROUTES: Record<
 				undefined,
 				{ blockingOnly: false, dedupeCoverageNotice: false },
 			);
-			judge(route, kind, r.output || "CLEAN (no output)", r.hasBlockers);
+			judge(route, kind, r.output || "CLEAN (no output)");
 		},
 	},
 	cascade: {
@@ -294,7 +296,7 @@ const ROUTES: Record<
 			const r = await analyzeFile(file, dir, {});
 			const claim = r.verdict.checked ? "CLEAN " : "";
 			const said = claim + JSON.stringify([r.verdict, r.diagnostics]);
-			judge(route, kind, said, r.hasBlockers);
+			judge(route, kind, said);
 		},
 	},
 	"lens_diagnostics file": {
