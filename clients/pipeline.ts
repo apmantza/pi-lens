@@ -3425,9 +3425,7 @@ async function analysePipeline(
 	// #6776: listed errors say nothing of a check that did not finish, so that
 	// check's line stays beside them.
 	const uncheckedBeside =
-		openErrors.text !== "" &&
-		!dispatchResult.verdict.checked &&
-		output === "\n\n" + openErrors.text;
+		!dispatchResult.verdict.checked && output === "\n\n" + openErrors.text;
 	if ((!output || uncheckedBeside) && !postAutofixNotice && !replaySuppressed) {
 		const warnings = dispatchResult.warnings.filter(isPromotableWarning);
 		const status = buildAllClearOutput(
