@@ -14,6 +14,7 @@ import {
 	taploReadNoFile,
 } from "../../taplo-file-arg.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { coveredByPrimary } from "./utils/primary-cover.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -21,11 +22,7 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import {
-	coveringLaneAnswered,
-	lspPrimaryCoversFile,
-	resolveToolCommandWithInstallFallback,
-} from "./utils/runner-helpers.js";
+import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
@@ -192,22 +189,8 @@ const taploRunner: RunnerDefinition = {
 		// group, its diagnostics are these — skip the redundant CLI scan. A lane
 		// that gave no answer (disabled, skipped, refused, crashed) leaves the
 		// CLI to run, so TOML coverage never regresses (#5410).
-		const cover = lspPrimaryCoversFile(ctx, "taplo");
-		if (cover && coveringLaneAnswered(ctx, cover)) {
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				// The closed skip taxonomy — the shellcheck lane named its skip
-				// since #3968; this lane's identical skip was bare, reading as
-				// an unexplained empty output on the delivery surfaces
-				// (defect shape 10). F2 adds the claim's provenance beside it.
-				skipReason: "covered-by-primary",
-				claimSource: cover.claimSource,
-				// #4484 round 8: the lane this skip defers to (it answered).
-				coveredBy: { runnerId: "lsp", serverId: cover.serverId },
-			};
-		}
+		const covered = await coveredByPrimary(ctx, "taplo");
+		if (covered) return covered;
 
 		// Project binary first (#1731, discipline B): the project's own
 		// `node_modules/.bin/taplo` (npm `@taplo/cli`), found by the upward walk,
