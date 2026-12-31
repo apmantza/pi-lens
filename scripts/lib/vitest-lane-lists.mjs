@@ -209,6 +209,9 @@ export const lspSpawnHeavyInclude = [
 	// #5552: real tool_result/dispatcher LSP wire traffic for mtime-preserving
 	// shell writes.
 	"tests/index-5552-lsp-resync-wire.test.ts",
+	// #6776: one edit through a real pi AgentSession and through a real MCP server
+	// with the Claude Code hook bin, both over a real scripted language server.
+	"tests/index-6776-one-edit-parity.test.ts",
 	"tests/mcp/analyze-cli.test.ts",
 	// #5700: the MCP child's language server is released on its own idle timer;
 	// the read polls the server's trace on a real-clock deadline (shape 86,
