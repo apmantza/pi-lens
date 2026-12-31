@@ -5159,7 +5159,7 @@ describe("lens_diagnostics paths", () => {
 				mockSummaries.push(sum(`${cwd}/link/../repo/keep.ts`, { warnings: 1 }));
 				const result = await run(
 					makeTool(),
-					{ mode: "all", paths: [path.join(cwd, "other", "repo", "keep.ts")] },
+					{ mode: "all", paths: [path.join(cwd, "other", "repo")] },
 					cwd,
 				);
 				expect(String(result.content[0].text)).toContain("keep.ts");

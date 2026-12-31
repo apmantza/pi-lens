@@ -67,7 +67,9 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it("stores one turn-state key for a root spelled through the link", () => {
-			expect(new CacheManager().toTurnStateKey("a.ts", spelled)).toBe("a.ts");
+			expect(
+				new CacheManager().toTurnStateKey(path.join(repo, "a.ts"), spelled),
+			).toBe("a.ts");
 		});
 
 		it("keys an advisory and a display path for the file the system opens", () => {
