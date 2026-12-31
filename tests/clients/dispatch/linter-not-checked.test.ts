@@ -25,6 +25,7 @@ import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
 import {
 	cleanResult,
 	type RunnerDefinition,
+	type RunnerVerdict,
 } from "../../../clients/dispatch/types.js";
 import {
 	noteSpawnTimeout,
@@ -589,6 +590,10 @@ describe.skipIf(process.platform === "win32")(
 		// Recurrence (#6818 review): ruff's 30 s budget lapses before its child's
 		// 30 s timeout, and that write read as clean.
 		it("does not call the file clean when the runner's own time ran out", async () => {
+			let answer = (_: RunnerVerdict) => {};
+			const lateAnswer = new Promise<RunnerVerdict>((resolve) => {
+				answer = resolve;
+			});
 			const run = async (name: string, failed: boolean) => {
 				const file = write(name, "a = 1\n");
 				const ctx = createDispatchContext(
@@ -609,7 +614,7 @@ describe.skipIf(process.platform === "win32")(
 									semantic: "blocking",
 									failureKind: "blocking_diagnostics",
 								})
-							: new Promise(() => {}),
+							: lateAnswer,
 				});
 				registry.register(answersClean("pyright"));
 				return dispatchForFile(
@@ -635,6 +640,7 @@ describe.skipIf(process.platform === "win32")(
 				// A linter that answered with an error did check the file.
 				expect((await run("a.py", true)).verdict.checked).toBe(true);
 			} finally {
+				answer(cleanResult());
 				vi.useRealTimers();
 			}
 		});
