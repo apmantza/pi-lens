@@ -49,14 +49,4 @@ export const TEST_RUNNER_DEFECTS = {
 	"minitest/failing": noName("minitest"),
 	// A file that does not load reads as one failing test, not as "did not run".
 	"rspec/broken": { issue, got: "runner=rspec passed=0 failed=1 error=no" },
-	// `dotnet test --no-build` runs the assembly built before the edit: a failing
-	// test and a syntax error both read as passed.
-	"dotnet-test/failing": {
-		issue,
-		got: "runner=dotnet passed=1 failed=0 error=no test=false file=false",
-	},
-	"dotnet-test/broken": {
-		issue,
-		got: "runner=dotnet passed=1 failed=0 error=no",
-	},
 };

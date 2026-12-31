@@ -245,8 +245,8 @@ export const TEST_RUNNER_ROWS = [
 		fail: csTest("Xunit.Assert.Equal(1, 2);"),
 		broken: csTest("Xunit.Assert.Equal(1, );"),
 		hide: ["dotnet"],
-		// The client runs `dotnet test --no-build`, so the project is one that
-		// was built while its test passed, as before an agent's edit.
+		// The project was built while its test passed, as before an agent's edit:
+		// a client that does not rebuild it reports the old pass (#6797).
 		install: (root) => {
 			const tools = toolsRoot();
 			if (!tools) return "the provision-linters.sh tools are not on PATH";
