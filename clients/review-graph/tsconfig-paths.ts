@@ -1,13 +1,18 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { BoundedLruCache } from "../bounded-cache.js";
-import { readProjectJson } from "../json-cache-read.js";
 import * as path from "node:path";
 import {
 	findGoverningTsconfigDir,
 	getDirectoryMarkers,
 	registerWorkspaceTopologyReset,
 } from "../workspace-topology.js";
+import {
+	currentResolverPass,
+	observeResolverProjectFile,
+	readResolverJson,
+	resolverProjectFileSignature,
+} from "./resolver-project-files.js";
 
 export interface TsconfigPathMatcher {
 	pattern: string;
@@ -127,13 +132,14 @@ export function parseJsonc<T = TsconfigJson>(content: string): T {
 	return JSON.parse(stripTrailingCommas(output)) as T;
 }
 
-function configSignature(configPath: string): string {
-	try {
-		const stat = fs.statSync(configPath);
-		return `${stat.mtimeMs}:${stat.size}`;
-	} catch {
-		return "missing";
-	}
+function governingTsconfigDir(
+	cwd: string,
+	homeDir?: string,
+): string | undefined {
+	if (!currentResolverPass()) return findGoverningTsconfigDir(cwd, homeDir);
+	return findGoverningTsconfigDir(cwd, homeDir, (dir) => {
+		observeResolverProjectFile(path.join(dir, "tsconfig.json"));
+	});
 }
 
 function configDependencyPaths(configPath: string): string[] {
@@ -142,7 +148,7 @@ function configDependencyPaths(configPath: string): string[] {
 		const normalized = path.resolve(currentPath);
 		if (paths.has(normalized)) return;
 		paths.add(normalized);
-		const read = readProjectJson<TsconfigJson>(normalized, parseJsonc);
+		const read = readResolverJson<TsconfigJson>(normalized, parseJsonc);
 		if (read.kind !== "ok") return;
 		const json = read.value;
 		if (typeof json.extends === "string") {
@@ -152,7 +158,10 @@ function configDependencyPaths(configPath: string): string[] {
 		for (const reference of json.references ?? []) {
 			if (typeof reference?.path !== "string") continue;
 			const referenced = resolveReferenceConfig(normalized, reference.path);
-			if (referenced) visit(referenced);
+			if (referenced) {
+				visit(referenced);
+				paths.add(path.join(path.dirname(referenced), "package.json"));
+			}
 		}
 	};
 	visit(configPath);
@@ -161,7 +170,10 @@ function configDependencyPaths(configPath: string): string[] {
 
 function dependencySignature(configPath: string): string {
 	return configDependencyPaths(configPath)
-		.map((dependency) => `${dependency}:${configSignature(dependency)}`)
+		.map(
+			(dependency) =>
+				`${dependency}:${resolverProjectFileSignature(observeResolverProjectFile(dependency))}`,
+		)
 		.join("|");
 }
 
@@ -180,7 +192,7 @@ function readConfig(
 	const normalized = path.resolve(configPath);
 	if (seen.has(normalized)) return undefined;
 	seen.add(normalized);
-	const read = readProjectJson<TsconfigJson>(normalized, parseJsonc);
+	const read = readResolverJson<TsconfigJson>(normalized, parseJsonc);
 	if (read.kind !== "ok") return undefined;
 	const json = read.value;
 	let inherited: ParsedConfig | undefined;
@@ -241,9 +253,12 @@ function resolveReferenceConfig(
 	configPath: string,
 	value: string,
 ): string | undefined {
-	const target = path.resolve(path.dirname(configPath), value);
+	const target = observeResolverProjectFile(
+		path.resolve(path.dirname(configPath), value),
+	);
 	try {
 		if (fs.statSync(target).isDirectory()) {
+			observeResolverProjectFile(path.join(target, "tsconfig.json"));
 			return getDirectoryMarkers(target).tsconfigPath;
 		}
 		if (fs.statSync(target).isFile()) return target;
@@ -314,7 +329,9 @@ function collectReferencedProjects(
 			const entry = firstSourceEntry(referencedConfig, referenced);
 			if (packageJsonPath && entry) {
 				// An unreadable adjacent package.json does not define a mapping.
-				const pkg = readProjectJson<{ name?: unknown } | null>(packageJsonPath);
+				const pkg = readResolverJson<{ name?: unknown } | null>(
+					packageJsonPath,
+				);
 				const name = pkg.kind === "ok" ? pkg.value?.name : undefined;
 				if (typeof name === "string" && !result.has(name)) {
 					result.set(name, entry);
@@ -331,7 +348,7 @@ export function parseTsconfigPaths(
 	homeDir = os.homedir(),
 ): TsconfigPathMatcher[] {
 	const normalizedCwd = path.resolve(cwd);
-	const configDir = findGoverningTsconfigDir(normalizedCwd, homeDir);
+	const configDir = governingTsconfigDir(normalizedCwd, homeDir);
 	const configPath = configDir ? path.join(configDir, "tsconfig.json") : "";
 	const signature = configPath ? dependencySignature(configPath) : "missing";
 	const key = `${normalizedCwd}|${configPath}|${signature}`;
@@ -392,7 +409,7 @@ export function referencedProjectImportTarget(
 	importerDir: string,
 ): string | undefined {
 	const normalizedImporterDir = path.resolve(importerDir);
-	const governingDir = findGoverningTsconfigDir(normalizedImporterDir);
+	const governingDir = governingTsconfigDir(normalizedImporterDir);
 	const governingPath = governingDir
 		? path.join(governingDir, "tsconfig.json")
 		: "";
@@ -429,7 +446,7 @@ export function tsconfigPackageImportOptions(
 	homeDir = os.homedir(),
 ): TsconfigPackageImportOptions {
 	const normalizedDir = path.resolve(importerDir);
-	const configDir = findGoverningTsconfigDir(normalizedDir, homeDir);
+	const configDir = governingTsconfigDir(normalizedDir, homeDir);
 	const configPath = configDir ? path.join(configDir, "tsconfig.json") : "";
 	const signature = configPath ? dependencySignature(configPath) : "missing";
 	const key = `${normalizedDir}|${configPath}|${signature}`;
