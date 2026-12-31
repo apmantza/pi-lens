@@ -664,19 +664,6 @@ export function resolveOnePiLensConfigDocument(
 }
 
 /**
- * The anchor for a record list produced from these documents: the
- * highest-precedence one — the file whose values would have won, and the one a
- * user reading a config notice is looking at.
- *
- * The list's BOUND, its overflow record, and the reserved slot that record
- * occupies all live in `config-core/records.ts` (#2426 review round 5,
- * F-A/F-B/S-A). This module used to carry its own copy of them, the project
- * loader carried a second, and the project loader's legacy path carried none
- * at all — the shape the single-source rule exists to catch. What is left here
- * is the one thing `config-core` cannot know: which of the caller's documents
- * is the anchor.
- */
-/**
  * One document's own `lsp` section, spelled and validated as the merge sees it
  * (legacy root keys under `lsp`). The document's records are the resolution's
  * to report, not this read's.
@@ -691,6 +678,19 @@ export function lspSectionOfDocument(
 	return lspSectionOf(resolved.value ?? {});
 }
 
+/**
+ * The anchor for a record list produced from these documents: the
+ * highest-precedence one — the file whose values would have won, and the one a
+ * user reading a config notice is looking at.
+ *
+ * The list's BOUND, its overflow record, and the reserved slot that record
+ * occupies all live in `config-core/records.ts` (#2426 review round 5,
+ * F-A/F-B/S-A). This module used to carry its own copy of them, the project
+ * loader carried a second, and the project loader's legacy path carried none
+ * at all — the shape the single-source rule exists to catch. What is left here
+ * is the one thing `config-core` cannot know: which of the caller's documents
+ * is the anchor.
+ */
 function documentAnchor(
 	documents: readonly ConfigDocument[],
 ): RecordAnchor | undefined {

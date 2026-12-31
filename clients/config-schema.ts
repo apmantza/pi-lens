@@ -144,29 +144,6 @@ function denyAnnotation(key: string): { [DENY_KEY]?: DenyPolicy } {
 }
 
 /**
- * The `lsp.servers.<id>` entry shape this schema publishes.
- *
- * #2416 reserved the namespace; #3968 adds its first typed FIELD — `covers`,
- * the runner-ownership claim (`clients/lsp/config.ts`'s
- * `CustomServerConfig.covers`). The entry stays OPEN on every other field
- * (`additionalProperties: true` — the loader owns those shapes' diagnostics
- * today), so declaring `covers` narrows nothing a user already relies on.
- * The type is the fail-closed half of the claim's validation: a non-array
- * value or a non-string member is dropped by `config-core`'s `validate()`
- * with a `PILENS_CFG_0005` record AT THE LEAF'S POINTER (file and tier
- * attributed by the resolution), before any loader projects it. The ID
- * semantics (a recognized dispatch runner id) are the loader's check — the
- * schema cannot import the dispatch registry without closing a
- * `no-client-cycles` cycle, so this node deliberately declares type, not
- * enum.
- *
- * `x-merge-strategy: "replace"` is the core's default, spelled to state the
- * intent: the nearest tier that sets `covers` supplies the WHOLE claim (the
- * field belongs to the server entry's definition — no union of two tiers'
- * claims), matching `x-merge-strategy`'s documented vocabulary rather than
- * introducing a strategy kind.
- */
-/**
  * The two fields that build a server's command line (#2372). A value they do
  * not take refuses the whole entry in that file (`x-refuse-entry`): nothing is
  * launched on part of a command.
@@ -194,6 +171,29 @@ function commandNode(): ConfigSchemaNode {
 	};
 }
 
+/**
+ * The `lsp.servers.<id>` entry shape this schema publishes.
+ *
+ * #2416 reserved the namespace; #3968 adds its first typed FIELD — `covers`,
+ * the runner-ownership claim (`clients/lsp/config.ts`'s
+ * `CustomServerConfig.covers`). The entry stays OPEN on every other field
+ * (`additionalProperties: true` — the loader owns those shapes' diagnostics
+ * today), so declaring `covers` narrows nothing a user already relies on.
+ * The type is the fail-closed half of the claim's validation: a non-array
+ * value or a non-string member is dropped by `config-core`'s `validate()`
+ * with a `PILENS_CFG_0005` record AT THE LEAF'S POINTER (file and tier
+ * attributed by the resolution), before any loader projects it. The ID
+ * semantics (a recognized dispatch runner id) are the loader's check — the
+ * schema cannot import the dispatch registry without closing a
+ * `no-client-cycles` cycle, so this node deliberately declares type, not
+ * enum.
+ *
+ * `x-merge-strategy: "replace"` is the core's default, spelled to state the
+ * intent: the nearest tier that sets `covers` supplies the WHOLE claim (the
+ * field belongs to the server entry's definition — no union of two tiers'
+ * claims), matching `x-merge-strategy`'s documented vocabulary rather than
+ * introducing a strategy kind.
+ */
 function lspServerEntryNode(): ConfigSchemaNode {
 	return {
 		type: "object",

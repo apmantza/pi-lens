@@ -245,15 +245,6 @@ function walk(
 }
 
 /**
- * Walk a node the schema says nothing (useful) about.
- *
- * The dispatch is on the value, because that is the only thing left to dispatch
- * on. An object whose schema names no properties is walked OPEN — keeping its
- * children is what the old pass-through did, and dropping them now would turn a
- * defect fix into a silent feature removal. An object whose schema DOES name
- * properties keeps its own policy, which is closed by default.
- */
-/**
  * `anyOf`, whole value or nothing: the first branch that accepts the value
  * without refusing any part of it. Otherwise one record names the key and what
  * the node's `description` says it takes, and never quotes the value.
@@ -287,6 +278,15 @@ function walkAnyOf(
 	return DROPPED;
 }
 
+/**
+ * Walk a node the schema says nothing (useful) about.
+ *
+ * The dispatch is on the value, because that is the only thing left to dispatch
+ * on. An object whose schema names no properties is walked OPEN — keeping its
+ * children is what the old pass-through did, and dropping them now would turn a
+ * defect fix into a silent feature removal. An object whose schema DOES name
+ * properties keeps its own policy, which is closed by default.
+ */
 function walkOpaque(
 	value: unknown,
 	schema: ConfigSchemaNode | undefined,
