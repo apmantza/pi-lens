@@ -15,7 +15,7 @@ import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { goClient, goPackageArg } from "../../go-client.js";
+import { goClient, goPackageArg, mayBeLeftOut } from "../../go-client.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -261,7 +261,9 @@ const golangciRunner: RunnerDefinition = {
 		// `go list` says which files the build leaves out of the package.
 		let ignored = false;
 		const goExe =
-			pkg === undefined ? undefined : await goClient.findGoPathAsync();
+			pkg !== undefined && mayBeLeftOut(ctx.filePath)
+				? await goClient.findGoPathAsync()
+				: undefined;
 		if (pkg !== undefined && goExe) {
 			const listed = await safeSpawnAsync(
 				goExe,

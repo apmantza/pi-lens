@@ -447,6 +447,12 @@ describe("golangci-lint judges the package (#6775)", () => {
 		expect(linted()).toEqual([expect.stringMatching(/x_windows\.go$/)]);
 	});
 
+	it("does not ask go about a file that no build rule can leave out", async () => {
+		golangci(report([]));
+		await lint();
+		expect(workArgs().filter((args) => args[0] === "list")).toEqual([]);
+	});
+
 	it("names no package for a file outside the module", async () => {
 		const { goPackageArg } = await import("../../../../clients/go-client.js");
 		const root = path.join(env.tmpDir, "mod");

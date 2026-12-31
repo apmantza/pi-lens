@@ -9,6 +9,7 @@
 
 import { createSubsystemLogger } from "./extension-log.js";
 import * as path from "node:path";
+import { readBoundedFile } from "./bounded-file-read.js";
 import { relativeInside } from "./path-utils.js";
 import {
 	type ToolchainAvailability,
@@ -48,6 +49,17 @@ export function goPackageArg(
 	if (relative === undefined) return undefined;
 	const slash = relative.lastIndexOf("/");
 	return slash < 0 ? "." : `./${relative.slice(0, slash)}`;
+}
+
+/**
+ * Could the build leave this file out of its package? A cheap superset of Go's
+ * ways to do it (a `_GOOS`/`_GOARCH` name, a build line, cgo), so that `go
+ * list`, which decides, is not asked about every other file.
+ */
+export function mayBeLeftOut(filePath: string): boolean {
+	if (path.basename(filePath).includes("_")) return true;
+	const text = readBoundedFile(filePath).text ?? "";
+	return ["go:build", "+build", '"C"'].some((part) => text.includes(part));
 }
 
 // --- Client ---
