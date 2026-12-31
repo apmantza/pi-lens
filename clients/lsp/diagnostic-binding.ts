@@ -268,6 +268,18 @@ export interface TouchFileResult {
 }
 
 /**
+ * Name the server on diagnostics read from its client: a client's own list does
+ * not. Every read that leaves the client goes through here, or no later answer
+ * of that server can end the rows it became (#6745).
+ */
+export function attributeDiagnostics(
+	serverId: string,
+	diagnostics: readonly import("./client.js").LSPDiagnostic[],
+): import("./client.js").LSPDiagnostic[] {
+	return diagnostics.map((diagnostic) => ({ ...diagnostic, serverId }));
+}
+
+/**
  * #1549: which deadline made a touch inconclusive. `"mixed"` means both a
  * primary's notify write and the diagnostics wait lapsed on this touch.
  * #4322: `"primary-unavailable"` means no language server was acquired for a

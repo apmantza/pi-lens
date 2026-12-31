@@ -108,7 +108,7 @@
  *   #5970; live population 0 by grep on 2026-12-09).
  * - a URL pathname decoded through a binding rather than in the decoder's
  *   own argument (`const raw = u.pathname.slice(1); decodeURIComponent(raw)`).
- *   Live population 1, `clients/lsp/index.ts` `destinationUriPreservingSpelling`,
+ *   Live population 1, `clients/lsp/rename-file.ts` `destinationUriPreservingSpelling`,
  *   which decodes one basename segment only to compare it with the old name
  *   and keeps the URI's own percent-encoding (#5970 r2).
  * - a value of type `any` (a `JSON.parse` result, an untyped catch binding)
@@ -133,7 +133,7 @@
  *   2026-12-09 for each.
  * - an undecoded `pathname` read (`const p = new URL(u).pathname`): the arm
  *   reads a decode call only, so a raw pathname with no decoder is no site.
- *   Live population 5, `clients/lsp/index.ts` `destinationUriPreservingSpelling`,
+ *   Live population 5, `clients/lsp/rename-file.ts` `destinationUriPreservingSpelling`,
  *   whose reads only build the returned URI text (the sixth read in that
  *   function is the decoded one above).
  */

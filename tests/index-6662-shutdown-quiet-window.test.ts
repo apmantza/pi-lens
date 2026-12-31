@@ -5,12 +5,11 @@
  * Tier 2, inline-factory mode (#4937 L6): the real `session_start`,
  * `agent_settled` and `session_shutdown` handlers run over THIS test graph's
  * modules, so a real registered quiet-window task can hold the settle window
- * open until the session has ended and then let the cascade reconcile task run
- * with no live service.
+ * open until the session has ended and then let the later tasks run with no
+ * live service.
  */
 import * as path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { _resetCascadeTierReconcileRegistrationForTests } from "../clients/lsp/cascade-tier.js";
 import {
 	_resetBuiltinQuietWindowRegistrationForTests,
 	_resetQuietWindowTasksForTests,
@@ -28,7 +27,6 @@ const fixture = piSessionFixture();
 beforeEach(() => {
 	_resetQuietWindowTasksForTests();
 	_resetBuiltinQuietWindowRegistrationForTests();
-	_resetCascadeTierReconcileRegistrationForTests();
 });
 
 describe("#6662 a late quiet window after session_shutdown", () => {

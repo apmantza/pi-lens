@@ -83,12 +83,6 @@ import {
 	isWorkspaceSweepActive,
 } from "../../clients/lsp/workspace-sweep-hold.js";
 import {
-	_getCascadeTierSweepCountersForTests,
-	_getOutstandingCascadeTouchesForTests,
-	recordOutstandingCascadeTouch,
-	resetCascadeTierSessionState,
-} from "../../clients/lsp/cascade-tier.js";
-import {
 	_getPosixCaseSensitivityCacheSizeForTests,
 	isSameOrWithin,
 	resetLSPCaseSensitivityState,
@@ -576,56 +570,6 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		resetName: "resetCascadePendingNeighbors",
 		reason:
 			"#4487: cascade neighbour errors this session's agent was shown and no later observation cleared; the next session's agent was never shown them, and the tree may have changed between sessions.",
-	},
-	{
-		id: "cascade-tier:outstandingTouches",
-		module: "lsp/cascade-tier.ts",
-		state:
-			"_outstandingTouches, _expiredSinceLastSweep, _evictedSinceLastSweep",
-		policy: "session_start",
-		ownerKey: "session",
-		sessionSeamException:
-			"one process BoundedFifoMap keyed by normalized file path, with no session in the key; a reconcile answers whichever session drains it (shape 72 member, no open issue)",
-		resetName: "resetCascadeTierSessionState",
-		reason:
-			"#1910: the tier-3 cascade outstanding-touch registry and its sweep-scoped expired/evicted counters are a per-SESSION claim about touches THIS session fired. #1899 bounded the registry between sweeps but, by its own review, left the session boundary unwired — a session replacement inherited the prior session's outstanding touches, and a stray eviction/expiry landing between a sweep and the boundary attributed its count to the next session's first reconcile gauge. Previously the whole file was blanket-exempted (#1909 review F4: 'cascade-tier registration and outstanding-touch bookkeeping'); this entry replaces that blanket claim with the real reset now that one exists. `_reconcileTaskRegistered` and the `_enabledCache` kill-switch memo are deliberately still NOT covered by a reset — the former is idempotent quiet-window-task registration (same shape as the other publisher-registration exemptions in this file), and the latter is a memo of the `PI_LENS_TIER_AWARE_CASCADE` env var, unaffected by a session boundary.",
-		probe: {
-			// Arms all THREE pieces of state the reset claims to cover, not just
-			// the map: an ancient touch trips the age prune (bumps `expired` on
-			// the next record), and CAP+1 fresh touches trip the size cap (bumps
-			// `evicted`). A probe that only checked the map would stay green if a
-			// future counter were added and left out of the reset — this one
-			// would not (review round, F2).
-			arm: () => {
-				const base = Date.now();
-				recordOutstandingCascadeTouch({
-					filePath: "/probe/session-state-registry-ancient.ts",
-					serverId: "session-state-registry-probe",
-					// Mirrors OUTSTANDING_TOUCH_MAX_AGE_MS in clients/lsp/cascade-tier.ts.
-					touchedAt: base - 15 * 60_000 - 1,
-				});
-				// Mirrors MAX_OUTSTANDING_TOUCHES in clients/lsp/cascade-tier.ts; the
-				// (CAP + 1)th record both prunes the ancient entry above and evicts
-				// the oldest surviving one.
-				const CAP = 256;
-				for (let i = 0; i <= CAP; i++) {
-					recordOutstandingCascadeTouch({
-						filePath: `/probe/session-state-registry-f${i}.ts`,
-						serverId: "session-state-registry-probe",
-						touchedAt: base - CAP + i,
-					});
-				}
-			},
-			isArmed: () => {
-				const counters = _getCascadeTierSweepCountersForTests();
-				return (
-					_getOutstandingCascadeTouchesForTests().length === 0 &&
-					counters.expired === 0 &&
-					counters.evicted === 0
-				);
-			},
-			reset: () => resetCascadeTierSessionState(),
-		},
 	},
 	{
 		id: "collect-later-tier:observedRunners",
@@ -2191,6 +2135,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: capabilities adapted per LSP service of the pool shared across sessions",
 		reason: "a WeakMap keyed by the LSP service object",
 	},
+	"lsp/cascade-tier.ts": {
+		ownerKey:
+			"process-wide: one environment switch, the same for every session",
+		reason:
+			"_enabledCache: a memo of PI_LENS_TIER_AWARE_CASCADE, which a session boundary does not change",
+	},
 	"lsp/client-registry.ts": {
 		ownerKey:
 			"process-wide: the shared LSP client pool, kept warm across sessions by design",
@@ -2216,7 +2166,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"lsp/document-drift.ts": {
 		ownerKey:
 			"process-wide: per-connection document sync bookkeeping of the shared LSP pool",
-		reason: "synced document records and pending resyncs of one LSP connection",
+		reason:
+			"synced document records and pending resyncs of one LSP service (#6758: its `DocumentDriftSync`, cleared by shutdown)",
 	},
 	"lsp/file-changes.ts": {
 		ownerKey:
@@ -2848,7 +2799,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp-budget.ts": 0,
 	"lsp/aux-notify-pacer.ts": 5,
 	"lsp/capabilities.ts": 1,
-	"lsp/cascade-tier.ts": 1,
+	// 1 -> 0 (#6745): the outstanding-touch registry is gone.
+	"lsp/cascade-tier.ts": 0,
 	// #6638: 20 -> 22 for `startAttemptCounts` and `slowStartKeys`, the
 	// slow-start retry pause and marker of the shared client pool; same lifetime
 	// as `failureCounts`.
@@ -2878,7 +2830,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/created-import-targets.ts": 0,
 	// #5036 N1: `DocumentDriftTracker.synced` + `DocumentDriftTracker.pendingResync`
 	// (class fields) + `SKIPPED.queued` (a module-level literal's member).
-	"lsp/document-drift.ts": 3,
+	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
+	"lsp/document-drift.ts": 4,
 	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
 	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
 	// they go with the service.

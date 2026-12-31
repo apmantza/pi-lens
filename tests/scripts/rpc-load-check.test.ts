@@ -125,9 +125,9 @@ describe("logRecordFailure", () => {
 		expect(
 			logRecordFailure("latency.log", {
 				type: "phase",
-				phase: "cascade_tier3_reconcile_error",
+				phase: "cascade_graph_error",
 			}),
-		).toContain("cascade_tier3_reconcile_error");
+		).toContain("cascade_graph_error");
 		expect(
 			logRecordFailure("latency.log", { type: "phase", phase: "warmup_total" }),
 		).toBeUndefined();

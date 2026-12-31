@@ -3308,6 +3308,7 @@ async function analysePipeline(
 				wordIndex: ctx.wordIndex,
 				onWordIndexUpdated: ctx.onWordIndexUpdated,
 				...(ctx.cascadeOwner ? { sessionOwner: ctx.cascadeOwner } : {}),
+				sessionId: ctx.telemetry?.sessionId,
 			})
 				.then((run) => ({ ...run, origin: cascadeOrigin }))
 				.catch((err): import("./cascade-types.js").CascadeRun => {

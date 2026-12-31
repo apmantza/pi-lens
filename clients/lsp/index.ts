@@ -10,9 +10,7 @@
 
 import { CASCADE_DIAGNOSTICS_TTL_MS } from "../cascade-types.js";
 import * as nodeFs from "node:fs";
-import fs from "node:fs/promises";
 import path from "node:path";
-import { URL } from "node:url";
 import { type OutsideWatchRoot } from "./watch-queue.js";
 export type { OutsideWatchRoot };
 import {
@@ -26,11 +24,6 @@ import {
 	isOptInAuxiliaryServerId,
 	dropExcludedServers,
 } from "../dispatch/auxiliary-lsp.js";
-import {
-	convertLspDiagnostics,
-	lateFindingKey,
-} from "../dispatch/utils/lsp-diagnostics.js";
-import { publishDiskChangeChunked } from "../disk-changes.js";
 import { emitBounded } from "../bounded-telemetry.js";
 import { logLatency } from "../latency-logger.js";
 import {
@@ -57,11 +50,12 @@ import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { abortDeferredLspWork } from "../deferred-lsp-work.js";
 import { clearWorkspaceSweepHoldForSessionStart } from "./workspace-sweep-hold.js";
 import {
-	DocumentDriftTracker,
+	DocumentDriftSync,
 	fingerprintDocumentContent,
 	type DriftDisposition,
 	type DriftSweepOptions,
 	type DriftSweepResult,
+	lastPushSavedOn,
 } from "./document-drift.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
@@ -79,15 +73,14 @@ import {
 	pendingPairGivenUpReason,
 	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
+	primaryFindingKeys,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	isGone,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
-	pathToUri,
 	rootsOverlap,
-	toPosix,
 	uriToPath,
 } from "../path-utils.js";
 export { isGone };
@@ -100,8 +93,9 @@ import {
 	notifyContentDelivered,
 	notifySaveOutcome,
 } from "./notify-delivery.js";
-import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
+import type { LspMutationContext } from "../lsp-mutation.js";
 import {
+	attributeDiagnostics,
 	auxiliaryCoverageGap,
 	auxiliaryPublicationEvidence,
 	type AuxiliaryWaitOutcome,
@@ -121,10 +115,6 @@ import {
 } from "./diagnostic-binding.js";
 import { getServersForFileWithConfig } from "./config.js";
 import { lspLanguageIdForFile } from "./language-id.js";
-import {
-	isLspRequestTimeoutError,
-	type LspRequestTimeoutError,
-} from "./request-timeout-error.js";
 // #2052: deliberately NOT taken from `config.js`. This module's import surface
 // from `config.js` is mirrored by explicit `vi.mock` factories in ~58 test
 // files, so every new symbol taken from there breaks all of them.
@@ -180,11 +170,6 @@ export type {
 	LSPClientAcquisitionOutcome,
 	SpawnedServer,
 } from "./client-registry.js";
-import {
-	getReverseDepsFromIndex,
-	loadReverseDependencyIndexFromSnapshot,
-	type ReverseDependencyIndex,
-} from "../reverse-deps.js";
 import type { LSPServerInfo } from "./server.js";
 import {
 	declinesLooseFileRoot,
@@ -254,13 +239,10 @@ export interface LSPWorkspaceScopeAttribution {
 }
 import { raceToCompletion, type PromiseDescriptor } from "./aggregation.js";
 import {
-	applyWorkspaceEdit,
-	captureRenameExpectedContent,
-	mergeWorkspaceTextEditsByPriority,
-	type RenameTrackedSend,
-	summarizeWorkspaceEdit,
-	validateWorkspaceEdit,
-} from "./edits.js";
+	type LSPRenameFileResult,
+	renameFile as renameFileAcrossServers,
+} from "./rename-file.js";
+import { type RenameTrackedSend } from "./edits.js";
 import { publicationLeavesErrorsOpen } from "./diagnostic-evidence.js";
 import {
 	attemptTsserverSyncDiagnostics,
@@ -269,53 +251,6 @@ import {
 	type TsserverHeldSend,
 } from "./tsserver-sync.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
-
-function destinationUriPreservingSpelling(
-	oldUri: string,
-	oldFilePath: string,
-	newFilePath: string,
-): string {
-	const canonical = new URL(pathToUri(newFilePath));
-	try {
-		const original = new URL(oldUri);
-		const authority = /^file:\/\/([^/]*)/i.exec(oldUri)?.[1] ?? "";
-		if (
-			original.protocol !== "file:" ||
-			(original.host !== "" && original.hostname !== "localhost")
-		) {
-			return canonical.href;
-		}
-		const canonicalDestination = () =>
-			`${original.protocol}//${authority}${canonical.pathname}`;
-		const oldParent = path.resolve(path.dirname(oldFilePath));
-		const newParent = path.resolve(path.dirname(newFilePath));
-		if (normalizeMapKey(oldParent) !== normalizeMapKey(newParent)) {
-			return canonicalDestination();
-		}
-		const slash = original.pathname.lastIndexOf("/");
-		if (slash < 0) return canonicalDestination();
-		let rawName = canonical.pathname.slice(
-			canonical.pathname.lastIndexOf("/") + 1,
-		);
-		const oldRawName = original.pathname.slice(slash + 1);
-		const oldName = decodeURIComponent(oldRawName);
-		const expectedOldName = path.basename(oldFilePath);
-		if (oldName.toLowerCase() !== expectedOldName.toLowerCase()) {
-			return canonicalDestination();
-		}
-		// Keep non-canonical percent-encoding choices from the URI that was
-		// opened (for example `%2E` instead of `.`) while using the new path's
-		// exact basename. The authority and directory spelling are preserved too.
-		for (const match of oldRawName.matchAll(/%([0-9a-f]{2})/gi)) {
-			const encoded = match[0];
-			const decoded = String.fromCharCode(Number.parseInt(match[1], 16));
-			rawName = rawName.split(decoded).join(encoded);
-		}
-		return `${original.protocol}//${authority}${original.pathname.slice(0, slash + 1)}${rawName}`;
-	} catch {
-		return canonical.href;
-	}
-}
 
 // --- Types ---
 
@@ -385,28 +320,6 @@ export const TOUCH_DEBOUNCE_MS = nonNegativeIntEnv(
  * file-level key gave a multi-server scope.
  */
 const RECENT_TOUCH_CAP = 800;
-// #1621: the rename-propagation notifies (`didClose` ahead of the rename,
-// `workspace/didRenameFiles` after) share the exit-notify defect #1620 fixed —
-// a notify write on a pipe that is not draining neither resolves nor rejects,
-// so the bare `await` was unbounded. Rename propagation is best-effort advice
-// to servers, not a correctness gate, so a wedged client's notify gets its own
-// ceiling and a recorded disposition rather than stalling the `Promise.all`
-// for every healthy client alongside it.
-// #1621 F3: floor at 50ms, not 0 — a negative env value (e.g. "-100") is
-// truthy after `Number.parseInt`, so it survives the `|| 1500` fallback and
-// would otherwise reach `withDeadline`'s `ms <= 0` branch. That branch treats
-// the budget as already expired and settles without ever really attempting
-// the notify — a negative override would silently disable rename propagation
-// instead of merely shortening its budget.
-// #4907: capped at the timer ceiling, which Node arms any longer delay as 1 ms.
-const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
-	50,
-	positiveIntEnv(
-		"PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS",
-		1500,
-		MAX_TIMER_DELAY_MS,
-	),
-);
 
 /**
  * One contributor's answer, as the touch returns it: frozen in the merge tick,
@@ -419,50 +332,12 @@ interface AnswerAtMerge {
 	readonly publishedAt?: number | undefined;
 }
 
-// #1621: bound a single rename-propagation notify call and classify how it
-// failed. `withDeadline` rejects with the deterministic `"Timeout after Nms"`
-// message on the timer branch (see deadline-utils.ts) — the same signal
-// `navRequest`/`clientPingLiveness` in clients/lsp/client.ts already match on
-// to tell a timeout from a genuine rejection, reused here rather than forking
-// a second convention.
-type RenameNotifyResult =
-	| { ok: true }
-	| { ok: false; error: string; disposition: RenameNotifyDisposition };
-
-async function runRenameNotify(
-	send: () => Promise<unknown>,
-	timeoutMs: number,
-): Promise<RenameNotifyResult> {
-	try {
-		await withDeadline(send(), { ms: timeoutMs });
-		return { ok: true };
-	} catch (err) {
-		const timedOut =
-			err instanceof Error && err.message.startsWith("Timeout after");
-		return {
-			ok: false,
-			error: err instanceof Error ? err.message : String(err),
-			disposition: timedOut ? "timedOut" : "rejected",
-		};
-	}
-}
 /**
  * #1783: does this client hold the document open? Tolerates a client that does
  * not implement `isDocumentOpen` (a test double, or a future client shape) by
  * answering "no" — the drift backstop then drops the record rather than
  * resyncing a view it cannot confirm exists.
  */
-/**
- * #4535 CR1/CR2: whether the last push of `filePath` that landed on `client`
- * carried a save of those bytes. clangd and Pyrefly re-check a file's
- * dependents on a save and never on a bare change, so only then did the
- * client learn the change from its open-document sync. A closed document has
- * no record, so this is false for it.
- */
-function lastPushSavedOn(client: LSPClientInfo, filePath: string): boolean {
-	const sent = client.getSentContent?.(filePath);
-	return sent !== undefined && sent.savedHash === sent.hash;
-}
 
 /**
  * #6597: which connections last replied `null` to the tsserver ask. vtsls 0.3.0
@@ -576,31 +451,11 @@ export const EARLY_UNBLOCK_GRACE_MS = Math.min(
 	MAX_TIMER_DELAY_MS,
 );
 
-// #1621: a rename-propagation notify failure now records WHY it failed —
-// `timedOut` (the notify write never settled inside its budget) is distinct
-// from `rejected` (the send itself errored) — so an empty failure list still
-// means clean, and a timeout doesn't read as an indistinguishable rejection.
-export type RenameNotifyDisposition = "timedOut" | "rejected";
-export interface RenameNotifyFailure {
-	serverId: string;
-	error: string;
-	disposition: RenameNotifyDisposition;
-}
-
-export interface LSPRenameFileResult {
-	applied: boolean;
-	serverIds: string[];
-	willRenameFailures: Array<{
-		serverId: string;
-		error: string;
-	}>;
-	didRenameFailures: RenameNotifyFailure[];
-	droppedConflicts: number;
-	inputEditCount: number;
-	summary: string[];
-	descriptions?: string[];
-	files?: string[];
-}
+export type {
+	LSPRenameFileResult,
+	RenameNotifyDisposition,
+	RenameNotifyFailure,
+} from "./rename-file.js";
 
 export interface LSPDiagnosticsHealth {
 	health: "ok" | "ok_empty" | "no_clients" | "no_clients_stale" | "destroyed";
@@ -717,13 +572,6 @@ function mergeLspDiagnostics(
 		merged.push(diagnostic);
 	}
 	return merged;
-}
-
-function attributeDiagnostics(
-	serverId: string,
-	diagnostics: import("./client.js").LSPDiagnostic[],
-): import("./client.js").LSPDiagnostic[] {
-	return diagnostics.map((diagnostic) => ({ ...diagnostic, serverId }));
 }
 
 export type LSPDiagnosticsMode = "none" | "document" | "full";
@@ -975,32 +823,8 @@ export class LSPService {
 	 * those falls through to a fresh check rather than serving a stale result.
 	 */
 	private readonly lastKnownContentHash = new Map<string, string>();
-	/**
-	 * #1783: what content actually landed on a language server, per document.
-	 * The drift sweep compares disk (size, mtime) against these records and
-	 * resynchronizes anything an untracked edit moved behind the server's back.
-	 * See `document-drift.ts` for the key design and the pacing rules.
-	 *
-	 * #4503: the tracker is told which documents a live server still holds, so
-	 * its cap never evicts the record of one — that record is the only thing
-	 * comparing the server's stale view against disk. The same answer feeds the
-	 * per-pass drop, from this one wiring point, so eviction and the sweep can
-	 * never disagree.
-	 */
-	private readonly documentDrift = new DocumentDriftTracker({
-		holdsDocument: (filePath) => this.hasLiveClientHoldingDocument(filePath),
-		onCapOverflow: ({ tracked, cap }) => {
-			// Bounded: at most one row per session, emitted when the tracked set
-			// first stands above the cap because every record is still held.
-			logLatency({
-				type: "phase",
-				phase: "lsp_document_drift_cap",
-				filePath: "",
-				durationMs: 0,
-				metadata: { tracked, cap },
-			});
-		},
-	});
+	/** #1783: what each server holds against what is on disk. */
+	private readonly documentDrift: DocumentDriftSync;
 	/**
 	 * #1095: lazily verifies a stored {@link DiagnosticBinding} against current
 	 * disk bytes, memoizing the disk fingerprint per (file, mtime) so repeated
@@ -1119,6 +943,15 @@ export class LSPService {
 			serversWithLiveReaderRoots: (filePath) =>
 				this.serversWithLiveReaderRoots(filePath),
 		});
+		this.documentDrift = new DocumentDriftSync({
+			clients: () => this.state.clients,
+			registry: this.clientRegistry,
+			serversWithLiveReaderRoots: (filePath) =>
+				this.serversWithLiveReaderRoots(filePath),
+			checkDestroyed: () => this.checkDestroyed(),
+			touchFile: (filePath, content, options) =>
+				this.touchFile(filePath, content, options),
+		});
 		this.workspaceSweep = new WorkspaceSweep({
 			checkDestroyed: () => this.checkDestroyed(),
 			demonstratedReadyKeyFor: (server, filePath) =>
@@ -1143,9 +976,9 @@ export class LSPService {
 				await this.sweepDocumentDrift();
 			},
 			hasLiveClientHoldingDocument: (filePath) =>
-				this.hasLiveClientHoldingDocument(filePath),
+				this.documentDrift.hasLiveClientHoldingDocument(filePath),
 			serverIdsNotHoldingDocument: (filePath) =>
-				this.serverIdsNotHoldingDocument(filePath),
+				this.documentDrift.serverIdsNotHoldingDocument(filePath),
 			announceCreatedFiles: (filePaths, extraFiles) =>
 				this.fileChanges.announceCreatedFiles(filePaths, extraFiles),
 			ensureWarmForSweep: (representativeFile, options) =>
@@ -2645,7 +2478,7 @@ export class LSPService {
 				if (!saveSatisfied(notifySaveOutcome(sent))) delivered = false;
 			}
 		}
-		this.recordFullyCoveredSync(
+		this.documentDrift.recordFullyCoveredSync(
 			filePath,
 			text,
 			[{ client, info: server }],
@@ -3174,416 +3007,27 @@ export class LSPService {
 		);
 	}
 
-	/**
-	 * #4493 r2: push the disk bytes of `filePaths` to the PRIMARY servers that
-	 * already hold them, and to no auxiliary. A HEAD move's resync runs this
-	 * first: the primary's view is the one the next read or edit's dispatch
-	 * reads, and an auxiliary's #1714 pacing barrier, waiting out a scanner
-	 * still busy with earlier changes, held the primary's later didChanges back
-	 * past the hook bound when every server went per file (review r1 F1).
-	 * Primaries are not gated, so this costs one write per document. The
-	 * auxiliaries, the importers and the drift records are left to
-	 * {@link resyncGitChangedFiles}, which the caller runs after this. Never
-	 * spawns: a server not holding the document is excluded.
-	 *
-	 * #4528 r1 F1: each client that took a send then answers one request (its
-	 * liveness probe, waited up to `drainMs`). The writes resolve once the
-	 * bytes are in the pipe, not once the server read them; a server still
-	 * working through earlier changes kept publishing checks computed against
-	 * a dependency's old bytes, and a check read right after the sends took
-	 * one. A reply proves every send before it was processed
-	 * (for a server whose replies are `threaded` it proves only liveness).
-	 * `drained` requires measured single-task ordering and a successful probe;
-	 * threaded/unmeasured servers and timeouts are undrained.
-	 *
-	 * #4782: a server may check a document as soon as it reads its change, so a
-	 * dependent sent before its rewritten dependency is checked against the
-	 * dependency's old bytes, and its re-check after the dependency arrives is
-	 * the server's own timer, which can answer after the drain reply. No answer
-	 * carries the dependency's version, so no read can tell. A client whose
-	 * server `rechecks` unchanged bytes is therefore sent each document again,
-	 * after the last one it was sent, before the drain: the server's latest check
-	 * of each follows every change of this pass, and the re-send's version bump
-	 * lets a versioned server's older answer be dropped as superseded. The
-	 * re-send clears the path's stored answer, so the dispatch read waits for
-	 * the answer to it; the drain below runs only for `single-task-ordered`
-	 * clients, and no row declared `rechecks` is one. Both sends carry the stamp
-	 * taken before the read (#3481): a parallel tool's newer read of the same
-	 * path, sent in between, makes the queue drop this pass's older bytes.
-	 */
-	async resyncHeldPrimaries(
+	/** Owner: {@link DocumentDriftSync.resyncHeldPrimaries}. */
+	resyncHeldPrimaries(
 		filePaths: readonly string[],
 		drainMs: number,
 	): Promise<{ sent: number; drained: boolean }> {
-		let sent = 0;
-		const sentTo = new Map<
-			string,
-			{
-				client: LSPClientInfo;
-				ordered: boolean;
-				rechecks: boolean;
-				documents: Array<{
-					filePath: string;
-					content: string;
-					readStamp: number;
-				}>;
-			}
-		>();
-		for (const filePath of filePaths) {
-			if (this.checkDestroyed()) break;
-			const servers = getServersForFileWithConfig(filePath);
-			const exclude = await this.serverIdsNotHoldingDocument(filePath);
-			for (const server of servers)
-				if (isAuxiliary(server)) exclude.add(server.id);
-			if (servers.every((server) => exclude.has(server.id))) continue;
-			const readStamp = performance.now();
-			let content: string;
-			try {
-				content = await fs.readFile(filePath, "utf8");
-			} catch {
-				// Gone or unreadable: the drift resync after this reports it vanished.
-				continue;
-			}
-			await this.touchFile(filePath, content, {
-				diagnostics: "none",
-				source: "head_move_primary",
-				// #4535 F2: disk bytes that changed outside pi-lens are a save;
-				// clangd and Pyrefly re-check a dependent only on didSave.
-				saved: true,
-				clientScope: "all",
-				excludeServerIds: exclude,
-				readStamp,
-			});
-			sent += 1;
-			for (const server of servers) {
-				if (exclude.has(server.id)) continue;
-				const root = await this.clientRegistry.resolveServerRoot(
-					server,
-					filePath,
-				);
-				const key = root ? `${server.id}:${normalizeMapKey(root)}` : undefined;
-				const client = key ? this.state.clients.get(key) : undefined;
-				if (key && client) {
-					const traits = serverTraits(server);
-					const documents = sentTo.get(key)?.documents ?? [];
-					documents.push({ filePath, content, readStamp });
-					sentTo.set(key, {
-						client,
-						ordered: traits.replyOrdering === "single-task-ordered",
-						rechecks: traits.resendRecheck === "rechecks",
-						documents,
-					});
-				}
-			}
-		}
-		if (sentTo.size === 0) return { sent, drained: true };
-		await Promise.all(
-			[...sentTo.values()].flatMap(({ client, rechecks, documents }) =>
-				(rechecks ? documents : [])
-					.slice(0, -1)
-					.map(({ filePath, content, readStamp }) =>
-						client.notify.open(
-							filePath,
-							content,
-							lspLanguageIdForFile(filePath),
-							undefined,
-							undefined,
-							undefined,
-							readStamp,
-						),
-					),
-			),
-		);
-		const answers = await Promise.all(
-			[...sentTo.values()].map(async ({ client, ordered }) => {
-				// #4528 r2: a threaded or unmeasured reply proves only liveness.
-				if (!ordered) return false;
-				try {
-					return (await client.pingLiveness?.(drainMs)) ?? true;
-				} catch {
-					return false;
-				}
-			}),
-		);
-		return { sent, drained: answers.every(Boolean) };
+		return this.documentDrift.resyncHeldPrimaries(filePaths, drainMs);
 	}
 
-	/**
-	 * Re-sync the open views affected by one recovered Git tree change. The
-	 * recovery seam already owns the changed-path set, so this deliberately
-	 * reads only the cached reverse-import index and never runs another diff.
-	 *
-	 * #3828 r3: `saved` makes the push of each changed path a save (the caller
-	 * wrote it); the importers added here are never saves. The answer names
-	 * what this pass did to each changed path, keyed as given: `unheld` when no
-	 * live client holds it, `deferred` when the pass did not reach it (it stays
-	 * queued, with its save), else the pass's own disposition.
-	 */
-	async resyncGitChangedFiles(
+	/** Owner: {@link DocumentDriftSync.resyncGitChangedFiles}. */
+	resyncGitChangedFiles(
 		changedPaths: readonly string[],
-		/**
-		 * #4493 `maxPasses`: forced passes this call may run, serially, while a
-		 * target it queued is still waiting; each pass keeps the per-pass cap. A
-		 * HEAD move passes more than one so its held documents heal before its
-		 * tool_result returns; the default is the one paced pass (#2817 r2 F1).
-		 */
 		options: { saved?: boolean; maxPasses?: number } = {},
 	): Promise<ReadonlyMap<string, DriftDisposition>> {
-		const dispositions = new Map<string, DriftDisposition>();
-		if (this.checkDestroyed() || changedPaths.length === 0) {
-			return dispositions;
-		}
-		const targets = new Set<string>();
-		/** Each changed path as given, to the target it resolves to. */
-		const changed = new Map<string, string>();
-		/** Loading an index parses the whole project snapshot, so once per root. */
-		const indexes = new Map<string, ReverseDependencyIndex | null>();
-		for (const changedPath of changedPaths) {
-			const resolved = path.resolve(changedPath);
-			for (const server of this.serversWithLiveReaderRoots(resolved)) {
-				const root = await this.clientRegistry.resolveServerRoot(
-					server,
-					resolved,
-				);
-				if (!root) continue;
-				const rootKey = normalizeMapKey(root);
-				let index = indexes.get(rootKey);
-				if (index === undefined) {
-					index = loadReverseDependencyIndexFromSnapshot({ cwd: root });
-					indexes.set(rootKey, index);
-				}
-				for (const importer of index
-					? getReverseDepsFromIndex(index, resolved)
-					: []) {
-					targets.add(importer);
-				}
-			}
-			targets.add(resolved);
-			changed.set(changedPath, resolved);
-		}
-		const openTargets = [...targets].filter((filePath) =>
-			this.hasLiveClientHoldingDocument(filePath),
-		);
-		const written = new Set(changed.values());
-		this.documentDrift.enqueueResync(
-			openTargets.filter((filePath) => !written.has(filePath)),
-		);
-		this.documentDrift.enqueueResync(
-			openTargets.filter((filePath) => written.has(filePath)),
-			{ saved: options.saved === true },
-		);
-		let pass: DriftSweepResult | undefined;
-		let passes = 0;
-		/** What the passes did to each queued target, the latest pass winning. */
-		const reached = new Map<string, DriftDisposition>();
-		const waiting = (filePath: string): boolean => {
-			const disposition = reached.get(normalizeMapKey(filePath));
-			return disposition === undefined || disposition === "deferred";
-		};
-		for (let n = 0; n < Math.max(1, options.maxPasses ?? 1); n++) {
-			pass = await this.sweepDocumentDrift({ force: true });
-			passes += 1;
-			for (const [key, disposition] of pass?.queued ?? [])
-				reached.set(key, disposition);
-			if (!pass || !openTargets.some(waiting)) break;
-		}
-		logLatency({
-			type: "phase",
-			phase: "lsp_external_change_resync",
-			filePath: changedPaths[0] ?? "",
-			durationMs: 0,
-			metadata: {
-				changedCount: changedPaths.length,
-				enqueued: openTargets.length,
-				deferred: pass?.deferred ?? this.documentDrift.pendingResyncCount,
-				// #4493 r2 F3: the forced passes this call ran (it stops once no
-				// queued target is waiting).
-				passes,
-			},
-		});
-		for (const [changedPath, resolved] of changed) {
-			dispositions.set(
-				changedPath,
-				openTargets.includes(resolved)
-					? (reached.get(normalizeMapKey(resolved)) ?? "deferred")
-					: "unheld",
-			);
-		}
-		return dispositions;
+		return this.documentDrift.resyncGitChangedFiles(changedPaths, options);
 	}
 
-	/**
-	 * #1783: disk-drift backstop. Stat one batch of the documents a language
-	 * server currently holds, and re-push any whose bytes on disk no longer
-	 * match what the server was last given.
-	 *
-	 * Why this exists: an edit made outside the tracked write/edit path (a
-	 * bash-tool bulk edit) sends no `didChange`, so the server keeps publishing
-	 * pre-edit diagnostics with nothing to correct it. The resync-on-read path
-	 * only fires for a file the session reads again; a file that is edited and
-	 * never re-read stayed stale for the life of the server.
-	 *
-	 * Hot-path contract: callers fire this WITHOUT awaiting it. It is
-	 * rate-limited to one pass per drift-check interval (10s default),
-	 * stats at most 64 documents per pass, reads only the ones whose stat
-	 * already diverged, and issues at most 4 resyncs per pass serially. So the
-	 * steady-state cost on the touch path is zero, and the worst-case cost of a
-	 * pass is 64 stats plus up to 4 reads, off the caller's critical path.
-	 *
-	 * Never spawns: a document with no live client already holding it open has
-	 * no stale view to correct, so its record is dropped instead of resynced.
-	 */
-	async sweepDocumentDrift(
+	/** Owner: {@link DocumentDriftSync.sweepDocumentDrift}. */
+	sweepDocumentDrift(
 		options: DriftSweepOptions = {},
 	): Promise<DriftSweepResult | undefined> {
-		if (this.checkDestroyed()) return undefined;
-		return this.documentDrift.sweep(
-			{
-				resync: async (filePath, content, _driftAgeMs, readStamp, saved) => {
-					// A file past the sync bound is never framed to a server (every other
-					// writer skips it). Returning false keeps the old record, so the pass
-					// reports a failed resync and retries once the file is small again.
-					if (exceedsLspSyncLimits(content).tooLarge) return false;
-					// Reuse the normal touch path so the resync inherits the existing
-					// per-server notify-write budget, the #743 backpressure demotion and
-					// the client-lease machinery. diagnostics:"none" keeps it a pure
-					// content push — the next genuine query gets correct diagnostics
-					// because the server's view is now right, not because this call
-					// waited for them.
-					//
-					// Scope "all" MINUS the servers that are not holding this document:
-					// the resync must cover every view that is actually stale, primary
-					// and auxiliary alike, and the exclusion set is what keeps that from
-					// spawning anything (see serverIdsNotHoldingDocument). The write is
-					// still one per held server through the same bounded notify path, so
-					// the per-pass resync cap continues to bound the total writes.
-					await this.touchFile(filePath, content, {
-						diagnostics: "none",
-						source: "drift_resync",
-						clientScope: "all",
-						excludeServerIds: await this.serverIdsNotHoldingDocument(filePath),
-						readStamp,
-						// #3828 r3: a target its caller queued as a save; #4535: every
-						// changed file the stat backstop heals.
-						saved: saved === true,
-					});
-					// touchFile swallows a rejected or timed-out notify write so the
-					// caller's edit keeps moving, so its return proves nothing about
-					// whether the heal landed. The drift record is stamped in exactly
-					// one place — recordFullyCoveredSync, and only on full coverage —
-					// so "did the record advance to this content" IS the answer.
-					// #6582: a touch that had nothing to send stamps nothing, so the
-					// servers' own records answer for it. A save it owes counts too:
-					// nothing but this recovery sends it again.
-					return (
-						this.documentDrift.peek(filePath)?.fingerprint ===
-							fingerprintDocumentContent(content) ||
-						this.everyHolderHas(
-							filePath,
-							this.hashContent(content),
-							saved === true,
-						)
-					);
-				},
-				// #4503: the tracker's own `holdsDocument` answers this same question
-				// (wired once, where the tracker is built), so the pass does not repeat
-				// the wiring here.
-				onChangedOnDisk: (filePaths) => this.publishDriftHeartbeat(filePaths),
-				onDrift: (event) => {
-					// A clean re-stamp, a deleted file and a closed document are all
-					// normal bookkeeping, not degradations. Only a real resync — or a
-					// heal the pacing had to defer — earns a record.
-					if (
-						event.disposition === "unchanged" ||
-						event.disposition === "vanished" ||
-						event.disposition === "unheld"
-					) {
-						return;
-					}
-					// Bounded record, per-file so the identity of the stuck document
-					// survives aggregation. `incrementDegradationCount` keeps one entry
-					// per file with an exact repeat tally instead of N entries.
-					incrementDegradationCount({
-						kind: "lsp-document-drift",
-						subject: event.filePath,
-						reason:
-							event.disposition === "deferred"
-								? `disk drift deferred by resync pacing after ${event.driftAgeMs}ms`
-								: event.disposition === "failed"
-									? `resync FAILED after ${event.driftAgeMs}ms of untracked disk drift; view still stale (${event.syncedSize}->${event.diskSize} bytes)`
-									: `resynced after ${event.driftAgeMs}ms of untracked disk drift (${event.syncedSize}->${event.diskSize} bytes)`,
-					});
-					logLatency({
-						type: "phase",
-						phase: "lsp_document_drift",
-						filePath: event.filePath,
-						// An AGE (now minus the document's last sync), not a span (#5379).
-						ageMs: event.driftAgeMs,
-						metadata: {
-							disposition: event.disposition,
-							driftAgeMs: event.driftAgeMs,
-							syncedSize: event.syncedSize,
-							diskSize: event.diskSize,
-						},
-					});
-				},
-			},
-			options,
-		);
-	}
-
-	/**
-	 * #4535 D5: the drift heartbeat's publish. A pass found these held
-	 * documents changed on disk and resynced them, a change pi-lens did not
-	 * author, so it goes out as one `drift-heartbeat` change per root of the
-	 * live clients holding it. The LSP consumer is not delivered this origin
-	 * (the pass IS the resync); the diagnostics cache is, and refuses the
-	 * entries scanned before the publish whose dependency scope holds a
-	 * changed path.
-	 *
-	 * The subscribers module is imported lazily: a static edge would close the
-	 * cycle `lsp/index -> disk-change-subscribers -> lsp/capabilities ->
-	 * lsp/index`. Registering here keeps one registration path
-	 * (`ensureDiskChangeSubscribers`) for the pi host and the MCP host alike,
-	 * and a pass that runs before any other detector still reaches the cache.
-	 * No runtime: the service holds none, so the publish allocates no sequence.
-	 *
-	 * The pass awaits this, so a caller that awaits the sweep before it reads
-	 * (the MCP route's forced full pass) reads a cache that already refused the
-	 * stale entries. It never rejects: a publish that fails costs the cache its
-	 * refusal, never the pass its result (a HEAD move's drift answer awaits the
-	 * same pass), and is recorded once.
-	 */
-	private async publishDriftHeartbeat(
-		filePaths: readonly string[],
-	): Promise<void> {
-		const byRoot = new Map<string, Set<string>>();
-		for (const filePath of filePaths) {
-			for (const client of this.state.clients.values()) {
-				if (!client.isAlive() || !documentIsOpenOn(client, filePath)) continue;
-				const paths = byRoot.get(client.root) ?? new Set<string>();
-				paths.add(filePath);
-				byRoot.set(client.root, paths);
-			}
-		}
-		try {
-			const { ensureDiskChangeSubscribers } =
-				await import("../disk-change-subscribers.js");
-			ensureDiskChangeSubscribers();
-			for (const [root, paths] of byRoot)
-				await publishDiskChangeChunked({
-					root,
-					origin: "drift-heartbeat",
-					kind: "observed",
-					paths: [...paths],
-				});
-		} catch (cause) {
-			recordDegradationOnce({
-				kind: "disk-change-heartbeat-publish-failed",
-				subject: "drift-heartbeat",
-				reason: `a drift pass found ${filePaths.length} document(s) changed on disk and could not publish them, so the diagnostics cache was not told: ${cause instanceof Error ? cause.message : String(cause)}`,
-			});
-		}
+		return this.documentDrift.sweepDocumentDrift(options);
 	}
 
 	/** #1783: tracked drift-record count. Test seam for the reset conformance. */
@@ -3591,109 +3035,9 @@ export class LSPService {
 		return this.documentDrift.size;
 	}
 
-	/**
-	 * #1783: does any LIVE client already hold this document open? A record for
-	 * a document no server holds is dropped rather than resynced, so the drift
-	 * backstop can never spawn a server just to correct a view nobody has.
-	 */
-	private hasLiveClientHoldingDocument(filePath: string): boolean {
-		return this.liveHolders(filePath).length > 0;
-	}
-
-	private liveHolders(filePath: string): LSPClientInfo[] {
-		return [...this.state.clients.values()].filter(
-			(client) => client.isAlive() && documentIsOpenOn(client, filePath),
-		);
-	}
-
 	/** #6582: does every live client that holds the document end on this text,
 	 *  with no other send on its way, and with the save if the caller asked for
 	 *  one and the server takes saves? */
-	private everyHolderHas(
-		filePath: string,
-		contentHash: string,
-		saved: boolean,
-	): boolean {
-		const holders = this.liveHolders(filePath);
-		return (
-			holders.length > 0 &&
-			holders.every(
-				(client) =>
-					client.getSentContent?.(filePath)?.hash === contentHash &&
-					client.hasNotifyInFlight?.(filePath) === false &&
-					(!saved ||
-						client.getSaveOptions?.() === undefined ||
-						lastPushSavedOn(client, filePath)),
-			)
-		);
-	}
-
-	/**
-	 * #1783: server ids for this file whose client is NOT currently holding the
-	 * document open — the exclusion set the drift resync passes to
-	 * `clientScope:"all"`.
-	 *
-	 * This is what keeps "resync every server that holds it" and "never spawn"
-	 * compatible. `getClientsForFile` filters by this set BEFORE
-	 * `ensureClientForServer`, so an excluded server is never reached, and every
-	 * remaining server already has a live client that returns from the cache.
-	 * Without it, `clientScope:"all"` would spawn the file's other servers, and
-	 * `clientScope:"primary"` would leave an auxiliary's view stale while the
-	 * record claimed the file was back in sync.
-	 */
-	private async serverIdsNotHoldingDocument(
-		filePath: string,
-	): Promise<Set<string>> {
-		const exclude = new Set<string>();
-		for (const server of this.serversWithLiveReaderRoots(filePath)) {
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
-			);
-			const existing = root
-				? this.state.clients.get(`${server.id}:${normalizeMapKey(root)}`)
-				: undefined;
-			if (existing?.isAlive() && documentIsOpenOn(existing, filePath)) continue;
-			exclude.add(server.id);
-		}
-		return exclude;
-	}
-
-	/**
-	 * #1783: stamp the drift record only when this touch reached EVERY server
-	 * that currently holds the document, and every one of those writes landed.
-	 *
-	 * `at` is the touch's START time, not the moment the write landed. The write
-	 * can take up to the notify budget, and an untracked edit inside that window
-	 * would otherwise be stamped as already-synchronized and become invisible
-	 * (the mtime half of the key compares against this timestamp). Starting the
-	 * clock at the touch — within a millisecond or two of the caller's read —
-	 * narrows that blind window to the caller's own read-to-touch gap.
-	 */
-	private recordFullyCoveredSync(
-		filePath: string,
-		content: string,
-		targeted: readonly SpawnedServer[],
-		allWritesLanded: boolean,
-		at: number,
-		contentFingerprint?: () => string,
-	): void {
-		if (!allWritesLanded || targeted.length === 0) return;
-		const targetedClients = new Set(targeted.map((entry) => entry.client));
-		for (const client of this.state.clients.values()) {
-			if (targetedClients.has(client)) continue;
-			if (!client.isAlive()) continue;
-			// A live client outside this touch's scope still holds the document, so
-			// its view is NOT covered by this content. Recording here would claim it.
-			if (documentIsOpenOn(client, filePath)) return;
-		}
-		this.documentDrift.recordSynced(
-			filePath,
-			content,
-			at,
-			contentFingerprint?.() ?? fingerprintDocumentContent(content),
-		);
-	}
 
 	/**
 	 * Open a file in LSP (sends textDocument/didOpen). Text the server already
@@ -3745,7 +3089,7 @@ export class LSPService {
 				// than letting one client's push claim every view is current.
 				// #3564: and only for content that went on the wire (#3543), the
 				// same `!== false` reading touchFile gives the result.
-				this.recordFullyCoveredSync(
+				this.documentDrift.recordFullyCoveredSync(
 					filePath,
 					content,
 					[spawned],
@@ -4505,7 +3849,7 @@ export class LSPService {
 				// `notifyWriteTimedOutServerIds`. Reading only that list let a deferred
 				// scanner's untouched view be stamped as covered — the same laundering
 				// through a different door.
-				this.recordFullyCoveredSync(
+				this.documentDrift.recordFullyCoveredSync(
 					filePath,
 					content,
 					spawned,
@@ -6651,9 +5995,7 @@ export class LSPService {
 										entry.client.hasActiveProgress?.() === true
 											? undefined
 											: inline.publishedAt,
-									keys: convertLspDiagnostics(inline.diags, filePath).map(
-										lateFindingKey,
-									),
+									keys: primaryFindingKeys(inline.diags, filePath),
 								},
 						entry.client.getDocumentChangedAtMs?.(filePath),
 						{
@@ -7611,7 +6953,10 @@ export class LSPService {
 		let answeredCount = 0;
 		for (const entry of perServerFull) {
 			if (entry.answered) answeredCount++;
-			for (const diagnostic of entry.diagnostics) {
+			for (const diagnostic of attributeDiagnostics(
+				entry.serverId,
+				entry.diagnostics,
+			)) {
 				const key = [
 					diagnostic.range.start.line,
 					diagnostic.range.start.character,
@@ -7619,7 +6964,7 @@ export class LSPService {
 				].join(":");
 				if (seen.has(key)) continue;
 				seen.add(key);
-				merged.push({ ...diagnostic, serverId: entry.serverId });
+				merged.push(diagnostic);
 			}
 		}
 
@@ -8258,7 +7603,8 @@ export class LSPService {
 		);
 	}
 
-	async renameFile(
+	/** Owner: {@link renameFileAcrossServers}. */
+	renameFile(
 		oldFilePath: string,
 		newFilePath: string,
 		options: {
@@ -8267,405 +7613,17 @@ export class LSPService {
 			mutationContext?: LspMutationContext;
 		},
 	): Promise<LSPRenameFileResult> {
-		const cwd = options.cwd;
-		const apply = options.apply ?? false;
-		// Validate the complete resource operation before asking any server for
-		// willRenameFiles edits. This is a read-only preflight, but it reuses the
-		// same confinement, realpath/symlink, existence, and destination checks as
-		// the eventual apply path, so an invalid rename cannot first mutate an
-		// in-workspace file through returned text edits (including previews).
-		await validateWorkspaceEdit(
+		return renameFileAcrossServers(
 			{
-				documentChanges: [
-					{
-						kind: "rename",
-						oldUri: pathToUri(oldFilePath),
-						newUri: pathToUri(newFilePath),
-					},
-				],
-			},
-			cwd,
-		);
-		const priorityServerIds = getServersForFileWithConfig(oldFilePath).map(
-			(server) => server.id,
-		);
-		const activeClients = this.activeClientsForCwd(cwd, priorityServerIds);
-		const willRenameFailures: Array<{
-			serverId: string;
-			error: string;
-		}> = [];
-		let firstTimeout: LspRequestTimeoutError | undefined;
-		let allWillRenameTimedOut = true;
-		const didRenameFailures: RenameNotifyFailure[] = [];
-		const willRenameClients = activeClients.filter(({ serverId, client }) => {
-			if (client.getOperationSupport().willRenameFiles === true) return true;
-			recordDegradationOnce({
-				kind: "lsp-capability-skip",
-				subject: `${serverId}:workspace/willRenameFiles`,
-				reason: client
-					.getMalformedFileOperationRegistrations()
-					.has("willRename")
-					? "malformed-registration"
-					: "no-registration",
-			});
-			return false;
-		});
-
-		// #3734: the instant the servers are asked. Every file a returned edit
-		// writes text to must still hold the bytes each server computed from; a
-		// write that lands from here on is refused inside pi's queue, before any
-		// write. The same instant the `rename` path takes before its request
-		// (#3601); see `captureRenameExpectedContent` for the rules.
-		const renameRequestedAtMs = Date.now();
-		const willResults = await Promise.all(
-			willRenameClients.map(async ({ clientKey, serverId, client }) => {
-				try {
-					return {
-						clientKey,
-						serverId,
-						edit: await client.willRenameFiles(oldFilePath, newFilePath),
-						failed: false,
-					};
-				} catch (err) {
-					const timeout = isLspRequestTimeoutError(err) ? err : undefined;
-					if (timeout && !firstTimeout) firstTimeout = timeout;
-					if (!timeout) allWillRenameTimedOut = false;
-					willRenameFailures.push({
-						serverId,
-						error: err instanceof Error ? err.message : String(err),
-					});
-					return { clientKey, serverId, edit: null, failed: true };
-				}
-			}),
-		);
-
-		// #3734 r3: each answer carries its own outcome. A server id is not a
-		// client: another root of the same server failing must not discard this
-		// one's edit.
-		const successfulWillResults = willResults.filter(
-			(result) => !result.failed,
-		);
-		if (willRenameClients.length > 0 && successfulWillResults.length === 0) {
-			if (firstTimeout && allWillRenameTimedOut) throw firstTimeout;
-			throw new Error(
-				`workspace/willRenameFiles failed for all active LSP servers: ${willRenameFailures.map((failure) => `${failure.serverId}: ${failure.error}`).join("; ")}`,
-			);
-		}
-
-		const merged = mergeWorkspaceTextEditsByPriority(successfulWillResults);
-		const summary = summarizeWorkspaceEdit(merged.edit, cwd);
-		if (!apply) {
-			return {
-				applied: false,
-				serverIds: activeClients.map((entry) => entry.serverId),
-				willRenameFailures,
-				didRenameFailures,
-				droppedConflicts: merged.droppedConflicts,
-				inputEditCount: merged.inputEditCount,
-				summary,
-			};
-		}
-
-		let applied;
-		try {
-			applied = await applyWorkspaceEdit(merged.edit, cwd, {
-				mutationContext: options.mutationContext,
-				observe: false,
+				activeClientsForCwd: (root, priorityServerIds) =>
+					this.activeClientsForCwd(root, priorityServerIds),
+				getTrackedContent: this.getTrackedContent.bind(this),
 				watchedFileSink: this,
-				// #3734: nothing read the old path on this flow, so there is no
-				// target: every text-edited file is bound by its client's send record,
-				// else by its mtime against the instant above (`formal/lsp-rename-edit`,
-				// `Issue3734Bound`).
-				expectedContent: captureRenameExpectedContent(
-					merged.edit,
-					cwd,
-					renameRequestedAtMs,
-					(filePath: string, atCwd: string, sourceClientKeys) =>
-						sourceClientKeys === undefined
-							? this.getTrackedContent(filePath, atCwd)
-							: this.getTrackedContent(filePath, atCwd, sourceClientKeys),
-					undefined,
-					merged.sourceClientKeys,
-				),
-			});
-		} catch (err) {
-			if (options.mutationContext) {
-				const partial = (err as { appliedWorkspaceEdit?: typeof applied })
-					.appliedWorkspaceEdit;
-				if (partial) {
-					recordLspMutation(options.mutationContext, {
-						results: [partial],
-						status: "failed",
-					});
-				}
-			}
-			throw err;
-		}
-		const openDocuments = activeClients
-			.filter(({ client }) => client.isDocumentOpen(oldFilePath))
-			.map(({ clientKey, serverId, client }) => ({
-				clientKey,
-				serverId,
-				client,
-				oldUri: client.getDocumentUri(oldFilePath),
-			}));
-		const closeFailures: RenameNotifyFailure[] = [];
-		// #3477: every active client, not only those that report the document
-		// open now. The close is queued behind any send for the path, so an open
-		// still in flight is closed once it lands, and a client that never had
-		// the document still records it as closed, so a late touch carrying the
-		// renamed-away file's old bytes is not opened.
-		await Promise.all(
-			activeClients.map(async ({ serverId, client }) => {
-				// #1621: bounded so one wedged server's didClose write cannot stall
-				// this Promise.all — and therefore the whole rename — for every
-				// other client alongside it.
-				const result = await runRenameNotify(
-					() => client.closeDocument(oldFilePath),
-					RENAME_NOTIFY_TIMEOUT_MS,
-				);
-				if (!result.ok) {
-					closeFailures.push({
-						serverId,
-						error: result.error,
-						disposition: result.disposition,
-					});
-				}
-			}),
+			},
+			oldFilePath,
+			newFilePath,
+			options,
 		);
-		if (closeFailures.length > 0) {
-			if (options.mutationContext) {
-				recordLspMutation(options.mutationContext, {
-					results: [applied],
-					status: "failed",
-				});
-			}
-			// Do not rename or send didRenameFiles while any server still has the
-			// old document open. Re-open/resync every affected client so a partial
-			// close cannot leave an in-memory document behind the disk contents.
-			// Reopen with the document's ACTUAL language ID (the same resolver every
-			// genuine open uses) rather than a hardcoded "plaintext" fallback — a
-			// wrong languageId here degrades that server's diagnostics until the
-			// next genuine open (#1147 P3-7).
-			const content = await fs.readFile(oldFilePath, "utf-8");
-			const languageId = lspLanguageIdForFile(oldFilePath);
-			const resyncFailures: RenameNotifyFailure[] = [];
-			// #1621 F1: the resync write is the SAME class of notify as the didClose
-			// it is repairing after — a pipe that is wedged for didClose is wedged
-			// for every subsequent write on it too, so this bare await reintroduced
-			// the exact unbounded primitive one Promise.all up. Bound it with the
-			// same budget and record the disposition rather than let a wedged
-			// resync silently move the hang here instead of removing it.
-			await Promise.all(
-				openDocuments.map(async ({ serverId, client }) => {
-					const resyncResult = await runRenameNotify(
-						() =>
-							client.notify
-								.open(oldFilePath, content, languageId, true, true)
-								.then((sent) => {
-									// #3477: the timed-out close is still queued ahead of this
-									// re-open, and the queue refuses a touch behind a close (it
-									// resolves false). #3543: a dead client resolves false too.
-									// Either way it is a failed resync, not a restored document.
-									if (sent === false) {
-										throw new Error(
-											client.isAlive()
-												? "re-open not sent: the close is still queued"
-												: "re-open not sent: the client is dead",
-										);
-									}
-								}),
-						RENAME_NOTIFY_TIMEOUT_MS,
-					);
-					if (!resyncResult.ok) {
-						resyncFailures.push({
-							serverId,
-							error: resyncResult.error,
-							disposition: resyncResult.disposition,
-						});
-					}
-				}),
-			);
-			if (resyncFailures.length > 0) {
-				// A resync failure is not swallowed: the affected client is left with
-				// no open document at all until its next genuine open, so this is
-				// logged for the same reason lsp_client_shutdown records a forced
-				// teardown — a degraded resync must be countable from the log.
-				logLatency({
-					type: "phase",
-					phase: "lsp_rename_resync_failed",
-					filePath: oldFilePath,
-					durationMs: 0,
-					metadata: {
-						failures: resyncFailures.map((failure) => ({
-							serverId: failure.serverId,
-							disposition: failure.disposition,
-							error: failure.error,
-						})),
-					},
-				});
-			}
-			const closeFailureSummary = closeFailures
-				.map(
-					(failure) =>
-						`${failure.serverId} (${failure.disposition}): ${failure.error}`,
-				)
-				.join("; ");
-			const resyncFailureSummary =
-				resyncFailures.length > 0
-					? ` (resync also failed: ${resyncFailures.map((failure) => `${failure.serverId} (${failure.disposition}): ${failure.error}`).join("; ")})`
-					: "";
-			throw new Error(
-				`workspace/didClose failed; rename aborted: ${closeFailureSummary}${resyncFailureSummary}`,
-			);
-		}
-		let renameApplied;
-		try {
-			// Route the resource mutation through the same preflight confinement,
-			// realpath and symlink policy as all other workspace edits. Do not
-			// duplicate that security boundary with a direct mkdir/rename pair.
-			renameApplied = await applyWorkspaceEdit(
-				{
-					documentChanges: [
-						{
-							kind: "rename",
-							oldUri: pathToUri(oldFilePath),
-							newUri: pathToUri(newFilePath),
-						},
-					],
-				},
-				cwd,
-				// #4320, #4346: the applier sends Deleted (old) and Created (new),
-				// what a file watcher reports beside didRenameFiles. A server
-				// without didRename (Pyrefly registers only willRename) otherwise
-				// hears Changed for the destination, whose inode keeps its birth.
-				{
-					observe: false,
-					watchedFileSink: this,
-					// #6541: whose stores the old path's delete reaches; the
-					// mutation itself is recorded once, below.
-					...(options.mutationContext
-						? { mutationContext: options.mutationContext }
-						: {}),
-				},
-			);
-		} catch (err) {
-			if (options.mutationContext) {
-				recordLspMutation(options.mutationContext, {
-					results: [applied],
-					status: "failed",
-				});
-			}
-			throw err;
-		}
-		const relOld =
-			toPosix(path.relative(cwd, oldFilePath)) || path.basename(oldFilePath);
-		const relNew =
-			toPosix(path.relative(cwd, newFilePath)) || path.basename(newFilePath);
-		const renameDescription = `Renamed ${relOld} → ${relNew}`;
-
-		await Promise.all(
-			activeClients.map(async ({ clientKey, serverId, client }) => {
-				// #1971 review: didRename has its own registration. A server that
-				// never asked for didRenameFiles notifications must not receive
-				// them — same chokepoint discipline as the willRename preflight.
-				if (client.getOperationSupport().didRenameFiles !== true) {
-					recordDegradationOnce({
-						kind: "lsp-capability-skip",
-						subject: `${serverId}:workspace/didRenameFiles`,
-						reason: client
-							.getMalformedFileOperationRegistrations()
-							.has("didRename")
-							? "malformed-registration"
-							: "no-registration",
-					});
-					return;
-				}
-				// #3734 r3: this client's own open document; another root of the
-				// same server holds its own spelling, or none.
-				const opened = openDocuments.find(
-					(entry) => entry.clientKey === clientKey,
-				);
-				// #1621: bounded for the same reason as the didClose notify above —
-				// rename propagation is best-effort advice to servers, not a
-				// correctness gate, so a wedged client's notify must not stall the
-				// healthy clients settling alongside it in this Promise.all.
-				const result = await runRenameNotify(
-					() =>
-						opened?.oldUri
-							? client.didRenameFiles(
-									oldFilePath,
-									newFilePath,
-									opened.oldUri,
-									destinationUriPreservingSpelling(
-										opened.oldUri,
-										oldFilePath,
-										newFilePath,
-									),
-								)
-							: client.didRenameFiles(oldFilePath, newFilePath),
-					RENAME_NOTIFY_TIMEOUT_MS,
-				);
-				if (!result.ok) {
-					didRenameFailures.push({
-						serverId,
-						error: result.error,
-						disposition: result.disposition,
-					});
-				}
-			}),
-		);
-
-		const files = [...new Set([...applied.files, oldFilePath, newFilePath])];
-		if (options.mutationContext) {
-			recordLspMutation(options.mutationContext, {
-				results: [
-					{
-						...applied,
-						files,
-						operationTotal:
-							applied.operationTotal + renameApplied.operationTotal,
-						appliedOperationTotal:
-							applied.appliedOperationTotal +
-							renameApplied.appliedOperationTotal,
-						appliedOperationIndexes: [
-							...applied.appliedOperationIndexes,
-							...renameApplied.appliedOperationIndexes.map(
-								(index) => applied.operationTotal + index,
-							),
-						],
-						operationCounts: {
-							textEdits:
-								applied.operationCounts.textEdits +
-								renameApplied.operationCounts.textEdits,
-							create:
-								applied.operationCounts.create +
-								renameApplied.operationCounts.create,
-							rename:
-								applied.operationCounts.rename +
-								renameApplied.operationCounts.rename,
-							delete:
-								applied.operationCounts.delete +
-								renameApplied.operationCounts.delete,
-						},
-						fileDetails: [...applied.fileDetails, ...renameApplied.fileDetails],
-					},
-				],
-				status: "success",
-			});
-		}
-
-		return {
-			applied: true,
-			serverIds: activeClients.map((entry) => entry.serverId),
-			willRenameFailures,
-			didRenameFailures,
-			droppedConflicts: merged.droppedConflicts,
-			inputEditCount: merged.inputEditCount,
-			summary,
-			descriptions: [...applied.descriptions, renameDescription],
-			files,
-		};
 	}
 
 	/**

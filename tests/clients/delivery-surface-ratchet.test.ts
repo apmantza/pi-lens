@@ -62,7 +62,7 @@ const ADMITTED_UNCLASSIFIED: Record<string, string> = {
 		"regex classes built from this file's HOST_* tables: BMP punctuation and spaces, U+00A0..U+3000",
 	"host-edit-normalize.ts: const BOM = String.fromCharCode(HOST_BOM_CODE_POINT);":
 		"the U+FEFF byte-order mark, this file's HOST_BOM_CODE_POINT",
-	"lsp/index.ts: const decoded = String.fromCharCode(Number.parseInt(match[1], 16));":
+	"lsp/rename-file.ts: const decoded = String.fromCharCode(Number.parseInt(match[1], 16));":
 		"decodes a two-hex-digit %XX URI escape, so at most U+00FF",
 };
 
@@ -360,8 +360,6 @@ const OWN_CLAIM_CEILING = 34;
 const CENSUS_EXEMPT: Record<string, string> = {
 	"clients/agent-behavior-client.ts": "renders only the thrashing finding",
 	"clients/agent-nudge.ts": "a context nudge; renders no check verdict",
-	"clients/cascade-format.ts":
-		"cascade findings and gaps; its clean wording is negation only, and cascade results are reported clean by runtime-turn.ts",
 	"clients/dispatch/integration.ts":
 		"in-lane cascade findings; its `clean` is a CascadeSkipReason value for the cascade record",
 	"clients/git-guard.ts":

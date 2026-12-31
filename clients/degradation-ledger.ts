@@ -329,15 +329,6 @@ export type DegradationKind =
 	 */
 	| "cascade-pre-edit-answer"
 	/**
-	 * `cascade-tier3-backlog-evicted`: The tier-3 cascade's outstanding-touch registry
-	 * (`clients/lsp/cascade-tier.ts`) reached its cap before a quiet-window
-	 * reconcile drained it, so the oldest touch was dropped unanswered (#1899).
-	 * The registry is drained in full by every sweep, but the sweep runs on
-	 * pi's `agent_settled` window and dogfood logs show gaps up to 52 minutes;
-	 * this kind means a session out-touched that cadence.
-	 */
-	| "cascade-tier3-backlog-evicted"
-	/**
 	 * `change-log-lock-unavailable`: #3511: the change-log lock stayed held past its bounded wait (or its
 	 * directory failed), so a mutation's seq was allocated and appended without
 	 * it, and that runtime stops stamping fresh snapshots until its next seed.
@@ -499,7 +490,7 @@ export type DegradationKind =
 	 * documents changed on disk and its `drift-heartbeat` publish rejected
 	 * (the subscriber registration failed to load or threw), so the
 	 * diagnostics cache was not told about the change
-	 * (`LSPService.publishDriftHeartbeat`, clients/lsp/index.ts). The resync
+	 * (`DocumentDriftSync`, clients/lsp/document-drift.ts). The resync
 	 * itself is unaffected. Subject: the origin; one row per session.
 	 */
 	| "disk-change-heartbeat-publish-failed"

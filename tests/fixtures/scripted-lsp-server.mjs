@@ -19,7 +19,8 @@
 // `push` publishes instead of answering pulls: `items` (under `whenText`),
 // `delayMs` after each open or change. With `importers` (URIs), a push that
 // found `items` publishes them for those documents too, the way a server
-// reports an importer it was never sent again (#6500).
+// reports an importer it was never sent again (#6500). `importersOnly` gives
+// them the set, an empty one too, and the document itself an empty one (#6745).
 // `firstOnly` with `push` publishes only for the first bytes of a document.
 // `onSetChange` with `push` is docker-language-server as measured (#5961): a
 // `didChange` publishes only when the finding set differs from the last one
@@ -87,15 +88,19 @@ function publish(uri, version, onlyIfChanged) {
 	if (script.silentClean && set === (published.get(uri) ?? "[]") && !found)
 		return;
 	published.set(uri, set);
-	const notify = (target, targetVersion) =>
+	const notify = (target, targetVersion, set = diagnostics) =>
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
-			params: { uri: target, version: targetVersion, diagnostics },
+			params: { uri: target, version: targetVersion, diagnostics: set },
 		});
 	setTimeout(() => {
-		notify(uri, script.noVersion ? undefined : version);
-		if (!found) return;
+		notify(
+			uri,
+			script.noVersion ? undefined : version,
+			script.importersOnly ? [] : diagnostics,
+		);
+		if (!found && !script.importersOnly) return;
 		for (const importer of importers) notify(importer, undefined);
 	}, delayMs ?? 0);
 }
