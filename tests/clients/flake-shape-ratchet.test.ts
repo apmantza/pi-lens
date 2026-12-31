@@ -4188,6 +4188,10 @@ describe("flake-shape scan — raw-timer-wait", () => {
 			'import { setTimeout as timer } from "node:timers/promises"; export function pause(ms: number) { return timer(ms); }',
 		],
 		[
+			"rebound timer import inside a nested call",
+			'import { setTimeout as timer } from "node:timers/promises"; const wait = timer; report(wait(10));',
+		],
+		[
 			"namespace timers/promises import",
 			'import * as timers from "timers/promises"; export function pause(ms: number) { return timers.setTimeout(ms); }',
 		],
