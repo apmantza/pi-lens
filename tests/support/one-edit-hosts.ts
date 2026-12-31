@@ -24,7 +24,6 @@ import { readNdjsonRows } from "./ndjson-rows.js";
 import {
 	GATE_BLOCK,
 	RAN_MARKER,
-	commitAttempt,
 	endTurn,
 	readTarget,
 	received,
@@ -49,10 +48,14 @@ const LANGUAGE_SERVER = path.join(
 );
 const HOOK_BIN = path.join(REPO, "mcp", "analyze-cli.js");
 
-/** One `edit` (a text and what replaces it), or a `write` of the whole file. */
+/**
+ * One `edit` (a text and what replaces it), a `write` of the whole file, or a
+ * shell command that changes a file (pi's `bash`; Claude Code's `Bash`).
+ */
 export type FileEdit =
 	| readonly [file: string, from: string, to: string]
-	| readonly [file: string, content: string];
+	| readonly [file: string, content: string]
+	| { readonly shell: string };
 
 export interface Scenario {
 	/** The project as committed; `src/target.ts` is the file the facts name. */
@@ -87,9 +90,11 @@ export interface Answer {
 	session: string;
 	graph: string;
 	wordIndex: string;
-	/** The bundled checks' `runner:status` rows of the target, and whether the edit has its own row. */
+	/** The target's `runner:status` rows and its `tool_result` latency rows. */
 	runners: string;
 	editRow: string;
+	/** What a hook wrote to stderr: a refusal or a skip can be said only there. */
+	stderr: string[];
 }
 
 function seed(proj: string, scenario: Scenario): string {
@@ -193,7 +198,24 @@ const answered = async (scenario: Scenario, home: string): Promise<void> => {
 const lines = (text: string): string[] =>
 	text.split("\n").flatMap((line) => (line.trim() ? [line.trim()] : []));
 
-/** The parts of a text no two runs share. */
+/**
+ * Every line a comparison drops, with its reason. A line this list does not
+ * name is a fact, so a line nobody planned for reddens the row it lands in.
+ */
+const NOISE: readonly (string | RegExp)[] = [
+	// The hook's heading over a turn end; pi frames the same text as a message.
+	"🔎 pi-lens turn-end",
+	// The fixed footer of a diagnostics report. A cut report says truncated=true
+	// and stays, and so does a `diag` line.
+	"result ok",
+	/^usage tokens=\d+ elapsed-ms=\d+ bytes=\d+ truncated=false$/,
+	"Session cache only; not active validation.",
+	// pi's own tools say this before anything pi-lens appends.
+	/^Successfully (?:replaced \d+ block\(s\) in .+\.|wrote to .+)$/,
+	"(no output)",
+];
+
+/** The parts of a text no two runs or hosts share, and the lines in `NOISE`. */
 function plain(text: string, proj: string): string {
 	return lines(
 		text
@@ -201,25 +223,34 @@ function plain(text: string, proj: string): string {
 			.replaceAll(proj.replaceAll("\\", "/"), "<proj>")
 			.replace(/\S+(?=\/cache\/)/g, "<data>")
 			.replaceAll(AUTOMATION_FRAMING, "")
-			.replace("🔎 pi-lens turn-end\n", "")
-			// Which analyzers are installed is the machine's.
-			.replace(/ Not run: .*|; not run for trust: .*/g, "")
-			.replace(/ \(scanned <1m ago\)/g, "")
-			.replace(/ · \d+ms|, \d+ms/g, "")
-			.split("\nresult ok")[0],
-	).join(" | ");
-}
-
-/** The lines of a session report that name a finding or qualify the answer. */
-const findings = (report: string): string =>
-	report
-		.split(" | ")
-		.filter((line) =>
-			/-FINDING|^- \S+:\S+ \[|^No issues|still holds|not checked, so/.test(
-				line,
-			),
+			// One tool, under each host's name for it.
+			.replaceAll("pilens_diagnostics", "lens_diagnostics")
+			// The age of a result, under a minute old.
+			.replaceAll(" (scanned <1m ago)", "")
+			// Durations.
+			.replace(/ · \d+ms\b|, \d+ms\b/g, ""),
+	)
+		.filter(
+			(line) =>
+				!NOISE.some((noise) =>
+					typeof noise === "string" ? noise === line : noise.test(line),
+				),
 		)
 		.join(" | ");
+}
+
+/**
+ * The keys of a stored record that no fact renders. Each known one differs per
+ * run or is read elsewhere; a new one is named in the fact.
+ */
+const unread = (
+	record: Record<string, unknown>,
+	known: readonly string[],
+): string =>
+	Object.keys(record)
+		.filter((key) => !known.includes(key))
+		.map((key) => ` unread key ${key}`)
+		.join("");
 
 /**
  * The data folder the server made under `base`. Below the temp folder it is
@@ -251,7 +282,7 @@ const graphBuilt = async (
 /** A worklist file as text. */
 function worklist(file: string): string {
 	if (!fs.existsSync(file)) return "empty";
-	const { files, owner } = JSON.parse(fs.readFileSync(file, "utf8")) as {
+	const state = JSON.parse(fs.readFileSync(file, "utf8")) as {
 		files: Record<
 			string,
 			{
@@ -261,13 +292,28 @@ function worklist(file: string): string {
 		>;
 		owner?: { kind: string };
 	};
-	const rows = Object.entries(files).map(
-		([name, { modifiedRanges, importsChanged }]) =>
-			`${name} ${modifiedRanges.map((r) => `${r.start}-${r.end}`).join(",")}${importsChanged ? " importsChanged" : ""}`,
-	);
+	const rows = Object.entries(state.files).map(([name, entry]) => {
+		const ranges = entry.modifiedRanges.map((r) => `${r.start}-${r.end}`);
+		// `lastEdit` is a clock.
+		const rest = unread(entry, [
+			"modifiedRanges",
+			"importsChanged",
+			"lastEdit",
+		]);
+		return `${name} ${ranges.join(",")}${entry.importsChanged ? " importsChanged" : ""}${rest}`;
+	});
+	// Ids, clocks and the turn-end cycle count of one run.
+	const rest = unread(state, [
+		"files",
+		"owner",
+		"sessionId",
+		"lastUpdated",
+		"turnCycles",
+		"maxCycles",
+	]);
 	return rows.length > 0
-		? `${owner?.kind}: ${rows.sort().join("; ")}`
-		: "empty";
+		? `${state.owner?.kind}: ${rows.sort().join("; ")}${rest}`
+		: `empty${rest}`;
 }
 
 const relative = (proj: string, file: string): string =>
@@ -287,51 +333,96 @@ function stored(
 				blockingFiles?: string[];
 			})
 		: undefined;
+	const held = record?.blockingFiles
+		?.map((file) => relative(proj, file))
+		.sort()
+		.join(",");
+	// The commit gate reads the first two. The rest is the text the turn end
+	// tells (a fact of its own), its delivery bookkeeping and its provenance.
+	const recordRest = unread(record ?? {}, [
+		"hasBlockers",
+		"blockingFiles",
+		"content",
+		"blockerContent",
+		"blockerDeliveries",
+		"affectedFiles",
+		"deliveryId",
+		"provenance",
+		"sessionId",
+		"projectSeqStart",
+		"projectSeqEnd",
+		"fileSeqByPath",
+		"fileContentHashes",
+		"affectedFilesTruncated",
+		"blockerWrittenAt",
+		"consumed",
+		"deliverTo",
+	]);
 	const log = path.join(data, "change-log.jsonl");
+	const logRows = fs.existsSync(log) ? readNdjsonRows(log).rows : [];
 	const latency = readNdjsonRows(path.join(home, "latency.log")).rows.filter(
 		(row) => row.filePath === path.join(proj, target),
 	);
+	const changes = logRows
+		.map((row) => {
+			const range = row.changedRange as
+				| { start: number; end: number }
+				| undefined;
+			const lines = range ? `${range.start}-${range.end}` : "no range";
+			// When, by whom and in which turn; `seq` is the last row below.
+			const rest = unread(row, [
+				"source",
+				"filePath",
+				"changedRange",
+				"fileSeq",
+				"seq",
+				"timestamp",
+				"sessionId",
+				"turnIndex",
+			]);
+			return `${row.source} ${relative(proj, String(row.filePath))} ${lines} file seq ${row.fileSeq}${rest}`;
+		})
+		.sort();
 	return {
-		blockerRecord: record?.hasBlockers
-			? `held: ${record.blockingFiles
-					?.map((f) => relative(proj, f))
-					.sort()
-					.join(",")}`
-			: "none",
-		changeLog: (fs.existsSync(log) ? readNdjsonRows(log).rows : [])
-			.map((row) => {
-				const range = row.changedRange as { start: number; end: number };
-				return `${row.source} ${relative(proj, String(row.filePath))} ${range?.start}-${range?.end}`;
-			})
-			.sort(),
-		runners: [
-			...new Set(
-				latency.flatMap((row) =>
-					row.type === "runner" &&
-					["lsp", "tree-sitter"].includes(String(row.runnerId))
-						? [`${row.runnerId}:${row.status}`]
-						: [],
-				),
-			),
-		]
+		blockerRecord: `${record?.hasBlockers ? `held: ${held}` : "none"}${recordRest}`,
+		// In log order: two edits of one message record in either order, and the
+		// project sequence still steps once for each.
+		changeLog:
+			changes.length > 0
+				? [...changes, `project seq ${logRows.map((r) => r.seq).join(",")}`]
+				: [],
+		runners: latency
+			.flatMap((row) =>
+				row.type === "runner" &&
+				// A runner this fixture's own config turns off.
+				(row.metadata as { skipReason?: string } | undefined)?.skipReason !==
+					"disabled-by-config"
+					? [`${row.runnerId}:${row.status}`]
+					: [],
+			)
 			.sort()
 			.join(" "),
 		editRow:
 			latency
-				.flatMap((row) =>
-					row.type === "tool_result" && row.toolName
-						? [`${row.toolName} ${row.result}`]
-						: [],
-				)
+				.flatMap((row) => {
+					if (row.type !== "tool_result") return [];
+					const meta = row.metadata as { preEditCapture?: boolean } | undefined;
+					const when = meta?.preEditCapture ? " before the edit" : "";
+					return [`${row.toolName ?? "dispatch"} ${row.result}${when}`];
+				})
 				.join(", ") || "none",
 	};
 }
 
 /**
- * Split one after-edit text into the findings it tells and everything else.
- * Every fixture message is one upper-case word, so a finding is recognised by
- * its line and that word; the marker above it (or on it) is its severity.
+ * A finding line: its severity marker (or one above), line and message. Every
+ * fixture message is one upper-case word. Each host labels a finding its own way
+ * (`rule`, `[rule]`), which is the one part not compared.
  */
+const FINDING =
+	/^(?:(?:🔴|⚠|🟡|ℹ️?) )?L(\d+)(?: [\w-]+(?::\d+)?)?: ([A-Z]+-FINDING)(?: \[[\w:-]+\]| \([\w-]+\))?$/u;
+
+/** Split one after-edit text into the findings it tells and every other line. */
 function split(text: string): { told: string; notice: string } {
 	const told: string[] = [];
 	const notice: string[] = [];
@@ -339,29 +430,79 @@ function split(text: string): { told: string; notice: string } {
 	for (const line of text.split(" | ").filter(Boolean)) {
 		const marker = /^(🔴|⚠|🟡|ℹ)/u.exec(line)?.[1];
 		if (marker) severity = marker === "🔴" ? "error" : "warning";
-		const found = /\bL(\d+)\b.*?\b([A-Z]+-FINDING)\b/.exec(line);
+		const found = FINDING.exec(line);
 		if (found) told.push(`${severity} L${found[1]} ${found[2]}`);
-		// The header's counts, the source line and the section title repeat the
-		// findings above; anything unknown stays visible.
-		else if (
-			!/^🔎 pi-lens: \S+ — \d+ blocking|^→ |^🔴 STOP — \d+ issue/u.test(line)
-		)
-			notice.push(line);
+		else notice.push(line);
 	}
 	return { told: told.join("; "), notice: notice.join(" | ") };
 }
 
-const graphOf = (report: string): string =>
-	/semantic\.source=\S+/.exec(report)?.[0] ?? report;
-const indexed = (search: string, target: string): string =>
-	lines(search).some((line) =>
-		new RegExp(`^\\d+\\.\\s+${target}\\s`).test(line),
-	)
-		? "finds the edit"
-		: "does not find the edit";
+/**
+ * The function every edit adds below `f`, calling it. Only the review graph
+ * knows of a caller, so `module_report` counts one once the graph has the edit.
+ */
+export const CALLER = "parityCaller";
+
+/** Who `module_report` says is used. Another form of report is quoted whole. */
+function graphOf(report: string): string {
+	const source = /semantic\.source=\S+/.exec(report)?.[0];
+	if (!source) return report;
+	const used = lines(report).flatMap((line) => {
+		const found = /^\d+-\d+\s+(\S+)\s+— exported, used by (\d+)$/u.exec(line);
+		return found ? [`${found[1]} used by ${found[2]}`] : [];
+	});
+	return [source, ...used].join(" ");
+}
+
+/** A search answer: a hit for the target, none, or another form, quoted. */
+function indexed(search: string, target: string): string {
+	const hits = lines(search).flatMap((line) => {
+		const found = /^\d+\.\s+(\S+)\s/.exec(line);
+		return found ? [found[1]] : [];
+	});
+	if (hits.includes(target)) return "finds the edit";
+	return hits.length > 0 || search.includes("No files matched")
+		? "does not find the edit"
+		: search;
+}
+
+/**
+ * The environment's `PATH` without `cue`, for both hosts: the missing-linter
+ * scenario must not depend on the machine. A folder that has it is mirrored
+ * without it under `scratch`, so what else it holds stays found.
+ */
+export function pathWithoutCue(scratch: string): string {
+	const windows = process.platform === "win32";
+	const names = windows ? ["cue.exe", "cue.cmd"] : ["cue"];
+	return (process.env.PATH ?? "")
+		.split(path.delimiter)
+		.flatMap((dir, at) => {
+			if (!names.some((name) => fs.existsSync(path.join(dir, name))))
+				return [dir];
+			// Windows gives no right to make links, so the folder goes as a whole.
+			if (windows) return [];
+			const mirror = path.join(scratch, `path-${at}`);
+			fs.mkdirSync(mirror, { recursive: true });
+			for (const entry of fs.readdirSync(dir))
+				if (!names.includes(entry))
+					fs.symlinkSync(path.join(dir, entry), path.join(mirror, entry));
+			return [mirror];
+		})
+		.join(path.delimiter);
+}
 
 /** The identifier every edit adds, so a hit can only come from the edit. */
 export const PROBE = "parityProbeName";
+
+/** git's own words are not pi-lens's answer, so the command discards them. */
+const COMMIT = `git commit -qm wip >/dev/null 2>&1; echo ${RAN_MARKER}`;
+
+/** A commit that ran, with whatever pi-lens added to the command's answer. */
+function afterCommit(gate: string, proj: string): string {
+	if (!gate.includes(RAN_MARKER)) return gate;
+	const added = plain(gate.replace(RAN_MARKER, ""), proj);
+	return added ? `ran | ${added}` : "ran";
+}
 
 /** pi: the agent's own tools, in one real session. */
 export async function throughPi(
@@ -383,7 +524,7 @@ export async function throughPi(
 import { getProjectDataDir } from ${JSON.stringify(pathToFileURL(path.join(REPO, "clients/file-utils.js")).href)};
 let n = 0;
 export default (pi) => pi.on("tool_result", ({ toolName }) => {
-	if (toolName !== "write" && toolName !== "edit") return;
+	if (!["write", "edit", "bash"].includes(toolName)) return;
 	const list = getProjectDataDir(${JSON.stringify(proj)}) + "/turn-state.json";
 	fs.copyFileSync(list, ${JSON.stringify(copies)} + "/" + n++);
 });
@@ -404,10 +545,17 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 	for (const edits of scenario.turns) {
 		if (edits.length > 0)
 			replies.push(
-				...edits.map(([file]) => step(readTarget(path.join(proj, file)))),
+				...edits.flatMap((change) =>
+					"shell" in change
+						? []
+						: [step(readTarget(path.join(proj, change[0])))],
+				),
 				fauxAssistantMessage(
-					edits.map(([file, from, to]) =>
-						to === undefined
+					edits.map((change) => {
+						if ("shell" in change)
+							return fauxToolCall("bash", { command: change.shell });
+						const [file, from, to] = change;
+						return to === undefined
 							? fauxToolCall("write", {
 									path: path.join(proj, file),
 									content: from,
@@ -415,14 +563,14 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 							: fauxToolCall("edit", {
 									path: path.join(proj, file),
 									edits: [{ oldText: from, newText: to }],
-								}),
-					),
+								});
+					}),
 				),
 			);
 		replies.push(endTurn());
 	}
 	replies.push(
-		step(commitAttempt()),
+		step(fauxToolCall("bash", { command: COMMIT })),
 		step(fauxToolCall("lens_diagnostics", { source: "session", mode: "all" })),
 		step(report),
 		step(search),
@@ -478,14 +626,14 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 	await session.dispose();
 	const text = (tool: string): string[] =>
 		toolResults(transcript, tool).map((result) => result.text);
-	const gate = text("bash")[0] ?? "";
+	// The commit is the last shell command; the ones before it are edits.
+	const gate = text("bash").at(-1) ?? "";
 	const edits = transcript
-		.filter(({ toolName }) => toolName === "write" || toolName === "edit")
-		.map((message) =>
-			split(
-				plain(received(message).text.replace(/^Successfully .*/, ""), proj),
-			),
-		);
+		.filter(({ toolName }) =>
+			["write", "edit", "bash"].includes(String(toolName)),
+		)
+		.slice(0, -1)
+		.map((message) => split(plain(received(message).text, proj)));
 
 	let last = 0;
 	return {
@@ -497,12 +645,9 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 			last += length;
 			return length > 0 ? [worklist(path.join(copies, String(last - 1)))] : [];
 		}),
-		commit: gate.includes(GATE_BLOCK)
-			? "refused"
-			: gate.includes(RAN_MARKER)
-				? "ran"
-				: gate,
-		session: findings(plain(text("lens_diagnostics")[0] ?? "", proj)),
+		commit: gate.includes(GATE_BLOCK) ? "refused" : afterCommit(gate, proj),
+		stderr: [],
+		session: plain(text("lens_diagnostics")[0] ?? "", proj),
 		graph: graphOf(text("module_report").at(-1) ?? ""),
 		wordIndex: indexed(text("symbol_search").at(-1) ?? "", target),
 	};
@@ -513,6 +658,7 @@ function hook(
 	proj: string,
 	env: Record<string, string>,
 	payload: Record<string, unknown>,
+	stderr: string[],
 ): Promise<string> {
 	const scannerTmp = path.join(path.dirname(proj), "scanner-tmp");
 	fs.mkdirSync(scannerTmp, { recursive: true });
@@ -525,19 +671,27 @@ function hook(
 				PI_LENS_TEST_SCANNER_TMPDIR: scannerTmp,
 				PI_LENS_TEST_SCANNER_HARNESS: "1",
 			},
-			stdio: ["pipe", "pipe", "ignore"],
+			stdio: ["pipe", "pipe", "pipe"],
 		});
 		let out = "";
+		let err = "";
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (chunk: string) => {
+			err += chunk;
+		});
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (chunk: string) => {
 			out += chunk;
 		});
 		child.on("error", reject);
-		child.on("close", (code, signal) =>
-			code === 0
-				? resolve(out)
-				: reject(new Error(`the hook ended with ${signal ?? code}: ${out}`)),
-		);
+		child.on("close", (code, signal) => {
+			if (err.trim()) stderr.push(plain(err, proj));
+			if (code === 0) resolve(out);
+			else
+				reject(
+					new Error(`the hook ended with ${signal ?? code}: ${out}${err}`),
+				);
+		});
 		child.stdin.end(JSON.stringify({ cwd: proj, ...payload }));
 	});
 }
@@ -584,23 +738,36 @@ export async function throughMcp(
 		await call("pilens_module_report", { path: path.join(proj, target) });
 		await call("pilens_symbol_search", { query: PROBE });
 		await graphBuilt(() => serverDataDir(env.PILENS_DATA_DIR), target);
+		const stderr: string[] = [];
+		const run = (payload: Record<string, unknown>): Promise<string> =>
+			hook(proj, env, payload, stderr);
 		const told: ReturnType<typeof split>[] = [];
 		const lists: string[] = [];
 		const turnEnd: string[] = [];
 		for (const [turn, edits] of scenario.turns.entries()) {
 			if (turn > 0) await answered(scenario, env.PI_LENS_HOME);
-			for (const [file, from, to] of edits) {
-				const at = path.join(proj, file);
-				fs.writeFileSync(
-					at,
-					to === undefined
-						? from
-						: fs.readFileSync(at, "utf8").replace(from, to),
-				);
-				const out = await hook(proj, env, {
-					hook_event_name: "PostToolUse",
-					tool_input: { file_path: at },
-				});
+			for (const change of edits) {
+				let payload: Record<string, unknown>;
+				if ("shell" in change) {
+					// pi-lens registers its hook for Edit and Write only; the bin is
+					// still sent the command, as a wider matcher would send it.
+					execFileSync("bash", ["-c", change.shell], { cwd: proj });
+					payload = {
+						tool_name: "Bash",
+						tool_input: { command: change.shell },
+					};
+				} else {
+					const [file, from, to] = change;
+					const at = path.join(proj, file);
+					fs.writeFileSync(
+						at,
+						to === undefined
+							? from
+							: fs.readFileSync(at, "utf8").replace(from, to),
+					);
+					payload = { tool_input: { file_path: at } };
+				}
+				const out = await run({ hook_event_name: "PostToolUse", ...payload });
 				told.push(split(plain(out, proj)));
 			}
 			if (edits.length > 0)
@@ -609,9 +776,7 @@ export async function throughMcp(
 						path.join(serverDataDir(env.PILENS_DATA_DIR), "turn-state.json"),
 					),
 				);
-			turnEnd.push(
-				plain(await hook(proj, env, { hook_event_name: "Stop" }), proj),
-			);
+			turnEnd.push(plain(await run({ hook_event_name: "Stop" }), proj));
 		}
 		const facts = stored(
 			proj,
@@ -620,25 +785,25 @@ export async function throughMcp(
 			target,
 		);
 		const at = path.join(proj, target);
+		// pi-lens registers no PreToolUse hook; whatever the bin would say to one
+		// is the answer.
+		const commit =
+			(await run({
+				hook_event_name: "PreToolUse",
+				tool_name: "Bash",
+				tool_input: { command: 'git commit -m "wip"' },
+			})) || "ran";
 		return {
 			...facts,
 			told: told.map((edit) => edit.told),
 			notice: told.map((edit) => edit.notice),
 			turnEnd,
 			worklist: lists,
-			// The bin is the only thing Claude Code runs before a command: it says
-			// nothing about a commit, so the commit runs.
-			commit:
-				(await hook(proj, env, {
-					hook_event_name: "PreToolUse",
-					tool_name: "Bash",
-					tool_input: { command: 'git commit -m "wip"' },
-				})) || "ran",
-			session: findings(
-				plain(
-					await call("pilens_diagnostics", { source: "session", mode: "all" }),
-					proj,
-				),
+			commit,
+			stderr,
+			session: plain(
+				await call("pilens_diagnostics", { source: "session", mode: "all" }),
+				proj,
 			),
 			graph: graphOf(await call("pilens_module_report", { path: at })),
 			wordIndex: indexed(
@@ -646,9 +811,11 @@ export async function throughMcp(
 				target,
 			),
 			analyze: plain(
-				(await call("pilens_analyze", { file: at, cwd: proj })).split(
-					"\n```json",
-				)[0],
+				// The fenced block is the header and rows above it, as JSON.
+				(await call("pilens_analyze", { file: at, cwd: proj })).replace(
+					/\n```json\n[\s\S]*?\n```/,
+					"",
+				),
 				proj,
 			),
 		};

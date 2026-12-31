@@ -12,7 +12,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	type Answer,
+	CALLER,
 	PROBE,
+	pathWithoutCue,
 	type Scenario,
 	throughMcp,
 	throughPi,
@@ -44,10 +46,10 @@ const FAR = "// line\n".repeat(30);
 /** The edit most scenarios make: new lines in `f`, the first naming PROBE. */
 const edit = (...body: string[]) =>
 	[
-		"\treturn a;",
-		[`const ${PROBE} = a;`, ...body, `return ${PROBE} + 1;`]
+		"\treturn a;\n}\n",
+		`${[`const ${PROBE} = a;`, ...body, `return ${PROBE} + 1;`]
 			.map((line) => `\t${line}`)
-			.join("\n"),
+			.join("\n")}\n} function ${CALLER}() { return f(); }\n`,
 	] as const;
 const clean = edit();
 const bad = edit("mustNotCall();");
@@ -65,6 +67,22 @@ const HEAD =
 const HELD = `⚠ 1 file still holds a recorded blocker no check has retired, so no findings here is not a clean result: ${T} (1).`;
 const gap = (what: string, file = T) =>
 	`⚠ 1 file not checked, so no findings is not a clean result: ${file}: ${what}.`;
+/** The header of the hook's answer: its count of what it lists. */
+const counts = (blocking: number, warnings: number, file = T) =>
+	`🔎 pi-lens: ${file} — ${blocking} blocking, ${warnings} warning(s), 0 advisory(ies)`;
+const STOP = "🔴 STOP — 1 issue(s) must be fixed:";
+const ADVISED = `${STOP} | → mustNotCall | ${HINT}`;
+/** The report of a session that holds one blocking finding. */
+const report = (found: string, files = 1) =>
+	`${T}  🔴 1 blocking  cwd=<proj> | ${found} | Summary (${files} files diagnosed this session): | 🔴 1 blocking error`;
+const WARNED = `${T}  1W  cwd=<proj> | Auxiliary summary (1 remaining — 1 warning across 1 file): | Tools: tree-sitter=1 | Rule types (1 active — all named; top 8 show file counts): | - tree-sitter:note [warning] ×1 | Inspect: run lens_diagnostics with auxiliary="full" or includeRules=["tool:rule"] (narrow with paths if truncated). | Summary (1 files diagnosed this session): | 1 warning`;
+const UNSUPPORTED =
+	"LSP may not cover these files; use a file-appropriate validator for unsupported or missing files.";
+const unverified = (unchecked: number, scope: string) =>
+	`Session cache unverified — not a clean verdict: 0 pending file(s), 0 stale finding(s), 0 requested file(s) without cached evidence, ${unchecked} file(s) no check completed on. Not active validation. | Next check: lens_diagnostics source=lsp scope=paths ${scope}. ${UNSUPPORTED}`;
+const unchecked = (what: string, file = T) =>
+	`${gap(what, file)} | ${unverified(1, `paths=["<proj>/${file}"]`)}`;
+const NO_FILES = `No files diagnosed yet this session. | ${unverified(0, "with the changed paths")}`;
 
 // Both hosts, every analysed edit.
 const ranges = (pi: string[], mcp: string[]) =>
@@ -73,14 +91,25 @@ const ranges = (pi: string[], mcp: string[]) =>
 		pi.map((list) => `pi: ${list}`),
 		mcp.map((list) => `mcp: ${list}`),
 	);
+const changed = (...rows: string[]) => [
+	...rows,
+	`project seq ${rows.map((_, at) => at + 1).join(",")}`,
+];
 const logged = (...rows: string[]) =>
 	differs<string[]>(
 		"known defect: no change-log row, so no project sequence step (#6776)",
-		rows,
+		changed(...rows),
 		[],
 	);
-const edits = (row: string) =>
-	differs("known defect: the edit has no latency row (#6776)", row, "none");
+/** pi's latency rows of one analysed edit, and the hook's. */
+const PRE = "dispatch dispatch_complete before the edit";
+const RUN = "dispatch dispatch_complete";
+const edits = (...tools: string[]) =>
+	differs(
+		"known defect: the hook writes the dispatch row only, with no row that names the tool that edited (#6776)",
+		[PRE, ...tools.flatMap((tool) => [RUN, `${tool} completed`])].join(", "),
+		tools.map(() => RUN).join(", "),
+	);
 const quiet = (...pi: string[]) =>
 	differs(
 		"stated reason: a hook that prints for a clean file costs the agent a message per edit",
@@ -94,11 +123,11 @@ const hint = (pi: string[], mcp: string[]) =>
 		mcp,
 	);
 /** The same gap in each host's words; the hook adds what its agent can run. */
-const uncovered = (what: string, line: string, cause = "") =>
+const uncovered = (file: string, what: string, line: string, cause = "") =>
 	differs(
-		"stated reason: the same gap, and the hook names the tool its agent has for it",
+		"stated reason: the same gap, and the hook counts it and names the tool its agent has for it",
 		[`🟡 1 warning(s): | ${line}${cause}`],
-		[hookGap(what, line, cause)],
+		[`${counts(0, 1, file)} | ${hookGap(what, line, cause)}`],
 	);
 const hookGap = (what: string, line: string, cause = "") =>
 	`⚠ not checked: ${what} (no findings is not a clean result) | ⚠ L? pi-lens: ${line}${cause} | (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)`;
@@ -106,6 +135,7 @@ const unavailable = (kind: string, stated = "") =>
 	`Pi-lens ${kind} analysis unavailable — a language tool is missing, timed out, or failed to run, or the LSP server isn't ready yet, so this file was not fully checked (not a clean result).${stated}`;
 const SILENT = "typescript silent (diagnostics are incomplete)";
 const silent = uncovered(
+	T,
 	SILENT,
 	"coverage: typescript silent — diagnostics are incomplete (not a clean result).",
 	" | cause: typescript: no document diagnostics arrived within the wait budget.",
@@ -116,39 +146,44 @@ const cleanEdit: Row = {
 	told: [""],
 	notice: quiet(TICK),
 	turnEnd: [""],
-	worklist: ranges([`${T} 3-4`], [`${T} 1-6 importsChanged`]),
+	worklist: ranges([`${T} 3-5`], [`${T} 1-6 importsChanged`]),
 	blockerRecord: "none",
 	commit: "ran",
-	changeLog: logged(`agent-edit ${T} 3-4`),
+	changeLog: logged(`agent-edit ${T} 3-5 file seq 1`),
 	session: CLEAN,
-	graph: "semantic.source=review-graph",
+	graph: "semantic.source=review-graph f used by 1",
 	wordIndex: differs(
 		"known defect in pi: after one symbol_search the session keeps answering from that copy of the index (#6776)",
 		"does not find the edit",
 		"finds the edit",
 	),
 	runners: "lsp:succeeded tree-sitter:succeeded",
-	editRow: edits("edit completed"),
+	stderr: [],
+	editRow: edits("edit"),
 };
 const longer: Partial<Row> = {
-	worklist: ranges([`${T} 3-5`], [`${T} 1-7 importsChanged`]),
-	changeLog: logged(`agent-edit ${T} 3-5`),
+	worklist: ranges([`${T} 3-6`], [`${T} 1-7 importsChanged`]),
+	changeLog: logged(`agent-edit ${T} 3-6 file seq 1`),
 };
-const held = (found: string): Partial<Row> => ({
+/** pi leaves a file with a blocker out of the graph; the hook's host has it. */
+const ungraphed = differs(
+	"known defect in pi: the graph does not get an edit that has a blocker (#6776)",
+	"semantic.source=review-graph",
+	"semantic.source=review-graph f used by 1",
+);
+const NO_HOOK =
+	"known defect: pi-lens registers no PreToolUse hook, so nothing stops the commit (#6776)";
+const held = (found: string, files = 1): Partial<Row> => ({
 	blockerRecord: differs(
 		"known defect: no held blocker is recorded (#6776)",
 		`held: ${T}`,
 		"none",
 	),
-	commit: differs(
-		"stated reason: an MCP host cannot stop a commit",
-		"refused",
-		"ran",
-	),
+	commit: differs(NO_HOOK, "refused", "ran"),
 	session: differs(
 		"known defect: the report does not say a blocker is held (#6776)",
-		`${found} | ${HELD}`,
-		found,
+		`${report(found, files)} | ${HELD}`,
+		report(found, files),
 	),
 	// Neither host indexes a file while it has a blocker.
 	wordIndex: "does not find the edit",
@@ -158,12 +193,45 @@ const newError: Partial<Row> = {
 	...longer,
 	...held(RULE),
 	told: ["error L4 RULE-FINDING"],
-	notice: hint([HINT], [""]),
+	notice: hint([ADVISED], [counts(1, 0)]),
+	graph: ungraphed,
 	runners: "lsp:succeeded tree-sitter:failed",
 };
 const far: Partial<Row> = {
-	worklist: ranges([`${T} 34-35`], [`${T} 1-37 importsChanged`]),
-	changeLog: logged(`agent-edit ${T} 34-35`),
+	worklist: ranges([`${T} 34-36`], [`${T} 1-37 importsChanged`]),
+	changeLog: logged(`agent-edit ${T} 34-36 file seq 1`),
+};
+/** pi recovers what a shell command wrote; nothing calls the hook for it. */
+const SHELL =
+	"known defect: pi-lens registers its hook for Edit and Write only, so a shell write is never analysed (#6776)";
+const shellWrite: Partial<Row> = {
+	told: differs(SHELL, ["error L4 RULE-FINDING"], [""]),
+	notice: differs(SHELL, [ADVISED], [""]),
+	worklist: differs(SHELL, [`pi: ${T} 1-7`], ["empty"]),
+	blockerRecord: differs(SHELL, `held: ${T}`, "none"),
+	commit: differs(SHELL, "refused", "ran"),
+	changeLog: differs<string[]>(
+		SHELL,
+		changed(`agent-write ${T} 1-7 file seq 1`),
+		[],
+	),
+	session: differs(SHELL, `${report(RULE)} | ${HELD}`, NO_FILES),
+	// pi's graph build races the shell write, so it has the edit on some runs.
+	graph: differs(
+		"known defect in pi: the graph may or may not get a shell write that has a blocker (#6776)",
+		expect.toBeOneOf([
+			"semantic.source=review-graph",
+			"semantic.source=review-graph f used by 1",
+		]),
+		"semantic.source=review-graph",
+	),
+	wordIndex: "does not find the edit",
+	runners: differs(
+		SHELL,
+		"lsp:succeeded tree-sitter:failed tree-sitter:succeeded",
+		"",
+	),
+	editRow: differs(SHELL, `${PRE}, ${RUN}, write completed`, "none"),
 };
 
 const CASES: Record<
@@ -183,7 +251,12 @@ const CASES: Record<
 		row: {
 			...held("🔴 L1: SERVER-FINDING [scripted:1]"),
 			told: ["error L1 SERVER-FINDING"],
-			notice: [""],
+			notice: differs(
+				"stated reason: each host words its count of the findings its own way",
+				[`${STOP} | → const a = 1;`],
+				[counts(1, 0)],
+			),
+			graph: ungraphed,
 			runners: "lsp:failed tree-sitter:succeeded",
 		},
 	},
@@ -197,10 +270,15 @@ const CASES: Record<
 				[""],
 				["error L1 RULE-FINDING"],
 			),
+			notice: differs(
+				"known defect in pi: the file is called clean (#6776)",
+				[TICK],
+				[counts(1, 0)],
+			),
 			session: differs(
 				"known defect in pi: the session report calls the file clean (#6776)",
 				CLEAN,
-				"🔴 L1: RULE-FINDING [rule]",
+				report("🔴 L1: RULE-FINDING [rule]"),
 			),
 			runners: differs(
 				"known defect in pi: the rule check passes with the error in the file (#6776)",
@@ -216,7 +294,11 @@ const CASES: Record<
 		row: {
 			...longer,
 			told: ["warning L4 NOTE-FINDING"],
-			notice: quiet("⚠ JavaScript/TypeScript: 1 new warning, no blockers"),
+			notice: differs(
+				"stated reason: each host words its count of the findings its own way",
+				["⚠ JavaScript/TypeScript: 1 new warning, no blockers"],
+				[counts(0, 1)],
+			),
 			turnEnd: differs(
 				"known defect: the turn end does not count the new warning (#6776)",
 				[
@@ -224,7 +306,7 @@ const CASES: Record<
 				],
 				[""],
 			),
-			session: "- tree-sitter:note [warning] ×1",
+			session: WARNED,
 		},
 	},
 	"an old warning": {
@@ -242,20 +324,20 @@ const CASES: Record<
 				[
 					"⚠ JavaScript/TypeScript: no blockers | pi-lens cannot tell whether 1 note is new; not listed.",
 				],
-				[""],
+				[counts(0, 1)],
 			),
-			session: "- tree-sitter:note [warning] ×1",
+			session: WARNED,
 		},
 		// Asked for by name, a file's old warnings are listed: the rule above is
 		// the after-edit hook's only.
-		analyze: `${T} [warm] — 0 blocking, 1 warning(s), 0 advisory(ies), 1 total · lsp 0 (succeeded)`,
+		analyze: `${T} [warm] — 0 blocking, 1 warning(s), 0 advisory(ies), 1 total · lsp 0 (succeeded) | diag severity=warning`,
 	},
 	"a fixed blocker": {
 		files: { [T]: base },
 		turns: [[[T, ...bad]], [[T, "\tmustNotCall();\n", ""]]],
 		row: {
 			told: ["error L4 RULE-FINDING", ""],
-			notice: hint([HINT, TICK], ["", ""]),
+			notice: hint([ADVISED, TICK], [counts(1, 0), ""]),
 			turnEnd: differs(
 				"known defect: the turn end does not say the blocker is gone (#6776)",
 				[
@@ -265,12 +347,16 @@ const CASES: Record<
 				["", ""],
 			),
 			worklist: ranges(
-				[`${T} 3-5`, `${T} 4-4`],
+				[`${T} 3-6`, `${T} 4-4`],
 				[`${T} 1-7 importsChanged`, `${T} 1-6 importsChanged`],
 			),
-			changeLog: logged(`agent-edit ${T} 3-5`, `agent-edit ${T} 4-4`),
-			runners: "lsp:succeeded tree-sitter:failed tree-sitter:succeeded",
-			editRow: edits("edit completed, edit completed"),
+			changeLog: logged(
+				`agent-edit ${T} 3-6 file seq 1`,
+				`agent-edit ${T} 4-4 file seq 2`,
+			),
+			runners:
+				"lsp:succeeded lsp:succeeded tree-sitter:failed tree-sitter:succeeded",
+			editRow: edits("edit", "edit"),
 		},
 	},
 	"an ignored file": {
@@ -287,7 +373,7 @@ const CASES: Record<
 			),
 			worklist: ["empty"],
 			changeLog: [],
-			session: "",
+			session: NO_FILES,
 			graph: "semantic.source=none",
 			wordIndex: "does not find the edit",
 			runners: "",
@@ -300,35 +386,47 @@ const CASES: Record<
 		turns: [[[T, ...clean]]],
 		row: {
 			notice: uncovered(
+				T,
 				"no primary language server answered (it could not be started, or was still starting)",
 				unavailable("jsts"),
 			),
-			session: gap(
+			session: unchecked(
 				"no primary language server answered (it could not be started, or was still starting)",
 			),
 			runners: "lsp:skipped tree-sitter:succeeded",
 		},
 	},
-	// Needs a machine without `cue`, as CI's are.
 	"a missing linter": {
 		files: { "q.cue": "package q\na: 1\n" },
 		target: "q.cue",
 		turns: [[["q.cue", "a: 1", "a: 2"]]],
 		row: {
 			notice: uncovered(
-				"no primary language server answered (it is disabled in config by lsp.disabledServers)",
+				"q.cue",
+				"no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 				unavailable("cue", " Stated: cue-vet: not installed."),
 			),
-			session: gap(
-				"no primary language server answered (it is disabled in config by lsp.disabledServers)",
+			session: unchecked(
+				"no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 				"q.cue",
 			),
+			commit: differs(
+				NO_HOOK,
+				"ran | ⚠ CUE unconfirmed — no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
+				"ran",
+			),
+			// pi takes no pre-edit capture of a file its lint runners skip.
+			editRow: differs(
+				"known defect: the hook writes the dispatch row only, with no row that names the tool that edited (#6776)",
+				`${RUN}, edit completed`,
+				RUN,
+			),
 			worklist: ranges(["q.cue 2-2"], ["q.cue 1-3 importsChanged"]),
-			changeLog: logged("agent-edit q.cue 2-2"),
+			changeLog: logged("agent-edit q.cue 2-2 file seq 1"),
 			graph: "semantic.source=none",
 			// The edit does not name PROBE.
 			wordIndex: "does not find the edit",
-			runners: "lsp:skipped",
+			runners: "cue-vet:skipped lsp:skipped",
 		},
 	},
 	"a broken importer": {
@@ -340,6 +438,7 @@ const CASES: Record<
 		turns: [[[T, "function f", `function ${PROBE}`]]],
 		row: {
 			...held(""),
+			graph: "semantic.source=review-graph",
 			turnEnd: differs(
 				"known defect: the importer's error is never told (#6776)",
 				[
@@ -354,11 +453,11 @@ const CASES: Record<
 			),
 			session: differs(
 				"known defect: the importer's error is not in the report (#6776)",
-				"🔴 L1: IMPORTER-FINDING [scripted:1]",
+				`src/user.ts  🔴 1 blocking  cwd=<proj> | 🔴 L1: IMPORTER-FINDING [scripted:1] | Summary (2 files diagnosed this session): | 🔴 1 blocking error`,
 				CLEAN,
 			),
 			worklist: ranges([`${T} 2-2`], [`${T} 1-5 importsChanged`]),
-			changeLog: logged(`agent-edit ${T} 2-2`),
+			changeLog: logged(`agent-edit ${T} 2-2 file seq 1`),
 			wordIndex: cleanEdit.wordIndex,
 		},
 	},
@@ -368,7 +467,7 @@ const CASES: Record<
 		turns: [[[T, ...clean]]],
 		row: {
 			notice: silent,
-			session: gap(SILENT),
+			session: unchecked(SILENT),
 			runners: "lsp:skipped tree-sitter:succeeded",
 		},
 	},
@@ -389,7 +488,7 @@ const CASES: Record<
 				"held: ",
 				"none",
 			),
-			session: `🔴 L1: LATE-FINDING [scripted:1] | ${HELD}`,
+			session: `${report("🔴 L1: LATE-FINDING [scripted:1]")} | ${HELD}`,
 			wordIndex: cleanEdit.wordIndex,
 			runners: "lsp:skipped tree-sitter:succeeded",
 		},
@@ -406,25 +505,29 @@ const CASES: Record<
 		],
 		row: {
 			...newError,
+			...held(RULE, 2),
 			told: ["error L4 RULE-FINDING", ""],
 			notice: differs(
 				"known defect: the finding comes without its advice; the gap is each host's words (#6776)",
-				[HINT, "⚠ .txt unconfirmed — no analyzer handles this file type"],
+				[ADVISED, "⚠ .txt unconfirmed — no analyzer handles this file type"],
 				[
-					"",
-					"⚠ not checked: no analyzer handles this file type (no findings is not a clean result)",
+					counts(1, 0),
+					`${counts(0, 0, "notes.txt")} | ⚠ not checked: no analyzer handles this file type (no findings is not a clean result)`,
 				],
 			),
 			session: differs(
 				"known defect: the report does not say a blocker is held (#6776)",
-				`${RULE} | ${HELD} | ${gap("no analyzer handles this file type", "notes.txt")}`,
-				`${RULE} | ${gap("no analyzer handles this file type", "notes.txt")}`,
+				`${report(RULE, 2)} | ${HELD} | ${gap("no analyzer handles this file type", "notes.txt")}`,
+				`${report(RULE, 2)} | ${gap("no analyzer handles this file type", "notes.txt")}`,
 			),
 			worklist: ranges(
-				[`notes.txt 3-4; ${T} 3-5`],
+				[`notes.txt 3-5; ${T} 3-6`],
 				[`notes.txt 1-6 importsChanged; ${T} 1-7 importsChanged`],
 			),
-			changeLog: logged("agent-edit notes.txt 3-4", `agent-edit ${T} 3-5`),
+			changeLog: logged(
+				"agent-edit notes.txt 3-5 file seq 1",
+				`agent-edit ${T} 3-6 file seq 1`,
+			),
 		},
 	},
 	"the same bytes again": {
@@ -432,23 +535,34 @@ const CASES: Record<
 		turns: [[[T, ...bad]], [[T, base.replace(...bad)]]],
 		row: {
 			...newError,
+			runners:
+				"lsp:succeeded lsp:succeeded tree-sitter:failed tree-sitter:failed",
 			told: differs(
 				"stated reason: the hook cannot see what its agent was told, and an error may repeat",
 				["error L4 RULE-FINDING", ""],
 				["error L4 RULE-FINDING", "error L4 RULE-FINDING"],
 			),
 			notice: hint(
-				[HINT, "🔴 Still unfixed: 1 blocker reported earlier (L4 rule)."],
-				["", ""],
+				[ADVISED, "🔴 Still unfixed: 1 blocker reported earlier (L4 rule)."],
+				[counts(1, 0), counts(1, 0)],
 			),
+			graph: "semantic.source=review-graph f used by 1",
 			turnEnd: ["", ""],
 			worklist: ranges(
-				[`${T} 3-5`, `${T} 1-7`],
+				[`${T} 3-6`, `${T} 1-7`],
 				[`${T} 1-7 importsChanged`, `${T} 1-7 importsChanged`],
 			),
-			changeLog: logged(`agent-edit ${T} 3-5`, `agent-write ${T} 1-7`),
-			editRow: edits("edit completed, write completed"),
+			changeLog: logged(
+				`agent-edit ${T} 3-6 file seq 1`,
+				`agent-write ${T} 1-7 file seq 2`,
+			),
+			editRow: edits("edit", "write"),
 		},
+	},
+	"a script write": {
+		files: { [T]: base },
+		turns: [[{ shell: `cat > ${T} <<'EOF'\n${base.replace(...bad)}EOF` }]],
+		row: shellWrite,
 	},
 	"an untrusted project": {
 		files: { [T]: base },
@@ -465,14 +579,14 @@ const CASES: Record<
 			notice: differs(
 				"known defect: the finding comes without its advice; only pi has a trust gap to tell (#6776)",
 				[
-					`${HINT} | 🟡 1 warning(s): | Pi-lens jsts analysis unavailable — lsp: it can run the project's own code, and pi has not trusted the project, so this file was not checked (not a clean result).`,
+					`${ADVISED} | 🟡 1 warning(s): | Pi-lens jsts analysis unavailable — lsp: it can run the project's own code, and pi has not trusted the project, so this file was not checked (not a clean result).`,
 				],
-				[""],
+				[counts(2, 0)],
 			),
 			session: differs(
 				"known defect: the report does not say a blocker is held; only pi has a trust gap to tell (#6776)",
-				`${RULE} | ${HELD} | ${gap("no primary language server answered (it was refused because the project is not trusted)")}`,
-				`🔴 L1: SERVER-FINDING [scripted:1] | ${RULE}`,
+				`${report(RULE)} | ${HELD} | ${gap("no primary language server answered (it was refused because the project is not trusted)")}`,
+				`${T}  🔴 2 blocking  cwd=<proj> | 🔴 L1: SERVER-FINDING [scripted:1] | ${RULE} | Summary (1 files diagnosed this session): | 🔴 2 blocking errors`,
 			),
 			runners: differs(
 				"stated reason: an MCP host has no trust answer to read, so the server runs (#4300)",
@@ -511,6 +625,8 @@ describe.skipIf(ambientSocketNameIsShared())("one edit, pi and MCP", () => {
 	beforeAll(async () => {
 		// Each scenario waits for the graph file; it need not take 1.5 s.
 		vi.stubEnv("PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS", "50");
+		// Both hosts and the servers they start resolve tools on this PATH.
+		vi.stubEnv("PATH", pathWithoutCue(fixture.root));
 		late = await run(LATE);
 	}, LIMIT);
 	afterAll(() => {
