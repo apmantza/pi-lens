@@ -810,6 +810,7 @@ describe("the cascade does not read a pre-edit answer as this edit's clean", () 
 				inconclusive: false,
 				retouched: true,
 				askedFor: ["held-empty"],
+				heldMs: expect.any(Number),
 			});
 		} finally {
 			env.cleanup();

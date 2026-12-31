@@ -41,6 +41,8 @@ export interface Reasked {
 	touch: TouchFileResult | undefined;
 	reasons: ReaskReason[];
 	serverId?: string;
+	/** How much longer the held answer would have waited (`cascade.log`). */
+	heldMs?: number;
 	/** The last touch is an answer about the state after the edit. */
 	answered: boolean;
 }
@@ -60,6 +62,7 @@ export async function askUntilAnswered(
 		if (!next) break;
 		reasked.reasons.push(next.reason);
 		reasked.serverId = next.serverId;
+		reasked.heldMs = next.heldMs;
 		const again = await neighbour.resend(next.maxWaitMs);
 		reasked.answered =
 			again !== undefined &&
@@ -77,7 +80,13 @@ async function reasonToAsk(
 	touch: TouchFileResult,
 	neighbour: Neighbour,
 ): Promise<
-	{ reason: ReaskReason; serverId: string; maxWaitMs?: number } | undefined
+	| {
+			reason: ReaskReason;
+			serverId: string;
+			maxWaitMs?: number;
+			heldMs?: number;
+	  }
+	| undefined
 > {
 	const cause = touch.inconclusiveReason ?? "diagnostics-wait";
 	// Beside an unavailable primary the answer is an alternate's: a send to the
@@ -98,7 +107,13 @@ async function reasonToAsk(
 	if (leftMs < SECOND_ASK_FLOOR_MS) return undefined;
 	const maxWaitMs = Math.min(neighbour.budgetMs, leftMs);
 	const held = touchPrimaryAnswered(touch) ? undefined : touch.heldEmptyAnswer;
-	if (held) return { reason: "held-empty", serverId: held.serverId, maxWaitMs };
+	if (held)
+		return {
+			reason: "held-empty",
+			serverId: held.serverId,
+			maxWaitMs,
+			heldMs: held.forMs,
+		};
 	// A server that answered no re-send at all is silent or hung, and another
 	// round would only spend the budget.
 	return serverId !== undefined && neighbour.answeredResend.has(serverId)

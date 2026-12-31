@@ -2771,6 +2771,7 @@ export async function computeCascadeForFile(
 							touch: rawDiags,
 							reasons: askedFor,
 							serverId: askedServerId,
+							heldMs,
 							answered,
 						} = await askUntilAnswered(await touchNeighbor(false), {
 							resend: (waitMs) => touchNeighbor(true, waitMs),
@@ -2795,7 +2796,7 @@ export async function computeCascadeForFile(
 						}
 						const askedNote =
 							askedFor.length > 0
-								? { retouched: true, askedFor: [...askedFor] }
+								? { retouched: true, askedFor, ...(heldMs && { heldMs }) }
 								: {};
 						if (!rawDiags) {
 							// #3483: the idle reset can destroy the service this compute
