@@ -1,5 +1,4 @@
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { findToolConfig } from "../../tool-config-presence.js";
@@ -70,11 +69,10 @@ function parseTflintOutput(
 	// best-effort — and names each issue's own `range.filename`, relative to
 	// the directory it ran in (`toolCwd`, which is the file's dir, not the
 	// runner cwd).
-	const absTarget = path.resolve(toolCwd, filePath);
 	const diagnostics = issues.flatMap((issue): Diagnostic[] => {
 		if (
 			issue.range.filename &&
-			!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
+			!sink.isTarget(toolCwd, issue.range.filename, filePath)
 		) {
 			sink.otherFile({
 				file: issue.range.filename,

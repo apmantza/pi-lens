@@ -307,6 +307,51 @@ describe("rust-clippy status is the execution outcome (#3751)", () => {
 		}
 	});
 
+	// #6761, cargo 1.x bytes for a workspace member: spans are relative to the
+	// workspace root, so resolved against the member they named no file and the
+	// finding was dropped.
+	it("reads a workspace member's finding, named from the workspace root", async () => {
+		const env = setupTestEnvironment("pi-lens-clippy-member-");
+		try {
+			const member = path.join(env.tmpDir, "pkg");
+			fs.mkdirSync(member);
+			const rootManifest = path.join(env.tmpDir, "Cargo.toml");
+			fs.writeFileSync(rootManifest, '[workspace]\nmembers = ["pkg"]\n');
+			const filePath = writeCrate(member);
+			const output = [
+				{
+					reason: "compiler-message",
+					message: {
+						code: { code: "clippy::eq_op" },
+						level: "warning",
+						message: "equal operands",
+						spans: [
+							{ file_name: "pkg/src/main.rs", line_start: 2, column_start: 9 },
+						],
+					},
+				},
+				{ reason: "build-finished", success: true },
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n");
+			safeSpawnAsync.mockImplementation(
+				async (_cmd: string, args: string[]) => {
+					if (args.includes("--version"))
+						return { stdout: "clippy 0.1.0", stderr: "", status: 0 };
+					if (args.includes("locate-project"))
+						return { stdout: rootManifest + "\n", stderr: "", status: 0 };
+					return { stdout: output, stderr: "", status: 0 };
+				},
+			);
+
+			const { observed } = await dispatchClippy(env.tmpDir, filePath);
+
+			expect(observed?.diagnostics.map((d) => d.line)).toEqual([2]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("keeps warning-only output succeeded and non-blocking", async () => {
 		const env = setupTestEnvironment("pi-lens-clippy-warning-");
 		try {

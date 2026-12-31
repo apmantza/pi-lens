@@ -15,7 +15,7 @@ import { linterNames } from "./smoke-linter-events.mjs";
 
 // Built, never written out: the secret scanners that guard this repo must not
 // find a token here.
-const TOKEN = ["ghp", "_", "R7kQ2mWx9LpZ4vNc8TbY3sHd6FjG1aUe5oKi"].join("");
+const TOKEN = ["ghp", "_", "R7kQ2mWx9LpZ4vNc8TbY3sHd6FjG1aQe5oKi"].join("");
 const secretFile = `export const token = "${TOKEN}";\n`;
 const cleanFile = "export const token = process.env.TOKEN;\n";
 
@@ -47,6 +47,8 @@ const knipProject = (lib) => ({
 	"lib.js": lib,
 });
 const USED = "export function used() {}\n";
+// An export nothing uses that is there before the session's first edit.
+const OLD = `${USED}export function oldOrphan() {}\n`;
 const ORPHAN = `${USED}export function orphan() {}\n`;
 
 const pyProject = (lib, extra = "") => ({
@@ -115,8 +117,14 @@ const trivyProject = (version, extra = {}) => ({
 	...extra,
 });
 
+const PY_OLD = `${PY_USED}\n\ndef old_never_called():\n    return 0\n`;
+
 const NO_TURN = (reason) => ({ none: reason });
 
+/**
+ * `refusal` is what the report says of a tool whose config is broken, or that
+ * died: every part must be in it, so no other refusal passes the row.
+ */
 /** Keyed by the analyzer id `lens_diagnostics mode=full` reports it under. */
 export const SCANNER_EVENTS = {
 	madge: {
@@ -143,6 +151,10 @@ export const SCANNER_EVENTS = {
 		fixed: { "b.js": "export const b = () => 1;\n" },
 		ignored: { ".madgerc": '{ "excludeRegExp": ["^b\\\\.js$"] }\n' },
 		broken: { ".madgerc": "{ not json\n" },
+		refusal: {
+			broken: ["cold: madge did not analyse this root"],
+			crash: ["cold: madge did not analyse this root"],
+		},
 		crash: "madge",
 		turn: NO_TURN(
 			"the turn-end madge lane tells the agent nothing (#766); it writes a debug row",
@@ -156,14 +168,20 @@ export const SCANNER_EVENTS = {
 		fixed: { "lib.js": USED },
 		ignored: { "knip.json": '{ "ignore": ["lib.js"] }\n' },
 		broken: { "knip.json": "{ not json\n" },
+		refusal: {
+			broken: ["failed: Failed to parse output"],
+			crash: ["failed: Knip exited 139"],
+		},
 		crash: "knip",
 		turn: {
-			start: {
-				...knipProject(USED),
-				"old.js": "export function oldOrphan() {}\n",
+			start: knipProject(OLD),
+			edit: { "lib.js": `${OLD}// touched\n` },
+			add: { "lib.js": `${OLD}export function orphan() {}\n` },
+			// The comment on top moves every line: a repeat would read as new text,
+			// so the turn-end message's own duplicate check cannot hide it.
+			later: {
+				"lib.js": `// again\n${OLD}export function orphan() {}\n`,
 			},
-			edit: { "lib.js": `${USED}// touched\n` },
-			add: { "lib.js": ORPHAN },
 			old: "oldOrphan",
 			new: "orphan",
 		},
@@ -180,6 +198,10 @@ export const SCANNER_EVENTS = {
 		fixed: { "b.js": "export const nothing = 0;\n" },
 		ignored: { ".jscpd.json": '{ "ignore": ["**/b.js"] }\n' },
 		broken: { ".jscpd.json": "{ not json\n" },
+		refusal: {
+			broken: ["failed: analyzer reported an unsuccessful run"],
+			crash: ["failed: analyzer reported an unsuccessful run"],
+		},
 		crash: "jscpd",
 		turn: NO_TURN("jscpd has no turn-end lane"),
 	},
@@ -196,14 +218,20 @@ export const SCANNER_EVENTS = {
 		broken: { "pyproject.toml": "[tool.vulture\n" },
 		// Also scanned from a working directory that is not the project.
 		elsewhere: true,
+		refusal: {
+			broken: ["failed: vulture error:", "TOMLDecodeError"],
+			crash: ["failed: vulture error: crashed on purpose"],
+		},
 		crash: "vulture",
 		turn: {
-			start: {
-				...pyProject(PY_USED),
-				"old.py": "def old_never_called():\n    return 0\n",
+			start: pyProject(PY_OLD),
+			edit: { "lib.py": `${PY_OLD}# touched\n` },
+			add: {
+				"lib.py": `${PY_OLD}\n\ndef never_called_anywhere():\n    return 2\n`,
 			},
-			edit: { "lib.py": `${PY_USED}# touched\n` },
-			add: { "lib.py": PY_DEAD },
+			later: {
+				"lib.py": `# again\n${PY_OLD}\n\ndef never_called_anywhere():\n    return 2\n`,
+			},
 			old: "old_never_called",
 			new: "never_called_anywhere",
 		},
@@ -221,6 +249,10 @@ export const SCANNER_EVENTS = {
 				"[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''config\\.js''']\n",
 		},
 		broken: { ".gitleaks.toml": "[allowlist\n" },
+		refusal: {
+			broken: ["failed: gitleaks exited 1 ", "Failed to load config"],
+			crash: ["failed: gitleaks exited 139", "crashed on purpose"],
+		},
 		crash: "gitleaks",
 		turn: { cached: "config.js" },
 	},
@@ -241,6 +273,10 @@ export const SCANNER_EVENTS = {
 		fixed: trivyProject("1.2.8"),
 		ignored: { ".trivyignore": "CVE-2021-44906\n" },
 		broken: { "trivy.yaml": "severity: [unclosed\n" },
+		refusal: {
+			broken: ["failed: trivy exited 1 ", "loading error"],
+			crash: ["failed: trivy exited 139", "crashed on purpose"],
+		},
 		crash: "trivy",
 		turn: { cached: "minimist" },
 	},
@@ -256,7 +292,14 @@ export const SCANNER_EVENTS = {
 			"main.go": 'package main\n\nfunc main() {\n\tprintln("ok")\n}\n',
 		},
 		ignored: { none: "govulncheck has no ignore setting" },
-		broken: { "go.mod": "modul scan-fixture\n" },
+		broken: { "go.mod": "not-a-directive scan-fixture\n" },
+		refusal: {
+			broken: [
+				"failed: govulncheck: loading packages",
+				"errors parsing go.mod",
+			],
+			crash: ["failed: crashed on purpose"],
+		},
 		crash: "govulncheck",
 		turn: { cached: "GO-2022-1059" },
 	},
@@ -269,6 +312,10 @@ export const SCANNER_EVENTS = {
 		fixed: { "app.js": "export const run = (s) => s;\n" },
 		ignored: { ".semgrepignore": "app.js\n" },
 		broken: { ".opengrep.yml": "rules:\n  - id: [unclosed\n" },
+		refusal: {
+			broken: ["failed: Invalid YAML"],
+			crash: ["failed: opengrep exited 139", "crashed on purpose"],
+		},
 		crash: "opengrep",
 		turn: NO_TURN("opengrep has no turn-end lane"),
 	},
@@ -278,12 +325,6 @@ export const scannerNames = () => Object.keys(SCANNER_EVENTS);
 
 /** Every name `--linters` takes: the linters, then the whole-project tools. */
 export const nightlyNames = () => [...linterNames(), ...scannerNames()];
-
-/**
- * Rows that cannot be judged, keyed `<tool>/<event>`: each is blocked by a
- * defect below, which turns stale and fails when it is fixed.
- */
-export const SCANNER_SKIPS = {};
 
 /** Wrong answers known, in `KNOWN_DEFECTS`'s form (`<tool>/<event>`). */
 export const SCANNER_DEFECTS = {};

@@ -112,69 +112,13 @@ describe("runWorkspaceDiagnostics — per-server serialization (#387)", () => {
 		expect(crossServerOverlap).toBe(true);
 	});
 
-	it("uses one workspace/diagnostic pull per server when enabled — no per-file opens (#387 Item 2)", async () => {
-		process.env.PI_LENS_LSP_WORKSPACE_PULL = "1";
-		try {
-			for (const n of ["a.py", "b.py", "c.py"])
-				fs.writeFileSync(path.join(tmp, n), "x\n");
-			const pyServer = makeServer("python", ".py");
-			getServersForFileWithConfig.mockImplementation((fp: string) =>
-				fp.endsWith(".py") ? [pyServer] : [],
-			);
-			const notifyOpen = vi.fn(async () => {});
-			const requestWorkspaceDiagnostics = vi.fn(async () => [
-				// a.py has a diagnostic; b.py/c.py are absent → reported clean.
-				{
-					filePath: path.join(tmp, "a.py"),
-					diagnostics: [{ message: "boom" }],
-				},
-			]);
-			createLSPClient.mockResolvedValue({
-				isAlive: () => true,
-				shutdown: async () => {},
-				serverId: "python",
-				getWorkspaceDiagnosticsSupport: () => ({
-					advertised: true,
-					mode: "pull" as const,
-					workspaceDiagnostics: true,
-					diagnosticProviderKind: "object",
-				}),
-				getOperationSupport: () => ({}),
-				notify: {
-					announceCreated: () => undefined,
-					open: notifyOpen,
-				},
-				requestWorkspaceDiagnostics,
-				waitForDiagnostics: vi.fn().mockResolvedValue(undefined),
-				getDiagnostics: vi.fn(() => []),
-			});
-
-			const { LSPService } = await import("../../../clients/lsp/index.js");
-			const results = await new LSPService().runWorkspaceDiagnostics(tmp);
-
-			// One pull for the whole group; the per-file open path was skipped.
-			expect(requestWorkspaceDiagnostics).toHaveBeenCalledTimes(1);
-			expect(notifyOpen).not.toHaveBeenCalled();
-			expect(results.length).toBe(3);
-			const byName = (name: string) =>
-				results.find((r) => r.filePath.endsWith(name));
-			expect(byName("a.py")?.count).toBe(1);
-			expect(byName("b.py")?.count).toBe(0); // absent from report = clean
-			expect(byName("c.py")?.count).toBe(0);
-		} finally {
-			delete process.env.PI_LENS_LSP_WORKSPACE_PULL;
-		}
-	});
-
-	it("falls back to per-file opens when the pull is unsupported (default, flag off)", async () => {
-		delete process.env.PI_LENS_LSP_WORKSPACE_PULL;
+	it("opens each file when the server is pull-capable", async () => {
 		fs.writeFileSync(path.join(tmp, "a.py"), "x\n");
 		const pyServer = makeServer("python", ".py");
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(".py") ? [pyServer] : [],
 		);
 		const notifyOpen = vi.fn(async () => {});
-		const requestWorkspaceDiagnostics = vi.fn();
 		createLSPClient.mockResolvedValue({
 			isAlive: () => true,
 			shutdown: async () => {},
@@ -190,7 +134,6 @@ describe("runWorkspaceDiagnostics — per-server serialization (#387)", () => {
 				announceCreated: () => undefined,
 				open: notifyOpen,
 			},
-			requestWorkspaceDiagnostics,
 			waitForDiagnostics: vi.fn().mockResolvedValue(undefined),
 			getDiagnostics: vi.fn(() => []),
 		});
@@ -198,7 +141,6 @@ describe("runWorkspaceDiagnostics — per-server serialization (#387)", () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		await new LSPService().runWorkspaceDiagnostics(tmp);
 
-		expect(requestWorkspaceDiagnostics).not.toHaveBeenCalled();
 		expect(notifyOpen).toHaveBeenCalled();
 	});
 });

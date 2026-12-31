@@ -732,7 +732,12 @@ const CLIENT_WAITS: ReadonlyArray<readonly [knob: string, drive: Drive]> = [
 			state.openDocuments.add(PULL_KEY);
 			state.openDocumentUris?.set(PULL_KEY, `file://${PULL_FILE}`);
 			state.documentVersions.set(PULL_KEY, 0);
-			return client.handleNotifyChange(state, PULL_FILE, "content 1");
+			return client.handleNotifyOpen(
+				state,
+				PULL_FILE,
+				"content 1",
+				"typescript",
+			);
 		},
 	],
 	// PI_LENS_LSP_PULL_RETRY_INTERVAL_MS is not here: its pause is bounded by the

@@ -1,7 +1,6 @@
 import { hasEntries, skipped, withVerdictFields } from "../types.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { findToolConfig, hasToolConfig } from "../../tool-config-presence.js";
 import { PRIORITY } from "../priorities.js";
@@ -18,6 +17,7 @@ import {
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
+	type ReportSink,
 	parseToolRun,
 	type ReportAnswer,
 } from "./utils/tool-failure.js";
@@ -116,6 +116,7 @@ function parseDetektOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	if (!raw.trim()) return null;
@@ -123,12 +124,11 @@ function parseDetektOutput(
 	const pattern =
 		/^(.+?):(\d+):(\d+): (?:(error|warning): )?(.+?)(?:\s+\[([^\]]+)\])?$/gm; // NOSONAR S8786: one line of detekt output, bounded only by the 32 MiB spawn output cap; quadratic on a long `[` run (#6253)
 
-	const absTarget = path.resolve(cwd, filePath);
 	for (const match of raw.matchAll(pattern)) {
 		const [, file, lineStr, colStr, level, message, rule] = match;
 		located += 1;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, file.trim()), absTarget)) {
+		if (!sink.isTarget(cwd, file.trim(), filePath)) {
 			continue;
 		}
 
@@ -364,7 +364,7 @@ const detektRunner: RunnerDefinition = {
 				// exit is rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseDetektOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseDetektOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 

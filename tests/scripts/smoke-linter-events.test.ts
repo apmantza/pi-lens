@@ -1,10 +1,14 @@
+// flake-shape: real-process-spawn — hideSpawns patches node:child_process for a
+// whole process (#6475); only a real child shows that named ESM imports take it.
 /**
  * The linter nightly's selection and verdicts (#6475). Its recurrence is the
  * shape of #6733: a check that passed because the tool ran, not because it
  * found the error, so an excluded or unconfigured file read checked and clean.
  */
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
 import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
@@ -26,6 +30,7 @@ import {
 	NOT_LINTERS,
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
+import { observe } from "../../scripts/lib/smoke-scanner-run.mjs";
 import {
 	AUTOFIX_FIXTURES,
 	FIXTURES,
@@ -328,6 +333,91 @@ describe("the absent event", () => {
 	);
 });
 
+// #6475: GitHub's runner had `go` at a path go-client.ts spells out, so taking
+// it off PATH did not hide it and the `absent` row ran it.
+describe("a hidden command, spawned by its full path", () => {
+	it.each([
+		["node", "ENOENT ENOENT ENOENT false true"],
+		["go", "ran ran ran true true"],
+	])("with %s hidden reads %s", (hidden, expected) => {
+		const lib = pathToFileURL(
+			path.resolve("scripts/lib/smoke-absent.mjs"),
+		).href;
+		const env = setupTestEnvironment("pi-lens-hidden-");
+		const named = path.join(env.tmpDir, hidden);
+		fs.mkdirSync(named);
+		const code = `
+			import { spawn, spawnSync, execFileSync } from "node:child_process";
+			import { existsSync } from "node:fs";
+			import { hideSpawns } from ${JSON.stringify(lib)};
+			hideSpawns([${JSON.stringify(hidden)}]);
+			const node = process.execPath;
+			const sync = spawnSync(node, ["-e", ""]).error?.code ?? "ran";
+			let file = "ran";
+			try { execFileSync(node, ["-e", ""]); } catch (e) { file = e.code; }
+			const async = await new Promise((done) => {
+				spawn(node, ["-e", ""])
+					.on("error", (e) => done(e.code))
+					.on("exit", () => done("ran"));
+			});
+			const dir = ${JSON.stringify(named)};
+			process.stdout.write([sync, file, async, existsSync(node), existsSync(dir)].join(" "));
+		`;
+		const out = spawnSync(
+			process.execPath,
+			["--input-type=module", "-e", code],
+			{ encoding: "utf8" },
+		);
+		env.cleanup();
+		expect(out.stdout).toBe(expected);
+	});
+});
+
+// #6475 (CodeRabbit on #6773): a scan that never started the planted dying
+// binary, or that answered as usual, passed the `crash` row.
+describe("a scanner's crash and broken rows", () => {
+	const scan = { text: "", ran: false, diagnostics: [] };
+	const refusal = ["failed: x exited 139", "crashed on purpose"];
+	const said = "failed: x exited 139: crashed on purpose";
+	const see = (event: string, extra: Record<string, unknown>) => () =>
+		observe({ ...scan, ...extra }, { event, root: "/p", refusal });
+
+	it("counts the named failure the planted binary caused", () => {
+		expect(see("crash", { shimRan: true, refused: said })()).toMatchObject({
+			status: "failed",
+		});
+		expect(see("broken", { refused: said })()).toMatchObject({
+			status: "failed",
+		});
+	});
+
+	it.each([
+		["a crash without the planted binary", "crash", { refused: said }],
+		["a normal scan", "crash", { shimRan: true }],
+		["another refusal", "crash", { shimRan: true, refused: "cold: x" }],
+		["half the refusal", "broken", { refused: "failed: x exited 139" }],
+		["a normal scan of a broken config", "broken", {}],
+	])("refuses %s", (_name, event, extra) => {
+		expect(see(event, extra)).toThrow("expected the refusal");
+	});
+
+	// A known row says `clean`; a finding at another file is not that.
+	it("tells a finding at another file apart from clean", () => {
+		const seen = observe(
+			{
+				text: "other.go",
+				ran: true,
+				diagnostics: [{ rule: "V1", filePath: "/p/other.go", line: 3 }],
+			},
+			{ event: "planted", root: "/p", file: "main.go" },
+		);
+		expect(seen.diagnostics).toMatchObject([{ rule: "V1 in other.go" }]);
+		expect(judgeEvent("planted", seen, { rule: "V1" })).toMatchObject({
+			got: "elsewhere",
+		});
+	});
+});
+
 // #6475: a linter check that passes because the tool ran, while the line, the
 // severity, the project folder or the root config was wrong.
 describe("the planted, awkward and above events", () => {
@@ -510,10 +600,10 @@ describe("the folder event", () => {
 
 	// A cache allowed for one linter is a written file from any other.
 	it("allows a cache folder by its exact name and for its linter only", () => {
-		const after = tree().set("x/.ruff_cache/0", "1");
+		const after = tree().set(".ruff_cache/0", "1");
 		expect(changedPaths(tree(), after, "ruff-lint")).toEqual([]);
 		expect(changedPaths(tree(), after, "yamllint")).toEqual([
-			"added x/.ruff_cache/0",
+			"added .ruff_cache/0",
 		]);
 		expect(
 			changedPaths(tree(), tree().set("my.ruff_cache/0", "1"), "ruff-lint"),
@@ -546,7 +636,10 @@ describe("the folder event", () => {
 // linter that found nothing stayed green.
 describe("a known defect", () => {
 	const known = {
-		"a/planted": { issue: 7, got: { line: 1, severity: "warning" } },
+		"a/planted": {
+			issue: 7,
+			got: { line: 1, severity: "warning", blocking: false },
+		},
 		"a/awkward": { issue: 7, got: "clean" as const },
 		"a/above": { issue: 7, got: "clean" as const },
 	};
@@ -565,6 +658,13 @@ describe("a known defect", () => {
 		status: "succeeded",
 		diagnostics: [...at(1).diagnostics, ...at(2).diagnostics],
 	};
+	const blocking: Observation = {
+		status: "succeeded",
+		diagnostics: at(1).diagnostics.map((d) => ({
+			...d,
+			semantic: "blocking",
+		})),
+	};
 	// Only another rule told: that is not "no finding".
 	const otherRule: Observation = {
 		status: "succeeded",
@@ -575,6 +675,7 @@ describe("a known defect", () => {
 		["planted", "its line", at(1), "known-defect"],
 		["planted", "another line", at(2), "fail"],
 		["planted", "another severity", at(1, "error"), "fail"],
+		["planted", "a blocking one", blocking, "fail"],
 		["planted", "no finding", clean, "fail"],
 		["planted", "an absent tool", absent, "fail"],
 		["planted", "no run", undefined, "fail"],
@@ -644,6 +745,67 @@ describe("the folder row of a linter's runs", () => {
 
 	it("does not pass a folder nothing was compared in", () => {
 		expect(judgeFolder([], 0).kind).toBe("skip");
+	});
+});
+
+// #6762 recurrence: dropping the `absent` or `autofix` run's note() left every
+// test green, so a write on either run went unreported.
+describe("the folder row of the absent and autofix runs", () => {
+	const folder = async (written: "absent" | "autofix") => {
+		const rows: Parameters<typeof runLinterEvents>[1]["rows"] = [];
+		await runLinterEvents("rust-clippy", {
+			dispatchLintDetailed: async () => ({ runners: [] }),
+			ledger: {
+				resetDegradationLedger: () => {},
+				getDegradationSummary: () => [],
+			},
+			rows,
+			expected: [],
+			absent: async () => ({
+				seen: undefined,
+				trees: {
+					before: [],
+					after: written === "absent" ? [["PLANTED", "1"]] : [],
+				},
+			}),
+			autofix: {},
+			autofixed: async () => ({
+				before: "",
+				after: "",
+				result: { attemptedTools: [] },
+				trees: {
+					before: new Map(),
+					after: new Map(written === "autofix" ? [["PLANTED", "1"]] : []),
+				},
+			}),
+		});
+		return rows.find((r) => r.runner === "folder");
+	};
+
+	it.each(["absent", "autofix"] as const)(
+		"reds a file written on the %s run",
+		async (written) => {
+			const row = await folder(written);
+			expect(row?.state).toBe("fail");
+			expect(row?.detail).toContain("added PLANTED (".concat(written, ")"));
+		},
+	);
+});
+
+// Matched by name at any depth, `Cargo.lock` hid a rewritten committed lock
+// file of a nested crate (#6762).
+describe("a tool's cache place", () => {
+	it("is where the tool writes, not the name at any depth", () => {
+		const after = new Map([
+			["Cargo.lock", "1"],
+			["target/debug/x", "1"],
+			["vendor/dep/Cargo.lock", "1"],
+			["src/target/x", "1"],
+		]);
+		expect(changedPaths(new Map(), after, "rust-clippy")).toEqual([
+			"added src/target/x",
+			"added vendor/dep/Cargo.lock",
+		]);
 	});
 });
 

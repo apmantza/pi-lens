@@ -1,7 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
-import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -88,14 +86,13 @@ export function parseValeOutput(
 	const parsed = sink.json(raw, VALE_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 
 	// #3295: vale's top level is keyed BY the linted file's path — the only
 	// place the reported path appears. `Object.values` dropped it, so a
 	// `.vale.ini` glob or a directory argv charged a second file's alerts to
 	// the dispatched one.
 	for (const [reported, alerts] of Object.entries(parsed)) {
-		if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget)) {
+		if (reported && !sink.isTarget(cwd, reported, filePath)) {
 			continue;
 		}
 

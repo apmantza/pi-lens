@@ -154,7 +154,6 @@ function makeClient(pid: number, serverId: string) {
 		checkAlive: () => undefined,
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		getDiagnostics: vi.fn(() => [finding(serverId, 1), finding(serverId, 2)]),
 		getAllDiagnostics: vi.fn(() => new Map()),

@@ -72,7 +72,6 @@ interface EvidenceState {
 	lastPullRequestSequence?: number;
 	abandonedPullRequests?: Map<string, AbandonedPull[]>;
 	toldRevision?: number;
-	workspacePullResultCache: Map<string, WorkspacePullResult>;
 	pullAnswerVersions?: WeakMap<readonly ReadonlyDiagnostic[], number>;
 	documentPullOutcome?: "answered" | "failed";
 	documentPullRequestedPaths?: Set<string>;
@@ -123,11 +122,6 @@ export interface ReadonlyDiagnostic {
 	}[];
 }
 
-/** A cached workspace pull result as the read-only view exposes it. */
-export type WorkspacePullResultView = Readonly<
-	Omit<WorkspacePullResult, "diagnostics">
-> & { readonly diagnostics: readonly ReadonlyDiagnostic[] };
-
 /** One client's diagnostic evidence, exposed read-only at `state.evidence`. */
 export interface DiagnosticEvidence {
 	readonly pushDiagnostics: ReadonlyMap<string, readonly ReadonlyDiagnostic[]>;
@@ -166,10 +160,6 @@ export interface DiagnosticEvidence {
 		| ReadonlyMap<string, readonly AbandonedPull[]>
 		| undefined;
 	readonly toldRevision: number | undefined;
-	readonly workspacePullResultCache: ReadonlyMap<
-		string,
-		WorkspacePullResultView
-	>;
 	readonly pullAnswerVersions:
 		| ReadonlyWeakMap<readonly ReadonlyDiagnostic[], number>
 		| undefined;
@@ -220,7 +210,6 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		pullGenerations: new Map(),
 		pullRequestSequences: new Map(),
 		pullAnswerSerials: new Map(),
-		workspacePullResultCache: new Map(),
 	};
 	const view: DiagnosticEvidence = {
 		get pushDiagnostics() {
@@ -282,9 +271,6 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get toldRevision() {
 			return data.toldRevision;
-		},
-		get workspacePullResultCache() {
-			return data.workspacePullResultCache;
 		},
 		get pullAnswerVersions() {
 			return data.pullAnswerVersions;
@@ -1270,8 +1256,8 @@ export function holdEmptyEchoOfOwnNotice(
 
 /**
  * Drop what the PULL path owns for a path: its findings (per source and the
- * union), their timestamps, every source's `resultId` basis, the cached
- * workspace-pull entry, and invalidate any pull still in flight. Push state is
+ * union), their timestamps, every source's `resultId` basis, and invalidate
+ * any pull still in flight. Push state is
  * not touched: the publish path alone writes it, and a server does not
  * re-publish what it already told us (#6012).
  *
@@ -1302,7 +1288,6 @@ function invalidatePullStateForPath(
 	// losing pulls run to completion so their findings still reach the cache;
 	// without this bump one of them could resurrect what this resync cleared.
 	bumpPullGeneration(state, normalizedPath);
-	dataOf(state).workspacePullResultCache?.delete(normalizedPath);
 }
 
 /**
@@ -1564,23 +1549,6 @@ export interface PendingReceipt {
 	receipt?: PublicationReceipt;
 }
 
-/** One `workspace/diagnostic` answer kept so a later `unchanged` report can
- *  inherit it ({@link DiagnosticEvidence.workspacePullResultCache}). */
-export interface WorkspacePullResult {
-	uri: string;
-	resultId: string;
-	diagnostics: readonly LSPDiagnostic[];
-	contentHash?: string;
-}
-
-// #1104: bound on `workspacePullResultCache` — one entry per distinct
-// file the server has ever returned a `resultId` for across this client's
-// lifetime. A full clear on overflow (rather than an LRU) is fine, same
-// reasoning as `DISK_BINDING_MEMO_MAX` in diagnostic-binding.ts: each entry is
-// cheaply rebuilt by the next full pull, the worst case is just one extra full
-// (non-`unchanged`) report per affected file.
-const WORKSPACE_PULL_RESULT_CACHE_MAX = 4096;
-
 /** #3482: drop the path's pending receipt, if any: cancel its timer and count
  *  it, since the scan answered even though its answer is never stored. Used by
  *  a newer receipt that replaces it, by the resync clear and by a close that
@@ -1798,16 +1766,15 @@ export function noteAnalyzedVersion(
  * `workspace/diagnostic/refresh`: the server says its pull answers may be
  * stale.
  *
- * Drops the whole workspace-pull cache, and for every open document the pull
+ * Drops, for every open document, the pull
  * state {@link invalidatePullStateForPath} drops (bumping the pull
  * generation), the binding and the per-path publication stamp. Keeps the push
  * answer, its pending receipt and every other push field.
  *
  * #1669 review F3: a server-initiated "everything may be stale" signal must
  * drop the per-document PULL state a normal resync drops (pullResultIds,
- * documentPullDiagnostics, the per-source slices, the pull generation, ...) —
- * dropping only `workspacePullResultCache` left every open document's OTHER
- * pull state intact, so the next pull would echo a disowned
+ * documentPullDiagnostics, the per-source slices, the pull generation, ...):
+ * with any of it left, the next pull would echo a disowned
  * `previousResultId`, get back `kind: "unchanged"`, and re-confirm stale
  * diagnostics under a fresh timestamp; nothing would ever re-pull on its own.
  * This is cheap and always runs — every refresh in a burst gets its own,
@@ -1825,7 +1792,6 @@ export function noteAnalyzedVersion(
  */
 export function clearPullStateOnRefresh(state: LSPClientState): void {
 	noteServerTold(state);
-	dataOf(state).workspacePullResultCache.clear();
 	for (const normalizedPath of state.openDocuments) {
 		invalidatePullStateForPath(state, normalizedPath);
 		dataOf(state).diagnosticBindings?.delete(normalizedPath);
@@ -1932,38 +1898,6 @@ export function notePullAnswered(state: LSPClientState): void {
 export function notePullFailed(state: LSPClientState): void {
 	if (dataOf(state).documentPullOutcome !== "answered")
 		dataOf(state).documentPullOutcome = "failed";
-}
-
-/** #1104: an `unchanged` workspace report renews the cached answer's
- *  `resultId`. */
-export function renewWorkspacePullResultId(
-	state: LSPClientState,
-	normalizedPath: string,
-	prior: WorkspacePullResultView,
-	resultId: string,
-): void {
-	dataOf(state).workspacePullResultCache.set(normalizedPath, {
-		...prior,
-		diagnostics: prior.diagnostics as LSPDiagnostic[],
-		resultId,
-	});
-}
-
-/** #1104: cache a full workspace report that carried a `resultId`, or forget
- *  the path's entry when it carried none. Bounded by
- *  {@link WORKSPACE_PULL_RESULT_CACHE_MAX}: a full clear on overflow. */
-export function recordWorkspacePullResult(
-	state: LSPClientState,
-	normalizedPath: string,
-	result: WorkspacePullResult | undefined,
-): void {
-	const results = dataOf(state).workspacePullResultCache;
-	if (result === undefined) {
-		results.delete(normalizedPath);
-		return;
-	}
-	if (results.size >= WORKSPACE_PULL_RESULT_CACHE_MAX) results.clear();
-	results.set(normalizedPath, result);
 }
 
 /** #3482: the first open of a path never closed starts its publication count

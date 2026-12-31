@@ -10,9 +10,7 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
-import * as path from "node:path";
 import { findLocalBinUpwards, localBinPath } from "../../package-manager.js";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
 import { truncatedByOutputCap } from "../../spawn-output-cap.js";
@@ -229,7 +227,7 @@ const oxlintRunner: RunnerDefinition = {
 				if (json !== null && hasEntries(json)) return json;
 				const unix =
 					stdout.length > 0
-						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd)
+						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd, sink)
 						: [];
 				if (hasEntries(unix)) return unix;
 				// #5258: a JSON report holding nothing is clean; output that is
@@ -513,9 +511,8 @@ export function parseOxlintJson(
 	const parsed = sink.json(trimmed, OXLINT_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const d of parsed.diagnostics) {
-		if (!pathsEqual(path.resolve(cwd, d.filename), absTarget)) {
+		if (!sink.isTarget(cwd, d.filename, filePath)) {
 			continue;
 		}
 		const rule = extractOxlintRule(d.code ?? undefined);
@@ -548,16 +545,16 @@ function parseOxlintUnix(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split("\n")) {
 		// Parse: file:line:column: message (rule)
 		const match = line.match(/^(.+):(\d+):(\d+):\s*(.+?)\s*\(([^)]+)\)$/); // NOSONAR S8786: one line of oxlint output, bounded only by its 8 MiB output cap; cubic on a long blank run followed by a non-blank (1k chars 119 ms, 2k chars 1.1 s); quadratic on a long `(` run (#6253)
 		if (match) {
 			const [, reportedPath, lineStr, _col, message, rule] = match;
 			if (!reportedPath || !lineStr || !message || !rule) continue;
-			if (!pathsEqual(path.resolve(cwd, reportedPath), absTarget)) {
+			if (!sink.isTarget(cwd, reportedPath, filePath)) {
 				continue;
 			}
 			diagnostics.push({

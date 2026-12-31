@@ -21,7 +21,6 @@
  */
 
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import {
 	isShellcheckDialectSupported,
 	resolveShellFileDialect,
@@ -104,10 +103,9 @@ function parseShellcheckOutput(
 	const parsed = sink.json(raw, SHELLCHECK_REPORT);
 	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const item of parsed) {
-		if (!pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+		if (!sink.isTarget(cwd, item.file, filePath)) {
 			continue;
 		}
 

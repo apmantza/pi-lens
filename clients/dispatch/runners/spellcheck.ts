@@ -20,7 +20,6 @@
  */
 
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -99,7 +98,6 @@ function parseTyposOutput(
 	// A line that reads as a typos record, whatever file it names; none at all
 	// means the output was not typos JSONL.
 	let readRecords = 0;
-	const absTarget = path.resolve(cwd, filePath);
 
 	for (const line of raw.split("\n")) {
 		const entry = sink.json(line, TYPOS_RECORD);
@@ -110,7 +108,7 @@ function parseTyposOutput(
 		if (!typo) continue;
 		// #3295: every typos JSONL record names its own `path`; a `typos.toml`
 		// `files.extend-exclude` or a directory argv makes that a second file.
-		if (typo.path && !pathsEqual(path.resolve(cwd, typo.path), absTarget)) {
+		if (typo.path && !sink.isTarget(cwd, typo.path, filePath)) {
 			continue;
 		}
 

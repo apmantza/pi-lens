@@ -70,11 +70,10 @@ The clock is explicit, one tick is about 25 ms, and events can share a tick.
 | inline blocker, own file, non-LSP | size+sha256, with no mtime fast path (#3504) | at the read | content | `BlockerNonLspOwnFastPath`: pass. Mutant `MutBlockerNonLspOwnFastPath` (late stamp + fast path): violated; `FixBlockerReadStampStrict` (read stamp, fast path kept): violated |
 | inline blocker, own file, at the session read and the commit gate (`retireInlineBlockersChangedOnDisk`, judged by `outsideChangeOf` in `clients/blocker-ledger.ts`, #5932) | `recordedAtMs` = the pipeline's `analysisReadAtMs`, with the recorded size and sha256: the record's ONE binding (#5999). A refused clear (`clearInlineBlockers`, a run without authorship that still observed a blocker on newer bytes) re-arms the record at its own read: its rows, read time, size and sha256 (`rearmOnReobservation`, #5998). pi-lens's own write (a deferred format, an autofix; `followOwnWrite`, #5998) is not a `Write` of the model: it moves the recorded size and sha256 from the bytes it replaced to the ones it wrote, and only when they were the recorded ones. The commit gate refuses once before it retires (D1 of #5999); the model's retire is that second call | before | `mtimeContent`: mtime past that time, then the bytes must differ from the binding's (size, then sha256) | `PendingOwnGate`: pass. Mutant `MutPendingOwnNoGate` (the code before #5932, no own-file check): violated |
 | workspace-diagnostics cache, own file, per-file sweep | stat mtime+size, taken before the pre-open read or `processFile`'s own read (#3505) | before | eq | `WorkspaceOwnStatAfterRead`: pass. Mutant `MutWorkspaceOwnStatAfterRead`: violated |
-| workspace-diagnostics cache, own file, pull | stat after the answer, and the hash of the content pi-lens sent (an open document at the reported version); an answer without that binding is not cached (#3505 b) | after the server answered; the binding at the server's read | eq | `WorkspaceOwnPullPostHocHash`: pass. Mutant `MutWorkspaceOwnPullPostHocHash` (a disk hash taken after the answer): violated; `WorkspaceOwnPullStatBeforeLag` (a stat before the request, no binding): violated |
 | workspace-diagnostics cache, own file, `lsp_diagnostics` | stat before its read | before | eq | the shape `WorkspaceOwnStatAfterRead` now models |
 | workspace-diagnostics cache, own file, coarse mtime | (mtime, size) inside one coarse granule | | eq | `WorkspaceOwnCoarseSameSize`: violated, admitted (#2300) |
 | workspace-diagnostics cache, every other file of the project (#6547) | the project's disk stamp (inode, size, mtime, ctime of each file), read once per call before the outside-change look and so before every answer of that call (`lookBeforeAnswer`) | before | eq, refused when either stamp is unknown | the shape `WorkspaceOwnStatAfterRead` models, over a set of files; no config of its own |
-| workspace-diagnostics cache, dependency axis | per-file `scannedAt`, taken before the file's read (a pull: before its request; `lsp_diagnostics`: before its stat) (#3505) | before | mtime | the same unlatched mtime gate as the widget row: `WidgetOwnLateStamp` / `MutWidgetOwnLateStamp` |
+| workspace-diagnostics cache, dependency axis | per-file `scannedAt`, taken before the file's read (`lsp_diagnostics`: before its stat) (#3505) | before | mtime | the same unlatched mtime gate as the widget row: `WidgetOwnLateStamp` / `MutWidgetOwnLateStamp` |
 | project-diagnostics snapshot | size+sha256 per file; `scannedAt` after the loop only for rows without a fingerprint. A fresh scan is checked too before its rows reach the widget (#3573) | at the read | content | not committed (see below) |
 | advisory-provenance (gitleaks/trivy/opengrep/govulncheck `scannedAt`) | `new Date()` at `runScan` entry | before the spawn | mtime | not committed (see below) |
 | analyzer lane rows (knip, jscpd, madge, dead-code, gitleaks/trivy/opengrep/govulncheck) through `pilens_analyze` and the project-diagnostics fresh fetch | the lane's own `scannedAt`, stamped at the top of the client's run body, or the run's `startMs` when it carries none; a caller that joins an in-flight run inherits the initiator's stamp (#3600, #3690) | before the lane's read | mtime | same shape as `BlockerDepLateStamp` (`NoStaleServeBeyondTol`); the lanes are not separately configured |
@@ -107,8 +106,7 @@ The fixed code each passing config models, and the replay that pins it
   mtime tier; a matching size goes straight to the hash budget and the hash.
 - `StatAt = "before"` and `Stamp = "start"` for the sweep:
   `clients/lsp/index.ts` `noteScanStat`, called before the pre-open read and
-  before `processFile`'s own read; a pull stamps `pullStartedAt` before its
-  request. `record()` takes the stamp as its `scannedAt`
+  before `processFile`'s own read. `record()` takes the stamp as its `scannedAt`
   (`clients/lsp/workspace-diagnostics-cache.ts`). `tools/lsp-diagnostics.ts`
   stamps before its stat and passes the same stamp as its fresh widget
   row's `observedAt` (review round 1); its single-file mode stamps the row
@@ -120,11 +118,6 @@ The fixed code each passing config models, and the replay that pins it
   LSP warm-up; `clients/dispatch/integration.ts` stamps the active cascade
   touch before the neighbor's read (`tests/tools/lens-diagnostics-read-stamp.test.ts`,
   `tests/clients/mcp/analyze.test.ts`, `tests/clients/cascade-compute.test.ts`).
-- `Binding = TRUE`, `BindingAt = "read"` for the pull path (#3505 b):
-  `clients/lsp/client.ts` `clientRequestWorkspaceDiagnostics` binds a full
-  item to `documentContentHashes` for an open document at the reported
-  version, and `runWorkspaceDiagnosticsSwept` records a pull answer only with
-  that binding (`forget()` drops the entry an unbound answer supersedes).
 
 ## Results
 
@@ -149,9 +142,6 @@ it varies with worker scheduling.
 | `FixBlockerReadStampStrict` (read stamp, fast path kept) | violated NoStaleServe | 695 | 2.0 |
 | `WorkspaceOwnStatAfterRead` | pass | 156,415 | 4.0 |
 | `MutWorkspaceOwnStatAfterRead` (stat after the read) | violated NoStaleServe | 1,583 | 1.8 |
-| `WorkspaceOwnPullPostHocHash` (pull path, #3505 b) | pass | 206,290 | 5.1 |
-| `MutWorkspaceOwnPullPostHocHash` (disk hash after the answer) | violated NoStaleServe | 863 | 2.5 |
-| `WorkspaceOwnPullStatBeforeLag` (fix mutant: stat before the request, no binding) | violated NoStaleServe | 2,813 | 2.6 |
 | `WorkspaceOwnCoarseSameSize` | violated NoStaleServe (admitted, #2300) | 688 | 1.6 |
 | `WidgetOwnRetain` (`StoreRetire`, #4625) | pass | 68,215 | 2.9 |
 | `MutWidgetOwnDropOnce` (`StoreRetire`: deleted, the sweeping call told once) | violated NoCleanAfterDemotion | 6,011 | 2.3 |
@@ -160,7 +150,7 @@ it varies with worker scheduling.
 The three `StoreRetire` rows ran with `-workers 1`, as
 `scripts/check-tla-models.mjs` runs every config (#3517).
 
-Times are from a shared 4-core host at load average 11 (review round 1); the three pull-path rows were re-run for #3505 b at load average 6.
+Times are from a shared 4-core host at load average 11 (review round 1).
 
 ## Traces
 
@@ -293,7 +283,7 @@ the built tool and the real widget store; `tests/clients/widget-state.test.ts`
 
 ## #4541 mtime-only drift
 
-`WorkspaceOwnTouchBound.cfg` models the current pull binding with `Gate =
+`WorkspaceOwnTouchBound.cfg` models the sent-text binding with `Gate =
 "eqTouch"`: size still gates, and mtime drift is waived only by a matching
 hash bound to the diagnosed text. `WorkspaceOwnTouchUnbound.cfg` models the
 per-file path with no binding: mtime drift still refuses it.
@@ -302,7 +292,6 @@ post-answer disk hash and must violate `NoStaleServe`. These three configs
 have not been run in the round-3 sandbox (Java is absent); their expected
 results are obligations for the host, not measured results.
 
-The writer is `recordSentContent` in `clients/lsp/client.ts`; the full pull
-answer accepts its hash only when the reported version matches. The sweep
+The writer is `recordSentContent` in `clients/lsp/client.ts`. The sweep
 threads that hash into `record`, never a post-answer disk hash. Existing
 `eq` configs remain as the historical strict-stat gate and its counterexamples.

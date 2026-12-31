@@ -171,7 +171,8 @@ function stripForScan(source: string): string {
  *    tool's output — either `ctx.filePath`, or an identifier this file never
  *    declares, which is therefore the parse function's own path PARAMETER;
  * 3. it PARSES tool output ({@link PARSE_MARKERS}), and
- * 4. it holds no `pathsEqual(` call in comment-and-string-blanked source.
+ * 4. it holds no `pathsEqual(` or `sink.isTarget(` (#6761) call in
+ *    comment-and-string-blanked source.
  *
  * Direction 2 is what separates a blanket stamp from the attribute policy:
  * `mypy.ts` writes the same `filePath,` shorthand, but over a LOCAL
@@ -488,7 +489,8 @@ export function countLocationParsersWithoutPathsEqual(source: string): number {
 	const stripped = stripForScan(source);
 	return parseMarkersIn(source).length > 0 &&
 		stampsDispatchPathOnDiagnostic(source) &&
-		!/\bpathsEqual\s*\(/.test(stripped)
+		// The sink's `isTarget` is the shared predicate (#6761).
+		!/\b(?:pathsEqual|sink\.isTarget)\s*\(/.test(stripped)
 		? 1
 		: 0;
 }
@@ -930,6 +932,19 @@ describe("runner reported-path attribution single-source-of-truth (#3278)", () =
 			),
 			"a comment copy AND a string copy of `pathsEqual` must not self-excuse",
 		).toBe(1);
+	});
+
+	// RECURRENCE GUARDED (#6771 review): any `isTarget(` counted as the shared
+	// predicate, so a local string compare under that name escaped the census.
+	it("accepts the sink's isTarget, not a local function of that name", () => {
+		const parser = (call: string) =>
+			"const parsed = JSON.parse(raw);\n" +
+			`if (${call}(cwd, parsed.file, filePath))\n` +
+			"  out.push({ id: parsed.id, filePath, tool: 'x' });";
+		expect(countLocationParsersWithoutPathsEqual(parser("isTarget"))).toBe(1);
+		expect(countLocationParsersWithoutPathsEqual(parser("sink.isTarget"))).toBe(
+			0,
+		);
 	});
 
 	it("does not flag a parser that attributes to the path the tool reported", () => {

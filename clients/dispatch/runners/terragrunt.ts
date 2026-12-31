@@ -1,7 +1,6 @@
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { pathsEqual } from "../../path-utils.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -122,7 +121,7 @@ export function parseTerragruntOutput(
 	const diagnostics: Diagnostic[] = [];
 	for (const d of rawDiagnostics) {
 		const diagFile = d.range?.filename;
-		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath)) {
+		if (diagFile && !sink.isTarget(unitDir, diagFile, absPath)) {
 			sink.otherFile({
 				file: diagFile,
 				line: d.range?.start?.line,

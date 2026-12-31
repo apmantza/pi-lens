@@ -241,6 +241,7 @@ describe.skipIf(process.platform === "win32")(
 			stub("cue", [
 				`  *) ${say("b: conflicting values:\n    ./other.cue:3:4\n", 1, 2)} ;;`,
 			]);
+			write("other.cue", "package a\n");
 			const { row } = await dispatch(write("a.cue", "package a\n"), cueRunner);
 			expect(row?.status).toBe("succeeded");
 		});

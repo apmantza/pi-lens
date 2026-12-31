@@ -38,7 +38,6 @@ vi.mock("../../../clients/latency-logger.js", async (importOriginal) => {
 });
 
 import {
-	clientRequestWorkspaceDiagnostics,
 	clientWaitForDiagnostics,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -291,55 +290,5 @@ describe("#1713 a late pull answer after abandonment is a bounded, traced discar
 			(g) => g.kind === "lsp-pull-late-answer-stored",
 		);
 		expect(group?.count).toBe(2);
-	});
-});
-
-describe("#1713 class sweep: workspace/diagnostic shares the same telemetry", () => {
-	function workspacePullState(): LSPClientState {
-		return createMockState({
-			serverId: "typescript",
-			root: "/project",
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "static",
-			},
-		});
-	}
-
-	it("emits a timeout record for an abandoned workspace/diagnostic pull", async () => {
-		const state = workspacePullState();
-		// Never resolves — see the equivalent per-file test above for why.
-		installSendRequest(state, (method) =>
-			method !== "workspace/diagnostic"
-				? Promise.resolve(undefined)
-				: new Promise(() => {}),
-		);
-
-		await clientRequestWorkspaceDiagnostics(state, 20);
-
-		expect(timeoutEvents()).toHaveLength(1);
-		expect(timeoutEvents()[0].metadata).toMatchObject({
-			hadPreviousResultId: false,
-		});
-	});
-
-	it("emits a discarded record when the abandoned workspace pull answers late", async () => {
-		const state = workspacePullState();
-		installSendRequest(state, async (method) => {
-			if (method !== "workspace/diagnostic") return undefined;
-			await wait(80);
-			return { items: [] };
-		});
-
-		await clientRequestWorkspaceDiagnostics(state, 20);
-		await wait(120);
-
-		expect(discardedEvents()).toHaveLength(1);
-		const group = getDegradationSummary().find(
-			(g) => g.kind === "lsp-pull-late-answer",
-		);
-		expect(group?.count).toBe(1);
 	});
 });

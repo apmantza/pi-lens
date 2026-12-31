@@ -276,7 +276,10 @@ const TRIVY_INSTALL_HINT =
 const SOURCE_ANNOTATION = /^#\s*Source:\s*(\S+)\s*$/m;
 
 /** Template extensions a helm source reference can name. */
-const TEMPLATE_EXTENSION = /\.(?:ya?ml|tpl)$/i;
+/** `path.ext`, then `:line` when helm names one. */
+const TEMPLATE_REF = /^(.*?\.(?:ya?ml|tpl))(?::(\d+))?(?=[:)"'\s]|$)/i;
+const HELM_LEAD_INS =
+	/^(?:Error: |template: |parse error at \(|execution error at \(|YAML parse error on |render error in |["'])+/;
 
 /**
  * Pull the first `<chart>/templates/x.yaml[:line]` reference out of one line of
@@ -287,17 +290,12 @@ const TEMPLATE_EXTENSION = /\.(?:ya?ml|tpl)$/i;
 export function extractTemplateRef(
 	line: string,
 ): { ref: string; line?: number } | null {
-	for (const token of line.split(/[\s(),<>"']+/)) {
-		const parts = token.split(":");
-		const ref = parts[0];
-		if (!ref.includes("/")) continue;
-		if (!TEMPLATE_EXTENSION.test(ref)) continue;
-		const lineNumber = /^\d+$/.test(parts[1] ?? "")
-			? Number(parts[1])
-			: undefined;
-		return { ref, line: lineNumber };
-	}
-	return null;
+	// A chart or folder name may hold spaces and brackets, so the reference is
+	// not a word (#6761): it starts after helm's own lead-ins and ends at the
+	// first template extension.
+	const found = TEMPLATE_REF.exec(line.replace(HELM_LEAD_INS, ""));
+	if (!found?.[1].includes("/")) return null;
+	return { ref: found[1], line: found[2] ? Number(found[2]) : undefined };
 }
 
 /**

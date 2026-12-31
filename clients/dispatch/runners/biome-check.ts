@@ -7,9 +7,7 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import * as path from "node:path";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
-import { pathsEqual } from "../../path-utils.js";
 import { mapWithConcurrency } from "../../dependency-checker.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import {
@@ -147,16 +145,12 @@ export function parseBiomeJson(
 	const result = sink.json(raw, BIOME_REPORT);
 	if (!result) return null;
 	const autofix = getAutofixCapability("biome");
-	const absTarget = path.resolve(cwd, filePath);
 
 	return result.diagnostics.flatMap((d) => {
 		// #3295: `location.path` is biome's own name for the file each
 		// diagnostic is about; `biome.json` `files.includes` can widen the
 		// run past the argv.
-		if (
-			d.location.path &&
-			!pathsEqual(path.resolve(cwd, d.location.path), absTarget)
-		) {
+		if (d.location.path && !sink.isTarget(cwd, d.location.path, filePath)) {
 			return [];
 		}
 		const category = d.category ?? undefined;

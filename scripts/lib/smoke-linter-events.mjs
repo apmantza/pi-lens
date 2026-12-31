@@ -496,16 +496,17 @@ export const LINTER_EVENTS = {
 	"rust-clippy": {
 		awkward: { at: "src/main.rs" },
 		above: {
-			// A nested package of its own: a workspace member's findings are all
-			// lost (#6761), so a member could not show what the config does.
+			// A workspace member: cargo names its spans from the workspace root.
 			control: { "clippy.toml": "" },
 			file: "pkg/src/main.rs",
 			rule: "unused_variables",
 			off: { rule: "clippy::too_many_arguments" },
 			files: {
+				"Cargo.toml":
+					'[package]\nname = "toolsmoke"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\nmembers = ["pkg"]\n',
 				"clippy.toml": "too-many-arguments-threshold = 20\n",
 				"pkg/Cargo.toml":
-					'[package]\nname = "pkg"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n',
+					'[package]\nname = "pkg"\nversion = "0.1.0"\nedition = "2021"\n',
 				"pkg/src/main.rs":
 					"fn sum(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 {\n    a + b + c + d + e + f + g + h\n}\n\nfn main() {\n    let unused = 2;\n    sum(1, 2, 3, 4, 5, 6, 7, 8);\n}\n",
 			},
@@ -1446,17 +1447,11 @@ export const DECLARED_SKIPS = {
 /**
  * Defects the nightly knows. Keyed `<linter>/<event>`, or
  * `<linter>/planted:<row>`. `got` is the one wrong answer known: `"clean"` (no
- * finding), `"unreadable"` (a report pi-lens could not read) or the finding's
+ * finding), `"unreadable"` (a report pi-lens could not read), `"elsewhere"` (a
+ * whole-project tool told findings, none in the planted file) or the finding's
  * line and severity. Any other answer is red, and so is an event that passes.
  */
 export const KNOWN_DEFECTS = {
-	"fish-indent/awkward": { issue: 6761, got: { line: 1, severity: "warning" } },
-	"fish-indent/planted": { issue: 6761, got: { line: 1, severity: "warning" } },
-	"helm-render/awkward": { issue: 6761, got: { line: 1, severity: "error" } },
-	"shfmt/awkward": { issue: 6761, got: { line: 3, severity: "warning" } },
-	"shfmt/planted": { issue: 6761, got: { line: 3, severity: "warning" } },
-	"spotbugs/awkward": { issue: 6761, got: "unreadable" },
-	"trivy-config/awkward": { issue: 6761, got: "clean" },
 	"psscriptanalyzer/broken": { issue: 6735, got: "clean" },
 	"swiftlint/broken": { issue: 6735, got: "clean" },
 };
@@ -1473,8 +1468,8 @@ export const NOT_LINTERS = {
 };
 
 /**
- * Folders and lock files a tool writes when run by hand, matched by exact name,
- * per linter under test (its companions run in the same dispatch). Any
+ * Folders and lock files a tool writes when run by hand, each at the place it
+ * writes them (from the project root), per linter under test (its companions run in the same dispatch). Any
  * other added, removed or rewritten file is a change to the project.
  */
 export const CACHE_FOLDERS = {
@@ -1488,14 +1483,18 @@ export const CACHE_FOLDERS = {
 	mypy: {
 		".mypy_cache": "mypy's cache, written by hand too",
 		".ruff_cache": "written by ruff, which pi-lens runs beside mypy",
+		"pkg/.ruff_cache": "the same, of the `above` row's nested project",
 	},
 	pyright: {
 		".mypy_cache": "written by mypy, which pi-lens runs beside pyright",
 		".ruff_cache": "written by ruff, which pi-lens runs beside pyright",
+		"pkg/.ruff_cache": "the same, of the `above` row's nested project",
 	},
 	"dotnet-build": {
 		bin: "`dotnet build`'s output",
 		obj: "`dotnet build`'s intermediate files",
+		"pkg/bin": "the same, of the `above` row's nested project",
+		"pkg/obj": "the same, of the `above` row's nested project",
 	},
 	"gleam-check": {
 		build: "`gleam check`'s build directory",
@@ -1514,15 +1513,17 @@ export function changedPaths(before, after, linter, allowed = []) {
 	const paths = new Set([...before.keys(), ...after.keys()]);
 	const awkwardPrefix = AWKWARD_ROOT.concat("/");
 	return [...paths]
-		.filter(
-			(rel) =>
+		.filter((rel) => {
+			const inProject = rel.replace(awkwardPrefix, "");
+			return (
 				before.get(rel) !== after.get(rel) &&
 				!allowed.includes(rel) &&
-				!rel
-					.replace(awkwardPrefix, "")
-					.split("/")
-					.some((part) => cache.includes(part)),
-		)
+				!cache.some(
+					(place) =>
+						inProject === place || inProject.startsWith(place.concat("/")),
+				)
+			);
+		})
 		.sort()
 		.map(
 			(rel) =>
@@ -1555,11 +1556,22 @@ export function describeObservation(seen) {
 /** `got` is the wrong answer in the form a known defect states it. */
 const verdict = (kind, detail, got) => ({ kind, detail, ...(got && { got }) });
 
-/** The one line and severity every one of these findings carries, if any. */
-const answerOf = ([first, ...rest]) =>
-	rest.every((d) => d.line === first.line && d.severity === first.severity)
-		? { line: first.line, severity: first.severity }
+/** The one line, severity and blocking these findings all carry, if any. */
+const answerOf = (found) => {
+	const [first, ...rest] = found.map((d) => ({
+		line: d.line,
+		severity: d.severity,
+		blocking: d.semantic === "blocking",
+	}));
+	return rest.every(
+		(d) =>
+			d.line === first.line &&
+			d.severity === first.severity &&
+			d.blocking === first.blocking,
+	)
+		? first
 		: undefined;
+};
 
 /** A finding as one row of a red names it. */
 const told = (d) =>
@@ -1590,7 +1602,7 @@ function judgeFindings(seen, { rule, expected, off }, said) {
 		return verdict(
 			"wrong",
 			`expected ${expected?.rule ?? rule ?? "a finding"}; got ${said}`,
-			readsClean(seen) ? "clean" : undefined,
+			seen.elsewhere ? "elsewhere" : readsClean(seen) ? "clean" : undefined,
 		);
 	if (expected && !found.some((d) => meets(d, expected)))
 		return verdict(
@@ -1749,7 +1761,9 @@ export function judgeAutofix({ attempted, after, expected, skipReason }) {
 const sameAnswer = (known, got) =>
 	typeof known === "string"
 		? got === known
-		: got?.line === known.line && got?.severity === known.severity;
+		: got?.line === known.line &&
+			got?.severity === known.severity &&
+			got?.blocking === known.blocking;
 
 /** The row state of a judgement, after the declared skips and known defects. */
 export function declare(

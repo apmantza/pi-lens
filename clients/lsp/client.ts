@@ -210,8 +210,6 @@ import {
 	rebaselineForRulesRefresh,
 	recordPublicationReceipt,
 	recordPullResultId,
-	recordWorkspacePullResult,
-	renewWorkspacePullResultId,
 	resetPublicationCountOnFirstOpen,
 	retainFindingsOnClose,
 	retirePullSource,
@@ -389,7 +387,7 @@ export interface LSPDiagnostic {
 
 export interface LSPPullFailure {
 	timestamp: number;
-	method: "textDocument/diagnostic" | "workspace/diagnostic";
+	method: "textDocument/diagnostic";
 	code?: number | string;
 	message: string;
 }
@@ -446,7 +444,8 @@ export interface LSPWorkspaceDiagnosticsSupport {
 	/**
 	 * The server advertises `workspace/diagnostic` (a single project-wide pull),
 	 * distinct from `mode: "pull"` which only reflects per-document
-	 * `textDocument/diagnostic` support.
+	 * `textDocument/diagnostic` support. pi-lens never sends it: the field is a
+	 * reported server fact (the nightly capability matrix's `ws-pull` column).
 	 */
 	workspaceDiagnostics: boolean;
 	diagnosticProviderKind: string;
@@ -672,12 +671,6 @@ export interface LSPClientInfo {
 			/** #6660: this open carries a path the service saw return; announce it directly. */
 			returned?: boolean,
 		): Promise<boolean | void | NotifyDelivery>;
-		change(
-			filePath: string,
-			content: string,
-			/** #2066: as `open` — the caller's fingerprint of these same bytes. */
-			contentHash?: string,
-		): Promise<boolean | void>;
 		/**
 		 * #3405: send `textDocument/didSave` for the bytes this client last sent
 		 * for `filePath`, with no content push. For a touch whose push the
@@ -916,22 +909,6 @@ export interface LSPClientInfo {
 	getTrackedDiagnosticPaths(): string[];
 	/** Capability snapshot for workspace diagnostics support */
 	getWorkspaceDiagnosticsSupport(): LSPWorkspaceDiagnosticsSupport;
-	/**
-	 * Issue one project-wide `workspace/diagnostic` pull. Resolves per-file
-	 * reports, or `undefined` when unsupported/dead/timed-out/malformed.
-	 */
-	requestWorkspaceDiagnostics(budgetMs: number): Promise<
-		| Array<{
-				filePath: string;
-				diagnostics: LSPDiagnostic[];
-				/** #1104: sha256 of the file bytes active at the moment this pull's
-				 *  answer for `filePath` was resolved — present for a "full" report
-				 *  (fresh read) or inherited from the prior pull for an "unchanged"
-				 *  one; absent only when the file could not be read. */
-				contentHash?: string;
-		  }>
-		| undefined
-	>;
 	/** Capability snapshot for navigation/edit operations */
 	getOperationSupport(): LSPOperationSupport;
 	/** File-operation registrations rejected during initialize parsing. */
@@ -1471,10 +1448,6 @@ const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 // Distinctive, unlikely-to-collide query string — the response content is
 // never inspected, only whether one arrived before the timeout.
 const LIVENESS_PING_QUERY = "__pi_lens_liveness_ping__";
-// #1713: `workspace/diagnostic` has no per-file/per-identifier request to key
-// telemetry identity on — it is one project-wide pull — so timeout/late-answer
-// records use this fixed subject/scope instead of a real path.
-const WORKSPACE_PULL_SCOPE = "*workspace*";
 // #1669 review N2: cap on simultaneous re-pulls the `workspace/diagnostic/
 // refresh` handler fires for open documents. A workspace with hundreds of
 // open documents fanning out one `textDocument/diagnostic` request each,
@@ -3207,13 +3180,11 @@ export function applyDynamicCapabilities(state: LSPClientState): void {
 		state.workspaceDiagnosticsSupport = {
 			advertised: true,
 			mode: "pull",
-			// #1667: workspace-pull support is what the REGISTRATION declares. The
-			// spec registers workspace pull as `registerOptions.workspaceDiagnostics`
-			// on a `textDocument/diagnostic` registration - `workspace/diagnostic` is
-			// not itself a registrable method - so reading the method name alone
-			// missed every conforming server and this client never issued a
-			// workspace pull for one. The method-name check stays as a fallback for
-			// servers that register it as a method anyway.
+			// #1667: the spec declares workspace pull as
+			// `registerOptions.workspaceDiagnostics` on a `textDocument/diagnostic`
+			// registration; the method name is a fallback for servers that register
+			// it anyway. pi-lens sends no workspace pull: the nightly matrix
+			// reports this.
 			workspaceDiagnostics:
 				registrations.some((r) => r.workspaceDiagnostics === true) ||
 				registeredMethods.has("workspace/diagnostic"),
@@ -3654,7 +3625,7 @@ export function setupIncomingHandlers(
 			// (PUBLISH_VERSION in `readStoredAnswer`, #6230).
 			//
 			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
-			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
+			// (clientRequestPullDiagnostics) has no
 			// version stamp to compare against in this codebase's current handling,
 			// so nothing analogous is applied there. The other gap this note used to
 			// record — `diagnosticsVersion` being a single global counter, so an
@@ -4241,7 +4212,7 @@ export function setupIncomingHandlers(
 	// project-wide config change) to say every pull result it has already
 	// reported may be stale. Left unhandled, vscode-jsonrpc replies
 	// MethodNotFound to a server explicitly telling us its results are stale —
-	// this is exactly the signal `workspacePullResultCache` and the persisted
+	// this is exactly the signal the pull state and the persisted
 	// workspace-diagnostics cache want (the #1461 family, server-initiated for
 	// once). Reply null per spec and drop both so the NEXT pull recomputes
 	// instead of replaying — or inheriting an `unchanged` basis from — results
@@ -4691,13 +4662,12 @@ type PullRequestOutcome<T> =
 /**
  * #6232: sends a diagnostic pull and re-asks once on ServerCancelled (-32802)
  * when retriggerRequest is true or absent, within `deadlineAt` and capped by
- * the caller's request timeout. Both `textDocument/diagnostic` and
- * `workspace/diagnostic` route through this one rule; a server's declared
+ * the caller's request timeout. A server's declared
  * SERVER_CANCELLED_RETRIGGER deviation suppresses the re-ask.
  */
 async function requestPullWithRetrigger<T>(args: {
 	state: LSPClientState;
-	method: "textDocument/diagnostic" | "workspace/diagnostic";
+	method: "textDocument/diagnostic";
 	params: unknown;
 	budgetMs: number;
 	deadlineAt: number;
@@ -5346,54 +5316,6 @@ function recordPullTimeoutTelemetry(args: {
 	);
 }
 
-/**
- * #1713: a telemetry-only continuation on the ALREADY-abandoned request
- * promise. `withDeadline` only raced it against a timer — the request is still
- * live server-side — so if it eventually resolves, this is the only place that
- * ever finds out. Purely observational: it runs after the caller has already
- * moved on with `unavailable`, and it never writes into `state`.
- *
- * Bounded via the degradation-ledger convention (`incrementDegradationCount`,
- * chosen over a hand-rolled per-identity rising-edge Set): the ledger already
- * caps entries per kind and re-arms at `session_start`
- * (`resetDegradationLedger`, wired into `handleSessionStart`), so reusing it
- * avoids a second latch this fix would otherwise have to register and reset
- * itself. `subject` is the same `pullSourceKey` (path + identifier) the pull
- * path already uses, so the discriminating identity survives aggregation.
- *
- * Attaching `.then` here creates no timer, socket, or other handle — it only
- * observes a promise the request already created — so it cannot keep the
- * process alive a moment longer than that pending request already does.
- */
-function armLateAnswerTelemetry(args: {
-	requestPromise: Promise<unknown>;
-	scope: string;
-	identifier: string | undefined;
-	subject: string;
-	requestStartedAt: number;
-	server: string;
-	settlement: { cancelled: boolean };
-}): void {
-	args.requestPromise.then(
-		() => {
-			if (args.settlement.cancelled) return;
-			try {
-				recordLatePullAnswer({
-					stored: false,
-					server: args.server,
-					scope: args.scope,
-					identifier: args.identifier,
-					subject: args.subject,
-					elapsedMs: Date.now() - args.requestStartedAt,
-				});
-			} catch {
-				// Telemetry must never break the observed path.
-			}
-		},
-		(err: unknown) => recordLatePullRejection(err, args),
-	);
-}
-
 /** #1774: an abandoned pull that is rejected rather than answered. */
 function recordLatePullRejection(
 	err: unknown,
@@ -5426,10 +5348,8 @@ function recordLatePullRejection(
 		emitBounded(
 			"lsp_pull_late_rejection",
 			// #1774 review: prefix the server, same reason the timeout kind
-			// does (#1771). The workspace call site's `subject` is the bare
-			// `WORKSPACE_PULL_SCOPE` constant — without the server prefix,
-			// two servers' abandoned-workspace-pull rejections would collapse
-			// into one ledger subject and hide which server is storming.
+			// does (#1771): without the server prefix, two servers' abandoned
+			// pulls on one path would collapse into one ledger subject.
 			`${args.server}::${args.subject}`,
 			{
 				type: "phase",
@@ -5497,18 +5417,16 @@ function recordPullFailure(
 		// this session, whatever it advertised: the wait stops re-pulling it and
 		// takes its publishes. `applyDynamicCapabilities` sets pull again while
 		// a dynamic pull registration stands.
-		if (method === "textDocument/diagnostic") {
-			state.workspaceDiagnosticsSupport = {
-				advertised: state.workspaceDiagnosticsSupport.advertised,
-				mode: "push-only",
-				workspaceDiagnostics: false,
-				diagnosticProviderKind: "refused",
-			};
-			state.staticDiagnosticsMode = "push-only";
-		}
+		state.workspaceDiagnosticsSupport = {
+			advertised: state.workspaceDiagnosticsSupport.advertised,
+			mode: "push-only",
+			workspaceDiagnostics: false,
+			diagnosticProviderKind: "refused",
+		};
+		state.staticDiagnosticsMode = "push-only";
 		return;
 	}
-	if (method === "textDocument/diagnostic") notePullFailed(state);
+	notePullFailed(state);
 	state.pullFailureHistory.push({
 		timestamp: Date.now(),
 		method,
@@ -5525,300 +5443,6 @@ function recordPullFailure(
 			0,
 			state.pullFailureHistory.length - PULL_FAILURE_HISTORY_LIMIT,
 		);
-	}
-}
-
-/**
- * One project-wide `workspace/diagnostic` pull — a single request that returns
- * diagnostics for every document the server knows, instead of opening N files.
- * Returns per-file reports, or `undefined` on unsupported/dead/timeout/malformed
- * (caller falls back to the per-file path). `unchanged`-kind items carry no
- * diagnostics and are skipped, so a file absent from the result is "clean".
- */
-export async function clientRequestWorkspaceDiagnostics(
-	state: LSPClientState,
-	budgetMs: number,
-): Promise<
-	| Array<{
-			filePath: string;
-			diagnostics: LSPDiagnostic[];
-			contentHash?: string;
-	  }>
-	| undefined
-> {
-	if (!isClientAlive(state)) return undefined;
-	if (!state.workspaceDiagnosticsSupport.workspaceDiagnostics) return undefined;
-	// #5097: the abort of the call this pull runs under, read in the caller's own
-	// async context like `pullDiagnosticSource`. An abort before the send claims
-	// and sends nothing.
-	const abortSignal = getAmbientAbortSignal();
-	if (abortSignal?.aborted) return undefined;
-	if (
-		pullBlockedByOpenRequest(state, WORKSPACE_PULL_SCOPE, WORKSPACE_PULL_SCOPE)
-	)
-		return undefined;
-	const told = toldRevisionOf(state);
-	// #1104: echo every resultId we hold from a PRIOR pull so the server can
-	// answer `kind: "unchanged"` for files it hasn't recomputed, instead of
-	// resending (and us re-hashing) every file on every sweep.
-	const previousResultIds = Array.from(
-		state.evidence.workspacePullResultCache.values(),
-	).map((entry) => ({ uri: entry.uri, value: entry.resultId }));
-	// #1773: same floor as `pullDiagnosticSource` — an exhausted budget here is
-	// the SAME clamp-then-dispatch defect via a second entry point. Observed
-	// live in the 2026-08-20 plegma dogfood session via
-	// `lsp_workspace_diagnostics_start` (not just the `lens_diagnostics_full`
-	// fan-out `pullDiagnosticSource` covers), so this call site needs its own
-	// skip, not just a shared helper the caller happens to hit.
-	if (budgetMs < PULL_MIN_USABLE_BUDGET_MS) {
-		emitBounded(
-			"lsp_pull_skipped_budget_exhausted",
-			`${state.serverId}::${WORKSPACE_PULL_SCOPE}`,
-			{
-				type: "phase",
-				filePath: WORKSPACE_PULL_SCOPE,
-				durationMs: 0,
-				metadata: {
-					identifier: "bare",
-					remainingBudgetMs: budgetMs,
-					server: state.serverId,
-				},
-			},
-			{
-				ledgerKind: "lsp-pull-skipped-budget-exhausted",
-				reason: `workspace pull skipped on ${state.serverId}: budget already exhausted (${budgetMs}ms remaining)`,
-			},
-		);
-		return undefined;
-	}
-	// #6232: route workspace/diagnostic through the same ServerCancelled
-	// retrigger rule as `pullDiagnosticSource`; a cancelled pull re-asks once
-	// within this call's remaining budget.
-	const workspacePullDeadlineAt = Date.now() + Math.max(0, budgetMs);
-	const workspaceOutcome = await requestPullWithRetrigger<{
-		items?: Array<{
-			uri?: string;
-			kind?: string;
-			/** The document version the report is for; null when not open. */
-			version?: number | null;
-			resultId?: string;
-			items?: LSPDiagnostic[];
-		}>;
-	}>({
-		state,
-		method: "workspace/diagnostic",
-		params: { previousResultIds },
-		budgetMs,
-		deadlineAt: workspacePullDeadlineAt,
-		maxRequestTimeoutMs: undefined,
-		abortSignal,
-	});
-	if (workspaceOutcome.status === "aborted") {
-		// #5097: the abort is the timeout's transition without its records:
-		// cancelled on the wire and tracked as abandoned, so a repeat pull of a
-		// server that ignores the cancel does not stack a second one behind it
-		// (#1889). An Esc is no degradation, so no timeout telemetry, no
-		// late-answer watch and no failure-history row; nothing was stored, and
-		// `undefined` is the unavailable answer, never a clean report (#240).
-		trackAbandonedPullRequest(
-			state,
-			WORKSPACE_PULL_SCOPE,
-			workspaceOutcome.attempt.settlement.wirePromise ??
-				workspaceOutcome.attempt.requestPromise,
-			told,
-		);
-		workspaceOutcome.attempt.abort.abort();
-		return undefined;
-	}
-	if (workspaceOutcome.status === "cancelled") {
-		if (workspaceOutcome.exhausted) {
-			recordPullFailure(
-				state,
-				"workspace/diagnostic",
-				workspaceOutcome.error ?? new Error("server cancelled pull"),
-			);
-		}
-		return undefined;
-	}
-	if (workspaceOutcome.status === "empty") return undefined;
-	if (workspaceOutcome.status === "failed") {
-		const { attempt, error } = workspaceOutcome;
-		if (isPullTimeoutError(error, attempt.effectiveTimeoutMs)) {
-			trackAbandonedPullRequest(
-				state,
-				WORKSPACE_PULL_SCOPE,
-				attempt.settlement.wirePromise ?? attempt.requestPromise,
-				told,
-			);
-			attempt.abort.abort();
-			recordPullTimeoutTelemetry({
-				scope: WORKSPACE_PULL_SCOPE,
-				identifier: undefined,
-				effectiveBudgetMs: attempt.effectiveTimeoutMs,
-				hadPreviousResultId: previousResultIds.length > 0,
-				elapsedMs: Date.now() - attempt.requestStartedAt,
-				server: state.serverId,
-			});
-			armLateAnswerTelemetry({
-				requestPromise:
-					attempt.settlement.wirePromise ?? attempt.requestPromise,
-				scope: WORKSPACE_PULL_SCOPE,
-				identifier: undefined,
-				subject: WORKSPACE_PULL_SCOPE,
-				requestStartedAt: attempt.requestStartedAt,
-				server: state.serverId,
-				settlement: attempt.settlement,
-			});
-		}
-		recordPullFailure(state, "workspace/diagnostic", error);
-		return undefined;
-	}
-	const report = workspaceOutcome.report;
-	if (!Array.isArray(report.items)) return undefined;
-	try {
-		const out: Array<{
-			filePath: string;
-			diagnostics: LSPDiagnostic[];
-			contentHash?: string;
-		}> = [];
-		// #1669 review N1: ONE deadline, shared across every "unchanged, no
-		// cached basis" fallback pull this call makes — not a fresh `budgetMs`
-		// grant handed to EACH one. A refresh clears `workspacePullResultCache`,
-		// so the very next sweep after a refresh can route every item down this
-		// path; granting each one the full budget serially turned a bounded call
-		// unbounded (measured: 6 files x 300ms budget = 1844ms; worst case is
-		// the normal case — 2000 files x 30s). Mirrors the shared-budget shape
-		// `runWorkspaceDiagnosticsSwept`'s `perFileMs` bounds each file to,
-		// scoped to fallback pulls made from within THIS one call.
-		const fallbackPullDeadline = Date.now() + Math.max(1, budgetMs);
-		for (const item of report.items) {
-			if (!item?.uri) continue;
-			const filePath = uriToPath(item.uri);
-			const normalizedPath = normalizeMapKey(filePath);
-			if (item.kind === "unchanged") {
-				// #1104: inherit the prior pull's diagnostics + content binding for
-				// the SAME resultId basis — an "unchanged" report never carries
-				// `items`, so without this a file the server confirmed unchanged
-				// would silently drop out of the sweep result entirely.
-				const prior =
-					state.evidence.workspacePullResultCache.get(normalizedPath);
-				if (!prior) {
-					// #1669 review F4: no earlier basis to inherit (e.g. right after a
-					// `workspace/diagnostic/refresh` cleared `workspacePullResultCache`)
-					// — the server is answering "unchanged" against a resultId basis we
-					// no longer hold, so there is nothing honest to report for this
-					// file from THIS response. `continue`-ing here would make the file
-					// silently absent from `out`, which the caller reads as "clean" —
-					// a false clean for a file the server just told us it hasn't even
-					// looked at freshly. Treat it as needs-full-pull: request the
-					// per-file diagnostic directly instead.
-					const remainingMs = fallbackPullDeadline - Date.now();
-					if (remainingMs <= 0) {
-						// #1669 review N1: the shared fallback-pull deadline is already
-						// exhausted by earlier files in this same loop — bail WITHOUT
-						// attempting a request (never fabricate clean; this file was
-						// never actually asked about) and surface it as unavailable via
-						// the same degradation ledger path as a real unavailable pull.
-						incrementDegradationCount({
-							kind: "lsp-pull-unconfirmed",
-							subject: state.serverId,
-							reason:
-								"unchanged report with no workspacePullResultCache basis; the shared fallback-pull deadline was already exhausted by earlier files this sweep",
-						});
-						continue;
-					}
-					const outcome = await clientRequestPullDiagnostics(
-						state,
-						filePath,
-						remainingMs,
-						abortSignal,
-					);
-					if (outcome.status === "found") {
-						out.push({
-							filePath,
-							diagnostics: [
-								...(state.evidence.documentPullDiagnostics.get(
-									normalizedPath,
-								) ?? []),
-							] as LSPDiagnostic[],
-							contentHash:
-								state.evidence.diagnosticBindings.get(normalizedPath)
-									?.contentHash,
-						});
-					} else if (outcome.status === "unavailable") {
-						// Genuinely unconfirmed — never fabricate a clean result. Recorded
-						// via the shared degradation ledger (AGENTS.md: repeated
-						// degradations use incrementDegradationCount, not a hand-rolled
-						// counter) so a server that keeps racing refresh against sweeps
-						// is visible in aggregate instead of silently absorbed per-file.
-						incrementDegradationCount({
-							kind: "lsp-pull-unconfirmed",
-							subject: state.serverId,
-							reason:
-								"unchanged report with no workspacePullResultCache basis, and the per-file fallback pull was unavailable",
-						});
-					}
-					// "clean": genuinely clean, correctly absent from `out`.
-					continue;
-				}
-				if (item.resultId !== undefined) {
-					renewWorkspacePullResultId(
-						state,
-						normalizedPath,
-						prior,
-						item.resultId,
-					);
-				}
-				out.push({
-					filePath,
-					diagnostics: [...prior.diagnostics] as LSPDiagnostic[],
-					contentHash: prior.contentHash,
-				});
-				continue;
-			}
-			// "full" (or a non-conforming server omitting `kind`, per the LSP
-			// default) — recompute and re-fingerprint.
-			const ingested = ingestLspDiagnostics(
-				state,
-				filePath,
-				item.items ?? [],
-				item.version,
-			);
-			const diagnostics = ingested.diagnostics;
-			// #3505 (b): bind the answer to the bytes pi-lens SENT the server, the
-			// same `documentContentHashes` record the push binding (#1095) uses.
-			// The #1104 disk read after the answer described the post-edit bytes
-			// whenever the file was written while the server was answering, so the
-			// pre-edit verdict was cached as bound to them. Only an open document
-			// whose reported version is the one pi-lens last sent is bound; any
-			// other answer (a file the server read itself, a lagging version) is
-			// unbound, and the sweep does not cache it.
-			const sent = state.openDocuments.has(normalizedPath)
-				? state.documentContentHashes.get(normalizedPath)
-				: undefined;
-			const contentHash =
-				sent !== undefined && sent.version === item.version
-					? sent.hash
-					: undefined;
-			recordWorkspacePullResult(
-				state,
-				normalizedPath,
-				item.resultId !== undefined
-					? {
-							uri: item.uri,
-							resultId: item.resultId,
-							diagnostics,
-							contentHash,
-						}
-					: undefined,
-			);
-			recordMissingPositionContent(ingested.missing);
-			out.push({ filePath, diagnostics, contentHash });
-		}
-		return out;
-	} catch (err) {
-		recordPullFailure(state, "workspace/diagnostic", err);
-		return undefined;
 	}
 }
 
@@ -7717,8 +7341,7 @@ async function sendSaveAfterContent(
 }
 
 /**
- * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
- * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
+ * The didChange send of an open document (`handleNotifyOpenOnce`): the fenced notification, the local mirror
  * of what was sent, then the save the entry carries. Resolves `true` only when
  * the notification left the process; the mirror (#1669 review F7) and the save
  * (#3545) both wait on that, so a send that never left records nothing and
@@ -8396,131 +8019,6 @@ export function handleNotifyOpen(
 }
 
 /**
- * #3543: resolves `true` only when the content went on the wire.
- *
- * #3545: `saved` is a save this entry carries for a touch it replaced, or
- * for an older saved read kept out behind it. The save happened, so it goes
- * out for the bytes this run left the server holding, as the open path does.
- */
-async function handleNotifyChangeOnce(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	normalizedPath: string,
-	coalescedCount = 0,
-	saved = false,
-	contentHash?: string,
-): Promise<NotifyDelivery> {
-	if (!isClientAlive(state)) return { content: false, save: "none" };
-	const uri = documentUri(state, filePath, normalizedPath);
-
-	if (!state.openDocuments.has(normalizedPath)) {
-		if (await closedAndGone(state, filePath, normalizedPath))
-			return { content: false, save: "none" };
-		// Safety fallback: keep protocol ordering valid even if caller sends
-		// didChange before first didOpen for this document.
-		const fallbackOpenSent = await sendFenced(
-			state,
-			normalizedPath,
-			uri,
-			"textDocument/didOpen",
-			{
-				textDocument: {
-					uri,
-					languageId: "plaintext",
-					version: 0,
-					text: content,
-				},
-			},
-		);
-		state.documentVersions.set(normalizedPath, 0);
-		state.documentOpenedAt.set(normalizedPath, Date.now());
-		state.diagnosticPublicationCounts.set(normalizedPath, 0);
-		if (fallbackOpenSent)
-			recordSentContent(
-				state,
-				normalizedPath,
-				0,
-				content,
-				coalescedCount,
-				contentHash,
-			);
-		state.openDocuments.add(normalizedPath);
-		// #3549: a re-open, like the main didOpen's. Left set, the publish
-		// handler dropped every later answer for the path.
-		state.closedDocuments?.delete(normalizedPath);
-		state.openDocumentUris?.set(normalizedPath, uri);
-		enforceOpenDocumentCap(state);
-		const save = fallbackOpenSent
-			? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
-			: "none";
-		return { content: fallbackOpenSent, save };
-	}
-
-	const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
-	state.documentVersions.set(normalizedPath, version);
-	noteDocumentSent(state, normalizedPath);
-	// Clear stale diagnostics before sending new content so waitForDiagnostics
-	// doesn't return immediately with the previous edit's results.
-	clearDiagnosticsForPath(state, normalizedPath);
-	return sendDocumentChange(
-		state,
-		normalizedPath,
-		uri,
-		version,
-		content,
-		coalescedCount,
-		saved,
-		contentHash,
-	);
-}
-
-/**
- * #2113: serialize the read/build/send/record transaction per document. The
- * content-change payload must be built against the content recorded by the
- * preceding send for this path; unrelated paths retain parallel sends.
- */
-function handleNotifyChangeDelivery(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
-	contentHash?: string,
-): Promise<NotifyDelivery> {
-	// #3543: the queued run makes the dead-client check and resolves false.
-	const normalizedPath = normalizeMapKey(filePath);
-	const wire = toWireDocument(state, content, contentHash);
-	// #3405: no `saved` argument: no caller declares a save through the change
-	// path, so a change never originates one. #3545: it still sends the save its entry inherited.
-	return enqueueDocumentNotify(
-		state,
-		normalizedPath,
-		(coalescedCount, queuedSaved) =>
-			handleNotifyChangeOnce(
-				state,
-				filePath,
-				wire.text,
-				normalizedPath,
-				coalescedCount,
-				queuedSaved,
-				wire.contentHash,
-			),
-	);
-}
-
-export function handleNotifyChange(
-	state: LSPClientState,
-	filePath: string,
-	content: string,
-	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
-	contentHash?: string,
-): Promise<boolean> {
-	return handleNotifyChangeDelivery(state, filePath, content, contentHash).then(
-		(result) => result.content,
-	);
-}
-
-/**
  * #3477: a touch of a path this client closed, whose file is gone. It carries
  * bytes read before a rename moved the file (a carried-over cascade), and
  * opening them would leave the server a document for a file that no longer
@@ -9094,9 +8592,8 @@ function isShutdownTimeoutError(err: unknown, timeoutMs: number): boolean {
 }
 
 // #1716: subject/scope used when a nav request has no `staleCheckPath` (e.g.
-// workspaceSymbol, call-hierarchy follow-ups) — mirrors WORKSPACE_PULL_SCOPE
-// above for the same reason: telemetry identity needs a stable placeholder
-// where there is no real path.
+// workspaceSymbol, call-hierarchy follow-ups): telemetry identity needs a
+// stable placeholder where there is no real path.
 const NAV_REQUEST_NO_PATH_SCOPE = "*no-path*";
 
 /**
@@ -10374,9 +9871,6 @@ export async function createLSPClient(options: {
 				if (!saved) return delivery.content;
 				return delivery.content ? delivery : false;
 			},
-			async change(filePath, content, contentHash) {
-				return handleNotifyChange(state, filePath, content, contentHash);
-			},
 			async save(filePath, onlyIfOwed, text) {
 				return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text);
 			},
@@ -10555,10 +10049,6 @@ export async function createLSPClient(options: {
 					pullOutcome: state.evidence.documentPullOutcome,
 				}),
 			};
-		},
-
-		requestWorkspaceDiagnostics(budgetMs: number) {
-			return clientRequestWorkspaceDiagnostics(state, budgetMs);
 		},
 
 		getOperationSupport() {

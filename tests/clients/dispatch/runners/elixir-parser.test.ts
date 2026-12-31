@@ -1,3 +1,4 @@
+import { FILE_SINK } from "../../../support/finding-sink.js";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseElixirOutput } from "../../../../clients/dispatch/runners/elixir-check.js";
@@ -27,7 +28,7 @@ describe("elixir-check output parser (parseElixirOutput)", () => {
 			"** (CompileError) lib/app.ex: cannot compile module App (errors have been logged)",
 		].join("\n");
 
-		const diagnostics = parseElixirOutput(raw, target, cwd);
+		const diagnostics = parseElixirOutput(raw, target, cwd, FILE_SINK);
 
 		expect(diagnostics).toHaveLength(1);
 		expect(diagnostics[0]).toMatchObject({
@@ -51,7 +52,7 @@ describe("elixir-check output parser (parseElixirOutput)", () => {
 			"",
 		].join("\n");
 
-		const diagnostics = parseElixirOutput(raw, target, cwd);
+		const diagnostics = parseElixirOutput(raw, target, cwd, FILE_SINK);
 
 		expect(diagnostics).toHaveLength(1);
 		expect(diagnostics[0]).toMatchObject({
@@ -69,13 +70,13 @@ describe("elixir-check output parser (parseElixirOutput)", () => {
 			"    └─ lib/other.ex:1:1: App.x/0",
 		].join("\n");
 
-		expect(parseElixirOutput(raw, target, cwd)).toHaveLength(0);
+		expect(parseElixirOutput(raw, target, cwd, FILE_SINK)).toHaveLength(0);
 	});
 
 	it("still parses the legacy single-line compile-error format", () => {
 		const raw = "** (SyntaxError) lib/app.ex:1:1: unexpected end of file";
 
-		const diagnostics = parseElixirOutput(raw, target, cwd);
+		const diagnostics = parseElixirOutput(raw, target, cwd, FILE_SINK);
 
 		expect(diagnostics).toHaveLength(1);
 		expect(diagnostics[0]).toMatchObject({
@@ -102,7 +103,7 @@ describe("elixir-check output parser (parseElixirOutput)", () => {
 				`    └─ ${lowerDrive}:4:5: App.greet/0`,
 			].join("\n");
 
-			expect(parseElixirOutput(raw, target, cwd)).toHaveLength(1);
+			expect(parseElixirOutput(raw, target, cwd, FILE_SINK)).toHaveLength(1);
 		},
 	);
 });

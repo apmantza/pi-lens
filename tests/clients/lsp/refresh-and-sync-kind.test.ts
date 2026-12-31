@@ -16,11 +16,9 @@ import { unchangedCacheContext } from "../../support/unchanged-cache-context.js"
 
 import {
 	killProcessTree,
-	clientRequestWorkspaceDiagnostics,
 	closeDocument,
 	createLSPClient,
 	getLspDocumentTextRetentionSnapshot,
-	handleNotifyChange,
 	handleNotifyOpen,
 	setupIncomingHandlers,
 	type LSPClientState,
@@ -52,14 +50,9 @@ const TEST_FILE = "/project/app.ts";
 const TEST_KEY = normalizeMapKey(TEST_FILE);
 
 describe("workspace/diagnostic/refresh handler (#1669)", () => {
-	it("registers a handler that replies null and clears workspacePullResultCache", async () => {
+	it("registers a handler that replies null", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-refresh-"));
 		const state = createMockState({ root });
-		_evidenceStateForTests(state).workspacePullResultCache.set(TEST_KEY, {
-			uri: `file://${TEST_FILE}`,
-			resultId: "stale-result-id",
-			diagnostics: [],
-		});
 		setupIncomingHandlers(state, {});
 
 		const calls = vi.mocked(state.connection.onRequest).mock
@@ -74,7 +67,6 @@ describe("workspace/diagnostic/refresh handler (#1669)", () => {
 
 		const reply = await registered![1]();
 		expect(reply).toBeNull();
-		expect(state.evidence.workspacePullResultCache.size).toBe(0);
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -161,9 +153,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			{ calls: 1 },
 		);
 		try {
-			const first = handleNotifyChange(state, TEST_FILE, "first");
+			const first = handleNotifyOpen(state, TEST_FILE, "first", "typescript");
 			await suspension.admitted;
-			const second = handleNotifyChange(state, TEST_FILE, "second");
+			const second = handleNotifyOpen(state, TEST_FILE, "second", "typescript");
 			suspension.release();
 			await Promise.all([first, second]);
 
@@ -209,7 +201,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			text: "newer content",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "stale content");
+		await handleNotifyOpen(state, TEST_FILE, "stale content", "typescript");
 
 		expect(state.documentContentHashes.get(TEST_KEY)).toMatchObject({
 			version: 2,
@@ -222,7 +214,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toEqual([{ text: "const y = 2;" }]);
@@ -233,7 +225,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toEqual([{ text: "const y = 2;" }]);
@@ -250,7 +242,12 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			text: "const x = 1;\nconst y = 1;",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "const x = 1;\nconst y = 2;");
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\nconst y = 2;",
+			"typescript",
+		);
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toHaveLength(1);
@@ -268,7 +265,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.documentVersions.set(TEST_KEY, 0);
 		// No prior documentContentHashes entry for this path.
 
-		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
 
 		const params = lastDidChangeParams(state);
 		expect(params.contentChanges).toEqual([{ text: "const y = 2;" }]);
@@ -322,7 +319,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			text: "line0\rline1",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "line0\rline2");
+		await handleNotifyOpen(state, TEST_FILE, "line0\rline2", "typescript");
 
 		const params = lastDidChangeParams(state);
 		const [change] = params.contentChanges;
@@ -341,7 +338,12 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		for (const filePath of paths) {
 			const key = normalizeMapKey(filePath);
 			incremental.openDocuments.add(key);
-			await handleNotifyChange(incremental, filePath, `text-${filePath}`);
+			await handleNotifyOpen(
+				incremental,
+				filePath,
+				`text-${filePath}`,
+				"typescript",
+			);
 		}
 		const textEntries = () =>
 			[...incremental.documentContentHashes.values()].filter(
@@ -370,7 +372,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		for (const filePath of paths.slice(0, 3)) {
 			const key = normalizeMapKey(filePath);
 			full.openDocuments.add(key);
-			await handleNotifyChange(full, filePath, `text-${filePath}`);
+			await handleNotifyOpen(full, filePath, `text-${filePath}`, "typescript");
 		}
 		expect(
 			[...full.documentContentHashes.values()].filter(
@@ -395,9 +397,9 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const key = normalizeMapKey(TEST_FILE);
 		state.openDocuments.add(key);
 		now.mockReturnValue(1000);
-		await handleNotifyChange(state, TEST_FILE, "first\n");
+		await handleNotifyOpen(state, TEST_FILE, "first\n", "typescript");
 		now.mockReturnValue(2000);
-		await handleNotifyChange(state, TEST_FILE, "second\n");
+		await handleNotifyOpen(state, TEST_FILE, "second\n", "typescript");
 		const firstHash = hashDiagnosticContent("first\n");
 		expect(state.documentContentHashes.get(key)).toMatchObject({
 			openedAtMs: 1000,
@@ -405,7 +407,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 			changedAtMs: 2000,
 		});
 		now.mockReturnValue(3000);
-		await handleNotifyChange(state, TEST_FILE, "second\n");
+		await handleNotifyOpen(state, TEST_FILE, "second\n", "typescript");
 		expect(state.documentContentHashes.get(key)).toMatchObject({
 			openedAtMs: 1000,
 			openedHash: firstHash,
@@ -421,7 +423,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		) {
 			const filePath = `/project/evict-3827-${index}.ts`;
 			state.openDocuments.add(normalizeMapKey(filePath));
-			await handleNotifyChange(state, filePath, `text-${index}`);
+			await handleNotifyOpen(state, filePath, `text-${index}`, "typescript");
 		}
 		const evicted = state.documentContentHashes.get(key);
 		expect(evicted?.text).toBeUndefined();
@@ -451,8 +453,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		state.openDocuments.add(normalizeMapKey(pathA));
 		state.openDocuments.add(normalizeMapKey(pathB));
 
-		await handleNotifyChange(state, pathA, bigA);
-		await handleNotifyChange(state, pathB, bigB);
+		await handleNotifyOpen(state, pathA, bigA, "typescript");
+		await handleNotifyOpen(state, pathB, bigB, "typescript");
 
 		const textEntries = [...state.documentContentHashes.entries()].filter(
 			([, binding]) => binding.text !== undefined,
@@ -475,7 +477,7 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		);
 		for (const filePath of paths) {
 			state.openDocuments.add(normalizeMapKey(filePath));
-			await handleNotifyChange(state, filePath, `text-${filePath}`);
+			await handleNotifyOpen(state, filePath, `text-${filePath}`, "typescript");
 		}
 		// Filled exactly to the cap — no eviction has happened yet.
 		const hasText = (filePath: string) =>
@@ -485,12 +487,17 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		expect(hasText(paths[1])).toBe(true);
 
 		// Re-touch the OLDEST path — under LRU this moves it to the newest end.
-		await handleNotifyChange(state, paths[0], `text-${paths[0]}-v2`);
+		await handleNotifyOpen(
+			state,
+			paths[0],
+			`text-${paths[0]}-v2`,
+			"typescript",
+		);
 		// One brand-new path pushes entries one past the cap, forcing exactly
 		// one eviction.
 		const extraPath = "/project/lru-extra.ts";
 		state.openDocuments.add(normalizeMapKey(extraPath));
-		await handleNotifyChange(state, extraPath, `text-${extraPath}`);
+		await handleNotifyOpen(state, extraPath, `text-${extraPath}`, "typescript");
 
 		// FIFO (the delete-before-set removed) would evict paths[0] — it was
 		// the first ever inserted and never gets a recency reinsert.  LRU
@@ -504,8 +511,8 @@ describe("outgoing didChange honors the negotiated sync kind (#1669)", () => {
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		await handleNotifyChange(state, TEST_FILE, "before\ncontent");
-		await handleNotifyChange(state, TEST_FILE, "after\ncontent");
+		await handleNotifyOpen(state, TEST_FILE, "before\ncontent", "typescript");
+		await handleNotifyOpen(state, TEST_FILE, "after\ncontent", "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const change = calls.filter(
 			(call) => call[0] === "textDocument/didChange",
@@ -636,14 +643,14 @@ describe("#3601: when a send last changed a document's bytes", () => {
 		const clock = vi.spyOn(Date, "now");
 		try {
 			clock.mockReturnValue(1_000);
-			await handleNotifyChange(state, TEST_FILE, "const a = 1;\n");
+			await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "typescript");
 			clock.mockReturnValue(2_000);
-			await handleNotifyChange(state, TEST_FILE, "const a = 1;\n");
+			await handleNotifyOpen(state, TEST_FILE, "const a = 1;\n", "typescript");
 			expect(state.documentContentHashes.get(TEST_KEY)?.changedAtMs).toBe(
 				1_000,
 			);
 			clock.mockReturnValue(3_000);
-			await handleNotifyChange(state, TEST_FILE, "const a = 2;\n");
+			await handleNotifyOpen(state, TEST_FILE, "const a = 2;\n", "typescript");
 			expect(state.documentContentHashes.get(TEST_KEY)?.changedAtMs).toBe(
 				3_000,
 			);
@@ -662,7 +669,7 @@ describe("#3601: when a send last changed a document's bytes", () => {
 		try {
 			for (const filePath of paths) {
 				state.openDocuments.add(normalizeMapKey(filePath));
-				await handleNotifyChange(state, filePath, "x\n");
+				await handleNotifyOpen(state, filePath, "x\n", "typescript");
 			}
 		} finally {
 			clock.mockRestore();
@@ -757,7 +764,7 @@ describe("#2066 one JS document pass per send", () => {
 			hash: "irrelevant",
 			text: testCase.previous,
 		});
-		await handleNotifyChange(state, TEST_FILE, NEXT_CONTENT);
+		await handleNotifyOpen(state, TEST_FILE, NEXT_CONTENT, "typescript");
 		return lastDidChangeParams(state).contentChanges[0].range;
 	}
 
@@ -771,8 +778,8 @@ describe("#2066 one JS document pass per send", () => {
 		});
 		// First call takes the not-yet-open fallback didOpen, which records the
 		// content exactly as production's own first send does.
-		await handleNotifyChange(state, TEST_FILE, testCase.previous);
-		await handleNotifyChange(state, TEST_FILE, NEXT_CONTENT);
+		await handleNotifyOpen(state, TEST_FILE, testCase.previous, "typescript");
+		await handleNotifyOpen(state, TEST_FILE, NEXT_CONTENT, "typescript");
 		return lastDidChangeParams(state).contentChanges[0].range;
 	}
 
@@ -798,7 +805,7 @@ describe("#2066 one JS document pass per send", () => {
 		);
 		for (const filePath of paths) {
 			state.openDocuments.add(normalizeMapKey(filePath));
-			await handleNotifyChange(state, filePath, "a\r\nb\n");
+			await handleNotifyOpen(state, filePath, "a\r\nb\n", "typescript");
 		}
 
 		const newest = state.documentContentHashes.get(
@@ -825,9 +832,9 @@ describe("#2066 one JS document pass per send", () => {
 		next: string,
 	): Promise<{ passes: number; probe: DocumentScanProbe }> {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(state, TEST_FILE, previous);
+		await handleNotifyOpen(state, TEST_FILE, previous, "typescript");
 		const probe = await measureDocumentScans(1024, async () => {
-			await handleNotifyChange(state, TEST_FILE, next);
+			await handleNotifyOpen(state, TEST_FILE, next, "typescript");
 		});
 		return {
 			passes: (probe.charCodeAtVisits + probe.splitReceiverChars) / next.length,
@@ -928,8 +935,8 @@ describe("#2066 one JS document pass per send", () => {
 		const first = "alpha\nbeta\ngamma\n";
 		const second = `${first}delta\n`;
 		exceedsLspSyncLimits(first);
-		await handleNotifyChange(state, TEST_FILE, first);
-		await handleNotifyChange(state, TEST_FILE, second);
+		await handleNotifyOpen(state, TEST_FILE, first, "typescript");
+		await handleNotifyOpen(state, TEST_FILE, second, "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const change = calls.filter(
 			(call) => call[0] === "textDocument/didChange",
@@ -958,8 +965,8 @@ describe("#2066 one JS document pass per send", () => {
 		// still the terminator loop's answer, or the range ends inside the document.
 		const mixed = "alpha\r\nbeta\rgamma\n";
 		exceedsLspSyncLimits(mixed);
-		await handleNotifyChange(state, TEST_FILE, mixed);
-		await handleNotifyChange(state, TEST_FILE, `${mixed}delta\n`);
+		await handleNotifyOpen(state, TEST_FILE, mixed, "typescript");
+		await handleNotifyOpen(state, TEST_FILE, `${mixed}delta\n`, "typescript");
 		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
 		const change = calls.filter(
 			(call) => call[0] === "textDocument/didChange",
@@ -981,10 +988,10 @@ describe("#2066 one JS document pass per send", () => {
 
 	it("reuses the sync bound's LF walk for a send of the same bytes", async () => {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(state, TEST_FILE, DOCUMENT);
+		await handleNotifyOpen(state, TEST_FILE, DOCUMENT, "typescript");
 		const probe = await measureDocumentScans(1024, async () => {
 			exceedsLspSyncLimits(DOCUMENT);
-			await handleNotifyChange(state, TEST_FILE, DOCUMENT);
+			await handleNotifyOpen(state, TEST_FILE, DOCUMENT, "typescript");
 		});
 		// Bound check: every `\n` once, then the miss that ends it. Send: none.
 		expect(probe.lfIndexOfCalls).toBe(NEWLINES + 1);
@@ -997,10 +1004,10 @@ describe("#2066 one JS document pass per send", () => {
 		// check's document would be the OTHER document's answer.
 		const edited = DOCUMENT.replace("value = 1", "value = 2");
 		expect(edited).toHaveLength(DOCUMENT.length);
-		await handleNotifyChange(state, TEST_FILE, DOCUMENT);
+		await handleNotifyOpen(state, TEST_FILE, DOCUMENT, "typescript");
 		const probe = await measureDocumentScans(1024, async () => {
 			exceedsLspSyncLimits(DOCUMENT);
-			await handleNotifyChange(state, TEST_FILE, edited);
+			await handleNotifyOpen(state, TEST_FILE, edited, "typescript");
 		});
 		// Two walks: the bound check's, then this send's own.
 		expect(probe.lfIndexOfCalls).toBe(2 * (NEWLINES + 1));
@@ -1036,10 +1043,15 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 	// walk did not happen.
 	it("stores the caller's fingerprint instead of hashing the document again", async () => {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(
+		await handleNotifyOpen(
 			state,
 			TEST_FILE,
 			"const x = 1;",
+			"typescript",
+			false,
+			false,
+			false,
+			undefined,
 			"fingerprint-from-the-touch",
 		);
 		expect(state.documentContentHashes.get(TEST_KEY)?.hash).toBe(
@@ -1049,7 +1061,7 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 
 	it("hashes for itself when the caller has no fingerprint", async () => {
 		const state = createMockState({ syncKind: 2 });
-		await handleNotifyChange(state, TEST_FILE, "const x = 1;");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 1;", "typescript");
 		// Fail-closed direction: a caller that cannot state the fingerprint of
 		// these bytes (a cascade read, a client double) gets the
 		// real #1095 digest, never a value borrowed from another send.
@@ -1072,10 +1084,15 @@ describe("#2066: the send binds to the fingerprint the caller already computed",
 	it("keeps the caller's fingerprint on the didChange of an already-open document", async () => {
 		const state = createMockState({ syncKind: 2 });
 		state.openDocuments.add(TEST_KEY);
-		await handleNotifyChange(
+		await handleNotifyOpen(
 			state,
 			TEST_FILE,
 			"const x = 1;",
+			"typescript",
+			false,
+			false,
+			false,
+			undefined,
 			"fingerprint-from-the-did-change",
 		);
 		// The dominant send (#2066: 579 of 1 083 in the reporter's sample).
@@ -1167,7 +1184,7 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 			Promise.reject(new Error("stream destroyed")),
 		);
 
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;", "typescript");
 
 		// Pre-fix, `recordSentContent` ran unconditionally after the send
 		// attempt: this would read `{ version: 1, text: "const x = 2;" }` even
@@ -1188,7 +1205,7 @@ describe("recordSentContent only mirrors a CONFIRMED send (#1669 review F7)", ()
 			text: "const x = 1;",
 		});
 
-		await handleNotifyChange(state, TEST_FILE, "const x = 2;");
+		await handleNotifyOpen(state, TEST_FILE, "const x = 2;", "typescript");
 
 		const recorded = state.documentContentHashes.get(TEST_KEY);
 		expect(recorded?.version).toBe(1);
@@ -1244,9 +1261,7 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		await handler!();
 
 		// #1104 basis dropped — same fields `clearDiagnosticsForPath` drops for
-		// a normal resync. Pre-fix, only `workspacePullResultCache` (handled
-		// separately, above) was cleared; these all stayed stale. Checked
-		// BEFORE the deferred re-pull runs (it legitimately re-populates
+		// a normal resync; pre-fix these all stayed stale. Checked BEFORE the deferred re-pull runs (it legitimately re-populates
 		// `pullResultIds` with a fresh basis) — the clear itself is
 		// synchronous, inside the handler's own execution, not behind
 		// `setImmediate`.
@@ -1450,188 +1465,6 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 			.mocked(state.connection.sendRequest)
 			.mock.calls.find((c) => c[0] === "textDocument/diagnostic");
 		expect(pullCall).toBeUndefined();
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics: unchanged report with no cached basis (#1669 review F4)", () => {
-	it("falls back to a per-file pull instead of silently dropping the file as clean", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "documentDiagnosticProvider",
-			},
-		});
-		// No workspacePullResultCache entry — simulates right after a refresh
-		// cleared it, then a sweep's `workspace/diagnostic` pull runs before
-		// this file has a fresh basis again.
-		vi.mocked(state.connection.sendRequest).mockImplementation(
-			async (method: unknown) => {
-				if (method === "workspace/diagnostic") {
-					return {
-						items: [
-							{
-								uri: pathToFileURL(TEST_FILE).href,
-								kind: "unchanged",
-								resultId: "r2",
-							},
-						],
-					};
-				}
-				if (method === "textDocument/diagnostic") {
-					return {
-						kind: "full",
-						resultId: "r3",
-						items: [
-							{
-								message: "fresh finding",
-								severity: 1,
-								range: {
-									start: { line: 0, character: 0 },
-									end: { line: 0, character: 1 },
-								},
-							},
-						],
-					};
-				}
-				return undefined;
-			},
-		);
-
-		const out = await clientRequestWorkspaceDiagnostics(state, 5000);
-
-		expect(
-			out,
-			"workspace/diagnostic pull must not fail outright",
-		).toBeDefined();
-		const entry = out!.find((r) => normalizeMapKey(r.filePath) === TEST_KEY);
-		// Pre-fix, `continue` on a missing `prior` basis dropped this file from
-		// `out` entirely — indistinguishable from a genuinely clean file to
-		// every caller (`runWorkspaceDiagnosticsSwept`'s doc comment: "a file
-		// absent from the result is clean").
-		expect(entry, "file must not silently drop out as clean").toBeDefined();
-		expect(entry!.diagnostics).toHaveLength(1);
-		const fallbackPullCall = vi
-			.mocked(state.connection.sendRequest)
-			.mock.calls.find((c) => c[0] === "textDocument/diagnostic");
-		expect(fallbackPullCall, "fell back to a real per-file pull").toBeDefined();
-	});
-
-	it("stays absent when the fallback pull is genuinely clean", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "documentDiagnosticProvider",
-			},
-		});
-		vi.mocked(state.connection.sendRequest).mockImplementation(
-			async (method: unknown) => {
-				if (method === "workspace/diagnostic") {
-					return {
-						items: [
-							{
-								uri: pathToFileURL(TEST_FILE).href,
-								kind: "unchanged",
-								resultId: "r2",
-							},
-						],
-					};
-				}
-				if (method === "textDocument/diagnostic") {
-					return { kind: "full", resultId: "r3", items: [] };
-				}
-				return undefined;
-			},
-		);
-
-		const out = await clientRequestWorkspaceDiagnostics(state, 5000);
-
-		expect(out).toBeDefined();
-		expect(
-			out!.find((r) => normalizeMapKey(r.filePath) === TEST_KEY),
-		).toBeUndefined();
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics unchanged-fallback shares ONE deadline (#1669 review N1)", () => {
-	it("does not grant the full call budget to a SECOND file's fallback pull once the first has already exhausted it", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "documentDiagnosticProvider",
-			},
-		});
-		const file1 = "/project/file1.ts";
-		const file2 = "/project/file2.ts";
-		const uri1 = pathToFileURL(file1).href;
-		const uri2 = pathToFileURL(file2).href;
-
-		// A controllable clock: Date.now() reads `baseTime + elapsedOffset`.
-		// `elapsedOffset` only moves when the test explicitly bumps it (inside
-		// file1's mocked response, below) — deterministic regardless of how
-		// many incidental Date.now() calls happen around it.
-		const baseTime = 1_700_000_000_000;
-		let elapsedOffset = 0;
-		const dateNowSpy = vi
-			.spyOn(Date, "now")
-			.mockImplementation(() => baseTime + elapsedOffset);
-
-		vi.mocked(state.connection.sendRequest).mockImplementation(
-			async (method: unknown, params?: unknown) => {
-				if (method === "workspace/diagnostic") {
-					return {
-						items: [
-							{ uri: uri1, kind: "unchanged", resultId: "r1" },
-							{ uri: uri2, kind: "unchanged", resultId: "r2" },
-						],
-					};
-				}
-				if (method === "textDocument/diagnostic") {
-					const uri = (params as { textDocument?: { uri?: string } })
-						?.textDocument?.uri;
-					if (uri === uri1) {
-						// Pre-fix, file2 would still get the FULL 100ms budget next —
-						// budgets were re-granted per file, never shared. Blow the
-						// whole shared budget here to prove the fix shares it.
-						elapsedOffset = 10_000;
-						return { kind: "full", resultId: "r1b", items: [] };
-					}
-					// file2 must never reach here once the shared deadline is fixed.
-					return { kind: "full", resultId: "r2b", items: [] };
-				}
-				return undefined;
-			},
-		);
-
-		try {
-			const out = await clientRequestWorkspaceDiagnostics(state, 100);
-
-			expect(out).toBeDefined();
-			const pullCalls = vi
-				.mocked(state.connection.sendRequest)
-				.mock.calls.filter((c) => c[0] === "textDocument/diagnostic");
-			// Pre-fix: 2 calls, each granted the full 100ms budget serially.
-			// Post-fix: only file1's call — file2 bails once the SHARED deadline
-			// (exhausted by file1) leaves it nothing to spend.
-			expect(pullCalls).toHaveLength(1);
-			expect(
-				(pullCalls[0][1] as { textDocument?: { uri?: string } })?.textDocument
-					?.uri,
-			).toBe(uri1);
-			// file2 must not silently read as clean either — it was never asked.
-			expect(
-				out!.find(
-					(r) => normalizeMapKey(r.filePath) === normalizeMapKey(file2),
-				),
-			).toBeUndefined();
-		} finally {
-			dateNowSpy.mockRestore();
-		}
 	});
 });
 
@@ -2015,7 +1848,7 @@ describe("createWorkspaceDiagnosticsCacheContext.lookup() honors a mid-sweep cle
 	});
 });
 
-// #1669 review F5: every other test in this file drives `handleNotifyChange`
+// #1669 review F5: every other test in this file drives `handleNotifyOpen`
 // against a HAND-BUILT `LSPClientState` with `syncKind` set directly by the
 // test — none of them exercise the real seam that sets it in production,
 // `state.syncKind = negotiateSyncKind(initResult.capabilities)` inside
@@ -2033,8 +1866,6 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 				FAKE_LSP_SYNC_KIND: "2", // Incremental
 				FAKE_LSP_ECHO_DID_CHANGE: "1",
 				FAKE_LSP_REFRESH_ON_OPEN: "1",
-				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
-				FAKE_LSP_WORKSPACE_DIAGNOSTIC_DELAY_MS: "400",
 			},
 		});
 		const client = await createLSPClient({
@@ -2057,7 +1888,11 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 
 			const filePath = path.join(os.tmpdir(), "pi-lens-sync-kind-real-init.ts");
 			await client.notify.open(filePath, "const x = 1;\n", "typescript");
-			await client.notify.change(filePath, "const x = 1;\nconst y = 2;\n");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\nconst y = 2;\n",
+				"typescript",
+			);
 
 			await vi.waitFor(() => {
 				expect(received.length).toBeGreaterThan(0);
@@ -2080,29 +1915,6 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 						0) >= 1,
 				{ timeoutMs: 5000 },
 			);
-			// #6322 F1: a pull that times out records timed-out on the inner
-			// request promise, then transitions when the late answer arrives.
-			await client.requestWorkspaceDiagnostics(100);
-			const timedOut = wireSummaryFor(client.connection).methods[
-				"workspace/diagnostic"
-			];
-			expect(timedOut?.["outbound.request.timed-out"]).toBe(1);
-			expect(
-				timedOut?.["outbound.request.late-answer-discarded"],
-			).toBeUndefined();
-			await waitFor(
-				() =>
-					wireSummaryFor(client.connection).methods["workspace/diagnostic"] ??
-					{},
-				(methods) =>
-					(methods["outbound.request.late-answer-discarded"] ?? 0) >= 1,
-				{ timeoutMs: 5000 },
-			);
-			expect(
-				wireSummaryFor(client.connection).methods["workspace/diagnostic"]?.[
-					"outbound.request.timed-out"
-				],
-			).toBeUndefined();
 			await client.shutdown();
 			const summaryRecords = getRecentLoggedPhases(5).filter(
 				(record) =>
@@ -2145,7 +1957,11 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 				"pi-lens-sync-kind-real-init-full.ts",
 			);
 			await client.notify.open(filePath, "const x = 1;\n", "typescript");
-			await client.notify.change(filePath, "const x = 1;\nconst y = 2;\n");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\nconst y = 2;\n",
+				"typescript",
+			);
 
 			await vi.waitFor(() => {
 				expect(received.length).toBeGreaterThan(0);
@@ -2203,7 +2019,11 @@ describe("#2065 fix round 1 F1: a crashed client deregisters from activeLspClien
 		try {
 			const filePath = path.join(os.tmpdir(), "pi-lens-crash-leak.ts");
 			await client.notify.open(filePath, "const x = 1;\n", "typescript");
-			await client.notify.change(filePath, "const x = 1;\nconst y = 2;\n");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\nconst y = 2;\n",
+				"typescript",
+			);
 
 			const withClient = getLspDocumentTextRetentionSnapshot();
 			expect(withClient.clients).toBe(before.clients + 1);

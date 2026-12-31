@@ -320,6 +320,8 @@ describe("fish-indent runner", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "ok.fish");
 			fs.writeFileSync(filePath, "echo hello\n");
+			// The other file is real: a header naming no file is no answer (#6761).
+			fs.writeFileSync(path.join(env.tmpDir, "other.fish"), "echo hello\n");
 			answer(
 				{
 					error: null,
@@ -414,6 +416,9 @@ describe("fish-indent runner", () => {
 			expect(spawnedCommands().map((c) => c[0])).toEqual([
 				"fish_indent",
 				"fish_indent",
+				// Each format finding asks once more for the first changed line.
+				"fish_indent",
+				"fish_indent",
 			]);
 			const group = ledger
 				.getDegradationSummary()
@@ -498,6 +503,8 @@ describe("fish-indent runner", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "stray.fish");
 			fs.writeFileSync(filePath, "echo hello\n");
+			// The other file is real: a header naming no file is no answer (#6761).
+			fs.writeFileSync(path.join(env.tmpDir, "other.fish"), "echo hello\n");
 			answer(
 				{
 					error: null,
@@ -513,8 +520,12 @@ describe("fish-indent runner", () => {
 			const result = await runner.run(
 				createFishCtx(filePath, env.tmpDir) as never,
 			);
-			expect(result.diagnostics).toEqual([]);
-			expect(result.status).toBe("succeeded");
+			// The header names no file on disk: not this file's finding, and no
+			// clean file either (#6761).
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics).toEqual([
+				expect.objectContaining({ runnerFault: true }),
+			]);
 		} finally {
 			env.cleanup();
 		}
@@ -543,7 +554,44 @@ describe("fish-indent runner", () => {
 			const result = await runner.run(
 				createFishCtx(filePath, env.tmpDir) as never,
 			);
-			expect(result.diagnostics).toEqual([]);
+			// The header names no file on disk: not this file's finding, and no
+			// clean file either (#6761).
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics).toEqual([
+				expect.objectContaining({ runnerFault: true }),
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #6761: `--check` names no line, so the finding named line 1 whatever was
+	// misformatted.
+	it("names the first line fish_indent would change", async () => {
+		const env = setupTestEnvironment("pi-lens-fish-indent-");
+		try {
+			const filePath = path.join(env.tmpDir, "x.fish");
+			const content = "if true\n    echo a\n      echo b\nend\n";
+			fs.writeFileSync(filePath, content);
+			safeSpawnAsync.mockImplementation((...args: unknown[]) => {
+				const argv = args[1] as string[];
+				if (argv.includes("--no-execute")) return Promise.resolve(OK);
+				return Promise.resolve(
+					argv.includes("--check")
+						? { ...OK, status: 1, stderr: filePath + "\n" }
+						: {
+								...OK,
+								stdout: "if true\n    echo a\n    echo b\nend\n",
+							},
+				);
+			});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/fish-indent.js")
+			).default;
+			const ctx = createFishCtx(filePath, env.tmpDir);
+			ctx.facts.setFileFact(filePath, "file.content", content);
+			const result = await runner.run(ctx as never);
+			expect(result.diagnostics[0]?.line).toBe(3);
 		} finally {
 			env.cleanup();
 		}

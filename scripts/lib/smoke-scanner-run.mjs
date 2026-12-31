@@ -21,11 +21,7 @@ import {
 	judgeEvent,
 	judgeFolder,
 } from "./smoke-linter-events.mjs";
-import {
-	SCANNER_DEFECTS,
-	SCANNER_EVENTS,
-	SCANNER_SKIPS,
-} from "./smoke-scanner-events.mjs";
+import { SCANNER_DEFECTS, SCANNER_EVENTS } from "./smoke-scanner-events.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const repoRoot = path.resolve(path.dirname(self), "..", "..");
@@ -128,18 +124,33 @@ async function fullScan(tool, root) {
  * the planted file, and a finding the report does not name is not told. A
  * refusal with its reason is an answer only where the config or binary is bad.
  */
-export function observe(scan, { event, root, file }) {
+export function observe(scan, { event, root, file, refusal: expected }) {
 	const refusal = scan.refused;
-	if (refusal && !(scan.diagnostics.length && refusal.startsWith("partial"))) {
-		const answers = event === "broken" || event === "crash";
+	if (event === "broken" || event === "crash") {
+		// A normal scan, or a tool that never started, is no answer to either.
+		const named =
+			refusal !== undefined &&
+			expected?.length > 0 &&
+			expected.every((part) => refusal.includes(part));
+		if (!named || (event === "crash" && !scan.shimRan))
+			throw new Error(
+				`${event}: expected the refusal ${JSON.stringify(expected)}` +
+					(event === "crash" ? " from the planted binary" : "") +
+					`; got ${refusal ?? "none"}` +
+					(event === "crash" && !scan.shimRan ? " (it never ran)" : ""),
+			);
 		return {
-			status: answers ? "failed" : "skipped",
-			...(answers
-				? { failureKind: "unconfirmed_output" }
-				: { skipReason: "did-not-answer" }),
+			status: "failed",
+			failureKind: "unconfirmed_output",
 			diagnostics: [],
 		};
 	}
+	if (refusal && !(scan.diagnostics.length && refusal.startsWith("partial")))
+		return {
+			status: "skipped",
+			skipReason: "did-not-answer",
+			diagnostics: [],
+		};
 	const told = scan.diagnostics.filter((d) => {
 		const rel = path.relative(root, path.resolve(root, d.filePath));
 		return (
@@ -147,11 +158,20 @@ export function observe(scan, { event, root, file }) {
 			scan.text.includes(path.basename(d.filePath))
 		);
 	});
+	// Clean means nothing at all: findings elsewhere are their own answer.
+	const answer = told.length
+		? told
+		: scan.diagnostics.map((d) => ({
+				...d,
+				rule: `${d.rule} in ${path.relative(root, path.resolve(root, d.filePath))}`,
+				line: undefined,
+			}));
 	return {
 		status: "succeeded",
 		// A clean answer counts only when a scan was stored.
 		inconclusive: (event === "fixed" || event === "ignored") && !scan.ran,
-		diagnostics: told.map((d) => ({
+		elsewhere: !told.length && scan.diagnostics.length > 0,
+		diagnostics: answer.map((d) => ({
 			rule: d.rule,
 			line: d.line,
 			severity: d.severity,
@@ -234,11 +254,13 @@ async function crashed(tool, root) {
 	const spec = SCANNER_EVENTS[tool];
 	const scratch = claimScratchDir(SCRATCH_DIR_ROOT, "pi-lens-smoke-scan-");
 	try {
-		const shim = path.join(scratch, "shim");
-		fs.mkdirSync(shim);
+		// The npm global bin `absentEnv` points at: a client that looks past PATH
+		// for a global install (jscpd) finds the dying binary there too.
+		const shim = path.join(scratch, "npm", "bin");
+		fs.mkdirSync(shim, { recursive: true });
 		fs.writeFileSync(
 			path.join(shim, spec.crash),
-			'#!/bin/sh\ncase "$1" in --version|-version|version|-v) echo 99.0.0; exit 0;; esac\necho "crashed on purpose" >&2\nexit 139\n',
+			'#!/bin/sh\ncase "$1" in --version|-version|version|-v) echo 99.0.0; exit 0;; esac\n: > "$0.ran"\necho "crashed on purpose" >&2\nexit 139\n',
 			{ mode: 0o755 },
 		);
 		const hidden = absentEnv(
@@ -257,7 +279,10 @@ async function crashed(tool, root) {
 			stdio: ["ignore", "ignore", "pipe"],
 			timeout: 300_000,
 		});
-		return JSON.parse(fs.readFileSync(out, "utf8"));
+		return {
+			...JSON.parse(fs.readFileSync(out, "utf8")),
+			shimRan: fs.existsSync(path.join(shim, `${spec.crash}.ran`)),
+		};
 	} finally {
 		safeRm(scratch);
 	}
@@ -281,9 +306,7 @@ export async function runScannerEvents(
 			runner: event,
 			diags: 0,
 			...declare(tool, event, judged, {
-				skips: Object.hasOwn(SCANNER_SKIPS, `${tool}/${event}`)
-					? { [tool]: SCANNER_SKIPS[`${tool}/${event}`] }
-					: {},
+				skips: {},
 				known: SCANNER_DEFECTS,
 			}),
 		});
@@ -318,7 +341,12 @@ export async function runScannerEvents(
 				if (!change.includes("/.git/")) changes.add(`${change} (${event})`);
 			}
 			const name = event.split(":")[0];
-			const seen = observe(scan, { event: name, root: made.root, file });
+			const seen = observe(scan, {
+				event: name,
+				root: made.root,
+				file,
+				refusal: spec.refusal[name],
+			});
 			const as = judgeAs ?? (name === "crash" ? "broken" : name);
 			const judged = judgeEvent(as, seen, {
 				notRun: scan.refused,
@@ -424,16 +452,23 @@ async function turnRows(spec, { push, threw, tool }) {
 			const name = spec.turn.cached;
 			const told = judgeEvent("planted", toldOf(first, name));
 			push("turn-told", told);
-			push("turn-once", silent(told.kind === "ok", toldOf(second, name)));
+			// With nothing told there is nothing to repeat, and no row that could fail.
+			if (told.kind === "ok")
+				push("turn-once", silent(true, toldOf(second, name)));
 			return;
 		}
-		const { start, edit, add } = spec.turn;
+		const { start, edit, add, later: again } = spec.turn;
 		made = project(spec, start);
 		process.chdir(made.root);
+		// The lane reports against the last stored scan, so the old finding has
+		// to be in it, or its silence about it proves nothing.
+		const baseline = await fullScan(tool, made.root);
+		if (!new RegExp(`\\b${spec.turn.old}\\b`).test(baseline.text))
+			throw new Error(`the baseline scan did not report ${spec.turn.old}`);
 		const session = await turnSession(made.root);
 		const before = await session.turn(edit);
 		const added = await session.turn(add);
-		const later = await session.turn({ "note.txt": "later\n" });
+		const later = await session.turn(again);
 		const fresh = judgeEvent("planted", toldOf(added, spec.turn.new));
 		const proven = fresh.kind === "ok";
 		push("turn-new", fresh);
