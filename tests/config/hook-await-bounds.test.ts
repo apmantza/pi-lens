@@ -2592,7 +2592,6 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/log-cleanup.ts",
 	"clients/lsp-budget.ts",
 	"clients/lsp-document-symbols.ts",
-	"clients/lsp/cascade-tier.ts",
 	"clients/lsp/config.ts",
 	"clients/lsp/server-launch.ts",
 	"clients/lsp/server-roots.ts",
@@ -3173,6 +3172,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the wall-clock half still bounds the drain. The drain is the " +
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
+	},
+	"call:clients/runtime-turn.ts#composeTurnEnd:d1943a12~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`answeredSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6745 read of which dependents answered.",
 	},
 
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {

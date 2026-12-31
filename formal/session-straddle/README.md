@@ -32,10 +32,10 @@ session-1 strays), #3568 (the handler's capture at entry).
     `settleCascadeRuns`. That takes `_pendingCascadeRuns`, awaits up to
     `PI_LENS_QUIET_WINDOW_WAIT_MS` (15 s), then appends the settled runs and
     re-parks the rest (`runtime-coordinator.ts` `settleCascadeRuns`).
-  - The cascade-tier reconcile (`clients/lsp/cascade-tier.ts`
-    `reconcileOutstandingCascadeTouches`) drains the touch
-    registry synchronously, awaits per entry, then calls `onResolvedFound`,
-    which appends a run (`index.ts` `onResolvedFound`).
+  - Until #6745 a cascade-tier reconcile followed. It drained a touch
+    registry synchronously, awaited per entry, then appended a run. The
+    touches are owed pairs now (`clients/lsp/pending-aux-coverage.ts`
+    `oweDependentAnswer`), and no quiet-window task reads them (`ownedPairs`).
 - **The overflow admission path** (`Overflow`, #3512). Past 32 unsettled
   computes, `appendCascadePromise` appends a settled run from a detached
   `.then` (`runtime-coordinator.ts` `appendCascadePromise`) that the reset cannot reach.
@@ -59,16 +59,16 @@ session-1 strays), #3568 (the handler's capture at entry).
   compute, admission and stray touch follow the dispatch.
 - **Session 2's own tier-3 touches**, split into the dispatch, which captures
   the generation, and the record (`clients/dispatch/integration.ts`
-  `computeCascadeForFile`). Session 2's own quiet window reconciles them. That
-  window cannot start while session 1's is still in progress
-  (`_inProgress`).
+  `computeCascadeForFile`). Session 2's own readers take them (turn_end, the
+  settle, the commit gate). The model lets a reader take any origin: that a
+  pair names its session is not modelled, so `stray` is judged alone.
 - **Session 2's turn_end** consumes and delivers
   (`runtime-turn.ts` `consumeCascadeRuns`). Its supersede filter is
   `getFilesChangedSince(origin.projectSeq)`. `projectSeq` restarts at the
   reset, so a session-1 run is never superseded.
 - **Strays** (`Strays`, #3512). A still-running session-1 cascade compute
   records a touch after the reset (`clients/dispatch/integration.ts`,
-  `recordOutstandingCascadeTouch`). The compute carries the generation its
+  `noteUnconfirmed`). The compute carries the generation its
   dispatch captured in session 1, and the record site drops the touch through
   it.
 - **The duplicate session_start** (#2890). pi RPC awaits `rebindSession`
@@ -78,6 +78,8 @@ session-1 strays), #3568 (the handler's capture at entry).
 `FixParts` selects the guards:
 
 - `settle`: the settle's append and re-park drop on a stale generation.
+- `ownedPairs` (#6745): the quiet window runs no reconcile. The three
+  `reconcile*` parts below describe the code before it.
 - `reconcile`: the reconcile's append drops on a stale generation.
 - `reconcileTaskCapture`: the reconcile captures when its task starts, where
   it drains. Without it, the reconcile captures when the window starts, as
@@ -99,7 +101,7 @@ session-1 strays), #3568 (the handler's capture at entry).
   captures when it dispatches, as the code before #3568 did.
 
 The shipped code is
-`{"settle","reconcile","reconcileTaskCapture","admission","stray","entryCapture"}`,
+`{"settle","ownedPairs","admission","stray","entryCapture"}`,
 and `{}` is the code before #3499. `entryCapture` matters only under
 `EarlyAbandon`; the configs that predate #3568 leave it out.
 
@@ -147,39 +149,39 @@ at its first counterexample.
 
 | Config | Expect | States |
 |---|---|---|
-| `StraddleState` (shipped code) | pass | 171 |
-| `StraddleDelivery` (shipped code) | pass | 171 |
-| `StrayTouch` (shipped code with strays, #3512) | pass | 283 |
-| `OverflowAdmission` (shipped code, overflow and strays, #3512) | pass | 1234 |
-| `LateAdmissionParked` (shipped code, late session-1 admission, #3512 r1) | pass | 1029 |
-| `LateAdmissionOverflow` (the same past the cap) | pass | 2957 |
-| `LateDispatch` (shipped code, handler abandoned before its dispatch, #3568) | pass | 1110 |
-| `LateDispatchOverflow` (the same past the cap) | pass | 3228 |
-| `FixDispatchCaptureLate` (captured at dispatch, the code before #3568) | violated `NoCrossSessionState` | 71 |
+| `StraddleState` (shipped code) | pass | 94 |
+| `StraddleDelivery` (shipped code) | pass | 94 |
+| `StrayTouch` (shipped code with strays, #3512) | pass | 158 |
+| `OverflowAdmission` (shipped code, overflow and strays, #3512) | pass | 644 |
+| `LateAdmissionParked` (shipped code, late session-1 admission, #3512 r1) | pass | 544 |
+| `LateAdmissionOverflow` (the same past the cap) | pass | 1548 |
+| `LateDispatch` (shipped code, handler abandoned before its dispatch, #3568) | pass | 588 |
+| `LateDispatchOverflow` (the same past the cap) | pass | 1684 |
+| `FixDispatchCaptureLate` (captured at dispatch, the code before #3568) | violated `NoCrossSessionState` | 68 |
 | `FixNoStartCheck` (window-start capture, the round-0 code) | violated `NoDropFreshTouch` | 125 |
 | `FixWindowCaptureStartCheck` (round-1 design, see below) | pass | 135 |
 | `FixSettleOnly` (only the settle is guarded) | violated `NoCrossSessionState` | 75 |
 | `FixReconcileOnly` (only the reconcile is guarded) | violated `NoCrossSessionState` | 42 |
 | `FixNoResetClear` (guard mutant of the shipped code) | violated `NoCrossSessionState` | 17 |
-| `FixNoAdmissionGuard` (the overflow append unguarded, #3512) | violated `NoCrossSessionDelivery` | 46 |
-| `FixAdmissionHoist` (one admission handle reused, #3512) | violated `NoDropFreshAdmission` | 28 |
-| `FixAdmitCaptureParked` (admission captures when it admits, r0) | violated `NoCrossSessionState` | 49 |
-| `FixAdmitCaptureOverflow` (the same past the cap, the review's probe) | violated `NoCrossSessionState` | 90 |
-| `FixNoStrayGuard` (the touch record unguarded, #3512) | violated `NoCrossSessionDelivery` | 81 |
-| `FixStrayRecordCapture` (stamped at record time, #3512) | violated `NoCrossSessionDelivery` | 81 |
-| `FixDispatchHoist` (one dispatch handle reused, #3512) | violated `NoDropFreshTouch` | 48 |
-| `StrayToolDrift` (documented, see below) | violated `NoDropFreshTouch` | 77 |
+| `FixNoAdmissionGuard` (the overflow append unguarded, #3512) | violated `NoCrossSessionDelivery` | 43 |
+| `FixAdmissionHoist` (one admission handle reused, #3512) | violated `NoDropFreshAdmission` | 27 |
+| `FixAdmitCaptureParked` (admission captures when it admits, r0) | violated `NoCrossSessionState` | 48 |
+| `FixAdmitCaptureOverflow` (the same past the cap, the review's probe) | violated `NoCrossSessionState` | 86 |
+| `FixNoStrayGuard` (the touch record unguarded, #3512) | violated `NoCrossSessionDelivery` | 73 |
+| `FixStrayRecordCapture` (stamped at record time, #3512) | violated `NoCrossSessionDelivery` | 73 |
+| `FixDispatchHoist` (one dispatch handle reused, #3512) | violated `NoDropFreshTouch` | 44 |
+| `StrayToolDrift` (documented, see below) | violated `NoDropFreshTouch` | 69 |
 | `NoQuietWindow` (nothing in flight at the replacement) | pass | 26 |
 | `NoQuietWindowNoResetClear` (guard mutant: no reset clear) | violated `NoCrossSessionState` | 7 |
 | `DuplicateStart` | pass | 243 |
 | `DuplicateStartNoDedupe` (guard mutant: no #2890 gate) | violated `OneResetPerSession` | 28 |
 | `DuplicateStartToolDrift` (documented, see below) | violated `OneResetPerSession` | 28 |
-| `RetiredStraddleState` (shipped code, retired at shutdown, F1 of #3803) | pass | 189 |
-| `RetiredLateAdmission` (shipped code, late admission past the cap, strays, retired at shutdown) | pass | 2991 |
-| `RetiredLateDispatch` (shipped code, handler abandoned before its dispatch, retired at shutdown) | pass | 3264 |
+| `RetiredStraddleState` (shipped code, retired at shutdown, F1 of #3803) | pass | 102 |
+| `RetiredLateAdmission` (shipped code, late admission past the cap, strays, retired at shutdown) | pass | 1564 |
+| `RetiredLateDispatch` (shipped code, handler abandoned before its dispatch, retired at shutdown) | pass | 1700 |
 | `PreS1RetireAtReset` (pre-#3611: a handle is stale only at the reset) | violated `NoWriteBetween` | 16 |
 | `PreS1RetireAtResetAdmission` (the same, a late admission in the window) | violated `NoWriteBetween` | 13 |
-| `MutRetireSticky` (the retirement is never lifted) | violated `NoDropFreshTouch` | 151 |
+| `MutRetireSticky` (the retirement is never lifted) | violated `NoDropFreshTouch` | 48 |
 
 Before #3499, `StraddleState` violated `NoCrossSessionState` and
 `StraddleDelivery` violated `NoCrossSessionDelivery`. The delivery
@@ -195,12 +197,12 @@ counterexample:
 
 What each config proves:
 
-- The settle guard and the reconcile guard are each needed
-  (`FixSettleOnly`, `FixReconcileOnly`).
-- The reconcile must capture where it drains (`FixNoStartCheck`). A generation
+- The settle guard is needed (`FixReconcileOnly`), and so was the reconcile's
+  before #6745 (`FixSettleOnly`).
+- The reconcile had to capture where it drained (`FixNoStartCheck`). A generation
   guard is captured at the instant the guarded state is snapshotted. The
   settle snapshots at its task start, which is window start. The reconcile
-  drains at its own task start, up to about 17 s later, and the reset empties
+  drained at its own task start, up to about 17 s later, and the reset empties
   the registry in the same tick as the bump. A window-start capture therefore
   sees a stale generation on a drain that holds only touches recorded since
   the reset, and its append guard drops session 2's own.
@@ -231,7 +233,7 @@ The retirement at shutdown (F1 of #3803):
   `LateDispatchOverflow` with `retireAtShutdown` and `watchWindow`: every
   invariant of the originals still holds, and `NoWriteBetween` too. Their
   originals keep the reset-time counter, so the older rows stay comparable.
-- The retirement is load-bearing in the settle, the reconcile and the admission
+- The retirement is load-bearing in the settle and the admission
   (parked and overflow): reverting any one of those guards to `g # gen` reds a
   `Retired*` config (the mutation table of the F1 pull request). A write that
   lands between the shutdown and the reset with the older counter is
@@ -240,31 +242,28 @@ The retirement at shutdown (F1 of #3803):
 - Both directions (shape 54): `MutRetireSticky` drops session 2's own touch
   when the retirement outlives the reset. The shipped retirement belongs to
   the scope that shut down.
-- The tier-3 record site keeps `g # gen`: the stray (`Stray`) and session 2's
-  record (`Record2`) exist only in `s2`, so a retirement arm there cannot be
-  reached, and a stray recorded in the window is not modelled.
+- The record site asks whether the scope is live (`Stale`), as the code does.
+  The stray (`Stray`) and session 2's record (`Record2`) exist only in `s2`, so
+  only `retireSticky` reaches the retirement arm there, and a stray recorded in
+  the window is not modelled.
 
-What the model cannot see: it has no clock. `FixWindowCaptureStartCheck`, the
+What the model cannot see: it has no clock. Before #6745, `FixWindowCaptureStartCheck`, the
 round-1 design, passes every invariant here, yet it cost real behaviour. A
 stale window stood down and left session 2's touch for session 2's next
 window. That window can be a whole prompt away, because session 2's first
 `agent_settled` window is skipped while the stale one is in progress. A touch
-older than `OUTSTANDING_TOUCH_MAX_AGE_MS` (15 minutes) then expires
-unanswered. The replay test pins this with fake timers; the model does not.
+older than 15 minutes then expired unanswered. No window takes an owed pair
+now.
 
 ## Replay on the real code
 
 `tests/clients/quiet-window-session-straddle.test.ts` replays the
 counterexamples on the built `RuntimeCoordinator`, the built-in quiet-window
-tasks, the tier-3 reconcile task and `runQuietWindow`, with gates and fake
+tasks and `runQuietWindow`, with gates and fake
 timers:
 
 - the settle append (`StraddleDelivery`);
 - the re-park (`StraddleState`);
-- the reconcile append after a reset during its awaits (`FixSettleOnly`);
-- a touch recorded after the reset, which the stale window's reconcile
-  delivers for session 2 even when session 2's next window is 16 minutes
-  later (`FixNoStartCheck`, and the round-1 design's clock-only cost);
 - the same-session control;
 - the overflow admission path: 33 gated computes, a replacement, then
   compute #33 resolves, beside a compute session 2 admits past the cap

@@ -373,6 +373,41 @@ describe("judgeLateDelivery", () => {
 		},
 	);
 
+	// Recurrence (#6745): a late error on an importer of the edited file reached
+	// nobody. The row must judge the importer, and only when it really was late.
+	it.each([
+		["told late", { file: "app.go", waited: true }, "pass"],
+		["answered in time", { file: "app.go", waited: false }, "fail"],
+		["named on the edited file", { file: "lib.go", waited: true }, "fail"],
+	])(
+		"judges a dependent's error by the importer: %s",
+		async (_name, { file, waited }, state) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-test-"));
+			tmpDirs.push(dir);
+			const seen: unknown[] = [];
+			const result = await driveLateDelivery({
+				repoRoot: ROOT,
+				dirtyText: "x",
+				cleanText: "y",
+				wanted: WANTED,
+				dependent: "app/app.go",
+				freeze: true,
+				run: async (input) => {
+					const { mode, dependent } = input as Record<string, unknown>;
+					seen.push([mode, dependent]);
+					return {
+						messages: [edit, write, { ...finding, text: file + ": " + WANTED }],
+						gate: GATE_BLOCK,
+						turnEndWaited: waited,
+					};
+				},
+				prepare: () => ({ workspace: dir, file: path.join(dir, "lib.go") }),
+			});
+			expect(result.state).toBe(state);
+			expect(seen).toEqual([["frozen", "app/app.go"]]);
+		},
+	);
+
 	it("skips, never passes, an inline answer it cannot freeze", async () => {
 		const run = async () => ({
 			messages: [edit, { ...write, text: `bad.py:2:14 ${WANTED}` }],

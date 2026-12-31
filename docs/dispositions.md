@@ -70,14 +70,12 @@ policy (`clients/dispatch/finding-policy.ts`). That covers the per-edit
 feedback, `lens_diagnostics` `mode=delta`/`mode=all`/`mode=full`, and — since
 #3088 — the `lens_diagnostics` `source=lsp` probe lane together with the legacy
 `lsp_diagnostics` tool and the MCP `pilens_lsp_diagnostics` shim that share it.
-Since #3102 it also covers the two PUSH surfaces that were still unfiltered:
-the turn-end **late-auxiliary advisory** (findings an auxiliary LSP published
-after its grace window, drained at the next `turn_end`) and the **cold-neighbour
-cascade run** (`buildResolvedFoundCascadeRun`, built in the quiet-window
-reconcile). Both are pushed rather than asked for, so when a mark suppresses
-everything they had to say they say nothing at all — silence on a push surface
-is not a claim that the file is clean, and the drop count is recorded in the
-lane's own `late_auxiliary_findings` / `cascade_finding_policy` latency row. A
+Since #3102 it also covers the turn-end **late-answer advisory** (findings a
+language server published after its wait, on an edited file or, since #6745, on
+a dependent of one). It is pushed rather than asked for, so when a mark
+suppresses everything it had to say it says nothing at all — silence on a push
+surface is not a claim that the file is clean, and the drop count is recorded in
+the lane's own `late_auxiliary_findings` latency row. A
 delivery that still has something to say states what it dropped inline.
 
 Before #3088 the probe lane was the one exception: it returned the raw LSP

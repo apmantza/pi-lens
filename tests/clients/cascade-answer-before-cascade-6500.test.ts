@@ -4,6 +4,9 @@
 // flake-shape: in-process-mock — the dispatch runners stand in as one slow
 // runner; the pipeline, the review graph, the LSP service, the client and the
 // cascade are the production code.
+// flake-shape: raw-timer-wait — #6745: edits, publishes and file times are real
+// stamps, and their order shows only past the freshness gate's tolerance; no
+// event marks that moment and a fake clock does not move the child or the disk.
 /**
  * #6500: an edit breaks an importer, the server says so while a slow dispatch
  * runner is still going, and the cascade starts afterwards. The cascade judged
@@ -15,33 +18,65 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BiomeClient } from "../../clients/biome-client.js";
-import { listCascadePendingNeighbors } from "../../clients/cascade-format.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import { resetCascadePendingNeighbors } from "../../clients/cascade-format.js";
+import {
+	listCascadePendingNeighbors,
+	recordDeliveredCascadeNeighbor,
+	resetCascadePendingNeighbors,
+} from "../../clients/cascade-format.js";
 import {
 	computeCascadeForFile,
 	dispatchLintWithResult,
 } from "../../clients/dispatch/integration.js";
+import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
+import { evaluateGitGuard } from "../../clients/git-guard.js";
+import { hashContentBytes } from "../../clients/content-stamp.js";
+import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { getFormatService } from "../../clients/format-service.js";
 import { resolvePiLensFlag } from "../../clients/lens-config.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSPService } from "../../clients/lsp/index.js";
 import { launchLSP } from "../../clients/lsp/launch.js";
+import {
+	MAX_PENDING_AUX_ENTRIES,
+	oweDependentAnswer,
+	peekLatePrimaryPairsToSettle,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
+import { pathsEqual } from "../../clients/path-utils.js";
 import { runPipeline } from "../../clients/pipeline.js";
 import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
-import { absorbLatePrimaryBlockers } from "../../clients/late-answer-drain.js";
+import {
+	absorbLatePrimaryBlockers,
+	collectSettledLateAnswers,
+	hasStoredLateAnswer,
+	reconcileLateAnswer,
+} from "../../clients/late-answer-drain.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
-import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	type CascadeCapture,
+	RuntimeCoordinator,
+} from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import { STALE_LINE_MARKER } from "../../clients/stale-marker.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
 import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
+import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { installLspService } from "../support/lsp-service-seam.js";
+import {
+	clearWidgetState,
+	getFileDiagnostics,
+} from "../../clients/widget-state.js";
 import { setupTestEnvironment } from "./test-utils.js";
+
+// Each cascade that a server leaves unanswered waits its real silent-push limit
+// (about 1 s), and a test makes up to five of them.
+vi.setConfig({ testTimeout: 20_000 });
 
 vi.mock("../../clients/dispatch/integration.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -53,7 +88,10 @@ vi.mock("../../clients/dispatch/integration.js", async (importOriginal) => ({
 const SERVER = path.resolve("tests/fixtures/scripted-lsp-server.mjs");
 const BEFORE = "package p\n\nfunc Value() int { return 1 }\n";
 const AFTER = "package p\n\nfunc Value() string { return BROKEN }\n";
+const AFTER_AGAIN = AFTER + "\n";
 const IMPORTER = "package p\n\nvar n int = Value()\n";
+/** The importer in a package of its own, with an import pi-lens can follow. */
+const IMPORTS_P = 'package q\n\nimport "m/p"\n\nvar n int = p.Value()\n';
 const ERROR = "cannot use Value() as int value";
 
 let env: ReturnType<typeof setupTestEnvironment>;
@@ -65,21 +103,32 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	await service.shutdown();
 	_setServersForFileForTests(undefined);
 	resetProjectTrust();
 	resetCascadePendingNeighbors();
+	resetLateDelta();
+	resetPendingAuxiliaryCoverage();
+	clearWidgetState();
 	env.cleanup();
 });
 
 /** Both files open and clean on a real server that reports `importer.go`
  * once, when the exporter it is sent contains BROKEN. */
-async function setup() {
-	const exporter = path.join(env.tmpDir, "exporter.go");
+async function setup(importerText = IMPORTER, serverId = "scripted") {
+	const exporter = path.join(
+		env.tmpDir,
+		importerText === IMPORTS_P ? "p" : "",
+		"exporter.go",
+	);
 	const importer = path.join(env.tmpDir, "importer.go");
+	fs.mkdirSync(path.dirname(exporter), { recursive: true });
+	fs.writeFileSync(path.join(env.tmpDir, "go.mod"), "module m\n");
 	const control = path.join(env.tmpDir, "control.json");
 	fs.writeFileSync(exporter, BEFORE);
-	fs.writeFileSync(importer, IMPORTER);
+	fs.writeFileSync(importer, importerText);
 	fs.writeFileSync(
 		control,
 		JSON.stringify({
@@ -98,8 +147,8 @@ async function setup() {
 	);
 	_setServersForFileForTests(() => [
 		{
-			id: "scripted",
-			name: "scripted",
+			id: serverId,
+			name: serverId,
 			idleEviction: "resident",
 			role: "language",
 			extensions: [".go"],
@@ -117,7 +166,7 @@ async function setup() {
 	// Both files are open and clean on the server before the edit.
 	for (const [file, content] of [
 		[exporter, BEFORE],
-		[importer, IMPORTER],
+		[importer, importerText],
 	] as const)
 		await service.touchFile(file, content, {
 			diagnostics: "document",
@@ -146,6 +195,8 @@ async function edit(
 	exporter: string,
 	content: string,
 	slowRunner: () => Promise<unknown>,
+	sessionId?: string,
+	cascadeOwner?: CascadeCapture,
 ) {
 	vi.mocked(dispatchLintWithResult).mockImplementation(async () => {
 		await slowRunner();
@@ -172,6 +223,10 @@ async function edit(
 			getFlag: (name: string) =>
 				resolvePiLensFlag(name, false, {}, projectConfig),
 			dbg: () => {},
+			...(sessionId && {
+				telemetry: { model: "m", sessionId, turnIndex: 1, writeIndex: 1 },
+			}),
+			...(cascadeOwner && { cascadeOwner }),
 		},
 		{
 			biomeClient: {
@@ -196,25 +251,30 @@ async function turnEnd(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	sessionId?: string,
+	/** Runs while the turn end waits for its project scan. */
+	duringScan?: () => Promise<unknown>,
 ): Promise<string> {
 	await handleTurnEnd({
 		ctxCwd: env.tmpDir,
-		getFlag: () => false,
+		getFlag: (name: string) => name === "lens-guard" && !!duringScan,
 		dbg: () => {},
 		runtime,
 		cacheManager,
 		sessionId,
 		knipClient: {
 			ensureAvailable: async () => false,
-			analyze: async () => ({
-				success: true,
-				issues: [],
-				unusedExports: [],
-				unusedFiles: [],
-				unusedDeps: [],
-				unlistedDeps: [],
-				summary: "skipped",
-			}),
+			analyze: async () => {
+				await duringScan?.();
+				return {
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					unlistedDeps: [],
+					summary: "skipped",
+				};
+			},
 		},
 		deadCodeClients: [],
 		depChecker: { ensureAvailable: async () => false },
@@ -489,4 +549,637 @@ it("keeps the replayed row when the resolved line would push the cascade past th
 	} finally {
 		limits.maxChars = cap;
 	}
+});
+
+/** #6745: the cascade could not confirm `importer.go`, and its server says
+ * something about it later, whenever the test makes it. */
+async function lateDependent(serverId?: string) {
+	const session = "session-6745";
+	const files = await setup(IMPORTS_P, serverId);
+	const { exporter, importer, control, client } = files;
+	const script = JSON.parse(fs.readFileSync(control, "utf8"));
+	const setScript = (next: Record<string, unknown>) =>
+		fs.writeFileSync(control, JSON.stringify({ ...script, ...next }));
+	setScript({ importers: [] });
+	const runtime = new RuntimeCoordinator();
+	runtime.setTelemetryIdentity({ sessionId: session });
+	runtime.beginTurn();
+	const cacheManager = new CacheManager(false);
+	/** One edit of the exporter that its server says nothing about. */
+	const change = async (
+		content: string,
+		sessionId = session,
+		owner?: CascadeCapture,
+		slowRunner = async () => {},
+	) => {
+		cacheManager.addModifiedRange(
+			exporter,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			sessionId,
+		);
+		const run = await edit(exporter, content, slowRunner, sessionId, owner);
+		if (run) runtime.appendCascadeRun(run);
+		return run;
+	};
+	/** The server publishes `items` for the importer now. */
+	const say = async (items: object[]) => {
+		setScript({ importersOnly: true, items });
+		const minVersion = client.getDiagnosticsVersionForPath?.(importer);
+		await client.notify.open(exporter, fs.readFileSync(exporter, "utf8"), "go");
+		await client.waitForDiagnostics(importer, 10_000, { minVersion });
+		expect(client.getDiagnosticsVersionForPath?.(importer)).not.toBe(
+			minVersion,
+		);
+		setScript({ importers: [] });
+	};
+	const endTurn = async (as = session, duringScan?: () => Promise<unknown>) => {
+		const told = await turnEnd(runtime, cacheManager, as, duringScan);
+		runtime.beginTurn();
+		return told;
+	};
+	const commit = async () => {
+		await absorbLatePrimaryBlockers(runtime, env.tmpDir, session);
+		return evaluateGitGuard(runtime, cacheManager, env.tmpDir, "pi", session, {
+			toolName: "bash",
+			input: { command: "git commit -m x" },
+		}).block;
+	};
+	const settle = () =>
+		collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: session,
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: true,
+		});
+	return {
+		...files,
+		runtime,
+		cacheManager,
+		change,
+		say,
+		endTurn,
+		commit,
+		settle,
+	};
+}
+
+const NOT_COVERED = "a clean cascade result does not cover them";
+const BROKEN = [{ severity: 1, message: ERROR }];
+
+it("holds the commit and names an error the server reports after the cascade, until it is fixed (#6745)", async () => {
+	const { change, say, endTurn, commit, settle } = await lateDependent();
+	const run = await change(AFTER);
+	expect(run?.unconfirmed?.servers[0]?.reason).toBe("pre-edit-answer");
+	expect(await commit()).toBe(false);
+	expect(await endTurn()).toContain(NOT_COVERED);
+
+	await say(BROKEN);
+	expect(await commit()).toBe(true);
+	// This turn edited nothing.
+	expect(await endTurn()).toContain(ERROR);
+	expect(await settle()).toBeUndefined();
+
+	await change(BEFORE);
+	await say([]);
+	expect(await commit()).toBe(false);
+	const fixed = await endTurn();
+	expect(fixed).not.toContain(ERROR);
+	expect(fixed).not.toContain(NOT_COVERED);
+
+	await change(AFTER);
+	await say(BROKEN);
+	expect(await settle()).toContain(ERROR);
+	expect(await commit()).toBe(true);
+});
+
+const times = (text: string | undefined, part: string) =>
+	(text ?? "").split(part).length - 1;
+
+it("tells one error once when two edits asked about the same dependent (#6745)", async () => {
+	const { change, say, endTurn, settle, commit } = await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	// The second question must not make the untold error old news.
+	await change(AFTER_AGAIN);
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	expect(await settle()).toBeUndefined();
+	// It answers the first edit, and the second one may have repaired it: the
+	// text says so, and the commit still waits for the next answer.
+	expect(await endTurn()).toContain(STALE_LINE_MARKER);
+	expect(await commit()).toBe(true);
+});
+
+it("keeps an error current that answers the second of two edits (#6745)", async () => {
+	const { change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await endTurn();
+	await change(AFTER_AGAIN);
+	await endTurn();
+	await say(BROKEN);
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	// The second edit is older than the answer, so it is no later change.
+	const next = await endTurn();
+	expect(await commit()).toBe(true);
+	expect(next).not.toContain(STALE_LINE_MARKER);
+
+	await change(BEFORE);
+	await say([]);
+	expect(await commit()).toBe(false);
+});
+
+it("leaves a dependent whose clean answer came first out of the 'not covered' line (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	const second = path.join(env.tmpDir, "second.go");
+	fs.writeFileSync(second, IMPORTS_P.replace("var n", "var m"));
+	// The new file makes the importer's answer old, so it is asked again too.
+	for (const file of [second, importer])
+		await service.touchFile(file, fs.readFileSync(file, "utf8"), {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6745",
+		});
+	expect((await change(AFTER))?.unconfirmed?.count).toBe(2);
+	await say([]);
+	const told = await endTurn();
+	expect(told).toContain(NOT_COVERED);
+	expect(told).toContain("scripted: second.go");
+	expect(told).not.toContain("importer.go");
+	expect(await commit()).toBe(false);
+});
+
+const notCoveredIn = async (told: Promise<string>, file: string) => {
+	const text = await told;
+	return text.includes(NOT_COVERED) && text.includes(path.basename(file));
+};
+
+it("an answer to the earlier edit does not cover the dependent for the later one (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say([]);
+	await change(AFTER_AGAIN);
+	expect(await notCoveredIn(endTurn(), importer)).toBe(true);
+});
+
+it("an answer another session's edit got does not cover the dependent for this one (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say([]);
+	await change(AFTER_AGAIN, "other-6745");
+	expect(await notCoveredIn(endTurn("other-6745"), importer)).toBe(true);
+});
+
+it("a clean answer about a dependent's old text does not cover it (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say([]);
+	fs.appendFileSync(importer, "// written outside pi\n");
+	expect(await notCoveredIn(endTurn(), importer)).toBe(true);
+});
+
+it("tells an error about a dependent an outside program wrote between two questions (#6745)", async () => {
+	const { importer, change, say, commit } = await lateDependent();
+	await change(AFTER);
+	fs.appendFileSync(importer, "// written outside pi\n");
+	await change(AFTER_AGAIN);
+	await say(BROKEN);
+	expect(await commit()).toBe(true);
+});
+
+it.each(["settle", "turn end"])(
+	"names an error again that came back after a clean answer %s read (#6745)",
+	async (reader) => {
+		const { change, say, endTurn, settle } = await lateDependent();
+		const read = () => (reader === "settle" ? settle() : endTurn());
+		await change(AFTER);
+		await say(BROKEN);
+		expect(await settle()).toContain(ERROR);
+		await change(BEFORE);
+		await say([]);
+		await read();
+		await change(AFTER);
+		await say(BROKEN);
+		expect(await settle()).toContain(ERROR);
+	},
+);
+
+it("a helper's clean answer does not end a language server's error (#6745)", async () => {
+	const { importer, runtime, change, say, endTurn } = await lateDependent();
+	await change(AFTER, "session-6745", undefined, () => say(BROKEN));
+	await endTurn();
+	expect(listCascadePendingNeighbors()).toHaveLength(1);
+	reconcileLateAnswer(
+		runtime,
+		{ filePath: importer, serverId: "helper", markedAtMs: 1 },
+		{
+			kept: [],
+			partial: false,
+			aboutHash: hashContentBytes(fs.readFileSync(importer)),
+			publishedAt: Date.now() + 1,
+		},
+	);
+	expect(listCascadePendingNeighbors()).toHaveLength(1);
+});
+
+it("counts a late warning on a dependent and holds nothing (#6745)", async () => {
+	const { exporter, change, say, endTurn, commit } = await lateDependent();
+	await dispatchEditedLine(exporter, env.tmpDir, AFTER, 3);
+	await change(AFTER);
+	await say([{ severity: 2, message: "value is unused" }]);
+	const told = await endTurn();
+	expect(told).not.toContain("value is unused");
+	expect(told).toContain("cannot tell whether 1 note is new; not listed");
+	expect(await commit()).toBe(false);
+});
+
+it("says nothing of a dependent that was deleted before its answer (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	fs.rmSync(importer);
+	expect(await commit()).toBe(false);
+	expect(await endTurn()).not.toContain(ERROR);
+});
+
+it("drops an answer about the dependent's old text (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	fs.writeFileSync(importer, "package demo\n");
+	expect(await commit()).toBe(false);
+	expect(await endTurn()).not.toContain(ERROR);
+});
+
+it("repeats nothing while the server stays silent (#6745)", async () => {
+	const { change, endTurn, commit, settle } = await lateDependent();
+	await change(AFTER);
+	expect(await settle()).toBeUndefined();
+	expect(await endTurn()).toContain(NOT_COVERED);
+	expect(await endTurn()).toBe("");
+	expect(await commit()).toBe(false);
+});
+
+const owners = (importer: string) =>
+	peekLatePrimaryPairsToSettle()
+		.filter((pair) => pathsEqual(pair.filePath, importer))
+		.map((pair) => pair.sessionId);
+
+it("owes each session its own answer (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await change(AFTER_AGAIN, "other-6745");
+	expect(owners(importer)).toEqual(["session-6745", "other-6745"]);
+	await say(BROKEN);
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	expect(times(await endTurn("other-6745"), ERROR)).toBe(1);
+});
+
+it("owes a session that was replaced during the cascade no answer (#6745)", async () => {
+	const { runtime, importer, change } = await lateDependent();
+	const real = LSPService.prototype.touchFile;
+	vi.spyOn(LSPService.prototype, "touchFile").mockImplementation(
+		async function (this: LSPService, ...args) {
+			if (pathsEqual(args[0], importer)) runtime.resetForSession();
+			return await real.apply(this, args);
+		},
+	);
+	const run = await change(
+		AFTER,
+		"session-6745",
+		runtime.captureCascadeCell(runtime.sessionScope),
+	);
+	expect(run?.unconfirmed?.count).toBe(1);
+	expect(owners(importer)).toEqual([]);
+});
+
+it("a late clean answer ends the error an earlier cascade told (#6745)", async () => {
+	const { change, say, endTurn } = await lateDependent();
+	const run = await change(AFTER, "session-6745", undefined, () => say(BROKEN));
+	expect(run?.result?.formatted).toContain(ERROR);
+	expect(await endTurn()).toContain(ERROR);
+	await change(BEFORE);
+	expect(await endTurn()).toContain(NOT_COVERED);
+	expect(listCascadePendingNeighbors()).toHaveLength(1);
+
+	await say([]);
+	await endTurn();
+	expect(listCascadePendingNeighbors()).toEqual([]);
+});
+
+it("still tells an answer that came just before its time limit (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1");
+	const told = await endTurn();
+	expect(told).toContain(ERROR);
+	// The server answered, so the dependent is not "not covered".
+	expect(told).not.toContain(NOT_COVERED);
+	expect(owners(importer)).toHaveLength(1);
+});
+
+it("stops waiting for a silent server at the time limit, with no second message (#6745)", async () => {
+	const { importer, change, endTurn } = await lateDependent();
+	await change(AFTER);
+	expect(owners(importer)).toHaveLength(1);
+	vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1");
+	expect(await endTurn()).toContain(NOT_COVERED);
+	expect(owners(importer)).toEqual([]);
+	expect(await endTurn()).toBe("");
+});
+
+it("waits for no answer from a server that is gone (#6745)", async () => {
+	const { importer, client, change, say, endTurn, commit } =
+		await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	await client.shutdown();
+	expect(await commit()).toBe(false);
+	expect(await endTurn()).not.toContain(ERROR);
+	expect(owners(importer)).toEqual([]);
+	expect(await endTurn()).toBe("");
+});
+
+// Longer than the freshness gate forgives, so the order of two steps shows.
+const gap = () =>
+	new Promise((resolve) => setTimeout(resolve, 3 * MTIME_DRIFT_TOLERANCE_MS));
+
+it("an error the second edit's cascade told in time is not told again as stale (#6745)", async () => {
+	const { change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	await change(AFTER_AGAIN, undefined, undefined, () => say(BROKEN));
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	// The commit is held, so the next turn says the blocker once, as current.
+	expect(await commit()).toBe(true);
+	const next = await endTurn();
+	expect(next).not.toContain(STALE_LINE_MARKER);
+	expect(next).toContain("STOP");
+	expect(await endTurn()).toBe("");
+});
+
+it("a new error is current at its first telling after the dependent's text changed (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	await change(AFTER_AGAIN);
+	await gap();
+	fs.appendFileSync(importer, "// written outside pi\n");
+	await gap();
+	await change(AFTER_AGAIN + "\n", undefined, undefined, () => say([]));
+	await endTurn();
+	await gap();
+	await say(BROKEN);
+	expect(await commit()).toBe(true);
+	const told = await endTurn();
+	expect(told).toContain(ERROR);
+	expect(told).not.toContain(STALE_LINE_MARKER);
+});
+
+it("a late clean answer ends the panel's row of an error a cascade told in time (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	await change(AFTER_AGAIN, undefined, undefined, () => say(BROKEN));
+	await endTurn();
+	expect(getFileDiagnostics(importer)).toHaveLength(1);
+	await gap();
+	await change(BEFORE);
+	await endTurn();
+	await gap();
+	await say([]);
+	await endTurn();
+	expect(getFileDiagnostics(importer)).toEqual([]);
+});
+
+it("releases the commit when the repair is told after 50 other dependents were asked about (#6745)", async () => {
+	const { change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	await endTurn();
+	for (let i = 0; i < MAX_PENDING_AUX_ENTRIES; i += 1)
+		oweDependentAnswer(
+			path.join(env.tmpDir, `other${i}.go`),
+			"scripted",
+			Date.now(),
+			"session-6745",
+		);
+	expect(await commit()).toBe(true);
+	await gap();
+	await say([]);
+	expect(await commit()).toBe(false);
+});
+
+it("a stored answer to another session is no reason to read on a quiet turn (#6745)", async () => {
+	const { change, say } = await lateDependent();
+	await change(AFTER, "other-6745");
+	await say(BROKEN);
+	expect(await hasStoredLateAnswer("session-6745")).toBe(false);
+	expect(await hasStoredLateAnswer("other-6745")).toBe(true);
+});
+
+/** The next cascade read of `file` ends when the test says so, answer and all. */
+function holdNextTouch(file: string) {
+	const real = LSPService.prototype.touchFile;
+	let release = () => {};
+	let arrive = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	const reached = new Promise<void>((resolve) => (arrive = resolve));
+	let taken = false;
+	vi.spyOn(LSPService.prototype, "touchFile").mockImplementation(
+		async function (this: LSPService, ...args) {
+			const hold = !taken && pathsEqual(args[0], file);
+			if (hold) taken = true;
+			const result = await real.apply(this, args);
+			if (hold) {
+				arrive();
+				await held;
+			}
+			return result;
+		},
+	);
+	return { reached, release: () => release() };
+}
+
+// Recurrence (#6745 r3): the older of two running cascades finished last and
+// moved the dependent's question back before the newer edit.
+it("an older cascade that finishes last does not make a newer edit's answer old (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	const touch = holdNextTouch(importer);
+	const older = change(AFTER_AGAIN);
+	await touch.reached;
+	await gap();
+	await change(AFTER_AGAIN + "\n");
+	touch.release();
+	await older;
+	await gap();
+	await say(BROKEN);
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	expect(await commit()).toBe(true);
+	expect(await endTurn()).not.toContain(STALE_LINE_MARKER);
+});
+
+// Recurrence (#6745 r3): the dependent's own check started before the edit and
+// ended after its cascade, and its mark dropped the edit's later question.
+it("a dependent's own check that ends last does not make a newer edit's answer old (#6745)", async () => {
+	const { importer, control, client, change, say, endTurn, commit } =
+		await lateDependent();
+	const text = IMPORTS_P + "// own edit\n";
+	fs.writeFileSync(importer, text);
+	// Neither check gets an answer, so the cascade owes one.
+	const script = JSON.parse(fs.readFileSync(control, "utf8"));
+	fs.writeFileSync(control, JSON.stringify({ ...script, silent: true }));
+	const wait = client.waitForDiagnostics.bind(client);
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	vi.spyOn(client, "waitForDiagnostics").mockImplementationOnce(
+		async (...args) => {
+			const outcome = await wait(...args);
+			await held;
+			return outcome;
+		},
+	);
+	const own = service.touchFile(importer, text, {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "primary",
+		source: "dispatch",
+		sessionId: "session-6745",
+	});
+	await gap();
+	await change(AFTER);
+	release();
+	await own;
+	await gap();
+	await say(BROKEN);
+	expect(await endTurn()).toContain(ERROR);
+	expect(await commit()).toBe(true);
+	expect(await endTurn()).not.toContain(STALE_LINE_MARKER);
+});
+
+// Recurrence (#6745 r3): a server that is silent when a file is clean is read
+// from the client itself, and its row named no server; no later answer of that
+// server ended it.
+it("a late clean answer ends the panel's row a silent server's cascade told (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent("marksman");
+	const real = LSPService.prototype.touchFile;
+	let answer: Promise<void> | undefined;
+	vi.spyOn(LSPService.prototype, "touchFile").mockImplementation(
+		async function (this: LSPService, ...args) {
+			const result = await real.apply(this, args);
+			if (!answer && pathsEqual(args[0], importer)) answer = say(BROKEN);
+			return result;
+		},
+	);
+	const run = await change(AFTER);
+	await answer;
+	expect(run?.result?.formatted).toContain(ERROR);
+	expect(getFileDiagnostics(importer)).toHaveLength(1);
+	await gap();
+	await change(BEFORE);
+	await endTurn();
+	await gap();
+	await say([]);
+	await endTurn();
+	expect(getFileDiagnostics(importer)).toEqual([]);
+});
+
+/** A write of a file that no recorded error is about. */
+function editUnrelated(cacheManager: CacheManager) {
+	const file = path.join(env.tmpDir, "unrelated.go");
+	fs.writeFileSync(file, "package z\n");
+	cacheManager.addModifiedRange(
+		file,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+		"session-6745",
+	);
+}
+
+// Recurrence (#6745 r3): the turn end writes what it holds before the project
+// scans, and an error that ended while they ran was still told, and kept in the
+// commit's record. Its own read ends it, or another reader does.
+it.each([
+	["the cascade's error", "the turn end", true, false],
+	["the cascade's error", "a commit check", true, true],
+	["a held blocker", "the turn end", false, false],
+	["a held blocker", "a commit check", false, true],
+])(
+	"does not tell %s that %s read as fixed during the scans (#6745)",
+	async (_error, _reader, inTime, other) => {
+		const { cacheManager, change, say, endTurn, commit } =
+			await lateDependent();
+		await change(AFTER, undefined, undefined, async () => {
+			if (inTime) await say(BROKEN);
+		});
+		if (inTime) {
+			expect(await endTurn()).toContain(ERROR);
+			await change(BEFORE);
+		} else {
+			await say(BROKEN);
+			expect(await commit()).toBe(true);
+			// An edit of the changed file itself would make the blocker stale.
+			editUnrelated(cacheManager);
+		}
+		const told = await endTurn(undefined, async () => {
+			await say([]);
+			if (other) await commit();
+		});
+		const record = cacheManager.readCache<{ blockerContent?: string }>(
+			"turn-end-findings",
+			env.tmpDir,
+		)?.data;
+		for (const text of [told, record?.blockerContent ?? ""]) {
+			expect(text).not.toContain("still unresolved");
+			expect(text).not.toContain("STOP");
+		}
+		expect(await commit()).toBe(false);
+	},
+	20_000,
+);
+
+it("keeps telling the pending error that did not end during the scans (#6745)", async () => {
+	const { importer, cacheManager, change, say, endTurn } =
+		await lateDependent();
+	await change(AFTER, undefined, undefined, () => say(BROKEN));
+	expect(await endTurn()).toContain(ERROR);
+	const other = path.join(env.tmpDir, "other.go");
+	fs.writeFileSync(other, "package other\n");
+	const held = getFileDiagnostics(importer)?.[0];
+	recordDeliveredCascadeNeighbor(
+		other,
+		[{ ...held!, id: "other", filePath: other } as never],
+		0,
+		Date.now(),
+	);
+	await change(BEFORE);
+	cacheManager.writeCache(
+		"gitleaks",
+		{
+			success: true,
+			scannedAt: new Date(Date.now() + 60_000).toISOString(),
+			findings: [
+				{ ruleId: "aws", file: other, startLine: 1, description: "AWS key" },
+			],
+		},
+		env.tmpDir,
+	);
+	const told = await endTurn(undefined, () => say([]));
+	expect(told).toContain("still unresolved");
+	// It keeps its place before a scan's blockers, which the message cap cuts
+	// first.
+	expect(told).toContain("secrets detected");
+	expect(told.indexOf("still unresolved")).toBeLessThan(
+		told.indexOf("secrets detected"),
+	);
+	expect(told).toContain("other.go: 1 error(s) unresolved");
+	expect(told).not.toContain("importer.go: 1 error(s)");
 });

@@ -2,8 +2,9 @@
 
 A TLA+ model of what the cascade tells the agent about the import neighbours
 of an edited file, turn after turn: the in-lane compute
-(`clients/dispatch/integration.ts` `computeCascadeForFile`), the outstanding
-silent-push touches (`clients/lsp/cascade-tier.ts`), and the turn_end render
+(`clients/dispatch/integration.ts` `computeCascadeForFile`), the answers
+a neighbour's server still owes (`clients/lsp/pending-aux-coverage.ts`,
+`clients/late-answer-drain.ts`; #6745), and the turn_end render
 with the pending error record (`clients/runtime-turn.ts` `handleTurnEnd`,
 `clients/cascade-format.ts`). Every config states its expected verdict on its
 first line, and the `TLA+ models` CI job (`node scripts/check-tla-models.mjs`)
@@ -38,11 +39,11 @@ stamped with the current epoch was published after the edit the run is about.
 | `Publish(n)` | an owed publish lands in the client's per-file cache | `clients/lsp/client.ts` `getAllDiagnostics`, `getDiagnosticsVersionForPath` |
 | `Compute` | the run: the recently-clean skip (mutant only), the passive snapshot, the touch per model and tier, the bounded in-lane wait, the degraded fallback, the delta (mutant only) | `integration.ts` `computeCascadeForFile`, `isPostEditObservation`, `SILENT_PUSH_WAIT_MS`, `appendFallbackNeighbors`; `cascade-tier.ts` `classifyCascadeWaitTier` (`command-pull`) |
 | `LaterWrite` | a later write of the primary supersedes the run before turn_end | `runtime-turn.ts` consume filter (`cascade_carry_over_drop`) |
-| `QuietWindow` | optional: the quiet window reconciles answered outstanding touches | `clients/quiet-window.ts`, `cascade-tier.ts` `reconcileOutstandingCascadeTouches` |
-| `Expire(n)` | an outstanding touch ages out of the registry | `cascade-tier.ts` prune (`cascade_tier3_expired`, `deliverResolvedOutcome`) |
+| `QuietWindow` | optional: a reader before the next turn_end takes answered pairs (until #6745, the quiet window) | `late-answer-drain.ts` `absorbLatePrimaryBlockers` (commit gate), `collectSettledLateAnswers` (settle) |
+| `Expire(n)` | an owed pair reaches its limit | `pending-aux-coverage.ts` `settleDrainedPendingPair`, after the drain judged the answer |
 | `OutsideChange(n, k)` | the neighbour's file is written (`k = "write"`, a fix, a touch or a rewrite) by something pi never saw (git checkout, an external editor or formatter), or deleted (`k = "delete"`), between turns (`phase = "start"`) or between the compute's read and turn_end (`phase = "computed"`, #4495 round-2 verify R2-1); the server is not notified, and the cached publish and the record's observation (and, mid-turn, this run's) now predate the change | the filesystem; read by `runtime-turn.ts` `handleTurnEnd`'s `pendingGate` (`gateFindingsByPathFreshness`, quiet, per-entry `scannedAtOf: checkedAt`) |
 | `PiWrite(n, a)` | pi itself writes neighbour `n` after the run's read (#5804); `a` is whether a language server answered for the write (`lsp` in the write's `verdictRunnerIds`, `answered`) or not (`unanswered`: inconclusive, crashed, timed out, superseded, never dispatched). The write is the agent's own: it sets neither `chg` nor `cacheChg` | `clients/runtime-tool-result.ts` (`noteCascadeWrite`), `cascade-format.ts` `settleCascadePendingAfterWrite` |
-| `TurnEnd` | the registry peek, the run's section, the late answers, the unresolved and "changed since checked" lines (after the freshness gate), the record update | `runtime-turn.ts` `handleTurnEnd` (`peekOutstandingCascadeTouches`, the pending and unresolved sections), `cascade-format.ts` `recordDeliveredCascadeNeighbor` (stamped with `CascadeRun.checkedAt`, or no earlier than the settle for a file pi wrote with no answer), `forgetCascadePendingNeighbor` |
+| `TurnEnd` | the read of the owed pairs, the run's section, the late answers, the unresolved and "changed since checked" lines (after the freshness gate), the record update | `runtime-turn.ts` `handleTurnEnd` (the late-answer drain, the pending and unresolved sections), `cascade-format.ts` `recordDeliveredCascadeNeighbor` (stamped with `CascadeRun.checkedAt`, or no earlier than the settle for a file pi wrote with no answer), `forgetCascadePendingNeighbor` |
 
 Out of scope, by design: two runs in one turn (turn_end's ownership pass gives
 each neighbour to the last run that observed it; `cascade-turn-merge.test.ts`

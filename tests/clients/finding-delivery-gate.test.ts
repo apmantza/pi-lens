@@ -89,12 +89,9 @@ const EXPECTED_SURFACE_IDS = [
 	// #4487: earlier-turn cascade errors not re-checked this turn.
 	"runtime-turn:cascade-pending-errors",
 	"runtime-turn:cascade-coverage-advisory",
-	// #3102: the cold-neighbour cascade run's own build-time lane, a turn
-	// earlier than the runtime-turn render that carries it.
-	"cascade-format:resolved-found-run",
 	// #3157: the IN-LANE cascade's four display sites, which never enter the
-	// dispatcher's filter pipeline — a separate lane from the quiet-window run
-	// above, and the one #3102's file-level sweep verdict cleared wrongly.
+	// dispatcher's filter pipeline, and which #3102's file-level sweep verdict
+	// cleared wrongly.
 	"dispatch-integration:in-lane-cascade",
 	"runtime-turn:call-graph-advisory",
 	"lens-diagnostics:mode-full",
@@ -291,7 +288,6 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 				"tools/lens-diagnostics.ts",
 			]);
 			expect(filesOf("cascade neighbour render")).toEqual([
-				"clients/cascade-format.ts",
 				"clients/dispatch/integration.ts",
 				// #4487: the turn_end re-render of a partly-owned or labeled section.
 				"clients/runtime-turn.ts",
@@ -326,13 +322,13 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 		const problems = seamProblems(
 			"clients/cascade-preview.ts",
 			`export function preview(cwd, neighbors) {
-	// @delivery-surface: cascade-format:resolved-found-run
+	// @delivery-surface: dispatch-integration:in-lane-cascade
 	return formatCascadeNeighborDiagnostics(cwd, neighbors, { noun: "neighbor" });
 }
 `,
 		);
 		expect(problems).toEqual([
-			expect.stringContaining("registered in clients/cascade-format.ts"),
+			expect.stringContaining("registered in clients/dispatch/integration.ts"),
 		]);
 	});
 
