@@ -160,6 +160,7 @@ import {
 	classifyFormatRow,
 	FORMAT_EVENTS,
 	formatCopy,
+	formatterAnswers,
 	runFormatEvents,
 	settleRow,
 } from "./lib/smoke-format-events.mjs";
@@ -9404,6 +9405,15 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 	const rows = liveRows();
 	const events = deps?.events ?? FORMAT_EVENTS;
 	const expected = asked(langs, selected, FORMAT_FIXTURES);
+	const answered = new Map();
+	const answers = (formatter) => {
+		if (!answered.has(formatter))
+			answered.set(
+				formatter,
+				formatterAnswers(repoRoot, formatService, FORMAT_FIXTURES, formatter),
+			);
+		return answered.get(formatter);
+	};
 	for (const fx of tracked(selected)) {
 		await ensureFixtureTools(
 			install ? (fx.tools ?? []) : [],
@@ -9418,11 +9428,16 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 				}
 			},
 		);
-		const push = (status, detail) =>
+		const push = async (status, detail, idle) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.formatter,
-				...settleRow(fx.lang, "format", { status, detail }),
+				...settleRow(
+					fx.lang,
+					"format",
+					{ status, detail, idle },
+					{ answers: idle && (await answers(fx.formatter)) },
+				),
 				diags: 0,
 			});
 		let workspace;
@@ -9437,7 +9452,7 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 				);
 			}
 			if (!target) {
-				push(
+				await push(
 					"skip",
 					names.length
 						? `expected '${fx.formatter}' not selected (got: ${names.join(", ")})`
@@ -9458,15 +9473,16 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 					verdict = { status: "fail", detail: err?.message ?? String(err) };
 				}
 			}
-			push(verdict.status, verdict.detail);
+			await push(verdict.status, verdict.detail, verdict.idle);
 		} catch (err) {
-			push("fail", `error: ${err?.message ?? err}`);
+			await push("fail", `error: ${err?.message ?? err}`);
 		} finally {
 			if (workspace) safeRm(workspace);
 			await runFormatEvents(repoRoot, formatService, fx, {
 				events,
 				rows,
 				expected,
+				answers,
 			});
 		}
 	}
@@ -10389,6 +10405,15 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	await adoptFixtureProjectTrust({ repoRoot });
 	const autofix = await loadAutofix();
 	const ensureTool = install ? await loadEnsureTool() : undefined;
+	// The resolver the fixers themselves ask: a version probe, or no command.
+	const { resolveToolCommandWithInstallFallback } = await import(
+		pathToFileURL(
+			path.join(
+				repoRoot,
+				"dist/clients/dispatch/runners/utils/runner-helpers.js",
+			),
+		).href
+	);
 
 	const selected = langs.length
 		? AUTOFIX_FIXTURES.filter((f) => langs.includes(f.lang))
@@ -10401,19 +10426,33 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
-		const push = (status, detail) =>
+		const push = async (status, detail) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.tool,
-				...settleRow(fx.lang, "autofix", { status, detail }),
+				...settleRow(
+					fx.lang,
+					"autofix",
+					{ status, detail },
+					{
+						answers:
+							status !== "pass" &&
+							Boolean(
+								await resolveToolCommandWithInstallFallback(
+									path.join(repoRoot, fx.dir),
+									fx.tool,
+								),
+							),
+					},
+				),
 				diags: 0,
 			});
 		try {
 			const row = await autofixRow(autofix, fx, verbose);
 			const { status, detail } = classifyAutofixRow(row, fx);
-			push(status, detail);
+			await push(status, detail);
 		} catch (err) {
-			push("fail", `error: ${err?.message ?? err}`);
+			await push("fail", `error: ${err?.message ?? err}`);
 		}
 	}
 

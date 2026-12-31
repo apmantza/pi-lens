@@ -7,12 +7,12 @@ export function classifyFormatRow(
 		outcome?: string;
 	},
 	fx: { formatter: string; expect?: string },
-): { status: "pass" | "fail" | "skip"; detail: string };
+): { status: "pass" | "fail" | "skip"; detail: string; idle?: boolean };
 export function settleRow(
 	row: string,
 	layer: "format" | "autofix" | `format-${string}`,
-	verdict: { status: string; detail: string },
-	tables?: { skips?: Record<string, string> },
+	verdict: { status: string; detail: string; idle?: boolean },
+	options?: { skips?: Record<string, string>; answers?: boolean },
 ): { state: string; detail: string };
 export function classifyAutofixRow(
 	row: {
@@ -39,7 +39,7 @@ export function classifyFormatEvent(
 	event: string,
 	target: { success?: boolean; error?: string; outcome?: string } | undefined,
 	unchanged: boolean,
-): { status: "pass" | "fail" | "skip"; detail: string };
+): { status: "pass" | "fail" | "skip"; detail: string; idle?: boolean };
 export function formatCopy(
 	repoRoot: string,
 	formatService: unknown,
@@ -55,6 +55,12 @@ export function formatCopy(
 	target: unknown;
 	unchanged: boolean;
 }>;
+export function formatterAnswers(
+	repoRoot: string,
+	formatService: unknown,
+	fixtures: { dir: string; file: string; formatter: string; expect?: string }[],
+	formatter: string,
+): Promise<boolean>;
 export function runFormatEvents(
 	repoRoot: string,
 	formatService: unknown,
@@ -63,5 +69,6 @@ export function runFormatEvents(
 		events: typeof FORMAT_EVENTS;
 		rows: unknown[];
 		expected: { lang: string; runner: string }[];
+		answers: (formatter: string) => Promise<boolean>;
 	},
 ): Promise<void>;

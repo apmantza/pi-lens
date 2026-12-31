@@ -8,6 +8,7 @@ import {
 } from "../../clients/format-service.js";
 import { clearFormatterRuntimeState } from "../../clients/formatters.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
+import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import {
 	FIXTURES,
 	FORMAT_FIXTURES,
@@ -65,6 +66,8 @@ describe("format smoke installer wiring", () => {
 		spawned.length = 0;
 		ensureTool.mockReset();
 		getToolPath.mockReset();
+		// Back to the rewriting child after a case that made it exit 127.
+		vi.mocked(safeSpawnAsync).mockReset();
 		getToolPath.mockImplementation(
 			async (toolId: string) => `/managed/${toolId}`,
 		);
@@ -128,5 +131,29 @@ describe("format smoke installer wiring", () => {
 			misplaced,
 			"formatter installs belong only to FORMAT_FIXTURES",
 		).toEqual([]);
+	});
+
+	// Recurrence: the preserve row passed with a tool that only exits 127: a
+	// refusal to format starts no child, so the row proved nothing about one.
+	it.each([
+		["rewrites its own row", 0, 0],
+		["only exits 127", 127, 1],
+	])("counts a preserve row only when the tool %s", async (_n, status, red) => {
+		if (status !== 0)
+			vi.mocked(safeSpawnAsync).mockResolvedValue({
+				status,
+				stdout: "",
+				stderr: "",
+			});
+		const result = await runFormatSmoke({
+			langs: ["preserve-unconfigured"],
+			install: false,
+			verbose: false,
+			deps: {
+				getFormatService: () => getFormatService("smoke-format-answers"),
+				events: {},
+			},
+		});
+		expect(result).toBe(red);
 	});
 });

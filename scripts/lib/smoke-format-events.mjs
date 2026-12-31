@@ -31,6 +31,7 @@ export function classifyFormatRow(target, fx) {
 		return !target.changed && (target.error ?? "").includes(DECLINED)
 			? {
 					status: "pass",
+					idle: true,
 					detail: `${fx.formatter} left the file alone: ${target.error}`,
 				}
 			: {
@@ -62,6 +63,7 @@ export function classifyFormatRow(target, fx) {
 		}
 		return {
 			status: "pass",
+			idle: true,
 			detail: `${fx.formatter} preserved the unconfigured file`,
 		};
 	}
@@ -91,7 +93,7 @@ export const FORMAT_EVENTS = {
 		excluded: {
 			"biome.json": '{ "files": { "includes": ["**", "!messy.js"] } }\n',
 		},
-		clean: { "messy.js": "const a = 1;\nconsole.log(a);\n" },
+		clean: { "messy.js": "const a = 1;\nif (a) {\n\tconsole.log(a);\n}\n" },
 		broken: { "biome.json": "{ broken\n" },
 	},
 	yaml: {
@@ -115,7 +117,7 @@ export const FORMAT_EVENTS = {
 
 /**
  * One event's verdict from the formatter's typed result and the file's bytes.
- * An excluded or clean file is no failure; a broken config is one.
+ * An excluded or clean file is "unchanged"; a broken config is "failed".
  */
 export function classifyFormatEvent(event, target, unchanged) {
 	if (!target)
@@ -128,13 +130,17 @@ export function classifyFormatEvent(event, target, unchanged) {
 	const told = `success=${target.success} outcome=${target.outcome}${target.error ? ` error=${target.error}` : ""}`;
 	if (!unchanged)
 		return { status: "fail", detail: `the file was rewritten (${told})` };
-	const failed = target.success === false;
-	if (failed !== (event === "broken"))
+	// Only the outcome proves the tool ran: a refusal to format is "skipped".
+	if (target.outcome !== (event === "broken" ? "failed" : "unchanged"))
 		return {
 			status: "fail",
-			detail: `the file kept its bytes, ${failed ? "reported failed" : "reported as fine"} (${told})`,
+			detail: `the file kept its bytes, but the formatter answered otherwise (${told})`,
 		};
-	return { status: "pass", detail: `the file kept its bytes (${told})` };
+	return {
+		status: "pass",
+		idle: true,
+		detail: `the file kept its bytes (${told})`,
+	};
 }
 
 /**
@@ -165,12 +171,35 @@ export async function formatCopy(repoRoot, formatService, fx, files = {}) {
 	}
 }
 
+/**
+ * Does `formatter` answer here? It reformats the file of its own row, the
+ * first of `fixtures` that expects a rewrite. An absent tool, or one that
+ * only exits nonzero, leaves it as it was.
+ */
+export async function formatterAnswers(
+	repoRoot,
+	formatService,
+	fixtures,
+	formatter,
+) {
+	const control = fixtures.find((f) => f.formatter === formatter && !f.expect);
+	if (!control) return false;
+	try {
+		const run = await formatCopy(repoRoot, formatService, control);
+		safeRm(run.workspace);
+		return run.target?.success === true && run.target.changed === true;
+	} catch {
+		// none: a control that throws is no answer, and the row is then a skip.
+		return false;
+	}
+}
+
 /** Every event of one format row, pushed onto `rows` and `expected`. */
 export async function runFormatEvents(
 	repoRoot,
 	formatService,
 	fx,
-	{ events, rows, expected },
+	{ events, rows, expected, answers },
 ) {
 	for (const [event, files] of Object.entries(events[fx.lang] ?? {})) {
 		const runner = `${fx.formatter}:${event}`;
@@ -187,7 +216,9 @@ export async function runFormatEvents(
 			lang: fx.lang,
 			runner,
 			diags: 0,
-			...settleRow(fx.lang, `format-${event}`, verdict),
+			...settleRow(fx.lang, `format-${event}`, verdict, {
+				answers: verdict.idle && (await answers(fx.formatter)),
+			}),
 		});
 	}
 }
@@ -209,16 +240,29 @@ export const FORMAT_KNOWN_DEFECTS = {
 
 const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
 
-/** The row state of a verdict, after the declared skips. */
+/**
+ * The row state of a verdict, after the declared skips. A pass that needed no
+ * work (`idle`) and a known defect can both read the same with no tool at all,
+ * so each stands only when the caller shows that the tool `answers`; else the
+ * row is a skip.
+ */
 export function settleRow(
 	row,
 	layer,
-	{ status, detail },
-	{ skips = process.env.GITHUB_ACTIONS ? {} : DECLARED_FORMAT_SKIPS } = {},
+	{ status, detail, idle },
+	{
+		skips = process.env.GITHUB_ACTIONS ? {} : DECLARED_FORMAT_SKIPS,
+		answers = false,
+	} = {},
 ) {
 	const tables = { skips, known: FORMAT_KNOWN_DEFECTS };
 	const judged = { kind: KINDS[status], detail, got: detail };
-	return declare(row, layer, judged, tables);
+	const settled = declare(row, layer, judged, tables);
+	const unproven =
+		settled.state === "known-defect" || (idle && settled.state === "pass");
+	if (!unproven || answers) return settled;
+	const skipped = `the tool did not show that it answers: ${detail}`;
+	return declare(row, layer, { kind: "skip", detail: skipped }, tables);
 }
 
 /** One autofix row's verdict: the tool must be selected and apply its fix. */
