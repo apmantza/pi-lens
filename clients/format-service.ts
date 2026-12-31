@@ -73,6 +73,8 @@ export interface FormatSummary {
 	}>;
 	anyChanged: boolean;
 	allSucceeded: boolean;
+	/** Formatters whose lookup gave no answer, so nothing ran (#4909). */
+	notAsked?: readonly string[];
 	/**
 	 * #3506: settles once every formatter a bound gave up on has settled. The
 	 * bound returns while the in-place child runs on and writes later, so a
@@ -157,7 +159,9 @@ export class FormatService {
 			: await (await loadFormatters()).getFormattersForFile(absolutePath, cwd);
 
 		if (formatters.length === 0) {
+			const { notAsked } = formatters as { notAsked?: readonly string[] };
 			return {
+				...(notAsked && { notAsked }),
 				filePath: absolutePath,
 				formatters: [],
 				anyChanged: false,
@@ -386,4 +390,37 @@ export function clearFormatServiceAndFileState(): void {
 	resetFormatService();
 }
 
-// Re-export for convenience
+/** The one sentence for a format skipped because a lookup gave no answer. */
+export function formatNotAskedText(
+	file: string,
+	formatters: readonly string[],
+): string {
+	return `Auto-format did not run on ${file}: the lookup of ${formatters.join(", ")} did not answer in time.`;
+}
+
+export interface FormatPhaseResult {
+	/** The lookup gave no answer: the file is not formatted yet (#4909). */
+	formatNotAsked?: readonly string[];
+	formatChanged: boolean;
+	formattersUsed: string[];
+	formatFailures: string[];
+	/**
+	 * Formatters whose executable was proven absent this run (#2413). Kept apart
+	 * from `formatFailures` so the deferred drain never requeues durable
+	 * unavailability as a transient `format-failed`, and so the user is never
+	 * shown unavailable infrastructure as a code error.
+	 */
+	formatUnavailable: Array<{ formatter: string; reason: string }>;
+	fileContent: string | undefined;
+	/** #3574: the bytes `fileContent` was decoded from. */
+	fileBytes: Buffer | undefined;
+	/** #3481: `performance.now()` taken before `fileContent` was read. */
+	fileReadStamp: number;
+	/**
+	 * #3529: settles once every formatter the service's bound gave up on has
+	 * settled, so a caller can sync what that child wrote after `fileContent`.
+	 */
+	abandoned?: Promise<void>;
+	/** #3503: `Date.now()` taken before `fileContent` was read. */
+	fileReadAtMs: number;
+}

@@ -41,6 +41,7 @@ import {
 	runAutofix,
 	runFormatPhase,
 } from "./pipeline.js";
+import { formatNotAskedText } from "./format-service.js";
 import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import { queueAgentAdvisory } from "./agent-nudge.js";
 import { holdFileMutationQueue } from "./file-mutation-queue.js";
@@ -325,6 +326,7 @@ async function drainAgentEnd(
 			| "abort"
 			| "autofix-failed"
 			| "format-failed"
+			| "formatter-not-asked"
 			| "clients-unavailable",
 	): void => {
 		if (pending.length === 0) return;
@@ -358,7 +360,10 @@ async function drainAgentEnd(
 						),
 					},
 				});
-				runtime.requeueDeferredMutations(pending, reason === "format-failed");
+				runtime.requeueDeferredMutations(
+					pending,
+					reason === "format-failed" || reason === "formatter-not-asked",
+				);
 			},
 		);
 	};
@@ -521,7 +526,7 @@ async function drainAgentEnd(
 	 */
 	const deliverDrainNotice = (
 		filePath: string,
-		what: "loss" | "sibling-change",
+		what: "loss" | "sibling-change" | "not-formatted",
 		level: "info" | "warning",
 		render: () => string | undefined,
 	): void => {
@@ -1074,6 +1079,21 @@ async function drainAgentEnd(
 			);
 		}
 
+		const requeueFormat = (
+			pending: (typeof formatRecords)[number],
+			reason: "format-failed" | "formatter-not-asked",
+		) =>
+			requeue(
+				[
+					{
+						...pending,
+						kinds: new Set(["format"]),
+						toolNames: new Set(pending.toolNames),
+					},
+				],
+				reason,
+			);
+
 		for (const entry of work) {
 			if (!entry) continue;
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1092,16 +1112,7 @@ async function drainAgentEnd(
 			if (entry.error) {
 				dbg(`agent_end deferred_format failed for ${filePath}: ${entry.error}`);
 				summary.failed.push({ filePath, errors: [entry.error] });
-				requeue(
-					[
-						{
-							...record,
-							kinds: new Set(["format"]),
-							toolNames: new Set(record.toolNames),
-						},
-					],
-					"format-failed",
-				);
+				requeueFormat(record, "format-failed");
 				continue;
 			}
 			const result = entry.result;
@@ -1112,16 +1123,21 @@ async function drainAgentEnd(
 				const reason =
 					entry.error ?? "deferred formatter exceeded agent_settled budget";
 				summary.failed.push({ filePath, errors: [reason] });
-				requeue(
-					[
-						{
-							...record,
-							kinds: new Set(["format"]),
-							toolNames: new Set(record.toolNames),
-						},
-					],
-					"format-failed",
-				);
+				requeueFormat(record, "format-failed");
+				continue;
+			}
+
+			// #4909: not formatted, so not counted. One retry, then say so.
+			const notAsked = result.formatNotAsked;
+			if (notAsked) {
+				if (record.formatRequeueAttempts)
+					deliverDrainNotice(filePath, "not-formatted", "warning", () =>
+						formatNotAskedText(
+							toRunnerDisplayPath(ctxCwd ?? runtime.projectRoot, filePath),
+							notAsked,
+						),
+					);
+				requeueFormat(record, "formatter-not-asked");
 				continue;
 			}
 
@@ -1129,16 +1145,7 @@ async function drainAgentEnd(
 
 			if (result.formatFailures.length > 0) {
 				summary.failed.push({ filePath, errors: result.formatFailures });
-				requeue(
-					[
-						{
-							...record,
-							kinds: new Set(["format"]),
-							toolNames: new Set(record.toolNames),
-						},
-					],
-					"format-failed",
-				);
+				requeueFormat(record, "format-failed");
 			}
 
 			// #2413: an unavailable formatter is durable, not transient — record it
