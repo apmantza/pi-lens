@@ -537,12 +537,17 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 			content: string;
 			affectedFiles: string[];
 			blockingFiles: string[];
+			provenance?: { files: Array<{ path: string }> };
 		}>("turn-end-findings", cwd)?.data;
 		const commit = evaluateGitGuard(s.runtime, s.cacheManager, cwd);
 		return {
 			text: record?.content ?? "",
-			affected: record?.affectedFiles ?? [],
-			blocking: record?.blockingFiles ?? [],
+			// The record keeps native separators on Windows.
+			affected: (record?.affectedFiles ?? []).map(normalizeMapKey),
+			blocking: (record?.blockingFiles ?? []).map(normalizeMapKey),
+			stamped: (record?.provenance?.files ?? []).map((f) =>
+				normalizeMapKey(f.path),
+			),
 			commit: String(commit.block) + " " + (commit.reason ?? ""),
 		};
 	}
@@ -639,6 +644,35 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 			files: Array<{ fileSeq?: number }>;
 		}>("code-quality-warnings", cwd)?.data;
 		expect(report?.files[0]?.fileSeq).toBe(1);
+	});
+
+	it("stamps the file a scan named from the cwd (app/app/x.go)", async () => {
+		const trimmed = put(path.join(cwd, "x.go"));
+		const real = put(path.join(cwd, "app", "x.go"));
+		const live = put(path.join(cwd, "live.ts"));
+		const s = newSession();
+		await editGuarded(s, live);
+		s.cacheManager.writeCache(
+			"govulncheck",
+			{
+				success: true,
+				scannedAt: new Date(Date.now() + 60_000).toISOString(),
+				findings: [
+					{
+						osv: "GO-2024-1111",
+						module: "example.com/module",
+						trace: [{ filename: "app/x.go", line: 1 }],
+					},
+				],
+			},
+			cwd,
+		);
+
+		const got = await guardedTurnEnd(s);
+
+		expect(got.text).toContain("GO-2024-1111");
+		expect(got.stamped).toContain(normalizeMapKey(real));
+		expect(got.stamped).not.toContain(normalizeMapKey(trimmed));
 	});
 
 	it.each([
