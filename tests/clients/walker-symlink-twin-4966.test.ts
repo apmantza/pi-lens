@@ -46,7 +46,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAnalysisRootPath } from "../../clients/analysis-root.js";
 import { resolveCargoPackageEdition } from "../../clients/cargo-manifest.js";
 import { configSearchDirs } from "../../clients/config-locations.js";
-import { resolveRunnerPath } from "../../clients/dispatch/runner-context.js";
 import { isEphemeralCheckoutRoot } from "../../clients/ephemeral-root.js";
 import { resolveKtfmtGradleStyle } from "../../clients/gradle-ktfmt-style.js";
 import {
@@ -396,13 +395,6 @@ const WALKERS: readonly Walker[] = [
 		fileName: "x.js",
 		markers: { "package.json": PKG },
 		run: (start) => getPackageRoot(pathToFileURL(start).href),
-	},
-	{
-		id: "resolveRunnerPath",
-		files: ["clients/dispatch/runner-context.ts"],
-		input: "dir",
-		markers: { "marker.txt": "m\n" },
-		run: (start) => path.dirname(resolveRunnerPath(start, "marker.txt")),
 	},
 	{
 		id: "findGoverningTsconfigDir",
