@@ -156,10 +156,10 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 			});
 			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
 			expect(
-				getDegradationSummary().filter(
-					(group) => group.kind === "node-runtime-missing",
+				getDegradationSummary().filter((group) =>
+					group.kind.startsWith("node-"),
 				),
-			).toHaveLength(1);
+			).toMatchObject([{ kind: "node-runtime-missing" }]);
 		});
 
 		it("finds a node installed later in the same session", () => {
