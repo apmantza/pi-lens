@@ -4,4 +4,4 @@ audience: user
 area: tools
 ---
 
-- **Child processes get a clean PATH.** The PATH that pi-lens gives a tool or language server holds no empty, padded or repeated entry. (refs #6168)
+- **A PATH that pi-lens builds is clean.** When pi-lens adds folders to the PATH of a language server or tool, the result holds no empty, padded or repeated entry. (refs #6168)

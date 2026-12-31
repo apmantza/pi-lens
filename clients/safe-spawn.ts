@@ -1304,12 +1304,15 @@ export function searchPathValue(
  * character there.
  */
 function searchPathEntryKey(entry: string, platform: NodeJS.Platform): string {
-	if (platform !== "win32") return path.posix.normalize(entry);
-	// Quotes and a trailing backslash name the same folder.
-	return path.win32
-		.normalize(entry.replaceAll('"', ""))
-		.replace(/\\$/, "")
-		.toLowerCase();
+	// The kernel resolves `link/..` through the link, so text cannot fold it.
+	// Windows folds `..` as text before it looks.
+	if (platform !== "win32")
+		return entry.split("/").includes("..")
+			? entry
+			: path.posix.normalize(entry);
+	// A trailing backslash names the same folder. Quotes are kept: the command
+	// lookup does not read a quoted entry.
+	return path.win32.normalize(entry).replace(/\\$/, "").toLowerCase();
 }
 
 /**
@@ -1336,8 +1339,7 @@ export function combinePathValuesForPlatform(
 
 /**
  * A child's environment: `base` with `prepend` before its search path, under
- * one variable. A search path with no entry is removed, not
- * emptied. The folder lists and their trust checks are the caller's.
+ * one variable. The folder lists and their trust checks are the caller's.
  */
 export function withSearchPath(
 	{ prepend }: { prepend: Array<string | undefined> },
@@ -1348,28 +1350,26 @@ export function withSearchPath(
 		[...prepend, searchPathValue(base, platform)],
 		platform,
 	);
-	const env =
-		platform === "win32"
-			? mergeWindowsEnvironment(base, { PATH: value })
-			: { ...base, PATH: value };
-	if (!value) delete env.PATH;
-	return env;
+	return platform === "win32"
+		? mergeWindowsEnvironment(base, { PATH: value })
+		: { ...base, PATH: value };
 }
 
 /**
  * Put `dir` first on this process's own search path, for later children to
- * find a tool just installed there. A folder already listed stays where it is.
+ * find a tool just installed there. A folder already listed stays where it is;
+ * an entry counts only as written, since a lookup does not trim it.
  */
 export function addToProcessSearchPath(
 	dir: string,
 	platform: NodeJS.Platform = process.platform,
 ): void {
 	const current = searchPathValue(process.env, platform);
-	if (
-		combinePathValuesForPlatform([current, dir], platform) ===
-		combinePathValuesForPlatform([current], platform)
-	)
-		return;
+	const key = searchPathEntryKey(dir, platform);
+	const listed = current
+		?.split(platform === "win32" ? ";" : ":")
+		.some((entry) => searchPathEntryKey(entry, platform) === key);
+	if (listed) return;
 	process.env.PATH = combinePathValuesForPlatform([dir, current], platform);
 }
 

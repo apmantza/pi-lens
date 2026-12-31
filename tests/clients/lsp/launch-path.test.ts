@@ -99,13 +99,13 @@ describe("combinePathValuesForPlatform path-key folding (#1193)", () => {
 // #6431: a registry PATH repeats process PATH folders quoted or with a
 // trailing backslash, which would otherwise reach the child twice.
 describe("combinePathValuesForPlatform Windows spellings", () => {
-	it("folds quotes and a trailing backslash, keeping a drive root apart", () => {
+	it("folds a trailing backslash, keeping quotes and a drive root apart", () => {
 		const merged = combinePathValuesForPlatform(
 			['"C:\\Tools";C:\\', "C:\\Tools\\;C:"],
 			"win32",
 		);
 
-		expect(merged).toBe('"C:\\Tools";C:\\;C:');
+		expect(merged).toBe('"C:\\Tools";C:\\;C:\\Tools\\;C:');
 	});
 });
 
@@ -129,6 +129,27 @@ describe("withSearchPath and addToProcessSearchPath", () => {
 		);
 		expect(env).toEqual({ PATH: "/tool", Path: "/other" });
 	});
+
+	// Recurrence (#6831 review): a folder the lookup could not read as listed
+	// (a `link/..` spelling, quotes, padding) kept the installed tool's folder
+	// off PATH.
+	it.each([
+		["linux", "/d/link/../bin", "/d/bin", ":"],
+		["linux", " /d/bin", "/d/bin", ":"],
+		["win32", '"C:\\Tools"', "C:\\Tools", ";"],
+	] as const)(
+		"%s: adds a folder listed only as %s",
+		(platform, listed, dir, d) => {
+			const saved = process.env.PATH;
+			try {
+				process.env.PATH = listed;
+				addToProcessSearchPath(dir, platform);
+				expect(process.env.PATH.split(d)[0]).toBe(dir);
+			} finally {
+				process.env.PATH = saved;
+			}
+		},
+	);
 
 	it("does not move a folder this process already searches", () => {
 		const saved = process.env.PATH;

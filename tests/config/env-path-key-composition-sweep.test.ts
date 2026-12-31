@@ -1606,6 +1606,12 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 	"tests/clients/lsp/launch-path.test.ts#bd06c21b#Path": "dual-spelling",
 	"tests/clients/lsp/launch-path.test.ts#4ec31a49#PATH": "dual-spelling",
 	"tests/clients/lsp/launch-path.test.ts#4ec31a49#Path": "dual-spelling",
+	"tests/clients/lsp/launch-registry-path.test.ts#aad10d7a#PATH":
+		"dual-spelling",
+	"tests/clients/lsp/launch-registry-path.test.ts#4acf81d8#PATH":
+		"dual-spelling",
+	"tests/clients/lsp/launch-registry-path.test.ts#fa5900da#Path":
+		"dual-spelling",
 	"tests/clients/safe-spawn-windows-command.test.ts#d8954296#PATH":
 		"dual-spelling",
 	"tests/clients/safe-spawn-windows-command.test.ts#70587e36#Path":

@@ -197,6 +197,11 @@ exit 1
 	);
 }
 
+/** Where the child's `os.tmpdir()` points: Windows ignores `TMPDIR`. */
+function childTmp(dir: string): NodeJS.ProcessEnv {
+	return { TMPDIR: dir, TEMP: dir, TMP: dir };
+}
+
 async function runInstaller(
 	home: string,
 	binDir: string,
@@ -935,7 +940,7 @@ describe("both pip and uv backends are constrained (#3396 round 2)", () => {
 				FAKE_PIPX_BIN: path.join(root, "pipx-bin"),
 				FAKE_APP: "cmake-language-server",
 				FAKE_BACKEND: "uv",
-				TMPDIR: spacedTmp,
+				...childTmp(spacedTmp),
 			},
 		);
 
@@ -966,7 +971,7 @@ describe("both pip and uv backends are constrained (#3396 round 2)", () => {
 				FAKE_APP: "cmake-language-server",
 				FAKE_BACKEND: "uv",
 				FAKE_REQUIRE_CONSTRAINT: "1",
-				TMPDIR: cleanTmp,
+				...childTmp(cleanTmp),
 			},
 		);
 

@@ -125,6 +125,29 @@ describe("Windows registry PATH read (#6431)", () => {
 		expect(reads).toHaveLength(1);
 	});
 
+	// Recurrence (#6168 review): a Windows parent spells the variable `Path`.
+	// A launch that reads `.PATH` drops the inherited folders, and one that
+	// spreads a second key leaves the runtime to pick a winner.
+	it("keeps a `Path` parent's folders under one variable", async () => {
+		delete process.env.PATH;
+		process.env.Path = systemDir;
+		try {
+			const { launch, spawn } = await load("");
+			await launch();
+			const call = spawn.mock.calls
+				.filter(([command]) => command === server)
+				.at(-1);
+			const { env } = (
+				call as unknown as [string, string[], { env: NodeJS.ProcessEnv }]
+			)[2];
+			const keys = Object.keys(env).filter((key) => /^path$/i.test(key));
+			expect(keys).toEqual(["PATH"]);
+			expect(env.PATH?.split(";")[0]).toBe(systemDir);
+		} finally {
+			if (host !== "win32") delete process.env.Path;
+		}
+	});
+
 	/** The search path the server child gets for a registry answer. */
 	async function childPath(answer: string): Promise<string[]> {
 		const { launch, spawn } = await load(answer);
