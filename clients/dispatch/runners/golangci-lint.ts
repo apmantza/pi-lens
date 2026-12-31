@@ -41,7 +41,6 @@ import {
 	type ReportSink,
 	type ShapedReport,
 } from "./utils/tool-failure.js";
-import { GO_VET_LINE } from "./utils/diagnostic-parsers.js";
 import { semanticFor } from "../types.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
@@ -121,22 +120,25 @@ type GolangciIssue = NonNullable<
 	ShapedReport<typeof GOLANGCI_REPORT>["Issues"]
 >[number];
 
+/** The compiler's `file:line:col: text`; the assembler names no column. */
+const COMPILER_LINE = /^(.+?):(\d+):(?:(\d+):)?\s*(.+)/;
+
 /**
  * A package that does not build is one `typecheck` issue at line 1, column 0 of
- * one of its files, whose text holds the compiler's own `file:line:col:` lines
- * (2.16.0). Each line is an issue at the place it names, relative to `cwd`.
+ * one of its files, whose text holds the compiler's own lines (2.16.0).
+ * Each line is an issue at the place it names, relative to `cwd`.
  */
 function compilerLines(issue: GolangciIssue): GolangciIssue[] {
 	if (issue.FromLinter !== "typecheck" || issue.Pos.Column !== 0)
 		return [issue];
 	const lines = issue.Text.split("\n").flatMap((line) => {
-		const found = GO_VET_LINE.exec(line);
+		const found = COMPILER_LINE.exec(line);
 		if (!found) return [];
 		const [, filename = "", at, column, text = ""] = found;
 		const Pos = {
 			Filename: filename,
 			Line: Number(at),
-			Column: Number(column),
+			Column: Number(column ?? 0),
 		};
 		return [{ ...issue, Text: text, Pos }];
 	});

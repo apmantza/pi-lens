@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { goPackageFiles } from "./lsp/implicit-scope.js";
 import { pathsEqual, relativeInside } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
+import { SEED_COPY_PREFIX } from "./dispatch/pre-edit-seed.js";
 import { processCutShort } from "./dispatch/runners/utils/spawn-outcome.js";
 import {
 	type ToolchainAvailability,
@@ -195,7 +196,7 @@ const GO_NOT_EMBEDDED = /^pattern .*: no matching files found$/;
 /**
  * Whether a compile error of `filePath` may only say what its run did not see
  * (#6775). A file built `alone` lacks its siblings, so any name or method they
- * could declare; a copy of given bytes, which only a hidden folder holds,
+ * could declare; a copy of given bytes, in the folder made for it,
  * lacks the test-only names of the package on disk and a newly embedded file.
  * Any wording not listed is the file's own error, so an unknown one is
  * reported.
@@ -205,7 +206,8 @@ export function goErrorUnjudged(
 	filePath: string,
 	alone: boolean,
 ): boolean {
-	const copied = path.basename(path.dirname(filePath)).startsWith(".");
+	const folder = path.basename(path.dirname(filePath));
+	const copied = folder.startsWith(`.${SEED_COPY_PREFIX}`);
 	if (copied && GO_NOT_EMBEDDED.test(message)) return true;
 	const forms = [
 		...(alone ? GO_UNSEEN : []),

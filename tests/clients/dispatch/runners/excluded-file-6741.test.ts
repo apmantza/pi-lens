@@ -615,6 +615,32 @@ describe("golangci-lint judges the package (#6775)", () => {
 		});
 	});
 
+	// Recurrence (#6781): the assembler names no column (text of 2.16.0), so its
+	// error stayed on this file, which was then not linted by itself.
+	it("lints the file alone when an assembly sibling breaks the package", async () => {
+		const broken =
+			': # ex/pkg\npkg/bad.s:1: unrecognized instruction "invalid"\nasm: assembly of pkg/bad.s failed';
+		golangci(
+			report([issue("pkg/lib.go", 1, 0, broken, "typecheck")]),
+			report([issue("pkg/lib.go", 6, 11, unchecked)]),
+		);
+		expect((await lint()).diagnostics).toEqual([
+			expect.objectContaining({ line: 6, rule: "errcheck" }),
+		]);
+	});
+
+	// Recurrence (#6781): any folder with a leading dot was read as a copy's.
+	it("keeps a real embed error of a project folder with a leading dot", async () => {
+		const { goErrorUnjudged } =
+			await import("../../../../clients/go-client.js");
+		const text = "pattern x.txt: no matching files found";
+		const file = (dir: string) => path.join(env.tmpDir, dir, "main.go");
+		expect(goErrorUnjudged(text, file(".tools"), false)).toBe(false);
+		expect(goErrorUnjudged(text, file(".pi-lens-seed-0a1b2c3d"), false)).toBe(
+			true,
+		);
+	});
+
 	// Recurrence (#6781 F4): these guards had no test.
 	it.each([
 		[
@@ -757,6 +783,26 @@ describe("golangci-lint judges the package (#6775)", () => {
 			});
 			expect(seeds()).toEqual([]);
 		});
+
+		// Recurrence (#6781): the package of a linter turned off was still listed,
+		// and a list cut short refused the commit's copy.
+		it.each([
+			["disabled", { dispatch: { disabledRunners: ["golangci-lint"] } }],
+			[
+				"not the chosen linter",
+				{ languages: { go: { lint: { tools: ["go-vet"] } } } },
+			],
+		])(
+			"asks for no siblings when golangci-lint is %s",
+			async (_what, config) => {
+				const result = await staged(
+					{ listing: "cut" },
+					{ ".pi-lens.json": JSON.stringify(config) },
+				);
+				expect(result).not.toMatchObject(cannotCopy);
+				expect(linted()).toEqual([]);
+			},
+		);
 
 		it("takes along what go says the package includes and embeds", async () => {
 			await staged(

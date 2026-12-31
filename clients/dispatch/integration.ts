@@ -60,7 +60,9 @@ import {
 	preEditAbsentFactKey,
 	preEditSeedFactKey,
 	seedFromCapture,
+	SEED_COPY_PREFIX,
 } from "./pre-edit-seed.js";
+import { isUnconfiguredLinter } from "./language-lint.js";
 import { TOOL_PLANS } from "./plan.js";
 import {
 	emptyDispatchResult,
@@ -4270,9 +4272,6 @@ function dropSeedCopy({ copy }: { copy?: SeedCopy }): void {
 	if (copy) nodeFs.rmSync(copy.root, { force: true, recursive: true });
 }
 
-/** The name every seed copy starts with, a package folder's after its dot. */
-const SEED_COPY_PREFIX = "pi-lens-seed-";
-
 /**
  * The place of one run's copy of given bytes in `dir`: beside the file or,
  * for a kind judged by package (`packageFiles`, #6775), under the file's own
@@ -4439,6 +4438,9 @@ async function prepareSeedLaneRun(
 	const dir = nodePath.dirname(beside);
 	const siblings = new Set<string>();
 	for (const id of lanes.groups.flatMap((group) => group.runnerIds)) {
+		// Turned off by the configuration: it reads no copy, so it may refuse none.
+		if (lanes.ctx.disabledRunnerIds?.has(id)) continue;
+		if (isUnconfiguredLinter(lanes.ctx.configuredLint, id)) continue;
 		const needs = sessionRunnerRegistry.get(id)?.packageFiles;
 		if (!needs) continue;
 		const files = await needs({ ...lanes.ctx, filePath: beside });

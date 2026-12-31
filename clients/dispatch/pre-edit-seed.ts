@@ -36,6 +36,9 @@ import { ANY_POSITION, retainRecordedFindings } from "../finding-identity.js";
 import { lineHashOf, stampLineHashes } from "../line-alignment.js";
 import type { Diagnostic, ModifiedRange } from "./types.js";
 
+/** The name every seed copy starts with, a package folder's after its dot. */
+export const SEED_COPY_PREFIX = "pi-lens-seed-";
+
 /**
  * The dispatch runners whose findings the seed covers: the lanes
  * `tests/clients/dispatch/edit-scope-census.test.ts` classifies as linters.
