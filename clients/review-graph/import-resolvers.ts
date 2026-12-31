@@ -965,6 +965,12 @@ export interface ImportPart {
 }
 
 /**
+ * Python answers already found in one build pass, by folder and specifier:
+ * that is all {@link resolvePython} reads besides the tree.
+ */
+export type ImportMemo = Map<string, string[]>;
+
+/**
  * The files one import statement refers to; the module itself is first.
  * #6814: in Python, `from pkg import mod` also refers to `pkg/mod.py` (or
  * `pkg/mod/__init__.py`) when that file exists; a name with no file stays a
@@ -975,18 +981,31 @@ export function resolveImportRef(
 	filePath: string,
 	languageId: string,
 	ref: Pick<ImportRef, "source" | "binds">,
+	memo?: ImportMemo,
 ): [ImportPart, ...ImportPart[]] {
-	const resolve = (source: string) =>
-		resolveImportToFiles(cwd, filePath, languageId, source);
+	const resolve = (source: string) => {
+		if (!memo || languageId !== "python") {
+			return resolveImportToFiles(cwd, filePath, languageId, source);
+		}
+		const key = `${path.dirname(filePath)}\0${source}`;
+		let found = memo.get(key);
+		if (!found) {
+			found = resolveImportToFiles(cwd, filePath, languageId, source);
+			memo.set(key, found);
+		}
+		return found;
+	};
 	const submodules: ImportPart[] = [];
-	const members = ref.binds?.filter((bind) => {
-		if (!bind.name) return true;
+	const members = ref.binds?.map((bind): PythonBinding => {
+		if (!bind.name) return bind;
 		const separator = ref.source.endsWith(".") ? "" : ".";
 		const source = `${ref.source}${separator}${bind.name}`;
 		const targets = resolve(source);
-		if (targets.length === 0) return true;
+		if (targets.length === 0) return bind;
 		submodules.push({ source, targets, binds: [{ local: bind.local }] });
-		return false;
+		// `pkg` may bind the name itself (`from .mod import mod`): keep it for
+		// a bare call; the module answers for `.name`.
+		return { ...bind, hasModule: true };
 	});
 	return [
 		{
@@ -996,4 +1015,39 @@ export function resolveImportRef(
 		},
 		...submodules,
 	];
+}
+
+/**
+ * #6814: a project that puts a subfolder on `sys.path` imports from it, which
+ * {@link resolvePython} does not follow. Answers with the one project file
+ * whose path ends in the dotted `source` below a folder that is no package
+ * (Python imports nothing by that bare name from inside one); two such files,
+ * or none, leave the import unresolved.
+ */
+export function pythonSysPathImports(files: ReadonlyMap<string, string>) {
+	let byName: Map<string, [module: string, id: string][]> | undefined;
+	return (source: string): string | undefined => {
+		if (!byName) {
+			byName = new Map();
+			for (const [file, id] of files) {
+				if (!file.endsWith(".py")) continue;
+				const stem = file.slice(0, -".py".length);
+				const module = stem.endsWith("/__init__")
+					? stem.slice(0, -"/__init__".length)
+					: stem;
+				const name = module.slice(module.lastIndexOf("/") + 1);
+				const list = byName.get(name) ?? [];
+				byName.set(name, list);
+				list.push([module, id]);
+			}
+		}
+		const parts = source.split(".");
+		const tail = `/${parts.join("/")}`;
+		const found = (byName.get(parts[parts.length - 1]) ?? []).filter(
+			([module]) =>
+				module.endsWith(tail) &&
+				!files.has(`${module.slice(0, -tail.length)}/__init__.py`),
+		);
+		return found.length === 1 ? found[0]?.[1] : undefined;
+	};
 }

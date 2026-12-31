@@ -3,6 +3,7 @@
  * additional `resolution` tiers ("import", "receiver-type") beyond phase 1's
  * bare "exact"/"name-only".
  */
+import { execFileSync } from "node:child_process";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { extractForwardImports } from "../../../clients/blocker-freshness.js";
@@ -544,6 +545,10 @@ describe("#6814 a Python reference links only where a binding can reach", () => 
 
 	it.each([
 		[
+			"an alias of a library beside an import path",
+			"import jax as np\nimport pkg.through\nnp.run_mod()\n",
+		],
+		[
 			"a module receiver that never binds the name",
 			"import pkg.through\npkg.through.run_mod()\n",
 		],
@@ -610,6 +615,144 @@ describe("#6814 a Python reference links only where a binding can reach", () => 
 				(edge) => edge.kind === "references" && edge.resolution === "exact",
 			),
 		).toBe(false);
+	});
+
+	it("follows one module twice under two names", async () => {
+		expect(
+			await linked({
+				"app.py": "from pkg.b import run_mod\nrun_mod()\n",
+				"pkg/b.py":
+					"from pkg.c import y as run_mod\nfrom pkg.d import run_mod as z\n",
+				"pkg/c.py": "from pkg.b import z as y\n",
+				"pkg/d.py": "from pkg.mod import run_mod\n",
+			}),
+		).toBe(true);
+	});
+
+	/** Where app.py's references to `name` were settled. */
+	async function targets(
+		files: Record<string, string>,
+		name: string,
+	): Promise<string[]> {
+		const project = await pythonProject(files);
+		return project.graph.edges.flatMap((edge) => {
+			const from = project.graph.nodes.get(edge.from)?.filePath;
+			const to = project.graph.nodes.get(edge.to);
+			return edge.kind === "references" &&
+				edge.resolution === "exact" &&
+				from !== undefined &&
+				project.rel(from).endsWith("app.py") &&
+				to?.symbolName === name &&
+				to.filePath !== undefined
+				? [project.rel(to.filePath)]
+				: [];
+		});
+	}
+
+	// Recurrence: `pkg/__init__.py` re-exports a function named like its own
+	// submodule, and taking the submodule alone lost the call.
+	it.each([
+		["a bare call", "from pkg import mod\nmod()\n"],
+		["a call through the package", "import pkg\npkg.mod()\n"],
+	])("links %s of a name that is also a submodule", async (_name, source) => {
+		for (const file of ["pkg/mod.py", "pkg/impl.py"]) {
+			const found = await targets(
+				{
+					"app.py": source,
+					"pkg/__init__.py": `from .${file.slice(4, -3)} import mod\n`,
+					"pkg/mod.py": "",
+					[file]: "def mod():\n    return 1\n",
+				},
+				"mod",
+			);
+			expect(found).toEqual([file]);
+		}
+	});
+
+	it("binds an attribute of that name to the submodule", async () => {
+		const found = await targets(
+			{
+				"app.py": "from pkg import mod\nmod.other()\n",
+				"pkg/__init__.py": "from .mod import mod\n",
+				"pkg/mod.py":
+					"def mod():\n    return 1\n\ndef other():\n    return 2\n",
+			},
+			"other",
+		);
+		expect(found).toEqual(["pkg/mod.py"]);
+	});
+
+	// Recurrence: the sys.path fallback bound a standard library import to a
+	// same-named project file that Python cannot reach by that name.
+	it.each([
+		["logging", "getlog", "import logging\nlogging.getlog()\n"],
+		["json", "dumps", "from json import dumps\ndumps()\n"],
+		["requests", "get", "import requests\nrequests.get()\n"],
+	])(
+		"refuses a library import named like the file %s.py inside a package",
+		async (module, name, source) => {
+			const found = await targets(
+				{
+					"app/views/app.py": source,
+					"app/utils/__init__.py": "",
+					[`app/utils/${module}.py`]: `def ${name}():\n    return 1\n`,
+				},
+				name,
+			);
+			expect(found).toEqual([]);
+		},
+	);
+
+	it.each([
+		[
+			"a test support folder",
+			"testing/unit/app.py",
+			"testing/shared/helpers.py",
+		],
+		["a src layout", "scripts/app.py", "src/lib/helpers.py"],
+	])("links a plain folder import in %s", async (_name, app, target) => {
+		const found = await targets(
+			{
+				[app]: "from helpers import go\ngo()\n",
+				[target]: "def go():\n    return 1\n",
+			},
+			"go",
+		);
+		expect(found).toEqual([target]);
+	});
+
+	it("adds no unresolved import for a gitignored submodule", async () => {
+		const env = makeEnv("pi-lens-6814-");
+		createTempFile(env.tmpDir, ".gitignore", "pkg/gen.py\n");
+		createTempFile(env.tmpDir, "pkg/__init__.py", "");
+		createTempFile(env.tmpDir, "pkg/gen.py", "x = 1\n");
+		createTempFile(env.tmpDir, "app.py", "from pkg import gen\n");
+		execFileSync("git", ["init", "-q"], { cwd: env.tmpDir });
+		const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+		const ids = [...graph.nodes.keys()];
+		expect(ids.some((id) => id.endsWith("pkg/gen.py"))).toBe(false);
+		expect(ids).not.toContain("external:pkg.gen");
+	});
+
+	// Recurrence: an import path remembered past its build would hide an edit.
+	it("sees an import path added by an incremental update", async () => {
+		const project = await pythonProject({
+			...TARGET,
+			"app.py": "import pkg.mid\n\ndef f(engine):\n    engine.run_mod()\n",
+			"pkg/mid.py": "x = 1\n",
+		});
+		const exact = (graph: typeof project.graph) =>
+			graph.edges.filter(
+				(edge) => edge.kind === "references" && edge.resolution === "exact",
+			).length;
+		expect(exact(project.graph)).toBe(0);
+		const mid = createTempFile(
+			project.root,
+			"pkg/mid.py",
+			"from pkg import mod\n",
+		);
+		const next = await buildOrUpdateGraph(project.root, [mid], new FactStore());
+		expect(exact(next)).toBe(1);
 	});
 
 	it("leaves a package-scope Go call linked", async () => {

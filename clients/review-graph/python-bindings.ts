@@ -4,6 +4,7 @@
  * every import statement in the file counts, conditional and local ones too.
  */
 import type { PythonBinding } from "../tree-sitter-symbol-extractor.js";
+import { pythonSysPathImports } from "./import-resolvers.js";
 import type { ReviewGraph } from "./types.js";
 
 interface Import {
@@ -18,28 +19,7 @@ interface Import {
  */
 export function pythonBindingCheck(graph: ReviewGraph) {
 	let index: Map<string, Import[]> | undefined;
-	let modules: [module: string, fileNodeId: string][] | undefined;
-	/**
-	 * The one project file whose path ends in the dotted `source`: a project
-	 * that puts a subfolder on `sys.path` imports from it, which the resolver
-	 * does not follow. Two such files, or none, leave the import unresolved.
-	 */
-	const fileNamed = (source: string): string | undefined => {
-		modules ??= [...graph.fileNodes]
-			.filter(([file]) => file.endsWith(".py"))
-			.map(([file, id]) => {
-				const stem = file.slice(0, -".py".length);
-				const module = stem.endsWith("/__init__")
-					? stem.slice(0, -"/__init__".length)
-					: stem;
-				return [`/${module}`, id] as [string, string];
-			});
-		const tail = `/${source.split(".").join("/")}`;
-		const found = modules.filter(([module]) => module.endsWith(tail));
-		return found.length === 1 && !source.startsWith(".")
-			? found[0]?.[1]
-			: undefined;
-	};
+	const sysPathFile = pythonSysPathImports(graph.fileNodes);
 	const importsOf = (file: string): Import[] => {
 		if (!index) {
 			index = new Map();
@@ -50,17 +30,16 @@ export function pythonBindingCheck(graph: ReviewGraph) {
 				const node = graph.nodes.get(edge.to);
 				const source = String(edge.metadata?.source ?? "");
 				const unresolved = !node?.filePath && edge.metadata?.binds;
-				const to = (unresolved ? fileNamed(source) : undefined) ?? edge.to;
+				const to = (unresolved ? sysPathFile(source) : undefined) ?? edge.to;
 				for (const bind of (edge.metadata?.binds as PythonBinding[]) ?? []) {
 					const submodule =
 						unresolved && bind.name
-							? fileNamed(`${source}.${bind.name}`)
+							? sysPathFile(`${source}.${bind.name}`)
 							: undefined;
-					list.push(
-						submodule
-							? { to: submodule, bind: { local: bind.local } }
-							: { to, bind },
-					);
+					if (submodule) {
+						list.push({ to: submodule, bind: { local: bind.local } });
+						list.push({ to, bind: { ...bind, hasModule: true } });
+					} else list.push({ to, bind });
 				}
 				// An edge that binds nothing (`pkg` beside its only submodule)
 				// is still an import path.
@@ -69,12 +48,46 @@ export function pythonBindingCheck(graph: ReviewGraph) {
 		}
 		return index.get(file) ?? [];
 	};
+	// The import graph in numbers, and what each asked file reaches. One pass
+	// of the graph only: an incremental update asks a new check.
+	let numbers: Map<string, number> | undefined;
+	const imported: number[][] = [];
+	const reached = new Map<number, Uint8Array>();
 	const reaches = (from: string, target: string): boolean => {
-		const seen = new Set([from]);
-		for (const file of seen) {
-			for (const { to } of importsOf(file)) seen.add(to);
+		if (!numbers) {
+			numbers = new Map();
+			const numberOf = (file: string): number => {
+				let number = numbers!.get(file);
+				if (number === undefined) {
+					number = imported.push([]) - 1;
+					numbers!.set(file, number);
+				}
+				return number;
+			};
+			importsOf(from);
+			for (const [file, list] of index!) {
+				const own = numberOf(file);
+				imported[own] = [...new Set(list.map(({ to }) => numberOf(to)))];
+			}
 		}
-		return seen.has(target);
+		const start = numbers.get(from);
+		const end = numbers.get(target);
+		if (start === undefined || end === undefined) return from === target;
+		let seen = reached.get(start);
+		if (!seen) {
+			seen = new Uint8Array(imported.length);
+			seen[start] = 1;
+			const queue = [start];
+			for (const file of queue) {
+				for (const to of imported[file] ?? []) {
+					if (seen[to]) continue;
+					seen[to] = 1;
+					queue.push(to);
+				}
+			}
+			reached.set(start, seen);
+		}
+		return seen[end] === 1;
 	};
 	/** `name`, as `file` spells it, is defined in or passed on from `target`. */
 	const names = (
@@ -105,7 +118,7 @@ export function pythonBindingCheck(graph: ReviewGraph) {
 		if (receiver === undefined) return names(from, name, target);
 		const root = receiver.split(".")[0];
 		const bound = importsOf(from).filter(
-			({ bind }) => bind.local.split(".")[0] === root,
+			({ bind }) => !bind.hasModule && bind.local.split(".")[0] === root,
 		);
 		// A receiver no import binds: an object of unknown class (`self.x`
 		// too), so only an import path to the definition can carry it.

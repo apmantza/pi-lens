@@ -1004,6 +1004,8 @@ export interface PythonBinding {
 	/** The name (`a.b` for an unaliased `import a.b`), or `*`. */
 	local: string;
 	name?: string;
+	/** `name` is also a submodule file, which answers for `.name` receivers. */
+	hasModule?: true;
 }
 
 export interface ExtractedSymbols {

@@ -65,6 +65,7 @@ import {
 	jsTsCandidatePaths,
 	resolveAliasedImport,
 	resolveImportRef,
+	type ImportMemo,
 	resolveImportToFiles,
 	resolvePackageImports,
 	resolveProjectReferenceImport,
@@ -4508,6 +4509,7 @@ function addTreeSitterFile(
 	languageId: string,
 	extracted: ExtractedSymbols,
 	ignoredIds?: ReadonlySet<string>,
+	imports?: ImportMemo,
 ): void {
 	const normalized = normalizeMapKey(filePath);
 	const hintPath = toProjectRelativePath(normalized, cwd);
@@ -4610,12 +4612,14 @@ function addTreeSitterFile(
 	// An unresolvable source (stdlib, third-party, namespace-only langs) falls
 	// back to an UNRESOLVED external/module node — never a fabricated file edge.
 	const parts = extracted.imports.flatMap((imp) =>
-		resolveImportRef(cwd, filePath, languageId, imp).map((part, index) => ({
-			...part,
-			line: imp.line,
-			carried: imp.carried,
-			isModule: index === 0,
-		})),
+		resolveImportRef(cwd, filePath, languageId, imp, imports).map(
+			(part, index) => ({
+				...part,
+				line: imp.line,
+				carried: imp.carried,
+				isModule: index === 0,
+			}),
+		),
 	);
 	for (const imp of parts) {
 		// #694: drop any resolved target that's untracked-AND-gitignored (a build
@@ -4921,6 +4925,7 @@ async function addFileToGraph(
 	file: string,
 	ignoredIds: ReadonlySet<string> | undefined,
 	contentOverride: string | null,
+	imports?: ImportMemo,
 ): Promise<void> {
 	const kind = detectFileKind(file);
 	if (!kind || !MAIN_KINDS.has(kind)) return;
@@ -4977,7 +4982,15 @@ async function addFileToGraph(
 	// #3605: remember a file a wasm trap cost, so a later build retries it.
 	if (extracted.wasmTrap) _wasmTrappedFiles.set(file, extracted.wasmTrap);
 	else _wasmTrappedFiles.delete(file);
-	addTreeSitterFile(graph, cwd, file, languageId, extracted, ignoredIds);
+	addTreeSitterFile(
+		graph,
+		cwd,
+		file,
+		languageId,
+		extracted,
+		ignoredIds,
+		imports,
+	);
 	// Zero symbols consults the warm/open LSP fallback REGARDLESS of whether
 	// the symbols came from shared IR or direct extraction (#955 review): a
 	// degraded extractor (defs query failed to compile — init() deliberately
@@ -6312,11 +6325,13 @@ async function _doBuildGraph(
 	let filesSinceCheckpoint = 0;
 	let lastCheckpointMs = Date.now();
 	let extractedCount = 0;
+	// #6814: many files of one folder import the same names; this pass only.
+	const imports: ImportMemo = new Map();
 	const extractFiles = async (): Promise<void> => {
 		for (const file of filesToExtract) {
 			const { content, hash } = readHashedContent(file);
 			fileHashes.set(file, hash);
-			await addFileToGraph(graph, cwd, file, ignoredIds, content);
+			await addFileToGraph(graph, cwd, file, ignoredIds, content, imports);
 			if (normalizedChangedSet.has(file)) {
 				upsertChangedSymbols(graph, facts, file);
 			}
