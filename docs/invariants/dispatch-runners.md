@@ -164,12 +164,18 @@
   or session reset, and retains slots until teardown settles. It
   only creates that record, and only while no baseline, tombstone or seed
   exists, the bytes are the ones it read, and its session is current; each
-  dispatch only shrinks it (`classifyPreExisting`, identity plus line text,
+  dispatch only shrinks it (`takeOrigins`, identity plus line text,
   one current finding per entry). A matched finding is reported as
   pre-existing, never as a blocker, unless the inline record already holds
   it. Language servers, type checkers, gated runners and scanners are never
-  seeded (maintainer scope, 2026-10-15). Collect-later linters and the MCP
-  route have no seed. Proven by
+  seeded (maintainer scope, 2026-10-15). A linter that gave no verdict on the
+  old bytes (too slow, crashed, a fifth capture at a time) leaves the findings
+  it did not report on them of unknown age (those it did report are old): they block like new ones and the text says why
+  (`Diagnostic.originUnknown`, set by `withUnknownOrigin` alone, worded by
+  `originUnknownNotes`). Silence never reads as "clean, so new". Collect-later linters and the MCP
+  route have no seed, and their findings read as before. A linter's late answer
+  does not count as its first look, so what a later edit adds can still read as
+  of unknown age. Proven by
   `tests/index-4483-first-write-seed-witness.test.ts`.
 - Every writer that names the files it will change takes the same seed before
   it writes (#5553), through `captureWriterSeeds` in `clients/runtime-tool-call.ts`:
@@ -182,7 +188,7 @@
   two lanes' entries classify only a dispatch that read the whole file: a
   dispatch with an edit span (a host `edit`) reports the lines it touched, so it
   neither classifies by them nor keeps them, and an identical blocker the edit
-  adds elsewhere blocks (`classifyPreExisting`, #5583 review F1). A
+  adds elsewhere blocks (`takeOrigins`, #5583 review F1). A
   writer's written set wider than its named one (a rename's importers, a replace
   over a folder, a rename_file's new path) is not seeded. Proven by
   `tests/index-5553-writer-baselines.test.ts`.

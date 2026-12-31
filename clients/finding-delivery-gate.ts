@@ -230,7 +230,10 @@
  *     `tests/mcp/server.smoke.test.ts`.
  */
 
-import { restatementClause } from "./inline-blocker-fields.js";
+import {
+	originUnknownNotes,
+	restatementClause,
+} from "./inline-blocker-fields.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import type { Diagnostic } from "./dispatch/types.js";
@@ -308,7 +311,7 @@ export function dispositionSuppressedLine(
 /** #5784: what the gate's sentence reads off one blocker the carry kept. */
 export type UnconfirmedBlockerRow = Pick<
 	Diagnostic,
-	"unconfirmedBy" | "serverId" | "recheckRunning"
+	"unconfirmedBy" | "serverId" | "recheckRunning" | "line" | "originUnknown"
 > &
 	Parameters<typeof restatementClause>[0];
 
@@ -348,6 +351,8 @@ export function unconfirmedBlockerNote(
 				return clause === undefined ? [] : [`${clause}.`];
 			}),
 		),
+		// #4483: and one whose age nobody knows says why.
+		...originUnknownNotes(blockers),
 	].filter((note) => note !== undefined);
 	return notes.length === 0 ? undefined : notes.join(" ");
 }
