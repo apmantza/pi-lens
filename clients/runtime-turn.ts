@@ -786,6 +786,7 @@ async function composeTurnEnd(
 		if (
 			pendingRunnerFindingsSize() === 0 &&
 			!runtime.blockers.hasResolvedBlockerFiles() &&
+			runtime.blockers.errorsOlderThanSession(sessionId).length === 0 &&
 			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
@@ -1644,6 +1645,12 @@ async function composeTurnEnd(
 		if (hold) deliveryHolds.push(hold);
 	};
 	for (const entry of recorded.replay) addReplayPart(entry);
+	for (const { filePath, ...hold } of recorded.older) {
+		// @delivery-surface: runtime-turn:unresolved-inline-blocker
+		advisoryParts.push(hold.part);
+		citePart(hold.part, [filePath]);
+		deliveryHolds.push(hold);
+	}
 
 	// Drain the deferred cascade computes kicked off this turn (#450). They ran
 	// concurrently off the write hot path; wait a bounded time for them here so

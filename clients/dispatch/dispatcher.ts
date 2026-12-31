@@ -3002,11 +3002,13 @@ async function dispatchHeld(
 	if (ctx.deltaMode && baselinePathSafe && originText !== undefined) {
 		// #5416: and a class member the merge below would raise, so the seed
 		// holds it before the raise can block on it.
+		// One seen before this write comes first, so the seed takes it and not
+		// an equal one the write added.
 		const rows = [
+			...heldBackBlockers,
 			...visibleDiagnostics.filter(
 				(d) => d.semantic === "blocking" || blocksAsClassMember(d),
 			),
-			...heldBackBlockers,
 		];
 		const origins = takeOrigins(ctx.facts, ctx.filePath, {
 			rows,

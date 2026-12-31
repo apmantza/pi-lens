@@ -43,6 +43,8 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
+import { logLatency } from "../latency-logger.js";
+import { sessionFacts } from "./session-facts.js";
 import { FactStore, setFactStoreEvictionReporter } from "./fact-store.js";
 import {
 	canWriteAnalysisRoot,
@@ -58,7 +60,7 @@ import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
-	hasPreEditAnswer,
+	wasEditSeen,
 	installPreEditAnswer,
 	notePreEditAbsent,
 	notePreEditUnknown,
@@ -286,7 +288,7 @@ export function applyProjectLensConfig(cwd: string): PiLensProjectConfig {
 // below); a shared constant subject let
 // runtime-session's session-start review-graph walk consume the once-per-
 // session ledger slot before any dispatch ran, misattributing the record.
-const sessionFacts = new FactStore("dispatch");
+// The store itself is made in `session-facts.ts`.
 /**
  * #4483: file facts for the pre-edit capture. Its own store, so a capture
  * the `tool_call` bound abandoned can never write the old bytes' facts over
@@ -301,6 +303,19 @@ const preEditCapturesInFlight = new Map<string, AbortController>();
 /** #5553: the staged-delta read's own facts (`collectStagedLaneBlockers`). */
 const stagedDeltaFacts = new FactStore("staged-delta");
 const MAX_PRE_EDIT_CAPTURES = 4;
+/**
+ * #4483: the runs whose linters answer about a file's old text after its first
+ * edit, each with that text in memory and in its copy.
+ */
+const lateAnswersRunning = new Map<string, () => void>();
+const MAX_LATE_ANSWERS = 4;
+const MAX_LATE_ANSWER_BYTES = 1024 * 1024;
+
+/** The session ended: nobody waits for its late answers. */
+export function stopLateAnswers(): void {
+	for (const stop of lateAnswersRunning.values()) stop();
+	lateAnswersRunning.clear();
+}
 
 // #2243 item 4: wire the fact-store's capacity-eviction telemetry to the
 // ledger from HERE, not from fact-store.ts. fact-store stays an import leaf so
@@ -635,6 +650,7 @@ export function resetDispatchBaselines(cwd?: string): void {
 	resetLateDelta();
 	// #4483: the pre-edit capture's file facts and availability go with them.
 	for (const controller of preEditCapturesInFlight.values()) controller.abort();
+	stopLateAnswers();
 	preEditCaptureFacts.clearAll();
 	stagedDeltaFacts.clearAll();
 	resetSessionSlopScore();
@@ -3958,7 +3974,9 @@ export type PreEditCaptureOutcome =
  * it still describes the file before its first dispatch: no delta baseline
  * or seed exists yet, the file still holds the bytes the runs read, and the
  * session is the one that started the capture. A capture the caller stopped
- * waiting for therefore installs nothing once the host has written.
+ * waiting for therefore installs nothing once the host has written. Its linters
+ * are asked again about the bytes it read, and nothing waits for them
+ * ({@link answerLate}).
  *
  * #5616: `before` supplies the bytes when the write has already happened (a
  * script write credited at `tool_result`, whose file was clean, so its HEAD
@@ -3988,13 +4006,15 @@ export async function capturePreEditLinterFindings(
 	const baselineKey = deltaBaselineFactKey(keyPath);
 	const dispatched = () =>
 		sessionFacts.hasBoundedSessionFact(baselineKey) ||
-		sessionFacts.wasBoundedSessionFactEvicted(baselineKey) ||
-		hasPreEditAnswer(sessionFacts, keyPath);
+		sessionFacts.wasBoundedSessionFactEvicted(baselineKey);
 	const unknown = (reason: Parameters<typeof notePreEditUnknown>[2]) =>
 		notePreEditUnknown(sessionFacts, keyPath, reason, spanless);
-	if (dispatched()) return { outcome: "skipped", reason: "already-dispatched" };
 	if (preEditCapturesInFlight.has(keyPath))
 		return { outcome: "skipped", reason: "in-flight" };
+	// An earlier writer may have changed the bytes with no dispatch yet, so the
+	// file is asked about once.
+	if (dispatched() || wasEditSeen(sessionFacts, keyPath))
+		return { outcome: "skipped", reason: "already-dispatched" };
 	// #6625: noted before the limit and before any lane is picked. A file whose
 	// every linter runs late has no lane, and turn end must still know this
 	// write created it.
@@ -4016,17 +4036,20 @@ export async function capturePreEditLinterFindings(
 	const admit = (id: string): boolean =>
 		classifyObservedRunner(projectRoot, id) === "inline";
 	unknown("no-answer");
+	const lanes: SeedLaneArgs = [
+		filePath,
+		dispatchCwd,
+		projectRoot,
+		analysisRootMode,
+		pi,
+		spanless,
+		preEditCaptureFacts,
+		admit,
+	];
+	// The write may have landed before a capture this late read a byte.
+	const readInTime = before !== undefined || signal?.aborted !== true;
 	const prepared = await prepareSeedLaneRun(
-		[
-			filePath,
-			dispatchCwd,
-			projectRoot,
-			analysisRootMode,
-			pi,
-			spanless,
-			preEditCaptureFacts,
-			admit,
-		],
+		lanes,
 		before && { dir: nodePath.dirname(filePath), read: () => before(signal) },
 	);
 	if ("skip" in prepared) {
@@ -4036,7 +4059,37 @@ export async function capturePreEditLinterFindings(
 		return { outcome: "skipped", reason: skip };
 	}
 	const run = prepared.run;
-	const { ctx, content } = run;
+	const { ctx } = run;
+	const asked = run.groups.flatMap((g) => g.runnerIds);
+	const install = (from: SeedLaneRun, result: DispatchResult) => {
+		const silent = new Set(result.inconclusiveSources?.runnerIds);
+		const ran = new Set(result.latencyReport?.runners.map((r) => r.runnerId));
+		const answered = asked.filter((id) => ran.has(id) && !silent.has(id));
+		const old = installPreEditAnswer(sessionFacts, keyPath, spanless, {
+			content: from.content,
+			blockers: result.blockers,
+			warnings:
+				pi.getFlag("lens-warnings-as-errors") === true
+					? result.warnings.filter((d) => isPromotableWarning(d))
+					: [],
+			asked,
+			answered: new Set(answered),
+		});
+		return { old, runners: answered.join(",") };
+	};
+	const tooLate = (
+		reason: "aborted" | "already-dispatched" | "bytes-changed",
+	) => {
+		// A reset stops the capture through its own controller.
+		if (readInTime && !controller.signal.aborted && session.isCurrent())
+			void answerLate(run, lanes, {
+				keyPath,
+				session,
+				install,
+				overLimit: () => unknown("over-limit"),
+			});
+		return { outcome: "discarded" as const, reason };
+	};
 	const controller = new AbortController();
 	const captureSignal = signal
 		? AbortSignal.any([signal, controller.signal])
@@ -4046,12 +4099,10 @@ export async function capturePreEditLinterFindings(
 		const result = await spawnAbortScope.run(captureSignal, () =>
 			dispatchSeedLanes(run, preEditCaptureFacts),
 		);
-		if (captureSignal.aborted)
-			return { outcome: "discarded", reason: "aborted" };
+		if (captureSignal.aborted) return tooLate("aborted");
 		if (!session.isCurrent())
 			return { outcome: "discarded", reason: "session-replaced" };
-		if (dispatched())
-			return { outcome: "discarded", reason: "already-dispatched" };
+		if (dispatched()) return tooLate("already-dispatched");
 		// The bytes the lanes read, still there (a copy's lanes read the copy; a
 		// content run read bytes the file never held).
 		if (run.bytesOnDisk) {
@@ -4061,22 +4112,9 @@ export async function capturePreEditLinterFindings(
 			} catch {
 				now = undefined;
 			}
-			if (!now?.equals(run.before))
-				return { outcome: "discarded", reason: "bytes-changed" };
+			if (!now?.equals(run.before)) return tooLate("bytes-changed");
 		}
-		const silent = new Set(result.inconclusiveSources?.runnerIds);
-		const asked = run.groups.flatMap((g) => g.runnerIds);
-		const ran = new Set(result.latencyReport?.runners.map((r) => r.runnerId));
-		const seeded = installPreEditAnswer(sessionFacts, keyPath, spanless, {
-			content,
-			blockers: result.blockers,
-			warnings:
-				pi.getFlag("lens-warnings-as-errors") === true
-					? result.warnings.filter((d) => isPromotableWarning(d))
-					: [],
-			asked,
-			answered: new Set(asked.filter((id) => ran.has(id) && !silent.has(id))),
-		});
+		const { old: seeded } = install(run, result);
 		// #6636: what the linters said of the file's warnings before the edit.
 		sessionFacts.setBoundedSessionFact(
 			earlierLookFactKey(keyPath),
@@ -4089,6 +4127,89 @@ export async function capturePreEditLinterFindings(
 		preEditCapturesInFlight.delete(keyPath);
 		dropSeedCopy(run);
 	}
+}
+
+/**
+ * #4483: the linters of a capture that ended too late, asked once more about the
+ * bytes it read. Nothing waits for the answer. It only settles what the edit's
+ * dispatches could not tell the age of, so it installs no earlier look.
+ */
+async function answerLate(
+	{ before, content, groups }: SeedLaneRun,
+	lanes: SeedLaneArgs,
+	to: {
+		keyPath: string;
+		session: { isCurrent(): boolean };
+		install(run: SeedLaneRun, result: DispatchResult): LateAnswerCounts;
+		overLimit(): void;
+	},
+): Promise<void> {
+	// Text that is not UTF-8 cannot be given back as it was.
+	if (!Buffer.from(content, "utf8").equals(before)) return;
+	if (
+		before.length > MAX_LATE_ANSWER_BYTES ||
+		lateAnswersRunning.size >= MAX_LATE_ANSWERS
+	)
+		return to.overLimit();
+	const [filePath, dispatchCwd] = lanes;
+	const started = Date.now();
+	const controller = new AbortController();
+	let run: SeedLaneRun | undefined;
+	const stop = () => {
+		controller.abort();
+		if (run) dropSeedCopy(run);
+	};
+	lateAnswersRunning.set(to.keyPath, stop);
+	const ask = async (): Promise<
+		Partial<LateAnswerCounts> & { result: string }
+	> => {
+		const asked = new Set(groups.flatMap((group) => group.runnerIds));
+		const again: SeedLaneArgs = [...lanes];
+		// A linter now known to be slow is still one that was asked.
+		again[7] = (id) => asked.has(id);
+		const prepared = await prepareSeedLaneRun(again, {
+			dir: nodePath.dirname(filePath),
+			read: async () => ({ content }),
+		});
+		if ("skip" in prepared) return { result: prepared.skip };
+		run = prepared.run;
+		if (controller.signal.aborted) return { result: "session-ended" };
+		const answer = await dispatchSeedLanes(prepared.run, preEditCaptureFacts);
+		if (controller.signal.aborted || !to.session.isCurrent())
+			return { result: "session-ended" };
+		if (!nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath)))
+			return { result: "file-gone" };
+		return { result: "answered", ...to.install(prepared.run, answer) };
+	};
+	try {
+		// The caller's own scope has ended by now: each child would be refused.
+		const { result, ...metadata } = await spawnAbortScope
+			.run(controller.signal, ask)
+			.catch((failure: unknown) => ({
+				result: `failed: ${failure instanceof Error ? failure.message : String(failure)}`,
+			}));
+		if (!controller.signal.aborted && to.session.isCurrent())
+			logLatency({
+				type: "phase",
+				phase: "pre_edit_late_answer",
+				filePath,
+				durationMs: Date.now() - started,
+				result,
+				metadata,
+			});
+	} finally {
+		if (run) dropSeedCopy(run);
+		if (lateAnswersRunning.get(to.keyPath) === stop)
+			lateAnswersRunning.delete(to.keyPath);
+	}
+}
+
+/** What a late answer said, for its log row. */
+interface LateAnswerCounts {
+	/** Findings that were there before the edit and are still there. */
+	old: number;
+	/** The linters that gave a verdict. */
+	runners: string;
 }
 
 /** What {@link selectSeedLanes} takes, but the copy's place. */

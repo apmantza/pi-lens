@@ -3431,6 +3431,9 @@ export function evaluateGitGuard(
 		for (const retired of [
 			...runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId }),
 			...changed.retired,
+			// #4483: a slow linter's answer may have come since the turn end wrote
+			// the cache.
+			...runtime.blockers.errorsOlderThanSession(sessionId),
 		]) {
 			resyncGitGuardAfterRetire({
 				runtime,

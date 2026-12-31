@@ -32,6 +32,8 @@ import {
 	foldedFindingIdentity,
 	retainRecordedFindings,
 } from "./finding-identity.js";
+import { ageNow } from "./dispatch/pre-edit-seed.js";
+import { sessionFacts } from "./dispatch/session-facts.js";
 import { formatDiagnostics } from "./dispatch/utils/format-utils.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
 import {
@@ -42,7 +44,7 @@ import {
 	restatementClause,
 } from "./inline-blocker-fields.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, pathsEqual } from "./path-utils.js";
 import { type AnalysisAnchor, owedByContentOnly } from "./line-alignment.js";
 import { WriteOrderingGuard, writeOrderToken } from "./write-ordering-guard.js";
 
@@ -646,6 +648,12 @@ export interface BlockerLedgerOwner {
 	retireWidgetCitedRows(filePath: string, rows: readonly Diagnostic[]): void;
 	/** #6603: likewise, for the rows another tool holds (`syncWidgetHeldRows`). */
 	syncWidgetHeldRows(filePath: string, rows: readonly Diagnostic[]): void;
+	/** #4483: likewise, for the rows whose age a late answer told. */
+	syncWidgetAges(
+		filePath: string,
+		held: readonly Diagnostic[],
+		old: readonly Diagnostic[],
+	): void;
 }
 
 /**
@@ -977,7 +985,70 @@ export class BlockerLedger {
 	getInlineBlockerDiagnostics(
 		filePath: string,
 	): readonly Diagnostic[] | undefined {
-		return this._pendingInlineBlockers.get(filePath)?.diagnostics;
+		const recorded = this._pendingInlineBlockers.get(filePath);
+		return recorded && this.aged(recorded).held?.diagnostics;
+	}
+
+	/**
+	 * #4483: `stored` as it holds now. The pre-edit seed owns the age of each
+	 * row and may have learned it since, so every read of what holds asks here
+	 * and the stored rows keep what was known when they were recorded.
+	 */
+	private aged(stored: InlineBlockerRecord): {
+		held: InlineBlockerRecord | undefined;
+		old: Diagnostic[];
+	} {
+		const { filePath, diagnostics = [] } = stored;
+		const now = ageNow(sessionFacts, normalizeMapKey(filePath), diagnostics);
+		if (!now) return { held: stored, old: [] };
+		this.ctx.syncWidgetAges(filePath, now.held, now.old);
+		return {
+			held:
+				now.held.length > 0
+					? narrowedRecord(stored, now.held, this.ctx.projectRoot())
+					: undefined,
+			old: now.old,
+		};
+	}
+
+	/**
+	 * #4483: the errors that stopped holding because a late answer found them in
+	 * the text before the first edit, by file, until `told` drops them.
+	 */
+	errorsOlderThanSession(sessionId: string | undefined): {
+		filePath: string;
+		owner: string;
+		/** The record of those errors alone. */
+		older: InlineBlockerRecord;
+		told(): void;
+	}[] {
+		return [...this._pendingInlineBlockers.values()]
+			.filter((stored) => this.ownedBy(stored, sessionId))
+			.flatMap((stored) => {
+				const rows = this.aged(stored).old.map(
+					({ originUnknown: _was, ...row }) => row,
+				);
+				if (rows.length === 0) return [];
+				const { filePath, session } = stored;
+				const told = () =>
+					this.rebuildInlineBlockers((_path, now) => {
+						if (!pathsEqual(now.filePath, filePath)) return now;
+						const gone = new Set(this.aged(now).old);
+						const kept = now.diagnostics?.filter((d) => !gone.has(d)) ?? [];
+						if (gone.size === 0) return now;
+						return kept.length > 0
+							? narrowedRecord(now, kept, this.ctx.projectRoot())
+							: undefined;
+					});
+				return [
+					{
+						filePath,
+						owner: session ?? this.ctx.turnSession(undefined),
+						older: narrowedRecord(stored, rows, this.ctx.projectRoot()),
+						told,
+					},
+				];
+			});
 	}
 
 	/**
@@ -1236,6 +1307,9 @@ export class BlockerLedger {
 		retiringWriteOrder: number | undefined,
 		confirmedClean: boolean,
 	): void {
+		// An error older than the session was not resolved: it is still there.
+		const { held } = this.aged(record);
+		if (!held) return;
 		if (
 			!this._resolvedBlockerFilesThisTurn.has(record.filePath) &&
 			this._resolvedBlockerFilesThisTurn.size >= MAX_RESOLVED_BLOCKER_FILES
@@ -1245,7 +1319,7 @@ export class BlockerLedger {
 		}
 		this._resolvedBlockerFilesThisTurn.set(record.filePath, {
 			filePath: record.filePath,
-			blockerCount: record.diagnostics?.length ?? record.lines?.length ?? 1,
+			blockerCount: held.diagnostics?.length ?? held.lines?.length ?? 1,
 			// A write order token carries its turn above the write index
 			// (`writeOrderToken`); the line names only the write.
 			writeIndex:
@@ -2272,7 +2346,8 @@ export class BlockerLedger {
 				blocker.fileGone && state === "present"
 					? { ...blocker, fileGone: undefined, outsideChangeRefused: undefined }
 					: blocker;
-			present.push(live);
+			const { held } = this.aged(live);
+			if (held) present.push(held);
 			return live;
 		});
 		return of
@@ -2292,8 +2367,9 @@ export class BlockerLedger {
 	/** Take what the snapshot shows; a missing file's record stays (#6746). */
 	consumeInlineBlockers(): InlineBlockerRecord[] {
 		const entries = this.getInlineBlockersSnapshot();
+		const taken = new Set(entries.map((entry) => entry.filePath));
 		this.rebuildInlineBlockers((_filePath, blocker) =>
-			entries.includes(blocker) ? undefined : blocker,
+			taken.has(blocker.filePath) ? undefined : blocker,
 		);
 		return entries;
 	}

@@ -245,9 +245,10 @@ export const recordSections = (
 		cacheManager,
 		cwd,
 		sessionId,
-		runtime.blockers
-			.getInlineBlockersSnapshot({ sessionId })
-			.map((blocker) => blocker.filePath),
+		[
+			...runtime.blockers.getInlineBlockersSnapshot({ sessionId }),
+			...runtime.blockers.errorsOlderThanSession(sessionId),
+		].map((blocker) => blocker.filePath),
 	).map((paragraph) => {
 		const text = withoutCapMarker(paragraph);
 		return { text, id: sectionId(text) };

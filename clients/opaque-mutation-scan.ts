@@ -52,6 +52,7 @@ import { loadPiLensProjectConfig } from "./project-lens-config.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { hashContentBytes } from "./content-stamp.js";
+import { SEED_COPY_PREFIX } from "./dispatch/pre-edit-seed.js";
 import { scanShellWriteScopes } from "./bash-file-access.js";
 import {
 	incrementDegradationCount,
@@ -412,7 +413,11 @@ export async function captureFileStats(
 				? {}
 				: { maxScanEntries: options.maxScanEntries }),
 		});
-		const files = walk.files;
+		// #4483: a linter's copy of a file's old text is pi-lens's own. Inside a
+		// repository git's exclude file hides it.
+		const files = walk.files.filter(
+			(file) => !path.basename(file).startsWith(SEED_COPY_PREFIX),
+		);
 		if (walk.entryBudgetExceeded || files.length > OPAQUE_SCAN_MAX_FILES) {
 			// A PARTIAL universe must never read as a confident diff (invariant
 			// 3): writes in the unvisited tail would silently vanish.

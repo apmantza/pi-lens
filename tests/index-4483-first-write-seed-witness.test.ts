@@ -96,7 +96,8 @@ const boundary = vi.hoisted(() => {
 	 * shellcheck runs, by the bytes each read. Each hook is taken by the next
 	 * run only: `onRun` runs after it read its bytes (a host write racing the
 	 * capture), `settle` is awaited before it answers (other work landing
-	 * while it is out), and `failNext` makes it exit 3 with no JSON (a run
+	 * while it is out), `copies` holds every run on a copy of the old text (the
+	 * late answer), and `failNext` makes it exit 3 with no JSON (a run
 	 * that reaches no verdict).
 	 */
 	const sh = {
@@ -104,6 +105,7 @@ const boundary = vi.hoisted(() => {
 		onRun: undefined as ((file: string) => void) | undefined,
 		settle: undefined as (() => Promise<void>) | undefined,
 		failNext: false,
+		copies: undefined as (() => Promise<void>) | undefined,
 	};
 	/**
 	 * shellcheck's JSON for `text`: SC1072 on each `BAD_SH` line, and SC2154 on
@@ -298,6 +300,8 @@ vi.mock("../clients/safe-spawn.js", async (importOriginal) => ({
 	) => {
 		const result = boundary.run(command, args, options);
 		if (!args.includes("--format")) return result;
+		if (args.some((arg) => arg.includes("pi-lens-seed-")))
+			await boundary.sh.copies?.();
 		const settle = boundary.sh.settle;
 		boundary.sh.settle = undefined;
 		await settle?.();
@@ -502,6 +506,7 @@ beforeEach(async () => {
 	boundary.sh.runs = [];
 	boundary.sh.onRun = undefined;
 	boundary.sh.settle = undefined;
+	boundary.sh.copies = undefined;
 	boundary.sh.failNext = false;
 });
 afterEach(() => {
@@ -916,18 +921,31 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		await s.end();
 	});
 
-	it("seeds nothing when the file changed while the capture ran, and the first write blocks as before", async () => {
+	it("seeds nothing when the file changed while the capture ran, and asks again about the first text", async () => {
 		const s = await openSession("c9", "scripts/c9.sh", OLD_ERROR);
 		// Another writer lands while the capture's run is still out: the state
 		// a capture the tool_call bound abandoned meets when it settles.
 		boundary.sh.onRun = (file) =>
 			fs.writeFileSync(file, "#!/bin/sh\nBAD_SH\necho a # raced\n");
+		let answer!: () => void;
+		boundary.sh.copies = () =>
+			new Promise<void>((resolve) => {
+				answer = resolve;
+			});
 		const out = await s.edit("echo a", "echo b");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(out).toContain("L2: [SC1072]");
 		const [capture] = await rows(s.target, "pre_edit_capture");
 		expect(capture?.result).toBe("discarded");
 		expect(capture?.metadata).toMatchObject({ reason: "bytes-changed" });
+		expect(await s.commitBlocked()).toBe(true);
+		answer();
+		await expect
+			.poll(() => rows(s.target, "pre_edit_late_answer"))
+			.toEqual([
+				{ result: "answered", metadata: expect.objectContaining({ old: 1 }) },
+			]);
+		expect(await s.commitBlocked()).toBe(false);
 		await s.write("#!/bin/sh\necho b\n");
 		await s.end();
 	});
@@ -1181,6 +1199,8 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			controller.signal,
 		);
 		await started;
+		// Only the late answer may settle the age, and it never comes here.
+		boundary.sh.copies = () => new Promise<void>(() => {});
 		controller.abort();
 		release();
 		expect(await capture).toEqual({ outcome: "discarded", reason: "aborted" });
@@ -1190,6 +1210,35 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const result = await dispatchLintWithResult(s.target, tmpDir, {
 			getFlag: () => undefined,
 		});
+		expect(result.blockers).toHaveLength(1);
+		await s.end();
+	});
+
+	// The recurrence (#4483): a write whose check outlasted its 10 s bound left
+	// no baseline, so the next write's capture read the agent's own text and told
+	// the agent's own error as older than the session.
+	it("never takes an edited file's text for its old one", async () => {
+		const clean = "#!/bin/sh\necho a\n";
+		const s = await openSession("twice", "scripts/twice.sh", clean);
+		const pi = { getFlag: () => undefined };
+		const current = { isCurrent: () => true };
+		boundary.sh.copies = () => new Promise<void>(() => {});
+		const controller = new AbortController();
+		boundary.sh.settle = async () => controller.abort();
+		expect(
+			await capturePreEditLinterFindings(
+				s.target,
+				tmpDir,
+				pi,
+				current,
+				controller.signal,
+			),
+		).toEqual({ outcome: "discarded", reason: "aborted" });
+		fs.writeFileSync(s.target, OLD_ERROR);
+		expect(
+			await capturePreEditLinterFindings(s.target, tmpDir, pi, current),
+		).toEqual({ outcome: "skipped", reason: "already-dispatched" });
+		const result = await dispatchLintWithResult(s.target, tmpDir, pi);
 		expect(result.blockers).toHaveLength(1);
 		await s.end();
 	});
@@ -2189,10 +2238,15 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		);
 		await s.edit("echo d", ["echo e", ...added].join("\n"));
 		late(s.target);
+		const told = (text: string) => text.match(/says n\d+n/g) ?? [];
 		const turns = [await s.turnEnd()];
-		await s.edit("echo e", "echo f");
-		late(s.target);
-		turns.push(await s.turnEnd());
+		// A message is cut by its length and each row holds the file's path, so a
+		// longer temporary directory needs more messages (review of #6790).
+		for (let n = 0; n < 6 && turns.flatMap(told).length < 20; n += 1) {
+			await s.edit("echo " + "efghijk"[n], "echo " + "efghijk"[n + 1]);
+			late(s.target);
+			turns.push(await s.turnEnd());
+		}
 		if (process.env.JOIN_PRINT)
 			console.log([first, ...turns].join("\n=====\n"));
 		expect(first).toContain("L3: [Semgrep:rule-x] says bad");
@@ -2201,10 +2255,9 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			expect(turn).not.toContain("says bad");
 			expect(turn).not.toContain("says meh");
 		}
-		const told = (text: string) => text.match(/says n\d+n/g) ?? [];
 		expect(turns[0]).toContain(`(${told(turns[0]).length} of 20 here`);
 		// Each new warning once, though the edit between made the rest unplaced.
-		expect([...told(turns[0]), ...told(turns[1])]).toEqual(
+		expect(turns.flatMap(told)).toEqual(
 			added.map((line) => /says \w+/.exec(line)?.[0]),
 		);
 		await s.end();
@@ -3136,12 +3189,15 @@ describe("#4483 a linter that said nothing of the old text", () => {
 	/** Hold the capture's linter until the bound aborts it. */
 	const outlastTheBound = async () => {
 		const { spawnAbortScope } = await import("../clients/safe-spawn.js");
-		boundary.sh.settle = () =>
+		const aborted = () =>
 			new Promise<void>((resolve) =>
 				spawnAbortScope
 					.getStore()
 					?.addEventListener("abort", () => resolve(), { once: true }),
 			);
+		boundary.sh.settle = aborted;
+		// The late answer never comes either.
+		boundary.sh.copies = aborted;
 	};
 
 	it.each(["edit", "write"] as const)(
@@ -3258,9 +3314,8 @@ describe("#4483 a linter that said nothing of the old text", () => {
 			.readFileSync(getLatencyLogPath(), "utf8")
 			.split("\n")
 			.filter(
-				(line) =>
-					line.includes('"pre-edit-capture-incomplete"') &&
-					line.includes("mute.sh:shellcheck"),
+				// Each case has its own log. The row cuts a long path's end.
+				(line) => line.includes('"pre-edit-capture-incomplete"'),
 			);
 		expect(records).toHaveLength(1);
 		await s.end();
@@ -3305,7 +3360,9 @@ describe("#4483 a linter that said nothing of the old text", () => {
 		}
 		try {
 			expect(await s.edit("echo a", "echo b")).toContain(
-				unknownAge("pi-lens checks the old text of four files at a time."),
+				unknownAge(
+					"pi-lens checks the old text of four files at a time, each up to 1 MB.",
+				),
 			);
 		} finally {
 			releases.forEach((release) => release());

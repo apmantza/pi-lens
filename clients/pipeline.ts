@@ -70,7 +70,11 @@ import { reportsSameProblem } from "./dispatch/rule-id-normalize.js";
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
-import { asksOldErrorFixes, inFileBeforeNote } from "./dispatch/late-delta.js";
+import {
+	errorRows,
+	inFileBeforeNote,
+	olderErrorsText,
+} from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	openFindings,
@@ -2037,20 +2041,6 @@ export function formatWithheldBlockerLine(
 	return `\u26a0 ${count} blocking finding${count === 1 ? "" : "s"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`;
 }
 
-/** One row per error with its rule; the sentence above the rows is the header. */
-function errorRows(findings: readonly Diagnostic[], owner: RenderedFor) {
-	return formatDiagnostics(
-		findings.map((d) =>
-			d.rule && !d.message.includes(d.rule)
-				? { ...d, message: `[${d.rule}] ${d.message}` }
-				: d,
-		),
-		"none",
-		undefined,
-		owner,
-	).trimEnd();
-}
-
 /**
  * #4483, #6625: what a write says of the file's errors that do not block and
  * that no other block names. `before`: the linter errors the file already held
@@ -2078,18 +2068,8 @@ function openErrorsBlock(
 	const listedBefore = split.listed.filter((d) => held.has(d));
 	const listedOpen = split.listed.filter((d) => !held.has(d));
 	const texts: string[] = [];
-	if (listedBefore.length > 0) {
-		const one = listedBefore.length === 1;
-		const does = one ? "it does" : "they do";
-		const request = asksOldErrorFixes()
-			? `Fix ${one ? "it" : "them"} too; ${does}`
-			: one
-				? "It does"
-				: "They do";
-		texts.push(
-			`ℹ ${listedBefore.length} error${one ? " was" : "s were"} already in ${about.file} before this session's first edit. ${request} not block.\n${errorRows(listedBefore, owner)}`,
-		);
-	}
+	if (listedBefore.length > 0)
+		texts.push(olderErrorsText(listedBefore, about.file, owner));
 	if (listedOpen.length > 0) {
 		const one = listedOpen.length === 1;
 		const rows = listedOpen.map((d) => ({

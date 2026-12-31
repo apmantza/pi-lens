@@ -5095,6 +5095,7 @@ function activateExtension(
 			}
 
 			cancelLSPIdleReset();
+			loadedDispatchIntegration?.stopLateAnswers();
 			// Registration intent ends synchronously; quit leaves row removal to
 			// the exit listener after the awaited registry join (#6081).
 			// #5699: on a quit the entry outlives this call while LSP children

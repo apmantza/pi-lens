@@ -15,6 +15,7 @@ import {
 	formatRetirementNote,
 } from "../demoted-finding-render.js";
 import { hasAnyDispositionMarks } from "../diagnostic-dispositions.js";
+import { olderErrorsText } from "../dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
 import { lateFindingKey } from "../dispatch/utils/lsp-diagnostics.js";
 import {
@@ -32,7 +33,7 @@ import { absorbLatePrimaryBlockers } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { type BlockerSection, blockerSection } from "../open-blockers.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
-import { pathsEqual } from "../path-utils.js";
+import { pathsEqual, toDisplayPath } from "../path-utils.js";
 import type { LensToolHost } from "../tool-config.js";
 import type { TranscriptView } from "../transcript-delivery.js";
 import {
@@ -71,6 +72,8 @@ export interface RecordedBlockers {
 	remaining: InlineBlockerRecord[];
 	/** In the order of the records. */
 	replay: ReplayPart[];
+	/** #4483: the errors a late answer found to be older than the session. */
+	older: { filePath: string; part: string; onDelivered(): void }[];
 	/** #6623: counts the notes this turn end leaves out. */
 	commitSilentCounts(): void;
 	/** #1944/#1950: demotions retired after their delivery limit, so far. */
@@ -573,10 +576,24 @@ export function settleRecordedBlockers(args: {
 		});
 	}
 	policyRun.close();
+	const older = runtime.blockers
+		.errorsOlderThanSession(sessionId)
+		.flatMap(({ filePath, older: record, told }) => {
+			const { keptDiagnostics: rows } = applyInlineBlockerPolicy(record, cwd);
+			if (rows.length === 0) {
+				told();
+				return [];
+			}
+			const file = toDisplayPath(toRunnerDisplayPath(cwd, filePath));
+			const owner = { editedFile: filePath, root: cwd };
+			const part = olderErrorsText(rows, file, owner);
+			return [{ filePath, part, onDelivered: told }];
+		});
 
 	return {
 		remaining,
 		replay,
+		older,
 		commitSilentCounts: () => {
 			for (const count of silentCounts) count();
 		},

@@ -41,7 +41,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
  * `// oxlint: <mode>` in `a.ts` picks the answer about a file that calls
  * `use(`: `unsafe <text>` reports each call, `advise <text>` does so as a
  * warning, `crash` ends with no report (as one run does while the file
- * `mute-once` is there),
+ * `mute-once` is there; one run on text before the edit takes 700 ms while the
+ * file `slow-old` is there),
  * `slow` waits for the file `release` and then finds nothing, and `ok` finds a
  * warning only.
  */
@@ -71,6 +72,8 @@ const answer = (found) => {
 	console.log(JSON.stringify({ diagnostics, number_of_files: 1, number_of_rules: 1, threads_count: 1, start_time: 0.01 }));
 	process.exitCode = found.length > 0 && !advise ? 1 : 0;
 };
+if (calls.length > 0 && !calls.includes(3) && fs.existsSync("slow-old"))
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
 if (calls.length > 0 && fs.existsSync("mute-once")) {
 	fs.rmSync("mute-once");
 	process.exitCode = 101;
@@ -113,6 +116,7 @@ async function fixInImport(
 		release = false,
 		mute = false,
 		warm = false,
+		slow = false,
 	}: {
 		before?: string;
 		after?: string;
@@ -129,6 +133,11 @@ async function fixInImport(
 		 * which took longer on Windows (run 52926529956).
 		 */
 		warm?: boolean;
+		/**
+		 * The linter is too slow on what `b.ts` held before its first edit. Its
+		 * late answer comes before the first edit of `a.ts`.
+		 */
+		slow?: boolean;
 	} = {},
 ) {
 	const proj = path.join(fixture.root, name, "proj");
@@ -143,6 +152,7 @@ async function fixInImport(
 	file("node_modules/.bin/oxlint.cmd", '@node "%~dp0\\oxlint" %*\r\n');
 	file("package.json", '{"name":"p","private":true}\n');
 	if (mute) file("mute-once", "");
+	if (slow) file("slow-old", "");
 	file(".oxlintrc.json", "{}\n");
 	const aFile = file("src/a.ts", a(initial));
 	const bFile = file("src/b.ts", before);
@@ -166,7 +176,20 @@ async function fixInImport(
 			step(fauxToolCall("read", { path: aFile })),
 			step(fauxToolCall("read", { path: bFile })),
 			step(fauxToolCall("write", { path: bFile, content: after })),
-			step(commitAttempt()),
+			async (...args) => {
+				if (slow)
+					await expect
+						.poll(
+							async () =>
+								(await rowsOfProject()).filter(
+									(r) => r.phase === "pre_edit_late_answer",
+								).length,
+							{ timeout: scaledTestTimeout(4_000) },
+						)
+						.toBe(1);
+				const reply = step(commitAttempt());
+				return typeof reply === "function" ? reply(...args) : reply;
+			},
 			...[modes]
 				.flat()
 				.flatMap((mode) => [
@@ -309,25 +332,36 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 		},
 	);
 
-	it("does not raise what the file held before the session", async () => {
-		const old = `${B_BEFORE}export const old = use("old");\n`;
-		const run = await fixInImport(
-			"pre-existing",
-			["unsafe value", "unsafe other", "unsafe value"],
-			{
-				before: old,
-				after: old.replace('r = "hi"', 'r = use("hi")'),
-				flags: { "no-delta": false },
-				warm: true,
-			},
-		);
-		expect(run.rechecks).toHaveLength(3);
-		for (const read of [run.reads[0], run.reads[2]]) {
-			expect(read).toContain("L3");
-			expect(read).not.toMatch(/L4\b.*Unsafe call/);
-		}
-		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
-	});
+	it.each([
+		["in-time", { warm: true }],
+		// The recurrence (#4483): each 700 ms answer was thrown away, and the old
+		// error was told as one the session may have made.
+		["late", { slow: true }],
+	])(
+		"does not raise what the file held before (answer %s)",
+		async (when, answer) => {
+			const old = `${B_BEFORE}export const old = use("old");\n`;
+			const run = await fixInImport(
+				"pre-existing-" + when,
+				["unsafe value", "unsafe other", "unsafe value"],
+				{
+					before: old,
+					after: old.replace('r = "hi"', 'r = use("hi")'),
+					flags: { "no-delta": false },
+					...answer,
+				},
+			);
+			expect(run.rechecks).toHaveLength(3);
+			for (const text of run.commits)
+				expect(text).not.toContain("does not know");
+			for (const read of [run.reads[0], run.reads[2]]) {
+				expect(read).toContain("L3");
+				expect(read).toContain("🔴 1 blocking");
+				expect(read).not.toMatch(/🔴 L4\b/);
+			}
+			for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
+		},
+	);
 
 	// The recurrence (#4483): a linter with no verdict on the old text read as
 	// "the file was clean", and the re-check told the old error as new.
