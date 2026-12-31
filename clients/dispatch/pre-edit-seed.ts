@@ -337,9 +337,11 @@ interface OriginQuestion {
 	 * makes the edit-gated lanes report only the lines it touched, so their
 	 * whole-file entries cannot tell an inherited finding from an identical one
 	 * the edit added 30 lines away, and a stale entry would excuse it. Such an
-	 * answer neither reads nor keeps them (fail closed, #5583 review F1).
+	 * answer does not read them (fail closed, #5583 review F1), and keeps only
+	 * those the lane saw again outside the span (`withheld`).
 	 */
 	ranges?: readonly ModifiedRange[] | undefined;
+	withheld?: readonly Diagnostic[];
 }
 
 const runnerOf = (d: Diagnostic) => d.runnerId ?? "";
@@ -381,33 +383,51 @@ function weigh(
 	const readsFile = (d: Diagnostic) =>
 		!spanGated || !PRE_EDIT_EDIT_GATED_RUNNER_IDS.has(runnerOf(d));
 	const reasonFor = (d: Diagnostic) => unknownReason(seed, runnerOf(d));
-	const rows = question.rows.flatMap((d) => {
-		if (!PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(runnerOf(d)) || !readsFile(d))
-			return [];
+	const stamp = (d: Diagnostic) => {
 		const lineHash = d.line === undefined ? undefined : lines.hashAt(d.line);
-		return [
-			{ d, stamped: { ...d, ...(lineHash !== undefined && { lineHash }) } },
-		];
-	});
+		return {
+			d,
+			stamped: { ...d, ...(lineHash !== undefined && { lineHash }) },
+		};
+	};
+	const rows = question.rows
+		.filter(
+			(d) => PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(runnerOf(d)) && readsFile(d),
+		)
+		.map(stamp);
 	const observed = rows.map(({ stamped }) => stamped);
 	const match = (prior: readonly Diagnostic[], seen: readonly Diagnostic[]) =>
 		matchByLine(prior, seen, (d) => !question.answered.has(runnerOf(d)));
-	const entries = match((seed?.entries ?? []).filter(readsFile), observed);
+	// What an edit-gated lane saw outside the span and withheld.
+	const withheld = (question.withheld ?? []).map(stamp);
+	const unread = withheld.map(({ stamped }) => stamped);
+	const priorOf = (rows: readonly Diagnostic[] = [], read = true) =>
+		rows.filter((d) => readsFile(d) === read);
+	const entries = [
+		...match(priorOf(seed?.entries), observed),
+		...match(priorOf(seed?.entries, false), unread),
+	];
 	const reported = new Set(entries);
 	const rest = observed.filter((d) => !reported.has(d));
 	const firstLook = (d: Diagnostic) =>
 		reasonFor(d) !== undefined && !seed?.looked.has(runnerOf(d));
-	const standIns = match(
-		[
-			...(seed?.standIns ?? []).filter((d) => readsFile(d) && !firstLook(d)),
-			...rest.filter(firstLook),
-		],
-		rest,
-	);
+	const standIns = [
+		...match(
+			[
+				...priorOf(seed?.standIns).filter((d) => !firstLook(d)),
+				...rest.filter(firstLook),
+			],
+			rest,
+		),
+		...match(
+			priorOf(seed?.standIns, false),
+			unread.filter((d) => !reported.has(d)),
+		),
+	];
 	const stoodIn = new Set(standIns);
 	const old = new Set<Diagnostic>();
 	const unknown = new Map<Diagnostic, OriginUnknownReason>();
-	for (const { d, stamped } of rows) {
+	for (const { d, stamped } of [...rows, ...withheld]) {
 		if (reported.has(stamped)) old.add(d);
 		const reason = stoodIn.has(stamped) ? reasonFor(d) : undefined;
 		if (reason !== undefined) unknown.set(d, reason);
@@ -451,7 +471,7 @@ export function takeOrigins(
 			standIns: standIns.slice(0, MAX_PRE_EDIT_SEED_FINDINGS),
 			looked: new Set([...seed.looked, ...question.answered]),
 		} satisfies PreEditRecord);
-	const blocking = new Set(question.rows);
+	const blocking = new Set([...question.rows, ...(question.withheld ?? [])]);
 	return {
 		old: new Set([...old].filter((d) => blocking.has(d))),
 		// Only what holds is told its age.

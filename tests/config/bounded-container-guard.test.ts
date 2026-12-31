@@ -47,7 +47,7 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 		"`running`: one entry per file with a post-write dispatch in flight; dispatchForFile releases it in finally, and resetLateDelta clears it",
 	"clients/dispatch/integration.ts#preEditCaptureFacts:3fc075f7":
 		"one key per pre-edit capture still running; the capture deletes its own key in finally once its linters settle (each runner has its own spawn timeout)",
-	"clients/dispatch/integration.ts#MAX_PRE_EDIT_CAPTURES:9f988369":
+	"clients/dispatch/integration.ts#MAX_PRE_EDIT_CAPTURES:1f9a7961":
 		"at most MAX_LATE_ANSWERS (4) runs: answerLate refuses past that before it adds one, and each deletes its own entry in finally; cleared at session end",
 	// #4403 round 5 (V1): the primaries whose cascade "no language server
 	// answered" line was delivered. Keyed by LSP server id, written only for a

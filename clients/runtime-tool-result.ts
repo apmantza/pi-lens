@@ -1054,6 +1054,15 @@ function releaseInFlightPipeline(
 	}
 }
 
+/** Settles once the pipelines now in flight for `filePath` are over. */
+export function pipelinesOver(filePath: string): Promise<unknown> {
+	return Promise.allSettled(
+		[...(inFlightPipelines.get(filePath)?.values() ?? [])].map(
+			({ promise }) => promise,
+		),
+	);
+}
+
 export type PipelineDispatchClaim =
 	| { proceed: true }
 	| {

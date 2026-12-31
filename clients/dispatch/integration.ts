@@ -54,7 +54,11 @@ import {
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { setIdleTimer } from "../module-copy-hooks.js";
 import { askUntilAnswered, type ReaskReason } from "./cascade-reask.js";
-import { classifyObservedRunner } from "./collect-later-tier.js";
+import {
+	classifyObservedRunner,
+	flightTail,
+	runnerFlightKey,
+} from "./collect-later-tier.js";
 import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
 import {
@@ -303,18 +307,28 @@ const preEditCapturesInFlight = new Map<string, AbortController>();
 /** #5553: the staged-delta read's own facts (`collectStagedLaneBlockers`). */
 const stagedDeltaFacts = new FactStore("staged-delta");
 const MAX_PRE_EDIT_CAPTURES = 4;
+/** Settles once the checks of a file's writes that still run are over. */
+type WritesChecked = (filePath: string) => Promise<unknown>;
 /**
- * #4483: the runs whose linters answer about a file's old text after its first
- * edit, each with that text in memory and in its copy.
+ * #4483: the old texts kept until their linters answer. An edit must not pay for
+ * that, so they are asked once its turn is over (`turnEnded`).
  */
-const lateAnswersRunning = new Set<() => void>();
+const lateAnswers = new Set<{
+	stop(): void;
+	turnEnded(checked: WritesChecked): void;
+}>();
 const MAX_LATE_ANSWERS = 4;
 const MAX_LATE_ANSWER_BYTES = 1024 * 1024;
 
 /** The session ended: nobody waits for its late answers. */
 export function stopLateAnswers(): void {
-	for (const stop of lateAnswersRunning) stop();
-	lateAnswersRunning.clear();
+	for (const { stop } of lateAnswers) stop();
+	lateAnswers.clear();
+}
+
+/** A turn ended: its writes are over, save the checks `checked` waits for. */
+export function askLateAnswers(checked: WritesChecked): void {
+	for (const { turnEnded } of lateAnswers) turnEnded(checked);
 }
 
 // #2243 item 4: wire the fact-store's capacity-eviction telemetry to the
@@ -3975,8 +3989,7 @@ export type PreEditCaptureOutcome =
  * or seed exists yet, the file still holds the bytes the runs read, and the
  * session is the one that started the capture. A capture the caller stopped
  * waiting for therefore installs nothing once the host has written. Its linters
- * are asked again about the bytes it read, and nothing waits for them
- * ({@link answerLate}).
+ * are asked again about the bytes it read, after the turn ({@link answerLate}).
  *
  * #5616: `before` supplies the bytes when the write has already happened (a
  * script write credited at `tool_result`, whose file was clean, so its HEAD
@@ -4033,8 +4046,8 @@ export async function capturePreEditLinterFindings(
 	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.
-	// The late run asks the same linters, also one the write's own check has
-	// started by then, which reads as `collect-later`.
+	// The late run asks the same linters, also one that the write's own check
+	// has found slow by then.
 	let asked: string[] = [];
 	const admit = (id: string): boolean =>
 		asked.includes(id) || classifyObservedRunner(projectRoot, id) === "inline";
@@ -4088,6 +4101,14 @@ export async function capturePreEditLinterFindings(
 			void answerLate(run, lanes, {
 				session,
 				install,
+				written: async () => {
+					await Promise.allSettled(
+						asked.map(async (id) =>
+							flightTail(runnerFlightKey(projectRoot, id)),
+						),
+					);
+					return dispatched();
+				},
 				overLimit: () => unknown("over-limit"),
 			});
 		return { outcome: "discarded" as const, reason };
@@ -4133,8 +4154,10 @@ export async function capturePreEditLinterFindings(
 
 /**
  * #4483: the linters of a capture that ended too late, asked once more about the
- * bytes it read. Nothing waits for the answer. It only settles what the edit's
- * dispatches could not tell the age of, so it installs no earlier look.
+ * bytes it read, when the write's own linters are done. Nothing waits for the
+ * answer. It only settles what the edit's dispatches could not tell the age of,
+ * so it installs no earlier look. A write that no dispatch checked by the end of
+ * its turn failed or was refused: the bytes go, and the age stays unknown.
  */
 async function answerLate(
 	{ before, content }: SeedLaneRun,
@@ -4142,6 +4165,8 @@ async function answerLate(
 	to: {
 		session: { isCurrent(): boolean };
 		install(run: SeedLaneRun, result: DispatchResult): LateAnswerCounts;
+		/** Whether a dispatch checked the write, once no asked linter runs. */
+		written(): Promise<boolean>;
 		overLimit(): void;
 	},
 ): Promise<void> {
@@ -4149,21 +4174,36 @@ async function answerLate(
 	if (!Buffer.from(content, "utf8").equals(before)) return;
 	if (
 		before.length > MAX_LATE_ANSWER_BYTES ||
-		lateAnswersRunning.size >= MAX_LATE_ANSWERS
+		lateAnswers.size >= MAX_LATE_ANSWERS
 	)
 		return to.overLimit();
 	const [filePath, dispatchCwd] = lanes;
-	const started = Date.now();
+	let started = Date.now();
 	const controller = new AbortController();
 	let run: SeedLaneRun | undefined;
-	const stop = () => {
-		controller.abort();
-		if (run) dropSeedCopy(run);
+	let turnEnded: (checked: WritesChecked) => void = () => {};
+	const turnEnd = new Promise<WritesChecked>((resolve) => {
+		turnEnded = resolve;
+	});
+	const late = {
+		stop() {
+			controller.abort();
+			if (run) dropSeedCopy(run);
+		},
+		turnEnded,
 	};
-	lateAnswersRunning.add(stop);
+	lateAnswers.add(late);
 	const ask = async (): Promise<
 		Partial<LateAnswerCounts> & { result: string }
 	> => {
+		await (
+			await turnEnd
+		)(filePath);
+		const written = await to.written();
+		if (controller.signal.aborted || !to.session.isCurrent())
+			return { result: "session-ended" };
+		if (!written) return { result: "not-written" };
+		started = Date.now();
 		const prepared = await prepareSeedLaneRun(lanes, {
 			dir: nodePath.dirname(filePath),
 			read: async () => ({ content }),
@@ -4195,7 +4235,7 @@ async function answerLate(
 			});
 	} finally {
 		if (run) dropSeedCopy(run);
-		lateAnswersRunning.delete(stop);
+		lateAnswers.delete(late);
 	}
 }
 

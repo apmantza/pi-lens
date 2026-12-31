@@ -175,7 +175,10 @@
   `originUnknownNotes`). Silence never reads as "clean, so new". Collect-later linters and the MCP
   route have no seed, and their findings read as before. A linter that was too slow
   is asked once more about the bytes the capture read (`answerLate`: four files
-  at a time, 1 MB each, stopped with the session), and nothing waits. That
+  at a time, 1 MB each, stopped with the session). It starts at the turn end,
+  when the file's checks and every run of the asked linters are over
+  (`askLateAnswers`), so no edit pays for it. If no dispatch checked the write by
+  then, the bytes go and the age stays unknown (`not-written`). That
   answer goes into the same record and settles only what was found up to then.
   The blocker record keeps its rows as they were stamped; each read of it asks
   the owner (`ageNow`). Old: the hold ends, and turn end says once that the

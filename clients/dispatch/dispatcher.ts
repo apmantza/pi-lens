@@ -2868,7 +2868,7 @@ async function dispatchHeld(
 	// blocking findings it withheld (through the same output filters) keep a
 	// recorded blocker of the same identity pending. They stay out of the
 	// baseline and the delta.
-	const stillObserved: Diagnostic[] =
+	let stillObserved: Diagnostic[] =
 		outOfEditScope.length > 0
 			? applyOutputFilters(outOfEditScope).flatMap((d) =>
 					d.semantic === "blocking" ? [d] : [],
@@ -3017,6 +3017,7 @@ async function dispatchHeld(
 				[...answeredRunnerIds].filter((id) => !inconclusiveRunnerIds.has(id)),
 			),
 			ranges: ctx.modifiedRanges,
+			withheld: stillObserved,
 			// G3 (PR #5909 verify): a seeded warning this dispatch left advisory,
 			// or held back, is still reported, so its entry stays.
 			reported: [
@@ -3029,13 +3030,14 @@ async function dispatchHeld(
 			],
 		});
 		preEditSeed = origins.asked;
-		preExisting = rows.filter((d) => origins.old.has(d));
+		preExisting = [...rows, ...stillObserved].filter((d) => origins.old.has(d));
 		const notOld = (from: Diagnostic[]) =>
 			from.flatMap((d) =>
 				origins.old.has(d) ? [] : [withUnknownOrigin(d, origins)],
 			);
 		visibleDiagnostics = notOld(visibleDiagnostics);
 		heldBackBlockers = notOld(heldBackBlockers);
+		stillObserved = notOld(stillObserved);
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
 

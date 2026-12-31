@@ -319,6 +319,7 @@ vi.mock("../clients/safe-spawn.js", async (importOriginal) => ({
 import extension from "../index.js";
 import { resetDegradationLedger } from "../clients/degradation-ledger.js";
 import {
+	askLateAnswers,
 	capturePreEditLinterFindings,
 	dispatchLintWithResult,
 	resetDispatchBaselines,
@@ -932,10 +933,13 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		boundary.sh.onRun = (file) =>
 			fs.writeFileSync(file, "#!/bin/sh\nBAD_SH\necho a # raced\n");
 		let answer!: () => void;
-		boundary.sh.copies = () =>
-			new Promise<void>((resolve) => {
-				answer = resolve;
-			});
+		const started = new Promise<void>((running) => {
+			boundary.sh.copies = () =>
+				new Promise<void>((resolve) => {
+					answer = resolve;
+					running();
+				});
+		});
 		const out = await s.edit("echo a", "echo b");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(out).toContain("L2: [SC1072]");
@@ -943,6 +947,8 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		expect(capture?.result).toBe("discarded");
 		expect(capture?.metadata).toMatchObject({ reason: "bytes-changed" });
 		expect(await s.commitBlocked()).toBe(true);
+		askLateAnswers(async () => {});
+		await started;
 		answer();
 		await expect
 			.poll(() => rows(s.target, "pre_edit_late_answer"))
@@ -1261,7 +1267,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 	// lapses, and a linter in flight reads as `collect-later`. The late run then
 	// left out the very linter that owed the answer, and its error stayed of
 	// unknown age.
-	it("asks the slow linter again while the write's own check runs it", async () => {
+	it("asks the slow linter again once the write's own check has run it", async () => {
 		const s = await openSession("beside", "scripts/beside.sh", OLD_ERROR);
 		const pi = { getFlag: () => undefined };
 		const controller = new AbortController();
@@ -1289,17 +1295,39 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		await old.out;
 		controller.abort();
 		const own = held();
-		const write = dispatchLintWithResult(
-			s.target,
-			tmpDir,
-			pi,
-			undefined,
-			undefined,
-			{ writeIndex: 1 },
-		);
-		await own.out;
 		old.answer();
 		expect(await capture).toEqual({ outcome: "discarded", reason: "aborted" });
+		let asked = 0;
+		boundary.sh.copies = async () => {
+			asked += 1;
+		};
+		// The check can outlast the turn: a tool result waits 10 s for it.
+		let checked = (): void => {};
+		const pipeline = new Promise<void>((resolve) => {
+			checked = resolve;
+		});
+		askLateAnswers(() => pipeline);
+		const dispatch = (file: string) =>
+			dispatchLintWithResult(file, tmpDir, pi, undefined, undefined, {
+				writeIndex: 1,
+			});
+		const write = dispatch(s.target);
+		await own.out;
+		own.answer();
+		await write;
+		// Another file's write runs the same linter by then.
+		const beside = held();
+		const other = path.join(path.dirname(s.target), "other.sh");
+		fs.writeFileSync(other, OLD_ERROR);
+		const otherWrite = dispatch(other);
+		await beside.out;
+		boundary.sh.settle = undefined;
+		checked();
+		// A run that did not wait would have started within these reads.
+		for (let i = 0; i < 200; i++) await fs.promises.readFile(s.target);
+		expect(asked).toBe(0);
+		beside.answer();
+		await otherWrite;
 		await expect
 			.poll(() => rows(s.target, "pre_edit_late_answer"))
 			.toEqual([
@@ -1310,8 +1338,6 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 					}),
 				},
 			]);
-		own.answer();
-		await write;
 		await s.end();
 	});
 
@@ -1353,6 +1379,10 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 				name,
 			).toEqual({ outcome: "discarded", reason: "aborted" });
 			boundary.sh.settle = undefined;
+			await dispatchLintWithResult(s.target, tmpDir, {
+				getFlag: () => undefined,
+			});
+			askLateAnswers(async () => {});
 			// A run on a copy would have started and answered before this one ends.
 			await dispatchLintWithResult(s.target, tmpDir, {
 				getFlag: () => undefined,

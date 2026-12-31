@@ -72,6 +72,7 @@ function dispatched(
 	content: string,
 	rows: Diagnostic[],
 	ranges?: { start: number; end: number }[],
+	withheld?: Diagnostic[],
 ) {
 	const { old, unknown } = takeOrigins(facts, FILE, {
 		rows,
@@ -79,6 +80,7 @@ function dispatched(
 		answered: new Set(ALL),
 		reported: [],
 		ranges,
+		...(withheld && { withheld }),
 	});
 	return { old: [...old].map((d) => d.runnerId), unknown: [...unknown] };
 }
@@ -146,6 +148,30 @@ describe("the pre-edit record", () => {
 
 	// Recurrence prevented (#6790 review B1): a first look at a file a silent
 	// linter floods stored every row in one session fact.
+	// Recurrence prevented (#4483): a linter that reported one old error and then
+	// broke off had it both known and standing in, and the spare copy took a new
+	// equal error for one of unknown age.
+	it("counts an error a ranged edit withheld once", () => {
+		const row = finding(9, "tree-sitter");
+		const text = `${"ok\n".repeat(8)}BAD_SH\n`;
+		const { facts } = answered(text, [row], {
+			spanless: true,
+			silent: ["tree-sitter"],
+		});
+		const two = [row, finding(10, "tree-sitter")];
+		// The first whole-file look: one error is old, the other stands in.
+		expect(dispatched(facts, `${text}BAD_SH\n`, two)).toMatchObject({
+			old: ["tree-sitter"],
+			unknown: [[two[1], "no-answer"]],
+		});
+		// One of the two is gone, and a ranged edit elsewhere withholds the other.
+		dispatched(facts, text, [], [{ start: 1, end: 1 }], [row]);
+		expect(dispatched(facts, `${text}BAD_SH\n`, two)).toEqual({
+			old: ["tree-sitter"],
+			unknown: [],
+		});
+	});
+
 	it("stores at most that many first-look entries, and judges every row", () => {
 		const lines = MAX_PRE_EDIT_SEED_FINDINGS + 5;
 		const content = Array.from({ length: lines }, () => "BAD_SH").join("\n");

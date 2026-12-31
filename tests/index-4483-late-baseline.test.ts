@@ -46,7 +46,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
 /**
  * An error on each line with `BAD`. Text that holds `OLD TEXT` is what a file
  * was before its first edit: each run on it adds a line to `asked`, and answers
- * once the file `release` exists.
+ * once the file `release` exists. A run on `SLOW` text takes longer than the wait
+ * for the old text, and adds a line when it is done.
  */
 const OXLINT = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -61,7 +62,11 @@ const answer = () => {
 	console.log(JSON.stringify({ diagnostics, number_of_files: 1, number_of_rules: 1, threads_count: 1, start_time: 0.01 }));
 	process.exitCode = diagnostics.length > 0 ? 1 : 0;
 };
-if (!text.includes("OLD TEXT")) answer();
+if (text.includes("SLOW")) setTimeout(() => {
+	fs.appendFileSync("asked", "the write's own run is done\\n");
+	answer();
+}, 700);
+else if (!text.includes("OLD TEXT")) answer();
 else {
 	fs.appendFileSync("asked", target + "\\n");
 	const poll = setInterval(() => {
@@ -194,6 +199,16 @@ const blocked = (texts: readonly string[]) =>
 // Real pi turns, each with its own linter processes: no fixed wait in a case.
 const BUDGET = scaledTestTimeout(20_000);
 
+/** Commits what a script then edits: its old text comes from git's HEAD. */
+function commitAll(cwd: string): void {
+	for (const args of [
+		"init -q",
+		"add .",
+		"-c user.name=t -c user.email=t@x.invalid commit -qm first",
+	])
+		gitExecFileSync("git", args.split(" "), { cwd, stdio: "pipe" });
+}
+
 describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 	// Trap 1: the release once read as a fix ("Resolved this turn").
 	it("an old error stops holding the commit, and nothing claims a fix", async () => {
@@ -268,6 +283,106 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		expect(run.reads[0]).toContain("🔴");
 		expect(run.reads[0]).not.toContain("age unknown");
 		expect(run.all).not.toContain(OLDER + " " + toDisplayPath("src/b.ts"));
+	});
+
+	// The recurrence (round 1): the second run started when the wait lapsed, beside
+	// the write's own linters, and a cold golangci-lint write took 22 s, not 14 s.
+	it("starts after the write's own linters are done", async () => {
+		const io = project("wait", { "src/b.ts": OLD });
+		const b = io.at("src/b.ts");
+		const handle = await io.start([
+			read(b),
+			write(b, edited(OLD).replace("text", "SLOW")),
+			io.whenRunning(step(commitAttempt()), 3),
+			io.onceAnswered(step(commitAttempt())),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		expect(io.asked()).toEqual([
+			expect.stringContaining("b.ts"),
+			"the write's own run is done",
+			expect.stringContaining("pi-lens-seed"),
+		]);
+		expect(blocked(said(handle).bash)).toEqual([true, false]);
+	});
+
+	// Four files may wait at a time, so a kept text must go when no check comes.
+	it("drops the old text of an edit that failed, and its place is free", async () => {
+		const names = [1, 2, 3, 4].map((n) => `src/f${n}.ts`);
+		const io = project("failed", {
+			...Object.fromEntries(names.map((name) => [name, OLD])),
+			"src/b.ts": OLD,
+		});
+		const f1 = io.at("src/f1.ts");
+		const b = io.at("src/b.ts");
+		for (const name of names) fs.chmodSync(io.at(name), 0o444);
+		const handle = await io.start([
+			...names.flatMap((name) => [
+				read(io.at(name)),
+				write(io.at(name), edited(OLD)),
+			]),
+			read(b),
+			write(b, edited(OLD)),
+			io.whenRunning(step(commitAttempt()), 6),
+			io.onceAnswered(step(commitAttempt()), 5),
+			io.after(async () => fs.chmodSync(f1, 0o644), write(f1, edited(OLD))),
+			step(commitAttempt()),
+			endTurn(),
+		]);
+		await handle.prompt("edit them");
+		const run = said(handle);
+		expect((await io.lateRows()).map((row) => row.result)).toEqual([
+			...names.map(() => "not-written"),
+			"answered",
+		]);
+		expect(io.asked()).toHaveLength(6);
+		expect(blocked(run.bash)).toEqual([true, false, true]);
+		expect(run.writes[0]).toContain("EACCES");
+		expect(run.bash[2]).toContain(UNKNOWN_AGE);
+	});
+
+	// #6776 lists an error outside the edited lines by itself, and the turn end
+	// tells an error whose age came late.
+	it("tells an error that a write already listed once", async () => {
+		const text = `// OLD TEXT\ndebugger;\n${"//\n".repeat(30)}export const r = 1;\n`;
+		const io = project("listed", { "src/b.ts": text });
+		const b = io.at("src/b.ts");
+		commitAll(io.proj);
+		const editR = (from: number) =>
+			step(
+				fauxToolCall("edit", {
+					path: b,
+					edits: [{ oldText: `r = ${from}`, newText: `r = ${from + 1}` }],
+				}),
+			);
+		const handle = await io.start([
+			bash("sed -i -e 's/OLD TEXT/text/' src/b.ts"),
+			read(b),
+			io.whenRunning(editR(1)),
+			step(commitAttempt()),
+			io.onceAnswered(editR(2)),
+			step(commitAttempt()),
+			endTurn(),
+			editR(3),
+			endTurn(),
+			endTurn(),
+		]);
+		await handle.prompt("edit it");
+		await handle.prompt("go on");
+		await handle.prompt("and on");
+		const run = said(handle);
+		const edits = toolResults(
+			handle.requests.at(-1) as PiMessage[],
+			"edit",
+		).map((result) => result.text);
+		expect(blocked(run.bash.slice(1))).toEqual([true, false]);
+		expect(run.bash[0]).toContain("Debugger statement");
+		expect(edits[0]).toContain("Still unfixed: 1 blocker");
+		for (const text of edits.slice(1)) {
+			expect(text).toContain("The same 1 error as before is still in");
+			expect(text).not.toContain("Debugger statement");
+		}
+		expect(run.notes.join("\n")).not.toContain("Debugger statement");
 	});
 
 	// The turn end tells a recorded error only after the marks: an error the
@@ -367,7 +482,17 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 		const handle = await io.start([
 			read(b),
 			write(b, edited(OLD)),
-			step(commitAttempt()),
+			io.after(async () => {
+				// A loaded machine can miss the 500 ms; then the answer is a late one.
+				const rows = (await handle.latencyRows())?.rows ?? [];
+				const inTime = rows.some(
+					(r) =>
+						r.phase === "pre_edit_capture" &&
+						r.result === "seeded" &&
+						String(r.filePath).startsWith(normalizeLoggedPath(io.proj)),
+				);
+				if (!inTime) await io.answer();
+			}, step(commitAttempt())),
 			write(b, twice),
 			step(commitAttempt()),
 			write(b, edited(OLD, 4)),
@@ -485,13 +610,7 @@ describe("a slow linter's late answer (#4483)", { timeout: BUDGET }, () => {
 
 	it("settles a file a script wrote", async () => {
 		const io = project("script", { "src/b.ts": OLD });
-		const git = (...args: string[]) =>
-			gitExecFileSync("git", args, { cwd: io.proj, stdio: "pipe" });
-		git("init", "-q");
-		git("add", ".");
-		git(
-			..."-c user.name=t -c user.email=t@x.invalid commit -qm first".split(" "),
-		);
+		commitAll(io.proj);
 		const handle = await io.start([
 			bash("sed -i -e 's/OLD TEXT/text/' -e 's/r = 1/r = 2/' src/b.ts"),
 			io.whenRunning(step(commitAttempt())),

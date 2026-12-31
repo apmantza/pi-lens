@@ -306,8 +306,8 @@ const golangciRunner: RunnerDefinition = {
 					"--max-same-issues=0",
 					"-v",
 					// #4483: a run on a file's old text may still be out when the
-					// write's own starts, and golangci-lint refuses a second run
-					// for its lock (exit 3 after 5 s).
+					// next write's starts, which would wait for its lock and fail
+					// after 5 s (exit 3).
 					...(ctx.preEditCapture ? ["--allow-parallel-runners"] : []),
 					argument,
 				],
