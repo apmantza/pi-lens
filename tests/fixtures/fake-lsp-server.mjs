@@ -5,7 +5,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hang } from "../support/hang-child.mjs";
+
+// Self-contained: tests/tools/lsp-diagnostics-2776.test.ts runs a rewritten copy
+// of this file from a scratch folder, so no relative import. Same bound as
+// tests/support/hang-child.mjs: stay alive, end alone when no parent does.
+const hang = () => setTimeout(() => process.exit(0), 120_000);
 
 // #2436: parent-death watchdog. A test that spawns this fixture and then
 // dies without running its own cleanup (a SIGKILLed vitest worker fork, a
