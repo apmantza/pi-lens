@@ -24,6 +24,7 @@ import {
 	createGenerationSource,
 	type GenerationHandle,
 } from "../../../generation-guard.js";
+import { hostNodeDir, nodeProgram } from "../../../node-runtime.js";
 import { PathKeyedMap } from "../../../path-keyed-map.js";
 import {
 	isUnderDir,
@@ -181,7 +182,7 @@ export interface ToolSkipSource {
  * | transient (probe timeout, host stall, unspawnable finder, retries spent), or a bad workspace | `probe-incomplete` |
  * | non-installable (found, rejected its version probe) | `probe-rejected` |
  * | cause `policy-denied`, or trust refused the project binary the runner's own lookup found | `trust-refused` |
- * | missing otherwise, or no verdict, for a runtime the tool needs | `runtime-missing` |
+ * | missing otherwise, or no verdict, for a runtime the tool needs, or an npm tool on a host with no Node (#6794) | `runtime-missing` |
  * | missing otherwise, or no verdict, the managed install is off and the installer would install the tool | `install-disabled` |
  * | missing otherwise, or no verdict (a finder) | `not-installed` |
  */
@@ -206,7 +207,17 @@ export function toolAbsentSkip(
 		checker?.projectBinaryRefused?.(cwd) === true
 	)
 		return skipped("trust-refused");
-	if (tool.runtime === true) return skipped("runtime-missing");
+	// #6794: without Node an npm tool cannot be installed, verified or run.
+	const managed =
+		tool.id && (getToolCommandSpec(tool.id)?.managedToolId ?? tool.id);
+	if (
+		tool.runtime === true ||
+		(managed &&
+			hostNodeDir() === undefined &&
+			getToolInstallStrategy(managed) === "npm" &&
+			nodeProgram(cwd) === undefined)
+	)
+		return skipped("runtime-missing");
 	return skipped(
 		isToolInstallDisabled() &&
 			tool.id !== undefined &&
