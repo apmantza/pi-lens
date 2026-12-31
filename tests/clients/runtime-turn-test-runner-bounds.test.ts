@@ -41,7 +41,7 @@ import { DependencyChecker } from "../../clients/dependency-checker.js";
 import { KnipClient } from "../../clients/knip-client.js";
 import { mergeGitGuardTestFailure } from "../../clients/git-guard.js";
 import { setAmbientAbortSignal } from "../../clients/safe-spawn.js";
-import { TestRunnerClient } from "../../clients/test-runner-client.js";
+import { RUNNERS, TestRunnerClient } from "../../clients/test-runner-client.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -330,7 +330,7 @@ describe("#2504 AC2 — turn_end wires the bounds into the real fan-out", () => 
 			getTestRunTarget: (abs: string) => ({
 				testFile: abs.replace(/\.ts$/, ".test.ts"),
 				runner: "vitest",
-				config: undefined,
+				config: RUNNERS.vitest,
 				strategy: "self",
 			}),
 			runTestFileAsync: async (testFile: string) => {
@@ -439,7 +439,7 @@ describe("#2522 AC1 — turn_end selection excludes integration/e2e targets", ()
 			getTestRunTarget: () => ({
 				testFile: integrationTest,
 				runner: "vitest",
-				config: undefined,
+				config: RUNNERS.vitest,
 				strategy: "related",
 			}),
 			runTestFileAsync: async (testFile: string) => {
@@ -672,7 +672,7 @@ describe("#2522 AC3 — delivery framing distinguishes runner errors from real f
 			getTestRunTarget: () => ({
 				testFile,
 				runner: "vitest",
-				config: undefined,
+				config: RUNNERS.vitest,
 				strategy: "self",
 			}),
 			runTestFileAsync: async () => {
@@ -752,7 +752,7 @@ describe("#2522 AC3 — delivery framing distinguishes runner errors from real f
 			getTestRunTarget: () => ({
 				testFile,
 				runner: "vitest",
-				config: undefined,
+				config: RUNNERS.vitest,
 				strategy: "self",
 			}),
 			runTestFileAsync: async () => {

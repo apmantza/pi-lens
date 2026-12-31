@@ -236,6 +236,8 @@ export const TEST_RUNNER_ROWS = [
 	},
 	{
 		id: "dotnet-test",
+		// #6797: a syntax error is a failed build that holds the commit.
+		brokenFails: true,
 		runner: "dotnet",
 		needs: ["dotnet", "--version"],
 		files: { "Calc.Tests.csproj": manifest("Calc.Tests.csproj") },
@@ -392,7 +394,9 @@ export function judgeRun(event, rowDef, seen) {
 			failing:
 				seen.failed > 0 && !seen.error && namesTest && namesFile === true,
 			passing: seen.completed === true && text.includes("passed"),
-			broken: seen.didNotRun === true,
+			broken: rowDef.brokenFails
+				? seen.failed > 0 && namesFile === true
+				: seen.didNotRun === true,
 			absent: seen.didNotRun === true && saysToolMissing(rowDef, seen.error),
 		}[event] === true;
 	const got = [

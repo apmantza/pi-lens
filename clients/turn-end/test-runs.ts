@@ -59,6 +59,7 @@ import {
 	RUNNERS,
 	type TestResult,
 	type TestRunnerClient,
+	testRunKey,
 } from "../test-runner-client.js";
 import { createTurnEndTestRoots } from "../test-target-roots.js";
 
@@ -368,6 +369,8 @@ interface TestBatch {
 	sessionId: string;
 	deferrals: TurnDeferrals;
 	targets: readonly SelectedTarget[];
+	/** The targets each run answers for, by the test file its result names. */
+	covered: Map<string, readonly SelectedTarget[]>;
 	/** `getFileSeq` of each target's source at launch, by target. */
 	launchSeqs: ReadonlyMap<SelectedTarget, number | undefined>;
 	firedAtTurn: number;
@@ -845,12 +848,22 @@ function launchBatch(
 	];
 	const readProvenance = (): AdvisoryProvenance =>
 		snapshotAdvisoryProvenance({ cwd, runtime, generation, files });
+	// #6797: one run per command and folder. Two `dotnet test` runs of one
+	// project build over each other's output.
+	const runs = new Map<string, [SelectedTarget, ...SelectedTarget[]]>();
+	for (const target of targets) {
+		const key = testRunKey(target);
+		const run = runs.get(key);
+		if (run) run.push(target);
+		else runs.set(key, [target]);
+	}
 	const batch: TestBatch = {
 		turn,
 		cwd,
 		sessionId,
 		deferrals,
 		targets,
+		covered: new Map(),
 		launchSeqs,
 		firedAtTurn,
 		generation,
@@ -863,18 +876,25 @@ function launchBatch(
 		generation,
 	});
 	runTestTargetsBounded({
-		targets,
+		targets: [...runs.values()],
 		concurrency: TEST_RUNNER_BATCH_CONCURRENCY,
 		budgetMs: TEST_RUNNER_BATCH_BUDGET_MS,
 		// Both bounds, per AGENTS.md: a wall budget AND the ambient abort signal
 		// the rest of the spawn layer already honours.
 		signal: getAmbientAbortSignal(),
-		run: (target, batchSignal) =>
-			runInFileProject(target.testFile, cwd, () =>
+		run: (group, batchSignal) => {
+			// A file deleted while its group waited for a slot names no run and
+			// answers for nothing; the run belongs to the files still there.
+			const live = group.filter(({ testFile }) => fs.existsSync(testFile));
+			const target = live[0] ?? group[0];
+			const covered = (live.length > 0 ? live : group).slice(1);
+			batch.covered.set(target.testFile, [target, ...covered]);
+			return runInFileProject(target.testFile, cwd, () =>
 				testRunnerClient.runTestFileAsync(target.testFile, target.testRoot, {
 					runner: target.runner,
 					config: target.config,
 					turnIndex: firedAtTurn,
+					alsoCovers: covered.map((other) => other.testFile),
 					// The BATCH's signal, so spending the wall budget kills this spawn
 					// rather than letting it run out its own 60s timeout behind a batch
 					// that has already returned.
@@ -887,9 +907,12 @@ function launchBatch(
 					// through `npx` (a network fetch) or a bare interpreter.
 					requireOwnInstall: target.testRoot !== cwd,
 				}),
-			),
+			);
+		},
 	})
-		.then((outcome) => settleBatch(batch, outcome))
+		.then((outcome) =>
+			settleBatch(batch, { ...outcome, deferred: outcome.deferred.flat() }),
+		)
 		.catch(() => {});
 }
 
@@ -952,6 +975,10 @@ function settleBatch(
 const targetOf = (batch: TestBatch, file: string): SelectedTarget | undefined =>
 	batch.targets.find((target) => target.testFile === file);
 
+/** The test files the run that names `file` speaks for. */
+const coveredFiles = (batch: TestBatch, file: string): string[] =>
+	batch.covered.get(file)?.map((target) => target.testFile) ?? [file];
+
 /**
  * #3871 r2: a target the client refused to start is neither a pass nor a
  * failure. Counted here, then taken out of everything below, so a batch of
@@ -994,21 +1021,18 @@ function verdictsOf(
 ): TestRunnerVerdict[] {
 	return results.flatMap((result) => {
 		if (result.status === "rejected") return [];
-		const { file } = result.value;
-		const target = targetOf(batch, file);
-		if (!target) return [];
-		const seq = batch.launchSeqs.get(target);
-		return [
-			{
-				file,
+		return (batch.covered.get(result.value.file) ?? []).map((target) => {
+			const seq = batch.launchSeqs.get(target);
+			return {
+				file: target.testFile,
 				sourceFile: target.sourceFile,
 				runner: target.runner,
 				fileSeq:
 					seq === undefined
 						? { state: "unknown", reason: "sequence-unavailable" }
 						: { state: "known", value: seq },
-			},
-		];
+			};
+		});
 	});
 }
 
@@ -1248,8 +1272,13 @@ function movesCommitGate({ turn, sessionId }: TestBatch): boolean {
 	);
 }
 
-const completedFiles = (results: readonly TestResult[]): string[] =>
-	results.filter(isCompletedPassResult).map((result) => result.file);
+const completedFiles = (
+	batch: TestBatch,
+	results: readonly TestResult[],
+): string[] =>
+	results
+		.filter(isCompletedPassResult)
+		.flatMap((result) => coveredFiles(batch, result.file));
 
 /**
  * Lift the commit block of the files whose tests passed. Only a completed pass
@@ -1279,7 +1308,7 @@ function publishFailures(batch: TestBatch, verdict: BatchVerdict): void {
 		.join("\n\n");
 	publishFindings(batch, verdict, content, !verdict.hasRealFailure);
 	if (movesCommitGate(batch)) {
-		liftCommitBlock(batch, completedFiles(results));
+		liftCommitBlock(batch, completedFiles(batch, results));
 		if (verdict.hasRealFailure) {
 			mergeGitGuardTestFailure(
 				turn.cacheManager,
@@ -1288,7 +1317,7 @@ function publishFailures(batch: TestBatch, verdict: BatchVerdict): void {
 				content,
 				results
 					.filter((result) => result.failed > 0)
-					.map((result) => result.file),
+					.flatMap((result) => coveredFiles(batch, result.file)),
 			);
 		} else {
 			// #2532: merged, an all-runner-error batch blocked the commit with an
@@ -1329,7 +1358,7 @@ function publishPartial(batch: TestBatch, verdict: BatchVerdict): void {
 function publishClean(batch: TestBatch, verdict: BatchVerdict): void {
 	const { turn, cwd } = batch;
 	if (yieldsToNewerBatch(batch, verdict.cut, "clean ")) return;
-	const passed = completedFiles(verdict.results);
+	const passed = completedFiles(batch, verdict.results);
 	commitTestRunRecord(turn.cacheManager, cwd, {
 		kind: "publish-clean",
 		turn: batch.deferrals,
