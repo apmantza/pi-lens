@@ -1800,7 +1800,9 @@ describe("lsp server policy", () => {
 		fs.mkdirSync(path.join(tmp, "node_modules", ".bin"), { recursive: true });
 		fs.writeFileSync(path.join(tmp, "node_modules", ".bin", "x"), "");
 		launchLSP.mockImplementation(async (command: string) => {
-			if (command === found || command === path.join(tmp, found))
+			// Windows asks for the `.cmd` shim of the same binary.
+			const asked = command.replace(/\.(cmd|exe)$/, "");
+			if (asked === found || asked === path.join(tmp, found))
 				return {
 					process: { killed: false } as never,
 					stdin: {} as never,
