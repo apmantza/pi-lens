@@ -106,6 +106,8 @@ const boundary = vi.hoisted(() => {
 		settle: undefined as (() => Promise<void>) | undefined,
 		failNext: false,
 		copies: undefined as (() => Promise<void>) | undefined,
+		/** Whether each golangci-lint run could start beside another. */
+		parallel: [] as boolean[],
 	};
 	/**
 	 * shellcheck's JSON for `text`: SC1072 on each `BAD_SH` line, and SC2154 on
@@ -225,6 +227,7 @@ const boundary = vi.hoisted(() => {
 			nodeFs.readFileSync(file, "utf8").split("\n");
 		// golangci-lint: a compile error its package run cannot judge.
 		if (/golangci-lint(\.exe)?$/i.test(command) && args[0] === "run") {
+			sh.parallel.push(args.includes("--allow-parallel-runners"));
 			const file = `${cwd}/main.go`;
 			const Issues = linesOf(file).flatMap((line, i) => {
 				const Text = line.includes("unused :=")
@@ -504,6 +507,7 @@ beforeEach(async () => {
 	new CacheManager(false).clearCache("turn-end-findings", tmpDir);
 	boundary.lsp.enabled = false;
 	boundary.sh.runs = [];
+	boundary.sh.parallel = [];
 	boundary.sh.onRun = undefined;
 	boundary.sh.settle = undefined;
 	boundary.sh.copies = undefined;
@@ -3271,6 +3275,10 @@ describe("#4483 a linter that said nothing of the old text", () => {
 			expect(out).not.toContain("STOP");
 			expect(out).not.toContain("does not know whether");
 			expect(await s.commitBlocked()).toBe(false);
+			// The recurrence: the run on the old text held golangci-lint's lock, the
+			// write's own then ended with exit 3 and its errors were never told.
+			if (linter === "golangci-lint")
+				expect(boundary.sh.parallel).toEqual([true, true, false, false]);
 			await s.end();
 		},
 	);

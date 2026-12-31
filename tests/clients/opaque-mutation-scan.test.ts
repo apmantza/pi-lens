@@ -145,6 +145,21 @@ describe("captureFileStats", () => {
 });
 
 describe("diffFileStats", () => {
+	// The recurrence (#4483): the copy a slow linter reads a file's old text from
+	// was taken for a file the command wrote, and checked as one.
+	it("outside git, does not take a linter's copy of the old text for a write", async () => {
+		const before = await captureFileStats(tmpDir);
+		fs.writeFileSync(path.join(tmpDir, "pi-lens-seed-0a1b2c3d.b.ts"), "1;\n");
+		fs.writeFileSync(path.join(tmpDir, "mine.ts"), "1;\n");
+		const after = await captureFileStats(tmpDir);
+		if (!before.snapshot || !after.snapshot) throw new Error("no snapshot");
+		expect(
+			diffFileStats(before.snapshot, after.snapshot).map((f) =>
+				path.basename(f),
+			),
+		).toEqual(["mine.ts"]);
+	});
+
 	it("detects modified, added — not deleted or unchanged", async () => {
 		const modifiedPath = path.join(tmpDir, "m.ts");
 		const unchangedPath = path.join(tmpDir, "u.ts");

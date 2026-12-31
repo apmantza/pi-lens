@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	MAX_PRE_EDIT_SEED_FINDINGS,
+	ageNow,
 	installPreEditAnswer,
 	notePreEditUnknown,
 	takeOrigins,
@@ -28,6 +29,7 @@ import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import { loadDispatchIntegration } from "../../../clients/dispatch/lazy.js";
 import { captureWriterSeeds } from "../../../clients/pre-edit-capture.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
+import { stampLineHashes } from "../../../clients/line-alignment.js";
 import { setupTestEnvironment } from "../../clients/test-utils.js";
 
 function finding(line: number, runnerId: string): Diagnostic {
@@ -323,5 +325,61 @@ describe("writer seed flag forwarding (#6418)", () => {
 		} finally {
 			env.cleanup();
 		}
+	});
+});
+
+// #4483: what a late answer says of the rows a blocker record holds.
+describe("the age of a recorded row after a late answer", () => {
+	const content = "BAD_SH\nBAD_SH\nBAD_SH\n";
+	/** Rows as the record keeps them: with their line's hash. */
+	const recorded = (runnerId: string, ...lines: number[]) =>
+		stampLineHashes(
+			lines.map((line) => finding(line, runnerId)),
+			content,
+			() => true,
+		);
+	const unknown = (rows: Diagnostic[]) =>
+		rows.map((d) => ({ ...d, originUnknown: "no-answer" as const }));
+	/** A capture with no answer, one dispatch that saw `rows`, the answer. */
+	function late(rows: Diagnostic[], before: Diagnostic[], silent?: string[]) {
+		const facts = new FactStore();
+		notePreEditUnknown(facts, FILE, "no-answer", false);
+		dispatched(facts, content, rows);
+		answered(content, before, { facts, silent });
+		return facts;
+	}
+
+	// Trap 4: an equal row whose age was known once left with the old one.
+	it("never releases a row whose age was known", () => {
+		const [first, second] = recorded("shellcheck", 1, 2);
+		const facts = late([first, second], [finding(1, "shellcheck")]);
+		const now = ageNow(facts, FILE, [second, ...unknown([first])]);
+		expect(now).toEqual({ held: [second], old: unknown([first]) });
+		expect(ageNow(facts, FILE, [second])).toBeUndefined();
+	});
+
+	it("releases no more rows than the old text held", () => {
+		const rows = recorded("shellcheck", 1, 2, 3);
+		const facts = late(rows, [finding(1, "shellcheck")]);
+		const now = ageNow(facts, FILE, unknown(rows));
+		expect(now?.old).toHaveLength(1);
+		// The answer named the old one: the others are new, not unknown.
+		expect(now?.held.map((d) => d.originUnknown)).toEqual([
+			undefined,
+			undefined,
+		]);
+	});
+
+	// Decision 6: a linter that cannot judge the given bytes says nothing.
+	it("leaves the rows of a linter with no answer as they are", () => {
+		const rows = recorded("shellcheck", 1);
+		const facts = late(rows, [], ["shellcheck"]);
+		expect(ageNow(facts, FILE, unknown(rows))).toBeUndefined();
+	});
+
+	it("keeps a row unknown when its line's text is not known", () => {
+		const facts = late(recorded("shellcheck", 1), [finding(1, "shellcheck")]);
+		const bare = unknown([finding(1, "shellcheck")]);
+		expect(ageNow(facts, FILE, bare)).toBeUndefined();
 	});
 });
