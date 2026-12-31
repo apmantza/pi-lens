@@ -378,10 +378,7 @@ function saysToolMissing(rowDef, error) {
 		process.platform === "win32"
 			? [HIDDEN_COMMAND, ...rowDef.hide]
 			: [HIDDEN_COMMAND];
-	return (
-		rowDef.hide.length > 0 &&
-		gone.some((name) => error === `Runner error: spawn ${name} ENOENT`)
-	);
+	return gone.some((name) => error === `Runner error: spawn ${name} ENOENT`);
 }
 
 /** Judge one event's answer. `got` is the wrong answer a defect entry states. */
