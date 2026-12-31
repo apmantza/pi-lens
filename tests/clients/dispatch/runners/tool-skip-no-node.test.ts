@@ -106,6 +106,41 @@ describe.skipIf(process.platform === "win32")(
 			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
 		});
 
+		/** A tool found on PATH, outside the project and pi-lens's own tools. */
+		function installOnPath(command: string, body: string): void {
+			const bin = path.join(env.tmpDir, "global");
+			planted.push(writeExecutable(path.join(bin, command), body));
+			vi.stubEnv(
+				"PATH",
+				[bin, path.join(env.tmpDir, "host")].join(path.delimiter),
+			);
+		}
+
+		it("skips as runtime-missing when the PATH shim cannot find node", async () => {
+			installOnPath("markdownlint-cli2", "#!/usr/bin/env node\n");
+
+			expect(await runMarkdownlint()).toBe("runtime-missing");
+			expect(notices).toEqual(["pi-lens: " + NO_NODE_MESSAGE + "."]);
+		});
+
+		it("keeps a native binary that rejected its probe as probe-rejected", async () => {
+			installOnPath("markdownlint-cli2", "#!/bin/sh\nexit 2\n");
+
+			expect(await runMarkdownlint()).toBe("probe-rejected");
+			expect(notices).toEqual([]);
+		});
+
+		it("keeps a probe that exited 127 as probe-rejected when PATH has node", async () => {
+			installOnPath("markdownlint-cli2", "#!/bin/sh\nexit 127\n");
+			vi.stubEnv(
+				"PATH",
+				[process.env.PATH, path.dirname(realExecPath)].join(path.delimiter),
+			);
+
+			expect(await runMarkdownlint()).toBe("probe-rejected");
+			expect(notices).toEqual([]);
+		});
+
 		it("keeps an absent npm tool as not installed when PATH has node", () => {
 			vi.stubEnv("PATH", path.dirname(realExecPath));
 			expect(toolAbsentSkip(env.tmpDir, { id: "stylelint" }).skipReason).toBe(

@@ -24,7 +24,7 @@ import {
 	createGenerationSource,
 	type GenerationHandle,
 } from "../../../generation-guard.js";
-import { hostNodeDir, nodeProgram } from "../../../node-runtime.js";
+import { nodeProgram } from "../../../node-runtime.js";
 import { PathKeyedMap } from "../../../path-keyed-map.js";
 import {
 	isUnderDir,
@@ -121,7 +121,10 @@ export {
 } from "./availability-policy.js";
 
 /** The part of a verdict a tool-unusable skip reads (#5258). */
-export type ToolVerdict = Pick<AvailabilityVerdict, "outcome" | "cause">;
+export type ToolVerdict = Pick<
+	AvailabilityVerdict,
+	"outcome" | "cause" | "probeStatus"
+>;
 
 /** What a runner's resolution of its tool decided, for its skip (#5258). */
 export interface ToolVerdictSource {
@@ -180,7 +183,7 @@ export interface ToolSkipSource {
  * | verdict | reason |
  * | --- | --- |
  * | transient (probe timeout, host stall, unspawnable finder, retries spent), or a bad workspace | `probe-incomplete` |
- * | non-installable (found, rejected its version probe) | `probe-rejected` |
+ * | non-installable (found, rejected its version probe), unless it exited 127 and there is no Node (#6794) | `probe-rejected` |
  * | cause `policy-denied`, or trust refused the project binary the runner's own lookup found | `trust-refused` |
  * | missing otherwise, or no verdict, for a runtime the tool needs, or an npm tool on a host with no Node (#6794) | `runtime-missing` |
  * | missing otherwise, or no verdict, the managed install is off and the installer would install the tool | `install-disabled` |
@@ -200,7 +203,11 @@ export function toolAbsentSkip(
 	const verdict = ownVerdict ? tool.verdict : checker?.getVerdict(cwd);
 	if (verdict?.outcome === "transient" || verdict?.cause === "bad-cwd")
 		return skipped("probe-incomplete");
-	if (verdict?.outcome === "non-installable") return skipped("probe-rejected");
+	// #6794: 127 is `env` failing to find a shim's interpreter; without Node
+	// that rejection says nothing about the tool, so the Node question goes first.
+	const rejected = verdict?.outcome === "non-installable";
+	if (rejected && verdict?.probeStatus !== 127)
+		return skipped("probe-rejected");
 	if (
 		verdict?.cause === "policy-denied" ||
 		tool.trustRefused === true ||
@@ -213,11 +220,11 @@ export function toolAbsentSkip(
 	if (
 		tool.runtime === true ||
 		(managed &&
-			hostNodeDir() === undefined &&
 			getToolInstallStrategy(managed) === "npm" &&
 			nodeProgram(cwd) === undefined)
 	)
 		return skipped("runtime-missing");
+	if (rejected) return skipped("probe-rejected");
 	return skipped(
 		isToolInstallDisabled() &&
 			tool.id !== undefined &&
@@ -789,6 +796,8 @@ type AvailabilityCache = {
 	 * its version check, with the evidence; unset for any other verdict.
 	 */
 	rejectedOutput?: string | undefined;
+	/** Its exit status (#6794). */
+	probeStatus?: number | undefined;
 	/**
 	 * The PATH binary the current flight probed, unset when it ended on a
 	 * project or managed rung. A failed probe clears `command`, and a cached
@@ -1321,6 +1330,8 @@ export interface AvailabilityVerdict {
 	retryAtMs: number;
 	/** Probe output of a present binary that rejected its version check. */
 	rejectedOutput?: string;
+	/** Exit status of a probe that rejected a present binary. */
+	probeStatus?: number;
 }
 
 /**
@@ -1476,6 +1487,9 @@ export function createAvailabilityChecker(
 			cache.rejectedOutput = verdict.available
 				? undefined
 				: verdict.rejectedOutput;
+			cache.probeStatus = verdict.available
+				? undefined
+				: (verdict.evidence?.status ?? undefined);
 			if (verdict.available) {
 				if (verdict.command !== undefined) cache.command = verdict.command;
 				cache.latch.noteAvailable(verdict.cause);
@@ -1859,7 +1873,9 @@ export function createAvailabilityChecker(
 
 	function getVerdict(cwd?: string): AvailabilityVerdict {
 		ensureCurrentGeneration();
-		const { latch, elapsedMs, rejectedOutput } = getCache(cwd || process.cwd());
+		const { latch, elapsedMs, rejectedOutput, probeStatus } = getCache(
+			cwd || process.cwd(),
+		);
 		const outcome = latch.getOutcome();
 		return {
 			outcome,
@@ -1868,6 +1884,7 @@ export function createAvailabilityChecker(
 			latched: outcome === null || isLatchingOutcome(outcome),
 			retryAtMs: latch.getRetryAtMs(),
 			...(rejectedOutput !== undefined && { rejectedOutput }),
+			...(probeStatus !== undefined && { probeStatus }),
 		};
 	}
 

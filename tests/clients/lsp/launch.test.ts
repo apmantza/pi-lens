@@ -3,7 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withRegistryRead } from "../../support/fake-child.js";
+import {
+	isRegistryRead,
+	registryReadChild,
+	withRegistryRead,
+} from "../../support/fake-child.js";
 import { withPlatform } from "../../support/platform-stub.js";
 import {
 	removeTempDirSync,
@@ -493,6 +497,84 @@ describe("lsp launch", () => {
 	// killed it. The only argv assertion above is win32-only, so every other
 	// host launched the server with an empty argv unobserved. `launch.ts` reads
 	// the platform once at import, so the module is imported under a win32 stub.
+	// #6794: on a standalone pi both Node launch sites must look `node` up where
+	// the child would: the launch's cwd and env, never pi's own.
+	it("finds node in the launch's cwd and env, and says when there is none (#6794)", async () => {
+		vi.useFakeTimers();
+		const dir = setupTestEnvironment("pi-lens-ps1-").tmpDir;
+		const ps1 = path.join(dir, "bin", "test.ps1");
+		const jsTarget = path.join(dir, "pkg", "bin", "cli.js");
+		const tools = path.join(dir, "tools");
+		const project = path.join(dir, "project");
+		fs.mkdirSync(project);
+		for (const file of [ps1, jsTarget, path.join(tools, "node")])
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(jsTarget, "");
+		fs.writeFileSync(ps1, `"$basedir/../pkg/bin/cli.js" "$@"`);
+		for (const name of ["node", "node.exe"])
+			fs.writeFileSync(path.join(tools, name), "", { mode: 0o755 });
+
+		const spawned: string[] = [];
+		vi.doMock("node:child_process", () => ({
+			spawnSync: vi.fn(emptyRegistryRead),
+			execFileSync: vi.fn(() => ""),
+			spawn: vi.fn((command: string, args: string[]) => {
+				// The registry read gets no pid: on the real platform the spawn seam
+				// registers one for teardown.
+				if (isRegistryRead(args))
+					return Object.assign(registryReadChild(), { pid: undefined });
+				spawned.push(command);
+				return new MockChildProcess(4243);
+			}),
+		}));
+		vi.stubEnv("PATH", path.join(dir, "empty"));
+		vi.stubEnv("Path", path.join(dir, "empty"));
+		Object.defineProperty(process.versions, "bun", {
+			value: "1.4.4",
+			configurable: true,
+		});
+		// Relative, so the answer needs the launch's cwd as well as its env.
+		const entry = path.join("..", "tools");
+		const withNode = { cwd: project, env: { PATH: entry, Path: entry } };
+
+		try {
+			// Only `launch.ts`'s import-time platform is stubbed: the lookup runs
+			// on the host's own rules.
+			const { launchLSP, launchViaNode, withLspProjectCodePermission } =
+				await withPlatform(
+					"win32",
+					() => import("../../../clients/lsp/launch.js"),
+				);
+			const { setProjectTrustState, resetProjectTrust } =
+				await import("../../../clients/project-trust.js");
+			setProjectTrustState("trusted");
+			try {
+				for (const launch of [
+					() => launchViaNode(jsTarget, [], withNode),
+					() => launchLSP(ps1, [], withNode),
+				]) {
+					// An admitted root, so the relative entry survives the PATH scoping.
+					const running = withLspProjectCodePermission(true, launch);
+					await vi.advanceTimersByTimeAsync(600);
+					await running;
+				}
+				await expect(launchLSP(ps1, [], { cwd: project })).rejects.toThrow(
+					"no Node.js found",
+				);
+			} finally {
+				resetProjectTrust();
+			}
+		} finally {
+			Reflect.deleteProperty(process.versions, "bun");
+		}
+
+		expect(spawned).toHaveLength(2);
+		for (const command of spawned)
+			expect(path.normalize(command.toLowerCase())).toContain(
+				path.join(tools, "node").toLowerCase(),
+			);
+	});
+
 	it("hands the entry script and the caller's args to node when a .ps1 is bypassed (#4171)", async () => {
 		vi.useFakeTimers();
 		const dir = setupTestEnvironment("pi-lens-ps1-").tmpDir;
