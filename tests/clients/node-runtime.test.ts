@@ -160,6 +160,9 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 					group.kind.startsWith("node-"),
 				),
 			).toMatchObject([{ kind: "node-runtime-missing" }]);
+			expect(getDegradationSummary().map((group) => group.kind)).toContain(
+				"node-runtime-missing",
+			);
 		});
 
 		it("finds a node installed later in the same session", () => {
