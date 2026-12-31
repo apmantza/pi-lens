@@ -5275,15 +5275,14 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			const auxWire = await inProcessClient("opengrep-aux", root);
 			const primaryWire = await inProcessClient("typescript", root);
 			const auxOutcomes: (PushWaitOutcome | void)[] = [];
-			const aux =
-				end === "client-died"
-					? wrapWait(auxWire, { after: () => auxWire.crash() }, auxOutcomes)
-					: new Proxy(auxWire.client, {
-							get: (target, property, receiver) =>
-								property === "waitForDiagnostics"
-									? async () => (auxOutcomes.push(end), end)
-									: Reflect.get(target, property, receiver),
-						});
+			if (end === "not-covered") {
+				vi.spyOn(auxWire.client, "waitForDiagnostics").mockResolvedValue(end);
+			}
+			const aux = wrapWait(
+				auxWire,
+				end === "client-died" ? { after: () => auxWire.crash() } : {},
+				auxOutcomes,
+			);
 			const primary = wrapWait(
 				primaryWire,
 				{ after: () => primaryWire.crash() },
