@@ -292,12 +292,10 @@ function mergeSpellings(
 ): Record<string, unknown> {
 	const merged = { ...server.fields, ...override.fields };
 	for (const [key, mine] of Object.entries(server.fields)) {
-		const theirs = override.fields[key];
-		if (!Object.hasOwn(override.fields, key)) continue;
 		const at = `${server.pointer}/${key}`;
 		const overrideAt = `${override.pointer}/${key}`;
 		const left = asRecord(mine);
-		const right = asRecord(theirs);
+		const right = asRecord(override.fields[key]);
 		if (left && right) {
 			merged[key] = mergeSpellings(
 				resolution,
