@@ -147,7 +147,7 @@ describe.skipIf(process.platform === "win32")("on a standalone pi", () => {
 		it("starts nothing and tells the user once", async () => {
 			expect(await readOnly()).toEqual({
 				kind: "not-checked",
-				skipReason: "runtime-missing",
+				noNode: true,
 				reason: NO_NODE_MESSAGE,
 			});
 			await expect(launchViaNode("server.js")).rejects.toThrow(NO_NODE_MESSAGE);

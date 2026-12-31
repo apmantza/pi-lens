@@ -176,7 +176,9 @@ const markdownlintRunner: RunnerDefinition = {
 			args,
 		});
 		if (invocation.kind === "not-checked") {
-			return skipped(invocation.skipReason);
+			return invocation.noNode
+				? skipped("runtime-missing")
+				: skipped("read-only-check-unavailable");
 		}
 		// #5413: a timeout arms the cooldown in `safeSpawnAsync`, keyed by this
 		// runner's id (the dispatcher's runner scope), and the dispatcher skips
