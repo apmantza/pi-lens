@@ -541,6 +541,13 @@ export function withUnknownOrigin(
 	return { ...d, originUnknown: reason };
 }
 
+/** `from` without the rows that were there before the first edit. */
+export function notOld(from: Diagnostic[], origins: Origins): Diagnostic[] {
+	return from.flatMap((d) =>
+		origins.old.has(d) ? [] : [withUnknownOrigin(d, origins)],
+	);
+}
+
 /**
  * `rows` of the file's blocker record as the linters' answer has them by now:
  * `held` still block, `old` were there before the first edit. Only a row whose

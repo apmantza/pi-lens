@@ -85,6 +85,7 @@ import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
 import {
 	currentReplayPart,
+	formatWriteOrdinal,
 	type ReplayPart,
 	resyncCommitGateForReadOnlyTurn,
 	retireRenderedWidgetDemotions,
@@ -436,25 +437,6 @@ export function cancelLSPIdleReset(): void {
  */
 const RESOLVED_SHARE_OF_CHARS = 0.4;
 const RESOLVED_MAX_LINES = 5;
-
-/**
- * #3218 criterion 2: "1st", "2nd", "3rd", "4th" … for a retiring write's
- * index in the "Resolved this turn" line. A bare `${n}th` reads as "1th".
- */
-function formatWriteOrdinal(n: number): string {
-	const mod100 = n % 100;
-	if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
-	switch (n % 10) {
-		case 1:
-			return `${n}st`;
-		case 2:
-			return `${n}nd`; // spellchecker:disable-line
-		case 3:
-			return `${n}rd`;
-		default:
-			return `${n}th`;
-	}
-}
 
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	await settleTurn(deps, composeTurnEnd);

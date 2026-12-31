@@ -292,6 +292,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "a65a2fc73147ea76",
 		reason: PRE_RULE,
 	}, // :292, :379
+	"clients/content-stamp.ts": {
+		silent: 1,
+		sites: "8104820465c2c437",
+		reason:
+			"the failure is the answer: the error code is the returned state (`unreadable:<code>`), which the caller compares",
+	}, // :24, moved unchanged from runtime-tool-result.ts (#4483)
 	"clients/dead-code-client.ts": {
 		silent: 1,
 		sites: "0e5c090f273cc987",
@@ -1141,10 +1147,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 6,
-		sites: "4939addff4d2e4fb",
+		silent: 5,
+		sites: "fcb960fb95a12b1e",
 		reason: SHARP_TOOL_RESULT,
-	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce)
+	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce; 6 -> 5, #4483: `getFileStateHash` moved to content-stamp.ts)
 	// 20 -> 13 (#6165): the test runs' seven moved to
 	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
 	// 13 -> 9 (#6165): the dead-code lane's four moved with it.

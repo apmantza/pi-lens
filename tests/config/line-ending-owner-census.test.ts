@@ -288,8 +288,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/review-graph/builder.ts regex x1": ANALYSIS,
 	"clients/review-graph/import-resolvers.ts regex x1": CHAR_CLASS,
 	"clients/review-graph/workspace-modules.ts regex x1": CONFIG,
-	"clients/runtime-turn.ts number x1":
-		"13 bounds the English ordinal-suffix rule (11, 12, 13), not a carriage return",
 	"clients/safe-spawn.ts regex x1":
 		"refuses CR and LF in a `cmd.exe` argument (#817): a character class for a security refusal, not a fold",
 	"clients/session-repository.ts regex x1": OUTPUT,
@@ -301,6 +299,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"a shell lexer's line-comment end test (LF or CR): a character test over command text, not a fold",
 	"clients/tree-sitter-symbol-extractor.ts regex x3":
 		"reads a node's own text (a doc comment, a first line, an import specifier capture) the grammar produced; no offset into the file leaves it",
+	"clients/turn-end/blockers.ts number x1":
+		"13 bounds the English ordinal-suffix rule (11, 12, 13), not a carriage return",
 	"clients/word-index.ts regex x4": HOST_LINES,
 	"tools/lens-diagnostic-mark.ts regex x1": HOST_LINES,
 	"tools/lsp-navigation.ts number x1": SYMBOL_KIND,

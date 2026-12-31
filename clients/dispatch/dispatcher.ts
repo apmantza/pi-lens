@@ -140,6 +140,7 @@ import {
 } from "./late-delta.js";
 import { hasPendingAuxiliaryCoverage } from "../lsp/pending-aux-coverage.js";
 import {
+	notOld,
 	originReader,
 	takeOrigins,
 	withUnknownOrigin,
@@ -3031,13 +3032,9 @@ async function dispatchHeld(
 		});
 		preEditSeed = origins.asked;
 		preExisting = rows.filter((d) => origins.old.has(d));
-		const notOld = (from: Diagnostic[]) =>
-			from.flatMap((d) =>
-				origins.old.has(d) ? [] : [withUnknownOrigin(d, origins)],
-			);
-		visibleDiagnostics = notOld(visibleDiagnostics);
-		heldBackBlockers = notOld(heldBackBlockers);
-		stillObserved = notOld(stillObserved);
+		visibleDiagnostics = notOld(visibleDiagnostics, origins);
+		heldBackBlockers = notOld(heldBackBlockers, origins);
+		stillObserved = notOld(stillObserved, origins);
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
 
