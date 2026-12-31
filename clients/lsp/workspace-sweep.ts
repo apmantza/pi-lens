@@ -163,6 +163,7 @@ export type LSPWorkspaceUnconfirmedReason =
 	// #4403 round 4: the operator disabled the primary and its `fallbackFor`
 	// alternate could not start, or was still starting. A retry may help.
 	| "primary_disabled_fallback"
+	| "primary_no_node"
 	// #6083: the touch completed without a deadline lapse, but the primary
 	// did not answer — a custom primary with no pull provider has published
 	// nothing for this file. Retrying after it publishes may help; until
@@ -176,6 +177,7 @@ const SWEEP_REASON_FOR_CAUSE: Record<
 > = {
 	unstarted: "primary_unavailable",
 	either: "primary_unavailable",
+	noNode: "primary_no_node",
 	trustRefused: "primary_trust_refused",
 	eitherTrust: "primary_trust_mixed",
 	disabled: "primary_disabled",

@@ -1677,3 +1677,43 @@ export interface RunnerRegistry {
 	list(): RunnerDefinition[];
 	clear(): void;
 }
+
+export interface RunnerLatency {
+	runnerId: string;
+	startTime: number;
+	endTime: number;
+	durationMs: number;
+	status:
+		| "succeeded"
+		| "failed"
+		| "deferred"
+		| "skipped"
+		| "when_skipped"
+		| "test_file_skipped"
+		| "pending";
+	diagnosticCount: number;
+	semantic: string;
+	/** The runner's own `failureKind`, when it set one (#3781). */
+	failureKind?: string;
+	/** #5285 r3: the run read part of the file (`RunnerResult.inconclusive`). */
+	inconclusive?: true;
+	skipReason?: RunnerSkipReason;
+	primaryNoDiagnostics?: true;
+	inconclusiveReason?: import("../lsp/diagnostic-binding.js").TouchInconclusiveReason;
+	/** WHO supplied the `covered-by-primary` claim (#3968 F2). */
+	claimSource?: RunnerClaimSource;
+	unconfirmedServerIds?: readonly string[];
+	deferredServerIds?: readonly string[];
+	/** #5812 r5: the runner's own `answeredServerIds`. */
+	answeredServerIds?: readonly string[];
+	/** #4403: the runner's own `primaryUnavailableCause`. */
+	primaryUnavailableCause?: PrimaryUnavailableCause;
+	/** #4403: the runner's own `disabledPrimaryServerIds`. */
+	disabledPrimaryServerIds?: readonly string[];
+	/** #4638 r3 (N2): the runner's own `withheldNotice`, rendered inline. */
+	withheldNotice?: string;
+	/** #6733: the runner's own `spawnTimedOut`. */
+	spawnTimedOut?: true;
+	/** #6735: the tool refused its config; the coverage notice names it. */
+	rejectedConfig?: RejectedConfig;
+}

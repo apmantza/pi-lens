@@ -147,8 +147,12 @@ export const KIND_EXTENSIONS: Record<FileKind, readonly string[]> = {
 	zig: [".zig", ".zon"],
 };
 
-/** Return whether a path has an extension registered for the given file kind. */
-function hasKindExtension(filePath: string, kind: FileKind): boolean {
+/**
+ * Whether a path has an extension registered for the given file kind. Unlike
+ * `isFileKind` it ignores special file names, so `dockerfile.go` is still Go
+ * to a compiler-facing check (#6376).
+ */
+export function hasKindExtension(filePath: string, kind: FileKind): boolean {
 	const extension = extname(filePath).toLowerCase();
 	return KIND_EXTENSIONS[kind].some((candidate) => candidate === extension);
 }
@@ -156,8 +160,8 @@ function hasKindExtension(filePath: string, kind: FileKind): boolean {
 // The ordinary JS/TS source family: the jsts kinds minus Vue/Svelte.
 // Vue/Svelte files are classified as jsts for project-wide discovery, but
 // their embedded-language contents are neither valid inputs for the
-// tree-sitter fact providers nor source for the bulk scanners (jscpd, the
-// startup count, the review-graph walk). madge keeps its own list
+// tree-sitter fact providers nor source for the bulk scanners (jscpd and the
+// startup count). madge keeps its own list
 // (`MADGE_EXTENSIONS`, dependency-checker.ts): it reads what madge reads. #5446: this is the ONE
 // answer to "is this a JS/TS source file" — a scanner that spells
 // `ts|tsx|js|jsx` by hand leaves `.mts`/`.cts` (and `.mjs`/`.cjs`) out.
@@ -425,6 +429,34 @@ export const CODE_KINDS: ReadonlySet<FileKind> = new Set<FileKind>([
 	"terragrunt",
 	"zig",
 ]);
+
+/** Code kinds whose files run or configure things but import no package. */
+const NON_IMPORTING_KINDS: ReadonlySet<FileKind> = new Set<FileKind>([
+	"cmake",
+	"cue",
+	"docker",
+	"fish",
+	"helm-template",
+	"nix",
+	"powershell",
+	"prisma",
+	"shell",
+	"sql",
+	"terraform",
+	"terragrunt",
+]);
+
+/**
+ * Whether a file can import another package, by extension. A capped walk for
+ * dependents asks this, not `isCodeKindFile`: 20 SQL files would otherwise use
+ * up the cap before the first source file (#6376).
+ */
+export function isImportingSourceFile(filePath: string): boolean {
+	const kind = EXT_TO_KIND.get(extname(filePath).toLowerCase());
+	return (
+		kind !== undefined && CODE_KINDS.has(kind) && !NON_IMPORTING_KINDS.has(kind)
+	);
+}
 
 /** Data/doc/markup/config kinds — still enumerated (that's #894's point), but
  * deprioritized against {@link CODE_KINDS} in budgeted walks and rankings. */

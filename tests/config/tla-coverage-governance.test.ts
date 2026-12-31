@@ -1362,6 +1362,9 @@ describe("dispatcher seam row (#3906 AC2, #4484)", () => {
 		expect(reason).toContain("filterDelta");
 		expect(reason).toContain("buildCoverageNotice");
 		expect(reason).toMatch(/no formal family|unmodelled/i);
+		expect(map.notes?.["clients/dispatch/coverage-notice.ts"]).toMatch(
+			/no formal family|unmodelled/i,
+		);
 	});
 
 	it("removes dispatch/dispatcher from the unlisted note but keeps its siblings", () => {
