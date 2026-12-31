@@ -10,6 +10,7 @@
  * is best-effort and never throws.
  */
 
+import { inspect } from "node:util";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -234,7 +235,11 @@ export function formatInstallDiagnostics(
 	const lines: string[] = [];
 	lines.push("──────── pi-lens install diagnostics ────────");
 	if (cause) {
-		const msg = (cause as Error)?.message ?? String(cause);
+		const msg =
+			(cause as Error)?.message ??
+			(typeof cause === "string"
+				? cause
+				: inspect(cause, { breakLength: Number.POSITIVE_INFINITY }));
 		lines.push(`LOAD ERROR: ${msg}`);
 	}
 	lines.push(`pi-lens:   ${diag.piLensVersion}`);

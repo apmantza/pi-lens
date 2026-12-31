@@ -13,7 +13,8 @@
  * next session, the formatter cache's documented limitation.
  */
 
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import * as path from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { BoundedLruCache } from "./bounded-cache.js";
 import { normalizeFilePath, normalizeMapKey } from "./path-utils.js";
 import {
@@ -52,7 +53,7 @@ const cacheCounters = { hits: 0, misses: 0 };
 
 /** The cached (or freshly resolved) policy map for `filePath`'s directory. */
 function cachedLanguageConfig(filePath: string): CachedLanguageConfig {
-	const dir = dirname(resolve(filePath));
+	const dir = dirname(path.resolve(filePath));
 	// One entry per directory identity, however the path is spelled.
 	const key = normalizeMapKey(dir);
 	const cached = languageConfigCache.get(key);
@@ -107,7 +108,7 @@ function isConfigLocation(filePath: string): boolean {
 	// An absolute spelling reaches the key as written: a lexical fold first
 	// would resolve a `..` after a link the way no kernel does.
 	const keyOf = (spelled: string): string =>
-		normalizeFilePath(isAbsolute(spelled) ? spelled : resolve(spelled));
+		normalizeFilePath(isAbsolute(spelled) ? spelled : path.resolve(spelled));
 	const written = keyOf(filePath);
 	const isWritten = (candidate: string): boolean =>
 		keyOf(candidate) === written;

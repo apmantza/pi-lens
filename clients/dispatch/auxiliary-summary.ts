@@ -11,6 +11,7 @@
  * (post-severity) counts.
  */
 
+import { normalizeForLedger } from "../ledger-bounds.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import type { LSPDiagnostic } from "../lsp/client.js";
 import { getServerById } from "../lsp/server.js";
@@ -193,7 +194,7 @@ export function parseAuxiliaryParams(params: {
 			!(AUXILIARY_MODES as readonly string[]).includes(params.auxiliary)
 		) {
 			return refusal(
-				`Unknown auxiliary mode "${String(params.auxiliary)}". Accepted modes: ${AUXILIARY_MODES.join(", ")}.`,
+				`Unknown auxiliary mode "${normalizeForLedger(params.auxiliary)}". Accepted modes: ${AUXILIARY_MODES.join(", ")}.`,
 			);
 		}
 		explicitMode = params.auxiliary as AuxiliaryMode;
@@ -210,7 +211,7 @@ export function parseAuxiliaryParams(params: {
 			params.ruleOffset < 0
 		) {
 			return refusal(
-				`ruleOffset must be an integer >= 0; received ${String(params.ruleOffset)}.`,
+				`ruleOffset must be an integer >= 0; received ${normalizeForLedger(params.ruleOffset)}.`,
 			);
 		}
 		ruleOffset = params.ruleOffset;

@@ -15,7 +15,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	isUnderDir,
 	normalizeFilePath,
@@ -221,7 +221,9 @@ export function listLinkedWorktreeRoots(commonDir: string): string[] {
 			const entryDir = join(commonDir, "worktrees", name);
 			const gitFile = fs.readFileSync(join(entryDir, "gitdir"), "utf-8").trim();
 			if (gitFile) {
-				const root = realpathOrResolve(dirname(resolve(entryDir, gitFile)));
+				const root = realpathOrResolve(
+					dirname(path.resolve(entryDir, gitFile)),
+				);
 				// A prunable registration can outlive its checkout. Do not let that
 				// stale identity hide a later plain directory from scanners (#4132).
 				if (fs.existsSync(join(root, ".git"))) roots.push(root);

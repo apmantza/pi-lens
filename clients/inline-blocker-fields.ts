@@ -11,7 +11,8 @@
  * call these two functions instead.
  */
 
-import { isAbsolute, resolve } from "node:path";
+import * as path from "node:path";
+import { isAbsolute } from "node:path";
 import type { Diagnostic, OriginUnknownReason } from "./dispatch/types.js";
 import { normalizeEphemeralMapKey } from "./path-utils.js";
 
@@ -103,7 +104,7 @@ export function isCrossFileBlocker(
 	if (!d.filePath) return false;
 	const cited =
 		root !== undefined && !isAbsolute(d.filePath)
-			? resolve(root, d.filePath)
+			? path.resolve(root, d.filePath)
 			: d.filePath;
 	return normalizeEphemeralMapKey(cited) !== normalizeEphemeralMapKey(filePath);
 }
