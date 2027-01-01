@@ -125,6 +125,26 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		expect(said()).toEqual([["gone.ts: "]]);
 	});
 
+	// Folder permissions stop neither root nor Windows.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"never sends an unchecked file that cannot be read now as clean",
+		async () => {
+			fs.mkdirSync(join(env.tmpDir, "shut"));
+			const a = file("shut/a.ts");
+			recordDiagnostics(a, [], undefined, undefined, { reason: "silent" });
+			await flushed();
+			sent.length = 0;
+			fs.chmodSync(join(env.tmpDir, "shut"), 0o000);
+			try {
+				expect(await reconcileStaleWidgetFiles()).toBe(1);
+				await flushed();
+				expect(said()).toEqual([]);
+			} finally {
+				fs.chmodSync(join(env.tmpDir, "shut"), 0o755);
+			}
+		},
+	);
+
 	it("never sends a changed file nobody rechecked as clean", async () => {
 		const a = file("a.ts");
 		recordDiagnostics(a, [row("old", { serverId: undefined, tool: "tsc" })]);

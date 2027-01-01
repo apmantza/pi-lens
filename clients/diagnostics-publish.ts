@@ -212,11 +212,7 @@ export function noteFindingsChanged(
  * file with findings that is gone.
  */
 export function announceEverything(source: FindingsSource): void {
-	for (const [key, last] of announced) {
-		// An empty list would call a file nobody checked clean.
-		if (last.hasRows) last.sent = "";
-		else announced.delete(key);
-	}
+	for (const last of announced.values()) last.sent = "";
 	compareAll = true;
 	noteFindingsChanged(source, []);
 }
@@ -238,9 +234,13 @@ function flushFindings(source: FindingsSource): void {
 				const last = announced.get(key);
 				const now = source.read(key);
 				if (!now?.diagnostics.length && now?.unchecked === undefined) {
-					// Nothing to say, and nothing held elsewhere. A record that left
-					// without a notice was dropped for room: it proves nothing clean.
-					if (!last || (!now && !last.hasRows && !explicit.has(key))) continue;
+					if (!last) continue;
+					// A record that left without a notice proves nothing: an empty
+					// list would call a file nobody checked clean.
+					if (!now && !last.hasRows && !explicit.has(key)) {
+						announced.delete(key);
+						continue;
+					}
 					files.push({ path: last.path, diagnostics: [] });
 					next.set(key, undefined);
 					continue;
