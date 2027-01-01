@@ -920,7 +920,8 @@ function rawFileUriSites(root: SgNode): PathIdentitySite[] {
 	})) {
 		if (!BRAND_NAMES.has(cookedIdentifier(node.text()))) continue;
 		const forge = brandForgeAncestor(node);
-		if (forge !== undefined) site(node, `FileUri in ${forge}`);
+		if (forge !== undefined)
+			site(node, `${cookedIdentifier(node.text())} in ${forge}`);
 	}
 	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
 		const callee = call.field("function");
@@ -931,8 +932,20 @@ function rawFileUriSites(root: SgNode): PathIdentitySite[] {
 	return sites;
 }
 
-/** The brand type and its symbol; only `clients/path-utils.ts` may forge them. */
-const BRAND_NAMES: ReadonlySet<string> = new Set(["FileUri", "fileUriBrand"]);
+/**
+ * Each brand type and its symbol; only the module that declares it may forge it
+ * (`clients/path-utils.ts`, `clients/path-types.ts`).
+ */
+const BRAND_NAMES: ReadonlySet<string> = new Set([
+	"FileUri",
+	"fileUriBrand",
+	"PathKey",
+	"pathKeyBrand",
+	"BaseDir",
+	"baseDirBrand",
+	"DiskPath",
+	"diskPathBrand",
+]);
 
 /**
  * Ancestors that turn a mention of the brand into a forge or a carrier: an

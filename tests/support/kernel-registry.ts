@@ -400,6 +400,22 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["getPackageRoot:aaccb5c9"],
 			reason: MODULE_LOCATION,
 		}, // :29 (`importMetaUrl`)
+		"clients/path-types.ts#raw-file-uri": {
+			sites: [
+				"08801b69",
+				"31fddca5",
+				"4799a1bf",
+				"f1af317b",
+				"22b60251",
+				"a26c211d",
+				"ae8388f3",
+				"toolBaseDir:4996f3c2",
+				"diskFrom:360ef317",
+				"pathKeyOf:4226a0bb",
+			],
+			reason:
+				"declares the path brands and holds their only casts (#6375); it builds no file URI and derives no key outside path-utils",
+		},
 		"clients/pipeline.ts#path-resolve-keyed": {
 			sites: ["snapshotDirInto:9d0b3964", "runAutofix:7e0619f6"],
 			reason: PIPELINE_ONE_FORM,

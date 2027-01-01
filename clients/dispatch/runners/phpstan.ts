@@ -9,6 +9,7 @@ import {
 } from "../../package-manager.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { toolBaseDir } from "../../path-types.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -103,13 +104,14 @@ export function parsePhpstanJson(
 	)
 		return null;
 	const diagnostics: Diagnostic[] = [];
+	const ranIn = toolBaseDir(cwd);
 
 	for (const [file, fileErrors] of Object.entries(output.files ?? {})) {
-		const filePath = reportedPath(cwd, file, fallbackPath);
+		const { filePath, note } = reportedPath(ranIn, file, fallbackPath);
 		for (const err of fileErrors.messages) {
 			diagnostics.push({
 				id: `phpstan:${err.line ?? 1}:${err.message.slice(0, 40)}`,
-				message: err.message,
+				message: note + err.message,
 				filePath,
 				line: err.line ?? 1,
 				column: 1,

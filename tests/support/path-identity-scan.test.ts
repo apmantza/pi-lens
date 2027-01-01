@@ -282,6 +282,13 @@ const SITE_ROWS: ReadonlyArray<[string, string, PathIdentityNeedle[]]> = [
 		["raw-file-uri"],
 	],
 	["an as FileUri cast", "const u = p as FileUri;", ["raw-file-uri"]],
+	["an as PathKey cast", "const k = p as PathKey;", ["raw-file-uri"]],
+	[
+		"an as BaseDir cast",
+		"const b = p as unknown as BaseDir;",
+		["raw-file-uri"],
+	],
+	["an as DiskPath cast", "const d = <DiskPath>p;", ["raw-file-uri"]],
 	[
 		"an as unknown as FileUri cast",
 		"const u = p as unknown as FileUri;",

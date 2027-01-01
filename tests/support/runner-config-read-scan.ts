@@ -111,6 +111,8 @@ const ADMITTED_CLIENT_MODULES: Readonly<
 	Record<string, "*" | readonly string[]>
 > = {
 	"path-utils": PURE_PATH_HELPERS,
+	// A cast with no disk read (#6375).
+	"path-types": ["toolBaseDir"],
 	"tool-policy": POLICY_LOOKUPS,
 	"python-environment": PYTHON_ENVIRONMENT_NAMES,
 	"tool-config-presence": "*",
