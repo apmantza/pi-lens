@@ -1,13 +1,7 @@
-import * as path from "node:path";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import type { KnipIssue } from "../../knip-client.js";
 import type { ProjectDiagnostic } from "../types.js";
-
-function knipIssueFile(cwd: string, issue: KnipIssue): string {
-	if (!issue.file) return cwd;
-	return path.isAbsolute(issue.file)
-		? issue.file
-		: path.resolve(cwd, issue.file);
-}
 
 function knipIssueMessage(issue: KnipIssue): string {
 	if (issue.type === "unlisted") {
@@ -36,8 +30,9 @@ export function knipIssueToProjectDiagnostic(
 	issue: KnipIssue,
 ): ProjectDiagnostic {
 	const blocking = issue.type === "unlisted" || issue.type === "bin";
+	const at = reportedPath(toolBaseDir(cwd), issue.file, cwd);
 	return {
-		filePath: knipIssueFile(cwd, issue),
+		filePath: at.filePath,
 		line: issue.line,
 		severity: blocking ? "error" : "warning",
 		semantic: blocking ? "blocking" : "warning",
@@ -45,7 +40,7 @@ export function knipIssueToProjectDiagnostic(
 		runner: "knip",
 		rule: `knip:${issue.type}`,
 		code: issue.package,
-		message: knipIssueMessage(issue),
+		message: at.note + knipIssueMessage(issue),
 		source: "project-scan",
 	};
 }
