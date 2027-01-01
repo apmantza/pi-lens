@@ -44,7 +44,7 @@ import {
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { SessionScope } from "../session-scope.js";
 import type { TestRunnerClient } from "../test-runner-client.js";
-import type { DeliveryHold } from "./delivery-holds.js";
+import type { TurnEndPart } from "./message.js";
 
 /** What the composer read at entry that the runs are judged and put back with. */
 export interface CascadeTurnInput {
@@ -65,19 +65,10 @@ export interface CascadeTurnInput {
 /** The composer's message, which the cascade parts go into. */
 export interface CascadeMessage {
 	testRunnerClient: TestRunnerClient;
-	/**
-	 * Pushes the one blocker section. `showsFinding` false leaves it out of the
-	 * commit gate's record (#5790).
-	 */
-	tellSection(
-		section: string,
-		files: readonly string[],
-		showsFinding: boolean,
-	): void;
-	/** Pushes one coverage-gap advisory, with the files it names. */
-	tellGap(advisory: string, files: readonly string[]): void;
-	/** Like the parts, pushed as each is told: a later throw still puts back. */
-	holds: DeliveryHold[];
+	/** Adds the one blocker section. */
+	tellSection(part: TurnEndPart): void;
+	/** Adds one coverage-gap advisory, with the files it names. */
+	tellGap(part: TurnEndPart): void;
 }
 
 /** The cascade's share of one turn end, after the runs have settled. */
@@ -687,10 +678,8 @@ function tellSection(
 	if (unansweredLines.length > 0) parts.unshift(unansweredLines.join("\n"));
 	if (parts.length > 0) {
 		const section = parts.join("\n\n");
-		sinks.tellSection(section, sectionPrimaries, sectionShowsFinding);
 		const shownServerIds = [...shownUnansweredServerIds];
-		sinks.holds.push({
-			part: section,
+		const hold: TurnEndPart["hold"] = {
 			// #6296 r6: this onHeld restore lands through the turn-entry
 			// cascade cell and fences itself in writeCascadeCell, never the
 			// coordinator's holdScope; every other callback keeps holdScope.
@@ -725,8 +714,14 @@ function tellSection(
 			onHeld: () => {
 				for (const run of sectionRuns) putBack(input, run, "section");
 			},
+		};
+		sinks.tellSection({
+			text: section,
+			speaksFor: { cites: sectionPrimaries },
+			noFinding: !sectionShowsFinding,
+			hold,
 		});
-		// #1446 item 1: proves the cascade section reached `blockerParts` —
+		// #1446 item 1: proves the cascade section reached the blocker tier —
 		// i.e. it was QUEUED for persistence into the turn-end advisory — not
 		// that it reached the agent. The counters alone (cascade_result,
 		// cascade_turn_end) never confirmed even that much, only computation.
@@ -1209,12 +1204,14 @@ function tellCascade(
 	/** Pushes one coverage-gap advisory; a cut one hands its runs back. */
 	const sayGap: SayGap = (advisory, named, runs, cut) => {
 		if (advisory === undefined) return;
-		sinks.tellGap(advisory, named);
-		sinks.holds.push({
-			part: advisory,
-			onHeldSelfFenced: true,
-			onHeld: () => {
-				for (const run of runs) putBack(input, run, cut);
+		sinks.tellGap({
+			text: advisory,
+			speaksFor: { cites: named },
+			hold: {
+				onHeldSelfFenced: true,
+				onHeld: () => {
+					for (const run of runs) putBack(input, run, cut);
+				},
 			},
 		});
 	};

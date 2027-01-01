@@ -16,7 +16,7 @@
  * chosen to be surface-specific so a stub of a DIFFERENT surface's call to
  * the same shared gate function cannot satisfy it. (2) `clients/runtime-turn.ts`
  * and `tools/lens-diagnostics.ts` are REALLY scanned for their render-seam
- * shapes (`blockerParts.push`/`advisoryParts.push`/`staleSecretParts.push`,
+ * shapes (`.addPart(`,
  * and `format*Mode` function definitions) and every seam found must carry an
  * `@delivery-surface: <id>` tag naming a real registry entry — an untagged
  * seam fails the suite, exactly the session-state sweep's "registered or
@@ -75,6 +75,7 @@ const EXPECTED_SURFACE_IDS = [
 	"runtime-turn:trivy-cve-advisory",
 	"runtime-turn:trivy-license-advisory",
 	"runtime-turn:dead-code-advisory",
+	"runtime-turn:deleted-test-release",
 	"runtime-turn:knip-blocker",
 	"runtime-turn:knip-advisory",
 	"runtime-turn:actionable-warnings-advisory",
@@ -85,6 +86,7 @@ const EXPECTED_SURFACE_IDS = [
 	// surface, and records blockers the commit gate reads.
 	"runtime-turn:late-primary-findings",
 	"runtime-turn:late-runner-findings",
+	"runtime-turn:resolved-blockers",
 	// #6758: the composer's pushes of what `turn-end/cascade.ts` words.
 	"runtime-turn:cascade-section",
 	"runtime-turn:cascade-gap-notes",
@@ -146,7 +148,7 @@ const TAG = tagPattern("delivery-surface");
 const SEAM_SHAPES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
 	{
 		name: "turn-end tier push",
-		pattern: /\b(blockerParts|advisoryParts|staleSecretParts)\.push\(/,
+		pattern: /\.addPart\(/,
 	},
 	{
 		name: "lens_diagnostics mode report",
@@ -342,7 +344,7 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 			`
 function handleTurnEnd() {
 	// a brand-new surface nobody registered
-	advisoryParts.push("some new finding with no freshness gate");
+	message.addPart("some new finding with no freshness gate");
 }
 `,
 		);
@@ -356,7 +358,7 @@ function handleTurnEnd() {
 			`
 function handleTurnEnd() {
 	// @delivery-surface: runtime-turn:totally-made-up-id
-	advisoryParts.push(report);
+	message.addPart(report);
 }
 `,
 		);
@@ -371,7 +373,7 @@ function handleTurnEnd() {
 		() => {
 			const problems = withSyntheticTree(
 				{
-					"clients/notes.ts": `// see advisoryParts.push(x) and formatCascadeNeighborDiagnostics(cwd, n)
+					"clients/notes.ts": `// see message.addPart(x) and formatCascadeNeighborDiagnostics(cwd, n)
 /* function formatLegacyMode() was retired */
 export const hint = "call formatCascadeNeighborDiagnostics(cwd, n) here";
 `,
@@ -392,8 +394,8 @@ export const hint = "call formatCascadeNeighborDiagnostics(cwd, n) here";
 			`
 function handleTurnEnd() {
 	// @delivery-surface: runtime-turn:knip-advisory
-	advisoryParts.push("the real, registered finding");
-	advisoryParts.push("a brand-new finding pasted right after it — unregistered");
+	message.addPart("the real, registered finding");
+	message.addPart("a brand-new finding pasted right after it — unregistered");
 }
 `,
 		);
@@ -410,9 +412,9 @@ function handleTurnEnd() {
 function handleTurnEnd() {
 	// @delivery-surface: runtime-turn:knip-advisory
 
-	advisoryParts.push("the real, registered finding");
+	message.addPart("the real, registered finding");
 
-	advisoryParts.push("a second finding, blank-line-separated, still unregistered");
+	message.addPart("a second finding, blank-line-separated, still unregistered");
 }
 `,
 		);
@@ -2045,7 +2047,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			");",
 			...filler,
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("a rogue finding wearing a real tag, far away");',
+			'message.addPart("a rogue finding wearing a real tag, far away");',
 		];
 		const rogueSource = rogueLines.join("\n");
 		const strippedLines = stripCommentsOnly(rogueSource).split("\n");
@@ -2083,10 +2085,10 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			...realGateLines,
 			...spacer(69), // rogue sits 69 lines from the real gate — inside the window
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("a rogue finding, CLOSER to the real gate than the legit seam");',
+			'message.addPart("a rogue finding, CLOSER to the real gate than the legit seam");',
 			...spacer(29), // the "legitimate" seam sits further still (98 lines total)
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("the finding that would have been the real one");',
+			'message.addPart("the finding that would have been the real one");',
 		];
 		const rogueSource = rogueLines.join("\n");
 		const strippedLines = stripCommentsOnly(rogueSource).split("\n");
@@ -2117,7 +2119,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const strippedLines = stripCommentsOnly(stubbedSource).split("\n");
 		const seams = scanTaggedSeams(stubbedSource, RUNTIME_TURN_SEAM_PATTERN);
@@ -2145,7 +2147,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const strippedLines = stripCommentsOnly(ungatedSource).split("\n");
 		const seams = scanTaggedSeams(ungatedSource, RUNTIME_TURN_SEAM_PATTERN);
@@ -2170,7 +2172,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const problems = checkRuntimeTurnSeamEvidenceExclusive(
 			"runtime-turn:secrets-gitleaks",
@@ -2189,7 +2191,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const problems = checkRuntimeTurnSeamEvidenceExclusive(
 			"runtime-turn:secrets-gitleaks",
@@ -2215,7 +2217,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"    gitleaksGate,",
 			"  );",
 			"  // @delivery-surface: runtime-turn:secrets-gitleaks",
-			'  advisoryParts.push("finding");',
+			'  message.addPart("finding");',
 			"}",
 		].join("\n");
 		const strippedLines = stripCommentsOnly(shadowedSource).split("\n");
@@ -2244,7 +2246,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const problems = checkRuntimeTurnSeamEvidenceExclusive(
 			"runtime-turn:secrets-gitleaks",
@@ -2280,7 +2282,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 				"    gitleaksGate,",
 				"  );",
 				"  // @delivery-surface: runtime-turn:secrets-gitleaks",
-				'  advisoryParts.push("finding");',
+				'  message.addPart("finding");',
 				"}",
 			].join("\n");
 		const nestedFunction = shadowedGateSource("function nested() {");
@@ -2312,7 +2314,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"    gitleaksGate,",
 			"  );",
 			"  // @delivery-surface: runtime-turn:secrets-gitleaks",
-			'  advisoryParts.push("finding");',
+			'  message.addPart("finding");',
 			"}",
 		].join("\n");
 		const problems = checkRuntimeTurnSeamEvidenceExclusive(
@@ -2336,7 +2338,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const renameSource = [
 			"const { gitleaks: gitleaksGate } = gateFindingsByPathFreshness({",
@@ -2347,7 +2349,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		for (const source of [aliasSource, renameSource]) {
 			const problems = checkRuntimeTurnSeamEvidenceExclusive(
@@ -2368,7 +2370,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const problems = checkRuntimeTurnSeamEvidenceExclusive(
 			"runtime-turn:secrets-gitleaks",
@@ -2384,7 +2386,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"const keptLive = filterFindingsByDisposition(gateFindingsByPathFreshness({}).gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const problems = checkRuntimeTurnSeamEvidenceExclusive(
 			"runtime-turn:secrets-gitleaks",
@@ -2406,7 +2408,7 @@ let report = \`CRITICAL dependency CVEs (trivy, \${trivyAgeLabel}). Upgrade befo
 			"  gitleaksGate,",
 			");",
 			"// @delivery-surface: runtime-turn:secrets-gitleaks",
-			'advisoryParts.push("finding");',
+			'message.addPart("finding");',
 		].join("\n");
 		const strippedLines = stripCommentsOnly(realSource).split("\n");
 		const seams = scanTaggedSeams(realSource, RUNTIME_TURN_SEAM_PATTERN);
