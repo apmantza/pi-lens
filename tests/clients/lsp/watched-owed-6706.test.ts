@@ -656,16 +656,22 @@ describe("who is told, by client (#6706)", () => {
 	});
 
 	/** A live client that watches `*.{dep,other,conf}`, its sends spied on. */
-	const client = async (serverId: string, root: string) => {
+	const client = async (
+		serverId: string,
+		root: string,
+		{ role, env }: { role?: "auxiliary"; env?: NodeJS.ProcessEnv } = {},
+	) => {
 		fs.mkdirSync(root, { recursive: true });
 		const created = await createLSPClient({
 			serverId,
 			root,
+			...(role && { role }),
 			process: await spawnFakeLspServer({
 				cwd: root,
 				env: {
 					...process.env,
 					FAKE_LSP_WATCH_GLOBS: "**/*.other,**/*.dep,**/*.conf",
+					...env,
 				},
 			}),
 		});
@@ -687,28 +693,16 @@ describe("who is told, by client (#6706)", () => {
 	// was sent `.ts` notices and hung on a burst of them.
 	it("sends a live scanner only the names it watches", async () => {
 		const root = path.join(workspace, "scanner-names");
-		fs.mkdirSync(root, { recursive: true });
 		const trace = path.join(root, "server.trace");
-		const created = await createLSPClient({
-			serverId: "ast-grep",
+		const { created } = await client("ast-grep", root, {
 			role: "auxiliary",
-			root,
-			process: await spawnFakeLspServer({
-				cwd: root,
-				env: {
-					...process.env,
-					FAKE_LSP_TRACE_FILE: trace,
-					FAKE_LSP_WATCH_WATCHERS: JSON.stringify([
-						{ globPattern: "**/*.{yml,yaml}" },
-					]),
-				},
-			}),
+			env: {
+				FAKE_LSP_TRACE_FILE: trace,
+				FAKE_LSP_WATCH_WATCHERS: JSON.stringify([
+					{ globPattern: "**/*.{yml,yaml}" },
+				]),
+			},
 		});
-		started.push(created);
-		await waitFor(
-			() => created.watchedFileMatcher?.(),
-			(matcher) => matcher !== undefined,
-		);
 		const names = () =>
 			fs
 				.readFileSync(trace, "utf8")
