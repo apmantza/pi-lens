@@ -34,7 +34,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	_seedReverseDepsIndexCacheForTests,
 	clearReverseDepsIndexCache,
-} from "../../clients/dispatch/integration.js";
+} from "../../clients/dispatch/cascade-reverse-deps.js";
 import {
 	getLspClientCeiling,
 	getLspIdleEvictMs,

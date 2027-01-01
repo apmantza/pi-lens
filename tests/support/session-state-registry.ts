@@ -98,11 +98,12 @@ import {
 	markDisposition,
 	resetDeferredDispositions,
 } from "../../clients/diagnostic-dispositions.js";
+import {} from "../../clients/dispatch/integration.js";
 import {
 	_getReverseDepsIndexCacheKeysForTests,
 	_seedReverseDepsIndexCacheForTests,
 	clearReverseDepsIndexCache,
-} from "../../clients/dispatch/integration.js";
+} from "../../clients/dispatch/cascade-reverse-deps.js";
 import {
 	classifyObservedRunner,
 	observeRunnerLatency,
@@ -685,8 +686,8 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		},
 	},
 	{
-		id: "dispatch-integration:reverseDepsIndexCache",
-		module: "dispatch/integration.ts",
+		id: "cascade-reverse-deps:reverseDepsIndexCache",
+		module: "dispatch/cascade-reverse-deps.ts",
 		state: "reverseDepsIndexCache",
 		policy: "session_start",
 		ownerKey: "project",

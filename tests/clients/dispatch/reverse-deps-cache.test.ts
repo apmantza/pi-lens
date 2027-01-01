@@ -3,7 +3,7 @@ import {
 	_getReverseDepsIndexCacheKeysForTests,
 	_seedReverseDepsIndexCacheForTests,
 	clearReverseDepsIndexCache,
-} from "../../../clients/dispatch/integration.js";
+} from "../../../clients/dispatch/cascade-reverse-deps.js";
 
 const index = {
 	projectRoot: "/workspace",
