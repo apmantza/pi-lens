@@ -497,11 +497,10 @@ jobs:
       # one is red, and one red command makes the step red.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
-        # #6475: 216 s was the slowest of 15 runs without the linter events
-        # and autofix below. Those took about 35 s and 8 s in the local
-        # nightly container with the tools already installed; the bound
-        # leaves room for a cold install.
-        timeout-minutes: 14
+        # #6475: run 53043891175 took 13 minutes without the OCaml, .NET, Gradle,
+        # Maven and PHPUnit installs, which then stopped at ocamlformat. Those
+        # and their test-runner rows add about 4; the rest is for a cold cache.
+        timeout-minutes: 22
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail

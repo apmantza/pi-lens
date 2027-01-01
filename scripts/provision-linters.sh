@@ -73,9 +73,14 @@ install -m 755 swiftformat_linux "$dir/bin/swiftformat"
 
 # ocamlformat has no published binary and Ubuntu 24.04 no package: opam builds
 # it with the system compiler (the `ocaml` and `opam` apt packages), about 80 s.
-OPAMROOT="$work/opam" opam init --bare --disable-sandboxing --yes --no-setup
-OPAMROOT="$work/opam" opam switch create "$work/ocf" ocaml-system --yes
-OPAMROOT="$work/opam" opam install --switch="$work/ocf" --yes ocamlformat.0.28.1
+# opam names the package after the first `ocamlc` on PATH, and the GitHub job has
+# the OCaml server's own 5.2.1 compiler there, so it sees the system's alone.
+(
+  export PATH=/usr/bin:/bin OPAMROOT="$work/opam"
+  opam init --bare --disable-sandboxing --yes --no-setup
+  opam switch create "$work/ocf" ocaml-system --yes
+  opam install --switch="$work/ocf" --yes ocamlformat.0.28.1
+)
 install -m 755 "$work/ocf/_opam/bin/ocamlformat" "$dir/bin/ocamlformat"
 
 # The test runners' rows (#6475): what they need so no row downloads anything.
