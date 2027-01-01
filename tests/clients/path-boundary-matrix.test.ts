@@ -58,8 +58,22 @@ import {
 	reportedPath,
 } from "../../clients/dispatch/runners/utils/tool-failure.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import {
+	parseTrackedFilesOutput,
+	parseUntrackedIgnoredOutput,
+} from "../../clients/git-tracked-ignore.js";
+import { normalizeOpengrepConfigArg } from "../../clients/opengrep-config.js";
 import { toolBaseDir } from "../../clients/path-types.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
+import { resolveGitCheckout } from "../../clients/review-graph/git-identity.js";
+import { yamllintConfigIgnoresFiles } from "../../clients/tool-config-presence.js";
+import {
+	clearTsconfigPathsCache,
+	parseTsconfigPaths,
+} from "../../clients/review-graph/tsconfig-paths.js";
+import {
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+} from "../../clients/path-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 type Read = { filePath: string; message: string };
@@ -543,3 +557,108 @@ describe("a runner that hands the dispatcher a relative path", () => {
 		expect(records().map((g) => g.count)).toEqual([1]);
 	});
 });
+
+// git: `ls-files -z` prints each name whole, relative to the folder it ran in.
+describe.each([
+	["tracked", parseTrackedFilesOutput, normalizeEphemeralMapKey],
+	["untracked-ignored", parseUntrackedIgnoredOutput, (file: string) => file],
+] as const)("git %s names", (_site, parse, folded) => {
+	const names = ["a.py", "sp ace.py", " lead.py", "caf\u00e9.py", 'q"uote.py'];
+	it("each id the file it names from the folder git ran in", () => {
+		const printed = `${names.join("\0")}\0`;
+		expect([...parse(printed, ran)]).toEqual(
+			names.map((name) =>
+				folded(normalizeMapKey(path.join(normalizeMapKey(ran), name))),
+			),
+		);
+	});
+});
+
+// Config: `compilerOptions.paths` starts at `baseUrl`, else at the folder of the
+// config that declares it (`extends` parent or child), as `tsc` reads it.
+describe.each([
+	{ name: "child paths, no baseUrl", base: {}, child: { paths: true }, at: "" },
+	{ name: "parent paths", base: { paths: true }, child: {}, at: "base" },
+	{
+		name: "parent paths, child baseUrl",
+		base: { paths: true },
+		child: { baseUrl: "./other" },
+		at: "other",
+	},
+	{
+		name: "child paths, parent baseUrl",
+		base: { baseUrl: "." },
+		child: { paths: true },
+		at: "base",
+	},
+])("tsconfig $name", ({ name, base, child, at }) => {
+	it("anchors the target", () => {
+		const dir = path.join(root, `ts-${name.replaceAll(/\W+/g, "-")}`);
+		fs.mkdirSync(path.join(dir, "base"), { recursive: true });
+		const options = ({
+			paths,
+			...rest
+		}: {
+			paths?: boolean;
+			baseUrl?: string;
+		}) => ({
+			...rest,
+			...(paths ? { paths: { "@x/*": ["./lib/*"] } } : {}),
+		});
+		fs.writeFileSync(
+			path.join(dir, "base", "tsconfig.json"),
+			JSON.stringify({ compilerOptions: options(base) }),
+		);
+		fs.writeFileSync(
+			path.join(dir, "tsconfig.json"),
+			JSON.stringify({
+				extends: "./base/tsconfig.json",
+				compilerOptions: options(child),
+			}),
+		);
+		clearTsconfigPathsCache();
+		expect(parseTsconfigPaths(dir, root)[0]?.targets).toEqual([
+			path.resolve(dir, at, "lib", "*"),
+		]);
+	});
+});
+
+// Config and git pointer files: a `..` after a linked folder is followed by the
+// system, as git and yamllint open it, not folded out of the text.
+describe.skipIf(process.platform === "win32")(
+	"a config value read through a linked folder",
+	() => {
+		let linked: string;
+		beforeAll(() => {
+			const top = path.join(root, "linked", "top");
+			linked = path.join(root, "linked", "link");
+			fs.mkdirSync(path.join(top, "mod"), { recursive: true });
+			fs.mkdirSync(path.join(top, "modules", "mod"), { recursive: true });
+			fs.writeFileSync(
+				path.join(top, "mod", ".git"),
+				"gitdir: ../modules/mod\n",
+			);
+			fs.writeFileSync(path.join(top, "base.yaml"), "ignore: x\n");
+			fs.writeFileSync(
+				path.join(top, "mod", ".yamllint"),
+				"extends: ../base.yaml\n",
+			);
+			fs.symlinkSync(path.join(top, "mod"), linked, "dir");
+		});
+
+		it("finds the git folder a `.git` file names", () => {
+			expect(resolveGitCheckout(linked)?.commonDir).toBe(
+				normalizeMapKey(path.join(root, "linked", "top", "modules", "mod")),
+			);
+		});
+
+		it("reads the file a yamllint `extends` names", () => {
+			expect(yamllintConfigIgnoresFiles(linked, linked)).toBe(true);
+		});
+
+		it("names the opengrep config the system opens", () => {
+			const named = normalizeOpengrepConfigArg("../base.yaml", linked) ?? "";
+			expect(fs.existsSync(named)).toBe(true);
+		});
+	},
+);

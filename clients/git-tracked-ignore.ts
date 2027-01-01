@@ -35,11 +35,8 @@
 import { isAbsolute, join } from "node:path";
 import { isExcludedDirName } from "./file-utils.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import {
-	normalizeEphemeralMapKey,
-	normalizeMapKey,
-	resolveUnfolded,
-} from "./path-utils.js";
+import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
 
@@ -69,8 +66,8 @@ function parseGitFileIds(
 	const ids = new Set<string>();
 	let previousDir = "";
 	let excluded = false;
-	for (const line of stdout.split("\n")) {
-		const rel = line.trim();
+	// `-z` output: names are whole and unquoted, blanks included.
+	for (const rel of stdout.split("\0")) {
 		if (!rel) continue;
 		// Git groups siblings. Reuse only the last parent's decision, never a file id.
 		const slash = rel.lastIndexOf("/");
@@ -86,7 +83,7 @@ function parseGitFileIds(
 
 /**
  * Parses `git ls-files --others --ignored --exclude-standard` output
- * (repo-relative paths, one per line) into normalized map-key file ids.
+ * (NUL-separated, relative to `cwd`) into normalized map-key file ids.
  * Exported as a pure function so the parse/normalize step is unit-testable
  * without mocking the spawn.
  */
@@ -94,8 +91,9 @@ export function parseUntrackedIgnoredOutput(
 	stdout: string,
 	cwd: string,
 ): Set<string> {
+	const base = toolBaseDir(cwd);
 	return parseGitFileIds(stdout, (rel) =>
-		normalizeMapKey(resolveUnfolded(rel, cwd)),
+		normalizeMapKey(diskPathForSyscall(ownDiskPath(base, rel))),
 	);
 }
 
@@ -105,7 +103,7 @@ async function fetchUntrackedIgnoredIds(
 	try {
 		const result = await safeSpawnAsync(
 			"git",
-			["ls-files", "--others", "--ignored", "--exclude-standard"],
+			["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
 			{
 				cwd,
 				timeout: 10_000,
@@ -163,7 +161,7 @@ export function _resetUntrackedIgnoredCacheForTests(): void {
 }
 
 /**
- * Parses `git ls-files` output (repo-relative paths, one per line, tracked
+ * Parses `git ls-files` output (NUL-separated, relative to `cwd`, tracked
  * files only — no `--others`) into normalized ids, keyed for comparison
  * against a `ProjectIgnoreMatcher`'s own (non-realpath'd) `path.resolve`'d
  * paths — NOT against {@link parseUntrackedIgnoredOutput}'s ids, which are
@@ -201,7 +199,7 @@ async function fetchTrackedFiles(
 	cwd: string,
 ): Promise<ReadonlySet<string> | undefined> {
 	try {
-		const result = await safeSpawnAsync("git", ["ls-files"], {
+		const result = await safeSpawnAsync("git", ["ls-files", "-z"], {
 			cwd,
 			timeout: 10_000,
 			maxOutputBytes: MAX_LS_FILES_OUTPUT_BYTES,
