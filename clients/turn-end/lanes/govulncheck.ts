@@ -4,7 +4,7 @@
  *
  * One lane, one store, one tier — the straight second extraction against the
  * `TurnEndLane` interface, and the first lane that renders an ADVISORY
- * section (see `TurnEndLaneParts.advisoryParts` and ADR 0008's amendment for
+ * section (see `TurnEndLaneParts.advisories` and ADR 0008's amendment for
  * why that field arrives with this lane rather than with the interface).
  *
  * Registered surface (`clients/finding-delivery-gate.ts`):
@@ -50,9 +50,9 @@ import type {
 	TurnEndLane,
 	TurnEndLaneContext,
 	TurnEndLaneGates,
-	TurnEndLanePart,
 	TurnEndLaneParts,
 } from "../lane.js";
+import type { TurnEndPart } from "../message.js";
 
 /**
  * The lane's one store, keyed by the source identity the gate's bounded
@@ -134,10 +134,10 @@ function render(
 	ctx: TurnEndLaneContext,
 ): TurnEndLaneParts {
 	// Lane-local accumulator, deliberately NOT named after the turn's tier:
-	// `advisoryParts` is the composer's array, and a lane that pushed into one
+	// the message is the composer's, and a lane that added to it
 	// would be a render seam the `@delivery-surface:` tag scan cannot see
 	// (`tests/config/turn-end-lane-boundaries.test.ts`).
-	const advisorySections: TurnEndLanePart[] = [];
+	const advisorySections: TurnEndPart[] = [];
 	// #1627/#1625: guard the list that is about to be printed, never the raw
 	// cache length — the header must not print with zero rows beneath it.
 	if (kept.findings.length) {
@@ -167,12 +167,14 @@ function render(
 			return callSite === undefined ? [] : [callSite];
 		});
 		advisorySections.push({
-			part: report,
-			cites: [...new Set([...callSites, ...goModuleFiles(ctx.cwd)])],
+			text: report,
+			speaksFor: {
+				cites: [...new Set([...callSites, ...goModuleFiles(ctx.cwd)])],
+			},
 		});
 	}
 	return {
-		advisoryParts: advisorySections,
+		advisories: advisorySections,
 		dispositionSuppressed: { govulncheck: kept.suppressed },
 	};
 }

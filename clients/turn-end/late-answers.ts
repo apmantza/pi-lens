@@ -63,7 +63,7 @@ import {
 	type TranscriptView,
 } from "../transcript-delivery.js";
 import { settleOwedServer } from "../widget-state.js";
-import type { DeliveryHold } from "./delivery-holds.js";
+import type { TurnEndHold, TurnEndPart } from "./message.js";
 
 /** The late finding rows of one message: what is told, and what was cut. */
 export interface LateRows {
@@ -138,15 +138,11 @@ export interface LateTurn {
 	unresolvedBlockers: readonly InlineBlockerRecord[];
 	rows: LateRows;
 	/**
-	 * The composer's holds, pushed as each part is told: a turn end that throws
-	 * later in the drain puts the told pairs back from there (`settleTurn`).
+	 * Adds one advisory part into the message, in mid-drain with its hold: a
+	 * turn end that throws later in the drain puts the told pairs back from
+	 * there (`settleTurn`).
 	 */
-	holds: DeliveryHold[];
-	/**
-	 * Pushes one advisory part about `filePath` into the message, in mid-drain
-	 * like `holds`: each told part and its hold go in together.
-	 */
-	tellPart: (part: string, filePath: string, primary: boolean) => void;
+	tellPart: (part: TurnEndPart, primary: boolean) => void;
 }
 
 /** The drain's counts, in the order the `late_auxiliary_findings` row has. */
@@ -638,9 +634,14 @@ function tellFindings(
 		});
 	const part = renderPart().text;
 	drain.rows.parts.set(part, { split, render: renderPart });
-	drain.tellPart(part, filePath, isPrimaryPair);
-	drain.holds.push(
-		pairHold(drain, { part, pair, filePath, split, verdict, delivered }),
+	drain.tellPart(
+		{
+			text: part,
+			// #4617: the part is about its file, which a no-write turn did not edit.
+			speaksFor: { cites: [filePath] },
+			hold: pairHold(drain, { pair, filePath, split, verdict, delivered }),
+		},
+		isPrimaryPair,
 	);
 }
 
@@ -767,15 +768,14 @@ function notReplayed(
 function pairHold(
 	drain: Drain,
 	told: {
-		part: string;
 		pair: PendingAuxCoverageEntry;
 		filePath: string;
 		split: SplitRows;
 		verdict: { kept: Diagnostic[] };
 		delivered: DeliveredLateAnswer | undefined;
 	},
-): DeliveryHold {
-	const { part, pair, filePath, split, verdict, delivered } = told;
+): TurnEndHold {
+	const { pair, filePath, split, verdict, delivered } = told;
 	const { rows, holdTally, drainSessionId } = drain;
 	const said = saidRows(split);
 	// #3813, #6623: the drain cleared the pair. The rows the cap cut put
@@ -791,7 +791,6 @@ function pairHold(
 		if (keepCutPair(pair, toldKeys)) holdTally.rearmed += 1;
 	};
 	return {
-		part,
 		onDelivered: () => {
 			// A part that leads the message and cannot fit counts as
 			// delivered, though the cap cut some of its rows. With no row

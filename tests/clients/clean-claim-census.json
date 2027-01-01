@@ -1305,7 +1305,7 @@
    "` (${entry.blockerCount} blocker(s)${clause})`",
    "\"blockers_found\"",
    "\"stale_secrets_pending\"",
-   "`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`",
+   "`turn_end: ${blockers.length} blocker section(s), ${advisories.length} advisory section(s) found, persisting for next context`",
    "`turn_end: delivery hold failed: ${cause}`",
    "\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"",
    "\"turn-end-findings\"",
@@ -1313,9 +1313,13 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${hashText(keyText(composeParts(blockerParts)))}`"
+   "`${countDrivenFileSet}::${hashText(keyText(composeParts(blockers)))}`"
   ],
   "neutral": [
+   "\"advisory\"",
+   "\"blocker\"",
+   "\"stale-secret\"",
+   "\"resolved\"",
    "\"recheckBlockersOfChangedImports\"",
    "\"deferred-runner-note-dropped\"",
    "\"failed\"",
@@ -2054,6 +2058,11 @@
    "`${kept}\\n${marker}`",
    "\"\""
   ]
+ },
+ "clients/turn-end/message.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": []
  },
  "clients/turn-end/project-scan.ts": {
   "claim": {},

@@ -1649,7 +1649,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"the turn_end wall budget and deps.signal (#6758 moved it, unchanged).",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:146d222a~1e0a427e": {
+	"clients/runtime-turn.ts#composeTurnEnd:146d222a~cabf969c": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:

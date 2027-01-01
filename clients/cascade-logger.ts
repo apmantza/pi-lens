@@ -33,7 +33,7 @@ export interface CascadeLogEntry {
 		| "cascade_pending_gated" // #4495 round 3: pending entries whose file changed outside pi (named once) or was deleted (forgotten)
 		| "cascade_carry_over_drop" // #1443: late/carried run dropped — superseded by a later write, or the one-turn carry bound lapsed
 		| "cascade_carry_rendered" // #3168 F6: a carried run/coverage advisory actually rendered with its carry label this turn
-		| "cascade_injected" // #1446 item 1: what cascade text actually reached blockerParts this turn
+		| "cascade_injected" // #1446 item 1: what cascade text actually reached the blocker tier this turn
 		| "cascade_delivery" // one bounded record per cascade run: delivered at turn N, or dropped with its reason
 		| "cascade_test_targets"; // #1446 item 2: which tests were suggested for cascade neighbors, including the zero-suggestion case
 	filePath: string;
