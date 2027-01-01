@@ -2045,6 +2045,101 @@ function reconcileWidgetFromLspResult(
 	}
 }
 
+/**
+ * What a checked file's answer becomes, for the single-file and the batch
+ * reading: lowered by a silent auxiliary, demoted, filtered, written to the
+ * footer, and the file's inline blocker retired when the footer write proves it
+ * has none. A cache replay is not a check and does not come here.
+ */
+export async function applyCheckedAnswer(
+	file: string,
+	check: FileCheck,
+	options: {
+		cwd: string;
+		lspService: NonNullable<ReturnType<typeof getLSPService>>;
+		severity: string;
+		serverScope: "primary" | "all";
+		excludeServerIds: ReadonlySet<string> | undefined;
+		writeIndex: number | undefined;
+		onConfirmedNoBlockers:
+			| ((info: ConfirmedNoBlockersInfo) => void)
+			| undefined;
+	},
+) {
+	const { cwd, severity, serverScope, excludeServerIds, writeIndex } = options;
+	const { verdict, collected, pythonCompileTarget, observedAt } = check;
+	const { unconfirmedServerIds, projectIdentity } = collected;
+	// #1470/#1493: an auxiliary that never reported (cut off by the aux grace
+	// timer, or silent with nothing published for this content) makes the
+	// FILE-level verdict unconfirmed: the merged result lacks whatever that
+	// scanner would have said. The primary's own verdict is untouched.
+	const auxiliaryUnconfirmedOnly =
+		unconfirmedServerIds.length > 0 && verdict.confirmation === "clean";
+	const confirmation = auxiliaryUnconfirmedOnly
+		? ("unconfirmed" as const)
+		: verdict.confirmation;
+	// #1645 review F3: one demotion rule for every writer of the widget store,
+	// applied after the confirmation verdict so it cannot influence it.
+	const demotion = await demoteLanguageServerRows(verdict.diagnostics, {
+		filePath: file,
+		cwd,
+		service: options.lspService,
+		// #4645: the warm incumbent's answer stands in for this process's probe.
+		...(projectIdentity !== undefined && {
+			identityCache: new Map([[file, projectIdentity]]),
+		}),
+	});
+	// #3088: one filter for the output, the counts and the footer reconcile.
+	const policy = applyProbeFindingPolicy(
+		file,
+		demotion.rows,
+		cwd,
+		collected.content,
+		severity,
+		undefined,
+		pythonCompileTarget,
+	);
+	const filtered = applySeverityFilter(policy.kept, severity);
+	const reconciled = reconcileWidgetFromLspResult(
+		file,
+		policy.kept,
+		confirmation,
+		writeIndex,
+		cwd,
+		collected.content,
+		verdict.boundMismatch,
+		// #3505 r1 F1: the widget row is observed at the read.
+		observedAt,
+		// #5258: an unanswered read is not the file's current view either.
+		collected.primaryUnavailable !== undefined || verdict.unanswered,
+		{ serverScope, excludeServerIds, unconfirmedServerIds },
+	);
+	// #1561: a confirmed current view with nothing at the blocking tier retires
+	// this file's stale inline blocker.
+	if (reconciled.confirmed && !reconciled.blocking) {
+		options.onConfirmedNoBlockers?.({
+			filePath: file,
+			writeIndex,
+			coveredSources: coveredSourcesForCheck(
+				file,
+				serverScope,
+				unconfirmedServerIds,
+				excludeServerIds,
+			),
+			reported: reconciled.rows,
+			cwd,
+			observedAt,
+		});
+	}
+	return {
+		confirmation,
+		auxiliaryUnconfirmedOnly,
+		demotion,
+		policy,
+		filtered,
+	};
+}
+
 async function collectFileDiagnosticResult(
 	file: string,
 	severity: string,
@@ -2199,7 +2294,6 @@ async function collectFileDiagnosticResult(
 		primaryUnavailable,
 		primaryUnavailableCause,
 		noClientAnswered,
-		projectIdentity,
 	} = collected;
 	if (tooLargeReason !== undefined) {
 		return { file, diagnostics: [], outcome: "too_large", tooLargeReason };
@@ -2217,77 +2311,32 @@ async function collectFileDiagnosticResult(
 		lspService,
 		mayBeStale,
 	);
-	const { boundMismatch, rootFallback, staleRisk } = primaryVerdict;
-	let effectiveRawDiags = primaryVerdict.diagnostics;
-	let confirmation = primaryVerdict.confirmation;
-	// #1470/#1493: an auxiliary that never reported — cut off by the aux grace timer,
-	// or silent with nothing published for this content — contributed no evidence
-	// about this file, so a "clean" verdict computed from the merged result would
-	// be claiming coverage this batch does not have. Demote it — that also keeps
-	// the entry out of the workspace cache below, which would otherwise replay the
-	// partial answer as a confirmed clean on every later sweep.
-	const auxiliaryUnconfirmedOnly =
-		unconfirmedServerIds.length > 0 && confirmation === "clean";
-	if (auxiliaryUnconfirmedOnly) {
-		confirmation = "unconfirmed";
-	}
-	// #1645 review F3: one demotion rule for every writer of the widget store.
-	// Applied AFTER the confirmation verdict above (which asks "did the server
-	// answer for this content" and must not be influenced by it), on every
-	// serve, the cache replay included.
-	const demotion = await demoteLanguageServerRows(effectiveRawDiags, {
-		filePath: file,
-		cwd,
-		service: lspService,
-		// #4645: the warm incumbent's answer stands in for this process's probe.
-		...(projectIdentity !== undefined && {
-			identityCache: new Map([[file, projectIdentity]]),
-		}),
-	});
-	const shownRows = demotion.rows;
-	effectiveRawDiags = shownRows;
-	// #3088: one filter for the output, the counts and the footer reconcile.
-	const policy = applyProbeFindingPolicy(
-		file,
-		effectiveRawDiags,
-		cwd,
-		collectedContent,
-		severity,
-		undefined,
-		pythonCompileTarget,
-	);
-	effectiveRawDiags = policy.kept;
-	const filteredDiags = applySeverityFilter(effectiveRawDiags, severity);
-	const verdict = reconcileWidgetFromLspResult(
-		file,
-		effectiveRawDiags,
+	const { rootFallback, staleRisk } = primaryVerdict;
+	const {
 		confirmation,
-		writeIndex,
-		cwd,
-		collectedContent,
-		boundMismatch,
-		// #3505 r1 F1: the widget row is observed at the read, as the cache
-		// entry recorded below is.
-		scannedAt,
-		// #5258: an unanswered read is not the file's current view either.
-		primaryUnavailable !== undefined || primaryVerdict.unanswered,
-		{ serverScope, excludeServerIds, unconfirmedServerIds },
-	);
-	if (verdict.confirmed && !verdict.blocking) {
-		onConfirmedNoBlockers?.({
-			filePath: file,
-			writeIndex,
-			coveredSources: coveredSourcesForCheck(
-				file,
-				serverScope,
-				unconfirmedServerIds,
-				excludeServerIds,
-			),
-			reported: verdict.rows,
-			cwd,
+		auxiliaryUnconfirmedOnly,
+		demotion,
+		policy,
+		filtered: filteredDiags,
+	} = await applyCheckedAnswer(
+		file,
+		{
+			verdict: primaryVerdict,
+			collected,
+			pythonCompileTarget,
+			// #3505 r1 F1: the read, as the cache entry recorded below is.
 			observedAt: scannedAt,
-		});
-	}
+		},
+		{
+			cwd,
+			lspService,
+			severity,
+			serverScope,
+			excludeServerIds,
+			writeIndex,
+			onConfirmedNoBlockers,
+		},
+	);
 	// #671: only a CONFIRMED outcome ("clean", or a non-empty result — either
 	// is definitionally confirmed per this function's own doctrine above) is
 	// safe to cache; "unconfirmed" (timeout OR a silent-tier server's
@@ -2318,7 +2367,7 @@ async function collectFileDiagnosticResult(
 		// membership verdict it may have no live client to re-ask.
 		const replayable = await demotion.replayable();
 		const replayRowOf = new Map<LSPDiagnostic, LSPDiagnostic>();
-		for (const [index, row] of shownRows.entries()) {
+		for (const [index, row] of demotion.rows.entries()) {
 			const stored = replayable[index];
 			if (stored !== undefined) replayRowOf.set(row, stored);
 		}
@@ -2584,22 +2633,15 @@ async function runFileDiagnostics(
 		excludeServerIds,
 		mayBeStale,
 	});
-	const {
-		collected,
-		verdict: primaryVerdict,
-		pythonCompileTarget,
-		observedAt,
-	} = check;
+	const { collected, verdict: primaryVerdict } = check;
 	const {
 		timedOut,
 		unconfirmedServerIds,
 		primaryNoDiagnostics,
 		answeredServerIds,
-		content: collectedContent,
 		tooLargeReason,
 		skipReason,
 		primaryUnavailable,
-		projectIdentity,
 	} = collected;
 	if (tooLargeReason !== undefined) {
 		return {
@@ -2620,43 +2662,20 @@ async function runFileDiagnostics(
 		| LspHealthLike
 		| undefined;
 	const unavailable = lspUnavailableMessage(absPath, lspHealth);
-	// The demotions below only lower the shared verdict.
-	const { boundMismatch, rootFallback } = primaryVerdict;
-	let effectiveRawDiags = primaryVerdict.diagnostics;
-	let confirmation = primaryVerdict.confirmation;
-	// #1470/#1493: NARROWED, not collapsed. An auxiliary that never reported — the aux
-	// grace timer cut it off, or it stayed silent with nothing published for this
-	// content — makes the FILE-level verdict unconfirmed. The merged result is missing
-	// whatever that scanner would have said, and this tool is the security lane's read surface. The
-	// PRIMARY's own verdict is untouched (`primaryCoverageGapOnly` below), so a
-	// TypeScript answer stays "confirmed clean" on its own line while an explicit
-	// line names the scanner whose coverage is absent.
-	const primaryCoverageGapOnly =
-		unconfirmedServerIds.length > 0 && confirmation === "clean";
-	if (primaryCoverageGapOnly) confirmation = "unconfirmed";
-	// #1645 review F3: one demotion rule for every writer of the widget store.
-	effectiveRawDiags = (
-		await demoteLanguageServerRows(effectiveRawDiags, {
-			filePath: absPath,
-			cwd,
-			service: lspService,
-			...(projectIdentity !== undefined && {
-				identityCache: new Map([[absPath, projectIdentity]]),
-			}),
-		})
-	).rows;
-	// #3088: one filter for the output, the counts and the footer reconcile.
-	const policy = applyProbeFindingPolicy(
+	const { rootFallback } = primaryVerdict;
+	const { confirmation, policy, filtered } = await applyCheckedAnswer(
 		absPath,
-		effectiveRawDiags,
-		cwd,
-		collectedContent,
-		severity,
-		undefined,
-		pythonCompileTarget,
+		check,
+		{
+			cwd,
+			lspService,
+			severity,
+			serverScope,
+			excludeServerIds,
+			writeIndex,
+			onConfirmedNoBlockers,
+		},
 	);
-	effectiveRawDiags = policy.kept;
-	const filtered = applySeverityFilter(effectiveRawDiags, severity);
 	const total = filtered.length;
 	const primaryId = primaryServerId(absPath);
 	// #6680 pipeline: severity (above) -> rule filter -> partition -> promote
@@ -2680,39 +2699,6 @@ async function runFileDiagnostics(
 	const limited = capped.kept;
 	const truncated = capped.truncated;
 	const unconfirmed = confirmation === "unconfirmed";
-	const verdict = reconcileWidgetFromLspResult(
-		absPath,
-		effectiveRawDiags,
-		confirmation,
-		writeIndex,
-		cwd,
-		collectedContent,
-		boundMismatch,
-		observedAt,
-		// #5258: an unanswered read is not the file's current view either.
-		primaryUnavailable !== undefined || primaryVerdict.unanswered,
-		{ serverScope, excludeServerIds, unconfirmedServerIds },
-	);
-	// #1561: a confirmed current view with nothing at the blocking tier retires
-	// this file's stale inline blocker — the store #571 corrected the footer for
-	// but never reached, which is how a resolved cross-file finding kept being
-	// injected as "Unresolved from this turn" for the rest of the session.
-	if (verdict.confirmed && !verdict.blocking) {
-		onConfirmedNoBlockers?.({
-			filePath: absPath,
-			writeIndex,
-			coveredSources: coveredSourcesForCheck(
-				absPath,
-				serverScope,
-				unconfirmedServerIds,
-				excludeServerIds,
-			),
-			reported: verdict.rows,
-			cwd,
-			observedAt,
-		});
-	}
-
 	// Primary confirmation is always its own line, independent of how many
 	// auxiliary findings exist — a wall of ast-grep/opengrep noise must never
 	// bury whether the actual language server confirmed the file clean.
