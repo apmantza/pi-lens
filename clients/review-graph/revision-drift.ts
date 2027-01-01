@@ -6,9 +6,21 @@
  * import the builder DYNAMICALLY, to keep that large module (and its
  * tree-sitter dependencies) off their eager load path. Both still need this
  * caveat's wording synchronously, and two hand-written copies of a warning
- * sentence drift apart. This file imports nothing, so depending on it costs
- * nothing.
+ * sentence drift apart. This file imports only a type, so depending on it
+ * costs nothing.
  */
+
+import type { LensToolHost } from "../tool-config.js";
+
+/**
+ * How the caller on `host` refreshes the review graph. pi has no analyze tool:
+ * its graph follows edits and session start (#4835).
+ */
+export function reviewGraphRefreshHint(host: LensToolHost = "pi"): string {
+	return host === "mcp"
+		? "Run pilens_analyze on a changed source file to refresh the review graph."
+		: "Edit a source file or start a new session to refresh the review graph.";
+}
 
 /**
  * Bounded drift evidence: two commit ids, nothing path-shaped.
@@ -39,6 +51,6 @@ export function formatReviewGraphRevisionDriftNote(
 	return (
 		`Graph was built at commit ${drift.stampedHead.slice(0, 8)}; HEAD is now ` +
 		`${drift.currentHead.slice(0, 8)}. Results below reflect the earlier ` +
-		"revision — run pilens_rebuild or re-analyze to refresh."
+		"revision."
 	);
 }

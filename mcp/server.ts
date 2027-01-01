@@ -25,6 +25,7 @@ import {
 } from "../clients/env-utils.js";
 import { setProjectTrustState } from "../clients/project-trust.js";
 import { declareNoPiHost } from "../clients/host-version.js";
+import { reviewGraphRefreshHint } from "../clients/review-graph/revision-drift.js";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -739,16 +740,14 @@ function formatRelativeAge(ms: number): string {
 function graphStalenessNote(
 	builtAtIso: string | undefined,
 	label: string,
+	refresh = "Run pilens_analyze on recently-changed files or pilens_session_start to refresh it.",
 ): string | undefined {
 	if (!builtAtIso) return undefined;
 	const builtAtMs = Date.parse(builtAtIso);
 	if (!Number.isFinite(builtAtMs)) return undefined;
 	const ageMs = Date.now() - builtAtMs;
 	if (ageMs < GRAPH_STALENESS_THRESHOLD_MS) return undefined;
-	return (
-		`${label} last updated ${formatRelativeAge(ageMs)}; run pilens_analyze ` +
-		"on recently-changed files, pilens_session_start, or pilens_rebuild to refresh it."
-	);
+	return `${label} last updated ${formatRelativeAge(ageMs)}. ${refresh}`;
 }
 
 // --- Tools -------------------------------------------------------------------
@@ -850,7 +849,7 @@ const ALL_TOOLS = [
 					type: "string",
 					enum: ["warm", "fresh"],
 					description:
-						"warm (default): run in this server process — fast, warm LSP, but reflects the code the server was started with. fresh: fork a worker that loads the freshly-built code from disk — slower, but reflects the latest commit (the honest review loop; pair with pilens_rebuild).",
+						"warm (default): run in this server process — fast, warm LSP, but reflects the code the server was started with. fresh: fork a worker that loads the freshly-built code from disk — slower, but reflects the latest commit (the honest review loop).",
 				},
 				flags: {
 					type: "object",
@@ -1025,10 +1024,10 @@ const TOOLS = canRebuildPiLens(REPO_ROOT)
 	? ALL_TOOLS
 	: ALL_TOOLS.filter((tool) => tool.name !== "pilens_rebuild");
 
-function enabledToolsForCwd(cwd: string) {
+function enabledToolsForCwd(cwd: string, tools = TOOLS) {
 	const global = loadPiLensGlobalConfig();
 	const project = loadPiLensProjectConfig(cwd);
-	return TOOLS.filter((tool) => {
+	return tools.filter((tool) => {
 		const entry = toolRegistryEntryForMcp(tool.name);
 		return (
 			entry !== undefined &&
@@ -1383,6 +1382,7 @@ async function callTool(
 			blastRadiusDepth,
 			callGraph,
 			maxCallGraphEntries,
+			host: "mcp",
 		});
 		// The graph-age advisory is a surface concern: pi's graph is per-edit warm,
 		// so a staleness line there would be noise, while an MCP caller sits on a
@@ -1390,7 +1390,11 @@ async function callTool(
 		const rendered = renderModuleReportPreset(report, choice);
 		const graphStaleness =
 			choice.format === "text"
-				? graphStalenessNote(report.graphBuiltAt, "Review graph")
+				? graphStalenessNote(
+						report.graphBuiltAt,
+						"Review graph",
+						reviewGraphRefreshHint("mcp"),
+					)
 				: undefined;
 		const text = graphStaleness ? `${rendered}\n\n${graphStaleness}` : rendered;
 		if (!report.available)
@@ -1422,7 +1426,11 @@ async function callTool(
 		// either way (data never depends on the rendering), so no `view` is
 		// passed and the engine document is unchanged; the old MCP default was a
 		// summary + fenced JSON, not this bare document.
-		const report = await projectReport(cwd, { limit, focus });
+		const report = await projectReport(cwd, {
+			limit,
+			focus,
+			host: "mcp",
+		});
 		if (!report.available) {
 			// Cold cache is still the text cell (#5150): the renderer owns the
 			// unavailable layout (hint, LAST BUILD, UNRENDERED), so no fenced
@@ -1713,10 +1721,14 @@ async function callTool(
 			else if (source.state === "unreadable") unreadableSources++;
 			else absentSources++;
 		}
+		const off = view.tools
+			.filter((tool) => !tool.enabled)
+			.map((tool) => `${tool.name} (${tool.decidedBy})`);
 		const lines = [
 			`Config: ${view.documents.length} file(s) contributing, ${view.provenance.length} resolved leaf/leaves`,
 			`Inspected sources: ${view.inspectedConfigSources.length} candidate(s) (${readableSources} readable, ${unreadableSources} unreadable, ${absentSources} absent)`,
 			...view.documents.map(effectiveDocumentLine),
+			...(off.length > 0 ? [`Tools off: ${off.join(", ")}`] : []),
 			...fileLines,
 		];
 		return toolText(lines.join("\n"), view);
@@ -1935,16 +1947,22 @@ async function handleRequest(request: JsonRpcRequest): Promise<void> {
 				name === "pilens_lsp_diagnostics" ? "pilens_diagnostics" : name;
 			if (
 				name !== "pilens_ast_grep_dump" &&
-				name !== "pilens_rebuild" &&
+				// `ALL_TOOLS`: an enabled rebuild in an installed package is not
+				// listed, and its own guard answers (#920).
 				!enabledToolsForCwd(
 					typeof args.cwd === "string" ? args.cwd : DEFAULT_CWD,
+					ALL_TOOLS,
 				).some((tool) => tool.name === enabledName)
 			) {
+				const off = toolRegistryEntryForMcp(enabledName);
+				const turnOn = off
+					? `. Turn it on with tools.${off.name}.enabled: true in .pi-lens.json or your global pi-lens config.`
+					: "";
 				sendResult(
 					id ?? null,
 					stripResultDetails(
 						finalizeToolResult({
-							...toolText(`Unknown or disabled tool: ${name}`),
+							...toolText(`Unknown or disabled tool: ${name}${turnOn}`),
 							isError: true,
 						}),
 					),

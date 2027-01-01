@@ -33,6 +33,15 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 // factor and its guard live in `../support/test-timeout-scale.js` (#4592
 // review F5 fold): this module only reads it for its own default.
 
+/** A global config that turns the developer tools on (#4835). */
+export const DEVELOPER_TOOLS_CONFIG = JSON.stringify({
+	tools: {
+		health: { enabled: true },
+		latency: { enabled: true },
+		rebuild: { enabled: true },
+	},
+});
+
 export interface McpHarnessOptions {
 	/** Project root the server operates on (--cwd). Defaults to the repo root. */
 	cwd?: string;
@@ -40,6 +49,8 @@ export interface McpHarnessOptions {
 	env?: Record<string, string>;
 	/** Default per-request timeout (ms). Individual requests can override. */
 	defaultTimeoutMs?: number;
+	/** Turn the off-by-default developer tools on, through config (#4835). */
+	developerTools?: boolean;
 }
 
 export class McpHarness {
@@ -79,8 +90,14 @@ export class McpHarness {
 		);
 		this.scannerTempDir = path.join(this.isolationDir, "scanner-tmp");
 		fs.mkdirSync(this.scannerTempDir, { recursive: true });
+		const developerConfig = path.join(this.isolationDir, "developer.json");
+		if (options.developerTools)
+			fs.writeFileSync(developerConfig, DEVELOPER_TOOLS_CONFIG);
 		const env = {
 			...process.env,
+			...(options.developerTools
+				? { PI_LENS_CONFIG_PATH: developerConfig }
+				: {}),
 			PILENS_DATA_DIR:
 				options.env?.PILENS_DATA_DIR ?? path.join(this.isolationDir, "data"),
 			PI_LENS_HOME:

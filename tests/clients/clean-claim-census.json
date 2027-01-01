@@ -742,7 +742,7 @@
    "\"format\"",
    "\"session_start fired\"",
    "\"lens-compact-tool-line\"",
-   "`session_start: disabled tools = ${formatDisabledToolNames(disabledTools)}`",
+   "`session_start: disabled tools = ${formatDisabledToolNames(switchedOff)}`",
    "`session_start: project trust = ${trustState}`",
    "\"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session\"",
    "\"concurrent-secondary\"",

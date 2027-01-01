@@ -123,7 +123,7 @@ describe("pilens_module_report on an old, warm review graph (#5137)", () => {
 			arguments: { path: path.join(projectDir, "a.ts") },
 		});
 		expect(textOf(res)).toContain(
-			"Review graph last updated 1h ago; run pilens_analyze",
+			"Review graph last updated 1h ago. Run pilens_analyze on a changed source file to refresh the review graph.",
 		);
 	}, 30_000);
 
@@ -156,6 +156,20 @@ describe("pilens_module_report on an old, warm review graph (#5137)", () => {
 		expect(parsed.api.some((entry) => entry.complexity !== undefined)).toBe(
 			true,
 		);
+	}, 30_000);
+
+	it("names the MCP refresh in a report's own notes (#4835)", async () => {
+		const file = path.join(projectDir, "b.ts");
+		writeFileSync(file, "export const b = 1;\n");
+		for (const [id, name, args] of [
+			[23, "pilens_module_report", { path: file }],
+			[24, "pilens_project_report", {}],
+		] as const)
+			expect(
+				textOf(
+					await harness.request(id, "tools/call", { name, arguments: args }),
+				),
+			).toMatch(/(was last built\)|miss recent edits)\. Run pilens_analyze/);
 	}, 30_000);
 });
 

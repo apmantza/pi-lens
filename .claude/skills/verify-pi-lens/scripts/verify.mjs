@@ -264,6 +264,11 @@ async function doctor(tree) {
 			path.join(ws, "package.json"),
 			'{"name":"doctor","version":"0.0.0"}',
 		);
+		// pilens_health is off by default (#4835).
+		fs.writeFileSync(
+			path.join(ws, ".pi-lens.json"),
+			'{"tools":{"health":{"enabled":true}}}',
+		);
 		const server = launchServer({
 			tree,
 			ws,
