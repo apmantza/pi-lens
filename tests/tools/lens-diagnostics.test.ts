@@ -7788,6 +7788,24 @@ describe("lens_diagnostics over a path that does not exist (#6883)", () => {
 					},
 				}),
 		],
+		[
+			"a quality warning",
+			"delta",
+			() =>
+				makeTool({
+					"code-quality-warnings": {
+						files: [
+							{
+								filePath: "/proj/src/nope.ts",
+								warnings: [
+									{ line: 1, rule: "r", tool: "eslint", message: "q" },
+								],
+							},
+						],
+						summary: { warnings: 1 },
+					},
+				}),
+		],
 	] as const)("is no error over %s", async (_label, mode, make) => {
 		mockSummaries.length = 0;
 		const result = (await run(make() as any, {

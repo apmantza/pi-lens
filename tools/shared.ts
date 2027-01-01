@@ -480,7 +480,6 @@ interface FindingCounts {
 	filesWithIssues?: number;
 	actionableWarnings?: number;
 	qualityIssues?: number;
-	projectDiagnostics?: number;
 	carriedOverFiles?: number;
 	/** A changed or deleted file whose stored finding this call just dropped. */
 	staleDropped?: number;
@@ -504,7 +503,6 @@ export function nameMissingPaths<R extends ModeResult>(
 		details.filesWithIssues,
 		details.actionableWarnings,
 		details.qualityIssues,
-		details.projectDiagnostics,
 		details.carriedOverFiles,
 		details.staleDropped,
 	].some((count) => (count ?? 0) > 0);
