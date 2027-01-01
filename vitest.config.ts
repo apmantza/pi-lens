@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { defineConfig } from "vitest/config";
+import { fileURLToPath } from "node:url";
+import { defineConfig, type Plugin } from "vitest/config";
 import { BalancedShardSequencer } from "./scripts/lib/balanced-shard-sequencer.mjs";
 import {
 	formatTestWorkerBudget,
@@ -19,6 +20,46 @@ export { integrationInclude, lspSpawnHeavyInclude, realHarnessInclude };
 export function resolveVitestCacheDir(worktreeRoot: string): string {
 	return path.join(path.resolve(worktreeRoot), ".vitest-cache");
 }
+
+/**
+ * #4909: while a build has not written `x.js`, Vite answers `./x.js` with
+ * `x.ts` and caches that transform under a key that does not hold the choice.
+ * Later runs then mock the `.ts` module while the product loads the `.js` one.
+ * A failed transform is not cached, so refuse what the build would compile.
+ */
+export function refuseUnbuiltImports(worktreeRoot: string): Plugin {
+	const root = fs.realpathSync.native(worktreeRoot);
+	const { exclude } = JSON.parse(
+		fs.readFileSync(path.join(root, "tsconfig.build.json"), "utf8"),
+	) as { exclude: string[] };
+	return {
+		name: "pi-lens:refuse-unbuilt-import",
+		enforce: "pre",
+		async resolveId(source, importer, options) {
+			if (!source.split("?")[0].endsWith(".js")) return;
+			const hit = await this.resolve(source, importer, {
+				...options,
+				skipSelf: true,
+			});
+			const file = hit?.id.split("?")[0];
+			if (!file?.endsWith(".ts")) return hit;
+			const rel = path.relative(root, file).split(path.sep).join("/");
+			// `..` and dot directories: tsc's wildcard never compiles them.
+			const outside =
+				path.isAbsolute(rel) ||
+				rel.split("/").some((s) => s.startsWith(".")) ||
+				exclude.some((e) => rel === e || rel.startsWith(`${e}/`));
+			if (outside) return hit;
+			throw new Error(
+				`${rel} has no built .js beside it: run "npm run build".`,
+			);
+		},
+	};
+}
+
+const plugins = [
+	refuseUnbuiltImports(path.dirname(fileURLToPath(import.meta.url))),
+];
 
 // Applies to globalSetup as well as workers: ordinary tests never install tools.
 process.env.PI_LENS_DISABLE_TOOL_INSTALL ??= "1";
@@ -519,6 +560,7 @@ export const tmpFixtureHygieneInclude = [
 // call site in runtime-turn-session.test.ts.
 
 export default defineConfig({
+	plugins,
 	test: {
 		// Vitest's filesystem module cache (#5206). Its default is
 		// node_modules/.vitest-cache, which every worktree that links the shared
