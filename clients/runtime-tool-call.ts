@@ -89,6 +89,7 @@ import {
 	findUniqueMatchLineRange,
 } from "./oldtext-autopatch.js";
 import { isExternalOrVendorFile, pathsEqual, toPosix } from "./path-utils.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 import { resolveToolCallFilePath } from "./host-tool-path.js";
 import {
 	EXPANSION_BUDGET_MS,
@@ -2194,7 +2195,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 					!currentFileExports?.has(name)
 				) {
 					dupeWarnings.push(
-						`\`${name}\` already exists in ${path.relative(runtime.projectRoot, existingFile)}`,
+						`\`${name}\` already exists in ${showPath(toolBaseDir(runtime.projectRoot), existingFile)}`,
 					);
 				}
 			}
