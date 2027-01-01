@@ -18,7 +18,8 @@
  */
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
-import { turnStateFile } from "./cache-manager.js";
+import { fromTurnStateKey } from "./cache-manager.js";
+import { pathKeyText } from "./path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { goBinCandidates } from "./lsp/server-launch.js";
@@ -671,7 +672,7 @@ export function anchorGovulncheck(
 			t === at
 				? {
 						...t,
-						filename: turnStateFile(root, t.filename!),
+						filename: pathKeyText(fromTurnStateKey(root, t.filename!).key),
 					}
 				: t,
 		);
