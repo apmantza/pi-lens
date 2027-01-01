@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import {
 	classifyAutofixRow,
 	classifyFormatEvent,
 	classifyFormatRow,
 	formatterAnswers,
+	FORMAT_KNOWN_DEFECTS,
 	settleRow,
 } from "../../scripts/lib/smoke-format-events.mjs";
 
@@ -40,46 +41,47 @@ describe("format and autofix verdicts (#6475)", () => {
 		expect(settleRow("powershell", "format", skip).state).toBe(state);
 	});
 
-	// Recurrence: a known defect that hides a different wrong answer, or stays
-	// listed after the product is fixed.
-	it("reads the detekt autofix defect by its exact answer", () => {
-		const fx = { tool: "detekt", expected: "a\n" };
-		const state = (after: string, fixed: number) => {
-			const row = fix(["detekt"], after, fixed);
-			row.before = "fun main() {\n    println(1)\n}";
-			return settleRow(
-				"kotlin-detekt",
-				"autofix",
-				classifyAutofixRow(row, fx),
-				{
-					answers: true,
-				},
-			).state;
-		};
-		expect(state("fun main() {\n    println(1)\n}", 0)).toBe("known-defect");
-		expect(state("b", 0)).toBe("fail");
-		expect(state("a\n", 1)).toBe("fail");
+	// No product defect is listed today (#6828 was the last), so the rows
+	// below list one of their own.
+	const DEFECT = 'the file is not the expected one: "x"';
+	const known = FORMAT_KNOWN_DEFECTS as Record<string, unknown>;
+	beforeEach(() => {
+		known["demo/autofix"] = { issue: 1, got: DEFECT };
+	});
+	afterEach(() => {
+		delete known["demo/autofix"];
 	});
 
-	// Recurrence: the detekt row read "known defect" with no detekt installed,
+	// Recurrence: a known defect that hides a different wrong answer, or stays
+	// listed after the product is fixed.
+	it.each([
+		["fail", DEFECT, "known-defect"],
+		["fail", "another answer", "fail"],
+		["pass", "ok", "fail"],
+	])(
+		"reads a listed defect by its exact answer: %s %s",
+		(status, detail, state) => {
+			const verdict = { status, detail };
+			expect(
+				settleRow("demo", "autofix", verdict, { answers: true }).state,
+			).toBe(state);
+		},
+	);
+
+	// Recurrence: a row read "known defect" with no tool installed,
 	// and excluded or preserved rows passed with a tool that only exits 127.
 	it.each([
-		["a known defect", "kotlin-detekt", "autofix", false, "fail"],
-		["a known defect", "kotlin-detekt", "autofix", true, "known-defect"],
+		["a known defect", "demo", "autofix", false, "fail"],
+		["a known defect", "demo", "autofix", true, "known-defect"],
 		["an idle pass", "lua", "format-excluded", false, "fail"],
 		["an idle pass", "lua", "format-excluded", true, "pass"],
 		["a pass by work", "lua", "format", false, "pass"],
 	])(
 		"%s of %s/%s with answers=%s reads %s",
 		(kind, row, layer, answers, state) => {
-			const known = {
-				status: "fail",
-				detail:
-					'detekt attempted but applied no fix, or not the expected one: the file is not the expected one: "fun main() {\\n    println(1)\\n}"',
-			};
 			const verdict =
 				kind === "a known defect"
-					? known
+					? { status: "fail", detail: DEFECT }
 					: { status: "pass", detail: "ok", idle: kind === "an idle pass" };
 			const options = { skips: {}, answers };
 			expect(settleRow(row, layer as "format", verdict, options).state).toBe(

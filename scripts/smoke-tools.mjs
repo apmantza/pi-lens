@@ -3671,16 +3671,6 @@ const AUTOFIX_FIXTURES = [
 		tool: "ktfmt",
 		tools: ["ktfmt"],
 	},
-	{
-		// The project opts in to detekt's formatting rules; ktlint is off, so a
-		// fix is detekt's. Needs a Java runtime.
-		lang: "kotlin-detekt",
-		expected: "fun main() {\n    println(1)\n}\n",
-		dir: "tests/fixtures/autofix-smoke/kotlin-detekt",
-		file: "messy.kt",
-		tool: "detekt",
-		tools: [],
-	},
 ];
 
 // Generous cold-spawn / handshake budgets — the harness is not on the hot path,
