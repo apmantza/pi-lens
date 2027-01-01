@@ -264,20 +264,22 @@ describe("handleToolCall", () => {
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = projectRoot;
 			runtime.cachedExports.set("helper", existing);
-			const result = await handleToolCall(
-				baseDeps({
-					runtime,
-					ctx: { cwd: projectRoot },
-					getFlag: (name) => name === "no-lsp" || name === "no-complexity",
-					event: {
-						toolName: "write",
-						toolCallId: "dupe-write",
-						input: {
-							path: filePath,
-							content: "export function helper() {}\n",
+			const result = await runHandlerExpectingNoThrow(() =>
+				handleToolCall(
+					baseDeps({
+						runtime,
+						ctx: { cwd: projectRoot },
+						getFlag: (name) => name === "no-lsp" || name === "no-complexity",
+						event: {
+							toolName: "write",
+							toolCallId: "dupe-write",
+							input: {
+								path: filePath,
+								content: "export function helper() {}\n",
+							},
 						},
-					},
-				}),
+					}),
+				),
 			);
 			expect((result as { reason?: string } | undefined)?.reason).toContain(
 				`\`helper\` already exists in ${existing}`,

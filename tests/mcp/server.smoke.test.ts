@@ -465,7 +465,11 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 				capabilities: {},
 				clientInfo: { name: "header-test", version: "0" },
 			});
-			const header = async (id: number, name: string, extra: object) => {
+			const header = async (
+				id: number,
+				name: string,
+				extra: Record<string, unknown>,
+			) => {
 				const response = await isolated.request(id, "tools/call", {
 					name,
 					arguments: { path: file, cwd, ...extra },
