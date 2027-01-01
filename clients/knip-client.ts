@@ -31,10 +31,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolBinaryVerdict,
 } from "./dispatch/runners/utils/runner-helpers.js";
-import {
-	createAvailabilityLatch,
-	describeUnavailability,
-} from "./dispatch/runners/utils/availability-policy.js";
+import { describeUnavailability } from "./dispatch/runners/utils/availability-policy.js";
 import { spawnFailedWithNoOutput } from "./dispatch/runners/utils/spawn-outcome.js";
 import { formatToolFailure } from "./dispatch/runners/utils/tool-failure.js";
 import {
@@ -43,7 +40,7 @@ import {
 	localBinPath,
 } from "./package-manager.js";
 import { logSessionStart } from "./sessionstart-logger.js";
-import { createSingleFlight, unlessReleased } from "./single-flight.js";
+import { unlessReleased } from "./single-flight.js";
 
 // --- Types ---
 
@@ -314,16 +311,7 @@ const MAX_RECORDED_TOOLCHAINS = 32;
 // --- Client ---
 
 export class KnipClient {
-	/**
-	 * Client-side memo. Only a DURABLE verdict is latched — a transient probe
-	 * failure expires, so an installed knip becomes available again without a
-	 * host restart (#1467).
-	 */
-	private readonly availabilityLatch = createAvailabilityLatch();
 	private knipCommand = "knip";
-	private readonly ensureFlight = createSingleFlight<boolean>({
-		releaseAbortedCallers: true,
-	});
 	private log: (msg: string) => void;
 
 	/**
@@ -412,43 +400,25 @@ export class KnipClient {
 	}
 
 	/**
-	 * Check if knip CLI is available, auto-install if not.
-	 *
-	 * The memo returns `null` when the last verdict was transient and its
-	 * cooldown has expired, which re-enters the probe. That is the difference
-	 * between "knip is missing" (a fact worth caching) and "the probe timed out"
-	 * (a moment worth retrying).
+	 * Check if knip is available for a scan of `cwd`, auto-install if not. The
+	 * shared resolver holds the verdict per folder (#5410).
 	 */
-	async ensureAvailable(): Promise<boolean> {
-		const memo = this.availabilityLatch.read();
-		if (memo !== null) return memo;
-		return this.ensureFlight.run("knip", () => this.doEnsureAvailable());
-	}
-
-	private async doEnsureAvailable(): Promise<boolean> {
-		const cwd = process.cwd();
+	async ensureAvailable(cwd: string): Promise<boolean> {
 		const resolved = await resolveToolCommandWithInstallFallback(cwd, "knip");
-		if (resolved !== null) {
-			// The project's own shim at `cwd` is each analysis's to resolve
-			// (`resolveProjectKnipBinary`), not a command another root falls back to.
-			if (!isProjectLocalBinPath(resolved, cwd)) this.knipCommand = resolved;
-			this.availabilityLatch.noteAvailable();
-			return true;
+		// The project's own shim at `cwd` is each analysis's to resolve
+		// (`resolveProjectKnipBinary`), not a command another root falls back to.
+		if (resolved !== null && !isProjectLocalBinPath(resolved, cwd)) {
+			this.knipCommand = resolved;
 		}
-		const verdict = toolBinaryVerdict("knip", cwd);
-		this.availabilityLatch.noteUnavailable(
-			verdict.outcome ?? "missing",
-			verdict.cause ?? "not-found",
-		);
-		return false;
+		return resolved !== null;
 	}
 
 	/**
 	 * The single place a knip-unavailable result is worded. A transient probe
 	 * failure must never be reported as "install knip" — knip is on disk.
 	 */
-	private unavailableResult(): KnipResult {
-		const verdict = toolBinaryVerdict("knip", process.cwd());
+	private unavailableResult(cwd: string): KnipResult {
+		const verdict = toolBinaryVerdict("knip", cwd);
 		const transient = verdict.outcome === "transient";
 		const retryAfterMs = verdict.retryAtMs
 			? Math.max(0, verdict.retryAtMs - Date.now())
@@ -553,11 +523,11 @@ export class KnipClient {
 		// `ensureAvailable()` would tell such a project to "npm install -D knip"
 		// whenever the MANAGED copy is missing (#1721).
 		if (resolveProjectKnipBinary(targetDir) === null) {
-			const available = await unlessReleased(this.ensureAvailable());
+			const available = await unlessReleased(this.ensureAvailable(targetDir));
 			if (available === undefined) {
 				return { ...EMPTY_RESULT, summary: "Knip scan cancelled" };
 			}
-			if (!available) return this.unavailableResult();
+			if (!available) return this.unavailableResult(targetDir);
 		}
 
 		const existing = this.inFlight.get(key);

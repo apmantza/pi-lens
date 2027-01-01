@@ -30,15 +30,12 @@ describe("PythonDeadCodeClient.runAnalyze exit-code discipline (#1736 sweep)", (
 		);
 		try {
 			const client = new PythonDeadCodeClient(false) as unknown as {
-				resolved: { cmd: string; prefix: string[] } | null;
 				runAnalyze: (root: string) => Promise<{
 					success: boolean;
 					summary: string;
 					unusedExports: unknown[];
 				}>;
 			};
-			client.resolved = { cmd: "vulture", prefix: [] };
-
 			const safeSpawnMod = await import("../../clients/safe-spawn.js");
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockResolvedValueOnce({
 				error: null,
@@ -123,13 +120,10 @@ describe("PythonDeadCodeClient.runAnalyze exit-code discipline (#1736 sweep)", (
 		);
 		try {
 			const client = new PythonDeadCodeClient(false) as unknown as {
-				resolved: { cmd: string; prefix: string[] } | null;
 				runAnalyze: (
 					root: string,
 				) => Promise<{ success: boolean; summary: string }>;
 			};
-			client.resolved = { cmd: "vulture", prefix: [] };
-
 			const safeSpawnMod = await import("../../clients/safe-spawn.js");
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockResolvedValueOnce({
 				error: null,

@@ -171,6 +171,41 @@ export function formatUnconfirmedReasonClause(
 		.join(", ");
 }
 
+/** What to do about the unconfirmed files of a `mode=full` sweep. */
+export function retryAdvice(
+	results: readonly (UnconfirmedResult & {
+		unconfirmedServerIds?: string[];
+	})[],
+	tally: Map<string, number>,
+): string {
+	// #6758: a re-run cannot give a server a project, unless the lookup itself failed.
+	if (
+		results.every(
+			({ rootFallback }) => rootFallback && rootFallback.cause !== "failed",
+		)
+	)
+		return "; check these files from inside their project";
+	// #4403 round 4 (N3): a retry cannot change a denial, so a sweep whose
+	// every unconfirmed file is a disabled primary does not suggest one.
+	// #6098: nor can it change a project-trust refusal.
+	// #6175: an unconfirmed auxiliary beside a no-diagnostics primary can still
+	// answer on a retry, so its gap keeps the rerun advice.
+	const needsAuxiliaryRerun = results.some(
+		(result) =>
+			result.primaryNoDiagnostics === true &&
+			(result.unconfirmedServerIds?.length ?? 0) > 0,
+	);
+	return !needsAuxiliaryRerun &&
+		[...tally.keys()].every(
+			(reason) =>
+				reason === "primary_disabled" ||
+				reason === "primary_trust_refused" ||
+				reason === "no-diagnostics",
+		)
+		? ""
+		: "; re-run mode=full to retry them";
+}
+
 /**
  * #6051: the launch outcome of a primary whose every candidate path came back
  * `tool-not-found`. The binary is what is missing, so no sentence about a

@@ -163,7 +163,7 @@ describe("client availability through the registry resolver (#5410)", () => {
 	it("jscpd: a trusted project's own node_modules/.bin/jscpd is available", async () => {
 		plant(nodeModulesBin(), "jscpd");
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
-		expect(await new JscpdClient().ensureAvailable()).toBe(true);
+		expect(await new JscpdClient().ensureAvailable(process.cwd())).toBe(true);
 	});
 
 	it("jscpd: the same shim is refused while untrusted, then admitted once trusted", async () => {
@@ -171,9 +171,9 @@ describe("client availability through the registry resolver (#5410)", () => {
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
 		const client = new JscpdClient();
 		setProjectTrustState("untrusted");
-		expect(await client.ensureAvailable()).toBe(false);
+		expect(await client.ensureAvailable(process.cwd())).toBe(false);
 		setProjectTrustState("trusted");
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 	});
 
 	// Recurrence: #5685 review F5. The jscpd row carries the old checker's 1.5 s
@@ -186,7 +186,7 @@ describe("client availability through the registry resolver (#5410)", () => {
 		// passes before the spawn reads 1499 (#4909). The clock stands still here.
 		vi.useFakeTimers({ toFake: ["Date"] });
 		try {
-			expect(await new JscpdClient().ensureAvailable()).toBe(true);
+			expect(await new JscpdClient().ensureAvailable(process.cwd())).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -213,8 +213,8 @@ describe("client availability through the registry resolver (#5410)", () => {
 		plant(pathEnv.tmpDir, "jscpd");
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
 		const client = new JscpdClient();
-		expect(await client.ensureAvailable()).toBe(true);
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(project.tmpDir)).toBe(true);
+		expect(await client.ensureAvailable(project.tmpDir)).toBe(true);
 		expect(probeSpawns("jscpd")).toHaveLength(1);
 	});
 
@@ -253,7 +253,7 @@ describe("client availability through the registry resolver (#5410)", () => {
 		plant(nodeModulesBin(), "knip");
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient();
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect((client as unknown as { knipCommand: string }).knipCommand).toBe(
 			"knip",
 		);
@@ -288,22 +288,22 @@ describe("client availability through the registry resolver (#5410)", () => {
 			await import("../../clients/dependency-checker.js");
 		const checker = new DependencyChecker();
 		expect(await checker.ensureAvailable(project.tmpDir)).toBe(false);
-		expect(checker.getAvailabilityVerdict().cause).not.toBeNull();
+		expect(checker.getAvailabilityVerdict(project.tmpDir).cause).not.toBeNull();
 	});
 
 	// Characterization, as for madge.
 	it("knip: a trusted project's own node_modules/.bin/knip is available", async () => {
 		plant(nodeModulesBin(), "knip");
 		const { KnipClient } = await import("../../clients/knip-client.js");
-		expect(await new KnipClient().ensureAvailable()).toBe(true);
+		expect(await new KnipClient().ensureAvailable(process.cwd())).toBe(true);
 	});
 
 	it("knip: a repeated question probes the binary once", async () => {
 		plant(pathEnv.tmpDir, "knip");
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient();
-		expect(await client.ensureAvailable()).toBe(true);
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect(probeSpawns("knip")).toHaveLength(1);
 	});
 

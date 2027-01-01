@@ -30,7 +30,7 @@ export async function checkTurnEndCircularImports(
 		!turn.storedLateOnly &&
 		getFlag("lens-turn-end-madge") &&
 		!(await turn.admission.refusal("madge", cwd)) &&
-		(await bounded(depChecker.ensureAvailable(), {
+		(await bounded(depChecker.ensureAvailable(cwd), {
 			ms: HOOK_WALL_BUDGET_MS.turn_end,
 			signal: turn.signal,
 			hook: "turn_end",

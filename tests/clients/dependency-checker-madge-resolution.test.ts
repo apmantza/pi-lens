@@ -484,7 +484,9 @@ describe("DependencyChecker madge resolution (#766)", () => {
 		// re-probed again.
 		await checker.checkFile(files[1], tmp);
 		await checker.checkFile(files[2], tmp);
-		expect(isSpawnableCommand).toHaveBeenCalledTimes(1);
+		// One of the three is the memo's; the other two are the shared resolver
+		// re-checking its cached yes on each later question (#5410).
+		expect(isSpawnableCommand).toHaveBeenCalledTimes(3);
 		expect(ensureTool).toHaveBeenCalledTimes(1);
 
 		// A completed install still invalidates the cached spawnability answer,
@@ -498,13 +500,13 @@ describe("DependencyChecker madge resolution (#766)", () => {
 			'import { query } from "./q.js";\nexport const v = 1;\n',
 		);
 		await checker.checkFile(files[0], tmp);
-		expect(isSpawnableCommand).toHaveBeenCalledTimes(1);
+		expect(isSpawnableCommand).toHaveBeenCalledTimes(4);
 
 		fs.writeFileSync(
 			files[1],
 			'import { result } from "./r.js";\nexport const v = 1;\n',
 		);
 		await checker.checkFile(files[1], tmp);
-		expect(isSpawnableCommand).toHaveBeenCalledTimes(2);
+		expect(isSpawnableCommand).toHaveBeenCalledTimes(6);
 	});
 });

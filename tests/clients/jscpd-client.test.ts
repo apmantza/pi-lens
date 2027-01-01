@@ -134,15 +134,15 @@ describe("jscpd-client", () => {
 			stderr: "",
 		});
 		const client = new JscpdClient();
-		expect(await client.ensureAvailable()).toBe(false);
+		expect(await client.ensureAvailable(process.cwd())).toBe(false);
 		expect(ensureTool).toHaveBeenCalledTimes(1);
-		await client.ensureAvailable();
+		await client.ensureAvailable(process.cwd());
 		expect(ensureTool).toHaveBeenCalledTimes(1);
 		const helpers =
 			await import("../../clients/dispatch/runners/utils/runner-helpers.js");
 		helpers.resetDispatchAvailabilityState();
 		ensureTool.mockResolvedValue("jscpd");
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect(ensureTool).toHaveBeenCalledTimes(2);
 	});
 
@@ -211,9 +211,9 @@ describe("jscpd-client", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<{ success: boolean; clones: unknown[] }>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockResolvedValue({
 				error: undefined,
@@ -251,9 +251,9 @@ describe("jscpd-client", () => {
 					success: boolean;
 					clones: unknown[];
 				}>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			const result = await client.scan(tmpDir, 5, 50, true);
@@ -284,9 +284,9 @@ describe("jscpd-client", () => {
 					success: boolean;
 					clones: unknown[];
 				}>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			const result = await client.scan(tmpDir, 5, 50, true);
@@ -319,9 +319,9 @@ describe("jscpd-client", () => {
 					isTsProject: boolean,
 					options?: { homeDir?: string },
 				) => Promise<{ success: boolean; clones: unknown[] }>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			// cwd IS the home directory.
@@ -358,7 +358,7 @@ describe("jscpd-client", () => {
 				fs.symlinkSync(home, link, "junction");
 
 				const client = new JscpdClient(false);
-				await client.ensureAvailable();
+				await client.ensureAvailable(process.cwd());
 				vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 				const result = await client.scan(
@@ -408,9 +408,9 @@ describe("jscpd-client", () => {
 						minTokens: number,
 						isTsProject: boolean,
 					) => Promise<unknown>;
-					ensureAvailable: () => Promise<boolean>;
+					ensureAvailable: (cwd: string) => Promise<boolean>;
 				};
-				await client.ensureAvailable();
+				await client.ensureAvailable(process.cwd());
 				vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 				await client.scan(tmpDir, 5, 50, false);
@@ -445,9 +445,9 @@ describe("jscpd-client", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<{ success: boolean; clones: unknown[] }>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			const result = await client.scan(tmpDir, 5, 50, false);
@@ -531,9 +531,9 @@ describe("jscpd-client", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<unknown>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			await client.scan(tmpDir, 5, 50, true);
@@ -565,9 +565,9 @@ describe("jscpd-client", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<unknown>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			await client.scan(tmpDir, 5, 50, false);
@@ -603,9 +603,9 @@ describe("jscpd-client", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<{ success: boolean; scannedAt?: string }>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockImplementation(
 				async (_cmd, args) => {
@@ -941,7 +941,7 @@ describe("jscpd-client shutdown covers the availability probe (#4505)", () => {
 			const client = new JscpdClient(false);
 			let chainSettled = false;
 			const chain = (async () => {
-				await client.ensureAvailable();
+				await client.ensureAvailable(process.cwd());
 				// A fresh probe for the scan's own check, as after a cooldown.
 				helpers.resetDispatchAvailabilityState();
 				return client.scan(tmpDir);
@@ -1018,9 +1018,9 @@ describe("#5446 walk gate answers JS/TS through the registry", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<unknown>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			await client.scan(tmpDir, 5, 50, false);
@@ -1054,9 +1054,9 @@ describe("#5446 walk gate answers JS/TS through the registry", () => {
 					minTokens: number,
 					isTsProject: boolean,
 				) => Promise<{ success: boolean; clones: unknown[] }>;
-				ensureAvailable: () => Promise<boolean>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
 			};
-			await client.ensureAvailable();
+			await client.ensureAvailable(process.cwd());
 			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
 
 			const result = await client.scan(tmpDir, 5, 50, false);

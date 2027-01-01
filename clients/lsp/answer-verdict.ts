@@ -1,6 +1,9 @@
 /**
- * May a server's answer for one file be read as clean? `lsp_diagnostics` and the
- * `lens_diagnostics mode=full` sweep both ask here (#6758).
+ * May a server's answer for one file be read as clean? `lsp_diagnostics`, the
+ * per-edit `lsp` runner and the `lens_diagnostics mode=full` sweep ask here
+ * (#6758). The sweep asks only about the project: its stale look runs after the
+ * loop and covers cached answers, which never come here, and its report names a
+ * content-binding mismatch as its own reason.
  */
 import { primaryServerId, resolveLspCwdForFile } from "./config.js";
 import type { BoundToCurrentDisk } from "./diagnostic-binding.js";

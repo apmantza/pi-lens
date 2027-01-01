@@ -791,12 +791,12 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			fs.utimesSync(dead, editAt / 1000, editAt / 1000);
 
 			vi.setSystemTime(laneStartAt);
-			const analyze = knipClient.analyze.bind(knipClient);
+			// The client says so when it joins; its availability ask comes first.
 			const joined = new Promise<void>((resolve) => {
-				vi.spyOn(knipClient, "analyze").mockImplementation((...args) => {
-					const run = analyze(...args);
-					resolve();
-					return run;
+				Object.assign(knipClient, {
+					log: (message: string) => {
+						if (message.includes("already in flight")) resolve();
+					},
 				});
 			});
 			const fetch = fetchFreshProjectDiagnostics(
