@@ -957,16 +957,15 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// it routes through the same shared policy call as its late-auxiliary
 		// twin. #3814: the freshness gate and that policy call now live in ONE
 		// verdict, `judgeDeferredRunnerFindings` (clients/deferred-runner-blockers.ts),
-		// which the commit gate calls too; this lane's proof is that it asks that
-		// verdict. That the verdict itself runs both seams is pinned by behaviour
+		// which the commit gate calls too. That the verdict itself runs both
+		// seams is pinned by behaviour
 		// (`tests/index-3814-deferred-blocker-gate.test.ts`: a stale answer and a
 		// marked finding each stop blocking, one mutation each).
-		// #6105 F3: three tagged seams share the one verdict call — the failure
-		// note, the skip-cause note, and the findings part — so the claim
-		// capacity is 3, plus the #6520 retry outcome note: 4.
-		["judgeDeferredRunnerFindings"],
-		["judgeDeferredRunnerFindings("],
-		{ evidenceMin: 4 },
+		// #6758: this surface claims the composer's one call into the late runs.
+		// That they are judged behind that call is pinned in
+		// `tests/clients/finding-delivery-gate.test.ts`.
+		["tellLateRunners"],
+		["tellLateRunners(deps, {"],
 	),
 	"runtime-turn:deleted-test-release": labeled(
 		RUNTIME_TURN_FILE,
