@@ -3035,14 +3035,25 @@ async function composeTurnEnd(
 		// it: the signature reads a blocker's one line as the section it stands for.
 		// #6815: it names what the message stands for, the left-out lines too, and
 		// is digested uncut: the cap would let a long part push a new one out of it.
-		const named = composeParts(blockerParts).map(({ raw, text }) =>
-			replayedBlockers.has(raw) ? raw : text,
-		);
-		const signature = `${countDrivenFileSet}::${hashText(named.join("\n\n"))}`;
+		const keyText = (parts: readonly ComposedPart[]): string =>
+			parts
+				.map(({ raw, text }) => (replayedBlockers.has(raw) ? raw : text))
+				.join("\n\n");
+		const signature = `${countDrivenFileSet}::${hashText(keyText(composeParts(blockerParts)))}`;
+		// #6815: WHETHER all of it was sent is a second fact. A cut message stands
+		// for parts the host never read, so only the same sent text repeats it.
+		const cut =
+			content === joined
+				? undefined
+				: hashText(
+						capTurnEndMessage(keyText(composedParts), holdPlan.heldCount),
+					);
 		const { last } = readDeliverySlot(cwd, deliveryAddress);
 		const { transcript } = deps;
 		const sameAsLast =
 			last?.signature === signature && last.sessionId === deliverySessionId;
+		const alreadySent =
+			sameAsLast && (last.cut === undefined || last.cut === cut);
 		// #5905: on pi, told means the transcript still replays it: the whole
 		// message, or each of its blockers, at the lines they have now (the deferred
 		// format moves them, #5998), from whichever entries show them (a fork
@@ -3051,11 +3062,11 @@ async function composeTurnEnd(
 			transcript === undefined
 				? // #6162: a quiet turn has no file set to set two messages apart;
 					// a late row it prints is news, as below.
-					sameAsLast && !(storedLateOnly && printedRows.length > 0)
+					alreadySent && !(storedLateOnly && printedRows.length > 0)
 				: // #6623: a late row it prints is news, though the words are the same:
 					// its file was written since they were told.
 					printedRows.length === 0 &&
-					((sameAsLast &&
+					((alreadySent &&
 						last.deliveryId !== undefined &&
 						transcript.visible(last.deliveryId) &&
 						// The cap cut that message: its rest is still to be told.
@@ -3099,7 +3110,7 @@ async function composeTurnEnd(
 			// turn's bus event and the MCP-side dedupe see the turn all the same.
 			if (!sameAsLast) {
 				updateDeliverySlot(cwd, deliveryAddress, {
-					last: { signature, sessionId: deliverySessionId },
+					last: { signature, cut, sessionId: deliverySessionId },
 				});
 				emitTurnFindings();
 			}
@@ -3307,6 +3318,7 @@ async function composeTurnEnd(
 				// #4921: the dedupe is per turn session (`last.sessionId` above).
 				last: {
 					signature,
+					cut,
 					sessionId: deliverySessionId,
 					deliveryId: staged.deliveryId,
 				},

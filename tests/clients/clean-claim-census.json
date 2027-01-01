@@ -1359,7 +1359,7 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${hashText(named.join(\"\\n\\n\"))}`"
+   "`${countDrivenFileSet}::${hashText(keyText(composeParts(blockerParts)))}`"
   ],
   "neutral": [
    "\"recheckBlockersOfChangedImports\"",

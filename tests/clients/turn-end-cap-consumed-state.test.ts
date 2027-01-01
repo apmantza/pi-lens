@@ -15,6 +15,7 @@
  * the way production does (`consumeTurnEndFindings`), then asserts the
  * producer's own state and the NEXT turn's message. The cap is never mocked.
  */
+import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { createHash } from "node:crypto";
 import {
 	rememberLateDelta,
@@ -3094,6 +3095,42 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			rig.cleanup();
 		}
 	});
+
+	it.each([
+		// On pi the transcript shows the line, so more room adds nothing.
+		{ host: "pi", withRoom: false },
+		{ host: "mcp", withRoom: true },
+	])(
+		"repeats an unchanged cut message only when more of it fits ($host)",
+		async ({ host: kind, withRoom }) => {
+			// RECURRENCE GUARDED: #6832 CI. The key names the uncut text, so a
+			// message the cap cut silenced the next turn that could say the rest.
+			const rig = makeRig("pi-lens-6815-cut-");
+			const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+			const saved = cap.maxChars;
+			try {
+				const host = piHost(rig);
+				let turns = 0;
+				const turn = async () => {
+					nextTurn(rig, ++turns);
+					if (kind === "mcp") return endTurn(rig);
+					const entry = await host.turnEnd();
+					host.entries.settle(host.reader());
+					return entry?.content ?? "";
+				};
+				fillerBlocker(rig, 1200);
+				expect(await turn()).toContain("truncated");
+				expect(await turn()).toBe("");
+				expect(await turn()).toBe("");
+				cap.maxChars = 5000;
+				expect((await turn()).includes("filler.ts")).toBe(withRoom);
+				expect(await turn()).toBe("");
+			} finally {
+				cap.maxChars = saved;
+				rig.cleanup();
+			}
+		},
+	);
 
 	/**
 	 * A settled late runner result for `run.ts`, one row per `[line, rule,
