@@ -1236,6 +1236,10 @@ describe("a created module the server still reports missing (#5835)", () => {
 		await check(importer, importing("./absent"));
 		expect(marked()).toEqual([true]);
 		expect(reloadsReceived()).toBe(0);
+		// The tsserver sync route hands its rows to the same marker.
+		const synced = [{ code: 2322 }];
+		client!.noteAnswer?.(importer, synced as never);
+		expect("extendsGap" in synced[0]).toBe(true);
 		fs.mkdirSync(path.join(dir, "node_modules", "@acme", "cfg"), {
 			recursive: true,
 		});
