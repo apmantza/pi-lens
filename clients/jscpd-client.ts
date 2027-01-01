@@ -297,12 +297,16 @@ export class JscpdClient {
 		outcome: ReturnType<typeof toolBinaryVerdict>["outcome"];
 		cause: ReturnType<typeof toolBinaryVerdict>["cause"];
 		retryAtMs: number;
+		rejectedOutput?: string;
 	} {
 		const verdict = toolBinaryVerdict("jscpd", this.availabilityCwd);
 		return {
 			outcome: verdict.outcome,
 			cause: verdict.cause,
 			retryAtMs: verdict.retryAtMs,
+			...(verdict.rejectedOutput !== undefined && {
+				rejectedOutput: verdict.rejectedOutput,
+			}),
 		};
 	}
 

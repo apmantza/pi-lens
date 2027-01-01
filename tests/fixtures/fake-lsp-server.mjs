@@ -2906,7 +2906,10 @@ function handle(raw) {
 				PULL_RESPONSE === "empty" ||
 				(text.includes("fake-lsp-clean") && PULL_RESPONSE !== "items")
 					? []
-					: [
+					: // #6866: `FAKE_LSP_PULL_DIAGNOSTIC_ITEMS` is a JSON list of rows.
+						process.env.FAKE_LSP_PULL_DIAGNOSTIC_ITEMS !== undefined
+						? JSON.parse(process.env.FAKE_LSP_PULL_DIAGNOSTIC_ITEMS)
+						: [
 							{
 								severity: PULL_DIAGNOSTIC_SEVERITY,
 								code: process.env.FAKE_LSP_DIAGNOSTIC_CODE ?? "FAKE1001",
@@ -3049,6 +3052,8 @@ function handle(raw) {
 	// #5258: `FAKE_LSP_CODE_ACTION_REPLY` picks the codeAction answer: `null` is
 	// the server's own "no actions"; `exit` kills the server mid-request;
 	// `content-modified` answers -32801 every time; `malformed` is not a list.
+	// #6866: `per-diagnostic` answers one quick fix for every context
+	// diagnostic, whatever range was asked, as typescript-language-server does.
 	if (data.method === "textDocument/codeAction") {
 		const reply = process.env.FAKE_LSP_CODE_ACTION_REPLY;
 		if (reply === "null") {
@@ -3056,6 +3061,17 @@ function handle(raw) {
 			return;
 		}
 		if (reply === "exit") process.exit(0);
+		if (reply === "per-diagnostic") {
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				result: (data.params?.context?.diagnostics ?? []).map((d) => ({
+					title: "Fix " + d.code,
+					kind: "quickfix",
+				})),
+			});
+			return;
+		}
 		if (reply === "content-modified") {
 			send({
 				jsonrpc: "2.0",
