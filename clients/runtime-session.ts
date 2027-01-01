@@ -1923,7 +1923,7 @@ function scheduleStartupScansWithClients(
 
 	// jscpd — duplicate code detection
 	runHeavyweightTask("jscpd", async () => {
-		if (await jscpdClient.ensureAvailable()) {
+		if (await jscpdClient.ensureAvailable(analysisRoot)) {
 			if (!runtime.isCurrentSession(sessionGeneration)) return;
 			// Detect TS projects by tsconfig.json at the analysis root. When
 			// set, JscpdClient.scan adds **/*.js and **/*.jsx to its ignore
@@ -2133,7 +2133,7 @@ function scheduleStartupScansWithClients(
 	// (uniform with knip/jscpd/gitleaks) so lens_diagnostics mode=full reads it
 	// from the `madge` cache via the extractor registry — never a fresh scan.
 	runHeavyweightTask("madge", async () => {
-		if (!(await depChecker.ensureAvailable())) {
+		if (!(await depChecker.ensureAvailable(analysisRoot))) {
 			if (!runtime.isCurrentSession(sessionGeneration)) return;
 			dbg("session_start madge: not available");
 			return;

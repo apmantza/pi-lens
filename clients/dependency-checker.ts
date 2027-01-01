@@ -26,18 +26,12 @@ import {
 } from "./path-utils.js";
 import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
 import { skipUnlessToolRan } from "./dispatch/runners/utils/tool-failure.js";
-import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
 import {
 	discoverManagedTool,
 	resolveToolCommandWithInstallFallback,
 	toolBinaryVerdict,
 } from "./dispatch/runners/utils/runner-helpers.js";
-import {
-	type AvailabilityCause,
-	type AvailabilityOutcome,
-	createAvailabilityLatch,
-} from "./dispatch/runners/utils/availability-policy.js";
 
 // --- Types ---
 
@@ -379,11 +373,6 @@ export { mapWithConcurrency };
 // --- Client ---
 
 export class DependencyChecker {
-	/** Transient-aware availability memo — see `ensureAvailable` (#1467). */
-	private readonly availabilityLatch = createAvailabilityLatch();
-	private readonly ensureFlight = createSingleFlight<boolean>({
-		releaseAbortedCallers: true,
-	});
 	private checkInFlight = new Map<string, Promise<DepCheckResult>>();
 	private scanInFlight = new Map<
 		string,
@@ -572,51 +561,17 @@ export class DependencyChecker {
 	}
 
 	/**
-	 * Check if madge is available, auto-install if not.
-	 *
-	 * Shares knip's latch policy (#1467): only a durable verdict is memoized, so
-	 * a probe that timed out — madge's `--version` is ~0.7 s today, but a host
-	 * event-loop stall can expire any budget — does not disable madge for the
-	 * life of the process.
+	 * Check if madge is available for a scan of `cwd`, auto-install if not.
+	 * The shared resolver holds the verdict per folder (#5410): one folder's
+	 * answer never decides for another.
 	 */
-	async ensureAvailable(cwd = process.cwd()): Promise<boolean> {
-		const memo = this.availabilityLatch.read();
-		if (memo !== null) return memo;
-		return this.ensureFlight.run("madge", () => this.doEnsureAvailable(cwd));
+	async ensureAvailable(cwd: string): Promise<boolean> {
+		return (await resolveToolCommandWithInstallFallback(cwd, "madge")) !== null;
 	}
 
-	private async doEnsureAvailable(cwd: string): Promise<boolean> {
-		const resolved = await resolveToolCommandWithInstallFallback(cwd, "madge");
-		if (resolved !== null) {
-			this.availabilityLatch.noteAvailable();
-			return true;
-		}
-		const verdict = toolBinaryVerdict("madge", cwd);
-		this.availabilityLatch.noteUnavailable(
-			verdict.outcome ?? "missing",
-			verdict.cause ?? "not-found",
-		);
-		return false;
-	}
-
-	/**
-	 * #1623: public availability verdict for callers outside the dispatch
-	 * graph (mode=full's fresh-fetch) that need to say WHY `ensureAvailable()`
-	 * most recently returned false, using the SAME outcome/cause this class
-	 * already latched above — not a re-guessed "madge binary unavailable"
-	 * that can't tell a transient retry-cooldown probe from a durable
-	 * absence.
-	 */
-	getAvailabilityVerdict(): {
-		outcome: AvailabilityOutcome | null;
-		cause: AvailabilityCause | null;
-		retryAtMs: number;
-	} {
-		return {
-			outcome: this.availabilityLatch.getOutcome(),
-			cause: this.availabilityLatch.getCause(),
-			retryAtMs: this.availabilityLatch.getRetryAtMs(),
-		};
+	/** Why `ensureAvailable(cwd)` last said no (#1623). */
+	getAvailabilityVerdict(cwd: string) {
+		return toolBinaryVerdict("madge", cwd);
 	}
 
 	/**

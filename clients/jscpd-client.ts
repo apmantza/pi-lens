@@ -265,7 +265,7 @@ export class JscpdClient {
 	/**
 	 * Check if jscpd is available, auto-install if not
 	 */
-	ensureAvailable(cwd = process.cwd()): Promise<boolean> {
+	ensureAvailable(cwd: string): Promise<boolean> {
 		this.availabilityCwd = cwd;
 		const probe: Promise<boolean> = this.probeAvailable(cwd).finally(() => {
 			this.probing.delete(probe);
