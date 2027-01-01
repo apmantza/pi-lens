@@ -1781,28 +1781,37 @@ describe("ClientRegistry and a replaced project folder (#6529)", () => {
 
 	// Recurrence (#6529): a host without usable folder identities must read
 	// "same", or every edit restarts the server.
-	it("keeps the server on a host that cannot tell two folders apart", async () => {
-		const f = ensureFixture();
-		const real = fs.statSync;
-		const stat = vi.spyOn(fs, "statSync").mockImplementation(((
-			target: fs.PathLike,
-			options?: fs.StatSyncOptions,
-		) => {
-			const found = real(target, options);
-			if (found && String(target) === f.root)
-				Object.defineProperty(found, "ino", { value: 0n });
-			return found;
-		}) as typeof fs.statSync);
-		syncBuiltinESMExports();
-		try {
-			const old = await f.ensure();
-			replaceFolder(f);
-			expect((await f.ensure())?.client).toBe(old?.client);
-		} finally {
-			stat.mockRestore();
+	// The reading can also fail later only, as on a network drive that drops.
+	it.each([
+		["ever", true],
+		["any more", false],
+	])(
+		"keeps the server when the host cannot tell two folders apart %s",
+		async (_when, fromTheStart) => {
+			const f = ensureFixture();
+			let blind = fromTheStart;
+			const real = fs.statSync;
+			const stat = vi.spyOn(fs, "statSync").mockImplementation(((
+				target: fs.PathLike,
+				options?: fs.StatSyncOptions,
+			) => {
+				const found = real(target, options);
+				if (blind && found && String(target) === f.root)
+					Object.defineProperty(found, "ino", { value: 0n });
+				return found;
+			}) as typeof fs.statSync);
 			syncBuiltinESMExports();
-		}
-	});
+			try {
+				const old = await f.ensure();
+				blind = true;
+				replaceFolder(f);
+				expect((await f.ensure())?.client).toBe(old?.client);
+			} finally {
+				stat.mockRestore();
+				syncBuiltinESMExports();
+			}
+		},
+	);
 });
 
 describe("ClientRegistry acquisition outcomes (#4449)", () => {
