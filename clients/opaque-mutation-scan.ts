@@ -1554,7 +1554,8 @@ export function stampDirtyPaths(paths: readonly string[]): Map<string, string> {
 		try {
 			stamps.set(key, printOf(key));
 		} catch {
-			// Unreadable: no stamp is "unknown", never "unchanged".
+			// none: no stamp is "unknown", never "unchanged"; the path keeps the
+			// mtime window's answer.
 		}
 	}
 	return stamps;

@@ -393,7 +393,11 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 				(await captureGitDirtyPaths(repoDir)) ?? [],
 			);
 			// Past the filesystem's coarse timestamp tick, so ctime can move.
-			await new Promise((resolve) => setTimeout(resolve, 20));
+			const tick = path.join(repoDir, "tick");
+			const stampedAt = fs.statSync(target).ctimeMs;
+			do fs.writeFileSync(tick, "");
+			while (fs.statSync(tick).ctimeMs <= stampedAt);
+			fs.rmSync(tick);
 			act(target, at);
 
 			await expect(
