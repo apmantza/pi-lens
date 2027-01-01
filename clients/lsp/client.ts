@@ -540,7 +540,7 @@ export interface CreatedEntry {
 	bornAs?: number;
 }
 
-export interface LSPClientInfo {
+export interface LSPClientInfo extends Partial<Record<"watch", WatchedFiles>> {
 	serverId: string;
 	root: string;
 	/** Session cwd, distinct from the language-server project root. */
@@ -7222,6 +7222,7 @@ export async function createLSPClient(options: {
 			return state.configLoadFailure?.message;
 		},
 
+		watch: state.watched,
 		getSentSettings() {
 			return settings;
 		},

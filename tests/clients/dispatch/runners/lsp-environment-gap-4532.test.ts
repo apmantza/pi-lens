@@ -38,11 +38,13 @@ import {
 	ENVIRONMENT_GAP_MARKER,
 	ENV_NODE_MODULES_WALK_MAX_LEVELS,
 	hasResolvableNodeModules,
+	ServerExtendsGaps,
 } from "../../../../clients/lsp/environment-gap.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../../clients/degradation-ledger.js";
+import { workspaceFileCreatedAtFor } from "../../../../clients/lsp/workspace-diagnostics-session.js";
 import { makeLspServiceDouble } from "../../../support/lsp-service-double.js";
 import { installLspService } from "../../../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "../../test-utils.js";
@@ -767,6 +769,70 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 			),
 		).toBe(false);
 	});
+
+	/** One server instance's answer to `a.ts`, marked as the client marks it. */
+	const answerOf = (gaps: ServerExtendsGaps, serverId = "typescript") => {
+		const filePath = path.join(root, "src", "a.ts");
+		const answer = [
+			{ ...ts(5097, "An import path can only end with a '.ts'.", 1), serverId },
+		];
+		gaps.note(filePath, answer as never);
+		return () =>
+			demoteEnvironmentGapDiagnostics(answer as never, { filePath })[0];
+	};
+	const install = () => put("node_modules/@acme/cfg/tsconfig.plugin.json", {});
+	const server = (serverId: string, reloads: boolean, accepts: boolean) => {
+		const asked: number[] = [];
+		const gaps = new ServerExtendsGaps({
+			serverId,
+			canReloadProjects: () => reloads,
+			reloadProjects: async () => {
+				asked.push(1);
+				return accepts;
+			},
+		});
+		return { gaps, asked };
+	};
+
+	it("keeps an old answer labelled and asks for one reload", async () => {
+		const startedAt = Date.now();
+		const { gaps, asked } = server("typescript", true, true);
+		const broken = answerOf(gaps);
+		expect(broken().message).not.toContain("restart");
+		install();
+		const held = answerOf(gaps);
+		answerOf(gaps);
+		expect(asked).toHaveLength(1);
+		await new Promise((done) => setImmediate(done));
+		// The accepted reload refuses every answer cached before it.
+		expect(
+			workspaceFileCreatedAtFor(
+				() => true,
+				() => true,
+			),
+		).toBeGreaterThanOrEqual(startedAt);
+		expect(held().severity).toBe(2);
+		expect(broken().severity).toBe(2);
+		expect(answerOf(gaps)().severity).toBe(1);
+	});
+
+	it.each([
+		["a refused reload", "typescript", true, 1],
+		["a server with no reload", "svelte", false, 0],
+	])(
+		"keeps the label and asks for a restart after %s",
+		async (_n, id, can, count) => {
+			const { gaps, asked } = server(id, can, false);
+			answerOf(gaps, id);
+			install();
+			answerOf(gaps, id);
+			await new Promise((done) => setImmediate(done));
+			const later = answerOf(gaps, id)();
+			expect(later.severity).toBe(2);
+			expect(later.message).toContain("restart the language server");
+			expect(asked).toHaveLength(count);
+		},
+	);
 
 	it("leaves another server's rows alone", async () => {
 		rows = [{ ...rows[0]!, source: "ts", serverId: "vue" }];

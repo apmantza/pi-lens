@@ -137,7 +137,7 @@ export function parseJsonc<T = TsconfigJson>(content: string): T {
 	return JSON.parse(stripTrailingCommas(output)) as T;
 }
 
-function governingTsconfigDir(
+export function governingTsconfigDir(
 	cwd: string,
 	homeDir?: string,
 ): string | undefined {

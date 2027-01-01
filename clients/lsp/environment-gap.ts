@@ -46,7 +46,11 @@ import { isBuiltin } from "node:module";
 import * as path from "node:path";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { readProjectJson } from "../json-cache-read.js";
-import { unloadedExtends } from "../review-graph/tsconfig-paths.js";
+import {
+	governingTsconfigDir,
+	unloadedExtends,
+} from "../review-graph/tsconfig-paths.js";
+import { noteWorkspaceDependenciesChanged } from "./workspace-diagnostics-session.js";
 import type { LSPDiagnostic } from "./client.js";
 import {
 	incrementDegradationCount,
@@ -336,12 +340,75 @@ const DEFAULT_OPTION_CODES: ReadonlySet<number> = new Set([
 /** Config path to the one file whose rows state the whole cause this session. */
 const causeCarriers = new BoundedFifoMap<string, string>(64);
 
+/** Servers proven on the real binary to answer on default options (#6865). */
+const EXTENDS_GAP_SERVERS: ReadonlySet<string> = Object.freeze(
+	new Set([TYPESCRIPT_SERVER_ID, "svelte"]),
+);
+
 function isTypeScriptServerError(d: LSPDiagnostic): boolean {
 	return (
 		d.severity === 1 &&
 		isTypeScriptSourcedDiagnostic(d) &&
-		(d.serverId === undefined || d.serverId === TYPESCRIPT_SERVER_ID)
+		(d.serverId === undefined || EXTENDS_GAP_SERVERS.has(d.serverId))
 	);
+}
+
+/** What a server held when it gave an answer; `restart`: it cannot reload. */
+type HeldGap = NonNullable<ReturnType<typeof unloadedExtends>> & {
+	restart?: boolean;
+};
+type HeldDiagnostic = LSPDiagnostic & { extendsGap?: HeldGap };
+
+/**
+ * #6865: which `extends` breaks one server instance has answered under. Its
+ * answers stay labelled after the target is back, until the server accepts one
+ * `reloadProjects`; what it answers after that is unlabelled.
+ */
+export class ServerExtendsGaps {
+	private readonly held = new BoundedFifoMap<string, HeldGap>(64);
+	private reloading = false;
+
+	constructor(
+		private readonly host: {
+			readonly serverId: string;
+			canReloadProjects(): boolean;
+			reloadProjects(): Promise<boolean>;
+		},
+	) {}
+
+	/** Mark one answer, before it is stored. */
+	note(filePath: string, diagnostics: HeldDiagnostic[]): void {
+		if (!EXTENDS_GAP_SERVERS.has(this.host.serverId)) return;
+		if (!diagnostics.length && !this.held.size) return;
+		const dir = path.dirname(realpathOrResolve(filePath));
+		const configDir = governingTsconfigDir(dir);
+		if (!configDir) return;
+		const configPath = path.join(configDir, "tsconfig.json");
+		const broken = unloadedExtends(dir, installedPackage);
+		if (broken) {
+			const restart = !this.host.canReloadProjects();
+			this.held.set(configPath, { ...broken, restart });
+		}
+		const gap = this.held.get(configPath);
+		if (!gap) return;
+		for (const diagnostic of diagnostics) diagnostic.extendsGap = gap;
+		if (!broken && !gap.restart) void this.reload(configPath, gap);
+	}
+
+	private async reload(configPath: string, gap: HeldGap): Promise<void> {
+		if (this.reloading) return;
+		this.reloading = true;
+		// none: a refusal or a failure keeps the label and asks for a restart.
+		const ok = await this.host.reloadProjects().catch(() => false);
+		this.reloading = false;
+		if (!ok) {
+			gap.restart = true;
+			return;
+		}
+		this.held.delete(configPath);
+		// The server republishes nothing itself: refuse the cached answers.
+		noteWorkspaceDependenciesChanged();
+	}
 }
 
 /** Installed means present as `node_modules/<name>`; Yarn PnP has no such tree. */
@@ -365,13 +432,15 @@ function demoteUnloadedExtendsDiagnostics(
 	filePath: string,
 ): LSPDiagnostic[] {
 	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
-	const gap = unloadedExtends(
-		path.dirname(realpathOrResolve(filePath)),
-		installedPackage,
-	);
+	const gap: HeldGap | undefined =
+		diagnostics.map((d: HeldDiagnostic) => d.extendsGap).find(Boolean) ??
+		unloadedExtends(
+			path.dirname(realpathOrResolve(filePath)),
+			installedPackage,
+		);
 	if (!gap) return diagnostics;
-	const { configPath, target, packageName } = gap;
-	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it, then restart the language server" : "does not exist: restore or generate it"}`;
+	const { configPath, target, packageName, restart } = gap;
+	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it" : "does not exist: restore or generate it"}${restart ? ", then restart the language server" : ""}`;
 	const first = recordDegradationOnce({
 		kind: "lsp-tsconfig-extends-unloaded",
 		subject: configPath,

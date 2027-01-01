@@ -30,6 +30,7 @@ import {
 	MISSING_MODULE_NAMES_MAX,
 	missingModuleNames,
 } from "./swallowed-creation.js";
+import { ServerExtendsGaps } from "./environment-gap.js";
 import { getStrategy } from "./wait-policy/index.js";
 import {
 	FILE_CHANGED,
@@ -100,6 +101,11 @@ interface TakenCreation extends UnrefreshedCreation {
 	readonly file: string;
 }
 
+/** A client's own watched files, which hold its {@link ServerExtendsGaps}. */
+export interface ExtendsGapHolder {
+	watched?: { readonly extendsGaps: ServerExtendsGaps };
+}
+
 export class WatchedFiles {
 	/**
 	 * #4320/#5835: paths this client has sent Created for while they existed on
@@ -133,6 +139,8 @@ export class WatchedFiles {
 	 * missing. Taken at receipt, not from the debounced store, which a resend
 	 * clears and a pending timer has not filled yet.
 	 */
+	/** #6865: the broken `extends` this server's answers were given under. */
+	readonly extendsGaps: ServerExtendsGaps;
 	private readonly reportedMissingModules = new BoundedFifoMap<
 		string,
 		string[]
@@ -141,6 +149,7 @@ export class WatchedFiles {
 	private readonly queue: WatchedFilesQueue;
 
 	constructor(private readonly host: WatchedFilesHost) {
+		this.extendsGaps = new ServerExtendsGaps(host);
 		// One clock for a batch: its Created records and its event proofs.
 		let flushedAt = 0;
 		this.queue = new WatchedFilesQueue(
