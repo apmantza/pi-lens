@@ -353,6 +353,7 @@ function statKind(candidate: string): StatKind {
 		if (stat.isDirectory()) return "dir";
 		return "none";
 	} catch (err) {
+		// none: ENOENT/ENOTDIR maps to "none"; other failures return "unknown" so unreadable configs are not treated as missing.
 		const code = (err as NodeJS.ErrnoException | undefined)?.code;
 		return code === "ENOENT" || code === "ENOTDIR" ? "none" : "unknown";
 	}
