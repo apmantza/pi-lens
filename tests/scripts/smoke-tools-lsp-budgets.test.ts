@@ -860,6 +860,8 @@ interface StubOpts {
 	}) => Promise<string | undefined>;
 	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
 	landingCeilingMs?: number;
+	waitForIdentity?: (id: string, variant?: string) => number;
+	ceilingMs?: number;
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
 	trace?: { mode?: string; events: string[] };
@@ -940,6 +942,8 @@ async function runStubbedBudgets(opts: StubOpts) {
 				budgetKnownRed: opts.budgetKnownRed,
 				landingCeilingMs: opts.landingCeilingMs,
 				serverCeilingMs: opts.serverCeilingMs,
+				waitForIdentity: opts.waitForIdentity,
+				ceilingMs: opts.ceilingMs,
 				collectSettledLateAnswers: opts.collectSettledLateAnswers,
 				hasHostBinary: opts.hasHostBinary,
 				initLSPConfig: vi.fn(async () => undefined),
@@ -1373,6 +1377,31 @@ describe("the first edit decides a budget cell (#6475)", () => {
 					.find((t) => t.cell === cell),
 		};
 	};
+
+	// Recurrence (#6475 step 9): the stored timings need the judged server, its
+	// own answer state and the wait it is set against, from the producer.
+	it("names the judged server, its answer and its wait on the timing record", async () => {
+		const { timing } = await run(
+			[unconfirmed, confirmed([]), confirmed(DIRTY)],
+			[700, 200, 100, 100],
+			{
+				warmServerId: "marksman",
+				waitForIdentity: (id) => (id === "marksman" ? 1500 : 0),
+				ceilingMs: 2500,
+			},
+		);
+		expect(timing("warm-clean")).toMatchObject({
+			serverId: "marksman",
+			answered: false,
+			serverMs: 700,
+			waitMs: 1500,
+			ceilingMs: 2500,
+		});
+		expect(timing("edit")).toMatchObject({
+			serverId: "marksman",
+			answered: true,
+		});
+	});
 
 	// An over-budget first answer is not named as a later try.
 	it("names no retry for a late answer on the first try", async () => {
