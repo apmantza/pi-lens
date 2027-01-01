@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { removeScratch } from "./move-into-place.js";
 
 const MAX_BYTES = 512 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
@@ -42,7 +42,7 @@ export function downloadInstallerFile(
 		const fail = (error: Error): void => {
 			if (settled) return;
 			settled = true;
-			void fs.rm(destination, { force: true }).finally(() => reject(error));
+			void removeScratch(destination).then(() => reject(error));
 		};
 		// The deadline signal destroys the request, so the request's own `error`
 		// event carries it (the response error that follows loses the race to
