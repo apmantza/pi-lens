@@ -8,7 +8,8 @@ a test, that test is its enforcer. Bot-opened pull requests are in
 
 ## Jobs and required contexts
 
-The seven advisory lint tools are steps of one `Lint (advisory)` job, and the PR
+The advisory lint tools are steps of one `Lint (advisory)` job, except oxlint,
+which has its own `oxlint (advisory)` job. The PR
 title and close-keyword checks are steps of one gating `PR metadata` job.
 `actionlint` and `markdownlint` share one gating `actionlint & markdownlint` job,
 and `Lint & type-check` also runs the format check, knip and
