@@ -50,7 +50,7 @@ import { compareOrdinal } from "./string-utils.js";
 
 import type { DependencyChecker } from "./dependency-checker.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
-import { displayedMessage } from "./finding-identity.js";
+import { displayedMessage, hashText } from "./finding-identity.js";
 import {
 	admitsProjectWideFindings,
 	formatCacheAgeLabel,
@@ -92,6 +92,7 @@ import {
 	retireRenderedWidgetDemotions,
 	settleRecordedBlockers,
 	sweepRecordedBlockers,
+	blockerPartsToSay,
 } from "./turn-end/blockers.js";
 import { createLateRows, takeLateAnswers } from "./turn-end/late-answers.js";
 import { settleTurnCascade } from "./turn-end/cascade.js";
@@ -2805,9 +2806,16 @@ async function composeTurnEnd(
 	}
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
+	// #6815: a blocker line of an untouched file does not ride along again.
+	// Records, the gate's text and `blockerParts` keep it.
+	const newBlockerParts = blockerPartsToSay(
+		runtime,
+		blockerParts,
+		replayedBlockers,
+	);
 	// `raw` is the entry as the producer pushed it, which is what a delivery
 	// hold names (#3813); `text` is what the message carries.
-	const composedParts: ComposedPart[] = [
+	const composeParts = (blockers: readonly string[]): ComposedPart[] => [
 		// #3218 criterion 2: the resolution lines ride FIRST, inside their
 		// sized share, so the cap cuts neither a consumed retirement
 		// (review-3776-verify V1) nor a live blocker (review-3776-r3 W1).
@@ -2816,7 +2824,7 @@ async function composeTurnEnd(
 		// so an otherwise empty turn still delivers them ONCE (the coordinator
 		// consumed them).
 		...resolvedParts.map(asIs),
-		...blockerParts.map((raw) => ({
+		...blockers.map((raw) => ({
 			raw,
 			text: replayedBlockers.get(raw)?.text ?? raw,
 		})),
@@ -2828,6 +2836,10 @@ async function composeTurnEnd(
 			text: `ℹ️ Advisory${tellsError(raw) ? "" : " — no action required this turn"}:\n${raw}`,
 		})),
 	];
+	const newParts = composeParts(newBlockerParts);
+	// With nothing else to say, the whole message is the dedupe's to judge below.
+	const composedParts =
+		newParts.length > 0 ? newParts : composeParts(blockerParts);
 	/**
 	 * #6623: the message, and what the cap keeps of it. A row is told only
 	 * when its whole text is kept, except the first listed row of the message
@@ -3021,22 +3033,27 @@ async function composeTurnEnd(
 			: "";
 		// #5532: what the agent was TOLD is the section, not how this message words
 		// it: the signature reads a blocker's one line as the section it stands for.
-		const signature = `${countDrivenFileSet}::${
-			composedParts.every((part) => part.text === part.raw)
-				? content
-				: capTurnEndMessage(
-						composedParts
-							.map((part) =>
-								replayedBlockers.has(part.raw) ? part.raw : part.text,
-							)
-							.join("\n\n"),
-						holdPlan.heldCount,
-					)
-		}`;
+		// #6815: it names what the message stands for, the left-out lines too, and
+		// is digested uncut: the cap would let a long part push a new one out of it.
+		const keyText = (parts: readonly ComposedPart[]): string =>
+			parts
+				.map(({ raw, text }) => (replayedBlockers.has(raw) ? raw : text))
+				.join("\n\n");
+		const signature = `${countDrivenFileSet}::${hashText(keyText(composeParts(blockerParts)))}`;
+		// #6815: WHETHER all of it was sent is a second fact. A cut message stands
+		// for parts the host never read, so only the same sent text repeats it.
+		const cut =
+			content === joined
+				? undefined
+				: hashText(
+						capTurnEndMessage(keyText(composedParts), holdPlan.heldCount),
+					);
 		const { last } = readDeliverySlot(cwd, deliveryAddress);
 		const { transcript } = deps;
 		const sameAsLast =
 			last?.signature === signature && last.sessionId === deliverySessionId;
+		const alreadySent =
+			sameAsLast && (last.cut === undefined || last.cut === cut);
 		// #5905: on pi, told means the transcript still replays it: the whole
 		// message, or each of its blockers, at the lines they have now (the deferred
 		// format moves them, #5998), from whichever entries show them (a fork
@@ -3045,11 +3062,11 @@ async function composeTurnEnd(
 			transcript === undefined
 				? // #6162: a quiet turn has no file set to set two messages apart;
 					// a late row it prints is news, as below.
-					sameAsLast && !(storedLateOnly && printedRows.length > 0)
+					alreadySent && !(storedLateOnly && printedRows.length > 0)
 				: // #6623: a late row it prints is news, though the words are the same:
 					// its file was written since they were told.
 					printedRows.length === 0 &&
-					((sameAsLast &&
+					((alreadySent &&
 						last.deliveryId !== undefined &&
 						transcript.visible(last.deliveryId) &&
 						// The cap cut that message: its rest is still to be told.
@@ -3093,7 +3110,7 @@ async function composeTurnEnd(
 			// turn's bus event and the MCP-side dedupe see the turn all the same.
 			if (!sameAsLast) {
 				updateDeliverySlot(cwd, deliveryAddress, {
-					last: { signature, sessionId: deliverySessionId },
+					last: { signature, cut, sessionId: deliverySessionId },
 				});
 				emitTurnFindings();
 			}
@@ -3301,6 +3318,7 @@ async function composeTurnEnd(
 				// #4921: the dedupe is per turn session (`last.sessionId` above).
 				last: {
 					signature,
+					cut,
 					sessionId: deliverySessionId,
 					deliveryId: staged.deliveryId,
 				},

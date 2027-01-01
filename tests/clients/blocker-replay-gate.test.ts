@@ -276,3 +276,25 @@ describe("unconfirmedBlockerNote settle paths (#5788 review C2, F2)", () => {
 		expect(note).not.toContain("cannot retire");
 	});
 });
+
+// #6815: a line nothing shows any more (compaction mid-run, a cut delivery)
+// and a line of a written file are owed; only the untouched, shown one is not.
+describe("admitBlockerReplay at the turn end (#6815)", () => {
+	afterEach(() => resetDegradationLedger());
+
+	it.each([
+		[false, true, "suppress"],
+		[false, false, "deliver"],
+		[true, true, "deliver"],
+		[true, false, "deliver"],
+	] as const)("written %s, known %s: %s", (written, known, shown) => {
+		expect(
+			admitBlockerReplay({
+				surface: "turn-end",
+				filePath: path.resolve("a.ts"),
+				written,
+				known,
+			}),
+		).toEqual({ shown });
+	});
+});

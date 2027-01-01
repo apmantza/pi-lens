@@ -1321,7 +1321,7 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
+   "`${countDrivenFileSet}::${hashText(keyText(composeParts(blockerParts)))}`"
   ],
   "neutral": [
    "\"recheckBlockersOfChangedImports\"",
@@ -1867,6 +1867,7 @@
  "clients/turn-end/blockers.ts": {
   "claim": {},
   "finding": [
+   "\"turn-end\"",
    "\"turn-end-demoted\"",
    "\"demoted-finding-retired\"",
    "`widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`",
