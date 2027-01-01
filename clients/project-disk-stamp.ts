@@ -153,7 +153,7 @@ function stampRoot(cwd: string): string | undefined {
  * `ctimeMs` is in it because a program can set a file's mtime back and cannot
  * set its ctime. Throws for anything but absence, which reads as `-`.
  */
-function printOf(filePath: string): string {
+export function printOf(filePath: string): string {
 	const stat = statSync(filePath, { throwIfNoEntry: false });
 	if (!stat) return "-";
 	return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;

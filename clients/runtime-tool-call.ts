@@ -24,6 +24,7 @@ import { logLatency } from "./latency-logger.js";
 import {
 	captureFileStats,
 	captureGitDirtyPaths,
+	stampDirtyPaths,
 	readGitIntegrationMarkers,
 	getOpaqueBaselineStore,
 	headRecordKey,
@@ -489,7 +490,9 @@ async function captureOpaqueBaseline(
 				projectSeq,
 				strategy: "git",
 				integrationMarkersBefore,
-				...(dirtyPaths === undefined ? {} : { dirtyPaths }),
+				...(dirtyPaths === undefined
+					? {}
+					: { dirtyPaths, dirtyStamps: stampDirtyPaths(dirtyPaths) }),
 			},
 			note: "git",
 		};

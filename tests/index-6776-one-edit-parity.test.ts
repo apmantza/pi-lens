@@ -475,11 +475,7 @@ const CASES: Record<
 				"no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 				"q.cue",
 			),
-			commit: differs(
-				"stated reason: pi appends its unconfirmed notice to the commit's result",
-				"ran | ⚠ CUE unconfirmed — no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
-				"ran",
-			),
+			commit: "ran",
 			// pi takes no pre-edit capture of a file its lint runners skip.
 			editRow: differs(
 				"known defect: the hook writes the dispatch row only, with no row that names the tool that edited (#6776)",
