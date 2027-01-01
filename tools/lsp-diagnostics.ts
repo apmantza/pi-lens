@@ -25,8 +25,8 @@ import {
 	auxiliaryServerAppliesToFile,
 	getServersForFileWithConfig,
 	primaryServerId,
-	resolveLspCwdForFile,
 } from "../clients/lsp/config.js";
+import { judgeAnswer } from "../clients/lsp/answer-verdict.js";
 import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import {
 	describeRootFallback,
@@ -1673,41 +1673,14 @@ async function settlePrimaryVerdict(
 		collected,
 		lspService,
 	);
-	let confirmation = verdict.confirmation;
-	// #1095: a result whose content binding demonstrably mismatches disk is
-	// demoted to "unconfirmed": it must neither confirm the footer nor be cached
-	// as clean, regardless of how many diagnostics it carries (the #1092
-	// re-cementing path). "unknown"/true bindings leave the verdict untouched.
-	const boundMismatch = collected.binding?.boundToCurrentDisk === false;
-	if (boundMismatch) confirmation = "unconfirmed";
-	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
-	const rootFallback =
-		confirmation === "clean" || collected.primaryUnavailable !== undefined
-			? await primaryRootFallback(file, cwd)
-			: undefined;
-	if (rootFallback) confirmation = "unconfirmed";
-	// #4535: findings do not prove the answer either: with an auxiliary's alone
-	// the primary still read clean, and the primary's own may lack the new one.
-	const staleRisk = mayBeStale && confirmation !== "unconfirmed";
-	if (staleRisk) confirmation = "unconfirmed";
-	return { ...verdict, confirmation, boundMismatch, rootFallback, staleRisk };
-}
-
-/**
- * #3750: did the primary server's project root fall back for this file? The
- * answer comes from `resolveLspServerCwd`, the seam that records the
- * `lsp:server-root-fallback` degradation, not from a second marker check. A
- * server in that state is hosted at the file's own directory and may analyse
- * nothing, so its empty answer cannot be reported as clean.
- */
-async function primaryRootFallback(
-	file: string,
-	cwd: string,
-): Promise<LspRootFallback | undefined> {
-	const seen: LspRootFallback[] = [];
-	await resolveLspCwdForFile(file, cwd, (fallback) => seen.push(fallback));
-	// Only a server that needs a project is demoted; see `requiresProjectRoot`.
-	return seen.find((fallback) => fallback.requiresProjectRoot);
+	const judged = await judgeAnswer(file, cwd, {
+		confirmation: verdict.confirmation,
+		rows: verdict.diagnostics,
+		primaryUnavailable: collected.primaryUnavailable !== undefined,
+		boundToCurrentDisk: collected.binding?.boundToCurrentDisk,
+		mayBeStale,
+	});
+	return { ...verdict, ...judged };
 }
 
 /**
@@ -3318,7 +3291,7 @@ function unconfirmedReasonClause(
 			: `${head}.`;
 	}
 	// #3750: a third, disjoint reason — the file's server root fell back, so its
-	// empty answer was demoted (`primaryRootFallback`). Named per server.
+	// empty answer was demoted (`judgeAnswer`). Named per server.
 	if (rootFallbackReasons.length > 0) {
 		return `${rootFallbackReasons.join("; ")} (${unconfirmed} unconfirmed in all).`;
 	}

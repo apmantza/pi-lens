@@ -276,6 +276,108 @@ describe("#3750 an empty result under a server-root fallback", () => {
 		expect(text).not.toContain("No diagnostics found");
 	});
 
+	// Recurrence guarded (#6758 B1): the workspace sweep behind mode=full asked
+	// the same server and never asked how its root resolved, so it counted the
+	// rootless file proven.
+	async function runFull(cwd: string, params: Record<string, unknown> = {}) {
+		const config = await import("../../clients/lsp/config.js");
+		await config.initLSPConfig(cwd);
+		const { createLensDiagnosticsTool } =
+			await import("../../tools/lens-diagnostics.js");
+		const result = (await createLensDiagnosticsTool(
+			{} as never,
+			() => cwd,
+		).execute(
+			"probe-6758",
+			{ mode: "full", refreshRunners: false, ...params },
+			undefined,
+			null,
+			{ cwd },
+		)) as {
+			content: Array<{ text?: string }>;
+			details: Record<string, unknown>;
+		};
+		return {
+			text: String(result.content[0]?.text),
+			details: result.details,
+		};
+	}
+
+	it(
+		"mode=full reports the rootless rust file unconfirmed, and does not cache it as clean",
+		async () => {
+			answerWith("empty");
+			const dir = workspace();
+			const file = source(dir, "orphan.rs");
+			// Start the server first: the sweep's touch has no cold-spawn budget.
+			stopFastClock();
+			await runTool(dir, { path: file });
+
+			for (const attempt of [1, 2]) {
+				const { text, details } = await runFull(dir, { paths: [file] });
+
+				expect(text, `sweep ${attempt}`).toContain(
+					"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock); the server was started at the file's directory and may not have analysed it",
+				);
+				expect(details.provenFiles, `sweep ${attempt}`).toBe(0);
+				expect(details.lspFilesUnconfirmed, `sweep ${attempt}`).toBe(1);
+				expect(details.clean, `sweep ${attempt}`).not.toBe(true);
+			}
+		},
+		WAIT_TEST_TIMEOUT_MS,
+	);
+
+	it(
+		"mode=full keeps a Cargo project's file proven beside a rootless one, and clears once Cargo.toml appears",
+		async () => {
+			stopFastClock();
+			answerWith("empty");
+			const dir = workspace();
+			fs.mkdirSync(path.join(dir, ".pi-lens"));
+			fs.writeFileSync(
+				path.join(dir, ".pi-lens", "lsp.json"),
+				JSON.stringify({ disabledServers: ["ast-grep", "typos"] }),
+			);
+			fs.mkdirSync(path.join(dir, "proj"));
+			fs.writeFileSync(
+				path.join(dir, "proj", "Cargo.toml"),
+				'[package]\nname = "x"\n',
+			);
+			const lib = source(path.join(dir, "proj"), "lib.rs");
+			const loose = source(dir, "loose.rs");
+			const only = { paths: [lib, loose] };
+			// Start both rust clients: the sweep's touch has no cold-spawn budget.
+			await runTool(dir, { path: lib });
+			await runTool(dir, { path: loose });
+
+			const first = await runFull(dir, only);
+
+			expect(first.details.provenFiles).toBe(1);
+			expect(first.details.lspFilesUnconfirmed).toBe(1);
+			expect(first.text).toContain("rust-analyzer: no project root found");
+
+			fs.writeFileSync(path.join(dir, "Cargo.toml"), '[package]\nname = "y"\n');
+			await runTool(dir, { path: loose });
+			const second = await runFull(dir, only);
+
+			expect(second.details.provenFiles).toBe(2);
+			expect(second.details.lspFilesUnconfirmed).toBe(0);
+		},
+		WAIT_TEST_TIMEOUT_MS,
+	);
+
+	// Recurrence guarded (#6758): an auxiliary's rows are no answer of the
+	// primary's, so beside them a rootless file is still unconfirmed.
+	it("judges a rootless file by the primary's rows alone", async () => {
+		const { judgeAnswer } = await import("../../clients/lsp/answer-verdict.js");
+		const dir = workspace();
+		const file = source(dir, "aux.rs");
+		const judge = (serverId: string) =>
+			judgeAnswer(file, dir, { confirmation: undefined, rows: [{ serverId }] });
+		expect((await judge("typos")).confirmation).toBe("unconfirmed");
+		expect((await judge("rust")).confirmation).toBeUndefined();
+	});
+
 	it("keeps confirmed clean for a rust file inside a Cargo project", async () => {
 		answerWith("empty");
 		const dir = workspace({ "Cargo.toml": '[package]\nname = "x"\n' });
