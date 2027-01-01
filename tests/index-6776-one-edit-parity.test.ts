@@ -12,7 +12,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { requestWarmAnalyze } from "../clients/mcp/ipc.js";
+import {
+	requestWarmAnalyze,
+	turnEndStatusPathForCwd,
+} from "../clients/mcp/ipc.js";
 import {
 	type Answer,
 	CALLER,
@@ -712,7 +715,9 @@ describe.skipIf(ambientSocketNameIsShared())(
 	() => {
 		const TEXT = `import a from "x";\n${"// line\n".repeat(20)}one\ntwo\nthree\n`;
 		const WHOLE = "1-25 importsChanged";
-		const NAMES = "twice again gone odd failed old held stuck".split(" ");
+		const NAMES = "twice again gone odd failed old held edited asked".split(
+			" ",
+		);
 		const file = (name: string) => `src/${name}.ts`;
 		let project: Awaited<ReturnType<typeof startHookedProject>>;
 		const change = (name: string, from: string, to?: string) =>
@@ -769,20 +774,16 @@ describe.skipIf(ambientSocketNameIsShared())(
 			});
 		});
 
-		// #6833 review F7: the finished analysis was answered with an error.
-		it("a question while the worklist cannot be written: its answer", async () => {
-			const at = path.join(project.proj, file("stuck"));
-			const data = path.dirname(project.turnState);
-			fs.renameSync(data, `${data}.aside`);
-			fs.writeFileSync(data, "");
-			try {
-				const reply = await requestWarmAnalyze(project.proj, at);
-				expect(reply?.filePath).toBe(at);
-			} finally {
-				// A copy, no rename: the server may have made the folder again.
-				fs.rmSync(data, { recursive: true, force: true });
-				fs.cpSync(`${data}.aside`, data, { recursive: true });
-			}
+		it("a hook edit of one file, a question about another: only the edit", async () => {
+			await project.edited(change("edited", "one\n", "1\n"));
+			await project.ask(file("asked"));
+			expect(project.recordOf(file("edited")).worklist).toBe(
+				"src/edited.ts 22-22",
+			);
+			expect(project.recordOf(file("asked"))).toEqual({
+				worklist: "no entry",
+				changeLog: [],
+			});
 		});
 
 		it.each([
@@ -799,15 +800,16 @@ describe.skipIf(ambientSocketNameIsShared())(
 			});
 		});
 
-		// A hook of the version before sends the file and the folder only.
-		it("an old hook: the worklist entry it always got", async () => {
+		// A released hook (v4.9.1) sends `{file, cwd}` and nothing else: the
+		// socket's caller is a hook, so its edit must not be lost.
+		it("an old hook: an edit with unknown lines", async () => {
 			change("old", "one\n", "1\n");
 			const at = path.join(project.proj, file("old"));
 			const reply = await requestWarmAnalyze(project.proj, at);
 			expect(reply?.filePath).toBe(at);
 			expect(project.recordOf(file("old"))).toEqual({
 				worklist: `src/old.ts ${WHOLE}`,
-				changeLog: [],
+				changeLog: ["agent-tool:unknown src/old.ts 1-25 file seq 1"],
 			});
 		});
 
@@ -855,6 +857,134 @@ describe.skipIf(ambientSocketNameIsShared())(
 				"agent-edit src/held.ts 22-22 file seq 1",
 				"agent-edit src/held.ts 23-23 file seq 2",
 			]);
+		});
+	},
+);
+
+const NOTHING =
+	"Nothing was checked: no file is on the turn-end list. Pass `files` with the paths you edited.";
+
+// Who says a call followed an edit: the payload's event, else `--hook`.
+// Recurrence (#6776): every call of the bin, a hand-typed one too, was logged as
+// an edit.
+const SAID = [
+	["edit", ["--hook"], "PostToolUse", "Edit", "agent-edit"],
+	["write", [], "PostToolUse", "Write", "agent-write"],
+	["many", [], "PostToolUse", "MultiEdit", "agent-tool:MultiEdit"],
+	["reading", [], "PostToolUse", "Read", undefined],
+	["unnamed", [], "PostToolUse", undefined, undefined],
+	["before", ["--hook"], "PreToolUse", "Edit", undefined],
+	["failure", ["--hook"], "PostToolUseFailure", "Edit", undefined],
+	["eventless", ["--hook"], "", "Edit", undefined],
+	["hooked", ["--hook", "--file"], undefined, undefined, "agent-tool:unknown"],
+	["typed", ["--file"], undefined, undefined, undefined],
+] as const;
+
+describe.skipIf(ambientSocketNameIsShared()).each(["warm", "cold"])(
+	"which calls of the bin are an edit, %s",
+	(server) => {
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		const file = (name: string) => "src/" + name + ".ts";
+		beforeAll(async () => {
+			project = await startHookedProject(
+				path.join(fixture.root, server),
+				Object.fromEntries(
+					SAID.map(([name]) => [file(name), "mustNotCall();\n"]),
+				),
+			);
+			if (server === "cold") await project.kill();
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it.each(SAID)(
+			"%s",
+			async (name, args, event, tool, source) => {
+				const at = path.join(project.proj, file(name));
+				const told = await project.cli(
+					args.map((arg) => (arg === "--file" ? "--file=" + at : arg)),
+					event === undefined
+						? undefined
+						: {
+								...(event && { hook_event_name: event }),
+								tool_name: tool,
+								tool_input: { file_path: at },
+							},
+				);
+				expect(told).toContain("RULE-FINDING");
+				// A cold fallback is no session and records nothing (#5987).
+				const recorded = server === "warm" && source !== undefined;
+				expect(project.recordOf(file(name))).toEqual({
+					// A Write is the one whole file whose imports are not assumed changed.
+					worklist: recorded
+						? file(name) +
+							(source === "agent-write" ? " 1-2" : " 1-2 importsChanged")
+						: "no entry",
+					changeLog: recorded
+						? [expect.stringContaining(source + " " + file(name) + " ")]
+						: [],
+				});
+			},
+			LIMIT,
+		);
+	},
+);
+
+describe.skipIf(ambientSocketNameIsShared())("a turn nobody edited in", () => {
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	beforeAll(async () => {
+		project = await startHookedProject(path.join(fixture.root, "quiet"), {
+			"src/asked.ts": "mustNotCall();\n",
+		});
+	}, LIMIT);
+	afterAll(() => {
+		// The Stop hook's status file is in the temp folder itself.
+		if (project)
+			fs.rmSync(turnEndStatusPathForCwd(project.proj), { force: true });
+		project?.dispose();
+	});
+
+	it("says nothing was checked when asked, and nothing to the Stop hook", async () => {
+		await project.ask("src/asked.ts");
+		expect(await project.turnEnd()).toContain(NOTHING);
+		expect(await project.cli([], { hook_event_name: "Stop" })).toBe("");
+	});
+});
+
+// Socket requests no shipped hook sends; none may be answered with an error. A
+// project of their own: what they register would end the quiet turn above.
+describe.skipIf(ambientSocketNameIsShared())(
+	"a socket edit that is none",
+	() => {
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		beforeAll(async () => {
+			project = await startHookedProject(path.join(fixture.root, "shapes"), {
+				"src/asked.ts": "mustNotCall();\n",
+			});
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it.each([
+			["null", null, false],
+			["a string", "x", true],
+			["a number", 5, true],
+			["a list", [], true],
+		])("edit as %s", async (_name, edit, records) => {
+			const at = path.join(project.proj, "src/asked.ts");
+			const before = project.recordOf("src/asked.ts").changeLog;
+			const reply = await requestWarmAnalyze(
+				project.proj,
+				at,
+				undefined,
+				edit as never,
+			);
+			expect(reply?.filePath).toBe(at);
+			// The rows are not in the order they were logged.
+			const added = project
+				.recordOf("src/asked.ts")
+				.changeLog.filter((row) => !before.includes(row));
+			expect(added).toEqual(
+				records ? [expect.stringContaining("agent-tool:unknown ")] : [],
+			);
 		});
 	},
 );

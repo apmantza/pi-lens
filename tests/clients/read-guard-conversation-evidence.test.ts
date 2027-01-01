@@ -378,7 +378,7 @@ async function writeWithAutofix(
 ) {
 	const biome = {
 		isSupportedFile: () => true,
-		ensureAvailable: async () => true,
+		resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 		fixFileAsync: async (target: string) => {
 			writeNow(target, diskLines(target).slice(1).join("\n"));
 			return { success: true, changed: true, fixed: 1 };

@@ -963,7 +963,6 @@
    "\"analyze-cli-failed\""
   ],
   "neutral": [
-   "\"unnamed\"",
    "`--${name}=`",
    "\"utf8\"",
    "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
@@ -999,7 +998,12 @@
    "\" \"",
    "`${capCodeUnits(detail, 1000)}… (truncated)`",
    "\"analyze-cli\"",
-   "`${message}\\n`"
+   "`${message}\\n`",
+   "\"Edit\"",
+   "\"Write\"",
+   "\"MultiEdit\"",
+   "\"NotebookEdit\"",
+   "\"unknown\""
   ]
  },
  "clients/pipeline.ts": {

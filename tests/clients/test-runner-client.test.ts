@@ -3602,6 +3602,13 @@ describe("#2522 — turn-end selection excludes integration/e2e test targets", (
 			path.join(tmpDir, "vitest.config.ts"),
 			"export default {}\n",
 		);
+		// An installed vitest: with none, the run is refused first (#5410).
+		const bin = path.join(tmpDir, "node_modules", ".bin");
+		fs.mkdirSync(bin, { recursive: true });
+		fs.writeFileSync(
+			path.join(bin, process.platform === "win32" ? "vitest.cmd" : "vitest"),
+			"",
+		);
 
 		const controller = new AbortController();
 		controller.abort();

@@ -97,8 +97,13 @@ describe("central project-trust install gate (#1334 review)", () => {
 			expect(summary.find((g) => g.kind === "formatter-skip")).toBeUndefined();
 			expect(safeSpawnAsync).not.toHaveBeenCalled();
 			setProjectTrustState("trusted");
-			await formatFile(file, formatter);
-			expect(safeSpawnAsync).toHaveBeenCalledWith(
+			// Trusted, with no installed binary: unavailable, not refused, and
+			// still nothing runs through `npx` (#5410).
+			expect(await formatFile(file, formatter)).toMatchObject({
+				outcome: "unavailable",
+				error: "prettier: formatter executable not found",
+			});
+			expect(safeSpawnAsync).not.toHaveBeenCalledWith(
 				"npx",
 				expect.any(Array),
 				expect.any(Object),

@@ -153,7 +153,7 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 			{
 				biomeClient: {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => true,
+					resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 					fixFileAsync: async () => ({ success: true, fixed: 1 }),
 				} as never,
 				ruffClient: { isPythonFile: () => false } as never,

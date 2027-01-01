@@ -255,7 +255,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		return {
 			biomeClient: {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => false,
+				resolveCommandForFile: async () => ({ cwd: "", command: null }),
 				fixFileAsync: async () => ({ success: true, changed: false, fixed: 0 }),
 			} as unknown as BiomeClient,
 			ruffClient: {

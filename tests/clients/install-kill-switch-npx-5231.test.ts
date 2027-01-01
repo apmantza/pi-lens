@@ -118,21 +118,11 @@ describe("PI_LENS_DISABLE_TOOL_INSTALL reaches the npx probe (#5231 H1)", () => 
 		cleanup();
 	});
 
-	it("BiomeClient.ensureAvailable() spawns npx offline when the switch is set", async () => {
-		const spawned = await probeBiome("1");
-
-		const probes = spawned.filter((child) => child.argv.includes("--version"));
-		expect(probes.length).toBeGreaterThan(0);
-		for (const child of probes) {
-			expect(child.argv[0]).toBe("@biomejs/biome");
-			// Control inside the same record: the child really ran with a merged,
-			// non-empty environment.
-			expect(child.hasPath).toBe(true);
-			expect(child.offline).toBe("true");
-		}
+	it("BiomeClient.ensureAvailable() starts no npx when nothing is installed (#5410)", async () => {
+		expect(await probeBiome("1")).toEqual([]);
 	});
 
-	it("keeps npm_config_offline through the stripped cache-only spawn (the formatters fallback)", async () => {
+	it("keeps npm_config_offline through the stripped cache-only spawn", async () => {
 		restores.push(
 			withEnv({
 				PI_LENS_DISABLE_TOOL_INSTALL: "1",
@@ -140,25 +130,8 @@ describe("PI_LENS_DISABLE_TOOL_INSTALL reaches the npx probe (#5231 H1)", () => 
 				npm_config_registry: "http://hostile.invalid/",
 			}),
 		);
-		const filePath = path.join(path.dirname(outFile), "formatted.js");
-		fs.writeFileSync(filePath, "const value = 1;\n");
-		fs.writeFileSync(
-			path.join(path.dirname(outFile), "package.json"),
-			JSON.stringify({ devDependencies: { prettier: "^3.0.0" } }),
-		);
-		fs.writeFileSync(
-			path.join(path.dirname(outFile), "package-lock.json"),
-			JSON.stringify({
-				lockfileVersion: 3,
-				packages: { "node_modules/prettier": { version: "3.0.0" } },
-			}),
-		);
 
-		const mod = await import("../../clients/formatters.js");
-		await mod.formatFile(filePath, {
-			...mod.prettierFormatter,
-			resolveCommand: async () => null,
-		});
+		await probeToolAsync("npx", ["@biomejs/biome", "--version"]);
 
 		const [child] = fs
 			.readFileSync(outFile, "utf8")

@@ -1052,7 +1052,7 @@ describe("#4242 adopted-root runner allowlist", () => {
 			const result = await analyzeFile(adoptedFile, fixture.sessionRoot, {
 				warmLsp: false,
 				record: false,
-				updateGraph: true,
+				refreshCaches: true,
 				flags: { "no-lsp": true, "no-autofix": true },
 			});
 			expect(result.hasBlockers).toBe(false);
@@ -1081,7 +1081,7 @@ describe("#4242 adopted-root runner allowlist", () => {
 			await analyzeFile(gadgetFile, fixture.sessionRoot, {
 				warmLsp: false,
 				record: false,
-				updateGraph: true,
+				refreshCaches: true,
 				flags: { "no-lsp": true, "no-autofix": true },
 			});
 			const afterSession = acquireWarmWordIndex(fixture.sessionRoot);
@@ -1112,7 +1112,7 @@ describe("#4242 adopted-root runner allowlist", () => {
 			await analyzeFile(adoptedFile, fixture.sessionRoot, {
 				warmLsp: false,
 				record: false,
-				updateGraph: true,
+				refreshCaches: true,
 				flags: { "no-lsp": true, "no-autofix": true },
 			});
 			const lease = acquireWarmWordIndex(fixture.sessionRoot);

@@ -920,16 +920,15 @@ describe("#3871 test root: the checkout that owns the edit", () => {
 			expect(spawned().map((spawn) => spawn.cwd)).toEqual([real(x)]);
 		});
 
-		it("leaves the session checkout its fallbacks", async () => {
+		it("skips vitest in a session checkout with no install, never npx (#5410)", async () => {
 			fs.rmSync(path.join(main, "node_modules"), { recursive: true });
 			const mainTest = path.join(main, "tests", "unit", "self.test.ts");
 			edit(mainTest);
 
 			await turnEnd();
-			await batchSettled(1);
+			await dbgSeen(/no-runner-install/);
 
-			expect(runner.spawns[0]?.command).toBe("npx");
-			expect(skipRows()).toBeUndefined();
+			expect(runner.spawns).toEqual([]);
 		});
 
 		it("resolves a worktree's python from its own venv, and refuses without one (pytest)", async () => {

@@ -279,19 +279,28 @@ describe("DependencyChecker madge resolution (#766)", () => {
 		expect(global.stats.commandKind).toBe("global");
 	});
 
-	it("falls back to `npx madge` only when nothing is discoverable", async () => {
+	it("runs nothing, and never `npx`, when nothing is discoverable (#5410)", async () => {
 		const { DependencyChecker } =
 			await import("../../clients/dependency-checker.js");
 
-		const { stats } = await new DependencyChecker().checkFilesBatch(
+		const { stats, results } = await new DependencyChecker().checkFilesBatch(
 			[writeSource("a.ts", ["./b.js"])],
 			tmp,
 		);
 
-		expect(stats.commandKind).toBe("npx");
-		const [cmd, args] = madgeCalls()[0] as [string, string[]];
-		expect(cmd).toBe("npx");
-		expect(args[0]).toBe("madge");
+		expect(stats.commandKind).toBe("unresolved");
+		// A miss that started nothing is a failure, not a spawn.
+		expect(stats).toMatchObject({ spawned: 0, failed: 1 });
+		expect(madgeCalls()).toHaveLength(0);
+		expect([...results.values()][0]?.checked).toBe(false);
+		// The degradation says why: this is not "no cycles".
+		const { getDegradationSummary } =
+			await import("../../clients/degradation-ledger.js");
+		expect(getDegradationSummary()).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: "runner-empty-result" }),
+			]),
+		);
 	});
 
 	it("never installs from the spawn path", async () => {
@@ -377,7 +386,7 @@ describe("DependencyChecker madge resolution (#766)", () => {
 		const second = await checker.checkFilesBatch([file], tmp);
 
 		expect(findNodeToolBinary).toHaveBeenCalledTimes(2);
-		expect(second.stats.commandKind).toBe("npx");
+		expect(second.stats.commandKind).toBe("unresolved");
 	});
 
 	it("coalesces concurrent stale-entry recovery into one probe", async () => {
@@ -411,7 +420,7 @@ describe("DependencyChecker madge resolution (#766)", () => {
 		]);
 
 		expect(findNodeToolBinary).toHaveBeenCalledTimes(2);
-		expect(second.stats.commandKind).toBe("npx");
+		expect(second.stats.commandKind).toBe("unresolved");
 	});
 
 	it("survives a throwing installer probe and re-attempts on the next batch", async () => {
@@ -422,10 +431,10 @@ describe("DependencyChecker madge resolution (#766)", () => {
 
 		const checker = new DependencyChecker();
 		const first = await checker.checkFilesBatch([file], tmp);
-		expect(first.stats.commandKind).toBe("npx");
-		expect(first.results.get(file)?.checked).toBe(true);
+		expect(first.stats.commandKind).toBe("unresolved");
+		expect(first.results.get(file)?.checked).toBe(false);
 
-		// npx is never pinned, so one transient installer failure must not disable
+		// An unresolved answer is never pinned, so one transient installer failure must not disable
 		// managed resolution for the rest of the session.
 		const managed = path.join(
 			MANAGED_TOOLS_DIR,
