@@ -11,6 +11,7 @@ import {
 	mergeGitGuardTestFailure,
 	releaseDeletedTestHolds,
 } from "../../clients/git-guard.js";
+import { getRecentLoggedPhases } from "../../clients/latency-logger.js";
 import { recordSections } from "../../clients/open-blockers.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -91,6 +92,10 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		expect(message).toContain("deleted. This is not a pass.");
 		expect(message).not.toContain("failure text of a.test.ts");
 		expect(told()).toBe("");
+		expect(
+			getRecentLoggedPhases().find((row) => row.phase === "test_hold_released")
+				?.metadata,
+		).toEqual({ files: 1 });
 	});
 
 	it("keeps the other file's hold and drops the deleted file's text", async () => {
