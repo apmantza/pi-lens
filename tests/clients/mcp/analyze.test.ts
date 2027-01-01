@@ -64,6 +64,11 @@ import {
 import { analyzeFile } from "../../../clients/mcp/analyze.js";
 import { analyzeForSession } from "../../../clients/mcp/hook-edit.js";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
+import { RuffClient } from "../../../clients/ruff-client.js";
+import {
 	_resetHostVersionFloorForTests,
 	declareNoPiHost,
 } from "../../../clients/host-version.js";
@@ -744,6 +749,28 @@ describe("analyzeFile", () => {
 		expect(told).toBe(
 			`⚠ not checked: ${reason} (no findings is not a clean result)`,
 		);
+	});
+
+	// Recurrence (#6776): the hook runs pi's checks, whose fixers would rewrite
+	// a file that the host's agent is still editing.
+	it("leaves the bytes of an edit alone", async () => {
+		const file = path.join(tmpDir, "app.py");
+		fs.writeFileSync(file, "import os\n");
+		fs.writeFileSync(path.join(tmpDir, "ruff.toml"), "");
+		setProjectTrustState("trusted");
+		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
+		const found = vi
+			.spyOn(RuffClient.prototype, "resolveCommandForFile")
+			.mockResolvedValue({ cwd: tmpDir, command: "ruff" });
+		const fix = vi
+			.spyOn(RuffClient.prototype, "fixFileAsync")
+			.mockResolvedValue({ changed: false, fixed: 0 });
+		const { told } = await analyzeForSession(file, tmpDir, { tool: "Edit" });
+		expect(told).toBe("");
+		expect(fix).not.toHaveBeenCalled();
+		found.mockRestore();
+		fix.mockRestore();
+		resetProjectTrust();
 	});
 
 	// Recurrence (#6776): a released hook sends no `edit` field.
