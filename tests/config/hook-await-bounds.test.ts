@@ -2092,18 +2092,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"request; no pi hook budget applies.",
 		owner: "#2523 slice 2",
 	},
-	// #5104 and #5135 moved the surrounding handler text, so the occurrence key
-	// moved with it; the awaited `symbolSearch` call is the same off-hook request.
-	"mcp/server.ts#callTool:8392a6e9~5041cd90": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
-			"pilens_* tool for an answer and is waiting for it. No pi hook " +
-			"is involved, so no hook budget applies; the await scan covers " +
-			"whole files rather than walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"mcp/server.ts#callTool:8b574bae~59871217": {
 		family: "hook-await",
 		site: "session_start",
@@ -2134,6 +2122,18 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 		owner: "#2523 slice 2",
 	},
 	"mcp/server.ts#callTool:b81286d9~e49fada2": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
+			"pilens_* tool for an answer and is waiting for it. No pi hook " +
+			"is involved, so no hook budget applies; the await scan covers " +
+			"whole files rather than walking reachability.",
+		owner: "#2523 slice 2",
+	},
+	// #5104 and #5135 moved the surrounding handler text, so the occurrence key
+	// moved with it; the awaited `symbolSearch` call is the same off-hook request.
+	"mcp/server.ts#callTool:ba65d87e~d725cf58": {
 		family: "hook-await",
 		site: "off-hook",
 		reason:
