@@ -430,17 +430,25 @@ export function expectedLines(route: RouteId, column: Column): string[] {
 				`0 files confirmed clean, 2 unconfirmed: ${tallyLine(primary, 2)}`,
 			];
 		}
-		case "lsp_diagnostics directory":
-			if (clean) return ["No diagnostics found."];
+		case "lsp_diagnostics directory": {
+			// #6758: a folder prints through the batch renderer.
+			if (clean)
+				return [
+					"Outcomes: clean=1, findings=0, unsupported=0, unavailable=0, failed=0, too_large=0, inconclusive=0",
+					"No diagnostics found.",
+				];
+			const unavailable = primary === "missing" && !column.aux;
 			return [
-				...(primary === "missing" && !column.aux
+				`Outcomes: clean=0, findings=0, unsupported=0, unavailable=${unavailable ? 1 : 0}, failed=0, too_large=0, inconclusive=${unavailable ? 0 : 1}`,
+				...(unavailable
 					? [
-							"LSP unavailable for one or more files:",
+							"LSP health warnings:",
 							"LSP unavailable for <ws>/dir/inner.json: no LSP client is currently ready; ready=0/1. candidates=json. No diagnostics were collected.",
 						]
 					: []),
-				`0 clean · 1 unconfirmed: ${tallyLine(primary, 1)}`,
+				`0 files confirmed clean, 1 unconfirmed: ${tallyLine(primary, 1)}`,
 			];
+		}
 		case "lsp_navigation workspaceDiagnostics":
 			return clean
 				? ["ok=true status=empty"]
@@ -586,16 +594,11 @@ export function batchLines(text: string, workspace: string): string[] {
 	);
 }
 
-/**
- * The directory scan's lines between its header and the footer
- * `stripContractFooter` removes.
- */
+/** A directory scan's lines: the batch lines and the health warnings. */
 export function directoryLines(text: string, workspace: string): string[] {
 	const lines = shownLines(stripContractFooter(text), workspace);
-	return lines.filter(
-		(line) =>
-			!line.startsWith("Directory:") && !line.startsWith("Files scanned:"),
-	);
+	const kept = new Set(batchLines(lines.join("\n"), workspace));
+	return lines.filter((line) => kept.has(line) || line.startsWith("LSP "));
 }
 
 export type NavigationEnvelope = {

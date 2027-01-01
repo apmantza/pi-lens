@@ -1,3 +1,4 @@
+import * as path from "node:path";
 /**
  * #197 — equivalence tests for the tool-install actions converted from blocking
  * `spawnSync` to async `safeSpawnAsync`.
@@ -120,6 +121,30 @@ describe("LSP server install actions (#197)", () => {
 			process.env.PATH = originalPath;
 			mockSafeSpawnAsync.mockResolvedValueOnce(ok({ status: 1 }));
 			expect(await tryGemInstall("ruby-lsp")).toBe(false);
+		} finally {
+			process.env.PATH = originalPath;
+		}
+	});
+
+	// Recurrence (#6168): a substring test skipped the gem folder when PATH held
+	// a longer folder name, and an empty PATH got a trailing separator.
+	it("tryGemInstall: adds the gem bin dir by whole entry, with no empty entry", async () => {
+		const originalPath = process.env.PATH;
+		try {
+			const { tryGemInstall } = await import("../../clients/lsp/server.js");
+			const { getGlobalPiLensDir } =
+				await import("../../clients/file-utils.js");
+			const binDir = path.join(getGlobalPiLensDir(), "bin");
+
+			process.env.PATH = `${binDir}-longer`;
+			await tryGemInstall("ruby-lsp");
+			expect(process.env.PATH).toBe(
+				`${binDir}${path.delimiter}${binDir}-longer`,
+			);
+
+			process.env.PATH = "";
+			await tryGemInstall("ruby-lsp");
+			expect(process.env.PATH).toBe(binDir);
 		} finally {
 			process.env.PATH = originalPath;
 		}

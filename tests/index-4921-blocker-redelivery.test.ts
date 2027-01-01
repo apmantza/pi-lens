@@ -194,13 +194,11 @@ describe("#4921: a stuck blocker reaches the model once", () => {
 			]);
 			await run(handle, 6);
 			expect(sections(handle, "second.ts")).toBe(1);
-			// The joined set is delivered whole, once: the first blocker rides it in
-			// one line, for the transcript still shows it in full (#6599).
+			// The second is delivered whole, once: the first, shown in full and not
+			// written since, does not ride it (#6815).
 			expect(sections(handle, "bad.ts")).toBe(1);
 			const [, joined] = findingEntries(handle);
-			expect(joined?.content).toContain(
-				"Still unfixed in " + path.join("src", "bad.ts"),
-			);
+			expect(joined?.content).not.toContain(path.join("src", "bad.ts"));
 			expect(joined?.content).toContain(
 				SECTION + path.join("src", "second.ts"),
 			);

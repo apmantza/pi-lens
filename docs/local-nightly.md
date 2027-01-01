@@ -44,7 +44,7 @@ node scripts/local-nightly.mjs --formatters=all
 node scripts/local-nightly.mjs --autofix=javascript,sql
 ```
 
-Each runs the same rows as the GitHub nightly's format or autofix layer and starts no language server. A format row must reformat its file, or, for the rows that say so, leave it alone and give the reason. A skip with no entry in `DECLARED_FORMAT_SKIPS` (`scripts/lib/smoke-format-events.mjs`) is a red row; a declared one counts as a row that did not run.
+Each runs the same rows as the GitHub nightly's format or autofix layer and starts no language server. A format row must reformat its file, or, for the rows that say so, leave it alone and give the reason. The `javascript`, `yaml`, `python` and `lua` rows also run the events of `FORMAT_EVENTS`: a file the formatter's own ignore setting excludes and a formatted file keep their bytes, and a config that does not parse keeps the bytes and is told as failed. A wrong answer the product gives today is stated in `FORMAT_KNOWN_DEFECTS`. A skip with no entry in `DECLARED_FORMAT_SKIPS` (`scripts/lib/smoke-format-events.mjs`) is a red row; a declared one counts as a row that did not run.
 
 ## Test runners
 

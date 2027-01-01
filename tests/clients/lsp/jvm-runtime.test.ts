@@ -265,6 +265,32 @@ describe("jvm-runtime — resolveJavaRuntimeEnv (#241)", () => {
 		);
 	});
 
+	// Recurrence (#6168): an empty PATH left a trailing separator.
+	it("leaves no empty entry when the inherited PATH is empty", async () => {
+		safeSpawnAsync.mockImplementation(async () => javaAbsentResult);
+		const { resolveJavaRuntimeEnv } =
+			await import("../../../clients/lsp/jvm-runtime.js");
+		const home = path.join(tmpDir(), "jdk-21");
+		fs.mkdirSync(path.join(home, "bin"), { recursive: true });
+		fs.writeFileSync(
+			path.join(
+				home,
+				"bin",
+				process.platform === "win32" ? "java.exe" : "java",
+			),
+			"",
+		);
+		process.env.JAVA_HOME = home;
+		const saved = process.env.PATH;
+		process.env.PATH = "";
+		try {
+			const env = await resolveJavaRuntimeEnv();
+			expect(env?.PATH).toBe(path.join(home, "bin"));
+		} finally {
+			process.env.PATH = saved;
+		}
+	});
+
 	it("memoizes a durable verdict across calls", async () => {
 		safeSpawnAsync.mockImplementation(async (cmd: string, args: string[]) =>
 			isJavaProbe(cmd, args) ? okResult : javaAbsentResult,

@@ -8,7 +8,14 @@ import * as path from "node:path";
 import { readBoundedFile } from "../../../bounded-file-read.js";
 import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { truncateForLedger } from "../../../ledger-bounds.js";
-import { pathsEqual } from "../../../path-utils.js";
+import {
+	type BaseDir,
+	diskPathForSyscall,
+	ownDiskPath,
+	pathKeyOf,
+	resolveReported,
+	toolBaseDir,
+} from "../../../path-types.js";
 import type { SpawnResult } from "../../../safe-spawn.js";
 import {
 	cleanResult,
@@ -548,15 +555,27 @@ export interface ReportSink {
 /**
  * The file a tool's report names. A relative name belongs to `ranIn`, the
  * folder the tool resolves its paths against; no name means `fallback`, the
- * file it was given (#6375).
+ * file it was given (#6375). A refused network path also gets `fallback`, with
+ * `note` naming it for the message, so the finding still shows and nothing
+ * opens that path.
  */
 export function reportedPath(
-	ranIn: string,
+	ranIn: BaseDir,
 	reported: string | null | undefined,
 	fallback: string,
-): string {
-	if (!reported?.trim()) return fallback;
-	return path.isAbsolute(reported) ? reported : path.resolve(ranIn, reported);
+): { filePath: string; note: string } {
+	if (!reported?.trim()) return { filePath: fallback, note: "" };
+	const resolved = resolveReported(
+		ranIn,
+		reported,
+		ownDiskPath(ranIn, fallback),
+	);
+	if (!resolved.ok)
+		return {
+			filePath: fallback,
+			note: `[reported for network path ${reported}, not opened] `,
+		};
+	return { filePath: diskPathForSyscall(resolved.disk), note: "" };
 }
 
 /**
@@ -603,6 +622,7 @@ export function readReport<D>(
 			report: reading(options.silentWhenClean ? "nothing" : "not-a-report"),
 		};
 	let otherFiles = 0;
+	let refused = 0;
 	let malformed = false;
 	const elsewhere: string[] = [];
 	const parsed = parse(output, {
@@ -630,16 +650,23 @@ export function readReport<D>(
 			if (conforms(finding, OTHER_FILE_FINDING)) otherFiles += 1;
 		},
 		isTarget: (base, reported, target) => {
-			const named = path.resolve(base, reported);
-			if (pathsEqual(named, path.resolve(base, target))) return true;
-			elsewhere.push(named);
+			const folder = toolBaseDir(base);
+			const asked = ownDiskPath(folder, target);
+			const named = resolveReported(folder, reported, asked);
+			// A refused path is no file of ours and is never looked at.
+			if (!named.ok) {
+				refused += 1;
+				return false;
+			}
+			if (pathKeyOf(named.disk) === pathKeyOf(asked)) return true;
+			elsewhere.push(diskPathForSyscall(named.disk));
 			return false;
 		},
 	});
 	// #6761: the disk is asked only when nothing was kept.
 	if (
 		(parsed === null || parsed === EMPTY_REPORT || parsed.length === 0) &&
-		elsewhere.length > 0 &&
+		(elsewhere.length > 0 || refused > 0) &&
 		!elsewhere.some((named) => existsSync(named))
 	)
 		return { diagnostics: [], report: reading("unplaced") };

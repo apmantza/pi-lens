@@ -21,6 +21,7 @@ import type {
 import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
+import { toolBaseDir } from "../../path-types.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
@@ -587,9 +588,9 @@ export function parseClippyOutput(
 		// span.file is relative to the package root; resolve to absolute when
 		// the cargo dir is known so callers can filter by edited file (#265 B1).
 		const rawFile = span.file || span.file_name;
-		const filePath = cargoDir
-			? reportedPath(cargoDir, rawFile, fallbackPath)
-			: rawFile || fallbackPath;
+		const { filePath, note } = cargoDir
+			? reportedPath(toolBaseDir(cargoDir), rawFile, fallbackPath)
+			: { filePath: rawFile || fallbackPath, note: "" };
 
 		// #1802: preserve clippy's real six-level vocabulary instead of
 		// collapsing it. See `normalizeClippyLevel` above for the verified
@@ -600,7 +601,7 @@ export function parseClippyOutput(
 		const normalizedSeverity = normalizeClippyLevel(message.level ?? undefined);
 		diagnostics.push({
 			id: `clippy-${message.code?.code || "unknown"}`,
-			message: message.message,
+			message: note + message.message,
 			filePath,
 			line: span.line_start || 0,
 			column: span.column_start || 0,

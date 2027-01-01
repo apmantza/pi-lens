@@ -456,6 +456,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// (always-zero) local skip count is deleted with the skip channel.
 		"clients/dependency-checker.ts": 8,
 		"clients/diagnostic-logger.ts": 4,
+		"clients/dispatch/runner-context.ts": 1,
 		"clients/dispatch/dispatcher.ts": 4,
 		"clients/dispatch/runners/ast-grep-napi.ts": 6,
 		"clients/dispatch/runners/javac.ts": 1,

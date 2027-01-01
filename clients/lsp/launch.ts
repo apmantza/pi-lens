@@ -47,6 +47,7 @@ import { OWNER_TAG_ENV, ownerTagForChildren } from "../process-snapshot.js";
 import { redactSecrets } from "../redact/secrets.js";
 import {
 	classifySpawnFailure,
+	combinePathValuesForPlatform,
 	holdOwnChildPid,
 	mergeWindowsEnvironment,
 	resolveSearchPathCommand,
@@ -54,8 +55,10 @@ import {
 	restrictWindowsProgramSearch,
 	SpawnFailureError,
 	safeSpawnAsync,
+	searchPathValue,
 	statIsFile,
 	trustScopedEnvironment,
+	withSearchPath,
 } from "../safe-spawn.js";
 import { getRubyVersionDirNamesAsync } from "./ruby-drive-dirs.js";
 
@@ -273,74 +276,6 @@ function compactLogValue(value: string, max = 280): string {
 		: normalized;
 }
 
-function delimiterForPlatform(platform: NodeJS.Platform): string {
-	return platform === "win32" ? ";" : ":";
-}
-
-function splitPathEntries(
-	value: string | undefined,
-	delimiter: string,
-): string[] {
-	if (!value) return [];
-	return value
-		.split(delimiter)
-		.map((entry) => entry.trim())
-		.filter((entry) => entry.length > 0);
-}
-
-/**
- * Dedupe key for one PATH entry, under `platform`'s rules.
- *
- * #1193 P3: the body used the HOST-DEFAULT `path.normalize` inside a branch
- * already committed to `platform` (AGENTS.md defect shape 2), so on the ubuntu
- * lane the win32 arm lowercased without folding separators or dot segments and
- * `C:\Tools` / `C:/Tools` / `C:\x\..\Tools` were three keys for one directory.
- * Each arm now parses with its own `path` flavor. That is the whole fix: a
- * `toPosix` call on the win32 arm would be INERT — `win32.normalize` already
- * answers backslashes for either input separator (measured: adding it left
- * every case green) — and the POSIX arm must NOT fold separators at all,
- * because a backslash is a legal POSIX filename character and `/opt/a\b` and
- * `/opt/a/b` are two directories there.
- *
- * Ephemeral by construction: the key exists only inside one
- * `combinePathValuesForPlatform` call's `seen` set — the ORIGINAL entry string
- * is what survives into the joined PATH — so it never reaches a persisted or
- * cross-process record and `normalizeEphemeralMapKey`'s `process.platform` read
- * would defeat the explicit-`platform` seam these arms exist for.
- */
-function normalizePathEntry(entry: string, platform: NodeJS.Platform): string {
-	if (platform !== "win32") return path.posix.normalize(entry);
-	// Quotes and a trailing backslash name the same folder.
-	return path.win32
-		.normalize(entry.replaceAll('"', ""))
-		.replace(/\\$/, "")
-		.toLowerCase();
-}
-
-export function combinePathValuesForPlatform(
-	values: Array<string | undefined>,
-	platform: NodeJS.Platform = process.platform,
-): string {
-	const unique: string[] = [];
-	const seen = new Set<string>();
-	const delimiter = delimiterForPlatform(platform);
-
-	for (const value of values) {
-		for (const entry of splitPathEntries(value, delimiter)) {
-			const key = normalizePathEntry(entry, platform);
-			if (seen.has(key)) continue;
-			seen.add(key);
-			unique.push(entry);
-		}
-	}
-
-	return unique.join(delimiter);
-}
-
-function resolvePathValue(env: NodeJS.ProcessEnv): string {
-	return combinePathValuesForPlatform([env.PATH, env.Path, env.path]);
-}
-
 /** Read live system+user PATH from Windows registry off the event loop (bypasses stale process.env.PATH). */
 async function readWindowsRegistryPathAsync(): Promise<string> {
 	const result = await safeSpawnAsync(
@@ -396,37 +331,19 @@ async function buildAugmentedPath(basePath?: string): Promise<string> {
 		}
 	}
 
-	const existing = new Set<string>();
-	for (const entry of splitPathEntries(basePath, path.delimiter)) {
-		existing.add(normalizePathEntry(entry, process.platform));
-	}
-
-	const toAppend: string[] = [];
-	for (const candidate of candidates) {
-		if (!candidate || !fs.existsSync(candidate)) continue;
-		const normalized = normalizePathEntry(candidate, process.platform);
-		if (existing.has(normalized)) continue;
-		toAppend.push(candidate);
-		existing.add(normalized);
-	}
-
 	// The live registry PATH makes tools installed after the host started
 	// visible. It goes last, so a command that resolves without it resolves to
 	// the same file, a pi-lens managed one included. A relative entry (an
 	// unexpanded `%VAR%` too) would resolve against the project: dropped.
 	const registry = isWindows ? await getLiveWindowsPathAsync() : "";
-	for (const raw of splitPathEntries(registry, ";")) {
-		const entry = raw.replaceAll('"', "");
-		if (!isFullyQualified(entry)) continue;
-		const normalized = normalizePathEntry(entry, process.platform);
-		if (existing.has(normalized)) continue;
-		toAppend.push(entry);
-		existing.add(normalized);
-	}
-
-	if (toAppend.length === 0) return basePath ?? "";
-	if (!basePath) return toAppend.join(path.delimiter);
-	return `${basePath}${path.delimiter}${toAppend.join(path.delimiter)}`;
+	return combinePathValuesForPlatform([
+		basePath,
+		...candidates.filter((candidate) => candidate && fs.existsSync(candidate)),
+		...registry
+			.split(";")
+			.map((entry) => entry.replaceAll('"', "").trim())
+			.filter(isFullyQualified),
+	]);
 }
 
 /**
@@ -629,7 +546,7 @@ function findBinaryOnPath(
 	// The kernel's rule, shared with the spawn seam's lookup judgment (#4530):
 	// a relative entry is joined to the cwd as text, so `link/..` reaches the
 	// filesystem unfolded, as it reaches the kernel. An EMPTY entry never
-	// reaches this scan: `resolvePathValue`'s `combinePathValuesForPlatform`
+	// reaches this scan: `withSearchPath`'s `combinePathValuesForPlatform`
 	// drops empty entries upstream (#4532 round 4, LOW-1).
 	return resolveSearchPathCommand(command, env.PATH, cwd);
 }
@@ -1168,7 +1085,7 @@ export async function launchLSP(
 		);
 	}
 	const mergedEnv = { ...process.env, ...options.env };
-	const augmentedPath = await buildAugmentedPath(resolvePathValue(mergedEnv));
+	const augmentedPath = await buildAugmentedPath(searchPathValue(mergedEnv));
 	// #3539: the child names this process's incarnation, so the orphan
 	// backstop can tell whose it is after this process dies and the child is
 	// reparented. With no tag of our own the child gets none (#3986): the
@@ -1183,11 +1100,7 @@ export async function launchLSP(
 		? undefined
 		: projectSearchJudge([...unadmittedSpawnRoots(), cwd]);
 	const env: NodeJS.ProcessEnv = trustScopedEnvironment(
-		{
-			...mergedEnv,
-			PATH: augmentedPath,
-			...(isWindows ? { Path: augmentedPath } : {}),
-		},
+		withSearchPath({ prepend: [augmentedPath] }, mergedEnv),
 		cwd,
 		reachesRoot,
 	);

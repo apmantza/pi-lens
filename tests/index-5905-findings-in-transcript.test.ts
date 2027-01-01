@@ -40,9 +40,15 @@ import {
 	writeTarget,
 	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
-import { findingEntries, toldIn } from "./support/pi-session-findings.js";
+import {
+	entriesWith,
+	findingEntries,
+	toldIn,
+} from "./support/pi-session-findings.js";
 import { pinFixtureHome } from "./clients/test-utils.js";
 import {
+	fauxAssistantMessage,
+	fauxText,
 	type PiFauxReply,
 	type PiFauxReplyFactory,
 	type PiProviderRequest,
@@ -870,6 +876,156 @@ describe("#6623: a note about an outdated finding is told once", () => {
 				/^\[pi-lens automated check — not a user request\] ℹ️ Advisory/,
 			);
 			expect(note).not.toContain(FRAMING);
+		},
+	);
+});
+
+/**
+ * #6815: the turn end leaves out the line of a blocked file nothing happened
+ * to. Recurrence prevented: "Still unfixed: 17 blockers" came back at four
+ * turn ends in a minute, carried along by whatever else the message said.
+ */
+describe("#6815: an unchanged blocker line is told once", () => {
+	const A = path.join("src", "a.ts");
+	/** One linter per finding: a second one that answers late changes the set. */
+	const oneLinter = (proj: string): string => {
+		fs.writeFileSync(
+			path.join(proj, "biome.json"),
+			JSON.stringify({ linter: { enabled: false } }),
+		);
+		return proj;
+	};
+	/** What the turn end of each finished prompt added, "" for nothing. */
+	async function turnEnds(
+		handle: PiSession,
+		prompts: readonly string[],
+	): Promise<string[]> {
+		const told: string[] = [];
+		for (const prompt of prompts) {
+			const before = entriesWith(handle, "turn-end").length;
+			await handle.prompt(prompt);
+			told.push(
+				entriesWith(handle, "turn-end")
+					.slice(before)
+					.map(({ content }) => content)
+					.join("\n"),
+			);
+		}
+		return told;
+	}
+	/** One response: its writes share one turn end. */
+	const writes = (
+		proj: string,
+		names: string[],
+		content = BLOCKING_FILE,
+	): PiFauxReply[] => [
+		fauxAssistantMessage([
+			fauxText("writing"),
+			...names.map((name) =>
+				writeTarget(path.join(proj, "src", name), content),
+			),
+		]),
+		endTurn("turn done"),
+	];
+
+	it(
+		"says it again only when its file is written or a compaction took it",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("once", (dir) => {
+				const proj = oneLinter(dir);
+				return [
+					...writes(proj, ["a.ts"]),
+					...writes(proj, ["b.ts"]),
+					...listen(),
+					// a.ts changed and b.ts as it was, both without a fix; c.ts is new.
+					fauxAssistantMessage([
+						fauxText("writing"),
+						...["a.ts", "b.ts", "c.ts"].map((name) =>
+							writeTarget(
+								path.join(proj, "src", name),
+								name === "b.ts"
+									? BLOCKING_FILE
+									: BLOCKING_FILE + "export const n = 1;\n",
+							),
+						),
+					]),
+					endTurn("turn done"),
+					...listen(),
+					endTurn("summary"),
+					...writes(proj, ["d.ts"]),
+					...commit(),
+				];
+			});
+			const repeats = async () =>
+				(await handle.latencyRows()).rows.filter(
+					(row) =>
+						(row.metadata as { deliverySuppressed?: string } | undefined)
+							?.deliverySuppressed === "duplicate",
+				).length;
+			const [first, second] = await turnEnds(handle, ["p1", "p2"]);
+			const beforeQuiet = await repeats();
+			const [third] = await turnEnds(handle, ["p3"]);
+			// A turn end with nothing left to say is still judged as a repeat.
+			expect(await repeats()).toBeGreaterThan(beforeQuiet);
+			const [fourth] = await turnEnds(handle, ["p4"]);
+			expect(first).toContain(A);
+			// Another file's blocker is news; a.ts, untouched, is not.
+			expect(second).toContain(path.join("src", "b.ts"));
+			expect(second).not.toContain(A);
+			expect(third).toBe("");
+			// Written without a fix: the line rides again, changed or not.
+			expect(fourth).toContain(A);
+			expect(fourth).toContain(path.join("src", "b.ts"));
+
+			// Compacted away: it comes back once, and only once.
+			await handle.prompt(LONG_PROMPT);
+			await handle.compact();
+			const [fifth] = await turnEnds(handle, ["p5"]);
+			const holding = toldIn(last(handle)).filter(({ text }) =>
+				text.includes(A),
+			);
+			expect(holding).toHaveLength(1);
+			expect(fifth).not.toContain(A);
+
+			await handle.prompt("p6");
+			expect(gateAnswer(handle)).toBe("blocked");
+			const { rows } = await handle.latencyRows();
+			// Not its end: the ledger cuts a long subject, so a deep TMPDIR drops
+			// the file name (seen under prove-diff).
+			const held = rows.filter((row) => {
+				const meta = row.metadata as Record<string, string> | undefined;
+				return (
+					meta?.kind === "blocker-replay-suppressed" &&
+					/^turn-end:./.test(meta.subject ?? "")
+				);
+			});
+			expect(held.length).toBeGreaterThan(0);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"does not count a line the message cap cut",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const many = Array.from("abcdefg", (letter) => letter + ".ts");
+			const { handle } = await open("cut", (dir) => {
+				const proj = oneLinter(dir);
+				return [...writes(proj, many), ...writes(proj, ["z.ts"])];
+			});
+			await handle.prompt("p1");
+			const [first, next] = entriesWith(handle, "turn-end");
+			const cut = many
+				.map((name) => path.join("src", name))
+				.filter((file) => !first?.content.includes(file));
+			expect(cut).not.toEqual([]);
+			// The next turn end writes nothing: a cut line is still to be told.
+			for (const file of cut) expect(next?.content).toContain(file);
+			const [later] = await turnEnds(handle, ["p2"]);
+			expect(later).toContain(path.join("src", "z.ts"));
+			expect(later).not.toContain(A);
+			expect(handle.errors).toEqual([]);
 		},
 	);
 });

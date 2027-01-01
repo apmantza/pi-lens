@@ -1,0 +1,5 @@
+formatting:
+  active: true
+  FinalNewline:
+    active: true
+    autoCorrect: true

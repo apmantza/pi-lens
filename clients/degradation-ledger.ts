@@ -281,8 +281,9 @@ export type DegradationKind =
 	 * whose blockers were all carried without a verdict, and which this
 	 * session already delivered for the same file, surface and blocker set, was
 	 * held back (`admitBlockerReplay`). The blockers stay in the record, the
-	 * commit gate and `lens_diagnostics`. Subject is `<surface>:<file>`;
-	 * counted.
+	 * commit gate and `lens_diagnostics`. #6815: also a turn-end line of a file
+	 * the turn did not write, whose blockers the transcript still shows
+	 * (surface `turn-end`). Subject is `<surface>:<file>`; counted.
 	 */
 	| "blocker-replay-suppressed"
 	/**
@@ -2470,6 +2471,12 @@ export type DegradationKind =
 	 * file clean, or did the parser fail to read it?".
 	 */
 	| "runner-parsed-nothing"
+	/**
+	 * `runner-relative-path`: #6375: a runner handed the dispatcher a relative
+	 * diagnostic path, which is read from the session folder rather than the
+	 * folder its tool ran in. Subject is the runner id, once per session.
+	 */
+	| "runner-relative-path"
 	/**
 	 * `runner-skip-cause`: #5258: a runner skipped because its tool could not be
 	 * found (`not-installed`) or the managed install is off

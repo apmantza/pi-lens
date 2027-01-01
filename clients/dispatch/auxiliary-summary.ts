@@ -194,7 +194,7 @@ export function parseAuxiliaryParams(params: {
 			!(AUXILIARY_MODES as readonly string[]).includes(params.auxiliary)
 		) {
 			return refusal(
-				`Unknown auxiliary mode "${normalizeForLedger(params.auxiliary)}". Accepted modes: ${AUXILIARY_MODES.join(", ")}.`,
+				`Unknown auxiliary mode "${params.auxiliary === null ? "null" : normalizeForLedger(params.auxiliary)}". Accepted modes: ${AUXILIARY_MODES.join(", ")}.`,
 			);
 		}
 		explicitMode = params.auxiliary as AuxiliaryMode;
@@ -211,7 +211,7 @@ export function parseAuxiliaryParams(params: {
 			params.ruleOffset < 0
 		) {
 			return refusal(
-				`ruleOffset must be an integer >= 0; received ${normalizeForLedger(params.ruleOffset)}.`,
+				`ruleOffset must be an integer >= 0; received ${params.ruleOffset === null ? "null" : normalizeForLedger(params.ruleOffset)}.`,
 			);
 		}
 		ruleOffset = params.ruleOffset;

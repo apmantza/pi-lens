@@ -38,6 +38,7 @@ import {
 	hasSpawnFailureKind,
 	isCommandAvailableAsync,
 	safeSpawnAsync,
+	addToProcessSearchPath,
 } from "../safe-spawn.js";
 import {
 	isRefusedCommandPath,
@@ -1511,12 +1512,7 @@ export async function tryGemInstall(gem: string): Promise<boolean> {
 	);
 	const ok = !result.error && result.status === 0;
 	// Add binDir to PATH so subsequent lookups find the installed gem
-	if (ok) {
-		const sep = process.platform === "win32" ? ";" : ":";
-		if (!process.env.PATH?.includes(binDir)) {
-			process.env.PATH = `${binDir}${sep}${process.env.PATH ?? ""}`;
-		}
-	}
+	if (ok) addToProcessSearchPath(binDir);
 	return ok;
 }
 

@@ -1147,6 +1147,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the cascade re-sends a dependent to a push-only server whose only answer predates the edit, read off the didChange frames a spawned jdtls-shaped stdio server receives and the publications they cause; an in-process client double answers only what it was told. #6709 adds one: which live server the real service names and what a silent one records",
 	},
+	// #6168: the PATH a child receives is only observable from the child.
+	"real-process-spawn:clients/child-search-path.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a real child printing its PATH shows what the spawn seam and the language-server launcher hand on; a stubbed spawn shows only the object passed in",
+	},
 	"real-process-spawn:clients/config-diagnostic-codes.test.ts": {
 		detector: "real-process-spawn",
 		reason:

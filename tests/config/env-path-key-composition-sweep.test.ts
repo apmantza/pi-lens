@@ -1561,26 +1561,12 @@ export async function censusPathKeyCompositions(): Promise<PathKeyCensus> {
  */
 const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 	// --- shipped clients/ ----------------------------------------------
-	"clients/dispatch/runners/utils/runner-helpers.ts#getManagedToolEnvironment:459c017b#PATH":
-		"dual-spelling",
-	"clients/dispatch/runners/utils/runner-helpers.ts#getManagedToolEnvironment:655252cf#Path":
-		"dual-spelling",
-	"clients/installer/index.ts#getToolEnvironment:2675e706#Path":
-		"dual-spelling",
-	"clients/installer/index.ts#getToolEnvironment:459c017b#PATH":
-		"dual-spelling",
-	"clients/installer/index.ts#installPipTool:89cff3da#PATH": "dual-spelling",
-	"clients/installer/index.ts#installPipTool:8b19a5cf#Path": "dual-spelling",
-	// #4566 deletes this literal (clients/lsp/launch.ts:783) and the two rows
-	// go with it; whichever of the two PRs lands second deletes them.
-	"clients/lsp/launch.ts#launchLSP:459c017b#PATH": "dual-spelling",
-	"clients/lsp/launch.ts#launchLSP:d1a02f78#Path": "dual-spelling",
-	"clients/lsp/server-launch.ts#tryGemInstall:6891b8bb#PATH":
+	// #6168: the one builder. On POSIX `{ ...base, PATH }` keeps a `Path` that
+	// is another variable; the win32 arm goes through mergeWindowsEnvironment.
+	"clients/safe-spawn.ts#withSearchPath:b284bf7b#PATH": "spread-override",
+	// The one write of this process's own PATH (a tool just installed).
+	"clients/safe-spawn.ts#addToProcessSearchPath:85b3a5f6#PATH":
 		"live-process-env",
-	"clients/python-environment.ts#augmentPythonEnvironment:0f4140e0#Path":
-		"dual-spelling",
-	"clients/python-environment.ts#augmentPythonEnvironment:459c017b#PATH":
-		"dual-spelling",
 	// --- shipped scripts/ ----------------------------------------------
 	"scripts/guard-bash-probe.mjs#childEnv:26482799#PATH": "spread-override",
 	// refs #6475: Linux x64 only (no `Path` spelling to lose); the no-Node
@@ -1616,6 +1602,16 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 	// `mergeWindowsEnvironment` picks. The lint cannot tell a simulated Windows
 	// block from an accidental one, so the rows are seeded; a fixture helper
 	// that names the intent can leave them.
+	"tests/clients/lsp/launch-path.test.ts#bd06c21b#PATH": "dual-spelling",
+	"tests/clients/lsp/launch-path.test.ts#bd06c21b#Path": "dual-spelling",
+	"tests/clients/lsp/launch-path.test.ts#4ec31a49#PATH": "dual-spelling",
+	"tests/clients/lsp/launch-path.test.ts#4ec31a49#Path": "dual-spelling",
+	"tests/clients/lsp/launch-registry-path.test.ts#aad10d7a#PATH":
+		"dual-spelling",
+	"tests/clients/lsp/launch-registry-path.test.ts#4acf81d8#PATH":
+		"dual-spelling",
+	"tests/clients/lsp/launch-registry-path.test.ts#fa5900da#Path":
+		"dual-spelling",
 	"tests/clients/safe-spawn-windows-command.test.ts#d8954296#PATH":
 		"dual-spelling",
 	"tests/clients/safe-spawn-windows-command.test.ts#70587e36#Path":

@@ -130,6 +130,8 @@ import {
 	resetSafeSpawnWindowsCommandCache,
 	type SpawnResult,
 	safeSpawnAsync,
+	addToProcessSearchPath,
+	withSearchPath,
 } from "../safe-spawn.js";
 import { createSingleFlight } from "../single-flight.js";
 import { probeToolAsync, untrustedProbeOptions } from "../tool-probe.js";
@@ -6834,18 +6836,7 @@ async function installPipTool(
 			} catch {
 				return undefined;
 			}
-			const currentPath = process.env.PATH || process.env.Path || "";
-			const separator = isWindows ? ";" : path.delimiter;
-			if (
-				!currentPath
-					.toLowerCase()
-					.split(separator)
-					.includes(binDir.toLowerCase())
-			) {
-				const updatedPath = `${binDir}${separator}${currentPath}`;
-				process.env.PATH = updatedPath;
-				if (isWindows) process.env.Path = updatedPath;
-			}
+			addToProcessSearchPath(binDir, installerPlatform());
 			const names = isWindows
 				? [`${binaryName}.exe`, `${binaryName}.cmd`, binaryName]
 				: [binaryName];
@@ -7720,26 +7711,16 @@ async function ensureToolResolved(
  * Get environment with tool paths added
  */
 export async function getToolEnvironment(): Promise<NodeJS.ProcessEnv> {
-	const localBin = path.join(TOOLS_DIR, "node_modules", ".bin");
-	const currentPath =
-		process.env.PATH || process.env.Path || process.env.path || "";
-	const separator = process.platform === "win32" ? ";" : ":";
-	const nodeDir = hostNodeDir();
-	const withNode = nodeDir
-		? `${nodeDir}${separator}${currentPath}`
-		: currentPath;
-	const augmentedPath = `${GITHUB_BIN_DIR}${separator}${localBin}${separator}${withNode}`;
-
-	const env: NodeJS.ProcessEnv = {
-		...process.env,
-		PATH: augmentedPath,
-	};
-
-	if (process.platform === "win32") {
-		env.Path = augmentedPath;
-	}
-
-	return env;
+	return withSearchPath(
+		{
+			prepend: [
+				GITHUB_BIN_DIR,
+				path.join(TOOLS_DIR, "node_modules", ".bin"),
+				hostNodeDir(),
+			],
+		},
+		process.env,
+	);
 }
 
 // --- Status Check ---

@@ -506,6 +506,11 @@ function replayIdentity(d: Diagnostic): string {
  *   an identical replay is held back and counted
  *   (`blocker-replay-suppressed`). The suppression is of the LINE only: the
  *   record, the commit gate, the widget and `lens_diagnostics` still hold it.
+ * - `turn-end` (#6815): a live blocker's line in a message that says other
+ *   things. Held back when the turn wrote no such file and the transcript
+ *   still replays each of its findings at its line (`known`). The transcript
+ *   is that record: a compaction, `/tree`, a fork or a cut delivery takes the
+ *   finding out of it. A host without one (MCP) never has `known`.
  * - `turn-end-demoted` (#1950, #4990): the drift axis and the coordinator's
  *   count of deliveries so far; the delivery that reaches the axis's cap
  *   carries the retirement note.
@@ -520,6 +525,12 @@ export function admitBlockerReplay(args: {
 	blockers: readonly Diagnostic[];
 }): { shown: "deliver" | "suppress"; commit?: BlockerReplayCommit };
 export function admitBlockerReplay(args: {
+	surface: "turn-end";
+	filePath: string;
+	written: boolean;
+	known: boolean;
+}): { shown: "deliver" | "suppress" };
+export function admitBlockerReplay(args: {
 	surface: "turn-end-demoted";
 	axis: "dependency-drift" | "self-drift";
 	staleDeliveries: number;
@@ -530,6 +541,12 @@ export function admitBlockerReplay(
 				surface: PerWriteSurface;
 				filePath: string;
 				blockers: readonly Diagnostic[];
+		  }
+		| {
+				surface: "turn-end";
+				filePath: string;
+				written: boolean;
+				known: boolean;
 		  }
 		| {
 				surface: "turn-end-demoted";
@@ -550,6 +567,16 @@ export function admitBlockerReplay(
 		};
 	}
 	const file = normalizeEphemeralMapKey(args.filePath);
+	if (args.surface === "turn-end") {
+		if (args.written || !args.known) return { shown: "deliver" };
+		incrementDegradationCount({
+			kind: "blocker-replay-suppressed",
+			subject: `turn-end:${file}`,
+			reason:
+				"the turn wrote no such file and the transcript still shows its blockers at their lines (#6815)",
+		});
+		return { shown: "suppress" };
+	}
 	if (
 		args.blockers.length === 0 ||
 		args.blockers.some((d) => d.unconfirmedBy === undefined)
