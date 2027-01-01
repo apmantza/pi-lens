@@ -461,7 +461,10 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			startLocation: { line: 1, offset: 5 },
 			endLocation: { line: 1, offset: 10 },
 		};
+		// #6865: the sync answer is marked as a publication is.
+		const note = vi.fn();
 		const client = makeClient({
+			noteAnswer: note,
 			executeReadOnlyCommand: makeSyncResponse({
 				semanticDiagnosticsSync: [syncDiag],
 			}),
@@ -494,6 +497,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			true,
 		);
 		expect({ ...result! }.binding?.boundToCurrentDisk).toBeDefined();
+		expect(note).toHaveBeenCalledWith(FILE, [
+			expect.objectContaining({ code: 2322 }),
+		]);
 	});
 
 	// Recurrence (#4495 review F2): the cascade's command-pull path (#4485)

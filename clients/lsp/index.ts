@@ -391,6 +391,8 @@ function tsserverSyncChannel(
 			return reply;
 		},
 		getSentSettings: () => client.getSentSettings?.(),
+		noteAnswer: (filePath: string, rows: LSPDiagnostic[]) =>
+			client.noteAnswer?.(filePath, rows),
 		getDocumentUri: (filePath: string) => client.getDocumentUri?.(filePath),
 		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
 	};
