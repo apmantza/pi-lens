@@ -12,8 +12,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import { isRecordableProjectPath } from "../../../clients/file-utils.js";
 import { applyWorkspaceEdit } from "../../../clients/lsp/edits.js";
+import { getLSPService, resetLSPService } from "../../../clients/lsp/index.js";
 import { readChangesSince } from "../../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 const CONTENT = "const a = 1;\n";
@@ -238,6 +240,12 @@ describe.skipIf(!canLink())(
 				["links/f.ts", "src/target.ts"],
 			],
 			[
+				"text through a link, then its rename",
+				() => [text(uri("links/f.ts")), rename("links/f.ts", "src/c.ts")],
+				["links/f.ts", "src/c.ts", "src/target.ts"],
+				["links/f.ts", "src/target.ts"],
+			],
+			[
 				"text through a link, then a rename onto it",
 				() => [text(uri("links/f.ts")), rename("src/b.ts", "links/f.ts")],
 				["links/f.ts", "src/b.ts", "src/target.ts"],
@@ -253,6 +261,24 @@ describe.skipIf(!canLink())(
 			const recorded = await record(changes());
 			expect(recorded.changes.sort()).toEqual(expected);
 			expect(recorded.turn).toEqual(turn);
+		});
+
+		// A server holds the name it was given: told of the folder's own path, it
+		// kept the named entry (#6858, CodeRabbit).
+		it("tells servers the deleted file as they named it", async () => {
+			const told: string[] = [];
+			await installLspServiceDouble({
+				sendDeletedFiles: (files: string[]) => told.push(...files),
+				getOpenDocumentPaths: () => [],
+			});
+			// `peekLSPService` answers only for a service something has built.
+			getLSPService();
+			try {
+				await record([remove("linkdir/plain.ts")]);
+			} finally {
+				resetLSPService();
+			}
+			expect(told).toEqual([at("linkdir/plain.ts")]);
 		});
 
 		it("stamps the read guard of the file written through a link", async () => {

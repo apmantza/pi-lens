@@ -2013,14 +2013,8 @@ async function preflightWorkspaceEdit(
  * watcher for its own writes. With no sink and no service, nothing is sent and
  * no service is created.
  */
-interface ResourceChange {
-	filePath: string;
-	writtenPath: string;
-	type: number;
-}
-
 async function announceResourceOperations(
-	changes: ReadonlyArray<ResourceChange>,
+	changes: ReadonlyArray<{ filePath: string; type: number }>,
 	sink: WatchedFileSink | undefined,
 	/** The session root and the runtime whose stores a delete reaches. */
 	scope: { root: string; context: LspMutationContext | undefined },
@@ -2029,17 +2023,16 @@ async function announceResourceOperations(
 	// #6541: a path that is gone now is a delete whatever the edit did to it on
 	// the way, and the publish tells the servers with every other store.
 	const gone = new Set<string>();
-	// The stores are told the written path, servers the named one.
-	for (const { writtenPath } of changes)
-		if (!existsSync(writtenPath)) gone.add(writtenPath);
+	for (const { filePath } of changes)
+		if (!existsSync(filePath)) gone.add(filePath);
 	if (gone.size > 0) {
 		// Lazy: the publish reaches the LSP service, which imports this module.
 		const { publishAgentDeletes } = await import("../agent-delete.js");
 		await publishAgentDeletes({
 			root: scope.root,
 			gone: [...gone],
-			arrived: changes.flatMap(({ writtenPath }) =>
-				gone.has(writtenPath) ? [] : [writtenPath],
+			arrived: changes.flatMap(({ filePath }) =>
+				gone.has(filePath) ? [] : [filePath],
 			),
 			source: "workspace-edit",
 			runtime: scope.context?.runtime,
@@ -2048,7 +2041,7 @@ async function announceResourceOperations(
 	const target = sink ?? peekOwnedLspService<WatchedFileSink>();
 	if (!target) return;
 	for (const change of changes) {
-		if (gone.has(change.writtenPath)) continue;
+		if (gone.has(change.filePath)) continue;
 		await target.notifyExternalFileChange(change.filePath, change.type);
 	}
 }
@@ -2130,7 +2123,7 @@ async function applyPlannedWorkspaceEdit(
 	const appliedOperationIndexes: number[] = [];
 	let appliedOperationTotal = 0;
 	const operationCounts = { textEdits: 0, create: 0, rename: 0, delete: 0 };
-	const resourceChanges: ResourceChange[] = [];
+	const resourceChanges: Array<{ filePath: string; type: number }> = [];
 	const planned = planWorkspaceEdit(edit);
 	let operationTotal = 0;
 	let prepared: Awaited<ReturnType<typeof preflightWorkspaceEdit>>;
@@ -2306,11 +2299,7 @@ async function applyPlannedWorkspaceEdit(
 					await fs.mkdir(path.dirname(file), { recursive: true });
 					if (op.options?.overwrite) await fs.writeFile(file, "", "utf-8");
 					else await fs.writeFile(file, "", { flag: "wx" });
-					resourceChanges.push({
-						filePath,
-						writtenPath: file,
-						type: FILE_CREATED,
-					});
+					resourceChanges.push({ filePath, type: FILE_CREATED });
 					touchedFiles.add(filePath);
 					fileDetails.push({
 						filePath,
@@ -2331,8 +2320,8 @@ async function applyPlannedWorkspaceEdit(
 						await fs.rm(to, { recursive: true, force: true });
 					await fs.rename(from, to);
 					resourceChanges.push(
-						{ filePath: oldPath, writtenPath: from, type: FILE_DELETED },
-						{ filePath: newPath, writtenPath: to, type: FILE_CREATED },
+						{ filePath: oldPath, type: FILE_DELETED },
+						{ filePath: newPath, type: FILE_CREATED },
 					);
 					touchedFiles.add(oldPath);
 					touchedFiles.add(newPath);
@@ -2363,11 +2352,7 @@ async function applyPlannedWorkspaceEdit(
 						recursive: op.options?.recursive === true,
 						force: false,
 					});
-					resourceChanges.push({
-						filePath,
-						writtenPath: entry,
-						type: FILE_DELETED,
-					});
+					resourceChanges.push({ filePath, type: FILE_DELETED });
 					touchedFiles.add(filePath);
 					fileDetails.push({
 						filePath,

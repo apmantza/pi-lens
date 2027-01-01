@@ -13,7 +13,11 @@ import type { LineageHandle } from "./session-scope.js";
 import type { BlockerLedger } from "./blocker-ledger.js";
 import type { DiskChangeRuntime } from "./disk-changes.js";
 import type { AppliedWorkspaceEdit } from "./lsp/edits.js";
-import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
+import {
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+	resolveUnfolded,
+} from "./path-utils.js";
 import {
 	getMutationBridge,
 	type MutationBridgeDeps,
@@ -277,8 +281,9 @@ function uniqueDetails(
 	const byPath = new Map<string, AppliedWorkspaceEdit["fileDetails"][number]>();
 	for (const detail of fileDetails) {
 		// #6375: keyed on the written path, so one file under two spellings is
-		// one record. One call per detail (#2016).
-		const key = normalizeMapKey(resolveUnfolded(detail.writtenPath));
+		// one record. `authorize` resolved it; resolved again, a moved link
+		// would be its target and lose its own record.
+		const key = normalizeEphemeralMapKey(detail.writtenPath);
 		const previous = byPath.get(key);
 		if (!previous) {
 			byPath.set(key, {
