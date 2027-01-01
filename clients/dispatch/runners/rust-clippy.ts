@@ -630,7 +630,7 @@ export function clippyFixConfigRefusal(
 	let all: readonly Diagnostic[] = [];
 	readReport(stdout, (output, sink) => {
 		const answer = parseClippyOutput(output, filePath, cargoDir, sink);
-		if (answer !== null && answer !== EMPTY_REPORT) all = [...answer];
+		if (Array.isArray(answer)) all = answer;
 		return answer;
 	});
 	const refused = configRefusal(all);
