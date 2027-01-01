@@ -400,6 +400,8 @@ be exercised + debugged directly through Claude Code without running pi.
   Plain CLI failures exit 2. `--hook`, stdin hook payloads, and `--turn-end` stay
   advisory and exit 0, including on failure. `--hook` emits a PostToolUse
   `additionalContext` envelope; plain mode and Stop hooks print text.
+  Only a PostToolUse payload of an edit tool, or `--hook` without a payload,
+  records an edit; a hand-typed `--file` asks and records nothing.
   `pilens_health` reports failed invocation counts and the last operation,
   timestamp, and bounded, redacted reason from the workspace status record.
   These counters are best-effort history, not a current readiness verdict.

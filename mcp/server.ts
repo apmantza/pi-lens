@@ -509,12 +509,20 @@ function startIpcServer(): void {
 							// #5700: the hook route spawns the same resident server, so it
 							// restarts the same idle window as a tool call, at start and end.
 							await withMcpLspIdleWindow(async () => {
-								const result = await analyzeForSession(
-									req.file,
-									req.cwd,
-									{ refreshCaches: true },
-									req.edit,
-								);
+								// `null` says the caller asks; it edited nothing. Any other
+								// shape but an object is a hook that says nothing.
+								const { edit } = req;
+								const options = { refreshCaches: true };
+								const result = await (edit === null
+									? analyzeFile(req.file, req.cwd, options)
+									: analyzeForSession(
+											req.file,
+											req.cwd,
+											options,
+											typeof edit === "object" && !Array.isArray(edit)
+												? edit
+												: undefined,
+										));
 								socket.end(`${JSON.stringify({ result })}\n`);
 							});
 						} catch (err) {

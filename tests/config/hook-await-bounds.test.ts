@@ -2283,16 +2283,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"the service lifecycle around the call (#5700).",
 		owner: "#5700",
 	},
-	"mcp/server.ts#startIpcServer:56a9f799~ce4d7c75": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"MCP warm `analyze` route: the analyzer await a hook client's request " +
-			"waits on, inside the #5700 idle-window wrapper. Same site label as " +
-			"before the wrapper; the key moved when the call became " +
-			"`analyzeForSession` (#6776).",
-		owner: "#2523 slice 2",
-	},
 	"mcp/server.ts#startIpcServer:5ab112f3~9d48088e": {
 		family: "hook-await",
 		site: "off-hook",
@@ -2312,7 +2302,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#startIpcServer:6b60b979~90393eba": {
+	"mcp/server.ts#startIpcServer:6b60b979~ec860597": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2338,6 +2328,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"server has a hook channel. A local bind settles on the next tick " +
 			"with `listening` or its error, and no hook is waiting on it.",
 		owner: "#5986",
+	},
+	"mcp/server.ts#startIpcServer:cdffbf92~a6827da4": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"MCP warm `analyze` route: the analyzer await a hook client's request " +
+			"waits on, inside the #5700 idle-window wrapper. Same site label as " +
+			"before the wrapper; the key moved when the call became " +
+			"`analyzeForSession` (#6776).",
+		owner: "#2523 slice 2",
 	},
 	"race:clients/child-unref.ts#spawnCollectStdoutResult:f3992055~b44c68e5": {
 		family: "hand-rolled-race",

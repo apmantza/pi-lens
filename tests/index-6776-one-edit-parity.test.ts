@@ -12,7 +12,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { requestWarmAnalyze } from "../clients/mcp/ipc.js";
+import {
+	requestWarmAnalyze,
+	turnEndStatusPathForCwd,
+} from "../clients/mcp/ipc.js";
 import {
 	type Answer,
 	CALLER,
@@ -861,6 +864,113 @@ describe.skipIf(ambientSocketNameIsShared())(
 		});
 	},
 );
+
+const NOTHING =
+	"Nothing was checked: no file is on the turn-end list. Pass `files` with the paths you edited.";
+
+// Who says a call followed an edit: the payload's event, else `--hook`.
+// Recurrence (#6776): every call of the bin, a hand-typed one too, was logged as
+// an edit.
+const SAID = [
+	["edit", ["--hook"], "PostToolUse", "Edit", "agent-edit"],
+	["write", [], "PostToolUse", "Write", "agent-write"],
+	["many", [], "PostToolUse", "MultiEdit", "agent-tool:MultiEdit"],
+	["reading", [], "PostToolUse", "Read", undefined],
+	["unnamed", [], "PostToolUse", undefined, undefined],
+	["before", ["--hook"], "PreToolUse", "Edit", undefined],
+	["failure", ["--hook"], "PostToolUseFailure", "Edit", undefined],
+	["eventless", ["--hook"], "", "Edit", undefined],
+	["hooked", ["--hook", "--file"], undefined, undefined, "agent-tool:unknown"],
+	["typed", ["--file"], undefined, undefined, undefined],
+] as const;
+
+describe.skipIf(ambientSocketNameIsShared()).each(["warm", "cold"])(
+	"which calls of the bin are an edit, %s",
+	(server) => {
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		const file = (name: string) => "src/" + name + ".ts";
+		beforeAll(async () => {
+			project = await startHookedProject(
+				path.join(fixture.root, server),
+				Object.fromEntries(
+					SAID.map(([name]) => [file(name), "mustNotCall();\n"]),
+				),
+			);
+			if (server === "cold") await project.kill();
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it.each(SAID)(
+			"%s",
+			async (name, args, event, tool, source) => {
+				const at = path.join(project.proj, file(name));
+				const told = await project.cli(
+					args.map((arg) => (arg === "--file" ? "--file=" + at : arg)),
+					event === undefined
+						? undefined
+						: {
+								...(event && { hook_event_name: event }),
+								tool_name: tool,
+								tool_input: { file_path: at },
+							},
+				);
+				expect(told).toContain("RULE-FINDING");
+				// A cold fallback is no session and records nothing (#5987).
+				const recorded = server === "warm" && source !== undefined;
+				expect(project.recordOf(file(name))).toEqual({
+					// A Write is the one whole file whose imports are not assumed changed.
+					worklist: recorded
+						? file(name) +
+							(source === "agent-write" ? " 1-2" : " 1-2 importsChanged")
+						: "no entry",
+					changeLog: recorded
+						? [expect.stringContaining(source + " " + file(name) + " ")]
+						: [],
+				});
+			},
+			LIMIT,
+		);
+	},
+);
+
+describe.skipIf(ambientSocketNameIsShared())("a turn nobody edited in", () => {
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	beforeAll(async () => {
+		project = await startHookedProject(path.join(fixture.root, "quiet"), {
+			"src/asked.ts": "mustNotCall();\n",
+		});
+	}, LIMIT);
+	afterAll(() => {
+		// The Stop hook's status file is in the temp folder itself.
+		if (project)
+			fs.rmSync(turnEndStatusPathForCwd(project.proj), { force: true });
+		project?.dispose();
+	});
+
+	it("says nothing was checked when asked, and nothing to the Stop hook", async () => {
+		await project.ask("src/asked.ts");
+		expect(await project.turnEnd()).toContain(NOTHING);
+		expect(await project.cli([], { hook_event_name: "Stop" })).toBe("");
+	});
+
+	// Socket requests no shipped hook sends; none may be answered with an error.
+	it.each([
+		["null", null, false],
+		["a string", "x", true],
+		["a number", 5, true],
+		["a list", [], true],
+	])("edit as %s", async (_name, edit, records) => {
+		const at = path.join(project.proj, "src/asked.ts");
+		const reply = await requestWarmAnalyze(
+			project.proj,
+			at,
+			undefined,
+			edit as never,
+		);
+		expect(reply?.filePath).toBe(at);
+		expect(project.recordOf("src/asked.ts").changeLog.length > 0).toBe(records);
+	});
+});
 
 // Recurrence: a row left behind by a fix. Both sides then read alike and the
 // table still counts a defect nobody has.
