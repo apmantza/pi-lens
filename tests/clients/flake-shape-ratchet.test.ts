@@ -2915,7 +2915,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:support/one-edit-hosts.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#6776: the graph build and a real server's late answer reach pi-lens from a background task or another process with no event either host offers; the wait ends on the file or log row",
+			"#6776: the graph build and a real server's late answer reach pi-lens from a background task or another process with no event either host offers; the wait ends on the file or log row; the second wait ends when the server's own process listens on its socket, which it announces nowhere",
 	},
 	"ungoverned-wait-for:tools/symbol-search.test.ts": {
 		detector: "ungoverned-wait-for",

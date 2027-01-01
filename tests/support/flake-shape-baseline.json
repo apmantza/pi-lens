@@ -504,7 +504,7 @@
     "mcp/turn-end-route.smoke.test.ts": 1,
     "real-harness/lsp-host-exit-5699.test.ts": 6,
     "support/mock-session-teardown.ts": 1,
-    "support/one-edit-hosts.ts": 1,
+    "support/one-edit-hosts.ts": 2,
     "tools/lens-diagnostics.test.ts": 1,
     "tools/lsp-diagnostics.test.ts": 1,
     "tools/symbol-search.test.ts": 3
