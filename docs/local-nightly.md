@@ -94,7 +94,7 @@ If you interrupt the image build, the build stops, but podman keeps its stopped 
 
 ## Differences from the GitHub nightly
 
-The container runs the handshake, the clean gate, the full scan, the cascade, and the production budgets. It does not run the conformance matrix or the steps that write to GitHub issues. The linter events, format rows, autofix rows and test-runner rows run only when you ask for them. The GitHub nightly also runs the resolution and opengrep-edit steps, which this run does not.
+The container runs the handshake, the clean gate, the full scan, the cascade, the production budgets, the late-delivery rows, and the aged-answer rows. It does not run the conformance matrix or the steps that write to GitHub issues. The linter events, format rows, autofix rows and test-runner rows run only when you ask for them. The GitHub nightly also runs the resolution and opengrep-edit steps, which this run does not.
 
 Expect these rows to differ from the GitHub run of the same commit:
 
