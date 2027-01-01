@@ -8,6 +8,7 @@
  * birth, and a birth the platform cannot report is unknown.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -17,6 +18,7 @@ import {
 import {
 	noteAtomicReplace,
 	notePathAppeared,
+	folderIdentity,
 	pathBirthtimeMs,
 	resetPathBirthForTests,
 } from "../../clients/path-birth.js";
@@ -126,5 +128,35 @@ describe("pathBirthtimeMs with a recorded appearance (#4368 r1 row 13)", () => {
 	it("answers the appearance when the inode's birth is unknown", () => {
 		notePathAppeared(moved, 20_000);
 		expect(pathBirthtimeMs(stat(1, 7, 0), moved)).toBe(20_000);
+	});
+});
+
+// Recurrence (#6529): the identity decides whether a language server is
+// restarted. One that moves without a replacement restarts it on every edit.
+describe("folderIdentity (#6529)", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-folder-identity-"));
+	});
+	afterEach(() => {
+		resetPathBirthForTests();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it.each([false, true])(
+		"stays the same when files in the folder change (ctime as birth: %s)",
+		async (ctimeAlias) => {
+			resetPathBirthForTests(ctimeAlias);
+			const before = folderIdentity(dir);
+			expect(before).toMatch(/^\d+:\d+:\d+$/);
+			// Past the clock tick of the folder's own creation.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			fs.writeFileSync(path.join(dir, "new.txt"), "");
+			expect(folderIdentity(dir)).toBe(before);
+		},
+	);
+
+	it("reads a missing folder as gone", () => {
+		expect(folderIdentity(path.join(dir, "missing"))).toBe("gone");
 	});
 });

@@ -14,6 +14,7 @@
  * the server's `spawn()`.
  */
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1699,6 +1700,108 @@ describe("ClientRegistry skip records and cooldown expiry (#4449)", () => {
 				metadata: { serverId: "ts", versionLimit: VERSION_LIMIT },
 			}),
 		);
+	});
+});
+
+describe("ClientRegistry and a replaced project folder (#6529)", () => {
+	const replacements = () =>
+		getDegradationSummary().find((g) => g.kind === "lsp-root-replaced")
+			?.count ?? 0;
+	const replaceFolder = (f: Fixture) => {
+		fs.rmSync(f.root, { recursive: true });
+		fs.mkdirSync(f.root);
+	};
+
+	// Recurrence (#6529): several files checked at once all find the server of
+	// the deleted folder. One of them restarts it; none may retire the new one.
+	it("restarts once when several callers find the folder replaced", async () => {
+		resetDegradationLedger();
+		const f = ensureFixture();
+		const old = await f.ensure();
+		replaceFolder(f);
+		// A server that cannot finish its goodbye must not fail the check.
+		f.spawned[0]?.shutdown.mockRejectedValue(new Error("stream closed"));
+
+		const next = await Promise.all([f.ensure(), f.ensure(), f.ensure()]);
+
+		expect(new Set(next.map((hit) => hit?.client))).toEqual(
+			new Set([f.spawned[1]]),
+		);
+		expect(old?.client.shutdown).toHaveBeenCalledWith({
+			reason: "root_replaced",
+		});
+		expect(f.spawned[1]?.shutdown).not.toHaveBeenCalled();
+		expect(f.spawn).toHaveBeenCalledTimes(2);
+		expect(f.registry.broken.has(f.key)).toBe(false);
+		expect(replacements()).toBe(1);
+	});
+
+	// Recurrence (#6529): the old folder's identity must be read before the
+	// process starts, or a folder replaced during a slow start is never noticed.
+	it("notices a folder replaced while its server was starting", async () => {
+		const f = ensureFixture();
+		f.spawn.mockImplementationOnce(async () => {
+			replaceFolder(f);
+			return {
+				process: {
+					process: { killed: false, kill: vi.fn() },
+					stdin: {},
+					stdout: {},
+					stderr: {},
+					pid: 4242,
+				},
+			};
+		});
+		await f.ensure();
+		expect(f.registry.liveClient(f.key)).toBeUndefined();
+
+		expect((await f.ensure())?.client).toBe(f.spawned[1]);
+	});
+
+	// Recurrence (#6529): a deleted folder has nothing to check. The old server's
+	// answer about it is no answer, and a new server cannot start there.
+	it("asks no server while the folder is gone", async () => {
+		resetDegradationLedger();
+		const f = ensureFixture();
+		const old = await f.ensure();
+		const parked = `${f.root}-parked`;
+		fs.renameSync(f.root, parked);
+		const outcomes: string[] = [];
+
+		expect(await f.ensure((o) => outcomes.push(o))).toBeUndefined();
+		expect(outcomes).toEqual(["declined"]);
+		expect(f.registry.liveClient(f.key)).toBeUndefined();
+		expect(f.spawn).toHaveBeenCalledTimes(1);
+
+		// The same folder put back is the folder the server was started in.
+		fs.renameSync(parked, f.root);
+		expect((await f.ensure())?.client).toBe(old?.client);
+		expect(replacements()).toBe(0);
+	});
+
+	// Recurrence (#6529): a host without usable folder identities must read
+	// "same", or every edit restarts the server.
+	it("keeps the server on a host that cannot tell two folders apart", async () => {
+		const f = ensureFixture();
+		const real = fs.statSync;
+		const stat = vi.spyOn(fs, "statSync").mockImplementation(((
+			target: fs.PathLike,
+			options?: fs.StatSyncOptions,
+		) => {
+			const found = real(target, options);
+			if (found && String(target) === f.root)
+				Object.defineProperty(found, "ino", { value: 0n });
+			return found;
+		}) as typeof fs.statSync);
+		syncBuiltinESMExports();
+		try {
+			const old = await f.ensure();
+			replaceFolder(f);
+			expect((await f.ensure())?.client).toBe(old?.client);
+		} finally {
+			stat.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 });
 
