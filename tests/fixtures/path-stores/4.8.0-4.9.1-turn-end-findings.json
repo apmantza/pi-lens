@@ -1,0 +1,28 @@
+{
+	"content": "x",
+	"provenance": {
+		"revision": {
+			"sessionId": "fixture-session",
+			"projectSeq": 1,
+			"turnIndex": 1,
+			"generation": 1,
+			"capturedAt": 1
+		},
+		"files": [
+			{
+				"path": "<PROJECT>/src/target.ts",
+				"role": "source",
+				"mtimeMs": 1,
+				"size": 20,
+				"sha256": "037ecd1db38c230c248787e60fd7bfc0cb0101b187b59535b6e7483be762d350"
+			},
+			{
+				"path": "<PROJECT>/src/other.ts",
+				"role": "affected",
+				"mtimeMs": 1,
+				"size": 20,
+				"sha256": "b5d546753d33709dff508a6f2c2e547f432267fbb05b68d3da74fa5f7bda9f7a"
+			}
+		]
+	}
+}

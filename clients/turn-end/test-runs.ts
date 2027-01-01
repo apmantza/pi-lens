@@ -12,6 +12,7 @@
  * lists survive a write is the record owner's rule (`commitTestRunRecord`).
  */
 
+import { type PathKey, diskPathForSyscall } from "../path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -482,24 +483,19 @@ function testCandidates({
 	files,
 	cascadeResults,
 }: TurnEdits): Candidate[] {
-	const byKey = new Map<string, Candidate>();
-	const add = (candidate: Candidate): void => {
-		const key = normalizeMapKey(candidate.abs);
-		if (!byKey.has(key)) byKey.set(key, candidate);
+	const byKey: Map<PathKey, Candidate> = new Map();
+	const add = (file: string, isNeighbor: boolean): void => {
+		const { key, disk } = fromTurnStateKey(cwd, file);
+		if (!byKey.has(key))
+			byKey.set(key, {
+				display: file,
+				abs: diskPathForSyscall(disk),
+				isNeighbor,
+			});
 	};
-	for (const file of files) {
-		add({
-			display: file,
-			abs: fromTurnStateKey(cwd, file),
-			isNeighbor: false,
-		});
-	}
+	for (const file of files) add(file, false);
 	for (const { filePath } of cascadeResults.flatMap((r) => r.neighbors)) {
-		add({
-			display: filePath,
-			abs: fromTurnStateKey(cwd, filePath),
-			isNeighbor: true,
-		});
+		add(filePath, true);
 	}
 	return [...byKey.values()];
 }

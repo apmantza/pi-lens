@@ -7,10 +7,12 @@
  * call each, not the three stages of `lane.ts`.
  */
 
+import { type PathKey, diskPathForSyscall } from "../path-types.js";
 import {
 	type CacheEntry,
 	type CacheManager,
 	fromTurnStateKey,
+	turnStateFile,
 } from "../cache-manager.js";
 import { bounded } from "../deadline-utils.js";
 import { filterFindingsByDisposition } from "../dispatch/finding-policy.js";
@@ -215,11 +217,6 @@ export function storeScanUnlessWorse(
 	return false;
 }
 
-/** The file a tool named under `scanRoot`: relative to it, or absolute. */
-export function scannedPath(scanRoot: string, file: string): string {
-	return fromTurnStateKey(scanRoot, file);
-}
-
 /**
  * A path a tool printed from `scanRoot`, as the session reads it: a scan can run
  * above the session folder, and the agent opens what the advisory says.
@@ -229,7 +226,8 @@ export function sessionDisplayPath(
 	scanRoot: string,
 	file: string,
 ): string {
-	return toDisplayPath(toRunnerDisplayPath(cwd, scannedPath(scanRoot, file)));
+	const { disk } = fromTurnStateKey(scanRoot, file);
+	return toDisplayPath(toRunnerDisplayPath(cwd, diskPathForSyscall(disk)));
 }
 
 /** The issues `previous` did not have, in the `modified` files (resolved paths). */
@@ -238,14 +236,14 @@ export function newIssuesInFiles<T extends { file?: string }>(
 	issues: readonly T[],
 	previous: readonly T[],
 	keyOf: (issue: T) => string,
-	modified: ReadonlySet<string>,
+	modified: ReadonlySet<PathKey>,
 ): T[] {
 	const previousKeys = new Set(previous.map(keyOf));
 	return issues.filter(
 		(issue) =>
 			!previousKeys.has(keyOf(issue)) &&
 			!!issue.file &&
-			modified.has(scannedPath(root, issue.file)),
+			modified.has(fromTurnStateKey(root, issue.file).key),
 	);
 }
 
@@ -289,5 +287,7 @@ export function issueFiles(
 	root: string,
 	issues: readonly { file?: string }[],
 ): string[] {
-	return issues.flatMap(({ file }) => (file ? [scannedPath(root, file)] : []));
+	return issues.flatMap(({ file }) =>
+		file ? [turnStateFile(root, file)] : [],
+	);
 }

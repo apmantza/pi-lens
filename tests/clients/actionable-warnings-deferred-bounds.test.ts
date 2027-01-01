@@ -22,6 +22,7 @@
  * (`importOriginal` below): the session_shutdown tests drive production's own
  * teardown entry point, not a stand-in for it.
  */
+import { revivePathKey } from "../../clients/path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +34,6 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
 import { getAmbientAbortSignal } from "../../clients/safe-spawn.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
@@ -2658,7 +2658,7 @@ describe("#3676 — each report entry carries the branch epoch its build began o
 			turnIndex: 1,
 			files: [file],
 			modifiedRangesByFile: new Map([
-				[normalizeMapKey(file), [{ start: 1, end: 1 }]],
+				[revivePathKey(file)!, [{ start: 1, end: 1 }]],
 			]),
 			dispatchWarnings: [],
 			includeLspCodeActions: true,
