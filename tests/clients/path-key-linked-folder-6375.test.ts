@@ -25,6 +25,7 @@ import {
 	getReverseDepsFromIndex,
 } from "../../clients/reverse-deps.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 // Windows folds `..` before it follows a link, so there is nothing to lose.
@@ -56,6 +57,76 @@ describe.skipIf(process.platform === "win32")(
 			vi.unstubAllEnvs();
 			removeTempDirSync(base);
 		});
+
+		// The worklist keeps the folder as opened and a cascade neighbour comes
+		// resolved: one edited file was listed twice and counted twice against
+		// the cap (#6375).
+		it.each([false, true])(
+			"lists an edited file once in a project opened through a link (guard %s)",
+			async (guard) => {
+				const opened = path.join(base, "opened");
+				fs.symlinkSync(repo, opened);
+				const edit = path.join(opened, "a.ts");
+				const neighbor = normalizeMapKey(edit);
+				const cacheManager = new CacheManager();
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = opened;
+				cacheManager.addModifiedRange(
+					edit,
+					{ start: 1, end: 1 },
+					false,
+					opened,
+					"s",
+				);
+				runtime.appendCascadeRun({
+					filePath: edit,
+					neighborCount: 1,
+					diagnosticCount: 1,
+					result: {
+						filePath: edit,
+						neighbors: [
+							{
+								filePath: neighbor,
+								reason: "imports",
+								lspTouched: true,
+								diagnostics: [
+									{
+										id: "x",
+										message: "boom",
+										filePath: neighbor,
+										severity: "error",
+										semantic: "blocking",
+										tool: "lsp",
+										line: 1,
+									},
+								],
+							},
+						],
+						formatted: "cascade: boom",
+					},
+				} as unknown as Parameters<typeof runtime.appendCascadeRun>[0]);
+				await handleTurnEnd({
+					ctxCwd: opened,
+					getFlag: (flag: string) => guard && flag === "lens-guard",
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					sessionId: "s",
+					knipClient: { ensureAvailable: async () => false },
+					deadCodeClients: [],
+					depChecker: { ensureAvailable: async () => false },
+					testRunnerClient: { getTestRunTarget: () => null },
+					resetLSPService: () => {},
+					resetFormatService: () => {},
+				} as unknown as Parameters<typeof handleTurnEnd>[0]);
+				expect(
+					cacheManager.readCache<{ affectedFiles: string[] }>(
+						"turn-end-findings",
+						opened,
+					)?.data.affectedFiles,
+				).toEqual([edit]);
+			},
+		);
 
 		it("finds the importers of a file named through the link", () => {
 			const a = normalizeMapKey(path.join(repo, "a.ts"));

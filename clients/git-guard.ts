@@ -181,14 +181,20 @@ function currentFileFingerprint(filePath: string): string {
 	}
 }
 
-function capAffectedFiles(
+/** A record's file list: one spelling per file (the first), then the cap. */
+export function capAffectedFiles(
 	files: string[],
 	cwd: string,
 ): {
 	files: string[];
 	truncated: boolean;
 } {
-	const unique = [...new Set(files.map((file) => resolveGuardPath(file, cwd)))];
+	const byKey = new Map<PathKey, string>();
+	for (const file of files) {
+		const key = guardPathKey(file, cwd);
+		if (!byKey.has(key)) byKey.set(key, resolveGuardPath(file, cwd));
+	}
+	const unique = [...byKey.values()];
 	return {
 		files: unique.slice(0, MAX_ADVISORY_AFFECTED_FILES),
 		truncated: unique.length > MAX_ADVISORY_AFFECTED_FILES,
