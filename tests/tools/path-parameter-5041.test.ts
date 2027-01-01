@@ -276,6 +276,8 @@ describe("#5041 the shared `paths` reader's entry rules", () => {
 			for (const entry of CASES) {
 				it(`${tool.name} at home with paths ${JSON.stringify(entry.paths) ?? "omitted"}`, async () => {
 					const pin = pinFixtureHome("sg-5041-home-order");
+					// #6883: the entry has to exist to be dispatched.
+					fs.mkdirSync(path.join(pin.home, "proj"), { recursive: true });
 					try {
 						const astGrep = searchClient();
 						const params: Record<string, unknown> = { ...tool.params };

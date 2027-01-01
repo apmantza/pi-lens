@@ -291,9 +291,9 @@ export async function readPathsArgument(
 			return { entries: [], refusal: "paths expansion aborted" };
 		}
 		// A literal comes back as itself, present or not; a glob names only what
-		// it found, so only a single entry can be missing.
-		const [only, second] = expanded.entries;
-		if (only && !second && isGone(only)) missing.push(only);
+		// it found, so only a literal can be gone.
+		const [only] = expanded.entries;
+		if (only && isGone(only)) missing.push(only);
 		entries.push(...expanded.entries);
 	}
 	// Literals that FOLLOW an expanded glob were never part of its budget, so the
