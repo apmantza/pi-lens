@@ -42,7 +42,6 @@
  */
 
 import { promises as fs } from "node:fs";
-import * as path from "node:path";
 import { Type } from "../clients/deps/typebox.js";
 import {
 	markDisposition,
@@ -56,7 +55,8 @@ import {
 	refuseOutOfRootWrites,
 	writeSourceFile,
 } from "../clients/write-source-file.js";
-import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
+import { normalizeMapKey } from "../clients/path-utils.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { resolveLensToolName } from "../clients/tool-config.js";
 import { CONSTRAINED_JSON_SCHEMA_SAMPLING, readFilePath } from "./shared.js";
@@ -381,7 +381,7 @@ export function createLensDiagnosticMarkTool(
 				} catch (err) {
 					return {
 						refusal: refuse(
-							`Could not read ${toDisplayPath(absPath)}: ${err instanceof Error ? err.message : String(err)}`,
+							`Could not read ${showPath(toolBaseDir(cwd), absPath)}: ${err instanceof Error ? err.message : String(err)}`,
 						),
 					};
 				}
@@ -407,7 +407,7 @@ export function createLensDiagnosticMarkTool(
 						if (disposition === "suppress") {
 							return {
 								refusal: refuse(
-									`Refusing to suppress at ${toDisplayPath(path.relative(cwd, absPath))}:${line} — ${verification.error}`,
+									`Refusing to suppress at ${showPath(toolBaseDir(cwd), absPath)}:${line} — ${verification.error}`,
 								),
 							};
 						}
@@ -422,7 +422,7 @@ export function createLensDiagnosticMarkTool(
 					if (disposition === "suppress") {
 						return {
 							refusal: refuse(
-								`Refusing to suppress at ${toDisplayPath(path.relative(cwd, absPath))}:${line} — could not verify the line; re-run lens_diagnostics and retry.`,
+								`Refusing to suppress at ${showPath(toolBaseDir(cwd), absPath)}:${line} — could not verify the line; re-run lens_diagnostics and retry.`,
 							),
 						};
 					}
@@ -460,7 +460,7 @@ export function createLensDiagnosticMarkTool(
 						.length > 0
 				) {
 					return refuse(
-						`Refusing to suppress at ${toDisplayPath(path.relative(cwd, absPath))}:${line} — the file is outside the session's writable roots.`,
+						`Refusing to suppress at ${showPath(toolBaseDir(cwd), absPath)}:${line} — the file is outside the session's writable roots.`,
 					);
 				}
 				step = await writeSourceFile(
@@ -559,7 +559,7 @@ export function createLensDiagnosticMarkTool(
 							content,
 							disposition,
 						);
-			const where = `${toDisplayPath(path.relative(cwd, absPath))}:${verifiedLine}`;
+			const where = `${showPath(toolBaseDir(cwd), absPath)}:${verifiedLine}`;
 			const missed =
 				disposition === "flagged"
 					? "matched no finding pi-lens holds for this file"
