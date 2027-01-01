@@ -46,10 +46,8 @@ import { isBuiltin } from "node:module";
 import * as path from "node:path";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { readProjectJson } from "../json-cache-read.js";
-import {
-	governingConfigPath,
-	unloadedExtends,
-} from "../review-graph/tsconfig-paths.js";
+import { resolverProjectFileSignature } from "../review-graph/resolver-project-files.js";
+import { governingExtends } from "../review-graph/tsconfig-paths.js";
 import { noteWorkspaceDependenciesChanged } from "./workspace-diagnostics-session.js";
 import type { LSPDiagnostic } from "./client.js";
 import {
@@ -57,7 +55,12 @@ import {
 	recordDegradationOnce,
 } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
-import { realpathOrResolve, walkUpDirs } from "../path-utils.js";
+import {
+	decodeFileUri,
+	normalizeMapKey,
+	realpathOrResolve,
+	walkUpDirs,
+} from "../path-utils.js";
 
 /**
  * The stable, greppable half of the label. A finding that survives at reduced
@@ -297,10 +300,12 @@ function lookUpward(
 	startDir: string,
 	relative: string,
 	stat: (candidate: string) => fs.Stats,
+	spelling = false,
 ): string | true | undefined {
 	let last: string | undefined;
 	for (const dir of walkUpDirs(startDir, {
 		maxDepth: ENV_NODE_MODULES_WALK_MAX_LEVELS,
+		spelling,
 	})) {
 		last = dir;
 		try {
@@ -328,13 +333,25 @@ function lookUpward(
 }
 
 /**
- * #6865: the codes that the TypeScript default options produce. Each one was
- * measured with typescript-language-server 5.3.0 and TypeScript 5.9.3: present
- * with the `extends` package absent, gone with it installed. TS2307 is admitted
- * apart, and only for the missing package's own modules.
+ * #6865: the codes that the TypeScript default options produce, each with the
+ * options that cause it. Each one was measured with typescript-language-server
+ * 5.3.0 and TypeScript 5.9.3: present with the `extends` package absent, gone
+ * with it installed. A project that sets one of the options itself owns the
+ * error. TS2307 is admitted apart, only for the missing package's own modules.
  */
-const DEFAULT_OPTION_CODES: ReadonlySet<number> = new Set([
-	1259, 1343, 1378, 1432, 2550, 2583, 2585, 2732, 2737, 5097, 17004, 18028,
+const DEFAULT_OPTION_CODES: ReadonlyMap<number, readonly string[]> = new Map([
+	[1259, ["esModuleInterop", "allowSyntheticDefaultImports"]],
+	[1343, ["module"]],
+	[1378, ["module", "target"]],
+	[1432, ["module", "target"]],
+	[2550, ["target", "lib"]],
+	[2583, ["target", "lib"]],
+	[2585, ["target", "lib"]],
+	[2732, ["resolveJsonModule"]],
+	[2737, ["target"]],
+	[5097, ["allowImportingTsExtensions"]],
+	[17004, ["jsx"]],
+	[18028, ["target"]],
 ]);
 
 /** Config path to the one file whose rows state the whole cause this session. */
@@ -354,12 +371,14 @@ function isTypeScriptServerError(d: LSPDiagnostic): boolean {
 }
 
 /** What a server held when it gave an answer; `restart`: it cannot reload. */
-type HeldGap = NonNullable<ReturnType<typeof unloadedExtends>> & {
-	restart?: boolean;
-};
-/** A symbol: it follows a copied row, and never reaches the wire or the disk. */
+type Governing = NonNullable<ReturnType<typeof governingExtends>>;
+type HeldGap = NonNullable<Governing["gap"]> & { restart?: boolean };
+/**
+ * A symbol: it follows a copied row, and never reaches the wire or the disk.
+ * Null: the answer was judged, and nothing was missing.
+ */
 const EXTENDS_GAP = Symbol("extendsGap");
-type HeldDiagnostic = LSPDiagnostic & { [EXTENDS_GAP]?: HeldGap };
+type HeldDiagnostic = LSPDiagnostic & { [EXTENDS_GAP]?: HeldGap | null };
 
 /**
  * #6865: which `extends` breaks one server instance has answered under. Its
@@ -373,6 +392,7 @@ export class ServerExtendsGaps {
 	constructor(
 		private readonly host: {
 			readonly serverId: string;
+			uri(filePath: string, normalizedPath: string): string;
 			canReloadProjects(): boolean;
 			reloadProjects(): Promise<boolean>;
 		},
@@ -382,18 +402,25 @@ export class ServerExtendsGaps {
 	note(filePath: string, diagnostics: HeldDiagnostic[]): void {
 		if (!EXTENDS_GAP_SERVERS.has(this.host.serverId)) return;
 		if (!diagnostics.length && !this.held.size) return;
-		const file = realpathOrResolve(filePath);
-		const configPath = governingConfigPath(file);
-		if (!configPath) return;
-		const broken = unloadedExtends(file, installedPackage);
-		if (broken) {
+		// The address as opened: it decides which config the server finds.
+		const uri = this.host.uri(filePath, normalizeMapKey(filePath));
+		const config = governingExtends(
+			decodeFileUri(uri) ?? filePath,
+			installedPackage,
+		);
+		if (config?.gap) {
 			const restart = !this.host.canReloadProjects();
-			this.held.set(configPath, { ...broken, restart });
+			this.held.set(config.configPath, { ...config.gap, restart });
 		}
-		const gap = this.held.get(configPath);
-		if (!gap) return;
-		for (const diagnostic of diagnostics) diagnostic[EXTENDS_GAP] = gap;
-		if (!broken && !gap.restart) void this.reload(configPath, gap);
+		const gap = config && this.held.get(config.configPath);
+		// The server reads an edited config itself, so its old gap is over.
+		const edited = [...(gap?.loaded ?? [])].some(
+			([file, signature]) => resolverProjectFileSignature(file) !== signature,
+		);
+		for (const diagnostic of diagnostics)
+			diagnostic[EXTENDS_GAP] = (!edited && gap) || null;
+		if (gap && !config.gap && !gap.restart)
+			void this.reload(config.configPath, gap);
 	}
 
 	private async reload(configPath: string, gap: HeldGap): Promise<void> {
@@ -408,20 +435,21 @@ export class ServerExtendsGaps {
 			gap.restart = true;
 			return;
 		}
-		this.held.delete(configPath);
+		// A target that went missing again during the reload has its own record.
+		if (this.held.get(configPath) === gap) this.held.delete(configPath);
 		// The server republishes nothing itself: refuse the cached answers.
 		noteWorkspaceDependenciesChanged();
 	}
 }
 
-/** Installed means present as `node_modules/<name>`; Yarn PnP has no such tree. */
+/** Present as `node_modules/<name>` above the spelled path; PnP has no such tree. */
 function installedPackage(
 	fromDir: string,
 	packageName: string,
 ): string | true | undefined {
 	const stat = (candidate: string) => fs.statSync(candidate);
-	return lookUpward(fromDir, ".pnp.cjs", stat) === undefined
-		? lookUpward(fromDir, path.join("node_modules", packageName), stat)
+	return lookUpward(fromDir, ".pnp.cjs", stat, true) === undefined
+		? lookUpward(fromDir, path.join("node_modules", packageName), stat, true)
 		: true;
 }
 
@@ -435,9 +463,13 @@ function demoteUnloadedExtendsDiagnostics(
 	filePath: string,
 ): LSPDiagnostic[] {
 	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
-	const gap: HeldGap | undefined =
-		diagnostics.map((d: HeldDiagnostic) => d[EXTENDS_GAP]).find(Boolean) ??
-		unloadedExtends(realpathOrResolve(filePath), installedPackage);
+	const mark = diagnostics
+		.map((d: HeldDiagnostic) => d[EXTENDS_GAP])
+		.find((held) => held !== undefined);
+	const gap: HeldGap | null | undefined =
+		mark === undefined
+			? governingExtends(filePath, installedPackage)?.gap
+			: mark;
 	if (!gap) return diagnostics;
 	const { configPath, target, packageName, restart } = gap;
 	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it" : "does not exist: restore or generate it"}${restart ? ", then restart the language server" : ""}`;
@@ -450,7 +482,8 @@ function demoteUnloadedExtendsDiagnostics(
 	if (first) causeCarriers.set(configPath, filePath);
 	const admitted = diagnostics.map((d) => {
 		if (!isTypeScriptServerError(d)) return false;
-		if (DEFAULT_OPTION_CODES.has(Number(d.code))) return true;
+		const causes = DEFAULT_OPTION_CODES.get(Number(d.code));
+		if (causes) return !causes.some((name) => gap.options.has(name));
 		const missing = MISSING_MODULE.exec(d.message.trim())?.[1];
 		return (
 			Number(d.code) === 2307 &&

@@ -1229,9 +1229,11 @@ describe("a created module the server still reports missing (#5835)", () => {
 		write("tsconfig.json", '{"extends":"@acme/cfg/tsconfig.json"}');
 		await startClient(undefined, "typescript");
 		const importer = write("importer.ts", importing("./absent"));
+		// Null says that the answer was judged and nothing was missing.
 		const hasMark = (row: { code?: unknown }) =>
 			Object.getOwnPropertySymbols(row).some(
-				(key) => key.description === "extendsGap",
+				(key) =>
+					key.description === "extendsGap" && Reflect.get(row, key) !== null,
 			);
 		const marked = () => client!.getDiagnostics(importer).map(hasMark);
 		await check(importer, importing("./absent"));

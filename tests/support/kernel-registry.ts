@@ -1057,7 +1057,7 @@ const PROJECT_ROOT: Kernel = {
 		},
 		"clients/lsp/environment-gap.ts#root-climb": {
 			sites: [
-				"7f06dd88",
+				"03f954f3",
 				"declaredPackageNames:0e080ddb",
 				"lookUpward:0e080ddb",
 			],
@@ -1277,12 +1277,12 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["hasWorkspaceManifest:6edc6887"],
 			reason: MODULE_RESOLUTION,
 		},
+		"clients/review-graph/tsconfig-paths.ts#marker-list": {
+			sites: ["judgeChain:3a5dbb82"],
+			reason: CONFIG_LOOKUP,
+		},
 		"clients/review-graph/tsconfig-paths.ts#root-climb": {
-			sites: [
-				"7f06dd88",
-				"packageNameAbove:3472f8ed",
-				"governingConfigPath:38763942",
-			],
+			sites: ["7f06dd88", "packageNameAbove:3472f8ed", "judgeChain:650da487"],
 			reason: CONFIG_LOOKUP,
 		},
 		"clients/review-graph/workspace-modules.ts#marker-list": {

@@ -47,6 +47,7 @@ import {
 import { workspaceFileCreatedAtFor } from "../../../../clients/lsp/workspace-diagnostics-session.js";
 import { makeLspServiceDouble } from "../../../support/lsp-service-double.js";
 import { installLspService } from "../../../support/lsp-service-seam.js";
+import { pathToUri } from "../../../../clients/path-utils.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
 type RawDiagnostic = {
@@ -728,6 +729,20 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 			"a relative target that is absent",
 			() => put("tsconfig.json", { extends: "./gone" }),
 		],
+		[
+			"a nearest config that takes its whole folder",
+			() => {
+				put("jsconfig.json", {});
+				put("tsconfig.json", {});
+				put("src/tsconfig.json", { extends: PRESET });
+				put("src/a.ts", "");
+				put("src/a.css", "");
+			},
+		],
+		[
+			"an include with no other config above",
+			() => put("tsconfig.json", { extends: PRESET, include: ["src"] }),
+		],
 	])("demotes for %s", async (_name, arrange) => {
 		arrange();
 		expect(await blockingCodes()).not.toContain("typescript:5097");
@@ -768,6 +783,54 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 		['an extends of "."', () => put("tsconfig.json", { extends: "." })],
 		['an extends of ".."', () => put("tsconfig.json", { extends: ".." })],
 		["a nearer jsconfig.json", () => put("src/jsconfig.json", {})],
+		...["files", "include", "exclude"].map((key): [string, () => void] => [
+			`a config with ${key} under another config`,
+			() => {
+				put("tsconfig.json", {});
+				put("src/tsconfig.json", { extends: PRESET, [key]: ["x"] });
+			},
+		]),
+		...["outDir", "declarationDir"].map((key): [string, () => void] => [
+			"a config with " + key + " under another config",
+			() => {
+				put("tsconfig.json", {});
+				put("src/tsconfig.json", {
+					extends: PRESET,
+					compilerOptions: { [key]: "x" },
+				});
+			},
+		]),
+		[
+			"an include that a loaded parent sets, under another config",
+			() => {
+				put("tsconfig.json", {});
+				put("src/in.json", { include: ["x"] });
+				put("src/tsconfig.json", { extends: ["./in.json", PRESET] });
+			},
+		],
+		[
+			"an entry it cannot follow beside the missing one",
+			() => put("tsconfig.json", { extends: [PRESET, "/gone.json"] }),
+		],
+		[
+			"a malformed parent beside the missing one",
+			() => {
+				put("tsconfig.json", { extends: [PRESET, "./bad.json"] });
+				put("bad.json", "{ compilerOptions");
+			},
+		],
+		...[
+			["exports", { exports: { ".": "./real.json" } }],
+			["tsconfig", { tsconfig: "real.json" }],
+			["a syntax error", "{ name"],
+		].map(([what, manifest]): [string, () => void] => [
+			`an installed package whose manifest has ${what}`,
+			() => {
+				put("tsconfig.json", { extends: "shared" });
+				put("node_modules/shared/package.json", manifest);
+				put("node_modules/shared/tsconfig.json", { extends: PRESET });
+			},
+		]),
 		[
 			"an extends cycle",
 			() => {
@@ -785,6 +848,35 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 		).toBe(false);
 	});
 
+	it.each<[number, string[]]>([
+		[1259, ["esModuleInterop", "allowSyntheticDefaultImports"]],
+		[1343, ["module"]],
+		[1378, ["module", "target"]],
+		[1432, ["module", "target"]],
+		[2550, ["target", "lib"]],
+		[2583, ["target", "lib"]],
+		[2585, ["target", "lib"]],
+		[2732, ["resolveJsonModule"]],
+		[2737, ["target"]],
+		[5097, ["allowImportingTsExtensions"]],
+		[17004, ["jsx"]],
+		[18028, ["target"]],
+	])(
+		"keeps TS%i blocking when a loaded config sets its option",
+		(code, own) => {
+			const severity = (name: string) => {
+				// The option sits in a parent read after the missing one.
+				put("tsconfig.json", { extends: [PRESET, "./own.json"] });
+				put("own.json", { compilerOptions: { strict: true, [name]: "x" } });
+				return demoteEnvironmentGapDiagnostics([ts(code, "", 1)] as never, {
+					filePath: path.join(root, "src", "a.ts"),
+				})[0].severity;
+			};
+			expect(severity("noEmit")).toBe(2);
+			expect(own.map(severity)).toEqual(own.map(() => 1));
+		},
+	);
+
 	it("keeps TS2307 blocking when only a relative target is missing", async () => {
 		put("tsconfig.json", { extends: "./gone" });
 		rows = [ts(2307, "Cannot find module '@/lib/nope' or its types.", 3)];
@@ -794,16 +886,36 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 	it("reads the extends of a jsconfig.json nearer than the tsconfig.json", async () => {
 		put("tsconfig.json", {});
 		put("src/jsconfig.json", { extends: PRESET });
+		put("src/a.ts", "");
 		expect(await blockingCodes()).not.toContain("typescript:5097");
 	});
 
 	it.each<[string, number]>([
 		["a.ts", 2],
 		["a.js", 1],
-	])("judges %s with both configs in one directory", (name, severity) => {
+	])("judges %s with two configs that may take it", (name, severity) => {
 		put("jsconfig.json", {});
+		put(name, "");
 		const row = demoteEnvironmentGapDiagnostics(rows as never, {
 			filePath: path.join(root, name),
+		})[0];
+		expect(row.severity).toBe(severity);
+	});
+
+	it.each([
+		["src/b.ts", 2],
+		["src/.hidden/b.ts", 1],
+		["src/node_modules/b.ts", 1],
+		["src/b.js", 1],
+		["src/a.tsx", 1],
+		["src/a.d.ts", 1],
+	])("under two configs, %s answers %i", (file, severity) => {
+		put("tsconfig.json", {});
+		put("src/jsconfig.json", { extends: PRESET });
+		put("src/a.ts", "");
+		put(file, "");
+		const row = demoteEnvironmentGapDiagnostics(rows as never, {
+			filePath: path.join(root, file),
 		})[0];
 		expect(row.severity).toBe(severity);
 	});
@@ -823,6 +935,7 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 		const asked: number[] = [];
 		const gaps = new ServerExtendsGaps({
 			serverId,
+			uri: (filePath) => pathToUri(filePath),
 			canReloadProjects: () => reloads,
 			reloadProjects: async () => {
 				asked.push(1);
@@ -831,6 +944,82 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 		});
 		return { gaps, asked };
 	};
+
+	it.skipIf(process.platform === "win32")(
+		"keeps an answer when a jsconfig.json links to itself",
+		() => {
+			fs.mkdirSync(path.join(root, "src"), { recursive: true });
+			fs.symlinkSync("jsconfig.json", path.join(root, "src", "jsconfig.json"));
+			const { gaps } = server("typescript", true, true);
+			expect(answerOf(gaps)().severity).toBe(1);
+		},
+	);
+
+	/** One answer for `shared/a.ts`, a link to `lib`, read by its real path. */
+	const linkedSeverity = () => {
+		put("lib/a.ts", "");
+		fs.mkdirSync(path.join(root, "app"), { recursive: true });
+		const link = path.join(root, "app", "shared");
+		fs.symlinkSync(path.join(root, "lib"), link, "junction");
+		const answer = [ts(5097, "An import path can only end with '.ts'.", 1)];
+		const { gaps } = server("typescript", true, true);
+		gaps.note(path.join(link, "a.ts"), answer as never);
+		return demoteEnvironmentGapDiagnostics(answer as never, {
+			filePath: path.join(root, "lib", "a.ts"),
+		})[0].severity;
+	};
+
+	it.each<[string, number, () => void]>([
+		["a healthy config", 1, () => put("app/tsconfig.json", {})],
+		[
+			"the missing parent",
+			1,
+			() => {
+				put("lib/tsconfig.json", { extends: "../base" });
+				put("app/base.json", {});
+			},
+		],
+		[
+			"the missing package",
+			1,
+			() => {
+				put("lib/tsconfig.json", { extends: PRESET });
+				put("app/node_modules/@acme/cfg/tsconfig.plugin.json", {});
+			},
+		],
+		["nothing else", 2, () => {}],
+	])("when a linked folder finds %s, answers %i", (_n, severity, arrange) => {
+		arrange();
+		expect(linkedSeverity()).toBe(severity);
+	});
+
+	it("blocks at once when the config was edited since the old answer", () => {
+		const { gaps } = server("svelte", false, false);
+		expect(answerOf(gaps, "svelte")().severity).toBe(2);
+		put("tsconfig.json", { compilerOptions: { module: "commonjs" } });
+		expect(answerOf(gaps, "svelte")().severity).toBe(1);
+	});
+
+	it("keeps the record of a target that goes missing during the reload", async () => {
+		const settle: Array<(accepted: boolean) => void> = [];
+		const gaps = new ServerExtendsGaps({
+			serverId: "typescript",
+			uri: (filePath) => pathToUri(filePath),
+			canReloadProjects: () => true,
+			reloadProjects: () => new Promise((done) => settle.push(done)),
+		});
+		answerOf(gaps);
+		install();
+		answerOf(gaps);
+		const preset = path.join(root, "node_modules", "@acme");
+		fs.rmSync(preset, { recursive: true, force: true });
+		answerOf(gaps);
+		settle[0]?.(true);
+		await new Promise((done) => setImmediate(done));
+		install();
+		answerOf(gaps);
+		expect(settle).toHaveLength(2);
+	});
 
 	it("asks again when the package goes and comes back", async () => {
 		const { gaps, asked } = server("typescript", true, true);

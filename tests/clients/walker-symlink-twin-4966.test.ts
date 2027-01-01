@@ -55,7 +55,6 @@ import {
 import { NearestRoot } from "../../clients/lsp/server.js";
 import { findLocalOpengrepConfig } from "../../clients/opengrep-config.js";
 import { getPackageRoot } from "../../clients/package-root.js";
-import { governingConfigPath } from "../../clients/review-graph/tsconfig-paths.js";
 import {
 	findLocalToolConfig,
 	findNearestContaining,
@@ -405,16 +404,6 @@ const WALKERS: readonly Walker[] = [
 		run: (start) => findGoverningTsconfigDir(start),
 	},
 	{
-		id: "governingConfigPath",
-		files: ["clients/review-graph/tsconfig-paths.ts"],
-		input: "file",
-		markers: { "tsconfig.json": "{}\n" },
-		run: (start) => {
-			const config = governingConfigPath(start);
-			return config && path.dirname(config);
-		},
-	},
-	{
 		id: "resolveToolCwd",
 		files: ["clients/tool-cwd.ts"],
 		input: "file",
@@ -576,6 +565,11 @@ const EXEMPT: Readonly<Record<string, { reason: string; pinnedBy: string }>> = {
 		reason:
 			"`projectLocalBinDirs` is the classifier half of the package-manager pair and spells by design; `ownerCommonDirForm` climbs the identity it was handed",
 		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
+	},
+	"clients/review-graph/tsconfig-paths.ts": {
+		reason:
+			"`governingExtends` climbs both spellings (`spelling: true` and the identity) as the TypeScript server does, and answers nothing where they find different configs (#6865)",
+		pinnedBy: "tests/clients/dispatch/runners/lsp-environment-gap-4532.test.ts",
 	},
 	"clients/review-graph/git-identity.ts": {
 		reason:
