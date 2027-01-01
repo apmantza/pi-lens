@@ -61,11 +61,14 @@ export function _resetGitIdentityCacheForTests(): void {
 	return;
 }
 
+/** The path `named` in a git pointer file of `folder`; its last entry may be a link. */
+function pointedAt(folder: string, named: string): string {
+	return diskPathForSyscall(ownDiskPath(toolBaseDir(folder), named));
+}
+
 /** The folder `named` in a git pointer file of `folder`, as the system opens it. */
 function namedFrom(folder: string, named: string): string {
-	return realpathOrResolve(
-		diskPathForSyscall(ownDiskPath(toolBaseDir(folder), named)),
-	);
+	return realpathOrResolve(pointedAt(folder, named));
 }
 
 function readCommonDir(gitDir: string): string {
@@ -227,7 +230,8 @@ export function listLinkedWorktreeRoots(commonDir: string): string[] {
 			const entryDir = join(commonDir, "worktrees", name);
 			const gitFile = fs.readFileSync(join(entryDir, "gitdir"), "utf-8").trim();
 			if (gitFile) {
-				const root = realpathOrResolve(dirname(namedFrom(entryDir, gitFile)));
+				// The checkout holds the `.git` entry, also when that entry is a link.
+				const root = realpathOrResolve(dirname(pointedAt(entryDir, gitFile)));
 				// A prunable registration can outlive its checkout. Do not let that
 				// stale identity hide a later plain directory from scanners (#4132).
 				if (fs.existsSync(join(root, ".git"))) roots.push(root);
