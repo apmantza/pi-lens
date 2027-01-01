@@ -161,7 +161,6 @@
         "clients/sgconfig.ts",
         "clients/staged-delta.ts",
         "clients/actionable-warnings.ts",
-        "clients/advisory-provenance.ts",
         "clients/blocker-ledger.ts",
         "clients/code-quality-warnings.ts",
         "clients/inline-blocker-dispositions.ts",

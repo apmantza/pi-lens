@@ -15,6 +15,7 @@ import {
 	findNearestContaining,
 	realpathOrResolve,
 	walkUpDirs,
+	relativeInside,
 } from "./path-utils.js";
 import { safeSpawn } from "./safe-spawn.js";
 
@@ -95,6 +96,22 @@ function getCurrentCommit(filePath: string): string {
 // --- History Management ---
 
 /**
+ * A file inside the project has one entry, whichever spelling named it. One
+ * outside, or reached by a link that leaves it, keeps the spelling (#6375).
+ */
+function historyKey(filePath: string): string {
+	const root = realpathOrResolve(process.cwd());
+	// The folder's identity and the file's own name: a file link stays an entry.
+	const file = path.join(
+		realpathOrResolve(path.dirname(filePath)),
+		path.basename(filePath),
+	);
+	return relativeInside(root, file) === undefined
+		? path.relative(process.cwd(), filePath)
+		: path.relative(root, file);
+}
+
+/**
  * Load history from disk (or return empty)
  */
 export function loadHistory(): MetricsHistory {
@@ -159,7 +176,7 @@ export function captureSnapshot(
 		pendingHistory = loadHistory();
 	}
 
-	const relativePath = path.relative(process.cwd(), filePath);
+	const relativePath = historyKey(filePath);
 	const commit = getCurrentCommit(filePath);
 
 	const snapshot: MetricSnapshot = {
@@ -257,7 +274,7 @@ export function captureSnapshots(
 	const history = loadHistory();
 
 	for (const file of files) {
-		const relativePath = path.relative(process.cwd(), file.filePath);
+		const relativePath = historyKey(file.filePath);
 		const commit = getCurrentCommit(file.filePath);
 
 		const snapshot: MetricSnapshot = {
