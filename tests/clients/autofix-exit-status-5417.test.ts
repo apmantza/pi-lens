@@ -392,6 +392,74 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 		},
 	);
 
+	it("biome: findings that remain record nothing", async () => {
+		fs.writeFileSync(
+			path.join(env.tmpDir, "package.json"),
+			JSON.stringify({ devDependencies: { "@biomejs/biome": "2.6.11" } }),
+		);
+		fs.writeFileSync(
+			path.join(env.tmpDir, "package-lock.json"),
+			JSON.stringify({
+				packages: { "node_modules/@biomejs/biome": { version: "2.6.11" } },
+			}),
+		);
+		const filePath = path.join(env.tmpDir, "a.ts");
+		fs.writeFileSync(filePath, "x\n");
+		// biome 2.6.11: the report is on stdout only under `--reporter=json`.
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
+			if (args.includes("--version"))
+				return { status: 0, stdout: "1.0.0", stderr: "" };
+			return args.includes("--reporter=json")
+				? { status: 1, stdout: '{"diagnostics":[]}', stderr: "" }
+				: { status: 1, stdout: "", stderr: "lint/x found 1 error\n" };
+		});
+		const biome = new BiomeClient();
+		biome.ensureAvailable = async () => true;
+
+		const result = await runAutofix(
+			filePath,
+			env.tmpDir,
+			() => false,
+			() => {},
+			{
+				biomeClient: biome,
+				ruffClient: new RuffClient(),
+				fixedThisTurn: new Set<string>(),
+			},
+		);
+
+		expect(result.attemptedTools).toEqual(["biome"]);
+		expect(result.failures).toEqual([]);
+	});
+
+	// A fixer can rewrite the file and then fail: both facts are kept.
+	it("ruff: a run that rewrites and times out counts the change and the failure", async () => {
+		fs.writeFileSync(path.join(env.tmpDir, "ruff.toml"), "");
+		const filePath = path.join(env.tmpDir, "app.py");
+		fs.writeFileSync(filePath, "x = 1\n");
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
+			if (!args.includes("--fix"))
+				return { status: 1, stdout: '[{"fix":{}}]', stderr: "" };
+			fs.writeFileSync(filePath, "x = 2\n");
+			return {
+				status: null,
+				stdout: "",
+				stderr: "",
+				failure: "timeout",
+				error: new Error("Process timed out"),
+			};
+		});
+		const ruff = new RuffClient();
+		ruff.resolveCommandForFile = async () => ({ command: "ruff" }) as never;
+
+		const result = await ruff.fixFileAsync(filePath, env.tmpDir, "ruff");
+
+		expect(result).toMatchObject({
+			changed: true,
+			failed: "Process timed out",
+		});
+	});
+
 	// The drain has no tool result to carry the line: it is a notice.
 	it("the deferred drain says a failed fixer and does not requeue it", async () => {
 		const runtime = new RuntimeCoordinator();
@@ -471,6 +539,13 @@ describe("autofixFailure (#6828)", () => {
 			run({ stderr: "Traceback" }),
 			text,
 			"Traceback",
+		],
+		// A child that traps the kill exits by itself: still a timeout.
+		[
+			"timed out, child exited 0",
+			run({ status: 0, failure: "timeout", error: new Error("timed out") }),
+			{},
+			"timed out",
 		],
 		["no exit row", run({}), {}, "exited with status 1"],
 		[
