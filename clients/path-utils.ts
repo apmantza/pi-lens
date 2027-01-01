@@ -912,37 +912,11 @@ export function decodeFileUri(uri: string): string | undefined {
 }
 
 /**
- * Convert a file:// URI to a normalized path.
- * Handles URL decoding and Windows drive letter normalization.
- */
-export function uriToPath(uri: string): string {
-	// Not a valid file:// URI: treat it as a plain path.
-	return normalizeFilePath(decodeFileUri(uri) ?? uri);
-}
-
-/**
- * Decode a file:// URI to an on-disk path WITHOUT map-key normalization.
- *
- * `uriToPath` runs its result through `normalizeFilePath`, which on win32
- * lowercases the nonexistent tail of a path (see `resolveNonExisting`) and
- * canonicalizes an existing path to its real casing. That is correct for Map
- * keys, but DESTRUCTIVE for a real create/rename target: creating `NewFile.txt`
- * would write `newfile.txt`, and a legitimate case-only rename would collapse
- * to a no-op ("source and destination must differ"). Disk mutations must honor
- * the caller's intended casing, so they resolve their target through this
- * decode-only path while confinement/validation keep using the normalized
- * `uriToPath`. Non-win32 is unaffected either way (normalizeFilePath is a
- * near-identity there).
- */
-export function uriToDiskPath(uri: string): string {
-	// Not a valid file:// URI: treat it as a plain path (matches uriToPath).
-	return decodeFileUri(uri) ?? uri;
-}
-
-/**
- * The identity two URIs are compared by (#5970): a file URI's path identity
- * (`uriToPath`), so a server's `file:///c%3A/x` and a local `file:///C:/x` are
- * one file; any other URI (`jdt:`, `untitled:`) as spelled.
+ * The key of an address (#5970): a file URI's path identity, so a server's
+ * `file:///c%3A/x` and a local `file:///C:/x` are one file; any other URI
+ * (`jdt:`, `untitled:`) as spelled. A key to compare, never a file to open or
+ * name (`diskPathOfUri` in `path-types.ts` reads that). A plain string because
+ * the document and diagnostic maps in `clients/lsp` are string-keyed.
  */
 export function uriKey(uri: string): string {
 	const filePath = decodeFileUri(uri);

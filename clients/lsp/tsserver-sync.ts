@@ -38,12 +38,8 @@ import type { LSPDiagnostic } from "./client.js";
 import { isTsgoLaunchVariant, type LspLaunchVariant } from "./server-traits.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
-import {
-	type FileUri,
-	normalizeMapKey,
-	pathToUri,
-	uriToDiskPath,
-} from "../path-utils.js";
+import { type FileUri, normalizeMapKey, pathToUri } from "../path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -461,7 +457,9 @@ function tsserverFileUri(
 	const open = svc.getDocumentUri?.(file);
 	// Rebuild through the one URI builder from the decoded disk path, so the
 	// short spelling the client opened survives without forging its brand.
-	return pathToUri(open === undefined ? file : uriToDiskPath(open));
+	return pathToUri(
+		open === undefined ? file : diskPathForSyscall(diskPathOfUri(open)),
+	);
 }
 
 /**

@@ -6,11 +6,13 @@
  */
 import * as path from "node:path";
 import {
+	decodeFileUri,
 	isUncPath,
 	normalizeMapKey,
 	resolveUnfolded,
 	toDisplayPath,
 	toProjectRelativePath,
+	uriKey,
 } from "./path-utils.js";
 
 declare const pathKeyBrand: unique symbol;
@@ -42,6 +44,21 @@ export interface ShownPath {
 export type ResolveResult =
 	| { readonly ok: true; readonly disk: DiskPath }
 	| { readonly ok: false };
+
+/**
+ * The file a server's address names, as it spells it: the one to open, show or
+ * send back. Text that is not a file URI is returned as it is.
+ */
+export function diskPathOfUri(uri: string): DiskPath {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return (decodeFileUri(uri) ?? uri) as unknown as DiskPath;
+}
+
+/** `uriKey` typed, for a map that holds only keys. */
+export function keyOfUri(uri: string): PathKey {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return uriKey(uri) as unknown as PathKey;
+}
 
 export function toolBaseDir(folder: string): BaseDir {
 	// SAFETY: every brand here is a plain string at run time; only this module casts it.

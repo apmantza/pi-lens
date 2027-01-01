@@ -155,9 +155,9 @@ import {
 	isExternalOrVendorFile,
 	normalizeMapKey,
 	toPosix,
-	uriToDiskPath,
 	walkUpDirs,
 } from "../path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import { getProjectIgnoreMatcher } from "../file-utils.js";
 import {
 	resetAstGrepNapiLoadState,
@@ -1763,7 +1763,7 @@ export async function computeCascadeForFile(
 						for (const ref of refs) {
 							// A URI that is not a decodable file URI stays as spelled and
 							// fails the existence check below.
-							const resolved = uriToDiskPath(ref.uri);
+							const resolved = diskPathForSyscall(diskPathOfUri(ref.uri));
 							if (
 								normalizeMapKey(resolved) !== normalizedFileKey &&
 								nodeFs.existsSync(resolved)

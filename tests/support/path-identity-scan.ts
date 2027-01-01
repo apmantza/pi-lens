@@ -40,7 +40,7 @@
  *   that starts from the caller's spelling is the defect the needle exists
  *   for (shapes 1 and 32): the loop never says which axis it climbs.
  * - `raw-file-uri` (#5970): a file URI built or read outside `pathToUri`,
- *   `uriToPath`, `uriToDiskPath` and `decodeFileUri`. A site is any name
+ *   `uriKey`, `decodeFileUri`, `diskPathOfUri` and `keyOfUri`. A site is any name
  *   whose cooked text is `pathToFileURL` or `fileURLToPath` (an identifier, a
  *   property, a shorthand or destructured key, an import alias, an export
  *   specifier), a string literal whose cooked value is one of them, a string

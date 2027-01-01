@@ -19,9 +19,10 @@ import { freshnessFromMtime } from "../freshness.js";
 import { logLatency } from "../latency-logger.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
 import { isUnderDir } from "../path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import { fileOperationFiltersMatch } from "./capability-detection.js";
 import type { CreatedEntry, DynamicRegistration } from "./client.js";
-import { normalizeMapKey, uriToPath } from "./path-utils.js";
+import { normalizeMapKey, uriKey } from "./path-utils.js";
 import type { LspLaunchVariant, LspResendRecheck } from "./server-traits.js";
 import {
 	creationsReportedMissing,
@@ -162,8 +163,9 @@ export class WatchedFiles {
 					if (!sent || !covers || host.resendRecheck !== "silent") return;
 					const told = wanted
 						.filter(({ type }) => type !== FILE_DELETED)
-						.map(({ uri }) => uriToPath(uri))
-						.filter((filePath) => covers(basename(filePath)));
+						.map(({ uri }) => diskPathForSyscall(diskPathOfUri(uri)))
+						.filter((filePath) => covers(basename(filePath)))
+						.map(normalizeMapKey);
 					noteWatchedEventSent(host.serverId, host.root, told, at);
 				});
 			},
@@ -175,7 +177,7 @@ export class WatchedFiles {
 				noteWorkspaceFileCreated(
 					host.serverId,
 					host.root,
-					uris.map(uriToPath),
+					uris.map(uriKey),
 					flushedAt,
 				);
 				this.refreshForCreations();
@@ -596,7 +598,7 @@ export class WatchedFiles {
 			// #6046 CR1: preserve the queue's onCreated bookkeeping when the wire
 			// notification is omitted so stale workspace-diagnostics-cache entries
 			// still invalidate and pending project refreshes still fire.
-			noteWorkspaceFileCreated(host.serverId, host.root, [uriToPath(uri)]);
+			noteWorkspaceFileCreated(host.serverId, host.root, [uriKey(uri)]);
 			this.refreshForCreations();
 			return;
 		}

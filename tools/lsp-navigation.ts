@@ -28,8 +28,8 @@ import {
 	toDisplayPath,
 	toPosix,
 	uriKey,
-	uriToPath,
 } from "../clients/path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../clients/path-types.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { escapeRegExp } from "../clients/string-utils.js";
 import { isRecordableProjectPath } from "../clients/file-utils.js";
@@ -2024,7 +2024,9 @@ export function createLspNavigationTool(
 						// every other capability-gated operation already reports.
 						supported = operationSupportStatus(
 							operation,
-							await lspService.getOperationSupport(uriToPath(checked.item.uri)),
+							await lspService.getOperationSupport(
+								diskPathForSyscall(diskPathOfUri(checked.item.uri)),
+							),
 						);
 						if (supported === false) {
 							throw new Error(
@@ -2043,7 +2045,9 @@ export function createLspNavigationTool(
 						// #1803 fix-round F1: same pre-check as incomingCalls above.
 						supported = operationSupportStatus(
 							operation,
-							await lspService.getOperationSupport(uriToPath(checked.item.uri)),
+							await lspService.getOperationSupport(
+								diskPathForSyscall(diskPathOfUri(checked.item.uri)),
+							),
 						);
 						if (supported === false) {
 							throw new Error(

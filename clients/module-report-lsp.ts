@@ -26,7 +26,8 @@ import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
 import { withDeadline } from "./deadline-utils.js";
 import type { LSPLocation } from "./lsp/client.js";
 import type { ModuleSymbolUsedBy } from "./module-report.js";
-import { uriToPath } from "./path-utils.js";
+import { uriKey } from "./path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "./path-types.js";
 import type { Symbol as ExtractedSymbol } from "./symbol-types.js";
 
 let _lspBudgetMs: number | undefined;
@@ -118,10 +119,10 @@ function lspLocationsToUsedBy(
 	const out: ModuleSymbolUsedBy[] = [];
 	const seen = new Set<string>();
 	for (const loc of locs) {
-		const file = loc.uri ? uriToPath(loc.uri) : "";
+		const file = loc.uri ? diskPathForSyscall(diskPathOfUri(loc.uri)) : "";
 		if (!file) continue;
 		const line = (loc.range?.start?.line ?? 0) + 1;
-		const key = `${file}:${line}`;
+		const key = `${uriKey(loc.uri)}:${line}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
 		out.push({

@@ -184,7 +184,7 @@ const PATH_IDENTITY: Kernel = {
 			form: site.form,
 		})),
 	remedy:
-		"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity, walkUpDirs for an upward climb; pathToUri to build a file URI, uriToPath, uriToDiskPath or decodeFileUri to read one), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path, a module's own location). Refs #4689, #4966, #5970.",
+		"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity, walkUpDirs for an upward climb; pathToUri to build a file URI, diskPathOfUri, uriKey, keyOfUri or decodeFileUri to read one), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path, a module's own location). Refs #4689, #4966, #5970.",
 	exceptions: {
 		"clients/blocker-ledger.ts#path-resolve-keyed": {
 			sites: ["BlockerLedger:c27a685a", "BlockerLedger:c3438b3e"],
