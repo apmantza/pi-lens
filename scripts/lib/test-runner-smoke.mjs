@@ -10,7 +10,8 @@
  *   passing  a passing test is a completed pass, and the text says passed
  *   broken   a syntax error is never a pass: the answer says the run did not happen
  *   absent   with the tool not findable, the same, and the answer says the
- *            command it started is not there
+ *            command it started is not there; a runner that is only started
+ *            from an install (`ownInstallOnly`) answers `no-runner-install`
  *
  * The npm and pip runners install at their LATEST version, not the repo pin:
  * the point is to see the next major before a user does. The others use what
@@ -153,7 +154,7 @@ export const TEST_RUNNER_ROWS = [
 		hide: [],
 		// Without a local install the client fetches through npx; with no
 		// network that is a project without the tool.
-		absentExtra: { npm_config_offline: "true" },
+		ownInstallOnly: true,
 		install: (root) => npmInstall(root, "vitest"),
 		version: (root) => installedVersion(root, "vitest"),
 	},
@@ -168,7 +169,7 @@ export const TEST_RUNNER_ROWS = [
 		testName: "planted",
 		...jsBodies(""),
 		hide: [],
-		absentExtra: { npm_config_offline: "true" },
+		ownInstallOnly: true,
 		install: (root) => npmInstall(root, "jest"),
 		version: (root) => installedVersion(root, "jest"),
 	},
@@ -365,7 +366,7 @@ export async function observeRun({ root, testFile }) {
 		error: result.error ?? "",
 		completed: isCompletedPassResult(result),
 		didNotRun: isRunnerErrorResult(result),
-		offline: process.env.npm_config_offline === "true",
+		notRun: result.notRun ?? "",
 		text: client.formatResult(result),
 	};
 }
@@ -397,7 +398,9 @@ export function judgeRun(event, rowDef, seen) {
 			broken: rowDef.brokenFails
 				? seen.failed > 0 && namesFile === true
 				: seen.didNotRun === true,
-			absent: seen.didNotRun === true && saysToolMissing(rowDef, seen.error),
+			absent: rowDef.ownInstallOnly
+				? seen.notRun === "no-runner-install" && !seen.error
+				: seen.didNotRun === true && saysToolMissing(rowDef, seen.error),
 		}[event] === true;
 	const got = [
 		`runner=${seen.runner}`,
@@ -406,7 +409,7 @@ export function judgeRun(event, rowDef, seen) {
 		`error=${seen.error ? "yes" : "no"}`,
 		...(event === "failing" ? [`test=${namesTest}`, `file=${namesFile}`] : []),
 		...(event === "absent"
-			? [`offline=${seen.offline === true}`, `reason=${seen.error}`]
+			? [`notRun=${seen.notRun ?? ""}`, `reason=${seen.error}`]
 			: []),
 	].join(" ");
 	const said = `${text} ${seen.error ?? ""}`.replace(/\s+/g, " ").trim();
@@ -422,9 +425,11 @@ async function observeAbsent(rowDef, root) {
 	const { mergeWindowsEnvironment } = await dist("clients", "safe-spawn.js");
 	const scratch = claimScratchDir(SCRATCH_DIR_ROOT, "pi-lens-smoke-runner-");
 	try {
-		const env = mergeWindowsEnvironment(
-			absentEnv(process.env, rowDef.hide, scratch, mergeWindowsEnvironment),
-			rowDef.absentExtra ?? {},
+		const env = absentEnv(
+			process.env,
+			rowDef.hide,
+			scratch,
+			mergeWindowsEnvironment,
 		);
 		const out = path.join(scratch, "seen.json");
 		execFileSync(

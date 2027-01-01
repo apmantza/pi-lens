@@ -1368,6 +1368,35 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		expect(result.coldReasons?.jscpd).not.toMatch(/binary unavailable/i);
 	});
 
+	// #6475 nightly: `madge --version` exits 1 beside a broken .madgerc, and the
+	// report said the tool was not installable on this host.
+	it("names a present tool that refused its version check, with the tool's own error", async () => {
+		const cacheManager = makeCacheManager();
+		const clients = makeClients({ jscpdAvailable: false });
+		const verdict = vi.fn().mockReturnValue({
+			outcome: "non-installable",
+			cause: "probe-rejected",
+			retryAtMs: 0,
+			rejectedOutput: "<anonymous_script>:2\n\nSyntaxError: bad JSON\n  at x",
+		});
+		(
+			clients.jscpdClient as unknown as { getAvailabilityVerdict: unknown }
+		).getAvailabilityVerdict = verdict;
+		const reason = async () =>
+			(await fetchFreshProjectDiagnostics(cacheManager, tmp, clients))
+				.coldReasons?.jscpd;
+
+		expect(await reason()).toBe(
+			"jscpd was found but refused to run: SyntaxError: bad JSON",
+		);
+		verdict.mockReturnValue({
+			outcome: "non-installable",
+			cause: "probe-rejected",
+			retryAtMs: 0,
+		});
+		expect(await reason()).toBe("jscpd was found but refused to run");
+	});
+
 	// #1623 fix-round F1: govulncheck's project-trust denial (govulncheck-
 	// client.ts, `assertInstallAllowed`) deliberately never touches the
 	// availability latch — a later trust grant must be able to retry — so a
