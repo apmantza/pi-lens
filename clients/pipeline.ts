@@ -1166,7 +1166,15 @@ async function tryRustClippyFix(
 		() =>
 			safeSpawnAsync(
 				"cargo",
-				["clippy", "--fix", "--allow-dirty", "--allow-staged", "-q"],
+				// JSON: cargo prints a report only when it compiled; a refusal has none.
+				[
+					"clippy",
+					"--fix",
+					"--allow-dirty",
+					"--allow-staged",
+					"-q",
+					"--message-format=json",
+				],
 				{ timeout: 30000, cwd: cargoDir },
 			),
 		(result, agentEdited) => {

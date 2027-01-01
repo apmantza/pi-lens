@@ -80,6 +80,20 @@ const RUNNABLE_ROWS = ROWS.filter(
 	(row) => !(row.tool === "sqlfluff" && process.platform === "win32"),
 );
 
+function deps() {
+	return {
+		biomeClient: {
+			isSupportedFile: () => false,
+			ensureAvailable: async () => false,
+		},
+		ruffClient: {
+			isPythonFile: () => false,
+			ensureAvailable: async () => false,
+		},
+		fixedThisTurn: new Set<string>(),
+	};
+}
+
 describe("a fixer that rewrites then exits nonzero is recorded as changed (#5417)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 
@@ -93,20 +107,6 @@ describe("a fixer that rewrites then exits nonzero is recorded as changed (#5417
 		vi.unstubAllEnvs();
 		env.cleanup();
 	});
-
-	function deps() {
-		return {
-			biomeClient: {
-				isSupportedFile: () => false,
-				ensureAvailable: async () => false,
-			},
-			ruffClient: {
-				isPythonFile: () => false,
-				ensureAvailable: async () => false,
-			},
-			fixedThisTurn: new Set<string>(),
-		};
-	}
 
 	function project(row: (typeof ROWS)[number]): string {
 		if (row.tool === "sqlfluff") {
@@ -391,6 +391,42 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 			expect(records()).toEqual([line]);
 		},
 	);
+
+	// Prevents a half-written Rust file reading as a broken fixer on every edit:
+	// cargo exits 101 for both, and only a compile leaves a report.
+	it("rust-clippy: a compile error is no failed fixer, a refusal is", async () => {
+		fs.writeFileSync(
+			path.join(env.tmpDir, "Cargo.toml"),
+			'[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n',
+		);
+		const filePath = path.join(env.tmpDir, "lib.rs");
+		fs.writeFileSync(filePath, 'pub fn f() -> u8 { "x" }\n');
+		const refusal = "error: no VCS found for this package";
+		let compiled = true;
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
+			if (!args.includes("--fix"))
+				return { error: null, status: 0, stdout: "cargo 1.82.0", stderr: "" };
+			const reports = compiled && args.includes("--message-format=json");
+			return {
+				error: null,
+				status: 101,
+				stdout: reports ? '{"reason":"build-finished","success":false}\n' : "",
+				stderr: compiled ? "error: could not compile `fixture`" : refusal,
+			};
+		});
+		const run = () =>
+			runAutofix(
+				filePath,
+				env.tmpDir,
+				(name) => name === "lens-package-wide-autofix",
+				() => {},
+				deps() as never,
+			);
+
+		expect((await run()).failures).toEqual([]);
+		compiled = false;
+		expect((await run()).failures).toEqual([`rust-clippy: ${refusal}`]);
+	});
 
 	it("biome: findings that remain record nothing", async () => {
 		fs.writeFileSync(

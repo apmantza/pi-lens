@@ -1112,7 +1112,14 @@ const AUTOFIX_CAPABILITIES = new Map<string, AutofixCapability>([
 	],
 	[
 		"rust-clippy",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			// Code that does not compile yet: the clippy runner reports it.
+			remain: [101],
+			report: "text",
+		},
 	],
 	[
 		"dart-analyze",

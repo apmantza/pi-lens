@@ -158,6 +158,7 @@ const KNOWN_GOOD: Readonly<Record<string, readonly string[]>> = {
 		"--allow-dirty",
 		"--allow-staged",
 		"-q",
+		"--message-format=json",
 	],
 	cl: [],
 	dart: ["--version", "fix", "--apply"],
