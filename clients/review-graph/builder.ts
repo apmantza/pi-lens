@@ -191,7 +191,9 @@ import {
 // export/part, C/C++ include, Ruby require and shell source edges carry them too.
 // v14 (#6814): Python import edges carry what they bind, `from pkg import mod`
 // links the submodule, and a reference is linked only when a binding proves it.
-export const REVIEW_GRAPH_VERSION = "v14";
+// v15 (#6867): a bare call is linked to its own file's definition; a v14
+// snapshot keeps it on the name placeholder for unchanged files.
+export const REVIEW_GRAPH_VERSION = "v15";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -4212,6 +4214,7 @@ function addJsTsFile(
 				String.raw`export\s+(?:async\s+)?(?:function|const|let|var)\s+${escapeRegExp(fn.name)}\b`,
 			).test(content),
 			metadata: {
+				moduleBinding: fn.isModuleBinding,
 				line: fn.line,
 				endLine: fn.endLine,
 				column: fn.column,
@@ -5456,6 +5459,26 @@ function withoutConstructors(graph: ReviewGraph, ids: string[]): string[] {
 	});
 }
 
+/**
+ * #6867: the kinds whose top-level definition a bare call in the same file
+ * names. A language is listed only where that scope rule holds: in Java, Ruby,
+ * C++ or Rust a member or an inherited name can answer instead.
+ */
+const FILE_SCOPE_KINDS: Record<string, readonly string[]> = {
+	python: ["function", "class"],
+	go: ["function"],
+	bash: ["function"],
+};
+
+function bindsBareName(node: ReviewGraphNode): boolean {
+	if (node.language === "jsts") return node.metadata?.moduleBinding === true;
+	return (
+		!node.qualifiedName &&
+		(FILE_SCOPE_KINDS[node.language ?? ""]?.includes(node.symbolKind ?? "") ??
+			false)
+	);
+}
+
 function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 	const symbolNameToIds = new Map<string, string[]>();
 	for (const node of graph.nodes.values()) {
@@ -5515,12 +5538,28 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 				return resolved;
 			}
 		}
-		if (candidates.length === 1 && !unproven(edge, candidates[0])) {
-			// Exactly one same-named real symbol exists graph-wide: the bare-name
-			// match is provably unambiguous (refs #655 — resolution confidence).
+		// #6867: a bare call is answered by its own file's definition first,
+		// then, in Python, by the definitions its imports reach.
+		let answers = candidates;
+		// No listed language emits a type reference, so no receiver means bare.
+		if (edge.metadata?.receiver === undefined && candidates.length > 1) {
+			const from = graph.nodes.get(edge.from);
+			const bindable = candidates.filter((id) =>
+				bindsBareName(graph.nodes.get(id)!),
+			);
+			const own = bindable.filter(
+				(id) => graph.nodes.get(id)?.filePath === from?.filePath,
+			);
+			if (own.length > 0) answers = own;
+			else if (from?.language === "python")
+				answers = bindable.filter((id) => !unproven(edge, id));
+		}
+		if (answers.length === 1 && !unproven(edge, answers[0])) {
+			// One definition can answer the name (refs #655 — resolution
+			// confidence).
 			const resolved: ReviewGraphEdge = {
 				...edge,
-				to: candidates[0],
+				to: answers[0],
 				resolution: "exact",
 			};
 			replacements.push([edge, resolved]);

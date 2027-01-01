@@ -1658,6 +1658,7 @@ export class TreeSitterSymbolExtractor {
 		let name: string | undefined;
 		let refNode: { startPosition: { row: number; column: number } } | undefined;
 		let referenceKind: SymbolRef["referenceKind"] = "unknown";
+		let member = false;
 
 		for (const capture of match.captures) {
 			const captureName = String(capture.name);
@@ -1667,6 +1668,7 @@ export class TreeSitterSymbolExtractor {
 				captureName.endsWith("Field")
 			) {
 				name = capture.node.text;
+				member = !captureName.endsWith("Ident");
 				// biome-ignore lint/suspicious/noExplicitAny: Node type
 				refNode = capture.node as any;
 				if (captureName.startsWith("type")) referenceKind = "type";
@@ -1699,6 +1701,8 @@ export class TreeSitterSymbolExtractor {
 			line: refNode.startPosition.row + 1,
 			column: refNode.startPosition.column + 1,
 			referenceKind,
+			// #6867: `x.name` is no bare name; Python narrows this further.
+			...(member && { receiver: "" }),
 		};
 	}
 

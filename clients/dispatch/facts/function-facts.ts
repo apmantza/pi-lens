@@ -67,6 +67,9 @@ export interface FunctionSummary {
 	 * declarations; undefined for a top-level function.
 	 */
 	owner?: string;
+	/** #6867: a top-level function or `const f = () => {}`, which a bare `f()`
+	 *  anywhere in its file names. */
+	isModuleBinding?: boolean;
 	/**
 	 * `obj.method()` call sites with a simple-identifier receiver, kept
 	 * SEPARATE from `outgoingCalls` (which flattens these to `"obj.method"` and
@@ -91,6 +94,17 @@ const FUNCTION_TYPES = new Set([
 	"function_expression",
 	"arrow_function",
 ]);
+
+function isModuleBinding(node: TsNode): boolean {
+	let statement = node.type === "function_declaration" ? node : node.parent;
+	if (statement?.type === "variable_declarator") statement = statement.parent;
+	else if (node.type !== "function_declaration") return false;
+	const scope = statement?.parent;
+	return (
+		scope?.type === "program" ||
+		(scope?.type === "export_statement" && scope.parent?.type === "program")
+	);
+}
 
 /** Named children excluding comments — i.e. the "real" statements/args/expressions. */
 function namedChildren(node: TsNode): TsNode[] {
@@ -356,6 +370,7 @@ export const functionFactProvider: FactProvider = {
 						outgoingCalls: bodySummary.outgoingCalls,
 						memberCallSites: bodySummary.memberCallSites,
 						receiverTypes: bodySummary.receiverTypes,
+						isModuleBinding: isModuleBinding(node),
 					});
 				};
 

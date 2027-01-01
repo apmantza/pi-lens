@@ -438,3 +438,161 @@ describe("a dependent reached by name alone (#5055)", () => {
 		expect(run.skipReason).toBe("no_neighbors");
 	}, 60_000);
 });
+
+// Recurrence (#6867): a script that calls its own `main` was named as a
+// dependent of another script's `main`, in 21 of 73 turn ends of one session.
+// `bound` is a referrer that its own file or its import answers; `open` is one
+// that nothing answers and must stay named (#5055).
+const BOUND: Array<{
+	name: string;
+	lib: [string, string];
+	/** Files whose bare reference is answered elsewhere than the exporter. */
+	bound: Record<string, string>;
+	open: Record<string, string>;
+}> = [
+	{
+		name: "javascript",
+		lib: ["lib.mjs", "export function main(x) { return x; }\n"],
+		bound: {
+			"barrel.mjs": 'export * from "./lib.mjs";\n',
+			"own.mjs":
+				"function main() { return 1; }\nexport function run() { return main(); }\n",
+			"arrow.mjs":
+				"const main = () => {\n  return 1;\n};\nexport function run() { return main(); }\n",
+			"cfg.mjs": "export const main = String(1);\n",
+			"user.mjs":
+				'import { main } from "./cfg.mjs";\nexport function run() { return main(); }\n',
+			"own.sh": '#!/bin/sh\nmain() {\n  :\n}\nmain "$@"\n',
+		},
+		open: {
+			// An import through a barrel still passes the exporter's name on.
+			"through.mjs":
+				'import { main } from "./barrel.mjs";\nexport function run() { return main(); }\n',
+			"open.mjs": "export function run() { return main(); }\n",
+			// A method is not what a bare call names.
+			"method.mjs":
+				"export class C { main() {} }\nexport function run() { return main(); }\n",
+		},
+	},
+	{
+		name: "typescript",
+		lib: ["lib.ts", "export function main(x: number) { return x; }\n"],
+		bound: {
+			"own.ts":
+				"export default function main() {}\nexport function run() { return main(); }\n",
+			"cfg.ts": "export const main = String(1);\n",
+			"user.ts":
+				'import { main } from "./cfg";\nexport function run() { return main(); }\n',
+		},
+		open: {
+			"open.ts": "export function run() { return main(); }\n",
+		},
+	},
+	{
+		name: "python",
+		lib: ["lib.py", "def main(x):\n    return x\n"],
+		bound: {
+			"own.py": "def main():\n    pass\n\ndef run():\n    main()\n",
+			"cfg.py": "def main():\n    pass\n",
+			"user.py": "from cfg import main\n\ndef run():\n    main()\n",
+		},
+		open: {
+			"open.py": "def run():\n    main()\n",
+			// A nested function is not in scope outside its parent.
+			"nested.py":
+				"def outer():\n    def main():\n        pass\n\ndef run():\n    main()\n",
+			"method.py":
+				"class C:\n    def main(self):\n        pass\n\ndef run():\n    main()\n",
+		},
+	},
+	{
+		name: "go",
+		lib: ["lib.go", "package p\n\nfunc main(x int) {}\n"],
+		bound: {
+			"own/own.go": "package own\n\nfunc main() {}\n\nfunc run() { main() }\n",
+		},
+		open: {
+			// `x.main()` is not answered by the file's own `main`.
+			"open/open.go":
+				"package open\n\nfunc main() {}\n\nfunc run(x T) { x.main() }\n",
+			// Nor is another package's type of the same name.
+		},
+	},
+];
+
+describe("a name its own file or import answers (#6867)", () => {
+	beforeEach(async () => {
+		vi.resetModules();
+		const { resetDispatchBaselines } =
+			await import("../../clients/dispatch/integration.js");
+		resetDispatchBaselines();
+	}, 30_000);
+
+	it.each(BOUND)(
+		"$name: only the unanswered referrers are named",
+		async ({ lib: [rel, body], bound, open }) => {
+			const env = setupTestEnvironment("cascade-own-definition-");
+			try {
+				for (const [file, text] of Object.entries({
+					[rel]: body,
+					...bound,
+					...open,
+				})) {
+					const p = path.join(env.tmpDir, file);
+					fs.mkdirSync(path.dirname(p), { recursive: true });
+					fs.writeFileSync(p, text);
+				}
+				const { buildOrUpdateGraph } =
+					await import("../../clients/review-graph/builder.js");
+				const { computeImpactCascade } =
+					await import("../../clients/review-graph/query.js");
+				const { FactStore } =
+					await import("../../clients/dispatch/fact-store.js");
+				const lib = path.join(env.tmpDir, rel);
+				const graph = await buildOrUpdateGraph(
+					env.tmpDir,
+					[lib],
+					new FactStore(),
+				);
+				const key = [...graph.fileNodes.keys()].find((k) => k.endsWith(rel))!;
+				graph.changedSymbolsByFile.set(key, ["main"]);
+				const named = (computeImpactCascade(graph, lib).nameOnlyReferrers ?? [])
+					.map((f) => toPosix(path.relative(env.tmpDir, f)))
+					.filter((f) => f !== rel)
+					.sort();
+				expect(named).toEqual(Object.keys(open).sort());
+			} finally {
+				env.cleanup();
+			}
+		},
+		60_000,
+	);
+});
+
+describe("the cascade with a same-named sibling (#6867)", () => {
+	beforeEach(async () => {
+		vi.resetModules();
+		const { resetDispatchBaselines } =
+			await import("../../clients/dispatch/integration.js");
+		resetDispatchBaselines();
+	}, 30_000);
+
+	it("a script that calls its own function leaves the run a leaf", async () => {
+		const script = "function main() {}\nexport function run() { main(); }\n";
+		const { run } = await cascadeAfterEdit(
+			{
+				kind: "jsts",
+				files: {
+					"a.mjs": `export ${script}`,
+					"b.mjs": script,
+				},
+				edit: ["a.mjs", "function main()", "function main(x)"],
+				dependent: "b.mjs",
+				second: {},
+			},
+			{},
+		);
+		expect(run.indeterminate).toBeUndefined();
+		expect(run.skipReason).toBe("no_neighbors");
+	}, 60_000);
+});
