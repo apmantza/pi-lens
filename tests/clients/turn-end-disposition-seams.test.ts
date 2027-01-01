@@ -784,7 +784,9 @@ describe("actionable-warnings turn-end advisory honors dispositions (#3248)", ()
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 			const text = turnEndText(cacheManager, cwd, runtime);
 			expect(text).toContain("aws-access-token [gitleaks + trivy]");
-			expect(text.match(/src\/secret\.ts:1 — /g)).toHaveLength(1);
+			// One row: splitting on the row leaves one more part than rows.
+			const row = `${path.join("src", "secret.ts")}:1 — `;
+			expect(text.split(row)).toHaveLength(2);
 		} finally {
 			env.cleanup();
 		}
@@ -831,7 +833,9 @@ describe("actionable-warnings turn-end advisory honors dispositions (#3248)", ()
 			// defect, and each file keeps its own scanner's row.
 			expect(text).not.toContain("[gitleaks + trivy]");
 			expect(text).toContain("  secret.ts:1 — aws-access-token [gitleaks]");
-			expect(text).toContain("  app/secret.ts:1 — aws-access-key-id [trivy]");
+			expect(text).toContain(
+				`  ${path.join("app", "secret.ts")}:1 — aws-access-key-id [trivy]`,
+			);
 		} finally {
 			env.cleanup();
 		}

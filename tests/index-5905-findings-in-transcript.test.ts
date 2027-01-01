@@ -686,7 +686,7 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 					const lines = toldEntries(handle);
 					expect(lines).toHaveLength(1);
 					expect(drawn(handle, lines[0])).toBe(
-						"pi-lens told the agent: advisory notes in src/good.yaml",
+						`pi-lens told the agent: advisory notes in ${path.join("src", "good.yaml")}`,
 					);
 				} finally {
 					await handle.dispose();
