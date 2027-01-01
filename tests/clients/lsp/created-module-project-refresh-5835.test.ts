@@ -1229,17 +1229,20 @@ describe("a created module the server still reports missing (#5835)", () => {
 		write("tsconfig.json", '{"extends":"@acme/cfg/tsconfig.json"}');
 		await startClient(undefined, "typescript");
 		const importer = write("importer.ts", importing("./absent"));
-		const marked = () =>
-			client!
-				.getDiagnostics(importer)
-				.map((d) => "extendsGap" in (d as object));
+		const hasMark = (row: object) =>
+			Object.getOwnPropertySymbols(row).some(
+				(key) => key.description === "extendsGap",
+			);
+		const marked = () => client!.getDiagnostics(importer).map(hasMark);
 		await check(importer, importing("./absent"));
 		expect(marked()).toEqual([true]);
 		expect(reloadsReceived()).toBe(0);
 		// The tsserver sync route hands its rows to the same marker.
 		const synced = [{ code: 2322 }];
 		client!.noteAnswer?.(importer, synced as never);
-		expect("extendsGap" in synced[0]).toBe(true);
+		expect(hasMark(synced[0])).toBe(true);
+		// A request to the server and the disk cache both carry JSON.
+		expect(JSON.stringify(synced)).toBe('[{"code":2322}]');
 		fs.mkdirSync(path.join(dir, "node_modules", "@acme", "cfg"), {
 			recursive: true,
 		});

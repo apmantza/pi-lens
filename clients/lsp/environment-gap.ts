@@ -357,7 +357,9 @@ function isTypeScriptServerError(d: LSPDiagnostic): boolean {
 type HeldGap = NonNullable<ReturnType<typeof unloadedExtends>> & {
 	restart?: boolean;
 };
-type HeldDiagnostic = LSPDiagnostic & { extendsGap?: HeldGap };
+/** A symbol: it follows a copied row, and never reaches the wire or the disk. */
+const EXTENDS_GAP = Symbol("extendsGap");
+type HeldDiagnostic = LSPDiagnostic & { [EXTENDS_GAP]?: HeldGap };
 
 /**
  * #6865: which `extends` breaks one server instance has answered under. Its
@@ -390,7 +392,7 @@ export class ServerExtendsGaps {
 		}
 		const gap = this.held.get(configPath);
 		if (!gap) return;
-		for (const diagnostic of diagnostics) diagnostic.extendsGap = gap;
+		for (const diagnostic of diagnostics) diagnostic[EXTENDS_GAP] = gap;
 		if (!broken && !gap.restart) void this.reload(configPath, gap);
 	}
 
@@ -434,7 +436,7 @@ function demoteUnloadedExtendsDiagnostics(
 ): LSPDiagnostic[] {
 	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
 	const gap: HeldGap | undefined =
-		diagnostics.map((d: HeldDiagnostic) => d.extendsGap).find(Boolean) ??
+		diagnostics.map((d: HeldDiagnostic) => d[EXTENDS_GAP]).find(Boolean) ??
 		unloadedExtends(realpathOrResolve(filePath), installedPackage);
 	if (!gap) return diagnostics;
 	const { configPath, target, packageName, restart } = gap;
