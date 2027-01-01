@@ -1,10 +1,10 @@
 import * as path from "node:path";
-import type { CacheManager } from "./cache-manager.js";
+import { type CacheManager, fromTurnStateKey } from "./cache-manager.js";
+import type { PathKey } from "./path-types.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
 import { normalizeMessage, stableFindingId } from "./finding-identity.js";
-import { normalizeMapKey } from "./path-utils.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import { appendWarningHistory } from "./warning-history-log.js";
 
@@ -199,7 +199,7 @@ export function buildCodeQualityWarningsReport(args: {
 	warnings: CodeQualityWarningRecord[];
 	projectSeqStart?: number;
 	projectSeqEnd?: number;
-	fileSeqByPath?: Map<string, number>;
+	fileSeqByPath?: Map<PathKey, number>;
 	maxWarnings?: number;
 }): CodeQualityWarningsReport {
 	const cwd = path.resolve(args.cwd);
@@ -236,7 +236,7 @@ export function buildCodeQualityWarningsReport(args: {
 	const files = [...byFile.entries()].map(([filePath, warnings]) => ({
 		filePath,
 		displayPath: toRunnerDisplayPath(cwd, filePath),
-		fileSeq: args.fileSeqByPath?.get(normalizeMapKey(filePath)),
+		fileSeq: args.fileSeqByPath?.get(fromTurnStateKey(cwd, filePath).key),
 		warnings,
 	}));
 	const ruleCounts = new Map<string, number>();

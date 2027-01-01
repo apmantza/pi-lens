@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { revivePathKey } from "../../clients/path-types.js";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -85,7 +86,7 @@ describe("code quality warnings", () => {
 			turnIndex: 3,
 			projectSeqStart: 10,
 			projectSeqEnd: 12,
-			fileSeqByPath: new Map([[filePath.replace(/\\/g, "/"), 2]]),
+			fileSeqByPath: new Map([[revivePathKey(filePath)!, 2]]),
 			warnings: [near!, far!],
 		});
 

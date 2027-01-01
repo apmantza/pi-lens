@@ -239,7 +239,7 @@ function applyScan(
 			result.issues,
 			previous?.data?.issues ?? [],
 			issueKey,
-			new Set(edited.map((file) => fromTurnStateKey(turn.cwd, file))),
+			new Set(edited.map((file) => fromTurnStateKey(turn.cwd, file).key)),
 		);
 		const issues = { all: result.issues, fresh, parked };
 		deliverDelta(turn, { root, scanRoot }, issues, meta);

@@ -7,6 +7,7 @@
  * `actionable_warnings_report durationMs 187891` for `warnings: 0`, with
  * `~/.claude/plans/*.md` among the files it opened.
  */
+import { revivePathKey } from "../../clients/path-types.js";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -303,7 +304,7 @@ describe("#2504 r4 F2 — the wall budget bounds one file's round trips", () => 
 			modifiedRangesByFile: new Map([
 				// Keyed exactly as production keys it, per the read-guard
 				// path-key rule: normalizeMapKey, never a hand-rolled lowercase.
-				[normalizeMapKey(files[0]), [{ start: 1, end: 200 }]],
+				[revivePathKey(files[0])!, [{ start: 1, end: 200 }]],
 			]),
 			dispatchWarnings: [],
 			includeLspCodeActions: true,
@@ -352,7 +353,7 @@ describe("#2504 r4 S-1 — the per-file code-action fan-out cap", () => {
 			modifiedRangesByFile: new Map([
 				// Keyed exactly as production keys it, per the read-guard
 				// path-key rule: normalizeMapKey, never a hand-rolled lowercase.
-				[normalizeMapKey(files[0]), [{ start: 1, end: 200 }]],
+				[revivePathKey(files[0])!, [{ start: 1, end: 200 }]],
 			]),
 			dispatchWarnings: [],
 			includeLspCodeActions: true,

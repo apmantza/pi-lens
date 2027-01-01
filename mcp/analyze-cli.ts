@@ -37,7 +37,7 @@ import { setProjectTrustState } from "../clients/project-trust.js";
 import { declareNoPiHost } from "../clients/host-version.js";
 import { capFindings } from "../clients/findings-cap.js";
 import { withBudget } from "../clients/deadline-utils.js";
-import * as path from "node:path";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { flushExtensionLog, logExtension } from "../clients/extension-log.js";
 import { redactSecrets } from "../clients/redact/secrets.js";
 import type { McpAnalyzeResult } from "../clients/mcp/analyze.js";
@@ -68,7 +68,7 @@ async function readStdin(): Promise<string> {
 }
 
 function formatReport(result: McpAnalyzeResult, cwd: string): string {
-	const rel = path.relative(cwd, result.filePath) || result.filePath;
+	const rel = showPath(toolBaseDir(cwd), result.filePath);
 	if (result.ignored)
 		return `🔎 pi-lens: ${rel} — ignored: ${result.ignored.reason} (not analyzed)`;
 	const notChecked = verdictUncheckedReason(result.verdict);

@@ -42,6 +42,7 @@
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import { fromTurnStateKey } from "./cache-manager.js";
+import { pathKeyText } from "./path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -514,7 +515,10 @@ export function anchorTrivySecrets(
 	secrets: readonly TrivySecretFinding[],
 	root: string,
 ): TrivySecretFinding[] {
-	return secrets.map((s) => ({ ...s, file: fromTurnStateKey(root, s.file) }));
+	return secrets.map((s) => ({
+		...s,
+		file: pathKeyText(fromTurnStateKey(root, s.file).key),
+	}));
 }
 
 function normalizeSeverity(raw: unknown): TrivySeverity {

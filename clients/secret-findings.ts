@@ -20,6 +20,7 @@
  * Refs: #131 (Mode 3), #130
  */
 
+import { pathKeyText } from "./path-types.js";
 import { fromTurnStateKey } from "./cache-manager.js";
 import type { ActionableWarningRecord } from "./actionable-warnings.js";
 import type { GitleaksFinding } from "./gitleaks-client.js";
@@ -72,7 +73,8 @@ export function secretLocationKey(
 	line: number,
 	cwd: string,
 ): string {
-	return `${fromTurnStateKey(cwd, normalizeHostToolPath(file))}:${line}`;
+	const { key } = fromTurnStateKey(cwd, normalizeHostToolPath(file));
+	return `${pathKeyText(key)}:${line}`;
 }
 
 export function fromGitleaks(findings: GitleaksFinding[]): SecretFinding[] {

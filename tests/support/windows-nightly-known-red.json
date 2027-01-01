@@ -1087,10 +1087,6 @@
 			"shape": "undiagnosed-other"
 		},
 		{
-			"file": "tests/tools/symbol-search.test.ts",
-			"shape": "undiagnosed-other"
-		},
-		{
 			"file": "tests/scripts/check-tla-models.test.ts",
 			"shape": "undiagnosed-script-tests"
 		},

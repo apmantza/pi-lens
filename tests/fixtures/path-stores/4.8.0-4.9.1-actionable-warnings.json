@@ -1,0 +1,42 @@
+{
+	"generatedAt": "2026-01-01T00:00:00.000Z",
+	"scope": "turn_delta",
+	"sessionId": "fixture-session",
+	"turnIndex": 1,
+	"deltaOnly": true,
+	"includeLspCodeActions": false,
+	"files": [
+		{
+			"filePath": "<PROJECT>/src/target.ts",
+			"displayPath": "src/target.ts",
+			"generatedAt": "2026-01-01T00:00:00.000Z",
+			"warnings": [
+				{
+					"id": "w1",
+					"filePath": "<PROJECT>/src/target.ts",
+					"displayPath": "src/target.ts",
+					"line": 1,
+					"column": 1,
+					"severity": "warning",
+					"tool": "lsp",
+					"message": "unused",
+					"actions": []
+				}
+			],
+			"origin": "deferred"
+		}
+	],
+	"summary": {
+		"warnings": 1,
+		"unsuppressed": 1,
+		"byTier": {
+			"warning": 1,
+			"info": 0,
+			"hint": 0
+		},
+		"suppressed": 0,
+		"files": 1,
+		"actions": 0,
+		"autoFixEligible": 0
+	}
+}

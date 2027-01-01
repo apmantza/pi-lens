@@ -19,6 +19,7 @@
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import { fromTurnStateKey } from "./cache-manager.js";
+import { pathKeyText } from "./path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { goBinCandidates } from "./lsp/server-launch.js";
@@ -668,7 +669,12 @@ export function anchorGovulncheck(
 	return findings.map((f) => {
 		const at = govulncheckProjectFrame(f);
 		const trace = f.trace.map((t) =>
-			t === at ? { ...t, filename: fromTurnStateKey(root, t.filename!) } : t,
+			t === at
+				? {
+						...t,
+						filename: pathKeyText(fromTurnStateKey(root, t.filename!).key),
+					}
+				: t,
 		);
 		return { ...f, trace };
 	});

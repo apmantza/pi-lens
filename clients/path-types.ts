@@ -118,6 +118,22 @@ export function pathKeyOf(disk: DiskPath): PathKey {
 }
 
 /**
+ * The key of a path a store recorded as absolute. Anything else is no key:
+ * a relative row has no folder here, and one is never guessed.
+ */
+export function revivePathKey(stored: unknown): PathKey | undefined {
+	if (typeof stored !== "string" || !path.isAbsolute(stored)) return undefined;
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return normalizeMapKey(stored) as unknown as PathKey;
+}
+
+/** A key as a store writes it (a record's field name) or a message prints it. */
+export function pathKeyText(key: PathKey): string {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return key as unknown as string;
+}
+
+/**
  * `file` as text, seen from `base`: relative inside it (in the caller's own
  * spelling through a link), else the whole path, never `../..`; native
  * separators.

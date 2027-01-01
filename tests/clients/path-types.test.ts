@@ -8,6 +8,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { advisoryPathKey } from "../../clients/advisory-provenance.js";
+import { fromTurnStateKey } from "../../clients/cache-manager.js";
 import { reportedPath } from "../../clients/dispatch/runners/utils/tool-failure.js";
 import {
 	type BaseDir,
@@ -15,6 +17,7 @@ import {
 	ownDiskPath,
 	pathKeyOf,
 	resolveReported,
+	revivePathKey,
 	showPath,
 	toolBaseDir,
 } from "../../clients/path-types.js";
@@ -36,6 +39,15 @@ export function misuses(
 	void new Set<string>().has(key);
 	// @ts-expect-error a key is not joined as path text
 	void path.join(key, "x");
+	// @ts-expect-error a key is not a file to open
+	void fs.readFileSync(key);
+	const stored = fromTurnStateKey(raw, raw);
+	// @ts-expect-error a stored key is not compared with a raw string
+	void (stored.key === raw);
+	// @ts-expect-error a stored key is not a file to open
+	void fs.readFileSync(stored.key);
+	// @ts-expect-error an advisory key is not joined as path text
+	void path.join(advisoryPathKey(raw, raw), "x");
 	// @ts-expect-error a disk path is not a key
 	void new Set([key]).has(disk);
 	// @ts-expect-error the session root is not a tool folder until converted
@@ -64,6 +76,19 @@ describe("path types", () => {
 		const base = toolBaseDir("/r");
 		const resolved = resolveReported(base, "a.py", ownDiskPath(base, "b.py"));
 		expect(resolved.ok && typeof resolved.disk).toBe("string");
+	});
+});
+
+// #6375: recurrence: stored text came back as a plain string, so a relative or
+// empty field was keyed against the process folder and named some other file.
+describe("revivePathKey", () => {
+	it("keys an absolute stored path and refuses anything else", () => {
+		const file = path.resolve("ws", "a.ts");
+		expect(revivePathKey(file)).toBe(
+			pathKeyOf(ownDiskPath(toolBaseDir(file), file)),
+		);
+		for (const stored of ["a.ts", "", undefined, null, 7, {}])
+			expect(revivePathKey(stored)).toBeUndefined();
 	});
 });
 

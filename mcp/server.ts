@@ -125,6 +125,7 @@ import {
 } from "../clients/mcp/session.js";
 import { takeLegacyDataNotice } from "../clients/runtime-session.js";
 import { isUnderDir, walkUpDirs } from "../clients/path-utils.js";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { loadPiLensGlobalConfig } from "../clients/lens-config.js";
 import { loadPiLensProjectConfig } from "../clients/project-lens-config.js";
 import {
@@ -1246,7 +1247,10 @@ async function callTool(
 		const topFiles = Object.entries(byFile)
 			.sort((a, b) => b[1] - a[1])
 			.slice(0, 15)
-			.map(([file, count]) => ({ file: path.relative(cwd, file), count }));
+			.map(([file, count]) => ({
+				file: showPath(toolBaseDir(cwd), file).toString(),
+				count,
+			}));
 		const summaryLines = [
 			`Scanned ${snapshot.filesScanned} file(s) [${snapshot.runners.join(", ")}] → ` +
 				`${deduped.length} unique diagnostic(s)` +
@@ -1505,7 +1509,7 @@ async function callTool(
 		const ambiguityNote = result.ambiguous
 			? ` (${result.ambiguous.count} matches — returned the ${result.kind}; pass \`kind\` to disambiguate: ${result.ambiguous.kinds.join(", ")})`
 			: "";
-		const header = `${result.kind} ${result.name}${ambiguityNote}${sigSuffix}  ${path.relative(cwd, result.path)}:${result.startLine}-${result.endLine}`;
+		const header = `${result.kind} ${result.name}${ambiguityNote}${sigSuffix}  ${showPath(toolBaseDir(cwd), result.path)}:${result.startLine}-${result.endLine}`;
 		return {
 			content: [
 				{
@@ -1571,7 +1575,7 @@ async function callTool(
 		const range = result.partial
 			? `${result.startLine}-${result.endLine} (partial of ${result.enclosingStartLine}-${result.enclosingEndLine})`
 			: `${result.startLine}-${result.endLine}`;
-		const header = `${result.kind} ${result.name}  ${path.relative(cwd, result.path)}:${range}`;
+		const header = `${result.kind} ${result.name}  ${showPath(toolBaseDir(cwd), result.path)}:${range}`;
 		return {
 			content: [
 				{
