@@ -60,6 +60,8 @@ function isRead(leaf: TsNode, name: string, reads: Set<string>): boolean {
 	const node = outOfWrappers(leaf);
 	const { parent } = node;
 	if (leaf.text !== name || !parent) return false;
+	// Before the scan of the siblings, which a long list would repeat per entry.
+	if (reads.has(parent.type)) return true;
 	const at = parent.children.findIndex((c: TsNode) => c.id === node.id);
 	const position = `${parent.type}:${parent.fieldNameForChild(at)}`;
 	// `import { f }` binds `f`; `import { f as g }` binds only `g`.
@@ -68,7 +70,7 @@ function isRead(leaf: TsNode, name: string, reads: Set<string>): boolean {
 		!parent.childForFieldName("alias")
 	)
 		return false;
-	return reads.has(parent.type) || reads.has(position);
+	return reads.has(position);
 }
 
 /**
