@@ -53,6 +53,7 @@ import {
 	firstOutputLine,
 	processCutShort,
 } from "./dispatch/runners/utils/spawn-outcome.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { stripAnsi } from "./sanitize.js";
 import {
 	isPiOwnedTempPath,
@@ -2134,8 +2135,8 @@ const STACK_FRAME = /^at\s|:\d+:in\s/;
  * (#6839: `ruff failed` ... `unknown field`). Wording only, never a verdict.
  */
 function causeOf(text: string | undefined): string {
-	const lines = stripAnsi(text ?? "")
-		.split(/\r?\n/)
+	const lines = normalizeToLF(stripAnsi(text ?? ""))
+		.split("\n")
 		.map((line) => line.replace(/\p{Cc}/gu, " ").trim())
 		.filter((line) => /\p{L}/u.test(line) && !STACK_FRAME.test(line));
 	const first = firstOutputLine(lines[0]);

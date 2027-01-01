@@ -10009,13 +10009,14 @@ async function loadAutofix() {
 }
 
 /** Whether a tool production runs straight from PATH answers at all. */
-function commandAnswers(command) {
-	try {
-		execFileSync(command, ["--version"], { stdio: "ignore", timeout: 30_000 });
-		return true;
-	} catch {
-		return false;
-	}
+async function commandAnswers(command) {
+	const { probeToolAsync } = await import(
+		pathToFileURL(path.join(repoRoot, "dist", "clients", "tool-probe.js")).href
+	);
+	const check = await probeToolAsync(command, ["--version"], {
+		timeout: 30_000,
+	});
+	return !check.error && check.status === 0;
 }
 
 /** Run production's safe autofix over a copy of one autofix row. */
@@ -10487,7 +10488,7 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 						answers:
 							(status !== "pass" || idle) &&
 							(fx.command
-								? commandAnswers(fx.command)
+								? await commandAnswers(fx.command)
 								: Boolean(
 										await resolveToolCommandWithInstallFallback(
 											path.join(repoRoot, fx.dir),
