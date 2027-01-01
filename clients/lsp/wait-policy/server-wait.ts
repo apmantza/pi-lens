@@ -12,9 +12,11 @@ export function readEnvDiagnosticsWaitMs(): number | undefined {
 }
 
 /**
- * #6175: what is left of a server's own wait (override, else its row) since it
- * was last told something, never over the caller's limit. `Infinity` (a write
- * not landed) leaves the whole limit.
+ * #6175: what is left of a wait since the server was last told something, never
+ * over the caller's limit. Only a server whose first publish is complete
+ * (`seedFirstPush`) has its own wait (override, else its row); any other may
+ * publish the findings after an empty set, so it keeps the caller's limit.
+ * `Infinity` (a write not landed) leaves the whole limit.
  */
 export function serverWaitLeftMs(
 	server: {
@@ -24,11 +26,10 @@ export function serverWaitLeftMs(
 	toldAtMs: number | undefined,
 	limitMs: number,
 ): number {
-	const ownMs = Math.min(
-		limitMs,
-		readEnvDiagnosticsWaitMs() ??
-			getStrategy(server.serverId, server.launchVariant).aggregateWaitMs,
-	);
+	const strategy = getStrategy(server.serverId, server.launchVariant);
+	const ownMs = strategy.seedFirstPush
+		? Math.min(limitMs, readEnvDiagnosticsWaitMs() ?? strategy.aggregateWaitMs)
+		: limitMs;
 	const now = Date.now();
 	return Math.min(limitMs, Math.max(0, (toldAtMs ?? now) + ownMs - now));
 }

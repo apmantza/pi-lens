@@ -869,9 +869,24 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// directory row or an unrelated `.tf` file, never on the finding. On a
 		// clean `.tf` file it could swallow the file's own `[]`, which costs a
 		// wait to the ceiling (inferred from code, not probed).
+		// #6175 seedFirstPush: terraform-ls 0.39.0, raw publishes, 10 runs idle and
+		// 10 with 4 busy loops: one publish per edit, holding the result (add 6-10
+		// ms, remove 5-11 ms), one on a dirty open (5-8 ms), none on save or a
+		// clean open.
 		terraform: {
-			seedFirstPush: false,
+			seedFirstPush: true,
 			pullRetryBudgetMs: 0,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+		},
+		// #6175: dart language-server 3.14.5, measured as terraform above: one
+		// publish per edit, holding the result (3-8 ms), one on a dirty open
+		// (27-307 ms), none on save or a clean open. Every other field is
+		// DEFAULT_STRATEGY's.
+		dart: {
+			seedFirstPush: true,
+			pullRetryBudgetMs: 250,
 			debounceMs: 150,
 			aggregateWaitMs: 1500,
 			expectSemanticSecondPush: false,

@@ -4115,9 +4115,11 @@ const lastToldAtMs = new WeakMap<MessageConnection, number>();
 
 /**
  * #6508: what is left of `timeoutMs` for a wait that already holds a clean
- * answer. The server's own time (`serverWaitLeftMs`) counts from the last thing the
- * server was told, not from the ask: any file's text, a save or a watched change
- * may still change the answer. That is #6495's rule, for every server and event.
+ * answer. The wait counts from the last thing the server was told, not from the
+ * ask: any file's text, a save or a watched change may still change the answer.
+ * That is #6495's rule, for every server and event. How long it lasts is
+ * `serverWaitLeftMs`: the server's own time only where its first publish is
+ * complete, else the caller's limit.
  *
  * It never settles on the empty answer alone. gopls 0.23 and clangd publish an
  * empty set about 50 ms after a send and the findings for the same version 250
