@@ -364,8 +364,7 @@ needed for `fresh` (new process) and for files outside the warmed dominant langu
     dep-circular, tests, cascade, actionable/code-quality aggregation (turn_end);
     LSP warm + complexity baselines + project scans (session_start). The
     error-debt baseline remains unpopulated by the production session-start path.
-- [ ] Tier 2 follow-ups: have warm `pilens_analyze` auto-register edited files into
-      turn-state (so `turn_end` needs no explicit file list); surface the error-debt
+- [ ] Tier 2 follow-ups: surface the error-debt
       green→red delta directly in the turn_end result; let session_start optionally
       block until the LSP has indexed (so warm analyze is immediately LSP-complete).
 
