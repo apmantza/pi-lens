@@ -1233,7 +1233,8 @@ describe("a created module the server still reports missing (#5835)", () => {
 		const hasMark = (row: { code?: unknown }) =>
 			Object.getOwnPropertySymbols(row).some(
 				(key) =>
-					key.description === "extendsGap" && Reflect.get(row, key) !== null,
+					key.description === "extendsGap" &&
+					Object.getOwnPropertyDescriptor(row, key)?.value !== null,
 			);
 		const marked = () => client!.getDiagnostics(importer).map(hasMark);
 		await check(importer, importing("./absent"));
