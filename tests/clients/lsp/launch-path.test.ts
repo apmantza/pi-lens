@@ -159,6 +159,9 @@ describe("withSearchPath and addToProcessSearchPath", () => {
 			expect(process.env.PATH).toBe("/a:/tool:");
 			addToProcessSearchPath("/new", "linux");
 			expect(process.env.PATH).toBe("/new:/a:/tool");
+			process.env.PATH = "D:\\a;c:\\TOOLS\\";
+			addToProcessSearchPath("C:\\Tools", "win32");
+			expect(process.env.PATH).toBe("D:\\a;c:\\TOOLS\\");
 		} finally {
 			process.env.PATH = saved;
 		}
