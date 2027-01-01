@@ -1,5 +1,5 @@
 === context message the agent receives ===
-[pi-lens automated check — not a user request] ℹ️ Advisory — no action required this turn:
+[pi-lens, not a user request] ℹ️ Advisory (optional):
 🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:
   GO-2026-0101 (internal/live.go:12) — upgrade to v1.2.3 or later
   GO-2026-0102 (internal/live.go:30) — no fix yet, track upstream
@@ -9,7 +9,7 @@
   … and 1 more
 
 
-ℹ️ Advisory — no action required this turn:
+ℹ️ Advisory (optional):
 suppressed by disposition: 1 finding(s) dropped from this turn's gitleaks/govulncheck/trivy sections (govulncheck 1) (marked false-positive or won't-fix).
 
 keep working

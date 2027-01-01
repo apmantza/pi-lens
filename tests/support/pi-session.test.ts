@@ -40,7 +40,7 @@ const fixture = piSessionFixture();
 // before `dispose()` cannot leak one (#4664 M2).
 
 /** The delimiter pi-lens prefixes every injected context block with. */
-const INJECTION_DELIMITER = "[pi-lens automated context — not a user request]";
+const INJECTION_DELIMITER = "[pi-lens context, not a user request]";
 
 /**
  * A settled call as plain text: its rejection's message, or `resolved`. A

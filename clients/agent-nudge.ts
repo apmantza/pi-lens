@@ -597,7 +597,7 @@ export function waitingAgentNudges(
 	pruneRetiredAdvisories();
 	return queuedBy(scope).map(({ id, text }) => ({
 		id,
-		content: `[pi-lens automated context — not a user request] ${text}`,
+		content: `[pi-lens context, not a user request] ${text}`,
 	}));
 }
 

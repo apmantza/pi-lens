@@ -18,6 +18,7 @@
  */
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
@@ -1279,6 +1280,46 @@ describe("late-runner drain honors dispositions (#3248)", () => {
 });
 
 describe("code-quality warnings advisory honors dispositions (#3248)", () => {
+	// RECURRENCE GUARDED: #6869. The one-line block calls its warnings "new";
+	// under --no-delta the listed rows are not only new ones.
+	it.each([
+		{ noDelta: false, says: "ℹ️ 1 new warning in 1 file" },
+		{ noDelta: true, says: "ℹ️ 1 warning in 1 file" },
+	])("words the count for --no-delta=$noDelta", async ({ noDelta, says }) => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6869-"));
+		try {
+			const filePath = path.join(cwd, "quality.ts");
+			fs.writeFileSync(filePath, "const a = 1;\n");
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: SESSION_ID });
+			const cacheManager = new CacheManager(false);
+			registerEdit(cacheManager, cwd, filePath);
+			runtime.recordCodeQualityWarnings([
+				{
+					id: "cq-1",
+					filePath,
+					displayPath: "quality.ts",
+					line: 1,
+					column: 1,
+					severity: "warning",
+					tool: "ast-grep",
+					rule: "no-magic-number",
+					message: "a quality warning",
+					category: "maintainability",
+					origin: "dispatch",
+				},
+			]);
+			await handleTurnEnd(
+				makeTurnEndDeps(runtime, cacheManager, cwd, {
+					getFlag: (name: string) => name === "no-delta" && noDelta,
+				}),
+			);
+			expect(turnEndText(cacheManager, cwd, runtime)).toContain(says);
+		} finally {
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("drops a marked warning from the advisory count AND from the cache mode=delta re-serves", async () => {
 		// The cross-surface case: `lens_diagnostics mode=delta` re-applies
 		// dispositions when it re-serves this very cache
@@ -1335,9 +1376,7 @@ describe("code-quality warnings advisory honors dispositions (#3248)", () => {
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
 			const text = turnEndText(cacheManager, cwd, runtime);
-			expect(text).toContain(
-				"Code-quality warnings introduced/touched this turn: 1",
-			);
+			expect(text).toContain("ℹ️ 1 new warning in 1 file");
 			const persisted = cacheManager.readCache<{
 				files?: Array<{ warnings?: Array<{ message: string }> }>;
 			}>("code-quality-warnings", cwd);

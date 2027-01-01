@@ -161,7 +161,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			});
 			expect(context?.messages).toHaveLength(1);
 			expect(context?.messages[0]?.content).toContain(
-				"[pi-lens automated check — not a user request]",
+				"[pi-lens, not a user request]",
 			);
 			expect(context?.messages[0]?.content).toContain("FAIL");
 			expect(

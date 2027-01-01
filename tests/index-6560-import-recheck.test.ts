@@ -220,7 +220,7 @@ async function fixInImport(
 				.slice(importEdit)
 				.filter((m) => m.role === "user")
 				.map((m) => textBlocks(m).join("\n"))
-				.find((t) => t.includes("automated check")) ?? "",
+				.find((t) => t.includes("not a user request")) ?? "",
 		rechecks: rechecksOf(rows),
 		phases: rows.filter((r) => r.phase === "blocker_import_recheck"),
 	};

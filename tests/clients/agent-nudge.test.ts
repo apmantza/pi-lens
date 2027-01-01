@@ -253,7 +253,7 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		expect(result).toBeDefined();
 		// Exactly one file counted despite three events.
 		expect(result?.messages[0].content).toMatch(
-			/^\[pi-lens automated context.*\] pi-lens: 1 file/,
+			/^\[pi-lens context, not a user request\] pi-lens: 1 file/,
 		);
 	});
 

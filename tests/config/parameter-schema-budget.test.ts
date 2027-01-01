@@ -50,8 +50,10 @@ const expected = {
 		// that owns its behaviour; the old 2594 trim-floor ceiling predates
 		// those four approved parameters, so the ceiling is re-pinned at the
 		// measured total — any further growth reds both asserts below.
-		total: 3193,
-		maximum: 3193,
+		// 3193 -> 2546 (#6869): each description states only what its name and
+		// type do not.
+		total: 2546,
+		maximum: 2546,
 		keys: [
 			"source",
 			"scope",

@@ -1103,7 +1103,7 @@ export function runPublishToolchainProbe(ctx) {
 const READ_GUARD_EDIT_NEEDLE = "Edit without read";
 
 /** How `runCodemodeNestedProbe` names a turn_end check in a provider request. */
-const TURN_END_CHECK_NEEDLE = "[pi-lens automated check";
+const TURN_END_CHECK_NEEDLE = "[pi-lens, not a user request]";
 
 /**
  * The first `x.y.z` in a `pi --version` line, as numbers, or null.

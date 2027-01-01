@@ -191,7 +191,7 @@ function said(handle: PiSession) {
 		notes: transcript
 			.filter((m) => m.role === "user")
 			.map((m) => textBlocks(m).join("\n"))
-			.filter((t) => t.startsWith("[pi-lens automated check")),
+			.filter((t) => t.startsWith("[pi-lens, not a user request]")),
 		all: transcript.map((m) => textBlocks(m).join("\n")).join("\n"),
 	};
 }

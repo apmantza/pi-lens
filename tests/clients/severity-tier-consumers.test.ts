@@ -90,9 +90,8 @@ describe("code-quality warnings render the hint and info tiers distinctly (#1777
 			turnIndex: 1,
 			warnings: warnings.map((warning) => warning!),
 		});
-		const advisory = formatCodeQualityWarningsAdvisory(report, cwd) ?? "";
-		expect(advisory).toContain("1 warning");
-		expect(advisory).toContain("1 hint");
+		const advisory = formatCodeQualityWarningsAdvisory(report) ?? "";
+		expect(advisory).toContain("1 new warning, 1 hint in 1 file");
 	});
 
 	// The tier exists so hints do not dominate the stream. The report cap is the
@@ -178,8 +177,8 @@ describe("tier-aware advisories tolerate a pre-#1777 cached report", () => {
 			...report,
 			summary: { ...report.summary, byTier: undefined },
 		};
-		expect(formatCodeQualityWarningsAdvisory(legacy, cwd)).toContain(
-			"Code-quality warnings introduced/touched this turn: 1",
+		expect(formatCodeQualityWarningsAdvisory(legacy)).toContain(
+			"1 new finding in 1 file",
 		);
 	});
 });

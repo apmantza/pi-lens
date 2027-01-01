@@ -752,7 +752,7 @@ describe("#6623: a note about an outdated finding is told once", () => {
 	const shown = toDisplayPath(BAD);
 	const NOTE = `[stale — re-run to confirm] ${shown}`;
 	const LIVE = `Unresolved from this turn — ${shown}`;
-	const FRAMING = "Address 🔴 blockers before continuing";
+	const FRAMING = "Fix 🔴 blockers before continuing";
 	/** One prompt in which `bad.ts` changes outside pi, and pi writes `name`. */
 	const outside = (root: string, name: string, tail: string): PiFauxReply[] => {
 		const [first, ...rest] = write(root, name, CLEAN_FILE);
@@ -872,9 +872,7 @@ describe("#6623: a note about an outdated finding is told once", () => {
 			expect(await perPrompt(handle, 2)).toEqual(["live", "note"]);
 			const [live, note] = findingEntries(handle).map(({ content }) => content);
 			expect(live).toContain(FRAMING);
-			expect(note).toMatch(
-				/^\[pi-lens automated check — not a user request\] ℹ️ Advisory/,
-			);
+			expect(note).toMatch(/^\[pi-lens, not a user request\] ℹ️ Advisory/);
 			expect(note).not.toContain(FRAMING);
 		},
 	);

@@ -53,6 +53,8 @@ export interface Symbol {
 	 * graph keeps the full symbol set regardless, so its edges are unaffected.
 	 */
 	local?: boolean;
+	/** #6867: see `markSoleBindings`. */
+	soleBinding?: true;
 	/**
 	 * First-sentence summary of the symbol's documentation: an attached doc
 	 * comment (JSDoc, `///`, `#`), or for a Python def/class its docstring

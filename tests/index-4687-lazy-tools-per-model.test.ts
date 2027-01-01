@@ -50,6 +50,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
 const READY = fauxAssistantMessage(fauxText("ready"));
 const ACTIVATE = "pi_lens_activate_tools";
 const LAZY_TOOLS = [
+	"effective_config",
+	"project_report",
 	"ast_grep_search",
 	"ast_grep_replace",
 	"ast_grep_outline",

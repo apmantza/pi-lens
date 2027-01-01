@@ -664,7 +664,12 @@ describe("cascade turn-end merge", () => {
 				resetFormatService: () => {},
 			} as any);
 
-			const findings = consumeTurnEndFindings(cacheManager, env.tmpDir);
+			const findings = consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				runtime.telemetrySessionId,
+			);
 			const content = findings?.messages[0]?.content ?? "";
 			expect(content).toContain("Cascade could not compute downstream impact");
 			expect(content).toContain("a clean cascade result does not cover them");
@@ -672,7 +677,8 @@ describe("cascade turn-end merge", () => {
 			expect(content).toContain("5000 files over the 4000 cap");
 			// Advisory tier, not blocker tier: it carries the advisory label and
 			// must NOT read as a hard blocker imperative.
-			expect(content).toContain("Advisory — no action required this turn");
+			expect(content).not.toContain("blockers before continuing");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			expect(content).not.toContain("review dependents manually");
 		} finally {
 			env.cleanup();
@@ -792,14 +798,20 @@ describe("cascade turn-end merge", () => {
 				resetFormatService: () => {},
 			} as any);
 
-			const findings = consumeTurnEndFindings(cacheManager, env.tmpDir);
+			const findings = consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				runtime.telemetrySessionId,
+			);
 			const content = findings?.messages[0]?.content ?? "";
 			// HEADLINE (fails pre-#1104): the old hardcoded frame mis-attributed
 			// the cause to the review graph for every reason, including this one.
 			expect(content).not.toContain("the review graph was unavailable");
 			expect(content).toContain("edited.ts");
 			expect(content).toContain("binding rejected");
-			expect(content).toContain("Advisory — no action required this turn");
+			expect(content).not.toContain("blockers before continuing");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 		} finally {
 			env.cleanup();
 		}
@@ -856,7 +868,12 @@ describe("cascade turn-end merge", () => {
 				resetFormatService: () => {},
 			} as any);
 
-			const findings = consumeTurnEndFindings(cacheManager, env.tmpDir);
+			const findings = consumeTurnEndFindings(
+				cacheManager,
+				env.tmpDir,
+				runtime,
+				runtime.telemetrySessionId,
+			);
 			const content = findings?.messages[0]?.content ?? "";
 			expect(content).not.toContain("the review graph was unavailable");
 			expect(content).toContain("lib.ts");
@@ -865,7 +882,8 @@ describe("cascade turn-end merge", () => {
 			expect(content.split("by name alone")).toHaveLength(2);
 			expect(content).toContain("app.ts, other.ts");
 			expect(content).toContain("a clean cascade result does not cover them");
-			expect(content).toContain("Advisory — no action required this turn");
+			expect(content).not.toContain("blockers before continuing");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			const indeterminateLog = logCascadeMock.mock.calls
 				.map((args) => args[0])
 				.find((entry) => entry?.phase === "cascade_indeterminate");
@@ -1388,8 +1406,15 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 			resetFormatService: () => {},
 		} as any);
 		if (opts.consume === false) return "";
+		// The turn's own address, as pi reads it: the slot, which knows whether
+		// the message holds a blocker (#6869).
 		return (
-			consumeTurnEndFindings(cacheManager, cwd)?.messages[0]?.content ?? ""
+			consumeTurnEndFindings(
+				cacheManager,
+				cwd,
+				runtime,
+				runtime.telemetrySessionId,
+			)?.messages[0]?.content ?? ""
 		);
 	}
 
@@ -1548,7 +1573,8 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 				"  • lua-language-server: n1.lua, n2.lua, n3.lua",
 			);
 			expect(occurrences(content, "no answer arrived")).toBe(1);
-			expect(content).toContain("Advisory — no action required this turn");
+			expect(content).not.toContain("blockers before continuing");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			const rendered = logCascadeMock.mock.calls
 				.map((args) => args[0])
 				.filter((e) => e?.phase === "cascade_unconfirmed_rendered");

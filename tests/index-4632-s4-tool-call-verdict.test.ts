@@ -136,7 +136,7 @@ function firstBlockerLine(text: string): string | undefined {
 }
 
 /** The prefix pi-lens puts on every context block it injects. */
-const INJECTION_PREFIX = "[pi-lens automated";
+const INJECTION_PREFIX = "[pi-lens";
 
 /**
  * Every injection the model read in one transcript, in order. pi delivers a

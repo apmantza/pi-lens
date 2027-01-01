@@ -192,7 +192,7 @@ describe("judgeLateDelivery", () => {
 				topRules: [{ rule: `Lua Diagnostics.:${rule}`, count: 1 }],
 			},
 		};
-		return formatCodeQualityWarningsAdvisory(report, ROOT) ?? "";
+		return formatCodeQualityWarningsAdvisory(report) ?? "";
 	};
 	// Recurrence (#6475, lua): the write named the syntax error beside it, the
 	// turn end counted the warning under its rule, and the judge called it lost.

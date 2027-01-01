@@ -96,8 +96,8 @@ describe("code quality warnings", () => {
 		expect(report.summary.topRules).toEqual([
 			{ rule: "high-complexity", count: 2 },
 		]);
-		expect(formatCodeQualityWarningsAdvisory(report, cwd)).toContain(
-			"Code-quality warnings introduced/touched this turn: 2",
+		expect(formatCodeQualityWarningsAdvisory(report)).toContain(
+			"ℹ️ 2 new warnings in 1 file",
 		);
 	});
 

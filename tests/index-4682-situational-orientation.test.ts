@@ -33,6 +33,8 @@ const fixture = piSessionFixture();
 const READY = fauxAssistantMessage(fauxText("ready"));
 /** The five lazy tools; the bullet must name every enabled one (#4682). */
 const LAZY_TOOLS = [
+	"effective_config",
+	"project_report",
 	"ast_grep_search",
 	"ast_grep_replace",
 	"ast_grep_outline",

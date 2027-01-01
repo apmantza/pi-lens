@@ -74,6 +74,9 @@ export const TOOL_REGISTRY = [
 		name: "project_report",
 		piName: "project_report",
 		mcpName: "pilens_project_report",
+		situational: true,
+		summary:
+			"Project orientation from the review graph: ranked hubs, entry points, subsystems.",
 		disableable: true,
 	},
 	{
@@ -92,6 +95,9 @@ export const TOOL_REGISTRY = [
 		name: "effective_config",
 		piName: "effective_config",
 		mcpName: "pilens_effective_config",
+		situational: true,
+		summary:
+			"Resolved configuration with provenance; why a file gets its LSP server and runners.",
 		disableable: true,
 	},
 	{

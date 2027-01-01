@@ -272,13 +272,14 @@ const EXPECTED_TOOLS = [
 const ALWAYS_ACTIVE_TOOLS = [
 	"lens_diagnostics",
 	"symbol_search",
-	"project_report",
 	"module_report",
 	"read_symbol",
 	"read_enclosing",
 ];
 const ACTIVATION_TOOLS = ["pi_lens_activate_tools"];
 const LAZY_TOOLS = [
+	"effective_config",
+	"project_report",
 	"ast_grep_search",
 	"ast_grep_replace",
 	"ast_grep_outline",

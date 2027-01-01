@@ -31,7 +31,13 @@ describe("situational dead-weight telemetry", () => {
 			level: "debug",
 			message: "situational tool dead weight",
 			metadata: {
-				tools: ["ast_grep_replace", "ast_grep_outline", "lens_diagnostic_mark"],
+				tools: [
+					"ast_grep_replace",
+					"ast_grep_outline",
+					"lens_diagnostic_mark",
+					"project_report",
+					"effective_config",
+				],
 			},
 		});
 	});
@@ -43,6 +49,8 @@ describe("situational dead-weight telemetry", () => {
 			"ast_grep_outline",
 			"lsp_navigation",
 			"lens_diagnostic_mark",
+			"project_report",
+			"effective_config",
 		]);
 
 		emitSituationalDeadWeight();
@@ -81,6 +89,8 @@ describe("situational dead-weight telemetry", () => {
 						"ast_grep_outline",
 						"lsp_navigation",
 						"lens_diagnostic_mark",
+						"project_report",
+						"effective_config",
 					],
 				},
 			}),
@@ -103,6 +113,8 @@ describe("situational dead-weight telemetry", () => {
 						"ast_grep_outline",
 						"lsp_navigation",
 						"lens_diagnostic_mark",
+						"project_report",
+						"effective_config",
 					],
 				},
 			}),
@@ -125,6 +137,8 @@ describe("situational dead-weight telemetry", () => {
 						"ast_grep_outline",
 						"lsp_navigation",
 						"lens_diagnostic_mark",
+						"project_report",
+						"effective_config",
 					],
 				},
 			}),

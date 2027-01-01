@@ -4,6 +4,7 @@ import {
 	functionName,
 	measureFunction,
 } from "../../metrics/function-metrics.js";
+import { markSoleBindings } from "../../sole-binding.js";
 import { findOwnerName } from "../../symbol-containment.js";
 import {
 	extractFactsFromTree,
@@ -67,6 +68,8 @@ export interface FunctionSummary {
 	 * declarations; undefined for a top-level function.
 	 */
 	owner?: string;
+	/** #6867: see `markSoleBindings`. */
+	soleBinding?: true;
 	/**
 	 * `obj.method()` call sites with a simple-identifier receiver, kept
 	 * SEPARATE from `outgoingCalls` (which flattens these to `"obj.method"` and
@@ -303,7 +306,7 @@ export const functionFactProvider: FactProvider = {
 			store,
 			functionFactProvider.id,
 			{ "file.functionSummaries": [] },
-			(root) => {
+			(root, content) => {
 				const summaries: FunctionSummary[] = [];
 				// Class/interface declarations, collected in the SAME walk over the
 				// already-parsed tree (refs #655 phase 2) so owner/qualified-name
@@ -387,6 +390,7 @@ export const functionFactProvider: FactProvider = {
 					);
 					if (owner) summary.owner = owner;
 				}
+				markSoleBindings(root, content, "jsts", summaries);
 
 				return { "file.functionSummaries": summaries };
 			},
