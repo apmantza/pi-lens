@@ -3,7 +3,9 @@ export type Layer =
 	| "lsp-gate"
 	| "lens-full"
 	| "lsp-cascade"
-	| "lsp-budgets";
+	| "lsp-budgets"
+	| "lsp-late-delivery"
+	| "lsp-aged-answer";
 export const LAYERS: readonly Layer[];
 export const LINTER_LAYER: "linters";
 export const TABLE_LAYERS: Readonly<Record<string, "format" | "autofix">>;

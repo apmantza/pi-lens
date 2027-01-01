@@ -1183,3 +1183,37 @@ it("keeps telling the pending error that did not end during the scans (#6745)", 
 	expect(told).toContain("other.go: 1 error(s) unresolved");
 	expect(told).not.toContain("importer.go: 1 error(s)");
 });
+
+// Recurrence (#6863): each edit's cascade reads every stored answer, and that
+// read dropped the ones older than four minutes. The next ask about another
+// unchanged file then sent nothing and waited for an answer nobody owed.
+it("keeps an older finding of an unchanged file through another file's edit (#6863)", async () => {
+	const { exporter, control, client } = await setup();
+	const other = path.join(env.tmpDir, "r", "other.go");
+	const text = "package r\n\nvar s = BROKEN\n";
+	fs.mkdirSync(path.dirname(other));
+	fs.writeFileSync(other, text);
+	const script = JSON.parse(fs.readFileSync(control, "utf8"));
+	fs.writeFileSync(control, JSON.stringify({ ...script, importers: [] }));
+	const ask = async () => {
+		const result = await service.touchFile(other, text, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6863",
+		});
+		return [result?.confirmation, result?.diags.map((d) => d.message)];
+	};
+	const first = await ask();
+	expect(first).toEqual(["confirmed", [ERROR]]);
+	const sentAt = client.getSentContent?.(other)?.sentAtMs;
+	const now = Date.now;
+	vi.spyOn(Date, "now").mockImplementation(() => now() + 300_000);
+
+	const crossFileRead = vi.spyOn(service, "getAllDiagnostics");
+	await edit(exporter, AFTER, async () => {});
+	expect(crossFileRead).toHaveBeenCalled();
+
+	expect(await ask()).toEqual(first);
+	expect(client.getSentContent?.(other)?.sentAtMs).toBe(sentAt);
+});
