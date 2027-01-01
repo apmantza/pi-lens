@@ -130,7 +130,7 @@ interface TurnEndView {
 	blockers: string[];
 	/** The between-tier sections (`🔑 ACTION NEEDED`, #1622's demotion target). */
 	actionNeeded: string[];
-	/** Sections explicitly labelled "no action required this turn". */
+	/** Advisory sections: labelled beside a blocker, every one when alone. */
 	advisories: string[];
 	/** True when this turn produced no agent-facing message at all. */
 	silent: boolean;
@@ -148,18 +148,38 @@ function splitTurnEndView(text: string): TurnEndView {
 	// `consumeTurnEndFindings` prepends its framing header as its own
 	// `\n\n`-separated block. Peel it off before tiering, or every turn appears
 	// to carry one extra blocker section that no composer ever pushed.
-	const framing = all[0]?.startsWith(AUTOMATION_FRAMING) ? all[0] : "";
-	const sections = framing ? all.slice(1) : all;
+	// #6869: a message with no instruction block holds no blocker, and its
+	// header sits on the first section's own line. Advisories alone carry no
+	// label either.
+	const headed = all[0]?.startsWith(AUTOMATION_FRAMING) ? all[0] : "";
+	const asksFix = headed.includes("blockers before continuing");
+	const inline =
+		headed !== "" &&
+		!asksFix &&
+		!headed.startsWith(`${AUTOMATION_FRAMING}Historical finding`);
+	const framing = inline ? AUTOMATION_FRAMING.trim() : headed;
+	const sections = inline
+		? [headed.slice(AUTOMATION_FRAMING.length), ...all.slice(1)]
+		: headed
+			? all.slice(1)
+			: all;
 	return {
 		text,
 		framing,
 		sections,
-		blockers: sections.filter(
-			(s) =>
-				!s.startsWith(ADVISORY_LABEL) && !s.startsWith(ACTION_NEEDED_PREFIX),
-		),
+		blockers: inline
+			? []
+			: sections.filter(
+					(s) =>
+						!s.startsWith(ADVISORY_LABEL) &&
+						!s.startsWith(ACTION_NEEDED_PREFIX),
+				),
 		actionNeeded: sections.filter((s) => s.startsWith(ACTION_NEEDED_PREFIX)),
-		advisories: sections.filter((s) => s.startsWith(ADVISORY_LABEL)),
+		advisories: sections.filter((s) =>
+			inline
+				? !s.startsWith(ACTION_NEEDED_PREFIX)
+				: s.startsWith(ADVISORY_LABEL),
+		),
 		silent: sections.length === 0,
 	};
 }
@@ -442,8 +462,14 @@ export function createTurnHarness(options: TurnHarnessOptions = {}): {
 			// it, so provenance validation (and the historical framing a
 			// superseded record earns) runs the same way it does in production.
 			const content =
-				consumeTurnEndFindings(cacheManager, env.tmpDir, runtime)?.messages?.[0]
-					?.content ?? "";
+				(
+					consumeTurnEndFindings(
+						cacheManager,
+						env.tmpDir,
+						runtime,
+						runtime.telemetrySessionId,
+					) ?? consumeTurnEndFindings(cacheManager, env.tmpDir, runtime)
+				)?.messages?.[0]?.content ?? "";
 			return splitTurnEndView(content);
 		},
 		provenanceStatus(files, mutate) {
