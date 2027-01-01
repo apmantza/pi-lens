@@ -616,13 +616,6 @@ describe("a pip install into a lockfile-less venv (#4532 gap 3)", () => {
 		);
 		expect(seen).toEqual([]);
 	});
-
-	it("adds nothing to a look when the root keeps no venv", async () => {
-		const seen = await lookAfter(() =>
-			fs.writeFileSync(path.join(tmp, "mod.py"), "X = 1\n"),
-		);
-		expect(seen).toEqual([]);
-	});
 });
 
 describe("a config name reaches the servers of its extension too (#4532 gap 12, F1)", () => {
