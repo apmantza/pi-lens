@@ -463,13 +463,13 @@ function demoteUnloadedExtendsDiagnostics(
 	filePath: string,
 ): LSPDiagnostic[] {
 	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
-	const mark = diagnostics
+	const judged = diagnostics
 		.map((d: HeldDiagnostic) => d[EXTENDS_GAP])
 		.find((held) => held !== undefined);
 	const gap: HeldGap | null | undefined =
-		mark === undefined
+		judged === undefined
 			? governingExtends(filePath, installedPackage)?.gap
-			: mark;
+			: judged;
 	if (!gap) return diagnostics;
 	const { configPath, target, packageName, restart } = gap;
 	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it" : "does not exist: restore or generate it"}${restart ? ", then restart the language server" : ""}`;
