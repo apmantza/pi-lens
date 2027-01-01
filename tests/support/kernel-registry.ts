@@ -1281,7 +1281,7 @@ const PROJECT_ROOT: Kernel = {
 			sites: [
 				"7f06dd88",
 				"packageNameAbove:3472f8ed",
-				"governingConfigPath:999fbd88",
+				"governingConfigPath:38763942",
 			],
 			reason: CONFIG_LOOKUP,
 		},

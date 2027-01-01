@@ -255,10 +255,9 @@ function followExtends(
  * goes to whichever includes it, which this cannot tell.
  */
 export function governingConfigPath(filePath: string): string | undefined {
-	const start = path.dirname(path.resolve(filePath));
+	const start = path.dirname(realpathOrResolve(filePath));
 	const tsconfigDir = governingTsconfigDir(start);
-	// `spelling`: compared with `tsconfigDir`, which climbs the caller's spelling.
-	for (const dir of walkUpDirs(start, { spelling: true })) {
+	for (const dir of walkUpDirs(start)) {
 		const jsconfig = path.join(dir, "jsconfig.json");
 		if (isFile(jsconfig)) {
 			if (dir !== tsconfigDir) return jsconfig;

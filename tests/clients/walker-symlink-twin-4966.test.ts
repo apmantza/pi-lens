@@ -55,6 +55,7 @@ import {
 import { NearestRoot } from "../../clients/lsp/server.js";
 import { findLocalOpengrepConfig } from "../../clients/opengrep-config.js";
 import { getPackageRoot } from "../../clients/package-root.js";
+import { governingConfigPath } from "../../clients/review-graph/tsconfig-paths.js";
 import {
 	findLocalToolConfig,
 	findNearestContaining,
@@ -402,6 +403,16 @@ const WALKERS: readonly Walker[] = [
 		input: "dir",
 		markers: { "tsconfig.json": "{}\n" },
 		run: (start) => findGoverningTsconfigDir(start),
+	},
+	{
+		id: "governingConfigPath",
+		files: ["clients/review-graph/tsconfig-paths.ts"],
+		input: "file",
+		markers: { "tsconfig.json": "{}\n" },
+		run: (start) => {
+			const config = governingConfigPath(start);
+			return config && path.dirname(config);
+		},
 	},
 	{
 		id: "resolveToolCwd",
