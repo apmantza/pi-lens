@@ -32,6 +32,7 @@ import {
 	dispatchLintWithResult,
 	resetDispatchBaselines,
 } from "../../clients/dispatch/integration.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { resetDispatchAvailabilityState } from "../../clients/dispatch/runners/utils/runner-helpers.js";
 import {
 	ALL_FORMATTERS,
@@ -1441,6 +1442,8 @@ describePosix(
 					).toBe(trusted);
 				}
 			},
+			// Two cold servers, and navigation retries an empty answer: 3 to 4 s idle.
+			scaledTestTimeout(20_000),
 		);
 
 		it("asks the saved answer again when the server is warm", async () => {
