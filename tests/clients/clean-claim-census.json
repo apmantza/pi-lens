@@ -1359,7 +1359,7 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${capTurnEndMessage( composeParts(blockerParts) .map(({ raw, text }) => replayedBlockers.has(raw) ? raw : (sent.get(raw) ?? text), ) .join(\"\\n\\n\"), holdPlan.heldCount, )}`"
+   "`${countDrivenFileSet}::${hashText(named.join(\"\\n\\n\"))}`"
   ],
   "neutral": [
    "\"recheckBlockersOfChangedImports\"",

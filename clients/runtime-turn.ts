@@ -50,7 +50,7 @@ import { compareOrdinal } from "./string-utils.js";
 
 import type { DependencyChecker } from "./dependency-checker.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
-import { displayedMessage } from "./finding-identity.js";
+import { displayedMessage, hashText } from "./finding-identity.js";
 import {
 	admitsProjectWideFindings,
 	formatCacheAgeLabel,
@@ -3033,17 +3033,12 @@ async function composeTurnEnd(
 			: "";
 		// #5532: what the agent was TOLD is the section, not how this message words
 		// it: the signature reads a blocker's one line as the section it stands for.
-		// #6815: and a line the message left out, or leaving it out would read as
-		// new content on the next quiet turn.
-		const sent = new Map(composedParts.map(({ raw, text }) => [raw, text]));
-		const signature = `${countDrivenFileSet}::${capTurnEndMessage(
-			composeParts(blockerParts)
-				.map(({ raw, text }) =>
-					replayedBlockers.has(raw) ? raw : (sent.get(raw) ?? text),
-				)
-				.join("\n\n"),
-			holdPlan.heldCount,
-		)}`;
+		// #6815: it names what the message stands for, the left-out lines too, and
+		// is digested uncut: the cap would let a long part push a new one out of it.
+		const named = composeParts(blockerParts).map(({ raw, text }) =>
+			replayedBlockers.has(raw) ? raw : text,
+		);
+		const signature = `${countDrivenFileSet}::${hashText(named.join("\n\n"))}`;
 		const { last } = readDeliverySlot(cwd, deliveryAddress);
 		const { transcript } = deps;
 		const sameAsLast =

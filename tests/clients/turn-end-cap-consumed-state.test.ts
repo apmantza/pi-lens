@@ -3057,6 +3057,44 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it("sends a new advisory behind a left-out blocker longer than the cap", async () => {
+		// RECURRENCE GUARDED: #6832 review. The duplicate key was cut at the
+		// message cap, so a long left-out line pushed the advisory out of it and
+		// two different advisories read as one message.
+		const rig = makeRig("pi-lens-6815-cap-key-");
+		try {
+			const host = piHost(rig);
+			const turn = async () => {
+				const entry = await host.turnEnd();
+				host.entries.settle(host.reader());
+				return entry?.content ?? "";
+			};
+			const failed = (name: string, runnerId: string) =>
+				deferSettled(
+					rig,
+					name,
+					{
+						status: "failed",
+						semantic: "warning",
+						failureKind: "timeout",
+						failureMessage: "boom",
+						diagnostics: [],
+					},
+					runnerId,
+				);
+			fillerBlocker(rig, 1200);
+			expect(await turn()).toContain("filler.ts");
+			failed("run-a.ts", "first-runner");
+			const first = await turn();
+			expect(first).toContain("Deferred runner first-runner failed");
+			expect(first).not.toContain("filler.ts");
+			failed("run-b.ts", "second-runner");
+			expect(await turn()).toContain("Deferred runner second-runner failed");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	/**
 	 * A settled late runner result for `run.ts`, one row per `[line, rule,
 	 * message]`. The file is written once: a second write would be an edit.
