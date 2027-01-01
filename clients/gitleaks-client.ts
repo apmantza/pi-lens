@@ -61,10 +61,10 @@ import * as path from "node:path";
 import { readProjectJson } from "./json-cache-read.js";
 import {
 	collectTrackedFiles,
+	trackedFileId,
 	collectUntrackedIgnoredIds,
 } from "./git-tracked-ignore.js";
 import {
-	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	realpathOrResolve,
 	relativeInside,
@@ -537,7 +537,7 @@ export async function classifyAndFilterFindings(
 		}
 
 		let pathStatus: GitleaksFinding["pathStatus"];
-		if (trackedIds?.has(normalizeEphemeralMapKey(absPath))) {
+		if (trackedIds?.has(trackedFileId(absPath))) {
 			pathStatus = "tracked";
 		} else if (untrackedIgnoredIds?.has(normalizeMapKey(absPath))) {
 			pathStatus = "ignored";

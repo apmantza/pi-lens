@@ -1243,6 +1243,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real git children decide tracked-versus-ignored files from index state no stub reproduces",
 	},
+	"real-process-spawn:clients/gitleaks-scratch-exclusion.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"real git children decide which ids are tracked, including a committed link, from index state no stub reproduces",
+	},
 	// #3801 (review F2): split out of head-move-resync-4493; its spawns run through the kit.
 	"real-process-spawn:clients/head-move-resync-4476.test.ts": {
 		detector: "real-process-spawn",

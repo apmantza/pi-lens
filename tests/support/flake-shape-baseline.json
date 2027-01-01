@@ -27,7 +27,7 @@
     "clients/git-guard-decoded-word.test.ts": 2,
     "clients/git-optional-locks-4930.test.ts": 9,
     "clients/git-tracked-ignore.test.ts": 14,
-    "clients/gitleaks-scratch-exclusion.test.ts": 7,
+    "clients/gitleaks-scratch-exclusion.test.ts": 8,
     "clients/head-move-resync-4476.test.ts": 14,
     "clients/head-move-resync-4493.test.ts": 24,
     "clients/head-move-resync-4507.test.ts": 15,

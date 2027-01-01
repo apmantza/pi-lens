@@ -32,7 +32,7 @@
  * the two — they solve different problems (#703 review).
  */
 
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { isExcludedDirName } from "./file-utils.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
@@ -193,6 +193,17 @@ export function parseTrackedFilesOutput(
 		const simple = prefix && !/(^|\/)[./]|\\/.test(rel);
 		return normalizeEphemeralMapKey(simple ? prefix + rel : join(base, rel));
 	});
+}
+
+/**
+ * `file` as {@link parseTrackedFilesOutput} ids it: its folder's identity and
+ * its own name, so a link spelling of the project still matches and a tracked
+ * link stays the entry git lists (#703).
+ */
+export function trackedFileId(file: string): string {
+	return normalizeEphemeralMapKey(
+		join(normalizeMapKey(dirname(file)), basename(file)),
+	);
 }
 
 async function fetchTrackedFiles(
