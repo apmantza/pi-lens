@@ -1404,6 +1404,13 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		};
 	};
 
+	// An over-budget first answer is not named as a later try.
+	it("names no retry for a late answer on the first try", async () => {
+		const { row } = await run([confirmed([]), confirmed(DIRTY)], [1600, 100]);
+		expect(row("warm-clean")).toContain("budget-burn");
+		expect(row("warm-clean")).not.toContain("answered on try");
+	});
+
 	it.each([
 		[100, 200],
 		[900, 900],
@@ -1420,6 +1427,7 @@ describe("the first edit decides a budget cell (#6475)", () => {
 				),
 			);
 			expect(row("warm-clean")).not.toContain("budget-burn");
+			expect(row("warm-clean")).toContain("| leftover (");
 			expect(timing("warm-clean")).toMatchObject({
 				primaryMs: first,
 				retries: 1,

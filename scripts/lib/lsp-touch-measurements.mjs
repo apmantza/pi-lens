@@ -30,7 +30,8 @@ export const TOUCH_TRACE_LANGS = new Set([
 export const TOUCH_TRACE_SAMPLE_CONFIG = "existing-budget-touches-v2";
 export const TRACE_PREFIX = "LSP_PRODUCTION_TRACE ";
 export const DIRTY_TAIL_PREFIX = "LSP_DIRTY_TAIL ";
-// #6475: one judged budget cell's `primaryMs`, `wholeMs` and `auxMs`. A night
+// #6475: one judged budget cell's first try (`primaryMs`, `wholeMs`, `auxMs`),
+// its `retries` and `retryMs`, `serverVersion` and `platform`. A night
 // from before it has none.
 export const EDIT_TIMING_PREFIX = "LSP_EDIT_TIMING ";
 const CONFIRMATIONS = new Set(["confirmed", "inconclusive", "partial"]);
