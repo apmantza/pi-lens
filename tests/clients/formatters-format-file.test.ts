@@ -24,7 +24,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	which: vi.fn(async () => "/usr/bin/terragrunt"),
 }));
 
-// `resolveNpxFallback` installs the package through `ensureTool`; the spy lets
+// `resolvePackageBinary` installs the package through `ensureTool`; the spy lets
 // each case choose whether the fallback RESOLVES (and runs the binary from the
 // project cwd) or stays npx (neutral cwd).
 const ensureTool = vi.hoisted(() => vi.fn());
@@ -647,7 +647,20 @@ describe("formatFile honors SKIP_FORMATTING (#1144)", () => {
 		}
 	});
 
-	it("runs an unresolved npx fallback from the neutral pi-lens-owned cwd", async () => {
+	// Recurrence (#5410): the unresolved fallback ran `npx` in pi-lens's own
+	// folder, where no project `biome.json` or `.prettierrc` is found.
+	// Recurrence (#5410): the shared resolver must keep the install policy, so a
+	// package the registry does not opt in is never asked of the installer.
+	it("asks the installer for no package that is not auto-installable", async () => {
+		const { resolvePackageBinary } =
+			await import("../../clients/dispatch/runners/utils/runner-helpers.js");
+		ensureTool.mockClear();
+
+		expect(await resolvePackageBinary("not-a-managed-tool")).toBeNull();
+		expect(ensureTool).not.toHaveBeenCalled();
+	});
+
+	it("runs nothing when the npx fallback has no managed binary", async () => {
 		const env = setupTestEnvironment("pi-lens-format-npx-neutral-");
 		try {
 			writeNodeAgreementEvidence(env, "prettier");
@@ -659,21 +672,11 @@ describe("formatFile honors SKIP_FORMATTING (#1144)", () => {
 				...mod.prettierFormatter,
 				resolveCommand: async () => null,
 			};
-			safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
 
 			const result = await mod.formatFile(filePath, formatter);
 
-			expect(result.outcome).toBe("unchanged");
-			const npxCall = safeSpawnAsync.mock.calls.find(
-				(call: unknown[]) => call[0] === "npx",
-			) as [string, string[], { cwd?: string }];
-			expect(npxCall).toBeDefined();
-			// The cache-only fallback never reads the project's `.npmrc`: it runs
-			// from the pi-lens-owned cwd. The child environment's `npm_config_*`
-			// removal is witnessed at the process boundary in
-			// `npx-child-env-isolation.test.ts`; an assertion on the options object
-			// here cannot see the spawn merge (`getSpawnEnvironment`).
-			expect(npxCall[2].cwd).not.toBe(env.tmpDir);
+			expect(result.outcome).toBe("unavailable");
+			expect(safeSpawnAsync).not.toHaveBeenCalled();
 		} finally {
 			env.cleanup();
 		}

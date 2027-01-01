@@ -583,6 +583,7 @@
     "clients/biome-install-evidence.test.ts::clients/installer/index": 1,
     "clients/biome-install-evidence.test.ts::clients/latency-logger": 1,
     "clients/biome-install-evidence.test.ts::clients/package-manager": 1,
+    "clients/biome-npx-config-5410.test.ts::clients/installer/index": 1,
     "clients/blocker-freshness-turn-end.test.ts::clients/latency-logger": 1,
     "clients/blocker-past-eof-turn-end.test.ts::clients/latency-logger": 1,
     "clients/bootstrap-lazy-liveness.test.ts::clients/bootstrap": 1,

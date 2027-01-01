@@ -28,7 +28,6 @@ import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
 import { skipUnlessToolRan } from "./dispatch/runners/utils/tool-failure.js";
 import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
-import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
 import {
 	discoverManagedTool,
 	resolveToolCommandWithInstallFallback,
@@ -234,13 +233,17 @@ export interface DepCheckResult {
  * Which madge invocation a project root resolved to. Classified from the
  * resolved STRING rather than the resolution step that produced it: the
  * installer's discovery can hand back the managed install, an npm-global path
- * or a bare PATH name, and only `"npx"` pays module resolution on every spawn.
+ * or a bare PATH name. `"unresolved"` runs nothing.
  */
-export type MadgeCommandKind = "local" | "managed" | "global" | "path" | "npx";
+export type MadgeCommandKind =
+	| "local"
+	| "managed"
+	| "global"
+	| "path"
+	| "unresolved";
 
 interface ResolvedMadge {
 	cmd: string;
-	prefix: string[];
 	kind: MadgeCommandKind;
 }
 
@@ -330,7 +333,7 @@ function classifyMadgeKind(
 /**
  * Has the memoized resolution stopped being reachable? An absolute path is
  * checked with a plain `existsSync` (madge uninstalled, the managed tree
- * wiped). `"npx"` is the deliberate no-memo fallback (already dropped from
+ * wiped). `"unresolved"` is the deliberate no-memo answer (already dropped from
  * the cache the moment it's produced — see `resolveUnlessNpx`) and is never
  * itself stale. Everything else is a bare PATH name (`"madge"`, a shell
  * alias resolved via `findNodeToolBinary`'s global-bin probes, …) — #1276:
@@ -350,7 +353,7 @@ async function resolvedCommandIsStale(
 	resolved: ResolvedMadge,
 	spawnableCache: Map<string, boolean>,
 ): Promise<boolean> {
-	if (resolved.kind === "npx") return false;
+	if (resolved.kind === "unresolved") return false;
 	if (isFullyQualified(resolved.cmd)) return !fs.existsSync(resolved.cmd);
 	const cached = spawnableCache.get(resolved.cmd);
 	if (cached !== undefined) return !cached;
@@ -515,7 +518,7 @@ export class DependencyChecker {
 	 */
 	private async resolveUnlessNpx(projectRoot: string): Promise<ResolvedMadge> {
 		const resolved = await this.doResolveMadge(projectRoot);
-		if (resolved.kind === "npx") this.madgeCommand.delete(projectRoot);
+		if (resolved.kind === "unresolved") this.madgeCommand.delete(projectRoot);
 		return resolved;
 	}
 
@@ -530,7 +533,6 @@ export class DependencyChecker {
 			const { getManagedToolsDir } = await import("./installer/index.js");
 			const classify = (cmd: string): ResolvedMadge => ({
 				cmd,
-				prefix: [],
 				kind: classifyMadgeKind(cmd, getManagedToolsDir(), projectRoot),
 			});
 
@@ -540,9 +542,15 @@ export class DependencyChecker {
 			const discovered = await discoverManagedTool("madge");
 			if (discovered) return classify(discovered);
 		} catch (err) {
-			this.log(`Madge resolution failed, falling back to npx: ${String(err)}`);
+			this.log(`Madge resolution failed: ${String(err)}`);
 		}
-		return { cmd: "npx", prefix: ["madge"], kind: "npx" };
+		// Never `npx`: from its neutral folder no `.madgerc` is read (#5410).
+		recordDegradationOnce({
+			kind: "runner-empty-result",
+			subject: `madge:${projectRoot}`,
+			reason: "no madge binary could be resolved; madge not run",
+		});
+		return { cmd: "", kind: "unresolved" };
 	}
 
 	/**
@@ -822,7 +830,7 @@ export class DependencyChecker {
 	private async runMadgeSpawn(
 		normalized: string,
 		projectRoot: string,
-		{ cmd, prefix }: ResolvedMadge,
+		{ cmd, kind }: ResolvedMadge,
 	): Promise<
 		| {
 				ok: true;
@@ -835,18 +843,14 @@ export class DependencyChecker {
 			`Imports changed for ${path.basename(normalized)}, checking dependencies...`,
 		);
 
+		if (kind === "unresolved") return { ok: false };
+
 		// Run madge on the specific file (fast)
 		try {
 			const result = await safeSpawnAsync(
 				cmd,
-				[...prefix, ...buildMadgeArgs(normalized, projectRoot)],
-				{
-					timeout: 15000,
-					// A cache-only npx fallback must not read the project's `.npmrc`
-					// (#4268 acceptance 3); a resolved madge keeps the project cwd.
-					cwd: projectRoot,
-					...(cmd === "npx" ? getIsolatedNpxSpawnOptions() : {}),
-				},
+				buildMadgeArgs(normalized, projectRoot),
+				{ timeout: 15000, cwd: projectRoot },
 			);
 
 			if (madgeRunFailed(result)) return { ok: false };
@@ -1196,17 +1200,12 @@ export class DependencyChecker {
 		// reads the import graph a widget row's freshness is judged against.
 		const scannedAt = new Date().toISOString();
 		try {
-			const { cmd, prefix } = await this.resolveMadge(projectRoot);
+			const { cmd, kind } = await this.resolveMadge(projectRoot);
+			if (kind === "unresolved") return { circular: [], count: 0 };
 			const result = await safeSpawnAsync(
 				cmd,
-				[...prefix, ...buildMadgeArgs(projectRoot, projectRoot)],
-				{
-					timeout: 30000,
-					// A cache-only npx fallback must not read the project's `.npmrc`
-					// (#4268 acceptance 3); a resolved madge keeps the project cwd.
-					cwd: projectRoot,
-					...(cmd === "npx" ? getIsolatedNpxSpawnOptions() : {}),
-				},
+				buildMadgeArgs(projectRoot, projectRoot),
+				{ timeout: 30000, cwd: projectRoot },
 			);
 
 			if (madgeRunFailed(result)) return { circular: [], count: 0 };

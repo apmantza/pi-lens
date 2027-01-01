@@ -183,7 +183,6 @@ const EXPECTED_FILES = 82;
  * to check.
  */
 const EXPECTED_WRAPPER_SITES = [
-	"clients/biome-client.ts:spawnBiomeAsync",
 	"clients/dead-code-client.ts:runAnalyze",
 	"clients/dependency-checker.ts:runCheckFile",
 	"clients/dependency-checker.ts:runMadgeSpawn",
@@ -462,10 +461,6 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"launchLSP forwards its caller-provided cwd through trySpawn",
 	],
 	[
-		"clients/biome-client.ts#BiomeClient.spawnBiomeAsync:710974ec~dbf27697",
-		"cwd is spawnBiomeAsync's own `cwd` parameter; the checked sites are its two call sites in this file",
-	],
-	[
 		"clients/dead-code-client.ts#PythonDeadCodeClient.runAnalyze:b54a18c7~1167a91f",
 		"cwd is runAnalyze's own `root` parameter, the resolved project directory the client was asked to analyse — a directory the caller names, not a file the seam can resolve a root from (#2894)",
 	],
@@ -474,7 +469,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"passes `projectRoot` = path.resolve(cwd || process.cwd()) from checkFile's own API argument; DependencyChecker is called from the pipeline, not from dispatch",
 	],
 	[
-		"clients/dependency-checker.ts#DependencyChecker.runMadgeSpawn:a505f960~218c0256",
+		"clients/dependency-checker.ts#DependencyChecker.runMadgeSpawn:035a1fee~65643b25",
 		"cwd is runMadgeSpawn's own `projectRoot` parameter — madge resolves tsconfig/webpack config from the project root, not from the edited file",
 	],
 	[
@@ -486,7 +481,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"whole-project scan: passes the same `projectRoot` local into runScanProject",
 	],
 	[
-		"clients/dependency-checker.ts#DependencyChecker.runScanProject:0fe846f1~218c0256",
+		"clients/dependency-checker.ts#DependencyChecker.runScanProject:482059db~b9e06332",
 		"cwd is runScanProject's own `projectRoot` parameter",
 	],
 	[
@@ -614,7 +609,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"passes `targetDir` = path.resolve(cwd) from the scan API's own argument",
 	],
 	[
-		"clients/jscpd-client.ts#JscpdClient.runScan.spawn:fb78f8be~dbf27697",
+		"clients/jscpd-client.ts#JscpdClient.runScan.spawn:e44607d0~dbf27697",
 		"cwd is runScan's own `cwd` parameter, captured by the spec's `spawn` callback (#5411 moved the call into it), and `readProjectJscpdConfig(cwd)` decides the flags from the same directory",
 	],
 	[

@@ -326,6 +326,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Native path semantics are the tested host boundary: inject path.win32 resolution on every host to reproduce the Windows directory-containment defect (#5896, shape 35).",
 	},
+	// 2027-01-01 (#5410): the autofix without an installed biome.
+	"in-process-mock:clients/biome-npx-config-5410.test.ts::clients/installer/index":
+		{
+			detector: "in-process-mock",
+			reason:
+				"installing is a network boundary; the stub hands the repo's real biome to the real client, whose real child reads the real project config",
+		},
 	// 2026-10-29 (#4965 round 1): the cache observability's session state moved
 	// onto the session's scope; the summary and baseline rows are only visible in
 	// the logLatency call, as in cache-observability.test.ts.
