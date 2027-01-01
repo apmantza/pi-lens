@@ -426,6 +426,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the inline_blocker_policy row goes through logLatency; turn_end logs more phases after it than the five the getRecentLoggedPhases ring keeps, and test mode skips the file sink, so a passed-through spy is the only reader",
 		},
+	// 2027-01-01 (#5410): availability per scan folder.
+	"in-process-mock:clients/dependency-checker-availability-folder.test.ts::clients/installer/index":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the installs-on cells need a download that succeeds without a network; ensureTool is that boundary, and the resolver, trust seam and every scan above it are real",
+		},
 	// 2026-12-30 (#6772): the budget a source walk runs out of is 200k
 	// directory entries, too large to build as a fixture.
 	"in-process-mock:clients/dependency-checker-scan-project-cycles.test.ts::clients/source-filter":

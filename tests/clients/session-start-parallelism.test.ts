@@ -32,7 +32,7 @@ describe("tool availability async patterns", () => {
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient();
 
-		const result = client.ensureAvailable();
+		const result = client.ensureAvailable(process.cwd());
 		expect(result).toBeInstanceOf(Promise);
 		expect(typeof result.then).toBe("function");
 	});
@@ -41,7 +41,7 @@ describe("tool availability async patterns", () => {
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
 		const client = new JscpdClient();
 
-		const result = client.ensureAvailable();
+		const result = client.ensureAvailable(process.cwd());
 		expect(result).toBeInstanceOf(Promise);
 		expect(typeof result.then).toBe("function");
 	});
@@ -51,7 +51,7 @@ describe("tool availability async patterns", () => {
 			await import("../../clients/dependency-checker.js");
 		const client = new DependencyChecker();
 
-		const result = client.ensureAvailable();
+		const result = client.ensureAvailable(process.cwd());
 		expect(result).toBeInstanceOf(Promise);
 		expect(typeof result.then).toBe("function");
 	});

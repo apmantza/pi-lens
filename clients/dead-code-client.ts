@@ -19,6 +19,8 @@ import { hasKindExtension } from "./file-kinds.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { BoundedLruCache } from "./bounded-cache.js";
+import { normalizeMapKey } from "./path-utils.js";
 import {
 	extractTomlTableSection,
 	parseTomlStringArray,
@@ -104,7 +106,7 @@ export interface DeadCodeClient {
 	/** Is this file one this client analyzes? Gates the per-turn delta re-scan. */
 	owns(filePath: string): boolean;
 	/** Resolve the binary (project venv first, then PATH; no auto-install). */
-	ensureAvailable(root?: string): Promise<boolean>;
+	ensureAvailable(root: string): Promise<boolean>;
 	/** Project-wide scan. Never throws; failures come back as success:false. */
 	analyze(cwd: string): Promise<DeadCodeResult>;
 	/**
@@ -196,6 +198,21 @@ interface ProjectVultureConfig {
 	exclude: string[] | null;
 }
 
+/** What the availability probe learned about one scanned root. */
+interface VultureAtRoot {
+	/**
+	 * Transient-aware memo (#1467): only a durable "vulture is not installed"
+	 * verdict is remembered for the session. A probe that timed out expires and
+	 * is re-probed, so one stall cannot disable vulture for the root.
+	 */
+	latch: ReturnType<typeof createAvailabilityLatch>;
+	resolved: { cmd: string; prefix: string[] } | null;
+	flight: ReturnType<typeof createSingleFlight<boolean>>;
+}
+
+/** Roots remembered at once; an evicted root is probed again. */
+const MAX_PROBED_ROOTS = 32;
+
 /**
  * Python dead-code via vulture (https://github.com/jendrikseipp/vulture).
  *
@@ -209,16 +226,10 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	readonly id = "python";
 	readonly language = "Python";
 
-	/**
-	 * Transient-aware memo (#1467): only a durable "vulture is not installed"
-	 * verdict is remembered for the session. A probe that timed out expires and
-	 * is re-probed, so vulture cannot be disabled for the process by one stall.
-	 */
-	private readonly availabilityLatch = createAvailabilityLatch();
-	private resolved: { cmd: string; prefix: string[] } | null = null;
-	private readonly ensureFlight = createSingleFlight<boolean>({
-		releaseAbortedCallers: true,
-	});
+	/** Per scanned root (#5410): a project venv answers for its own root only. */
+	private readonly roots = new BoundedLruCache<string, VultureAtRoot>(
+		MAX_PROBED_ROOTS,
+	);
 	private inFlight = new Map<string, Promise<DeadCodeResult>>();
 	/**
 	 * Per project root, the last run that died to a timeout or kill (#4117).
@@ -271,10 +282,26 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 		);
 	}
 
-	async ensureAvailable(root?: string): Promise<boolean> {
-		const memo = this.availabilityLatch.read();
+	private atRoot(root: string): VultureAtRoot {
+		const key = normalizeMapKey(root);
+		let at = this.roots.get(key);
+		if (!at) {
+			const latch = createAvailabilityLatch();
+			at = {
+				latch,
+				resolved: null,
+				flight: createSingleFlight<boolean>({ releaseAbortedCallers: true }),
+			};
+			this.roots.set(key, at);
+		}
+		return at;
+	}
+
+	async ensureAvailable(root: string): Promise<boolean> {
+		const at = this.atRoot(root);
+		const memo = at.latch.read();
 		if (memo !== null) return memo;
-		return this.ensureFlight.run("vulture", () => this.doEnsureAvailable(root));
+		return at.flight.run("vulture", () => this.doEnsureAvailable(root, at));
 	}
 
 	/**
@@ -310,7 +337,10 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 		);
 	}
 
-	private async doEnsureAvailable(root?: string): Promise<boolean> {
+	private async doEnsureAvailable(
+		root: string,
+		at: VultureAtRoot,
+	): Promise<boolean> {
 		// Presence-gated, NOT auto-installed. vulture is a pure-Python package
 		// with no standalone binary, so "auto-install" would mean `pip install`
 		// into whatever Python environment happens to be active — wrong and
@@ -320,7 +350,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 		// PATH (the script dir is frequently not on PATH even when the package
 		// is installed). Mirrors govulncheck's no-install gating.
 		const candidates: Array<{ cmd: string; prefix: string[] }> = [
-			...(root ? this.venvCandidates(root) : []),
+			...this.venvCandidates(root),
 			{ cmd: "vulture", prefix: [] },
 			{ cmd: "python", prefix: ["-m", "vulture"] },
 			{ cmd: "python3", prefix: ["-m", "vulture"] },
@@ -355,8 +385,8 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 				sweepHostStallMs += hostStallMs;
 			}
 			if (!probe.error && probe.status === 0) {
-				this.resolved = c;
-				this.availabilityLatch.noteAvailable();
+				at.resolved = c;
+				at.latch.noteAvailable();
 				this.log(`vulture found: ${[c.cmd, ...c.prefix].join(" ")}`);
 				logAvailabilityDecision({
 					tool: "vulture",
@@ -382,7 +412,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 			}
 		}
 		if (sawTransient) {
-			const retryAfterMs = this.availabilityLatch.noteUnavailable(
+			const retryAfterMs = at.latch.noteUnavailable(
 				"transient",
 				transientCause,
 			);
@@ -402,7 +432,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 			});
 			return false;
 		}
-		this.availabilityLatch.noteUnavailable("missing", "not-found");
+		at.latch.noteUnavailable("missing", "not-found");
 		this.log("vulture not installed; skipping (no auto-install)");
 		logAvailabilityDecision({
 			tool: "vulture",
@@ -523,7 +553,10 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 		// reads any file a widget row's freshness is judged against.
 		const scannedAt = new Date().toISOString();
 		const startMs = Date.now();
-		const invocation = this.resolved ?? { cmd: "vulture", prefix: [] };
+		const invocation = this.atRoot(root).resolved ?? {
+			cmd: "vulture",
+			prefix: [],
+		};
 		// Let the project's own [tool.vulture] config win (#1731, discipline A):
 		// vulture discovers it unaided, but these two flags override it when
 		// passed, so `--min-confidence` is omitted whenever the project ships that
