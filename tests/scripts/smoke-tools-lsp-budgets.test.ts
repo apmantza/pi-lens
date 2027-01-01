@@ -1602,8 +1602,12 @@ describe("the first edit decides a budget cell (#6475)", () => {
 			landingCeilingMs: 1,
 			serverInfo: { name: "typos", version: "0.1.59" },
 			serverInfoId: "typos",
+			waitForIdentity: () => 1500,
 		});
 		expect(timing("auxiliary:typos").serverVersion).toBe("0.1.59");
+		// #6475 step 9: a finding with no arrival read is neither a time nor a
+		// non-answer.
+		expect(timing("auxiliary:typos")).not.toHaveProperty("serverId");
 	});
 });
 
@@ -2322,10 +2326,18 @@ describe("dirty-edit tail rows (#6175)", () => {
 			dirtyTailElapsedSequence: Array.from({ length: 12 }, (_, i) => i + 1),
 			serverInfo: { name: "terraform-ls", version: "0.39.0" },
 			warmServerId: "stub",
+			waitForIdentity: () => 1500,
+			ceilingMs: 2500,
 		});
 		const rows = parseTouchMeasurementRows(text).dirtyTails;
 		expect(rows).toHaveLength(1);
+		// Recurrence (#6475 step 9): a tail that names no server or wait can
+		// never reach the stored timings.
 		expect(rows[0]).toMatchObject({
+			serverId: "stub",
+			waitMs: 1500,
+			ceilingMs: 2500,
+			platform: process.platform,
 			fixture: "terraform",
 			launch: "terraform-ls",
 			serverVersion: "0.39.0",
@@ -4456,6 +4468,15 @@ describe("a row is charged its own server's time (#6475)", () => {
 		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(
 			/clean-in-budget .*in 20ms.*own=typos/,
 		);
+		// #6475 step 9: the stored time is the auxiliary's own arrival.
+		const record = [...text.matchAll(/LSP_EDIT_TIMING (.*)/g)]
+			.map((match) => JSON.parse(match[1]))
+			.find((row) => row.cell === "auxiliary:typos");
+		expect(record).toMatchObject({
+			serverId: "typos",
+			serverMs: 20,
+			answered: true,
+		});
 	});
 
 	it("keeps the edit's time when the auxiliary's arrival is unread", async () => {

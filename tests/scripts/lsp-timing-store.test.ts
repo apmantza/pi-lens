@@ -143,10 +143,11 @@ describe("stored nightly timings (#6475)", () => {
 			}),
 		]);
 		// An unconfirmed tail has no percentile, and one whose owner was not
-		// resolved names no server: neither is a row.
+		// resolved has no server or wait: none is a row.
 		for (const over of [
 			{ evidence: "inconclusive", p99: null, inconclusiveReason: "x" },
 			{ serverId: undefined },
+			{ waitMs: undefined },
 		]) {
 			const line = JSON.stringify({ ...tail, ...over });
 			expect(samplesFromLog(`LSP_DIRTY_TAIL ${line}`)).toEqual([]);
