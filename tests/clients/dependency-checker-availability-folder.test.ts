@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — the installer is the tool-download boundary; the "installs on" cells need a download that succeeds without a network, and ensureTool is where that happens (#5410)
 /**
  * An availability answer for one folder never decides for another (Refs
  * #5410). Recurrence: since #6849 madge runs from an installed binary or not
@@ -26,48 +27,49 @@ const install = vi.hoisted(() => ({ dir: "", done: new Set<string>() }));
 const pathMadge = vi.hoisted(() => ({ timesOut: false }));
 const spawned = vi.hoisted(() => [] as Array<{ cmd: string; args: string[] }>);
 
-vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
-	const nodeFs = await import("node:fs");
-	const nodePath = await import("node:path");
-	const answer = async (cmd: string, args: string[] = []) => {
-		spawned.push({ cmd, args });
-		if ((cmd === "madge" || cmd === "knip") && pathMadge.timesOut) {
-			return {
-				status: null,
-				stdout: "",
-				stderr: "",
-				failure: "timeout",
-				error: new Error("timed out"),
-				spawnFailure: { kind: "timeout" },
-			};
-		}
-		// A bare name, and every other tool, is not on this host.
-		if (
-			!nodePath.isAbsolute(cmd) ||
-			!/^(madge|knip)/.test(nodePath.basename(cmd)) ||
-			!nodeFs.existsSync(cmd)
-		) {
-			return {
-				status: null,
-				stdout: "",
-				stderr: "",
-				error: Object.assign(new Error("not found"), { code: "ENOENT" }),
-				spawnFailure: { kind: "tool-not-found" },
-			};
-		}
+async function answerSpawn(cmd: string, args: string[] = []) {
+	spawned.push({ cmd, args });
+	if ((cmd === "madge" || cmd === "knip") && pathMadge.timesOut) {
 		return {
-			status: 0,
-			error: undefined,
-			stdout: args[0] === "--version" ? "8.0.0" : '[["a.ts","b.ts"]]',
+			status: null,
+			stdout: "",
 			stderr: "",
+			failure: "timeout",
+			error: new Error("timed out"),
+			spawnFailure: { kind: "timeout" },
 		};
-	};
+	}
+	// A bare name, and every other tool, is not on this host.
+	if (
+		!path.isAbsolute(cmd) ||
+		!/^(madge|knip)/.test(path.basename(cmd)) ||
+		!fs.existsSync(cmd)
+	) {
+		return {
+			status: null,
+			stdout: "",
+			stderr: "",
+			error: Object.assign(new Error("not found"), { code: "ENOENT" }),
+			spawnFailure: { kind: "tool-not-found" },
+		};
+	}
 	return {
-		...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
-		safeSpawnAsync: vi.fn(answer),
-		probeToolAsync: vi.fn(answer),
+		status: 0,
+		error: undefined,
+		stdout: args[0] === "--version" ? "8.0.0" : '[["a.ts","b.ts"]]',
+		stderr: "",
 	};
-});
+}
+
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
+	safeSpawnAsync: vi.fn((cmd: string, args?: string[]) =>
+		answerSpawn(cmd, args),
+	),
+	probeToolAsync: vi.fn((cmd: string, args?: string[]) =>
+		answerSpawn(cmd, args),
+	),
+}));
 
 vi.mock("../../clients/installer/index.js", async (importOriginal) => {
 	const nodeFs = await import("node:fs");
@@ -156,12 +158,19 @@ async function sessionStart(depChecker: DependencyChecker): Promise<string[]> {
 		isAvailable: () => false,
 		ensureAvailable: async () => false,
 	};
+	let reported = (): void => {};
+	const report = new Promise<void>((resolve) => {
+		reported = resolve;
+	});
 	await handleSessionStart(
 		withResidentBootstrap({
 			ctxCwd: session,
 			getFlag: () => false,
 			notify: () => {},
-			dbg: (line: string) => lines.push(line),
+			dbg: (line: string) => {
+				lines.push(line);
+				if (/^session_start madge: /.test(line)) reported();
+			},
 			log: () => {},
 			runtime: new RuntimeCoordinator(),
 			cacheManager: new CacheManager(false),
@@ -189,13 +198,7 @@ async function sessionStart(depChecker: DependencyChecker): Promise<string[]> {
 			resetLSPService: () => {},
 		}) as never,
 	);
-	await vi.waitFor(
-		() =>
-			expect(lines.some((line) => /^session_start madge: /.test(line))).toBe(
-				true,
-			),
-		{ timeout: 10_000, interval: 50 },
-	);
+	await report;
 	return lines.filter((line) => line.startsWith("session_start madge: "));
 }
 
