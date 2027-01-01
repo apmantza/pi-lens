@@ -526,7 +526,7 @@ async function drainAgentEnd(
 	 */
 	const deliverDrainNotice = (
 		filePath: string,
-		what: "loss" | "sibling-change" | "not-formatted",
+		what: "loss" | "sibling-change" | "not-formatted" | "fix-failed",
 		level: "info" | "warning",
 		render: () => string | undefined,
 	): void => {
@@ -637,7 +637,6 @@ async function drainAgentEnd(
 			hasRubocopConfig: hasToolConfig("rubocop", record.cwd),
 			hasBiomeConfig: hasToolConfig("biome", record.cwd),
 			hasGolangciConfig: hasToolConfig("golangci-lint", record.cwd),
-			hasDetektConfig: hasToolConfig("detekt", record.cwd),
 			hasOxlintConfig: hasToolConfig("oxlint", record.cwd),
 			hasKtfmtConfig: hasKtfmtConfig(record.cwd),
 			hasKtlintConfig: hasKtlintConfig(record.cwd),
@@ -701,6 +700,11 @@ async function drainAgentEnd(
 			});
 			if (replacedDuringTrust || result === undefined) continue;
 			restoring = result.restoring;
+			deliverDrainNotice(filePath, "fix-failed", "warning", () =>
+				result.failures?.length
+					? `Auto-fix failed for ${toRunnerDisplayPath(ctxCwd ?? runtime.projectRoot, filePath)}: ${result.failures.join("; ")}`
+					: undefined,
+			);
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
 			for (const changed of result.changedFiles) {
 				const changedPath = path.resolve(changed);

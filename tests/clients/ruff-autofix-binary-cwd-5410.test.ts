@@ -184,7 +184,7 @@ describe("ruff autofix resolves its binary at the runner's cwd (#5410)", () => {
 		).toHaveLength(0);
 		expect(
 			await new RuffClient().fixFileAsync(file, workspace.tmpDir, null),
-		).toMatchObject({ success: false, error: "Ruff not available" });
+		).toMatchObject({ fixed: 0, error: "Ruff not available" });
 	});
 
 	// One RuffClient serves every package of a session, and a ruff on PATH is

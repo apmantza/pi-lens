@@ -105,7 +105,7 @@ vi.mock("../../clients/file-utils.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/file-utils.js")>()),
 	detectFileChangedAfterCommand: async () => {
 		await fixer.write();
-		return 0;
+		return { changed: false };
 	},
 }));
 // eslint's `--version` probe is its resolver; cargo's and dart's fix runs are
@@ -166,7 +166,6 @@ const FIXER_BRANCHES = [
 	"rust-clippy",
 	"dart-analyze",
 	"golangci-lint",
-	"detekt",
 	"ktfmt",
 	"markdownlint",
 	"oxlint",
@@ -197,8 +196,6 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				// clippy and dart run at their package root.
 				fs.writeFileSync(path.join(env.tmpDir, "Cargo.toml"), "");
 				fs.writeFileSync(path.join(env.tmpDir, "pubspec.yaml"), "");
-				// detekt's autofix needs the project's own config file.
-				fs.writeFileSync(path.join(env.tmpDir, "detekt.yml"), "");
 				// tryEslintFix's own config gate.
 				plantGateConfig("eslint", env.tmpDir);
 				const filePath = path.join(env.tmpDir, "a.src");
@@ -265,7 +262,6 @@ describe("each autofix branch enters pi's queue between its resolver and its wri
 				// the trust check they claim to prove.
 				fs.writeFileSync(path.join(env.tmpDir, "Cargo.toml"), "");
 				fs.writeFileSync(path.join(env.tmpDir, "pubspec.yaml"), "");
-				fs.writeFileSync(path.join(env.tmpDir, "detekt.yml"), "");
 				plantGateConfig("eslint", env.tmpDir);
 				const filePath = path.join(env.tmpDir, "a.src");
 				fs.writeFileSync(filePath, "a\n");

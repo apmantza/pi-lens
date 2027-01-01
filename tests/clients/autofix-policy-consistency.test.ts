@@ -42,12 +42,6 @@ const CASES: Array<{
 	{ label: "ruby", file: "a.rb", ctx: {}, expect: "rubocop" },
 	{ label: "kotlin default", file: "a.kt", ctx: {}, expect: "ktlint" },
 	{
-		label: "kotlin+detekt",
-		file: "a.kt",
-		ctx: { hasDetektConfig: true },
-		expect: "detekt",
-	},
-	{
 		label: "kotlin+ktfmt",
 		file: "a.kt",
 		ctx: { hasKtfmtConfig: true },
