@@ -69,6 +69,7 @@ import {
 	isUnderDir,
 	normalizeMapKey,
 	realpathOrResolve,
+	toPosix,
 	walkUpDirs,
 } from "../path-utils.js";
 import { parseJsonc } from "../review-graph/tsconfig-paths.js";
@@ -434,7 +435,7 @@ function isRelativeExtends(value: string): boolean {
 function parsePackageSpecifier(
 	value: string,
 ): { name: string; subpath: string } | undefined {
-	const segments = value.replace(/\\/g, "/").split("/");
+	const segments = toPosix(value).split("/");
 	const scoped = value.startsWith("@");
 	if (scoped && segments.length < 2) return undefined;
 	const name = scoped ? `${segments[0]}/${segments[1]}` : segments[0];
