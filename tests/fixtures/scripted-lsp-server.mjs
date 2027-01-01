@@ -35,7 +35,8 @@
 // pushes nothing.
 // `cwdFile` is sourcekit-lsp as measured (#6529): a pull finds `items` only
 // while the folder the server was started in still holds that file, so a server
-// whose folder was deleted answers every pull with an empty full report.
+// whose folder was deleted answers every pull with an empty full report. With
+// `silent` it marks a pull it leaves open in `<control file>.asked`.
 // `answersSecondEdit` with `whenText`: on the first edit that brings that text
 // into a document the server reports a failed load (`experimental/serverStatus`)
 // and fails the pull; from the next edit on it is healthy and answers (#6475).
@@ -216,7 +217,10 @@ function handle(message) {
 			fs.writeFileSync(deadMarker, "");
 			process.exit(1);
 		}
-		if (silent) return;
+		if (silent) {
+			if (cwdFile) fs.writeFileSync(`${process.env.SCRIPTED_LSP_CONTROL}.asked`, "");
+			return;
+		}
 		if (loadFailed) {
 			send({
 				jsonrpc: "2.0",

@@ -121,6 +121,7 @@ export function folderIdentity(dir: string): string | undefined {
 		const birth = birthTimeIsCtimeAlias() ? 0n : stat.birthtimeNs;
 		return `${stat.dev}:${stat.ino}:${birth}`;
 	} catch (err) {
+		// none: `undefined` tells the caller this folder could not be read.
 		const code = (err as NodeJS.ErrnoException).code;
 		return code === "ENOENT" || code === "ENOTDIR" ? "gone" : undefined;
 	}

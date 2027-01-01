@@ -1288,7 +1288,9 @@ export class ClientRegistry {
 					});
 				this.retireClient(key);
 				const reason = folder === "same" ? "recycle" : "root_replaced";
-				await existing.shutdown({ reason }).catch(() => {});
+				await existing.shutdown({ reason }).catch(() => {
+					// none: the old process is given up either way, and the new one starts.
+				});
 				return again();
 			}
 			// Dead client — was previously alive, now needs respawn

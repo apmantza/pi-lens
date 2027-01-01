@@ -145,13 +145,14 @@ describe("folderIdentity (#6529)", () => {
 
 	it.each([false, true])(
 		"stays the same when files in the folder change (ctime as birth: %s)",
-		async (ctimeAlias) => {
+		(ctimeAlias) => {
 			resetPathBirthForTests(ctimeAlias);
 			const before = folderIdentity(dir);
 			expect(before).toMatch(/^\d+:\d+:\d+$/);
-			// Past the clock tick of the folder's own creation.
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			fs.writeFileSync(path.join(dir, "new.txt"), "");
+			const changed = fs.statSync(dir).ctimeMs;
+			// The first files can land in the clock tick of the folder's creation.
+			for (let i = 0; fs.statSync(dir).ctimeMs === changed; i++)
+				fs.writeFileSync(path.join(dir, String(i)), "");
 			expect(folderIdentity(dir)).toBe(before);
 		},
 	);

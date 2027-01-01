@@ -43,6 +43,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { waitFor } from "../clients/interleaving-kit.js";
 
 const fixture = (name: string): string =>
 	fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -112,6 +113,8 @@ function declines(): string[] {
 	);
 }
 
+afterAll(() => cleanupTestEnvironmentsDrained("pi-lens-5954-handler-"));
+
 describe("#5954 a session rooted through a link", () => {
 	let service: { shutdown: () => Promise<void> } | undefined;
 
@@ -123,6 +126,7 @@ describe("#5954 a session rooted through a link", () => {
 		vi.stubEnv("PATH", `${shimDir}${path.delimiter}${process.env.PATH ?? ""}`);
 		vi.stubEnv("FAKE_LSP_RESPOND_PULL_WITH", "items");
 		const lsp = await import("../../clients/lsp/index.js");
+		lsp.resetLSPService();
 		service = lsp.getLSPService();
 	});
 
@@ -133,11 +137,7 @@ describe("#5954 a session rooted through a link", () => {
 	afterAll(async () => {
 		resetProjectTrust();
 		vi.unstubAllEnvs();
-		await cleanupTestEnvironmentsDrained("pi-lens-5954-handler-", {
-			beforeDrain: async () => {
-				await service?.shutdown();
-			},
-		});
+		await service?.shutdown();
 	});
 
 	it("reports the server's finding for a file in a session rooted at a link", async (ctx) => {
@@ -278,7 +278,10 @@ describe.skipIf(process.platform === "win32")(
 			script({ silent: true });
 			fs.writeFileSync(file, "let x = 2\n");
 			const waiting = runTool(dir, file);
-			await new Promise((resolve) => setTimeout(resolve, 300));
+			await waitFor(
+				() => fs.existsSync(`${control}.asked`),
+				(asked) => asked,
+			);
 			replace("in-flight");
 			script();
 
