@@ -1,3 +1,4 @@
+// flake-shape: ungoverned-wait-for — the turn end does not await its test batch and the session exposes no event for it; the wait ends on the stored record
 /**
  * #6797: a hold released at the commit gate was stored in the record, and the
  * turn end that pi runs before the next model request retired or rewrote it:

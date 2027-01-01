@@ -3127,7 +3127,7 @@ export function recordedBlockerText(
 	inlineFiles: readonly string[],
 ): string[] {
 	const stored = cacheRecord(cacheManager, cwd);
-	const record = stored && standingRecord(stored, cwd);
+	const record = stored && standingFields(stored, cwd);
 	if (
 		record?.hasBlockers !== true ||
 		cacheManager.inspectCacheDetail("turn-end-findings", cwd).inspection !==
@@ -3164,9 +3164,9 @@ export function recordedBlockerText(
 		: [];
 }
 
-function goneTests(record: StoredRecord, cwd: string): string[] {
-	return record.testFailures && Array.isArray(record.testFailureFiles)
-		? record.testFailureFiles.filter((file) => fileGone(file, cwd))
+function goneTests(held: StoredRecord, cwd: string): string[] {
+	return held.testFailures && Array.isArray(held.testFailureFiles)
+		? held.testFailureFiles.filter((file) => fileGone(file, cwd))
 		: [];
 }
 
@@ -3175,32 +3175,32 @@ function goneTests(record: StoredRecord, cwd: string): string[] {
  * is gone from disk can never pass, so it holds nothing (#6797). Writes
  * nothing: only the turn end ends the hold, where it can say so.
  */
-function standingRecord<T extends StoredRecord>(record: T, cwd: string): T {
-	const gone = goneTests(record, cwd);
-	if (gone.length === 0) return record;
-	const left = (record.testFailureFiles ?? []).filter(
+function standingFields<T extends StoredRecord>(held: T, cwd: string): T {
+	const gone = goneTests(held, cwd);
+	if (gone.length === 0) return held;
+	const left = (held.testFailureFiles ?? []).filter(
 		(file) => !gone.includes(file),
 	);
-	const held = left.length > 0;
+	const still = left.length > 0;
 	return {
-		...record,
-		testFailures: held,
-		testFailureFiles: held ? left : undefined,
+		...held,
+		testFailures: still,
+		testFailureFiles: still ? left : undefined,
 		// A batch's failure text names no file, so none of it can be kept once
 		// one of its files is gone: the files still held are named instead.
-		testFailureContent: held
+		testFailureContent: still
 			? `[Tests] Failing tests still hold the commit: ${namedFiles(left, cwd)}. Run them for the details.`
 			: undefined,
-		hasBlockers: !!record.blockerContent || held,
+		hasBlockers: !!held.blockerContent || still,
 	};
 }
 
 /** The failed-test text a turn end's message carries for `record`. */
 export function standingTestText(
-	record: StoredRecord | undefined,
+	held: StoredRecord | undefined,
 	cwd: string,
 ): string | undefined {
-	return record && standingRecord(record, cwd).testFailureContent;
+	return held && standingFields(held, cwd).testFailureContent;
 }
 
 /**
@@ -3224,7 +3224,7 @@ export function releaseDeletedTestHolds(
 				cwd,
 				runtime,
 				gone,
-				standingRecord(held, cwd).testFailureContent,
+				standingFields(held, cwd).testFailureContent,
 			);
 			logLatency({
 				type: "phase",
@@ -3632,7 +3632,7 @@ export function evaluateGitGuard(
 	const read =
 		inspection === "missing" ? undefined : storedRecord(cacheManager, cwd);
 	const stored = read && {
-		fields: read.fields && standingRecord(read.fields, cwd),
+		fields: read.fields && standingFields(read.fields, cwd),
 	};
 	// A record `readCache` returns nothing for is damaged: the stored-record
 	// remedies below describe sections it does not hold (#5997).
