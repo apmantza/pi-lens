@@ -94,6 +94,7 @@ httpsGetMock.mockImplementation(
 									"opengrep_linux_aarch64",
 									"opengrep_osx_x86",
 									"opengrep_osx_arm64",
+									"shellcheck-v0.11.0.linux.x86_64.tar.xz",
 								].map((name) => ({
 									name,
 									browser_download_url: `https://example.invalid/${name}`,
@@ -221,6 +222,24 @@ describe("a new tool file that Windows still holds (refs #4835)", () => {
 		},
 	);
 
+	it("moves the freshly unpacked binary again when a scanner holds it", async () => {
+		installTflint();
+		const seen = hold(
+			(from, to) =>
+				from.includes("_tmp_extract_tflint") && to.includes(".stage-tflint-"),
+			"EBUSY",
+			2,
+		);
+		const { installer } = await load();
+
+		expect(await installer.installTool("tflint")).toBe(true);
+
+		expect(seen.count).toBe(2);
+		expect(fs.readFileSync(path.join(home, "bin", "tflint.exe"), "utf8")).toBe(
+			"new:tflint.exe",
+		);
+	});
+
 	it("past the limit fails with the rename's error, names the file and the tries, and may be tried again", async () => {
 		installTflint();
 		const seen = hold(intoBin("tflint.exe"), "EBUSY");
@@ -338,5 +357,28 @@ describe("a new tool file that Windows still holds (refs #4835)", () => {
 
 		expect(back.count).toBe(1);
 		expect(fs.readFileSync(path.join(tree, "old"), "utf8")).toBe("old");
+	});
+});
+
+describe("a leftover unpack folder from an earlier run (refs #4835)", () => {
+	it("a leftover older binary in the unpack folder is not installed", async () => {
+		asPlatform("linux");
+		// The fresh archive holds no binary, so only the leftover could be found.
+		extractor.files = ["README.md"];
+		const leftover = path.join(
+			home,
+			"bin",
+			"_tmp_extract_shellcheck",
+			"shellcheck-v0.10.0",
+			"shellcheck",
+		);
+		fs.mkdirSync(path.dirname(leftover), { recursive: true });
+		fs.writeFileSync(leftover, "old");
+		const { installer } = await load();
+
+		expect(await installer.installTool("shellcheck")).toBe(false);
+
+		expect(fs.existsSync(path.join(home, "bin", "shellcheck"))).toBe(false);
+		expect(logged.join("\n")).toMatch(/shellcheck.*not found in tar/);
 	});
 });

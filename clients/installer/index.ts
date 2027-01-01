@@ -4830,6 +4830,9 @@ async function installGitHubTool(
 			const tmpArchive = path.join(GITHUB_BIN_DIR, `_tmp_${assetName}`);
 			await moveIntoPlace(downloadPath, tmpArchive);
 			const tmpDir = path.join(GITHUB_BIN_DIR, `_tmp_extract_${tool.id}`);
+			// An earlier run's leftover would be searched beside the new archive,
+			// and its older binary published. A failure here stops the install.
+			await fs.rm(tmpDir, { recursive: true, force: true });
 			await fs.mkdir(tmpDir, { recursive: true });
 
 			const extracted = await runCommand(
@@ -5941,10 +5944,10 @@ async function stripExtractedArchiveRoot(
  * Both renames are same-volume directory renames (TOOLS_DIR never spans a
  * filesystem boundary here), so each one individually is as close to atomic
  * as the OS gives us. The gap between them — `finalDir` briefly absent — is
- * unavoidable without OS-level directory-swap support, but it is now
- * MICROSECONDS, not "however long the network download and tar extraction
- * take", and a failure on the second rename restores the backup rather than
- * leaving `finalDir` gone.
+ * unavoidable without OS-level directory-swap support, but it is now one
+ * rename, plus up to 3.1 s of waits when Windows holds the new tree, not
+ * "however long the network download and tar extraction take". A failure on
+ * the second rename restores the backup rather than leaving `finalDir` gone.
  *
  * Worst case (#1759 review R4): the second rename AND the rollback rename it
  * triggers both fail (e.g. the volume went read-only mid-swap). `finalDir` is
