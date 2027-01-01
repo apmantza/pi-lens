@@ -22,12 +22,19 @@ export interface TimingDisagreement extends Omit<TimingRow, "nights"> {
 	/** Consecutive newest nights behind the verdict. */
 	nights: number;
 	measured: number | null;
-	/** `Infinity` when no night behind the verdict was unanswered. */
-	noAnswerMs: number;
+	noAnswerMs: number | null;
 }
 export const STORE_PATH: string;
 export const KEEP_NIGHTS: number;
 export const STEP_MS: number;
+export function storeChanged(options: {
+	root?: string;
+	git?: (args: string[], options: { cwd: string }) => string;
+}): boolean;
+export function changedOutput(
+	write: boolean,
+	options?: Parameters<typeof storeChanged>[0],
+): string;
 export function readStore(
 	file: string,
 	log?: (line: string) => void,

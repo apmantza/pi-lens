@@ -1091,7 +1091,9 @@ jobs:
       # own artifact: the refresh-PR inputs are staged before the budgets run.
       - name: Store the night's server timings
         id: lsp_timings
-        if: ${{ !cancelled() && steps.lsp_budgets.outcome != 'skipped' }}
+        # Also when the budgets did not run: the seeded history still has to
+        # reach the refresh PR.
+        if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 2
         run: |

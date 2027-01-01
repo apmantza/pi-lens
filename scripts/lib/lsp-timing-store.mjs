@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitExecFileSync } from "./git-fixture-env.mjs";
 import { isMainModule } from "./is-main-module.mjs";
 import { parseTouchMeasurementRows } from "./lsp-touch-measurements.mjs";
 import { isBudgetBurn } from "./lsp-production-budgets.mjs";
@@ -50,30 +51,37 @@ export function readStore(file, log = console.log) {
 	return emptyStore();
 }
 
+/** The outcomes that are a time: an answer, or a wait that got none. */
+const TIME_OF = {
+	answered: "ms",
+	silent: "noAnswerMs",
+	cut_off: "noAnswerMs",
+};
+
 /**
  * One night's rows of a smoke log as samples. A row that names no judged server,
- * or no time at all, says nothing. Only an answered edit carries `ms`.
+ * no such outcome or no time says nothing.
  */
 export function samplesFromLog(text) {
 	const { editTimings, dirtyTails } = parseTouchMeasurementRows(text);
 	const edits = editTimings.map((row) => ({
 		row,
 		cell: row.cell,
-		time:
-			row.answered === true
-				? { ms: row.serverMs }
-				: { noAnswerMs: row.serverMs },
+		kind: TIME_OF[row.outcome],
+		took: row.serverMs,
 	}));
 	// A tail with any unconfirmed sample has `p99: null`, so the finite check
 	// below drops it.
 	const tails = dirtyTails.map((row) => ({
 		row,
 		cell: `dirty-tail:${row.editShape ?? "-"}`,
-		time: { ms: row.p99 },
+		kind: "ms",
+		took: row.p99,
 	}));
-	return [...edits, ...tails].flatMap(({ row, cell, time }) =>
+	return [...edits, ...tails].flatMap(({ row, cell, kind, took }) =>
 		typeof row.serverId === "string" &&
-		Number.isFinite(row.serverMs ?? time.ms) &&
+		kind &&
+		Number.isFinite(took) &&
 		Number.isFinite(row.waitMs)
 			? [
 					{
@@ -84,7 +92,7 @@ export function samplesFromLog(text) {
 						version: row.serverVersion ?? null,
 						waitMs: row.waitMs,
 						ceilingMs: row.ceilingMs,
-						...time,
+						[kind]: took,
 					},
 				]
 			: [],
@@ -100,27 +108,32 @@ const keyOf = (row) =>
 		row.version,
 	]);
 
-/** No answer outranks any time; else the longer one. */
-const worse = (a, b) =>
-	a.noAnswerMs !== undefined || b.noAnswerMs !== undefined
-		? { noAnswerMs: Math.max(a.noAnswerMs ?? 0, b.noAnswerMs ?? 0) }
-		: { ms: Math.max(a.ms, b.ms) };
+const longest = (a, b) =>
+	a === undefined ? b : b === undefined ? a : Math.max(a, b);
+
+/** A night keeps both kinds of evidence, the longest of each. */
+const both = (a, b) => {
+	const ms = longest(a.ms, b.ms);
+	const noAnswerMs = longest(a.noAnswerMs, b.noAnswerMs);
+	return {
+		...(ms !== undefined && { ms }),
+		...(noAnswerMs !== undefined && { noAnswerMs }),
+	};
+};
 
 /**
  * `store` with `day`'s samples: one entry per row and day (several fixtures of
- * one server keep the worst, a rerun replaces), the newest `KEEP_NIGHTS`.
+ * one server keep the longest of each kind, a rerun replaces), the newest `KEEP_NIGHTS`.
  */
 export function foldNight(store, samples, day) {
 	const tonight = new Map();
 	for (const { waitMs, ceilingMs, ms, noAnswerMs, ...id } of samples) {
 		const key = keyOf(id);
-		const time = noAnswerMs === undefined ? { ms } : { noAnswerMs };
-		const seen = tonight.get(key);
 		tonight.set(key, {
 			id,
 			waitMs,
 			ceilingMs,
-			time: seen ? worse(seen.time, time) : time,
+			time: both(tonight.get(key)?.time ?? {}, { ms, noAnswerMs }),
 		});
 	}
 	const rows = new Map(store.rows.map((row) => [keyOf(row), row]));
@@ -150,15 +163,18 @@ export function foldNight(store, samples, day) {
 	};
 }
 
+/** Only a wait that ran out says the server needs longer: one that gave up
+ * early, or was cut by the edit limit, measured nothing. */
+const ranOut = (night, waitMs) =>
+	night.noAnswerMs !== undefined && isBudgetBurn(night.noAnswerMs, waitMs);
+
 /** What one night says against the wait; `agrees` when it says nothing. */
 function judgeNight(night, waitMs) {
-	if (night.noAnswerMs !== undefined)
-		// Only a wait that ran out says the server needs longer: one that gave
-		// up early, or was cut by the edit limit, measured nothing.
-		return isBudgetBurn(night.noAnswerMs, waitMs) ? "too short" : "agrees";
-	const step = Math.ceil(night.ms / STEP_MS) * STEP_MS;
-	if (step > waitMs) return "too short";
-	return waitMs >= 2 * step && waitMs - step >= 2 * STEP_MS
+	if (ranOut(night, waitMs) || night.ms > waitMs) return "too short";
+	if (night.ms === undefined) return "agrees";
+	// A wait that got no answer bounds how short the wait can be.
+	const needed = Math.max(night.ms, night.noAnswerMs ?? 0);
+	return waitMs >= 2 * needed && waitMs - needed >= 2 * STEP_MS
 		? "much too long"
 		: "agrees";
 }
@@ -182,12 +198,21 @@ export function disagreements(store) {
 		if (!pending) return [];
 		const nights = row.version === null ? 1 : pending.runs;
 		const behind = row.nights.slice(-nights);
-		const times = behind.flatMap((n) => n.ms ?? []);
+		// For "too short" only the evidence that says so; else all of it.
+		const short = pending.value === "too short";
+		const times = behind.flatMap((n) =>
+			n.ms !== undefined && (!short || n.ms > row.waitMs) ? [n.ms] : [],
+		);
+		const silent = behind.flatMap((n) =>
+			n.noAnswerMs !== undefined && (!short || ranOut(n, row.waitMs))
+				? [n.noAnswerMs]
+				: [],
+		);
 		const measured = times.length
 			? Math.ceil(Math.max(...times) / STEP_MS) * STEP_MS
 			: null;
-		// The shortest unanswered try: every such night waited at least this long.
-		const noAnswerMs = Math.min(...behind.flatMap((n) => n.noAnswerMs ?? []));
+		// The shortest of them: every such night waited at least this long.
+		const noAnswerMs = silent.length ? Math.min(...silent) : null;
 		return [{ ...row, verdict: pending.value, nights, measured, noAnswerMs }];
 	});
 }
@@ -196,16 +221,18 @@ export function formatList(list) {
 	if (list.length === 0)
 		return ["lsp timings: no disagreement with strategies.ts"];
 	return list.map((row) => {
-		const measured =
-			row.measured === null
-				? `no answer within ${row.noAnswerMs} ms`
-				: `measured <= ${row.measured} ms`;
+		const evidence = [
+			row.measured !== null && `measured <= ${row.measured} ms`,
+			row.noAnswerMs !== null && `no answer within ${row.noAnswerMs} ms`,
+		]
+			.filter(Boolean)
+			.join(", ");
 		const inert =
 			row.ceilingMs &&
 			Math.max(row.measured ?? row.waitMs, row.waitMs) > row.ceilingMs
 				? `; above the ${row.ceilingMs} ms edit limit, which an edit never waits past`
 				: "";
-		return `lsp timings: ${row.server}${row.variant ? `/${row.variant}` : ""} [${row.cell}] ${row.platform} ${row.version ?? "version unknown"}: wait ${row.waitMs} ms ${row.verdict}, ${measured}; ${row.nights} night(s)${row.nights >= TIER_CHANGE_AGREE_RUNS ? ", agreed" : ""}${inert}`;
+		return `lsp timings: ${row.server}${row.variant ? `/${row.variant}` : ""} [${row.cell}] ${row.platform} ${row.version ?? "version unknown"}: wait ${row.waitMs} ms ${row.verdict}, ${evidence}; ${row.nights} night(s)${row.nights >= TIER_CHANGE_AGREE_RUNS ? ", agreed" : ""}${inert}`;
 	});
 }
 
@@ -213,6 +240,22 @@ const repoRoot = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"../..",
 );
+
+/** Whether `root`'s store differs from HEAD's: a night without a sample still
+ * carries the history seeded from the bot branch. */
+export function storeChanged({ root = repoRoot, git = gitExecFileSync }) {
+	const file = path.join(root, STORE_PATH);
+	if (!fs.existsSync(file)) return false;
+	const head = git(["show", `HEAD:${STORE_PATH}`], {
+		cwd: root,
+		encoding: "utf8",
+	});
+	return fs.readFileSync(file, "utf8") !== head;
+}
+
+/** The step output the workflow transfers the store on. */
+export const changedOutput = (write, options = {}) =>
+	`changed=${write && storeChanged(options)}\n`;
 
 /**
  * Fold one night's log text onto the store and print the list. `write` stores
@@ -248,7 +291,7 @@ if (isMainModule(import.meta.url)) {
 		console.error("usage: lsp-timing-store.mjs --log <smoke log> [--write]");
 		process.exit(64);
 	}
-	const { samples } = reportNight({
+	reportNight({
 		// A layer that died before its log wrote nothing to store.
 		text: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "",
 		write: argv.includes("--write"),
@@ -256,6 +299,6 @@ if (isMainModule(import.meta.url)) {
 	if (process.env.GITHUB_OUTPUT)
 		fs.appendFileSync(
 			process.env.GITHUB_OUTPUT,
-			`changed=${argv.includes("--write") && samples.length > 0}\n`,
+			changedOutput(argv.includes("--write")),
 		);
 }

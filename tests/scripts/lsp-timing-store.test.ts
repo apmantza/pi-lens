@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	changedOutput,
 	disagreements,
 	foldNight,
 	formatList,
@@ -12,6 +13,8 @@ import {
 	readStore,
 	reportNight,
 	samplesFromLog,
+	STORE_PATH,
+	storeChanged,
 } from "../../scripts/lib/lsp-timing-store.mjs";
 
 const editLine = (over: Record<string, unknown> = {}) =>
@@ -20,7 +23,7 @@ const editLine = (over: Record<string, unknown> = {}) =>
 		wholeMs: 900,
 		serverId: "yaml",
 		serverMs: 1700,
-		answered: true,
+		outcome: "answered",
 		waitMs: 1500,
 		ceilingMs: 2500,
 		serverVersion: "1.0",
@@ -70,7 +73,7 @@ describe("stored nightly timings (#6475)", () => {
 	});
 
 	it("never stores an unanswered try as a time", () => {
-		const log = editLine({ answered: false, serverMs: 1500 });
+		const log = editLine({ outcome: "silent", serverMs: 1500 });
 		expect(samplesFromLog(log)).toEqual([
 			expect.objectContaining({ noAnswerMs: 1500 }),
 		]);
@@ -80,20 +83,97 @@ describe("stored nightly timings (#6475)", () => {
 		expect(formatList(list)[0]).toContain("no answer within 1500 ms");
 		// A try that gave up early, or was cut by the edit limit, says nothing.
 		expect(
-			disagreements(nights(editLine({ answered: false, serverMs: 30 }))),
+			disagreements(nights(editLine({ outcome: "silent", serverMs: 30 }))),
 		).toEqual([]);
 		expect(
 			disagreements(
-				nights(editLine({ answered: false, serverMs: 2500, waitMs: 6000 })),
+				nights(editLine({ outcome: "cut_off", serverMs: 2500, waitMs: 6000 })),
 			),
 		).toEqual([]);
 	});
 
-	it("keeps an unanswered try over a time on the same night", () => {
-		const store = nights(
-			[editLine({ answered: false, serverMs: 1500 }), editLine()].join("\n"),
+	it("makes a sample only of an answer or of a wait that got none", () => {
+		for (const outcome of ["silent", "cut_off"])
+			expect(samplesFromLog(editLine({ outcome }))).toEqual([
+				expect.objectContaining({ noAnswerMs: 1700 }),
+			]);
+		for (const outcome of ["unreadable", "died", "deferred", undefined])
+			expect(samplesFromLog(editLine({ outcome }))).toEqual([]);
+		expect(samplesFromLog(editLine({ serverMs: undefined }))).toEqual([]);
+	});
+
+	// CodeRabbit on #6886: the unanswered sample replaced the answered one.
+	it.each([
+		["answered then silent", [3500, 30], "too short"],
+		["silent then answered", [30, 3500], "too short"],
+	])("keeps both kinds of one night: %s", (_name, [first, second], verdict) => {
+		const lines = [first, second].map((serverMs) =>
+			editLine({
+				serverMs,
+				waitMs: 3000,
+				outcome: serverMs === 30 ? "silent" : "answered",
+			}),
 		);
-		expect(store.rows[0].nights).toEqual([{ day: day(1), noAnswerMs: 1500 }]);
+		const store = nights(lines.join("\n"));
+		expect(store.rows[0].nights).toEqual([
+			{ day: day(1), ms: 3500, noAnswerMs: 30 },
+		]);
+		expect(disagreements(store)[0]?.verdict).toBe(verdict);
+	});
+
+	it("keeps the longest of two samples of one kind", () => {
+		const two = [editLine(), editLine({ serverMs: 1900 })];
+		for (const log of [two, [...two].reverse()])
+			expect(nights(log.join("\n")).rows[0].nights).toEqual([
+				{ day: day(1), ms: 1900 },
+			]);
+	});
+
+	it("judges the raw time, and rounds it only to show it", () => {
+		expect(
+			disagreements(nights(editLine({ serverMs: 1700, waitMs: 1800 }))),
+		).toEqual([]);
+		expect(
+			disagreements(nights(editLine({ serverMs: 1801, waitMs: 1800 })))[0],
+		).toMatchObject({ verdict: "too short", measured: 2000 });
+	});
+
+	// An unanswered wait longer than every answer bounds how short a wait can be.
+	it("does not call a wait long below a wait that got no answer", () => {
+		const log = [
+			editLine({ serverMs: 100, waitMs: 6000 }),
+			editLine({ serverMs: 3100, waitMs: 6000, outcome: "silent" }),
+		].join("\n");
+		expect(disagreements(nights(log))).toEqual([]);
+	});
+
+	it("names both kinds of evidence when both count", () => {
+		const silent = editLine({ outcome: "silent", serverMs: 2500 });
+		const [line] = formatList(disagreements(nights(editLine(), silent)));
+		expect(line).toContain("measured <= 2000 ms, no answer within 2500 ms");
+		// An early give-up is no evidence that the wait is too short.
+		const early = editLine({ outcome: "silent", serverMs: 30 });
+		expect(
+			formatList(disagreements(nights([editLine(), early].join("\n"))))[0],
+		).not.toContain("no answer");
+	});
+
+	// CodeRabbit on #6886: a night with no sample dropped the seeded history.
+	it("says the store changed when it differs from HEAD's", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-timings-"));
+		try {
+			const git = () => "old\n";
+			expect(storeChanged({ root: dir, git })).toBe(false);
+			fs.mkdirSync(path.join(dir, "scripts/data"), { recursive: true });
+			fs.writeFileSync(path.join(dir, STORE_PATH), "old\n");
+			expect(storeChanged({ root: dir, git })).toBe(false);
+			fs.writeFileSync(path.join(dir, STORE_PATH), "seeded\n");
+			expect(storeChanged({ root: dir, git })).toBe(true);
+			expect(changedOutput(true, { root: dir, git })).toBe("changed=true\n");
+			expect(changedOutput(false, { root: dir, git })).toBe("changed=false\n");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("reads no sample from a record without a judged server", () => {

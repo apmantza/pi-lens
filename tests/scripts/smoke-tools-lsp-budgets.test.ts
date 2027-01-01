@@ -842,6 +842,7 @@ interface StubOpts {
 		wholeMs: number;
 		unreadable?: string;
 		auxArrivalMs?: Record<string, number>;
+		auxOutcome?: Record<string, string>;
 		auxMs?: number;
 	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
@@ -1392,14 +1393,14 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		);
 		expect(timing("warm-clean")).toMatchObject({
 			serverId: "marksman",
-			answered: false,
+			outcome: "silent",
 			serverMs: 700,
 			waitMs: 1500,
 			ceilingMs: 2500,
 		});
 		expect(timing("edit")).toMatchObject({
 			serverId: "marksman",
-			answered: true,
+			outcome: "answered",
 		});
 	});
 
@@ -1607,7 +1608,11 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		expect(timing("auxiliary:typos").serverVersion).toBe("0.1.59");
 		// #6475 step 9: a finding with no arrival read is neither a time nor a
 		// non-answer.
-		expect(timing("auxiliary:typos")).not.toHaveProperty("serverId");
+		expect(timing("auxiliary:typos")).toMatchObject({
+			serverId: "typos",
+			outcome: "unreadable",
+		});
+		expect(timing("auxiliary:typos")).not.toHaveProperty("serverMs");
 	});
 });
 
@@ -3420,9 +3425,12 @@ describe("the edit's two timings (#6475)", () => {
 	it("times each auxiliary's answer from the primary's", () => {
 		const answered = wait();
 		Object.assign(answered.metadata, {
-			outcomes: [{ serverId: "typos", elapsedMs: 700 }],
+			outcomes: [{ serverId: "typos", outcome: "silent", elapsedMs: 700 }],
 		});
-		expect(read([answered, touchRow()]).auxArrivalMs).toEqual({ typos: 810 });
+		expect(read([answered, touchRow()])).toMatchObject({
+			auxArrivalMs: { typos: 810 },
+			auxOutcome: { typos: "silent" },
+		});
 	});
 
 	it("keeps only a timing line that carries a whole time", () => {
@@ -4456,11 +4464,66 @@ describe("a row is charged its own server's time (#6475)", () => {
 
 	// Run 51373132456: fallow's row read 2169 of 1500 ms, opengrep's wait; the
 	// typos warm clean read marksman's quiet window.
+	it("records the judged auxiliary's own version", async () => {
+		const { text } = await runStubbedBudgets({
+			fx,
+			touches: [found, confirmed([]), confirmed([]), found, found],
+			editTiming: {
+				primaryMs: 10,
+				wholeMs: 100,
+				auxArrivalMs: { typos: 20 },
+				auxOutcome: { typos: "answered" },
+			},
+			serverInfo: { name: "typos", version: "0.1.59" },
+			serverInfoId: "typos",
+			budgetKnownRed: {},
+		});
+		expect(records(text).find((r) => r.cell === "warm-clean")).toMatchObject({
+			serverId: "typos",
+			serverVersion: "0.1.59",
+		});
+	});
+
+	const records = (text: string) =>
+		[...text.matchAll(/LSP_EDIT_TIMING (.*)/g)].map((m) => JSON.parse(m[1]));
+
+	// CodeRabbit on #6886: a silent or cut-off wait was stored as an answer.
+	it.each(["silent", "cut_off"])(
+		"records an auxiliary's %s wait as no answer",
+		async (outcome) => {
+			const { text } = await run({
+				primaryMs: 10,
+				wholeMs: 100,
+				auxArrivalMs: { typos: 90 },
+				auxOutcome: { typos: outcome },
+			});
+			for (const cell of ["warm-clean", "auxiliary:typos"])
+				expect(records(text).find((r) => r.cell === cell)).toMatchObject({
+					serverId: "typos",
+					serverMs: 90,
+					outcome,
+				});
+		},
+	);
+
+	// CodeRabbit on #6886: an unreadable time was stored as 0 ms.
+	it("records no time for a primary whose time was unreadable", async () => {
+		const { text } = await run({
+			primaryMs: 0,
+			wholeMs: 100,
+			unreadable: "no rows",
+		});
+		const record = records(text).find((r) => r.cell === "edit");
+		expect(record).toMatchObject({ outcome: "unreadable" });
+		expect(record).not.toHaveProperty("serverMs");
+	});
+
 	it("judges the auxiliary and its warm clean on its own arrival", async () => {
 		const { text } = await run({
 			primaryMs: 9_000,
 			wholeMs: 9_100,
 			auxArrivalMs: { typos: 20 },
+			auxOutcome: { typos: "answered" },
 		});
 		expect(/auxiliary:typos: .*/.exec(text)?.[0]).toMatch(
 			/auxiliary:typos: in-budget .*in 20ms/,
@@ -4468,14 +4531,15 @@ describe("a row is charged its own server's time (#6475)", () => {
 		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(
 			/clean-in-budget .*in 20ms.*own=typos/,
 		);
-		// #6475 step 9: the stored time is the auxiliary's own arrival.
+		// #6475 step 9: the stored time is the auxiliary's own arrival, and its
+		// version is its own.
 		const record = [...text.matchAll(/LSP_EDIT_TIMING (.*)/g)]
 			.map((match) => JSON.parse(match[1]))
 			.find((row) => row.cell === "auxiliary:typos");
 		expect(record).toMatchObject({
 			serverId: "typos",
 			serverMs: 20,
-			answered: true,
+			outcome: "answered",
 		});
 	});
 

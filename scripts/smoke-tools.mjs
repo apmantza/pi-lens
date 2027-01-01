@@ -7683,6 +7683,7 @@ export async function runLspBudgets({
 					wire,
 					confirmed: attempt.confirmed,
 					arrivalMs: (serverId) => timing.auxArrivalMs?.[serverId],
+					auxOutcome: (serverId) => timing.auxOutcome?.[serverId],
 				});
 				listed.push({
 					primaryMs: timing.unreadable ? null : primaryMs,
@@ -7691,8 +7692,23 @@ export async function runLspBudgets({
 					...attempt,
 				});
 			},
-			judged(serverId, serverMs, answered, launchVariant) {
-				judgedServer = { serverId, launchVariant, serverMs, answered };
+			// What the judged server did on that try. An unread time stays absent.
+			judged(t, { serverId, auxiliary, serverVersion, launchVariant }) {
+				const own = t.timing.unreadable ? undefined : t.primaryMs;
+				const outcome = auxiliary
+					? t.auxOutcome(serverId)
+					: t.timing.unreadable
+						? undefined
+						: t.confirmed
+							? "answered"
+							: "silent";
+				judgedServer = {
+					serverId,
+					launchVariant,
+					serverVersion,
+					serverMs: auxiliary ? t.arrivalMs(serverId) : own,
+					outcome: outcome ?? "unreadable",
+				};
 			},
 			// `classify` judges the first try. A later try that `answered` is named
 			// on the row; after an unconfirmed first try it is its own red. An edit
@@ -7776,7 +7792,7 @@ export async function runLspBudgets({
 			const { serverId, launchVariant } = fields;
 			const waitMs = serverId && waitFor?.(serverId, launchVariant);
 			console.log(
-				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, ...fields, serverVersion, platform: process.platform, waitMs, ceilingMs })}`,
+				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, serverVersion, ...fields, platform: process.platform, waitMs, ceilingMs })}`,
 			);
 		}
 		let applied = applyBudgetBaseline(
@@ -8562,12 +8578,13 @@ export async function runLspBudgets({
 									aux.id === fx.finding?.server &&
 									first.arrivalMs(aux.id) !== undefined,
 							);
-							timing.judged(
-								own?.id ?? primaryId,
-								own ? first.arrivalMs(own.id) : first.primaryMs,
-								own ? true : first.confirmed,
-								own ? undefined : primaryVariant,
-							);
+							timing.judged(first, {
+								serverId: own?.id ?? primaryId,
+								auxiliary: Boolean(own),
+								serverVersion:
+									serverInfoOf(own?.id ?? primaryId)?.version ?? null,
+								launchVariant: own ? undefined : primaryVariant,
+							});
 							return classifyWarmClean({
 								elapsedMs: own ? first.arrivalMs(own.id) : first.primaryMs,
 								budgetMs: own ? own.budgetMs : spec.primaryMs,
@@ -8621,12 +8638,13 @@ export async function runLspBudgets({
 						)
 							? seeded.find((d) => first.arrivalMs(d.serverId))?.serverId
 							: undefined;
-						timing.judged(
-							arrived ?? primaryId,
-							arrived ? first.arrivalMs(arrived) : first.primaryMs,
-							arrived ? true : first.confirmed,
-							arrived ? undefined : primaryVariant,
-						);
+						timing.judged(first, {
+							serverId: arrived ?? primaryId,
+							auxiliary: Boolean(arrived),
+							serverVersion:
+								serverInfoOf(arrived ?? primaryId)?.version ?? null,
+							launchVariant: arrived ? undefined : primaryVariant,
+						});
 						return {
 							...classifySeededPath({
 								pathCell: "edit",
@@ -8904,14 +8922,11 @@ export async function runLspBudgets({
 				const verdict = timing.judge({
 					classify: (first) => {
 						const arrival = first.arrivalMs(aux.id);
-						// A finding with no arrival read is neither a time nor a
-						// non-answer.
-						if (arrival !== undefined || !seededIn(first.diags))
-							timing.judged(
-								aux.id,
-								arrival ?? first.wallMs,
-								arrival !== undefined,
-							);
+						timing.judged(first, {
+							serverId: aux.id,
+							auxiliary: true,
+							serverVersion: serverInfoOf(aux.id)?.version ?? null,
+						});
 						return classifyAuxiliaryPublish({
 							found: seededIn(first.diags),
 							// This server's own answer: another auxiliary's wait is in the

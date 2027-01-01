@@ -449,6 +449,15 @@ describe.skipIf(process.platform === "win32")(
 	},
 );
 
+// CodeRabbit on #6886: a night whose budgets did not run left the history seeded
+// from the bot branch behind.
+it("transfers the stored timings even when the budgets did not run (#6475)", () => {
+	const step = loadWorkflow().jobs["tool-smoke"].steps.find(
+		(candidate: { id?: string }) => candidate.id === "lsp_timings",
+	);
+	expect(step.if).toBe("${{ !cancelled() }}");
+});
+
 describe("nightly LSP refresh landing and stale-cell notifier (#4512)", () => {
 	const prSteps = () => loadWorkflow().jobs["tool-smoke-prs"].steps as any[];
 	const stepByName = (steps: any[], fragment: string) =>

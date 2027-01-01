@@ -97,15 +97,21 @@ export function primaryFromRows(rows, { source, offsetMs, profiles }) {
 	const primaryMs = Math.round(offsetMs + durationMs - auxMs);
 	// An auxiliary's finding arrives when that server answered, not when the
 	// primary did.
-	const arrivals = (awaitsAux ? (waits[0].metadata.outcomes ?? []) : []).map(
-		(o) => [o.serverId, Math.round(primaryMs + o.elapsedMs)],
-	);
+	const outcomes = awaitsAux ? (waits[0].metadata.outcomes ?? []) : [];
+	const arrivals = outcomes.map((o) => [
+		o.serverId,
+		Math.round(primaryMs + o.elapsedMs),
+	]);
 	return {
 		primaryMs,
 		auxMs,
 		unreadable: null,
 		...(arrivals.length > 0 && {
 			auxArrivalMs: Object.fromEntries(arrivals),
+			// A time alone is no answer: a silent or cut-off wait has one too.
+			auxOutcome: Object.fromEntries(
+				outcomes.map((o) => [o.serverId, o.outcome]),
+			),
 		}),
 	};
 }

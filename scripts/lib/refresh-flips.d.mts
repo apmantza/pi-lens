@@ -14,4 +14,5 @@ export function buildRefreshPrBody(input: {
 	landing: "automerge" | "ci-only" | "manual";
 	issuesUrl?: string;
 	checkFailed?: boolean;
+	timingsChanged?: boolean;
 }): string;
