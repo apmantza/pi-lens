@@ -113,7 +113,7 @@ export function snapshotAdvisoryProvenance(args: {
 	filelessParts?: true;
 	truncated?: boolean;
 }): AdvisoryProvenance {
-	const seen = new Set<PathKey>();
+	const seen: Set<PathKey> = new Set();
 	const files: AdvisoryFileProvenance[] = [];
 	for (const file of args.files) {
 		const key = advisoryPathKey(file.path, args.cwd);
@@ -225,7 +225,7 @@ export function validateAdvisoryProvenance(
 	// cited files alone: a cited file supersedes it, it does not discard it.
 	let subjectFiles = 0;
 	let deletedFiles = 0;
-	const changedPaths = new Set<PathKey>();
+	const changedPaths: Set<PathKey> = new Set();
 	for (const captured of provenance.files) {
 		const resolved = turnStateFile(cwd, captured.path);
 		const reasonsBefore = reasons.length;
@@ -578,7 +578,7 @@ function partitionOneSource<T>(
 	const dropped: T[] = [];
 	const deadPaths: PathKey[] = [];
 	const stalePaths: PathKey[] = [];
-	const seenPaths = new Set<PathKey>();
+	const seenPaths: Set<PathKey> = new Set();
 	// This SOURCE's own probes. A memo hit costs nothing, so an earlier source
 	// having paid for a path only ever helps this one (#3264 review F2).
 	let probed = 0;

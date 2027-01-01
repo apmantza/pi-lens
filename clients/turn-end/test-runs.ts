@@ -483,7 +483,7 @@ function testCandidates({
 	files,
 	cascadeResults,
 }: TurnEdits): Candidate[] {
-	const byKey = new Map<PathKey, Candidate>();
+	const byKey: Map<PathKey, Candidate> = new Map();
 	const add = (file: string, isNeighbor: boolean): void => {
 		const { key, disk } = fromTurnStateKey(cwd, file);
 		if (!byKey.has(key))

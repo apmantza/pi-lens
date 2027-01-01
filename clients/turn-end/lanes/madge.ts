@@ -46,8 +46,8 @@ export async function checkTurnEndCircularImports(
 			const absolute = files.map((file) => turnStateFile(cwd, file));
 			const batch = await depChecker.checkFilesBatch(absolute, cwd);
 			row = batch.stats;
-			for (const [index, file] of files.entries()) {
-				const result = batch.results.get(absolute[index]);
+			for (const file of files) {
+				const result = batch.results.get(turnStateFile(cwd, file));
 				if (!result?.hasCircular || result.circular.length === 0) continue;
 				dbg(
 					`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`,

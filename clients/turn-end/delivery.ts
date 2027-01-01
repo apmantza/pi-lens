@@ -695,10 +695,8 @@ function stampProvenance(
 	// #4954 F6: a file only the text names is `cited`, so deleting it labels
 	// the message historical and never drops it; the first role a path gets
 	// wins, so a file the turn wrote and also cites stays `affected`.
-	const byKey = new Map<
-		PathKey,
-		{ path: string; role: "affected" | "cited" }
-	>();
+	const byKey: Map<PathKey, { path: string; role: "affected" | "cited" }> =
+		new Map();
 	const add = (file: string, role: "affected" | "cited"): void => {
 		const { key, disk } = fromTurnStateKey(cwd, file);
 		if (!byKey.has(key))

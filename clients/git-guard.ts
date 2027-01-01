@@ -2646,7 +2646,7 @@ function unconfirmedRecordRemedy(
 		// #4733 r1 F6: a file outside the project is counted, never printed:
 		// its spelling is not the model's to see.
 		const named = new Set<string>();
-		const outsideKeys = new Set<PathKey>();
+		const outsideKeys: Set<PathKey> = new Set();
 		for (const section of sections) {
 			const resolved = resolveGuardPath(section.file, cwd);
 			if (isOutsideProjectRoot(resolved, cwd)) outsideKeys.add(section.key);

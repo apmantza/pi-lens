@@ -138,7 +138,8 @@ function parkLateDeadCodeScan(
 	const { cwd, scope } = turn;
 	const scans = lateDeadCodeScansOf(scope);
 	const key = lateScanKey(client, cwd);
-	const fresh = { carry: new Set<PathKey>(), settled: null };
+	const carry: Set<PathKey> = new Set();
+	const fresh = { carry, settled: null };
 	const entry: LateDeadCodeScan = { ...parked, ...fresh };
 	scans.set(key, entry);
 	// Only `entry` goes: two turns of one session that reach the lane before

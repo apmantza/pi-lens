@@ -1890,9 +1890,9 @@ async function composeTurnEnd(
 	}
 
 	const t4 = Date.now();
-	const modifiedRangesByFile = new Map<PathKey, ModifiedRange[]>();
+	const modifiedRangesByFile: Map<PathKey, ModifiedRange[]> = new Map();
 	const getFileSeq = (runtime as Partial<RuntimeCoordinator>).getFileSeq;
-	const fileSeqByPath = new Map<PathKey, number>();
+	const fileSeqByPath: Map<PathKey, number> = new Map();
 	for (const [file, state] of Object.entries(turnState.files)) {
 		const { key, disk } = fromTurnStateKey(cwd, file);
 		modifiedRangesByFile.set(key, state.modifiedRanges);

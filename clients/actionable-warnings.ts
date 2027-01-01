@@ -1647,7 +1647,7 @@ export function mergeActionableWarningsReports(args: {
 	const newerReport = deferredPublish ? persisted : incoming;
 	const olderReport = deferredPublish ? incoming : persisted;
 
-	const byPath = new Map<PathKey, ActionableWarningsReportFile>();
+	const byPath: Map<PathKey, ActionableWarningsReportFile> = new Map();
 	const droppedFiles: string[] = [];
 	// A stored row that names no absolute file is no file's entry.
 	for (const entry of newerHalf) {
