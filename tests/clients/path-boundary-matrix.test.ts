@@ -62,6 +62,12 @@ import {
 	parseTrackedFilesOutput,
 	parseUntrackedIgnoredOutput,
 } from "../../clients/git-tracked-ignore.js";
+import {
+	snapshotAdvisoryProvenance,
+	validateAdvisoryProvenance,
+} from "../../clients/advisory-provenance.js";
+import { captureSnapshots } from "../../clients/metrics-history.js";
+import { complexityBaselineKey } from "../../clients/metrics/complexity-baseline.js";
 import { normalizeOpengrepConfigArg } from "../../clients/opengrep-config.js";
 import { toolBaseDir } from "../../clients/path-types.js";
 import { resolveGitCheckout } from "../../clients/review-graph/git-identity.js";
@@ -662,3 +668,70 @@ describe.skipIf(process.platform === "win32")(
 		});
 	},
 );
+
+// Stored records: the writer and the reader name one file for each spelling.
+// Recurrence: a link spelling of the project made one file two entries, and
+// `lnk/..` folded out of the text named the neighbour of the link, not the file
+// the system opens.
+describe.skipIf(process.platform === "win32")("a stored record", () => {
+	let project: string;
+	let linked: string;
+	/** `<project>/lnk/../a.ts` is this file; folded as text it is `<project>/a.ts`. */
+	let behind: string;
+	beforeAll(() => {
+		project = path.join(root, "stored", "project");
+		linked = path.join(root, "stored", "link");
+		const other = path.join(root, "stored", "other");
+		fs.mkdirSync(path.join(other, "d"), { recursive: true });
+		fs.mkdirSync(project, { recursive: true });
+		fs.symlinkSync(project, linked, "dir");
+		fs.symlinkSync(path.join(other, "d"), path.join(project, "lnk"), "dir");
+		behind = path.join(other, "a.ts");
+		fs.writeFileSync(behind, "behind\n");
+		fs.writeFileSync(path.join(project, "a.ts"), "beside\n");
+	});
+
+	it("keys a complexity baseline by the file the system opens", () => {
+		expect(complexityBaselineKey(project + "/lnk/../a.ts")).toBe(
+			normalizeMapKey(behind),
+		);
+	});
+
+	it("goes stale when the stamped file changes", () => {
+		const runtime = { telemetrySessionId: "s", projectSeq: 1, turnIndex: 1 };
+		const provenance = snapshotAdvisoryProvenance({
+			cwd: project,
+			runtime,
+			generation: 0,
+			files: [{ path: "lnk/../a.ts", role: "affected" }],
+		});
+		const validate = () =>
+			validateAdvisoryProvenance({ provenance }, project, runtime).status;
+		expect(validate()).toBe("current");
+		fs.writeFileSync(behind, "changed since the stamp\n");
+		expect(validate()).toBe("superseded");
+	});
+
+	it("keeps one metrics entry for two spellings of a file", () => {
+		const metrics = {
+			maintainabilityIndex: 50,
+			cognitiveComplexity: 1,
+			maxNestingDepth: 1,
+			linesOfCode: 1,
+			maxCyclomatic: 1,
+			entropy: 1,
+		};
+		const cwd = vi.spyOn(process, "cwd").mockReturnValue(project);
+		try {
+			const history = captureSnapshots(
+				[project, linked].map((folder) => ({
+					filePath: path.join(folder, "a.ts"),
+					metrics,
+				})),
+			);
+			expect(Object.keys(history.files)).toEqual(["a.ts"]);
+		} finally {
+			cwd.mockRestore();
+		}
+	});
+});
