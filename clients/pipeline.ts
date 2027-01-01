@@ -354,7 +354,7 @@ export interface PipelineContext {
 	 * which the withheld line states. Omitted: `changed`.
 	 */
 	withheldEvidence?: WithheldEvidence;
-	modifiedRanges?: { start: number; end: number }[];
+	modifiedRanges?: { start: number; end: number }[] | undefined;
 	/**
 	 * #4484 round 2: the file's recorded inline blockers before this run, read
 	 * when the dispatch returns. A recorded blocker leaves the record only when
