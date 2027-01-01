@@ -7809,8 +7809,7 @@ function sendFenced(
 	params: unknown,
 ): Promise<boolean> {
 	// #6706: a waiting notice about a watched file leaves before the document.
-	if (method === "textDocument/didOpen" || method === "textDocument/didChange")
-		state.watched.flushIfOwed();
+	state.watched.flushIfOwed(uri);
 	const sent = safeSendNotification(state.connection, method, params);
 	armDiagnosticsFence(state, normalizedPath, uri);
 	return sent;

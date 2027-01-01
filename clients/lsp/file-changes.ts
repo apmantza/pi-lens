@@ -127,12 +127,14 @@ export interface FileChangesHost {
 	serversWithLiveReaderRoots(filePath: string): LSPServerInfo[];
 }
 
-/** A live primary client that asked to be told of closed files' changes. */
+/** A live client that asked to be told of closed files' changes. */
 export interface ClosedFileWatcher {
 	client: LSPClientInfo;
 	/** The client's root, as `normalizeMapKey` spells it. */
 	root: string;
 	launchedAt: number;
+	/** #6872: a scanner reads one file at a time: no answer waits on its view. */
+	scanner?: boolean;
 	/** Whether its server handles files of this type. */
 	serves(filePath: string): boolean;
 	/**
@@ -331,7 +333,7 @@ export class FileChanges {
 	/**
 	 * #6706: the one question every changed-file route asks: is this client told
 	 * of `filePath`? Yes when its server handles the file (`serving`), or when a
-	 * primary's registered watcher that is not a catch-all covers it. Liveness
+	 * registered watcher that is not a catch-all covers it. Liveness
 	 * is the caller's check; nothing here spawns.
 	 */
 	private clientIsTold(
@@ -352,10 +354,7 @@ export class FileChanges {
 		filePath: string,
 		type?: number,
 	): boolean {
-		return (
-			client.watchedFileOwes?.(filePath, type) === true &&
-			!isAuxiliary(getServerById(client.serverId))
-		);
+		return client.watchedFileOwes?.(filePath, type) === true;
 	}
 
 	/**
@@ -385,7 +384,13 @@ export class FileChanges {
 		let told = false;
 		for (const [key, client] of this.host.clients()) {
 			if (!client.isAlive()) continue;
-			if ([...serving].some((id) => key.startsWith(`${id}:`))) continue;
+			// #6872: a scanner that serves the file too reloads only on the notice,
+			// not on the document.
+			if (
+				!isAuxiliary(getServerById(client.serverId)) &&
+				[...serving].some((id) => key.startsWith(`${id}:`))
+			)
+				continue;
 			if (!this.watcherIsOwed(client, filePath, type)) continue;
 			client.notify.watchedFileChange(
 				outsideSpellingFor(client, filePath).filePath,
@@ -954,7 +959,7 @@ export class FileChanges {
 	}
 
 	/**
-	 * #4535: the live primary clients whose server registered watched-files
+	 * #4535: the live clients whose server registered watched-files
 	 * patterns: the ones pi-lens owes an event for a closed file another program
 	 * changed. A server that registered none watches the disk itself.
 	 */
@@ -964,7 +969,6 @@ export class FileChanges {
 		for (const [key, client] of this.host.clients()) {
 			if (!client.isAlive()) continue;
 			const serverId = client.serverId;
-			if (isAuxiliary(getServerById(serverId))) continue;
 			const covers = client.watchedFileMatcher?.();
 			if (!covers) continue;
 			// A pattern may cover every file (pyright registers `**`), so the
@@ -982,6 +986,7 @@ export class FileChanges {
 				}
 				return known;
 			};
+			const scanner = isAuxiliary(getServerById(serverId));
 			const outsideRoots: OutsideWatchRoot[] = registeredOutsideRoots({
 				outsideRoots: client.watchedFileRoots?.() ?? [],
 			}).map(({ registeredDir, unreadable }) =>
@@ -994,8 +999,9 @@ export class FileChanges {
 				root: normalizeMapKey(client.root),
 				launchedAt: this.host.registry.clientLaunchStartedAt.get(key) ?? 0,
 				serves,
+				scanner,
 				wants: (filePath, type) =>
-					serves(filePath)
+					!scanner && serves(filePath)
 						? covers(path.basename(filePath))
 						: this.watcherIsOwed(client, filePath, type),
 				...(outsideRoots.length > 0 ? { outsideRoots } : {}),

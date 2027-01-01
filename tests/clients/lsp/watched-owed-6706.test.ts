@@ -16,12 +16,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import type { LSPService } from "../../../clients/lsp/index.js";
+import { lookBeforeAnswer } from "../../../clients/out-of-band-changes.js";
+import { notePathAppeared } from "../../../clients/path-birth.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
-import { notePathAppeared } from "../../../clients/path-birth.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { waitFor } from "../interleaving-kit.js";
 import {
@@ -717,22 +718,119 @@ describe("who is told, by client (#6706)", () => {
 		expect(names()).toEqual(["rule.yml"]);
 	}, 30_000);
 
-	it("leaves an auxiliary scanner that watches the file alone", async () => {
-		const root = path.join(workspace, "aux");
-		write(path.join(root, "a.other"), "x", true);
-		const scanner = await client("opengrep", root);
-		const primary = await client("watcher", root);
-		clients().set("opengrep:" + root, scanner.created);
-		clients().set("watcher:" + root, primary.created);
+	// #6872: ast-grep re-reads its rules only on a watched notice; the document
+	// send of a rule file it serves leaves the old rules in place.
+	const scanner = async (name: string, glob = "**/*.{yml,yaml}") => {
+		const root = path.join(workspace, name);
+		const live = await client("typos", root, {
+			role: "auxiliary",
+			env: {
+				FAKE_LSP_TRACE_FILE: path.join(root, "server.trace"),
+				FAKE_LSP_WATCH_WATCHERS: JSON.stringify([{ globPattern: glob }]),
+			},
+		});
+		const rule = path.join(root, "rules", "r.yml");
+		write(rule, "id: a\n", true);
+		return { root, rule, ...live };
+	};
+	const withClient = async <T>(
+		key: string,
+		created: unknown,
+		run: () => Promise<T>,
+	): Promise<T> => {
+		clients().set(key, created);
 		try {
-			await service.notifyExternalFileChange(path.join(root, "a.other"), 2);
+			return await run();
 		} finally {
-			clients().delete("opengrep:" + root);
-			clients().delete("watcher:" + root);
+			clients().delete(key);
+		}
+	};
+
+	it("tells a scanner of a saved rule file it also serves", async () => {
+		const p = await scanner("rule-save");
+		const { fileChanges } = service as unknown as {
+			fileChanges: {
+				touched(f: string, c: string, h: string, saved: boolean): unknown;
+			};
+		};
+
+		await withClient("typos:" + p.root, p.created, async () => {
+			fileChanges.touched(p.rule, "id: b\n", "hash-b", true);
+		});
+
+		expect(p.sent.mock.calls).toEqual([[p.rule, 2, true]]);
+	}, 30_000);
+
+	it("tells a scanner of a rule file changed outside the session", async () => {
+		const p = await scanner("rule-outside");
+		write(p.rule, "id: b\n");
+		const { size, mtimeMs } = fs.statSync(p.rule);
+
+		await withClient("typos:" + p.root, p.created, async () => {
+			const watchers = service
+				.closedFileWatchers()
+				.filter((w) => w.root === normalizeMapKey(p.root));
+			expect(watchers.map((w) => w.scanner)).toEqual([true]);
+			await service.syncClosedFiles(
+				normalizeMapKey(p.root),
+				[{ filePath: p.rule, key: normalizeMapKey(p.rule), size, mtimeMs }],
+				watchers,
+			);
+		});
+
+		expect(p.sent.mock.calls.map(([file]) => file)).toContain(p.rule);
+	}, 30_000);
+
+	it("owes a scanner nothing through a watcher of every file", async () => {
+		const p = await scanner("rule-catch-all", "**/*");
+
+		const owed = await withClient("typos:" + p.root, p.created, async () =>
+			service
+				.closedFileWatchers()
+				.filter((w) => w.root === normalizeMapKey(p.root))
+				.map((w) => w.wants(p.rule)),
+		);
+
+		expect(owed).toEqual([false]);
+	}, 30_000);
+
+	// A scanner's root (the repository's) may sit above every looked root: it
+	// must not turn every answer under it into "may be stale".
+	it("holds no answer back for a scanner's root no look reached", async () => {
+		const p = await scanner("rule-above");
+		const cwd = path.join(p.root, "rules");
+
+		const evidence = await withClient("typos:" + p.root, p.created, () =>
+			lookBeforeAnswer(cwd, [p.rule], service),
+		);
+
+		expect(evidence.mayBeStale(p.rule)).toBe(false);
+	}, 30_000);
+
+	// Five notices close together hang ast-grep 0.51.4: the send of the rule
+	// file itself does not push its own notice out.
+	it("keeps one notice for a rule file sent again and again", async () => {
+		const p = await scanner("rule-repeat");
+		const watched = () =>
+			fs
+				.readFileSync(path.join(p.root, "server.trace"), "utf8")
+				.split("\n")
+				.filter((line) => line.startsWith("watched "));
+
+		// A stopped clock: only a send can flush the batch.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			for (let edit = 0; edit < 5; edit++) {
+				p.created.notify.watchedFileChange(p.rule, 2, true);
+				await p.created.notify.open(p.rule, "id: r" + edit + "\n", "yaml");
+			}
+			await p.created.notify.open(path.join(p.root, "a.ts"), "a\n", "ts");
+		} finally {
+			vi.useRealTimers();
 		}
 
-		expect(primary.sent).toHaveBeenCalledTimes(1);
-		expect(scanner.sent).not.toHaveBeenCalled();
+		await waitFor(watched, (lines) => lines.length > 0);
+		expect(watched()).toHaveLength(1);
 	}, 30_000);
 
 	it("tells the server that handles the file once, though it watches it too", async () => {

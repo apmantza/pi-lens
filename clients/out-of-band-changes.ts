@@ -1749,7 +1749,10 @@ export async function lookBeforeAnswer(
 	// pi-lens and not the disk; after the look, so a client it restarted gets them.
 	if (!signal?.aborted)
 		await service.sweepDocumentDrift?.({ force: true, full: true });
-	const watchers = service.closedFileWatchers?.() ?? [];
+	// #6872: a scanner's root (the repo's) may sit above every looked root.
+	const watchers = (service.closedFileWatchers?.() ?? []).filter(
+		(watcher) => !watcher.scanner,
+	);
 	const unseen = watchers.filter(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);

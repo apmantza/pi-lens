@@ -536,10 +536,12 @@ export class WatchedFilesQueue {
 	/**
 	 * #6706: send now when a notice about a file the server only watches is
 	 * waiting, so the document sent next is answered with that file re-read.
+	 * #6872: a notice about `sending` itself waits: a scanner re-reads its rules
+	 * for the files sent after, and repeated edits stay one notice.
 	 */
-	flushIfOwed(): void {
-		for (const { owed } of this.pending.values()) {
-			if (owed) {
+	flushIfOwed(sending?: string): void {
+		for (const [uri, { owed }] of this.pending) {
+			if (owed && uri !== sending) {
 				this.flush();
 				return;
 			}

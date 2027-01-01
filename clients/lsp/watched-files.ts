@@ -203,8 +203,8 @@ export class WatchedFiles {
 	}
 
 	/** #6706: a document or pull leaves: send a waiting watched-only notice. */
-	flushIfOwed(): void {
-		this.queue.flushIfOwed();
+	flushIfOwed(sending?: string): void {
+		this.queue.flushIfOwed(sending);
 	}
 
 	/** #4320: a read follows: send a waiting Created. */
