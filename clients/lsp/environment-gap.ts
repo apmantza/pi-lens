@@ -372,13 +372,13 @@ function demoteUnloadedExtendsDiagnostics(
 	if (!gap) return diagnostics;
 	const { configPath, target, packageName } = gap;
 	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it, then restart the language server" : "does not exist: restore or generate it"}`;
-	const subject = {
+	const first = recordDegradationOnce({
 		kind: "lsp-tsconfig-extends-unloaded",
 		subject: configPath,
-	};
-	const reason = `${named}; TypeScript is on default options`;
-	if (recordDegradationOnce({ ...subject, reason, metadata: { filePath } }))
-		causeCarriers.set(configPath, filePath);
+		reason: `${named}; TypeScript is on default options`,
+		metadata: { filePath },
+	});
+	if (first) causeCarriers.set(configPath, filePath);
 	const admitted = diagnostics.map((d) => {
 		if (!isTypeScriptServerError(d)) return false;
 		if (DEFAULT_OPTION_CODES.has(Number(d.code))) return true;
