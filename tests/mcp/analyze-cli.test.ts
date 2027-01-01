@@ -1012,6 +1012,7 @@ describe("pi-lens-analyze turn-end mode", { retry: 2 }, () => {
 			});
 
 			const harness = new McpHarness({
+				developerTools: true,
 				cwd: turnDir,
 				env: { HOME: path.join(testIsolationDir, "home") },
 			});

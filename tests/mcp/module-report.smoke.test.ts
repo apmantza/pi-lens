@@ -123,7 +123,7 @@ describe("pilens_module_report on an old, warm review graph (#5137)", () => {
 			arguments: { path: path.join(projectDir, "a.ts") },
 		});
 		expect(textOf(res)).toContain(
-			"Review graph last updated 1h ago; run pilens_analyze",
+			"Review graph last updated 1h ago. Run pilens_analyze on a changed source file to refresh the review graph.",
 		);
 	}, 30_000);
 

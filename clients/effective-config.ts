@@ -115,7 +115,11 @@ import {
 } from "./language-config.js";
 import { projectFormatterChoice } from "./formatters.js";
 import { projectAutofixChoice, projectLintChoice } from "./tool-policy.js";
-import { LENS_TOOL_NAMES, resolveLensToolEnabled } from "./tool-config.js";
+import {
+	decideLensTool,
+	LENS_TOOL_NAMES,
+	type LensToolDecision,
+} from "./tool-config.js";
 
 /** A tool's on/off switch as a provenance pointer (`/tools/<name>/enabled`). */
 const TOOL_SWITCH_POINTER = /^\/tools\/[^/]+\/enabled$/;
@@ -307,7 +311,12 @@ export interface EffectiveConfigView {
 	readonly provenanceCounts: Readonly<Record<SourceTier, number>>;
 	/** The stable `PILENS_CFG_*` codes this resolution produced, with counts. */
 	readonly recordCounts: Readonly<Record<string, number>>;
-	readonly tools: readonly { name: string; enabled: boolean }[];
+	/** `decidedBy` is present only for a tool that is off. */
+	readonly tools: readonly {
+		name: string;
+		enabled: boolean;
+		decidedBy?: LensToolDecision["decidedBy"];
+	}[];
 	/**
 	 * Absent when no `file` was asked about. `{ error }` when one was named but
 	 * lies outside `cwd` — never a view resolved against a tree unrelated to the
@@ -707,15 +716,15 @@ export async function effectiveConfig(
 			],
 			(record) => record.code,
 		),
-		tools: LENS_TOOL_NAMES.map((name) => ({
-			name,
-			enabled: resolveLensToolEnabled(
+		tools: LENS_TOOL_NAMES.map((name) => {
+			const { enabled, decidedBy } = decideLensTool(
 				name,
 				globalValue,
 				projectRaw,
 				options.noTools,
-			),
-		})),
+			);
+			return { name, enabled, ...(enabled ? {} : { decidedBy }) };
+		}),
 		...(fileOutsideCwd
 			? {
 					file: {

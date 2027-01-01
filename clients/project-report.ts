@@ -43,9 +43,11 @@ import {
 } from "./module-report.js";
 import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
+import type { LensToolHost } from "./tool-config.js";
 import {
 	formatReviewGraphRevisionDriftNote,
 	type ReviewGraphRevisionDrift,
+	reviewGraphRefreshHint,
 } from "./review-graph/revision-drift.js";
 import type { ReviewGraph } from "./review-graph/types.js";
 
@@ -57,6 +59,8 @@ export interface ProjectReportOptions {
 	 * subsystems; never expands scope or triggers scans. The project-level
 	 * analogue of module_report's `focus`-ranked recommendedReads. */
 	focus?: string;
+	/** Who reads the report; names that host's graph refresh. Default pi. */
+	host?: LensToolHost;
 }
 
 interface ProjectReportTrust {
@@ -276,6 +280,7 @@ function computeTrust(
 	// by `projectReport` to keep the module graph acyclic, and the value must be
 	// computed per render, never cached (#1961 review F3).
 	drift: ReviewGraphRevisionDrift | undefined,
+	host: LensToolHost | undefined,
 ): ProjectReportTrust {
 	const filesCovered = graph.fileNodes.size;
 	const snapshot = loadProjectSnapshotWithoutWordIndex(cwd);
@@ -323,11 +328,13 @@ function computeTrust(
 	// #1961: the blind read now SERVES a snapshot stamped at a different HEAD
 	// rather than dropping it. Age alone would not catch a branch switch made
 	// minutes ago, so the revision difference gets its own note.
-	if (drift) notes.push(formatReviewGraphRevisionDriftNote(drift));
+	const refresh = reviewGraphRefreshHint(host);
+	if (drift)
+		notes.push(`${formatReviewGraphRevisionDriftNote(drift)} ${refresh}`);
 	if (stale) {
 		const ageMin = Math.round(ageMs / 60_000);
 		notes.push(
-			`Graph is stale: built ${ageMin}m ago. Sections below may miss recent edits — run pilens_rebuild or re-analyze to refresh.`,
+			`Graph is stale: built ${ageMin}m ago. Sections below may miss recent edits. ${refresh}`,
 		);
 	}
 	if (lowCoverage) {
@@ -873,7 +880,12 @@ export async function projectReport(
 	const degrees = buildFileDegrees(graph);
 	// Computed on THIS render, from the workspace entry's stamped commit and the
 	// worktree's HEAD right now — never from a value cached beside the graph.
-	const trust = computeTrust(graph, cwd, getReviewGraphRevisionDrift(cwd));
+	const trust = computeTrust(
+		graph,
+		cwd,
+		getReviewGraphRevisionDrift(cwd),
+		options?.host,
+	);
 	const hubs = await computeHubs(graph, degrees, cwd, limit, focusTerms);
 	const { entryPoints, entryPointFiles } = computeEntryPoints(
 		graph,
@@ -1064,9 +1076,13 @@ function stalenessNotesOf(trust: ProjectReportTrust): Set<string> {
 	const owned = new Set<string>();
 	for (const note of trust.notes) {
 		if (/^Graph is stale: built \d+m ago\./.test(note)) owned.add(note);
+		// The drift note ends in the host's refresh hint.
+		if (
+			trust.revisionDrift &&
+			note.startsWith(formatReviewGraphRevisionDriftNote(trust.revisionDrift))
+		)
+			owned.add(note);
 	}
-	if (trust.revisionDrift)
-		owned.add(formatReviewGraphRevisionDriftNote(trust.revisionDrift));
 	return owned;
 }
 
