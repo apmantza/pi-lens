@@ -3342,12 +3342,8 @@ function unconfirmedReasonClause(
 
 /**
  * Fan out `collectFileDiagnosticResult` across a file list at bounded
- * concurrency and reduce the results into the shape both batch-style callers
- * (`runBatchFileDiagnostics`, which the folder scan also uses) render from —
- * previously duplicated identically between them (SonarCloud
- * `new_duplicated_lines_density` gate, surfaced when #571 added the
- * `nextWriteIndex` threading to both call sites). Purely mechanical
- * extraction: no behavior change, and does NOT touch the confirmed/
+ * concurrency and reduce the results into the shape `runBatchFileDiagnostics`
+ * renders for a file list and a folder. It does NOT touch the confirmed/
  * unconfirmed semantics `collectFileDiagnosticResult`/`tallyConfirmation`
  * already encode — those, and `lens_diagnostics` mode=full's separate,
  * deliberately different confirmation gate in `tools/lens-diagnostics.ts`,
@@ -3608,7 +3604,7 @@ async function collectBatchDiagnostics(
 		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles: Math.max(0, files.length - results.length),
-		// #6680: the aggregate plan both renderers present and count from.
+		// #6680: the aggregate plan the renderer presents and counts from.
 		auxiliaryParams: auxParams,
 		auxiliaryRowsPreCount: auxiliaryRowsPre.length,
 		ruleFilteredOutCount: ruleFiltered.filteredOutCount,
