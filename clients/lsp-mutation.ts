@@ -13,7 +13,11 @@ import type { LineageHandle } from "./session-scope.js";
 import type { BlockerLedger } from "./blocker-ledger.js";
 import type { DiskChangeRuntime } from "./disk-changes.js";
 import type { AppliedWorkspaceEdit } from "./lsp/edits.js";
-import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
+import {
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+	resolveUnfolded,
+} from "./path-utils.js";
 import {
 	getMutationBridge,
 	type MutationBridgeDeps,
@@ -272,28 +276,14 @@ function combineResults(results: AppliedWorkspaceEdit[]): {
 }
 
 function uniqueDetails(
-	files: string[],
 	fileDetails: AppliedWorkspaceEdit["fileDetails"],
 ): AppliedWorkspaceEdit["fileDetails"] {
 	const byPath = new Map<string, AppliedWorkspaceEdit["fileDetails"][number]>();
-	// #2016: `files` and `fileDetails` name the same paths, so without this the
-	// map-build loop and the lookup below each pay `realpathSync.native` for the
-	// same path (~200 microseconds per call on Windows; since #3098 POSIX pays it
-	// too, measured at 1.8 microseconds for an existing path — still under any CI
-	// timing gate, so the waste stays invisible either way). The memo lives for
-	// one call, so it has no staleness window at all and needs no freshness
-	// design.
-	const keyMemo = new Map<string, string>();
-	const keyFor = (filePath: string): string => {
-		let key = keyMemo.get(filePath);
-		if (key === undefined) {
-			key = normalizeMapKey(resolveUnfolded(filePath));
-			keyMemo.set(filePath, key);
-		}
-		return key;
-	};
 	for (const detail of fileDetails) {
-		const key = keyFor(detail.filePath);
+		// #6375: keyed on the written path, so one file under two spellings is
+		// one record. `authorize` resolved it; resolved again, a moved link
+		// would be its target and lose its own record.
+		const key = normalizeEphemeralMapKey(detail.writtenPath);
 		const previous = byPath.get(key);
 		if (!previous) {
 			byPath.set(key, {
@@ -304,6 +294,7 @@ function uniqueDetails(
 		}
 		byPath.set(key, {
 			filePath: previous.filePath,
+			writtenPath: previous.writtenPath,
 			range:
 				previous.range && detail.range
 					? {
@@ -321,18 +312,7 @@ function uniqueDetails(
 			importsChanged: previous.importsChanged || detail.importsChanged,
 		});
 	}
-	return files.map(
-		(filePath) =>
-			byPath.get(keyFor(filePath)) ?? {
-				filePath,
-				// Resource operations have no already-computed text range. A small
-				// range is still enough to invalidate the touched-file turn state;
-				// never synchronously re-read the whole file here.
-				range: { start: 1, end: 1 },
-				authorshipUnknown: true,
-				importsChanged: true,
-			},
-	);
+	return [...byPath.values()];
 }
 
 /**
@@ -440,10 +420,9 @@ function directBookkeepingDeps(
 
 function bookkeepLspMutation(
 	context: LspMutationContext,
-	files: string[],
 	fileDetails: AppliedWorkspaceEdit["fileDetails"],
 ): void {
-	const details = uniqueDetails(files, fileDetails);
+	const details = uniqueDetails(fileDetails);
 	// Both branches record through `recordMutationOutcome`. The direct branch
 	// reaches it over the `runtime` and `cacheManager` its caller threaded. One
 	// caller structurally cannot thread them: `workspace/applyEdit`'s
@@ -459,7 +438,7 @@ function bookkeepLspMutation(
 			? directBookkeepingDeps(context, runtime, cacheManager)
 			: undefined;
 	for (const detail of details) {
-		const filePath = resolveUnfolded(detail.filePath);
+		const filePath = resolveUnfolded(detail.writtenPath);
 		// #2450 review round 2 (F4): the SAME recordability gate the bridge
 		// fallback applies internally, so the two branches agree on which files
 		// count as project source (`no-read-guard` / ignored / vendor).
@@ -504,8 +483,8 @@ function bookkeepLspMutation(
 			}
 		}
 	}
-	if (context.publishFilesTouched && files.length > 0) {
-		context.publishFilesTouched(files);
+	if (context.publishFilesTouched && details.length > 0) {
+		context.publishFilesTouched(details.map((detail) => detail.writtenPath));
 	}
 }
 
@@ -658,7 +637,7 @@ export function recordLspMutation(
 	const results = allResults(options);
 	const combined = combineResults(results);
 	if (options.bookkeep !== false && combined.files.length > 0) {
-		bookkeepLspMutation(context, combined.files, combined.fileDetails);
+		bookkeepLspMutation(context, combined.fileDetails);
 	}
 	const telemetry = telemetryFor(context, options);
 	if (context.emitSummary !== false) {

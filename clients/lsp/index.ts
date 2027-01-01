@@ -80,8 +80,8 @@ import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	rootsOverlap,
-	uriToPath,
 } from "../path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 export { isGone };
 import type {
 	LSPClientInfo,
@@ -7386,7 +7386,7 @@ export class LSPService {
 	 */
 	async incomingCalls(item: import("./client.js").LSPCallHierarchyItem) {
 		const spawned = await this.getClientForFile(
-			uriToPath(item.uri),
+			diskPathForSyscall(diskPathOfUri(item.uri)),
 			NAV_CLIENT_WAIT_TIMEOUT_MS,
 		);
 		if (!spawned) return [];
@@ -7401,7 +7401,7 @@ export class LSPService {
 	 */
 	async outgoingCalls(item: import("./client.js").LSPCallHierarchyItem) {
 		const spawned = await this.getClientForFile(
-			uriToPath(item.uri),
+			diskPathForSyscall(diskPathOfUri(item.uri)),
 			NAV_CLIENT_WAIT_TIMEOUT_MS,
 		);
 		if (!spawned) return [];

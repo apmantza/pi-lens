@@ -10,12 +10,8 @@
  * written out by hand, never derived from the helper under test.
  */
 import { describe, expect, it } from "vitest";
-import {
-	decodeFileUri,
-	uriKey,
-	uriToDiskPath,
-	uriToPath,
-} from "../../clients/path-utils.js";
+import { decodeFileUri, uriKey } from "../../clients/path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../../clients/path-types.js";
 import { widgetDiagnosticUri } from "../../clients/widget-state.js";
 import { buildLspNavigationEnvelope } from "../../tools/lsp-structured-output.js";
 
@@ -39,22 +35,19 @@ describe("Windows file URIs decode with Windows rules on every host (#5970)", ()
 		],
 	])("decodes %s to its Windows path", (_name, uri, expected) => {
 		expect(decodeFileUri(uri)).toBe(expected);
-		expect(uriToDiskPath(uri)).toBe(expected);
+		expect(diskPathForSyscall(diskPathOfUri(uri))).toBe(expected);
 	});
 
 	it("answers undefined for a URI that is not a decodable file URI", () => {
 		expect(decodeFileUri("jdt://contents/a.class")).toBeUndefined();
 		expect(decodeFileUri("not a uri")).toBeUndefined();
-		// uriToDiskPath keeps its documented fallback: the input as spelled.
-		expect(uriToDiskPath("jdt://contents/a.class")).toBe(
+		// diskPathOfUri keeps its documented fallback: the input as spelled.
+		expect(diskPathForSyscall(diskPathOfUri("jdt://contents/a.class"))).toBe(
 			"jdt://contents/a.class",
 		);
 	});
 
 	it("keys two spellings of one Windows file as one identity", () => {
-		expect(uriToPath("file:///c%3A/Users/dev/a.ts")).toBe(
-			uriToPath("file:///C:/Users/dev/a.ts"),
-		);
 		expect(uriKey("file:///c%3A/Users/dev/a.ts")).toBe(
 			uriKey("file:///C:/Users/dev/a.ts"),
 		);

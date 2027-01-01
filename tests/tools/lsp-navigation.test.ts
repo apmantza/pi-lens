@@ -352,7 +352,7 @@ describe("lsp_navigation tool", () => {
 	// #4687: the schema carries callHierarchyItem as an opaque object, so the
 	// LSP CallHierarchyItem shape is checked at execute, before any server call
 	// (MCP never validates the schema at all). Recurrence: a malformed item
-	// reaching `uriToPath` or the server, where it fails as an opaque error or
+	// reaching a URI reader or the server, where it fails as an opaque error or
 	// an empty "no callers" answer instead of a refusal naming the field.
 	const wellFormedItem = () => ({
 		name: "foo",
@@ -464,6 +464,47 @@ describe("lsp_navigation tool", () => {
 				.outgoingCalls,
 		).toHaveBeenCalledWith(callHierarchyItem);
 	});
+
+	// #6375: the client was picked from the key, so an item behind a linked
+	// folder asked the link target's project.
+	it.each(["incomingCalls", "outgoingCalls"] as const)(
+		"asks %s support of the file the item names",
+		async (operation) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+			try {
+				fs.mkdirSync(path.join(dir, "real"));
+				fs.writeFileSync(path.join(dir, "real", "item.py"), "");
+				fs.symlinkSync(
+					path.join(dir, "real"),
+					path.join(dir, "link"),
+					"junction",
+				);
+				const named = path.join(dir, "link", "item.py");
+				await createLspNavigationTool((flag) => flag === "lens-lsp").execute(
+					"item-link",
+					{
+						operation,
+						callHierarchyItem: {
+							...wellFormedItem(),
+							uri: pathToFileURL(named).href,
+						},
+					},
+					new AbortController().signal,
+					null,
+					{ cwd: dir },
+				);
+				expect(
+					(
+						mocked.service as {
+							getOperationSupport: ReturnType<typeof vi.fn>;
+						}
+					).getOperationSupport,
+				).toHaveBeenCalledWith(named);
+			} finally {
+				removeTempDirSync(dir);
+			}
+		},
+	);
 
 	it("adds workspaceSymbol hint when path is omitted and empty", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");

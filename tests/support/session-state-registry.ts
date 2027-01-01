@@ -98,11 +98,12 @@ import {
 	markDisposition,
 	resetDeferredDispositions,
 } from "../../clients/diagnostic-dispositions.js";
+import {} from "../../clients/dispatch/integration.js";
 import {
 	_getReverseDepsIndexCacheKeysForTests,
 	_seedReverseDepsIndexCacheForTests,
 	clearReverseDepsIndexCache,
-} from "../../clients/dispatch/integration.js";
+} from "../../clients/dispatch/cascade-reverse-deps.js";
 import {
 	classifyObservedRunner,
 	observeRunnerLatency,
@@ -572,6 +573,32 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"#4487: cascade neighbour errors this session's agent was shown and no later observation cleared; the next session's agent was never shown them, and the tree may have changed between sessions.",
 	},
 	{
+		id: "cascade-reverse-deps:reverseDepsIndexCache",
+		module: "dispatch/cascade-reverse-deps.ts",
+		state: "reverseDepsIndexCache",
+		policy: "session_start",
+		ownerKey: "project",
+		resetName: "clearReverseDepsIndexCache",
+		reason:
+			"A reverse-dependency index is a snapshot of a tree the next session may open at a different revision.",
+		probe: {
+			arm: () =>
+				_seedReverseDepsIndexCacheForTests(
+					"session-state-registry-probe",
+					{
+						projectRoot: "/probe",
+						generatedAt: "now",
+						imports: {},
+						importedBy: {},
+						source: "review-graph",
+					},
+					1,
+				),
+			isArmed: () => _getReverseDepsIndexCacheKeysForTests().length === 0,
+			reset: () => clearReverseDepsIndexCache(),
+		},
+	},
+	{
 		id: "collect-later-tier:observedRunners",
 		module: "dispatch/collect-later-tier.ts",
 		state: "slowRunners",
@@ -682,32 +709,6 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			},
 			isArmed: () => probeDeferredAnchor === undefined || !probeIsDeferred(),
 			reset: () => resetDeferredDispositions(),
-		},
-	},
-	{
-		id: "dispatch-integration:reverseDepsIndexCache",
-		module: "dispatch/integration.ts",
-		state: "reverseDepsIndexCache",
-		policy: "session_start",
-		ownerKey: "project",
-		resetName: "clearReverseDepsIndexCache",
-		reason:
-			"A reverse-dependency index is a snapshot of a tree the next session may open at a different revision.",
-		probe: {
-			arm: () =>
-				_seedReverseDepsIndexCacheForTests(
-					"session-state-registry-probe",
-					{
-						projectRoot: "/probe",
-						generatedAt: "now",
-						imports: {},
-						importedBy: {},
-						source: "review-graph",
-					},
-					1,
-				),
-			isArmed: () => _getReverseDepsIndexCacheKeysForTests().length === 0,
-			reset: () => clearReverseDepsIndexCache(),
 		},
 	},
 	{
@@ -1028,6 +1029,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 							fileDetails: [
 								{
 									filePath,
+									writtenPath: filePath,
 									range: { start: 1, end: 1 },
 									importsChanged: false,
 								},
@@ -2708,6 +2710,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6536: 1 -> 2. `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS` moved here from
 	// workspace-sweep.ts, an import-time constant no writer touches.
 	"dispatch/auxiliary-lsp.ts": 2,
+	// #6758: the reverse-dependency index cache, moved out of integration.ts.
+	"dispatch/cascade-reverse-deps.ts": 1,
 	// #5413: 1 -> 2. `flights`, the collect-later run in flight per (project,
 	// runner), is cleared by the same resetObservedRunnerLatency as
 	// `slowRunners`; runner-collect-later.test.ts "a session reset drops the
@@ -2748,7 +2752,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// each file's facts are released when its lane run settles.
 	// #4483 (9 -> 5): the captures' state moved to seed-lanes.ts, the language
 	// server's kinds to runner-selection.ts.
-	"dispatch/integration.ts": 5,
+	"dispatch/integration.ts": 4,
 	// #3968: the runner-id identity leaf beside the dispatcher — one Set fed
 	// by `RunnerRegistry.register` and re-derived at every process start
 	// (registration state, not session state); see the file-level exemption

@@ -43,8 +43,15 @@ import {
 	VERSION_LIMIT,
 } from "../../../clients/lsp/opengrep-private-root.js";
 import { OpengrepServer } from "../../../clients/lsp/servers/auxiliary.js";
-import { pathToUri, toPosix, uriToPath } from "../../../clients/path-utils.js";
+import {
+	decodeFileUri,
+	pathToUri,
+	toPosix,
+} from "../../../clients/path-utils.js";
+import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 import { removeTempDirSync } from "../test-utils.js";
+
+const fileOf = (uri: string) => decodeFileUri(uri)!;
 
 let home: string;
 let root: string;
@@ -115,7 +122,7 @@ function scriptedOpengrep() {
 			value: { kind: "end" },
 		});
 		for (const [uri, text] of files)
-			if (text !== undefined) await publish(uri, scan(uriToPath(uri), text));
+			if (text !== undefined) await publish(uri, scan(fileOf(uri), text));
 		for (const uri of seen) await publish(uri, []);
 		seen.push(...files.map(([uri]) => uri));
 	};
@@ -139,7 +146,7 @@ function scriptedOpengrep() {
 	server.onNotification("workspace/didChangeWorkspaceFolders", (p: any) => {
 		const files: Array<[string, string | undefined]> = [];
 		for (const added of p.event.added) {
-			const dir = uriToPath(added.uri);
+			const dir = fileOf(added.uri);
 			const ignore = path.join(dir, ".semgrepignore");
 			const skipped = existsSync(ignore) ? readFileSync(ignore, "utf8") : "";
 			for (const name of readdirSync(dir, { recursive: true }) as string[]) {
@@ -374,10 +381,7 @@ function harness(
 	/** The private copy of `file` in the newest folder. */
 	const copyUri = (file: string) =>
 		pathToUri(
-			path.join(
-				uriToPath(folderChanges().at(-1).params.event.added[0].uri),
-				file,
-			),
+			path.join(fileOf(folderChanges().at(-1).params.event.added[0].uri), file),
 		);
 	const publish = (uri: string, message: string) =>
 		fromServer("textDocument/publishDiagnostics", {
@@ -393,7 +397,7 @@ function harness(
 			)
 			.map((m) => [
 				m.method === "not-covered" ? "not-covered" : "publish",
-				path.basename(uriToPath(m.params.uri)),
+				path.basename(fileOf(m.params.uri)),
 				m.params.version,
 				...(m.params.diagnostics ?? []).map((d: any) => d.message),
 			]);
@@ -436,7 +440,7 @@ describe("opengrep private root ordering (#6506)", () => {
 		h.publish(first, "from one");
 		await h.scanStarted(2);
 		const a = h.copyUri("a.ts");
-		expect(readFileSync(uriToPath(a), "utf8")).toBe("three");
+		expect(readFileSync(fileOf(a), "utf8")).toBe("three");
 		// The server republishes older folders as empty: dropped.
 		h.publish(first, "");
 		h.publish(h.copyUri("b.ts"), "bee");
@@ -616,7 +620,20 @@ describe("opengrep private root ordering (#6506)", () => {
 		await h.send("textDocument/didOpen", "a.ts", 1, "one");
 		await h.until(() => h.folderChanges().length + h.answers().length > 0);
 		expect(h.answers()).toEqual([]);
-		expect(readFileSync(uriToPath(h.copyUri("a.ts")), "utf8")).toBe("one");
+		expect(readFileSync(fileOf(h.copyUri("a.ts")), "utf8")).toBe("one");
+	});
+
+	// Recurrence: #6375, the scanner read a document's key as its place, so a
+	// file behind a linked folder that leads out of the project was never scanned.
+	it("copies a file behind a linked folder that leads outside the root", async () => {
+		mkdirSync(path.join(home, "shared"));
+		symlinkSync(path.join(home, "shared"), path.join(root, "link"), "junction");
+		const h = harness();
+		await h.start();
+		await h.send("textDocument/didOpen", "link/a.ts", 1, "one");
+		await h.until(() => h.folderChanges().length + h.answers().length > 0);
+		expect(h.answers()).toEqual([]);
+		expect(readFileSync(fileOf(h.copyUri("link/a.ts")), "utf8")).toBe("one");
 	});
 
 	// Recurrence: #6512 V4, read as "nothing to say", a root spelling we do not
@@ -674,18 +691,24 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(readFileSync(keep, "utf8")).toBe("mine");
 	});
 
-	it("asks to be replaced after the version limit, only when idle", async () => {
-		const h = harness();
-		await h.start();
-		await h.send("textDocument/didOpen", "f0.ts", 0, "x");
-		await h.scanStarted(1);
-		for (let i = 1; i < VERSION_LIMIT; i++)
-			await h.send("textDocument/didOpen", `f${i}.ts`, 0, "x");
-		h.publish(h.copyUri("f0.ts"), "");
-		await h.scanStarted(2);
-		expect(h.wrapped.recycleDue()).toBe(false);
-		for (let i = 1; i < VERSION_LIMIT; i++)
-			h.publish(h.copyUri(`f${i}.ts`), "");
-		expect(h.wrapped.recycleDue()).toBe(true);
-	});
+	it(
+		"asks to be replaced after the version limit, only when idle",
+		async () => {
+			const h = harness();
+			await h.start();
+			await h.send("textDocument/didOpen", "f0.ts", 0, "x");
+			await h.scanStarted(1);
+			for (let i = 1; i < VERSION_LIMIT; i++)
+				await h.send("textDocument/didOpen", `f${i}.ts`, 0, "x");
+			h.publish(h.copyUri("f0.ts"), "");
+			await h.scanStarted(2);
+			expect(h.wrapped.recycleDue()).toBe(false);
+			for (let i = 1; i < VERSION_LIMIT; i++)
+				h.publish(h.copyUri(`f${i}.ts`), "");
+			expect(h.wrapped.recycleDue()).toBe(true);
+			// It writes VERSION_LIMIT (500) files: 2.1 to 3.9 s on the Windows runner,
+			// and over 5 s on a busy one (run 53124176674).
+		},
+		scaledTestTimeout(5_000),
+	);
 });

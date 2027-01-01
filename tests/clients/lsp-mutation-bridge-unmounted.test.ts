@@ -41,7 +41,12 @@ function resultFor(filePath: string) {
 			appliedOperationIndexes: [0],
 			operationCounts: { textEdits: 1, create: 0, rename: 0, delete: 0 },
 			fileDetails: [
-				{ filePath, range: { start: 1, end: 1 }, importsChanged: false },
+				{
+					filePath,
+					writtenPath: filePath,
+					range: { start: 1, end: 1 },
+					importsChanged: false,
+				},
 			],
 		},
 	];

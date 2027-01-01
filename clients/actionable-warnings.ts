@@ -2311,7 +2311,8 @@ export async function applyConservativeActionableWarningFixes(args: {
 				});
 				settleOwnWrite?.();
 				appliedResults.push(applied);
-				for (const changedFile of applied.files) changedFiles.add(changedFile);
+				for (const { writtenPath } of applied.fileDetails)
+					changedFiles.add(writtenPath);
 				summary.applied++;
 			} catch (err) {
 				if (err instanceof StaleWorkspaceEditContentError) {
@@ -2328,8 +2329,8 @@ export async function applyConservativeActionableWarningFixes(args: {
 				).appliedWorkspaceEdit;
 				if (partial) {
 					appliedResults.push(partial);
-					for (const changedFile of partial.files)
-						changedFiles.add(changedFile);
+					for (const { writtenPath } of partial.fileDetails)
+						changedFiles.add(writtenPath);
 				}
 				const message = err instanceof Error ? err.message : String(err);
 				args.dbg?.(

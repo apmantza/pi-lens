@@ -17,9 +17,9 @@ import {
 	pathsEqual,
 	realpathOrResolveAsync,
 	relativeInside,
-	uriToDiskPath,
-	uriToPath,
+	uriKey,
 } from "./path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import {
 	convertCharacterOffset,
 	type PositionEncoding,
@@ -90,7 +90,13 @@ interface DeleteFileOp {
 }
 
 interface AppliedWorkspaceFileDetail {
+	/** The file as the server named it: shown, reopened and told to servers. */
 	filePath: string;
+	/**
+	 * The path `authorize()` answered: the file written, or for a delete or
+	 * rename the entry itself. Bookkeeping reads only this one.
+	 */
+	writtenPath: string;
 	range?: { start: number; end: number };
 	ranges?: Array<{ start: number; end: number }>;
 	authorshipUnknown?: boolean;
@@ -795,13 +801,18 @@ type WorkspaceEditOp = (
 	index: number;
 };
 
+/** The file `uri` names, to open and to report; `uriKey` is what compares. */
+function addressed(uri: string): string {
+	return diskPathForSyscall(diskPathOfUri(uri));
+}
+
 function pathIndexKey(uri: string): string {
-	// uriToPath already resolves the path through normalizeFilePath, including
+	// uriKey already resolves the path through normalizeFilePath, including
 	// realpath canonicalization for existing files. Re-canonicalizing that
 	// result with normalizeMapKey made every planner lookup perform a second
 	// synchronous filesystem walk; this index is call-scoped, so the cheap fold
 	// is sufficient after the first canonicalization.
-	return normalizeEphemeralMapKey(uriToPath(uri));
+	return normalizeEphemeralMapKey(uriKey(uri));
 }
 
 function textEditOriginKey(origin: TextEditOrigin): string {
@@ -843,8 +854,8 @@ function parseResource(
 function plannedDiskPaths(planned: WorkspaceEditOp[]): string[] {
 	return planned.flatMap((op) =>
 		op.kind === "rename"
-			? [uriToDiskPath(op.oldUri), uriToDiskPath(op.newUri)]
-			: [uriToDiskPath(op.uri)],
+			? [addressed(op.oldUri), addressed(op.newUri)]
+			: [addressed(op.uri)],
 	);
 }
 
@@ -862,7 +873,7 @@ export function workspaceEditTextPaths(edit: {
 	documentChanges?: unknown[];
 }): string[] {
 	return planWorkspaceEdit(edit).flatMap((op) =>
-		op.kind === "text" ? [uriToDiskPath(op.uri)] : [],
+		op.kind === "text" ? [addressed(op.uri)] : [],
 	);
 }
 
@@ -1356,22 +1367,22 @@ export function summarizeWorkspaceEdit(
 	const lines: string[] = [];
 	for (const [uri, edits] of flattenWorkspaceTextEdits(edit))
 		lines.push(
-			`Apply ${edits.length} edit(s) to ${relativeToCwd(uriToPath(uri), cwd)}`,
+			`Apply ${edits.length} edit(s) to ${relativeToCwd(addressed(uri), cwd)}`,
 		);
 	for (const change of edit.documentChanges ?? []) {
 		if (!isRecord(change) || typeof change.kind !== "string") continue;
 		if (change.kind === "create" && typeof change.uri === "string")
-			lines.push(`Create ${relativeToCwd(uriToPath(change.uri), cwd)}`);
+			lines.push(`Create ${relativeToCwd(addressed(change.uri), cwd)}`);
 		else if (
 			change.kind === "rename" &&
 			typeof change.oldUri === "string" &&
 			typeof change.newUri === "string"
 		)
 			lines.push(
-				`Rename ${relativeToCwd(uriToPath(change.oldUri), cwd)} → ${relativeToCwd(uriToPath(change.newUri), cwd)}`,
+				`Rename ${relativeToCwd(addressed(change.oldUri), cwd)} → ${relativeToCwd(addressed(change.newUri), cwd)}`,
 			);
 		else if (change.kind === "delete" && typeof change.uri === "string")
-			lines.push(`Delete ${relativeToCwd(uriToPath(change.uri), cwd)}`);
+			lines.push(`Delete ${relativeToCwd(addressed(change.uri), cwd)}`);
 	}
 	return lines;
 }
@@ -1652,7 +1663,7 @@ async function createWorkspaceUriConfiner(
 				(parsed.host !== "" && parsed.hostname !== "localhost")
 			)
 				throw new Error("URI must be a local file URI");
-			filePath = uriToPath(uri);
+			filePath = uriKey(uri);
 		} catch (err) {
 			throw new Error(
 				`invalid workspace edit URI ${uri}: ${err instanceof Error ? err.message : String(err)}`,
@@ -1661,7 +1672,7 @@ async function createWorkspaceUriConfiner(
 		}
 		if (!path.isAbsolute(filePath))
 			throw new Error(`workspace edit path escapes workspace: ${uri}`);
-		const diskPath = uriToDiskPath(uri);
+		const diskPath = addressed(uri);
 		await confine(diskPath, "file", uri);
 		if (target === "entry") await confine(diskPath, "entry", uri);
 		return filePath;
@@ -1875,8 +1886,8 @@ async function preflightWorkspaceEdit(
 			// whose decoded paths differ even though they collapse to a single key on a
 			// case-insensitive filesystem — so compare the decoded disk paths here, and
 			// treat a same-key-different-case pair as a real rename below.
-			const oldDisk = uriToDiskPath(op.oldUri);
-			const newDisk = uriToDiskPath(op.newUri);
+			const oldDisk = addressed(op.oldUri);
+			const newDisk = addressed(op.newUri);
 			if (toPosix(path.resolve(oldDisk)) === toPosix(path.resolve(newDisk))) {
 				throw new Error("rename source and destination must differ");
 			}
@@ -2194,7 +2205,7 @@ async function applyPlannedWorkspaceEdit(
 				uri: string,
 				kind: WorkspaceEditTarget,
 			): Promise<string> => {
-				const resolved = await confine(uriToDiskPath(uri), kind, uri);
+				const resolved = await confine(addressed(uri), kind, uri);
 				assertInsideWritableRoots([resolved], sessionRoot);
 				return resolved;
 			};
@@ -2223,10 +2234,9 @@ async function applyPlannedWorkspaceEdit(
 					continue;
 				}
 				if (op.kind === "text") {
-					// Report/key on the normalized path (forward-slash, realpath-canonical),
-					// but read/write the authorized on-disk path so the URI's casing is
-					// honored on win32 (see uriToDiskPath).
-					const filePath = uriToPath(op.uri);
+					// Report the file as addressed; read and write the path the
+					// confinement check answered.
+					const filePath = addressed(op.uri);
 					const diskPath = await authorize(op.uri, "file");
 					const written = textWrites.get(op);
 					const base = written?.base ?? (await fs.readFile(diskPath, "utf-8"));
@@ -2264,6 +2274,7 @@ async function applyPlannedWorkspaceEdit(
 					touchedFiles.add(filePath);
 					fileDetails.push({
 						filePath,
+						writtenPath: diskPath,
 						range: { start, end },
 						ranges: edits.map((item) => ({
 							start: item.range.start.line + 1,
@@ -2283,18 +2294,16 @@ async function applyPlannedWorkspaceEdit(
 						`Applied ${edits.length} edit(s) to ${relativeToCwd(filePath, cwd)}`,
 					);
 				} else if (op.kind === "create") {
-					// Create on the decoded path so `NewFile.txt` is not lowercased on win32;
-					// report/key on the normalized path.
-					const filePath = uriToPath(op.uri);
-					const diskPath = uriToDiskPath(op.uri);
+					const filePath = addressed(op.uri);
 					const file = await authorize(op.uri, "file");
 					await fs.mkdir(path.dirname(file), { recursive: true });
 					if (op.options?.overwrite) await fs.writeFile(file, "", "utf-8");
 					else await fs.writeFile(file, "", { flag: "wx" });
-					resourceChanges.push({ filePath: diskPath, type: FILE_CREATED });
+					resourceChanges.push({ filePath, type: FILE_CREATED });
 					touchedFiles.add(filePath);
 					fileDetails.push({
 						filePath,
+						writtenPath: file,
 						range: { start: 1, end: 1 },
 						authorshipUnknown: true,
 						importsChanged: false,
@@ -2302,12 +2311,8 @@ async function applyPlannedWorkspaceEdit(
 					markApplied(1);
 					descriptions.push(`Created ${relativeToCwd(filePath, cwd)}`);
 				} else if (op.kind === "rename") {
-					// Rename on the decoded paths so the destination casing is honored (and a
-					// case-only rename actually changes the name); report on normalized paths.
-					const oldPath = uriToPath(op.oldUri);
-					const newPath = uriToPath(op.newUri);
-					const oldDisk = uriToDiskPath(op.oldUri);
-					const newDisk = uriToDiskPath(op.newUri);
+					const oldPath = addressed(op.oldUri);
+					const newPath = addressed(op.newUri);
 					const from = await authorize(op.oldUri, "entry");
 					const to = await authorize(op.newUri, "entry");
 					await fs.mkdir(path.dirname(to), { recursive: true });
@@ -2315,20 +2320,22 @@ async function applyPlannedWorkspaceEdit(
 						await fs.rm(to, { recursive: true, force: true });
 					await fs.rename(from, to);
 					resourceChanges.push(
-						{ filePath: oldDisk, type: FILE_DELETED },
-						{ filePath: newDisk, type: FILE_CREATED },
+						{ filePath: oldPath, type: FILE_DELETED },
+						{ filePath: newPath, type: FILE_CREATED },
 					);
 					touchedFiles.add(oldPath);
 					touchedFiles.add(newPath);
 					fileDetails.push(
 						{
 							filePath: oldPath,
+							writtenPath: from,
 							range: { start: 1, end: 1 },
 							authorshipUnknown: true,
 							importsChanged: true,
 						},
 						{
 							filePath: newPath,
+							writtenPath: to,
 							range: { start: 1, end: 1 },
 							authorshipUnknown: true,
 							importsChanged: true,
@@ -2339,16 +2346,17 @@ async function applyPlannedWorkspaceEdit(
 						`Renamed ${relativeToCwd(oldPath, cwd)} → ${relativeToCwd(newPath, cwd)}`,
 					);
 				} else {
-					const filePath = uriToPath(op.uri);
-					const diskPath = uriToDiskPath(op.uri);
-					await fs.rm(await authorize(op.uri, "entry"), {
+					const filePath = addressed(op.uri);
+					const entry = await authorize(op.uri, "entry");
+					await fs.rm(entry, {
 						recursive: op.options?.recursive === true,
 						force: false,
 					});
-					resourceChanges.push({ filePath: diskPath, type: FILE_DELETED });
+					resourceChanges.push({ filePath, type: FILE_DELETED });
 					touchedFiles.add(filePath);
 					fileDetails.push({
 						filePath,
+						writtenPath: entry,
 						range: { start: 1, end: 1 },
 						authorshipUnknown: true,
 						importsChanged: true,

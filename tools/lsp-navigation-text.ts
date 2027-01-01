@@ -24,7 +24,7 @@
  * table).
  *
  * Display paths are project-relative through one resolver built per render call
- * (`createDisplay`), and decode URIs through `uriToDiskPath` (never `uriToPath`,
+ * (`createDisplay`), and decode URIs through `decodeFileUri` (never `uriKey`,
  * whose `realpath` is map-key normalization and would pay filesystem I/O per
  * location). An executed command's value is the one exception: its payload is
  * the server's arbitrary value, so it renders as compact single-line JSON.
@@ -34,7 +34,7 @@ import { SYMBOL_KIND_NAMES } from "../clients/lsp-document-symbols.js";
 import {
 	createProjectRelativePathResolver,
 	toDisplayPath,
-	uriToDiskPath,
+	decodeFileUri,
 } from "../clients/path-utils.js";
 import { SEVERITY_NAMES } from "./lsp-diagnostics.js";
 import { lspNavigationTextSurround } from "./lsp-structured-output.js";
@@ -98,12 +98,12 @@ function createDisplay(cwd: string): Display {
 	const file = (filePath: string): string =>
 		toDisplayPath(resolveDisplay(filePath) || filePath);
 	const uri = (value: string): string => {
-		const diskPath = uriToDiskPath(value);
+		const diskPath = decodeFileUri(value);
 		// A non-file URI scheme (`jdt:`, `untitled:`, `zipfile:`) is not a
 		// filesystem path, so host-native separator folding must not mangle it.
-		return diskPath === value && /^[A-Za-z][A-Za-z0-9+.-]+:/.test(value)
+		return diskPath === undefined && /^[A-Za-z][A-Za-z0-9+.-]+:/.test(value)
 			? value
-			: file(diskPath);
+			: file(diskPath ?? value);
 	};
 	return { file, uri };
 }

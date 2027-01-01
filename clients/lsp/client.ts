@@ -148,7 +148,8 @@ import type {
 	TransportWrapper,
 	WrappedTransport,
 } from "./opengrep-private-root.js";
-import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
+import { deletedMapKey, normalizeMapKey, uriKey } from "./path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import { carryUntoldFindings } from "./pending-aux-coverage.js";
 import {
 	ADVERTISED_POSITION_ENCODINGS,
@@ -2148,7 +2149,7 @@ function noteNotCovered(
 	uri: string,
 	version: number,
 ): void {
-	const normalizedPath = normalizeMapKey(uriToPath(uri));
+	const normalizedPath = uriKey(uri);
 	recordPublicationReceipt(state, normalizedPath, version);
 	(state.notCoveredVersions ??= new Map()).set(normalizedPath, version);
 	state.diagnosticEmitter.emit(NOT_COVERED, normalizedPath);
@@ -2678,8 +2679,8 @@ export function setupIncomingHandlers(
 			// time-since-didOpen.
 			const publishReceivedAt = Date.now();
 			const receivedUnder = state.serverStatus?.revision;
-			const filePath = uriToPath(params.uri);
-			const normalizedPath = normalizeMapKey(filePath);
+			const filePath = uriKey(params.uri);
+			const normalizedPath = filePath;
 			const docVersion = params.version;
 			state.notCoveredVersions?.delete(normalizedPath);
 			// #6230 L2: the receipt is capped at the sends that had left when it
@@ -3084,7 +3085,7 @@ export function setupIncomingHandlers(
 			const { uri, documentVersion, checked } = analyzedRule.read(params);
 			if (typeof uri !== "string" || typeof documentVersion !== "number")
 				return;
-			const normalizedPath = normalizeMapKey(uriToPath(uri));
+			const normalizedPath = uriKey(uri);
 			// A closed document has no version, so its late notice drops here too.
 			if (state.documents.versions.get(normalizedPath) !== documentVersion)
 				return;
@@ -3374,12 +3375,10 @@ export function setupIncomingHandlers(
 						toRepull,
 						REFRESH_REPULL_CONCURRENCY,
 						async (normalizedPath) => {
-							const uri = state.documents.uri(normalizedPath);
-							const filePath = uri ? uriToPath(uri) : normalizedPath;
 							// The pool's own scope: an abort nobody holds (#5097).
 							await state.pulls.request(
 								pullHostOf(state),
-								filePath,
+								normalizedPath,
 								undefined,
 								getAmbientAbortSignal(),
 							);
@@ -3698,7 +3697,7 @@ function noteCreationsAwaitingRefresh(
 	if (suffix === undefined || !holdsForRefresh(state)) return;
 	let forgotten = false;
 	for (const { uri, type } of changes) {
-		const path = normalizeMapKey(uriToPath(uri));
+		const path = uriKey(uri);
 		if (type === FILE_DELETED)
 			forgotten = state.createdAwaitingRefresh?.delete(path) || forgotten;
 		else if (type === FILE_CREATED && uri.endsWith(suffix)) {
@@ -5025,7 +5024,8 @@ async function sendSaveAfterContent(
 	if (
 		saved ||
 		(pushedFindingMissing(state, normalizedPath) &&
-			(await readBoundedFileAsync(uriToPath(uri))).text === content)
+			(await readBoundedFileAsync(diskPathForSyscall(diskPathOfUri(uri))))
+				.text === content)
 	) {
 		const save = await sendDidSave(state, normalizedPath, uri, content);
 		return owed ? save : "none";
@@ -6406,9 +6406,7 @@ function validateWorkspaceEditVersions(
 			textDocument.version == null
 		)
 			continue;
-		const current = state.documents.versions.get(
-			normalizeMapKey(uriToPath(textDocument.uri)),
-		);
+		const current = state.documents.versions.get(uriKey(textDocument.uri));
 		if (current === undefined || current !== textDocument.version) {
 			throw new Error(
 				`stale workspace edit document version for ${textDocument.uri}`,

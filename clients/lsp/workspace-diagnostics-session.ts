@@ -49,7 +49,7 @@ export function workspaceDiagnosticsCacheSessionStart(): number {
  *
  * One record per created path per language-server client: the last time that
  * client SENT a `Created` watched-files notification for the path, keyed by
- * its server id, root and the path (normalized by the caller, `uriToPath`).
+ * its server id, root and the path (normalized by the caller, `uriKey`).
  * Only that server can answer differently because of it, and only for files
  * under that root. #4346: the path decides which entries it touches. The
  * workspace-diagnostics cache refuses an entry only for a created path in the

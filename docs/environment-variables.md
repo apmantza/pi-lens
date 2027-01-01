@@ -17,7 +17,7 @@ after start.
 The idle-window variables (`PI_LENS_LSP_IDLE_EVICT_MS`, `PI_LENS_TS_IDLE_EVICT_MS`,
 `PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS`, `PI_LENS_WORD_INDEX_IDLE_EVICT_MS`,
 `PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS`, `PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS`,
-`PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS`, `PI_LENS_READ_GUARD_IDLE_EVICT_MS` and
+`PI_LENS_READ_GUARD_IDLE_EVICT_MS` and
 `PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS`) read a positive integer of
 milliseconds: zero, text the numeric rule refuses or a number above
 `9007199254740991` (the largest safe integer) is the default. For

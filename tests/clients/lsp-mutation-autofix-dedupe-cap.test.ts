@@ -49,7 +49,12 @@ function record(context: LspMutationContext, filePath: string): void {
 					delete: 0,
 				},
 				fileDetails: [
-					{ filePath, range: { start: 1, end: 2 }, importsChanged: false },
+					{
+						filePath,
+						writtenPath: filePath,
+						range: { start: 1, end: 2 },
+						importsChanged: false,
+					},
 				],
 			},
 		],

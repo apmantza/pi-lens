@@ -18,7 +18,8 @@ import type { OpenDocuments } from "./open-documents.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import type { LSPDiagnostic, LSPHover } from "./client.js";
 import { lspLineTextAt } from "./content-scan.js";
-import { normalizeMapKey, uriToPath } from "./path-utils.js";
+import { normalizeMapKey } from "./path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 
 export type PositionEncoding = "utf-8" | "utf-16" | "utf-32";
 
@@ -300,7 +301,7 @@ function ingestRelatedInformation(
 	missing: MissingPositionContent[],
 ): NonNullable<LSPDiagnostic["relatedInformation"]> {
 	return diagnostics.map((info) => {
-		const relatedPath = uriToPath(info.location.uri);
+		const relatedPath = diskPathForSyscall(diskPathOfUri(info.location.uri));
 		const relatedBinding =
 			normalizeMapKey(relatedPath) === primaryBinding.pathKey
 				? primaryBinding

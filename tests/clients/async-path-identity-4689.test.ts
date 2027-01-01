@@ -381,7 +381,8 @@ describe("#4689 batch 10: the async identity seam", () => {
 				]),
 			},
 		);
-		expect(applied.files).toEqual([real(t.realFile)]);
+		// #6375: reported as the address names it; the edit wrote the real file.
+		expect(applied.files).toEqual([viaAlias(t, t.realFile)]);
 		expect(fs.readFileSync(t.realFile, "utf8")).toBe(
 			"// touched\nexport const real = 1;\n",
 		);
