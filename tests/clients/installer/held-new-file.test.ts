@@ -273,10 +273,12 @@ describe("a new tool file that Windows still holds (refs #4835)", () => {
 		installTflint();
 		hold(intoBin("tflint.exe"), "EBUSY");
 		const realRm = fsp.rm;
-		vi.spyOn(fsp, "rm").mockImplementation(async (target, options) => {
-			if (String(target).includes(".stage-")) throw errno("EBUSY", "unlink");
-			return realRm(target, options);
-		});
+		const removal = vi
+			.spyOn(fsp, "rm")
+			.mockImplementation(async (target, options) => {
+				if (String(target).includes(".stage-")) throw errno("EBUSY", "unlink");
+				return realRm(target, options);
+			});
 		const { installer } = await load();
 
 		expect(await installer.installTool("tflint")).toBe(false);
@@ -286,6 +288,11 @@ describe("a new tool file that Windows still holds (refs #4835)", () => {
 		expect(text).not.toContain("auto-install tflint: exception");
 		expect(text).toMatch(
 			/could not remove .*\.stage-tflint-.*EBUSY: held, unlink/,
+		);
+		// Windows holds a file being deleted too; Node's own retries wait it out.
+		expect(removal).toHaveBeenCalledWith(
+			expect.stringContaining(".stage-"),
+			expect.objectContaining({ maxRetries: 5, retryDelay: 200 }),
 		);
 	});
 
