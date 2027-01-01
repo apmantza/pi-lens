@@ -545,14 +545,16 @@ describe("turn-end blocker freshness (#1631)", () => {
 		});
 
 		it("delivers a failed deferred runner's warning-only finding as advisory", async () => {
-			const { content, metadata } = await runDeferredFailed({
+			const { content, metadata, hasBlockers } = await runDeferredFailed({
 				diagnostics: [
 					{ id: "warn-id", message: "WARN-ONLY-PROBE", semantic: "warning" },
 				],
 			});
 			expect(content).toContain("WARN-ONLY-PROBE");
 			expect(content).toContain("ℹ️ Advisory (optional):");
-			expect(content).not.toContain("blockers before continuing");
+			// The record holds no instruction text (the renderer adds it), so the
+			// flag says whether this finding blocks.
+			expect(hasBlockers).toBe(false);
 			expect(content).not.toContain("Deferred runner");
 			expect(metadata).toMatchObject({ delivered: 1, failed: 0 });
 		});

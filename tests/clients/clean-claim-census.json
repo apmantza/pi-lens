@@ -1946,8 +1946,7 @@
    "\"\"",
    "\"turn_end\"",
    "\"lens-guard\"",
-   "`ℹ️ Advisory${error ? \"\" : \" (optional)\"}:\\n`",
-   "`${label}${raw}`"
+   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" (optional)\"}:\\n${raw}`"
   ]
  },
  "clients/turn-end/deps.ts": {
