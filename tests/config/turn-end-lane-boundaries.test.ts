@@ -32,7 +32,7 @@ function laneSources(): Array<{ file: string; stripped: string }> {
 /** The lane files, comment-and-string blanked so prose cannot satisfy a rule. */
 const LANE_SOURCES = laneSources();
 
-const TIER_PUSH_RE = /\b(blockerParts|staleSecretParts|advisoryParts)\.push\(/;
+const ADD_PART_RE = /\.addPart\(/;
 const GATE_CALL_RE = /\bgateFindingsByPathFreshness\(/;
 
 describe("turn-end lane boundaries (#1892)", () => {
@@ -55,15 +55,15 @@ describe("turn-end lane boundaries (#1892)", () => {
 	// Recurrence prevented: the `@delivery-surface:` seam scan in
 	// `tests/clients/finding-delivery-gate.test.ts` reads exactly
 	// `clients/runtime-turn.ts` and `tools/lens-diagnostics.ts`. A lane that
-	// pushed its section straight into a tier from its own file would be an
+	// added its section straight into the message from its own file would be an
 	// agent-facing render seam that scan cannot see, so a new untagged,
 	// unregistered delivery surface would ship green. Lanes RETURN parts
-	// (`TurnEndLaneParts`); the composer owns the push.
+	// (`TurnEndLaneParts`); the composer owns the add.
 	it(
-		"no lane pushes into a turn tier — the tag scan only reads the composer",
+		"no lane adds to the message itself — the composer tags each add",
 		() => {
 			const offenders = LANE_SOURCES.filter((s) =>
-				TIER_PUSH_RE.test(s.stripped),
+				ADD_PART_RE.test(s.stripped),
 			).map((s) => s.file);
 			expect(offenders, offenders.join(", ")).toEqual([]);
 		},

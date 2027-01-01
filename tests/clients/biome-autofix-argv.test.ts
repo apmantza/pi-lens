@@ -65,7 +65,7 @@ describe("BiomeClient.fixFileAsync — autofix argv order + cwd (#1247 review)",
 			const { BiomeClient } = await import("../../clients/biome-client.js");
 			const client = new BiomeClient();
 			const result = await client.fixFileAsync(filePath, tmpDir);
-			expect(result.success).toBe(true);
+			expect(result.failed).toBeUndefined();
 
 			// ensureAvailable() spawns a `--version` probe first; the fix call
 			// is the one whose args contain the `lint` subcommand.

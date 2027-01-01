@@ -145,9 +145,12 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
+/** The fake ruff rewrites the file: one fix when no finding is the file's own. */
+const REWRITE_ALONE = 1;
+
 interface Observed {
 	fixed: number;
-	success: boolean;
+	failed: string | undefined;
 	/** The absolute path the client handed ruff as argv. */
 	argvPath: string;
 	/** The spelling the vector was rewritten to. */
@@ -205,7 +208,7 @@ async function runAutofix(
 		);
 	return {
 		fixed: result.fixed,
-		success: result.success,
+		failed: result.failed,
 		argvPath,
 		reported,
 	};
@@ -227,14 +230,14 @@ describe("ruff reported-path attribution (#3286)", () => {
 
 	it("counts the absolute filename ruff echoes back as the dispatched file's own (#3286)", async () => {
 		const observed = await runAutofix(({ argvPath }) => argvPath);
-		expect(observed.success).toBe(true);
+		expect(observed.failed).toBeUndefined();
 		expect(observed.fixed).toBe(VECTOR_FIXABLE);
 	});
 
 	it("does not count a sibling Python file's fixable findings (#3286)", async () => {
 		const observed = await runAutofix(({ siblingPath }) => siblingPath);
-		expect(observed.success).toBe(true);
-		expect(observed.fixed).toBe(0);
+		expect(observed.failed).toBeUndefined();
+		expect(observed.fixed).toBe(REWRITE_ALONE);
 	});
 
 	// Both directions matter: on a case-folding host these are ONE file and the
@@ -245,7 +248,9 @@ describe("ruff reported-path attribution (#3286)", () => {
 			path.join(path.dirname(argvPath), path.basename(argvPath).toUpperCase()),
 		);
 		expect(observed.reported).not.toBe(observed.argvPath);
-		expect(observed.success).toBe(true);
-		expect(observed.fixed).toBe(HOST_FOLDS_PATH_CASE ? VECTOR_FIXABLE : 0);
+		expect(observed.failed).toBeUndefined();
+		expect(observed.fixed).toBe(
+			HOST_FOLDS_PATH_CASE ? VECTOR_FIXABLE : REWRITE_ALONE,
+		);
 	});
 });

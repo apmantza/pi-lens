@@ -31,7 +31,7 @@ import {
 } from "../inline-blocker-dispositions.js";
 import { absorbLatePrimaryBlockers } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
-import { type BlockerSection, blockerSection } from "../open-blockers.js";
+import { blockerSection } from "../open-blockers.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import {
 	normalizeMapKey,
@@ -48,19 +48,16 @@ import {
 	markWidgetFileBlockersStale,
 	retireWidgetDependencyDriftBlockers,
 } from "../widget-state.js";
-import type { DeliveryHold } from "./delivery-holds.js";
+import type { BlockerSaid, TurnEndPart } from "./message.js";
 
 type StaleAxis = "dependency-drift" | "self-drift";
 
 /** One replay part of this turn's message. */
 export interface ReplayPart {
-	/** The text in full: the commit gate's, and the key of holds and citations. */
-	part: string;
-	said: BlockerSection & { filePath: string };
+	/** Its text in full, which is the commit gate's; `replay` says it now. */
+	part: TurnEndPart & { replay: BlockerSaid };
 	/** A demoted blocker rides the advisory tier. */
 	demoted: boolean;
-	/** What delivering the part commits. */
-	hold?: DeliveryHold;
 }
 
 /** The fields of the turn end's deps these rules read, each when it needs it. */
@@ -78,7 +75,7 @@ export interface RecordedBlockers {
 	/** In the order of the records. */
 	replay: ReplayPart[];
 	/** #4483: the errors a late answer found to be older than the session. */
-	older: { filePath: string; part: string; onDelivered(): void }[];
+	older: TurnEndPart[];
 	/** #6623: counts the notes this turn end leaves out. */
 	commitSilentCounts(): void;
 	/** #1944/#1950: demotions retired after their delivery limit, so far. */
@@ -397,8 +394,12 @@ export function liveReplayPart(
 ): ReplayPart {
 	const section = blockerSection(cwd, blocker, policy, host, transcript);
 	return {
-		part: section.whole,
-		said: { filePath: blocker.filePath, ...section },
+		part: {
+			text: section.whole,
+			// #4617: the part is about this file, which a no-write turn did not edit.
+			speaksFor: { cites: [blocker.filePath] },
+			replay: { filePath: blocker.filePath, ...section },
+		},
 		demoted: false,
 	};
 }
@@ -413,7 +414,7 @@ export function liveReplayPart(
 export function blockerPartsToSay(
 	runtime: RuntimeCoordinator,
 	parts: readonly string[],
-	replayed: ReadonlyMap<string, ReplayPart["said"]>,
+	replayed: ReadonlyMap<string, BlockerSaid>,
 ): string[] {
 	const written = new Set(
 		runtime.getFilesChangedSince(runtime.turnStartProjectSeq),
@@ -599,14 +600,17 @@ export function settleRecordedBlockers(args: {
 				silentCounts.push(countDelivery);
 			continue;
 		}
-		const part =
+		const text =
 			(countDelivery ? section.text : section.whole) +
 			(note ? `\n${note}` : "");
 		replay.push({
-			part,
-			said: { filePath: bPath, ...section },
+			part: {
+				text,
+				speaksFor: { cites: [bPath] },
+				replay: { filePath: bPath, ...section },
+				...(hold && { hold }),
+			},
 			demoted: true,
-			...(hold && { hold: { part, ...hold } }),
 		});
 	}
 	policyRun.close();
@@ -620,8 +624,12 @@ export function settleRecordedBlockers(args: {
 			}
 			const file = toDisplayPath(toRunnerDisplayPath(cwd, filePath));
 			const owner = { editedFile: filePath, root: cwd };
-			const part = olderErrorsText(rows, file, owner);
-			return [{ filePath, part, onDelivered: told }];
+			const part: TurnEndPart = {
+				text: olderErrorsText(rows, file, owner),
+				speaksFor: { cites: [filePath] },
+				hold: { onDelivered: told },
+			};
+			return [part];
 		});
 
 	return {

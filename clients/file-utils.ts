@@ -48,7 +48,13 @@ import {
 	loadPiLensConfigInDir,
 	loadPiLensProjectConfigWithChain,
 } from "./project-lens-config.js";
-import { safeSpawnAsync } from "./safe-spawn.js";
+import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
+import {
+	firstOutputLine,
+	processCutShort,
+} from "./dispatch/runners/utils/spawn-outcome.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
+import { stripAnsi } from "./sanitize.js";
 import {
 	isPiOwnedTempPath,
 	isEphemeralCheckoutRoot,
@@ -2073,28 +2079,105 @@ export function resolveWriteResult(
 }
 
 /**
- * Spawn a command and detect whether it modified a file on disk.
- * Returns 1 if the file content changed after the command ran, 0 otherwise,
- * whatever its exit code (see {@link resolveWriteResult}).
- * Useful for auto-fix tools (ESLint, Stylelint, RuboCop, etc.).
+ * How one fixer says "I ran and findings remain" (its row in `tool-policy.ts`).
+ * Exit 0 is always a run. `report` names what stdout must hold for a `remain`
+ * code to count, where the tool exits the same way for a refused config.
+ */
+export interface AutofixExit {
+	readonly remain?: readonly number[];
+	readonly report?: "text" | "json";
+	/** The tool's own "none of the named files is mine" answer (#6839). */
+	readonly nothingToDo?: (run: SpawnResult) => boolean;
+}
+
+/**
+ * One autofix run, judged (#6828). `changed` and `failed` are separate facts: a
+ * fixer can rewrite the file and then fail. `failed` is the tool's own cause.
+ * Neither set means it had nothing to fix, or was not tried.
+ */
+export interface AutofixResult {
+	changed: boolean;
+	failed?: string;
+}
+
+/**
+ * Why a fixer run failed, or undefined when it did not. An aborted run (the
+ * caller gave up) and a trust refusal (recorded at the spawn) are not failures.
+ */
+export function autofixFailure(
+	run: SpawnResult,
+	exit: AutofixExit = {},
+): string | undefined {
+	if (run.failure === "aborted") return undefined;
+	if (run.spawnFailure?.kind === "trust-refused") return undefined;
+	if (!processCutShort(run)) {
+		if (run.status === 0 || exit.nothingToDo?.(run)) return undefined;
+		if (
+			exit.remain?.includes(run.status as number) &&
+			hasReport(run.stdout, exit.report)
+		)
+			return undefined;
+	}
+	return (
+		causeOf(run.error?.message) ||
+		causeOf(run.stderr) ||
+		causeOf(run.stdout) ||
+		`exited with status ${run.status}`
+	);
+}
+
+/** A JavaScript or Ruby stack frame: where a tool crashed, never why. */
+const STACK_FRAME = /^at\s|:\d+:in\s/;
+
+/**
+ * The first line of `text` that says something, and its last one when that is
+ * another: a tool names itself first and the cause last as often as the reverse
+ * (#6839: `ruff failed` ... `unknown field`). Wording only, never a verdict.
+ */
+function causeOf(text: string | undefined): string {
+	const lines = normalizeToLF(stripAnsi(text ?? ""))
+		.split("\n")
+		.map((line) => line.replace(/\p{Cc}/gu, " ").trim())
+		.filter((line) => /\p{L}/u.test(line) && !STACK_FRAME.test(line));
+	const first = firstOutputLine(lines[0]);
+	const last = firstOutputLine(lines.at(-1));
+	return first === last ? first : `${first}: ${last}`;
+}
+
+function hasReport(stdout: string, report: AutofixExit["report"]): boolean {
+	if (report === undefined) return true;
+	if (report === "text") return stdout.trim() !== "";
+	try {
+		JSON.parse(stdout);
+		return true;
+	} catch {
+		// none: no report is the answer; the caller reports the tool's own line.
+		return false;
+	}
+}
+
+/**
+ * Spawn a file fixer (ESLint, Stylelint, RuboCop, etc.) and judge the run:
+ * `changed` is the bytes whatever the exit (see {@link resolveWriteResult}).
  */
 export async function detectFileChangedAfterCommand(
 	filePath: string,
 	command: string,
 	args: string[],
 	cwd: string,
-): Promise<number> {
+	exit?: AutofixExit,
+): Promise<AutofixResult> {
 	let before = "";
 	try {
 		before = fs.readFileSync(filePath, "utf-8");
 	} catch {
-		return 0;
+		return { changed: false };
 	}
 
 	// #1995: a command cooling down after a spawn timeout must not be handed
 	// a second budget - autofix is one of the lanes that paid twice for a
-	// wedged .cmd shim. Return "no fix applied" (an honest not-checked).
-	if (isInSpawnTimeoutCooldown(command)) return 0;
+	// wedged .cmd shim. Not tried.
+	if (isInSpawnTimeoutCooldown(command)) return { changed: false };
 
 	// #5413: the autofix lane runs outside any runner scope, so it names the
 	// identity a timeout arms; `safeSpawnAsync` arms it (#5376: on the real
@@ -2116,7 +2199,11 @@ export async function detectFileChangedAfterCommand(
 		// none: an unreadable file reads back as unknown, never as changed.
 		after = undefined;
 	}
-	return resolveWriteResult(before, after, result).changed ? 1 : 0;
+	const failed = autofixFailure(result, exit);
+	return {
+		changed: resolveWriteResult(before, after, result).changed,
+		...(failed !== undefined && { failed }),
+	};
 }
 
 /**

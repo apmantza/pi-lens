@@ -710,8 +710,8 @@ export function admitsProjectWideFindings(
  *
  *   - Tagged render seams (#3165). Every production file under clients/,
  *     tools/ and mcp/, plus index.ts, is scanned (comments and strings
- *     blanked) for the seam shapes: a `blockerParts`/`advisoryParts`/
- *     `staleSecretParts` push, a `format*Mode` report function, and a
+ *     blanked) for the seam shapes: a turn-end `.addPart(` call, a
+ *     `format*Mode` report function, and a
  *     `formatCascadeNeighborDiagnostics` call. Each one needs an
  *     `@delivery-surface: <id>` tag on the line above, naming an entry here
  *     whose `file` is the seam's own file.
@@ -814,7 +814,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"Turn-end re-surfaced unresolved inline blockers.",
 		["sweepRecordedBlockers"],
 		["sweepRecordedBlockers({"],
-		{ evidenceMin: 2 },
+		{ evidenceMin: 3 },
 	),
 	// The same shared gate call and the same two stores as the live secrets
 	// tier — one lane renders both tiers, so this surface has no gate call and
@@ -967,6 +967,18 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["judgeDeferredRunnerFindings"],
 		["judgeDeferredRunnerFindings("],
 		{ evidenceMin: 4 },
+	),
+	"runtime-turn:deleted-test-release": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end sentence that a deleted test file's commit hold ended (#6797).",
+		"Worded by `clients/git-guard.ts` from a disk look this turn; not a finding.",
+		"live",
+	),
+	"runtime-turn:resolved-blockers": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end lines naming the files whose inline blockers were resolved (#3218).",
+		"A status line about a retire this session recorded, not a finding.",
+		"live",
 	),
 	// #6758: the composer's push of the section and of the coverage notes
 	// `turn-end/cascade.ts` words. Each claims the one call; the labelling

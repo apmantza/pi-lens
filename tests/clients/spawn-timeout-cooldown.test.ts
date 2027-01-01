@@ -100,7 +100,7 @@ describe("detectFileChangedAfterCommand consults the seam", () => {
 				env.tmpDir,
 			);
 
-			expect(fixed).toBe(0);
+			expect(fixed).toEqual({ changed: false });
 			expect(safeSpawnAsync).not.toHaveBeenCalled();
 		} finally {
 			env.cleanup();

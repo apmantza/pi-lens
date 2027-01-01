@@ -13,7 +13,8 @@ import { filterFindingsByDisposition } from "../../dispatch/finding-policy.js";
 import { formatCacheAgeLabel } from "../../finding-delivery-gate.js";
 import { trivyFindingToProjectDiagnostic } from "../../project-diagnostics/runner-adapters/trivy.js";
 import { trivyEvidenceFiles, type TrivyResult } from "../../trivy-client.js";
-import type { TurnEndLanePart, TurnEndLaneParts } from "../lane.js";
+import type { TurnEndLaneParts } from "../lane.js";
+import type { TurnEndPart } from "../message.js";
 
 /** Rows each section names; the rest are counted. */
 const TRIVY_MAX_SHOWN = 5;
@@ -35,7 +36,7 @@ export function renderTrivySections(
 	// #4617: a package row's evidence IS its dependency declaration, so each
 	// section cites the targets its own rows name. Empty when the declaration is
 	// gone, which leaves the section unaccounted (fail closed).
-	const section = (header: string, rows: PackageRow[]): TurnEndLanePart[] => {
+	const section = (header: string, rows: PackageRow[]): TurnEndPart[] => {
 		if (rows.length === 0) return [];
 		const shown = rows.slice(0, TRIVY_MAX_SHOWN);
 		let part = `${header}\n`;
@@ -44,7 +45,8 @@ export function renderTrivySections(
 			part += `  … and ${rows.length - shown.length} more\n`;
 		}
 		const targets = shown.map((row) => row.target);
-		return [{ part, cites: trivyEvidenceFiles(cwd, targets) }];
+		const cites = trivyEvidenceFiles(cwd, targets);
+		return [{ text: part, speaksFor: { cites } }];
 	};
 	const { kept, suppressed } = filterFindingsByDisposition(
 		data?.findings ?? [],
@@ -73,11 +75,11 @@ export function renderTrivySections(
 	});
 	return {
 		dispositionSuppressed: { trivy: suppressed },
-		blockerParts: section(
+		blockers: section(
 			`🔴 STOP — CRITICAL dependency CVEs (trivy, ${cacheAge}). Upgrade before shipping:`,
 			cves(true),
 		),
-		advisoryParts: [
+		advisories: [
 			...section(
 				`🛡️ Dependency CVEs (trivy, ${cacheAge}) — upgrade where possible:`,
 				cves(false),
