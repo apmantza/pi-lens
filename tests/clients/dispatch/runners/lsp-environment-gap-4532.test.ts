@@ -34,6 +34,7 @@ import {
 	resetLSPService,
 } from "../../../../clients/lsp/capabilities.js";
 import {
+	demoteEnvironmentGapDiagnostics,
 	ENVIRONMENT_GAP_MARKER,
 	ENV_NODE_MODULES_WALK_MAX_LEVELS,
 	hasResolvableNodeModules,
@@ -594,5 +595,183 @@ describe("a worktree with no dependency install (#4532)", () => {
 			severity: "error",
 			semantic: "blocking",
 		});
+	});
+});
+
+/**
+ * #6865: recurrence: one package behind a tsconfig's `extends` was not
+ * installed, TypeScript fell back to default options, and every error those
+ * defaults produce blocked without the cause. Rows are the ones
+ * typescript-language-server 5.3.0 published for that workspace.
+ */
+describe("a tsconfig whose extends does not load (#6865)", () => {
+	const PRESET = "@acme/cfg/tsconfig.plugin.json";
+	const NOTE = `extends "${PRESET}", which is not installed: install it`;
+	const SHORT = `[may be false: tsconfig extends "${PRESET}" did not load]`;
+
+	function ts(code: number, message: string, line: number): RawDiagnostic {
+		return {
+			severity: 1,
+			message,
+			code,
+			source: "typescript",
+			serverId: "typescript",
+			range: atLine(line),
+		};
+	}
+
+	function put(relative: string, body: unknown): void {
+		const target = path.join(root, relative);
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(
+			target,
+			typeof body === "string" ? body : JSON.stringify(body),
+		);
+	}
+
+	function installPreset(): void {
+		put("node_modules/@acme/cfg/tsconfig.plugin.json", {});
+	}
+
+	async function blockingCodes(): Promise<string[]> {
+		installService();
+		const result = await run();
+		return result.diagnostics
+			.filter((d) => d.semantic === "blocking")
+			.map((d) => String(d.rule))
+			.sort();
+	}
+
+	beforeEach(() => {
+		// The project is installed: only the preset package is missing.
+		fs.mkdirSync(path.join(root, "node_modules", "other"), { recursive: true });
+		put("tsconfig.json", { extends: PRESET });
+		rows = [
+			ts(5097, "An import path can only end with a '.ts' extension.", 1),
+			ts(17004, "Cannot use JSX unless the '--jsx' flag is provided.", 2),
+			ts(2307, "Cannot find module '@acme/cfg/helpers' or its types.", 3),
+			ts(2307, "Cannot find module 'left-pda' or its types.", 4),
+			ts(2322, "Type 'string' is not assignable to type 'number'.", 5),
+		];
+	});
+
+	it("demotes only the default-option rows and names the cause on a blocking row", async () => {
+		installService();
+		const result = await run();
+		expect(finding(result, "typescript:5097")?.semantic).toBe("warning");
+		expect(finding(result, "typescript:5097")?.message).toContain(SHORT);
+		expect(finding(result, "typescript:17004")?.semantic).toBe("warning");
+		const kept = result.diagnostics.filter((d) => d.semantic === "blocking");
+		expect(kept.map((d) => d.rule).sort()).toEqual([
+			"typescript:2307",
+			"typescript:2322",
+		]);
+		expect(kept.filter((d) => d.message.includes(NOTE))).toHaveLength(1);
+		expect(kept.find((d) => d.message.includes(NOTE))?.message).toContain(
+			path.join(root, "tsconfig.json"),
+		);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-tsconfig-extends-unloaded",
+			)?.count,
+		).toBe(1);
+	});
+
+	it("says the whole cause for one file per config, and again on its replay", () => {
+		const judge = (name: string) =>
+			demoteEnvironmentGapDiagnostics(rows as never, {
+				filePath: path.join(root, "src", name),
+			}).map((d) => d.message);
+		expect(judge("a.ts").join()).toContain(NOTE);
+		expect(judge("b.ts").join()).not.toContain(NOTE);
+		expect(judge("b.ts").join()).toContain(SHORT);
+		expect(judge("a.ts").join()).toContain(NOTE);
+		resetDegradationLedger();
+		expect(judge("b.ts").join()).toContain(NOTE);
+	});
+
+	it("names the cause when no row is a default-option one", async () => {
+		rows = [ts(2322, "Type 'string' is not assignable to type 'number'.", 5)];
+		installService();
+		const result = await run();
+		expect(finding(result, "typescript:2322")).toMatchObject({
+			semantic: "blocking",
+		});
+		expect(finding(result, "typescript:2322")?.message).toContain(NOTE);
+	});
+
+	it("stops once the package is installed", async () => {
+		expect(await blockingCodes()).toHaveLength(2);
+		installPreset();
+		expect(await blockingCodes()).toHaveLength(5);
+	});
+
+	it.each<[string, () => void]>([
+		[
+			"an array entry behind a relative parent",
+			() => {
+				put("tsconfig.json", { extends: ["./configs/base"] });
+				put("configs/base.json", { extends: ["./empty.json", PRESET] });
+				put("configs/empty.json", {});
+			},
+		],
+		[
+			"an installed package that extends the missing one",
+			() => {
+				put("tsconfig.json", { extends: "shared" });
+				put("node_modules/shared/tsconfig.json", { extends: PRESET });
+			},
+		],
+		[
+			"a relative target that is absent",
+			() => put("tsconfig.json", { extends: "./gone" }),
+		],
+	])("demotes for %s", async (_name, arrange) => {
+		arrange();
+		expect(await blockingCodes()).not.toContain("typescript:5097");
+	});
+
+	it.each<[string, () => void]>([
+		["a malformed config", () => put("tsconfig.json", "{ extends")],
+		["an installed preset", installPreset],
+		[
+			"an installed package whose target is not a file in it",
+			() => put("node_modules/@acme/cfg/package.json", { exports: {} }),
+		],
+		[
+			"a package installed above the config",
+			() => {
+				const above = path.join(env.tmpDir, "node_modules", "@acme", "cfg");
+				fs.mkdirSync(above, { recursive: true });
+			},
+		],
+		["a Yarn PnP tree", () => put(".pnp.cjs", "")],
+		[
+			"an absolute target",
+			() => put("tsconfig.json", { extends: "/gone.json" }),
+		],
+		["a config with no extends", () => put("tsconfig.json", {})],
+		[
+			"an extends cycle",
+			() => {
+				put("tsconfig.json", { extends: "./a.json" });
+				put("a.json", { extends: "./tsconfig.json" });
+			},
+		],
+	])("changes nothing for %s", async (_name, arrange) => {
+		arrange();
+		expect(await blockingCodes()).toHaveLength(5);
+		expect(
+			getDegradationSummary().some(
+				(group) => group.kind === "lsp-tsconfig-extends-unloaded",
+			),
+		).toBe(false);
+	});
+
+	it("leaves another server's rows alone", async () => {
+		rows = [{ ...rows[0]!, source: "ts", serverId: "vue" }];
+		installService();
+		const result = await run();
+		expect(finding(result, "ts:5097")?.semantic).toBe("blocking");
 	});
 });

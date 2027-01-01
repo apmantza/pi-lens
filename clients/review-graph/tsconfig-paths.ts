@@ -22,7 +22,7 @@ export interface TsconfigPathMatcher {
 }
 
 interface TsconfigJson {
-	extends?: string;
+	extends?: string | string[];
 	references?: Array<{ path?: string }>;
 	include?: string[];
 	compilerOptions?: {
@@ -187,6 +187,72 @@ function resolveExtends(configPath: string, value: string): string | undefined {
 	return resolved.toLowerCase().endsWith(".json")
 		? resolved
 		: `${resolved}.json`;
+}
+
+interface UnloadedExtends {
+	configPath: string;
+	/** The `extends` value as written. */
+	target: string;
+	/** Set when the target names a package with no install. */
+	packageName?: string;
+}
+
+function isFile(file: string): boolean {
+	return fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+/**
+ * #6865: the first `extends` target, anywhere in the chain of the config that
+ * governs `fileDir`, that TypeScript cannot load (TS6053): a relative file that
+ * is absent, or a package with no install. `installed` answers true when it
+ * finds the package or cannot tell. An unreadable or malformed config, an
+ * absolute target and a file not found inside an installed package (an
+ * `exports` map could name it) answer nothing.
+ */
+export function unloadedExtends(
+	fileDir: string,
+	installed: (
+		fromDir: string,
+		packageName: string,
+	) => string | undefined | true,
+): UnloadedExtends | undefined {
+	const configDir = governingTsconfigDir(path.resolve(fileDir));
+	if (!configDir) return undefined;
+	const configPath = path.join(configDir, "tsconfig.json");
+	const seen = new Set<string>();
+	const visit = (current: string): UnloadedExtends | undefined => {
+		if (seen.has(current)) return undefined;
+		seen.add(current);
+		const read = readResolverJson<TsconfigJson | null>(current, parseJsonc);
+		if (read.kind !== "ok") return undefined;
+		for (const target of [read.value?.extends ?? []].flat()) {
+			if (typeof target !== "string") continue;
+			let next: string | undefined;
+			if (target.startsWith(".")) {
+				const exact = path.resolve(path.dirname(current), target);
+				next = [exact, resolveExtends(current, target) ?? exact].find(isFile);
+				if (!next) return { configPath, target };
+			} else {
+				const match =
+					/^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)(?:\/(.+))?$/.exec(target);
+				if (!match?.[1]) continue;
+				const found = installed(path.dirname(current), match[1]);
+				if (found === true) continue;
+				if (!found) return { configPath, target, packageName: match[1] };
+				const base = path.join(found, match[2] ?? "tsconfig.json");
+				next = [base, `${base}.json`].find(isFile);
+			}
+			const deeper = next && visit(fs.realpathSync(next));
+			if (deeper) return deeper;
+		}
+		return undefined;
+	};
+	try {
+		return visit(configPath);
+	} catch {
+		// none: a target that cannot be statted is unknown, not missing.
+		return undefined;
+	}
 }
 
 function readConfig(

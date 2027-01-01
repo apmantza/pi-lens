@@ -45,8 +45,12 @@ import * as fs from "node:fs";
 import { isBuiltin } from "node:module";
 import * as path from "node:path";
 import { readProjectJson } from "../json-cache-read.js";
+import { unloadedExtends } from "../review-graph/tsconfig-paths.js";
 import type { LSPDiagnostic } from "./client.js";
-import { incrementDegradationCount } from "../degradation-ledger.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import { realpathOrResolve, walkUpDirs } from "../path-utils.js";
 
@@ -277,14 +281,27 @@ export function hasResolvableNodeModules(
 	startDir: string,
 	stat: (candidate: string) => fs.Stats = (candidate) => fs.statSync(candidate),
 ): boolean {
+	return lookUpward(startDir, "node_modules", stat) !== undefined;
+}
+
+/**
+ * The first `relative` entry at or above `startDir`; `true` when the walk
+ * cannot tell, `undefined` when it is certainly absent.
+ */
+function lookUpward(
+	startDir: string,
+	relative: string,
+	stat: (candidate: string) => fs.Stats,
+): string | true | undefined {
 	let last: string | undefined;
 	for (const dir of walkUpDirs(startDir, {
 		maxDepth: ENV_NODE_MODULES_WALK_MAX_LEVELS,
 	})) {
 		last = dir;
 		try {
-			stat(path.join(dir, "node_modules"));
-			return true;
+			const found = path.join(dir, relative);
+			stat(found);
+			return found;
 		} catch (err) {
 			// none: this catch answers the walk's own question (absent vs
 			// unreadable) instead of swallowing a failure — an unreadable ancestor
@@ -302,7 +319,98 @@ export function hasResolvableNodeModules(
 	// depth bound, not a verdict: an unbounded ancestry could still hold an
 	// install, so past it the question is unanswered and the finding stays
 	// blocking.
-	return last === undefined || path.dirname(last) !== last;
+	return last === undefined || path.dirname(last) !== last ? true : undefined;
+}
+
+/**
+ * #6865: the codes that the TypeScript default options produce. Each one was
+ * measured with typescript-language-server 5.3.0 and TypeScript 5.9.3: present
+ * with the `extends` package absent, gone with it installed. TS2307 is admitted
+ * apart, and only for the missing package's own modules.
+ */
+const DEFAULT_OPTION_CODES = new Set([
+	1259, 1343, 1378, 1432, 2550, 2583, 2585, 2732, 2737, 5097, 17004, 18028,
+]);
+
+/** Config path to the one file whose rows state the whole cause this session. */
+const causeCarriers = new Map<string, string>();
+
+function isTypeScriptServerError(d: LSPDiagnostic): boolean {
+	return (
+		d.severity === 1 &&
+		isTypeScriptSourcedDiagnostic(d) &&
+		(d.serverId === undefined || d.serverId === TYPESCRIPT_SERVER_ID)
+	);
+}
+
+/** Installed means present as `node_modules/<name>`; Yarn PnP has no such tree. */
+function installedPackage(
+	fromDir: string,
+	packageName: string,
+): string | true | undefined {
+	const stat = (candidate: string) => fs.statSync(candidate);
+	return lookUpward(fromDir, ".pnp.cjs", stat) === undefined
+		? lookUpward(fromDir, path.join("node_modules", packageName), stat)
+		: true;
+}
+
+/**
+ * #6865: a config whose `extends` does not load leaves TypeScript on default
+ * options. Demote the rows those defaults produce, and name the cause: once per
+ * config per session, on one file's rows (a replay of that file says it again).
+ */
+function demoteUnloadedExtendsDiagnostics(
+	diagnostics: LSPDiagnostic[],
+	filePath: string,
+): LSPDiagnostic[] {
+	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
+	const gap = unloadedExtends(
+		path.dirname(realpathOrResolve(filePath)),
+		installedPackage,
+	);
+	if (!gap) return diagnostics;
+	const { configPath, target, packageName } = gap;
+	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it, then restart the language server" : "does not exist: restore or generate it"}`;
+	const subject = {
+		kind: "lsp-tsconfig-extends-unloaded",
+		subject: configPath,
+	};
+	const reason = `${named}; TypeScript is on default options`;
+	if (recordDegradationOnce({ ...subject, reason, metadata: { filePath } }))
+		causeCarriers.set(configPath, filePath);
+	const admitted = diagnostics.map((d) => {
+		if (!isTypeScriptServerError(d)) return false;
+		if (DEFAULT_OPTION_CODES.has(Number(d.code))) return true;
+		const missing = MISSING_MODULE.exec(d.message.trim())?.[1];
+		return (
+			Number(d.code) === 2307 &&
+			missing !== undefined &&
+			packageNameOf(missing) === packageName
+		);
+	});
+	// A row that stays blocking is the one the agent is sure to read.
+	const kept = diagnostics.findIndex(
+		(d, i) => !admitted[i] && isTypeScriptServerError(d),
+	);
+	const cause =
+		causeCarriers.get(configPath) !== filePath
+			? -1
+			: kept < 0
+				? admitted.indexOf(true)
+				: kept;
+	if (cause < 0 && !admitted.includes(true)) return diagnostics;
+	return diagnostics.map((d, i) => {
+		if (!admitted[i] && i !== cause) return d;
+		const label =
+			i === cause
+				? `[${named}. Errors that depend on its settings may be false]`
+				: `[may be false: tsconfig extends "${target}" did not load]`;
+		return {
+			...d,
+			...(admitted[i] && { severity: 2 as const }),
+			message: `${d.message} ${label}`,
+		};
+	});
 }
 
 export interface EnvironmentGapOptions {
@@ -326,9 +434,13 @@ export interface EnvironmentGapOptions {
  * `demoteInferredProjectDiagnostics` already follows).
  */
 export function demoteEnvironmentGapDiagnostics(
-	diagnostics: LSPDiagnostic[],
+	published: LSPDiagnostic[],
 	options: EnvironmentGapOptions,
 ): LSPDiagnostic[] {
+	const diagnostics = demoteUnloadedExtendsDiagnostics(
+		published,
+		options.filePath,
+	);
 	const candidates = new Map<LSPDiagnostic, EnvironmentGapCandidate>();
 	for (const diagnostic of diagnostics) {
 		const kind = environmentGapKind(diagnostic);

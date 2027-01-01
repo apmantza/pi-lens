@@ -1361,6 +1361,12 @@ export type DegradationKind =
 	 */
 	| "lsp-environment-gap-demoted"
 	/**
+	 * `lsp-tsconfig-extends-unloaded`: #6865: a file had TypeScript errors while
+	 * a config in its `extends` chain did not load. Subject is the governing
+	 * tsconfig; one row per config per session.
+	 */
+	| "lsp-tsconfig-extends-unloaded"
+	/**
 	 * `lsp-file-birth-unknown`: #4320: this process cannot tell when a path was born (the filesystem
 	 * reports no birth time, or Node reports ctime as it without statx), so a
 	 * file created while a language server runs is announced as Changed.
