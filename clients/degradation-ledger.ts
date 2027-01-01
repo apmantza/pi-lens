@@ -281,8 +281,9 @@ export type DegradationKind =
 	 * whose blockers were all carried without a verdict, and which this
 	 * session already delivered for the same file, surface and blocker set, was
 	 * held back (`admitBlockerReplay`). The blockers stay in the record, the
-	 * commit gate and `lens_diagnostics`. Subject is `<surface>:<file>`;
-	 * counted.
+	 * commit gate and `lens_diagnostics`. #6815: also a turn-end line of a file
+	 * the turn did not write, whose blockers the transcript still shows
+	 * (surface `turn-end`). Subject is `<surface>:<file>`; counted.
 	 */
 	| "blocker-replay-suppressed"
 	/**
