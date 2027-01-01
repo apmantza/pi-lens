@@ -70,6 +70,8 @@ import {
 	relativeInside,
 	walkUpDirs,
 } from "./path-utils.js";
+import { toolBaseDir } from "./path-types.js";
+import { reportedPath } from "./dispatch/runners/utils/tool-failure.js";
 import { parseReportJson } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { SecurityScanClient } from "./security-scan-client.js";
@@ -528,9 +530,7 @@ export async function classifyAndFilterFindings(
 			classified.push({ ...finding, pathStatus: "scratch" });
 			continue;
 		}
-		const absPath = path.isAbsolute(finding.file)
-			? finding.file
-			: path.resolve(cwd, finding.file);
+		const absPath = reportedPath(toolBaseDir(cwd), finding.file, cwd).filePath;
 		if (isInsideNestedGitRepository(absPath, cwd)) {
 			classified.push({ ...finding, pathStatus: "nested-repository" });
 			continue;
