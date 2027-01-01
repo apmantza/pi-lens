@@ -300,7 +300,8 @@ describe(
 			// Turn end and the commit gate read this list: no answer, not an empty one.
 			expect([...client.getAllDiagnostics().keys()]).toEqual([]);
 			// The next checks send nothing, and must not read the empty pull as clean.
-			expect(await check(BROKEN)).toBe("unconfirmed");
+			// With the late push already received, this check waits for it (#6094).
+			expect(["unconfirmed", FINDING]).toContain(await check(BROKEN));
 			expect(await checkUntil(BROKEN, FINDING)).not.toContain("clean");
 			expect(sent).toEqual(["didChange", "didSave"]);
 		});
