@@ -148,18 +148,16 @@ import type {
 import { EXPANSION_LIMIT_LINES } from "./read-expansion.js";
 import { type CascadeWrite, noteCascadeWrite } from "./cascade-format.js";
 import {
+	CLASSIFIED_EDIT_ROUTE,
+	publishEditVerdict,
+	VERDICT_ONLY_ROUTE,
+} from "./edit-verdict.js";
+import {
 	diffTouchesImports,
 	type FileEdited,
 	recordFileEdited,
 } from "./file-edited.js";
 import { rangesOfLines } from "./line-alignment.js";
-import {
-	checkoutInScopeAt,
-	resyncGitGuardAfterRetire,
-	syncGitGuardRecord,
-} from "./git-guard.js";
-import { isCrossFileBlocker } from "./inline-blocker-fields.js";
-import { writeOrderToken } from "./write-ordering-guard.js";
 import { getFileStateHash } from "./content-stamp.js";
 import { scheduleWordIndexPersist } from "./word-index.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
@@ -1252,48 +1250,6 @@ function commitDeliveredBlockerReplay(
 	commitBlockerReplay(result.blockerReplayCommit);
 }
 
-export function recordTurnSummary(args: {
-	runtime: RuntimeCoordinator;
-	filePath: string;
-	result: PipelineResult;
-	getFlag: (name: string) => boolean | string | undefined;
-	resultLive: boolean;
-	analysisRootMode: AnalysisRootMode;
-}): void {
-	if (!args.resultLive) return;
-	if (!canWriteAnalysisRoot(args.analysisRootMode)) return;
-	if (!args.getFlag("lens-turn-summary")) return;
-	if (args.result.diagnostics?.length) {
-		for (const d of args.result.diagnostics) {
-			args.runtime.turnSummary.recordDiagnostic(d.filePath || args.filePath, {
-				tool: d.tool,
-				ruleId: d.rule ?? d.code,
-				severity: d.severity,
-				line: d.line,
-				description: d.message,
-			});
-		}
-	}
-	if (args.result.fixedCount && args.result.fixedCount > 0) {
-		for (const label of args.result.autofixTools ?? []) {
-			const [tool, countStr] = label.split(":");
-			const count = Number.parseInt(countStr ?? "", 10);
-			args.runtime.turnSummary.recordAutofix(args.filePath, {
-				tool: tool || label,
-				description:
-					Number.isFinite(count) && count > 0
-						? `${count} issue(s) fixed`
-						: undefined,
-			});
-		}
-	}
-	if (args.result.formattersUsed?.length) {
-		for (const tool of args.result.formattersUsed) {
-			args.runtime.turnSummary.recordFormat(args.filePath, { tool });
-		}
-	}
-}
-
 /**
  * #2402 applied-edit records for a native edit tool, so an identical retry is
  * recognized as already-applied instead of escalating through the
@@ -1384,224 +1340,6 @@ function refreshCachedExports(
 		}
 	} catch {
 		// Non-fatal — stale entry is worse than a missing one
-	}
-}
-
-/**
- * #4737 r2: publish one returned dispatch's inline verdict for `filePath` to the
- * commit gate's state: the inline-blocker map (record or clear, ordered by the
- * dispatch's token), the analysis anchor, the `--lens-guard` status and the
- * `turn-end-findings` record. Both callers of `dispatchPipelineAnalysis` run it
- * on a result that did not crash: the classified chain, and the observed path,
- * whose blocker otherwise gated a commit only from turn_end (#4732 sends every
- * tool that is not known read-only there). Every write goes through the
- * handler's captured `writeSession`.
- */
-function publishInlineVerdict(args: {
-	runtime: RuntimeCoordinator;
-	cacheManager: CacheManager;
-	filePath: string;
-	result: PipelineResult;
-	/** #5834: this analysis's write claim; a newer write of the file detaches it. */
-	cascadeWrite: CascadeWrite;
-	writeSession: LineageHandle;
-	writeIndex: number;
-	writeOrderTurn: number;
-	/** #4137: whether this run may retire a record about the bytes it read. */
-	authored: boolean;
-	getFlag: ToolResultDeps["getFlag"];
-	turnStateCwd: string;
-	analysisRootMode: AnalysisRootMode;
-	/** #4921: the write's turn session, which owns the blocker it records. */
-	sessionId: string | undefined;
-}): void {
-	const {
-		runtime,
-		cacheManager,
-		filePath,
-		result,
-		cascadeWrite,
-		writeSession,
-		writeIndex,
-		writeOrderTurn,
-		authored,
-		getFlag,
-		turnStateCwd,
-		analysisRootMode,
-		sessionId,
-	} = args;
-	// #3596: a replaced session's handler latches nothing in the live session.
-	const resultLive = writeSession.guardedWrite(filePath, () => true) === true;
-	// #3507: both verbs are ordered by this dispatch's token, so an older
-	// pipeline that settles after a newer one of the same file changes nothing.
-	let inlineVerdictApplied: boolean;
-	// #4733 r3 F15: this write's clear removed the file's own blocker entry.
-	let ownBlockerRetired = false;
-	const { inlineBlockerSummary } = result;
-	// #4733 r1 F2: a clean verdict over the whole file, with no blocker left in
-	// the observation; anything less observes nothing. #4733 r5 G3: a blocking
-	// finding the seed called pre-existing is still reported, so it is not a
-	// clean verdict for another session's section.
-	const foundNothing =
-		!result.isError &&
-		!result.hasBlockers &&
-		result.currentBlockerCount === 0 &&
-		(result.preExistingBlockerCount ?? 0) === 0 &&
-		result.fileVerdictComplete === true;
-	if (inlineBlockerSummary) {
-		// #1561: stamp the verdict with THIS dispatch's write token — the same
-		// counter `lsp_diagnostics`' reconciliation seam draws from — so a later
-		// confirmed-clean result can be ordered against it instead of racing it.
-		inlineVerdictApplied =
-			writeSession.guardedWrite(filePath, () =>
-				runtime.blockers.recordInlineBlockers(
-					filePath,
-					inlineBlockerSummary,
-					// #3506: the token of the bytes the pipeline analysed.
-					result.writeIndex ?? writeIndex,
-					result.inlineBlockerSources,
-					result.inlineBlockerLines,
-					result.inlineBlockerFileContent,
-					// #3246: the structured blockers the summary was rendered from, so a
-					// later `lens_diagnostic_mark` can be applied to this record at turn
-					// end instead of replaying pre-mark text.
-					result.inlineBlockerDiagnostics,
-					// #3559: a re-token's own turn.
-					result.orderTurn ?? writeOrderTurn,
-					// #3503: the freshness baseline is the analysis read.
-					result.analysisReadAtMs,
-					sessionId,
-					// G2 (PR #5909 verify): a record the disposition policy already
-					// suppresses whole is recorded judged, as the turn end would.
-					result.inlineBlockerPolicySuppressed,
-				),
-			) !== undefined;
-	} else {
-		// `clearInlineBlockers` applies with no entry too, so the entry is read
-		// before it.
-		// Optional: a runtime double without the accessor never retires.
-		const hadOwnBlocker =
-			runtime.blockers.hasInlineBlocker?.(filePath) ?? false;
-		// #5834: a newer write of the file (one pi aborted before it analysed,
-		// which reaches no blocker record) outdates this run's clean verdict, so
-		// it retires nothing and the file keeps its blocker. The claim was taken
-		// at this run's last read (a re-token re-reads, #3506), so only writes
-		// after the bytes it analysed detach it.
-		inlineVerdictApplied =
-			writeSession.guardedWrite(
-				filePath,
-				() =>
-					cascadeWrite.handle.guardedWrite(filePath, () =>
-						runtime.blockers.clearInlineBlockers(
-							filePath,
-							result.writeIndex ?? writeIndex,
-							result.orderTurn ?? writeOrderTurn,
-							// #4137 round 3: a run without authorship does not retire a
-							// record about the very bytes it read. The already-analysed
-							// latch is a cost rule, not the record's guard.
-							// #4484: and no run retires a record while its own observation
-							// still holds a blocker.
-							{
-								authored,
-								answered: result.verdictRunnerIds,
-								wholeFile: foundNothing,
-								sha256: result.inlineBlockerFileContent?.sha256,
-								size: result.inlineBlockerFileContent?.size,
-								blocking: result.currentBlockerCount ?? 0,
-								readAtMs: result.analysisReadAtMs,
-								observed: result.reobservedBlockerDiagnostics,
-								anchor: result.analysisAnchor,
-							},
-						),
-					) ?? false,
-			) ?? false;
-		// An errored run reached no observation, whatever it cleared.
-		ownBlockerRetired =
-			hadOwnBlocker && inlineVerdictApplied && !result.isError;
-	}
-	// #4484 round 3: the anchor follows the record, so it moves only with a
-	// verdict that applied.
-	if (inlineVerdictApplied)
-		runtime.blockers.setAnalysisAnchor(filePath, result.analysisAnchor);
-
-	// A superseded verdict must not latch the commit gate either (#3507).
-	if (resultLive) {
-		// #5804: an applied run a language server answered for reports whatever
-		// error the file still holds, so it speaks for the file's pending
-		// cascade errors; a run it did not answer for speaks for none.
-		if (inlineVerdictApplied)
-			cascadeWrite.answer(result.verdictSourceIds ?? []);
-		// #5020: this write's clean verdict on `filePath` also speaks for the rows
-		// OTHER files' records hold against it. A chart-wide runner reports
-		// `other-b.yaml` while `deploy-a.yaml` is written, so the row sits in
-		// `deploy-a.yaml`'s record, which no dispatch of `other-b.yaml` ever
-		// clears. Only an authored, applied run whose raising runner answered and
-		// holds no blocker of its own on this file may say so. There is no
-		// `isError` term: `PipelineResult.isError` is `false` from
-		// `analysePipeline`'s only return, so the branch could never be taken.
-		if (inlineVerdictApplied && authored) {
-			const verdict = new Set(result.verdictRunnerIds);
-			const stillReported = new Set(
-				(result.inlineBlockerDiagnostics ?? []).flatMap((d) =>
-					d.runnerId !== undefined && !isCrossFileBlocker(d, filePath)
-						? [d.runnerId]
-						: [],
-				),
-			);
-			for (const retired of runtime.blockers.retireForeignRows(
-				"cited-file-clean",
-				(row) =>
-					!isCrossFileBlocker(row, filePath) &&
-					row.runnerId !== undefined &&
-					verdict.has(row.runnerId) &&
-					!stillReported.has(row.runnerId),
-				writeOrderToken(
-					result.orderTurn ?? writeOrderTurn,
-					result.writeIndex ?? writeIndex,
-				),
-			)) {
-				resyncGitGuardAfterRetire({
-					runtime,
-					cacheManager,
-					cwd: turnStateCwd,
-					filePath: retired.filePath,
-					owner: retired.owner,
-					lensGuardEnabled: !!getFlag("lens-guard"),
-					analysisRootMode,
-					inCheckout: checkoutInScopeAt(turnStateCwd),
-				});
-			}
-		}
-		runtime.updateGitGuardStatus(
-			inlineVerdictApplied && result.hasBlockers,
-			result.output,
-			filePath,
-		);
-		if (getFlag("lens-guard")) {
-			const wholeFileClean = inlineVerdictApplied && foundNothing;
-			syncGitGuardRecord(
-				runtime,
-				cacheManager,
-				turnStateCwd,
-				// #4733 r2 F11: a write speaks for its file's recorded sections only
-				// with that verdict, whichever session wrote them. #4733 r3 F15: or,
-				// for this session's own record, when it retired the file's own
-				// blocker entry (the rule the sibling callers use); without
-				// `wholeFileClean` another session's section stays. G2 (PR #5909
-				// verify): or when this write recorded the file's own entry already
-				// suppressed by the disposition policy, which the gate skips.
-				wholeFileClean ||
-					ownBlockerRetired ||
-					(inlineVerdictApplied &&
-						result.inlineBlockerPolicySuppressed === true)
-					? filePath
-					: undefined,
-				analysisRootMode,
-				wholeFileClean,
-				sessionId,
-				checkoutInScopeAt(turnStateCwd),
-			);
-		}
 	}
 }
 
@@ -2117,7 +1855,8 @@ async function dispatchPipelineAnalysis(args: {
 		getFileStateHash(filePath) === finalStateHash &&
 		sessionGeneration.guardedWrite(filePath, () => true) === true
 	) {
-		publishInlineVerdict({
+		publishEditVerdict({
+			route: VERDICT_ONLY_ROUTE,
 			cascadeWrite,
 			runtime,
 			cacheManager: deps.cacheManager,
@@ -4357,7 +4096,8 @@ export async function handleToolResult(
 					// chain's does, not from turn_end. The observation is the
 					// authorship evidence (the claim above runs with `authored: true`).
 					if (observedDispatchOutcome) {
-						publishInlineVerdict({
+						publishEditVerdict({
+							route: VERDICT_ONLY_ROUTE,
 							cascadeWrite: observedDispatchOutcome.cascadeWrite,
 							runtime,
 							cacheManager,
@@ -4874,44 +4614,9 @@ export async function handleToolResult(
 		if (resultLive) noteCascadeWrite(resolvedChanged, []);
 	}
 
-	if (result.cascadePromise) {
-		runtime.appendCascadePromise(
-			result.cascadePromise,
-			writeSession,
-			filePath,
-			analysisRootMode,
-			cascadeOwner ?? advisoryScope,
-		);
-	}
-
-	// #3568: per-turn maps the replacement's reset cleared.
-	const { actionableWarnings, codeQualityWarnings } = result;
-	if (actionableWarnings?.length) {
-		// #3613: in the partition of the session whose turn this result is.
-		writeSession.guardedWrite(filePath, () =>
-			runtime.recordActionableWarnings(actionableWarnings, deps.sessionId),
-		);
-	}
-	if (codeQualityWarnings?.length) {
-		writeSession.guardedWrite(filePath, () =>
-			runtime.recordCodeQualityWarnings(codeQualityWarnings, deps.sessionId),
-		);
-	}
-
-	// #484: opt-in per-turn summary collection. Same signals the pipeline
-	// already computed above (diagnostics, autofix count/tools, formatters
-	// used) — no new collection plumbing, just fed into the collector when
-	// the feature is on.
-	recordTurnSummary({
-		runtime,
-		filePath,
-		result,
-		getFlag,
-		resultLive,
-		analysisRootMode,
-	});
-
-	publishInlineVerdict({
+	publishEditVerdict({
+		route: CLASSIFIED_EDIT_ROUTE,
+		cascadeOwner: cascadeOwner ?? advisoryScope,
 		cascadeWrite: dispatchOutcome.cascadeWrite,
 		runtime,
 		cacheManager,

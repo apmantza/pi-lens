@@ -33,6 +33,9 @@
 // empty set, `items` (under `whenText`) are only pushed, `delayMs` after a
 // `didSave`, a set that stays empty is not pushed again, and an open or change
 // pushes nothing.
+// `answersSecondEdit` with `whenText`: on the first edit that brings that text
+// into a document the server reports a failed load (`experimental/serverStatus`)
+// and fails the pull; from the next edit on it is healthy and answers (#6475).
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
@@ -40,6 +43,7 @@ const documents = new Map();
 const saved = new Set();
 const published = new Map();
 const versions = new Map();
+let loadFailed;
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const firstBytes = new Map();
@@ -173,6 +177,19 @@ function handle(message) {
 		if (control().checkOnSave) checkSaved(message.params.textDocument.uri);
 	} else if (message.method === "textDocument/didChange") {
 		saved.delete(message.params.textDocument.uri);
+		const { uri } = message.params.textDocument;
+		const { whenText, answersSecondEdit } = control();
+		const had = (documents.get(uri) ?? "").includes(whenText);
+		const has = message.params.contentChanges.at(-1)?.text.includes(whenText);
+		const fails = loadFailed === undefined && has && !had;
+		if (answersSecondEdit && (fails || loadFailed)) {
+			loadFailed = fails;
+			send({
+				jsonrpc: "2.0",
+				method: "experimental/serverStatus",
+				params: { health: fails ? "error" : "ok", quiescent: true },
+			});
+		}
 		documents.set(
 			message.params.textDocument.uri,
 			message.params.contentChanges.at(-1)?.text ?? "",
@@ -197,6 +214,14 @@ function handle(message) {
 			process.exit(1);
 		}
 		if (silent) return;
+		if (loadFailed) {
+			send({
+				jsonrpc: "2.0",
+				id: message.id,
+				error: { code: -32603, message: "workspace failed to load" },
+			});
+			return;
+		}
 		const text = documents.get(message.params.textDocument.uri) ?? "";
 		const published =
 			!script.saveOnly || saved.has(message.params.textDocument.uri);

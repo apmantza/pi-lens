@@ -13,7 +13,7 @@ import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { syncGitGuardRecord } from "../../clients/git-guard.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { recordToolResultWrite } from "../../clients/mutation-bridge.js";
-import { recordTurnSummary } from "../../clients/runtime-tool-result.js";
+import { recordTurnSummary } from "../../clients/edit-verdict.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";

@@ -118,6 +118,7 @@ export function classifyRecheck(
 
 export function classifyTurnEndCell(obs: {
 	inlineFound: boolean;
+	inlineTry?: number;
 	pendingCollected: boolean;
 }): BudgetRowVerdict;
 
