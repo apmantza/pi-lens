@@ -551,7 +551,7 @@ describe("turn-end blocker freshness (#1631)", () => {
 				],
 			});
 			expect(content).toContain("WARN-ONLY-PROBE");
-			// #6869: an advisory alone asks for nothing.
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			expect(content).not.toContain("blockers before continuing");
 			expect(content).not.toContain("Deferred runner");
 			expect(metadata).toMatchObject({ delivered: 1, failed: 0 });

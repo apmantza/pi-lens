@@ -677,9 +677,8 @@ describe("cascade turn-end merge", () => {
 			expect(content).toContain("5000 files over the 4000 cap");
 			// Advisory tier, not blocker tier: it carries the advisory label and
 			// must NOT read as a hard blocker imperative.
-			// #6869: alone, an advisory carries no heading and asks for nothing.
 			expect(content).not.toContain("blockers before continuing");
-			expect(content).not.toContain("ℹ️ Advisory");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			expect(content).not.toContain("review dependents manually");
 		} finally {
 			env.cleanup();
@@ -811,9 +810,8 @@ describe("cascade turn-end merge", () => {
 			expect(content).not.toContain("the review graph was unavailable");
 			expect(content).toContain("edited.ts");
 			expect(content).toContain("binding rejected");
-			// #6869: alone, an advisory carries no heading and asks for nothing.
 			expect(content).not.toContain("blockers before continuing");
-			expect(content).not.toContain("ℹ️ Advisory");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 		} finally {
 			env.cleanup();
 		}
@@ -884,9 +882,8 @@ describe("cascade turn-end merge", () => {
 			expect(content.split("by name alone")).toHaveLength(2);
 			expect(content).toContain("app.ts, other.ts");
 			expect(content).toContain("a clean cascade result does not cover them");
-			// #6869: alone, an advisory carries no heading and asks for nothing.
 			expect(content).not.toContain("blockers before continuing");
-			expect(content).not.toContain("ℹ️ Advisory");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			const indeterminateLog = logCascadeMock.mock.calls
 				.map((args) => args[0])
 				.find((entry) => entry?.phase === "cascade_indeterminate");
@@ -1576,9 +1573,8 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 				"  • lua-language-server: n1.lua, n2.lua, n3.lua",
 			);
 			expect(occurrences(content, "no answer arrived")).toBe(1);
-			// #6869: alone, an advisory carries no heading and asks for nothing.
 			expect(content).not.toContain("blockers before continuing");
-			expect(content).not.toContain("ℹ️ Advisory");
+			expect(content).toContain("ℹ️ Advisory (optional):");
 			const rendered = logCascadeMock.mock.calls
 				.map((args) => args[0])
 				.filter((e) => e?.phase === "cascade_unconfirmed_rendered");

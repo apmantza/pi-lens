@@ -299,7 +299,7 @@ const CASES: Record<
 			turnEnd: differs(
 				"known defect: the turn end does not count the new warning (#6776)",
 				[
-					"ℹ️ 1 new warning in 1 file (note×1). Optional; list: lens_diagnostics mode=delta",
+					"ℹ️ Advisory (optional): | ℹ️ 1 new warning in 1 file (note×1). Optional; list: lens_diagnostics mode=delta",
 				],
 				[""],
 			),

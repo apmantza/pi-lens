@@ -130,7 +130,7 @@ interface TurnEndView {
 	blockers: string[];
 	/** The between-tier sections (`🔑 ACTION NEEDED`, #1622's demotion target). */
 	actionNeeded: string[];
-	/** Advisory sections: labelled beside a blocker, every one when alone. */
+	/** Sections under the advisory heading. */
 	advisories: string[];
 	/** True when this turn produced no agent-facing message at all. */
 	silent: boolean;
@@ -148,14 +148,12 @@ function splitTurnEndView(text: string): TurnEndView {
 	// `consumeTurnEndFindings` prepends its framing header as its own
 	// `\n\n`-separated block. Peel it off before tiering, or every turn appears
 	// to carry one extra blocker section that no composer ever pushed.
-	// #6869: a message with no instruction block holds no blocker, and its
-	// header sits on the first section's own line. Advisories alone carry no
-	// label either.
+	// #6869: without an instruction block the header sits on the first
+	// section's own line.
 	const headed = all[0]?.startsWith(AUTOMATION_FRAMING) ? all[0] : "";
-	const asksFix = headed.includes("blockers before continuing");
 	const inline =
 		headed !== "" &&
-		!asksFix &&
+		!headed.includes("blockers before continuing") &&
 		!headed.startsWith(`${AUTOMATION_FRAMING}Historical finding`);
 	const framing = inline ? AUTOMATION_FRAMING.trim() : headed;
 	const sections = inline
@@ -167,19 +165,12 @@ function splitTurnEndView(text: string): TurnEndView {
 		text,
 		framing,
 		sections,
-		blockers: inline
-			? []
-			: sections.filter(
-					(s) =>
-						!s.startsWith(ADVISORY_LABEL) &&
-						!s.startsWith(ACTION_NEEDED_PREFIX),
-				),
-		actionNeeded: sections.filter((s) => s.startsWith(ACTION_NEEDED_PREFIX)),
-		advisories: sections.filter((s) =>
-			inline
-				? !s.startsWith(ACTION_NEEDED_PREFIX)
-				: s.startsWith(ADVISORY_LABEL),
+		blockers: sections.filter(
+			(s) =>
+				!s.startsWith(ADVISORY_LABEL) && !s.startsWith(ACTION_NEEDED_PREFIX),
 		),
+		actionNeeded: sections.filter((s) => s.startsWith(ACTION_NEEDED_PREFIX)),
+		advisories: sections.filter((s) => s.startsWith(ADVISORY_LABEL)),
 		silent: sections.length === 0,
 	};
 }

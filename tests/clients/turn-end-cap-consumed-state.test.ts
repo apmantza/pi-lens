@@ -4153,32 +4153,46 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 	});
 
 	it.each([
-		{ how: "alone carries no instruction and no heading", blocker: false },
-		{ how: "beside a blocker keeps both", blocker: true },
+		{ how: "alone", blocker: false, asks: false },
+		{ how: "beside a new blocker", blocker: true, asks: true },
 		// #6878 review F1: the blocker was told, so #6815 leaves it out, and
 		// the instruction still prints above what is left.
-		{ how: "beside a blocker left out keeps both", blocker: true, told: true },
-	])("an advisory $how", async ({ blocker, told: earlier }) => {
-		// RECURRENCE GUARDED: #6869. The instruction and the advisory heading
-		// rode every turn-end message, also one that asked for nothing.
+		{ how: "beside a blocker left out", blocker: true, told: true, asks: true },
+		// #6878 r3: a standing test failure joins the message after the cut and
+		// brings the instruction with it.
+		{ how: "under a standing test failure", tests: true, asks: true },
+	])("an advisory $how keeps its heading", async (cell) => {
+		// RECURRENCE GUARDED: #6869. A warning without its heading read as the
+		// thing the instruction above it asks to fix.
 		const rig = makeRig("pi-lens-6869-framing-");
 		try {
 			const host = piHost(rig);
-			if (blocker) fillerBlocker(rig, 200);
-			if (earlier) {
+			if (cell.blocker) fillerBlocker(rig, 200);
+			if (cell.told) {
 				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
 				touch(rig, "other.ts");
 				expect((await host.turnEnd())?.content).toContain("xxxx");
 				host.entries.settle(host.reader());
 				await lateTurn(rig, host);
 			}
+			if (cell.tests) {
+				rig.lensGuard = true;
+				mergeGitGuardTestFailure(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					"❌ 1 test failed",
+					[touch(rig, "t.test.ts")],
+				);
+			}
 			late(rig, [[1, "r1", "a warning"]]);
 			const told = (await lateTurn(rig, host))?.content ?? "";
-			expect(told).toContain("r1 found 1 warning");
-			expect(told.includes("Fix 🔴 blockers before continuing.")).toBe(blocker);
-			expect(told.includes("ℹ️ Advisory")).toBe(blocker);
-			expect(told.includes("ℹ️ Advisory (optional):\n")).toBe(blocker);
-			if (earlier) expect(told).not.toContain("xxxx");
+			expect(told).toContain("ℹ️ Advisory (optional):\nr1 found 1 warning");
+			expect(told.includes("Fix 🔴 blockers before continuing.")).toBe(
+				cell.asks,
+			);
+			if (cell.told) expect(told).not.toContain("xxxx");
+			if (cell.tests) expect(told).toContain("❌ 1 test failed");
 		} finally {
 			rig.cleanup();
 		}

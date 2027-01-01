@@ -872,10 +872,8 @@ describe("#6623: a note about an outdated finding is told once", () => {
 			expect(await perPrompt(handle, 2)).toEqual(["live", "note"]);
 			const [live, note] = findingEntries(handle).map(({ content }) => content);
 			expect(live).toContain(FRAMING);
-			expect(note).toMatch(/^\[pi-lens, not a user request\] \[stale/);
+			expect(note).toMatch(/^\[pi-lens, not a user request\] ℹ️ Advisory/);
 			expect(note).not.toContain(FRAMING);
-			// #6869: alone, the note carries no advisory heading either.
-			expect(note).not.toContain("Advisory");
 		},
 	);
 });

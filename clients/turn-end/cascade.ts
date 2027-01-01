@@ -919,7 +919,7 @@ function tellUncomputed(
 	);
 
 	// Factual/informational phrasing — this rides the advisory tier, whose
-	// heading says "(optional)" when one is printed, so an imperative
+	// heading says "(optional)", so an imperative
 	// ("review dependents manually") would contradict it. The #533 substance
 	// stays: a clean cascade result does NOT cover these files' dependents.
 	say(graphRuns, {

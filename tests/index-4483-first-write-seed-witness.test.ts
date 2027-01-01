@@ -2609,9 +2609,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		};
 		expect(await heading("echo a", "echo c")).toBe("ℹ️ Advisory:");
 		expect(await heading("echo c", "echo d")).toBe("ℹ️ Advisory:");
-		// #6869: a warning alone carries no heading and asks for nothing.
 		expect(await heading("echo b # SCAN_ERR", "echo b # SCAN_WARN")).toBe(
-			"opengrep found 1 warning:",
+			"ℹ️ Advisory (optional):",
 		);
 		await s.end();
 	});
