@@ -175,6 +175,8 @@ describe("oxlint runner", () => {
 			"runtime-missing",
 			// #6105: the touch declined the file and asked no language server.
 			"outside-project-root",
+			// #6758: the language server was given no project.
+			"no-project-file",
 			"paused-after-timeout",
 			"not-compiled",
 			"build-failed",

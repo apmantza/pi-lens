@@ -366,7 +366,7 @@ describe("#4117 jscpd excludes every linked worktree under the scanned root", ()
 	async function jscpdArgs(): Promise<string[]> {
 		write(main, "src/b.ts", "export const b = 2;\n");
 		const client = new JscpdClient(false);
-		await client.ensureAvailable();
+		await client.ensureAvailable(main);
 		safeSpawnAsync.mockClear();
 		await client.scan(main, 5, 50, false);
 		await client.shutdown();
