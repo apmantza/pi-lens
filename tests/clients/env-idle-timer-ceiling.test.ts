@@ -16,7 +16,7 @@
  * spelled the same guard and the first sweep missed it.
  *
  * Each timer cell drives a production arm point (the read guard's
- * `recordWritten`, the reverse-deps cache seed, the project snapshot's
+ * `recordWritten`, the project snapshot's
  * authoritative cache, the review-graph workspace cache, the MCP warm word
  * index lease, the topology marker cache, the LSP registry's idle-window
  * readers) and reads the delay the host's `setTimeout` was handed. The contract per raw value: unset, zero,
@@ -31,10 +31,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-	_seedReverseDepsIndexCacheForTests,
-	clearReverseDepsIndexCache,
-} from "../../clients/dispatch/cascade-reverse-deps.js";
 import {
 	getLspClientCeiling,
 	getLspIdleEvictMs,
@@ -70,7 +66,6 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
-	clearReverseDepsIndexCache();
 	_resetWarmWordIndexCacheForTests();
 	_resetProjectSnapshotParseCacheForTests();
 	resetWorkspaceTopology();
@@ -137,22 +132,7 @@ interface TimerMember {
 	arm(): void;
 }
 
-const reverseDepsIndex = {
-	projectRoot: "/workspace",
-	generatedAt: "now",
-	imports: { "/workspace/a.ts": ["/workspace/b.ts"] },
-	importedBy: { "/workspace/b.ts": ["/workspace/a.ts"] },
-	source: "review-graph" as const,
-};
-
 const TIMER_MEMBERS: readonly TimerMember[] = [
-	{
-		site: "clients/dispatch/integration.ts reverseDepsIdleEvictMs",
-		env: "PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS",
-		defaultMs: TWENTY_MINUTES,
-		arm: () =>
-			_seedReverseDepsIndexCacheForTests("root-a", reverseDepsIndex, 1),
-	},
 	{
 		site: "clients/read-guard.ts idleEvictMs",
 		env: "PI_LENS_READ_GUARD_IDLE_EVICT_MS",

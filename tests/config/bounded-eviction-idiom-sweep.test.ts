@@ -155,11 +155,9 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"or a per-entry timer.",
 	"clients/dispatch/cascade-reverse-deps.ts#setReverseDepsEntry:cfec6940":
 		"Not a bounded class's recency (#4580 round 2, comparator family): the " +
-		"victim is the oldest by the explicitly maintained `lastUsedAt` that " +
-		"`touchReverseDepsEntry` stamps, and the eviction clears the entry's " +
-		"armed idle timer. `BoundedLruCache`'s `get` would promote on the " +
-		"equality-checking reads this cache makes, changing eviction order; no " +
-		"bounded class carries an external recency stamp or a per-entry timer.",
+		"victim is the oldest by the explicitly maintained `lastUsedAt`. " +
+		"`BoundedLruCache`'s `get` would promote on the equality-checking reads " +
+		"this cache makes, changing eviction order.",
 	"clients/project-snapshot.ts#enforceAuthoritativeSnapshotCap:c15ce8a2":
 		"Not a bounded class's recency (#4580 round 2, comparator family): the " +
 		"victim is the oldest by the explicitly maintained `lastUsedAt`, and the " +

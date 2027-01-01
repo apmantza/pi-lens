@@ -540,7 +540,6 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/degradation-ledger.ts#groups:218d12e1",
 		"clients/degradation-ledger.ts#onceKeys:b8a478d9",
 		"clients/dispatch/auxiliary-lsp.ts#isEnabledByConfiguration:dd3e2650",
-		"clients/dispatch/cascade-reverse-deps.ts#0876b7da",
 		"clients/dispatch/collect-later-tier.ts#COLLECT_LATER_THRESHOLD_MS:6c0d1b78",
 		"clients/dispatch/dispatcher.ts#latencyReports:b0d84a0a",
 		"clients/dispatch/runners/biome-check.ts#parseBiomeJson:753add48",

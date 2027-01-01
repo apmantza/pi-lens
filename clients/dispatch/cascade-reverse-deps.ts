@@ -11,8 +11,6 @@
  */
 
 import { logCascade } from "../cascade-logger.js";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
-import { setIdleTimer } from "../module-copy-hooks.js";
 import { normalizeMapKey } from "../path-utils.js";
 import {
 	buildReverseDependencyIndexFromGraph,
@@ -32,63 +30,21 @@ type ReverseDepsCacheEntry = {
 	/** buildGeneration of the graph this index was derived from. */
 	generation: number | undefined;
 	lastUsedAt: number;
-	idleTimer?: ReturnType<typeof setTimeout>;
 };
 const reverseDepsIndexCache = new Map<string, ReverseDepsCacheEntry>();
 const REVERSE_DEPS_MAX_WARM_ROOTS = 8;
-const REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT = 20 * 60_000;
-
-function reverseDepsIdleEvictMs(): number {
-	return positiveIntEnv(
-		"PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS",
-		REVERSE_DEPS_IDLE_EVICT_MS_DEFAULT,
-		MAX_TIMER_DELAY_MS,
-	);
-}
-
-function clearIdleTimer(entry: ReverseDepsCacheEntry): void {
-	if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer);
-	entry.idleTimer = undefined;
-}
-
-function deleteReverseDepsEntry(key: string): void {
-	const entry = reverseDepsIndexCache.get(key);
-	if (entry) clearIdleTimer(entry);
-	reverseDepsIndexCache.delete(key);
-}
-
-function touchReverseDepsEntry(
-	key: string,
-	entry: ReverseDepsCacheEntry,
-	armIdleTimer: boolean,
-): void {
-	entry.lastUsedAt = Date.now();
-	clearIdleTimer(entry);
-	if (!armIdleTimer) return;
-	const stamp = entry.lastUsedAt;
-	entry.idleTimer = setIdleTimer(() => {
-		if (reverseDepsIndexCache.get(key) !== entry || entry.lastUsedAt !== stamp)
-			return;
-		deleteReverseDepsEntry(key);
-	}, reverseDepsIdleEvictMs());
-}
 
 function setReverseDepsEntry(
 	key: string,
-	entry: Omit<ReverseDepsCacheEntry, "lastUsedAt" | "idleTimer">,
-	armIdleTimer: boolean,
+	entry: Omit<ReverseDepsCacheEntry, "lastUsedAt">,
 ): void {
-	const previous = reverseDepsIndexCache.get(key);
-	if (previous) clearIdleTimer(previous);
-	const resident: ReverseDepsCacheEntry = { ...entry, lastUsedAt: Date.now() };
-	reverseDepsIndexCache.set(key, resident);
-	touchReverseDepsEntry(key, resident, armIdleTimer);
+	reverseDepsIndexCache.set(key, { ...entry, lastUsedAt: Date.now() });
 	while (reverseDepsIndexCache.size > REVERSE_DEPS_MAX_WARM_ROOTS) {
 		const victim = [...reverseDepsIndexCache.entries()].sort(
 			([, a], [, b]) => a.lastUsedAt - b.lastUsedAt,
 		)[0];
 		if (!victim) break;
-		deleteReverseDepsEntry(victim[0]);
+		reverseDepsIndexCache.delete(victim[0]);
 	}
 }
 
@@ -115,7 +71,7 @@ export function reverseDepsFor(
 	const { filePath, startedAt, graphBuildMode, dbg } = run;
 	const workspaceKey = normalizeMapKey(cwd);
 	const cached = reverseDepsIndexCache.get(workspaceKey);
-	if (cached) touchReverseDepsEntry(workspaceKey, cached, false);
+	if (cached) cached.lastUsedAt = Date.now();
 	const delta = getGraphImportChanges(graph);
 	// A one-step delta is only usable against an index cached at exactly the
 	// delta's predecessor generation. Builds minted elsewhere (mcp analyze,
@@ -176,11 +132,11 @@ export function reverseDepsFor(
 	const savedToSnapshot =
 		(patched || graphBuildMode !== "skipped") &&
 		writeReverseDependencyIndexToSnapshot({ cwd, index, dbg });
-	setReverseDepsEntry(
-		workspaceKey,
-		{ index, savedToSnapshot, generation: graph.buildGeneration },
-		false,
-	);
+	setReverseDepsEntry(workspaceKey, {
+		index,
+		savedToSnapshot,
+		generation: graph.buildGeneration,
+	});
 	logCascade({
 		phase: "reverse_deps_cache",
 		filePath,
@@ -205,18 +161,9 @@ export function reverseDepsFor(
 	return index;
 }
 
-/**
- * Keep every entry warm but leave no idle handle behind a one-shot cascade.
- * Today no production path arms one (`reverseDepsFor` never does), so only a
- * seeded entry has a timer to clear.
- */
-export function releaseReverseDepsIdleTimers(): void {
-	for (const entry of reverseDepsIndexCache.values()) clearIdleTimer(entry);
-}
-
 /** Test-reset hook — mirrors clearReviewGraphWorkspaceCache's scope. */
 export function clearReverseDepsIndexCache(): void {
-	for (const key of reverseDepsIndexCache.keys()) deleteReverseDepsEntry(key);
+	reverseDepsIndexCache.clear();
 }
 
 /** Test-only visibility for Tier-2 eviction/recovery tests. */
@@ -226,11 +173,11 @@ export function _getReverseDepsIndexCacheKeysForTests(): string[] {
 		.map(([key]) => key);
 }
 
-/** Test-only seed that still exercises the production timer/cap seam. */
+/** Test-only seed that still exercises the production cap seam. */
 export function _seedReverseDepsIndexCacheForTests(
 	key: string,
 	index: ReverseDependencyIndex,
 	generation?: number,
 ): void {
-	setReverseDepsEntry(key, { index, savedToSnapshot: false, generation }, true);
+	setReverseDepsEntry(key, { index, savedToSnapshot: false, generation });
 }

@@ -54,7 +54,6 @@ import {
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import {
 	clearReverseDepsIndexCache,
-	releaseReverseDepsIdleTimers,
 	reverseDepsFor,
 } from "./cascade-reverse-deps.js";
 import { askUntilAnswered, type ReaskReason } from "./cascade-reask.js";
@@ -3181,7 +3180,6 @@ export async function computeCascadeForFile(
 			...(impact.indeterminate && { indeterminate: impact.indeterminate }),
 		};
 	} finally {
-		releaseReverseDepsIdleTimers();
 		for (const timer of astGrepWarnDebounceTimers.values()) clearTimeout(timer);
 		astGrepWarnDebounceTimers.clear();
 		releaseWorkspaceTopologyIdleTimers();
