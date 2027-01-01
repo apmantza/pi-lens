@@ -44,11 +44,23 @@
 import * as fs from "node:fs";
 import { isBuiltin } from "node:module";
 import * as path from "node:path";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import { readProjectJson } from "../json-cache-read.js";
+import { resolverProjectFileSignature } from "../review-graph/resolver-project-files.js";
+import { governingExtends } from "../review-graph/tsconfig-paths.js";
+import { noteWorkspaceDependenciesChanged } from "./workspace-diagnostics-session.js";
 import type { LSPDiagnostic } from "./client.js";
-import { incrementDegradationCount } from "../degradation-ledger.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
-import { realpathOrResolve, walkUpDirs } from "../path-utils.js";
+import {
+	decodeFileUri,
+	normalizeMapKey,
+	realpathOrResolve,
+	walkUpDirs,
+} from "../path-utils.js";
 
 /**
  * The stable, greppable half of the label. A finding that survives at reduced
@@ -277,14 +289,29 @@ export function hasResolvableNodeModules(
 	startDir: string,
 	stat: (candidate: string) => fs.Stats = (candidate) => fs.statSync(candidate),
 ): boolean {
+	return lookUpward(startDir, "node_modules", stat) !== undefined;
+}
+
+/**
+ * The first `relative` entry at or above `startDir`; `true` when the walk
+ * cannot tell, `undefined` when it is certainly absent.
+ */
+function lookUpward(
+	startDir: string,
+	relative: string,
+	stat: (candidate: string) => fs.Stats,
+	spelling = false,
+): string | true | undefined {
 	let last: string | undefined;
 	for (const dir of walkUpDirs(startDir, {
 		maxDepth: ENV_NODE_MODULES_WALK_MAX_LEVELS,
+		spelling,
 	})) {
 		last = dir;
 		try {
-			stat(path.join(dir, "node_modules"));
-			return true;
+			const found = path.join(dir, relative);
+			stat(found);
+			return found;
 		} catch (err) {
 			// none: this catch answers the walk's own question (absent vs
 			// unreadable) instead of swallowing a failure — an unreadable ancestor
@@ -302,7 +329,192 @@ export function hasResolvableNodeModules(
 	// depth bound, not a verdict: an unbounded ancestry could still hold an
 	// install, so past it the question is unanswered and the finding stays
 	// blocking.
-	return last === undefined || path.dirname(last) !== last;
+	return last === undefined || path.dirname(last) !== last ? true : undefined;
+}
+
+/**
+ * #6865: the codes that the TypeScript default options produce, each with the
+ * options that cause it. Each one was measured with typescript-language-server
+ * 5.3.0 and TypeScript 5.9.3: present with the `extends` package absent, gone
+ * with it installed. A project that sets one of the options itself owns the
+ * error. TS2307 is admitted apart, only for the missing package's own modules.
+ */
+const DEFAULT_OPTION_CODES: ReadonlyMap<number, readonly string[]> = new Map([
+	[1259, ["esModuleInterop", "allowSyntheticDefaultImports"]],
+	[1343, ["module"]],
+	[1378, ["module", "target"]],
+	[1432, ["module", "target"]],
+	[2550, ["target", "lib"]],
+	[2583, ["target", "lib"]],
+	[2585, ["target", "lib"]],
+	[2732, ["resolveJsonModule"]],
+	[2737, ["target"]],
+	[5097, ["allowImportingTsExtensions"]],
+	[17004, ["jsx"]],
+	[18028, ["target"]],
+]);
+
+/** Config path to the one file whose rows state the whole cause this session. */
+const causeCarriers = new BoundedFifoMap<string, string>(64);
+
+/** Servers proven on the real binary to answer on default options (#6865). */
+const EXTENDS_GAP_SERVERS: ReadonlySet<string> = Object.freeze(
+	new Set([TYPESCRIPT_SERVER_ID, "svelte"]),
+);
+
+function isTypeScriptServerError(d: LSPDiagnostic): boolean {
+	return (
+		d.severity === 1 &&
+		isTypeScriptSourcedDiagnostic(d) &&
+		(d.serverId === undefined || EXTENDS_GAP_SERVERS.has(d.serverId))
+	);
+}
+
+/** What a server held when it gave an answer; `restart`: it cannot reload. */
+type Governing = NonNullable<ReturnType<typeof governingExtends>>;
+type HeldGap = NonNullable<Governing["gap"]> & { restart?: boolean };
+/**
+ * A symbol: it follows a copied row, and never reaches the wire or the disk.
+ * Null: the answer was judged, and nothing was missing.
+ */
+const EXTENDS_GAP = Symbol("extendsGap");
+type HeldDiagnostic = LSPDiagnostic & { [EXTENDS_GAP]?: HeldGap | null };
+
+/**
+ * #6865: which `extends` breaks one server instance has answered under. Its
+ * answers stay labelled after the target is back, until the server accepts one
+ * `reloadProjects`; what it answers after that is unlabelled.
+ */
+export class ServerExtendsGaps {
+	private readonly held = new BoundedFifoMap<string, HeldGap>(64);
+	private reloading = false;
+
+	constructor(
+		private readonly host: {
+			readonly serverId: string;
+			uri(filePath: string, normalizedPath: string): string;
+			canReloadProjects(): boolean;
+			reloadProjects(): Promise<boolean>;
+		},
+	) {}
+
+	/** Mark one answer, before it is stored. */
+	note(filePath: string, diagnostics: HeldDiagnostic[]): void {
+		if (!EXTENDS_GAP_SERVERS.has(this.host.serverId)) return;
+		if (!diagnostics.length && !this.held.size) return;
+		// The address as opened: it decides which config the server finds.
+		const uri = this.host.uri(filePath, normalizeMapKey(filePath));
+		const config = governingExtends(
+			decodeFileUri(uri) ?? filePath,
+			installedPackage,
+		);
+		if (config?.gap) {
+			const restart = !this.host.canReloadProjects();
+			this.held.set(config.configPath, { ...config.gap, restart });
+		}
+		const gap = config && this.held.get(config.configPath);
+		// The server reads an edited config itself, so its old gap is over.
+		const edited = [...(gap?.loaded ?? [])].some(
+			([file, signature]) => resolverProjectFileSignature(file) !== signature,
+		);
+		for (const diagnostic of diagnostics)
+			diagnostic[EXTENDS_GAP] = (!edited && gap) || null;
+		if (gap && !config.gap && !gap.restart)
+			void this.reload(config.configPath, gap);
+	}
+
+	private async reload(configPath: string, gap: HeldGap): Promise<void> {
+		if (this.reloading) return;
+		this.reloading = true;
+		const ok = await this.host.reloadProjects().catch(() => {
+			// none: a failure keeps the label and asks for a restart, as a refusal does.
+			return false;
+		});
+		this.reloading = false;
+		if (!ok) {
+			gap.restart = true;
+			return;
+		}
+		// A target that went missing again during the reload has its own record.
+		if (this.held.get(configPath) === gap) this.held.delete(configPath);
+		// The server republishes nothing itself: refuse the cached answers.
+		noteWorkspaceDependenciesChanged();
+	}
+}
+
+/** Present as `node_modules/<name>` above the spelled path; PnP has no such tree. */
+function installedPackage(
+	fromDir: string,
+	packageName: string,
+): string | true | undefined {
+	const stat = (candidate: string) => fs.statSync(candidate);
+	return lookUpward(fromDir, ".pnp.cjs", stat, true) === undefined
+		? lookUpward(fromDir, path.join("node_modules", packageName), stat, true)
+		: true;
+}
+
+/**
+ * #6865: a config whose `extends` does not load leaves TypeScript on default
+ * options. Demote the rows those defaults produce, and name the cause: once per
+ * config per session, on one file's rows (a replay of that file says it again).
+ */
+function demoteUnloadedExtendsDiagnostics(
+	diagnostics: LSPDiagnostic[],
+	filePath: string,
+): LSPDiagnostic[] {
+	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
+	const judged = diagnostics
+		.map((d: HeldDiagnostic) => d[EXTENDS_GAP])
+		.find((held) => held !== undefined);
+	const gap: HeldGap | null | undefined =
+		judged === undefined
+			? governingExtends(filePath, installedPackage)?.gap
+			: judged;
+	if (!gap) return diagnostics;
+	const { configPath, target, packageName, restart } = gap;
+	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it" : "does not exist: restore or generate it"}${restart ? ", then restart the language server" : ""}`;
+	const first = recordDegradationOnce({
+		kind: "lsp-tsconfig-extends-unloaded",
+		subject: configPath,
+		reason: `${named}; TypeScript is on default options`,
+		metadata: { filePath },
+	});
+	if (first) causeCarriers.set(configPath, filePath);
+	const admitted = diagnostics.map((d) => {
+		if (!isTypeScriptServerError(d)) return false;
+		const causes = DEFAULT_OPTION_CODES.get(Number(d.code));
+		if (causes) return !causes.some((name) => gap.options.has(name));
+		const missing = MISSING_MODULE.exec(d.message.trim())?.[1];
+		return (
+			Number(d.code) === 2307 &&
+			missing !== undefined &&
+			packageName !== undefined &&
+			packageNameOf(missing) === packageName
+		);
+	});
+	// A row that stays blocking is the one the agent is sure to read.
+	const kept = diagnostics.findIndex(
+		(d, i) => !admitted[i] && isTypeScriptServerError(d),
+	);
+	const cause =
+		causeCarriers.get(configPath) !== filePath
+			? -1
+			: kept < 0
+				? admitted.indexOf(true)
+				: kept;
+	if (cause < 0 && !admitted.includes(true)) return diagnostics;
+	return diagnostics.map((d, i) => {
+		if (!admitted[i] && i !== cause) return d;
+		const label =
+			i === cause
+				? `[${named}. Errors that depend on its settings may be false]`
+				: `[may be false: tsconfig extends "${target}" did not load]`;
+		return {
+			...d,
+			...(admitted[i] && { severity: 2 as const }),
+			message: `${d.message} ${label}`,
+		};
+	});
 }
 
 export interface EnvironmentGapOptions {
@@ -326,9 +538,13 @@ export interface EnvironmentGapOptions {
  * `demoteInferredProjectDiagnostics` already follows).
  */
 export function demoteEnvironmentGapDiagnostics(
-	diagnostics: LSPDiagnostic[],
+	published: LSPDiagnostic[],
 	options: EnvironmentGapOptions,
 ): LSPDiagnostic[] {
+	const diagnostics = demoteUnloadedExtendsDiagnostics(
+		published,
+		options.filePath,
+	);
 	const candidates = new Map<LSPDiagnostic, EnvironmentGapCandidate>();
 	for (const diagnostic of diagnostics) {
 		const kind = environmentGapKind(diagnostic);

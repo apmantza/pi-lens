@@ -96,6 +96,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 
 	const startClient = async (
 		env: Record<string, string> = { FAKE_LSP_STALE_MODULE_TSSERVER: "ok" },
+		serverId = "fake-5835",
 	): Promise<void> => {
 		proc = await spawnFakeLspServer({
 			cwd: dir,
@@ -109,7 +110,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 			},
 		});
 		client = await createLSPClient({
-			serverId: "fake-5835",
+			serverId,
 			process: proc,
 			root: dir,
 		});
@@ -1220,5 +1221,39 @@ describe("a created module the server still reports missing (#5835)", () => {
 		// Release attempt 1 of b2 so the client shuts down cleanly.
 		await client!.executeCommand("fake.releaseHeldReload");
 		await refreshRecorded(3);
+	});
+
+	// #6865: drop the client's `extendsGaps.note` calls and the server's old answer
+	// loses its mark once the preset is installed, so its false errors block.
+	it("marks answers under a broken extends and reloads once it loads", async () => {
+		write("tsconfig.json", '{"extends":"@acme/cfg/tsconfig.json"}');
+		await startClient(undefined, "typescript");
+		const importer = write("importer.ts", importing("./absent"));
+		// Null says that the answer was judged and nothing was missing.
+		const hasMark = (row: { code?: unknown }) =>
+			Object.getOwnPropertySymbols(row).some(
+				(key) =>
+					key.description === "extendsGap" &&
+					Object.getOwnPropertyDescriptor(row, key)?.value !== null,
+			);
+		const marked = () => client!.getDiagnostics(importer).map(hasMark);
+		await check(importer, importing("./absent"));
+		expect(marked()).toEqual([true]);
+		expect(reloadsReceived()).toBe(0);
+		// The tsserver sync route hands its rows to the same marker.
+		const synced = [{ code: 2322 }];
+		client!.noteAnswer?.(importer, synced as never);
+		expect(hasMark(synced[0])).toBe(true);
+		// A request to the server and the disk cache both carry JSON.
+		expect(JSON.stringify(synced)).toBe('[{"code":2322}]');
+		fs.mkdirSync(path.join(dir, "node_modules", "@acme", "cfg"), {
+			recursive: true,
+		});
+		write("node_modules/@acme/cfg/tsconfig.json", "{}");
+		await check(importer, `${importing("./absent")}\n`);
+		await reloadCountReached(1);
+		expect(marked()).toEqual([true]);
+		await check(importer, `${importing("./absent")}\n\n`);
+		expect(marked()).toEqual([false]);
 	});
 });

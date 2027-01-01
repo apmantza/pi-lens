@@ -566,6 +566,11 @@ const EXEMPT: Readonly<Record<string, { reason: string; pinnedBy: string }>> = {
 			"`projectLocalBinDirs` is the classifier half of the package-manager pair and spells by design; `ownerCommonDirForm` climbs the identity it was handed",
 		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
 	},
+	"clients/review-graph/tsconfig-paths.ts": {
+		reason:
+			"`governingExtends` climbs both spellings (`spelling: true` and the identity) as the TypeScript server does, and answers nothing where they find different configs (#6865)",
+		pinnedBy: "tests/clients/dispatch/runners/lsp-environment-gap-4532.test.ts",
+	},
 	"clients/review-graph/git-identity.ts": {
 		reason:
 			"the git checkout's `spelledRoot` stays on the spelling: the graph reports roots beside the spelled cwd",

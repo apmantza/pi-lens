@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { BoundedLruCache } from "../bounded-cache.js";
 import * as path from "node:path";
+import { realpathOrResolve, walkUpDirs } from "../path-utils.js";
 import {
 	findGoverningTsconfigDir,
 	getDirectoryMarkers,
@@ -22,7 +23,7 @@ export interface TsconfigPathMatcher {
 }
 
 interface TsconfigJson {
-	extends?: string;
+	extends?: string | string[];
 	references?: Array<{ path?: string }>;
 	include?: string[];
 	compilerOptions?: {
@@ -136,7 +137,7 @@ export function parseJsonc<T = TsconfigJson>(content: string): T {
 	return JSON.parse(stripTrailingCommas(output)) as T;
 }
 
-function governingTsconfigDir(
+export function governingTsconfigDir(
 	cwd: string,
 	homeDir?: string,
 ): string | undefined {
@@ -187,6 +188,166 @@ function resolveExtends(configPath: string, value: string): string | undefined {
 	return resolved.toLowerCase().endsWith(".json")
 		? resolved
 		: `${resolved}.json`;
+}
+
+interface UnloadedExtends {
+	configPath: string;
+	/** The `extends` value as written. */
+	target: string;
+	/** Set when the target names a package with no install. */
+	packageName?: string | undefined;
+	/** Every config of the chain that did load, with its file signature. */
+	loaded: ReadonlyMap<string, string>;
+	/** The names of the compiler options those configs set. */
+	options: ReadonlySet<string>;
+}
+
+/** The config the server uses for a file, and its `extends` that is missing. */
+interface GoverningConfig {
+	configPath: string;
+	gap?: UnloadedExtends | undefined;
+}
+
+type InstalledLookup = (
+	fromDir: string,
+	packageName: string,
+) => string | undefined | true;
+
+function isFile(file: string): boolean {
+	return fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+/** The name in the nearest `package.json` at or above `dir`. */
+function packageNameAbove(dir: string): string | undefined {
+	for (const at of walkUpDirs(dir, { spelling: true })) {
+		const manifest = path.join(at, "package.json");
+		if (!isFile(manifest)) continue;
+		const read = readResolverJson<{ name?: unknown }>(manifest, parseJsonc);
+		const name = read.kind === "ok" ? read.value?.name : undefined;
+		return typeof name === "string" ? name : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * Where one `extends` value leads: the config file to read next, `missing` when
+ * TypeScript cannot load it (TS6053), or nothing when this cannot tell.
+ */
+function followExtends(
+	configPath: string,
+	target: string,
+	installed: InstalledLookup,
+): { next?: string | undefined; missing?: true; packageName?: string } {
+	const fromDir = path.dirname(configPath);
+	if (/^\.\.?\//.test(target)) {
+		const exact = path.resolve(fromDir, target);
+		const next = [exact, resolveExtends(configPath, target) ?? exact].find(
+			isFile,
+		);
+		return next ? { next } : { missing: true };
+	}
+	const match = /^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)(?:\/(.+))?$/.exec(
+		target,
+	);
+	const packageName = match?.[1];
+	// A package may name itself; its `exports` then resolve the target.
+	if (!packageName || packageName === packageNameAbove(fromDir)) return {};
+	const found = installed(fromDir, packageName);
+	if (found === true) return {};
+	if (!found) return { missing: true, packageName };
+	const read = readResolverJson(path.join(found, "package.json"), parseJsonc);
+	const known = read.kind === "ok" ? Object(read.value) : {};
+	// Either field can name another file than the one looked for below.
+	if (read.kind !== "missing" && read.kind !== "ok") return {};
+	if ("exports" in known || "tsconfig" in known) return {};
+	const base = path.join(found, match[2] ?? "tsconfig.json");
+	const next = [base, `${base}.json`].find(isFile);
+	return { next: next && realpathOrResolve(next) };
+}
+
+const NARROWING = ["files", "include", "exclude", "outDir", "declarationDir"];
+const LEFT_OUT =
+	/\.[cm]?jsx?$|[\\/](\.|\w+_(modules|components|packages)[\\/])/;
+
+/**
+ * Whether a config that sets none of those surely takes the file. Left out are
+ * dot and package folders, one of two files that share a stem, and a script:
+ * only `allowJs`, which a missing target may hold, adds it.
+ */
+function takenByDefault(configPath: string, filePath: string): boolean {
+	const stem = (name: string) => name.replace(/(\.d)?\.[cm]?[jt]sx?$/, "");
+	const own = stem(path.basename(filePath));
+	const names = fs.readdirSync(path.dirname(filePath)).map(stem);
+	const below = filePath.slice(path.dirname(configPath).length);
+	return !LEFT_OUT.test(below) && names.filter((n) => n === own).length === 1;
+}
+
+/**
+ * The config the server takes for one spelling of a file: the nearest
+ * `tsconfig.json` or `jsconfig.json`. `gap` is set only when every config of its
+ * chain is known, and the file is surely its own if another config is above it.
+ */
+function judgeChain(
+	filePath: string,
+	spelling: boolean,
+	installed: InstalledLookup,
+): GoverningConfig | undefined {
+	const configs: string[] = [];
+	const climb = { spelling, homeDir: os.homedir() };
+	for (const dir of walkUpDirs(path.dirname(filePath), climb))
+		for (const name of ["tsconfig.json", "jsconfig.json"])
+			if (isFile(path.join(dir, name))) configs.push(path.join(dir, name));
+	const [configPath, above] = configs;
+	if (!configPath) return undefined;
+	if (above && !takenByDefault(configPath, filePath)) return undefined;
+	const loaded = new Map<string, string>();
+	const options = new Set<string>();
+	let gap: UnloadedExtends | undefined;
+	const visit = (current: string): boolean => {
+		if (loaded.has(current)) return true;
+		loaded.set(current, resolverProjectFileSignature(current));
+		const read = readResolverJson<TsconfigJson | null>(current, parseJsonc);
+		const json = read.kind === "ok" ? read.value : undefined;
+		// With references, another config may compile the file.
+		if (!json || json.references?.length) return false;
+		for (const name of Object.keys({ ...json, ...json.compilerOptions }))
+			options.add(name);
+		if (above && NARROWING.some((name) => options.has(name))) return false;
+		return [json.extends ?? []].flat().every((target) => {
+			if (typeof target !== "string") return false;
+			const at = followExtends(current, target, installed);
+			if (!at.missing) return at.next !== undefined && visit(at.next);
+			const { packageName } = at;
+			gap ??= { configPath, target, packageName, loaded, options };
+			return true;
+		});
+	};
+	return { configPath, gap: visit(configPath) ? gap : undefined };
+}
+
+/**
+ * #6865: the config that governs `filePath`, and the first `extends` target of
+ * its chain that does not load: a relative file that is absent, or a package
+ * with no install. `installed` answers true when it cannot tell. The server
+ * reads the path as it was opened, so the path and the real path must agree.
+ */
+export function governingExtends(
+	filePath: string,
+	installed: InstalledLookup,
+): GoverningConfig | undefined {
+	try {
+		const opened = judgeChain(path.resolve(filePath), true, installed);
+		const realPath = realpathOrResolve(filePath);
+		if (!opened || realPath === path.resolve(filePath)) return opened;
+		const real = judgeChain(realPath, false, installed);
+		const configPath = opened.configPath;
+		const other = real && realpathOrResolve(real.configPath);
+		if (realpathOrResolve(configPath) !== other) return undefined;
+		return opened.gap?.target === real?.gap?.target ? opened : { configPath };
+	} catch {
+		// none: a config that cannot be statted is unknown, not missing.
+		return undefined;
+	}
 }
 
 function readConfig(

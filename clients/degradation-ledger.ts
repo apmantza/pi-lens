@@ -1744,6 +1744,12 @@ export type DegradationKind =
 	 */
 	| "lsp-stale-launch-kill-failed"
 	/**
+	 * `lsp-tsconfig-extends-unloaded`: #6865: a file had TypeScript errors while
+	 * a config in its `extends` chain did not load. Subject is the governing
+	 * tsconfig; one row per config per session.
+	 */
+	| "lsp-tsconfig-extends-unloaded"
+	/**
 	 * `lsp-tsserver-reply-unreadable`: #6581: a server that advertises
 	 * `typescript.tsserverRequest` replied `null`, as vtsls does, so its
 	 * publications decide as for a server that cannot be asked.

@@ -56,6 +56,8 @@ interface TsserverSyncRawDiagnostic {
 /** Minimal LSP-service-shaped interface this module needs — avoids importing
  * the full LSPService class and keeps the extracted module test-friendly. */
 export interface TsserverSyncCapableService {
+	/** #6865: mark the rows this ask answers, as a publication is marked. */
+	noteAnswer?: (filePath: string, diagnostics: LSPDiagnostic[]) => void;
 	getAdvertisedCommands?: (filePath?: string) => Promise<string[]>;
 	executeCommand?: (
 		filePath: string | undefined,
@@ -130,6 +132,19 @@ export type TsserverFileRequestArgs = [
 
 /** The command only `typescript-language-server`-shaped servers advertise. */
 export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
+
+/** tsserver `reloadProjects`; true when the server accepted it. `send` bounds the wait. */
+export async function reloadTsserverProjects(
+	send: (
+		params: Record<string, unknown>,
+	) => Promise<{ success?: boolean } | undefined>,
+): Promise<boolean> {
+	const params = {
+		command: TSSERVER_REQUEST_COMMAND,
+		arguments: ["reloadProjects", {}],
+	};
+	return (await send(params))?.success === true;
+}
 
 /**
  * #6581: whether this server can be asked for a file's diagnostics. Decided by
@@ -611,12 +626,14 @@ export async function attemptTsserverSyncDiagnostics(
 		const ignored = tsserverIgnoredDiagnosticCodes(
 			await svc.getSentSettings?.(file),
 		);
-		return [...syntactic, ...semantic, ...suggestion]
+		const rows = [...syntactic, ...semantic, ...suggestion]
 			.map(tsserverSyncDiagnosticToLsp)
 			.filter(
 				(diagnostic) =>
 					diagnostic.code === undefined || !ignored.has(diagnostic.code),
 			);
+		svc.noteAnswer?.(file, rows);
+		return rows;
 	} catch {
 		return undefined;
 	}

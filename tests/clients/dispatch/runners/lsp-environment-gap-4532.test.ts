@@ -34,16 +34,20 @@ import {
 	resetLSPService,
 } from "../../../../clients/lsp/capabilities.js";
 import {
+	demoteEnvironmentGapDiagnostics,
 	ENVIRONMENT_GAP_MARKER,
 	ENV_NODE_MODULES_WALK_MAX_LEVELS,
 	hasResolvableNodeModules,
+	ServerExtendsGaps,
 } from "../../../../clients/lsp/environment-gap.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../../clients/degradation-ledger.js";
+import { workspaceFileCreatedAtFor } from "../../../../clients/lsp/workspace-diagnostics-session.js";
 import { makeLspServiceDouble } from "../../../support/lsp-service-double.js";
 import { installLspService } from "../../../support/lsp-service-seam.js";
+import { pathToUri } from "../../../../clients/path-utils.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
 type RawDiagnostic = {
@@ -594,5 +598,501 @@ describe("a worktree with no dependency install (#4532)", () => {
 			severity: "error",
 			semantic: "blocking",
 		});
+	});
+});
+
+/**
+ * #6865: recurrence: one package behind a tsconfig's `extends` was not
+ * installed, TypeScript fell back to default options, and every error those
+ * defaults produce blocked without the cause. Rows are the ones
+ * typescript-language-server 5.3.0 published for that workspace.
+ */
+describe("a tsconfig whose extends does not load (#6865)", () => {
+	const PRESET = "@acme/cfg/tsconfig.plugin.json";
+	const NOTE = `extends "${PRESET}", which is not installed: install it`;
+	const SHORT = `[may be false: tsconfig extends "${PRESET}" did not load]`;
+
+	function ts(code: number, message: string, line: number): RawDiagnostic {
+		return {
+			severity: 1,
+			message,
+			code,
+			source: "typescript",
+			serverId: "typescript",
+			range: atLine(line),
+		};
+	}
+
+	function put(relative: string, body: unknown): void {
+		const target = path.join(root, relative);
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		fs.writeFileSync(
+			target,
+			typeof body === "string" ? body : JSON.stringify(body),
+		);
+	}
+
+	function installPreset(): void {
+		put("node_modules/@acme/cfg/tsconfig.plugin.json", {});
+	}
+
+	async function blockingCodes(): Promise<string[]> {
+		installService();
+		const result = await run();
+		return result.diagnostics
+			.filter((d) => d.semantic === "blocking")
+			.map((d) => String(d.rule))
+			.sort();
+	}
+
+	beforeEach(() => {
+		// The project is installed: only the preset package is missing.
+		fs.mkdirSync(path.join(root, "node_modules", "other"), { recursive: true });
+		put("tsconfig.json", { extends: PRESET });
+		rows = [
+			ts(5097, "An import path can only end with a '.ts' extension.", 1),
+			ts(17004, "Cannot use JSX unless the '--jsx' flag is provided.", 2),
+			ts(2307, "Cannot find module '@acme/cfg/helpers' or its types.", 3),
+			ts(2307, "Cannot find module 'left-pda' or its types.", 4),
+			ts(2322, "Type 'string' is not assignable to type 'number'.", 5),
+		];
+	});
+
+	it("demotes only the default-option rows and names the cause on a blocking row", async () => {
+		installService();
+		const result = await run();
+		expect(finding(result, "typescript:5097")?.semantic).toBe("warning");
+		expect(finding(result, "typescript:5097")?.message).toContain(SHORT);
+		expect(finding(result, "typescript:17004")?.semantic).toBe("warning");
+		const kept = result.diagnostics.filter((d) => d.semantic === "blocking");
+		expect(kept.map((d) => d.rule).sort()).toEqual([
+			"typescript:2307",
+			"typescript:2322",
+		]);
+		expect(kept.filter((d) => d.message.includes(NOTE))).toHaveLength(1);
+		expect(kept.find((d) => d.message.includes(NOTE))?.message).toContain(
+			path.join(root, "tsconfig.json"),
+		);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-tsconfig-extends-unloaded",
+			)?.count,
+		).toBe(1);
+	});
+
+	it("says the whole cause for one file per config, and again on its replay", () => {
+		const judge = (name: string) =>
+			demoteEnvironmentGapDiagnostics(rows as never, {
+				filePath: path.join(root, "src", name),
+			}).map((d) => d.message);
+		expect(judge("a.ts").join()).toContain(NOTE);
+		expect(judge("b.ts").join()).not.toContain(NOTE);
+		expect(judge("b.ts").join()).toContain(SHORT);
+		expect(judge("a.ts").join()).toContain(NOTE);
+		resetDegradationLedger();
+		expect(judge("b.ts").join()).toContain(NOTE);
+	});
+
+	it("names the cause when no row is a default-option one", async () => {
+		rows = [ts(2322, "Type 'string' is not assignable to type 'number'.", 5)];
+		installService();
+		const result = await run();
+		expect(finding(result, "typescript:2322")).toMatchObject({
+			semantic: "blocking",
+		});
+		expect(finding(result, "typescript:2322")?.message).toContain(NOTE);
+	});
+
+	it("stops once the package is installed", async () => {
+		expect(await blockingCodes()).toHaveLength(2);
+		installPreset();
+		expect(await blockingCodes()).toHaveLength(5);
+	});
+
+	it.each<[string, () => void]>([
+		[
+			"an array entry behind a relative parent",
+			() => {
+				put("tsconfig.json", { extends: ["./configs/base"] });
+				put("configs/base.json", { extends: ["./empty.json", PRESET] });
+				put("configs/empty.json", {});
+			},
+		],
+		[
+			"an installed package that extends the missing one",
+			() => {
+				put("tsconfig.json", { extends: "shared" });
+				put("node_modules/shared/tsconfig.json", { extends: PRESET });
+			},
+		],
+		[
+			"a relative target that is absent",
+			() => put("tsconfig.json", { extends: "./gone" }),
+		],
+		[
+			"a nearest config that takes its whole folder",
+			() => {
+				put("jsconfig.json", {});
+				put("tsconfig.json", {});
+				put("src/tsconfig.json", { extends: PRESET });
+				put("src/a.ts", "");
+				put("src/a.css", "");
+			},
+		],
+		[
+			"an include with no other config above",
+			() => put("tsconfig.json", { extends: PRESET, include: ["src"] }),
+		],
+	])("demotes for %s", async (_name, arrange) => {
+		arrange();
+		expect(await blockingCodes()).not.toContain("typescript:5097");
+	});
+
+	it.each<[string, () => void]>([
+		["a malformed config", () => put("tsconfig.json", "{ extends")],
+		["an installed preset", installPreset],
+		[
+			"an installed package whose target is not a file in it",
+			() => put("node_modules/@acme/cfg/package.json", { exports: {} }),
+		],
+		[
+			"a package installed above the config",
+			() => {
+				const above = path.join(env.tmpDir, "node_modules", "@acme", "cfg");
+				fs.mkdirSync(above, { recursive: true });
+			},
+		],
+		["a Yarn PnP tree", () => put(".pnp.cjs", "")],
+		[
+			"an absolute target",
+			() => put("tsconfig.json", { extends: "/gone.json" }),
+		],
+		["a config with no extends", () => put("tsconfig.json", {})],
+		[
+			"a config with references, which another config may compile for",
+			() =>
+				put("tsconfig.json", {
+					extends: PRESET,
+					references: [{ path: "./tsconfig.app.json" }],
+				}),
+		],
+		[
+			"a package that names itself",
+			() => put("package.json", { name: "@acme/cfg" }),
+		],
+		['an extends of "."', () => put("tsconfig.json", { extends: "." })],
+		['an extends of ".."', () => put("tsconfig.json", { extends: ".." })],
+		["a nearer jsconfig.json", () => put("src/jsconfig.json", {})],
+		...["files", "include", "exclude"].map((key): [string, () => void] => [
+			`a config with ${key} under another config`,
+			() => {
+				put("tsconfig.json", {});
+				put("src/tsconfig.json", { extends: PRESET, [key]: ["x"] });
+			},
+		]),
+		...["outDir", "declarationDir"].map((key): [string, () => void] => [
+			"a config with " + key + " under another config",
+			() => {
+				put("tsconfig.json", {});
+				put("src/tsconfig.json", {
+					extends: PRESET,
+					compilerOptions: { [key]: "x" },
+				});
+			},
+		]),
+		[
+			"an include that a loaded parent sets, under another config",
+			() => {
+				put("tsconfig.json", {});
+				put("src/in.json", { include: ["x"] });
+				put("src/tsconfig.json", { extends: ["./in.json", PRESET] });
+			},
+		],
+		[
+			"an entry it cannot follow beside the missing one",
+			() => put("tsconfig.json", { extends: [PRESET, "/gone.json"] }),
+		],
+		[
+			"a malformed parent beside the missing one",
+			() => {
+				put("tsconfig.json", { extends: [PRESET, "./bad.json"] });
+				put("bad.json", "{ compilerOptions");
+			},
+		],
+		...[
+			["exports", { exports: { ".": "./real.json" } }],
+			["tsconfig", { tsconfig: "real.json" }],
+			["a syntax error", "{ name"],
+		].map(([what, manifest]): [string, () => void] => [
+			`an installed package whose manifest has ${what}`,
+			() => {
+				put("tsconfig.json", { extends: "shared" });
+				put("node_modules/shared/package.json", manifest);
+				put("node_modules/shared/tsconfig.json", { extends: PRESET });
+			},
+		]),
+		[
+			"an extends cycle",
+			() => {
+				put("tsconfig.json", { extends: "./a.json" });
+				put("a.json", { extends: "./tsconfig.json" });
+			},
+		],
+	])("changes nothing for %s", async (_name, arrange) => {
+		arrange();
+		expect(await blockingCodes()).toHaveLength(5);
+		expect(
+			getDegradationSummary().some(
+				(group) => group.kind === "lsp-tsconfig-extends-unloaded",
+			),
+		).toBe(false);
+	});
+
+	it.each<[number, string[]]>([
+		[1259, ["esModuleInterop", "allowSyntheticDefaultImports"]],
+		[1343, ["module"]],
+		[1378, ["module", "target"]],
+		[1432, ["module", "target"]],
+		[2550, ["target", "lib"]],
+		[2583, ["target", "lib"]],
+		[2585, ["target", "lib"]],
+		[2732, ["resolveJsonModule"]],
+		[2737, ["target"]],
+		[5097, ["allowImportingTsExtensions"]],
+		[17004, ["jsx"]],
+		[18028, ["target"]],
+	])(
+		"keeps TS%i blocking when a loaded config sets its option",
+		(code, own) => {
+			const severity = (name: string) => {
+				// The option sits in a parent read after the missing one.
+				put("tsconfig.json", { extends: [PRESET, "./own.json"] });
+				put("own.json", { compilerOptions: { strict: true, [name]: "x" } });
+				return demoteEnvironmentGapDiagnostics([ts(code, "", 1)] as never, {
+					filePath: path.join(root, "src", "a.ts"),
+				})[0].severity;
+			};
+			expect(severity("noEmit")).toBe(2);
+			expect(own.map(severity)).toEqual(own.map(() => 1));
+		},
+	);
+
+	it("keeps TS2307 blocking when only a relative target is missing", async () => {
+		put("tsconfig.json", { extends: "./gone" });
+		rows = [ts(2307, "Cannot find module '@/lib/nope' or its types.", 3)];
+		expect(await blockingCodes()).toEqual(["typescript:2307"]);
+	});
+
+	it("reads the extends of a jsconfig.json nearer than the tsconfig.json", async () => {
+		put("tsconfig.json", {});
+		put("src/jsconfig.json", { extends: PRESET });
+		put("src/a.ts", "");
+		expect(await blockingCodes()).not.toContain("typescript:5097");
+	});
+
+	it.each<[string, number]>([
+		["a.ts", 2],
+		["a.js", 1],
+	])("judges %s with two configs that may take it", (name, severity) => {
+		put("jsconfig.json", {});
+		put(name, "");
+		const row = demoteEnvironmentGapDiagnostics(rows as never, {
+			filePath: path.join(root, name),
+		})[0];
+		expect(row.severity).toBe(severity);
+	});
+
+	it.each([
+		["src/b.ts", 2],
+		["src/.hidden/b.ts", 1],
+		["src/node_modules/b.ts", 1],
+		["src/b.js", 1],
+		["src/a.tsx", 1],
+		["src/a.d.ts", 1],
+	])("under two configs, %s answers %i", (file, severity) => {
+		put("tsconfig.json", {});
+		put("src/jsconfig.json", { extends: PRESET });
+		put("src/a.ts", "");
+		put(file, "");
+		const row = demoteEnvironmentGapDiagnostics(rows as never, {
+			filePath: path.join(root, file),
+		})[0];
+		expect(row.severity).toBe(severity);
+	});
+
+	/** One server instance's answer to `a.ts`, marked as the client marks it. */
+	const answerOf = (gaps: ServerExtendsGaps, serverId = "typescript") => {
+		const filePath = path.join(root, "src", "a.ts");
+		const answer = [
+			{ ...ts(5097, "An import path can only end with a '.ts'.", 1), serverId },
+		];
+		gaps.note(filePath, answer as never);
+		return () =>
+			demoteEnvironmentGapDiagnostics(answer as never, { filePath })[0];
+	};
+	const install = () => put("node_modules/@acme/cfg/tsconfig.plugin.json", {});
+	const server = (serverId: string, reloads: boolean, accepts: boolean) => {
+		const asked: number[] = [];
+		const gaps = new ServerExtendsGaps({
+			serverId,
+			uri: (filePath) => pathToUri(filePath),
+			canReloadProjects: () => reloads,
+			reloadProjects: async () => {
+				asked.push(1);
+				return accepts;
+			},
+		});
+		return { gaps, asked };
+	};
+
+	it.skipIf(process.platform === "win32")(
+		"keeps an answer when a jsconfig.json links to itself",
+		() => {
+			fs.mkdirSync(path.join(root, "src"), { recursive: true });
+			fs.symlinkSync("jsconfig.json", path.join(root, "src", "jsconfig.json"));
+			const { gaps } = server("typescript", true, true);
+			expect(answerOf(gaps)().severity).toBe(1);
+		},
+	);
+
+	/** One answer for `shared/a.ts`, a link to `lib`, read by its real path. */
+	const linkedSeverity = () => {
+		put("lib/a.ts", "");
+		fs.mkdirSync(path.join(root, "app"), { recursive: true });
+		const link = path.join(root, "app", "shared");
+		fs.symlinkSync(path.join(root, "lib"), link, "junction");
+		const answer = [ts(5097, "An import path can only end with '.ts'.", 1)];
+		const { gaps } = server("typescript", true, true);
+		gaps.note(path.join(link, "a.ts"), answer as never);
+		return demoteEnvironmentGapDiagnostics(answer as never, {
+			filePath: path.join(root, "lib", "a.ts"),
+		})[0].severity;
+	};
+
+	it.each<[string, number, () => void]>([
+		["a healthy config", 1, () => put("app/tsconfig.json", {})],
+		[
+			"the missing parent",
+			1,
+			() => {
+				put("lib/tsconfig.json", { extends: "../base" });
+				put("app/base.json", {});
+			},
+		],
+		[
+			"the missing package",
+			1,
+			() => {
+				put("lib/tsconfig.json", { extends: PRESET });
+				put("app/node_modules/@acme/cfg/tsconfig.plugin.json", {});
+			},
+		],
+		[
+			"another config with the same gap",
+			1,
+			() => put("app/tsconfig.json", { extends: PRESET }),
+		],
+		[
+			"no parent where the real folder has one",
+			1,
+			() => {
+				put("lib/tsconfig.json", { extends: "../base" });
+				put("base.json", {});
+			},
+		],
+		["nothing else", 2, () => {}],
+	])("when a linked folder finds %s, answers %i", (_n, severity, arrange) => {
+		arrange();
+		expect(linkedSeverity()).toBe(severity);
+	});
+
+	it("blocks at once when the config was edited since the old answer", () => {
+		const { gaps } = server("svelte", false, false);
+		expect(answerOf(gaps, "svelte")().severity).toBe(2);
+		put("tsconfig.json", { compilerOptions: { module: "commonjs" } });
+		expect(answerOf(gaps, "svelte")().severity).toBe(1);
+	});
+
+	it("keeps the record of a target that goes missing during the reload", async () => {
+		const settle: Array<(accepted: boolean) => void> = [];
+		const gaps = new ServerExtendsGaps({
+			serverId: "typescript",
+			uri: (filePath) => pathToUri(filePath),
+			canReloadProjects: () => true,
+			reloadProjects: () => new Promise((done) => settle.push(done)),
+		});
+		answerOf(gaps);
+		install();
+		answerOf(gaps);
+		const preset = path.join(root, "node_modules", "@acme");
+		fs.rmSync(preset, { recursive: true, force: true });
+		answerOf(gaps);
+		settle[0]?.(true);
+		await new Promise((done) => setImmediate(done));
+		install();
+		answerOf(gaps);
+		expect(settle).toHaveLength(2);
+	});
+
+	it("asks again when the package goes and comes back", async () => {
+		const { gaps, asked } = server("typescript", true, true);
+		for (const round of [1, 2]) {
+			fs.rmSync(path.join(root, "node_modules", "@acme"), {
+				recursive: true,
+				force: true,
+			});
+			answerOf(gaps);
+			install();
+			answerOf(gaps);
+			await new Promise((done) => setImmediate(done));
+			expect(asked).toHaveLength(round);
+		}
+	});
+
+	it("keeps an old answer labelled and asks for one reload", async () => {
+		const startedAt = Date.now();
+		const { gaps, asked } = server("typescript", true, true);
+		const broken = answerOf(gaps);
+		expect(broken().message).not.toContain("restart");
+		install();
+		const held = answerOf(gaps);
+		answerOf(gaps);
+		expect(asked).toHaveLength(1);
+		await new Promise((done) => setImmediate(done));
+		// The accepted reload refuses every answer cached before it.
+		expect(
+			workspaceFileCreatedAtFor(
+				() => true,
+				() => true,
+			),
+		).toBeGreaterThanOrEqual(startedAt);
+		expect(held().severity).toBe(2);
+		expect(broken().severity).toBe(2);
+		expect(answerOf(gaps)().severity).toBe(1);
+	});
+
+	it.each([
+		["a refused reload", "typescript", true, 1],
+		["a server with no reload", "svelte", false, 0],
+	])(
+		"keeps the label and asks for a restart after %s",
+		async (_n, id, can, count) => {
+			const { gaps, asked } = server(id, can, false);
+			answerOf(gaps, id);
+			install();
+			answerOf(gaps, id);
+			await new Promise((done) => setImmediate(done));
+			const later = answerOf(gaps, id)();
+			expect(later.severity).toBe(2);
+			expect(later.message).toContain("restart the language server");
+			expect(asked).toHaveLength(count);
+		},
+	);
+
+	it("leaves another server's rows alone", async () => {
+		rows = [{ ...rows[0]!, source: "ts", serverId: "vue" }];
+		installService();
+		const result = await run();
+		expect(finding(result, "ts:5097")?.semantic).toBe("blocking");
 	});
 });

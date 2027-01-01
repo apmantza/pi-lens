@@ -14,6 +14,7 @@
  * line's text. UTF-16 is the identity (and the hot path — no work, no I/O).
  */
 
+import type { ExtendsGapHolder } from "./watched-files.js";
 import type { OpenDocuments } from "./open-documents.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import type { LSPDiagnostic, LSPHover } from "./client.js";
@@ -338,6 +339,23 @@ interface IngestedDiagnostics {
 }
 
 export function ingestLspDiagnostics(
+	source: RangeSource & ExtendsGapHolder,
+	filePath: string,
+	diagnostics: LSPDiagnostic[],
+	answeredVersion?: number | null,
+): IngestedDiagnostics {
+	const ingested = toStoredDiagnostics(
+		source,
+		filePath,
+		diagnostics,
+		answeredVersion,
+	);
+	// #6865: marked here, where every published and pulled answer passes.
+	source.watched?.extendsGaps.note(filePath, ingested.diagnostics);
+	return ingested;
+}
+
+function toStoredDiagnostics(
 	source: RangeSource,
 	filePath: string,
 	diagnostics: LSPDiagnostic[],
