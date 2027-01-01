@@ -4154,6 +4154,7 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 					fileModified: false,
 					checkedClean: false,
 					withheldBlockerLine: `\u26a0 1 blocking finding in ${name} withheld: test`,
+					actionableWarnings: [{ filePath: ctx.filePath, message: "a" }],
 				};
 			}) as never);
 			// Event-driven: the row is the only observable of the continuation.
@@ -4260,6 +4261,11 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 								filePath: "edit",
 								metadata: { notices: 1, late: "inner-bound" },
 							});
+							// A late answer hands over its withheld line only, never its warnings.
+							expect([
+								...runtime.peekActionableWarnings("s-probe"),
+								...runtime.peekActionableWarnings(),
+							]).toEqual([]);
 							expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 							const delivered = takeAgentNudge(secondary)?.messages ?? [];
 							expect(delivered).toEqual([
