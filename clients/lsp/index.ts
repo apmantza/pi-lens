@@ -42,7 +42,6 @@ import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import {
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
-	positiveIntEnv,
 	timerDelay,
 } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
@@ -199,6 +198,7 @@ import {
 	classifyServerWaitTier,
 	getStrategy,
 	measuredQuietWindowMs,
+	readEnvDiagnosticsWaitMs,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
@@ -412,20 +412,6 @@ function heldSendOn(
 		client?.hasNotifyInFlight?.(filePath) === false
 		? { hash, ordinal }
 		: undefined;
-}
-
-/**
- * Read the `PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS` env override at call time
- * (process.env mutations in tests stay live). Returns undefined when unset,
- * non-numeric, or negative — callers fall back through the explicit option
- * chain in {@link LSPService.touchFile}.
- */
-function readEnvDiagnosticsWaitMs(): number | undefined {
-	return positiveIntEnv(
-		"PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS",
-		undefined,
-		MAX_TIMER_DELAY_MS,
-	);
 }
 
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */

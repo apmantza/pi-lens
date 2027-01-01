@@ -81,6 +81,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	vi.useRealTimers();
+	vi.unstubAllEnvs();
 	await service.shutdown().catch(() => {});
 	for (const close of peers.splice(0)) close();
 	resetLSPConfigStateForTests();
@@ -330,6 +331,109 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
 			"late finding",
 		]);
+	});
+
+	/** What `lsp_diagnostics` asks: a caller's limit far past the server's 1500. */
+	const toolAsk = (server: Awaited<ReturnType<typeof arm>>) => {
+		const state = {
+			settled: false,
+			result: service.touchFile(server.file, CLEAN, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				saved: true,
+				maxClientWaitMs: 8000,
+				explicitQuery: true,
+			}),
+		};
+		void state.result.then(() => {
+			state.settled = true;
+		});
+		return state;
+	};
+
+	// Recurrence #6175: a check just after an edit took the caller's 8000 ms
+	// from the send, although the server had answered and publishes no later
+	// than its own wait.
+	it("counts a caller's long wait from the send by the server's own time", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+
+		// The first open's own watched-file notice leaves 100 ms after it, so the
+		// last send is 100 ms old here.
+		const result = await expectSettlesAfter(toolAsk(server), BUDGET_MS - 100);
+		expect(result?.confirmation).toBe("confirmed");
+	});
+
+	// Recurrence #6175: gopls and clangd publish the findings after an empty
+	// set; the shorter wait must still take the ones inside the server's time.
+	it("reports a finding published inside the server's own time", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+
+		const touch = toolAsk(server);
+		await advance(600);
+		expect(touch.settled).toBe(false);
+		await server.publish([FINDING], 0);
+		await runClock(() => touch.settled);
+		expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
+			"late finding",
+		]);
+	});
+
+	/** The runner-less wait, with the tool's look at the held documents. */
+	const clientWait = (
+		server: Awaited<ReturnType<typeof arm>>,
+		timeoutMs: number,
+	) => {
+		const state = {
+			settled: false,
+			result: server.client.waitForDiagnostics(server.file, timeoutMs, {
+				syncHeldDocuments: async () => true,
+			}),
+		};
+		void state.result.then(() => {
+			state.settled = true;
+		});
+		return state;
+	};
+
+	// Recurrence #6175: the server's time may never lengthen a shorter caller.
+	it("keeps a caller's limit shorter than the server's own time", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(700);
+
+		const from = Date.now();
+		const waiting = clientWait(server, 500);
+		await runClock(() => waiting.settled);
+		expect(Date.now() - from).toBeLessThan(50);
+	});
+
+	// Recurrence #6175: silence is no answer, so no server time applies.
+	it("waits the caller's limit for a file without an answer", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await advance(700);
+
+		const from = Date.now();
+		const waiting = clientWait(server, 8000);
+		await runClock(() => waiting.settled);
+		expect(Date.now() - from).toBe(8000);
+	});
+
+	// Recurrence #6175: a user who raised the wait override for a slow server
+	// keeps that wait.
+	it("takes the user's wait override as the server's own time", async () => {
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "4000");
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+
+		await expectSettlesAfter(clientWait(server, 8000), 4000 - 100);
 	});
 
 	// Recurrence: an answer older than a dependency's change is not an answer
