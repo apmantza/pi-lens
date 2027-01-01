@@ -30,7 +30,32 @@ import { runPersistentReverify } from "../../../clients/persistent-reverify.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 
-type Reply = "default" | "null" | "exit" | "content-modified" | "malformed";
+type Reply =
+	| "default"
+	| "null"
+	| "exit"
+	| "content-modified"
+	| "malformed"
+	| "per-diagnostic";
+
+const row = (code: string, from: [number, number], to: [number, number]) => ({
+	severity: 1,
+	code,
+	message: code,
+	range: {
+		start: { line: from[0], character: from[1] },
+		end: { line: to[0], character: to[1] },
+	},
+});
+
+const ROWS = [
+	row("LEFT", [0, 0], [0, 5]),
+	row("RIGHT", [0, 10], [0, 15]),
+	row("NEXT", [0, 15], [0, 18]),
+	row("ZERO", [1, 4], [1, 4]),
+	row("MULTI", [2, 2], [4, 3]),
+	row("LAST", [6, 0], [6, 4]),
+];
 
 describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 	let tmp: string;
@@ -59,7 +84,7 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 		FAKE_LSP_DIAGNOSTIC_MESSAGE: "unused",
 	});
 
-	function register(reply: Reply): string {
+	function register(reply: Reply, extra: NodeJS.ProcessEnv = {}): string {
 		const filePath = path.join(tmp, "main.fkr");
 		fs.writeFileSync(filePath, "fn main() {}\n");
 		const server = {
@@ -69,7 +94,10 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 			idleEviction: "resident",
 			root: async () => tmp,
 			spawn: async () => ({
-				process: await spawnFakeLspServer({ cwd: tmp, env: env(reply) }),
+				process: await spawnFakeLspServer({
+					cwd: tmp,
+					env: { ...env(reply), ...extra },
+				}),
 				source: "test",
 			}),
 		};
@@ -207,4 +235,61 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 	it("the re-verify keeps a carried warning when the server answers ContentModified", async () => {
 		await expectKept("content-modified");
 	}, 30_000);
+
+	// #6866: the context was every stored diagnostic of the file, so a server
+	// that answers for each of them (as typescript-language-server does) put
+	// other errors' quick fixes under each blocking error. LSP 3.18
+	// CodeActionContext.diagnostics: the rows overlapping the asked range.
+	it("sends only the diagnostics that overlap the asked range (#6866)", async () => {
+		const filePath = register("per-diagnostic", {
+			FAKE_LSP_PULL_DIAGNOSTIC_ITEMS: JSON.stringify(ROWS),
+		});
+		const content = "abcdefghijklmnopqrstuvwxyz\n".repeat(8);
+		fs.writeFileSync(filePath, content);
+		await service.touchFile(filePath, content, {
+			diagnostics: "document",
+			source: "test",
+		});
+		// Premise: the server really published every row before the lookups.
+		expect(await service.getDiagnostics(filePath)).toHaveLength(ROWS.length);
+
+		const cases: [string, [number, number, number, number], string[]][] = [
+			["a row's own range", [0, 0, 0, 5], ["LEFT"]],
+			["a neighbour that only touches", [0, 10, 0, 15], ["RIGHT"]],
+			["a cursor inside a row", [0, 12, 0, 12], ["RIGHT"]],
+			["a cursor at a row's start", [0, 0, 0, 0], ["LEFT"]],
+			["a cursor at a row's end", [0, 5, 0, 5], ["LEFT"]],
+			["a cursor between rows", [0, 7, 0, 7], []],
+			["a zero-width row's own range", [1, 4, 1, 4], ["ZERO"]],
+			["a range that ends at a zero-width row", [1, 0, 1, 4], ["ZERO"]],
+			["a range around a zero-width row", [1, 0, 1, 9], ["ZERO"]],
+			["a cursor inside a multi-line row", [3, 0, 3, 0], ["MULTI"]],
+			["a multi-line range over two rows", [4, 0, 6, 2], ["MULTI", "LAST"]],
+			[
+				"a range that holds several rows",
+				[0, 0, 0, 20],
+				["LEFT", "RIGHT", "NEXT"],
+			],
+			["a line with no row", [7, 0, 7, 5], []],
+		];
+		const got: Record<string, string[] | undefined> = {};
+		for (const [name, [line, character, endLine, endCharacter]] of cases) {
+			const actions = await service.codeAction(
+				filePath,
+				line,
+				character,
+				endLine,
+				endCharacter,
+			);
+			got[name] = actions?.map((a) => a.title);
+		}
+		expect(got).toEqual(
+			Object.fromEntries(
+				cases.map(([name, , codes]) => [
+					name,
+					codes.map((code) => "Fix " + code),
+				]),
+			),
+		);
+	});
 });

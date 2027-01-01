@@ -23,6 +23,7 @@ import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import {
 	convertCharacterOffset,
 	type PositionEncoding,
+	comparePosition,
 } from "./position-encoding.js";
 import { lineTextAt } from "./content-scan.js";
 import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
@@ -209,10 +210,6 @@ function isPosition(value: unknown): value is LSPPosition {
 		Number.isInteger(value.character) &&
 		(value.character as number) >= 0
 	);
-}
-
-function comparePosition(a: LSPPosition, b: LSPPosition): number {
-	return a.line === b.line ? a.character - b.character : a.line - b.line;
 }
 
 function isRange(value: unknown): value is LSPRange {
