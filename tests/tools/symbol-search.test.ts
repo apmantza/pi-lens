@@ -1651,3 +1651,59 @@ describe("symbol_search paths: concrete entries from the shared reader (#5371)",
 		}
 	});
 });
+
+// #6883: `paths` is an index filter here, so a missing entry is named only when
+// no hit sits under it (a file deleted after the index was built still filters).
+describe("symbol_search over a path that does not exist (#6883)", () => {
+	const answer = async (paths: string[], query = "authenticate") => {
+		const env = setupTestEnvironment("pi-lens-symbolsearch-missing-");
+		try {
+			createTempFile(env.tmpDir, "src/auth.ts", "export {};\n");
+			warmWordIndexSnapshot(env.tmpDir, [
+				{
+					path: path.join(env.tmpDir, "src/auth.ts"),
+					content: "export const authenticate = true;",
+				},
+				{
+					path: path.join(env.tmpDir, "src/gone.ts"),
+					content: "export const authenticate = false;",
+				},
+			]);
+			const result = await createSymbolSearchTool(() => env.tmpDir).execute(
+				"1",
+				{ query, paths },
+				undefined,
+				null,
+				{ cwd: env.tmpDir },
+			);
+			return {
+				isError: result.isError,
+				text: String(result.content[0]?.text),
+			};
+		} finally {
+			env.cleanup();
+		}
+	};
+
+	it("is an error when no entry exists and nothing was found", async () => {
+		const result = await answer(["src/nope.ts"]);
+		expect(result.isError).toBe(true);
+		expect(result.text).toContain("1 path(s) not found on disk: src/nope.ts");
+	});
+
+	it("names the missing entry beside the hits of the others", async () => {
+		const result = await answer(["src/auth.ts", "src/nope.ts"]);
+		expect(result.isError).toBeUndefined();
+		expect(rankedFiles(result.text)).toHaveLength(1);
+		expect(result.text).toContain(
+			"⚠ Skipped 1 path(s) not found on disk: src/nope.ts",
+		);
+	});
+
+	it("keeps a deleted file's indexed hits without calling it skipped", async () => {
+		const result = await answer(["src/gone.ts"]);
+		expect(result.isError).toBeUndefined();
+		expect(rankedFiles(result.text)).toHaveLength(1);
+		expect(result.text).not.toContain("not found on disk");
+	});
+});

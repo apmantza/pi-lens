@@ -815,3 +815,62 @@ describe("module_report path resolution (#4577 M2)", () => {
 		}
 	});
 });
+
+// #6883: a file that is not there read as "No enclosing symbol".
+describe("single-file reads of a path that does not exist (#6883)", () => {
+	const answers = async (file: string, cwd: string) => {
+		const tools = [
+			createReadEnclosingTool(
+				() => cwd,
+				() => {},
+			),
+			createReadSymbolTool(
+				() => cwd,
+				() => {},
+			),
+			createModuleReportTool(() => cwd),
+		];
+		const out: { isError?: boolean; text: string }[] = [];
+		for (const tool of tools) {
+			const result = (await (
+				tool.execute as unknown as (...args: unknown[]) => Promise<{
+					isError?: boolean;
+					content: { text: string }[];
+				}>
+			)("1", { path: file, line: 1, symbol: "x" }, undefined, null, {
+				cwd,
+			})) as { isError?: boolean; content: { text: string }[] };
+			out.push({
+				isError: result.isError,
+				text: result.content[0]?.text ?? "",
+			});
+		}
+		return out;
+	};
+
+	it("says not found on disk, from all three tools", async () => {
+		const env = setupTestEnvironment("pi-lens-read-missing-");
+		try {
+			for (const result of await answers("nope.ts", env.tmpDir)) {
+				expect(result.isError).toBe(true);
+				expect(result.text).toContain("1 path(s) not found on disk: nope.ts");
+				expect(result.text).not.toContain("No enclosing");
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("says why it could not read a folder, not that it is missing", async () => {
+		const env = setupTestEnvironment("pi-lens-read-folder-");
+		try {
+			fs.mkdirSync(path.join(env.tmpDir, "dir.ts"));
+			for (const result of await answers("dir.ts", env.tmpDir)) {
+				expect(result.text).toContain("EISDIR");
+				expect(result.text).not.toContain("not found on disk");
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+});

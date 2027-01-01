@@ -37,7 +37,12 @@ import * as path from "node:path";
 import { detectFileKind } from "./file-kinds.js";
 import { logLatency } from "./latency-logger.js";
 import { annotateMiddleMan } from "./middle-man-analysis.js";
-import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
+import { notFoundOnDisk, toolBaseDir } from "./path-types.js";
+import {
+	isGone,
+	normalizeMapKey,
+	toProjectRelativePath,
+} from "./path-utils.js";
 import {
 	loadCallGraph,
 	type CallGraphCacheIdentity,
@@ -2012,6 +2017,13 @@ function unavailableReport(displayPath: string, error?: string): ModuleReport {
  * then read here as graph data. Each tier degrades independently, so a cold graph
  * never aborts the report — it just narrows what's populated.
  */
+/** Why a file could not be read: absent and unreadable are two answers. */
+function readFailure(absPath: string, cwd: string, err: unknown): string {
+	return isGone(absPath)
+		? notFoundOnDisk(toolBaseDir(cwd), [absPath])
+		: diagnosticMessage(err);
+}
+
 export async function moduleReport(
 	file: string,
 	cwd: string,
@@ -2032,8 +2044,11 @@ export async function moduleReport(
 	let content: string;
 	try {
 		content = fs.readFileSync(absPath, "utf-8");
-	} catch {
-		return unavailableReport(toDisplayPath(absPath, cwd));
+	} catch (err) {
+		return unavailableReport(
+			toDisplayPath(absPath, cwd),
+			readFailure(absPath, cwd, err),
+		);
 	}
 
 	const kind = detectFileKind(absPath);
@@ -2789,7 +2804,7 @@ export async function readSymbol(
 			found: false,
 			path: absPath,
 			name: symbolName,
-			error: diagnosticMessage(err),
+			error: readFailure(absPath, cwd, err),
 		};
 	}
 
@@ -3112,9 +3127,14 @@ export async function readEnclosing(
 	let content: string;
 	try {
 		content = fs.readFileSync(absPath, "utf-8");
-	} catch {
+	} catch (err) {
 		log(false);
-		return { found: false, path: absPath, line: targetLine };
+		return {
+			found: false,
+			path: absPath,
+			line: targetLine,
+			error: readFailure(absPath, cwd, err),
+		};
 	}
 
 	const kind = detectFileKind(absPath);

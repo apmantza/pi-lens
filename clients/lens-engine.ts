@@ -35,7 +35,7 @@ import {
 	toPosix,
 	resolveUnfolded,
 } from "./path-utils.js";
-import { showPath, toolBaseDir } from "./path-types.js";
+import { notFoundOnDisk, showPath, toolBaseDir } from "./path-types.js";
 import { scanProjectDiagnostics } from "./project-diagnostics/scanner.js";
 import type { ProjectDiagnosticsSnapshot } from "./project-diagnostics/types.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
@@ -357,6 +357,8 @@ export interface SymbolSearchOptions {
 	 * `[id].ts` is that file. A relative entry resolves against `cwd`.
 	 */
 	paths?: string[];
+	/** The `paths` entries the reader found are not on disk (#6883). */
+	missing?: string[];
 	/**
 	 * Restrict hits to one language, using the same language identifiers as
 	 * `ast_grep_search`'s `lang` param (e.g. "typescript", "python", "go").
@@ -523,6 +525,8 @@ export interface SymbolSearchResult {
 	 * refusal, never as an empty result. `available` stays true — the engine
 	 * could answer; the request was not one. */
 	refusal?: string;
+	/** Missing `paths` entries under which nothing was found (#6883). */
+	skippedNote?: string;
 }
 
 function toSymbolSearchHit(result: RankedFile): SymbolSearchHit {
@@ -670,6 +674,16 @@ export async function symbolSearch(
 		warmLease.release();
 	}
 	const hits = results.map(toSymbolSearchHit);
+	// A file deleted after the index was built is still a fair filter, so a
+	// missing entry is named only when no hit sits under it.
+	const unhit = (options.missing ?? []).filter((entry) => {
+		const scope = scopeEntryKeys(cwd, [entry]);
+		return !results.some((result) => fileIsInScope(result.file, scope));
+	});
+	const notFound =
+		unhit.length > 0 ? notFoundOnDisk(toolBaseDir(cwd), unhit) : undefined;
+	if (notFound && unhit.length === options.paths?.length)
+		return { available: true, query, results: [], refusal: notFound };
 
 	const { getCachedReviewGraph } = await import("./review-graph/builder.js");
 	const graph = getCachedReviewGraph(cwd);
@@ -681,6 +695,7 @@ export async function symbolSearch(
 		results: hits,
 		coverage: { files: index.docCount, truncated: index.truncated === true },
 		snapshotGeneratedAt: snapshot?.generatedAt,
+		...(notFound ? { skippedNote: `⚠ Skipped ${notFound}` } : {}),
 	};
 }
 
@@ -763,6 +778,7 @@ export function renderCompactSymbolSearch(
 			: `No files matched "${result.query}".`,
 	];
 	const footer: string[] = [];
+	if (result.skippedNote) footer.push(result.skippedNote);
 	const coverage = coverageLine(result.coverage);
 	if (coverage) footer.push(coverage);
 	if (options.stalenessNote) footer.push(options.stalenessNote);

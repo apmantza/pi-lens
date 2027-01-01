@@ -95,7 +95,11 @@ import {
 	toDisplayPath,
 	resolveUnfolded,
 } from "../clients/path-utils.js";
-import { showPath, toolBaseDir } from "../clients/path-types.js";
+import {
+	notFoundOnDisk,
+	showPath,
+	toolBaseDir,
+} from "../clients/path-types.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
 import {
 	checkoutInScopeAt,
@@ -1080,6 +1084,10 @@ export function createLensDiagnosticsTool(
 					onProgress,
 					onServerReady: repaintLspStatus,
 					pathsScope,
+					notOnDisk: [
+						...(pathsRead.missing ?? []),
+						...(singleRead?.missing ?? []),
+					],
 					nextWriteIndex,
 					runtime: getRuntime?.(),
 					analysisRoot:
@@ -2158,17 +2166,6 @@ function pathsScopeCacheOnlyNote(scope: PathsScope | undefined): string {
 	);
 }
 
-/** Short note listing paths entries that don't exist on disk (mode=full only — the wrapper use case passes git output, where a deleted-but-staged file WILL appear). */
-function pathsScopeMissingNote(scope: PathsScope | undefined): string {
-	if (!scope || scope.missing.length === 0) return "";
-	const shown = scope.missing.slice(0, 10).map((p) => path.basename(p));
-	const more =
-		scope.missing.length > shown.length
-			? ` (+${scope.missing.length - shown.length} more)`
-			: "";
-	return `\n\n⚠ Skipped ${scope.missing.length} path(s) not found on disk: ${shown.join(", ")}${more}`;
-}
-
 function createScopedFileFilter(
 	cwd: string,
 	pathsScope?: PathsScope,
@@ -3003,6 +3000,8 @@ async function formatFullMode(
 		onProgress?: (completed: number, total: number) => void;
 		onServerReady?: () => void;
 		pathsScope?: PathsScope;
+		/** The reader's `missing` entries (#6883). */
+		notOnDisk?: string[];
 		nextWriteIndex?: () => number;
 		/** Auxiliary servers the operator's configuration turns off (#4944). */
 		excludeServerIds?: ReadonlySet<string>;
@@ -3567,7 +3566,11 @@ async function formatFullMode(
 			projectScanObservedAt,
 		);
 	}
-	const missingNote = pathsScopeMissingNote(pathsScope);
+	// The wrapper use case passes git output, so a deleted file is named here
+	// and still keeps its cached findings.
+	const missingNote = options.notOnDisk?.length
+		? `\n\n⚠ Skipped ${notFoundOnDisk(toolBaseDir(cwd), options.notOnDisk)}`
+		: "";
 	// #630: mirrors `tools/lsp-diagnostics.ts`'s `unconfirmedReasonClause`/
 	// `tallyConfirmation` semantic guarantee (never silently render
 	// unconfirmed as clean), adapted to this tool's own aggregate-summary
