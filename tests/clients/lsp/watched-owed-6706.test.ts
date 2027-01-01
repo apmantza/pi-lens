@@ -683,6 +683,46 @@ describe("who is told, by client (#6706)", () => {
 		(service as unknown as { state: { clients: Map<string, unknown> } }).state
 			.clients;
 
+	// #6872: the role must reach the client's own watched-files owner; ast-grep
+	// was sent `.ts` notices and hung on a burst of them.
+	it("sends a live scanner only the names it watches", async () => {
+		const root = path.join(workspace, "scanner-names");
+		fs.mkdirSync(root, { recursive: true });
+		const trace = path.join(root, "server.trace");
+		const created = await createLSPClient({
+			serverId: "ast-grep",
+			role: "auxiliary",
+			root,
+			process: await spawnFakeLspServer({
+				cwd: root,
+				env: {
+					...process.env,
+					FAKE_LSP_TRACE_FILE: trace,
+					FAKE_LSP_WATCH_WATCHERS: JSON.stringify([
+						{ globPattern: "**/*.{yml,yaml}" },
+					]),
+				},
+			}),
+		});
+		started.push(created);
+		await waitFor(
+			() => created.watchedFileMatcher?.(),
+			(matcher) => matcher !== undefined,
+		);
+		const names = () =>
+			fs
+				.readFileSync(trace, "utf8")
+				.split("\n")
+				.filter((line) => line.startsWith("watched "))
+				.map((line) => path.basename(line.split(" ")[1] as string));
+
+		created.notify.watchedFileChange(path.join(root, "a.ts"), 2);
+		created.notify.watchedFileChange(path.join(root, "rule.yml"), 2);
+
+		await waitFor(names, (seen) => seen.length > 0);
+		expect(names()).toEqual(["rule.yml"]);
+	}, 30_000);
+
 	it("leaves an auxiliary scanner that watches the file alone", async () => {
 		const root = path.join(workspace, "aux");
 		write(path.join(root, "a.other"), "x", true);

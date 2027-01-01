@@ -396,6 +396,20 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		expect(watchedChangesFor(changes, [{}])).toHaveLength(4);
 	});
 
+	it("sends a scanner a change whose URI names no file path (#6872)", () => {
+		const watchers = readWatchMatchers(
+			{ watchers: [{ globPattern: "**/*.yml" }] },
+			() => {},
+		);
+		expect(
+			watchedChangesFor(
+				[{ uri: "untitled:a.rs", type: 2 }],
+				[{ watchers }],
+				"auxiliary",
+			),
+		).toHaveLength(1);
+	});
+
 	/** The `held` marks of one flush after `steps` ran on a queue. */
 	const held = (steps: (q: WatchedFilesQueue) => void): boolean[] => {
 		let marks: boolean[] = [];

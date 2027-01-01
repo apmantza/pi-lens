@@ -148,6 +148,7 @@ export function createMockState({
 			serverId: state.serverId,
 			root: state.root,
 			launchVariant: state.launchVariant,
+			role: state.serverRole,
 			startedAtMs: state.startedAtMs,
 			get resendRecheck() {
 				return state.resendRecheck;

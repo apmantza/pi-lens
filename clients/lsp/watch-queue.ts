@@ -22,11 +22,18 @@
  * watcher could cover the file by name. Every other event is sent, a truly new
  * file's Created included. No folder, root or base takes part, so a path
  * spelling cannot drop one.
+ *
+ * #6872: a scanner (auxiliary role) that registered watchers is sent only what
+ * one of them covers by name, every event kind, Deleted included. ast-grep
+ * 0.51.4 registers `**\/*.{yml,yaml}`, reloads every rule on any notice and
+ * stops answering after a few close together. A language server keeps the
+ * #5961 rule above.
  */
 
 import * as path from "node:path";
 import { Minimatch } from "../deps/minimatch.js";
 import { decodeFileUri, isAbsoluteFilePath, toPosix } from "../path-utils.js";
+import { isAuxiliary, type LspServerRole } from "./server-traits.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -450,20 +457,22 @@ export interface QueuedChange extends WatchedFileChange {
 }
 
 /**
- * The changes to send, given the live registrations. Only an own notice for a
- * file the server could already see can be held back, and only from a server with watched-files
- * registrations none of which could cover the file's name.
+ * The changes to send, given the live registrations. A change is dropped only
+ * when no registered watcher could cover the file's name, and it is either a
+ * scanner's (#6872) or an own notice for a file the server could already see.
  */
 export function watchedChangesFor(
 	changes: readonly QueuedChange[],
 	registrations: Iterable<{ readonly watchers?: readonly WatchMatcher[] }>,
+	role?: LspServerRole,
 ): WatchedFileChange[] {
 	const watching = [...registrations].flatMap((r) =>
 		r.watchers ? [r.watchers] : [],
 	);
 	const matchers = watching.flat();
+	const scanner = isAuxiliary({ role }) && matchers.length > 0;
 	return changes.flatMap(({ uri, type, held }) => {
-		if (held && type !== FILE_DELETED && watching.length > 0) {
+		if (scanner || (held && type !== FILE_DELETED && watching.length > 0)) {
 			const file = decodeFileUri(uri);
 			if (file !== undefined) {
 				const name = path.basename(file);

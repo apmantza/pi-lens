@@ -22,7 +22,11 @@ import { isUnderDir } from "../path-utils.js";
 import { fileOperationFiltersMatch } from "./capability-detection.js";
 import type { CreatedEntry, DynamicRegistration } from "./client.js";
 import { normalizeMapKey, uriKey } from "./path-utils.js";
-import type { LspLaunchVariant, LspResendRecheck } from "./server-traits.js";
+import type {
+	LspLaunchVariant,
+	LspResendRecheck,
+	LspServerRole,
+} from "./server-traits.js";
 import {
 	creationsReportedMissing,
 	importedModuleNames,
@@ -60,6 +64,7 @@ export interface WatchedFilesHost {
 	readonly serverId: string;
 	readonly root: string;
 	readonly launchVariant: LspLaunchVariant | undefined;
+	readonly role: LspServerRole | undefined;
 	/** #3827: unset means no claim about what the server's scan could read. */
 	readonly startedAtMs: number | undefined;
 	readonly resendRecheck: LspResendRecheck | undefined;
@@ -149,7 +154,11 @@ export class WatchedFiles {
 				if (!host.isAlive()) return;
 				// #5961: decided here, not at enqueue: a registration or withdrawal
 				// that lands inside the debounce window applies to what is queued.
-				const wanted = watchedChangesFor(changes, host.registrations());
+				const wanted = watchedChangesFor(
+					changes,
+					host.registrations(),
+					host.role,
+				);
 				host.noteCreations(changes);
 				// Before the empty check: an all-held batch must drop its echo entries.
 				host.noteFlushed(wanted);
