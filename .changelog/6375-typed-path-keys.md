@@ -4,4 +4,4 @@ audience: user
 area: blockers
 ---
 
-- **Turn-end findings keep the path you edited.** A file reached through a folder link, or with capital letters on Windows, could be opened or reported under another spelling. (refs #6375)
+- **A project opened through a folder link keeps that folder path in turn-end findings.** Turn-end opened and reported its files under the link target. (refs #6375)

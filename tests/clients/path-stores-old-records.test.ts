@@ -11,7 +11,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ActionableWarningsReport } from "../../clients/actionable-warnings.js";
 import { publishActionableWarningsReport } from "../../clients/actionable-warnings.js";
 import { validateAdvisoryProvenance } from "../../clients/advisory-provenance.js";
-import { CacheManager, fromTurnStateKey } from "../../clients/cache-manager.js";
+import {
+	CacheManager,
+	fromTurnStateKey,
+	turnStateFile,
+} from "../../clients/cache-manager.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import {
 	ownDiskPath,
@@ -82,19 +86,43 @@ describe("records written by 4.8.0 to 4.9.1", () => {
 		]);
 	});
 
-	it("a stored row that names no absolute file is dropped, not carried", () => {
+	// The stored report is the older half of an in-band publish and the newer
+	// half of a deferred one; each half has its own loop.
+	it.each(["in-band", "deferred"] as const)(
+		"a stored row that names no absolute file is dropped, not carried (%s)",
+		(origin) => {
+			const cache = new CacheManager();
+			const old = stored<ActionableWarningsReport>("actionable-warnings");
+			old.files[0].filePath = "src/target.ts";
+			old.files[0].origin = "deferred";
+			cache.writeCache("actionable-warnings", old, root);
+			const { report, droppedFiles } = publishActionableWarningsReport(
+				cache,
+				root,
+				{ ...structuredClone(old), files: [] },
+				{ origin },
+			);
+			expect(report.files).toEqual([]);
+			expect(droppedFiles).toEqual(["src/target.ts"]);
+		},
+	);
+
+	// Recurrence: turn-end opened and reported the file under the link's target.
+	it("a turn-state file keeps the folder the project was opened through", () => {
+		const real = path.join(root, "real");
+		const link = path.join(root, "link");
+		fs.mkdirSync(real);
+		fs.writeFileSync(path.join(real, "a.ts"), "export const a = 1;\n");
+		fs.symlinkSync(real, link, "junction");
 		const cache = new CacheManager();
-		const old = stored<ActionableWarningsReport>("actionable-warnings");
-		old.files[0].filePath = "src/target.ts";
-		old.files[0].origin = "deferred";
-		cache.writeCache("actionable-warnings", old, root);
-		const { report, droppedFiles } = publishActionableWarningsReport(
-			cache,
-			root,
-			{ ...structuredClone(old), files: [] },
+		cache.addModifiedRange(
+			path.join(link, "a.ts"),
+			{ start: 1, end: 1 },
+			false,
+			link,
 		);
-		expect(report.files).toEqual([]);
-		expect(droppedFiles).toEqual(["src/target.ts"]);
+		const [stored] = Object.keys(cache.readTurnState(link).files);
+		expect(turnStateFile(link, stored)).toBe(path.join(link, "a.ts"));
 	});
 
 	it("turn-end-findings stamps are read against the files they name", () => {
