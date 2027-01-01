@@ -469,7 +469,7 @@
    "\"stale binding\"",
    "\"primary disabled, fallback did not answer\"",
    "\"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)\"",
-   "`${count} ${UNCONFIRMED_REASON_COUNT_LABEL[reason]}`",
+   "`${count} ${words(UNCONFIRMED_REASON_COUNT_LABEL, reason)}`",
    "`${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(\", \")}); install it or put it on PATH`"
   ],
   "neutral": [

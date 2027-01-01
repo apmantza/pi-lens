@@ -4234,6 +4234,51 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		return [tmpDir, first, second];
 	}
 
+	// Recurrence guarded (#6758, #6840 review F2): the batch report's footer,
+	// its out-of-range line and its all-filtered answer had no reader, so any
+	// of them could be dropped with every test green.
+	it("a batch names how to inspect summarized rows, and an offset past them", async () => {
+		const [cwd, ...files] = seedPair(
+			[diag(2, "aux a", "ast-grep", "w-rule")],
+			[],
+		);
+		try {
+			const run = async (extra: Record<string, unknown>) =>
+				String(
+					(
+						await runTool(
+							{ paths: files, auxiliary: "summary", ...extra },
+							cwd!,
+						)
+					).content[0].text,
+				);
+			expect(await run({})).toMatch(/\n {2}Inspect: run /);
+			expect(await run({ ruleOffset: 99 })).toMatch(
+				/\nAuxiliary summary: ruleOffset=99 exceeds 1 auxiliary rule types \(no rows shown\)\.\n {2}Inspect: run /,
+			);
+		} finally {
+			removeTempDirSync(cwd!);
+		}
+	});
+
+	it("a batch whose auxiliary findings are all filtered out says so", async () => {
+		const [cwd, ...files] = seedPair(
+			[diag(2, "aux a", "ast-grep", "w-rule")],
+			[],
+		);
+		try {
+			const result = await runTool(
+				{ paths: files, excludeRules: ["ast-grep:*"] },
+				cwd!,
+			);
+			expect(result.content[0].text).toMatch(
+				/Total diagnostics: 0 matching[\s\S]*\n\nNo diagnostics matched the active rule filters \(1 finding excluded by includeRules\/excludeRules\)\./,
+			);
+		} finally {
+			removeTempDirSync(cwd!);
+		}
+	});
+
 	it("a paths batch keeps a primary error behind 200 auxiliary rows in an earlier file", async () => {
 		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
 			diag(2, `aux hint ${index}`, "ast-grep"),

@@ -22,6 +22,7 @@ export const STALE_RISK_REASON =
 /** The fields of a workspace result that say why it is unconfirmed. */
 type UnconfirmedResult = {
 	error?: string;
+	rootFallback?: LspRootFallback;
 	unconfirmedReason?: LSPWorkspaceUnconfirmedReason;
 	primaryNoDiagnostics?: true;
 };
@@ -30,7 +31,7 @@ type UnconfirmedResult = {
 // unconfirmed file — mirrors the pre-#1618 two-case ternary's phrasing so
 // existing single-reason callers see unchanged text.
 type UnconfirmedDisplayReason =
-	| LSPWorkspaceUnconfirmedReason
+	| Exclude<LSPWorkspaceUnconfirmedReason, "no_project_root">
 	| "no-diagnostics";
 
 const UNCONFIRMED_REASON_SENTENCE: Record<UnconfirmedDisplayReason, string> = {
@@ -116,7 +117,11 @@ function classifyUnconfirmedReason(
 ): UnconfirmedDisplayReason {
 	if (mismatched.has(result)) return "binding_mismatch";
 	if (result.primaryNoDiagnostics === true) return "no-diagnostics";
-	return result.unconfirmedReason ?? (result.error ? "error" : "budget");
+	// `no_project_root` always carries `rootFallback`, read by the caller.
+	return (
+		(result.unconfirmedReason as UnconfirmedDisplayReason | undefined) ??
+		(result.error ? "error" : "budget")
+	);
 }
 
 /**
@@ -130,10 +135,13 @@ function classifyUnconfirmedReason(
 export function tallyUnconfirmedReasons(
 	results: readonly UnconfirmedResult[],
 	mismatched: WeakSet<UnconfirmedResult>,
-): Map<UnconfirmedDisplayReason, number> {
-	const tally = new Map<UnconfirmedDisplayReason, number>();
+): Map<string, number> {
+	const tally = new Map<string, number>();
 	for (const result of results) {
-		const reason = classifyUnconfirmedReason(result, mismatched);
+		// The root verdict is worded per server, by lsp_diagnostics' own sentence.
+		const reason = result.rootFallback
+			? describeRootFallback(result.rootFallback)
+			: classifyUnconfirmedReason(result, mismatched);
 		tally.set(reason, (tally.get(reason) ?? 0) + 1);
 	}
 	return tally;
@@ -143,16 +151,22 @@ export function tallyUnconfirmedReasons(
  *  "unconfirmed (...)" note — a single sentence when one reason accounts for
  *  everything, else a comma-joined "N label" breakdown. */
 export function formatUnconfirmedReasonClause(
-	tally: Map<UnconfirmedDisplayReason, number>,
+	tally: Map<string, number>,
 ): string {
+	// A key that is no reason code is already its own sentence.
+	const words = (
+		table: Record<UnconfirmedDisplayReason, string>,
+		key: string,
+	) => table[key as UnconfirmedDisplayReason] ?? key;
 	const entries = [...tally.entries()].filter(([, count]) => count > 0);
 	if (entries.length === 0) return "";
 	if (entries.length === 1) {
-		return UNCONFIRMED_REASON_SENTENCE[entries[0][0]];
+		return words(UNCONFIRMED_REASON_SENTENCE, entries[0][0]);
 	}
 	return entries
 		.map(
-			([reason, count]) => `${count} ${UNCONFIRMED_REASON_COUNT_LABEL[reason]}`,
+			([reason, count]) =>
+				`${count} ${words(UNCONFIRMED_REASON_COUNT_LABEL, reason)}`,
 		)
 		.join(", ");
 }
