@@ -15,7 +15,7 @@ import {
 // finding of the session that `/new` ended, and read `notes.zzz`, which no
 // check covers, as clean.
 
-type Line = Partial<PilensDiagnosticsPayload> & { start?: string };
+type Line = Partial<PilensDiagnosticsPayload> & { loaded?: boolean };
 
 let dir: string;
 beforeEach(() => {
@@ -67,7 +67,7 @@ it("a listener in a real pi follows a deleted file, an unchecked file and /new",
 				})
 				.toEqual(["empty"]);
 			const second = lines().slice(first.length);
-			expect(second[0]).toEqual({ start: "new" });
+			expect(second[0]).toEqual({ loaded: true });
 			expect(counts(second, "notes.zzz")).toEqual([]);
 		},
 	);
