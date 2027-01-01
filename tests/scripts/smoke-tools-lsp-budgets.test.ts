@@ -1569,6 +1569,16 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		expect(row("edit")).not.toContain("answered on try");
 	});
 
+	// A confirmed empty retry read as a slow first answer (review F6 on #6862).
+	it("keeps lost-path when an edit retry confirms without the finding", async () => {
+		const { row } = await run(
+			[confirmed([]), unconfirmed, confirmed([])],
+			[100, 100, 100],
+		);
+		expect(row("edit")).toContain("lost-path");
+		expect(row("edit")).not.toContain("first-unconfirmed");
+	});
+
 	// `record` could take the last try's `unreadable`.
 	it("reds a cell whose first try alone was unreadable", async () => {
 		let reads = 0;

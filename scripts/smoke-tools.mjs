@@ -7677,15 +7677,13 @@ export async function runLspBudgets({
 					...attempt,
 				});
 			},
-			// `classify` judges the first try. A later try that was confirmed, or
-			// `answered` without it (the edit's finding), is named on the row;
-			// after an unconfirmed first try it is its own red.
-			judge({ classify, answered }) {
+			// `classify` judges the first try. A later try that `answered` is named
+			// on the row; after an unconfirmed first try it is its own red. An edit
+			// is answered by its finding alone: a confirmed empty retry lost it.
+			judge({ classify, answered = (t) => t.confirmed }) {
 				const [first] = tries;
 				const verdict = classify(first);
-				const next = tries.findIndex(
-					(t, i) => i > 0 && (t.confirmed || answered?.(t)),
-				);
+				const next = tries.findIndex((t, i) => i > 0 && answered(t));
 				if (verdict.state === "pass" || next < 0) return verdict;
 				const shown = tries[next].diags?.length ?? 0;
 				const note = `answered on try ${next + 1} after ${tries[next].afterMs}ms${shown ? ` showing ${shown} finding(s)` : ""}`;
