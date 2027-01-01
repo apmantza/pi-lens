@@ -1265,8 +1265,8 @@ describe("a late seeded finding is never a plain pass (#6475)", () => {
 	});
 
 	// Round 1 judged the edit on the primary's own time: the settles the cell
-	// sleeps before its right answer were left out (CodeRabbit on #6532).
-	it("counts the retry settles in the edit's time", async () => {
+	// sleeps before a retry's answer were left out (CodeRabbit on #6532).
+	it("counts the retry settles in the retry's time, not as a late pass", async () => {
 		const { text } = await run(100, {
 			touches: [
 				confirmed(DIRTY),
@@ -1274,7 +1274,10 @@ describe("a late seeded finding is never a plain pass (#6475)", () => {
 				...Array.from({ length: 4 }, () => confirmed(DIRTY)),
 			],
 		});
-		expect(row(text, "edit")).toMatch(/^◷ .*late: took \d{4}ms/);
+		expect(row(text, "edit")).toMatch(
+			/^✗ .*first-unconfirmed .*retries=1 retry=1850ms/,
+		);
+		expect(row(text, "edit")).not.toContain("late:");
 	});
 
 	// Recurrence: #6475, the cell added the requested settle, so a settle that
@@ -1294,7 +1297,7 @@ describe("a late seeded finding is never a plain pass (#6475)", () => {
 					...Array.from({ length: 4 }, () => confirmed(DIRTY)),
 				],
 			});
-			expect(row(text, "edit")).toMatch(/^◷ .*late: took 2200ms/);
+			expect(row(text, "edit")).toContain("answered on try 2 after 2200ms");
 		} finally {
 			spy.mockRestore();
 		}
@@ -1369,6 +1372,103 @@ describe("a late seeded finding is never a plain pass (#6475)", () => {
 		});
 		expect(row(text, "edit")).toMatch(/^✗ /);
 		expect(failures).toBeGreaterThan(0);
+	});
+});
+
+// Recurrence: #6475 slice 6, a cell judged the sum of all its tries, so a
+// first edit with no answer and a confirmed retry read green.
+describe("the first edit decides a budget cell (#6475)", () => {
+	const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+	const run = async (
+		touches: StubOpts["touches"],
+		elapsed: number[],
+		over: Partial<StubOpts> = {},
+	) => {
+		const { text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [confirmed(DIRTY), confirmed([]), ...touches],
+			editTiming: { primaryMs: 10, wholeMs: 10 },
+			elapsed,
+			budgetKnownRed: {},
+			...over,
+		});
+		const lines = text.split("\n");
+		return {
+			row: (cell: string) =>
+				lines.find((l) => l.includes(`marksman [${cell}]`)) ?? "",
+			timing: (cell: string) =>
+				lines
+					.filter((l) => l.startsWith("LSP_EDIT_TIMING "))
+					.map((l) => JSON.parse(l.slice("LSP_EDIT_TIMING ".length)))
+					.find((t) => t.cell === cell),
+		};
+	};
+
+	it.each([
+		[100, 200],
+		[900, 900],
+	])(
+		"reds an unanswered first clean edit that a retry confirms (%sms, %sms)",
+		async (first, second) => {
+			const { row, timing } = await run(
+				[unconfirmed, confirmed([]), confirmed(DIRTY)],
+				[first, second, 100, 100],
+			);
+			expect(row("warm-clean")).toMatch(
+				new RegExp(
+					`^✗ .*first-unconfirmed .* in ${first}ms; answered on try 2 after \\d+ms.*retries=1 retry=\\d+ms`,
+				),
+			);
+			expect(row("warm-clean")).not.toContain("budget-burn");
+			expect(timing("warm-clean")).toMatchObject({
+				primaryMs: first,
+				retries: 1,
+				platform: process.platform,
+			});
+			// The second try and the settle before it.
+			expect(timing("warm-clean").retryMs).toBeGreaterThanOrEqual(
+				second + 1_750,
+			);
+		},
+	);
+
+	it("reds an unanswered first seeded edit that a retry finds", async () => {
+		const { row, timing } = await run(
+			[confirmed([]), unconfirmed, confirmed(DIRTY)],
+			[100, 100, 200, 100],
+		);
+		expect(row("edit")).toMatch(
+			/^✗ .*first-unconfirmed .*in 100ms; answered on try 2 after \d+ms.*retries=1/,
+		);
+		expect(timing("edit")).toMatchObject({ primaryMs: 100, retries: 1 });
+	});
+
+	it("keeps unconfirmed for a clean edit no try answers", async () => {
+		const { row } = await run(
+			[unconfirmed, unconfirmed, unconfirmed, unconfirmed, unconfirmed],
+			[900, 900, 900, 100],
+		);
+		expect(row("warm-clean")).toMatch(/^✗ .*warm-clean: unconfirmed —/);
+	});
+
+	it("judges the first clean answer's findings, not the retry's clean one", async () => {
+		const { row } = await run(
+			[confirmed(DIRTY), confirmed([]), confirmed(DIRTY)],
+			[100, 200, 100, 100],
+		);
+		expect(row("warm-clean")).toMatch(
+			/^✗ .*unexpected-findings .*in 100ms.*answered on try 2/,
+		);
+	});
+
+	it("names the server version the wire gave", async () => {
+		const { timing } = await run(
+			[confirmed([]), confirmed(DIRTY)],
+			[100, 100, 100],
+			{ serverInfo: { name: "s", version: "9.9" }, warmServerId: "stub" },
+		);
+		expect(timing("edit").serverVersion).toBe("9.9");
+		expect(timing("edit").retries).toBe(0);
 	});
 });
 
@@ -2549,12 +2649,13 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 			elapsed: [25, 200, 30, 150, 100],
 			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
 		});
-		expect(failures).toBe(0);
-		expect(text).toContain("clean-in-budget");
-		// #6475: the cell's settle is part of what it waited, so the right
-		// answer after a re-touch reads late, never failed.
-		expect(text).toContain("edit: late");
-		expect(text).toContain("edit path returned the seeded finding in 180ms");
+		// #6475: the re-touch still says an answer came, and both cells stay
+		// red for the unanswered first edit.
+		expect(failures).toBe(2);
+		expect(text).toMatch(
+			/warm-clean: first-unconfirmed .*in 25ms; answered on try 2/,
+		);
+		expect(text).toMatch(/edit: first-unconfirmed .*answered on try 2/);
 	});
 
 	it("does not re-touch a confidently clean edit answer (a real lost-path stays lost)", async () => {
@@ -2597,7 +2698,7 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		expect(touchTexts).toHaveLength(3);
 	});
 
-	it("re-touches a judged warm-clean touch that answers confirmed with the stale seeded finding", async () => {
+	it("re-touches a stale confirmed answer and still judges the first one", async () => {
 		// Run 49412838944: pyright-explicit, docker-langserver, fsharp-script,
 		// dart and clojure-lsp each returned exactly their seeded dirty count
 		// on the judged clean touch, while the clean gate confirms the same
@@ -2615,9 +2716,10 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 			elapsed: [100, 100, 100, 100],
 			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
 		});
-		expect(failures).toBe(0);
-		expect(text).not.toContain("unexpected-findings");
-		expect(text).toContain("clean-in-budget");
+		expect(failures).toBe(1);
+		expect(text).toMatch(
+			/warm-clean: unexpected-findings .*answered on try 2 after \d+ms/,
+		);
 	});
 
 	it("keeps polling the landing past the warm-up attempt cap until the ceiling", async () => {
@@ -3378,18 +3480,16 @@ describe("the edit cell's elapsed time (#6475)", () => {
 		return /edit: .*/.exec(text)?.[0];
 	};
 
+	// A retry's times were added to the first try's.
 	it.each([
-		["an auxiliary's", auxiliary, / in 1020ms from opengrep /],
-		["the primary's", primary, / in 620ms \(/],
-	])(
-		"a retry adds the first attempt in full to %s",
-		async (_, found, detail) => {
-			const unconfirmed = { diags: [], confirmation: "unconfirmed" };
-			expect(
-				await run([unconfirmed, confirmed([found])], found.serverId),
-			).toMatch(detail);
-		},
-	);
+		["an auxiliary's", auxiliary],
+		["the primary's", primary],
+	])("adds no retry time to %s finding", async (_, found) => {
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		expect(
+			await run([unconfirmed, confirmed([found])], found.serverId),
+		).toMatch(/no confirmed answer in 60ms; .* primary=60ms whole=800ms /);
+	});
 
 	it("reads the primary's time when both reported the finding", async () => {
 		expect(await run([confirmed([auxiliary, primary])])).toMatch(/ in 60ms \(/);
@@ -3464,12 +3564,7 @@ describe("a judged edit's attempts on its timing line (#6475)", () => {
 			warmClean.attempts.map((a: { confirmed: boolean }) => a.confirmed),
 		).toEqual([false, true]);
 		for (const key of ["primaryMs", "wholeMs", "auxMs"])
-			expect(
-				warmClean.attempts.reduce(
-					(sum: number, a: Record<string, number>) => sum + a[key],
-					0,
-				),
-			).toBe(warmClean[key]);
+			expect(warmClean.attempts[0][key]).toBe(warmClean[key]);
 		const [first, second] = warmClean.attempts;
 		// The first send of each attempt, not the stub's later resend.
 		expect([first.sent.version, second.sent.version]).toEqual([50, 50]);
@@ -4014,7 +4109,7 @@ describe("a judged edit is retried only for the primary, with new bytes (#6475)"
 	])("retries with changed clean text: %s", async (_, first) => {
 		const { row, judged } = await run([first, confirmed([]), confirmed(DIRTY)]);
 		expect(judged).toEqual([`${clean}\n`, `${clean}\n\n`, seeded]);
-		expect(row("warm-clean")).toMatch(/^✓/);
+		expect(row("warm-clean")).toMatch(/^✗.*first-unconfirmed/);
 	});
 
 	it("does not call the primary a helper on a row it never confirmed", async () => {

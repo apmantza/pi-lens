@@ -7644,35 +7644,66 @@ export async function runLspBudgets({
 			elapsedMs: scripted ? elapsedQueue.shift() : budgetNow() - start,
 		};
 	};
-	// #6475: one judged cell's edits, summed. The budget reads `primaryMs`; the
-	// rest is printed and stored, and nothing judges it yet.
+	// #6475: one judged cell's tries, and the one owner of which of them decides
+	// and what the row says. A user makes one edit, so the first try alone is
+	// judged, with its answer state and its time; later tries only say whether
+	// and when an answer came.
 	const cellTiming = () => {
-		const sum = {
-			primaryMs: 0,
-			wholeMs: 0,
-			auxMs: 0,
-			unreadable: null,
-			attempts: [],
-		};
+		const tries = [];
+		const listed = [];
 		return {
-			sum,
-			// `attempt`: what this one edit's answer and wire said.
-			add(measured, timing, attempt) {
-				sum.wholeMs += timing.wholeMs;
-				sum.auxMs += timing.auxMs ?? 0;
-				sum.unreadable ??= timing.unreadable;
-				if ((timing.readiness?.ms ?? -1) > (sum.readiness?.ms ?? -1))
-					sum.readiness = timing.readiness;
+			// `attempt`: what this one edit's answer and wire said. `afterMs`: the
+			// cell's wall time up to this try's answer, settles included.
+			add(measured, timing, attempt, { touched, diags, afterMs }) {
 				const primaryMs = measured.scripted
 					? measured.elapsedMs
 					: (timing.primaryMs ?? 0);
-				sum.primaryMs += primaryMs;
-				sum.attempts.push({
+				tries.push({
+					primaryMs,
+					wallMs: measured.elapsedMs,
+					afterMs: afterMs ?? measured.elapsedMs,
+					timing,
+					touched,
+					diags,
+					confirmed: attempt.confirmed,
+					arrivalMs: (serverId) => timing.auxArrivalMs?.[serverId],
+				});
+				listed.push({
 					primaryMs: timing.unreadable ? null : primaryMs,
 					wholeMs: timing.wholeMs,
 					auxMs: timing.auxMs,
 					...attempt,
 				});
+			},
+			// `classify` judges the first try. A later try that `answered` is named
+			// on the row; after an unconfirmed first try it is its own red.
+			judge({ classify, answered }) {
+				const [first] = tries;
+				const verdict = classify(first);
+				const next = tries.findIndex((t, i) => i > 0 && answered?.(t));
+				if (verdict.state === "pass" || next < 0) return verdict;
+				const note = `answered on try ${next + 1} after ${tries[next].afterMs}ms`;
+				return first.confirmed
+					? { ...verdict, detail: `${verdict.detail}; ${note}` }
+					: {
+							state: "fail",
+							verdict: "first-unconfirmed",
+							detail: `first try got no confirmed answer in ${first.primaryMs}ms; ${note} (first-unconfirmed)`,
+						};
+			},
+			record() {
+				const [first] = tries;
+				const { unreadable, wholeMs, auxMs, readiness } = first.timing;
+				return {
+					primaryMs: unreadable ? null : first.primaryMs,
+					wholeMs,
+					auxMs: auxMs ?? 0,
+					unreadable: unreadable ?? null,
+					readiness,
+					retries: tries.length - 1,
+					retryMs: tries.at(-1).afterMs - first.wallMs,
+					attempts: listed,
+				};
 			},
 		};
 	};
@@ -7686,7 +7717,15 @@ export async function runLspBudgets({
 	// #6475: the auxiliary that owns the current fixture's finding is not
 	// installed, so no seeded cell can be judged.
 	let ownerMissing = null;
-	const pushCell = (fx, cell, verdict, diags = 0, timing, evidence = "") => {
+	const pushCell = (
+		fx,
+		cell,
+		verdict,
+		diags = 0,
+		timing,
+		evidence = "",
+		serverVersion = null,
+	) => {
 		if (ownerMissing && ["edit", "sweep", "turn-end"].includes(cell)) {
 			rows.push({
 				lang: fx.lang,
@@ -7701,19 +7740,19 @@ export async function runLspBudgets({
 		let judged = verdict;
 		let timed = "";
 		if (timing) {
-			const { unreadable, wholeMs, auxMs, attempts } = timing;
-			const primaryMs = unreadable ? null : timing.primaryMs;
+			const { readiness, ...fields } = timing.record();
+			const { primaryMs, wholeMs, auxMs, unreadable, retries, retryMs } =
+				fields;
 			if (unreadable && !cell.startsWith("auxiliary:"))
 				judged = {
 					state: "fail",
 					verdict: "primary-unreadable",
 					detail: `the primary server's answer time could not be read: ${unreadable} (primary-unreadable)`,
 				};
-			timed = ` primary=${unreadable ? "?" : `${primaryMs}ms`} whole=${wholeMs}ms aux=${auxMs}ms`;
-			if (timing.readiness)
-				timed += ` readiness=${describeReadiness(timing.readiness)}`;
+			timed = ` primary=${unreadable ? "?" : `${primaryMs}ms`} whole=${wholeMs}ms aux=${auxMs}ms retries=${retries} retry=${retryMs}ms`;
+			if (readiness) timed += ` readiness=${describeReadiness(readiness)}`;
 			console.log(
-				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable, attempts })}`,
+				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, ...fields, serverVersion, platform: process.platform })}`,
 			);
 		}
 		let applied = applyBudgetBaseline(
@@ -7764,6 +7803,13 @@ export async function runLspBudgets({
 		let absFile;
 		let cleanup;
 		const serverInfos = new Map();
+		// Never another server's serverInfo: null for a server that sent none.
+		const serverInfoOf = (serverId) => {
+			let info = null;
+			for (const [key, value] of serverInfos)
+				if (JSON.parse(key)[0] === serverId) info = value;
+			return info;
+		};
 		const firstServerInfo = () => [...serverInfos.values()][0] ?? null;
 		const infoForWireSends = (wireSends) => {
 			for (const send of wireSends) {
@@ -7915,11 +7961,8 @@ export async function runLspBudgets({
 		const emitDirtyTail = (samples = [], incompleteReason = null) => {
 			if (!isDirtyTailFixture || dirtyTailEmitted) return;
 			dirtyTailEmitted = true;
-			// Never another server's serverInfo: an owner that sends none is named
-			// by its pi-lens server id.
-			let info = null;
-			for (const [key, value] of serverInfos)
-				if (JSON.parse(key)[0] === tailOwnerId) info = value;
+			// An owner that sends no serverInfo is named by its pi-lens server id.
+			const info = serverInfoOf(tailOwnerId);
 			const row = classifyDirtyTailRow({
 				fixture: fx.lang,
 				launch: fx.serverHint,
@@ -8346,21 +8389,18 @@ export async function runLspBudgets({
 			}
 			serverStartedAt = Date.now();
 			countedSettleMs = 0;
-			// A server's own arrival, from its write: the earlier attempts in
-			// full, then the last one up to its answer.
-			const ownArrivalMs = (sum, serverId) =>
-				sum.primaryMs +
-				sum.auxMs -
-				(lastTiming.auxMs ?? 0) +
-				(lastTiming.auxArrivalMs[serverId] - lastTiming.primaryMs);
+			// The primary's version, for a cell's row.
+			const primaryId =
+				(await lsp.getWarmClientForFile?.(absFile))?.info?.id ?? null;
+			const primaryVersion = () => serverInfoOf(primaryId)?.version ?? null;
 			const helperNote = (touched) => {
 				const ids = unconfirmedHelpers(touched, helperIds);
 				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
 			};
 			// The judged edit of one cell: repeat it, with new bytes, until
 			// `settled` or until its wall time (touches plus counted settles,
-			// run 49394921505) reaches the budget plus one settle. `timing` sums
-			// every attempt.
+			// run 49394921505) reaches the budget plus one settle. `timing` holds
+			// every try; its `judge` decides on the first.
 			const judgedEdit = async (base, settled) => {
 				const timing = cellTiming();
 				const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
@@ -8372,16 +8412,19 @@ export async function runLspBudgets({
 					);
 					wallMs += judged.elapsedMs;
 					const touched = judged.value;
-					timing.add(judged, lastTiming, wireAttempt(touched));
 					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
-					const last = { timing, touched, diags };
-					if (settled(touched, diags) || wallMs >= cellCeilingMs)
-						return { ...last, wallMs };
+					timing.add(judged, lastTiming, wireAttempt(touched), {
+						touched,
+						diags,
+						afterMs: wallMs,
+					});
+					const last = { timing, diags };
+					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
 					const settleFrom = budgetNow();
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 					// The elapsed settle; a sleep double returns early.
 					wallMs += Math.max(AUX_RETRY_SETTLE_MS, budgetNow() - settleFrom);
-					if (wallMs >= cellCeilingMs) return { ...last, wallMs };
+					if (wallMs >= cellCeilingMs) return last;
 				}
 			};
 			// (a) Warm clean edit at production budget. The judged touch is
@@ -8470,34 +8513,40 @@ export async function runLspBudgets({
 					// An unconfirmed helper alone does not (#6475).
 					tracedCell = "warm-clean";
 					openJudgedWindow();
-					const { timing, touched, diags } = await judgedEdit(
-						fx.kit.cleanText,
-						(answer, found) =>
-							primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0,
-					);
-					// A fixture that tests an auxiliary is judged on that server's
-					// answer, not on the primary's wait (typos under marksman).
-					const own = auxList.find(
-						(aux) =>
-							aux.id === fx.finding?.server &&
-							lastTiming.auxArrivalMs?.[aux.id] !== undefined,
-					);
-					const verdict = classifyWarmClean({
-						elapsedMs: own
-							? ownArrivalMs(timing.sum, own.id)
-							: timing.sum.primaryMs,
-						budgetMs: own ? own.budgetMs : spec.primaryMs,
-						confirmed: primaryConfirmed(touched, helperIds),
-						diagCount: diags?.length ?? 0,
+					const answeredClean = (answer, found) =>
+						primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0;
+					const { timing } = await judgedEdit(fx.kit.cleanText, answeredClean);
+					let judgedTry;
+					let own;
+					const verdict = timing.judge({
+						answered: (t) => answeredClean(t.touched, t.diags),
+						classify: (first) => {
+							judgedTry = first;
+							// A fixture that tests an auxiliary is judged on that server's
+							// answer, not on the primary's wait (typos under marksman).
+							own = auxList.find(
+								(aux) =>
+									aux.id === fx.finding?.server &&
+									first.arrivalMs(aux.id) !== undefined,
+							);
+							return classifyWarmClean({
+								elapsedMs: own ? first.arrivalMs(own.id) : first.primaryMs,
+								budgetMs: own ? own.budgetMs : spec.primaryMs,
+								confirmed: first.confirmed,
+								diagCount: first.diags?.length ?? 0,
+							});
+						},
 					});
+					const { touched, diags } = judgedTry;
 					tracedCell = null;
 					pushCell(
 						fx,
 						"warm-clean",
 						verdict,
 						diags?.length ?? 0,
-						timing.sum,
+						timing,
 						`${own ? ` own=${own.id}` : ""}${helperNote(touched)}${leftoverEvidence(verdict, touched, diags)}`,
+						primaryVersion(),
 					);
 				}
 			}
@@ -8510,43 +8559,48 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				const { timing, touched, diags, wallMs } = await judgedEdit(
+				const { timing, diags } = await judgedEdit(
 					dirtyText,
 					(answer, found) =>
 						seededIn(found) || primaryConfirmed(answer, helperIds),
 				);
+				// Delivery, for the turn-end cell: whatever try got it.
 				editDiags = diags;
 				editFound = seededIn(diags);
-				// #6475: a finding only an auxiliary reported arrived when that
-				// server answered, after the primary's time.
-				const seeded = (editDiags ?? []).filter((d) => seededIn([d]));
-				const arrived = seeded.every((d) =>
-					driveEdit.auxiliaryIds?.has(d.serverId),
-				)
-					? seeded.find((d) => lastTiming.auxArrivalMs?.[d.serverId])?.serverId
-					: undefined;
+				let judgedTry;
+				const verdict = timing.judge({
+					answered: (t) => seededIn(t.diags),
+					classify: (first) => {
+						judgedTry = first;
+						// #6475: a finding only an auxiliary reported arrived when that
+						// server answered, after the primary's time.
+						const seeded = (first.diags ?? []).filter((d) => seededIn([d]));
+						const arrived = seeded.every((d) =>
+							driveEdit.auxiliaryIds?.has(d.serverId),
+						)
+							? seeded.find((d) => first.arrivalMs(d.serverId))?.serverId
+							: undefined;
+						return {
+							...classifySeededPath({
+								pathCell: "edit",
+								found: seededIn(first.diags),
+								elapsedMs: arrived ? first.arrivalMs(arrived) : first.primaryMs,
+								budgetMs: spec.primaryMs,
+								from: arrived,
+							}),
+							tookMs: first.wallMs,
+							budgetMs: spec.primaryMs,
+						};
+					},
+				});
 				pushCell(
 					fx,
 					"edit",
-					{
-						...classifySeededPath({
-							pathCell: "edit",
-							found: editFound,
-							// Earlier attempts in full, then this one up to the answer.
-							elapsedMs: arrived
-								? ownArrivalMs(timing.sum, arrived)
-								: timing.sum.primaryMs +
-									timing.sum.auxMs -
-									(lastTiming.auxMs ?? 0),
-							budgetMs: spec.primaryMs,
-							from: arrived,
-						}),
-						tookMs: wallMs,
-						budgetMs: spec.primaryMs,
-					},
-					editDiags?.length ?? 0,
-					timing.sum,
-					helperNote(touched),
+					verdict,
+					judgedTry.diags?.length ?? 0,
+					timing,
+					helperNote(judgedTry.touched),
+					primaryVersion(),
 				);
 			}
 			// (b) Seeded finding: mode=full sweep. The sweep has no internal
@@ -8795,14 +8849,20 @@ export async function runLspBudgets({
 					lsp,
 				);
 				const timing = cellTiming();
-				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value));
-				const verdict = classifyAuxiliaryPublish({
-					found: seededIn(auxDiags),
-					// This server's own answer: another auxiliary's wait is in the
-					// whole edit (opengrep on fallow's row, run 51373132456). With
-					// no arrival read, the whole edit, the longer time.
-					elapsedMs: lastTiming.auxArrivalMs?.[aux.id] ?? auxTouch.elapsedMs,
-					budgetMs: aux.budgetMs,
+				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value), {
+					touched: auxTouch.value,
+					diags: auxDiags,
+				});
+				const verdict = timing.judge({
+					classify: (first) =>
+						classifyAuxiliaryPublish({
+							found: seededIn(first.diags),
+							// This server's own answer: another auxiliary's wait is in the
+							// whole edit (opengrep on fallow's row, run 51373132456). With
+							// no arrival read, the whole edit, the longer time.
+							elapsedMs: first.arrivalMs(aux.id) ?? first.wallMs,
+							budgetMs: aux.budgetMs,
+						}),
 				});
 				const sent = sentTexts.filter((s) => s.server === aux.id);
 				const resent = sent.some(
@@ -8822,8 +8882,9 @@ export async function runLspBudgets({
 						? { ...verdict, verdict: "lost-path-resent" }
 						: verdict,
 					auxDiags?.length ?? 0,
-					timing.sum,
+					timing,
 					helperNote(auxTouch.value),
+					serverInfoOf(aux.id)?.version ?? null,
 				);
 			}
 			if (isDirtyTailFixture) {

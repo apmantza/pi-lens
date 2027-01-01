@@ -47,6 +47,7 @@ export const VERDICTS_NAMING_LEFTOVER = new Set([
 	"unexpected-findings",
 	"landing-unconfirmed",
 	"unconfirmed",
+	"first-unconfirmed",
 	"budget-burn",
 ]);
 export const LEFTOVER_DIAGNOSTIC_CAP = 10;
