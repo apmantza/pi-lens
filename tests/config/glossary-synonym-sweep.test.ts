@@ -671,7 +671,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 28 -> 29 (#6745): the cascade is told which session asks, the same
 		// `telemetry` field the edit report names.
 		"clients/pipeline.ts": 29,
-		"clients/runtime-tool-result.ts": 1,
+		"clients/edit-check.ts": 1,
 	},
 	version: {
 		"clients/build-identity.ts": 5,
