@@ -91,7 +91,7 @@ describe("stored nightly timings (#6475)", () => {
 
 	it("keeps an unanswered try over a time on the same night", () => {
 		const store = nights(
-			[editLine(), editLine({ answered: false, serverMs: 1500 })].join("\n"),
+			[editLine({ answered: false, serverMs: 1500 }), editLine()].join("\n"),
 		);
 		expect(store.rows[0].nights).toEqual([{ day: day(1), noAnswerMs: 1500 }]);
 	});
@@ -142,9 +142,15 @@ describe("stored nightly timings (#6475)", () => {
 				ms: 1700,
 			}),
 		]);
-		expect(samplesFromLog(log.replace('"observed"', '"inconclusive"'))).toEqual(
-			[],
-		);
+		// An unconfirmed tail has no percentile, and one whose owner was not
+		// resolved names no server: neither is a row.
+		for (const over of [
+			{ evidence: "inconclusive", p99: null, inconclusiveReason: "x" },
+			{ serverId: undefined },
+		]) {
+			const line = JSON.stringify({ ...tail, ...over });
+			expect(samplesFromLog(`LSP_DIRTY_TAIL ${line}`)).toEqual([]);
+		}
 	});
 
 	it("drops the oldest night past the bound, and a row no longer measured", () => {

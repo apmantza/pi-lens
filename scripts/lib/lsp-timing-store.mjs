@@ -64,14 +64,13 @@ export function samplesFromLog(text) {
 				? { ms: row.serverMs }
 				: { noAnswerMs: row.serverMs },
 	}));
-	// A tail is a time only when every sample was confirmed (`observed`).
-	const tails = dirtyTails
-		.filter((row) => row.evidence === "observed")
-		.map((row) => ({
-			row,
-			cell: `dirty-tail:${row.editShape ?? "-"}`,
-			time: { ms: row.p99 },
-		}));
+	// A tail with any unconfirmed sample has `p99: null`, so the finite check
+	// below drops it.
+	const tails = dirtyTails.map((row) => ({
+		row,
+		cell: `dirty-tail:${row.editShape ?? "-"}`,
+		time: { ms: row.p99 },
+	}));
 	return [...edits, ...tails].flatMap(({ row, cell, time }) =>
 		typeof row.serverId === "string" &&
 		Number.isFinite(row.serverMs ?? time.ms) &&
