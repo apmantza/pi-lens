@@ -398,8 +398,10 @@ export class ServerExtendsGaps {
 	private async reload(configPath: string, gap: HeldGap): Promise<void> {
 		if (this.reloading) return;
 		this.reloading = true;
-		// none: a refusal or a failure keeps the label and asks for a restart.
-		const ok = await this.host.reloadProjects().catch(() => false);
+		const ok = await this.host.reloadProjects().catch(() => {
+			// none: a failure keeps the label and asks for a restart, as a refusal does.
+			return false;
+		});
 		this.reloading = false;
 		if (!ok) {
 			gap.restart = true;

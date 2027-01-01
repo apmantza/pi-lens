@@ -2226,7 +2226,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		ownerKey:
 			"process-wide: overwritten each time the degradation ledger admits the config again, which its session reset allows",
 		reason:
-			"causeCarriers: which file's rows state a config's unloaded extends (#6865), at most 64 configs",
+			"causeCarriers: which file's rows state a config's unloaded extends (#6865); ServerExtendsGaps.held: the configs one client's server still runs broken, torn down with that client. At most 64 configs each",
 	},
 	"lsp/file-changes.ts": {
 		ownerKey:
@@ -2928,7 +2928,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
 	"lsp/document-drift.ts": 4,
 	"lsp/document-notify-queue.ts": 2,
-	"lsp/environment-gap.ts": 1,
+	"lsp/environment-gap.ts": 2,
 	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
 	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
 	// they go with the service.
@@ -2978,7 +2978,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
 	// #6758: the per-connection records moved from lsp/client.ts.
-	"lsp/watched-files.ts": 5,
+	// 5 -> 6, #6865: `extendsGaps`, the client's own ServerExtendsGaps.
+	"lsp/watched-files.ts": 6,
 	// #6322: per-connection observer WeakMap and bounded pending maps; see
 	// EXEMPT_SESSION_STATE_FILES.
 	"lsp/wire-observability.ts": 9,
