@@ -21,6 +21,7 @@ import {
 	recordDiagnostics,
 	recordLateServerAnswer,
 	recordRunner,
+	reconcileCascadeNeighborLspErrors,
 	reconcileScanDiagnostics,
 	reconcileStaleWidgetFiles,
 	widgetStore,
@@ -112,6 +113,13 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		reconcileScanDiagnostics(a, [], true, Date.now());
 		await flushed();
 		expect(said()).toEqual([["a.ts: found"], ["a.ts: "]]);
+	});
+
+	it("sends the error that an edit caused in another file", async () => {
+		const other = file("other.ts");
+		reconcileCascadeNeighborLspErrors(other, [row("broken by a.ts")]);
+		await flushed();
+		expect(said()).toEqual([["other.ts: broken by a.ts"]]);
 	});
 
 	it("sends an empty list for a deleted file, and nothing for a clean one", async () => {
