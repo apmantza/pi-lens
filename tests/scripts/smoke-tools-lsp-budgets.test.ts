@@ -1548,6 +1548,17 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		expect(row("turn-end")).toContain("on try 2, not by the first edit");
 	});
 
+	// The edit's answer is the finding, confirmed or not.
+	it("counts an unconfirmed retry that found the seeded defect", async () => {
+		const found = { diags: DIRTY, confirmation: "unconfirmed" };
+		const { row } = await run(
+			[confirmed([]), unconfirmed, found],
+			[100, 100, 100],
+		);
+		expect(row("edit")).toContain("first-unconfirmed");
+		expect(row("edit")).toContain("answered on try 2");
+	});
+
 	// An edit retry that neither confirms nor finds is no answer.
 	it("keeps lost-path when no edit try answers", async () => {
 		const { row } = await run(
