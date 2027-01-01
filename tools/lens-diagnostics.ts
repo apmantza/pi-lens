@@ -184,27 +184,20 @@ import {
 import {
 	applyAuxiliaryRuleFilter,
 	assembleAuxiliaryReport,
-	AUXILIARY_TIER_BLOCK_KINDS,
-	auxiliaryOmittedLine,
 	auxiliarySeverityName,
-	buildAuxiliarySummary,
-	buildAuxiliarySummaryBlock,
-	buildTieredListingBlocks,
 	isAuxiliaryRow,
 	MAX_OUTPUT_CHARS,
 	parseAuxiliaryParams,
-	partialRuleFilteredOutLine,
-	partitionAuxiliaryRows,
-	ruleFilteredOutLine,
-	type AuxiliaryListingTier,
 	type ParsedAuxiliaryParams,
+	assembleAuxiliaryListing,
+	type AuxiliaryListingGroup,
+	auxiliaryDetails,
+	auxiliaryDisclosures,
+	defaultAuxiliaryParams,
+	planAuxiliary,
+	spacedSummaryBlock,
 } from "../clients/dispatch/auxiliary-summary.js";
 
-function defaultAuxiliaryParams(): ParsedAuxiliaryParams {
-	const parsed = parseAuxiliaryParams({});
-	if (!parsed.ok) throw new Error("default auxiliary params must parse");
-	return parsed.params;
-}
 import { detectFileRolesBatch } from "../clients/file-role.js";
 import { STALE_LINE_MARKER } from "../clients/stale-marker.js";
 import { makeProgressReporter, scanningSummaryLine } from "./scan-progress.js";
@@ -1760,56 +1753,18 @@ function formatDeltaMode(
 			})),
 		),
 	];
-	const deltaRuleFiltered = applyAuxiliaryRuleFilter(deltaAdapted, auxParams);
-	const deltaPartition = partitionAuxiliaryRows(
-		deltaRuleFiltered.kept,
-		auxParams,
-		cwd,
-	);
 	// Delta mode lists new auxiliary warnings with file and line: the delta
 	// population is what this turn added, so a warning there renders inline
 	// under its file group instead of only as a summary count. Other
 	// severities stay summarized.
-	const deltaListedWarningItems = new Set(
-		(auxParams.effectiveMode === "summary"
-			? deltaPartition.rest.filter(
-					(entry) => auxiliarySeverityName(entry.severity) === "warning",
-				)
-			: []
-		).map((entry) => entry.item),
-	);
-	const deltaKeptItems = new Set(
-		auxParams.effectiveMode === "full"
-			? deltaRuleFiltered.kept.map((entry) => entry.item)
-			: [
-					...deltaPartition.primary,
-					...deltaPartition.promoted,
-					...deltaPartition.rest.filter((entry) =>
-						deltaListedWarningItems.has(entry.item),
-					),
-				].map((entry) => entry.item),
-	);
-	const deltaSummaryRows =
-		auxParams.effectiveMode === "summary"
-			? deltaPartition.rest.filter(
-					(entry) => !deltaListedWarningItems.has(entry.item),
-				)
-			: [];
-	const deltaAuxiliarySummary = buildAuxiliarySummary(deltaSummaryRows);
-	const deltaSummaryBlock = buildAuxiliarySummaryBlock(
-		deltaSummaryRows,
-		deltaAuxiliarySummary,
+	const plan = planAuxiliary(
+		deltaAdapted,
 		auxParams,
+		cwd,
 		resolveLensToolName("lens_diagnostics", host ?? "pi"),
+		(entry) => auxiliarySeverityName(entry.severity) === "warning",
 	);
-	const deltaAuxiliaryShownCount = deltaRuleFiltered.kept.filter(
-		(entry) => isAuxiliaryRow(entry) && deltaKeptItems.has(entry.item),
-	).length;
-	const deltaAuxiliaryOmittedCount =
-		deltaRuleFiltered.kept.filter((entry) => isAuxiliaryRow(entry)).length -
-		deltaAuxiliaryShownCount;
-	// `deltaAuxDetails` is built after the project tier
-	// below appends, so its ruleFilteredOutCount spans both tiers.
+	const deltaKeptItems = new Set(plan.inline.map((entry) => entry.item));
 	const deltaKeptActionableFiles = filteredActionableFiles
 		.map((file) => ({
 			...file,
@@ -1904,66 +1859,58 @@ function formatDeltaMode(
 		includeFile,
 		auxParams,
 	);
+	// Both span the two tiers: the project delta filters its own rows above.
 	const deltaCombinedFilteredOutCount =
-		deltaRuleFiltered.filteredOutCount + projectFilteredOutCount;
-	const deltaAllRuleFiltered =
-		deltaRuleFiltered.kept.length === 0 &&
-		projectDeltaShownCount === 0 &&
-		deltaCombinedFilteredOutCount > 0;
-	const deltaPartialRuleFiltered =
-		deltaCombinedFilteredOutCount > 0 && !deltaAllRuleFiltered;
-	const deltaAuxDetails = {
-		auxiliaryMode: auxParams.effectiveMode,
-		auxiliaryShownCount: deltaAuxiliaryShownCount,
-		auxiliaryOmittedCount: deltaAuxiliaryOmittedCount,
-		auxiliarySummary: deltaAuxiliarySummary,
-		...(deltaCombinedFilteredOutCount > 0 && {
-			ruleFilteredOutCount: deltaCombinedFilteredOutCount,
-		}),
-	};
+		plan.filteredOutCount + projectFilteredOutCount;
+	const deltaDisclosures = auxiliaryDisclosures(
+		plan,
+		deltaCombinedFilteredOutCount,
+		plan.keptCount + projectDeltaShownCount,
+	);
 
-	const lines: string[] = [];
-	// #6680: parallel to `lines`, the adapted entry each line renders, so
-	// shown/omitted counts are recomputed from what survives the budget.
+	// #6680: each line with the adapted entry it renders, so shown and omitted
+	// counts are recomputed from what survives the budget.
 	const deltaAdaptedByItem = new Map(
 		deltaAdapted.map((entry) => [entry.item, entry]),
 	);
-	const deltaLineEntries: Array<{
-		line: string;
-		aux?: (typeof deltaAdapted)[number];
-		error: boolean;
-	}> = [];
-	const pushDeltaLine = (line: string, item?: unknown): void => {
-		lines.push(line);
-		const aux =
-			item === undefined ? undefined : deltaAdaptedByItem.get(item as never);
-		deltaLineEntries.push({
-			line,
-			...(aux !== undefined ? { aux } : {}),
-			error:
-				aux !== undefined &&
-				(aux.severity === "error" || aux.semantic === "blocking"),
-		});
-	};
-	for (const group of groups.values()) {
-		pushDeltaLine(group.rel);
-		group.actionableLines.forEach((line, index) =>
-			pushDeltaLine(line, group.actionableOwners[index]),
-		);
-		group.qualityLines.forEach((line, index) =>
-			pushDeltaLine(line, group.qualityOwners[index]),
-		);
-		for (const line of group.projectLines) pushDeltaLine(line);
-		if (group.staleRow) {
-			pushDeltaLine(`  (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`);
-		}
-		if (group.incomplete) pushDeltaLine("  (re-verify incomplete)");
-	}
-	const deltaPlanOmittedErrors = deltaAdapted.filter(
-		(entry) =>
-			!deltaKeptItems.has(entry.item) &&
-			(entry.severity === "error" || entry.semantic === "blocking"),
-	).length;
+	const owned = (line: string, owner: unknown) => ({
+		line,
+		row:
+			owner === undefined ? undefined : deltaAdaptedByItem.get(owner as never),
+	});
+	const listingGroups: AuxiliaryListingGroup[] = [...groups.values()].map(
+		(group) => {
+			const trailerLines: string[] = [];
+			if (group.staleRow) {
+				trailerLines.push(
+					`  (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`,
+				);
+			}
+			if (group.incomplete) trailerLines.push("  (re-verify incomplete)");
+			return {
+				header: group.rel,
+				trailerLines,
+				entries: [
+					...group.actionableLines.map((line, index) =>
+						owned(line, group.actionableOwners[index]),
+					),
+					...group.qualityLines.map((line, index) =>
+						owned(line, group.qualityOwners[index]),
+					),
+					...group.projectLines.map((line, index) => {
+						const owner = group.projectOwners[index] as
+							| ProjectDiagnostic
+							| undefined;
+						return {
+							line,
+							error:
+								owner?.severity === "error" || owner?.semantic === "blocking",
+						};
+					}),
+				],
+			};
+		},
+	);
 
 	const selectedActionableFiles = filteredActionableFiles;
 	const selectedQualityFiles = filteredQualityFiles;
@@ -1976,7 +1923,7 @@ function formatDeltaMode(
 		0,
 	);
 
-	if (lines.length === 0) {
+	if (listingGroups.length === 0) {
 		// The empty-delta claim is chosen from the
 		// PRE-presentation population (post-severity actionable/quality plus
 		// the project tier's gated count), never from inline listing length —
@@ -2017,50 +1964,18 @@ function formatDeltaMode(
 		if (uncheckedDeltaLine) text += `\n${uncheckedDeltaLine}`;
 		// #6680: an all-summarized/filtered delta still names its rows here,
 		// assembled inside the same char budget as the listing branch.
-		const emptyAfterLines: string[] = [];
-		if (deltaSummaryBlock.outOfRangeLine) {
-			emptyAfterLines.push(
-				deltaSummaryBlock.outOfRangeLine,
-				deltaSummaryBlock.inspectLine,
-			);
-		} else if (deltaSummaryBlock.rowLines.length > 0) {
-			emptyAfterLines.push(deltaSummaryBlock.inspectLine);
-		}
-		if (auxParams.effectiveMode === "none" && deltaPartition.rest.length > 0) {
-			emptyAfterLines.push(
-				auxiliaryOmittedLine(deltaPartition.rest.length, deltaPartition.rest),
-			);
-		}
-		if (deltaAllRuleFiltered) {
-			emptyAfterLines.push(ruleFilteredOutLine(deltaCombinedFilteredOutCount));
-		} else if (deltaPartialRuleFiltered) {
-			// A partial exclusion beside summarized rows
-			// is disclosed here too, not only in the listing branch.
-			emptyAfterLines.push(
-				partialRuleFilteredOutLine(
-					deltaCombinedFilteredOutCount,
-					deltaRuleFiltered.kept.length + projectDeltaShownCount,
-				),
-			);
-		}
 		const pathsNote = pathsScopeCacheOnlyNote(pathsScope);
-		if (pathsNote) emptyAfterLines.push(...pathsNote.split("\n"));
 		const emptyAssembled = assembleAuxiliaryReport({
 			before: text.split("\n"),
-			blocks: [
-				{
-					kind: "summary",
-					lines: deltaSummaryBlock.outOfRangeLine
-						? []
-						: [...deltaSummaryBlock.headerLines, ...deltaSummaryBlock.rowLines],
-					rows: deltaSummaryBlock.rowLines,
-					preambleCount: deltaSummaryBlock.headerLines.length,
-				},
+			blocks: [plan.summaryBlock],
+			after: [
+				...plan.summaryFooter,
+				...deltaDisclosures,
+				...(pathsNote ? pathsNote.split("\n") : []),
 			],
-			after: emptyAfterLines,
 			ruleOffset: auxParams.ruleOffset,
-			summaryOutOfRange: deltaSummaryBlock.outOfRangeLine !== undefined,
-			priorOmittedErrors: deltaPlanOmittedErrors,
+			summaryOutOfRange: plan.summaryOutOfRange,
+			priorOmittedErrors: plan.omittedErrors,
 		});
 		return {
 			content: [{ type: "text" as const, text: emptyAssembled.text }],
@@ -2074,7 +1989,11 @@ function formatDeltaMode(
 				qualityIssues: cq,
 				warnings: aw + cq,
 				projectDiagnostics: projectGatedCount,
-				...deltaAuxDetails,
+				...auxiliaryDetails(
+					plan,
+					plan.inlineAuxiliary,
+					deltaCombinedFilteredOutCount,
+				),
 				truncatedByChars: emptyAssembled.truncatedByChars,
 				...(emptyAssembled.truncatedByChars
 					? { outputCharCap: MAX_OUTPUT_CHARS }
@@ -2093,161 +2012,12 @@ function formatDeltaMode(
 	const summary = `Summary (turn delta): ${aw} actionable warning${aw === 1 ? "" : "s"} · ${cq} quality issue${cq === 1 ? "" : "s"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? "" : "s"}`;
 	// #6680: group lines first, the auxiliary summary block next, then the
 	// summary line and disclosures — all inside the shared char budget.
-	const deltaAfterLines: string[] = [summary];
-	if (deltaSummaryBlock.outOfRangeLine) {
-		deltaAfterLines.push(
-			deltaSummaryBlock.outOfRangeLine,
-			deltaSummaryBlock.inspectLine,
-		);
-	} else if (deltaSummaryBlock.rowLines.length > 0) {
-		deltaAfterLines.push(deltaSummaryBlock.inspectLine);
-	}
-	if (auxParams.effectiveMode === "none" && deltaPartition.rest.length > 0) {
-		deltaAfterLines.push(
-			auxiliaryOmittedLine(deltaPartition.rest.length, deltaPartition.rest),
-		);
-	}
-	if (deltaAllRuleFiltered) {
-		deltaAfterLines.push(ruleFilteredOutLine(deltaCombinedFilteredOutCount));
-	} else if (deltaPartialRuleFiltered) {
-		// A partial exclusion is counted beside the
-		// survivors, not hidden until every row is filtered out.
-		deltaAfterLines.push(
-			partialRuleFilteredOutLine(
-				deltaCombinedFilteredOutCount,
-				deltaRuleFiltered.kept.length + projectDeltaShownCount,
-			),
-		);
-	}
-	const deltaSummaryLines = deltaSummaryBlock.outOfRangeLine
-		? []
-		: [
-				...(deltaSummaryBlock.rowLines.length > 0 ? [""] : []),
-				...deltaSummaryBlock.headerLines,
-				...deltaSummaryBlock.rowLines,
-			];
-	const deltaSummaryBlockSpec = {
-		kind: "summary" as const,
-		lines: deltaSummaryLines,
-		rows: deltaSummaryBlock.rowLines,
-		preambleCount:
-			(deltaSummaryBlock.rowLines.length > 0 ? 1 : 0) +
-			deltaSummaryBlock.headerLines.length,
-	};
-	// Only when the file-ordered listing would be cut
-	// does it regroup into priority tiers (primary errors, other primary,
-	// promoted auxiliary, other auxiliary), so an early file's auxiliary
-	// rows cannot push a later file's primary row out of the budget. An
-	// uncut report keeps the single-listing layout byte-identical.
-	type DeltaLineEntry = (typeof deltaLineEntries)[number];
-	const promotedDeltaItems = new Set(
-		deltaPartition.promoted.map((entry) => entry.item),
-	);
-	const deltaTierGroups = [...groups.values()].map((group) => {
-		const entries: Array<{
-			line: string;
-			tier: AuxiliaryListingTier;
-			entry: DeltaLineEntry;
-		}> = [];
-		const addOwned = (line: string, owner: unknown): void => {
-			const aux =
-				owner === undefined
-					? undefined
-					: deltaAdaptedByItem.get(owner as never);
-			const error =
-				aux !== undefined &&
-				(aux.severity === "error" || aux.semantic === "blocking");
-			const tier: AuxiliaryListingTier =
-				aux !== undefined && isAuxiliaryRow(aux)
-					? promotedDeltaItems.has(aux.item)
-						? 2
-						: 3
-					: error
-						? 0
-						: 1;
-			entries.push({
-				line,
-				tier,
-				entry: { line, ...(aux !== undefined ? { aux } : {}), error },
-			});
-		};
-		group.actionableLines.forEach((line, index) =>
-			addOwned(line, group.actionableOwners[index]),
-		);
-		group.qualityLines.forEach((line, index) =>
-			addOwned(line, group.qualityOwners[index]),
-		);
-		group.projectLines.forEach((line, index) => {
-			const owner = group.projectOwners[index] as ProjectDiagnostic | undefined;
-			const error =
-				owner?.severity === "error" || owner?.semantic === "blocking";
-			entries.push({ line, tier: error ? 0 : 1, entry: { line, error } });
-		});
-		const trailerLines: string[] = [];
-		if (group.staleRow) {
-			trailerLines.push(`  (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`);
-		}
-		if (group.incomplete) trailerLines.push("  (re-verify incomplete)");
-		return { header: group.rel, trailerLines, entries };
-	});
-	const deltaTierBlocks = buildTieredListingBlocks(deltaTierGroups);
-	const deltaSingleListingLength = [
-		...lines,
-		...deltaSummaryLines,
-		...deltaAfterLines,
-	].join("\n").length;
-	const useDeltaPriorityBlocks = deltaSingleListingLength > MAX_OUTPUT_CHARS;
-	const deltaAssembled = assembleAuxiliaryReport({
-		before: [],
-		blocks: useDeltaPriorityBlocks
-			? [
-					...deltaTierBlocks.map((block, tierIndex) => ({
-						kind: AUXILIARY_TIER_BLOCK_KINDS[tierIndex]!,
-						lines: block.lines,
-						rows: block.lineEntries,
-						isErrorRow: (entry: DeltaLineEntry | undefined) =>
-							entry?.error ?? false,
-					})),
-					deltaSummaryBlockSpec,
-				]
-			: [
-					{
-						kind: "listing" as const,
-						lines,
-						rows: deltaLineEntries,
-						isErrorRow: (entry: DeltaLineEntry) => entry.error,
-					},
-					deltaSummaryBlockSpec,
-				],
-		after: deltaAfterLines,
-		ruleOffset: auxParams.ruleOffset,
-		summaryOutOfRange: deltaSummaryBlock.outOfRangeLine !== undefined,
-		priorOmittedErrors: deltaPlanOmittedErrors,
+	const deltaAssembled = assembleAuxiliaryListing(plan, listingGroups, {
+		summary: spacedSummaryBlock(plan.summaryBlock),
+		after: [summary, ...plan.summaryFooter, ...deltaDisclosures],
 	});
 	const deltaNextRuleOffset = deltaAssembled.nextRuleOffset;
-	// Final counts from the surviving lines, not the pre-cut plan.
-	const deltaSurvivingEntries: Array<DeltaLineEntry | undefined> =
-		useDeltaPriorityBlocks
-			? deltaTierBlocks.flatMap((block, tierIndex) =>
-					// `keptRowCounts` counts real rows only;
-					// `lineEntries` is line-aligned, so slice by surviving lines.
-					block.lineEntries.slice(
-						0,
-						deltaAssembled.keptBlocks[tierIndex]?.length ?? 0,
-					),
-				)
-			: deltaLineEntries.slice(0, deltaAssembled.keptRowCounts[0]);
-	const deltaShownFinal = deltaSurvivingEntries.filter(
-		(entry) =>
-			entry !== undefined &&
-			entry.aux !== undefined &&
-			isAuxiliaryRow(entry.aux),
-	).length;
-	const deltaOmittedFinal =
-		deltaRuleFiltered.kept.filter((entry) => isAuxiliaryRow(entry)).length -
-		deltaShownFinal;
-	const deltaFinalOmittedErrors =
-		deltaPlanOmittedErrors + deltaAssembled.charOmittedErrors;
+	const deltaFinalOmittedErrors = deltaAssembled.omittedErrors;
 	return {
 		content: [{ type: "text" as const, text: deltaAssembled.text }],
 		details: {
@@ -2255,9 +2025,11 @@ function formatDeltaMode(
 			actionableWarnings: aw,
 			qualityIssues: cq,
 			projectDiagnostics: projectGatedCount,
-			...deltaAuxDetails,
-			auxiliaryShownCount: deltaShownFinal,
-			auxiliaryOmittedCount: deltaOmittedFinal,
+			...auxiliaryDetails(
+				plan,
+				deltaAssembled.shownAuxiliary,
+				deltaCombinedFilteredOutCount,
+			),
 			...(deltaFinalOmittedErrors > 0
 				? { omittedErrors: deltaFinalOmittedErrors }
 				: {}),
@@ -4658,80 +4430,17 @@ async function formatAllMode(
 				message: d.message,
 			})),
 	);
-	const auxRuleFiltered = applyAuxiliaryRuleFilter(auxAdapted, auxParams);
-	const auxPartition = partitionAuxiliaryRows(
-		auxRuleFiltered.kept,
+	const plan = planAuxiliary(
+		auxAdapted,
 		auxParams,
 		cwd,
-	);
-	const auxKeptRows = new Set(
-		auxParams.effectiveMode === "full"
-			? auxRuleFiltered.kept.map((entry) => entry.row)
-			: [...auxPartition.primary, ...auxPartition.promoted].map(
-					(entry) => entry.row,
-				),
-	);
-	const auxSummaryRows =
-		auxParams.effectiveMode === "summary" ? auxPartition.rest : [];
-	const auxSummary = buildAuxiliarySummary(auxSummaryRows);
-	const auxSummaryBlock = buildAuxiliarySummaryBlock(
-		auxSummaryRows,
-		auxSummary,
-		auxParams,
 		resolveLensToolName("lens_diagnostics", sessionEvidence?.host ?? "pi"),
 	);
-	const auxFilteredCount = auxRuleFiltered.kept.filter((entry) =>
-		isAuxiliaryRow(entry),
-	).length;
-	const auxInlineKeptCount = auxRuleFiltered.kept.filter(
-		(entry) => isAuxiliaryRow(entry) && auxKeptRows.has(entry.row),
-	).length;
-	const auxPlanOmittedErrors = auxAdapted.filter(
-		(entry) =>
-			!auxKeptRows.has(entry.row) &&
-			(entry.row.severity === "error" || entry.row.semantic === "blocking"),
-	).length;
-	const auxDetailsBase = {
-		auxiliaryMode: auxParams.effectiveMode,
-		auxiliarySummary: auxSummary,
-		...(auxRuleFiltered.filteredOutCount > 0 && {
-			ruleFilteredOutCount: auxRuleFiltered.filteredOutCount,
-		}),
-	};
-	const auxDisclosureLines: string[] = [];
-	if (auxSummaryBlock.outOfRangeLine) {
-		auxDisclosureLines.push(
-			auxSummaryBlock.outOfRangeLine,
-			auxSummaryBlock.inspectLine,
-		);
-	} else if (auxSummaryBlock.rowLines.length > 0) {
-		auxDisclosureLines.push(auxSummaryBlock.inspectLine);
-	}
-	if (auxParams.effectiveMode === "none" && auxPartition.rest.length > 0) {
-		auxDisclosureLines.push(
-			auxiliaryOmittedLine(auxPartition.rest.length, auxPartition.rest),
-		);
-	}
-	if (
-		auxRuleFiltered.kept.length === 0 &&
-		auxRuleFiltered.filteredOutCount > 0
-	) {
-		auxDisclosureLines.push(
-			ruleFilteredOutLine(auxRuleFiltered.filteredOutCount),
-		);
-	} else if (auxRuleFiltered.filteredOutCount > 0) {
-		// Partial exclusions are counted beside the
-		// survivors on this surface too (mode=all/full share it).
-		auxDisclosureLines.push(
-			partialRuleFilteredOutLine(
-				auxRuleFiltered.filteredOutCount,
-				auxRuleFiltered.kept.length,
-			),
-		);
-	}
-	const auxBlockLines = auxSummaryBlock.outOfRangeLine
-		? []
-		: [...auxSummaryBlock.headerLines, ...auxSummaryBlock.rowLines];
+	const auxKeptRows = new Set(plan.inline.map((entry) => entry.row));
+	const auxDisclosureLines = [
+		...plan.summaryFooter,
+		...auxiliaryDisclosures(plan),
+	];
 
 	// Filter to files with actual issues. A file whose only findings were
 	// demoted by the #1641 past-EOF gate, or left by a changed file (#6536), has
@@ -4905,10 +4614,10 @@ async function formatAllMode(
 				remainingRescanPathCount,
 				// #6680: the presentation decision this read rendered.
 				auxiliaryMode: auxParams.effectiveMode,
-				auxiliaryShownCount: auxInlineKeptCount,
-				auxiliaryOmittedCount: auxFilteredCount - auxInlineKeptCount,
+				auxiliaryShownCount: plan.inlineAuxiliary,
+				auxiliaryOmittedCount: plan.keptAuxiliary - plan.inlineAuxiliary,
 				truncatedByChars: false,
-				ruleFilteredOutCount: auxRuleFiltered.filteredOutCount,
+				ruleFilteredOutCount: plan.filteredOutCount,
 			},
 		});
 	}
@@ -4985,7 +4694,9 @@ async function formatAllMode(
 			(recordsHeld.clean ? "" : `${recordsHeld.line}\n`) +
 			(uncheckedLine ? `${uncheckedLine}\n` : "") +
 			validationNote +
-			(auxBlockLines.length > 0 ? `${auxBlockLines.join("\n")}\n` : "") +
+			(plan.summaryBlock.lines.length > 0
+				? `${plan.summaryBlock.lines.join("\n")}\n`
+				: "") +
 			(auxDisclosureLines.length > 0
 				? `${auxDisclosureLines.join("\n")}\n`
 				: "") +
@@ -5002,9 +4713,7 @@ async function formatAllMode(
 				staleDropped,
 				...suppressedDetails,
 				...uncheckedDetails,
-				...auxDetailsBase,
-				auxiliaryShownCount: 0,
-				auxiliaryOmittedCount: auxFilteredCount,
+				...auxiliaryDetails(plan, 0),
 				truncatedByChars: false,
 				clean,
 				...proofDetails,
@@ -5025,45 +4734,13 @@ async function formatAllMode(
 		sorted.map((summary) => projectResolvedCwd(summary, cwd)),
 	);
 
-	const lines: string[] = [];
 	// #6680: every listing line carries the adapted entry it renders (when
 	// it renders one), so the final assembly recomputes the shown/omitted
 	// auxiliary counts from the lines that SURVIVED the char budget.
 	const auxAdaptedByRow = new Map(
 		auxAdapted.map((entry) => [entry.row, entry]),
 	);
-	type ListingEntry = {
-		line: string;
-		aux?: (typeof auxAdapted)[number];
-		error: boolean;
-	};
-	const listingEntries: ListingEntry[] = [];
-	// The same per-file listing, collected by group so a
-	// char-cut report can regroup into priority tiers (see the assembly).
-	const promotedAuxRows = new Set(
-		auxPartition.promoted.map((entry) => entry.row),
-	);
-	const listingGroups: Array<{
-		header: string;
-		trailerLines?: string[];
-		entries: Array<{
-			line: string;
-			tier: AuxiliaryListingTier;
-			entry: ListingEntry;
-		}>;
-	}> = [];
-	const pushLine = (
-		line: string,
-		aux?: (typeof auxAdapted)[number],
-		error = false,
-	): void => {
-		lines.push(line);
-		listingEntries.push({
-			line,
-			...(aux !== undefined ? { aux } : {}),
-			error,
-		});
-	};
+	const listingGroups: AuxiliaryListingGroup[] = [];
 	let totalBlocking = 0;
 	let totalErrors = 0;
 	let totalWarnings = 0;
@@ -5092,14 +4769,12 @@ async function formatAllMode(
 		// omit the term rather than rendering the literal `cwd=undefined`.
 		if (s.resolvedCwd !== undefined)
 			parts.push(`cwd=${toDisplayPath(s.resolvedCwd)}`);
-		const groupHeader = `${rel}  ${parts.join("  ")}`;
-		pushLine(groupHeader);
-		const groupEntries: Array<{
-			line: string;
-			tier: AuxiliaryListingTier;
-			entry: ListingEntry;
-		}> = [];
-		let groupTrailer: string | undefined;
+		const group: AuxiliaryListingGroup = {
+			header: `${rel}  ${parts.join("  ")}`,
+			trailerLines: [],
+			entries: [],
+		};
+		listingGroups.push(group);
 
 		// List the actual diagnostics (not just counts) so the agent can act on
 		// them without re-running anything — same "L<line>: <message>" shape as the
@@ -5136,36 +4811,13 @@ async function formatAllMode(
 			const staleTag = d.stale && !pastEof ? ` ${STALE_LINE_MARKER}` : "";
 			const auxEntry = auxAdaptedByRow.get(d);
 			const diagLine = `  ${marker}${loc}: ${msg}${tag}${flaggedTag}${staleTag}`;
-			const diagError =
-				auxEntry !== undefined &&
-				(d.severity === "error" || d.semantic === "blocking");
-			pushLine(diagLine, auxEntry, diagError);
-			groupEntries.push({
-				line: diagLine,
-				tier:
-					auxEntry !== undefined && isAuxiliaryRow(auxEntry)
-						? promotedAuxRows.has(d)
-							? 2
-							: 3
-						: diagError
-							? 0
-							: 1,
-				entry: {
-					line: diagLine,
-					...(auxEntry !== undefined ? { aux: auxEntry } : {}),
-					error: diagError,
-				},
-			});
+			group.entries.push({ line: diagLine, row: auxEntry });
 		}
 		if (matching.length > shown.length) {
-			groupTrailer = `  … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`;
-			pushLine(groupTrailer);
+			group.trailerLines.push(
+				`  … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`,
+			);
 		}
-		listingGroups.push({
-			header: groupHeader,
-			...(groupTrailer !== undefined ? { trailerLines: [groupTrailer] } : {}),
-			entries: groupEntries,
-		});
 
 		totalBlocking += s.blocking;
 		totalErrors += s.errors;
@@ -5220,78 +4872,14 @@ async function formatAllMode(
 	}
 	afterLines.push(...splitPiece(suppressedNote));
 	afterLines.push(...splitPiece(auxiliary?.trailingText ?? ""));
-	// Only when the file-ordered listing would be cut
-	// does it regroup into priority tiers, so an early file's auxiliary rows
-	// cannot push a later file's primary row out of the budget (the files
-	// already sort blocking-first, but within a tier file order still let
-	// auxiliary warnings crowd out a later primary warning). An uncut
-	// report keeps the single-listing layout byte-identical.
-	const beforeLines = splitPiece(validationNote);
-	const singleListingLength = [
-		...beforeLines,
-		...lines,
-		...auxBlockLines,
-		...afterLines,
-	].join("\n").length;
-	const usePriorityBlocks = singleListingLength > auxMaxChars;
-	const tierBlocks = buildTieredListingBlocks(listingGroups);
-	const allSummaryBlockSpec = {
-		kind: "summary" as const,
-		lines: auxBlockLines,
-		rows: auxSummaryBlock.rowLines,
-		preambleCount: auxSummaryBlock.headerLines.length,
-	};
-	const assembled = assembleAuxiliaryReport(
-		{
-			before: beforeLines,
-			blocks: usePriorityBlocks
-				? [
-						...tierBlocks.map((block, tierIndex) => ({
-							kind: AUXILIARY_TIER_BLOCK_KINDS[tierIndex]!,
-							lines: block.lines,
-							rows: block.lineEntries,
-							isErrorRow: (entry: ListingEntry | undefined) =>
-								entry?.error ?? false,
-						})),
-						allSummaryBlockSpec,
-					]
-				: [
-						{
-							kind: "listing" as const,
-							lines,
-							rows: listingEntries,
-							isErrorRow: (entry: ListingEntry) => entry.error,
-						},
-						allSummaryBlockSpec,
-					],
-			after: afterLines,
-			ruleOffset: auxParams.ruleOffset,
-			summaryOutOfRange: auxSummaryBlock.outOfRangeLine !== undefined,
-			priorOmittedErrors: auxPlanOmittedErrors,
-		},
-		auxMaxChars,
-	);
+	const assembled = assembleAuxiliaryListing(plan, listingGroups, {
+		before: splitPiece(validationNote),
+		summary: plan.summaryBlock,
+		after: afterLines,
+		maxChars: auxMaxChars,
+	});
 	const auxNextRuleOffset = assembled.nextRuleOffset;
-	// Final counts from the lines that survived: shown is what rendered,
-	// omitted is every filtered auxiliary row that did not.
-	const survivingEntries: Array<ListingEntry | undefined> = usePriorityBlocks
-		? tierBlocks.flatMap((block, tierIndex) =>
-				// Slice line-aligned entries by surviving
-				// lines; `keptRowCounts` counts real rows only.
-				block.lineEntries.slice(
-					0,
-					assembled.keptBlocks[tierIndex]?.length ?? 0,
-				),
-			)
-		: listingEntries.slice(0, assembled.keptRowCounts[0]);
-	const auxShownFinal = survivingEntries.filter(
-		(entry) =>
-			entry !== undefined &&
-			entry.aux !== undefined &&
-			isAuxiliaryRow(entry.aux),
-	).length;
-	const auxOmittedFinal = auxFilteredCount - auxShownFinal;
-	const finalOmittedErrors = auxPlanOmittedErrors + assembled.charOmittedErrors;
+	const finalOmittedErrors = assembled.omittedErrors;
 	return {
 		content: [
 			{
@@ -5302,9 +4890,7 @@ async function formatAllMode(
 		details: {
 			...detailOverrides,
 			...evidenceDetails,
-			...auxDetailsBase,
-			auxiliaryShownCount: auxShownFinal,
-			auxiliaryOmittedCount: auxOmittedFinal,
+			...auxiliaryDetails(plan, assembled.shownAuxiliary),
 			...(finalOmittedErrors > 0 ? { omittedErrors: finalOmittedErrors } : {}),
 			truncatedByChars: assembled.truncatedByChars,
 			...(assembled.truncatedByChars ? { outputCharCap: auxMaxChars } : {}),
