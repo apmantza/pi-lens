@@ -227,13 +227,24 @@ describe.skipIf(process.platform !== "linux")(
 		it("keeps the hold until the escalation SIGKILL has been issued, not before", async () => {
 			// The fast path's 1.5s escalation is the LAST signal a pid can get.
 			// Retiring the ownership hold at the top of that tick instead of the
-			// bottom makes the escalation itself the refused signal — the #2027
-			// SIGTERM-hardy grandchild survives, which is the whole failure this
-			// ladder exists to prevent.
-			const handle = await launchLspGroup();
+			// bottom makes the tick's own group SIGKILL refused, so it falls back
+			// to the direct child: the `stale.kill` assertion at the end reds on
+			// that. The ladder's own release still SIGKILLs a live group, so the
+			// grandchild dies in both orders; this case pins which signal carries
+			// the escalation.
+			// The group must outlive SIGTERM. A plain `sleep` group dies on the
+			// ladder's SIGTERM and is reaped soon after. Once it is gone, any sweep
+			// of the held groups retires the hold, and the tick's SIGKILL is refused
+			// (#4909). CI recorded that state in run 53146123126 (#6870); which
+			// caller swept there is not known, and nothing in this case sweeps once
+			// the group is gone and before the tick.
+			// The descendant here ignores SIGTERM, so the group is alive at the
+			// tick and the SIGKILL below is the signal this case observes.
+			const { handle, descendant } = await launchGroupOutlivingItsLeader();
 			const pid = handle.pid;
 			process.kill(pid, "SIGKILL");
 			await exited(handle.process);
+			expect(isGone(descendant)).toBe(false);
 
 			// A handle that never reports exit: `exited` stays false, so the
 			// escalation is reached. Fake timers, so no wall-clock wait.
@@ -255,6 +266,10 @@ describe.skipIf(process.platform !== "linux")(
 				expect(killSpy).toHaveBeenCalledWith(-pid, "SIGTERM");
 				await vi.advanceTimersByTimeAsync(1500);
 				expect(killSpy).toHaveBeenCalledWith(-pid, "SIGKILL");
+				// The tick's group SIGKILL reached a live group. A hold retired
+				// before the tick (#3091 F1-r2b) or a group already gone sends the
+				// direct-child fallback instead.
+				expect(stale.kill).not.toHaveBeenCalledWith("SIGKILL");
 			} finally {
 				vi.useRealTimers();
 			}

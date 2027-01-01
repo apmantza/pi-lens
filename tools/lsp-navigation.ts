@@ -79,6 +79,7 @@ import {
 	PYTHON_DECLARATION_CONCURRENCY,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
+import { lspLineTextAt } from "../clients/lsp/content-scan.js";
 import { readFilePath } from "./shared.js";
 const VALID_OPERATIONS = [
 	"definition",
@@ -1751,9 +1752,7 @@ export function createLspNavigationTool(
 			const resolvedCharacter =
 				needsPosition && filePath
 					? resolveSymbolColumn(
-							nodeFs.existsSync(filePath)
-								? nodeFs.readFileSync(filePath, "utf-8")
-								: "",
+							openedFileContent ?? "",
 							line ?? 1,
 							character,
 							symbol,
@@ -1762,10 +1761,26 @@ export function createLspNavigationTool(
 							character: character ?? 1,
 							strategy: "explicit",
 						} satisfies SymbolColumnResolution);
-			columnResolution = resolvedCharacter;
+			// #6866: a codeAction that names no column, symbol or end column asks
+			// about whole lines. A cursor at column 1 touches no indented error.
+			const wholeLines =
+				endCharacter === undefined &&
+				resolvedCharacter.strategy === "fallback" &&
+				!symbol?.trim();
+			columnResolution =
+				wholeLines && operation === "codeAction"
+					? {
+							...resolvedCharacter,
+							debug:
+								"character omitted and no symbol supplied; asking about whole lines",
+						}
+					: resolvedCharacter;
 			const lspChar = resolvedCharacter.character - 1;
 			const lspEndLine = (endLine ?? line ?? 1) - 1;
-			const lspEndChar = (endCharacter ?? resolvedCharacter.character) - 1;
+			// Used by codeAction alone. `.length` counts UTF-16 units, as LSP does.
+			const lspEndChar = wholeLines
+				? lspLineTextAt(openedFileContent ?? "", lspEndLine).length
+				: (endCharacter ?? resolvedCharacter.character) - 1;
 
 			const runWorkspaceSymbolOperation = async (): Promise<SymbolNode[]> => {
 				const support = rawPath
