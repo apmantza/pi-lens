@@ -1875,6 +1875,17 @@ function sum(
 }
 
 describe("lens_diagnostics mode=full", () => {
+	// #6883: the skipped note is the one wording every tool shares.
+	it("names a path that is not on disk, relative to the project", async () => {
+		const result = await run(
+			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
+			{ mode: "full", paths: ["src/nope.ts"] },
+		);
+		expect(String(result.content[0].text)).toContain(
+			"⚠ Skipped 1 path(s) not found on disk: src/nope.ts",
+		);
+	});
+
 	it("keeps active-scan outcomes outside the session evidence verdict", async () => {
 		// The session cache disclosure must not overwrite the established
 		// full-scan coverage taxonomy with a second aggregate verdict.
