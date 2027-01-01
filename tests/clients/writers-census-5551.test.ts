@@ -493,20 +493,26 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		// scratch-folder mkdirs folded into `unpackArchive`. 80 -> 86 (#6509):
 		// the github and maven installs write into a stage directory (create,
 		// publish by rename, remove). 86 -> 87: a read-only folder of a scratch
-		// tree gets its write bit back before the delete.
-		sites: 87,
+		// tree gets its write bit back before the delete. 87 -> 41 (#4835): the
+		// renames and scratch removals moved to move-into-place.ts.
+		sites: 41,
 		cls: "install",
 		why: "tool installs, their stamps and their locks",
 	},
 	"clients/installer/download.ts": {
-		sites: 3,
+		sites: 2,
 		cls: "install",
 		why: "bounded installer download temporary files",
 	},
 	"clients/installer/managed-tool-refresh.ts": {
-		sites: 6,
+		sites: 4,
 		cls: "install",
 		why: "managed tool downloads and their atomic swap into place",
+	},
+	"clients/installer/move-into-place.ts": {
+		sites: 2,
+		cls: "install",
+		why: "the installer's moves into place and its scratch removals",
 	},
 	"clients/instance-reaper.ts": {
 		sites: 2,

@@ -6,8 +6,10 @@
  *
  * Through the production installer (`installTool`). Doubled at true host
  * boundaries only: `node:https`, the process spawn seam (the extractor),
- * `fs.rename`/`fs.rm` (the held file) and the timer behind the waits.
+ * `fs.rename`/`fs.rm` (the held file) and the global timer behind the waits.
  */
+// flake-shape: in-process-mock — `logSessionStart` writes nothing in test mode,
+// and the log line naming the file and the tries is under test.
 
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -38,12 +40,6 @@ const { httpsGetMock, waits, logged, extractor } = vi.hoisted(() => ({
 vi.mock("node:https", () => ({
 	default: { get: httpsGetMock },
 	get: httpsGetMock,
-}));
-vi.mock("node:timers/promises", async (importOriginal) => ({
-	...(await importOriginal<typeof import("node:timers/promises")>()),
-	setTimeout: vi.fn(async (ms: number) => {
-		waits.push(ms);
-	}),
 }));
 vi.mock("../../../clients/sessionstart-logger.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -132,7 +128,19 @@ function asPlatform(platform: "win32" | "linux"): void {
 	});
 }
 
+/** The owner's waits, run at once so no case sleeps. */
+const HOLD_WAITS = new Set([100, 200, 400, 800, 1600]);
+
 beforeEach(() => {
+	const realSetTimeout = globalThis.setTimeout;
+	vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+		fn: () => void,
+		ms?: number,
+	) => {
+		if (!HOLD_WAITS.has(ms ?? 0)) return realSetTimeout(fn, ms);
+		waits.push(ms as number);
+		return realSetTimeout(fn, 0);
+	}) as typeof setTimeout);
 	waits.length = 0;
 	logged.length = 0;
 	extractor.files = [];

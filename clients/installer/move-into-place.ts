@@ -10,7 +10,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { sleep } from "../deadline-utils.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { testOnlyEnv } from "../env-utils.js";
 import { logSessionStart } from "../sessionstart-logger.js";
@@ -52,7 +52,7 @@ export async function moveIntoPlace(from: string, to: string): Promise<void> {
 				logSessionStart(`installer: ${reason}`);
 				throw err;
 			}
-			await sleep(wait);
+			await sleep(wait, undefined);
 		}
 	}
 }
