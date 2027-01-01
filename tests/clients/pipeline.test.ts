@@ -2146,6 +2146,41 @@ describe("Pipeline", () => {
 			return [result.output.split(" · ")[0], result.checkedClean];
 		};
 
+		// Recurrence (#6839 F3): a clean check beside a failed formatter was queued
+		// as "nothing to report" and dropped from the transcript as no news.
+		it("is no all-clear when the formatter failed over a checked clean file", async () => {
+			const filePath = createTempFile(tmpDir, "fmt.ts", "const x = 1;");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				cleanDispatch({ primaryLspChecked: true }),
+			);
+			const formatService = getFormatService("test", true);
+			formatService.formatFile = async (fp: string) => ({
+				filePath: fp,
+				formatters: [
+					{
+						name: "prettier",
+						success: false,
+						changed: false,
+						outcome: "failed" as const,
+						error: "timed out",
+					},
+				],
+				anyChanged: false,
+				allSucceeded: false,
+			});
+
+			const result = await runPipeline(
+				createMockContext(filePath, {
+					getFlag: (name) => name === "immediate-format",
+				}),
+				createMockDeps({ getFormatService: () => formatService }),
+			);
+
+			expect(result.output).toMatch(/^✓ [\s\S]*Auto-format failed/);
+			expect(result.checkedClean).toBe(false);
+			expect(result.told?.allClear).toBe(false);
+		});
+
 		it("reports a checked clean verdict with the clean line, and none for an unconfirmed one", async () => {
 			const filePath = createTempFile(tmpDir, "app.ts", "const x = 1;");
 			// A file no language covers ends with a bare timing line, no "clean".
