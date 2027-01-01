@@ -178,8 +178,12 @@ export function retryAdvice(
 	})[],
 	tally: Map<string, number>,
 ): string {
-	// #6758: a re-run cannot give a server a project file.
-	if (results.every((result) => result.rootFallback !== undefined))
+	// #6758: a re-run cannot give a server a project, unless the lookup itself failed.
+	if (
+		results.every(
+			({ rootFallback }) => rootFallback && rootFallback.cause !== "failed",
+		)
+	)
 		return "; check these files from inside their project";
 	// #4403 round 4 (N3): a retry cannot change a denial, so a sweep whose
 	// every unconfirmed file is a disabled primary does not suggest one.

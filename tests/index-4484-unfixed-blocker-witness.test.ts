@@ -5545,7 +5545,7 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 // (rust-analyzer on a `.rs` file with no Cargo.toml above it) read as a
 // completed check on every edit, and retired the primary's recorded blockers.
 describe("#6758: the per-edit check of a file its server has no project for", () => {
-	const NO_PROJECT = /no project file was found for it/;
+	const NO_PROJECT = /its language server was given no project/;
 	const CLEAN_RS = "fn main() {}\n";
 
 	it("says so once, and holds no commit", async () => {

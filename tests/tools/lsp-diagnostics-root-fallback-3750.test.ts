@@ -332,6 +332,25 @@ describe("#3750 an empty result under a server-root fallback", () => {
 		WAIT_TEST_TIMEOUT_MS,
 	);
 
+	// #6758 recurrence: a lookup that threw was told to change folders, though a
+	// re-run may answer.
+	it("keeps the re-run advice when the root lookup failed", async () => {
+		const { retryAdvice } = await import("../../tools/unconfirmed-reasons.js");
+		const answered = (cause: "failed" | "none") => ({
+			rootFallback: {
+				serverId: "rust",
+				serverName: "rust-analyzer",
+				rootMarkers: ["Cargo.toml"],
+				requiresProjectRoot: true,
+				cause,
+			},
+		});
+		const tally = new Map([["root", 1]]);
+
+		expect(retryAdvice([answered("failed")], tally)).toContain("re-run");
+		expect(retryAdvice([answered("none")], tally)).not.toContain("re-run");
+	});
+
 	it(
 		"mode=full keeps a Cargo project's file proven beside a rootless one, and clears once Cargo.toml appears",
 		async () => {

@@ -884,7 +884,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
 	"no-project-file":
-		"no project file was found for it, so its language server analysed nothing",
+		"its language server was given no project, so it may not have analysed the file",
 	"paused-after-timeout": "its run timed out this session, so it is paused",
 	// Also true for a `cfg` or feature that is off on this host (#6733).
 	"not-compiled":
