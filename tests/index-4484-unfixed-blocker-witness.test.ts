@@ -149,6 +149,18 @@ const boundary = vi.hoisted(() => {
 							range,
 						},
 					];
+				// #6758: rust-analyzer's own error.
+				if (line.includes("BAD_RS"))
+					return [
+						{
+							severity: 1,
+							message: "mismatched types",
+							code: "E0308",
+							source: "rust-analyzer",
+							serverId: "rust",
+							range,
+						},
+					];
 				if (line.includes("BAD_CALL"))
 					return [
 						{
@@ -5527,4 +5539,78 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		);
 		expect(await s.commitBlocked()).toBe(false);
 	}, 120_000);
+});
+
+// #6758 recurrence: the empty answer of a server that was given no project
+// (rust-analyzer on a `.rs` file with no Cargo.toml above it) read as a
+// completed check on every edit, and retired the primary's recorded blockers.
+describe("#6758: the per-edit check of a file its server has no project for", () => {
+	const NO_PROJECT = /no project file was found for it/;
+	const CLEAN_RS = "fn main() {}\n";
+
+	it("says so once, and holds no commit", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("6758-loose", "loose/a.rs", CLEAN_RS);
+		const first = await s.write(CLEAN_RS);
+		expect(first).toMatch(NO_PROJECT);
+		expect(first).not.toMatch(/✓ .*clean/);
+		// The notice once; the status line on every write, as its neighbours'.
+		expect(first).toContain("analysis unavailable");
+		const second = await s.write("fn main() { }\n");
+		expect(second).toContain("Rust unconfirmed");
+		expect(second).not.toContain("analysis unavailable");
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("says nothing of a project's file", async () => {
+		boundary.lsp.enabled = true;
+		fs.mkdirSync(path.join(tmpDir, "member"), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, "member/Cargo.toml"), "[package]\n");
+		const s = await openSession("6758-member", "member/a.rs", CLEAN_RS);
+		expect(await s.write(CLEAN_RS)).not.toMatch(NO_PROJECT);
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("takes the primary's own findings of a loose file as its answer", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("6758-rows", "loose/rows.rs", CLEAN_RS);
+		expect(await s.write("BAD_RS one\nBAD_RS two\n")).toContain("🔴 STOP");
+		expect(s.widgetBlocking()).toBe(2);
+		await s.write("BAD_RS one\n");
+		expect(s.widgetBlocking()).toBe(1);
+		// The empty answer is no proof, so the row stays and holds the commit;
+		// deleting the file ends it.
+		await s.write(CLEAN_RS);
+		expect(await s.commitBlocked()).toBe(true);
+		fs.rmSync(s.target);
+		await s.endTurn();
+		expect(await s.commitBlocked()).toBe(false);
+		pendingCleanup = undefined;
+	}, 120_000);
+
+	it("keeps a blocker recorded with the project file, until it is back", async () => {
+		boundary.lsp.enabled = true;
+		const manifest = path.join(tmpDir, "gone/Cargo.toml");
+		fs.mkdirSync(path.dirname(manifest), { recursive: true });
+		fs.writeFileSync(manifest, "[package]\n");
+		const s = await openSession("6758-gone", "gone/a.rs", CLEAN_RS);
+		expect(await s.write("BAD_RS\n")).toContain("🔴 STOP");
+		fs.rmSync(manifest);
+		await s.write(CLEAN_RS);
+		await s.endTurn();
+		expect(s.widgetBlocking()).toBe(1);
+		expect(await s.commitBlocked()).toBe(true);
+		fs.writeFileSync(manifest, "[package]\n");
+		await s.write("fn main() { }\n");
+		expect(s.widgetBlocking()).toBe(0);
+		await fixAndDrain(s);
+	}, 120_000);
+});
+
+// #6758 recurrence: a skip reason left off the commit gate's list holds every
+// commit of a loose file.
+it("#6758: the no-project skip holds no commit", async () => {
+	const { unansweredAtCommit } = await import("../clients/dispatch/types.js");
+	const row = { status: "skipped", skipReason: "no-project-file" as const };
+	expect(unansweredAtCommit("lsp", row)).toBeUndefined();
 });

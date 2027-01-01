@@ -322,6 +322,11 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				expect(details.provenFiles, `sweep ${attempt}`).toBe(0);
 				expect(details.lspFilesUnconfirmed, `sweep ${attempt}`).toBe(1);
 				expect(details.clean, `sweep ${attempt}`).not.toBe(true);
+				// #6758 recurrence: advised a re-run that cannot add a project.
+				expect(text, `sweep ${attempt}`).not.toContain("re-run mode=full");
+				expect(text, `sweep ${attempt}`).toContain(
+					"check these files from inside their project",
+				);
 			}
 		},
 		WAIT_TEST_TIMEOUT_MS,
@@ -368,6 +373,19 @@ describe("#3750 an empty result under a server-root fallback", () => {
 
 	// Recurrence guarded (#6758): an auxiliary's rows are no answer of the
 	// primary's, so beside them a rootless file is still unconfirmed.
+	// Recurrence guarded (#6758): a read that is already unconfirmed named a
+	// stale look as its cause.
+	it("names no stale risk for a read that is already unconfirmed", async () => {
+		const { judgeAnswer } = await import("../../clients/lsp/answer-verdict.js");
+		const dir = workspace({ "Cargo.toml": "[package]\n" });
+		const verdict = await judgeAnswer(source(dir, "s.rs"), dir, {
+			confirmation: "unconfirmed",
+			rows: [],
+			mayBeStale: true,
+		});
+		expect(verdict.staleRisk).toBe(false);
+	});
+
 	it("judges a rootless file by the primary's rows alone", async () => {
 		const { judgeAnswer } = await import("../../clients/lsp/answer-verdict.js");
 		const dir = workspace();

@@ -204,6 +204,7 @@ import { makeProgressReporter, scanningSummaryLine } from "./scan-progress.js";
 import {
 	formatUnconfirmedReasonClause,
 	tallyUnconfirmedReasons,
+	retryAdvice,
 } from "./unconfirmed-reasons.js";
 import {
 	createLspDiagnosticsTool,
@@ -3598,26 +3599,7 @@ async function formatFullMode(
 		lspServerBreakdown.size > 1
 			? ` — by server: ${formatLspServerBreakdown(lspServerBreakdown)}.`
 			: "";
-	// #4403 round 4 (N3): a retry cannot change a denial, so a sweep whose
-	// every unconfirmed file is a disabled primary does not suggest one.
-	// #6098: nor can it change a project-trust refusal.
-	// #6175: an unconfirmed auxiliary beside a no-diagnostics primary can still
-	// answer on a retry, so its gap keeps the rerun advice.
-	const needsAuxiliaryRerun = unconfirmedLspResults.some(
-		(result) =>
-			result.primaryNoDiagnostics === true &&
-			(result.unconfirmedServerIds?.length ?? 0) > 0,
-	);
-	const retryClause =
-		!needsAuxiliaryRerun &&
-		[...unconfirmedByReason.keys()].every(
-			(reason) =>
-				reason === "primary_disabled" ||
-				reason === "primary_trust_refused" ||
-				reason === "no-diagnostics",
-		)
-			? ""
-			: "; re-run mode=full to retry them";
+	const retryClause = retryAdvice(unconfirmedLspResults, unconfirmedByReason);
 	const noDiagnosticsResults = unconfirmedLspResults.filter(
 		(result) => result.primaryNoDiagnostics === true,
 	);
