@@ -683,7 +683,9 @@ describe("symbol_search tool", () => {
 					["scripts/authenticate.py", "src/auth/login.ts"].sort(),
 				);
 				// The footer names the TOP-ranked hit, through the pi tool spelling.
-				expect(text).toContain(`Next: module_report ${rankedFiles(text)[0]}`);
+				expect(toPosix(text)).toContain(
+					`Next: module_report ${rankedFiles(text)[0]}`,
+				);
 				expect(text).not.toContain("pilens_module_report");
 			} finally {
 				env.cleanup();
@@ -1208,10 +1210,11 @@ describe("symbol_search tool", () => {
 				result([fileRow("src/auth/login.ts")]),
 				{ cwd },
 			);
-			expect(text.split("\n")[1]).toBe("  1. src/auth/login.ts");
+			const file = path.join("src", "auth", "login.ts");
+			expect(text.split("\n")[1]).toBe(`  1. ${file}`);
 			expect(text).not.toContain("score");
 			expect(text).not.toContain("hit(s)");
-			expect(text).toContain("Next: module_report src/auth/login.ts");
+			expect(text).toContain(`Next: module_report ${file}`);
 			expect(rows(text)).toEqual([{ file: "src/auth/login.ts" }]);
 		});
 
