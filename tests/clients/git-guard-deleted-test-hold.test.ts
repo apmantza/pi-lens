@@ -77,7 +77,8 @@ const held = () =>
 describe("#6797: a deleted test file ends its commit hold", () => {
 	const turnEnd = (options: Parameters<TurnHarness["turnEnd"]>[0] = {}) =>
 		h.turnEnd({ flags: { "lens-guard": true }, ...options });
-	const NOTE = "ended because the test file was deleted. This is not a pass.";
+	const NOTE =
+		"A failing test file was deleted, so its commit hold ended. This is not a pass: ";
 
 	it("lets the commit through without writing, and the turn end says it once", async () => {
 		const [file] = hold("a.test.ts");
@@ -89,7 +90,7 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 
 		h.runtime.beginTurn();
 		const view = await turnEnd();
-		expect(view.text).toContain(`a.test.ts ${NOTE}`);
+		expect(view.text).toContain(`${NOTE}a.test.ts.`);
 		expect(view.text).not.toContain("Historical finding");
 		expect(held()?.testFailures).toBeFalsy();
 		expect(
@@ -186,6 +187,35 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		h.runtime.beginTurn();
 		expect((await turnEnd()).text).toContain(NOTE);
 		expect(held()?.testFailures).toBeFalsy();
+	});
+
+	it("explains the release even when long names overrun the cap", async () => {
+		const dir = `${"d".repeat(100)}/${"e".repeat(100)}`;
+		const files = hold(
+			...[1, 2, 3, 4, 5].map((n) => `${dir}/${"f".repeat(100)}${n}.test.ts`),
+		);
+		for (const file of files) fs.rmSync(file);
+
+		const { text } = await turnEnd();
+		expect(text).toContain("(truncated");
+		expect(text).toContain(NOTE);
+		expect(held()?.testFailures).toBeFalsy();
+	});
+
+	it("keeps the hold of a file put back before the message is out", () => {
+		const [back, gone] = hold("a.test.ts", "b.test.ts");
+		fs.rmSync(back as string);
+		fs.rmSync(gone as string);
+		const release = releaseDeletedTestHolds(h.runtime, h.cacheManager, h.cwd);
+		h.write("a.test.ts", "test();\n");
+
+		release?.onDelivered?.();
+		expect(held()?.testFailureFiles).toEqual([back]);
+
+		// With every file back, an empty list must not read as "all passed".
+		h.write("b.test.ts", "test();\n");
+		release?.onDelivered?.();
+		expect(held()?.testFailureFiles).toEqual([back]);
 	});
 
 	it("releases a record as master stored it", async () => {

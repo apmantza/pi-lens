@@ -87,7 +87,7 @@ describe("#6797: a deleted test's hold in a real pi session", () => {
 			toolResults(session.requests.at(-1) ?? [], "bash")[0]?.text,
 		).toContain(RAN_MARKER);
 		expect(JSON.stringify(session.requests.at(-1))).toContain(
-			"ended because the test file was deleted. This is not a pass.",
+			"A failing test file was deleted, so its commit hold ended. This is not a pass: a.test.ts.",
 		);
 	}, 90_000);
 });

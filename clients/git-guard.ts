@@ -3217,13 +3217,18 @@ export function releaseDeletedTestHolds(
 	const gone = held ? goneTests(held, cwd) : [];
 	if (!held || gone.length === 0) return undefined;
 	return {
-		part: `[Tests] The commit hold for ${namedFiles(gone, cwd)} ended because the test file was deleted. This is not a pass.`,
+		// The names come last: the cap cuts from the end, and a cut that leads the
+		// message counts as told.
+		part: `[Tests] A failing test file was deleted, so its commit hold ended. This is not a pass: ${namedFiles(gone, cwd)}.`,
 		onDelivered: () => {
+			// A file put back while the turn end composed keeps its hold.
+			const ended = gone.filter((file) => fileGone(file, cwd));
+			if (ended.length === 0) return;
 			clearGitGuardTestFailure(
 				cacheManager,
 				cwd,
 				runtime,
-				gone,
+				ended,
 				standingFields(held, cwd).testFailureContent,
 			);
 			logLatency({
@@ -3233,7 +3238,7 @@ export function releaseDeletedTestHolds(
 				phase: "test_hold_released",
 				durationMs: 0,
 				result: "file_gone",
-				metadata: { files: gone.length },
+				metadata: { files: ended.length },
 			});
 		},
 	};
