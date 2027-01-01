@@ -17,12 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { vi } from "vitest";
 import { getProjectDataDir } from "../../clients/file-utils.js";
-import {
-	boundUnixSocketPath,
-	ipcPathForCwd,
-	probeIpcSocketListener,
-	turnEndStatusPathForCwd,
-} from "../../clients/mcp/ipc.js";
+import { turnEndStatusPathForCwd } from "../../clients/mcp/ipc.js";
 import { getProjectSnapshotPath } from "../../clients/project-snapshot.js";
 import { AUTOMATION_FRAMING } from "../../clients/runtime-context.js";
 import { McpHarness } from "../mcp/harness.js";
@@ -849,14 +844,7 @@ export async function startHookedProject(
 		arguments: { cwd: proj },
 	});
 	// The server listens on its own time; a call before that falls back cold.
-	await vi.waitFor(
-		async () => {
-			const endpoint = boundUnixSocketPath(ipcPathForCwd(proj));
-			if ((await probeIpcSocketListener(endpoint)) !== "live")
-				throw new Error("the warm socket is not listening");
-		},
-		{ timeout: 20_000, interval: 50 },
-	);
+	await server.waitForStderr("warm side-channel listening");
 	const data = serverDataDir(env.PILENS_DATA_DIR);
 	const turnState = path.join(data, "turn-state.json");
 	let id = 2;
