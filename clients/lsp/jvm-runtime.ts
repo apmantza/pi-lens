@@ -17,6 +17,10 @@ import os from "node:os";
 import path from "node:path";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { getProjectTrustGeneration } from "../project-trust.js";
+import {
+	combinePathValuesForPlatform,
+	searchPathValue,
+} from "../safe-spawn.js";
 
 const JAVA_EXE = process.platform === "win32" ? "java.exe" : "java";
 
@@ -196,11 +200,13 @@ export async function resolveJavaRuntimeEnv(): Promise<
 	const home = discoverJdkHome();
 	if (home) {
 		const binDir = path.join(home, "bin");
-		const currentPath = process.env.PATH ?? process.env.Path ?? "";
 		_cachedEnv = {
 			value: {
 				JAVA_HOME: home,
-				PATH: binDir + path.delimiter + currentPath,
+				PATH: combinePathValuesForPlatform([
+					binDir,
+					searchPathValue(process.env),
+				]),
 			},
 			trustGeneration,
 		};

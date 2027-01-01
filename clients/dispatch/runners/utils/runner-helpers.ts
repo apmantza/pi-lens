@@ -72,6 +72,7 @@ import {
 	resolveWindowsCommandForEnvironment,
 	resolveSearchPathCommand,
 	trustScopedEnvironment,
+	withSearchPath,
 } from "../../../safe-spawn.js";
 import { probeToolAsync, untrustedProbeOptions } from "../../../tool-probe.js";
 import { compareOrdinal } from "../../../string-utils.js";
@@ -914,15 +915,10 @@ export async function getManagedToolEnvironment(
 	// direct lookups (#4268). Global and managed tools still run; only the path
 	// augmentation that reaches INTO the project is withheld.
 	if (getProjectTrustState() !== "trusted") return env;
-	const separator = process.platform === "win32" ? ";" : ":";
-	const currentPath = env.PATH || env.Path || process.env.PATH || "";
-	const localBin = path.join(cwd, "node_modules", ".bin");
-	const augmentedPath = `${localBin}${separator}${currentPath}`;
-	return {
-		...env,
-		PATH: augmentedPath,
-		...(process.platform === "win32" ? { Path: augmentedPath } : {}),
-	};
+	return withSearchPath(
+		{ prepend: [path.join(cwd, "node_modules", ".bin")] },
+		env,
+	);
 }
 
 /** Read-only managed/PATH discovery for spawn-time resolution memos. */

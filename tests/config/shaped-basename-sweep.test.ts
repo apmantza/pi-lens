@@ -67,8 +67,6 @@ const ADMITTED_SHAPE_PICKS: Readonly<Record<string, string>> = {
 	"clients/installer/index.ts":
 		"win32 is a platform-table key, not the path module",
 	"clients/lsp/implicit-scope.ts": "path.posix.dirname of two slug paths",
-	"clients/lsp/launch.ts":
-		"normalizes a PATH entry by platform; its basename calls name a shim file for a message",
 	"clients/lsp/server-launch.ts":
 		"picks the host platform's executable spelling for a host-native bin dir; its basename calls are host-default on a resolved host path (moved from clients/lsp/server.ts, #277)",
 	"clients/lsp/server-roots.ts":
@@ -76,6 +74,8 @@ const ADMITTED_SHAPE_PICKS: Readonly<Record<string, string>> = {
 	"clients/mcp/ipc.ts": "a socket endpoint name, always POSIX text",
 	"clients/runtime-tool-result.ts":
 		"the executable word of a shell command, read by either separator and stripped of .cmd/.exe: a Windows launcher spelled in bash",
+	"clients/safe-spawn.ts":
+		"keys a PATH entry by the explicit platform argument; its basename reads go through basenameForShape or the host path",
 	"clients/tool-cwd.ts":
 		"picks a shape to relate a server root to a marker; its basename call is host-default on a host-native anchor file",
 };

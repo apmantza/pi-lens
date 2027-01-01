@@ -457,6 +457,7 @@ owner to call and extend even where its concern also appears under
 | Did this caller stop waiting, or did the shared work fail? | `clients/single-flight.ts` (`isCallerRelease`, `unlessReleased`) | An `AbortError` name check, or a catch that records a caller's own cancel as a failed tool or server. |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
 | An idle-eviction timer or an exit flush, in a process that loads pi-lens again at every `/reload` | `clients/module-copy-hooks.ts` (`setIdleTimer`, `onProcessExit`); one hook for every copy: `clients/process-singletons.ts` (`getProcessSingleton`) | A minutes-long `setTimeout` or a `process.once("exit", …)` per module copy: the process then keeps the whole replaced copy (#6749). |
+| A child's PATH: its value, and folders before or after it | `clients/safe-spawn.ts` (`withSearchPath`, `combinePathValuesForPlatform`, `searchPathValue`, `addToProcessSearchPath`) | A template string that joins a folder and `process.env.PATH`, or a read that falls back from `PATH` to `Path`. The caller keeps its folder list and its trust check. |
 | How is a probe that reads no project spawned? | `clients/tool-probe.ts` (`probeToolAsync`, `untrustedProbeOptions`) | A probe that reads no project spawned through raw `safeSpawnAsync`. A probe that reads the project keeps its `cwd` and is not this row. |
 
 ### Stores, caches and records

@@ -587,6 +587,10 @@ describe("opengrep private root ordering (#6506)", () => {
 			const h = harness();
 			await h.start();
 			const base = path.join(home, "opengrep-roots");
+			// An earlier case whose removal failed leaves the same hook.
+			for (const listener of process.listeners("exit"))
+				if (listener.name === "removeLiveSessionDirs")
+					process.removeListener("exit", listener);
 			const before = process.listeners("exit");
 			chmodSync(base, 0o500);
 			h.wrapped.dispose();
