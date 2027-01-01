@@ -2873,6 +2873,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"the session-start warm is a fire-and-forget promise inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the record it writes",
 	},
 	// 2026-12-24: the start-up scan's project-code admission.
+	// 2027-01-01 (#6797): pi's order of turn end and commit needs a real session.
+	"ungoverned-wait-for:index-6797-deleted-test-hold.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6797: the turn end does not await its real test batch and the session exposes no event for it; the wait ends on the stored record",
+	},
 	"ungoverned-wait-for:index-project-code-admission.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
