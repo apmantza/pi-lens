@@ -899,10 +899,8 @@ describe("LSP workspace edits", () => {
 				"Applied 1 edit(s) to doomed/nested/child.ts",
 				"Deleted doomed",
 			]);
-			expect(result.files).toEqual([
-				childPath.replace(/\\/g, "/"),
-				doomedDir.replace(/\\/g, "/"),
-			]);
+			// As the server named them, separators included (#6375).
+			expect(result.files).toEqual([childPath, doomedDir]);
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
