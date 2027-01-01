@@ -372,8 +372,9 @@ considers safe to run on every write can be listed. `detekt` only reports: its
 corrections need the `detekt-formatting` plugin.
 
 A fixer that fails (a refused config, a crash, a timeout) is named in the
-result with its own first line, as `Auto-fix failed: <tool>: <line>`. The
-write itself still succeeds.
+result with its own first and last line, as `Auto-fix failed: <tool>: <cause>`,
+beside the file's status. The write itself still succeeds. A file that the
+tool's own config excludes is not a failure.
 
 `autofix.enabled: true` cannot turn autofix on when it is off for the whole
 machine or project (`autofix.enabled: false` at the top level, or the
