@@ -274,8 +274,9 @@ jobs:
     # min = 131m19s, and 140 keeps the existing 8m41s margin.
     # #6706 and #6475: the second cascade step (up to 18 min) and the late
     # delivery step (15 min) run before the conformance matrix: 131m19s + 33
-    # min = 164m19s, and 173 keeps the 8m41s margin.
-    timeout-minutes: 173
+    # min = 164m19s, and 173 kept the 8m41s margin. The tool layer's bound went
+    # from 14 to 22 minutes: 181.
+    timeout-minutes: 181
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
@@ -497,9 +498,9 @@ jobs:
       # one is red, and one red command makes the step red.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
-        # #6475: run 53043891175 took 13 minutes without the OCaml, .NET, Gradle,
-        # Maven and PHPUnit installs, which then stopped at ocamlformat. Those
-        # and their test-runner rows add about 4; the rest is for a cold cache.
+        # #6475: run 53043891175 took 13 minutes, and its recipe stopped before
+        # the OCaml, Gradle, Maven, .NET and PHPUnit installs. Those and their
+        # test-runner rows add about 4; the rest is for a cold cache.
         timeout-minutes: 22
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
