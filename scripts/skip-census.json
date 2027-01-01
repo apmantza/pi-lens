@@ -249,6 +249,12 @@
 			"reason": "#6122: POSIX case-variant, symlink or UNC fixture cannot hold on win32"
 		},
 		{
+			"file": "tests/clients/path-utils.test.ts",
+			"title": "backslash in a POSIX file name > stays a character of the name",
+			"lane": "win32",
+			"reason": "#6375: a backslash separates folders on win32, so no file name there holds one"
+		},
+		{
 			"file": "tests/clients/read-guard-path-normalization.test.ts",
 			"title": "ReadGuard pendingCreations key (#3163 existence-straddle) > POSIX case-variant parent > injects the creation read for a case-variant announced parent",
 			"lane": "win32",
