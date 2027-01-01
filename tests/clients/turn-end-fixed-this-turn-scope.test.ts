@@ -111,7 +111,7 @@ describe("#6226 fixed-this-turn marks dedupe only the turn of the session that m
 
 	const biome = {
 		isSupportedFile: () => true,
-		ensureAvailable: async () => true,
+		resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 		fixFileAsync: async (filePath: string) => {
 			const before = fs.readFileSync(filePath, "utf8");
 			fs.writeFileSync(filePath, before.replace("let ", "const "));

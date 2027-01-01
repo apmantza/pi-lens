@@ -31,11 +31,11 @@ export type ProbeSpawnOptions = Omit<SafeSpawnOptions, "cwd">;
  * a pi-lens-owned cwd, created before use, plus `stripNpmConfig` so the
  * project's `.npmrc` and the shell's npm config are never read (#4193, #4268
  * acceptance 3). PR #4233 introduces the same helper; this is the one
- * construction site both call. Every npx fallback in the repo passes the
- * result to its child options; config-sensitive tools that must run with the
- * project cwd (formatters reading `.prettierignore`) resolve the package to a
- * binary here first and then spawn that binary with the project cwd, so the
- * neutral cwd never costs them config discovery.
+ * construction site both call. No project config is found from that cwd, so
+ * what still runs through it reads none (version probes) or is handed its
+ * config by absolute path (sg-runner, `npx --no`). A tool that reads config
+ * from its working folder resolves the package with `resolvePackageBinary`
+ * and spawns that binary in the project (#5410).
  *
  * `stripNpmConfig` rather than an `env` copy is deliberate: the spawn seam
  * merges `process.env` underneath any `env` override, so removing a key from

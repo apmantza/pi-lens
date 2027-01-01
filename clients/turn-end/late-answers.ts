@@ -205,6 +205,8 @@ interface Drain extends LateTurn {
 export interface LateDrain {
 	/** Files whose recorded blockers the drain changed. */
 	readonly reconciled: ReadonlySet<string>;
+	/** #6162: only a stored late answer kept this quiet turn going. */
+	readonly storedOnly: boolean;
 	/** Present when pairs were waiting: reads them and tells the answers. */
 	tell?: () => Promise<void>;
 	/** After the holds settled: what they did with the pairs the cap cut. */
@@ -252,6 +254,7 @@ export function takeLateAnswers(turn: LateTurn): LateDrain {
 	};
 	return {
 		reconciled: drain.reconciled,
+		storedOnly: drain.storedLateOnly,
 		...(taken.pairs.length > 0 && {
 			tell: async () => {
 				await tellAnswers(drain, taken.pairs);

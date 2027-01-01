@@ -455,14 +455,14 @@ describe("client results carry the analysed-this-root signal (#2154)", () => {
 				resolveMadge: (root: string) => Promise<unknown>;
 			},
 			"resolveMadge",
-		).mockResolvedValue({ cmd: "madge", prefix: [] });
+		).mockResolvedValue({ cmd: "madge", kind: "path" });
 
 		spawnReturns({ error: { message: "spawn ENOENT" } });
 		const crashed = await client.scanProject(tmp);
 		expect(crashed.analyzed).not.toBe(true);
 
 		spawnReturns({ status: 0, stdout: "{}" });
-		const parsed = await new DependencyChecker(false).scanProject(tmp);
+		const parsed = await client.scanProject(tmp);
 		expect(parsed.analyzed).toBe(true);
 	});
 

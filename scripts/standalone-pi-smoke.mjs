@@ -546,6 +546,16 @@ async function runRows({ scratch, pin, extension, began }) {
 		? fs.readdirSync(installed)
 		: [];
 
+	// Why a download did not happen (#4909: the rows say only "never answered").
+	const sessionLog = path.join(provision.lensHome, "sessionstart.log");
+	if (provision.timeouts.length && fs.existsSync(sessionLog))
+		provision.timeouts.push(
+			...fs
+				.readFileSync(sessionLog, "utf8")
+				.split("\n")
+				.filter((line) => line.includes("] github-install ")),
+		);
+
 	const noNode = pathWithoutNode(scratch);
 	const npmTools = path.join(provision.lensHome, "tools");
 	const binaries = path.join(provision.lensHome, "bin");

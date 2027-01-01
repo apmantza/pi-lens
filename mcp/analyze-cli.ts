@@ -119,11 +119,22 @@ interface HookPayload {
 	tool_response?: { structuredPatch?: unknown } | string | null;
 }
 
-/** The landed edit a payload tells of. Only PostToolUse follows one. */
-function hookEditOf(payload: HookPayload | undefined): HookEdit | undefined {
-	if (payload?.hook_event_name !== "PostToolUse") return undefined;
+/** Claude Code's tools that change a file. */
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/**
+ * The landed edit this call follows, or `null` for a question. A payload's
+ * event decides; without one, `--hook` says an after-edit hook is calling,
+ * which cannot say which lines.
+ */
+function hookEditOf(
+	payload: HookPayload | undefined,
+	hookMode: boolean,
+): HookEdit | null {
+	if (!payload) return hookMode ? { tool: "unknown" } : null;
+	const { hook_event_name: event, tool_name: tool } = payload;
+	if (event !== "PostToolUse" || !tool || !EDIT_TOOLS.has(tool)) return null;
 	const response = payload.tool_response;
-	const tool = payload.tool_name || "unnamed";
 	return {
 		tool,
 		id: payload.tool_use_id,
@@ -353,7 +364,7 @@ async function main(): Promise<void> {
 			cwd,
 			file,
 			undefined,
-			hookEditOf(payload),
+			hookEditOf(payload, hookMode),
 		);
 		if (!result) {
 			const { analyzeFile } = await import("../clients/mcp/analyze.js");

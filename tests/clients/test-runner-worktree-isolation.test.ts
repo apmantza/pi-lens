@@ -979,6 +979,11 @@ describe("R4/R6 real turn-end policy after checkout selection", () => {
 				const project = path.join(root, "integration", "own");
 				markCheckout(project, "directory");
 				write(project, "vitest.config.ts", "export default {};\n");
+				// An installed vitest: with none, the run is refused (#5410).
+				write(
+					project,
+					`node_modules/.bin/vitest${process.platform === "win32" ? ".cmd" : ""}`,
+				);
 				const alias = path.join(root, "alias");
 				fs.symlinkSync(
 					project,

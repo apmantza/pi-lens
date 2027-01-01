@@ -93,9 +93,9 @@ import {
 	normalizeMapKey,
 	realpathOrResolve,
 	toDisplayPath,
-	toProjectRelativePath,
 	resolveUnfolded,
 } from "../clients/path-utils.js";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
 import {
 	checkoutInScopeAt,
@@ -1608,7 +1608,7 @@ function getDeltaFileGroup(
 	let group = groups.get(key);
 	if (!group) {
 		group = {
-			rel: toDisplayPath(toProjectRelativePath(filePath, cwd)),
+			rel: showPath(toolBaseDir(cwd), filePath).toString(),
 			actionableLines: [],
 			qualityLines: [],
 			projectLines: [],
@@ -3624,7 +3624,10 @@ async function formatFullMode(
 		);
 		const files = noDiagnosticsDropped
 			.slice(0, 5)
-			.map((result) => `${result.filePath} (${result.diagnostics?.length})`)
+			.map(
+				(result) =>
+					`${showPath(toolBaseDir(cwd), result.filePath)} (${result.diagnostics?.length})`,
+			)
 			.join(", ");
 		const more =
 			noDiagnosticsDropped.length > 5
@@ -4181,8 +4184,7 @@ function uncheckedFilesLine(
 	if (unchecked.length === 0) return "";
 	const shown = unchecked.slice(0, MAX_UNCHECKED_NAMED);
 	const named = shown.map(
-		(s) =>
-			`${toDisplayPath(toProjectRelativePath(s.filePath, cwd))}: ${s.uncheckedReason}`,
+		(s) => `${showPath(toolBaseDir(cwd), s.filePath)}: ${s.uncheckedReason}`,
 	);
 	const more = unchecked.length - named.length;
 	// #5784, #5788 review F1: the delivery gate's sentence for the file's
@@ -4190,7 +4192,7 @@ function uncheckedFilesLine(
 	// row's marker: a row a check found fresh on the latest write gets none,
 	// and each marked row names its own settle path.
 	const notes = shown.flatMap((s) => {
-		const display = toDisplayPath(toProjectRelativePath(s.filePath, cwd));
+		const display = showPath(toolBaseDir(cwd), s.filePath).toString();
 		const note = unconfirmedBlockerNote(
 			s.diagnostics.filter(isBlocking),
 			display,
@@ -4474,9 +4476,7 @@ async function formatAllMode(
 		includeFile(held.filePath)
 			? [
 					{
-						displayPath: toDisplayPath(
-							toProjectRelativePath(held.filePath, cwd),
-						),
+						displayPath: showPath(toolBaseDir(cwd), held.filePath).toString(),
 						blockers: held.diagnostics ?? [],
 					},
 				]
@@ -4732,7 +4732,7 @@ async function formatAllMode(
 		// Widget rows are keyed by path identity, the root is the session's
 		// spelling: the owner renders `src/x.ts` under a root reached through a
 		// link, where a lexical relative path read `../repo/src/x.ts` (#4689 r2).
-		const rel = toDisplayPath(toProjectRelativePath(s.filePath, cwd));
+		const rel = showPath(toolBaseDir(cwd), s.filePath).toString();
 		const parts: string[] = [];
 		if (s.blocking > 0) parts.push(`🔴 ${s.blocking} blocking`);
 		if (s.errors > 0 && s.blocking === 0) parts.push(`${s.errors}E`);

@@ -3,6 +3,7 @@
  * reason and never reads as a clean or not-checked report, and it keeps the
  * `servedBy` marker for a fresh-routed answer.
  */
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { McpAnalyzeResult } from "../../clients/mcp/analyze.js";
 import { formatAnalyze } from "../../mcp/analyze-format.js";
@@ -24,6 +25,25 @@ const ignoredResult: McpAnalyzeResult = {
 	},
 	diagnostics: [],
 };
+
+// #6375: recurrence: the MCP twin wrote `../../..` for a file outside the folder.
+describe("formatAnalyze shown path", () => {
+	const cwd = path.resolve("ws", "repo");
+	const outside = path.resolve("elsewhere", "b.ts");
+	const header = (filePath: string) =>
+		formatAnalyze({ ...ignoredResult, filePath }, cwd, "warm").content[0]
+			?.text ?? "";
+
+	it("names a file outside the folder by its full path", () => {
+		expect(header(outside).startsWith(`${outside} [`)).toBe(true);
+	});
+
+	it("names a file inside the folder from the folder", () => {
+		expect(header(path.join(cwd, "src", "a.ts"))).toContain(
+			`${path.join("src", "a.ts")} [warm]`,
+		);
+	});
+});
 
 describe("formatAnalyze ignored result", () => {
 	it("names the ignored reason in warm mode", () => {

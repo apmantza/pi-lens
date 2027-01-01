@@ -364,8 +364,7 @@ needed for `fresh` (new process) and for files outside the warmed dominant langu
     dep-circular, tests, cascade, actionable/code-quality aggregation (turn_end);
     LSP warm + complexity baselines + project scans (session_start). The
     error-debt baseline remains unpopulated by the production session-start path.
-- [ ] Tier 2 follow-ups: have warm `pilens_analyze` auto-register edited files into
-      turn-state (so `turn_end` needs no explicit file list); surface the error-debt
+- [ ] Tier 2 follow-ups: surface the error-debt
       green→red delta directly in the turn_end result; let session_start optionally
       block until the LSP has indexed (so warm analyze is immediately LSP-complete).
 
@@ -401,6 +400,8 @@ be exercised + debugged directly through Claude Code without running pi.
   Plain CLI failures exit 2. `--hook`, stdin hook payloads, and `--turn-end` stay
   advisory and exit 0, including on failure. `--hook` emits a PostToolUse
   `additionalContext` envelope; plain mode and Stop hooks print text.
+  Only a PostToolUse payload of an edit tool, or `--hook` without a payload,
+  records an edit; a hand-typed `--file` asks and records nothing.
   `pilens_health` reports failed invocation counts and the last operation,
   timestamp, and bounded, redacted reason from the workspace status record.
   These counters are best-effort history, not a current readiness verdict.
@@ -424,15 +425,18 @@ be exercised + debugged directly through Claude Code without running pi.
 - [ ] **booboo** full-codebase review tool (`/lens-booboo` → handleBooboo:
   complexity, AI-slop, TODOs, dead-code, dupes, type-coverage).
 - [ ] **command-equivalents**: TDI (technical-debt index), tool-status, git-guard.
-- [x] **auto turn-state from analyze** — `analyzeForSession`
-  (`clients/mcp/hook-edit.ts`) puts the file on the on-disk turn-state for warm
-  `pilens_analyze` and for the `pi-lens-analyze` hook bin's warm route; `fresh`
-  benchmarking calls `analyzeFile` and stays pure. For an edit the hook reports,
-  only the lines its payload names count as changed, and the change log gets a
-  row, as in pi (#6776). The hook bin's cold fallback registers nothing: that
+- [x] **auto turn-state from the after-edit hook** — `analyzeForSession`
+  (`clients/mcp/hook-edit.ts`) puts the file on the on-disk turn-state for the
+  `pi-lens-analyze` hook bin's warm route. Asking is no edit: `pilens_analyze`
+  checks the file now and does not add it to the `pilens_turn_end` list; warm, it
+  still refreshes the review graph and the word index. `fresh` does neither. For
+  an edit the hook reports, only the lines its payload names count as changed,
+  and the change log gets a row, as in pi (#6776). A hook older than the `edit`
+  field names no lines, so the whole file counts. The hook bin's cold fallback
+  registers nothing: that
   process is no session, so no turn end of its own would read the entry (#5987).
-  `pilens_turn_end` `files` is now OPTIONAL — call it with no args after edits and
-  it picks up the auto-registered worklist. 2 unit tests + live-confirmed
+  `pilens_turn_end` `files` is OPTIONAL — after edits the hook reported, call it
+  with no args; name any other file in `files`. 2 unit tests + live-confirmed
   (bin → readTurnState shows the file). The edit→turn loop composes natively.
 - [ ] **green→red #2** (build/typecheck delta — pending scope confirm; baseline is
   dormant in pi so the MCP must establish it).

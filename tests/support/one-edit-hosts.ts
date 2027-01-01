@@ -775,13 +775,14 @@ export function editAsClaudeCode(
 function hook(
 	proj: string,
 	env: Record<string, string>,
-	payload: Record<string, unknown>,
+	payload: Record<string, unknown> | undefined,
 	stderr: string[],
+	args: string[] = [],
 ): Promise<string> {
 	const scannerTmp = path.join(path.dirname(proj), "scanner-tmp");
 	fs.mkdirSync(scannerTmp, { recursive: true });
 	return new Promise((resolve, reject) => {
-		const child = spawn(process.execPath, [HOOK_BIN], {
+		const child = spawn(process.execPath, [HOOK_BIN, ...args], {
 			cwd: proj,
 			env: {
 				...process.env,
@@ -810,7 +811,7 @@ function hook(
 					new Error(`the hook ended with ${signal ?? code}: ${out}${err}`),
 				);
 		});
-		child.stdin.end(JSON.stringify({ cwd: proj, ...payload }));
+		child.stdin.end(payload && JSON.stringify({ cwd: proj, ...payload }));
 	});
 }
 
@@ -842,11 +843,31 @@ export async function startHookedProject(
 		name: "pilens_session_start",
 		arguments: { cwd: proj },
 	});
+	// The server listens on its own time; a call before that falls back cold.
+	await server.waitForStderr("warm side-channel listening");
 	const data = serverDataDir(env.PILENS_DATA_DIR);
 	const turnState = path.join(data, "turn-state.json");
+	let id = 2;
 	return {
 		proj,
 		turnState,
+		/** What an agent does: ask for one file's diagnostics. */
+		ask: (file: string) =>
+			server.request(++id, "tools/call", {
+				name: "pilens_analyze",
+				arguments: { file: path.join(proj, file), cwd: proj },
+			}),
+		/** Run the bin with these arguments and, when given, this stdin payload. */
+		cli: (args: string[], payload?: Record<string, unknown>): Promise<string> =>
+			hook(proj, env, payload, [], args),
+		/** The turn end an agent asks for, with no `files`. */
+		async turnEnd(): Promise<string> {
+			const reply = await server.request(++id, "tools/call", {
+				name: "pilens_turn_end",
+				arguments: { cwd: proj },
+			});
+			return (reply.result as { content: { text: string }[] }).content[0].text;
+		},
 		/** Run the hook bin with the payload of an edit that landed. */
 		edited: (payload: Record<string, unknown>): Promise<string> =>
 			hook(proj, env, { hook_event_name: "PostToolUse", ...payload }, []),
@@ -861,6 +882,8 @@ export async function startHookedProject(
 				),
 			};
 		},
+		/** End the server and keep the project: the bin is on its own. */
+		kill: () => server.kill(),
 		dispose: () => server.dispose(),
 	};
 }

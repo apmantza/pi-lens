@@ -92,7 +92,7 @@
    "`\\n\\nstopped mid-scan (still running in the background, not reflected in this result): ${[ ...abortedIds, ].join( \", \", )}. Not a clean verdict for these — re-run mode=full to pick up their result once it's cached.`",
    "`\\n\\n⚠ Scan exceeded its ${Math.round((options.wallClockMs ?? 0) / 1000)}s time budget and was stopped — results are partial. `",
    "\"\\n\\n⚠ Scan cancelled before completion — results are partial. \"",
-   "`${toDisplayPath(toProjectRelativePath(s.filePath, cwd))}: ${s.uncheckedReason}`",
+   "`${showPath(toolBaseDir(cwd), s.filePath)}: ${s.uncheckedReason}`",
    "` (${dependencyDemoted} blocking finding${dependencyDemoted === 1 ? \"\" : \"s\"} demoted to [stale] — an imported file changed since; re-run to confirm)`",
    "` (${footerCapped} demoted finding${footerCapped === 1 ? \"\" : \"s\"} capped after ${DEPENDENCY_DRIFT_MAX_DELIVERIES} unconfirmed deliveries — no longer shown in the pi-lens footer, still listed here; re-run to confirm)`",
    "`\\n${uncheckedLine}`",
@@ -244,7 +244,7 @@
    "\"its latest write\"",
    "\"scan-truncated\"",
    "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
-   "`${result.filePath} (${result.diagnostics?.length})`",
+   "`${showPath(toolBaseDir(cwd), result.filePath)} (${result.diagnostics?.length})`",
    "` and ${noDiagnosticsDropped.length - 5} more file(s)`",
    "`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName(\"lens_diagnostics\", options.host ?? \"pi\") ?? \"diagnostics\"} source=lsp with the file as path`",
    "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`",
@@ -964,7 +964,6 @@
    "\"analyze-cli-failed\""
   ],
   "neutral": [
-   "\"unnamed\"",
    "`--${name}=`",
    "\"utf8\"",
    "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
@@ -1000,7 +999,12 @@
    "\" \"",
    "`${capCodeUnits(detail, 1000)}… (truncated)`",
    "\"analyze-cli\"",
-   "`${message}\\n`"
+   "`${message}\\n`",
+   "\"Edit\"",
+   "\"Write\"",
+   "\"MultiEdit\"",
+   "\"NotebookEdit\"",
+   "\"unknown\""
   ]
  },
  "clients/pipeline.ts": {
@@ -1244,31 +1248,6 @@
  },
  "clients/runtime-turn.ts": {
   "claim": {
-   "\" confirmed clean\"": {
-    "count": 1,
-    "producer": "own",
-    "why": "Resolved line: ResolvedBlockerFile.confirmedClean from the turn-end observation"
-   },
-   "` cleared by the ${formatWriteOrdinal(entry.writeIndex)} write`": {
-    "count": 1,
-    "producer": "own",
-    "why": "Resolved line: the write that retired the blocker"
-   },
-   "\"Resolved this turn\"": {
-    "count": 1,
-    "producer": "own",
-    "why": "Resolved line label: blockers retired by an observation"
-   },
-   "\"Resolved since the last report\"": {
-    "count": 1,
-    "producer": "own",
-    "why": "Resolved line label: blockers retired by an observation"
-   },
-   "\"clean\"": {
-    "count": 1,
-    "producer": "own",
-    "why": "turn_end latency row result before blocker parts are counted"
-   },
    "`Deferred runner ${pending.runnerId} retry, ${ result.timeoutRetry !== true ? result.failureMessage : `${path}: ${ changed ? \"the file changed, so it is not checked\" : verdict.suppressed > 0 ? `checked; ${verdict.suppressed} finding${verdict.suppressed === 1 ? \"\" : \"s\"} suppressed by your marks` : onlyOld > 0 || told > 0 ? \"no new findings\" : \"checked clean\" }` }`": {
     "count": 1,
     "producer": "own",
@@ -1303,18 +1282,10 @@
    "`turn_end: actionable warning report failed: ${err}`",
    "\"code_quality_warnings_report\"",
    "`turn_end: code quality warning report failed: ${err}`",
-   "` (${entry.blockerCount} blocker(s)${clause})`",
-   "\"blockers_found\"",
-   "\"stale_secrets_pending\"",
-   "`turn_end: ${blockers.length} blocker section(s), ${advisories.length} advisory section(s) found, persisting for next context`",
-   "`turn_end: delivery hold failed: ${cause}`",
-   "\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"",
-   "\"turn-end-findings\"",
    "`${observation.deferredServerIds.join(\", \")} deferred`",
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
-   "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${hashText(keyText(composeParts(blockers)))}`"
+   "`${settledReason}: ${incompleteReason}`"
   ],
   "neutral": [
    "\"advisory\"",
@@ -1327,7 +1298,6 @@
    "\"skipped\"",
    "`${pending.runnerId}:${cause}`",
    "`the cap cut a deferred runner ${label} note for ${pending.runnerId}${cause ? `: ${cause}` : \"\"} and its owner can no longer replay it`",
-   "`turn-end:deferred-skip-cause-ack:${deliveryAddress}`",
    "`${pending.runnerId}\\0${skipCause ?? \"\"}`",
    "\"\\n\"",
    "\"phase\"",
@@ -1337,7 +1307,6 @@
    "\"pi\"",
    "\"read-only\"",
    "\"max-cycles\"",
-   "\"end\"",
    "\"secondary\"",
    "\"primary\"",
    "\"owned\"",
@@ -1382,21 +1351,7 @@
    "\"lsp\"",
    "\"dispatch\"",
    "\"advisory_injected\"",
-   "`… and ${dropped} more`",
-   "`${label}: `",
-   "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",
-   "`${head}${display}${tail}`",
-   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" — no action required this turn\"}:\\n${raw}`",
-   "\"tool_result\"",
-   "\"turn-end-sections-held\"",
-   "\"turn-end\"",
-   "`${outcome.held} one-shot section(s) cut by the turn-end cap, kept pending for the next turn`",
    "\"|\"",
-   "\"duplicate\"",
-   "\"collapsed\"",
-   "\"full\"",
-   "\"affected\"",
-   "\"cited\"",
    "\"clear\"",
    "\"keep\"",
    "`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`",
@@ -1858,7 +1813,28 @@
   ]
  },
  "clients/turn-end/blockers.ts": {
-  "claim": {},
+  "claim": {
+   "\" confirmed clean\"": {
+    "count": 1,
+    "producer": "own",
+    "why": "Resolved line: ResolvedBlockerFile.confirmedClean from the turn-end observation"
+   },
+   "` cleared by the ${formatWriteOrdinal(entry.writeIndex)} write`": {
+    "count": 1,
+    "producer": "own",
+    "why": "Resolved line: the write that retired the blocker"
+   },
+   "\"Resolved this turn\"": {
+    "count": 1,
+    "producer": "own",
+    "why": "Resolved line label: blockers retired by an observation"
+   },
+   "\"Resolved since the last report\"": {
+    "count": 1,
+    "producer": "own",
+    "why": "Resolved line label: blockers retired by an observation"
+   }
+  },
   "finding": [
    "\"turn-end\"",
    "\"turn-end-demoted\"",
@@ -1873,7 +1849,8 @@
    "`inline-blocker:${toRunnerDisplayPath(cwd, bPath)}`",
    "`capped after ${deliveryCount} deliveries of a ${axis} advisory with no re-run; re-run can still confirm`",
    "`file shrank past cited line(s) ${deadLines.join(\", \")}; retired after one degraded delivery`",
-   "`\\n${note}`"
+   "`\\n${note}`",
+   "` (${entry.blockerCount} blocker(s)${clause})`"
   ],
   "neutral": [
    "`${n}th`",
@@ -1883,7 +1860,13 @@
    "\"phase\"",
    "\"turn_end\"",
    "\"pi\"",
-   "\"\""
+   "\"\"",
+   "`… and ${dropped} more`",
+   "`${label}: `",
+   "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",
+   "`${head}${display}${tail}`",
+   "\"\\n\\n\"",
+   "\"\\n\""
   ]
  },
  "clients/turn-end/cascade.ts": {
@@ -1953,6 +1936,47 @@
    "\", \"",
    "\"\"",
    "\"section\""
+  ]
+ },
+ "clients/turn-end/delivery.ts": {
+  "claim": {
+   "\"clean\"": {
+    "count": 1,
+    "producer": "own",
+    "why": "turn_end latency row result before blocker parts are counted"
+   }
+  },
+  "finding": [
+   "\"blockers_found\"",
+   "\"stale_secrets_pending\"",
+   "`turn_end: ${blockers.length} blocker section(s), ${advisories.length} advisory section(s) found, persisting for next context`",
+   "`turn_end: delivery hold failed: ${cause}`",
+   "\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"",
+   "\"turn-end-findings\"",
+   "`${countDrivenFileSet}::${hashText(keyText(fitted.standsFor))}`"
+  ],
+  "neutral": [
+   "`turn-end:deferred-skip-cause-ack:${identity.address}`",
+   "\"end\"",
+   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" — no action required this turn\"}:\\n${raw}`",
+   "\"tool_result\"",
+   "\"turn-end-sections-held\"",
+   "\"turn-end\"",
+   "`${outcome.held} one-shot section(s) cut by the turn-end cap, kept pending for the next turn`",
+   "\"duplicate\"",
+   "\"collapsed\"",
+   "\"full\"",
+   "\"affected\"",
+   "\"cited\"",
+   "\"resolved\"",
+   "\"blocker\"",
+   "\"stale-secret\"",
+   "\"advisory\"",
+   "\"\\n\\n\"",
+   "\"\\n\"",
+   "\"\"",
+   "\"turn_end\"",
+   "\"lens-guard\""
   ]
  },
  "clients/turn-end/deps.ts": {

@@ -264,7 +264,12 @@ describe("formatFile is strict by default at the seam (#1337)", () => {
 
 					const result = await formatFile(filePath, {
 						...definition,
-						resolveCommand: undefined,
+						// Without an installed binary the `npx` formatters run
+						// nothing (#5410), so they are given one to reach the spawn.
+						resolveCommand:
+							definition.command[0] === "npx"
+								? async () => [definition.name, filePath]
+								: undefined,
 					});
 
 					if (result.outcome === "unavailable") {
