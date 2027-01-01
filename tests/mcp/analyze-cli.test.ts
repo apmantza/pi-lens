@@ -1551,9 +1551,9 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 				edit: { tool: "Write" },
 			},
 			{
-				name: "an answer without an object, by a tool without a name",
+				name: "a tool without a name: no edit",
 				said: { hook_event_name: "PostToolUse", tool_response: null },
-				edit: { tool: "unnamed" },
+				edit: null,
 			},
 			{
 				name: "an Edit that was answered with null",
@@ -1567,7 +1567,7 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 			{
 				name: "another event: no edit",
 				said: { hook_event_name: "PreToolUse", tool_name: "Edit" },
-				edit: undefined,
+				edit: null,
 			},
 		])("$name", async ({ said, edit }) => {
 			const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-cli-edit-"));
@@ -1594,9 +1594,7 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 				);
 				expect(run.code).toBe(0);
 				expect(run.stdout).toContain("found it");
-				expect(stub.requests).toEqual([
-					edit === undefined ? { file, cwd } : { file, cwd, edit },
-				]);
+				expect(stub.requests).toEqual([{ file, cwd, edit }]);
 			} finally {
 				await stub.close();
 				removeTempDirSync(cwd);

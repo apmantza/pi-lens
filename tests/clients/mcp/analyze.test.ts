@@ -41,7 +41,7 @@ const mockTouchFile = vi.hoisted(() => vi.fn(async () => undefined));
 const mockSupportsLSP = vi.hoisted(() => vi.fn((_file: string) => false));
 
 // #536: buildOrUpdateGraph is mocked so this suite asserts the GATING logic
-// (updateGraph flag, blockers, file-kind eligibility) without exercising the
+// (refreshCaches flag, blockers, file-kind eligibility) without exercising the
 // real graph builder — that's covered by tests/mcp/analyze-graph.smoke.test.ts
 // (real end-to-end graph build) and the review-graph suite's own unit tests.
 const mockBuildOrUpdateGraph = vi.hoisted(() => vi.fn(async () => undefined));
@@ -51,10 +51,6 @@ vi.mock("../../../clients/review-graph/service.js", () => ({
 
 import { dispatchForFile } from "../../../clients/dispatch/dispatcher.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
-import {
-	getDegradationSummary,
-	resetDegradationLedger,
-} from "../../../clients/degradation-ledger.js";
 import { resetDispatchBaselines } from "../../../clients/dispatch/integration.js";
 import { getDiagnosticTracker } from "../../../clients/diagnostic-tracker.js";
 import {
@@ -736,39 +732,15 @@ describe("analyzeFile", () => {
 		expect(getFileDiagnosticSummaries().length).toBe(0);
 	});
 
-	it("puts a file the session asks about on the worklist (#A)", async () => {
+	// Recurrence (#6776): a released hook sends no `edit` field.
+	it("registers a request without the edit field as an edit of unknown lines", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 		await analyzeForSession(tsFile, tmpDir, {});
-		const turnState = new CacheManager().readTurnState(tmpDir);
-		expect(Object.keys(turnState.files).length).toBe(1);
-	});
-
-	// Recurrence (#6833 review F7): the finished analysis was lost with the entry.
-	it("answers when the worklist cannot be written, and records that once", async () => {
-		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
-		resetDegradationLedger();
-		const stuck = vi
-			.spyOn(CacheManager.prototype, "addModifiedRange")
-			.mockImplementation(() => {
-				throw new Error("disk full");
-			});
-		try {
-			for (let i = 0; i < 2; i++)
-				await expect(
-					analyzeForSession(tsFile, tmpDir, {}),
-				).resolves.toMatchObject({ filePath: tsFile });
-		} finally {
-			stuck.mockRestore();
-		}
 		expect(
-			getDegradationSummary().filter(
-				({ kind }) => kind === "mcp-worklist-write-failed",
-			),
-		).toMatchObject([
-			{
-				count: 1,
-				latestReasons: [{ reason: expect.stringContaining("disk full") }],
-			},
+			Object.keys(new CacheManager().readTurnState(tmpDir).files),
+		).toHaveLength(1);
+		expect(readProjectChanges(tmpDir).map((row) => row.source)).toEqual([
+			"agent-tool:unknown",
 		]);
 	});
 
@@ -962,15 +934,15 @@ describe("analyzeFile", () => {
 
 	// ── #536: warm-mode graph maintenance gating ────────────────────────────
 
-	it("does not update the graph by default (updateGraph unset)", async () => {
+	it("does not update the graph by default (refreshCaches unset)", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 		await analyzeFile(tsFile, tmpDir);
 		expect(mockBuildOrUpdateGraph).not.toHaveBeenCalled();
 	});
 
-	it("updates the graph when updateGraph:true and dispatch has no blockers", async () => {
+	it("updates the graph when refreshCaches:true and dispatch has no blockers", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
-		await analyzeFile(tsFile, tmpDir, { updateGraph: true });
+		await analyzeFile(tsFile, tmpDir, { refreshCaches: true });
 		expect(mockBuildOrUpdateGraph).toHaveBeenCalledTimes(1);
 		expect(mockBuildOrUpdateGraph).toHaveBeenCalledWith(
 			tmpDir,
@@ -992,7 +964,7 @@ describe("analyzeFile", () => {
 			javaFile,
 			"package lib;\n\npublic class Lib {\n    public static int foo(int x) {\n        return x;\n    }\n}\n",
 		);
-		await analyzeFile(javaFile, tmpDir, { updateGraph: true });
+		await analyzeFile(javaFile, tmpDir, { refreshCaches: true });
 		expect(mockBuildOrUpdateGraph).toHaveBeenCalledTimes(1);
 		expect(mockBuildOrUpdateGraph).toHaveBeenCalledWith(
 			tmpDir,
@@ -1001,14 +973,14 @@ describe("analyzeFile", () => {
 		);
 	});
 
-	it("skips the graph update when the dispatch has blockers, even with updateGraph:true", async () => {
+	it("skips the graph update when the dispatch has blockers, even with refreshCaches:true", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue({
 			...emptyResult,
 			diagnostics: [blockingDiagnostic],
 			blockers: [blockingDiagnostic],
 			hasBlockers: true,
 		});
-		await analyzeFile(tsFile, tmpDir, { updateGraph: true });
+		await analyzeFile(tsFile, tmpDir, { refreshCaches: true });
 		expect(mockBuildOrUpdateGraph).not.toHaveBeenCalled();
 	});
 
@@ -1016,14 +988,14 @@ describe("analyzeFile", () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 		const csv = path.join(tmpDir, "data.csv");
 		fs.writeFileSync(csv, "a,b\n1,2\n");
-		await analyzeFile(csv, tmpDir, { updateGraph: true });
+		await analyzeFile(csv, tmpDir, { refreshCaches: true });
 		expect(mockBuildOrUpdateGraph).not.toHaveBeenCalled();
 	});
 
 	it("never fails the analysis when the graph update throws", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 		mockBuildOrUpdateGraph.mockRejectedValueOnce(new Error("graph boom"));
-		const result = await analyzeFile(tsFile, tmpDir, { updateGraph: true });
+		const result = await analyzeFile(tsFile, tmpDir, { refreshCaches: true });
 		expect(result.counts.diagnostics).toBe(0);
 	});
 

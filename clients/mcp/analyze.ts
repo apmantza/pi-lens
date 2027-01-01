@@ -427,7 +427,8 @@ export interface AnalyzeFileOptions {
 		analysisRootMode: AnalysisRootMode;
 	}) => void;
 	/**
-	 * Maintain the review graph for this file after a successful dispatch — the
+	 * Refresh the caches for this file after a successful dispatch: the review
+	 * graph and the word index. It registers no edit. The graph takes the
 	 * SAME `buildOrUpdateGraph` call pi's per-edit cascade path makes
 	 * (`computeCascadeForFile`, clients/dispatch/integration.ts), so
 	 * `pilens_module_report`'s usedBy/blastRadius and `pilens_symbol_search`'s
@@ -444,7 +445,7 @@ export interface AnalyzeFileOptions {
 	 * #256 "read-only facade" contract for warm mode specifically; `fresh`
 	 * stays read-only.
 	 */
-	updateGraph?: boolean;
+	refreshCaches?: boolean;
 }
 
 /**
@@ -652,7 +653,7 @@ export async function analyzeFile(
 		}
 	}
 
-	if (options.updateGraph && !result.hasBlockers) {
+	if (options.refreshCaches && !result.hasBlockers) {
 		// #536: maintain the review graph on a successful warm analysis — the same
 		// call pi's per-edit cascade path makes (computeCascadeForFile), gated the
 		// same way (CASCADE_GRAPH_KINDS: only languages the graph actually models,

@@ -754,10 +754,11 @@ export interface WarmAnalyzeRequest {
 	file: string;
 	cwd: string;
 	/**
-	 * Present when the file was just edited. A server older than the field reads
-	 * past it, and a hook older than the field asks as `pilens_analyze` does.
+	 * What the hook knows of the edit. A server older than the field reads past
+	 * it. A request without it comes from a hook older than the field, and is an
+	 * edit of unknown lines.
 	 */
-	edit?: HookEdit;
+	edit?: HookEdit | null;
 }
 
 // v2 adds an explicit receipt acknowledgement. A v1 server must reject rather
@@ -981,7 +982,7 @@ export function requestWarmAnalyze(
 	cwd: string,
 	file: string,
 	timeoutMs = 30_000,
-	edit?: HookEdit,
+	edit?: HookEdit | null,
 ): Promise<McpAnalyzeResult | undefined> {
 	const endpoint = ipcPathForCwd(cwd);
 	if (!boundUnixSocketKeepsIdentity(endpoint))
@@ -1005,7 +1006,11 @@ export function requestWarmAnalyze(
 		timer.unref();
 
 		socket.on("connect", () => {
-			const request: WarmAnalyzeRequest = { file, cwd, ...(edit && { edit }) };
+			const request: WarmAnalyzeRequest = {
+				file,
+				cwd,
+				...(edit !== undefined && { edit }),
+			};
 			socket.write(`${JSON.stringify(request)}\n`);
 		});
 		socket.on(

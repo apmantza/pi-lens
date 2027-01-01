@@ -330,6 +330,22 @@ describe("runTurnEnd", () => {
 		});
 	});
 
+	// RECURRENCE GUARDED: #6776. "Nothing was checked" is for a turn end that
+	// covered no file and ran no test; after any work it would be false.
+	it("says nothing was checked only when nothing was (#6776)", () => {
+		const nothing = "Nothing was checked";
+		const reply = (filesCovered: number, tests?: string) =>
+			turnEndReply({
+				filesRegistered: 0,
+				filesCovered,
+				...(tests !== undefined && { tests }),
+			}).text;
+
+		expect(reply(0)).toContain(nothing);
+		expect(reply(1)).toBe("Turn-end over 1 file(s).\nNo turn-end advisory.");
+		expect(reply(0, "TESTS FAILED")).not.toContain(nothing);
+	});
+
 	// RECURRENCE GUARDED: #5994 r2. The Stop-hook route builds its outcome on
 	// its own branch; it counts the covered worklist too.
 	it("counts the covered worklist on the Stop-hook route (#5987)", async () => {
