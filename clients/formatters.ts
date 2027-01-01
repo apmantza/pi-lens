@@ -58,6 +58,7 @@ import {
 import {
 	type InstalledToolResolution,
 	resolveInstalledToolCommand,
+	resolvePackageBinary,
 } from "./dispatch/runners/utils/runner-helpers.js";
 import { resolveWriteResult } from "./file-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
@@ -81,7 +82,6 @@ import {
 	PROJECT_CODE_REFUSED,
 } from "./project-trust.js";
 import { getToolPath } from "./installer/index.js";
-import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
 import { reportPiLensConfigRecords } from "./config-resolve.js";
 import { migrationSubject } from "./config-core/records.js";
 import {
@@ -1067,9 +1067,7 @@ export const biomeFormatter: FormatterInfo = {
 		// auto-install — catches a `pnpm add -g @biomejs/biome` PATH misses (#375).
 		const global = await findGlobalBinary("biome", ".cmd", cwd);
 		if (global) return [global, ...args, filePath];
-		if (!shouldAutoInstallTool("biome")) return null;
-		const { ensureTool } = await import("./installer/index.js");
-		const installed = await ensureTool("biome");
+		const installed = await resolvePackageBinary("biome");
 		if (installed) return [installed, ...args, filePath];
 		return null;
 	},
@@ -2573,26 +2571,6 @@ export function diagnosticTail(
 }
 
 /**
- * Resolve a static npx fallback to a pi-lens-managed binary so the tool runs
- * with the PROJECT cwd and still honours cwd-relative config/ignore files
- * (#4268 HIGH-2). The managed install itself runs from the pi-lens-owned env
- * (see `getIsolatedNpxSpawnOptions`), so the project's `.npmrc` is never read.
- * Returns the fallback unchanged when no managed tool id exists or the install
- * fails; `formatFile` then runs npx from the neutral pi-lens-owned cwd.
- */
-async function resolveNpxFallback(
-	formatterName: string,
-	fallback: string[],
-): Promise<string[]> {
-	if (!shouldAutoInstallTool(formatterName)) return fallback;
-	const { ensureTool } = await import("./installer/index.js");
-	const installed = await ensureTool(formatterName);
-	if (!installed) return fallback;
-	// Drop the leading `npx <package>` pair; keep the tool's own argv.
-	return [installed, ...fallback.slice(2)];
-}
-
-/**
  * Resolve a formatter command without allowing the static command fallback to
  * bypass a resolver's style-preservation refusal (#1345). `null` means the
  * primary command is unavailable; the explicit sentinel means formatting is
@@ -2645,10 +2623,11 @@ async function resolveFormatterCommand(
 			// formatter-skip too would count one user-visible degradation twice.
 			return FORMATTER_REFUSED;
 		}
-		// Install/resolve from the pi-lens-owned env, then run the resolved
-		// binary with the project cwd so `.prettierignore`/`biome.json` still win
-		// (#4268 HIGH-2).
-		return resolveNpxFallback(formatter.name, fallback);
+		// The binary runs from the project cwd, so `.prettierignore` and
+		// `biome.json` apply (#4268 HIGH-2); without one nothing runs (#5410).
+		// `slice(2)` drops the `npx <package>` pair.
+		const binary = await resolvePackageBinary(formatter.name);
+		return binary ? [binary, ...fallback.slice(2)] : FORMATTER_UNAVAILABLE;
 	}
 	return fallback;
 }
@@ -2747,9 +2726,7 @@ export async function formatFile(
 			if (isInSpawnTimeoutCooldown(formatterCooldownSubject)) return undefined;
 			await enter?.();
 			const before = await fs.readFile(absolutePath, "utf-8");
-			// Run formatter without blocking the event loop. An unresolved npx/bunx
-			// fallback is the ONLY case that gets the neutral pi-lens-owned cwd
-			// (#4268 acceptance 3); a resolved binary keeps the project cwd.
+			// Run formatter without blocking the event loop.
 			const okStatuses =
 				formatter.lenientExitCode === undefined
 					? [0]
@@ -2763,9 +2740,6 @@ export async function formatFile(
 						subject: formatterCooldownSubject,
 						phase: "format",
 					},
-					...(cmd[0] === "npx" || cmd[0] === "bunx"
-						? getIsolatedNpxSpawnOptions()
-						: {}),
 					...(formatter.spawnEnv
 						? { env: formatter.spawnEnv(absolutePath, cwd) }
 						: {}),

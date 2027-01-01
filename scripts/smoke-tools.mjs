@@ -3678,10 +3678,12 @@ const AUTOFIX_FIXTURES = [
 /**
  * The same rows with the file excluded by the tool's own config: nothing to do,
  * never a failed fixer (#6839). ktfmt has no exclusion, and rust-clippy reads
- * only what the crate reaches. biome has no row: this harness reaches it over
- * npx from a neutral folder, where it reads no project config.
+ * only what the crate reaches.
  */
 const AUTOFIX_EXCLUSIONS = {
+	javascript: {
+		"biome.json": '{ "files": { "includes": ["**", "!messy.js"] } }\n',
+	},
 	python: { "ruff.toml": 'line-length = 88\nexclude = ["messy.py"]\n' },
 	ruby: {
 		".rubocop.yml":

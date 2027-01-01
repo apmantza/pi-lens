@@ -46,7 +46,6 @@ import { unlessReleased } from "./single-flight.js";
 import { nestedWorktreeOffsets } from "./scratch-tree-policy.js";
 import { parseReportJson, runReportScan } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
-import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
 import { shouldRecurseIntoDir, walkTreeStackSync } from "./source-walker.js";
 
 // --- Types ---
@@ -386,7 +385,7 @@ export class JscpdClient {
 		isTsProject: boolean,
 	): Promise<JscpdResult> {
 		// The command the scan actually ran, named in the missing-report reason
-		// (#1816): a `npx` fallback and a project-local binary fail differently.
+		// (#1816): a global binary and a project-local one fail differently.
 		// Read when the reason is built, which is after `spawn` settled.
 		let command = "jscpd";
 		return runReportScan("jscpd", {
@@ -414,13 +413,13 @@ export class JscpdClient {
 					baseIgnores.push("**/*.js", "**/*.jsx");
 				}
 
-				// Prefer a local/global-installed jscpd (any manager) over npx (#375).
-				const bin = await findNodeToolBinary("jscpd", cwd);
-				const { cmd, prefix } = bin
-					? { cmd: bin, prefix: [] as string[] }
-					: this.jscpdManagedPath
-						? { cmd: this.jscpdManagedPath, prefix: [] as string[] }
-						: { cmd: "npx", prefix: ["jscpd"] };
+				// A local or global-manager jscpd (#375), else the installed one,
+				// else PATH. Never `npx`: from its neutral folder `.` is not the
+				// project and no `.jscpd.json` is read (#5410).
+				const cmd =
+					(await findNodeToolBinary("jscpd", cwd)) ??
+					this.jscpdManagedPath ??
+					"jscpd";
 				command = cmd;
 				// A project's own jscpd config wins outright (#1731, discipline A):
 				// these flags all override whatever it sets, so the thresholds are not
@@ -447,7 +446,6 @@ export class JscpdClient {
 				return safeSpawnAsync(
 					cmd,
 					[
-						...prefix,
 						".",
 						...(config === null
 							? [
@@ -465,10 +463,7 @@ export class JscpdClient {
 					],
 					{
 						timeout: SCAN_TIMEOUT_MS,
-						// A cache-only npx fallback must not read the project's `.npmrc`
-						// (#4268 acceptance 3); local/managed jscpd keeps the project cwd.
 						cwd,
-						...(cmd === "npx" ? getIsolatedNpxSpawnOptions() : {}),
 					},
 				);
 			},

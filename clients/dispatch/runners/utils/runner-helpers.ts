@@ -2398,6 +2398,19 @@ export function toolBinaryVerdict(
 }
 
 /**
+ * THE way a package that would otherwise run through `npx` gets run (#5410):
+ * as the binary the installer resolves, from the project's folder, or not at
+ * all. `npx` starts in pi-lens's own folder (#4193), where a tool reads no
+ * project config. The installer remembers a resolved path for the session.
+ */
+export async function resolvePackageBinary(
+	toolId: string,
+): Promise<string | null> {
+	if (!shouldAutoInstallTool(toolId)) return null;
+	return (await ensureTool(toolId)) ?? null;
+}
+
+/**
  * What a formatter's lookup of a tool found: the binary, or `null`. When the
  * tool is present but failed its version check and no later rung replaced it,
  * `rejected` carries the probe's bounded output (possibly empty), so the

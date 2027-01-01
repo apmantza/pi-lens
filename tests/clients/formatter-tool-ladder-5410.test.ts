@@ -734,37 +734,33 @@ describe("reviewed ladder preservation (#5783)", () => {
 		const client = new BiomeClient() as unknown as {
 			getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
 		};
-		expect((await client.getBiomeBinary(root)).cmd).toBe(project);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(project);
 		expect(spawnCalls.some((call) => call.cmd === project)).toBe(false);
 	});
 
-	it("biome: a missing presence ladder returns npx without a bare version probe", async () => {
+	it("biome: a missing presence ladder answers null without a bare version probe", async () => {
 		const { BiomeClient } = await import("../../clients/biome-client.js");
 		const client = new BiomeClient() as unknown as {
-			getBiomeBinary(cwd?: string): Promise<{ cmd: string; args: string[] }>;
+			getBiomeBinary(cwd?: string): Promise<{ cmd: string } | null>;
 		};
-		expect(await client.getBiomeBinary(root)).toEqual({
-			cmd: "npx",
-			args: ["@biomejs/biome"],
-		});
+		expect(await client.getBiomeBinary(root)).toBeNull();
 		expect(spawnCalls.some((call) => call.cmd === "biome")).toBe(false);
 	});
 
 	// Recurrence it prevents (PR #5783 verify r5, thread PRRT_kwDORt8rec68Va6o):
 	// a presence-only miss latched `missing` for the whole session, so an
 	// `npm install` that planted `node_modules/.bin/biome` mid-session was never
-	// read and every later Biome call ran npx. Master re-checked the bin dir on
-	// each resolve. A repeated miss still answers npx.
+	// read by any later Biome call. Master re-checked the bin dir on each
+	// resolve. A repeated miss still answers null.
 	it("biome: a shim an install plants after a miss is picked up in the same session", async () => {
 		const { BiomeClient } = await import("../../clients/biome-client.js");
 		const client = new BiomeClient() as unknown as {
-			getBiomeBinary(cwd?: string): Promise<{ cmd: string; args: string[] }>;
+			getBiomeBinary(cwd?: string): Promise<{ cmd: string } | null>;
 		};
-		const npx = { cmd: "npx", args: ["@biomejs/biome"] };
-		expect(await client.getBiomeBinary(root)).toEqual(npx);
-		expect(await client.getBiomeBinary(root)).toEqual(npx);
+		expect(await client.getBiomeBinary(root)).toBeNull();
+		expect(await client.getBiomeBinary(root)).toBeNull();
 		const shim = plant(path.join(root, "node_modules", ".bin", "biome"), GOOD);
-		expect((await client.getBiomeBinary(root)).cmd).toBe(shim);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(shim);
 		expect(spawnCalls.some((call) => call.cmd === shim)).toBe(false);
 	});
 
@@ -809,7 +805,7 @@ describe("reviewed ladder preservation (#5783)", () => {
 		]);
 
 		const shim = plant(path.join(root, "node_modules", ".bin", "biome"), GOOD);
-		expect((await client.getBiomeBinary(root)).cmd).toBe(shim);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(shim);
 		expect(await biomeRows()).toEqual([
 			expect.objectContaining({ verdict: "unavailable", outcome: "missing" }),
 			expect.objectContaining({
@@ -823,7 +819,7 @@ describe("reviewed ladder preservation (#5783)", () => {
 
 	// Recurrence it prevents: the presence-only branch (`fastPathOnly`) returns
 	// before the probe and used to leave no availability decision, so a Biome
-	// that fell through to npx looked identical to one nobody asked about.
+	// that resolved nothing looked identical to one nobody asked about.
 	it("biome: the presence ladder records its hit and its miss as caller-classified decisions", async () => {
 		const { BiomeClient } = await import("../../clients/biome-client.js");
 		const client = new BiomeClient() as unknown as {
@@ -867,7 +863,7 @@ describe("reviewed ladder preservation (#5783)", () => {
 		);
 		const elsewhere = path.join(root, "other");
 		fs.mkdirSync(elsewhere);
-		expect((await client.getBiomeBinary(elsewhere)).cmd).toBe(managed);
+		expect((await client.getBiomeBinary(elsewhere))?.cmd).toBe(managed);
 		// Append order: the hit follows the miss it came after.
 		expect(await biomeRows()).toEqual([
 			expect.objectContaining({ verdict: "unavailable", cause: "not-found" }),
@@ -891,7 +887,7 @@ describe("reviewed ladder preservation (#5783)", () => {
 		const client = new BiomeClient() as unknown as {
 			getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
 		};
-		expect((await client.getBiomeBinary(root)).cmd).toBe(managed);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(managed);
 	});
 
 	for (const explicit of [true, false]) {
@@ -940,12 +936,12 @@ describe("reviewed ladder preservation (#5783)", () => {
 			getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
 		};
 		client.autoInstalledBinaryPath = installed;
-		expect((await client.getBiomeBinary(root)).cmd).toBe(installed);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(installed);
 		const project = plant(
 			path.join(root, "node_modules", ".bin", "biome"),
 			GOOD,
 		);
-		expect((await client.getBiomeBinary(root)).cmd).toBe(project);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(project);
 		expect(installed).not.toBe(managed);
 	});
 
@@ -961,15 +957,12 @@ describe("reviewed ladder preservation (#5783)", () => {
 		const { BiomeClient } = await import("../../clients/biome-client.js");
 		const trust = await import("../../clients/project-trust.js");
 		const client = new BiomeClient() as unknown as {
-			getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
-			spawnBiomeAsync(
-				args: string[],
-				timeout: number,
-				cwd: string,
-			): Promise<unknown>;
+			getBiomeBinary(cwd?: string): Promise<{ cmd: string } | null>;
+			fixFileAsync(filePath: string, cwd: string): Promise<unknown>;
 		};
-		expect((await client.getBiomeBinary(root)).cmd).toBe(project);
-		await client.spawnBiomeAsync(["lint"], 1000, root);
+		const source = plant(path.join(root, "a.ts"), "const a = 1;\n");
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(project);
+		await client.fixFileAsync(source, root);
 		expect(
 			spawnCalls.some(
 				(call) => call.cmd === project && call.args.includes("lint"),
@@ -977,11 +970,11 @@ describe("reviewed ladder preservation (#5783)", () => {
 		).toBe(true);
 		trust.setProjectTrustState("untrusted");
 		spawnCalls.length = 0;
-		expect((await client.getBiomeBinary(root)).cmd).toBe(managed);
-		await client.spawnBiomeAsync(["lint"], 1000, root);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(managed);
+		await client.fixFileAsync(source, root);
 		expect(spawnCalls.some((call) => call.cmd === project)).toBe(false);
 		trust.setProjectTrustState("trusted");
-		expect((await client.getBiomeBinary(root)).cmd).toBe(project);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(project);
 	});
 
 	it("biome: a managed hit while untrusted does not hide the project after trust is granted", async () => {
@@ -999,9 +992,9 @@ describe("reviewed ladder preservation (#5783)", () => {
 		const client = new BiomeClient() as unknown as {
 			getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
 		};
-		expect((await client.getBiomeBinary(root)).cmd).toBe(managed);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(managed);
 		trust.setProjectTrustState("trusted");
-		expect((await client.getBiomeBinary(root)).cmd).toBe(project);
+		expect((await client.getBiomeBinary(root))?.cmd).toBe(project);
 	});
 });
 

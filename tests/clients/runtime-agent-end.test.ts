@@ -649,7 +649,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			const order: string[] = [];
 			const biomeClient = {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => true,
+				resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 				fixFileAsync: async (fp: string) => {
 					order.push("autofix");
 					fs.writeFileSync(fp, "const value=1\n");
@@ -2994,7 +2994,7 @@ describe("runtime-agent-end deferred formatting", () => {
 				);
 				const biomeClient = {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => true,
+					resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 					fixFileAsync: async (fp: string) => {
 						fs.writeFileSync(fp, "const x = 1;\n");
 						return { success: true, changed: true, fixed: 1 };
@@ -3319,7 +3319,7 @@ describe("runtime-agent-end deferred writes across a /tree (#3521)", () => {
 				);
 				const biomeClient = {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => true,
+					resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 					fixFileAsync: async (fp: string) => {
 						if (moved) runtime.readGuard.retainBranch(new Set());
 						settle(fp, "const value=1\n");
@@ -3930,7 +3930,7 @@ describe("runtime-agent-end deferred records queued before a /tree (#3521 R2-F1)
 	const autofixClients = {
 		biomeClient: {
 			isSupportedFile: () => true,
-			ensureAvailable: async () => true,
+			resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 			fixFileAsync: async (fp: string) => {
 				settle(fp, "const x = 1;\n");
 				return { success: true, changed: true, fixed: 1 };

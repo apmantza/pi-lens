@@ -939,7 +939,7 @@ function gatedBiome() {
 	const resume = gate();
 	const fixer = {
 		isSupportedFile: () => true,
-		ensureAvailable: async () => true,
+		resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 		fixFileAsync: async (fp: string) => {
 			const before = fs.readFileSync(fp, "utf8");
 			parked.open();
