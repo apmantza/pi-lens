@@ -113,9 +113,9 @@
   capability is one engine method plus one route. MCP transport remains
   hand-rolled and dependency-free.
 - Host SDK imports are type-only, except the one lazy, caught lookup of pi's
-  `withFileMutationQueue` in `index.ts` (#3506), admitted by count in
-  `tests/host-sdk-type-only.test.ts`; `clients/file-mutation-queue.ts` detects
-  and records a second SDK copy. Runtime dependencies belong in
+  `withFileMutationQueue` in `clients/file-mutation-queue.ts` (#3506), admitted
+  by count in `tests/host-sdk-type-only.test.ts`; that file also detects and
+  records a second SDK copy. Runtime dependencies belong in
   `dependencies`.
 
 </important>

@@ -260,6 +260,13 @@ For most other languages the server id is the language name, such as `go`,
 `rust`, or `lua`. [Server capabilities](servercapabilities.md) lists every
 id. Your own `lsp.servers` entries use the id you gave them.
 
+### Which folder a Python server uses
+
+The language server root is the nearest folder with `pyrightconfig.json`,
+`ty.toml`, or a `pyproject.toml` that has a `pyright`, `basedpyright` or `ty`
+table. Only without one do `.git`, `pyproject.toml`, `setup.py`, `setup.cfg`,
+`requirements.txt`, `Pipfile` or `poetry.lock` decide it.
+
 ## The `lint` setting
 
 `lint` chooses the linters for the language.
@@ -341,6 +348,10 @@ Write each formatter by its name, such as `prettier`, `biome`, `ruff`,
 `shfmt`, `rustfmt`, or `gofmt`. [Language coverage](language-coverage.md)
 lists the formatters for each language.
 
+pi-lens looks for a formatter first in the project's `.venv` or
+`node_modules/.bin`, from the file's folder up to the trusted project root. Then
+it tries `PATH`, with a version check, and then its own managed copy.
+
 ## The `autofix` setting
 
 `autofix` chooses the tools that fix lint findings in the file after pi
@@ -358,7 +369,10 @@ writes it.
   only where the project's `package.json` and lockfile pin them, and
   `ktlint` does not run where Gradle runs it. `eslint` needs
   its config file, `rust-clippy` a `Cargo.toml`, and `dart-analyze` a
-  `pubspec.yaml`.
+  `pubspec.yaml`. `rust-clippy` and `dart-analyze` can change other files of
+  the package, so they fix only when you set `autofix.packageWide` in
+  `.pi-lens.json` or pass `--lens-package-wide-autofix`. Without either, they
+  only report.
 - If you leave out `autofix` but set `lint`, autofix uses your linters'
   fixers. A linter that cannot fix, such as `mypy` or `shellcheck`, fixes
   nothing. If `lint` runs no linters, nothing fixes the file either.

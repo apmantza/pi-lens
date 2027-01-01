@@ -147,7 +147,7 @@ examples:
 <project-root>/rules/ast-grep-rules/rules/<language-or-group>/<rule-id>.yml
 ```
 
-Rule discovery is recursive and accepts `.yml` or `.yaml`. The shared raw-LSP/NAPI precedence is project primary rules, project secondary CodeRabbit rules, bundled native rules, then bundled CodeRabbit rules. A higher-precedence rule shadows a lower-precedence rule with the same `id`; duplicate IDs within one source layer are blocking configuration errors rather than silently selecting one definition.
+Rule discovery is recursive and accepts `.yml` or `.yaml`. The shared raw-LSP/NAPI precedence is project primary rules, project secondary CodeRabbit rules, bundled native rules, then bundled CodeRabbit rules. A higher-precedence rule shadows a lower-precedence rule with the same `id`; an ID used twice within one layer is handled in two ways. The in-process ast-grep runner runs neither copy and reports a duplicate-rule-id diagnostic. The ast-grep language server keeps both copies.
 
 ### YAML schema
 

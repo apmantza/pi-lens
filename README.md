@@ -18,7 +18,9 @@ pi-lens gives AI coding agents fast, language-aware feedback while they write an
 pi install npm:pi-lens
 ```
 
-Or from git: `pi install git:github.com/apmantza/pi-lens`.
+Or from git: `pi install git:github.com/apmantza/pi-lens`. A git install works
+with npm, Bun and pnpm 10 and 11. pnpm 12 skips the build and still exits 0, and
+pi then cannot load pi-lens. See [Usage](docs/usage.md#install-notes).
 
 Requirements: Node.js >=22.19.0 and a pi host of 1.8.0 or newer. An older pi drops the findings pi-lens gives the agent at the end of a turn. There, pi-lens warns in interactive modes (`tui` and `rpc`) with a message naming the version it found, records `pi-host-unsupported` once per session, and gives `print` and `json` modes no warning. A host whose package manifest or version cannot be read records `pi-host-version-unreadable` once per session without naming a version. [Release QA baseline](docs/release-qa-baseline.md) lists the certified hosts. See [Troubleshooting](#troubleshooting) for npm v12, Android, and skills-manifest notes.
 
@@ -51,6 +53,8 @@ The agent must clear a 🔴 blocker before it reports the task as done. A result
 - **Real diagnostics on every edit.** Language servers, linters, type-checkers, and scanners check each written file, and an impact cascade checks the files that depend on it. See [language coverage](docs/language-coverage.md).
 - **Safe formatting and autofix.** pi-lens formats and fixes files with the tools you configure or it confidently detects.
 - **Structural rules.** ast-grep and tree-sitter rules flag correctness and security smells, and you can add [custom rules](docs/custom-rules.md).
+- **Codemode.** pi-lens can put its tools behind codemode scripts instead of
+  declaring each one. See [codemode exposure](docs/globalconfig.md#codemode-exposure).
 - **Code navigation for the agent.** Tools cover LSP navigation, ranked identifier search, module reports, and symbol reads, so the agent reads less code. See [agent tools](docs/agent-tools.md).
 - **Guards and triage.** Read-before-edit blocks blind edits, an optional git guard holds `git commit` while blockers stand, and on pi you can mark a finding false-positive, suppressed, or deferred. The marking tool has no MCP endpoint, and under pi's lazy tool loading the agent activates it first. See [dispositions](docs/dispositions.md) and [agent tools](docs/agent-tools.md).
 - **Health and scans.** `/lens-health` reports runtime health, and opted-in projects get background security and dependency scans.
@@ -66,6 +70,17 @@ pi-lens runs tools in three tiers. The [per-tool table](docs/language-coverage.m
 - **Opt-in.** trivy (`trivy.enabled`), SpotBugs (`--lens-spotbugs`), Helm render validation (`helm.renderValidation.enabled`), the commit guard (`--lens-guard`), and warnings as errors (`--lens-warnings-as-errors`) stay off until you enable them.
 
 Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, run only when pi trusts the project. The same holds for project-wide checks that can load your code, such as knip, jscpd, madge, vulture, govulncheck and trivy, and for tests at the end of a turn.
+
+In a project that pi has not trusted, these are off:
+
+- language servers, so there are no type errors;
+- linters, compilers and formatters that can run the project's code;
+- tool installs;
+- the project-wide checks and the tests named above that can run that code.
+
+The built-in checks, gitleaks and opengrep still run, unless you turned one
+off. A file reported as unchecked is not clean. To turn the checks on, run
+`/trust` and restart pi, or start a headless run with `--approve`.
 
 ## Commands you'll use
 

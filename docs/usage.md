@@ -43,6 +43,14 @@ autofix (steps 1–2) run on different schedules depending on the tool:
 6. Deduplication and routing to blockers, actionable warnings, or code-quality
    history.
 
+One shell command that changes more than 32 files gets the first 32 analysed.
+The rest are recorded as changed and not analysed, so they are unconfirmed, not
+clean. The result says how many.
+
+A file outside every session root gets no language server. pi-lens reports it as
+not checked, never clean. Start pi in that directory, or add it to the
+workspace, to get analysis.
+
 See [`docs/agent-guide.md`](agent-guide.md#6-auto-format--auto-fix-timing--dont-be-surprised)
 for the consumer-facing version of this routing.
 
@@ -150,7 +158,7 @@ pi --no-autoformat       # Skip auto-formatting entirely
 pi --immediate-format    # Format immediately after each edit instead of deferring to agent_end
 pi --no-autofix          # Skip auto-fix (Biome, Ruff, ESLint, stylelint, sqlfluff, RuboCop)
 pi --no-tests            # Skip test runner
-pi --no-delta            # Disable delta mode (show all diagnostics, not just new ones)
+pi --no-delta            # Disable delta mode (show all warnings, not only new ones)
 pi --lens-guard          # Block git commit/push when unresolved blockers exist (experimental)
 pi --lens-warnings-as-errors # Treat a warning on a line the write changed as a blocker (-Werror for the agent's own edits)
 pi --lens-checkout-guard # Decline git commands that rewrite the working tree while another live pi-lens session shares this dirty checkout (experimental)

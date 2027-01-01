@@ -68,8 +68,8 @@ stack, in the same order: inline `pi-lens-ignore` comments, then the stored
 dispositions, then the project's `.pi-lens.json` `rules.<id>.disable`/`select`
 policy (`clients/dispatch/finding-policy.ts`). That covers the per-edit
 feedback, `lens_diagnostics` `mode=delta`/`mode=all`/`mode=full`, and — since
-#3088 — the `lens_diagnostics` `source=lsp` probe lane together with the legacy
-`lsp_diagnostics` tool and the MCP `pilens_lsp_diagnostics` shim that share it.
+#3088 — the `lens_diagnostics` `source=lsp` probe lane which the
+retired MCP name `pilens_lsp_diagnostics` also reaches.
 Since #3102 it also covers the turn-end **late-answer advisory** (findings a
 language server published after its wait, on an edited file or, since #6745, on
 a dependent of one). It is pushed rather than asked for, so when a mark

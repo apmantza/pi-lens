@@ -151,7 +151,7 @@ This avoids spending time on a direction the maintainers may not accept.
 - [ ] New logic has tests (happy path, edge cases, regression test for bugs)
 - [ ] `npm run lint` passes (`tsc` type-checks the whole repo including tests, plus `oxlint` via `npm run lint:js` over plain `.mjs`/`.cjs`/`.js`)
 - [ ] Targeted test files for the touched seams pass locally after `npm run build`; the full suite is CI's job
-- [ ] `npm run build:dist` succeeds if you changed code under `clients/`, `commands/`, `tools/`, or `index.ts`
+- [ ] `npm run build:dist` succeeds if you changed code under `clients/`, `tools/`, or `index.ts`
 - [ ] `package-lock.json` is in sync with `package.json` (run `npm install` after dep changes)
 - [ ] `npm run check:allow-scripts` passes (a dependency bump that changes a lifecycle-script package moves its `allowScripts` entry in the same PR)
 - [ ] New rules, runners, or LSP servers follow the wiring checklists below

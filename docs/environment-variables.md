@@ -1,6 +1,7 @@
 # Environment Variables
 
-The complete pi-lens environment-variable reference. Most variables here are read
+The reference for the environment variables you may want to set. Internal
+tuning and test switches are not listed. Most variables here are read
 once, at process start; set them in the shell that launches pi (`export …` in bash,
 `$env:VAR = "…"` / `setx …` in PowerShell), your process manager, or CI config.
 The variables read on each use (`PI_LENS_CASCADE_SETTLE_WAIT_MS`, `PI_LENS_LSP_DRIFT_CHECK_MS`,
@@ -200,7 +201,8 @@ only a ranked partial snapshot instead of the whole graph.
 
 Minimum wall-clock budget (ms) for every dispatch runner; the effective timeout
 is `max(runner budget, floor)`. **Default:** `0` (no floor). Also settable via
-the `dispatch.runnerTimeoutFloorMs` config key, which wins when both are set.
+the `dispatch.runnerTimeoutFloorMs` config key. When both are set, the larger
+value applies.
 
 ### `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS`
 
@@ -352,7 +354,8 @@ that comes from `target-version`, `pythonVersion`, `requires-python`, or
 ### `PI_LENS_VULTURE_MIN_CONFIDENCE`
 
 Minimum confidence for the Python dead-code (Vulture) scanner. **Default:** `60`.
-Accepts `0`–`100`; out-of-range values are clamped into that range.
+Accepts `0`–`100`. A value over `100` counts as `100`. A negative or
+non-numeric value is ignored, and the default applies.
 
 ### `PI_LENS_JAVA_LOMBOK`
 
@@ -379,7 +382,9 @@ installed, and the session start log says so.
 
 Several in-memory caches release their contents after a period of inactivity so a
 long-running session does not retain hydrated state indefinitely. Each has an
-env-tunable window; all default to 20 minutes (`1200000` ms).
+env-tunable window. Most default to 20 minutes (`1200000` ms). The read guard
+defaults to 30 minutes, and a language server in a temporary checkout to 60
+seconds.
 
 ### V8 heap ceiling for long pi sessions
 
