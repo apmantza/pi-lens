@@ -598,8 +598,9 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 		initLensEventsGetter(undefined);
 
 		const expected = keys(config, live);
-		expect([...published].sort()).toEqual(expected);
-		expect(madgeAsked).toEqual([normalizeMapKey(config)]);
+		// The event names files as edited: native separators on Windows.
+		expect(published.map(normalizeMapKey).sort()).toEqual(expected);
+		expect(madgeAsked.map(normalizeMapKey)).toEqual([normalizeMapKey(config)]);
 		expect([...got.affected].sort()).toEqual(expected);
 		expect([...got.blocking].sort()).toEqual(expected);
 		expect(got.affected).not.toContain(normalizeMapKey(outside));
