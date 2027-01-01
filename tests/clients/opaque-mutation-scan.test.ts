@@ -428,18 +428,21 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 		expect(await seen(undefined)).toEqual([normalizeMapKey(target)]);
 	});
 
-	// A path that cannot be stat'ed (a link loop) gets no stamp and must not
-	// fail the baseline of the paths beside it.
-	it.skipIf(process.platform === "win32")(
-		"stamps the readable paths beside an unreadable one (#4909)",
-		() => {
-			const loop = path.join(repoDir, "loop");
-			fs.symlinkSync("loop", loop);
-			const target = path.join(repoDir, "src", "base.ts");
+	// A path that cannot be stat'ed (here a NUL byte, which stat rejects on
+	// every platform) must not fail the baseline of the paths beside it.
+	it("stamps the readable paths beside an unreadable one (#4909)", () => {
+		resetDegradationLedger();
+		const target = path.join(repoDir, "src", "base.ts");
 
-			expect([...stampDirtyPaths([loop, target]).keys()]).toEqual([target]);
-		},
-	);
+		expect([...stampDirtyPaths(["bad\0path", target]).keys()]).toEqual([
+			target,
+		]);
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "opaque-capture-refused",
+			),
+		).toMatchObject([{ count: 1 }]);
+	});
 
 	it("reports modified and added files inside the mtime window", async () => {
 		const startedAt = Date.now();

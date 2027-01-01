@@ -1553,9 +1553,13 @@ export function stampDirtyPaths(paths: readonly string[]): Map<string, string> {
 	for (const key of paths) {
 		try {
 			stamps.set(key, printOf(key));
-		} catch {
-			// none: no stamp is "unknown", never "unchanged"; the path keeps the
-			// mtime window's answer.
+		} catch (error) {
+			// No stamp is "unknown", never "unchanged": the mtime window answers.
+			recordDegradationOnce({
+				kind: "opaque-capture-refused",
+				subject: "stamp-unreadable",
+				reason: `a dirty path could not be stat'ed before a bash call, so only its mtime says whether the call wrote it: ${key} (${error})`,
+			});
 		}
 	}
 	return stamps;

@@ -1957,8 +1957,10 @@ export type DegradationKind =
 	 * `opaque-capture-refused`: #4732: a tool other than bash was not diffed, or its diff could not
 	 * answer, so the files it wrote were not observed. Subject
 	 * `no-tool-call-id`: the host gave the call no id (a shared slot would take
-	 * a bash call's baseline). Any other subject is the recovery's unknown
-	 * verdict. Once per subject per session.
+	 * a bash call's baseline). Subject `stamp-unreadable`: #4909: a dirty path
+	 * could not be stat'ed before a bash call, so only its mtime judges it. Any
+	 * other subject is the recovery's unknown verdict. Once per subject per
+	 * session.
 	 */
 	| "opaque-capture-refused"
 	/** `opaque-mutation-ownership-boundary`: Opaque mutation was analyzed without granting autonomous writer rights. */
