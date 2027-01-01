@@ -15,7 +15,7 @@
  * the literal.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { reverseDepsReuseEnabled } from "../../clients/dispatch/integration.js";
+import { reverseDepsReuseEnabled } from "../../clients/dispatch/cascade-reverse-deps.js";
 import { isSpawnUsageSamplingEnabled } from "../../clients/env-utils.js";
 import { orphanBackstopSchedulingDisabled } from "../../clients/instance-reaper.js";
 import { seqFastpathEnabled } from "../../clients/review-graph/builder.js";
