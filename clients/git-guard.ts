@@ -1,3 +1,4 @@
+import type { DeliveryHold } from "./turn-end/delivery-holds.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import {
@@ -3125,7 +3126,8 @@ export function recordedBlockerText(
 	sessionId: string,
 	inlineFiles: readonly string[],
 ): string[] {
-	const record = cacheRecord(cacheManager, cwd);
+	const stored = cacheRecord(cacheManager, cwd);
+	const record = stored && standingRecord(stored, cwd);
 	if (
 		record?.hasBlockers !== true ||
 		cacheManager.inspectCacheDetail("turn-end-findings", cwd).inspection !==
@@ -3162,35 +3164,79 @@ export function recordedBlockerText(
 		: [];
 }
 
+function goneTests(record: StoredRecord, cwd: string): string[] {
+	return record.testFailures && Array.isArray(record.testFailureFiles)
+		? record.testFailureFiles.filter((file) => fileGone(file, cwd))
+		: [];
+}
+
 /**
- * A held test file that is gone from disk can never pass, so its hold ends
- * (#6797). The record's message then says why, so nobody reads it as a pass.
- *
- * @returns that sentence, or `undefined` when no hold ended.
+ * `record` as the commit gate and the reminder read it: a held test file that
+ * is gone from disk can never pass, so it holds nothing (#6797). Writes
+ * nothing: only the turn end ends the hold, where it can say so.
+ */
+function standingRecord<T extends StoredRecord>(record: T, cwd: string): T {
+	const gone = goneTests(record, cwd);
+	if (gone.length === 0) return record;
+	const left = (record.testFailureFiles ?? []).filter(
+		(file) => !gone.includes(file),
+	);
+	const held = left.length > 0;
+	return {
+		...record,
+		testFailures: held,
+		testFailureFiles: held ? left : undefined,
+		// A batch's failure text names no file, so none of it can be kept once
+		// one of its files is gone: the files still held are named instead.
+		testFailureContent: held
+			? `[Tests] Failing tests still hold the commit: ${namedFiles(left, cwd)}. Run them for the details.`
+			: undefined,
+		hasBlockers: !!record.blockerContent || held,
+	};
+}
+
+/** The failed-test text a turn end's message carries for `record`. */
+export function standingTestText(
+	record: StoredRecord | undefined,
+	cwd: string,
+): string | undefined {
+	return record && standingRecord(record, cwd).testFailureContent;
+}
+
+/**
+ * The turn end's release of the holds on gone test files, as a delivery hold:
+ * the sentence for its message, and the write, which runs only once the message
+ * keeps the sentence.
  */
 export function releaseDeletedTestHolds(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	cwd: string,
-): string | undefined {
+): DeliveryHold | undefined {
 	const held = cacheRecord(cacheManager, cwd);
-	if (!held?.testFailures) return undefined;
-	const gone = (held.testFailureFiles ?? []).filter((file) =>
-		fileGone(file, cwd),
-	);
-	if (gone.length === 0) return undefined;
-	const note = `[Tests] The commit hold for ${namedFiles(gone, cwd)} ended because the test file was deleted. This is not a pass.`;
-	clearGitGuardTestFailure(cacheManager, cwd, runtime, gone, note);
-	logLatency({
-		type: "phase",
-		toolName: "git-guard",
-		filePath: cwd,
-		phase: "test_hold_released",
-		durationMs: 0,
-		result: "file_gone",
-		metadata: { files: gone.length },
-	});
-	return note;
+	const gone = held ? goneTests(held, cwd) : [];
+	if (!held || gone.length === 0) return undefined;
+	return {
+		part: `[Tests] The commit hold for ${namedFiles(gone, cwd)} ended because the test file was deleted. This is not a pass.`,
+		onDelivered: () => {
+			clearGitGuardTestFailure(
+				cacheManager,
+				cwd,
+				runtime,
+				gone,
+				standingRecord(held, cwd).testFailureContent,
+			);
+			logLatency({
+				type: "phase",
+				toolName: "git-guard",
+				filePath: cwd,
+				phase: "test_hold_released",
+				durationMs: 0,
+				result: "file_gone",
+				metadata: { files: gone.length },
+			});
+		},
+	};
 }
 
 function namedFiles(files: readonly string[], cwd: string): string {
@@ -3207,8 +3253,8 @@ export function clearGitGuardTestFailure(
 	cwd: string,
 	runtime: RuntimeCoordinator,
 	passedFiles: string[] = [],
-	/** `releaseDeletedTestHolds`' sentence: the files left without passing. */
-	releaseNote?: string,
+	/** Replaces the batch text of the failures that stay. */
+	heldText?: string,
 ): void {
 	const existing = cacheRecord(cacheManager, cwd);
 	if (!existing?.testFailures) return;
@@ -3222,7 +3268,7 @@ export function clearGitGuardTestFailure(
 		(file) => !passedKeys.has(guardPathKey(file, cwd)),
 	);
 	const blockerContent = existing.blockerContent ?? "";
-	if (!blockerContent && remainingFiles.length === 0 && !releaseNote) {
+	if (!blockerContent && remainingFiles.length === 0) {
 		settleGuardRecord(runtime, cacheManager, cwd, existing);
 		return;
 	}
@@ -3244,26 +3290,17 @@ export function clearGitGuardTestFailure(
 				(testFile) => guardPathKey(testFile, cwd) === guardPathKey(file, cwd),
 			),
 	);
-	// A batch's failure text names no file, so none of it can be kept once one
-	// of its files left: the files still held are named instead.
-	const heldText =
-		remainingFiles.length === 0
-			? undefined
-			: releaseNote
-				? `[Tests] Failing tests still hold the commit: ${namedFiles(remainingFiles, cwd)}. Run them for the details.`
-				: existing.testFailureContent;
 	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		...existing,
-		content: releaseNote
-			? [blockerContent, heldText, releaseNote].filter(Boolean).join("\n\n")
-			: blockerContent,
-		// The sentence is news; the old stamp speaks for the deleted file.
-		...(releaseNote ? { consumed: false, provenance: undefined } : {}),
+		content: blockerContent,
 		rows: undefined,
 		blockerContent,
 		affectedFiles,
 		testFailures: remainingFiles.length > 0,
-		testFailureContent: heldText,
+		testFailureContent:
+			remainingFiles.length > 0
+				? (heldText ?? existing.testFailureContent)
+				: undefined,
 		testFailureFiles: remainingFiles.length > 0 ? remainingFiles : undefined,
 		hasBlockers: !!blockerContent || remainingFiles.length > 0,
 		// #4733 r1 F1: a passing run re-checks its tests, not the stored
@@ -3463,7 +3500,6 @@ export function evaluateGitGuard(
 	// leaves the pre-#3814 answer (the turn-end drain still records it), counted
 	// once rather than refusing every commit on a bug the agent cannot fix.
 	try {
-		releaseDeletedTestHolds(runtime, cacheManager, cwd);
 		const absorbed = absorbSettledRunnerBlockers(runtime, cwd);
 		// The inline path refreshes the persisted record beside the latch at
 		// `tool_result`; a recording at the gate has no turn end to do it, and a
@@ -3593,8 +3629,11 @@ export function evaluateGitGuard(
 	const { inspection } = detail;
 	// #4725: the record is read whatever its age, so the refusal can name what
 	// clears it and a no-blocker claim never refuses for being old.
-	const stored =
+	const read =
 		inspection === "missing" ? undefined : storedRecord(cacheManager, cwd);
+	const stored = read && {
+		fields: read.fields && standingRecord(read.fields, cwd),
+	};
 	// A record `readCache` returns nothing for is damaged: the stored-record
 	// remedies below describe sections it does not hold (#5997).
 	const damaged = inspection !== "missing" && stored === undefined;

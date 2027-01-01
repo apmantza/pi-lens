@@ -23,6 +23,7 @@ import {
 	logCarriedDrops,
 	readTurnEndGuardRecord,
 	releaseDeletedTestHolds,
+	standingTestText,
 	retireSettledGitGuardRecord,
 	writeGitGuardRecord,
 	type BlockerPartition,
@@ -729,7 +730,7 @@ async function composeTurnEnd(
 	 * own imperative preamble rather than inheriting that label.
 	 */
 	const staleSecretParts: string[] = [];
-	const advisoryParts: string[] = releasedHolds ? [releasedHolds] : [];
+	const advisoryParts: string[] = releasedHolds ? [releasedHolds.part] : [];
 	/**
 	 * #4617: the files each composed part names, keyed by the part's text. A
 	 * no-write turn has no edited file to bind the provenance stamp to, and a
@@ -770,7 +771,6 @@ async function composeTurnEnd(
 	const markCarriedPart = (part: string): void => {
 		filelessParts.set(part, "carried");
 	};
-	if (releasedHolds) markFilelessPart(releasedHolds);
 	/**
 	 * #4617: a lane renders its own sections and knows which findings it printed,
 	 * so it hands back the declaration with the text (`TurnEndLanePart`); this is
@@ -791,6 +791,12 @@ async function composeTurnEnd(
 	 * counter must not advance for it (`skipOnSuppressed`).
 	 */
 	const deliveryHolds: DeliveryHold[] = [];
+	// #6797: said in this message, and the hold ends only once the cap keeps
+	// the sentence; a cut one leaves the record to say it next turn.
+	if (releasedHolds) {
+		markFilelessPart(releasedHolds.part);
+		deliveryHolds.push(releasedHolds);
+	}
 	/**
 	 * #4161/#4168: identity follows the store's owner, each taken here, at
 	 * entry. `turnScope` is the activation's scope (the coordinator's for the
@@ -3342,7 +3348,7 @@ async function composeTurnEnd(
 				: [];
 			const blockers = blockerPartitionFields([...own, ...carried]);
 			const staged: StagedTurnEnd = {
-				content: [content, existingGuard?.testFailureContent]
+				content: [content, standingTestText(existingGuard, cwd)]
 					.filter((value): value is string => !!value)
 					.join("\n\n"),
 				provenance: stampProvenance(affectedFiles),

@@ -1,8 +1,9 @@
 /**
  * #6797: a failing test held the commit, the test file was deleted, and the
  * hold stayed for the rest of the session: no run can pass for a file that is
- * gone. Driven through the commit's `tool_call` and the real turn end over real
- * files.
+ * gone. Driven through the commit's `tool_call` and the real turn end (the
+ * MCP host's delivery; pi's is `tests/index-6797-deleted-test-hold.test.ts`)
+ * over real files.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -13,9 +14,9 @@ import {
 } from "../../clients/git-guard.js";
 import { getRecentLoggedPhases } from "../../clients/latency-logger.js";
 import { recordSections } from "../../clients/open-blockers.js";
-import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
+import { beginScope } from "../../clients/session-scope.js";
 import {
 	createTurnHarness,
 	type TurnHarness,
@@ -35,8 +36,6 @@ beforeEach(() => {
 	});
 });
 afterEach(() => cleanup());
-
-const GUARD = { "lens-guard": true };
 
 /** Write the test files and hold the commit on them, as a failed run does. */
 function hold(...names: string[]): string[] {
@@ -67,98 +66,126 @@ const commit = (runtime: RuntimeCoordinator = h.runtime) =>
 		} as unknown as Parameters<typeof handleToolCall>[0]),
 	) as Promise<{ block?: boolean; reason?: string } | undefined>;
 
-const told = (): string =>
-	consumeTurnEndFindings(h.cacheManager, h.cwd, h.runtime)?.messages?.[0]
-		?.content ?? "";
-
 const held = () =>
 	h.cacheManager.readCache<{
 		testFailureFiles?: string[];
 		testFailureContent?: string;
+		testFailures?: boolean;
+		content?: string;
 	}>("turn-end-findings", h.cwd, Number.POSITIVE_INFINITY)?.data;
 
 describe("#6797: a deleted test file ends its commit hold", () => {
-	it("allows the commit after a delete and says it was not a pass", async () => {
-		h.edit("src.ts", "export const a = 1;\n");
-		hold("a.test.ts");
-		await h.turnEnd({ flags: GUARD });
-		expect((await commit())?.block).toBe(true);
+	const turnEnd = (options: Parameters<TurnHarness["turnEnd"]>[0] = {}) =>
+		h.turnEnd({ flags: { "lens-guard": true }, ...options });
+	const NOTE = "ended because the test file was deleted. This is not a pass.";
 
-		h.remove("a.test.ts");
+	it("lets the commit through without writing, and the turn end says it once", async () => {
+		const [file] = hold("a.test.ts");
+		fs.rmSync(file as string);
+		const before = held();
 
 		expect((await commit())?.block).toBeFalsy();
-		const message = told();
-		expect(message).toContain("a.test.ts");
-		expect(message).toContain("deleted. This is not a pass.");
-		expect(message).not.toContain("failure text of a.test.ts");
-		expect(told()).toBe("");
+		expect(held()).toEqual(before);
+
+		h.runtime.beginTurn();
+		const view = await turnEnd();
+		expect(view.text).toContain(`a.test.ts ${NOTE}`);
+		expect(view.text).not.toContain("Historical finding");
+		expect(held()?.testFailures).toBeFalsy();
 		expect(
 			getRecentLoggedPhases().find((row) => row.phase === "test_hold_released")
 				?.metadata,
 		).toEqual({ files: 1 });
+
+		h.runtime.beginTurn();
+		expect((await turnEnd()).text).toBe("");
 	});
 
-	it("keeps the other file's hold and drops the deleted file's text", async () => {
-		hold("a.test.ts", "b.test.ts");
-		h.remove("a.test.ts");
+	it("keeps the other file's hold and quotes nothing of the deleted one", async () => {
+		const [gone] = hold("a.test.ts", "b.test.ts");
+		fs.rmSync(gone as string);
+		const before = held();
 
-		const verdict = await commit();
-
-		expect(verdict?.block).toBe(true);
-		expect(held()?.testFailureFiles).toEqual([h.pathOf("b.test.ts")]);
-		expect(held()?.testFailureContent).toContain("b.test.ts");
-		expect(held()?.testFailureContent).not.toContain("a.test.ts");
-		const sections = recordSections(h.runtime, h.cacheManager, {
+		expect((await commit())?.block).toBe(true);
+		const reminder = recordSections(h.runtime, h.cacheManager, {
 			cwd: h.cwd,
 			sessionId: h.runtime.telemetrySessionId,
-		});
-		expect(sections.map((section) => section.text).join("\n")).not.toContain(
-			"failure text of a.test.ts",
-		);
-	});
+		})
+			.map((section) => section.text)
+			.join("\n");
+		expect(reminder).toContain("b.test.ts");
+		expect(reminder).not.toContain("a.test.ts");
+		expect(held()).toEqual(before);
 
-	it("does not name a deleted test in the blocker reminder", () => {
-		hold("a.test.ts", "b.test.ts");
-		h.remove("a.test.ts");
-
-		const sections = recordSections(h.runtime, h.cacheManager, {
-			cwd: h.cwd,
-			sessionId: h.runtime.telemetrySessionId,
-		});
-
-		expect(sections.map((s) => s.text).join("\n")).not.toContain("a.test.ts");
+		const view = await turnEnd();
+		expect(view.text).toContain("still hold the commit: b.test.ts.");
+		expect(view.text).toContain(NOTE);
+		expect(view.text).not.toContain("failure text of a.test.ts");
+		expect((await commit())?.block).toBe(true);
 	});
 
 	it("releases the hold of a moved test", async () => {
 		const [file, other] = hold("a.test.ts", "b.test.ts");
 		fs.renameSync(file as string, h.pathOf("moved.test.ts"));
 
-		expect((await commit())?.block).toBe(true);
+		await turnEnd();
 		expect(held()?.testFailureFiles).toEqual([other]);
 	});
 
-	it("says it at a read-only turn end", async () => {
-		h.edit("src.ts", "export const a = 1;\n");
-		hold("a.test.ts");
-		await h.turnEnd({ flags: GUARD });
-		h.runtime.beginTurn();
-		h.remove("a.test.ts");
-
-		const view = await h.turnEnd({ flags: GUARD });
-
-		expect(view.text).toContain("deleted. This is not a pass.");
+	it("still holds a file that is back before the turn end", async () => {
+		const [file] = hold("a.test.ts");
+		fs.rmSync(file as string);
 		expect((await commit())?.block).toBeFalsy();
+		h.write("a.test.ts", "test();\n");
+
+		expect((await turnEnd()).text).not.toContain(NOTE);
+		expect((await commit())?.block).toBe(true);
 	});
 
-	it("releases a hold an earlier session left", async () => {
-		hold("a.test.ts", "b.test.ts");
-		h.remove("a.test.ts");
-		h.remove("b.test.ts");
-		const later = new RuntimeCoordinator();
-		later.setTelemetryIdentity({ sessionId: "later" });
+	it("releases and tells a hold an earlier session left", async () => {
+		const [file] = hold("a.test.ts");
+		fs.rmSync(file as string);
+		h.runtime.resetForSession();
+		h.runtime.setTelemetryIdentity({ sessionId: "a-later-session" });
+		const before = held();
 
-		expect((await commit(later))?.block).toBeFalsy();
-		expect(held()?.testFailureFiles).toBeUndefined();
+		// A second session's commit leaves the record as it was.
+		expect((await commit())?.block).toBeFalsy();
+		expect(held()).toEqual(before);
+
+		expect((await turnEnd()).text).toContain(NOTE);
+		expect(held()?.testFailures).toBeFalsy();
+	});
+
+	it.each([
+		["without --lens-guard", { flags: {} }],
+		[
+			"in a secondary session",
+			{ sessionScope: beginScope({ role: "secondary" }) },
+		],
+	])("leaves the record alone %s", async (_name, options) => {
+		const [file] = hold("a.test.ts");
+		fs.rmSync(file as string);
+		const view = await turnEnd(options);
+
+		expect(view.text).not.toContain(NOTE);
+		expect(held()?.testFailureFiles).toEqual([file]);
+	});
+
+	it("keeps the release for the next turn when the cap cuts the sentence", async () => {
+		const [file] = hold("a.test.ts");
+		fs.rmSync(file as string);
+		h.edit("src.ts", "export const a = 1;\n");
+		h.blocker("src.ts", "x".repeat(40_000));
+
+		expect((await turnEnd()).text).not.toContain(NOTE);
+		expect(held()?.testFailureFiles).toEqual([file]);
+		expect(held()?.content).not.toContain("failure text of a.test.ts");
+
+		h.runtime.blockers.clearInlineBlockers(h.pathOf("src.ts"));
+		h.runtime.beginTurn();
+		expect((await turnEnd()).text).toContain(NOTE);
+		expect(held()?.testFailures).toBeFalsy();
 	});
 
 	it("releases a record as master stored it", async () => {
@@ -183,18 +210,7 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		);
 
 		expect((await commit())?.block).toBeFalsy();
-		expect(told()).toContain("deleted. This is not a pass.");
-	});
-
-	it("does not hold again for a file that comes back", async () => {
-		h.edit("src.ts", "export const a = 1;\n");
-		hold("a.test.ts");
-		await h.turnEnd({ flags: GUARD });
-		h.remove("a.test.ts");
-		await commit();
-		h.write("a.test.ts", "test();\n");
-
-		expect((await commit())?.block).toBeFalsy();
+		expect((await turnEnd()).text).toContain(NOTE);
 	});
 
 	it("releases a file whose folder became a file", () => {
@@ -202,9 +218,9 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		fs.rmSync(h.pathOf("dir"), { recursive: true });
 		fs.writeFileSync(h.pathOf("dir"), "");
 
-		expect(releaseDeletedTestHolds(h.runtime, h.cacheManager, h.cwd)).toContain(
-			"a.test.ts",
-		);
+		expect(
+			releaseDeletedTestHolds(h.runtime, h.cacheManager, h.cwd)?.part,
+		).toContain("a.test.ts");
 	});
 
 	it("keeps the hold while the project folder is unreachable", () => {
