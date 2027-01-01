@@ -60,7 +60,7 @@
     // intended as ATX headings, and CommonMark itself does not render them
     // as headings (no space after '#'). False-positive-prone for this repo.
     "MD018": false,
-    // AGENTS.md and docs/api-ports-inventory.md use tab-indented tables/data
+    // AGENTS.md uses tab-indented tables/data
     // blocks (copy-pasted from tool output).
     "MD010": false,
     // docs/ast-grep_rules_catalog.md is a generated rule catalog; its table
@@ -71,9 +71,7 @@
     // Same generated catalog: a table cell containing literal code like
     // "split(sep)[n]" parses as reversed-link syntax by coincidence.
     "MD011": false,
-    // docs/audit1.md has fenced code blocks immediately followed by a list
-    // item with no blank line -- a deliberate compact layout, not a
-    // formatting slip.
+    // The io-bridge guide and RFC keep fenced blocks tight against the text.
     "MD031": false
   },
   "globs": ["**/*.md"],

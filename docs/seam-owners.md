@@ -195,7 +195,7 @@ Layout with no single decision owner above, kept from the former block:
 fault injection, and seams). These name places, not decision owners;
 add a row above when one gains an exported decision a consumer must call.
 
-Sources: checked against `docs/fable.md`, `docs/audit1.md`,
+Sources: checked against
 `docs/durable-store-audit-1202.md`, the one-owner lines in
 `docs/invariants/*.md`, and the orchestrator audits `audit-seams`,
 `audit-stores`, `audit-state`, `audit-modules`, `audit-paths`,
