@@ -694,7 +694,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is tryEslintFix's own `cwd` parameter, used for the eslint `--version` probe; the checked site is runAutofix in this file",
 	],
 	[
-		"clients/pipeline.ts#tryRustClippyFix:3944a385~5959ed5c",
+		"clients/pipeline.ts#tryRustClippyFix:3d05ff8a~5959ed5c",
 		'cwd is `cargoDir` = resolveProjectRoot(filePath, "language:rust")?.root, the Rust language row of the root seam (#6086): `cargo clippy --fix` must run at the root of the package the file lives in (#4689 item 6)',
 	],
 	[
