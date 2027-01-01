@@ -64,6 +64,7 @@
   "./clients/observed-mutation.js",
   "./clients/open-blockers.js",
   "./clients/path-attribution-telemetry.js",
+  "./clients/path-types.js",
   "./clients/path-utils.js",
   "./clients/process-bridge.js",
   "./clients/project-lens-config.js",

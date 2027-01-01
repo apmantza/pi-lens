@@ -6,6 +6,7 @@ import {
 	publishActionableWarningsReport,
 	writeDeferredActionableWarningsReport,
 } from "./actionable-warnings.js";
+import { type PathKey, diskPathForSyscall } from "./path-types.js";
 import { logActionableWarningsEvent } from "./actionable-warnings-logger.js";
 import {
 	appendCodeQualityWarningsHistory,
@@ -13,7 +14,12 @@ import {
 	formatCodeQualityWarningsAdvisory,
 	writeCodeQualityWarningsReport,
 } from "./code-quality-warnings.js";
-import { type CacheEntry, fromTurnStateKey } from "./cache-manager.js";
+import {
+	type CacheEntry,
+	fromTurnStateKey,
+	type ModifiedRange,
+	turnStateFile,
+} from "./cache-manager.js";
 import {
 	releaseDeletedTestHolds,
 	retireSettledGitGuardRecord,
@@ -433,7 +439,7 @@ async function composeTurnEnd(
 	const files = ownFiles;
 	const worklist: TurnWorklist = {
 		cwd,
-		files: files.map((file) => fromTurnStateKey(cwd, file)),
+		files: files.map((file) => turnStateFile(cwd, file)),
 		owner: currentOwner,
 		sessionId: turnStateSessionId,
 	};
@@ -1122,12 +1128,12 @@ async function composeTurnEnd(
 				// Impact is recomputed from the CURRENT graph, so a re-offer is as
 				// fresh as any line; a file edited again this turn is simply fresh.
 				const impactFiles = files.slice(0, 5);
-				const impactFileKeys = new Set(
-					impactFiles.map((file) => fromTurnStateKey(cwd, file)),
+				const impactKeys = new Set(
+					impactFiles.map((file) => fromTurnStateKey(cwd, file).key),
 				);
 				const reOfferedImpactFiles = takeParked<string>(
 					carryLane("call-graph"),
-				).filter((file) => !impactFileKeys.has(fromTurnStateKey(cwd, file)));
+				).filter((f) => !impactKeys.has(fromTurnStateKey(cwd, f).key));
 				/** Files that contributed a line to the part. */
 				const shownImpactFiles: string[] = [];
 				for (const filePath of [...impactFiles, ...reOfferedImpactFiles]) {
@@ -1136,11 +1142,11 @@ async function composeTurnEnd(
 					// and persisted graphs can contain either slash style/casing. Compare
 					// through the shared normalized path seam; keep the original filePath
 					// only for display and diagnostics.
-					const changedFileKey = fromTurnStateKey(cwd, filePath);
+					const changedFileKey = fromTurnStateKey(cwd, filePath).key;
 					const fileCallerKeys = [...runtime.callGraph.callers.keys()].filter(
 						(k) => {
-							const graphFilePath = parseSymbolKey(k).filePath;
-							return fromTurnStateKey(cwd, graphFilePath) === changedFileKey;
+							const at = parseSymbolKey(k).filePath;
+							return fromTurnStateKey(cwd, at).key === changedFileKey;
 						},
 					);
 					for (const calleeKey of fileCallerKeys.slice(0, 3)) {
@@ -1152,11 +1158,8 @@ async function composeTurnEnd(
 						// appear in neither surface. Fail-open: an unparseable/unclassifiable
 						// key is retained (the adapter re-applies the same predicate).
 						const results = impact(runtime.callGraph, calleeKey).filter((r) => {
-							const callerFile = parseSymbolKey(r.symbolKey).filePath;
-							return (
-								!callerFile ||
-								!isTestRoleCollateral(fromTurnStateKey(cwd, callerFile))
-							);
+							const file = parseSymbolKey(r.symbolKey).filePath;
+							return !file || !isTestRoleCollateral(turnStateFile(cwd, file));
 						});
 						if (results.length > 0) {
 							impactFindings.push({ calleeKey, results });
@@ -1271,19 +1274,14 @@ async function composeTurnEnd(
 	}
 
 	const t4 = Date.now();
-	const modifiedRangesByFile = new Map(
-		Object.entries(turnState.files).map(([file, state]) => [
-			fromTurnStateKey(cwd, file),
-			state.modifiedRanges,
-		]),
-	);
+	const modifiedRangesByFile: Map<PathKey, ModifiedRange[]> = new Map();
 	const getFileSeq = (runtime as Partial<RuntimeCoordinator>).getFileSeq;
-	const fileSeqByPath = new Map<string, number>();
-	if (getFileSeq) {
-		for (const file of files) {
-			const filePath = fromTurnStateKey(cwd, file);
-			fileSeqByPath.set(filePath, getFileSeq.call(runtime, filePath));
-		}
+	const fileSeqByPath: Map<PathKey, number> = new Map();
+	for (const [file, state] of Object.entries(turnState.files)) {
+		const { key, disk } = fromTurnStateKey(cwd, file);
+		modifiedRangesByFile.set(key, state.modifiedRanges);
+		const at = diskPathForSyscall(disk);
+		if (getFileSeq) fileSeqByPath.set(key, getFileSeq.call(runtime, at));
 	}
 	let reverify: PersistentReverifyResult | undefined;
 	if (!storedLateOnly && getFlag("lens-actionable-warnings")) {

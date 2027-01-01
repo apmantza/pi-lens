@@ -142,7 +142,8 @@ import {
 	rebindableProcessBridgeDeps,
 	type BridgeActivation,
 } from "./clients/process-bridge.js";
-import { isExternalOrVendorFile, toPosix } from "./clients/path-utils.js";
+import { showPath, toolBaseDir } from "./clients/path-types.js";
+import { isExternalOrVendorFile, pathsEqual } from "./clients/path-utils.js";
 import { resolveTypedFilePath } from "./clients/host-tool-path.js";
 import {
 	isPathIgnoredByProject,
@@ -2104,7 +2105,7 @@ function activateExtension(
 				for (const v of diagStats.topViolations.slice(0, 5)) {
 					const samplePath =
 						v.samplePaths.length > 0
-							? toPosix(path.relative(runtime.projectRoot, v.samplePaths[0]))
+							? showPath(toolBaseDir(runtime.projectRoot), v.samplePaths[0])
 							: "";
 					const pathSuffix = samplePath ? ` (e.g. ${samplePath})` : "";
 					lines.push(`  ${v.ruleId}: ${v.count}${pathSuffix}`);
@@ -2137,7 +2138,10 @@ function activateExtension(
 				lines.push("", "LSP servers:");
 				for (const { serverId, root, connected } of lspClients) {
 					const state = connected ? "✓" : "✗";
-					const rootLabel = path.relative(runtime.projectRoot, root) || ".";
+					// The folder itself is ".", which `showPath` spells in full.
+					const rootLabel = pathsEqual(root, runtime.projectRoot)
+						? "."
+						: showPath(toolBaseDir(runtime.projectRoot), root);
 					lines.push(`  ${state} ${serverId} (${rootLabel})`);
 				}
 			} else {

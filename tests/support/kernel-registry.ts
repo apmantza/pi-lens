@@ -123,6 +123,9 @@ const SPELLING_MEMO =
 const LOCAL_DEDUPE =
 	"a dedupe set or grouping map local to one call or one walk: every lookup is spelled by the same code path in the same call, so no other writer can disagree with its key";
 
+const PATH_KEY_CARRIER =
+	"a type that carries PathKey from `revivePathKey` or `fromTurnStateKey` to its reader; it casts nothing, so no string becomes a key here (#6375)";
+
 const LSP_SERVER_PROBE_MEMO =
 	"posixCaseInsensitiveByPath memoizes one directory's case-sensitivity probe by the resolved spelling it probed, read back only by the same resolve in the same two functions: a second spelling of one root costs a duplicate probe, never a different answer";
 
@@ -186,6 +189,21 @@ const PATH_IDENTITY: Kernel = {
 	remedy:
 		"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity, walkUpDirs for an upward climb; pathToUri to build a file URI, uriToPath, uriToDiskPath or decodeFileUri to read one), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path, a module's own location). Refs #4689, #4966, #5970.",
 	exceptions: {
+		"clients/actionable-warnings.ts#raw-file-uri": {
+			sites: [
+				"ACTIONABLE_WARNINGS_MAX_CODE_ACTIONS_PER_FILE:73233522",
+				"ACTIONABLE_WARNINGS_MAX_CODE_ACTIONS_PER_FILE:5a4e78bb",
+			],
+			reason: PATH_KEY_CARRIER,
+		},
+		"clients/advisory-provenance.ts#raw-file-uri": {
+			sites: [
+				"parseScannedAtMs:96adf7de",
+				"parseScannedAtMs:7ed0b5ff",
+				"partitionFindingsByCitedPath:b9ab7c60",
+			],
+			reason: PATH_KEY_CARRIER,
+		},
 		"clients/blocker-ledger.ts#path-resolve-keyed": {
 			sites: ["BlockerLedger:c27a685a", "BlockerLedger:c3438b3e"],
 			reason: LOCAL_DEDUPE,
@@ -295,6 +313,10 @@ const PATH_IDENTITY: Kernel = {
 			],
 			reason: SPELLING_MEMO,
 		}, // :1524, :1535 (#4689 batch 7 moved them; count and identity unchanged)
+		"clients/git-guard.ts#raw-file-uri": {
+			sites: ["blockerSectionFile:c23c6e89", "attributedLines:34ed8677"],
+			reason: PATH_KEY_CARRIER,
+		},
 		"clients/install-diagnostics.ts#hand-rolled-upward-walk": {
 			sites: ["collectInstallDiagnostics:6f90ceed"],
 			reason: INSTALL_ANCHOR_WALK,
@@ -412,6 +434,7 @@ const PATH_IDENTITY: Kernel = {
 				"toolBaseDir:4996f3c2",
 				"diskFrom:360ef317",
 				"pathKeyOf:4226a0bb",
+				"revivePathKey:96cd8212",
 			],
 			reason:
 				"declares the path brands and holds their only casts (#6375); it builds no file URI and derives no key outside path-utils",
@@ -476,6 +499,10 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["configIgnoresFiles:a710b5e0"],
 			reason:
 				"follows a yamllint config's `extends` chain from file to base, not a climb to the root",
+		},
+		"clients/turn-end/lanes/dead-code.ts#raw-file-uri": {
+			sites: ["87345fc8", "72750585", "c9697957"],
+			reason: PATH_KEY_CARRIER,
 		},
 		"clients/turn-end/lanes/madge.ts#path-resolve-keyed": {
 			sites: ["checkTurnEndCircularImports:ddbece4c"],

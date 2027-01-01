@@ -35,6 +35,7 @@ import {
 	toPosix,
 	resolveUnfolded,
 } from "./path-utils.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 import { scanProjectDiagnostics } from "./project-diagnostics/scanner.js";
 import type { ProjectDiagnosticsSnapshot } from "./project-diagnostics/types.js";
 import { loadProjectSnapshotWithoutWordIndex } from "./project-snapshot.js";
@@ -719,7 +720,7 @@ function formatSymbolSearchRow(
 	position: number,
 	cwd: string,
 ): string {
-	const file = path.relative(cwd, hit.file);
+	const file = showPath(toolBaseDir(cwd), hit.file);
 	if (hit.kind === "file") return `  ${position}. ${file}`;
 	const annotations = hit.annotations;
 	const detail = [
@@ -768,7 +769,7 @@ export function renderCompactSymbolSearch(
 	const top = hits[0];
 	if (top) {
 		footer.push(
-			`Next: ${options.reportTool ?? "module_report"} ${path.relative(options.cwd, top.file)}`,
+			`Next: ${options.reportTool ?? "module_report"} ${showPath(toolBaseDir(options.cwd), top.file)}`,
 		);
 	}
 	if (footer.length > 0) sections.push(footer.join("\n"));

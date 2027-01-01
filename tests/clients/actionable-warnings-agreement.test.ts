@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { revivePathKey } from "../../clients/path-types.js";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,6 @@ import { CacheManager } from "../../clients/cache-manager.js";
 import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
 
 const codeAction = vi.fn(async () => [
 	{
@@ -125,7 +125,7 @@ describe("actionable warning quickfix agreement (#3005)", () => {
 			turnIndex: 1,
 			files: [filePath],
 			modifiedRangesByFile: new Map([
-				[normalizeMapKey(filePath), [{ start: 1, end: 1 }]],
+				[revivePathKey(filePath)!, [{ start: 1, end: 1 }]],
 			]),
 			dispatchWarnings: [],
 			includeLspCodeActions: true,
