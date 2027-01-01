@@ -37,17 +37,16 @@ import {
 	type LensToolHost,
 } from "../clients/tool-config.js";
 import {
-	applyAuxiliaryRuleFilter,
 	assembleAuxiliaryReport,
-	auxiliaryOmittedLine,
-	buildAuxiliarySummary,
-	buildAuxiliarySummaryBlock,
+	auxiliaryDetails,
+	auxiliaryDisclosures,
+	auxiliaryInlineBlocks,
+	defaultAuxiliaryParams,
 	isAuxiliaryRow,
 	MAX_OUTPUT_CHARS,
 	parseAuxiliaryParams,
-	partialRuleFilteredOutLine,
-	partitionAuxiliaryRows,
-	ruleFilteredOutLine,
+	planAuxiliary,
+	spacedSummaryBlock,
 	type ParsedAuxiliaryParams,
 } from "../clients/dispatch/auxiliary-summary.js";
 import { isAuxiliary } from "../clients/lsp/server-traits.js";
@@ -258,11 +257,6 @@ type BatchOptions = {
 };
 
 /** #6680: the default parsed params for a caller that named none. */
-function defaultAuxiliaryParams(): ParsedAuxiliaryParams {
-	const parsed = parseAuxiliaryParams({});
-	if (!parsed.ok) throw new Error("default auxiliary params must parse");
-	return parsed.params;
-}
 
 /** #6680: how inspect hints name the way back into summarized rows. */
 function auxiliaryInspectToolName(host: LensToolHost | undefined): string {
@@ -2698,45 +2692,20 @@ async function runFileDiagnostics(
 	// so hiding a row never reads as clean. Partition uses the #1488 role
 	// predicate, never a serverId comparison against the primary.
 	const primaryRows = filtered.filter((d) => !isAuxiliaryRow(d));
-	const auxiliaryRowsPre = filtered.filter((d) => isAuxiliaryRow(d));
-	const ruleFiltered = applyAuxiliaryRuleFilter(filtered, auxiliaryParams);
-	const partition = partitionAuxiliaryRows(
-		ruleFiltered.kept,
+	const plan = planAuxiliary(
+		filtered.map((d) => ({ ...d, file: absPath })),
 		auxiliaryParams,
 		cwd,
-	);
-	const promotedSet = new Set(partition.promoted);
-	const inlineCandidates =
-		auxiliaryParams.effectiveMode === "full"
-			? ruleFiltered.kept
-			: ruleFiltered.kept.filter(
-					(row) => promotedSet.has(row) || !isAuxiliaryRow(row),
-				);
-	const capped = capDiagnostics(
-		inlineCandidates,
-		(d) => !isAuxiliaryRow(d),
-		MAX_DIAGNOSTICS,
-		(d) => promotedSet.has(d),
-	);
-	const limited = capped.kept;
-	const primaryDiags = limited.filter((d) => !isAuxiliaryRow(d));
-	const promotedDiags = limited.filter((d) => promotedSet.has(d));
-	const restInlineDiags =
-		auxiliaryParams.effectiveMode === "full"
-			? limited.filter((d) => isAuxiliaryRow(d) && !promotedSet.has(d))
-			: [];
-	const auxiliaryDiags = limited.filter((d) => isAuxiliaryRow(d));
-	const truncated = capped.truncated;
-	const summaryRows =
-		auxiliaryParams.effectiveMode === "summary" ? partition.rest : [];
-	const withFile = summaryRows.map((d) => ({ ...d, file: absPath }));
-	const auxiliarySummary = buildAuxiliarySummary(withFile);
-	const summaryBlock = buildAuxiliarySummaryBlock(
-		withFile,
-		auxiliarySummary,
-		auxiliaryParams,
 		auxiliaryInspectToolName(host),
 	);
+	const capped = capDiagnostics(
+		plan.inline,
+		(d) => !isAuxiliaryRow(d),
+		MAX_DIAGNOSTICS,
+		plan.isPromoted,
+	);
+	const limited = capped.kept;
+	const truncated = capped.truncated;
 	const unconfirmed = confirmation === "unconfirmed";
 	const verdict = reconcileWidgetFromLspResult(
 		absPath,
@@ -2807,31 +2776,6 @@ async function runFileDiagnostics(
 			? `Auxiliary answered: ${answeredServerIds.join(", ")}.`
 			: undefined;
 
-	// #6680 disclosures that ride beside survivors (and on an all-filtered
-	// result, where they are the only text): counted, never a clean read.
-	const auxDisclosures: string[] = [];
-	if (auxiliaryParams.effectiveMode === "none" && partition.rest.length > 0) {
-		auxDisclosures.push(
-			"",
-			auxiliaryOmittedLine(partition.rest.length, partition.rest),
-		);
-	}
-	if (ruleFiltered.kept.length === 0 && ruleFiltered.filteredOutCount > 0) {
-		auxDisclosures.push("", ruleFilteredOutLine(ruleFiltered.filteredOutCount));
-	} else if (ruleFiltered.filteredOutCount > 0) {
-		// A partial exclusion is counted beside the
-		// survivors, not hidden until every row is filtered out.
-		auxDisclosures.push(
-			"",
-			partialRuleFilteredOutLine(
-				ruleFiltered.filteredOutCount,
-				ruleFiltered.kept.length,
-			),
-		);
-	}
-	const primaryBlockRows = primaryDiags;
-	const promotedBlockRows = promotedDiags;
-	const restBlockRows = restInlineDiags;
 	let text: string;
 	let shownRows: typeof limited = limited;
 	let truncatedByChars = false;
@@ -2855,49 +2799,24 @@ async function runFileDiagnostics(
 		before.push(primaryLine, "");
 		if (auxiliaryAnsweredLine) before.push(auxiliaryAnsweredLine, "");
 		const after: string[] = [
-			...(summaryBlock.outOfRangeLine
-				? [summaryBlock.outOfRangeLine, summaryBlock.inspectLine]
-				: summaryBlock.rowLines.length > 0
-					? [summaryBlock.inspectLine]
-					: []),
-			...auxDisclosures,
+			...plan.summaryFooter,
+			...auxiliaryDisclosures(plan).flatMap((line) => ["", line]),
 			...(coverageLine ? ["", coverageLine] : []),
 			...(suppressedLine ? ["", suppressedLine] : []),
 			...(withheldLine ? ["", withheldLine] : []),
 		];
 		// Headings ride inside their own priority block (first line), so a
 		// char-budget cut that empties a block takes its heading with it.
-		const auxHeading =
-			auxiliaryParams.effectiveMode === "full"
-				? auxiliaryDiags.length > 0
-					? `Auxiliary findings (${auxiliaryDiags.length}):`
-					: undefined
-				: promotedDiags.length > 0
-					? `Auxiliary findings (${promotedDiags.length}):`
-					: undefined;
+		const { promoted, rest } = auxiliaryInlineBlocks(plan, limited, formatDiag);
+		const primaryBlockRows = limited.filter((d) => !isAuxiliaryRow(d));
 		const primaryBlockLines = [
 			...primaryBlockRows.map(formatDiag),
 			...(primaryBlockRows.length > 0 &&
-			(auxHeading !== undefined ||
-				summaryBlock.headerLines.length > 0 ||
-				summaryBlock.outOfRangeLine !== undefined)
+			(primaryBlockRows.length < limited.length ||
+				plan.summaryBlock.lines.length > 0 ||
+				plan.summaryOutOfRange)
 				? [""]
 				: []),
-		];
-		const promotedBlockLines = [
-			...(auxHeading !== undefined && promotedBlockRows.length > 0
-				? [auxHeading]
-				: []),
-			...promotedBlockRows.map(formatDiag),
-		];
-		const summaryBlockLines = summaryBlock.outOfRangeLine
-			? []
-			: [...summaryBlock.headerLines, ...summaryBlock.rowLines];
-		const restBlockLines = [
-			...(auxHeading !== undefined && promotedBlockRows.length === 0
-				? [auxHeading]
-				: []),
-			...restBlockRows.map(formatDiag),
 		];
 		const assembled = assembleAuxiliaryReport({
 			before,
@@ -2908,33 +2827,13 @@ async function runFileDiagnostics(
 					rows: primaryBlockRows,
 					isErrorRow: (d) => d.severity === 1,
 				},
-				{
-					kind: "promoted",
-					lines: promotedBlockLines,
-					rows: promotedBlockRows,
-					preambleCount: promotedBlockLines.length - promotedBlockRows.length,
-					isErrorRow: (d) => d.severity === 1,
-				},
-				{
-					kind: "summary",
-					lines: summaryBlockLines,
-					rows:
-						auxiliaryParams.effectiveMode === "summary"
-							? summaryBlock.rowLines
-							: [],
-					preambleCount: summaryBlock.headerLines.length,
-				},
-				{
-					kind: "rest",
-					lines: restBlockLines,
-					rows: restBlockRows,
-					preambleCount: restBlockLines.length - restBlockRows.length,
-					isErrorRow: (d) => d.severity === 1,
-				},
+				promoted,
+				plan.summaryBlock,
+				rest,
 			],
 			after,
 			ruleOffset: auxiliaryParams.ruleOffset,
-			summaryOutOfRange: summaryBlock.outOfRangeLine !== undefined,
+			summaryOutOfRange: plan.summaryOutOfRange,
 			priorOmittedErrors: capped.omittedErrors,
 		});
 		text = assembled.text;
@@ -2959,19 +2858,11 @@ async function runFileDiagnostics(
 			...(unavailable ? { unavailable } : {}),
 			primaryServerId: primaryId,
 			primaryDiagnosticsCount: primaryRows.length,
-			auxiliaryDiagnosticsCount: auxiliaryRowsPre.length,
-			auxiliaryMode: auxiliaryParams.effectiveMode,
-			auxiliaryShownCount: shownRows.filter((d) => isAuxiliaryRow(d)).length,
-			auxiliaryOmittedCount:
-				ruleFiltered.kept.filter((d) => isAuxiliaryRow(d)).length -
-				shownRows.filter((d) => isAuxiliaryRow(d)).length,
-			auxiliarySummary,
+			auxiliaryDiagnosticsCount: plan.totalAuxiliary,
+			...auxiliaryDetails(plan, shownRows.filter(isAuxiliaryRow).length),
 			truncatedByChars,
 			...(truncatedByChars ? { outputCharCap: MAX_OUTPUT_CHARS } : {}),
 			...(nextRuleOffset !== undefined ? { nextRuleOffset } : {}),
-			...(ruleFiltered.filteredOutCount > 0
-				? { ruleFilteredOutCount: ruleFiltered.filteredOutCount }
-				: {}),
 			diagnostics: shownRows.map((d) => ({
 				line: d.range?.start?.line,
 				character: d.range?.start?.character,
@@ -3364,8 +3255,6 @@ async function collectBatchDiagnostics(
 	omittedDiagnostics: number;
 	omittedErrors: number;
 	display: FileDiag[];
-	primaryDisplay: FileDiag[];
-	auxiliaryDisplay: FileDiag[];
 	clean: number;
 	unconfirmed: number;
 	timedOut: number;
@@ -3375,17 +3264,8 @@ async function collectBatchDiagnostics(
 	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
 	outcomeCounts: Record<BatchFileOutcome, number>;
 	incompleteFiles: number;
-	// #6680: the aggregate auxiliary plan (see the pipeline in the body).
-	auxiliaryParams: ParsedAuxiliaryParams;
-	auxiliaryRowsPreCount: number;
-	ruleFilteredOutCount: number;
-	filteredTotal: number;
-	auxiliaryFilteredCount: number;
-	promotedRows: FileDiag[];
-	promotedSet: Set<FileDiag>;
-	restRows: FileDiag[];
-	summaryRows: FileDiag[];
-	auxiliarySummary: ReturnType<typeof buildAuxiliarySummary>;
+	// #6680: the aggregate auxiliary plan the renderer presents and counts from.
+	plan: ReturnType<typeof planAuxiliary<FileDiag>>;
 	primaryCandidates: FileDiag[];
 }> {
 	// #671: one cache context for this whole batch/directory sweep — loaded
@@ -3527,30 +3407,18 @@ async function collectBatchDiagnostics(
 	// the cap keeps summary counts over every row, never the capped subset.
 	// `clean`/`unconfirmed` below read the per-file results (pre-rule-filter),
 	// so a hidden finding never makes a file read clean.
-	const auxParams = options.auxiliaryParams ?? defaultAuxiliaryParams();
-	const auxiliaryRowsPre = allDiags.filter((d) => isAuxiliaryRow(d));
-	const ruleFiltered = applyAuxiliaryRuleFilter(allDiags, auxParams);
-	const partition = partitionAuxiliaryRows(
-		ruleFiltered.kept,
-		auxParams,
+	const plan = planAuxiliary(
+		allDiags,
+		options.auxiliaryParams ?? defaultAuxiliaryParams(),
 		resolvedCwd,
+		auxiliaryInspectToolName(options.host),
 	);
-	const promotedSet = new Set(partition.promoted);
-	const inlineCandidates =
-		auxParams.effectiveMode === "full"
-			? ruleFiltered.kept
-			: ruleFiltered.kept.filter(
-					(row) => promotedSet.has(row) || !isAuxiliaryRow(row),
-				);
-	const summaryRows =
-		auxParams.effectiveMode === "summary" ? partition.rest : [];
-	const auxiliarySummary = buildAuxiliarySummary(summaryRows);
 	const isPrimaryRow = (d: FileDiag): boolean => !isAuxiliaryRow(d);
 	const capped = capDiagnostics(
-		inlineCandidates,
+		plan.inline,
 		isPrimaryRow,
 		MAX_DIAGNOSTICS,
-		(d) => promotedSet.has(d),
+		plan.isPromoted,
 	);
 	const display = capped.kept;
 	const truncated = capped.truncated;
@@ -3582,8 +3450,6 @@ async function collectBatchDiagnostics(
 			results.filter((result) => result.outcome === outcome).length,
 		]),
 	) as Record<BatchFileOutcome, number>;
-	const primaryDisplay = display.filter(isPrimaryRow);
-	const auxiliaryDisplay = display.filter((d) => !isPrimaryRow(d));
 	return {
 		results,
 		fileErrors,
@@ -3593,8 +3459,6 @@ async function collectBatchDiagnostics(
 		omittedDiagnostics: capped.omitted,
 		omittedErrors: capped.omittedErrors,
 		display,
-		primaryDisplay,
-		auxiliaryDisplay,
 		clean,
 		unconfirmed,
 		timedOut,
@@ -3604,19 +3468,8 @@ async function collectBatchDiagnostics(
 		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles: Math.max(0, files.length - results.length),
-		// #6680: the aggregate plan the renderer presents and counts from.
-		auxiliaryParams: auxParams,
-		auxiliaryRowsPreCount: auxiliaryRowsPre.length,
-		ruleFilteredOutCount: ruleFiltered.filteredOutCount,
-		filteredTotal: ruleFiltered.kept.length,
-		auxiliaryFilteredCount: ruleFiltered.kept.filter((d) => isAuxiliaryRow(d))
-			.length,
-		promotedRows: partition.promoted,
-		promotedSet,
-		restRows: partition.rest,
-		summaryRows,
-		auxiliarySummary,
-		primaryCandidates: inlineCandidates.filter(isPrimaryRow),
+		plan,
+		primaryCandidates: plan.inline.filter(isPrimaryRow),
 	};
 }
 
@@ -3783,8 +3636,6 @@ async function runBatchFileDiagnostics(
 		omittedDiagnostics,
 		omittedErrors,
 		display,
-		primaryDisplay,
-		auxiliaryDisplay,
 		clean,
 		unconfirmed,
 		timedOut,
@@ -3794,15 +3645,7 @@ async function runBatchFileDiagnostics(
 		auxiliaryUnconfirmed,
 		outcomeCounts,
 		incompleteFiles,
-		auxiliaryParams: auxParams,
-		auxiliaryRowsPreCount,
-		ruleFilteredOutCount,
-		filteredTotal,
-		auxiliaryFilteredCount,
-		promotedSet,
-		restRows,
-		summaryRows,
-		auxiliarySummary,
+		plan,
 	} = await collectBatchDiagnostics(absPaths, severity, lspService, options);
 	// #3088: the batch's own suppressed bucket — one summed line, never one per
 	// file or per finding.
@@ -3813,8 +3656,8 @@ async function runBatchFileDiagnostics(
 
 	const lines: string[] = [
 		...view.heading(results),
-		ruleFilteredOutCount > 0
-			? `Total diagnostics: ${filteredTotal} matching (${ruleFilteredOutCount} filtered out by rule filters)`
+		plan.filteredOutCount > 0
+			? `Total diagnostics: ${plan.keptCount} matching (${plan.filteredOutCount} filtered out by rule filters)`
 			: `Total diagnostics: ${total}`,
 		`Concurrency: ${options.concurrency}`,
 	];
@@ -3899,68 +3742,23 @@ async function runBatchFileDiagnostics(
 	// #6680: the summary/none/filtered presentation over the post-severity
 	// population; `allClean` above already read the pre-filter per-file
 	// outcomes, so a summarized or filtered finding never reads clean here.
-	const summaryBlock = buildAuxiliarySummaryBlock(
-		summaryRows,
-		auxiliarySummary,
-		auxParams,
-		auxiliaryInspectToolName(options.host),
-	);
-	const promotedKept = auxiliaryDisplay.filter((d) => promotedSet.has(d));
-	const restKept =
-		auxParams.effectiveMode === "full"
-			? auxiliaryDisplay.filter((d) => !promotedSet.has(d))
-			: [];
-	const auxHeading =
-		auxParams.effectiveMode === "full"
-			? auxiliaryDisplay.length > 0
-				? `Auxiliary findings (${auxiliaryDisplay.length}):`
-				: undefined
-			: promotedKept.length > 0
-				? `Auxiliary findings (${promotedKept.length}):`
-				: undefined;
+	const primaryDisplay = display.filter((d) => !isAuxiliaryRow(d));
+	const formatShown = (d: FileDiag): string => formatDisplayDiag(shownRow(d));
 	const primaryBlockLines = [
 		...(primaryDisplay.length > 0
 			? ["", `Primary findings (${primaryDisplay.length}):`]
 			: []),
-		...primaryDisplay.map(shownRow).map(formatDisplayDiag),
+		...primaryDisplay.map(formatShown),
 	];
-	const promotedBlockLines = [
-		...(auxHeading !== undefined && promotedKept.length > 0
-			? ["", auxHeading]
-			: []),
-		...promotedKept.map(shownRow).map(formatDisplayDiag),
+	const { promoted, rest } = auxiliaryInlineBlocks(plan, display, formatShown, [
+		"",
+	]);
+	const disclosures = auxiliaryDisclosures(plan);
+	const afterLines: string[] = [
+		...(plan.summaryOutOfRange ? [""] : []),
+		...plan.summaryFooter,
+		...disclosures.flatMap((line) => ["", line]),
 	];
-	const summaryBlockLines = summaryBlock.outOfRangeLine
-		? []
-		: [
-				...(summaryBlock.rowLines.length > 0 ? [""] : []),
-				...summaryBlock.headerLines,
-				...summaryBlock.rowLines,
-			];
-	const restBlockLines = [
-		...(auxHeading !== undefined && promotedKept.length === 0
-			? ["", auxHeading]
-			: []),
-		...restKept.map(shownRow).map(formatDisplayDiag),
-	];
-	const afterLines: string[] = [];
-	if (summaryBlock.outOfRangeLine) {
-		afterLines.push("", summaryBlock.outOfRangeLine, summaryBlock.inspectLine);
-	} else if (summaryBlock.rowLines.length > 0) {
-		afterLines.push(summaryBlock.inspectLine);
-	}
-	if (auxParams.effectiveMode === "none" && restRows.length > 0) {
-		afterLines.push("", auxiliaryOmittedLine(restRows.length, restRows));
-	}
-	if (filteredTotal === 0 && ruleFilteredOutCount > 0) {
-		afterLines.push("", ruleFilteredOutLine(ruleFilteredOutCount));
-	} else if (ruleFilteredOutCount > 0) {
-		// Partial exclusions counted beside survivors.
-		afterLines.push(
-			"",
-			partialRuleFilteredOutLine(ruleFilteredOutCount, filteredTotal),
-		);
-	}
 	if (truncated) {
 		afterLines.push(
 			"",
@@ -3979,26 +3777,9 @@ async function runBatchFileDiagnostics(
 				preambleCount: primaryBlockLines.length - primaryDisplay.length,
 				isErrorRow: (d) => d.severity === 1,
 			},
-			{
-				kind: "promoted",
-				lines: promotedBlockLines,
-				rows: promotedKept,
-				preambleCount: promotedBlockLines.length - promotedKept.length,
-				isErrorRow: (d) => d.severity === 1,
-			},
-			{
-				kind: "summary",
-				lines: summaryBlockLines,
-				rows: summaryBlock.rowLines,
-				preambleCount: summaryBlockLines.length - summaryBlock.rowLines.length,
-			},
-			{
-				kind: "rest",
-				lines: restBlockLines,
-				rows: restKept,
-				preambleCount: restBlockLines.length - restKept.length,
-				isErrorRow: (d) => d.severity === 1,
-			},
+			promoted,
+			spacedSummaryBlock(plan.summaryBlock),
+			rest,
 			{
 				// Budgeted (lowest priority) with the assembler's counted
 				// omission clause when cut: the heading is this block's
@@ -4013,8 +3794,8 @@ async function runBatchFileDiagnostics(
 			},
 		],
 		after: afterLines,
-		ruleOffset: auxParams.ruleOffset,
-		summaryOutOfRange: summaryBlock.outOfRangeLine !== undefined,
+		ruleOffset: plan.params.ruleOffset,
+		summaryOutOfRange: plan.summaryOutOfRange,
 		priorOmittedErrors: omittedErrors,
 	});
 	const shownSet = new Set([
@@ -4026,15 +3807,8 @@ async function runBatchFileDiagnostics(
 	const charOmittedErrors = assembled.charOmittedErrors;
 	const truncatedByChars = assembled.truncatedByChars;
 	const nextRuleOffset = assembled.nextRuleOffset;
-	const auxiliaryShownCount = shownDisplay.filter((d) =>
-		isAuxiliaryRow(d),
-	).length;
 	const text =
-		allClean &&
-		display.length === 0 &&
-		summaryBlock.rowLines.length === 0 &&
-		promotedKept.length === 0 &&
-		primaryDisplay.length === 0
+		allClean && display.length === 0 && plan.summaryBlock.rows.length === 0
 			? [
 					...lines,
 					"",
@@ -4043,8 +3817,8 @@ async function runBatchFileDiagnostics(
 						: "No diagnostics found.",
 					// The all-filtered disclosure belongs to this
 					// path too — it bypasses the assembled text entirely.
-					...(filteredTotal === 0 && ruleFilteredOutCount > 0
-						? ["", ruleFilteredOutLine(ruleFilteredOutCount)]
+					...(plan.keptCount === 0
+						? disclosures.flatMap((line) => ["", line])
 						: []),
 					...(suppressedLine ? ["", suppressedLine] : []),
 				].join("\n")
@@ -4063,15 +3837,11 @@ async function runBatchFileDiagnostics(
 			waitMs: options.waitMs,
 			diagnostics: shownDisplay.map(shownRow),
 			primaryDiagnosticsCount: primaryDisplay.length,
-			auxiliaryDiagnosticsCount: auxiliaryRowsPreCount,
-			auxiliaryMode: auxParams.effectiveMode,
-			auxiliaryShownCount,
-			auxiliaryOmittedCount: auxiliaryFilteredCount - auxiliaryShownCount,
-			auxiliarySummary,
+			auxiliaryDiagnosticsCount: plan.totalAuxiliary,
+			...auxiliaryDetails(plan, shownDisplay.filter(isAuxiliaryRow).length),
 			truncatedByChars,
 			...(truncatedByChars ? { outputCharCap: MAX_OUTPUT_CHARS } : {}),
 			...(nextRuleOffset !== undefined ? { nextRuleOffset } : {}),
-			...(ruleFilteredOutCount > 0 ? { ruleFilteredOutCount } : {}),
 			totalDiagnostics: total,
 			...(dispositionSuppressed > 0 && { dispositionSuppressed }),
 			...(withheldBatch && { withheldCompile: withheldBatch }),
