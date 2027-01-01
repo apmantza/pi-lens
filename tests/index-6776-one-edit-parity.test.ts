@@ -952,25 +952,42 @@ describe.skipIf(ambientSocketNameIsShared())("a turn nobody edited in", () => {
 		expect(await project.turnEnd()).toContain(NOTHING);
 		expect(await project.cli([], { hook_event_name: "Stop" })).toBe("");
 	});
-
-	// Socket requests no shipped hook sends; none may be answered with an error.
-	it.each([
-		["null", null, false],
-		["a string", "x", true],
-		["a number", 5, true],
-		["a list", [], true],
-	])("edit as %s", async (_name, edit, records) => {
-		const at = path.join(project.proj, "src/asked.ts");
-		const reply = await requestWarmAnalyze(
-			project.proj,
-			at,
-			undefined,
-			edit as never,
-		);
-		expect(reply?.filePath).toBe(at);
-		expect(project.recordOf("src/asked.ts").changeLog.length > 0).toBe(records);
-	});
 });
+
+// Socket requests no shipped hook sends; none may be answered with an error. A
+// project of their own: what they register would end the quiet turn above.
+describe.skipIf(ambientSocketNameIsShared())(
+	"a socket edit that is none",
+	() => {
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		beforeAll(async () => {
+			project = await startHookedProject(path.join(fixture.root, "shapes"), {
+				"src/asked.ts": "mustNotCall();\n",
+			});
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it.each([
+			["null", null, false],
+			["a string", "x", true],
+			["a number", 5, true],
+			["a list", [], true],
+		])("edit as %s", async (_name, edit, records) => {
+			const at = path.join(project.proj, "src/asked.ts");
+			const before = project.recordOf("src/asked.ts").changeLog.length;
+			const reply = await requestWarmAnalyze(
+				project.proj,
+				at,
+				undefined,
+				edit as never,
+			);
+			expect(reply?.filePath).toBe(at);
+			expect(project.recordOf("src/asked.ts").changeLog.length > before).toBe(
+				records,
+			);
+		});
+	},
+);
 
 // Recurrence: a row left behind by a fix. Both sides then read alike and the
 // table still counts a defect nobody has.
