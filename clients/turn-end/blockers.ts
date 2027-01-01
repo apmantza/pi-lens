@@ -6,7 +6,11 @@
  */
 
 import { sweepInlineBlockerFreshness } from "../blocker-freshness.js";
-import type { BlockerLedger, InlineBlockerRecord } from "../blocker-ledger.js";
+import type {
+	BlockerLedger,
+	InlineBlockerRecord,
+	ResolvedBlockerFile,
+} from "../blocker-ledger.js";
 import { sweepInlineBlockerPastEof } from "../blocker-past-eof.js";
 import { bounded } from "../deadline-utils.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
@@ -32,6 +36,7 @@ import {
 import { absorbLatePrimaryBlockers } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { blockerSection } from "../open-blockers.js";
+import { RUNTIME_CONFIG } from "../runtime-config.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import {
 	normalizeMapKey,
@@ -48,6 +53,7 @@ import {
 	markWidgetFileBlockersStale,
 	retireWidgetDependencyDriftBlockers,
 } from "../widget-state.js";
+import { sliceAtCodePointBoundaries } from "./message-cap.js";
 import type { BlockerSaid, TurnEndPart } from "./message.js";
 
 type StaleAxis = "dependency-drift" | "self-drift";
@@ -660,4 +666,111 @@ export function formatWriteOrdinal(n: number): string {
 		default:
 			return `${n}th`;
 	}
+}
+
+/**
+ * #3218 criterion 2: the turn-end "Resolved" section's share of the message
+ * cap. It rides first (the cap must never cut a consumed line) but is never
+ * the whole cap: a cleanup report must not crowd the live blockers out
+ * (review-3776-r3 W1). At most 40% of the chars and 5 lines, one of them kept
+ * for the "… and N more" tail.
+ */
+const RESOLVED_SHARE_OF_CHARS = 0.4;
+const RESOLVED_MAX_LINES = 5;
+
+const formatResolvedTail = (dropped: number) => `… and ${dropped} more`;
+
+/**
+ * #3218 criterion 2: the lines for the files whose inline blocker a fresh clean
+ * verdict retired, consumed from the ledger. A file this message still lists (a
+ * stale blocker's note, which no refresh rewrites) is HELD for the next
+ * turn_end, not dropped: the retire is real, and discarding it leaves the agent
+ * with a note for a file that is clean.
+ */
+export function takeResolvedBlockerLines(args: {
+	runtime: RuntimeCoordinator;
+	cwd: string;
+	sessionId: string | undefined;
+	/** The message's blocker parts, which ride after these lines. */
+	blockers: readonly string[];
+	replays: ReadonlyMap<string, BlockerSaid>;
+}): { lines: string[]; files: string[]; dropped: number } {
+	const { runtime, cwd, sessionId, blockers } = args;
+	const unresolvedKeys = new Set<string>();
+	for (const { filePath } of args.replays.values())
+		unresolvedKeys.add(normalizeMapKey(resolveUnfolded(filePath)));
+	const resolvedTailMax = formatResolvedTail(Number.MAX_SAFE_INTEGER).length;
+	const resolvedShareChars =
+		Math.floor(RUNTIME_CONFIG.turnEnd.maxChars * RESOLVED_SHARE_OF_CHARS) -
+		resolvedTailMax;
+	const formatResolvedLine = (entry: ResolvedBlockerFile): string => {
+		const clause = entry.confirmedClean
+			? " confirmed clean"
+			: entry.writeIndex === undefined
+				? ""
+				: ` cleared by the ${formatWriteOrdinal(entry.writeIndex)} write`;
+		// "This turn" only for a retire from this turn; an entry a turn_end
+		// that delivered nothing left behind is "since the last report".
+		const label =
+			entry.turnIndex === runtime.turnIndex
+				? "Resolved this turn"
+				: "Resolved since the last report";
+		const head = `${label}: `;
+		const tail = ` (${entry.blockerCount} blocker(s)${clause})`;
+		let display = toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath));
+		// review-3776-r3 W2: no line is wider than the share, so the one line
+		// the floor below always takes can never be the part the cap cuts. The
+		// path loses its middle; both ends (root and file name) stay.
+		const room = resolvedShareChars - 1 - head.length - tail.length;
+		if (display.length > room) {
+			const keepHead = Math.ceil((room - 1) / 2);
+			display = `${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`;
+		}
+		return `${head}${display}${tail}`;
+	};
+	// review-3776-verify V1 + review-3776-r3 W1: the section rides FIRST in
+	// the message and is sized BEFORE anything is consumed, on both of
+	// `capTurnEndMessage`'s axes, to what the live blockers after it leave
+	// (their text plus the `\n\n` joining them), never past its share. Room
+	// for the widest tail is kept on both axes. So the cap cuts neither a
+	// consumed line nor a blocker. A line that does not fit is HELD for the
+	// next turn_end; the first is always taken, so the held list drains.
+	const blockerText = blockers.join("\n\n");
+	const blockerChars = blockers.length > 0 ? blockerText.length + 2 : 0;
+	const blockerLines =
+		blockers.length > 0 ? blockerText.split("\n").length + 1 : 0;
+	const resolvedCharBudget = Math.min(
+		resolvedShareChars,
+		RUNTIME_CONFIG.turnEnd.maxChars - blockerChars - resolvedTailMax,
+	);
+	const resolvedLineBudget =
+		Math.min(
+			RESOLVED_MAX_LINES,
+			RUNTIME_CONFIG.turnEnd.maxLines - blockerLines,
+		) - 1;
+	let resolvedChars = 0;
+	let resolvedCount = 0;
+	const { files, dropped } = runtime.blockers.consumeResolvedBlockerFiles(
+		(entry) => {
+			if (unresolvedKeys.has(normalizeMapKey(resolveUnfolded(entry.filePath))))
+				return true;
+			const cost = formatResolvedLine(entry).length + 1;
+			if (
+				resolvedCount > 0 &&
+				(resolvedCount >= resolvedLineBudget ||
+					resolvedChars + cost > resolvedCharBudget)
+			)
+				return true;
+			resolvedChars += cost;
+			resolvedCount += 1;
+			return false;
+		},
+		{ sessionId },
+	);
+	const lines = files.map(formatResolvedLine);
+	if (dropped > 0) lines.push(formatResolvedTail(dropped));
+	// ONE section, `\n`-joined: ten separate `\n\n`-separated sections would
+	// spend 19 of the turn-end message's 20-line budget on blank separators
+	// and let `capTurnEndMessage` truncate the overflow line away.
+	return { lines, files: files.map((entry) => entry.filePath), dropped };
 }

@@ -489,6 +489,11 @@ type Classification = { delivers: string[] } | { noFindings: string };
  * surfaces whose output reaches the agent through this file's sink.
  */
 const SINK_FILES: Record<string, Classification> = {
+	"clients/turn-end/delivery.ts": {
+		// #6758: stages the composed message, whose parts the composer tags one
+		// by one; the host reads the record it writes.
+		delivers: ["runtime-context:persisted-findings"],
+	},
 	"clients/dispatch/auxiliary-summary.ts": {
 		// #6680: the one presentation seam for auxiliary findings. Its only
 		// agent-facing sink is the fail-closed parameter refusal

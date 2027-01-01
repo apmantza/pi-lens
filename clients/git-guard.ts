@@ -110,9 +110,9 @@ export interface TurnEndFindingsCache {
 	 * Absent on every shape released before #6368.
 	 */
 	skipCauses?: string[] | undefined;
-	testFailures?: boolean;
-	testFailureContent?: string;
-	testFailureFiles?: string[];
+	testFailures?: boolean | undefined;
+	testFailureContent?: string | undefined;
+	testFailureFiles?: string[] | undefined;
 	blockerContent?: string | undefined;
 	provenance?: AdvisoryProvenance | undefined;
 	/**
