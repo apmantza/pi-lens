@@ -7,12 +7,16 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	mergeGitGuardTestFailure,
 	releaseDeletedTestHolds,
 } from "../../clients/git-guard.js";
 import { getRecentLoggedPhases } from "../../clients/latency-logger.js";
+import {
+	markPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
 import { recordSections } from "../../clients/open-blockers.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -22,6 +26,7 @@ import {
 	type TurnHarness,
 } from "../support/turn-harness.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 let h: TurnHarness & { cwd: string };
 let cleanup: () => void;
@@ -216,6 +221,31 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		h.write("b.test.ts", "test();\n");
 		release?.onDelivered?.();
 		expect(held()?.testFailureFiles).toEqual([back]);
+	});
+
+	// Recurrence: #6758 moved the hold settle into `deliver`; a turn end whose
+	// session was replaced before the settle must not end the hold.
+	it("keeps the hold when the session is replaced during the turn end", async () => {
+		const [file] = hold("a.test.ts");
+		fs.rmSync(file as string);
+		h.runtime.beginTurn();
+		// The late-answer drain awaits the LSP before the turn end settles.
+		const aux = h.edit("aux.ts", "export const aux = 1;\n");
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(aux, past, past);
+		markPendingAuxiliaryCoverage(aux, ["opengrep"], Date.now() - 2000);
+		const drain = vi.fn(async () => {
+			h.runtime.resetForSession();
+			return new Map();
+		});
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: drain as never,
+		});
+
+		await turnEnd();
+		expect(drain).toHaveBeenCalled();
+		expect(held()?.testFailureFiles).toEqual([file]);
+		resetPendingAuxiliaryCoverage();
 	});
 
 	it("releases a record as master stored it", async () => {
