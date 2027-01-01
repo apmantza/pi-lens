@@ -1349,7 +1349,12 @@ export function createLspNavigationTool(
 
 			// #6883: decided once for every operation that reads the file. Gone is
 			// not unreadable: an unreadable file goes on to its own reason.
-			if (needsFilePath && isGone(filePath)) {
+			// A workspaceSymbol path is optional, but one that was given scopes it.
+			if (
+				filePath &&
+				(needsFilePath || operation === "workspaceSymbol") &&
+				isGone(filePath)
+			) {
 				return finalize(
 					{
 						content: [

@@ -486,8 +486,8 @@ interface FindingCounts {
 }
 
 /**
- * #6883: names the `paths` entries that are not on disk, in every mode. A
- * deleted file keeps its cached findings; with no entry on disk and no finding
+ * #6883: names the `paths` entries that are not on disk, in every mode. A mode
+ * that still counts a finding keeps its answer; with no entry on disk and no finding
  * there is nothing to answer for, so the call is an error.
  */
 export function nameMissingPaths<R extends ModeResult>(

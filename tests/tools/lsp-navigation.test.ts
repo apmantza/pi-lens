@@ -216,7 +216,13 @@ describe("lsp_navigation tool", () => {
 	});
 
 	// #6883: a file that is gone is not a file without results.
-	it.each(["documentSymbol", "definition", "hover", "rename_file"])(
+	it.each([
+		"documentSymbol",
+		"definition",
+		"hover",
+		"rename_file",
+		"workspaceSymbol",
+	])(
 		"%s on a file that does not exist is an error naming it (#6883)",
 		async (operation) => {
 			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");

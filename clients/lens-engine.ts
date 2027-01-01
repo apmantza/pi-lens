@@ -529,6 +529,28 @@ export interface SymbolSearchResult {
 	skippedNote?: string;
 }
 
+/**
+ * What both the warm and the index-less answer say about missing `paths`
+ * entries (#6883). A file deleted after the index was built is still a fair
+ * filter, so an entry is named only when no hit sits under it; `refusal` is set
+ * when that is every named path.
+ */
+function unfoundPaths(
+	cwd: string,
+	options: SymbolSearchOptions,
+	results: readonly RankedFile[],
+): { refusal?: string; skippedNote?: string } {
+	const unhit = (options.missing ?? []).filter((entry) => {
+		const scope = scopeEntryKeys(cwd, [entry]);
+		return !results.some((result) => fileIsInScope(result.file, scope));
+	});
+	if (unhit.length === 0) return {};
+	const notFound = notFoundOnDisk(toolBaseDir(cwd), unhit);
+	return unhit.length === options.paths?.length
+		? { refusal: notFound }
+		: { skippedNote: `⚠ Skipped ${notFound}` };
+}
+
 function toSymbolSearchHit(result: RankedFile): SymbolSearchHit {
 	if (result.kind === "file") {
 		// A scope listing (#5135) is a file row: no line, no hit count. The
@@ -646,12 +668,14 @@ export async function symbolSearch(
 				: unavailableReason === "last-build-failed"
 					? `The last word index build failed: ${priorStatus?.state === "failed" ? priorStatus.reason : "unknown error"}. A retry is now running in the background.`
 					: "Word index is building in the background for this workspace — retry this query shortly.";
+		const { refusal, skippedNote } = unfoundPaths(cwd, options, []);
+		if (refusal) return { available: true, query, results: [], refusal };
 		return {
 			available: false,
 			query,
 			results: [],
 			unavailableReason,
-			hint,
+			hint: skippedNote ? `${hint}\n${skippedNote}` : hint,
 		};
 	}
 	// Boost well-connected files using the snapshot's reverse-dependency
@@ -674,16 +698,8 @@ export async function symbolSearch(
 		warmLease.release();
 	}
 	const hits = results.map(toSymbolSearchHit);
-	// A file deleted after the index was built is still a fair filter, so a
-	// missing entry is named only when no hit sits under it.
-	const unhit = (options.missing ?? []).filter((entry) => {
-		const scope = scopeEntryKeys(cwd, [entry]);
-		return !results.some((result) => fileIsInScope(result.file, scope));
-	});
-	const notFound =
-		unhit.length > 0 ? notFoundOnDisk(toolBaseDir(cwd), unhit) : undefined;
-	if (notFound && unhit.length === options.paths?.length)
-		return { available: true, query, results: [], refusal: notFound };
+	const { refusal, skippedNote } = unfoundPaths(cwd, options, results);
+	if (refusal) return { available: true, query, results: [], refusal };
 
 	const { getCachedReviewGraph } = await import("./review-graph/builder.js");
 	const graph = getCachedReviewGraph(cwd);
@@ -695,7 +711,7 @@ export async function symbolSearch(
 		results: hits,
 		coverage: { files: index.docCount, truncated: index.truncated === true },
 		snapshotGeneratedAt: snapshot?.generatedAt,
-		...(notFound ? { skippedNote: `⚠ Skipped ${notFound}` } : {}),
+		...(skippedNote ? { skippedNote } : {}),
 	};
 }
 

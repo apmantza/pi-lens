@@ -1314,6 +1314,33 @@ describe("pi-lens MCP unknown arguments (#3749)", { retry: 2 }, () => {
 		expect(result.structuredContent).toBeUndefined();
 	}, 25_000);
 
+	// #6883: before the word index is built, MCP's retry answer names a missing
+	// path too; when every named path is missing it is an error.
+	it("names a missing symbol_search path before the index is built", async () => {
+		const note = `1 path(s) not found on disk: ${path.join("src", "nope.ts")}`;
+		// A fresh workspace per call: the first call's build must not warm the next.
+		const cold = async (paths: string[]) => {
+			const env = setupTestEnvironment("pi-lens-mcp-cold-missing-");
+			try {
+				fs.writeFileSync(path.join(env.tmpDir, "a.ts"), "export {};\n");
+				return await call("pilens_symbol_search", {
+					query: "authenticate",
+					cwd: env.tmpDir,
+					paths,
+				});
+			} finally {
+				env.cleanup();
+			}
+		};
+		const mixed = await cold(["a.ts", "src/nope.ts"]);
+		expect(mixed.isError).not.toBe(true);
+		expect(mixed.content[0]?.text).toContain("retry");
+		expect(mixed.content[0]?.text).toContain(`⚠ Skipped ${note}`);
+		const gone = await cold(["src/nope.ts"]);
+		expect(gone.isError).toBe(true);
+		expect(firstLine(gone)).toBe(note);
+	}, 25_000);
+
 	it("keeps a warning for a spelling that is not a declared alias", async () => {
 		const result = await call("pilens_diagnostics", {
 			file_path: "/tmp/x/bad.ts",
