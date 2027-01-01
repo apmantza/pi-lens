@@ -428,11 +428,11 @@ complete field definitions are in
 
 Shared idle window (ms) after which every language-service client releases its
 hydrated program and shuts down, rebuilding on the next request, on the pi host
-and the MCP host alike. All servers also stop about six minutes after
-the last turn end in pi, or the last tool call in an MCP host. This window does not stop a server
-declared `resident` (#5700): today
-the five project indexers held by #3952 (expert, kotlin, powershell, rust,
-svelte). Which servers are declared which way, and the nightly measurement
+and the MCP host alike. The window set here does not stop a server
+declared `resident` (#5700): today the five project indexers held by #3952
+(expert, kotlin, powershell, rust, svelte). A separate reset stops all servers,
+resident ones too, about six minutes after the last turn end in pi, or after the
+last tool call in an MCP host. Which servers are declared which way, and the nightly measurement
 behind each declaration, is in
 [`lsp-idle-eviction.md`](lsp-idle-eviction.md).
 When unset or invalid, `PI_LENS_TS_IDLE_EVICT_MS` (below) is read.
