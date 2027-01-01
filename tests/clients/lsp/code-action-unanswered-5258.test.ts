@@ -27,10 +27,37 @@ import type { ActionableWarningsReport } from "../../../clients/actionable-warni
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { runPersistentReverify } from "../../../clients/persistent-reverify.js";
+import { getLSPService, resetLSPService } from "../../../clients/lsp/index.js";
+import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 
-type Reply = "default" | "null" | "exit" | "content-modified" | "malformed";
+type Reply =
+	| "default"
+	| "null"
+	| "exit"
+	| "content-modified"
+	| "malformed"
+	| "per-diagnostic";
+
+const row = (code: string, from: [number, number], to: [number, number]) => ({
+	severity: 1,
+	code,
+	message: code,
+	range: {
+		start: { line: from[0], character: from[1] },
+		end: { line: to[0], character: to[1] },
+	},
+});
+
+const ROWS = [
+	row("LEFT", [0, 0], [0, 5]),
+	row("RIGHT", [0, 10], [0, 15]),
+	row("NEXT", [0, 15], [0, 18]),
+	row("ZERO", [1, 4], [1, 4]),
+	row("MULTI", [2, 2], [4, 3]),
+	row("LAST", [6, 0], [6, 4]),
+];
 
 describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 	let tmp: string;
@@ -59,7 +86,7 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 		FAKE_LSP_DIAGNOSTIC_MESSAGE: "unused",
 	});
 
-	function register(reply: Reply): string {
+	function register(reply: Reply, extra: NodeJS.ProcessEnv = {}): string {
 		const filePath = path.join(tmp, "main.fkr");
 		fs.writeFileSync(filePath, "fn main() {}\n");
 		const server = {
@@ -69,7 +96,10 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 			idleEviction: "resident",
 			root: async () => tmp,
 			spawn: async () => ({
-				process: await spawnFakeLspServer({ cwd: tmp, env: env(reply) }),
+				process: await spawnFakeLspServer({
+					cwd: tmp,
+					env: { ...env(reply), ...extra },
+				}),
 				source: "test",
 			}),
 		};
@@ -207,4 +237,125 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 	it("the re-verify keeps a carried warning when the server answers ContentModified", async () => {
 		await expectKept("content-modified");
 	}, 30_000);
+
+	// #6866: the context was every stored diagnostic of the file, so a server
+	// that answers for each of them (as typescript-language-server does) put
+	// other errors' quick fixes under each blocking error. LSP 3.18
+	// CodeActionContext.diagnostics: the rows overlapping the asked range.
+	it("sends only the diagnostics that overlap the asked range (#6866)", async () => {
+		const filePath = register("per-diagnostic", {
+			FAKE_LSP_PULL_DIAGNOSTIC_ITEMS: JSON.stringify(ROWS),
+		});
+		const content = "abcdefghijklmnopqrstuvwxyz\n".repeat(8);
+		fs.writeFileSync(filePath, content);
+		await service.touchFile(filePath, content, {
+			diagnostics: "document",
+			source: "test",
+		});
+		// Premise: the server really published every row before the lookups.
+		expect(await service.getDiagnostics(filePath)).toHaveLength(ROWS.length);
+
+		const cases: [string, [number, number, number, number], string[]][] = [
+			["a row's own range", [0, 0, 0, 5], ["LEFT"]],
+			["a neighbour that only touches", [0, 10, 0, 15], ["RIGHT"]],
+			["a cursor inside a row", [0, 12, 0, 12], ["RIGHT"]],
+			["a cursor at a row's start", [0, 0, 0, 0], ["LEFT"]],
+			["a cursor at a row's end", [0, 5, 0, 5], ["LEFT"]],
+			["a cursor between rows", [0, 7, 0, 7], []],
+			["a zero-width row's own range", [1, 4, 1, 4], ["ZERO"]],
+			["a range that ends at a zero-width row", [1, 0, 1, 4], ["ZERO"]],
+			["a range around a zero-width row", [1, 0, 1, 9], ["ZERO"]],
+			["a cursor inside a multi-line row", [3, 0, 3, 0], ["MULTI"]],
+			["a multi-line range over two rows", [4, 0, 6, 2], ["MULTI", "LAST"]],
+			[
+				"a range that holds several rows",
+				[0, 0, 0, 20],
+				["LEFT", "RIGHT", "NEXT"],
+			],
+			["a line with no row", [7, 0, 7, 5], []],
+		];
+		const got: Record<string, string[] | undefined> = {};
+		for (const [name, [line, character, endLine, endCharacter]] of cases) {
+			const actions = await service.codeAction(
+				filePath,
+				line,
+				character,
+				endLine,
+				endCharacter,
+			);
+			got[name] = actions?.map((a) => a.title);
+		}
+		expect(got).toEqual(
+			Object.fromEntries(
+				cases.map(([name, , codes]) => [
+					name,
+					codes.map((code) => "Fix " + code),
+				]),
+			),
+		);
+	});
+
+	// #6866 r2: `lsp_navigation` filled a missing column with 1, so a line-only
+	// codeAction on an indented error asked a cursor that touches nothing and
+	// answered "no quick fixes" once the context was filtered by range.
+	it("asks about whole lines when lsp_navigation gets no column (#6866)", async () => {
+		const rows = [
+			row("FIRST", [0, 4], [0, 8]),
+			row("SECOND", [1, 4], [1, 8]),
+			// after an astral character: inside the line only by UTF-16 length
+			row("LAST", [1, 11], [1, 12]),
+			row("OTHER", [2, 4], [2, 8]),
+		];
+		const filePath = register("per-diagnostic", {
+			FAKE_LSP_PULL_DIAGNOSTIC_ITEMS: JSON.stringify(rows),
+		});
+		const content = "    indented\r\n    next \u{1F600}x\r\n    last\r\n";
+		fs.writeFileSync(filePath, content);
+		await getLSPService().touchFile(filePath, content, {
+			diagnostics: "document",
+			source: "test",
+		});
+		expect(await getLSPService().getDiagnostics(filePath)).toHaveLength(
+			rows.length,
+		);
+		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+		const cases: [string, Record<string, unknown>, string[]][] = [
+			["a line", { line: 1 }, ["FIRST"]],
+			["a line, UTF-16 end", { line: 2 }, ["SECOND", "LAST"]],
+			["two lines", { line: 1, endLine: 2 }, ["FIRST", "SECOND", "LAST"]],
+			["no line or column", {}, ["FIRST"]],
+			["an explicit column", { line: 1, character: 1 }, []],
+			["an end column", { line: 1, endCharacter: 3 }, []],
+			["a symbol", { line: 2, symbol: "next" }, ["SECOND"]],
+			["a symbol not on the line", { line: 2, symbol: "absent" }, ["SECOND"]],
+			["a line past the end", { line: 99 }, []],
+		];
+		const got: Record<string, string[]> = {};
+		for (const [name, params] of cases) {
+			const result = await tool.execute(
+				name,
+				{ operation: "codeAction", path: filePath, ...params },
+				new AbortController().signal,
+				null,
+				{ cwd: tmp },
+			);
+			expect(result.isError).toBeUndefined();
+			if (name === "a line") {
+				// the note on the resolved column must not still say "column 1"
+				expect(JSON.stringify(result.details)).toContain("whole lines");
+			}
+			got[name] = [
+				...new Set(String(result.content[0]?.text).match(/Fix [A-Z]+/g)),
+			];
+		}
+		resetLSPService();
+		expect(got).toEqual(
+			Object.fromEntries(
+				cases.map(([name, , codes]) => [
+					name,
+					codes.map((code) => "Fix " + code),
+				]),
+			),
+		);
+	});
 });
