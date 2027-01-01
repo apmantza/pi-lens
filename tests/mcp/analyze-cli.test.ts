@@ -851,7 +851,7 @@ function startWarmAnalyzeStub(
 // which the bin never dials.
 const WORKSPACE_NAME_SHARED = ambientSocketNameIsShared();
 
-const FRAMED_ADVISORY = `${AUTOMATION_FRAMING}Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
+const FRAMED_ADVISORY = `${AUTOMATION_FRAMING}Fix 🔴 blockers before continuing.
 
 🔴 knip: 2 unused exports in clients/thing.ts`;
 
@@ -1161,7 +1161,7 @@ describe("pi-lens-analyze turn-end mode", { retry: 2 }, () => {
 			expect(code).toBe(0);
 			expect(stdout).toContain("🔎 pi-lens turn-end");
 			expect(stdout).toContain("🔴 knip: 2 unused exports");
-			expect(stdout).toContain("Address 🔴 blockers before continuing");
+			expect(stdout).toContain("Fix 🔴 blockers before continuing");
 			expect(stdout).not.toContain("not a user request");
 			expect(stub.requests[0]).toEqual({
 				route: "turn-end",

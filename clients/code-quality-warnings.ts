@@ -3,7 +3,7 @@ import { type CacheManager, fromTurnStateKey } from "./cache-manager.js";
 import type { PathKey } from "./path-types.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
-import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
+import { getProjectDataDir } from "./file-utils.js";
 import { normalizeMessage, stableFindingId } from "./finding-identity.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import { appendWarningHistory } from "./warning-history-log.js";
@@ -339,61 +339,39 @@ export function appendCodeQualityWarningsHistory(
 }
 
 /**
- * The turn-end advisory for this report.
- *
- * `cwd` is REQUIRED for the same reason as
- * {@link formatActionableWarningsAdvisory} (#2521): this advisory carried the
- * identical hardcoded-legacy-path defect, one cache key over.
+ * The turn-end advisory for this report: one line (#6869). `deltaOnly` false
+ * (`--no-delta`) drops "new", which would not be true of the listed rows.
+ * `lens_diagnostics mode=delta` reads the cache this report is written to, so
+ * no report path is named.
  */
 export function formatCodeQualityWarningsAdvisory(
 	report: CodeQualityWarningsReport,
-	cwd: string,
 	host: LensToolHost = "pi",
+	deltaOnly = true,
 ): string | undefined {
-	if (report.summary.warnings === 0) return undefined;
+	const { warnings, files } = report.summary;
+	if (warnings === 0) return undefined;
 	const topRules = report.summary.topRules
 		.slice(0, 3)
 		.map((entry) => `${entry.rule}×${entry.count}`)
 		.join(", ");
-	// #1777: name the tiers, in the same descending-loudness order the on-demand
-	// ast-grep surface uses (`formatDiagnostics`, clients/ast-grep-client.ts).
-	// A tier with no findings is omitted rather than printed as zero.
-	const byTier = report.summary.byTier ?? { warning: 0, info: 0, hint: 0 };
-	// The line is worth its space only when a quiet tier is present; an
-	// all-warning turn already says everything in the count above.
-	const tiers =
-		byTier.hint || byTier.info
-			? [
-					byTier.warning ? `${byTier.warning} warning` : undefined,
-					byTier.info ? `${byTier.info} info` : undefined,
-					byTier.hint ? `${byTier.hint} hint` : undefined,
-				]
-					.filter(Boolean)
-					.join(", ")
-			: "";
-	// #2535 F3: a known tool with no mapping on this host resolves to
-	// undefined — omit the instruction rather than naming a dead tool.
-	const diagnosticsTool = resolveLensToolName("lens_diagnostics", host);
-	return [
-		`Code-quality warnings introduced/touched this turn: ${report.summary.warnings} across ${report.summary.files} file(s).`,
-		tiers
-			? `By tier: ${tiers}. Hint and info are style opinions, not defects.`
-			: undefined,
-		topRules ? `Top rules: ${topRules}` : undefined,
-		// #2521: tool route first (`mode=delta` covers the code-quality cache
-		// as well as the actionable one), resolved path second.
-		// #2535 F3: omit when unmapped on this host, never name a dead tool
-		// (pinned available on both hosts; defensive only).
-		diagnosticsTool
-			? `Use ${diagnosticsTool} with mode=delta to inspect these warnings.`
-			: undefined,
-		"No action required unless you are already refactoring these areas.",
-		`Raw report (only if you need the JSON): ${displayProjectDataPath(
-			cwd,
-			"cache",
-			"code-quality-warnings.json",
-		)}`,
-	]
-		.filter(Boolean)
-		.join("\n");
+	// #1777: count by tier, loudest first; an empty tier is left out. A report
+	// persisted without the split counts plain findings.
+	const byTier = report.summary.byTier;
+	const plural = (count: number, noun: string): string =>
+		`${count} ${noun}${count === 1 ? "" : "s"}`;
+	const tiers = byTier
+		? [
+				byTier.warning ? plural(byTier.warning, "warning") : undefined,
+				byTier.info ? `${byTier.info} info` : undefined,
+				byTier.hint ? plural(byTier.hint, "hint") : undefined,
+			]
+				.filter(Boolean)
+				.join(", ")
+		: plural(warnings, "finding");
+	const counts = deltaOnly ? tiers.replace(/^(\d+) /, "$1 new ") : tiers;
+	// #2535 F3: a tool with no mapping on this host resolves to undefined; name
+	// no dead tool. Defensive: `lens_diagnostics` is mapped on both hosts.
+	const tool = resolveLensToolName("lens_diagnostics", host);
+	return `ℹ️ ${counts} in ${plural(files, "file")}${topRules ? ` (${topRules})` : ""}. Optional${tool ? `; list: ${tool} mode=delta` : ""}`;
 }

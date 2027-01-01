@@ -754,7 +754,9 @@ describe("pointer-only advisories keep their pull record when the cap cuts them 
 				]);
 
 				const first = await endTurn(rig);
-				expect(first.includes("Code-quality warnings introduced")).toBe(shown);
+				expect(first.includes("; list: lens_diagnostics mode=delta")).toBe(
+					shown,
+				);
 				const report = rig.cacheManager.readCache<{
 					summary: { warnings: number };
 				}>("code-quality-warnings", rig.cwd)?.data;
@@ -762,7 +764,7 @@ describe("pointer-only advisories keep their pull record when the cap cuts them 
 
 				nextTurn(rig, 2);
 				expect(await endTurn(rig)).not.toContain(
-					"Code-quality warnings introduced",
+					"; list: lens_diagnostics mode=delta",
 				);
 			} finally {
 				rig.cleanup();

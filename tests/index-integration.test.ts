@@ -424,6 +424,8 @@ describe("index.ts integration", () => {
 					"ast_grep_outline",
 					"lsp_navigation",
 					"lens_diagnostic_mark",
+					"project_report",
+					"effective_config",
 				]),
 			);
 
@@ -786,7 +788,13 @@ describe("index.ts integration", () => {
 				level: "debug",
 				message: "situational tool dead weight",
 				metadata: {
-					tools: ["ast_grep_outline", "lsp_navigation", "lens_diagnostic_mark"],
+					tools: [
+						"ast_grep_outline",
+						"lsp_navigation",
+						"lens_diagnostic_mark",
+						"project_report",
+						"effective_config",
+					],
 				},
 			});
 			expect(
@@ -849,6 +857,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 			if (reason !== "reload") {
 				expect(rows[1]?.metadata?.tools).toEqual([
@@ -857,6 +867,8 @@ describe("index.ts integration", () => {
 					"ast_grep_outline",
 					"lsp_navigation",
 					"lens_diagnostic_mark",
+					"project_report",
+					"effective_config",
 				]);
 			}
 		},
@@ -911,6 +923,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 			expect(rows[1]?.metadata?.tools).toEqual([
 				"ast_grep_search",
@@ -918,6 +932,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 		},
 		INTEGRATION_TIMEOUT_MS,
@@ -955,6 +971,8 @@ describe("index.ts integration", () => {
 					"ast_grep_outline",
 					"lsp_navigation",
 					"lens_diagnostic_mark",
+					"project_report",
+					"effective_config",
 				].filter((name) => mock.activeTools.has(name)),
 			).toEqual([]);
 			await handlers.session_shutdown?.[0]?.({}, ctx);
@@ -972,6 +990,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 		},
 		INTEGRATION_TIMEOUT_MS,
@@ -1024,6 +1044,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 		},
 		INTEGRATION_TIMEOUT_MS,
@@ -1081,6 +1103,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 
 			await handlers.session_shutdown?.[0]?.({ reason: "quit" }, ctx);
@@ -1091,6 +1115,8 @@ describe("index.ts integration", () => {
 				"ast_grep_outline",
 				"lsp_navigation",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			]);
 		},
 		INTEGRATION_TIMEOUT_MS,
@@ -3167,9 +3193,7 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 			)?.messages
 				?.map((message) => message.content)
 				.join("\n");
-			expect(messages).toContain(
-				"[pi-lens automated check — not a user request]",
-			);
+			expect(messages).toContain("[pi-lens, not a user request]");
 			expect(messages).toContain("[from a prior turn");
 			expect(messages).toContain("FAIL test/app.test.ts:1");
 			const secondContext = await mock.emit(

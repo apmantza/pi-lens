@@ -13,7 +13,7 @@ function documentedToolBaselines(): { active: string[]; lazy: string[] } {
 		),
 		"utf8",
 	);
-	const lazyStart = docs.indexOf("Five situational tools");
+	const lazyStart = docs.search(/\w+ situational tools/);
 	const section = docs.slice(
 		lazyStart,
 		docs.indexOf("are registered", lazyStart),

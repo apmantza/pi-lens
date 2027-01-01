@@ -153,7 +153,7 @@ export function fit(
 		// rides the blocker replay, so every advisory part gets the label.
 		...advisories.map((raw) => ({
 			raw,
-			text: `ℹ️ Advisory${tellsError(raw) ? "" : " — no action required this turn"}:\n${raw}`,
+			text: `ℹ️ Advisory${tellsError(raw) ? "" : " (optional)"}:\n${raw}`,
 		})),
 	];
 	const newParts = composeParts(newBlockers);

@@ -2345,8 +2345,8 @@ function activateExtension(
 	// owns the same tool name, registerTool throws and would abort extension load.
 	// Catch the collision silently so both extensions can coexist.
 	//
-	// Always-active tools (5): stay on for every turn — cheap, broadly useful,
-	// or (in the loader's case) required to bootstrap dynamic activation below.
+	// Always-active tools (5, and the loader): stay on for every turn, cheap and broadly
+	// useful, or (in the loader's case) required to bootstrap dynamic activation below.
 	const alwaysActiveTools = [
 		createLensDiagnosticsTool(
 			cacheManager,
@@ -2367,8 +2367,6 @@ function activateExtension(
 			(name, filePath) => getLensFlag(name, filePath),
 		),
 		createSymbolSearchTool(() => runtime.projectRoot),
-		createEffectiveConfigTool(() => runtime.projectRoot, noToolFlag),
-		createProjectReportTool(() => runtime.projectRoot),
 		createModuleReportTool(() => runtime.projectRoot),
 		createReadSymbolTool(
 			() => runtime.projectRoot,
@@ -2409,13 +2407,15 @@ function activateExtension(
 			return false;
 		}
 	};
-	// Situational tools (6): registered but, on hosts that support pi's dynamic
-	// tooling (`pi.getActiveTools`/`pi.setActiveTools`), left inactive at load —
+	// Situational tools (7; #6869 added two rare ones): registered but, on
+	// hosts that support pi's dynamic tooling (`pi.getActiveTools`/`pi.setActiveTools`), left inactive at load —
 	// deactivated in the block below right after registration. The model
 	// activates the ones it needs via `pi_lens_activate_tools`. On hosts without
 	// that API this whole tier is simply left statically active, matching
 	// pi-lens's behavior before this feature existed.
 	const lazyTools = [
+		createEffectiveConfigTool(() => runtime.projectRoot, noToolFlag),
+		createProjectReportTool(() => runtime.projectRoot),
 		createAstGrepSearchTool(astGrepClient),
 		createAstGrepReplaceTool(astGrepClient, () =>
 			runtime.captureSessionGeneration(),
@@ -2596,7 +2596,7 @@ function activateExtension(
 		}
 	}
 
-	// Dynamic tooling (#pi 0.80.x+): deactivate the 5 situational tools so they
+	// Dynamic tooling (#pi 0.80.x+): deactivate the 7 situational tools so they
 	// start inactive and the model must call `pi_lens_activate_tools` to bring
 	// them in (next-turn visibility, per the docs' loader pattern). This used
 	// to run synchronously right here, immediately after registration — but

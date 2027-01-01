@@ -70,8 +70,7 @@ const CLEAN = "No issues across 1 file diagnosed this session. ✓";
 const HINT =
 	"💡 Refactor this pattern to a safer, explicit form matching project conventions.";
 const TICK = "✓ JavaScript/TypeScript clean";
-const HEAD =
-	"Address 🔴 blockers before continuing; ℹ️ advisories are informational only. | ";
+const HEAD = "Fix 🔴 blockers before continuing. | ";
 const HELD = `⚠ 1 file still holds a recorded blocker no check has retired, so no findings here is not a clean result: ${T} (1).`;
 const gap = (what: string, file = T) =>
 	`⚠ 1 file not checked, so no findings is not a clean result: ${file}: ${what}.`;
@@ -300,7 +299,7 @@ const CASES: Record<
 			turnEnd: differs(
 				"known defect: the turn end does not count the new warning (#6776)",
 				[
-					"ℹ️ Advisory — no action required this turn: | Code-quality warnings introduced/touched this turn: 1 across 1 file(s). | Top rules: note×1 | Use lens_diagnostics with mode=delta to inspect these warnings. | No action required unless you are already refactoring these areas. | Raw report (only if you need the JSON): <data>/cache/code-quality-warnings.json",
+					"ℹ️ Advisory (optional): | ℹ️ 1 new warning in 1 file (note×1). Optional; list: lens_diagnostics mode=delta",
 				],
 				[""],
 			),
@@ -327,7 +326,7 @@ const CASES: Record<
 			),
 			turnEnd: differs(
 				"known defect: the turn end does not count the new warning (#6776)",
-				[expect.stringContaining("introduced/touched this turn: 1 across")],
+				[expect.stringContaining("1 new warning in 1 file")],
 				[""],
 			),
 			session: differs(

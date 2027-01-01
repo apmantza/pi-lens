@@ -1,8 +1,8 @@
 {
 	"pi": {
-		"budget": 21790,
-		"descriptionTotal": 3783,
-		"schemaTotal": 16026,
+		"budget": 19105,
+		"descriptionTotal": 3228,
+		"schemaTotal": 14140,
 		"tools": {
 			"ast_grep_outline": {
 				"description": 357,
@@ -25,43 +25,43 @@
 				"schema": 1066
 			},
 			"lens_diagnostics": {
-				"description": 258,
-				"schema": 3193
+				"description": 162,
+				"schema": 2546
 			},
 			"lsp_navigation": {
 				"description": 307,
 				"schema": 2145
 			},
 			"module_report": {
-				"description": 505,
-				"schema": 1677
+				"description": 375,
+				"schema": 984
 			},
 			"pi_lens_activate_tools": {
 				"description": 97,
-				"schema": 302
+				"schema": 338
 			},
 			"project_report": {
-				"description": 456,
+				"description": 438,
 				"schema": 528
 			},
 			"read_enclosing": {
-				"description": 275,
-				"schema": 922
+				"description": 160,
+				"schema": 752
 			},
 			"read_symbol": {
-				"description": 260,
-				"schema": 593
+				"description": 140,
+				"schema": 412
 			},
 			"symbol_search": {
-				"description": 439,
-				"schema": 1152
+				"description": 363,
+				"schema": 921
 			}
 		}
 	},
 	"mcp": {
-		"budget": 21923,
-		"descriptionTotal": 3871,
-		"schemaTotal": 16059,
+		"budget": 19153,
+		"descriptionTotal": 3274,
+		"schemaTotal": 14137,
 		"tools": {
 			"pilens_analyze": {
 				"description": 86,
@@ -76,8 +76,8 @@
 				"schema": 1679
 			},
 			"pilens_diagnostics": {
-				"description": 258,
-				"schema": 3282
+				"description": 162,
+				"schema": 2635
 			},
 			"pilens_effective_config": {
 				"description": 308,
@@ -96,11 +96,11 @@
 				"schema": 2234
 			},
 			"pilens_module_report": {
-				"description": 554,
-				"schema": 1773
+				"description": 410,
+				"schema": 1080
 			},
 			"pilens_project_report": {
-				"description": 491,
+				"description": 473,
 				"schema": 617
 			},
 			"pilens_project_scan": {
@@ -108,12 +108,12 @@
 				"schema": 401
 			},
 			"pilens_read_enclosing": {
-				"description": 296,
-				"schema": 1011
+				"description": 174,
+				"schema": 841
 			},
 			"pilens_read_symbol": {
-				"description": 288,
-				"schema": 689
+				"description": 154,
+				"schema": 508
 			},
 			"pilens_rebuild": {
 				"description": 102,
@@ -128,8 +128,8 @@
 				"schema": 56
 			},
 			"pilens_symbol_search": {
-				"description": 467,
-				"schema": 1248
+				"description": 384,
+				"schema": 1017
 			},
 			"pilens_turn_end": {
 				"description": 96,

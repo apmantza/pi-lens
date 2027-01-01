@@ -2610,7 +2610,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		expect(await heading("echo a", "echo c")).toBe("ℹ️ Advisory:");
 		expect(await heading("echo c", "echo d")).toBe("ℹ️ Advisory:");
 		expect(await heading("echo b # SCAN_ERR", "echo b # SCAN_WARN")).toBe(
-			"ℹ️ Advisory — no action required this turn:",
+			"ℹ️ Advisory (optional):",
 		);
 		await s.end();
 	});
@@ -3080,9 +3080,7 @@ describe("#6636 a file's old warnings are not told as new", () => {
 
 		const seen = await readers(s);
 		expect(seen.told).toEqual(["8:SC2086"]);
-		expect(seen.turn).toContain(
-			"Code-quality warnings introduced/touched this turn: 1 across",
-		);
+		expect(seen.turn).toContain("ℹ️ 1 new warning in");
 		expect(seen.panel).toEqual(SH_OLD);
 		await s.end();
 	});

@@ -34,7 +34,6 @@
   "finding": [
    "`\\n\\n${withheldText}`",
    "`inline_blocker: retired or narrowed to its uncovered source rows for ${info.filePath}`",
-   "'Query pi-lens diagnostics from the session cache or an active LSP probe, at paths or workspace scope. Empty cache is not proof of clean; probe changed paths when findings are absent or stale. Example: `{source: \"lsp\", scope: \"paths\", paths: [\"src/app.ts\"]}`.'",
    "\"lens_diagnostics source=session reads the session cache and an empty cache is not proof of a clean file; use source=lsp scope=paths for changed files when cached findings are absent or stale\"",
    "`lens_diagnostics lsp — ${text.split(\"\\n\")[0] ?? \"error\"}`",
    "`lens_diagnostics${scope} — incomplete (${details.incompleteFiles} files not confirmed)`",
@@ -52,9 +51,6 @@
    "`${e} errors`",
    "`${w} warnings`",
    "`lens_diagnostics ${mode} — ${parts.join(\" · \")}${cacheVerdict === \"inconclusive\" || cacheVerdict === \"unverified\" ? ` · ${cacheVerdict}` : \"\"}${auxSessionSuffix(details)}${uncheckedSuffix} (${files} files)${coldSuffix}${failedSuffix}`",
-   "\"Evidence source: session cache (empty cache is not proof of a \"",
-   "\"delta = current turn; all = cache-only; full = active LSP scan of paths. Empty cache is not proof of clean.\"",
-   "\"Filter by severity threshold (default: all): error shows errors; warning includes errors and warnings; information includes errors, warnings, and information; hint and all show every known tier.\"",
    "\"blocker_freshness_widget_gate\"",
    "\"🔴\"",
    "\"actionable-warnings\"",
@@ -122,13 +118,17 @@
    "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`",
    "` · ${omitted} auxiliary omitted${filtered > 0 ? ` · ${filtered} rule-filtered` : \"\"}`",
    "` · ${details.auxiliaryOmittedCount ?? 0} auxiliary omitted${(details.ruleFilteredOutCount ?? 0) > 0 ? ` · ${details.ruleFilteredOutCount} rule-filtered` : \"\"}`",
-   "\"Presentation of auxiliary findings (default summary): summary groups non-blocking auxiliary rows by rule, full renders them inline, none omits them with a counted disclosure. An explicit value always wins over includeRules auto-promotion.\"",
-   "\"Keep only findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); applies to primary and auxiliary rows. Non-empty without an explicit auxiliary mode renders auxiliaries inline.\"",
-   "\"Omit findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); wins over includeRules.\"",
-   "\"Page offset into the auxiliary rule-type summary (integer >= 0, default 0); pair with the nextRuleOffset value the rendered text reports when the summary is char-capped.\"",
    "`${plan.summaryBlock.lines.join(\"\\n\")}\\n`",
    "`${auxDisclosureLines.join(\"\\n\")}\\n`",
-   "`Current turn delta: ${deltaPopulation} finding${deltaPopulation === 1 ? \"\" : \"s\"} summarized or filtered out \\u2014 see below.`"
+   "`Current turn delta: ${deltaPopulation} finding${deltaPopulation === 1 ? \"\" : \"s\"} summarized or filtered out \\u2014 see below.`",
+   "\"Query pi-lens diagnostics from the session cache or an active LSP probe. Empty cache is not proof of clean; probe changed paths when findings are absent or stale.\"",
+   "\"`lsp` probes now; `session` reads the session cache (empty cache ≠ clean).\"",
+   "\"delta = current turn; all = cache only; full = active LSP scan of paths.\"",
+   "\"Threshold (default all): a level includes the more severe ones; hint and all show every tier.\"",
+   "\"Auxiliary findings (default summary): summary groups non-blocking rows by rule, full inlines them, none omits them with a count. An explicit value beats includeRules promotion.\"",
+   "\"Keep only tool:rule, bare rule or tool:* matches (case-insensitive). Without `auxiliary`, auxiliary matches render inline.\"",
+   "\"Omit matches (same forms); beats includeRules.\"",
+   "\"Auxiliary rule-summary page offset (default 0); use the reported nextRuleOffset.\""
   ],
   "neutral": [
    "\"refreshRunners not requested this call (quick mode) — pass \"",
@@ -150,26 +150,15 @@
    "`, ${adv} hint${adv === 1 ? \"\" : \"s\"}`",
    "\"session\"",
    "\"lsp\"",
-   "\"clean file — use source=lsp for changed files) or an active LSP probe.\"",
    "\"paths\"",
    "\"workspace\"",
-   "\"Coverage scope: explicit paths, or workspace (default: current turn's delta for source=session).\"",
    "\"all\"",
    "\"full\"",
-   "\"One file or directory for source=lsp checks.\"",
    "\"Alias for `path`.\"",
-   "\"Source=lsp batch concurrency (maximum 16).\"",
-   "\"Source=lsp per-file wait budget in milliseconds.\"",
    "\"primary\"",
-   "\"Source=lsp server coverage: primary or all.\"",
    "\"cached\"",
    "\"cheap\"",
    "\"none\"",
-   "\"Analyzer refresh mode for full view.\"",
-   "\"Project-file limit for cheap runners.\"",
-   "\"File limit for the LSP sweep.\"",
-   "\"Include generated-name paths in full scans.\"",
-   "\"Explicit project directory for heavyweight analyzers; it must exist and resolve strictly below the home directory.\"",
    "`Files or directories to filter. ${PATHS_GLOB_CLAUSE}`",
    "\"text\"",
    "\"phase\"",
@@ -248,7 +237,17 @@
    "` and ${noDiagnosticsDropped.length - 5} more file(s)`",
    "`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName(\"lens_diagnostics\", options.host ?? \"pi\") ?? \"diagnostics\"} source=lsp with the file as path`",
    "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`",
-   "\"summary\""
+   "\"summary\"",
+   "\"Default for source=session: the current turn's delta.\"",
+   "\"File or directory for source=lsp.\"",
+   "\"source=lsp batch concurrency (max 16).\"",
+   "\"source=lsp per-file wait, ms.\"",
+   "\"source=lsp servers.\"",
+   "\"Analyzer refresh in mode=full.\"",
+   "\"File cap for cheap runners.\"",
+   "\"File cap for the LSP sweep.\"",
+   "\"Full scans include generated-name paths.\"",
+   "\"Project dir for heavyweight analyzers; must exist, strictly under home.\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -1328,7 +1327,8 @@
    "\"lsp\"",
    "\"dispatch\"",
    "\"advisory_injected\"",
-   "\"|\""
+   "\"|\"",
+   "\"no-delta\""
   ]
  },
  "clients/turn-end/lanes/dead-code.ts": {
@@ -1928,7 +1928,6 @@
   "neutral": [
    "`turn-end:deferred-skip-cause-ack:${identity.address}`",
    "\"end\"",
-   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" — no action required this turn\"}:\\n${raw}`",
    "\"tool_result\"",
    "\"turn-end-sections-held\"",
    "\"turn-end\"",
@@ -1946,7 +1945,8 @@
    "\"\\n\"",
    "\"\"",
    "\"turn_end\"",
-   "\"lens-guard\""
+   "\"lens-guard\"",
+   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" (optional)\"}:\\n${raw}`"
   ]
  },
  "clients/turn-end/deps.ts": {

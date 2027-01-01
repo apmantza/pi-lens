@@ -121,7 +121,7 @@ interface TurnEndView {
 	text: string;
 	/**
 	 * The framing header `consumeTurnEndFindings` prepends (`AUTOMATION_FRAMING`
-	 * plus either the imperative "Address 🔴 blockers" line or the historical
+	 * plus either the imperative "Fix 🔴 blockers" line or the historical
 	 * preamble a superseded provenance record earns). Held separately so it
 	 * cannot be mistaken for a blocker section — it is a wrapper, not a finding.
 	 */
@@ -130,7 +130,7 @@ interface TurnEndView {
 	blockers: string[];
 	/** The between-tier sections (`🔑 ACTION NEEDED`, #1622's demotion target). */
 	actionNeeded: string[];
-	/** Sections explicitly labelled "no action required this turn". */
+	/** Sections under the advisory heading. */
 	advisories: string[];
 	/** True when this turn produced no agent-facing message at all. */
 	silent: boolean;
@@ -148,8 +148,19 @@ function splitTurnEndView(text: string): TurnEndView {
 	// `consumeTurnEndFindings` prepends its framing header as its own
 	// `\n\n`-separated block. Peel it off before tiering, or every turn appears
 	// to carry one extra blocker section that no composer ever pushed.
-	const framing = all[0]?.startsWith(AUTOMATION_FRAMING) ? all[0] : "";
-	const sections = framing ? all.slice(1) : all;
+	// #6869: without an instruction block the header sits on the first
+	// section's own line.
+	const headed = all[0]?.startsWith(AUTOMATION_FRAMING) ? all[0] : "";
+	const inline =
+		headed !== "" &&
+		!headed.includes("blockers before continuing") &&
+		!headed.startsWith(`${AUTOMATION_FRAMING}Historical finding`);
+	const framing = inline ? AUTOMATION_FRAMING.trim() : headed;
+	const sections = inline
+		? [headed.slice(AUTOMATION_FRAMING.length), ...all.slice(1)]
+		: headed
+			? all.slice(1)
+			: all;
 	return {
 		text,
 		framing,
@@ -442,8 +453,14 @@ export function createTurnHarness(options: TurnHarnessOptions = {}): {
 			// it, so provenance validation (and the historical framing a
 			// superseded record earns) runs the same way it does in production.
 			const content =
-				consumeTurnEndFindings(cacheManager, env.tmpDir, runtime)?.messages?.[0]
-					?.content ?? "";
+				(
+					consumeTurnEndFindings(
+						cacheManager,
+						env.tmpDir,
+						runtime,
+						runtime.telemetrySessionId,
+					) ?? consumeTurnEndFindings(cacheManager, env.tmpDir, runtime)
+				)?.messages?.[0]?.content ?? "";
 			return splitTurnEndView(content);
 		},
 		provenanceStatus(files, mutate) {

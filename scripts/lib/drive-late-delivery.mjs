@@ -47,8 +47,8 @@ const textOf = (content) =>
 				.map((block) => (block?.type === "text" ? block.text : ""))
 				.join("\n");
 
-/** How the turn end's summary opens its list of rules. */
-const TOP_RULES = "Top rules: ";
+/** What closes the list of rules in the turn end's summary line. */
+const RULES_END = "). Optional";
 
 /** The most held-back notes a "cannot tell" line is looked for with. */
 const MAX_HELD_NOTES = 100;
@@ -69,14 +69,16 @@ function countsNotes(text, unknownLine) {
 /**
  * Whether `text` is the turn end's code-quality summary and counts this rule
  * (`formatCodeQualityWarningsAdvisory`, `clients/code-quality-warnings.ts`):
- * a `Top rules:` row of `<tool>:<rule>×<count>` entries.
+ * a `ℹ️ … (<tool>:<rule>×<count>, …). Optional` row.
  */
 function summarizesRule(text, code) {
 	if (!code) return false;
 	return String(text)
 		.split("\n")
-		.filter((row) => row.startsWith(TOP_RULES))
-		.flatMap((row) => row.slice(TOP_RULES.length).split(", "))
+		.filter((row) => row.startsWith("ℹ️ ") && row.includes(RULES_END))
+		.flatMap((row) =>
+			row.slice(row.indexOf(" (") + 2, row.lastIndexOf(RULES_END)).split(", "),
+		)
 		.some((entry) => {
 			const rule = entry.slice(0, entry.lastIndexOf("×"));
 			return rule === code || rule.endsWith(`:${code}`);

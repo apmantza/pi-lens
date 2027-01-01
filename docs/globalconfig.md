@@ -59,8 +59,8 @@ Each runtime toggle is settable from the CLI *and* from `config.json`. The two a
 | `startup.mode` | `full` | `quick`, `full`, or `minimal`; `PI_LENS_STARTUP_MODE` wins |
 | `startup.scans.enabled` | `true` | `true` or `false` |
 
-pi-lens registers five situational tools (the `ast_grep_*` family,
-`lsp_navigation`, `lens_diagnostic_mark`) and a small loader,
+pi-lens registers seven situational tools (the `ast_grep_*` family,
+`lsp_navigation`, `lens_diagnostic_mark`, `project_report`, `effective_config`) and a small loader,
 `pi_lens_activate_tools`, that the model calls to activate the ones it needs.
 `tools.lazy` decides whether the situational tools start inactive:
 

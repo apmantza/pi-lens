@@ -22,7 +22,7 @@ export function createSymbolSearchTool(getProjectRoot: () => string) {
 		name: "symbol_search" as const,
 		label: "Symbol Search",
 		description:
-			"Find relevant files by ranked identifier search. On a cold cache, project_report and symbol_search return available: false with a retry hint and start a non-blocking background build; module_report degrades to outline-only with cache freshness explicit. Example: search `authenticate user` before module_report. Read a listed line with offset=<line>, limit=1. An `ext:` filter matches a path suffix, so `ext:test.ts` matches `foo.test.ts`.",
+			"Find relevant files by ranked identifier search. On a cold cache, project_report and symbol_search return available: false with a retry hint and build in the background; module_report returns an outline only and states cache freshness. Read a listed line with offset=<line>, limit=1. An `ext:` filter matches a path suffix, so `ext:test.ts` matches `foo.test.ts`.",
 		promptSnippet: "Find files by identifier",
 		renderResult: compactRenderResult<{
 			available?: boolean;
@@ -39,22 +39,22 @@ export function createSymbolSearchTool(getProjectRoot: () => string) {
 		parameters: Type.Object({
 			query: Type.String({
 				description:
-					"Identifier-ish query, e.g. 'authenticate user'. Scope hits before ranking with composable prefix filters: lang:<kind|id> (e.g. lang:jsts, lang:typescript), file:<substr> (path substring), ext:<ext> (e.g. ext:ts or ext:.ts), each optionally negated with a leading '-' (-file:test). An unknown key: prefix is a literal search term, not an error; an unknown lang value refuses with the supported list. A scope with no terms lists the scoped files.",
+					"Identifier-ish words. Scope hits before ranking with composable prefix filters: lang:<kind|id> (lang:jsts, lang:typescript), file:<substr> (path), ext:<ext> (ts or .ts); a leading '-' negates (-file:test). An unknown key: prefix is a literal search term, not an error; an unknown lang value refuses with the supported list. A scope with no terms lists the scoped files.",
 			}),
 			limit: Type.Optional(
 				Type.Number({
-					description: "Max files to return (default 20).",
+					description: "Max files (default 20).",
 				}),
 			),
 			paths: Type.Optional(
 				Type.Array(Type.String(), {
-					description: `Files, directories or globs scoping hits to matching files (a bare directory entry scopes its whole subtree). ${PATHS_GLOB_CLAUSE} Filters before ranking, so scores within the scoped set are unaffected.`,
+					description: `Files, directories (whole subtree) or globs scoping hits before ranking; scores are unaffected. ${PATHS_GLOB_CLAUSE}`,
 				}),
 			),
 			lang: Type.Optional(
 				Type.String({
 					description:
-						"Restrict hits to one language, using the same identifiers as ast_grep_search's `lang` param (e.g. 'typescript', 'python', 'go').",
+						"One language, as ast_grep_search's `lang` (e.g. 'typescript', 'go').",
 				}),
 			),
 		}),

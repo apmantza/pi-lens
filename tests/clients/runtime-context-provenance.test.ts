@@ -63,7 +63,7 @@ describe("advisory provenance at context delivery (#1413)", () => {
 		const peeked = peekTurnEndFindings(cache, env.tmpDir, runtime);
 		const consumed = consumeTurnEndFindings(cache, env.tmpDir, runtime);
 		expect(peeked).toEqual(consumed);
-		expect(consumed?.messages[0]?.content).toContain("Address 🔴 blockers");
+		expect(consumed?.messages[0]?.content).toContain("Fix 🔴 blockers");
 		expect(consumed?.messages[0]?.content).not.toContain("Historical finding");
 		expect(logLatency).toHaveBeenCalledTimes(1);
 		expect(logLatency).toHaveBeenCalledWith(
@@ -90,7 +90,7 @@ describe("advisory provenance at context delivery (#1413)", () => {
 		runtime.beginTurn();
 		runtime.bumpFileSeq(file);
 		const consumed = consumeTurnEndFindings(cache, env.tmpDir, runtime);
-		expect(consumed?.messages[0]?.content).toContain("Address ");
+		expect(consumed?.messages[0]?.content).toContain("Fix 🔴");
 		expect(consumed?.messages[0]?.content).not.toContain("Historical finding");
 	});
 

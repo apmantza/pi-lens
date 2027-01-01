@@ -30,8 +30,7 @@ import {
 } from "./tool-config.js";
 
 // Exported so the Stop-hook bin strips exactly what these bridges prepend.
-export const AUTOMATION_FRAMING =
-	"[pi-lens automated check — not a user request] ";
+export const AUTOMATION_FRAMING = "[pi-lens, not a user request] ";
 
 type ContextResult = {
 	messages: Array<{ role: "user"; content: string }>;
@@ -122,7 +121,7 @@ function turnEndMessage(
 	return {
 		role: "user",
 		content: current
-			? `${AUTOMATION_FRAMING}${noBlocker ? "" : "Address 🔴 blockers before continuing; ℹ️ advisories are informational only.\n\n"}${content}`
+			? `${AUTOMATION_FRAMING}${noBlocker ? "" : "Fix 🔴 blockers before continuing.\n\n"}${content}`
 			: `${AUTOMATION_FRAMING}${historicalPrefix(provenance)}\n\n${content}`,
 	};
 }
@@ -676,7 +675,7 @@ export function waitingSessionGuidance(
 	// #2535: the stored guidance names pi tools; MCP agents receive the
 	// registry-translated rendering. The stored record keeps its shape;
 	// resolution happens here, at delivery.
-	return `[pi-lens automated context — not a user request]\n\n${translateGuidanceToolNames(guidance.data.content, host)}`;
+	return `[pi-lens context, not a user request]\n\n${translateGuidanceToolNames(guidance.data.content, host)}`;
 }
 
 /** The guidance reached its reader: the project's one record no longer waits. */

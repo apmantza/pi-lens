@@ -1,5 +1,5 @@
 === context message the agent receives ===
-[pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
+[pi-lens, not a user request] Fix 🔴 blockers before continuing.
 
 🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:
   src/live.ts:1 — aws-access-token [gitleaks + ast-grep]: AWS key
@@ -11,7 +11,7 @@ The cached line numbers are no longer trustworthy, so they are withheld. Re-run 
   src/edited.ts — generic-api-key [gitleaks]
 
 
-ℹ️ Advisory — no action required this turn:
+ℹ️ Advisory (optional):
 suppressed by disposition: 1 finding(s) dropped from this turn's gitleaks/govulncheck/trivy sections (gitleaks 1) (marked false-positive or won't-fix).
 
 keep working

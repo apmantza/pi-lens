@@ -1069,7 +1069,7 @@ describe.each([false, true])(
 							fs.writeFileSync(runs[0] as string, "export const r0 = 2;\n");
 						},
 					});
-					expect(view.text).toContain("ℹ️ Advisory — no action required");
+					expect(view.text).toContain("ℹ️ Advisory (optional):");
 					expect(view.text).not.toContain("Cascade could not compute");
 					expect(view.text).not.toContain("r0.ts");
 					expect(view.text).not.toContain(HISTORICAL);

@@ -78,10 +78,9 @@ describe("#2535 adapter-aware agent tool names", () => {
 				topRules: [],
 				entries: [],
 			} as never,
-			"/tmp/project",
 			"mcp",
 		);
-		expect(text).toContain("Use pilens_diagnostics with mode=delta");
+		expect(text).toContain("list: pilens_diagnostics mode=delta");
 	});
 
 	// #5108 (Greptile on #5114): the withheld-blocker line hard-coded the pi
