@@ -4,6 +4,7 @@ import {
 	_seedReverseDepsIndexCacheForTests,
 	clearReverseDepsIndexCache,
 } from "../../../clients/dispatch/cascade-reverse-deps.js";
+import { computeCascadeForFile } from "../../../clients/dispatch/integration.js";
 
 const index = {
 	projectRoot: "/workspace",
@@ -50,6 +51,30 @@ describe("reverse-dependency Tier-2 cache bounds (#1389)", () => {
 			_seedReverseDepsIndexCacheForTests("root-a", index, 1);
 		expect(vi.getTimerCount() - before).toBe(1);
 		vi.useRealTimers();
+	});
+
+	// Recurrence: the cache moved out of integration.ts (#6758); a cascade that
+	// stops calling the release leaves a warm entry's idle handle behind.
+	it("leaves no idle timer behind a cascade, and keeps the entry", async () => {
+		vi.useFakeTimers();
+		const before = vi.getTimerCount();
+		_seedReverseDepsIndexCacheForTests("root-a", index, 1);
+		expect(vi.getTimerCount() - before).toBe(1);
+		await computeCascadeForFile("/workspace/notes", "/workspace");
+		expect(vi.getTimerCount() - before).toBe(0);
+		expect(_getReverseDepsIndexCacheKeysForTests()).toEqual(["root-a"]);
+	});
+
+	// Recurrence: an eviction order flipped in the move would drop the folder in
+	// use and keep the stale ones.
+	it("evicts the least recently used root past the warm cap", () => {
+		vi.useFakeTimers();
+		const roots = Array.from({ length: 9 }, (_, i) => "root-" + i);
+		for (const root of roots) {
+			vi.advanceTimersByTime(1);
+			_seedReverseDepsIndexCacheForTests(root, index, 1);
+		}
+		expect(_getReverseDepsIndexCacheKeysForTests()).toEqual(roots.slice(1));
 	});
 
 	it("does not leak PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS to later tests (#2223)", () => {
