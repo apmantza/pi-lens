@@ -422,13 +422,6 @@ export function computeImpactCascade(
 	// other primaries. A qualified placeholder (`symbol-qualified-name:`) is
 	// minted only for a receiver class defined in the calling file, so it cannot
 	// hide a cross-file dependent and is not read here.
-	// #6867: a name imported from a file that cannot pass the changed one on is
-	// bound elsewhere.
-	const passesOn = new Set([normalizedFile, ...importerFiles]);
-	const boundElsewhere = (edge: ReviewGraphEdge): boolean => {
-		const hint = edge.metadata?.importHintFile;
-		return typeof hint === "string" && !passesOn.has(hint);
-	};
 	const nameOnlyReferrers = dedupe(
 		[
 			...new Set([
@@ -443,9 +436,7 @@ export function computeImpactCascade(
 		].flatMap((symbolName) =>
 			(
 				graph.edgesByTo.get(`${UNRESOLVED_NAME_NODE_PREFIX}${symbolName}`) ?? []
-			).flatMap((edge) =>
-				boundElsewhere(edge) ? [] : (filePathFromNode(graph, edge.from) ?? []),
-			),
+			).flatMap((edge) => filePathFromNode(graph, edge.from) ?? []),
 		),
 	);
 

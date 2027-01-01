@@ -459,15 +459,36 @@ const BOUND: Array<{
 				"function main() { return 1; }\nexport function run() { return main(); }\n",
 			"arrow.mjs":
 				"const main = () => {\n  return 1;\n};\nexport function run() { return main(); }\n",
-			"cfg.mjs": "export const main = String(1);\n",
+			"cfg.mjs": "export function main() {}\n",
 			"user.mjs":
 				'import { main } from "./cfg.mjs";\nexport function run() { return main(); }\n',
+			// Barrels the graph cannot follow to the exporter.
+			"alias-barrel.mjs": 'export * from "~/lib.mjs";\n',
+			"self-barrel.mjs": 'export * from "mypkg/lib";\n',
+			"const-barrel.mjs":
+				'import { main as inner } from "~/lib.mjs";\nexport const main = inner;\n',
+			"bridge1.cjs": 'module.exports = require("./bridge2.cjs");\n',
+			"bridge2.cjs": 'module.exports = require("./lib.mjs");\n',
 			"own.sh": '#!/bin/sh\nmain() {\n  :\n}\nmain "$@"\n',
 		},
 		open: {
 			// An import through a barrel still passes the exporter's name on.
 			"through.mjs":
 				'import { main } from "./barrel.mjs";\nexport function run() { return main(); }\n',
+			"alias.mjs":
+				'import { main } from "./alias-barrel.mjs";\nexport function run() { return main(); }\n',
+			"self.mjs":
+				'import { main } from "./self-barrel.mjs";\nexport function run() { return main(); }\n',
+			"const.mjs":
+				'import { main } from "./const-barrel.mjs";\nexport function run() { return main(); }\n',
+			"cjs.mjs":
+				'import { main } from "./bridge1.cjs";\nexport function run() { return main(); }\n',
+			// The file's own definition is rebound, so it proves nothing.
+			"required.js":
+				'var { main } = require("fast");\nfunction main() {}\nfunction run() { main(); }\n',
+			"assigned.mjs":
+				'function main() {}\nexport async function run() { main = await import("pkg"); main(); }\n',
+			"sourced.sh": "#!/bin/sh\nmain() {\n  :\n}\n. ./dep.sh\nmain\n",
 			"open.mjs": "export function run() { return main(); }\n",
 			// A method is not what a bare call names.
 			"method.mjs":
@@ -480,7 +501,7 @@ const BOUND: Array<{
 		bound: {
 			"own.ts":
 				"export default function main() {}\nexport function run() { return main(); }\n",
-			"cfg.ts": "export const main = String(1);\n",
+			"cfg.ts": "export function main() {}\n",
 			"user.ts":
 				'import { main } from "./cfg";\nexport function run() { return main(); }\n',
 		},
@@ -494,10 +515,18 @@ const BOUND: Array<{
 		bound: {
 			"own.py": "def main():\n    pass\n\ndef run():\n    main()\n",
 			"cfg.py": "def main():\n    pass\n",
-			"user.py": "from cfg import main\n\ndef run():\n    main()\n",
+			// A star import before the definition cannot rebind it.
+			"early.py":
+				"from cfg import *\n\ndef main():\n    pass\n\ndef run():\n    main()\n",
 		},
 		open: {
 			"open.py": "def run():\n    main()\n",
+			// Python import reach is not proof: a module in between can change.
+			"user.py": "from cfg import main\n\ndef run():\n    main()\n",
+			"fallback.py":
+				"try:\n    from speed import main\nexcept ImportError:\n    def main():\n        pass\n\ndef run():\n    main()\n",
+			"star.py":
+				"def main():\n    pass\n\nfrom speed import *\n\ndef run():\n    main()\n",
 			// A nested function is not in scope outside its parent.
 			"nested.py":
 				"def outer():\n    def main():\n        pass\n\ndef run():\n    main()\n",
@@ -594,5 +623,28 @@ describe("the cascade with a same-named sibling (#6867)", () => {
 		);
 		expect(run.indeterminate).toBeUndefined();
 		expect(run.skipReason).toBe("no_neighbors");
+	}, 60_000);
+
+	// Recurrence (#6871 review F1): a barrel the graph cannot follow was read as
+	// proof that its importer means something else, and the run read as a leaf.
+	it("an importer behind an unresolved barrel keeps the run indeterminate", async () => {
+		const { run } = await cascadeAfterEdit(
+			{
+				kind: "jsts",
+				files: {
+					"lib.mjs": "export function main(x) { return x; }\n",
+					"other.mjs": "export function main() {}\n",
+					"index.mjs": 'export * from "~/lib.mjs";\n',
+					"user.mjs":
+						'import { main } from "./index.mjs";\nexport function run() { main(); }\n',
+				},
+				edit: ["lib.mjs", "main(x)", "main(x, y)"],
+				dependent: "user.mjs",
+				second: {},
+			},
+			{},
+		);
+		expect(run.skipReason).toBe("indeterminate");
+		expect(run.indeterminate?.detail).toContain("user.mjs");
 	}, 60_000);
 });

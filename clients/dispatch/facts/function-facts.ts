@@ -95,6 +95,13 @@ const FUNCTION_TYPES = new Set([
 	"arrow_function",
 ]);
 
+function inFunction(node: TsNode): boolean {
+	for (let up = node.parent; up; up = up.parent) {
+		if (FUNCTION_TYPES.has(up.type)) return true;
+	}
+	return false;
+}
+
 function isModuleBinding(node: TsNode): boolean {
 	let statement = node.type === "function_declaration" ? node : node.parent;
 	if (statement?.type === "variable_declarator") statement = statement.parent;
@@ -331,6 +338,18 @@ export const functionFactProvider: FactProvider = {
 					endLine: number;
 				}[] = [];
 
+				// #6867: names the module also assigns, as by `var f = require(..)`.
+				const rebound = new Set<string>();
+				const addRebound = (target: TsNode | undefined): void => {
+					if (!target || target.type === "member_expression") return;
+					if (
+						target.type === "identifier" ||
+						target.type === "shorthand_property_identifier_pattern"
+					)
+						rebound.add(target.text);
+					for (const child of namedChildren(target)) addRebound(child);
+				};
+
 				const addSummary = (node: TsNode): void => {
 					const body = getBody(node);
 					if (!body) return;
@@ -377,6 +396,15 @@ export const functionFactProvider: FactProvider = {
 				walk(root, (node) => {
 					const type: string = node.type;
 					if (FUNCTION_TYPES.has(type)) addSummary(node);
+					if (type === "assignment_expression") {
+						addRebound(node.childForFieldName("left"));
+					}
+					if (type === "variable_declarator" && !inFunction(node)) {
+						const value = node.childForFieldName("value");
+						if (!value || !FUNCTION_TYPES.has(value.type)) {
+							addRebound(node.childForFieldName("name"));
+						}
+					}
 					if (
 						type === "class_declaration" ||
 						type === "interface_declaration"
@@ -401,6 +429,7 @@ export const functionFactProvider: FactProvider = {
 						summary.endLine ?? summary.line,
 					);
 					if (owner) summary.owner = owner;
+					if (rebound.has(summary.name)) summary.isModuleBinding = false;
 				}
 
 				return { "file.functionSummaries": summaries };

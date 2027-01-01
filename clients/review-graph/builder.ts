@@ -5508,6 +5508,19 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 		);
 	};
 
+	// #6867: a Python import of the name, a later star import, or a later bash
+	// `source` can rebind it, so the own definition proves nothing.
+	const rebindable = (def: ReviewGraphNode): boolean =>
+		(graph.edgesByFrom.get(`file:${def.filePath}`) ?? []).some((edge) => {
+			if (edge.kind !== "imports") return false;
+			const later = Number(edge.metadata?.line) > Number(def.metadata?.line);
+			if (def.language === "bash") return later;
+			return (edge.metadata?.binds as PythonBinding[] | undefined)?.some(
+				(bind) =>
+					bind.local === def.symbolName || (bind.local === "*" && later),
+			);
+		});
+
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold
 	// the old objects go stale. Callers that keep the indexes live (the
 	// incremental path, which no longer reindexes afterwards) need each
@@ -5538,21 +5551,17 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 				return resolved;
 			}
 		}
-		// #6867: a bare call is answered by its own file's definition first,
-		// then, in Python, by the definitions its imports reach.
+		// #6867: a bare call is answered by its own file's definition.
 		let answers = candidates;
 		// No listed language emits a type reference, so no receiver means bare.
 		if (edge.metadata?.receiver === undefined && candidates.length > 1) {
 			const from = graph.nodes.get(edge.from);
-			const bindable = candidates.filter((id) =>
-				bindsBareName(graph.nodes.get(id)!),
-			);
-			const own = bindable.filter(
-				(id) => graph.nodes.get(id)?.filePath === from?.filePath,
-			);
-			if (own.length > 0) answers = own;
-			else if (from?.language === "python")
-				answers = bindable.filter((id) => !unproven(edge, id));
+			const own = candidates.filter((id) => {
+				const node = graph.nodes.get(id)!;
+				return node.filePath === from?.filePath && bindsBareName(node);
+			});
+			if (own.length > 0 && !own.some((id) => rebindable(graph.nodes.get(id)!)))
+				answers = own;
 		}
 		if (answers.length === 1 && !unproven(edge, answers[0])) {
 			// One definition can answer the name (refs #655 — resolution
