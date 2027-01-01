@@ -233,9 +233,10 @@ describe.skipIf(process.platform !== "linux")(
 			// grandchild dies in both orders; this case pins which signal carries
 			// the escalation.
 			// The group must outlive SIGTERM. A plain `sleep` group dies on the
-			// ladder's SIGTERM and is reaped soon after; once it is gone, the sweep
-			// that a shutdown row release runs retires the hold, and the tick has
-			// no ownership left to sign (#4909, the sweep's two signal-0 probes).
+			// ladder's SIGTERM and is reaped soon after. Once it is gone, any sweep
+			// of the held groups retires the hold, and the tick's SIGKILL is refused
+			// (#4909). CI recorded that state twice; which caller swept there is not
+			// known, and nothing in this case sweeps before the tick.
 			// The descendant here ignores SIGTERM, so the group is alive at the
 			// tick and the SIGKILL below is the signal this case observes.
 			const { handle, descendant } = await launchGroupOutlivingItsLeader();
@@ -264,9 +265,9 @@ describe.skipIf(process.platform !== "linux")(
 				expect(killSpy).toHaveBeenCalledWith(-pid, "SIGTERM");
 				await vi.advanceTimersByTimeAsync(1500);
 				expect(killSpy).toHaveBeenCalledWith(-pid, "SIGKILL");
-				// The tick's group kill was not refused into the direct-child
-				// fallback, which a hold retired before the tick produces (the
-				// ordering #3091 F1-r2b pinned; the mutation above reds here).
+				// The tick's group SIGKILL reached a live group. A hold retired
+				// before the tick (#3091 F1-r2b) or a group already gone sends the
+				// direct-child fallback instead.
 				expect(stale.kill).not.toHaveBeenCalledWith("SIGKILL");
 			} finally {
 				vi.useRealTimers();
