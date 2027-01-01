@@ -966,6 +966,16 @@ describe("the late answers are still judged behind the composer's call", () => {
 	});
 });
 
+// #6758: likewise for the late-runner surface. Recurrence: the verdict dropped
+// from `turn-end/late-runners.ts` while the composer's call, and so the gate,
+// still passes.
+describe("the late runs are still judged behind the composer's call", () => {
+	it("judges each run before its rows are told", () => {
+		const code = stripSource(readSource("clients/turn-end/late-runners.ts"));
+		expect(code).toContain("judgeDeferredRunnerFindings(pending, ");
+	});
+});
+
 describe("finding-delivery-gate sink census (#1634)", () => {
 	it(
 		"every production file with an agent-facing sink is a surface file or classified",

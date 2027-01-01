@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { revivePathKey } from "../../clients/path-types.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -217,7 +218,7 @@ describe("actionable warnings", () => {
 				turnIndex: 2,
 				projectSeqStart: 4,
 				projectSeqEnd: 5,
-				fileSeqByPath: new Map([[filePath.replace(/\\/g, "/"), 1]]),
+				fileSeqByPath: new Map([[revivePathKey(filePath)!, 1]]),
 				files: ["src/a.ts"],
 				modifiedRangesByFile: new Map(),
 				dispatchWarnings: record ? [record] : [],

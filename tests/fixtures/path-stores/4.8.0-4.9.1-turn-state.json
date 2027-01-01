@@ -1,0 +1,34 @@
+{
+	"files": {
+		"src/target.ts": {
+			"modifiedRanges": [
+				{
+					"start": 1,
+					"end": 1
+				}
+			],
+			"importsChanged": false,
+			"lastEdit": "2026-01-01T00:00:00.000Z"
+		},
+		"src/other.ts": {
+			"modifiedRanges": [
+				{
+					"start": 1,
+					"end": 1
+				}
+			],
+			"importsChanged": true,
+			"lastEdit": "2026-01-01T00:00:00.000Z"
+		}
+	},
+	"turnCycles": 0,
+	"maxCycles": 3,
+	"lastUpdated": "2026-01-01T00:00:00.000Z",
+	"sessionId": "fixture-session",
+	"owner": {
+		"kind": "pi",
+		"id": "fixture-session",
+		"pid": 1,
+		"lastSeen": "2026-01-01T00:00:00.000Z"
+	}
+}

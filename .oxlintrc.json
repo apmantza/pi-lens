@@ -40,7 +40,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 1786, "skipBlankLines": true, "skipComments": true }
+          { "max": 1298, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -169,7 +169,6 @@
         "clients/metrics/complexity-baseline.ts",
         "clients/review-graph/builder.ts",
         "clients/word-index.ts",
-        "mcp/analyze-cli.ts",
         "mcp/cli.ts",
         "mcp/server.ts",
         "tools/ast-grep-replace.ts",

@@ -2717,6 +2717,12 @@ describe("index.ts integration", () => {
 								count: 6,
 								samplePaths: [path.join(tmpDir, "src", "boom.ts")],
 							},
+							// #6375: recurrence: a sample outside the project read `../x.ts`.
+							{
+								ruleId: "no-alert",
+								count: 1,
+								samplePaths: [path.resolve(tmpDir, "..", "outside.ts")],
+							},
 						],
 					}),
 				}),
@@ -2758,6 +2764,11 @@ describe("index.ts integration", () => {
 				getAliveServerIds: () => ["typescript"],
 				getStatus: () => [
 					{ serverId: "typescript", root: tmpDir, connected: true },
+					{
+						serverId: "gopls",
+						root: path.resolve(tmpDir, "..", "elsewhere"),
+						connected: true,
+					},
 				],
 			});
 			const { default: registerExtension } = await import("../index.js");
@@ -2788,7 +2799,16 @@ describe("index.ts integration", () => {
 			expect(message).toContain("Repeat offenders:");
 			expect(message).toContain("boom.ts:7 no-debugger (3x)");
 			expect(message).toContain("Top noisy rules:");
-			expect(message).toContain("no-console: 6 (e.g. src/boom.ts)");
+			expect(message).toContain(
+				`no-console: 6 (e.g. ${path.join("src", "boom.ts")})`,
+			);
+			expect(message).toContain(
+				`no-alert: 1 (e.g. ${path.resolve(tmpDir, "..", "outside.ts")})`,
+			);
+			expect(message).toContain("✓ typescript (.)");
+			expect(message).toContain(
+				`✓ gopls (${path.resolve(tmpDir, "..", "elsewhere")})`,
+			);
 			expect(message).toContain("Slop score: 12/100");
 			expect(message).toContain("Session started:");
 			expect(message).toContain("LSP servers:");

@@ -450,6 +450,54 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 		}
 	}, 60_000);
 
+	// #6375: recurrence: the symbol headers named a file outside `cwd` `../..`.
+	it("symbol headers name a file outside the folder by its full path", async () => {
+		const outer = setupTestEnvironment("mcp-smoke-outside-");
+		const cwd = path.join(outer.tmpDir, "project");
+		fs.mkdirSync(cwd);
+		const file = path.join(outer.tmpDir, "lib.ts");
+		fs.writeFileSync(file, "export function helper() {\n\treturn 1;\n}\n");
+		fs.writeFileSync(path.join(cwd, "a.ts"), "debugger;\n");
+		const isolated = new McpHarness({ cwd });
+		try {
+			await isolated.request(60, "initialize", {
+				protocolVersion: "2025-06-18",
+				capabilities: {},
+				clientInfo: { name: "header-test", version: "0" },
+			});
+			const header = async (
+				id: number,
+				name: string,
+				extra: Record<string, unknown>,
+			) => {
+				const response = await isolated.request(id, "tools/call", {
+					name,
+					arguments: { path: file, cwd, ...extra },
+				});
+				const result = response.result as { content: { text: string }[] };
+				return result.content[0].text.split("\n")[0];
+			};
+			expect(
+				await header(61, "pilens_read_symbol", { symbol: "helper" }),
+			).toContain(`  ${file}:1-3`);
+			expect(await header(62, "pilens_read_enclosing", { line: 2 })).toContain(
+				`  ${file}:1-3`,
+			);
+			// The scan's top files are read by the agent too: named from `cwd`.
+			const scan = await isolated.request(63, "tools/call", {
+				name: "pilens_project_scan",
+				arguments: { cwd },
+			});
+			const { content } = scan.result as { content: { text: string }[] };
+			expect(content.map((c) => c.text).join("\n")).toMatch(
+				/"file":\s*"a\.ts"/,
+			);
+		} finally {
+			isolated.dispose();
+			outer.cleanup();
+		}
+	}, 60_000);
+
 	it("pilens_project_scan generated-skip notice names MCP tools (#2535 F1)", async () => {
 		// A `generated/` directory is pruned without a content probe, so
 		// generatedDirSkips fires deterministically and the skip notice must
