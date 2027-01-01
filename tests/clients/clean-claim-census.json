@@ -283,24 +283,9 @@
     "why": "zero diagnostics from the answering servers; withheld coverage named beside it"
    },
    "\"No diagnostics found.\"": {
-    "count": 2,
-    "producer": "own",
-    "why": "zero diagnostics from the answering servers; withheld coverage named beside it"
-   },
-   "`${clean} clean · ${unconfirmed} unconfirmed: `": {
-    "count": 1,
-    "producer": "own",
-    "why": "workspace count line from classifyBatchFileOutcome"
-   },
-   "`No diagnostics found. ${withheldDisclosure}`": {
     "count": 1,
     "producer": "own",
     "why": "zero diagnostics from the answering servers; withheld coverage named beside it"
-   },
-   "`${clean} other file${clean === 1 ? \"\" : \"s\"} confirmed clean, ${unconfirmed} unconfirmed: `": {
-    "count": 1,
-    "producer": "own",
-    "why": "batch count line from classifyBatchFileOutcome"
    }
   },
   "finding": [
@@ -351,14 +336,11 @@
    "\"from a server that cannot confirm clean (push-only, silent-on-clean; \"",
    "`paths directory expansion reached the ${MAX_FILES}-file cap; later entries were not checked`",
    "`Checks not confirmed: ${notConfirmed} (inconclusive/unavailable/unsupported/failed or not started).`",
-   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \"\" : \"s\"} were not confirmed because the batch was aborted.`",
    "\"File errors:\"",
    "\"LSP health warnings:\"",
    "`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`",
    "`Primary findings (${primaryDisplay.length}):`",
    "`Auxiliary findings (${auxiliaryDisplay.length}):`",
-   "\"LSP unavailable for one or more files:\"",
-   "`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`",
    "\"no language server answer for this file's current content arrived\"",
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
    "\"default auxiliary params must parse\"",
@@ -437,8 +419,6 @@
    "\"Batch aborted before this file completed.\"",
    "`File check exceeded ${batchFileDeadlineMs()}ms.`",
    "\"lsp-diagnostics-paths-cap\"",
-   "\"No file paths provided.\"",
-   "`Files checked: ${results.length}${capped ? ` (capped at ${MAX_FILES})` : \"\"}`",
    "`Total diagnostics: ${total}`",
    "`Concurrency: ${options.concurrency}`",
    "`Wait budget: ${options.waitMs}ms`",
@@ -447,8 +427,6 @@
    "`... (${omitted} more diagnostics not shown${errorClause})`",
    "`No supported source files found in: ${listed.map(toDisplayPath).join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}`",
    "\"directory\"",
-   "`Directory: ${toDisplayPath(absPath)}`",
-   "`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : \"\"}`",
    "\"unknown\"",
    "`${file}:${d.line + 1}:${(d.character ?? 0) + 1}`",
    "`[${d.source}]`",
@@ -474,7 +452,13 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
    "`no server checks this file (the server reports no diagnostics)${ answered.length > 0 ? `; ${answered.join(\", \")} answered` : \"\" }`",
    "`Auxiliary answered: ${answeredServerIds.join(\", \")}.`",
-   "\"pi\""
+   "\"pi\"",
+   "` (capped at ${MAX_FILES})`",
+   "`Files checked: ${results.length}${cappedNote(capped)}`",
+   "`Directory: ${toDisplayPath(root)}`",
+   "`Files scanned: ${results.length}${cappedNote(capped)}`",
+   "`Files with errors: ${withFindings}`",
+   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \" was\" : \"s were\"} never started because the batch was aborted.`"
   ]
  },
  "tools/unconfirmed-reasons.ts": {
