@@ -35,12 +35,16 @@ interface TsconfigJson {
 }
 
 interface ParsedConfig {
-	baseUrl: string;
+	/** The effective `baseUrl`, only when a config of the chain sets one. */
+	baseUrl?: string | undefined;
+	/** Targets as written, and the folder of the config that declares them. */
 	paths?: Record<string, string[]>;
+	pathsDir?: string | undefined;
 	rootDir?: string;
 	outDir?: string;
 	customConditions?: string[];
-	include?: string[];
+	/** The folder each `include` entry starts in, from its declaring config. */
+	includeRoots?: string[];
 	references: string[];
 }
 
@@ -204,18 +208,13 @@ function readConfig(
 	const baseUrl =
 		typeof options?.baseUrl === "string"
 			? path.resolve(path.dirname(normalized), options.baseUrl)
-			: (inherited?.baseUrl ?? path.dirname(normalized));
-	const paths =
+			: inherited?.baseUrl;
+	const ownPaths =
 		options?.paths && typeof options.paths === "object"
-			? Object.fromEntries(
-					Object.entries(options.paths).map(([pattern, targets]) => [
-						pattern,
-						Array.isArray(targets)
-							? targets.map((target) => path.resolve(baseUrl, target))
-							: targets,
-					]),
-				)
-			: inherited?.paths;
+			? options.paths
+			: undefined;
+	const paths = ownPaths ?? inherited?.paths;
+	const pathsDir = ownPaths ? path.dirname(normalized) : inherited?.pathsDir;
 	const rootDir =
 		typeof options?.rootDir === "string"
 			? path.resolve(path.dirname(normalized), options.rootDir)
@@ -227,9 +226,13 @@ function readConfig(
 	const customConditions = Array.isArray(options?.customConditions)
 		? options.customConditions
 		: inherited?.customConditions;
-	const include = Array.isArray(json.include)
-		? json.include.filter((value): value is string => typeof value === "string")
-		: inherited?.include;
+	const includeRoots = Array.isArray(json.include)
+		? json.include.flatMap((value) =>
+				typeof value === "string"
+					? (includeRoot(path.dirname(normalized), value) ?? [])
+					: [],
+			)
+		: inherited?.includeRoots;
 	const references = Array.isArray(json.references)
 		? json.references
 				.map((reference) => reference?.path)
@@ -241,10 +244,11 @@ function readConfig(
 	return {
 		baseUrl,
 		paths,
+		pathsDir,
 		rootDir,
 		outDir,
 		customConditions,
-		include,
+		includeRoots,
 		references,
 	};
 }
@@ -284,9 +288,7 @@ function firstSourceEntry(
 	const configDir = path.dirname(configPath);
 	const roots = [
 		...(parsed.rootDir ? [parsed.rootDir] : []),
-		...(parsed.include ?? [])
-			.map((pattern) => includeRoot(configDir, pattern))
-			.filter((value): value is string => value !== undefined),
+		...(parsed.includeRoots ?? []),
 	];
 	const candidates = [
 		...roots.flatMap((root) => [
@@ -362,6 +364,8 @@ export function parseTsconfigPaths(
 		return [];
 	}
 	const parsed = readConfig(path.join(configDir, "tsconfig.json"), new Set());
+	// `tsc`: targets start at `baseUrl`, else at the declaring config's folder.
+	const targetBase = parsed?.baseUrl ?? parsed?.pathsDir ?? configDir;
 	const matchers = Object.entries(parsed?.paths ?? {})
 		.filter(
 			(entry): entry is [string, string[]] =>
@@ -374,7 +378,7 @@ export function parseTsconfigPaths(
 				pattern,
 				prefix: star === -1 ? pattern : pattern.slice(0, star),
 				suffix: star === -1 ? "" : pattern.slice(star + 1),
-				targets,
+				targets: targets.map((target) => path.resolve(targetBase, target)),
 			};
 		})
 		.sort((a, b) => b.prefix.length - a.prefix.length);

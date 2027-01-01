@@ -90,7 +90,7 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it("keys git's ignored files under the linked root", () => {
-			expect([...parseUntrackedIgnoredOutput("a.ts\n", spelled)]).toEqual([
+			expect([...parseUntrackedIgnoredOutput("a.ts\0", spelled)]).toEqual([
 				normalizeMapKey(path.join(repo, "a.ts")),
 			]);
 		});

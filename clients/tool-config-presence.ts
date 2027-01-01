@@ -36,6 +36,7 @@
  * a spec does not name read as "not configured": the gate admits known-good
  * forms and refuses the rest.
  */
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1132,7 +1133,11 @@ function configIgnoresFiles(
 	const base = "extends" in config ? config.extends : undefined;
 	return (
 		typeof base === "string" &&
-		configIgnoresFiles(path.resolve(cwd, base), cwd, seen)
+		configIgnoresFiles(
+			diskPathForSyscall(ownDiskPath(toolBaseDir(cwd), base)),
+			cwd,
+			seen,
+		)
 	);
 }
 

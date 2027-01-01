@@ -7,6 +7,7 @@
  * must not load a runner.
  */
 
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "../path-types.js";
 import * as nodeFs from "node:fs";
 import * as nodePath from "node:path";
 import { randomBytes } from "node:crypto";
@@ -22,6 +23,7 @@ import {
 	existingRealPath,
 	isUnderDir,
 	normalizeMapKey,
+	realpathOrResolve,
 } from "../path-utils.js";
 import {
 	checkToolAvailability,
@@ -655,9 +657,13 @@ async function ensureSeedCopyExcluded(
 		// A non-zero exit is "not a repository": nothing to exclude from.
 		if (exited !== 0) return;
 		// Relative to `dir` unless git gave an absolute path (a linked worktree).
-		const excludeFile = nodePath.resolve(
-			dir,
-			found.stdout.trim(),
+		// Through the system: node folds a `..` in a folder it creates. The
+		// common dir exists, so its real path holds even with no `info/` yet.
+		const common = diskPathForSyscall(
+			ownDiskPath(toolBaseDir(dir), found.stdout.trim()),
+		);
+		const excludeFile = nodePath.join(
+			realpathOrResolve(common),
 			"info",
 			"exclude",
 		);

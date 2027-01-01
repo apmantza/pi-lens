@@ -13,6 +13,7 @@
  * worktree-private gitdir but branch refs live in the shared `commondir`).
  */
 
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "../path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { dirname, join } from "node:path";
@@ -60,11 +61,18 @@ export function _resetGitIdentityCacheForTests(): void {
 	return;
 }
 
+/** The folder `named` in a git pointer file of `folder`, as the system opens it. */
+function namedFrom(folder: string, named: string): string {
+	return realpathOrResolve(
+		diskPathForSyscall(ownDiskPath(toolBaseDir(folder), named)),
+	);
+}
+
 function readCommonDir(gitDir: string): string {
 	try {
 		const raw = fs.readFileSync(path.join(gitDir, "commondir"), "utf-8").trim();
 		if (!raw) return gitDir;
-		return path.isAbsolute(raw) ? raw : path.resolve(gitDir, raw);
+		return namedFrom(gitDir, raw);
 	} catch {
 		return gitDir;
 	}
@@ -105,9 +113,7 @@ function resolveGitDir(cwd: string): ResolvedGitDir | null {
 				const contents = fs.readFileSync(gitPath, "utf-8").trim();
 				const match = contents.match(/^gitdir:\s*(.+)$/); // NOSONAR S8786: the whole .git pointer file, read in full and bounded only by its size; quadratic on a long blank run followed by a non-blank, a line break and a non-blank (20k chars 134 ms) (#6253)
 				if (!match) return null;
-				const linkedGitDir = path.isAbsolute(match[1])
-					? match[1]
-					: path.resolve(dir, match[1]);
+				const linkedGitDir = namedFrom(dir, match[1]);
 				if (!fs.statSync(linkedGitDir).isDirectory()) return null;
 				return {
 					gitDir: linkedGitDir,
@@ -221,9 +227,7 @@ export function listLinkedWorktreeRoots(commonDir: string): string[] {
 			const entryDir = join(commonDir, "worktrees", name);
 			const gitFile = fs.readFileSync(join(entryDir, "gitdir"), "utf-8").trim();
 			if (gitFile) {
-				const root = realpathOrResolve(
-					dirname(path.resolve(entryDir, gitFile)),
-				);
+				const root = realpathOrResolve(dirname(namedFrom(entryDir, gitFile)));
 				// A prunable registration can outlive its checkout. Do not let that
 				// stale identity hide a later plain directory from scanners (#4132).
 				if (fs.existsSync(join(root, ".git"))) roots.push(root);

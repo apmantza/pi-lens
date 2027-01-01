@@ -406,6 +406,26 @@ function twoFileProject(): string {
 }
 
 describe("#5553 git resolves what the commit carries", () => {
+	// Recurrence (#6375): a project reached through a link to a subfolder took
+	// the checkout's top from `..` on the link's text, found no carried file and
+	// let the commit through.
+	it.skipIf(process.platform === "win32")(
+		"refuses from a project that is a link to a subfolder",
+		async () => {
+			const proj = seedProject("link-sub", { "pkg/target.ts": CLEAN });
+			fs.writeFileSync(path.join(proj, "pkg", "target.ts"), ADDED);
+			git(proj, "add", "-A");
+			const link = path.join(fixture.root, "link-sub", "via-link");
+			fs.symlinkSync(path.join(proj, "pkg"), link, "dir");
+
+			expectOutcome(
+				await decide(link, 'git commit -m "x"'),
+				"refuses target.ts",
+			);
+		},
+		60_000,
+	);
+
 	/**
 	 * A form that carries `a.ts` refuses on its `debugger;`; one that does not,
 	 * commits. Recurrence prevented: round 1 read the set from the commit's

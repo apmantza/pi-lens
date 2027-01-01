@@ -1,4 +1,4 @@
-import * as path from "node:path";
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
 import { resolveOpengrepRulePack } from "./opengrep-rule-pack.js";
 import { findLocalToolConfig } from "./path-utils.js";
 
@@ -50,7 +50,7 @@ export function normalizeOpengrepConfigArg(
 	const trimmed = config.trim();
 	if (!trimmed) return undefined;
 	if (isRegistryOrAutoConfig(trimmed)) return trimmed;
-	return path.isAbsolute(trimmed) ? trimmed : path.resolve(cwd, trimmed);
+	return diskPathForSyscall(ownDiskPath(toolBaseDir(cwd), trimmed));
 }
 
 /**

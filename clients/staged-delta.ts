@@ -56,9 +56,11 @@ import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
 import { alignLines, lineHashesOf } from "./line-alignment.js";
 import {
 	isExternalOrVendorFile,
+	pathsEqual,
 	realpathOrResolve,
 	toProjectRelativePath,
 } from "./path-utils.js";
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
@@ -644,10 +646,15 @@ async function judgeCarried(
 	)
 		return degraded("git_failed", "a carried path holds a newline");
 	// git spells the top with symlinks resolved; the session root may not.
-	const top = path.resolve(
+	// The session's spelling is kept only when it names the same folder: a `..`
+	// from a link into the checkout's subfolder leaves the link's own parent.
+	const spelled = path.resolve(
 		deps.projectRoot,
 		path.relative(realpathOrResolve(deps.projectRoot), repo.top),
 	);
+	const top = toolBaseDir(pathsEqual(spelled, repo.top) ? spelled : repo.top);
+	const fileAt = (name: string): string =>
+		diskPathForSyscall(ownDiskPath(top, name));
 	let mergeHeads: string[] = [];
 	try {
 		mergeHeads = nodeFs
@@ -665,7 +672,7 @@ async function judgeCarried(
 	const judged = carried.filter((entry) => {
 		if (!readsWork(entry)) return true;
 		try {
-			return nodeFs.lstatSync(path.resolve(top, entry.file)).isFile();
+			return nodeFs.lstatSync(fileAt(entry.file)).isFile();
 		} catch {
 			// none: git reads the working file for this entry, so one gone
 			// since is no file the commit can carry either; git refuses it.
@@ -680,7 +687,7 @@ async function judgeCarried(
 			repo.replay,
 			{
 				...git,
-				input: `${fromWork.map((entry) => path.resolve(top, entry.file)).join("\n")}\n`,
+				input: `${fromWork.map((entry) => fileAt(entry.file)).join("\n")}\n`,
 			},
 			["hash-object", "--stdin-paths"],
 			deps.signal,
@@ -731,10 +738,10 @@ async function judgeCarried(
 		if (baseIds.includes(committedId)) continue;
 		const movedFrom = repo.moved.get(entry.file);
 		candidates.push({
-			abs: path.resolve(top, entry.file),
+			abs: fileAt(entry.file),
 			committedId,
 			fromWork: work >= 0,
-			movedFrom: movedFrom && path.resolve(top, movedFrom),
+			movedFrom: movedFrom && fileAt(movedFrom),
 			baseIds,
 		});
 	}

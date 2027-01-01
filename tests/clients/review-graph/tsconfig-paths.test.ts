@@ -84,6 +84,52 @@ describe("tsconfig paths import resolution (#775 R2)", () => {
 		});
 	});
 
+	// Recurrence (#6375): the folder a config value is relative to was taken
+	// from another config of the `extends` chain. Expected files are `tsc`'s.
+	it("starts a child's paths at the child when no config sets baseUrl", () => {
+		write("base/tsconfig.json", "{}");
+		write(
+			"tsconfig.json",
+			JSON.stringify({
+				extends: "./base/tsconfig.json",
+				compilerOptions: { paths: { "@app/*": ["./src/*"] } },
+			}),
+		);
+		write("src/x.ts");
+		expect(resolve("@app/x")).toEqual(["src/x.ts"]);
+	});
+
+	it("starts a parent's paths at the child's baseUrl", () => {
+		write(
+			"base/tsconfig.json",
+			JSON.stringify({ compilerOptions: { paths: { "@app/*": ["./*"] } } }),
+		);
+		write(
+			"tsconfig.json",
+			JSON.stringify({
+				extends: "./base/tsconfig.json",
+				compilerOptions: { baseUrl: "./src" },
+			}),
+		);
+		write("src/x.ts");
+		expect(resolve("@app/x")).toEqual(["src/x.ts"]);
+	});
+
+	it("starts an inherited include at the config that declares it", () => {
+		write(
+			"tsconfig.json",
+			JSON.stringify({ references: [{ path: "./pkg/tsconfig.json" }] }),
+		);
+		write("shared/tsconfig.json", JSON.stringify({ include: ["lib/**/*"] }));
+		write(
+			"pkg/tsconfig.json",
+			JSON.stringify({ extends: "../shared/tsconfig.json" }),
+		);
+		write("pkg/package.json", JSON.stringify({ name: "pkg" }));
+		const entry = write("shared/lib/index.ts");
+		expect(referencedProjectImportTarget("pkg", root)).toBe(entry);
+	});
+
 	it("uses the longest matching prefix", () => {
 		write(
 			"tsconfig.json",

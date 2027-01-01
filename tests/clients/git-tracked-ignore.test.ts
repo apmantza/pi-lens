@@ -74,7 +74,7 @@ describe("Git directory exclusions", () => {
 				"distx",
 				"lib/data/dist",
 				"src/data/e.ts",
-			].join("\r\n"),
+			].join("\0"),
 			cwd,
 		);
 		expect([...ids].map((id) => path.basename(id))).toEqual([
@@ -93,10 +93,10 @@ describe("Git directory exclusions", () => {
 });
 
 describe("parseUntrackedIgnoredOutput", () => {
-	it("parses repo-relative lines into normalized ids, skipping blanks", () => {
+	it("parses NUL-separated names into normalized ids, skipping blanks", () => {
 		const cwd = process.cwd();
 		const ids = parseUntrackedIgnoredOutput(
-			["clients/orphan.js", "", "scripts/tmp.mjs"].join("\n"),
+			["clients/orphan.js", "", "scripts/tmp.mjs"].join("\0"),
 			cwd,
 		);
 		expect(ids.size).toBe(2);
@@ -232,6 +232,38 @@ describe("collectUntrackedIgnoredIds (#694)", () => {
 			expect.any(Array),
 			expect.objectContaining({ maxOutputBytes: 16 * 1024 * 1024 }),
 		);
+	});
+
+	// Recurrence (#6375): without `-z` git quotes a non-ASCII or quoted name and
+	// a line trim ate its blanks, so the id named no file.
+	it("ids every name git lists as the file on disk", async () => {
+		const env = setupTestEnvironment("pi-lens-git-tracked-ignore-names-");
+		try {
+			initGitRepo(env.tmpDir);
+			const names = ["caf\u00e9.ts", "sp ace.ts", " lead.ts"];
+			if (process.platform !== "win32") names.push('q"uote.ts', "trail.ts ");
+			createTempFile(env.tmpDir, ".gitignore", "ignored/\n");
+			const tracked = names.map((name) =>
+				createTempFile(env.tmpDir, `src/${name}`, "1;\n"),
+			);
+			const ignored = names.map((name) =>
+				createTempFile(env.tmpDir, `ignored/${name}`, "1;\n"),
+			);
+			gitExecFileSync("git", ["add", "src"], { cwd: env.tmpDir });
+
+			const ids = await collectUntrackedIgnoredIds(env.tmpDir);
+			expect([...(ids ?? [])].sort()).toEqual(
+				ignored.map((file) => normalizeMapKey(file)).sort(),
+			);
+			const listed = await collectTrackedFiles(env.tmpDir);
+			expect([...(listed ?? [])].sort()).toEqual(
+				tracked
+					.map((file) => normalizeEphemeralMapKey(normalizeMapKey(file)))
+					.sort(),
+			);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	it("degrades to undefined (no throw) outside a git repo", async () => {
