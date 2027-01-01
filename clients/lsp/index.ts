@@ -7480,7 +7480,7 @@ export class LSPService {
 			string,
 			(StoredDiagnosticBinding | undefined)[]
 		>();
-		const now = Date.now();
+		const olderThan = Date.now() - CASCADE_DIAGNOSTICS_TTL_MS;
 		for (const [_key, client] of this.state.clients) {
 			// Resolve existence asynchronously (was a blocking existsSync per tracked
 			// file inside the prune predicate) so this cascade-checking path doesn't
@@ -7498,14 +7498,16 @@ export class LSPService {
 					}
 				}),
 			);
-			client.pruneDiagnostics(
-				(filePath, ts) =>
-					(missingPaths.has(filePath) && !nodeFs.existsSync(filePath)) ||
-					now - ts > CASCADE_DIAGNOSTICS_TTL_MS,
-			);
+			client.pruneDiagnostics({
+				olderThan,
+				isGone: (filePath) =>
+					missingPaths.has(filePath) && !nodeFs.existsSync(filePath),
+			});
 			if (excludeServerIds?.has(client.serverId)) continue;
 			const clientDiags = client.getAllDiagnostics();
 			for (const [filePath, entry] of clientDiags) {
+				// #6863: the client keeps an older answer; this read leaves it out.
+				if (entry.ts < olderThan) continue;
 				// #6418: an excluded server contributes nothing for this file: skip it
 				// before the merge keeps its rows out of the dedupe and leaves its
 				// timestamp, closed flag, binding and phantom row out of the result.

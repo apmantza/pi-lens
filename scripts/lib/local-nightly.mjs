@@ -12,6 +12,7 @@ export const LAYERS = [
 	"lsp-cascade",
 	"lsp-budgets",
 	"lsp-late-delivery",
+	"lsp-aged-answer",
 ];
 
 /** The linter layer (#6475), alone: it starts no language server. */

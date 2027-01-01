@@ -27,7 +27,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CASCADE_DIAGNOSTICS_TTL_MS } from "../../../clients/cascade-types.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -51,7 +50,7 @@ function makeServer(id: string, ext: string) {
 	};
 }
 
-function makeSweepClient(serverId: string, mode: "no-republish" | "republish") {
+function makeSweepClient(serverId: string, silentOnFirstOpen?: string) {
 	const openDocuments = new Set<string>();
 	const sent = new Map<string, { hash: string }>();
 	const cache = new Map<string, { diags: LSPDiagnostic[]; ts: number }>();
@@ -80,7 +79,7 @@ function makeSweepClient(serverId: string, mode: "no-republish" | "republish") {
 				cache.delete(filePath);
 				versions.delete(filePath);
 				sent.set(filePath, { hash });
-				if (identical && mode === "no-republish") {
+				if (identical && filePath !== silentOnFirstOpen) {
 					// No-republish server: identical bytes never re-answer.
 					return;
 				}
@@ -89,7 +88,7 @@ function makeSweepClient(serverId: string, mode: "no-republish" | "republish") {
 			}
 			openDocuments.add(filePath);
 			sent.set(filePath, { hash });
-			publish(filePath);
+			if (filePath !== silentOnFirstOpen) publish(filePath);
 		}) as never,
 	});
 	return {
@@ -114,22 +113,6 @@ function makeSweepClient(serverId: string, mode: "no-republish" | "republish") {
 			new Map(
 				[...cache.entries()].map(([k, v]) => [k, { diags: v.diags, ts: v.ts }]),
 			),
-		pruneDiagnostics: (
-			predicate: (
-				filePath: string,
-				ts: number,
-				diags: LSPDiagnostic[],
-			) => boolean,
-		) => {
-			let removed = 0;
-			for (const [filePath, entry] of [...cache.entries()]) {
-				if (!predicate(filePath, entry.ts, entry.diags)) continue;
-				cache.delete(filePath);
-				versions.delete(filePath);
-				removed++;
-			}
-			return removed;
-		},
 		notify,
 		waitForDiagnostics: vi.fn(
 			async (filePath: string, ms: number, opts?: { minVersion?: number }) => {
@@ -189,7 +172,7 @@ describe("runWorkspaceDiagnostics — sweep pre-open does not resend held bytes 
 			getServersForFileWithConfig.mockImplementation((fp: string) =>
 				fp.endsWith(c.ext) ? [server] : [],
 			);
-			const client = makeSweepClient(c.serverId, "no-republish");
+			const client = makeSweepClient(c.serverId);
 			createLSPClient.mockResolvedValue(client);
 
 			const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -221,7 +204,7 @@ describe("runWorkspaceDiagnostics — sweep pre-open does not resend held bytes 
 		}, 15_000);
 	}
 
-	it("pre-open rechecks after the warm answer is pruned but bytes are still held", async () => {
+	it("pre-open resends bytes the server holds but never answered", async () => {
 		// Short sweep budget: on the red path the touch lapses at this bound
 		// instead of racing the test's own timeout.
 		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PER_FILE_MS", "3000");
@@ -232,33 +215,25 @@ describe("runWorkspaceDiagnostics — sweep pre-open does not resend held bytes 
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(c.ext) ? [server] : [],
 		);
-		const client = makeSweepClient(c.serverId, "republish");
+		const client = makeSweepClient(c.serverId, filePath);
 		createLSPClient.mockResolvedValue(client);
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
-		const warm = await service.touchFile(filePath, c.content, {
+		// The server has answered before, so the sweep does not warm it up.
+		await service.touchFile(path.join(tmp, "other.md"), c.content, {
 			diagnostics: "document",
 			collectDiagnostics: true,
 			clientScope: "primary",
-			source: "test_6162_prune_warm",
+			source: "test_6162_warm",
 		});
-		expect(warm?.diags.map((d) => d.message)).toContain("seeded finding");
+		await service.touchFile(filePath, c.content, {
+			diagnostics: "none",
+			clientScope: "primary",
+			source: "test_6162_unanswered",
+		});
 		const opensAfterWarm = client.notify.open.mock.calls.length;
 
-		// Real prune path: service.getAllDiagnostics() prunes answers older
-		// than CASCADE_DIAGNOSTICS_TTL_MS. Inject the clock only for that call.
-		const realNow = Date.now();
-		const nowSpy = vi
-			.spyOn(Date, "now")
-			.mockImplementation(() => realNow + CASCADE_DIAGNOSTICS_TTL_MS + 1);
-		try {
-			await service.getAllDiagnostics();
-		} finally {
-			nowSpy.mockRestore();
-		}
-		// Prune removed the answer but kept the sent-content record.
-		expect(client.getDiagnostics(filePath)).toEqual([]);
 		expect(client.getDiagnosticsVersionForPath(filePath)).toBe(0);
 		expect(client.getSentContent(filePath)?.hash).toBe(
 			hashDiagnosticContent(c.content),
@@ -273,8 +248,8 @@ describe("runWorkspaceDiagnostics — sweep pre-open does not resend held bytes 
 		expect(results[0]?.diagnostics.map((d) => d.message)).toContain(
 			"seeded finding",
 		);
-		// Exactly one recovery resend: the pre-open, which the touch then
-		// debounces as usual because the answer is back.
+		// Exactly one resend: the pre-open, which the touch then debounces as
+		// usual because the answer is there.
 		expect(client.notify.open.mock.calls.length).toBe(opensAfterWarm + 1);
 	}, 15_000);
 });
