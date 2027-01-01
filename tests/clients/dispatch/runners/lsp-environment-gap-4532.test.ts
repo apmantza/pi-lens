@@ -987,6 +987,19 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 				put("app/node_modules/@acme/cfg/tsconfig.plugin.json", {});
 			},
 		],
+		[
+			"another config with the same gap",
+			1,
+			() => put("app/tsconfig.json", { extends: PRESET }),
+		],
+		[
+			"no parent where the real folder has one",
+			1,
+			() => {
+				put("lib/tsconfig.json", { extends: "../base" });
+				put("base.json", {});
+			},
+		],
 		["nothing else", 2, () => {}],
 	])("when a linked folder finds %s, answers %i", (_n, severity, arrange) => {
 		arrange();
