@@ -62,7 +62,6 @@
    "`\\n${uncheckedDeltaLine}`",
    "`Summary (turn delta): ${aw} actionable warning${aw === 1 ? \"\" : \"s\"} · ${cq} quality issue${cq === 1 ? \"\" : \"s\"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? \"\" : \"s\"}`",
    "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \"",
-   "`\\n\\n⚠ Skipped ${notFoundOnDisk(toolBaseDir(cwd), options.notOnDisk)}`",
    "\"error\"",
    "\"inconclusive\"",
    "\"projectDelta rows fell back to the fold time because generatedAt could not be parsed\"",

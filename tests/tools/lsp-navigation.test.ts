@@ -5,7 +5,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	TEST_FIXTURE_ROOT_MARKER,
 	pinFixtureHome,
@@ -66,7 +74,13 @@ import { createLspNavigationTool as createRawLspNavigationTool } from "../../too
 import { LspRequestTimeoutError } from "../../clients/lsp/request-timeout-error.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 
-const tmpPath = (name: string): string => path.join(os.tmpdir(), name);
+// #6883: the tool refuses a file that is not on disk, so the files these cases
+// name have to exist.
+const SAMPLES = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-nav-samples-"));
+for (const name of ["sample.ts", "sample.sh"])
+	fs.writeFileSync(path.join(SAMPLES, name), "const a = 1;\n");
+afterAll(() => removeTempDirSync(SAMPLES));
+const tmpPath = (name: string): string => path.join(SAMPLES, name);
 const tmpFileUrl = (name: string): string => pathToFileURL(tmpPath(name)).href;
 const parseToolJson = (result: {
 	content: Array<{ text?: string }>;
@@ -200,6 +214,25 @@ describe("lsp_navigation tool", () => {
 			}),
 		);
 	});
+
+	// #6883: a file that is gone is not a file without results.
+	it.each(["documentSymbol", "definition", "hover", "rename_file"])(
+		"%s on a file that does not exist is an error naming it (#6883)",
+		async (operation) => {
+			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+			const result = (await tool.execute(
+				"nav",
+				{ operation, path: "nope.ts", line: 1, character: 1 },
+				new AbortController().signal,
+				null,
+				{ cwd: import.meta.dirname },
+			)) as { isError?: boolean; content: Array<{ text: string }> };
+			expect(result.isError).toBe(true);
+			expect(parseToolJson(result).errors).toEqual([
+				"1 path(s) not found on disk: nope.ts",
+			]);
+		},
+	);
 
 	it("reports cached LSP capabilities without requiring path", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
@@ -2163,7 +2196,8 @@ describe("lsp_navigation tool", () => {
 				"rename-fail",
 				{
 					operation: "rename",
-					path: filePath,
+					// #6883: the source is on disk; the edit's target is not.
+					path: tmpPath("sample.ts"),
 					line: 1,
 					character: 1,
 					newName: "new",
@@ -4056,6 +4090,12 @@ describe("lsp_navigation default text view", () => {
 		// The path-mode payload is `Note: …\n<json>`: the note is the payload's
 		// own header, so it stays above the body it introduces and the rows
 		// replace the JSON under it.
+		// #6883: the file is on disk now, so the touch has to answer for it.
+		const service = mocked.service as {
+			getDiagnostics: () => Promise<unknown[]>;
+			touchFile: unknown;
+		};
+		service.touchFile = answered(await service.getDiagnostics());
 		const text = await runText("text-workspace-diagnostics", {
 			operation: "workspaceDiagnostics",
 			path: tmpPath("sample.ts"),

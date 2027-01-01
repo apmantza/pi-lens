@@ -466,3 +466,58 @@ export function withSgconfigNotice<
 		},
 	};
 }
+
+/** What every cache or scan mode returns, as far as the path note reads it. */
+export interface ModeResult {
+	content: [{ type: "text"; text: string }];
+	details: object;
+	isError?: boolean;
+}
+
+/** The `details` counts that say a mode rendered, or just dropped, a finding. */
+interface FindingCounts {
+	mode?: string;
+	filesWithIssues?: number;
+	actionableWarnings?: number;
+	qualityIssues?: number;
+	projectDiagnostics?: number;
+	carriedOverFiles?: number;
+	/** A changed or deleted file whose stored finding this call just dropped. */
+	staleDropped?: number;
+}
+
+/**
+ * #6883: names the `paths` entries that are not on disk, in every mode. A
+ * deleted file keeps its cached findings; with no entry on disk and no finding
+ * there is nothing to answer for, so the call is an error.
+ */
+export function nameMissingPaths<R extends ModeResult>(
+	result: R,
+	cwd: string,
+	missing: readonly string[],
+	namedCount: number,
+): ModeResult {
+	if (missing.length === 0 || result.isError) return result;
+	const text = notFoundOnDisk(toolBaseDir(cwd), missing);
+	const details = result.details as FindingCounts;
+	const found = [
+		details.filesWithIssues,
+		details.actionableWarnings,
+		details.qualityIssues,
+		details.projectDiagnostics,
+		details.carriedOverFiles,
+		details.staleDropped,
+	].some((count) => (count ?? 0) > 0);
+	if (missing.length === namedCount && !found) {
+		return {
+			content: [{ type: "text", text }],
+			details: { mode: details.mode, pathsError: true },
+			isError: true,
+		};
+	}
+	const [{ text: body }] = result.content;
+	return {
+		...result,
+		content: [{ type: "text", text: `${body}\n\n⚠ Skipped ${text}` }],
+	};
+}

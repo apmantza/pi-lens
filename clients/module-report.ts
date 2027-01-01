@@ -2009,6 +2009,13 @@ function unavailableReport(displayPath: string, error?: string): ModuleReport {
 	};
 }
 
+/** Why a file could not be read: absent and unreadable are two answers. */
+function readFailure(absPath: string, cwd: string, err: unknown): string {
+	return isGone(absPath)
+		? notFoundOnDisk(toolBaseDir(cwd), [absPath])
+		: diagnosticMessage(err);
+}
+
 /**
  * Build a structured report for a single module. Read-only, single mode (#256):
  * tree-sitter extract + 3-tier-cached review graph (who-uses-this, imports,
@@ -2017,13 +2024,6 @@ function unavailableReport(displayPath: string, error?: string): ModuleReport {
  * then read here as graph data. Each tier degrades independently, so a cold graph
  * never aborts the report — it just narrows what's populated.
  */
-/** Why a file could not be read: absent and unreadable are two answers. */
-function readFailure(absPath: string, cwd: string, err: unknown): string {
-	return isGone(absPath)
-		? notFoundOnDisk(toolBaseDir(cwd), [absPath])
-		: diagnosticMessage(err);
-}
-
 export async function moduleReport(
 	file: string,
 	cwd: string,

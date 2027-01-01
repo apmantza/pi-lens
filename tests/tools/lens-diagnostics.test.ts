@@ -1879,7 +1879,7 @@ describe("lens_diagnostics mode=full", () => {
 	it("names a path that is not on disk, relative to the project", async () => {
 		const result = await run(
 			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
-			{ mode: "full", paths: ["src/nope.ts"] },
+			{ mode: "full", paths: [import.meta.filename, "src/nope.ts"] },
 		);
 		expect(String(result.content[0].text)).toContain(
 			"⚠ Skipped 1 path(s) not found on disk: src/nope.ts",
@@ -5246,7 +5246,8 @@ describe("lens_diagnostics paths", () => {
 		mockSummaries.push(sum("/proj/src/unrelated.ts", { warnings: 1 }));
 		const result = await run(makeTool(), {
 			mode: "all",
-			paths: ["/proj/src/never-dispatched.ts"],
+			// #6883: on disk, and never dispatched.
+			paths: [import.meta.filename],
 		});
 		const text = String(result.content[0].text);
 		// #4625 F5: the verdict carries one next step; the older advice beside it
@@ -5259,7 +5260,8 @@ describe("lens_diagnostics paths", () => {
 	it("mode=delta with paths hitting no cached files includes the cached-only/use-mode=full note", async () => {
 		const result = await run(makeTool(), {
 			mode: "delta",
-			paths: ["/proj/src/never-dispatched.ts"],
+			// #6883: on disk, and never dispatched.
+			paths: [import.meta.filename],
 		});
 		const text = String(result.content[0].text);
 		expect(text).toContain("mode=full");
@@ -5637,7 +5639,8 @@ describe("lens_diagnostics paths", () => {
 				{ cwd },
 			);
 			const text = String(result.content[0].text);
-			expect(text).toContain("Skipped");
+			// #6883: no named path exists and nothing is cached.
+			expect(result).toMatchObject({ isError: true });
 			expect(text).toContain("not found");
 			expect(text).toContain("deleted-but-staged.ts");
 		} finally {
@@ -7717,5 +7720,93 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 			auxiliaryOmittedCount: 100 - shownAux,
 		});
 		expect((result.details as any)?.omittedErrors ?? 0).toBe(10 - shownPrimary);
+	});
+});
+
+describe("lens_diagnostics over a path that does not exist (#6883)", () => {
+	const NOTE = "1 path(s) not found on disk: src/nope.ts";
+	const ROWS = {
+		diagnostics: [
+			{ severity: "warning", message: "w", line: 1, rule: "r", tool: "eslint" },
+		],
+	};
+
+	it.each(["delta", "all", "full"])(
+		"mode=%s is an error when no named path exists and nothing is cached",
+		async (mode) => {
+			mockSummaries.length = 0;
+			const result = (await run(
+				makeTool(
+					{},
+					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
+				),
+				{ mode, paths: ["src/nope.ts"] },
+			)) as { isError?: boolean; content: Array<{ text: string }> };
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toBe(NOTE);
+		},
+	);
+
+	it.each(["delta", "all"])(
+		"mode=%s answers for the paths that exist and names the other",
+		async (mode) => {
+			mockSummaries.length = 0;
+			const result = (await run(makeTool(), {
+				mode,
+				paths: [import.meta.filename, "src/nope.ts"],
+			})) as { isError?: boolean; content: Array<{ text: string }> };
+			expect(result.isError).toBeFalsy();
+			expect(result.content[0].text).toContain("⚠ Skipped " + NOTE);
+		},
+	);
+
+	// Each store that can still hold a deleted file's finding keeps the answer.
+	it.each([
+		[
+			"a carried-over finding",
+			"delta",
+			() => {
+				mockSummaries.push(sum("/proj/src/nope.ts", { warnings: 1 }, ROWS));
+				return makeTool();
+			},
+		],
+		[
+			"a turn warning",
+			"delta",
+			() =>
+				makeTool({
+					"actionable-warnings": {
+						files: [
+							{
+								filePath: "/proj/src/nope.ts",
+								warnings: [
+									{ line: 1, rule: "r", tool: "eslint", message: "x" },
+								],
+							},
+						],
+						summary: { warnings: 1 },
+					},
+				}),
+		],
+	] as const)("is no error over %s", async (_label, mode, make) => {
+		mockSummaries.length = 0;
+		const result = (await run(make() as any, {
+			mode,
+			paths: ["src/nope.ts"],
+		})) as { isError?: boolean; content: Array<{ text: string }> };
+		expect(result.isError).toBeFalsy();
+		expect(result.content[0].text).toContain("⚠ Skipped " + NOTE);
+	});
+
+	it("keeps the cached findings of a deleted file and names it", async () => {
+		mockSummaries.length = 0;
+		mockSummaries.push(sum("/proj/src/nope.ts", { warnings: 1 }));
+		const result = (await run(makeTool(), {
+			mode: "all",
+			paths: ["src/nope.ts"],
+		})) as { isError?: boolean; content: Array<{ text: string }> };
+		expect(result.isError).toBeFalsy();
+		expect(result.content[0].text).toContain("1 warning");
+		expect(result.content[0].text).toContain("⚠ Skipped " + NOTE);
 	});
 });
