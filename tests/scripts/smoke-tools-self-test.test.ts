@@ -77,6 +77,7 @@ interface Script {
 	initDelayMs?: number;
 	exitOnInit?: boolean;
 	noProvider?: boolean;
+	answersSecondEdit?: boolean;
 	exitOnOpen?: boolean;
 	push?: boolean;
 	items?: {
@@ -384,6 +385,22 @@ describe.skipIf(process.platform === "win32")(
 			async () => {
 				const run = await harness("--lsp-gate", ["zig"], {});
 				expect(run.cell("zig")).toMatch(/^⚠ LSP unavailable/);
+				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// Recurrence: #6475 slice 6, a cell summed its tries, so a server with no
+		// answer to the first edit read green once a retry was answered.
+		it(
+			"budgets: reds a server that answers only the second edit",
+			async () => {
+				const run = await harness("--lsp-budgets", ["cue"], {
+					cue: { ...honest("cue"), answersSecondEdit: true },
+				});
+				expect(run.cell("cue", " [edit]")).toMatch(
+					/^✗ edit: first-unconfirmed .*answered on try 2 after \d+ms.*retries=1/,
+				);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
