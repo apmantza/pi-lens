@@ -18,7 +18,6 @@ import {
 	releaseDeletedTestHolds,
 	retireSettledGitGuardRecord,
 } from "./git-guard.js";
-import { hasDeferredSkipNoticed } from "./runtime-context.js";
 import { readDeliverySlot } from "./turn-end-deliveries.js";
 import { logCascade } from "./cascade-logger.js";
 import {
@@ -71,6 +70,7 @@ import {
 	takeResolvedBlockerLines,
 } from "./turn-end/blockers.js";
 import { takeLateAnswers } from "./turn-end/late-answers.js";
+import { tellLateRunners } from "./turn-end/late-runners.js";
 import { type TurnEndHold, TurnEndMessage } from "./turn-end/message.js";
 import { settleTurnCascade } from "./turn-end/cascade.js";
 import { nextOrderTurn } from "./session-scope.js";
@@ -87,36 +87,14 @@ import {
 } from "./lsp-budget.js";
 import { updateHeartbeat } from "./instance-registry.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import {
-	type SplitRows,
-	lateFindingsPart,
-	noteDroppedRun,
-	noteLateAnswer,
-	saidRows,
-} from "./transcript-delivery.js";
 import { capTurnEndMessage } from "./turn-end/message-cap.js";
 import { isSubagentSession } from "./subagent-mode.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import { gateFindingsByPathFreshness } from "./advisory-provenance.js";
-import { detectFileKind } from "./file-kinds.js";
-import { primaryGroupFor } from "./dispatch/primary-group.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
 import { hasStoredLateAnswer } from "./late-answer-drain.js";
-import {
-	findingsResult,
-	hasEntries,
-	hasUsableResult,
-	SKIP_FAULT_PHRASE,
-	SKIP_REASON_PHRASE,
-	type RunnerResult,
-	type Diagnostic,
-} from "./dispatch/types.js";
-import {
-	PRIMARY_UNAVAILABLE_CAUSE,
-	TOUCH_INCONCLUSIVE_REASON_PHRASE,
-} from "./lsp/diagnostic-binding.js";
 import {
 	type PersistentReverifyResult,
 	runPersistentReverify,
@@ -130,23 +108,10 @@ import {
 	filterFindingsByDisposition,
 } from "./dispatch/finding-policy.js";
 import {
-	judgeDeferredRunnerFindings,
-	recordDeferredRunnerBlockers,
-	retireSettledRunnerBlockers,
-	settledRunnerObservation,
-	type SettledRunnerObservation,
-} from "./deferred-runner-blockers.js";
-import {
 	IMPORT_RECHECK_WAIT_MS,
 	recheckBlockersOfChangedImports,
 } from "./blocker-recheck.js";
-import {
-	drainPendingRunnerFindings,
-	dropStaleRunnerFindings,
-	decisionRunnerFindings,
-	pendingRunnerFindingsSize,
-	requeueRunnerFindings,
-} from "./dispatch/pending-runner-findings.js";
+import { pendingRunnerFindingsSize } from "./dispatch/pending-runner-findings.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -157,12 +122,6 @@ import { getActiveSessionId } from "./session-lifecycle.js";
 import { bounded } from "./deadline-utils.js";
 import { timerDelay } from "./env-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
-
-import {
-	getWidgetDeferredCoverageOwed,
-	recordDeferredRunnerOutcome,
-	recordRunner,
-} from "./widget-state.js";
 
 // LSP idle reset scheduling — prevents thrashing by delaying shutdown
 let lspIdleResetTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -705,150 +664,17 @@ async function composeTurnEnd(
 				),
 		};
 	};
-	/** The late runner rows and the late answers are told through one owner. */
-	let runnerFindingsAlreadyTold = 0;
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
 	const projectDiagnosticsSources = new Set<string>();
 
-	// Collect-later CLI runners continue off the write path. Their completed
-	// answers go through ONE freshness-then-policy verdict
-	// (`judgeDeferredRunnerFindings`, shared with the commit gate), like late
-	// auxiliary findings.
-	//
-	// #3814: this lane runs BEFORE the blocker replay below. A blocking survivor
-	// is recorded into the inline-blocker map, so the replay delivers it as the
-	// one blocker section a finding gets and the composer persists it with the
-	// turn's other blockers; the late advisory carries the non-blocking
-	// survivors only. Delivered after the replay, a finding the commit gate had
-	// recorded first reached the agent twice in one message, and the persisted
-	// record said no blockers.
-	// D-r6y: the one cause sentence both surfaces (widget reason, skip note)
-	// state for a skipped runner: its stated skip reason, else its fault
-	// (`faultSkip`, which sets no `skipReason`), else the primary's
-	// unavailability cause, else the inconclusive touch reason.
-	const skippedCause = (result: RunnerResult): string | undefined =>
-		result.skipReason !== undefined
-			? SKIP_REASON_PHRASE[result.skipReason]
-			: result.skipFault !== undefined
-				? SKIP_FAULT_PHRASE[result.skipFault]
-				: result.primaryUnavailableCause !== undefined
-					? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
-					: result.inconclusiveReason !== undefined
-						? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
-						: undefined;
-	// #6146: fold one settled deferred outcome into the file's widget
-	// record. A verdict clears the write's deferred unchecked reason and
-	// publishes the kept findings; a no-verdict settle keeps a reason
-	// naming the settled cause; a policy skip whose covering lane answers
-	// for itself leaves the reason alone; a wholly stale answer touches
-	// nothing, because a newer write owns that record.
-	const recordSettledWidgetOutcome = (
-		pending: (typeof pendingRunnerFindings)[number],
-		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
-		observation: SettledRunnerObservation,
-	): void => {
-		const result = pending.result;
-		if (!result || (verdict.stale.length > 0 && verdict.live === 0)) return;
-		// Thread 1/D-r6s/r6-F9: the verdict owner's freshness answer for the
-		// pending file alone; stale/missing folds nothing (B still delivers).
-		if (verdict.editedFileFreshness !== "live") return;
-		const settledUsable =
-			hasUsableResult(result) && result.inconclusive !== true;
-		// Round 3 (F2/state table): owed coverage is data on the record
-		// (`deferredCoverageOwed`), never the displayed text — a no-verdict
-		// rename must not lose it. A usable settle clears only when this
-		// runner establishes the owed coverage (primary group for in-flight,
-		// `lsp` for deferred-servers) AND the run carries no incomplete
-		// servers (D4r7-, the dispatcher's own unchecked shape). A verdict
-		// skip keeps the reason; a no-verdict settle renames it iff owed.
-		const owed = getWidgetDeferredCoverageOwed(pending.filePath);
-		const incompleteIds = observation.incompleteServerIds;
-		const incomplete = settledUsable && incompleteIds.length > 0;
-		const inPrimaryGroup = ((): boolean => {
-			if (owed !== "in-flight") return false;
-			const group = primaryGroupFor(
-				pending.filePath,
-				detectFileKind(pending.filePath),
-				!deps.getFlag("no-lsp"),
-			);
-			return group?.runnerIds.includes(pending.runnerId) ?? false;
-		})();
-		// F13: the settling runner owns the owed coverage — the same
-		// predicate establishesCoverage uses, minus its usability terms.
-		// An unrelated runner's no-verdict settle must not rename the
-		// reason the file is still waiting on.
-		const owedOwnership =
-			owed !== undefined &&
-			(owed === "in-flight" ? inPrimaryGroup : pending.runnerId === "lsp");
-		const establishesCoverage = settledUsable && !incomplete && owedOwnership;
-		// D-r6-: a verdict skip by the owed primary itself settles what the
-		// record was waiting for (it checked and matched nothing), so the
-		// reason names that cause instead of claiming the check still runs.
-		// It stays a reason, never a clean verdict.
-		const owedPrimaryVerdictSkip =
-			result.status === "skipped" &&
-			!observation.reachedNoVerdict &&
-			inPrimaryGroup;
-		const cause =
-			result.status === "skipped"
-				? skippedCause(result)
-				: result.inconclusiveReason !== undefined
-					? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
-					: undefined;
-		const settledReason =
-			result.status === "failed"
-				? `${pending.runnerId} failed (${result.failureKind ?? "unknown"})${result.failureMessage ? `: ${result.failureMessage}` : ""}`
-				: result.status === "skipped"
-					? `${pending.runnerId} skipped${cause ? `: ${cause}` : ""}`
-					: `${pending.runnerId} reached no verdict${cause ? `: ${cause}` : ""}`;
-		// D-r65: deferred and silent are different sets (the dispatcher's own
-		// partition, carried by the shared observation): only servers a late
-		// delivery was queued for read "deferred".
-		const incompleteParts: string[] = [];
-		if (observation.deferredServerIds.length > 0)
-			incompleteParts.push(
-				`${observation.deferredServerIds.join(", ")} deferred`,
-			);
-		if (observation.silentServerIds.length > 0)
-			incompleteParts.push(`${observation.silentServerIds.join(", ")} silent`);
-		const incompleteReason = `${incompleteParts.join(", ")} (diagnostics are incomplete)`;
-		// F10: a no-verdict settle names the deferred/silent partition too.
-		const noVerdictReason =
-			observation.reachedNoVerdict && incompleteParts.length > 0
-				? `${settledReason}: ${incompleteReason}`
-				: settledReason;
-		recordDeferredRunnerOutcome(
-			pending.filePath,
-			pending.runnerId,
-			verdict.kept,
-			pending.writeIndex,
-			establishesCoverage
-				? "clear"
-				: incomplete
-					? { reason: incompleteReason }
-					: owedPrimaryVerdictSkip
-						? { reason: settledReason }
-						: (result.status === "skipped" && !observation.reachedNoVerdict) ||
-							  settledUsable
-							? "keep"
-							: owedOwnership
-								? { reason: noVerdictReason }
-								: "keep",
-			{
-				// Thread 4: row replacement follows the shared observation.
-				replaceRunnerRows: observation.replaceRunnerRows,
-				answeredServerIds: observation.answeredServerIds,
-				unconfirmedServerIds: incompleteIds,
-				outOfEditScope: observation.outOfEditScope,
-				promotedMatches: observation.stillPromotedMatches,
-				recheckStillQueued: observation.recheckStillQueued,
-				...(incomplete && { owedCoverage: "deferred-servers" as const }),
-				finishSnapshot: observation.replaceRunnerRows && !incomplete,
-			},
-		);
-	};
+	// #3814: the late linter runs are told BEFORE the blocker replay below. A
+	// blocking survivor is recorded into the inline-blocker map, so the replay
+	// delivers it as the one blocker section a finding gets and the composer
+	// persists it with the turn's other blockers; the late advisory carries the
+	// non-blocking survivors only. Delivered after the replay, a finding the
+	// commit gate had recorded first reached the agent twice in one message, and
+	// the persisted record said no blockers.
 	const runnerFindingsStart = Date.now();
-	const runnerDrainSignal = deps.signal;
 	const deliverySessionId = sessionId ?? runtime.telemetrySessionId;
 	const deliveryAddress = deps.deliveryAddress ?? deliverySessionId;
 	// #6368 T4: a process-monotone turn boundary (`nextOrderTurn`, never
@@ -874,459 +700,17 @@ async function composeTurnEnd(
 				label: "recheckBlockersOfChangedImports",
 			},
 		);
-	// Turn-end delivery is deliberately non-blocking. Collect already-settled
-	// results and requeue the rest; the edit path already paid the deferral
-	// decision, so another 2s wait would charge every turn while a runner is
-	// still in flight (#2122 F5).
-	const pendingRunnerFindings =
-		(await bounded(
-			drainPendingRunnerFindings(
-				0,
-				runtime.sessionScope.capture(),
-				deliverySessionId,
-				// #4617 review F2 / #6368 T4: the monotone boundary that leaves a run
-				// waiting, so the note a later turn renders reads carried, not this-turn.
-				deliveryTurnOrder,
-			),
-			{
-				ms: HOOK_WALL_BUDGET_MS.turn_end,
-				signal: runnerDrainSignal,
-				hook: "turn_end",
-				label: "drainPendingRunnerFindings",
-			},
-		)) ?? [];
-	let runnerFindingsDelivered = 0;
-	let runnerFindingsStale = 0;
-	let runnerFindingsFailed = 0;
-	let runnerFindingsDropped = 0;
-	/** #6625: delivered rows delta left out, and rows it could not place. */
-	const runnerLate = { old: 0, unknown: 0 };
-	/** #3814: blocking survivors newly entered into the blocker map this turn end. */
-	let runnerBlockersRecorded = 0;
-	/** #4484 r2: recorded blockers a settled run of their runner retired. */
-	let runnerBlockersRetired = 0;
-	/** #3248: bounded per-turn on this lane's own row, never per finding. */
-	let runnerFindingsDispositionSuppressed = 0;
-	const runnerFindingsDeliveredIds: string[] = [];
-	/** #6105 F3 / #6145: one skip line per runner and cause per turn at compose; the session mark commits at ack (#6368 T6). */
-	const skipNoticedThisTurn = new Set<string>();
-	const skipNoticed = (key: string): boolean =>
-		skipNoticedThisTurn.has(key) || hasDeferredSkipNoticed(turnScope, key);
-	// #6368 T3/T5: one hold predicate for both fileless notes. A held note is
-	// replayed only when a later turn can deliver it: this activation's scope is
-	// live and the pending entry's session handle, when it has one, is current.
-	const canHoldPendingNote = (
-		pending: (typeof pendingRunnerFindings)[number],
-	): boolean =>
-		turnScope.isLive() &&
-		(pending.session === undefined || pending.session.isCurrent());
-	/**
-	 * #6523 r11: what a cap-held runner entry carries into the next turn. Both
-	 * requeue sites (a held note and cut late rows) build the replay here: the
-	 * result keeps every verdict fact — status, failureKind, failureMessage,
-	 * timeoutRetry, inconclusive — and only its diagnostics become the rows this
-	 * hold carries; a held retry closing line travels in `retryNote` so the
-	 * replay does not re-derive it from an emptied payload.
-	 */
-	const requeueHeldEntry = (
-		pending: (typeof pendingRunnerFindings)[number],
-		result: RunnerResult,
-		diagnostics: readonly Diagnostic[],
-		retryNote?: string,
-		retryClosed?: boolean,
-	): void => {
-		const { retryNote: _prior, ...rest } = pending;
-		requeueRunnerFindings({
-			...rest,
-			result: { ...result, diagnostics },
-			...(retryNote !== undefined && { retryNote }),
-			...(retryClosed === true && { retryClosed: true as const }),
-			carriedFromTurnKey: deliveryTurnOrder,
-			deliveryReplay: true,
-		});
-	};
-	/**
-	 * #3813: the drain removed this settled entry for good. If the cap cuts its
-	 * findings part, hand back only the NON-blocking half that advisory carried;
-	 * the blocking survivors live in the blocker map (#3814), which the replay
-	 * persists for the next turn.
-	 */
-	const latePartRequeue = (
-		pending: (typeof pendingRunnerFindings)[number],
-		result: RunnerResult,
-		runnerKept: readonly Diagnostic[],
-	) => {
-		const {
-			failureKind: _kind,
-			failureMessage: _message,
-			...findingsOnly
-		} = result;
-		// #6523 r12: a conclusive retry whose outcome this message already
-		// delivered (a blocking row kept, or a row printed below) is closed by
-		// its rows; the requeued rows must not later compute a closing line. A
-		// part the cap cut before any row printed stays open, so the line it
-		// never said stays owed.
-		const retryClosed =
-			pending.retryClosed === true ||
-			runnerKept.some((finding) => finding.semantic === "blocking");
-		return (diagnostics: readonly Diagnostic[], showed: boolean): void => {
-			if (!hasEntries(diagnostics)) return;
-			if (result.timeoutRetry) {
-				requeueHeldEntry(
-					pending,
-					result,
-					diagnostics,
-					undefined,
-					retryClosed || showed,
-				);
-				return;
-			}
-			requeueRunnerFindings({
-				...pending,
-				result: findingsResult(diagnostics, findingsOnly),
-				deliveryReplay: true,
-			});
-		};
-	};
-	// #3813: a note the cap cuts goes back for the next turn end, which stamps
-	// it carried (#4617, #6368 T4). #6368 T6: the session cause mark rides the
-	// staged record to acknowledgement.
-	const cutNoteHold = (
-		pending: (typeof pendingRunnerFindings)[number],
-		result: RunnerResult,
-		cause: string,
-		label: "failed" | "skipped",
-		retryNote?: string,
-	): TurnEndHold => ({
-		canHold: () => canHoldPendingNote(pending),
-		onHeldSelfFenced: true,
-		onHeld: () => {
-			if (!canHoldPendingNote(pending)) return;
-			if (retryNote !== undefined) {
-				requeueHeldEntry(pending, result, result.diagnostics, retryNote);
-				return;
-			}
-			requeueRunnerFindings({
-				...pending,
-				result,
-				carriedFromTurnKey: deliveryTurnOrder,
-				deliveryReplay: true,
-			});
-		},
-		onDropped: () => {
-			incrementDegradationCount({
-				kind: "deferred-runner-note-dropped",
-				subject: `${pending.runnerId}:${cause}`,
-				reason: `the cap cut a deferred runner ${label} note for ${pending.runnerId}${cause ? `: ${cause}` : ""} and its owner can no longer replay it`,
-			});
-		},
-	});
-	const deciding = new Set(decisionRunnerFindings(pendingRunnerFindings));
-	for (const pending of pendingRunnerFindings) {
-		const result = pending.result;
-		if (!result) continue;
-		const decides = deciding.has(pending);
-		// #3796: a runner whose findings fail its check reports `failed` with
-		// `blocking_diagnostics`; that goes through the freshness gate and
-		// delivery like a success. Any other failed result (a fault kind, or
-		// none) is a broken runner, whatever it carries: the note is kept and
-		// any partial findings still deliver. `hasUsableResult` owns the rule.
-		if (result.status === "failed" && !hasUsableResult(result)) {
-			runnerFindingsFailed += 1;
-			if (!result.timeoutRetry) {
-				const detail = result.failureMessage
-					? `: ${result.failureMessage}`
-					: "";
-				const failedNote = `❌ Deferred runner ${pending.runnerId} failed (${result.failureKind ?? "unknown"})${detail}`;
-				// #3813: the drain above removed this settled entry for good. If the
-				// cap cuts the note, hand back the failure alone (the findings, if
-				// any, are judged on their own part below). #4617: the requeue names
-				// the turn that held it, so a later turn stamps the re-rendered note
-				// carried rather than current.
-				const hold = cutNoteHold(
-					pending,
-					{ ...result, diagnostics: [] },
-					result.failureKind ?? "unknown",
-					"failed",
-				);
-				// #4617 population B: the note names no file, so no file stamp can
-				// vouch for it. A failure this turn's drain settled is this turn's
-				// evidence; one the cap held last turn is not, and reads historical.
-				const carriedFailure =
-					pending.carriedFromTurnKey !== undefined &&
-					pending.carriedFromTurnKey < deliveryTurnOrder;
-				// @delivery-surface: runtime-turn:late-runner-findings
-				message.addPart("advisory", {
-					text: failedNote,
-					speaksFor: { noFile: carriedFailure ? "carried" : "this-turn" },
-					hold,
-				});
-			}
-		}
-		// The survivors take the same freshness-then-policy stack as the late
-		// auxiliary drain below (#3248); an unreadable file fails open inside it.
-		const verdict = judgeDeferredRunnerFindings(pending, cwd);
-		if (decides) {
-			// #6523 r13: only the first drain decides; a replay carries rows only.
-			if (hasUsableResult(result) && result.inconclusive !== true)
-				noteLateAnswer(pending.filePath, pending.runnerId, result.diagnostics);
-			runnerFindingsStale += verdict.stale.length;
-			if (verdict.stale.length > 0) {
-				// The runner answered for older bytes; only a new query restores
-				// coverage for the refreshed bytes. Its new warnings are old or
-				// unplaced to that query, and nobody read them.
-				noteDroppedRun(pending.filePath, {
-					...result,
-					diagnostics: verdict.stale,
-				});
-				dropStaleRunnerFindings(pending);
-				runnerFindingsDropped += 1;
-			}
-			// One shared observation; the gate retire and widget fold consume it.
-			const observation = settledRunnerObservation(
-				pending,
-				verdict,
-				runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
-			);
-			// #4484 r2: a settled run of a recorded blocker's own runner that no
-			// longer observes it retires it, before the replay below reads the map.
-			runnerBlockersRetired += retireSettledRunnerBlockers(
-				runtime,
-				pending,
-				verdict,
-				observation,
-			);
-			// D4r7x/r6-F9: stamp the runner only for a live edited file.
-			if (verdict.editedFileFreshness === "live")
-				recordRunner(
-					pending.filePath,
-					pending.runnerId,
-					result.status,
-					result.diagnostics.length,
-					Date.now() - pending.markedAtMs,
-					pending.writeIndex,
-				);
-			// #6146: the settled outcome folds into the file's widget record.
-			recordSettledWidgetOutcome(pending, verdict, observation);
-			if (verdict.live > 0 && verdict.kept.length > 0)
-				// #3814: blocking survivors enter the blocker map for the gate/replay.
-				runnerBlockersRecorded += recordDeferredRunnerBlockers(
-					runtime,
-					pending,
-					verdict.kept,
-					verdict.bytes,
-				);
-		}
-		// The note names no file, so no file stamp can vouch for it (#4617
-		// population B), same as the failure note above.
-		// The key goes with the staged message and counts once it is read (#6368 T6).
-		const sayNote = (note: string, key: string, hold: TurnEndHold): void => {
-			const carried =
-				(pending.carriedFromTurnKey ?? deliveryTurnOrder) < deliveryTurnOrder;
+	await tellLateRunners(deps, {
+		cwd,
+		rows: message.rows,
+		tellPart: (part) => {
 			// @delivery-surface: runtime-turn:late-runner-findings
-			message.addPart("advisory", {
-				text: note,
-				speaksFor: { noFile: carried ? "carried" : "this-turn" },
-				skipKey: key,
-				hold,
-			});
-		};
-		// #6735: a deferred run tells a refused config as an inline one does.
-		const refused = result.rejectedNotice;
-		if (refused && !refused.said() && !skipNoticed(refused.key)) {
-			skipNoticedThisTurn.add(refused.key);
-			const kept = { ...result, diagnostics: [] };
-			const cause = result.skipReason ?? "";
-			sayNote(
-				refused.line,
-				refused.key,
-				cutNoteHold(pending, kept, cause, "skipped"),
-			);
-		}
-		// #6105 F3: a deferred runner that settled skipped names itself and its
-		// cause once per turn (the edit promised a report); a causeless skip still
-		// renders. After the retire above: a skipped result reaches no verdict.
-		const skipCause =
-			result.status === "skipped" ? skippedCause(result) : undefined;
-		const skipKey = `${pending.runnerId}\0${skipCause ?? ""}`;
-		if (result.status === "skipped" && !skipNoticed(skipKey)) {
-			skipNoticedThisTurn.add(skipKey);
-			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
-			sayNote(
-				skipNote,
-				skipKey,
-				cutNoteHold(pending, result, skipCause ?? "", "skipped"),
-			);
-		}
-		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
-		const runnerKept = verdict.kept;
-		let splitRows: SplitRows | undefined;
-		let said: Diagnostic[] = [];
-		let rowsShown = false;
-		if (verdict.live > 0) {
-			runnerFindingsDispositionSuppressed += verdict.suppressed;
-			if (runnerKept.length > 0) {
-				// The replay delivers the blocking survivors; the advisory carries the rest.
-				const advisoryKept = runnerKept.flatMap((finding) =>
-					finding.semantic === "blocking" ? [] : [finding],
-				);
-				rowsShown = runnerKept.length > advisoryKept.length;
-				if (advisoryKept.length > 0) {
-					splitRows = message.rows.split(
-						advisoryKept,
-						toDisplayPath(displayPath),
-						pending.filePath,
-					);
-					runnerLate.old += splitRows.old;
-					runnerLate.unknown += splitRows.unknown.length;
-					runnerFindingsAlreadyTold += splitRows.alreadyTold;
-					said = saidRows(splitRows);
-					rowsShown ||= hasEntries(said);
-				}
-			}
-		}
-		const retry = retryOutcomeNote(
-			pending,
-			result,
-			verdict,
-			splitRows,
-			rowsShown,
-		);
-		if (retry) {
-			// @delivery-surface: runtime-turn:late-runner-findings
-			message.addPart("advisory", {
-				text: retry.note,
-				speaksFor: { cites: [pending.filePath] },
-				hold: retry.hold,
-			});
-		}
-		if (splitRows && hasEntries(said)) {
-			const renderPart = (shown?: number) =>
-				lateFindingsPart({
-					file: toDisplayPath(displayPath),
-					split: splitRows,
-					suppressed: verdict.suppressed,
-					shown,
-				});
-			const lateRunnerPart = renderPart().text;
-			message.rows.parts.set(lateRunnerPart, {
-				split: splitRows,
-				render: renderPart,
-			});
-			const requeue = latePartRequeue(pending, result, runnerKept);
-			// @delivery-surface: runtime-turn:late-runner-findings
-			message.addPart("advisory", {
-				text: lateRunnerPart,
-				// #4617: the part is about these files, which a no-write turn did not
-				// edit. A kept advisory can name a file other than the deferred one
-				// (the freshness gate reads each finding's own `filePath`), so cite
-				// each file the part names, not only `pending.filePath`.
-				speaksFor: {
-					cites: [
-						...new Set(
-							said.map((finding) => finding.filePath ?? pending.filePath),
-						),
-					],
-				},
-				hold: {
-					// #6623: a part that leads the message and cannot fit counts as
-					// delivered; the rows the cap cut wait. With no whole row there is
-					// nothing to advance past, so it is not offered again.
-					onDelivered: () => {
-						const cut = message.rows.settle(pending.filePath, splitRows);
-						// Reaching here with cut rows means some row was printed.
-						if (cut.length < said.length) requeue(cut, true);
-					},
-					onHeld: () => {
-						const cut = message.rows.settle(pending.filePath, splitRows);
-						// A part the cap cut part-way can still have printed a row; one
-						// cut before its first row printed nothing.
-						requeue(said, cut.length < said.length);
-					},
-				},
-			});
-		}
-		if (verdict.live > 0 && runnerKept.length > 0) {
-			runnerFindingsDelivered += runnerKept.length;
-			for (const finding of runnerKept) {
-				if (runnerFindingsDeliveredIds.length < 50) {
-					runnerFindingsDeliveredIds.push(finding.id);
-				}
-			}
-		}
-	}
-	// #6520/#6523: one closing line for an announced retry, decided after the
-	// policy, delta and told filters from what they left.
-	function retryOutcomeNote(
-		pending: (typeof pendingRunnerFindings)[number],
-		result: RunnerResult,
-		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
-		split: SplitRows | undefined,
-		rowsShown: boolean,
-	): { note: string; hold: TurnEndHold } | undefined {
-		if (!result.timeoutRetry) return undefined;
-		const path = toRunnerDisplayPath(cwd, pending.filePath);
-		const changed =
-			verdict.editedFileFreshness !== "live" || verdict.stale.length > 0;
-		const onlyOld = split?.old ?? 0;
-		const told = split?.alreadyTold ?? 0;
-		if (result.timeoutRetry === true && rowsShown) return undefined;
-		const carried = pending.retryNote;
-		// A rows-only replay of a partial retry: its closing line was delivered or
-		// held on its own entry, so this entry carries rows only. A conclusive
-		// retry whose rows were shown is closed by them (retryClosed): never
-		// compute a second closing line, while a replay whose rows the cap held
-		// whole still owes the line it never said.
-		if (
-			pending.deliveryReplay === true &&
-			carried === undefined &&
-			(result.timeoutRetry !== true || pending.retryClosed === true)
-		)
-			return undefined;
-		const computed = `Deferred runner ${pending.runnerId} retry, ${
-			result.timeoutRetry !== true
-				? result.failureMessage
-				: `${path}: ${
-						changed
-							? "the file changed, so it is not checked"
-							: verdict.suppressed > 0
-								? `checked; ${verdict.suppressed} finding${verdict.suppressed === 1 ? "" : "s"} suppressed by your marks`
-								: onlyOld > 0 || told > 0
-									? "no new findings"
-									: "checked clean"
-					}`
-		}`;
-		const note =
-			carried !== undefined && !(result.timeoutRetry === true && changed)
-				? carried
-				: computed;
-		const replayResult =
-			result.timeoutRetry !== true ? { ...result, diagnostics: [] } : result;
-		return {
-			note,
-			hold: cutNoteHold(pending, replayResult, "retry", "skipped", note),
-		};
-	}
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "late_runner_findings",
-		durationMs: Date.now() - runnerFindingsStart,
-		metadata: {
-			pending: pendingRunnerFindings.length,
-			delivered: runnerFindingsDelivered,
-			alreadyTold: runnerFindingsAlreadyTold,
-			stale: runnerFindingsStale,
-			failed: runnerFindingsFailed,
-			dropped: runnerFindingsDropped,
-			deltaOld: runnerLate.old,
-			deltaUnknown: runnerLate.unknown,
-			blockersRecorded: runnerBlockersRecorded,
-			blockersRetired: runnerBlockersRetired,
-			dispositionSuppressed: runnerFindingsDispositionSuppressed,
-			deliveredIds: runnerFindingsDeliveredIds,
+			message.addPart("advisory", part);
 		},
+		turnScope,
+		sessionId: deliverySessionId,
+		turnOrder: deliveryTurnOrder,
+		startedAt: runnerFindingsStart,
 	});
 
 	const writtenFileSet = files

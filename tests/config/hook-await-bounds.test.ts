@@ -1667,6 +1667,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"module-compilation cost of exactly this shape.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-turn.ts#composeTurnEnd:15b987ac~d3203259": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The late linter runs (`clients/turn-end/late-runners.ts`). Its one " +
+			"wait is the drain of settled runs, under bounded() there with " +
+			"deps.signal (registered in BOUNDED_CALL_SITES).",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#composeTurnEnd:2cbb0df3~37faace0": {
 		family: "hook-await",
 		site: "turn_end",
@@ -2581,7 +2590,6 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/cooperative-budget.ts",
 	"clients/dead-code-client.ts",
 	"clients/deadline-utils.ts",
-	"clients/deferred-runner-blockers.ts",
 	"clients/disk-change-subscribers.ts",
 	"clients/disk-changes.ts",
 	"clients/dispatch/integration.ts",
@@ -3184,14 +3192,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the 1.5 s wall half still bounds the #6560 import re-check.",
 	},
-	"call:clients/runtime-turn.ts#composeTurnEnd:c900b7a9~67c7ff0d": {
-		work: "pure-read",
-		signal:
-			"`runnerDrainSignal` is the live turn_end abort signal from " +
-			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
-			"where the wall-clock half still bounds the drain. The drain is the " +
-			"session-partitioned runner delivery seam and must not wait indefinitely.",
-	},
 
 	"call:clients/session-event-guard.ts#guardSessionEvent:04249a13~4951798b": {
 		work: "outlives:registered session handler (the guard walls the host's wait, the handler owns its own tail)",
@@ -3259,6 +3259,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 				"always live, and timeout falls back to raw findings so security findings " +
 				"remain blockers.",
 		},
+	"call:clients/turn-end/late-runners.ts#tellLateRunners:c900b7a9~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`runnerDrainSignal` is the live turn_end abort signal from " +
+			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
+			"where the wall-clock half still bounds the drain. The drain is the " +
+			"session-partitioned runner delivery seam and must not wait indefinitely.",
+	},
 	"call:clients/turn-end/project-scan.ts#awaitScan:8c835868~161dd2eb": {
 		work: "outlives:the scan client's single flight (its own 30 s child; knip's late scan warms its cache, a late dead-code scan writes its row in parkLateDeadCodeScan)",
 		signal:
