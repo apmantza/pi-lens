@@ -383,6 +383,23 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		]);
 	});
 
+	// Recurrence #6175: the cost of the shorter wait. A finding later than the
+	// server's own time misses that answer and must stand for the next ask.
+	it("shows a finding published past the server's own time on the next ask", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+
+		const first = await expectSettlesAfter(toolAsk(server), BUDGET_MS - 100);
+		expect(first?.diags).toEqual([]);
+		await server.publish([FINDING], 0);
+		const next = toolAsk(server);
+		await runClock(() => next.settled);
+		expect((await next.result)?.diags.map((d) => d.message)).toEqual([
+			"late finding",
+		]);
+	});
+
 	/** The runner-less wait, with the tool's look at the held documents. */
 	const clientWait = (
 		server: Awaited<ReturnType<typeof arm>>,
