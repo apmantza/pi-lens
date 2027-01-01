@@ -110,7 +110,7 @@ fold.
 | Which delivery slot holds an addressee's turn-end message? | `clients/turn-end-deliveries.ts` (`updateDeliverySlot`, `readDeliverySlot`, `deliveryId`) | A write of turn-end deliveries outside the slot. |
 | Slow runner that answers after the edit (which runners wait, and one queued rerun per file) | `clients/dispatch/collect-later-tier.ts` (`classifyObservedRunner`, `runCollectLater`) | A per-linter background run, slow-tool list, or rerun queue. |
 | Did the language server already give this linter's answer for the same bytes and configuration? | `clients/dispatch/runners/utils/primary-cover.ts` (`coveredByPrimary`) | A runner that skips itself because a server for the file exists. |
-| Which runners does a file kind get in this session? | `clients/dispatch/runner-selection.ts` (`getDispatchGroupsForKind`, `sessionRunnerRegistry`) | A second registry, or a group list built beside the dispatch. |
+| Which runners does a file kind get in this session? | `clients/dispatch/runner-selection.ts` (`getDispatchGroupsForKind`, `sessionRunnerRegistry`, `withSpotbugsGroup`) | A second registry, or a group list built beside the dispatch. |
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
 | Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, ast-grep-napi, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report; a runner writing its own verdict or notice for a config its tool rejected (it passes `finishParsedRun` the `rejectedConfig` fact); a second question to a tool that already ran, judged by the runner itself (`secondAnswer` in `tool-failure.ts` judges it). |
 | May an empty language-server answer for one file read clean? (`lsp_diagnostics`, the per-edit `lsp` runner and the `mode=full` sweep ask it; the sweep asks only about the project and keeps its own binding and stale-look tests, which also cover cached answers) | `clients/lsp/answer-verdict.ts` (`judgeAnswer`) | A second root-fallback test beside an empty answer. |
@@ -166,7 +166,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 | Ast-grep rule sources | `clients/sgconfig.ts` (`getAstGrepRuleSources`, `resolveBaselineSgconfig`) | A runner-private rule-directory list beside this seam. |
 | Numeric `PI_LENS_*` settings and the agent-nudge switch | `clients/env-utils.ts` (`nonNegativeIntEnv`, `positiveIntEnv`, `isAgentNudgeEnabled`) | A `Number(...)`, `parseInt(...)`, `parseFloat(...)` or `toPositiveFinite(...)` of environment text outside the owner, a second text rule beside it, or a second memo of `PI_LENS_AGENT_NUDGE`. |
 | Read-only diagnostics check | `clients/dispatch/runners/utils/read-only-check.ts` (`READ_ONLY_CHECK_ROWS`, `readOnlyCheckInvocation`) | A per-runner fix-off flag, child package lookup, or "no project setting fixes" claim; every `AutofixToolName` has one row. |
-| Which linter, formatter and fixer does a file get, and with which config arguments? | `clients/tool-policy.ts` (`getLinterPolicyForFile`, `getFormatterPolicyForFile`, `getAutofixPolicyForFile`, `getAutofixCapability`) | A tool choice or a config flag decided inside a runner or the pipeline. |
+| Which linter, formatter and fixer does a file get, and with which config arguments? | `clients/tool-policy.ts` (`getLinterPolicyForCwd`, `getJstsLintPolicyForCwd`, `getFormatterPolicyForFile`, `getAutofixPolicyForFile`, `getAutofixCapability`, `ruffConfigArgs`, `biomeConfigArgs`, `markdownlintConfigArgs`) (the formatter policy lists candidates only); the formatter that runs: `clients/formatters.ts` (`getFormattersForFile`, `projectFormatterChoice`) | A tool choice or a config flag decided inside a runner or the pipeline. |
 | Did the project choose this tool, so that it may rewrite files by itself? | `clients/tool-agreement.ts` (`establishToolAgreement`, `TOOL_AGREEMENT_POLICIES`) | A config-presence check as permission to rewrite. |
 
 ## Sessions, identity and trust
@@ -204,7 +204,7 @@ Sources: checked against `docs/fable.md`, `docs/audit1.md`,
 
 ## Concerns with no single owner yet
 
-One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body, because the AGENTS.md issue-ref ratchet is at its ceiling.
+One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body.
 
 - Project-root engine per LSP server: `ROOT_RULES` in `clients/tool-cwd.ts` owns every rule, but servers read their rows through the async `serverRoot` engine, and the workspace hoists stay code in `clients/lsp/servers` (audit-seams).
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
