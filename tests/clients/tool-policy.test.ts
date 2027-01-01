@@ -249,11 +249,7 @@ describe("tool-policy", () => {
 			preferredTools: ["ktlint"],
 			safe: true,
 		});
-		// detekt is the config-first Kotlin alternate.
-		expect(
-			getAutofixPolicyForFile("/tmp/file.kt", { hasDetektConfig: true }),
-		).toMatchObject({ preferredTools: ["detekt"], gate: "config-first" });
-		// ktfmt is config-first and outranks both detekt and the ktlint default
+		// ktfmt is config-first and outranks the ktlint default
 		// when the project opts in (#129).
 		expect(
 			getAutofixPolicyForFile("/tmp/file.kt", { hasKtfmtConfig: true }),
@@ -264,12 +260,6 @@ describe("tool-policy", () => {
 				hasKtfmtConfig: true,
 			}),
 		).toMatchObject({ preferredTools: ["ktlint"], gate: "config-first" });
-		expect(
-			getAutofixPolicyForFile("/tmp/file.kt", {
-				hasKtfmtConfig: true,
-				hasDetektConfig: true,
-			}),
-		).toMatchObject({ preferredTools: ["ktfmt"], gate: "config-first" });
 		// markdownlint is smart-default (no config needed).
 		expect(getAutofixPolicyForFile("/tmp/file.md", {})).toMatchObject({
 			preferredTools: ["markdownlint"],

@@ -80,7 +80,7 @@ describe.skipIf(process.platform === "win32")(
 			const result = await fix({
 				linter: { rules: { style: { useConst: "off" } } },
 			});
-			expect(result.success).toBe(true);
+			expect(result).toEqual({ changed: false, fixed: 0, failed: undefined });
 			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
 		});
 
@@ -108,14 +108,14 @@ describe.skipIf(process.platform === "win32")(
 			const trust = await import("../../clients/project-trust.js");
 			trust.setProjectTrustState("trusted");
 			const result = await fix({});
-			expect(result).toMatchObject({ success: true, changed: true });
+			expect(result).toEqual({ changed: true, fixed: 1, failed: undefined });
 		});
 
 		it("says biome is unavailable, and runs nothing, when it cannot be installed", async () => {
 			install.path = undefined;
 			const result = await fix({});
 			expect(result).toMatchObject({
-				success: false,
+				changed: false,
 				error: "Biome not available",
 			});
 			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);

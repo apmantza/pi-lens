@@ -40,7 +40,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 2388, "skipBlankLines": true, "skipComments": true }
+          { "max": 2357, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -154,16 +154,13 @@
         "clients/dispatch/rule-policy.ts",
         "clients/git-check-attr.ts",
         "clients/git-guard.ts",
-        "clients/opengrep-config.ts",
         "clients/path-globs.ts",
         "clients/php-cs-fixer-config.ts",
         "clients/project-lens-config.ts",
         "clients/review-graph/tsconfig-paths.ts",
         "clients/sgconfig.ts",
         "clients/staged-delta.ts",
-        "clients/tool-config-presence.ts",
         "clients/actionable-warnings.ts",
-        "clients/advisory-provenance.ts",
         "clients/blocker-ledger.ts",
         "clients/code-quality-warnings.ts",
         "clients/inline-blocker-dispositions.ts",
@@ -270,7 +267,6 @@
         "clients/project-code-admission.ts",
         "clients/project-report.ts",
         "clients/python-environment.ts",
-        "clients/review-graph/git-identity.ts",
         "clients/review-graph/import-resolvers.ts",
         "clients/review-graph/workspace-modules.ts",
         "clients/ruff-client.ts",

@@ -227,16 +227,7 @@ export async function runFormatEvents(
  * Wrong answers the product gives today, keyed `row/layer`, stated exactly.
  * A row that starts to pass, or answers otherwise, is red.
  */
-export const FORMAT_KNOWN_DEFECTS = {
-	// pi-lens runs `detekt --auto-correct` with no `--plugins`, and no detekt
-	// core rule corrects anything, so it never fixes a file. With a
-	// `formatting:` config detekt exits 3, "Property 'formatting' is misspelled
-	// or does not exist.", and the autofix drops that without a word.
-	"kotlin-detekt/autofix": {
-		issue: 6828,
-		got: 'detekt attempted but applied no fix, or not the expected one: the file is not the expected one: "fun main() {\\n    println(1)\\n}"',
-	},
-};
+export const FORMAT_KNOWN_DEFECTS = {};
 
 const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
 
@@ -268,6 +259,22 @@ export function settleRow(
 /** One autofix row's verdict: the tool must be selected and apply its fix. */
 export function classifyAutofixRow({ before, after, result }, fx) {
 	const attempted = result.attemptedTools.includes(fx.tool);
+	const failures = result.failures?.join("; ");
+	if (fx.excluded && attempted) {
+		return before === after && !failures
+			? {
+					status: "pass",
+					detail: `${fx.tool} left the excluded file alone`,
+					idle: true,
+				}
+			: {
+					status: "fail",
+					detail: `${fx.tool} on an excluded file: ${failures || "rewrote it"}`,
+				};
+	}
+	// A fixer can rewrite the file and then fail (#6839).
+	if (attempted && failures)
+		return { status: "fail", detail: `${fx.tool} failed: ${failures}` };
 	// The tool itself fixed it: `.kt` runs ktlint beside detekt.
 	const applied =
 		result.autofixTools.some((t) => t.startsWith(`${fx.tool}:`)) &&

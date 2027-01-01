@@ -196,6 +196,8 @@ export type DegradationKind =
 	 */
 	| "ast-grep-rules-dir-missing"
 	| "autofix-agreement-unavailable"
+	/** `autofix-failed`: #6828: a fixer ran and failed (refused config, crash, timeout). Subject is `<tool>:<first line>`. */
+	| "autofix-failed"
 	/**
 	 * `aux-runner-findings-lost`: Gate B (`clients/dispatch/runners/ast-grep-napi.ts`) skipped the napi
 	 * fallback because the ast-grep LSP client has published for this file

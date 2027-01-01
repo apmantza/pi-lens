@@ -1,3 +1,0 @@
-[*.{kt,kts}]
-ktlint_standard = disabled
-ktlint_experimental = disabled

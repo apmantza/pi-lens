@@ -196,6 +196,19 @@ describe("#4117 listNestedLinkedWorktreeRoots", () => {
 		expect(listNestedLinkedWorktreeRoots(env.tmpDir)).toEqual([]);
 	});
 
+	// Recurrence (#6375): the checkout read as the folder the link points to.
+	it.skipIf(process.platform === "win32")(
+		"lists a worktree whose `.git` entry is a link by its own folder",
+		() => {
+			const alpha = addWorktree("trees/alpha");
+			const moved = path.join(env.tmpDir, "pointer");
+			fs.renameSync(path.join(alpha, ".git"), moved);
+			fs.symlinkSync(moved, path.join(alpha, ".git"));
+
+			expect(listNestedLinkedWorktreeRoots(main)).toEqual([realPath(alpha)]);
+		},
+	);
+
 	it("resolves a symlinked spelling of the scan root to the same nested roots", () => {
 		const alpha = addWorktree("trees/alpha");
 		const link = path.join(env.tmpDir, "main-link");

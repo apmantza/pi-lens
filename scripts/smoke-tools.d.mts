@@ -259,6 +259,10 @@ export interface AutofixFixture {
 	tools?: string[];
 	/** The bytes the fix must leave (#6475). */
 	expected?: string;
+	/** The PATH command behind `tool`, when the tool id resolves to none. */
+	command?: string;
+	/** Config files that exclude `file`: the fixer must then say nothing (#6839). */
+	excluded?: Record<string, string>;
 	/** The fixture opts into package-wide autofix. */
 	packageWide?: boolean;
 	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */

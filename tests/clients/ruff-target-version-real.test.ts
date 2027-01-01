@@ -274,7 +274,7 @@ describe.skipIf(!hasRuff)(
 
 			const result = await new RuffClient().fixFileAsync(filePath, cwd);
 
-			expect(result.success).toBe(true);
+			expect(result.failed).toBeUndefined();
 			expect(result.changed).toBe(true);
 			expect(result.fixed).toBe(1);
 			expect(fs.readFileSync(filePath, "utf-8")).toBe("kept = 1\n");

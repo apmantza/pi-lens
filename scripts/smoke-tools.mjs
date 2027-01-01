@@ -3604,6 +3604,8 @@ const AUTOFIX_FIXTURES = [
 		dir: "tests/fixtures/autofix-smoke/dart",
 		file: "lib/messy.dart",
 		tool: "dart-analyze",
+		// Not a command id: production runs `dart` straight from PATH.
+		command: "dart",
 		tools: [],
 	},
 	{
@@ -3671,17 +3673,54 @@ const AUTOFIX_FIXTURES = [
 		tool: "ktfmt",
 		tools: ["ktfmt"],
 	},
-	{
-		// The project opts in to detekt's formatting rules; ktlint is off, so a
-		// fix is detekt's. Needs a Java runtime.
-		lang: "kotlin-detekt",
-		expected: "fun main() {\n    println(1)\n}\n",
-		dir: "tests/fixtures/autofix-smoke/kotlin-detekt",
-		file: "messy.kt",
-		tool: "detekt",
-		tools: [],
-	},
 ];
+
+/**
+ * The same rows with the file excluded by the tool's own config: nothing to do,
+ * never a failed fixer (#6839). ktfmt has no exclusion, and rust-clippy reads
+ * only what the crate reaches.
+ */
+const AUTOFIX_EXCLUSIONS = {
+	javascript: {
+		"biome.json": '{ "files": { "includes": ["**", "!messy.js"] } }\n',
+	},
+	python: { "ruff.toml": 'line-length = 88\nexclude = ["messy.py"]\n' },
+	ruby: {
+		".rubocop.yml":
+			"AllCops:\n  NewCops: disable\n  Exclude:\n    - messy.rb\n",
+	},
+	sql: { ".sqlfluffignore": "messy.sql\n" },
+	dart: {
+		"analysis_options.yaml":
+			"analyzer:\n  exclude:\n    - lib/messy.dart\nlinter:\n  rules:\n    - prefer_const_declarations\n",
+	},
+	css: { ".stylelintignore": "messy.css\n" },
+	"javascript-eslint": {
+		"eslint.config.js":
+			'module.exports = [{ ignores: ["messy.js"] }, { rules: { semi: ["error", "always"] } }];\n',
+	},
+	go: {
+		".golangci.yml":
+			'version: "2"\nformatters:\n  enable:\n    - gofmt\n  exclusions:\n    paths:\n      - main.go\n',
+	},
+	markdown: { ".markdownlint-cli2.jsonc": '{ "ignores": ["messy.md"] }\n' },
+	"js-oxlint": {
+		".oxlintrc.json":
+			'{ "rules": { "eqeqeq": "error" }, "ignorePatterns": ["messy.js"] }\n',
+	},
+	"kotlin-ktlint": {
+		".editorconfig": "root = true\n[messy.kt]\nktlint = disabled\n",
+	},
+};
+AUTOFIX_FIXTURES.push(
+	...AUTOFIX_FIXTURES.filter((f) => AUTOFIX_EXCLUSIONS[f.lang]).map(
+		({ expected: _expected, ...f }) => ({
+			...f,
+			lang: `${f.lang}-excluded`,
+			excluded: AUTOFIX_EXCLUSIONS[f.lang],
+		}),
+	),
+);
 
 // Generous cold-spawn / handshake budgets — the harness is not on the hot path,
 // so give a cold server time to install (when --install), spawn, and initialize.
@@ -9971,6 +10010,17 @@ async function loadAutofix() {
 	return { runAutofix, BiomeClient, RuffClient };
 }
 
+/** Whether a tool production runs straight from PATH answers at all. */
+async function commandAnswers(command) {
+	const { probeToolAsync } = await import(
+		pathToFileURL(path.join(repoRoot, "dist", "clients", "tool-probe.js")).href
+	);
+	const check = await probeToolAsync(command, ["--version"], {
+		timeout: 30_000,
+	});
+	return !check.error && check.status === 0;
+}
+
 /** Run production's safe autofix over a copy of one autofix row. */
 async function autofixRow(
 	{ runAutofix, BiomeClient, RuffClient },
@@ -9987,6 +10037,8 @@ async function autofixRow(
 		} catch {
 			// git unavailable — VCS-gated autofixers will just skip
 		}
+		for (const [name, text] of Object.entries(fx.excluded ?? {}))
+			fs.writeFileSync(path.join(workspace, name), text);
 		const absFile = path.join(workspace, fx.file);
 		const before = fs.readFileSync(absFile, "utf8");
 		const deps = {
@@ -10426,31 +10478,33 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
-		const push = async (status, detail) =>
+		const push = async (status, detail, idle) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.tool,
 				...settleRow(
 					fx.lang,
 					"autofix",
-					{ status, detail },
+					{ status, detail, idle },
 					{
 						answers:
-							status !== "pass" &&
-							Boolean(
-								await resolveToolCommandWithInstallFallback(
-									path.join(repoRoot, fx.dir),
-									fx.tool,
-								),
-							),
+							(status !== "pass" || idle) &&
+							(fx.command
+								? await commandAnswers(fx.command)
+								: Boolean(
+										await resolveToolCommandWithInstallFallback(
+											path.join(repoRoot, fx.dir),
+											fx.tool,
+										),
+									)),
 					},
 				),
 				diags: 0,
 			});
 		try {
 			const row = await autofixRow(autofix, fx, verbose);
-			const { status, detail } = classifyAutofixRow(row, fx);
-			await push(status, detail);
+			const { status, detail, idle } = classifyAutofixRow(row, fx);
+			await push(status, detail, idle);
 		} catch (err) {
 			await push("fail", `error: ${err?.message ?? err}`);
 		}

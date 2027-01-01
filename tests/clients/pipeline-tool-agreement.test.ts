@@ -47,7 +47,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		resolveToolCommandWithInstallFallback.mockReset();
 		resolveToolCommandWithInstallFallback.mockResolvedValue("stylelint");
 		detectFileChangedAfterCommand.mockReset();
-		detectFileChangedAfterCommand.mockResolvedValue(1);
+		detectFileChangedAfterCommand.mockResolvedValue({ changed: true });
 	});
 	afterEach(() => {
 		resetProjectTrust();
@@ -181,6 +181,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 			// argument) stays the absolute dispatched path.
 			expect.arrayContaining(["--fix", "README.md"]),
 			env.tmpDir,
+			expect.anything(),
 		);
 		expect(
 			(
@@ -265,7 +266,7 @@ describe("runAutofix tool agreement seam (#3005)", () => {
 		expect(call).toBeDefined();
 		expect(call?.[0]).toBe(file);
 		expect(call?.[1]).toBe("oxlint");
-		expect(call?.[2]).toEqual(["--fix", "sample.ts"]);
+		expect(call?.[2]).toEqual(["--fix", "-f", "json", "sample.ts"]);
 	});
 
 	it("declines once when the Node lockfile cannot establish agreement", async () => {

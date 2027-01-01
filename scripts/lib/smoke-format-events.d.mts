@@ -23,10 +23,11 @@ export function classifyAutofixRow(
 			autofixTools: string[];
 			fixedCount: number;
 			skipReason?: string;
+			failures?: string[];
 		};
 	},
-	fx: { tool: string; expected?: string },
-): { status: string; detail: string };
+	fx: { tool: string; expected?: string; excluded?: Record<string, string> },
+): { status: string; detail: string; idle?: boolean };
 export const FORMAT_EVENTS: Record<
 	string,
 	Record<"excluded" | "clean" | "broken", Record<string, string>>

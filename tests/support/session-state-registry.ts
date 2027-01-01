@@ -2578,6 +2578,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"unwrittenSlots holds the delivery-slot writes a held store lock refused, keyed by the project's store file and the addressee. It is bounded at MAX_DELIVERY_SLOTS, and the next successful write of that project empties it",
 	},
+	"turn-end/message.ts": {
+		ownerKey:
+			"process-wide: each instance is made and dropped by one composeTurnEnd call",
+		reason: "the parts and holds of one turn-end message, never shared",
+	},
 	"turn-summary.ts": {
 		ownerKey:
 			"process-wide: a collector instantiated by RuntimeCoordinator (_turnSummary); the owner is stated on its runtime-coordinator.ts row",
@@ -3189,6 +3194,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5999: unwrittenSlots is a process singleton, which the symbol scan does
 	// not count.
 	"turn-end-deliveries.ts": 0,
+	"turn-end/message.ts": 2,
 	"turn-summary.ts": 1,
 	// #5036 N1: `state.servedDiagnosticHashes` (a member of the module-level
 	// `state` literal).

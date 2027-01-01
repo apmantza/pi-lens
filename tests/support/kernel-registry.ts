@@ -601,6 +601,10 @@ const PROJECT_JSON_READ: Kernel = {
 			reason:
 				OWN + " (the disposition and suppression stores, handed in as text)",
 		},
+		"clients/file-utils.ts#json-parse-of-file-text": {
+			sites: ["hasReport:27add329"],
+			reason: NOT_A_FILE + " (a fixer's stdout report)",
+		},
 		"clients/fix-worklog.ts#json-parse-of-file-text": {
 			sites: ["readWorklog:3eb0f3c9"],
 			reason: OWN + " (the fix worklog, one JSON object per line)",
