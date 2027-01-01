@@ -15,39 +15,22 @@ import {
 } from "./code-quality-warnings.js";
 import { type CacheEntry, fromTurnStateKey } from "./cache-manager.js";
 import {
-	blockerPartitionFields,
-	logCarriedDrops,
-	readTurnEndGuardRecord,
 	releaseDeletedTestHolds,
-	standingTestText,
 	retireSettledGitGuardRecord,
-	writeGitGuardRecord,
-	type BlockerPartition,
-	type TurnEndFindingsCache,
 } from "./git-guard.js";
-import {
-	commitDeferredSkipCauses,
-	hasDeferredSkipNoticed,
-	waitingTurnEnd,
-} from "./runtime-context.js";
-import {
-	deliveryId,
-	readDeliverySlot,
-	updateDeliverySlot,
-	type StagedTurnEnd,
-} from "./turn-end-deliveries.js";
+import { hasDeferredSkipNoticed } from "./runtime-context.js";
+import { readDeliverySlot } from "./turn-end-deliveries.js";
 import { logCascade } from "./cascade-logger.js";
 import {
 	isUnderDir,
 	normalizeMapKey,
 	pathsEqual,
 	toDisplayPath,
-	resolveUnfolded,
 } from "./path-utils.js";
 import { compareOrdinal } from "./string-utils.js";
 
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
-import { displayedMessage, hashText } from "./finding-identity.js";
+import { displayedMessage } from "./finding-identity.js";
 import {
 	admitsProjectWideFindings,
 	formatCacheAgeLabel,
@@ -69,10 +52,7 @@ import { secretsLane } from "./turn-end/lanes/secrets.js";
 import { renderTrivySections } from "./turn-end/lanes/trivy.js";
 import type { ProjectScanTurn } from "./turn-end/project-scan.js";
 import type { TurnEndDeps } from "./turn-end/deps.js";
-import {
-	type ComposedPart,
-	planDeliveryHolds,
-} from "./turn-end/delivery-holds.js";
+import { deliver, fit } from "./turn-end/delivery.js";
 import {
 	settleTurn,
 	type TakenByTurn,
@@ -83,13 +63,12 @@ import type { TurnEndLaneContext } from "./turn-end/lane.js";
 import { startTurnEndTests } from "./turn-end/test-runs.js";
 import {
 	currentReplayPart,
-	formatWriteOrdinal,
 	type ReplayPart,
 	resyncCommitGateForReadOnlyTurn,
 	retireRenderedWidgetDemotions,
 	settleRecordedBlockers,
 	sweepRecordedBlockers,
-	blockerPartsToSay,
+	takeResolvedBlockerLines,
 } from "./turn-end/blockers.js";
 import { takeLateAnswers } from "./turn-end/late-answers.js";
 import { type TurnEndHold, TurnEndMessage } from "./turn-end/message.js";
@@ -107,7 +86,6 @@ import {
 	shouldShortenLspIdleTimeout,
 } from "./lsp-budget.js";
 import { updateHeartbeat } from "./instance-registry.js";
-import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
 import {
 	type SplitRows,
@@ -116,21 +94,11 @@ import {
 	noteLateAnswer,
 	saidRows,
 } from "./transcript-delivery.js";
-import {
-	capTurnEndMessage,
-	sliceAtCodePointBoundaries,
-	turnEndKeptChars,
-} from "./turn-end/message-cap.js";
+import { capTurnEndMessage } from "./turn-end/message-cap.js";
 import { isSubagentSession } from "./subagent-mode.js";
-import type { ResolvedBlockerFile } from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
-import {
-	MAX_ADVISORY_AFFECTED_FILES,
-	gateFindingsByPathFreshness,
-	advisoryPathKey,
-	snapshotAdvisoryProvenance,
-} from "./advisory-provenance.js";
+import { gateFindingsByPathFreshness } from "./advisory-provenance.js";
 import { detectFileKind } from "./file-kinds.js";
 import { primaryGroupFor } from "./dispatch/primary-group.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
@@ -140,7 +108,6 @@ import {
 	findingsResult,
 	hasEntries,
 	hasUsableResult,
-	isReportedError,
 	SKIP_FAULT_PHRASE,
 	SKIP_REASON_PHRASE,
 	type RunnerResult,
@@ -374,16 +341,6 @@ export function cancelLSPIdleReset(): void {
 		pendingSweepRearm = null;
 	}
 }
-
-/**
- * #3218 criterion 2: the turn-end "Resolved" section's share of the message
- * cap. It rides first (the cap must never cut a consumed line) but is never
- * the whole cap: a cleanup report must not crowd the live blockers out
- * (review-3776-r3 W1). At most 40% of the chars and 5 lines, one of them kept
- * for the "… and N more" tail.
- */
-const RESOLVED_SHARE_OF_CHARS = 0.4;
-const RESOLVED_MAX_LINES = 5;
 
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	await settleTurn(deps, composeTurnEnd);
@@ -2526,106 +2483,23 @@ async function composeTurnEnd(
 		for (const filePath of new Set([...liveReplayPaths, ...late.reconciled]))
 			refreshReplayPart(filePath);
 
-	// #3218 criterion 2: files whose inline blocker a fresh clean verdict
-	// retired during the turn. The coordinator's retire seam recorded which
-	// file, how many blockers, and the retiring write; this composer only
-	// formats them. Consumed HERE, once, so a retire is delivered exactly once
-	// (the coordinator clears its list and the line cannot re-serve).
-	const unresolvedKeys = new Set<string>();
-	for (const { filePath } of message.replays().values())
-		unresolvedKeys.add(normalizeMapKey(resolveUnfolded(filePath)));
-	// A file this message still lists (a stale blocker's note, which no refresh
-	// rewrites) is HELD for the next turn_end, not dropped: the retire is real,
-	// and discarding it leaves the agent with a note for a file that is clean.
-	const formatResolvedTail = (dropped: number) => `… and ${dropped} more`;
-	const resolvedTailMax = formatResolvedTail(Number.MAX_SAFE_INTEGER).length;
-	const resolvedShareChars =
-		Math.floor(RUNTIME_CONFIG.turnEnd.maxChars * RESOLVED_SHARE_OF_CHARS) -
-		resolvedTailMax;
-	const formatResolvedLine = (entry: ResolvedBlockerFile): string => {
-		const clause = entry.confirmedClean
-			? " confirmed clean"
-			: entry.writeIndex === undefined
-				? ""
-				: ` cleared by the ${formatWriteOrdinal(entry.writeIndex)} write`;
-		// "This turn" only for a retire from this turn; an entry a turn_end
-		// that delivered nothing left behind is "since the last report".
-		const label =
-			entry.turnIndex === runtime.turnIndex
-				? "Resolved this turn"
-				: "Resolved since the last report";
-		const head = `${label}: `;
-		const tail = ` (${entry.blockerCount} blocker(s)${clause})`;
-		let display = toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath));
-		// review-3776-r3 W2: no line is wider than the share, so the one line
-		// the floor below always takes can never be the part the cap cuts. The
-		// path loses its middle; both ends (root and file name) stay.
-		const room = resolvedShareChars - 1 - head.length - tail.length;
-		if (display.length > room) {
-			const keepHead = Math.ceil((room - 1) / 2);
-			display = `${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`;
-		}
-		return `${head}${display}${tail}`;
-	};
-	// review-3776-verify V1 + review-3776-r3 W1: the section rides FIRST in
-	// the message and is sized BEFORE anything is consumed, on both of
-	// `capTurnEndMessage`'s axes, to what the live blockers after it leave
-	// (their text plus the `\n\n` joining them), never past its share. Room
-	// for the widest tail is kept on both axes. So the cap cuts neither a
-	// consumed line nor a blocker. A line that does not fit is HELD for the
-	// next turn_end; the first is always taken, so the held list drains.
-	const liveBlockers = message.texts("blocker");
-	const blockerText = liveBlockers.join("\n\n");
-	const blockerChars = liveBlockers.length > 0 ? blockerText.length + 2 : 0;
-	const blockerLines =
-		liveBlockers.length > 0 ? blockerText.split("\n").length + 1 : 0;
-	const resolvedCharBudget = Math.min(
-		resolvedShareChars,
-		RUNTIME_CONFIG.turnEnd.maxChars - blockerChars - resolvedTailMax,
-	);
-	const resolvedLineBudget =
-		Math.min(
-			RESOLVED_MAX_LINES,
-			RUNTIME_CONFIG.turnEnd.maxLines - blockerLines,
-		) - 1;
-	let resolvedChars = 0;
-	let resolvedCount = 0;
-	const {
-		files: resolvedBlockerFileList,
-		dropped: resolvedBlockerFilesDropped,
-	} = runtime.blockers.consumeResolvedBlockerFiles(
-		(entry) => {
-			if (unresolvedKeys.has(normalizeMapKey(resolveUnfolded(entry.filePath))))
-				return true;
-			const cost = formatResolvedLine(entry).length + 1;
-			if (
-				resolvedCount > 0 &&
-				(resolvedCount >= resolvedLineBudget ||
-					resolvedChars + cost > resolvedCharBudget)
-			)
-				return true;
-			resolvedChars += cost;
-			resolvedCount += 1;
-			return false;
-		},
-		{ sessionId },
-	);
-	const resolvedLines = resolvedBlockerFileList.map(formatResolvedLine);
-	if (resolvedBlockerFilesDropped > 0) {
-		resolvedLines.push(formatResolvedTail(resolvedBlockerFilesDropped));
-	}
-	// ONE section, `\n`-joined: ten separate `\n\n`-separated sections would
-	// spend 19 of the turn-end message's 20-line budget on blank separators
-	// and let `capTurnEndMessage` truncate the overflow line away.
+	// #3218 criterion 2: consumed HERE, once, so a retire is delivered exactly
+	// once. The lines ride FIRST in the message, sized to what the live blockers
+	// leave.
+	const retired = takeResolvedBlockerLines({
+		runtime,
+		cwd,
+		sessionId,
+		blockers: message.texts("blocker"),
+		replays: message.replays(),
+	});
 	// #4962 r3: the lines name these files, so the part passes the stamp's
 	// completeness check like every cited part.
-	if (resolvedLines.length > 0) {
+	if (retired.lines.length > 0) {
 		// @delivery-surface: runtime-turn:resolved-blockers
 		message.addPart("resolved", {
-			text: resolvedLines.join("\n"),
-			speaksFor: {
-				cites: resolvedBlockerFileList.map((entry) => entry.filePath),
-			},
+			text: retired.lines.join("\n"),
+			speaksFor: { cites: retired.files },
 		});
 	}
 
@@ -2654,637 +2528,25 @@ async function composeTurnEnd(
 
 	message.rankLateParts();
 	// Every part is in: what follows reads the message.
-	const resolved = message.texts("resolved");
-	const blockers = message.texts("blocker");
-	const staleSecrets = message.texts("stale-secret");
-	const advisories = message.texts("advisory");
-	const replayed = message.replays();
-	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
-	/** #6623: an error in the part asks for a fix. */
-	const tellsError = (raw: string): boolean => {
-		const split = message.rows.parts.get(raw)?.split;
-		if (recorded.older.some(({ text }) => text === raw)) return true;
-		return (
-			split !== undefined &&
-			(hasEntries(split.repeated) || split.listed.some(isReportedError))
-		);
-	};
-	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
-	// ship the imperative preamble they were built with (#1622 review M2).
-	// #6815: a blocker line of an untouched file does not ride along again.
-	// Records, the gate's text and the message keep it.
-	const newBlockers = blockerPartsToSay(runtime, blockers, replayed);
-	// `raw` is the entry as the producer pushed it, which is what a delivery
-	// hold names (#3813); `text` is what the message carries.
-	const composeParts = (said: readonly string[]): ComposedPart[] => [
-		// #3218 criterion 2: the resolution lines ride FIRST, inside their
-		// sized share, so the cap cuts neither a consumed retirement
-		// (review-3776-verify V1) nor a live blocker (review-3776-r3 W1).
-		// They are not a finding tier (no gate applies to a just-cleared
-		// verdict), only a status line, and they are part of the block content
-		// so an otherwise empty turn still delivers them ONCE (the coordinator
-		// consumed them).
-		...resolved.map(asIs),
-		...said.map((raw) => ({
-			raw,
-			text: replayed.get(raw)?.text ?? raw,
-		})),
-		...staleSecrets.map(asIs),
-		// #3814: a blocking late-runner finding never reaches `advisories`; it
-		// rides the blocker replay, so every advisory part gets the label.
-		...advisories.map((raw) => ({
-			raw,
-			text: `ℹ️ Advisory${tellsError(raw) ? "" : " — no action required this turn"}:\n${raw}`,
-		})),
-	];
-	const newParts = composeParts(newBlockers);
-	// With nothing else to say, the whole message is the dedupe's to judge below.
-	const composedParts = newParts.length > 0 ? newParts : composeParts(blockers);
-	/**
-	 * #6623: the message, and what the cap keeps of it. A row is told only
-	 * when its whole text is kept, except the first listed row of the message
-	 * (place and rule are enough, or a row longer than a message repeats for
-	 * ever). Any other cut row ends the message before it, so no row shows in
-	 * part and the next message carries it whole. A cut part of which no row
-	 * fits is left out with its heading and waits for the next message, as a
-	 * cut row does; a leading part is the accepted residual. The heading of the
-	 * part the cap cuts says how many rows are here; that makes it longer, which
-	 * can cut one more row, so the count only goes down until it holds.
-	 */
-	const fitLateParts = (): { joined: string; keptChars: number } => {
-		for (let shown = Infinity; ;) {
-			const joined = composedParts.map(({ text }) => text).join("\n\n");
-			const capChars = turnEndKeptChars(joined);
-			let keptChars = capChars;
-			message.rows.printed.clear();
-			let at = 0;
-			let fits = true;
-			let firstListed = true;
-			for (const part of composedParts) {
-				if (at >= keptChars) break;
-				const end = at + part.text.length;
-				const late = message.rows.parts.get(part.raw);
-				if (late) {
-					const { split, render } = late;
-					const cutPart = end > keptChars;
-					const { rows } = render(cutPart ? shown : undefined);
-					const labelEnd = part.text.indexOf("\n") + 1;
-					const start = at + labelEnd;
-					const printed: typeof rows = [];
-					let stop = false;
-					for (const row of rows) {
-						const rowStart = start + row.start;
-						const rowHead = start + row.headEnd;
-						const rowEnd = start + row.end;
-						const isFirstListed = row.listed && firstListed;
-						if (row.listed) firstListed = false;
-						if (cutPart && printed.length >= shown) {
-							if (rowStart < keptChars) keptChars = rowStart;
-							stop = true;
-							break;
-						}
-						if (rowEnd <= keptChars) {
-							printed.push(row);
-							continue;
-						}
-						if (row.listed && isFirstListed && rowHead <= keptChars) {
-							printed.push(row);
-							stop = true;
-							break;
-						}
-						stop = true;
-						break;
-					}
-					for (const row of printed) {
-						const rowTold = split.rowOf.get(row.finding);
-						message.rows.printed.set(
-							row.finding,
-							rowTold && row.listed && start + row.end > keptChars
-								? { ...rowTold, cut: true }
-								: rowTold,
-						);
-					}
-					if (cutPart && printed.length === 0 && at > 0) {
-						keptChars = at - "\n\n".length;
-						break;
-					}
-					if (cutPart && printed.length !== Math.min(shown, rows.length)) {
-						shown = printed.length;
-						const label = part.text.slice(0, labelEnd);
-						part.text = label + render(shown).text;
-						fits = false;
-						break;
-					}
-					if (stop) break;
-				} else if (end > keptChars) {
-					break;
-				}
-				at = end + "\n\n".length;
-			}
-			if (fits) return { joined, keptChars };
-		}
-	};
-	let heldSections = 0;
-	const logTurnEndRow = (delivery?: "duplicate"): void => {
-		// #1622 review M2: a pending stale secret is NOT a clean turn. It gets its
-		// own result rather than being promoted to `blockers_found`, which would
-		// undo the demotion the freshness gate just made.
-		let turnResult: "clean" | "blockers_found" | "stale_secrets_pending" =
-			"clean";
-		if (blockers.length > 0) turnResult = "blockers_found";
-		else if (staleSecrets.length > 0) turnResult = "stale_secrets_pending";
-		logLatency({
-			type: "tool_result",
-			toolName: "turn_end",
-			filePath: cwd,
-			durationMs: Date.now() - turnEndStart,
-			result: turnResult,
-			metadata: {
-				fileCount: files.length,
-				blockerSections: blockers.length,
-				staleSecretSections: staleSecrets.length,
-				advisorySections: advisories.length,
-				// #3218 criterion 2: how many files this turn LISTED as resolved
-				// (held-back entries are not counted), and how many retire events
-				// fell past the cap. The line itself is in the delivered content;
-				// these make the feature visible in latency.log even when the block
-				// is suppressed or the agent reads only telemetry.
-				resolvedBlockerFiles: resolvedBlockerFileList.length,
-				resolvedBlockerFilesDropped,
-				// #3813: one-shot parts the cap cut that stay pending for the next turn.
-				heldSections,
-				// #1944 AC3: an empty advisory section on its own cannot say whether
-				// the turn had nothing to report or dropped something. This counter
-				// answers that from latency.log even when the payload is empty, and
-				// the payload itself carries the retirement note when it is not.
-				demotedFindingsRetired: recorded.retiredCount(),
-				// #2275: the widget-footer store's own dependency-drift retirements —
-				// a separate surface/counter from `demotedFindingsRetired` above,
-				// since a widget retirement never touches the advisory parts or the
-				// delivery slot's `last`, which the block below clears.
-				widgetDemotedFindingsRetired,
-				// #4921: a turn whose content the agent already received is not
-				// re-sent; this row, the turn's only one, is where that is visible.
-				...(delivery === "duplicate" ? { deliverySuppressed: delivery } : {}),
-			},
-		});
-	};
-	recorded.commitSilentCounts();
-	if (composedParts.length > 0) {
-		dbg(
-			`turn_end: ${blockers.length} blocker section(s), ${advisories.length} advisory section(s) found, persisting for next context`,
-		);
-		// #3813: judge every hold against what the cap keeps, before the
-		// message is final: the marker names how many parts were held.
-		const { joined, keptChars } = fitLateParts();
-		const printedRows = [...message.rows.printed.values()].flatMap(
-			(row) => row ?? [],
-		);
-		const holdPlan = planDeliveryHolds({
-			holds: message.holds,
-			parts: composedParts,
-			keptChars,
-			separatorLength: "\n\n".length,
-		});
-		// #6368 T6: the skip-cause keys the kept message rendered ride the staged
-		// record; the reading request that takes it commits them (never compose).
-		const reachedSkipCauses = holdPlan.reachedParts.flatMap((part) => {
-			const key = message.skipKey(part.raw);
-			return key === undefined ? [] : [key];
-		});
-		const settleHolds = (suppressed: boolean): void => {
-			// From here on a hold has said what became of its part.
-			taken.unsettled = undefined;
-			const outcome = holdPlan.settle({
-				suppressed,
-				isCurrentSession: () => holdScope.isCurrent(),
-				onFault: (cause) => dbg(`turn_end: delivery hold failed: ${cause}`),
-			});
-			heldSections = outcome.held;
-			late.logHolds();
-			if (outcome.held > 0) {
-				// One counted row per turn, never one per held part.
-				incrementDegradationCount({
-					kind: "turn-end-sections-held",
-					subject: "turn-end",
-					reason: `${outcome.held} one-shot section(s) cut by the turn-end cap, kept pending for the next turn`,
-				});
-			}
-		};
-		const content = capTurnEndMessage(joined, holdPlan.heldCount, keptChars);
-		// #4921: the delivered content names its blockers (file, rule, line,
-		// message), so the content IS the identity of what the agent was told. The
-		// turn's written-file set is not part of it: keying on it re-delivered an
-		// unchanged blocker on every turn that wrote a different file. It stays
-		// in the key only while a count-driven hold (#1950's drift cap) is in the
-		// message, because that hold advances only on a delivery: suppressing its
-		// repeats would stop the count short of the cap, and the record that the
-		// cap retires would stay forever. A hold the cap
-		// cut is not in the message (it stays pending, nothing advanced), so only
-		// a part the hold plan counts reached counts (`reachedParts`: whole, or
-		// the leading part the cap kept only a prefix of).
-		const countDrivenFileSet = message.holds.some(
-			(hold) =>
-				hold.skipOnSuppressed === true &&
-				holdPlan.reachedParts.some((part) => part.raw === hold.part),
-		)
-			? writtenFileSet
-			: "";
-		// #5532: what the agent was TOLD is the section, not how this message words
-		// it: the signature reads a blocker's one line as the section it stands for.
-		// #6815: it names what the message stands for, the left-out lines too, and
-		// is digested uncut: the cap would let a long part push a new one out of it.
-		const keyText = (parts: readonly ComposedPart[]): string =>
-			parts
-				.map(({ raw, text }) => (replayed.has(raw) ? raw : text))
-				.join("\n\n");
-		const signature = `${countDrivenFileSet}::${hashText(keyText(composeParts(blockers)))}`;
-		// #6815: WHETHER all of it was sent is a second fact. A cut message stands
-		// for parts the host never read, so only the same sent text repeats it.
-		const cut =
-			content === joined
-				? undefined
-				: hashText(
-						capTurnEndMessage(keyText(composedParts), holdPlan.heldCount),
-					);
-		const { last } = readDeliverySlot(cwd, deliveryAddress);
-		const { transcript } = deps;
-		const sameAsLast =
-			last?.signature === signature && last.sessionId === deliverySessionId;
-		const alreadySent =
-			sameAsLast && (last.cut === undefined || last.cut === cut);
-		// #5905: on pi, told means the transcript still replays it: the whole
-		// message, or each of its blockers, at the lines they have now (the deferred
-		// format moves them, #5998), from whichever entries show them (a fork
-		// copies those, and a reminder brings them back after a compaction).
-		const told =
-			transcript === undefined
-				? // #6162: a quiet turn has no file set to set two messages apart;
-					// a late row it prints is news, as below.
-					alreadySent && !(storedLateOnly && printedRows.length > 0)
-				: // #6623: a late row it prints is news, though the words are the same:
-					// its file was written since they were told.
-					printedRows.length === 0 &&
-					((alreadySent &&
-						last.deliveryId !== undefined &&
-						transcript.visible(last.deliveryId) &&
-						// The cap cut that message: its rest is still to be told.
-						composedParts.every(
-							(part) => replayed.get(part.raw)?.untold !== true,
-						)) ||
-						(countDrivenFileSet === "" &&
-							composedParts.every(
-								(part) => replayed.get(part.raw)?.known === true,
-							)));
-		const duplicate =
-			told &&
-			// #3813: a retirement is an event, not a persisting finding. The
-			// coordinator already consumed these entries, so an identical
-			// second retirement on consecutive turns (same file, count and
-			// ordinal) would be consumed and never shown (#3776 verify r3 F6).
-			resolvedBlockerFileList.length === 0;
-		// #5790: the commit gate's record holds only the parts that report a
-		// finding; both writes below take their blocker text from this list.
-		const gateBlockers = blockers.filter((part) =>
-			message.reportsFinding(part),
-		);
-		const emitTurnFindings = (): void =>
-			emitLensTurnFindings({
-				cwd,
-				filePaths: files.map((file) => fromTurnStateKey(cwd, file)),
-				sessionId: deliverySessionId,
-				turnIndex: runtime.turnIndex,
-				blockerSections: blockers.length,
-				advisorySections: advisories.length,
-				content,
-			});
-		const waiting = duplicate
-			? waitingTurnEnd(cacheManager, cwd, deliverySessionId, deliveryAddress)
-			: undefined;
-		if (duplicate) {
-			dbg(
-				"turn_end: duplicate findings detected (same session), suppressing re-prompt",
-			);
-			// #6599: the tool results told all of it, so no entry repeats it; the
-			// turn's bus event and the MCP-side dedupe see the turn all the same.
-			if (!sameAsLast) {
-				updateDeliverySlot(cwd, deliveryAddress, {
-					last: { signature, cut, sessionId: deliverySessionId },
-				});
-				emitTurnFindings();
-			}
-			if (getFlag("lens-guard")) {
-				// #4738: read whatever its age; another session's sections ride along.
-				const {
-					stored: existingGuard,
-					carried,
-					dropped,
-				} = readTurnEndGuardRecord(cacheManager, runtime, cwd, sessionId);
-				if (existingGuard) {
-					// #4733 r5 F21: this session's blocker sections lead the record, so
-					// it is this session's; another session's are carried (#4738).
-					const own: BlockerPartition[] =
-						gateBlockers.length > 0
-							? [
-									{
-										sessionId: deliverySessionId,
-										blockerContent: capTurnEndMessage(
-											gateBlockers.join("\n\n"),
-										),
-										blockingFiles: existingGuard.affectedFiles ?? [],
-										blockerWrittenAt: Date.now(),
-									},
-								]
-							: [];
-					const blockers = blockerPartitionFields([...own, ...carried]);
-					writeGitGuardRecord(cacheManager, runtime, cwd, {
-						...(existingGuard as TurnEndFindingsCache),
-						sessionId: blockers.owner ?? deliverySessionId,
-						content,
-						blockerContent: blockers.blockerContent,
-						carriedBlockers: blockers.carriedBlockers,
-						blockerWrittenAt: blockers.blockerWrittenAt,
-						hasBlockers:
-							blockers.owner !== undefined ||
-							existingGuard.testFailures === true,
-						blockingFiles: blockers.blockingFiles,
-						projectSeqStart: runtime.turnStartProjectSeq,
-						projectSeqEnd: runtime.projectSeq,
-						fileSeqByPath: Object.fromEntries(
-							runtime
-								.getFileSeqEntries()
-								.map(([filePath, seq]) => [
-									normalizeMapKey(resolveUnfolded(filePath)),
-									seq,
-								]),
-						),
-						fileContentHashes: {},
-						// #4921: this turn's content was already delivered (the signature
-						// matched), so the rewrite keeps the record current for the gate
-						// without handing the same text to the model again.
-						consumed: true,
-					});
-					// #4750: the write, not the read, records what it left out.
-					logCarriedDrops(cwd, dropped);
-				}
-			}
-			// #6368 T6 / R8-F1: a suppressed-as-identical delivery commits its
-			// rendered skip causes only when no message for this address is still
-			// staged unread; an unread message commits at its own acknowledgement,
-			// and an unread expiry commits nothing. The fence was captured at entry,
-			// before any await.
-			if (reachedSkipCauses.length > 0 && waiting === undefined)
-				commitDeferredSkipCauses(
-					turnScope,
-					reachedSkipCauses,
-					`turn-end:deferred-skip-cause-ack:${deliveryAddress}`,
-					turnScopeFence,
-				);
-			settleHolds(true);
-			logTurnEndRow("duplicate");
-			return { kind: "duplicate", worklist };
-		}
-		// #1950 fix-round F1: this turn's content is confirmed NOT suppressed —
-		// it is about to reach the agent — so NOW settle the holds: commit the
-		// delivery-count increments the per-blocker loop above only tentatively
-		// computed, and hand back whatever the cap cut (#3813).
-		settleHolds(false);
-		// How this message tells each blocker the cap lets through, for its
-		// transcript entry. A pi delivery only: the MCP host has no transcript.
-		const blockerDeliveries =
-			deps.deliveryAddress === undefined
-				? holdPlan.reachedParts.flatMap<
-						NonNullable<StagedTurnEnd["blockerDeliveries"]>[number]
-					>((part) => {
-						const blocker = replayed.get(part.raw);
-						if (blocker === undefined) return [];
-						const told = blocker.told(part.text.slice(0, keptChars));
-						return [
-							{
-								filePath: blocker.filePath,
-								...told,
-								shown: told.id === "" ? "collapsed" : "full",
-							},
-						];
-					})
-				: undefined;
-		const messageFields = {
-			deliveryId: deliveryId(deliveryAddress, Date.now()),
-			...(printedRows.length === 0 ? {} : { rows: printedRows }),
-			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
-			...(resolvedBlockerFileList.length === 0
-				? {}
-				: {
-						resolvedFiles: resolvedBlockerFileList.map((entry) =>
-							toRunnerDisplayPath(cwd, entry.filePath),
-						),
-					}),
-			...(reachedSkipCauses.length > 0
-				? { skipCauses: reachedSkipCauses }
-				: {}),
-		};
-		const fileSeqByPath: Record<string, number> = {};
-		for (const [filePath, seq] of runtime.getFileSeqEntries()) {
-			fileSeqByPath[normalizeMapKey(resolveUnfolded(filePath))] = seq;
-		}
-		// #4738: read whatever its age; another session's sections ride along,
-		// under either flag.
-		const {
-			stored: existingGuard,
-			carried,
-			dropped,
-		} = readTurnEndGuardRecord(cacheManager, runtime, cwd, sessionId);
-		// #4617: the stamp binds the content to every file it speaks for, which a
-		// no-write turn does not list as edited: the files a resolution retired
-		// and the files its sections cite join the record's own affected list.
-		// Its input only: `affectedFiles` and `blockingFiles` stay what the commit
-		// gate reads.
-		// #4954 F1, F5: only a part the hold plan counts delivered binds the
-		// stamp. A part the cap cut, whole or part-way, is not the text the model
-		// reads, so a change to its file leaves that text current.
-		const subjects = holdPlan.reachedParts.map((part) =>
-			message.speaksFor(part.raw),
-		);
-		const deliveredCitedFiles = subjects.flatMap((subject) => subject.cites);
-		// #4962 r3: with no affected file, the citations are the stamp's only
-		// subjects, so the stamp speaks for the message only when every part
-		// the message carries is accounted for. A part that cited no file and
-		// declared no fileless subject would read current whatever happened to
-		// the files it reports, so the stamp is incomplete (`truncated`): never
-		// current, and never proof of deletion.
-		const unaccountedPartReached = subjects.some(
-			(subject) => subject.cites.length === 0 && subject.noFile === undefined,
-		);
-		// #4617: a fileless part whose evidence an EARLIER turn captured is the
-		// same complaint in a different shape — the message reports something the
-		// stamp cannot vouch for — so it truncates the stamp whatever files the
-		// turn edited.
-		const carriedPartReached = subjects.some(
-			(subject) => subject.noFile === "carried",
-		);
-		const filelessPartReached = subjects.some(
-			(subject) => subject.noFile !== undefined,
-		);
-		// #4954 F6: a file only the text names is `cited`, so deleting it labels
-		// the message historical and never drops it; the first role a path gets
-		// wins, so a file the turn wrote and also cites stays `affected`.
-		const stampProvenance = (
-			affectedFiles: readonly string[],
-			affectedTruncated = false,
-		) => {
-			const byKey = new Map<
-				string,
-				{ path: string; role: "affected" | "cited" }
-			>();
-			const add = (file: string, role: "affected" | "cited"): void => {
-				const resolved = fromTurnStateKey(cwd, file);
-				const key = advisoryPathKey(resolved, cwd);
-				if (!byKey.has(key)) byKey.set(key, { path: resolved, role });
-			};
-			for (const file of affectedFiles) add(file, "affected");
-			for (const file of [
-				...resolvedBlockerFileList.map((entry) => entry.filePath),
-				...deliveredCitedFiles,
-			])
-				add(file, "cited");
-			const stamped = [...byKey.values()].slice(0, MAX_ADVISORY_AFFECTED_FILES);
-			return snapshotAdvisoryProvenance({
-				cwd,
-				runtime,
-				generation: 0,
-				files: stamped,
-				...(filelessPartReached ? { filelessParts: true as const } : {}),
-				truncated:
-					affectedTruncated ||
-					byKey.size > stamped.length ||
-					carriedPartReached ||
-					(affectedFiles.length === 0 && unaccountedPartReached),
-			});
-		};
-		// #5999 S1: this session's own copy, which no other session's turn end or
-		// commit-gate write replaces. Written before the record: a process that
-		// dies between the two leaves the copy no other session can replace.
-		const stageOwnCopy = (staged: StagedTurnEnd): void => {
-			// #6623: an error row counts as a blocker, and so do the failed tests
-			// that a guard record adds to this turn's own content.
-			const noBlocker =
-				gateBlockers.length === 0 &&
-				!printedRows.some(({ kind }) => kind === "error") &&
-				staged.content === content;
-			updateDeliverySlot(cwd, deliveryAddress, {
-				staged: noBlocker ? { ...staged, noBlocker } : staged,
-				// #4921: the dedupe is per turn session (`last.sessionId` above).
-				last: {
-					signature,
-					cut,
-					sessionId: deliverySessionId,
-					deliveryId: staged.deliveryId,
-				},
-			});
-		};
-		if (getFlag("lens-guard") || carried.length > 0) {
-			// With `--lens-guard` off this session claims nothing, so a record that
-			// holds another session's blocker keeps theirs alone.
-			const blockingContent =
-				getFlag("lens-guard") && gateBlockers.length > 0
-					? capTurnEndMessage(gateBlockers.join("\n\n"))
-					: undefined;
-			const affectedFiles = [
-				...(existingGuard?.affectedFiles ?? []),
-				...files.map((file) => fromTurnStateKey(cwd, file)),
-				...cascadeResults.flatMap((result) =>
-					result.neighbors
-						.filter((neighbor) => neighbor.diagnostics.length > 0)
-						.map((neighbor) => fromTurnStateKey(cwd, neighbor.filePath)),
-				),
-			];
-			const own: BlockerPartition[] = blockingContent
-				? [
-						{
-							sessionId: deliverySessionId,
-							blockerContent: blockingContent,
-							blockingFiles: affectedFiles,
-							blockerWrittenAt: Date.now(),
-						},
-					]
-				: [];
-			const blockers = blockerPartitionFields([...own, ...carried]);
-			const staged: StagedTurnEnd = {
-				content: [content, standingTestText(existingGuard, cwd)]
-					.filter((value): value is string => !!value)
-					.join("\n\n"),
-				provenance: stampProvenance(affectedFiles),
-				...messageFields,
-			};
-			stageOwnCopy(staged);
-			writeGitGuardRecord(cacheManager, runtime, cwd, {
-				...staged,
-				blockerContent: blockers.blockerContent,
-				blockingFiles: blockers.blockingFiles,
-				carriedBlockers: blockers.carriedBlockers,
-				blockerWrittenAt: blockers.blockerWrittenAt,
-				hasBlockers:
-					blockers.owner !== undefined || existingGuard?.testFailures === true,
-				affectedFiles,
-				sessionId: blockers.owner ?? deliverySessionId,
-				// #4943: only this turn's session's next request takes the message,
-				// whoever owns the blocker sections the record leads with.
-				deliverTo: deliveryAddress,
-				projectSeqStart: runtime.turnStartProjectSeq,
-				projectSeqEnd: runtime.projectSeq,
-				fileSeqByPath,
-				fileContentHashes: {},
-				consumed: false,
-				testFailures: existingGuard?.testFailures,
-				testFailureContent: existingGuard?.testFailureContent,
-				testFailureFiles: existingGuard?.testFailureFiles,
-			});
-		} else {
-			const allAffectedFiles = [
-				...files.map((file) => fromTurnStateKey(cwd, file)),
-				...cascadeResults.flatMap((result) =>
-					result.neighbors
-						.filter((neighbor) => neighbor.diagnostics.length > 0)
-						.map((neighbor) => fromTurnStateKey(cwd, neighbor.filePath)),
-				),
-			];
-			const affectedFiles = [...new Set(allAffectedFiles)].slice(
-				0,
-				MAX_ADVISORY_AFFECTED_FILES,
-			);
-			const affectedFilesTruncated =
-				new Set(allAffectedFiles).size > affectedFiles.length;
-			const staged: StagedTurnEnd = {
-				content,
-				provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
-				...messageFields,
-			};
-			stageOwnCopy(staged);
-			cacheManager.writeCache(
-				"turn-end-findings",
-				{
-					...staged,
-					affectedFiles,
-					affectedFilesTruncated,
-					// #4943: only this turn's session's next request takes it.
-					deliverTo: deliveryAddress,
-				},
-				cwd,
-			);
-		}
-		// #4750: either write above replaced the record; it, not the read,
-		// records what it left out of the other sessions' sections.
-		logCarriedDrops(cwd, dropped);
-		emitTurnFindings();
-	}
-	logTurnEndRow();
-	return {
-		kind: "end",
-		worklist,
-		blockers: blockers.length > 0,
-		otherSections:
-			advisories.length + staleSecrets.length + resolved.length > 0,
-		findingsRetired: recorded.retiredCount() > 0,
-		deliveryAddress,
-	};
+	const fitted = fit(message, { runtime, olderBlockers: recorded.older });
+	return deliver(fitted, {
+		deps,
+		worklist: { ...worklist, writtenFileSet },
+		identity: {
+			holdScope,
+			turnScope,
+			turnScopeFence,
+			taken,
+			sessionId: deliverySessionId,
+			address: deliveryAddress,
+		},
+		cascade,
+		recorded,
+		late,
+		row: {
+			startedAt: turnEndStart,
+			widgetDemotedFindingsRetired,
+			resolvedFilesDropped: retired.dropped,
+		},
+	});
 }
