@@ -19,7 +19,7 @@ export interface TestRunnerRow {
 	brokenFails?: boolean;
 	needs?: string[];
 	hide: string[];
-	absentExtra?: Record<string, string>;
+	ownInstallOnly?: boolean;
 	install?: (root: string) => string | null;
 	version?: (root: string) => string | undefined;
 }
@@ -32,7 +32,7 @@ export interface RunAnswer {
 	error?: string;
 	completed?: boolean;
 	didNotRun?: boolean;
-	offline?: boolean;
+	notRun?: string;
 	text?: string;
 }
 
@@ -55,6 +55,7 @@ export function judgeRun(
 		testName: string;
 		hide: string[];
 		brokenFails?: boolean;
+		ownInstallOnly?: boolean;
 	},
 	seen: RunAnswer,
 ): { kind: "ok" | "wrong"; got: string; detail: string };

@@ -248,6 +248,26 @@ describe("madge availability (#1467)", () => {
 	});
 });
 
+describe("jscpd availability (#6475)", () => {
+	// The client's verdict dropped the probe's output, so a jscpd that refused
+	// to run was reported without its own error (review F1 on #6864).
+	it("hands on what a jscpd that refused its version check printed", async () => {
+		const spawn = await spawnMock();
+		spawn.mockResolvedValue({
+			stdout: "",
+			stderr: "Error: needs a newer node",
+			status: 1,
+		} as never);
+		const { JscpdClient } = await import("../../clients/jscpd-client.js");
+		const client = new JscpdClient();
+		await expect(client.ensureAvailable(tmpHome)).resolves.toBe(false);
+		expect(client.getAvailabilityVerdict()).toMatchObject({
+			cause: "probe-rejected",
+			rejectedOutput: "Error: needs a newer node",
+		});
+	});
+});
+
 describe("a probe shared by a tool call that is aborted (#5097)", () => {
 	const clients = {
 		knip: async () =>
