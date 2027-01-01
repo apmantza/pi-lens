@@ -2950,23 +2950,19 @@ export async function handleToolResult(
 									...(event.isError !== true ? recoveryScopes.writtenDirs : []),
 								],
 								dirtyBefore: pending.dirtyPaths,
-								// `integrationMarkersBefore` and `dirtyStamps` (#4909).
-								...pending,
+								dirtyStamps: pending.dirtyStamps,
+								integrationMarkersBefore: pending.integrationMarkersBefore,
 								...(integrationOutcome !== undefined && {
 									integration: integrationOutcome,
 								}),
 								...(writeScan.vcsRestored.length > 0 && {
 									vcsRestoredScopes: writeScan.vcsRestored,
 								}),
-								...(writeScan.vcsRestoredRewritten.length > 0 && {
-									vcsRestoredRewritten: writeScan.vcsRestoredRewritten,
-								}),
+								vcsRestoredRewritten: writeScan.vcsRestoredRewritten,
 								...(Object.keys(writeScan.conflictSides).length > 0 && {
 									vcsConflictSides: writeScan.conflictSides,
 								}),
-								...(writeScan.commandStaged.length > 0 && {
-									commandStaged: writeScan.commandStaged,
-								}),
+								commandStaged: writeScan.commandStaged,
 								// #5616: a successful bash call may be credited with what it
 								// changed without naming it; a write pi-lens recorded since the
 								// call's baseline is another observed writer's. Read after the
