@@ -289,6 +289,8 @@ describe("DependencyChecker madge resolution (#766)", () => {
 		);
 
 		expect(stats.commandKind).toBe("unresolved");
+		// A miss that started nothing is a failure, not a spawn.
+		expect(stats).toMatchObject({ spawned: 0, failed: 1 });
 		expect(madgeCalls()).toHaveLength(0);
 		expect([...results.values()][0]?.checked).toBe(false);
 		// The degradation says why: this is not "no cycles".

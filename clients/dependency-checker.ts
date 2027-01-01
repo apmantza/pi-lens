@@ -1024,7 +1024,7 @@ export class DependencyChecker {
 				missEntries,
 				MADGE_BATCH_CONCURRENCY,
 				async (entry) => {
-					stats.spawned++;
+					if (resolved.kind !== "unresolved") stats.spawned++;
 					const startedAt = Date.now();
 					spawnResults.set(
 						entry.normalized,
