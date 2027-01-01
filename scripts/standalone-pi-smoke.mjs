@@ -378,7 +378,8 @@ async function session(name, run, options) {
 		// Findings held for the end of a turn reach the model with the next one.
 		pi.send({ id: "p2", type: "prompt", message: "continue" });
 		await until("the second turn to end", () => ended >= 2);
-		for (const wait of options.after ?? []) await waitFor(wait, 30_000);
+		for (const wait of options.after ?? [])
+			await waitFor(wait, wait.ms ?? 30_000);
 	} finally {
 		if (pi.exited)
 			evidence.exitedEarly = `code ${pi.exited.code}, signal ${pi.exited.signal}`;
@@ -519,6 +520,8 @@ async function runRows({ scratch, pin, extension, began }) {
 			},
 			{
 				what: "the downloaded scanners",
+				// GitHub needed over 30 s in 3 of 40 CI runs (#4909); a passing run waits no longer.
+				ms: 90_000,
 				until: () =>
 					EXPECTED_BINARIES.every((t) =>
 						fs.existsSync(
