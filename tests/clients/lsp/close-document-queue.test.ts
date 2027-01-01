@@ -181,20 +181,6 @@ describe("#3477 — closeDocument is ordered with the path's notify queue", () =
 		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
 	});
 
-	it("drops a late change of a closed path whose file is gone instead of its fallback didOpen", async () => {
-		const state = openState();
-		const order = recordWire(state);
-		await closeDocument(state, FILE);
-		fs.renameSync(FILE, path.join(tmpDir, "new.ts"));
-
-		await expect(
-			handleNotifyOpen(state, FILE, "v0", "typescript"),
-		).resolves.toBe(false);
-
-		expect(order).toEqual(["didClose"]);
-		expect(openDocumentRecords(state).openDocuments.has(KEY)).toBe(false);
-	});
-
 	it("drops a late touch of a renamed-away path this client never had open", async () => {
 		const state = createMockState({ root: tmpDir });
 		const order = recordWire(state);

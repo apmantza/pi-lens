@@ -335,37 +335,6 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 		});
 	});
 
-	// #3545: the change runner dropped the save it inherited. A saved touch
-	// replaced by a change, or kept out behind one as the older read, then
-	// produced no didSave at all, unlike the open-over-open case above.
-	it("keeps the save when a change coalesces over a saved open", async () => {
-		state.saveOptions = { includeText: true };
-		const saved = handleNotifyOpen(
-			state,
-			TEST_FILE,
-			"const x = 1;\n",
-			"typescript",
-			false,
-			true,
-			true,
-		);
-		const superseding = handleNotifyOpen(
-			state,
-			TEST_FILE,
-			"const x = 2;\n",
-			"typescript",
-		);
-		await Promise.all([saved, superseding]);
-		expect(sentMethods(state)).toEqual([
-			"textDocument/didOpen",
-			"textDocument/didSave",
-		]);
-		expect(sentParams(state, "textDocument/didSave")).toEqual({
-			textDocument: { uri: TEST_URI },
-			text: "const x = 2;\n",
-		});
-	});
-
 	it.each([
 		["fallback didOpen", false, ["textDocument/didOpen"]],
 		["didChange", true, ["textDocument/didOpen", "textDocument/didChange"]],

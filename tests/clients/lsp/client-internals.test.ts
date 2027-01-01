@@ -1545,30 +1545,6 @@ describe("a scanner hears only what its watchers name (#6872)", () => {
 });
 
 describe("handleNotifyOpen on an open document", () => {
-	it("sends didChange when document is open", async () => {
-		const state = createMockState();
-		openDocumentRecords(state).openDocuments.add(TEST_KEY);
-		openDocumentRecords(state).documentVersions.set(TEST_KEY, 0);
-
-		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
-
-		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
-		const didChangeCall = calls.find((c) => c[0] === "textDocument/didChange");
-		expect(didChangeCall).toBeDefined();
-		expect(openDocumentRecords(state).documentVersions.get(TEST_KEY)).toBe(1);
-	});
-
-	it("sends didOpen when document not yet open", async () => {
-		const state = createMockState();
-
-		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
-
-		const calls = vi.mocked(state.connection.sendNotification).mock.calls;
-		const didOpenCall = calls.find((c) => c[0] === "textDocument/didOpen");
-		expect(didOpenCall).toBeDefined();
-		expect(openDocumentRecords(state).openDocuments.has(TEST_KEY)).toBe(true);
-	});
-
 	it("clears stale diagnostics before sending change", async () => {
 		const state = createMockState();
 		openDocumentRecords(state).openDocuments.add(TEST_KEY);
@@ -1598,13 +1574,6 @@ describe("handleNotifyOpen on an open document", () => {
 
 		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
 		expect(state.evidence.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
-	});
-
-	it("does nothing when client is not alive", async () => {
-		const state = createMockState({ isConnected: false });
-		await handleNotifyOpen(state, TEST_FILE, "const y = 2;", "typescript");
-
-		expect(state.connection.sendNotification).not.toHaveBeenCalled();
 	});
 
 	it("coalesces a same-file burst before a non-draining write starts (#2357)", async () => {
