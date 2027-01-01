@@ -398,7 +398,6 @@ import {
 	consumeHostReadyDelayAnchor,
 	PI_LENS_LOADED_FROM,
 } from "./clients/startup-timing.js";
-import { toRunnerDisplayPath } from "./clients/dispatch/runner-context.js";
 import { resolveToolCallFilePath } from "./clients/host-tool-path.js";
 import {
 	formatTurnSummaryLine,
@@ -3742,7 +3741,7 @@ function activateExtension(
 					before,
 					content: result.content,
 					told: toldTexts,
-					file: resolved ? toRunnerDisplayPath(cwd, resolved) : "",
+					file: resolved ? showPath(toolBaseDir(cwd), resolved).toString() : "",
 					blocked: "isError" in result && result.isError === true,
 				});
 			}
@@ -4635,7 +4634,7 @@ function activateExtension(
 			const cwd = emitCtx.runtime.projectRoot || process.cwd();
 			const details = emitCtx.runtime.turnSummary.consume(
 				emitCtx.runtime.turnIndex,
-				(fp) => toRunnerDisplayPath(cwd, fp),
+				(fp) => showPath(toolBaseDir(cwd), fp).toString(),
 			);
 			const line = formatTurnSummaryLine(details);
 			try {

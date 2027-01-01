@@ -36,15 +36,12 @@ import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { dependentKey, dependentsAnsweredSince } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { TOUCH_INCONCLUSIVE_REASON_PHRASE } from "../lsp/diagnostic-binding.js";
-import {
-	normalizeMapKey,
-	toDisplayPath,
-	resolveUnfolded,
-} from "../path-utils.js";
+import { normalizeMapKey, resolveUnfolded } from "../path-utils.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { SessionScope } from "../session-scope.js";
 import type { TestRunnerClient } from "../test-runner-client.js";
 import type { TurnEndPart } from "./message.js";
+import { showPath, toolBaseDir } from "../path-types.js";
 
 /** What the composer read at entry that the runs are judged and put back with. */
 export interface CascadeTurnInput {
@@ -630,8 +627,7 @@ function addTestSuggestions(
 			const testLines = testSuggestions
 				.slice(0, 5)
 				.map(
-					(s) =>
-						`  ${toDisplayPath(toRunnerDisplayPath(cwd, s.testFile))} (${s.runner})`,
+					(s) => `  ${showPath(toolBaseDir(cwd), s.testFile)} (${s.runner})`,
 				);
 			let testSection = `🧪 Likely tests for affected neighbors:\n${testLines.join("\n")}`;
 			if (testSuggestions.length > 5) {
@@ -808,7 +804,7 @@ function buildAdvisory(
 	for (const r of runs) {
 		const detail = r.indeterminate?.detail ?? frame.fallbackDetail(r);
 		const files = byDetail.get(detail) ?? [];
-		const display = toDisplayPath(toRunnerDisplayPath(cwd, r.filePath));
+		const display = showPath(toolBaseDir(cwd), r.filePath).toString();
 		files.push(display);
 		runPathOf.set(display, r.filePath);
 		byDetail.set(detail, files);
@@ -1074,12 +1070,14 @@ async function tellUnconfirmed(
 					raw: new Map<string, string>(),
 				};
 				bucket.waitMs = Math.max(bucket.waitMs, group.waitMs);
-				const primaryDisplay = toDisplayPath(
-					toRunnerDisplayPath(cwd, run.filePath),
-				);
-				const neighborDisplay = toDisplayPath(
-					toRunnerDisplayPath(cwd, neighborPath),
-				);
+				const primaryDisplay = showPath(
+					toolBaseDir(cwd),
+					run.filePath,
+				).toString();
+				const neighborDisplay = showPath(
+					toolBaseDir(cwd),
+					neighborPath,
+				).toString();
 				bucket.primaries.add(primaryDisplay);
 				bucket.paths.set(nk, neighborDisplay);
 				bucket.raw.set(primaryDisplay, run.filePath);

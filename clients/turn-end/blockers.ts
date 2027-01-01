@@ -38,12 +38,7 @@ import { logLatency } from "../latency-logger.js";
 import { blockerSection } from "../open-blockers.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
-import {
-	normalizeMapKey,
-	pathsEqual,
-	resolveUnfolded,
-	toDisplayPath,
-} from "../path-utils.js";
+import { normalizeMapKey, pathsEqual, resolveUnfolded } from "../path-utils.js";
 import type { LensToolHost } from "../tool-config.js";
 import type { TranscriptView } from "../transcript-delivery.js";
 import {
@@ -55,6 +50,7 @@ import {
 } from "../widget-state.js";
 import { sliceAtCodePointBoundaries } from "./message-cap.js";
 import type { BlockerSaid, TurnEndPart } from "./message.js";
+import { showPath, toolBaseDir } from "../path-types.js";
 
 type StaleAxis = "dependency-drift" | "self-drift";
 
@@ -628,7 +624,7 @@ export function settleRecordedBlockers(args: {
 				told();
 				return [];
 			}
-			const file = toDisplayPath(toRunnerDisplayPath(cwd, filePath));
+			const file = showPath(toolBaseDir(cwd), filePath).toString();
 			const owner = { editedFile: filePath, root: cwd };
 			const part: TurnEndPart = {
 				text: olderErrorsText(rows, file, owner),
@@ -717,7 +713,7 @@ export function takeResolvedBlockerLines(args: {
 				: "Resolved since the last report";
 		const head = `${label}: `;
 		const tail = ` (${entry.blockerCount} blocker(s)${clause})`;
-		let display = toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath));
+		let display = showPath(toolBaseDir(cwd), entry.filePath).toString();
 		// review-3776-r3 W2: no line is wider than the share, so the one line
 		// the floor below always takes can never be the part the cap cuts. The
 		// path loses its middle; both ends (root and file name) stay.

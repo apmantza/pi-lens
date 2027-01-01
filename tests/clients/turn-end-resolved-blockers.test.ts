@@ -1387,3 +1387,84 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 		});
 	});
 });
+
+/**
+ * #6375 step 10 — the turn-end text shows each path through `showPath`.
+ * Recurrence: `toRunnerDisplayPath` keyed the path first, so a file reached
+ * through a linked folder was named by its target, a path the agent never
+ * wrote.
+ */
+describe("turn-end shown paths (#6375)", () => {
+	const heading = (shown: string) => `Unresolved from this turn — ${shown}:`;
+
+	async function shownFor(
+		build: (project: string, outside: string) => string,
+	): Promise<string> {
+		const env = setupTestEnvironment("pi-lens-6375-shown-");
+		const other = setupTestEnvironment("pi-lens-6375-outside-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "session-6375" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const target = build(env.tmpDir, other.tmpDir);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, "const a = 1;\nconst b = 2;\n");
+			runtime.bumpFileSeq(target);
+			runtime.blockers.recordInlineBlockers(
+				target,
+				SUMMARY,
+				3,
+				["lsp"],
+				[1, 2],
+				undefined,
+				blockerDiagnostics(2),
+			);
+			// An edit inside the project, so that a turn with a file outside it
+			// still ends.
+			const edited = path.join(env.tmpDir, "edited.ts");
+			fs.writeFileSync(edited, "const a = 1;\n");
+			cacheManager.addModifiedRange(
+				edited,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-6375",
+			);
+			return await runTurnEnd(runtime, cacheManager, env.tmpDir);
+		} finally {
+			env.cleanup();
+			other.cleanup();
+		}
+	}
+
+	it("names a plain file from the project folder", async () => {
+		const content = await shownFor((project) =>
+			path.join(project, "src", "a.ts"),
+		);
+		expect(content).toContain(heading(path.join("src", "a.ts")));
+	});
+
+	it("names a file in a linked project folder as the project spells it", async () => {
+		const content = await shownFor((project, outside) => {
+			fs.mkdirSync(path.join(outside, "real"), { recursive: true });
+			fs.symlinkSync(
+				path.join(outside, "real"),
+				path.join(project, "lnk"),
+				"junction",
+			);
+			return path.join(project, "lnk", "a.ts");
+		});
+		expect(content).toContain(heading(path.join("lnk", "a.ts")));
+	});
+
+	it("names a file outside the project by its full path", async () => {
+		let target = "";
+		const content = await shownFor((_project, outside) => {
+			target = path.join(outside, "a.ts");
+			return target;
+		});
+		expect(content).toContain(heading(target));
+		expect(content).not.toContain("..");
+	});
+});
