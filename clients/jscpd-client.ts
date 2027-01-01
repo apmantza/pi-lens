@@ -413,13 +413,12 @@ export class JscpdClient {
 					baseIgnores.push("**/*.js", "**/*.jsx");
 				}
 
-				// A local or global-manager jscpd (#375), else the registry's answer
-				// for this root. Never `npx`: from its neutral folder `.` is not the
+				// A local or global-manager jscpd (#375), else the installed one,
+				// else PATH. Never `npx`: from its neutral folder `.` is not the
 				// project and no `.jscpd.json` is read (#5410).
 				const cmd =
 					(await findNodeToolBinary("jscpd", cwd)) ??
 					this.jscpdManagedPath ??
-					(await resolveToolCommandWithInstallFallback(cwd, "jscpd")) ??
 					"jscpd";
 				command = cmd;
 				// A project's own jscpd config wins outright (#1731, discipline A):
