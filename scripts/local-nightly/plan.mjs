@@ -21,6 +21,9 @@ const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 
 const harness = await load("scripts/smoke-tools.mjs");
 const { CASCADE_FIXTURES } = await load("scripts/lib/lsp-cascade-smoke.mjs");
+const { agedAnswerPopulation } = await load(
+	"scripts/lib/drive-aged-answer.mjs",
+);
 const { getServersForFileWithConfig } = await load(
 	"dist/clients/lsp/config.js",
 );
@@ -67,6 +70,7 @@ const LAYERS =
 					"lsp-cascade": CASCADE_FIXTURES,
 					"lsp-budgets": harness.productionBudgetPopulation(),
 					"lsp-late-delivery": harness.lateDeliveryPopulation(),
+					"lsp-aged-answer": agedAnswerPopulation(harness.LSP_FIXTURES),
 				};
 
 const { layers, servers, unknown } = select(

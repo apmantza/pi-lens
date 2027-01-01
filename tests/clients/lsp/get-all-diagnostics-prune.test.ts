@@ -13,6 +13,7 @@
 import {
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
@@ -20,13 +21,23 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	createLSPClient,
 	type LSPDiagnostic,
 } from "../../../clients/lsp/client.js";
 import { configDisabledAuxiliaryLspServerIds } from "../../../clients/dispatch/auxiliary-lsp.js";
 import type { StoredDiagnosticBinding } from "../../../clients/lsp/diagnostic-binding.js";
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService, resetLSPService } from "../../../clients/lsp/index.js";
 import { loadPiLensProjectConfig } from "../../../clients/project-lens-config.js";
 import { resolvePiLensFlag } from "../../../clients/lens-config.js";
@@ -68,22 +79,9 @@ function makeFakeClient(initial: Map<string, Entry>, serverId = "fake") {
 			diagnosticProviderKind: "none" as const,
 		}),
 		getTrackedDiagnosticPaths: () => [...store.keys()],
-		pruneDiagnostics: (
-			predicate: (
-				filePath: string,
-				ts: number,
-				diags: LSPDiagnostic[],
-			) => boolean,
-		) => {
-			let removed = 0;
-			for (const [key, value] of [...store]) {
-				if (predicate(key, value.ts, value.diags)) {
-					store.delete(key);
-					removed++;
-				}
-			}
-			return removed;
-		},
+		pruneDiagnostics: ({ isGone }: { isGone: (path: string) => boolean }) =>
+			[...store.keys()].filter((key) => isGone(key) && store.delete(key))
+				.length,
 		getAllDiagnostics: () => new Map(store),
 	};
 }
@@ -123,22 +121,6 @@ describe("LSPService.getAllDiagnostics prune (#197 async existence)", () => {
 		// non-stale file was retained.
 		expect(fake.store.has(missingPath)).toBe(false);
 		expect(fake.store.has(existingPath)).toBe(true);
-	});
-
-	it("prunes a TTL-stale entry even when the file still exists", async () => {
-		const stale = Date.now() - 1000 * 60 * 60 * 24; // 24h ago, well past TTL
-		const fake = makeFakeClient(
-			new Map<string, Entry>([[existingPath, { diags: [], ts: stale }]]),
-		);
-
-		const svc = new LSPService();
-		(
-			svc as unknown as { state: { clients: Map<string, unknown> } }
-		).state.clients.set("fake:root", fake);
-
-		await svc.getAllDiagnostics();
-
-		expect(fake.store.has(existingPath)).toBe(false);
 	});
 });
 
@@ -418,21 +400,18 @@ describe("LSPService.getAllDiagnostics per-file exclusion before merge (#6418)",
 	});
 });
 
+const spawnPushOnly = (cwd: string, env: NodeJS.ProcessEnv) =>
+	spawnFakeLspServer({
+		cwd,
+		env: { ...process.env, FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1", ...env },
+	});
+
 describe("LSPService.getAllDiagnostics over a real client (#6104)", () => {
-	/** A service with one real client, whose server publishes `sequence`. */
-	async function startClient(sequence: string) {
+	/** A service with one real client, whose server publishes as scripted. */
+	async function startClient(published: NodeJS.ProcessEnv) {
 		const client = await createLSPClient({
 			serverId: "fake",
-			process: await spawnFakeLspServer({
-				cwd: dir,
-				env: {
-					...process.env,
-					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
-					FAKE_LSP_PUBLISH_SEQUENCE: sequence,
-					FAKE_LSP_PUBLISH_SEQUENCE_GAP_MS: "600",
-					FAKE_LSP_RECOMPILE_MARK_PUBLISHES: "1",
-				},
-			}),
+			process: await spawnPushOnly(dir, published),
 			root: dir,
 		});
 		const service = new LSPService();
@@ -451,7 +430,9 @@ describe("LSPService.getAllDiagnostics over a real client (#6104)", () => {
 	// them with `/`, so each read found no file and emptied the store. The fake
 	// client above lists its own keys, so the cases over it stayed green.
 	it("keeps a stored finding over two reads", async () => {
-		const { client, held } = await startClient("dirty");
+		const { client, held } = await startClient({
+			FAKE_LSP_PUBLISH_SEQUENCE: "dirty",
+		});
 		try {
 			await client.notify.open(existingPath, "x", "typescript");
 			await client.waitForDiagnostics(existingPath, 5_000);
@@ -463,40 +444,235 @@ describe("LSPService.getAllDiagnostics over a real client (#6104)", () => {
 		}
 	}, 30_000);
 
-	// Recurrence (review of #6107, F1): the prune of an answer past the TTL
+	// Recurrence (review of #6107, F1): the prune of an answer past the limit
 	// cancelled the publish that was about to replace it, so a new error never
-	// showed.
+	// showed. The file is one the server reports without being sent it (#6863
+	// keeps the answers of the files it was sent).
 	it("keeps a new finding that is in its quiet window while the old answer expires", async () => {
-		const { client, held } = await startClient("empty,dirty");
-		const uri = pathToFileURL(existingPath).href;
+		const unsent = normalizeMapKey(join(dir, "unsent.ts"));
+		writeFileSync(unsent, "export const b = 1;\n");
+		const uri = pathToFileURL(unsent).href;
+		const script = join(dir, "publishes.json");
+		writeFileSync(
+			script,
+			JSON.stringify([
+				[
+					{ atMs: 0, publish: 2, uri },
+					{ atMs: 600, publish: 1, uri },
+					// Tells the test that the second publish was sent.
+					{ atMs: 600, analyzed: true, uri },
+				],
+			]),
+		);
+		const { client, held } = await startClient({
+			FAKE_LSP_REPLAY_TRACE: script,
+		});
 		const now = Date.now;
 		try {
-			let publishes = 0;
 			const readInWindow = new Promise<void>((resolve, reject) => {
-				client.connection.onNotification(
-					"$/test/publishSent",
-					(sent: { uri: string }) => {
-						if (sent.uri !== uri || ++publishes !== 2) return;
-						// The stored empty answer is five minutes old for this read.
-						const clock = vi
-							.spyOn(Date, "now")
-							.mockImplementation(() => now() + 300_000);
-						held()
-							.finally(() => clock.mockRestore())
-							.then(() => resolve(), reject);
-					},
-				);
+				client.connection.onNotification("fsharp/documentAnalyzed", () => {
+					expect(client.getDiagnostics(unsent)).toHaveLength(2);
+					// The stored answer is five minutes old for this read.
+					const clock = vi
+						.spyOn(Date, "now")
+						.mockImplementation(() => now() + 300_000);
+					held()
+						.finally(() => clock.mockRestore())
+						.then(() => resolve(), reject);
+				});
 			});
 			await client.notify.open(existingPath, "x", "typescript");
 			await readInWindow;
 
 			await waitFor(
-				() => client.getDiagnostics(existingPath).length,
+				() => client.getDiagnostics(unsent).length,
 				(count) => count === 1,
 			);
-			expect(await held()).toEqual([[existingPath, 1]]);
+			expect(await held()).toEqual([[unsent, 1]]);
 		} finally {
 			await client.shutdown();
 		}
+	}, 30_000);
+});
+
+// Recurrence (#6863): the prune dropped an answer older than four minutes and
+// kept the record that makes the next touch of the same text skip its send. So
+// nobody was asked, the touch waited its whole budget, and the finding was gone
+// until the text changed.
+describe("an answer the server will not be asked for again (#6863)", () => {
+	const AGED_MS = 300_000;
+	const BUDGET_MS = 3_000;
+	const TEXT = "export const a = 1; // ERROR\n";
+	let root: string;
+	let trace: string;
+	let service: LSPService;
+	let caseSeq = 0;
+
+	beforeEach(() => {
+		root = realpathSync(dir);
+		root = join(root, `held-${++caseSeq}`);
+		mkdirSync(root);
+		trace = join(root, "trace.log");
+		writeFileSync(trace, "");
+		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", String(BUDGET_MS));
+	});
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+		await service.shutdown();
+		_setServersForFileForTests(undefined);
+	});
+
+	/** A push-only server that publishes one finding for each text it is sent. */
+	const server = (
+		id: string,
+		role: "language" | "auxiliary",
+		line: number,
+		env: Record<string, string> = {},
+	) => ({
+		id,
+		name: id,
+		role,
+		extensions: [".ts"],
+		idleEviction: "resident" as const,
+		root: async () => root,
+		spawn: async () => ({
+			process: await spawnPushOnly(root, {
+				FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: String(line) + ":0",
+				FAKE_LSP_TRACE_FILE: trace,
+				...env,
+			}),
+			source: "direct" as const,
+		}),
+	});
+	const primary = server("primary", "language", 0);
+	const scanner = server("scanner", "auxiliary", 1);
+	const start = (...servers: ReturnType<typeof server>[]) => {
+		_setServersForFileForTests(() => servers);
+		service = new LSPService();
+	};
+	const file = (name: string) => {
+		const path = join(root, name);
+		writeFileSync(path, TEXT);
+		return path;
+	};
+	const ask = async (path: string) => {
+		const startedAt = Date.now();
+		const result = await service.touchFile(path, TEXT, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "with-auxiliary",
+			auxiliaryServerIds: ["scanner"],
+			source: "test-6863",
+		});
+		return {
+			from: (result?.diags ?? []).map((d) => d.serverId).sort(),
+			confirmation: result?.confirmation,
+			unconfirmed: result?.unconfirmedServerIds,
+			waited: Date.now() - startedAt >= BUDGET_MS / 2,
+		};
+	};
+	const age = (ms: number) => {
+		const now = Date.now;
+		vi.spyOn(Date, "now").mockImplementation(() => now() + ms);
+	};
+	const sends = (path: string) =>
+		readFileSync(trace, "utf8")
+			.split("\n")
+			.filter(
+				(line) =>
+					/^recv textDocument\/did(Open|Change) /.test(line) &&
+					line.endsWith(pathToFileURL(path).href),
+			).length;
+	const tracked = () =>
+		[
+			...(
+				service as unknown as {
+					state: {
+						clients: Map<string, { getTrackedDiagnosticPaths(): string[] }>;
+					};
+				}
+			).state.clients.values(),
+		].flatMap((client) => client.getTrackedDiagnosticPaths());
+
+	for (const [name, servers] of [
+		["a push-only language server", [primary]],
+		["an auxiliary scanner", [primary, scanner]],
+	] as const)
+		it(`keeps the aged finding of ${name} through the cross-file read`, async () => {
+			start(...servers);
+			const path = file("a.ts");
+			const first = await ask(path);
+			expect(first.from).toEqual(servers.map(({ id }) => id));
+			const sent = sends(path);
+			expect(sent).toBe(servers.length);
+
+			age(AGED_MS);
+			// The read itself still reports no row older than its limit.
+			expect([...(await service.getAllDiagnostics()).keys()]).toEqual([]);
+
+			expect(await ask(path)).toEqual({ ...first, waited: false });
+			expect(sends(path)).toBe(sent);
+		}, 30_000);
+
+	it("reports only the fresh client's rows when another client's answer is aged", async () => {
+		start(primary, scanner);
+		const path = file("a.ts");
+		await service.touchFile(path, TEXT, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6863",
+		});
+		age(AGED_MS);
+		await ask(path);
+
+		const entry = (await service.getAllDiagnostics()).get(
+			normalizeMapKey(path),
+		);
+		expect(entry?.diags.map((d) => d.serverId)).toEqual(["scanner"]);
+	}, 30_000);
+
+	it("drops the aged answer of a document the open-document cap closed", async () => {
+		vi.stubEnv("PI_LENS_LSP_OPEN_DOCUMENT_CAP", "1");
+		start(primary);
+		const closed = file("a.ts");
+		const open = file("b.ts");
+		const first = await ask(closed);
+		await ask(open);
+		await waitFor(
+			() => readFileSync(trace, "utf8").includes("didClose"),
+			(seen) => seen,
+		);
+		expect(tracked()).toHaveLength(2);
+
+		age(AGED_MS);
+		await service.getAllDiagnostics();
+		expect(tracked()).toEqual([normalizeMapKey(open)]);
+		// Its send record went with the close, so the next ask reaches the server.
+		expect(await ask(closed)).toEqual(first);
+		expect(sends(closed)).toBe(2);
+	}, 30_000);
+
+	it("drops the answer of an open document whose file is gone", async () => {
+		// This one answers a didChange too, and reports the ERROR in the text.
+		start(
+			server("primary", "language", 0, {
+				FAKE_LSP_PUBLISH_ON_CHANGE: "every",
+				FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "",
+			}),
+		);
+		const path = file("a.ts");
+		const first = await ask(path);
+		expect(first.from).toEqual(["primary"]);
+		rmSync(path);
+
+		await service.getAllDiagnostics();
+		expect(tracked()).toEqual([]);
+
+		// A branch switch and back: the same text returns, so it is sent again.
+		file("a.ts");
+		expect(await ask(path)).toEqual(first);
+		expect(sends(path)).toBe(2);
 	}, 30_000);
 });
