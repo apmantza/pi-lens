@@ -783,8 +783,9 @@ describe.skipIf(ambientSocketNameIsShared())(
 				const reply = await requestWarmAnalyze(project.proj, at);
 				expect(reply?.filePath).toBe(at);
 			} finally {
-				fs.unlinkSync(data);
-				fs.renameSync(`${data}.aside`, data);
+				// A copy, no rename: the server may have made the folder again.
+				fs.rmSync(data, { recursive: true, force: true });
+				fs.cpSync(`${data}.aside`, data, { recursive: true });
 			}
 		});
 
