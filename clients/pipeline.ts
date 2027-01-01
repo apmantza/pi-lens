@@ -1485,7 +1485,7 @@ export async function runAutofix(
 					? await biomeClient.resolveCommandForFile(filePath, cwd)
 					: undefined;
 				if (!biomeResolution || biomeResolution.command === null) {
-					dbg(`autofix: biome unavailable or unsupported for `);
+					dbg(`autofix: biome unavailable or unsupported for ${filePath}`);
 					continue;
 				}
 				if (hold) await hold.acquire();

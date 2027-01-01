@@ -403,7 +403,7 @@ describe("formal/store-freshness replays", () => {
 					dispatchWith("lsp");
 					const fixer = {
 						isSupportedFile: () => true,
-						ensureAvailable: async () => true,
+						resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 						fixFileAsync: async (fp: string) => {
 							vi.setSystemTime(T_EDIT);
 							fs.writeFileSync(fp, "const a = 1;\n");
@@ -630,7 +630,7 @@ describe("formal/store-freshness replays", () => {
 					const fixed = latin1("// café\nconst a = 1;\n");
 					const fixer = {
 						isSupportedFile: () => true,
-						ensureAvailable: async () => true,
+						resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 						fixFileAsync: async (fp: string) => {
 							fs.writeFileSync(fp, fixed);
 							return { success: true, changed: true, fixed: 1 };

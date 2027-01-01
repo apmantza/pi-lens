@@ -269,12 +269,6 @@ export class BiomeClient {
 		return isFileKind(filePath, ["jsts", "json", "css"]);
 	}
 
-	private rootFor(absolutePath: string, cwd: string | undefined): string {
-		return resolveToolCwd("runner", "biome", absolutePath, {
-			...(cwd !== undefined && { cwd }),
-		}).cwd;
-	}
-
 	/**
 	 * The biome that fixes THIS file, and the root it runs in, as
 	 * `RuffClient.resolveCommandForFile`. The installed one at that root, else
@@ -288,7 +282,14 @@ export class BiomeClient {
 		filePath: string,
 		cwd?: string,
 	): Promise<{ cwd: string; command: string | null }> {
-		const configCwd = this.rootFor(path.resolve(filePath), cwd);
+		const configCwd = resolveToolCwd(
+			"runner",
+			"biome",
+			path.resolve(filePath),
+			{
+				...(cwd !== undefined && { cwd }),
+			},
+		).cwd;
 		const resolved = await resolveManagedToolClient({
 			toolId: "biome",
 			cwd: configCwd,
@@ -332,7 +333,9 @@ export class BiomeClient {
 
 		try {
 			const before = await fs.promises.readFile(absolutePath, "utf-8");
-			const configCwd = this.rootFor(absolutePath, args[0]);
+			const configCwd = resolveToolCwd("runner", "biome", absolutePath, {
+				...(args[0] !== undefined && { cwd: args[0] }),
+			}).cwd;
 			const binary =
 				args.length === 2
 					? args[1]

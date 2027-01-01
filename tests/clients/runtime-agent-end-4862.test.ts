@@ -152,7 +152,7 @@ describe("deferred autofix scope (#4862)", () => {
 
 		const result = await drain({
 			isSupportedFile: () => true,
-			ensureAvailable: async () => true,
+			resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 			fixFileAsync,
 		} as unknown as BiomeClient);
 

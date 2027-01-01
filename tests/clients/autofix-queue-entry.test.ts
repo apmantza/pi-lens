@@ -132,9 +132,9 @@ import { runAutofix } from "../../clients/pipeline.js";
 const clients = {
 	biomeClient: {
 		isSupportedFile: () => true,
-		ensureAvailable: async () => {
+		resolveCommandForFile: async () => {
 			await fixer.resolve();
-			return true;
+			return { cwd: "", command: "biome" };
 		},
 		fixFileAsync: async () => {
 			await fixer.write();
