@@ -2338,7 +2338,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"with `listening` or its error, and no hook is waiting on it.",
 		owner: "#5986",
 	},
-	"mcp/server.ts#startIpcServer:cdffbf92~a6827da4": {
+	"mcp/server.ts#startIpcServer:cdffbf92~804c9fe0": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:

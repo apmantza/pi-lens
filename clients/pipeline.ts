@@ -116,6 +116,7 @@ import {
 	type PiAgentAPI,
 	spanOverlapsModifiedRanges,
 	recordedUnchecked,
+	type CoverageVerdict,
 } from "./dispatch/types.js";
 import {
 	crossFileRowLabel,
@@ -443,6 +444,8 @@ export interface PipelineContext {
 	sessionGeneration?: GenerationHandle;
 	/** #6296: the session scope and cascade cell object captured at dispatch. */
 	cascadeOwner?: CascadeCapture;
+	/** #6776: false leaves the files that depend on this one unchecked. */
+	checkDependents?: boolean;
 	/**
 	 * #3506: draws a fresh `telemetry.writeIndex` when the bytes this pipeline
 	 * analyses are not the bytes its handler's token was drawn for. #3559: with
@@ -491,6 +494,8 @@ export interface PipelineResult {
 	 * clean. A consumer never re-derives it from `output` (#4734 review F1).
 	 */
 	checkedClean: boolean;
+	/** Whether a check of the file completed (`DispatchResult.verdict`). */
+	verdict?: CoverageVerdict;
 	/** Hash captured after this pipeline's own writes, before analysis awaits. */
 	postWriteStateHash?: string;
 	/** #3506: the write token the analysis was recorded under. */
@@ -3254,7 +3259,8 @@ async function analysePipeline(
 		writeSeq: ctx.telemetry?.writeIndex,
 		projectSeq: ctx.seqState?.projectSeq(),
 	};
-	const cascadePromise = getFlag("no-lsp")
+	const noCascade = getFlag("no-lsp") || ctx.checkDependents === false;
+	const cascadePromise = noCascade
 		? undefined
 		: computeCascadeForFile(filePath, cwd, {
 				hasBlockers,
@@ -3428,6 +3434,7 @@ async function analysePipeline(
 		isError: false,
 		fileModified,
 		checkedClean,
+		verdict: dispatchResult.verdict,
 		postWriteStateHash,
 		writeIndex: ctx.telemetry?.writeIndex,
 		orderTurn: ctx.telemetry?.orderTurn,

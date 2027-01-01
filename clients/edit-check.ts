@@ -39,6 +39,7 @@ export type EditToCheck = Pick<
 	| "getFlagSource"
 	| "dbg"
 	| "cascadeOwner"
+	| "checkDependents"
 	| "onFixRunLoss"
 >;
 

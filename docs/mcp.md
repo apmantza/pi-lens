@@ -431,7 +431,11 @@ be exercised + debugged directly through Claude Code without running pi.
   checks the file now and does not add it to the `pilens_turn_end` list; warm, it
   still refreshes the review graph and the word index. `fresh` does neither. For
   an edit the hook reports, only the lines its payload names count as changed,
-  and the change log gets a row, as in pi (#6776). A hook older than the `edit`
+  and the change log gets a row, as in pi (#6776). The edit gets pi's verdict:
+  its agent hears every error, old ones too, hears a warning only when it is
+  new, and is told when a check did not answer. An error the edit leaves in the
+  file is held for `pilens_turn_end`. Nothing formats or fixes the file, and the
+  files that depend on it are not checked. A hook older than the `edit`
   field names no lines, so the whole file counts. The hook bin's cold fallback
   registers nothing: that
   process is no session, so no turn end of its own would read the entry (#5987).

@@ -373,7 +373,7 @@ describe("analyzeFile", () => {
 
 		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "app.ts\n");
 		invalidateProjectIgnoreMatcherForPath(path.join(tmpDir, ".gitignore"));
-		const result = await analyzeForSession(tsFile, tmpDir, {});
+		const result = await analyzeForSession(tsFile, tmpDir);
 
 		expect(result.ignored).toMatchObject({
 			reason: "ignored by project ignore config",
@@ -732,10 +732,24 @@ describe("analyzeFile", () => {
 		expect(getFileDiagnosticSummaries().length).toBe(0);
 	});
 
+	// Recurrence (#6776): the pipeline says once per file that a slow check is not
+	// done (#5258), and an empty answer reads as clean to the hook's agent.
+	it("tells an after-edit hook of an unfinished check on every edit", async () => {
+		const reason = "the check is still running";
+		vi.mocked(dispatchForFile).mockResolvedValue({
+			...emptyResult,
+			verdict: { checked: false, reason, repeat: true },
+		});
+		const { told } = await analyzeForSession(tsFile, tmpDir);
+		expect(told).toBe(
+			`⚠ not checked: ${reason} (no findings is not a clean result)`,
+		);
+	});
+
 	// Recurrence (#6776): a released hook sends no `edit` field.
 	it("registers a request without the edit field as an edit of unknown lines", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
-		await analyzeForSession(tsFile, tmpDir, {});
+		await analyzeForSession(tsFile, tmpDir);
 		expect(
 			Object.keys(new CacheManager().readTurnState(tmpDir).files),
 		).toHaveLength(1);
@@ -750,7 +764,7 @@ describe("analyzeFile", () => {
 		vi.mocked(dispatchForFile).mockRejectedValue(new Error("no dispatch"));
 		for (const id of [undefined, undefined, "", ""])
 			await expect(
-				analyzeForSession(tsFile, tmpDir, {}, { tool: "Write", id }),
+				analyzeForSession(tsFile, tmpDir, { tool: "Write", id }),
 			).rejects.toThrow("no dispatch");
 		expect(
 			Object.keys(new CacheManager().readTurnState(tmpDir).files),
@@ -777,7 +791,7 @@ describe("analyzeFile", () => {
 		cache.writeTurnState(stale, tmpDir);
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 
-		await analyzeForSession(tsFile, tmpDir, {});
+		await analyzeForSession(tsFile, tmpDir);
 
 		const state = cache.readTurnState(tmpDir);
 		expect(state.sessionId).toMatch(/^mcp-/);
@@ -1042,7 +1056,7 @@ describe("analyzeFile", () => {
 			fs.mkdirSync(path.join(home, ".git"));
 			const homeFile = path.join(home, "app.ts");
 			fs.writeFileSync(homeFile, "export const a = 1;\n");
-			const result = await analyzeForSession("app.ts", "~", {});
+			const result = await analyzeForSession("app.ts", "~");
 			expect(result.filePath).toBe(homeFile);
 			expect(vi.mocked(dispatchForFile).mock.calls[0][0].cwd).toBe(home);
 			expect(Object.keys(new CacheManager().readTurnState(home).files)).toEqual(
