@@ -11,6 +11,7 @@ import {
 	type PilensDiagnosticsPayload,
 	wireDiagnosticsBusEmitter,
 } from "../../clients/diagnostics-publish.js";
+import { normalizeFilePath } from "../../clients/path-utils.js";
 import { beginScope, retireScope } from "../../clients/session-scope.js";
 import {
 	announceWidgetFindings,
@@ -99,7 +100,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: kept,
+				path: normalizeFilePath(kept),
 				diagnostics: [
 					{
 						severity: "error",
@@ -148,7 +149,9 @@ describe("widget sidecar restore and diagnostics bus", () => {
 				renderWidget(120, { fg: (_color, text) => text }).join("\n"),
 			).toContain("suppressed: 2");
 			expect(received).toHaveLength(1);
-			expect(received[0].files).toEqual([{ path: mixed, diagnostics: [live] }]);
+			expect(received[0].files).toEqual([
+				{ path: normalizeFilePath(mixed), diagnostics: [live] },
+			]);
 		},
 	);
 
@@ -184,7 +187,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 					? []
 					: [
 							{
-								path: file,
+								path: normalizeFilePath(file),
 								reason: state === "pending" ? "pending" : "checker unavailable",
 							},
 						],
@@ -203,7 +206,9 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		recordDiagnostics(file, []);
 		await Promise.resolve();
 		expect(received).toHaveLength(2);
-		expect(received[1].files).toEqual([{ path: file, diagnostics: [] }]);
+		expect(received[1].files).toEqual([
+			{ path: normalizeFilePath(file), diagnostics: [] },
+		]);
 
 		await restore();
 		expect(received).toEqual([]);
@@ -229,7 +234,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: file,
+				path: normalizeFilePath(file),
 				diagnostics: [
 					{ severity: "warning", message: "legacy", tool: "unknown" },
 				],
@@ -271,7 +276,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: shrunk,
+				path: normalizeFilePath(shrunk),
 				diagnostics: [
 					{ severity: "warning", message: "live", tool: "tsc", line: 1 },
 				],
@@ -301,7 +306,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: mixed,
+				path: normalizeFilePath(mixed),
 				diagnostics: [{ severity: "warning", message: "good", tool: "tsc" }],
 			},
 		]);

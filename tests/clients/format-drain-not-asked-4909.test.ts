@@ -48,6 +48,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { normalizeFilePath } from "../../clients/path-utils.js";
 import { type PipelineDeps, runPipeline } from "../../clients/pipeline.js";
 import {
 	_resetFormatEventsPublishForTests,
@@ -246,7 +247,7 @@ describe("pilens:format:done names the formatter that did not format", () => {
 		expect(done).toHaveLength(1);
 		expect(done[0]?.paths).toEqual([]);
 		expect(done[0]?.failed).toEqual([
-			{ path: filePath, formatter: "rustfmt", reason },
+			{ path: normalizeFilePath(filePath), formatter: "rustfmt", reason },
 		]);
 	});
 
@@ -269,7 +270,11 @@ describe("pilens:format:done names the formatter that did not format", () => {
 			}),
 		});
 		expect(done[0]?.failed).toEqual([
-			{ path: filePath, formatter: "rustfmt", reason: gone.error },
+			{
+				path: normalizeFilePath(filePath),
+				formatter: "rustfmt",
+				reason: gone.error,
+			},
 		]);
 	});
 

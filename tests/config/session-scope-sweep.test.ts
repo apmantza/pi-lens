@@ -92,6 +92,10 @@ const CONVERSATION_MODULE_STATE: Readonly<Record<string, readonly string[]>> = {
 		// render timing, and `clearWidgetState` resets both.
 		"clearHideTimer",
 		"clearSinceMs",
+		// #6884: keys of `files` that left because the file was deleted. Not a
+		// store: it guards `files` against late answers, is bounded, and is
+		// cleared wherever `files` is.
+		"deletedFiles",
 		"diagnosticsWriteGuard",
 		"files",
 		"lspServers",

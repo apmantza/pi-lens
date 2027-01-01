@@ -2607,7 +2607,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"widget-state.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"the module Maps files and lspServers hold the footer records of the one primary session and are rebuilt from their sources; widgetStore carries the snapshot across a transition (SESSION_STORE_REGISTRY widget)",
+			"the module Maps files, deletedFiles and lspServers hold the footer records of the one primary session and are rebuilt from their sources; widgetStore carries the snapshot across a transition (SESSION_STORE_REGISTRY widget)",
 		reason:
 			"widget render state, rebuilt from the sources it displays. #2275 added `renderedDependencyDriftFiles`, the set of files whose dependency-drift demotions the footer has drawn since the last turn end: it is drained (emptied) by every turn end's delivery-cap step and cleared by clearWidgetState, so it is turn-scoped working state that cannot outlive a session even without its own reset",
 	},
@@ -3222,7 +3222,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `runnerWriteGuard` (`new WriteOrderingGuard(...)`) are now counted
 	// (3 → 5). Both were already cleared by `clearWidgetState` — the file's
 	// exemption above already covers them; only the pin was stale.
-	"widget-state.ts": 5,
+	// #6884: 5 to 6 with `deletedFiles`, cleared wherever `files` is.
+	"widget-state.ts": 6,
 	"word-index-store.ts": 3,
 	// #2068 added the per-index dirty-file set; it is process-local wire-cache
 	// state and is cleared by serialization, so it needs no session reset.

@@ -1577,6 +1577,11 @@ describe("Pipeline", () => {
 	});
 
 	describe("Bus publish (#502 pilens:diagnostics)", () => {
+		// A bus wired here also gets every record an earlier test left.
+		beforeEach(() => {
+			clearWidgetState();
+			resetDiagnosticsPublish();
+		});
 		afterEach(() => {
 			resetDiagnosticsPublish();
 		});
@@ -1622,8 +1627,7 @@ describe("Pipeline", () => {
 				expect.objectContaining({
 					v: 1,
 					source: "pi-lens",
-					// The bus is wired first here, so it also gets the older records.
-					files: expect.arrayContaining([
+					files: [
 						expect.objectContaining({
 							path: path.resolve(filePath).replace(/\\/g, "/"),
 							diagnostics: [
@@ -1635,7 +1639,7 @@ describe("Pipeline", () => {
 								}),
 							],
 						}),
-					]),
+					],
 				}),
 			);
 		});

@@ -870,6 +870,8 @@
   ],
   "neutral": [
    "\"a file it depends on changed\"",
+   "\"widget-write-for-deleted-file\"",
+   "\"a check settled after its file was deleted; its rows were dropped\"",
    "\"gave up\"",
    "\"answered\"",
    "\"unproven\"",

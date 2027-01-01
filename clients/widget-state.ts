@@ -492,6 +492,13 @@ interface LspRecord {
 // ── Module state ─────────────────────────────────────────────────────────────
 
 const files = new Map<string, FileRecord>();
+/**
+ * #6884: the files whose record left because they were deleted. A check that
+ * read one before the delete may still settle; {@link storeRecord} refuses its
+ * write until the file exists again.
+ */
+const MAX_DELETED_FILES = 1024;
+const deletedFiles = new BoundedFifoMap<string, true>(MAX_DELETED_FILES);
 let sessionLanguages: string[] = [];
 let requestRenderFn: (() => void) | null = null;
 /**
@@ -982,6 +989,7 @@ const renderedDependencyDriftFiles = new Set<string>();
 
 export function clearWidgetState(): void {
 	files.clear();
+	deletedFiles.clear();
 	renderedDependencyDriftFiles.clear();
 	lspServers.clear();
 	sessionLanguages = [];
@@ -1181,6 +1189,7 @@ export function importWidgetState(
 		return false;
 	}
 	files.clear();
+	deletedFiles.clear();
 	// A resumed session's writeIndex counter starts fresh (#190 rehydration is
 	// process-bound like lspServers, see the export above) — any ordering
 	// tokens tracked before the restore no longer correspond to anything, so
@@ -1379,8 +1388,7 @@ export function recordFormatter(
 	rec.formatters.set(formatter, { changed, success, outcome });
 	rec.touchedAt = Date.now();
 	rec.touchedTurn = widgetTurn;
-	files.set(fileMapKey(filePath), rec);
-	requestRender();
+	if (storeRecord(fileMapKey(filePath), rec)) requestRender();
 }
 
 export function recordRunner(
@@ -1403,8 +1411,7 @@ export function recordRunner(
 	rec.hasFinalDiagnosticsSnapshot = false;
 	rec.touchedAt = Date.now();
 	rec.touchedTurn = widgetTurn;
-	files.set(fileMapKey(filePath), rec);
-	requestRender();
+	if (storeRecord(fileMapKey(filePath), rec)) requestRender();
 }
 
 /**
@@ -1545,8 +1552,13 @@ export function recordDiagnostics(
 				: d,
 		);
 	}
-	commitDiagnostics(rec, filePath, [...incoming, ...unasked], observedTs, key);
-	return true;
+	return commitDiagnostics(
+		rec,
+		filePath,
+		[...incoming, ...unasked],
+		observedTs,
+		key,
+	);
 }
 
 /**
@@ -1956,7 +1968,7 @@ function commitDiagnostics(
 		 */
 		keepUnfinished?: boolean;
 	} = {},
-): void {
+): boolean {
 	const wasFinal = rec.hasFinalDiagnosticsSnapshot;
 	const priorTouchedAt = rec.touchedAt;
 	const normalized = retainSuppressed
@@ -1978,8 +1990,9 @@ function commitDiagnostics(
 	// The turn stamp moves on every commit, including a `keepUnfinished` merge:
 	// rows arrived, which is new evidence even when the clock stays (#5258).
 	rec.touchedTurn = widgetTurn;
-	files.set(key, rec);
+	if (!storeRecord(key, rec)) return false;
 	requestRender([key]);
+	return true;
 }
 
 /**
@@ -2692,7 +2705,10 @@ export async function reconcileStaleWidgetFiles(
 		if (v.action === "missing") {
 			files.delete(v.mapKey);
 			// An unreadable file is not known to be clean, so it is not announced.
-			if (v.gone) announce.push(v.mapKey);
+			if (v.gone) {
+				deletedFiles.set(v.mapKey, true);
+				announce.push(v.mapKey);
+			}
 			continue;
 		}
 		if (!rec) continue;
@@ -4010,6 +4026,27 @@ function truncateBasename(name: string, maxWidth: number): string {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * The one way a live write enters the store. False when the file was deleted
+ * and its record with it: the answer is about bytes that are gone.
+ */
+function storeRecord(key: string, rec: FileRecord): boolean {
+	if (deletedFiles.has(key)) {
+		if (statFindingPath(rec.filePath).state === "missing") {
+			recordDegradationOnce({
+				kind: "widget-write-for-deleted-file",
+				subject: rec.filePath,
+				reason:
+					"a check settled after its file was deleted; its rows were dropped",
+			});
+			return false;
+		}
+		deletedFiles.delete(key);
+	}
+	files.set(key, rec);
+	return true;
+}
 
 function getOrCreate(filePath: string, key = fileMapKey(filePath)): FileRecord {
 	maybePruneInactiveFileRecords();

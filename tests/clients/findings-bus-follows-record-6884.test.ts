@@ -18,12 +18,16 @@ import {
 	exportWidgetState,
 	getFileDiagnostics,
 	markWidgetFileBlockersStale,
+	markWidgetFileDependencyGone,
 	recordDiagnostics,
+	recordFormatter,
 	recordLateServerAnswer,
 	recordRunner,
 	reconcileCascadeNeighborLspErrors,
 	reconcileScanDiagnostics,
 	reconcileStaleWidgetFiles,
+	settleOwedServer,
+	syncWidgetHeldRows,
 	widgetStore,
 } from "../../clients/widget-state.js";
 import { writeOrderToken } from "../../clients/write-ordering-guard.js";
@@ -134,6 +138,122 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		await reconcileStaleWidgetFiles();
 		await flushed();
 		expect(said()).toEqual([["gone.ts: "]]);
+	});
+
+	it("sends nothing of an answer that settles after its file was deleted", async () => {
+		const gone = file("gone.ts");
+		recordDiagnostics(gone, [row("boom")]);
+		await flushed();
+		const held = Date.now();
+		fs.rmSync(gone);
+		await reconcileStaleWidgetFiles();
+		await flushed();
+		sent.length = 0;
+		// Every way into the store, each with an answer read before the delete.
+		const admitted = recordDiagnostics(gone, [row("boom")]);
+		reconcileScanDiagnostics(gone, [row("boom")], true, held);
+		reconcileCascadeNeighborLspErrors(gone, [row("boom")]);
+		recordLateServerAnswer(gone, "typescript", [row("boom")], {
+			readAtMs: held,
+			proven: true,
+		});
+		recordRunner(gone, "tsc", "running", 0);
+		recordFormatter(gone, "biome", false, false);
+		await flushed();
+		expect(said()).toEqual([]);
+		expect(admitted).toBe(false);
+		expect(exportWidgetState().files).toEqual([]);
+
+		// Written again, it is a file like any other.
+		file("gone.ts");
+		expect(recordDiagnostics(gone, [row("again")])).toBe(true);
+		await flushed();
+		expect(said()).toEqual([["gone.ts: again"]]);
+	});
+
+	it("sends an empty list when an unchecked file is deleted", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [], undefined, undefined, { reason: "silent" });
+		await flushed();
+		sent.length = 0;
+		fs.rmSync(a);
+		await reconcileStaleWidgetFiles();
+		await flushed();
+		expect(said()).toEqual([["a.ts: "]]);
+	});
+
+	describe("a change that only its own writer knows", () => {
+		const owed = async () => {
+			const a = file("a.ts");
+			const readAtMs = Date.now() + 1000;
+			recordDiagnostics(
+				a,
+				[],
+				undefined,
+				readAtMs,
+				{
+					reason: "typescript deferred (diagnostics are incomplete)",
+					scanners: { silentServerIds: [], otherReason: undefined },
+				},
+				new Set(["typescript"]),
+			);
+			await flushed();
+			sent.length = 0;
+			return { a, readAtMs };
+		};
+		const unproven =
+			"a.ts? typescript's late answer is not confirmed for the current file (diagnostics are incomplete)";
+
+		it("sends the new note when an unproven answer found nothing", async () => {
+			const { a, readAtMs } = await owed();
+			recordLateServerAnswer(a, "typescript", [], { readAtMs, proven: false });
+			await flushed();
+			expect(said()).toEqual([[unproven]]);
+		});
+
+		it("sends the new note when the file changed before the answer", async () => {
+			const { a, readAtMs } = await owed();
+			touch(a);
+			recordLateServerAnswer(a, "typescript", [row("old")], {
+				readAtMs,
+				proven: true,
+			});
+			await flushed();
+			expect(said()).toEqual([[unproven]]);
+		});
+
+		it("sends the new note when the server gave up", async () => {
+			const { a, readAtMs } = await owed();
+			settleOwedServer(
+				{ filePath: a, serverId: "typescript", markedAtMs: readAtMs },
+				"gave up",
+			);
+			await flushed();
+			expect(said()).toEqual([
+				["a.ts? typescript did not answer (diagnostics are incomplete)"],
+			]);
+		});
+
+		it("sends a file as pending when a file it needs is deleted", async () => {
+			const a = file("a.ts");
+			recordDiagnostics(a, [row("warn", { tool: "eslint" })]);
+			await flushed();
+			sent.length = 0;
+			markWidgetFileDependencyGone(a, false);
+			await flushed();
+			expect(said()).toEqual([["a.ts: warn", "a.ts? pending"]]);
+		});
+
+		it("sends the rows left when the commit gate drops one", async () => {
+			const a = file("a.ts");
+			const dropped = { ...row("dropped"), heldBy: [{ serverId: "eslint" }] };
+			recordDiagnostics(a, [row("stays"), dropped]);
+			await flushed();
+			sent.length = 0;
+			syncWidgetHeldRows(a, []);
+			await flushed();
+			expect(said()).toEqual([["a.ts: stays"]]);
+		});
 	});
 
 	// Folder permissions stop neither root nor Windows.

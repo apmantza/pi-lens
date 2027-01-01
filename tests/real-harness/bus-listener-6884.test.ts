@@ -51,7 +51,11 @@ it("a listener in a real pi follows a deleted file, an unchecked file and /new",
 			await pi.prompt("run the script");
 			await pi.events("agent_settled");
 			const first = lines();
-			expect(counts(first, "gone.ts")).toEqual(["findings", "empty"]);
+			// A red prints every message: the words alone do not name the sender.
+			expect(counts(first, "gone.ts"), JSON.stringify(first, null, 1)).toEqual([
+				"findings",
+				"empty",
+			]);
 			expect(counts(first, "kept.ts").at(-1)).toBe("findings");
 			expect(counts(first, "notes.zzz")).toEqual([]);
 			expect(
