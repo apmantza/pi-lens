@@ -210,7 +210,6 @@
    "\"runner_coverage_retired\"",
    "\"aborted\"",
    "` — by server: ${formatLspServerBreakdown(lspServerBreakdown)}.`",
-   "\"; re-run mode=full to retry them\"",
    "`\\n\\n${notRunSentences.join(\" \")}`",
    "\"lsp-diagnostics\"",
    "\"lens_diagnostics verdict\"",
@@ -454,6 +453,8 @@
  "tools/unconfirmed-reasons.ts": {
   "claim": {},
   "finding": [
+   "\"; re-run mode=full to retry them\"",
+   "\"; check these files from inside their project\"",
    "\"error\"",
    "\"check was inconclusive (notify-write or diagnostics wait timed out)\"",
    "\"check errored\"",
