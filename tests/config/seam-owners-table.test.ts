@@ -1,4 +1,4 @@
-// Seam-owners table guard (AGENTS.md "Seam owners").
+// Seam-owners table guard (docs/seam-owners.md).
 //
 // Recurrence it prevents: defect shape 83, "Rule re-derived beside its
 // owner". The rule lived only in prose, so #6149 round 3 wrote "row
@@ -7,13 +7,11 @@
 // mechanical: a row whose named module no longer exists, or whose named
 // symbol is no longer exported there, reds here instead of rotting.
 //
-// Table format (parsed, not grepped for substrings): under the
-// "## Seam owners" heading, one Markdown table per `###` domain
-// heading, each with an Owner cell holding semicolon-separated
-// entries, each "`path.ts` (`symbol`, `symbol`)". The parser scans
-// every table row under every domain heading until the next `##`
-// heading. Every symbol in an entry must be exported by that
-// entry's file.
+// Table format (parsed, not grepped for substrings): docs/seam-owners.md
+// has one Markdown table per `##` domain heading. Each Owner cell holds
+// semicolon-separated entries, each "`path.ts` (`symbol`, `symbol`)". The
+// parser scans every table row in the file. Every symbol in an entry must
+// be exported by that entry's file.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,15 +20,11 @@ import { stripCommentsAndStrings } from "../support/session-state-scan.js";
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 function seamOwnersTable(): string[] {
-	const text = fs.readFileSync(path.join(REPO_ROOT, "AGENTS.md"), "utf8");
-	const lines = text.split("\n");
-	const start = lines.findIndex((l) => /^##\s+Seam owners\b/.test(l));
-	if (start < 0) return [];
-	const rows: string[] = [];
-	for (const line of lines.slice(start + 1)) {
-		if (/^##\s+/.test(line)) break;
-		if (line.startsWith("|")) rows.push(line);
-	}
+	const text = fs.readFileSync(
+		path.join(REPO_ROOT, "docs/seam-owners.md"),
+		"utf8",
+	);
+	const rows = text.split("\n").filter((line) => line.startsWith("|"));
 	return rows.filter(
 		(r) => !/^\|\s*-/.test(r) && !/^\|\s*Concern\s*\|/.test(r),
 	);
@@ -87,7 +81,7 @@ function parseOwnerCell(cell: string): OwnerEntry[] {
 		});
 }
 
-describe("AGENTS.md Seam owners table (#6149)", () => {
+describe("docs/seam-owners.md table (#6149)", () => {
 	it("exists with a floor of owner rows", () => {
 		// Floor is the grouped table's row count: 40 rows across the
 		// seven domain headings (6+5+7+8+5+5+4). A dropped heading or

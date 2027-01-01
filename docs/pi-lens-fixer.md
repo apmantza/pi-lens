@@ -61,7 +61,7 @@ brief misnamed; #5254 read "turn" as a prompt).
 
 - Before adding a decision (a filter, a freshness or verdict check, a
   retire/keep rule, a resolver, an install, a budget), find the concern
-  in the `AGENTS.md` "Seam owners" table and call the owner. If the owner
+  in the `docs/seam-owners.md` table and call the owner. If the owner
   lacks what you need, extend the owner. A new owner needs a stated
   reason in the PR body and its table row in the same PR. Writing
   "mirrors \<owner\>" in a PR body is a shape-83 instance, not a design
