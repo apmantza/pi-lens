@@ -44,6 +44,7 @@
 import * as fs from "node:fs";
 import { isBuiltin } from "node:module";
 import * as path from "node:path";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import { readProjectJson } from "../json-cache-read.js";
 import { unloadedExtends } from "../review-graph/tsconfig-paths.js";
 import type { LSPDiagnostic } from "./client.js";
@@ -328,12 +329,12 @@ function lookUpward(
  * with the `extends` package absent, gone with it installed. TS2307 is admitted
  * apart, and only for the missing package's own modules.
  */
-const DEFAULT_OPTION_CODES = new Set([
+const DEFAULT_OPTION_CODES: ReadonlySet<number> = new Set([
 	1259, 1343, 1378, 1432, 2550, 2583, 2585, 2732, 2737, 5097, 17004, 18028,
 ]);
 
 /** Config path to the one file whose rows state the whole cause this session. */
-const causeCarriers = new Map<string, string>();
+const causeCarriers = new BoundedFifoMap<string, string>(64);
 
 function isTypeScriptServerError(d: LSPDiagnostic): boolean {
 	return (

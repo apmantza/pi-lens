@@ -2222,6 +2222,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"per-connection send order of each document (#6758), moved from lsp/client.ts. It is torn down with its client, and a session_start reset would drop the sends of a warm server.",
 	},
+	"lsp/environment-gap.ts": {
+		ownerKey:
+			"process-wide: overwritten each time the degradation ledger admits the config again, which its session reset allows",
+		reason:
+			"causeCarriers: which file's rows state a config's unloaded extends (#6865), at most 64 configs",
+	},
 	"lsp/file-changes.ts": {
 		ownerKey:
 			"process-wide: one changed-file owner per LSP service of the pool shared across sessions, built and torn down with that service",
@@ -2922,6 +2928,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
 	"lsp/document-drift.ts": 4,
 	"lsp/document-notify-queue.ts": 2,
+	"lsp/environment-gap.ts": 1,
 	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
 	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
 	// they go with the service.

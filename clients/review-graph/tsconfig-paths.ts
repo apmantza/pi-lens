@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { BoundedLruCache } from "../bounded-cache.js";
 import * as path from "node:path";
+import { realpathOrResolve } from "../path-utils.js";
 import {
 	findGoverningTsconfigDir,
 	getDirectoryMarkers,
@@ -202,12 +203,44 @@ function isFile(file: string): boolean {
 }
 
 /**
+ * Where one `extends` value leads: the config file to read next, `missing` when
+ * TypeScript cannot load it (TS6053), or nothing when this cannot tell.
+ */
+function followExtends(
+	configPath: string,
+	target: string,
+	installed: (
+		fromDir: string,
+		packageName: string,
+	) => string | undefined | true,
+): { next?: string | undefined; missing?: true; packageName?: string } {
+	const fromDir = path.dirname(configPath);
+	if (target.startsWith(".")) {
+		const exact = path.resolve(fromDir, target);
+		const next = [exact, resolveExtends(configPath, target) ?? exact].find(
+			isFile,
+		);
+		return next ? { next } : { missing: true };
+	}
+	const match = /^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)(?:\/(.+))?$/.exec(
+		target,
+	);
+	const packageName = match?.[1];
+	if (!packageName) return {};
+	const found = installed(fromDir, packageName);
+	if (found === true) return {};
+	if (!found) return { missing: true, packageName };
+	const base = path.join(found, match[2] ?? "tsconfig.json");
+	return { next: [base, `${base}.json`].find(isFile) };
+}
+
+/**
  * #6865: the first `extends` target, anywhere in the chain of the config that
- * governs `fileDir`, that TypeScript cannot load (TS6053): a relative file that
- * is absent, or a package with no install. `installed` answers true when it
- * finds the package or cannot tell. An unreadable or malformed config, an
- * absolute target and a file not found inside an installed package (an
- * `exports` map could name it) answer nothing.
+ * governs `fileDir`, that does not load: a relative file that is absent, or a
+ * package with no install. `installed` answers true when it finds the package
+ * or cannot tell. An unreadable or malformed config, an absolute target and a
+ * file not found inside an installed package (an `exports` map could name it)
+ * answer nothing.
  */
 export function unloadedExtends(
 	fileDir: string,
@@ -227,22 +260,12 @@ export function unloadedExtends(
 		if (read.kind !== "ok") return undefined;
 		for (const target of [read.value?.extends ?? []].flat()) {
 			if (typeof target !== "string") continue;
-			let next: string | undefined;
-			if (target.startsWith(".")) {
-				const exact = path.resolve(path.dirname(current), target);
-				next = [exact, resolveExtends(current, target) ?? exact].find(isFile);
-				if (!next) return { configPath, target };
-			} else {
-				const match =
-					/^((?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)(?:\/(.+))?$/.exec(target);
-				if (!match?.[1]) continue;
-				const found = installed(path.dirname(current), match[1]);
-				if (found === true) continue;
-				if (!found) return { configPath, target, packageName: match[1] };
-				const base = path.join(found, match[2] ?? "tsconfig.json");
-				next = [base, `${base}.json`].find(isFile);
+			const step = followExtends(current, target, installed);
+			if (step.missing) {
+				const { packageName } = step;
+				return { configPath, target, ...(packageName && { packageName }) };
 			}
-			const deeper = next && visit(fs.realpathSync(next));
+			const deeper = step.next && visit(realpathOrResolve(step.next));
 			if (deeper) return deeper;
 		}
 		return undefined;

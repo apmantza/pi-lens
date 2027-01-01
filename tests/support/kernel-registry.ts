@@ -1059,7 +1059,7 @@ const PROJECT_ROOT: Kernel = {
 			sites: [
 				"7f06dd88",
 				"declaredPackageNames:0e080ddb",
-				"hasResolvableNodeModules:0e080ddb",
+				"lookUpward:0e080ddb",
 			],
 			reason: BINARY_LOOKUP,
 		},
