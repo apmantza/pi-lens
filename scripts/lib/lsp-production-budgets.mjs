@@ -301,12 +301,16 @@ export function classifyRecheck(answers) {
 }
 
 /** (b) Turn end: delivered inline, collected late from pending coverage, or lost. */
-export function classifyTurnEndCell({ inlineFound, pendingCollected }) {
+export function classifyTurnEndCell({
+	inlineFound,
+	inlineTry = 1,
+	pendingCollected,
+}) {
 	if (inlineFound) {
 		return row(
 			"pass",
 			"inline",
-			"turn-end: seeded finding already delivered inline on the edit path",
+			`turn-end: seeded finding already delivered inline on the edit path${inlineTry > 1 ? ` on try ${inlineTry}, not by the first edit` : ""}`,
 		);
 	}
 	if (pendingCollected) {

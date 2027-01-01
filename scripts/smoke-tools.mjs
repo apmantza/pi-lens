@@ -7654,7 +7654,7 @@ export async function runLspBudgets({
 		return {
 			// `attempt`: what this one edit's answer and wire said. `afterMs`: the
 			// cell's wall time up to this try's answer, settles included.
-			add(measured, timing, attempt, { touched, diags, afterMs }) {
+			add(measured, timing, attempt, { touched, diags, afterMs, wire }) {
 				const primaryMs = measured.scripted
 					? measured.elapsedMs
 					: (timing.primaryMs ?? 0);
@@ -7665,6 +7665,8 @@ export async function runLspBudgets({
 					timing,
 					touched,
 					diags,
+					// The wire as this try left it: a retry writes over the live one.
+					wire,
 					confirmed: attempt.confirmed,
 					arrivalMs: (serverId) => timing.auxArrivalMs?.[serverId],
 				});
@@ -7675,14 +7677,18 @@ export async function runLspBudgets({
 					...attempt,
 				});
 			},
-			// `classify` judges the first try. A later try that `answered` is named
-			// on the row; after an unconfirmed first try it is its own red.
+			// `classify` judges the first try. A later try that was confirmed, or
+			// `answered` without it (the edit's finding), is named on the row;
+			// after an unconfirmed first try it is its own red.
 			judge({ classify, answered }) {
 				const [first] = tries;
 				const verdict = classify(first);
-				const next = tries.findIndex((t, i) => i > 0 && answered?.(t));
+				const next = tries.findIndex(
+					(t, i) => i > 0 && (t.confirmed || answered?.(t)),
+				);
 				if (verdict.state === "pass" || next < 0) return verdict;
-				const note = `answered on try ${next + 1} after ${tries[next].afterMs}ms`;
+				const shown = tries[next].diags?.length ?? 0;
+				const note = `answered on try ${next + 1} after ${tries[next].afterMs}ms${shown ? ` showing ${shown} finding(s)` : ""}`;
 				return first.confirmed
 					? { ...verdict, detail: `${verdict.detail}; ${note}` }
 					: {
@@ -7864,15 +7870,19 @@ export async function runLspBudgets({
 		const publishedVersions = new Map();
 		const diagnosticKey = (serverId, d) =>
 			JSON.stringify([serverId, d.range?.start?.line, d.message]);
-		const leftoverEvidence = (verdict, touched, diags) =>
+		const wireEvidence = () => ({
+			judged: [...sentVersions],
+			published: new Map(publishedVersions),
+			pullFailures: [...pullFailures],
+		});
+		const leftoverEvidence = (verdict, touched, diags, wire = wireEvidence()) =>
 			VERDICTS_NAMING_LEFTOVER.has(verdict.verdict)
 				? ` | ${describeLeftover({
 						touched,
 						diags,
-						judged: [...sentVersions],
-						versionOf: (d) =>
-							publishedVersions.get(diagnosticKey(d.serverId, d)),
-						pullFailures,
+						judged: wire.judged,
+						versionOf: (d) => wire.published.get(diagnosticKey(d.serverId, d)),
+						pullFailures: wire.pullFailures,
 					})}`
 				: "";
 		// #6499: the judged file's full texts, per server, in the order sent.
@@ -8417,6 +8427,7 @@ export async function runLspBudgets({
 						touched,
 						diags,
 						afterMs: wallMs,
+						wire: wireEvidence(),
 					});
 					const last = { timing, diags };
 					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
@@ -8519,7 +8530,6 @@ export async function runLspBudgets({
 					let judgedTry;
 					let own;
 					const verdict = timing.judge({
-						answered: (t) => answeredClean(t.touched, t.diags),
 						classify: (first) => {
 							judgedTry = first;
 							// A fixture that tests an auxiliary is judged on that server's
@@ -8537,7 +8547,7 @@ export async function runLspBudgets({
 							});
 						},
 					});
-					const { touched, diags } = judgedTry;
+					const { touched, diags, wire } = judgedTry;
 					tracedCell = null;
 					pushCell(
 						fx,
@@ -8545,7 +8555,7 @@ export async function runLspBudgets({
 						verdict,
 						diags?.length ?? 0,
 						timing,
-						`${own ? ` own=${own.id}` : ""}${helperNote(touched)}${leftoverEvidence(verdict, touched, diags)}`,
+						`${own ? ` own=${own.id}` : ""}${helperNote(touched)}${leftoverEvidence(verdict, touched, diags, wire)}`,
 						primaryVersion(),
 					);
 				}
@@ -8555,6 +8565,7 @@ export async function runLspBudgets({
 			// confirmed empty answer for dirty text is a real lost-path.
 			let editDiags;
 			let editFound = false;
+			let editTry = 1;
 			if (serverExhausted()) {
 				pushCeiling("edit");
 			} else {
@@ -8567,6 +8578,7 @@ export async function runLspBudgets({
 				// Delivery, for the turn-end cell: whatever try got it.
 				editDiags = diags;
 				editFound = seededIn(diags);
+				editTry = timing.record().retries + 1;
 				let judgedTry;
 				const verdict = timing.judge({
 					answered: (t) => seededIn(t.diags),
@@ -8766,6 +8778,7 @@ export async function runLspBudgets({
 					"turn-end",
 					classifyTurnEndCell({
 						inlineFound: editFound,
+						inlineTry: editTry,
 						pendingCollected,
 					}),
 					editDiags?.length ?? 0,

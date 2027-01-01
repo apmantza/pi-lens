@@ -914,6 +914,8 @@ interface StubOpts {
 	dirtyTailSamples?: number;
 	dirtyTailElapsedSequence?: number[];
 	serverInfo?: { name?: string; version?: string };
+	/** Who sends it; `stub` without it. */
+	serverInfoId?: string;
 	warmServerId?: string;
 	answer?: (
 		text: string,
@@ -1017,7 +1019,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 							if (opts.clock) opts.clock.now += opts.clock.touchMs;
 							if (opts.serverInfo && touchIndex === 0)
 								wireTap?.(
-									{ serverId: "stub", root: "/root-a" },
+									{ serverId: opts.serverInfoId ?? "stub", root: "/root-a" },
 									{
 										type: "receive-response",
 										message: { id: 0, result: { serverInfo: opts.serverInfo } },
@@ -1477,6 +1479,113 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		);
 		expect(timing("edit").serverVersion).toBe("9.9");
 		expect(timing("edit").retries).toBe(0);
+	});
+
+	// A retry that confirmed, with findings, was no answer: the row read a
+	// known `unconfirmed` and the run exited 0 (review F1 on #6862).
+	it("reds an unanswered first edit that a retry answers with findings", async () => {
+		const { row } = await run(
+			[unconfirmed, confirmed(DIRTY), confirmed(DIRTY)],
+			[100, 100, 100],
+			{
+				budgetKnownRed: {
+					"marksman|warm-clean": { verdict: "unconfirmed", issue: "#1 x" },
+				},
+			},
+		);
+		expect(row("warm-clean")).toMatch(
+			/^✗ .*first-unconfirmed .*answered on try 2 after \d+ms showing 1 finding/,
+		);
+	});
+
+	// The first try's row printed the retry's document version, pull failure and
+	// publication (review F2 on #6862).
+	it("shows the judged try's wire, not a retry's", async () => {
+		let sent = 0;
+		const finding = DIRTY[0];
+		const { row } = await run(
+			[confirmed(DIRTY), confirmed([]), confirmed(DIRTY)],
+			[100, 100, 100],
+			{
+				onTouch: (wireTap, _sink, file) => {
+					const n = ++sent;
+					const client = { serverId: finding.serverId, root: "/root-a" };
+					const uri = pathToUri(realpathOrResolve(file));
+					wireTap(client, {
+						type: "send-request",
+						message: {
+							id: n,
+							method: "textDocument/diagnostic",
+							params: { textDocument: { uri, version: n } },
+						},
+					});
+					wireTap(client, {
+						type: "receive-response",
+						message: { id: n, error: { code: -1, message: `FAIL-${n}` } },
+					});
+					wireTap(client, {
+						type: "receive-notification",
+						message: {
+							method: "textDocument/publishDiagnostics",
+							params: { uri, version: n, diagnostics: [finding] },
+						},
+					});
+				},
+			},
+		);
+		// The landing is touch 2, the judged first try touch 3.
+		expect(row("warm-clean")).toContain("published=v3");
+		expect(row("warm-clean")).toContain("FAIL-3");
+		expect(row("warm-clean")).not.toContain("FAIL-4");
+		expect(row("warm-clean")).toMatch(/marksman=v3/);
+	});
+
+	it("names the try that delivered the turn-end finding", async () => {
+		const { row } = await run(
+			[confirmed([]), unconfirmed, confirmed(DIRTY)],
+			[100, 100, 100],
+		);
+		expect(row("turn-end")).toContain("on try 2, not by the first edit");
+	});
+
+	// An edit retry that neither confirms nor finds is no answer.
+	it("keeps lost-path when no edit try answers", async () => {
+		const { row } = await run(
+			[confirmed([]), unconfirmed, unconfirmed],
+			[100, 100, 100],
+		);
+		expect(row("edit")).toContain("lost-path");
+		expect(row("edit")).not.toContain("answered on try");
+	});
+
+	// `record` could take the last try's `unreadable`.
+	it("reds a cell whose first try alone was unreadable", async () => {
+		let reads = 0;
+		const { row } = await run(
+			[unconfirmed, confirmed([]), confirmed(DIRTY)],
+			[100, 100, 100],
+			{
+				editTiming: {
+					primaryMs: 10,
+					wholeMs: 10,
+					get unreadable() {
+						return ++reads === 1 ? "gone" : (null as unknown as string);
+					},
+				},
+			},
+		);
+		expect(row("warm-clean")).toContain("read: gone (primary-unreadable)");
+	});
+
+	it("names the auxiliary's own version on its cell", async () => {
+		const { timing } = await run([confirmed([]), confirmed(DIRTY)], [], {
+			fx: { ...MARKS_FX, auxiliaryServerIds: ["typos"] },
+			touches: Array.from({ length: 8 }, () => confirmed(DIRTY)),
+			landingCeilingMs: 1,
+			serverInfo: { name: "typos", version: "0.1.59" },
+			serverInfoId: "typos",
+		});
+		expect(timing("auxiliary:typos").serverVersion).toBe("0.1.59");
 	});
 });
 
