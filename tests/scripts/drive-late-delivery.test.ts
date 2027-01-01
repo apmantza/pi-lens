@@ -35,7 +35,11 @@ const finding: LateMessage = {
 // The first load of the built product takes seconds on a busy runner; no test
 // should pay for it inside its own time limit.
 beforeAll(async () => {
-	for (const name of ["dispatch/auxiliary-lsp", "transcript-delivery"]) {
+	for (const name of [
+		"dispatch/auxiliary-lsp",
+		"dispatch/runners/index",
+		"transcript-delivery",
+	]) {
 		const built = path.join(ROOT, "dist", "clients", `${name}.js`);
 		if (fs.existsSync(built)) await import(pathToFileURL(built).href);
 	}

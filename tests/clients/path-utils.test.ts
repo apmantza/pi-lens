@@ -50,7 +50,7 @@ import {
 	toDisplayPath,
 	createProjectRelativePathResolver,
 	toProjectRelativePath,
-	uriToPath,
+	uriKey,
 	walkUpDirs,
 } from "../../clients/path-utils.js";
 import {
@@ -170,15 +170,15 @@ describe("path-utils", () => {
 			expect(isFullyQualifiedPosix(hostNative)).toBe(true);
 		}
 	});
-	it("uriToPath decodes URL-encoded file URIs", () => {
+	it("uriKey decodes URL-encoded file URIs", () => {
 		const uri = "file:///C:/Users/Test%20User/project/file.ts";
-		const resolved = uriToPath(uri);
+		const resolved = uriKey(uri);
 
 		expect(resolved.includes("%20")).toBe(false);
 		expect(resolved.toLowerCase()).toContain("test user");
 	});
 
-	it("pathToUri + uriToPath round-trips an existing file", () => {
+	it("pathToUri + uriKey round-trips an existing file", () => {
 		const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-path-");
 		try {
 			const filePath = path.join(tmpDir, "src", "main.ts");
@@ -186,7 +186,7 @@ describe("path-utils", () => {
 			fs.writeFileSync(filePath, "export const x = 1;\n");
 
 			const uri = pathToUri(filePath);
-			const back = uriToPath(uri);
+			const back = uriKey(uri);
 
 			expect(back.endsWith("/src/main.ts")).toBe(true);
 		} finally {

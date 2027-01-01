@@ -11,6 +11,5 @@ export {
 	pathsEqual,
 	realpathOrResolveAsync,
 	relativeInside,
-	uriToDiskPath,
-	uriToPath,
+	uriKey,
 } from "../path-utils.js";

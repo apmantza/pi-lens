@@ -28,6 +28,8 @@ import { setupTestEnvironment } from "./test-utils.js";
  * second pass was a pure `realpathSync.native` per file, measured at ~200
  * microseconds each on Windows and short-circuited on POSIX.
  *
+ * #6375: a row carries the path the applier resolved, so none is resolved here.
+ *
  * Driven through the public `recordLspMutation` seam rather than the private
  * helper, so the test cannot pass by way of a shape the production callers do
  * not use.
@@ -41,12 +43,14 @@ describe("lsp-mutation normalizes each path once (#2016)", () => {
 				fs.writeFileSync(full, "export const x = 1;\n");
 				return full;
 			});
+			const recorded: string[] = [];
 			const context: LspMutationContext = {
 				cwd: env.tmpDir,
 				correlationId: "normalize-once-1",
 				tool: "workspace/applyEdit",
 				source: "lsp-edit",
 				emitSummary: false,
+				publishFilesTouched: (paths) => recorded.push(...paths),
 			};
 
 			normalizeCalls.length = 0;
@@ -66,6 +70,7 @@ describe("lsp-mutation normalizes each path once (#2016)", () => {
 						},
 						fileDetails: files.map((filePath) => ({
 							filePath,
+							writtenPath: filePath,
 							range: { start: 1, end: 2 },
 							importsChanged: false,
 						})),
@@ -79,7 +84,8 @@ describe("lsp-mutation normalizes each path once (#2016)", () => {
 						(seen) => path.resolve(seen) === path.resolve(filePath),
 					).length,
 			);
-			expect(perFile).toEqual([1, 1, 1]);
+			expect(recorded).toEqual(files);
+			expect(perFile).toEqual([0, 0, 0]);
 		} finally {
 			env.cleanup();
 		}

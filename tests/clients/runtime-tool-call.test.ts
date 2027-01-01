@@ -2291,6 +2291,7 @@ function lspResultsFor(files: readonly string[]) {
 			},
 			fileDetails: files.map((filePath) => ({
 				filePath,
+				writtenPath: filePath,
 				range: { start: 3, end: 3 },
 				importsChanged: false,
 			})),

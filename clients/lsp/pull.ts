@@ -18,7 +18,8 @@ import type {
 	RequestSettlement,
 } from "./client.js";
 import type { ReadonlyDiagnostic } from "./diagnostic-evidence.js";
-import { normalizeMapKey, uriToPath } from "./path-utils.js";
+import { normalizeMapKey } from "./path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import {
 	type ingestLspDiagnostics,
 	recordMissingPositionContent,
@@ -984,7 +985,7 @@ function storePullReport(
 			for (const [relatedUri, related] of Object.entries(
 				report.relatedDocuments,
 			)) {
-				const relatedPath = uriToPath(relatedUri);
+				const relatedPath = diskPathForSyscall(diskPathOfUri(relatedUri));
 				const relatedNormalized = normalizeMapKey(relatedPath);
 				// #6162: a report about another document than the asked one never
 				// overwrites what that document got since the request was sent.

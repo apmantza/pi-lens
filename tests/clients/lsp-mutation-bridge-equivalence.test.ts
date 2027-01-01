@@ -76,6 +76,7 @@ function resultsFor(filePath: string) {
 			fileDetails: [
 				{
 					filePath,
+					writtenPath: filePath,
 					range: { start: EDIT_LINE_1BASED, end: EDIT_LINE_1BASED },
 					// A tsserver organize-imports/add-import-shaped edit — exactly the
 					// import-changing case F1 threads through the bridge fallback.
@@ -477,11 +478,13 @@ describe("bookkeepLspMutation — direct path and bridge fallback are equivalent
 					fileDetails: [
 						{
 							filePath: fileA,
+							writtenPath: fileA,
 							range: { start: EDIT_LINE_1BASED, end: EDIT_LINE_1BASED },
 							importsChanged: false,
 						},
 						{
 							filePath: fileB,
+							writtenPath: fileB,
 							range: { start: EDIT_LINE_1BASED, end: EDIT_LINE_1BASED },
 							importsChanged: false,
 						},

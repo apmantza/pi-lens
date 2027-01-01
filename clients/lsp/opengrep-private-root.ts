@@ -42,13 +42,16 @@ import type {
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { logLatency } from "../latency-logger.js";
 import { onProcessExit } from "../module-copy-hooks.js";
+import { pathToUri, realpathOrResolve, relativeInside } from "../path-utils.js";
 import {
-	normalizeMapKey,
-	pathToUri,
-	realpathOrResolve,
-	relativeInside,
-	uriToPath,
-} from "../path-utils.js";
+	diskPathForSyscall,
+	diskPathOfUri,
+	keyOfUri,
+	ownDiskPath,
+	type PathKey,
+	pathKeyOf,
+	toolBaseDir,
+} from "../path-types.js";
 import { realIsPidAlive } from "../pid-liveness.js";
 
 /** Versions scanned before the client is replaced. Resident memory, 2.2.0:
@@ -114,8 +117,8 @@ interface Scan {
 	dir: string;
 	batch: Version[];
 	/** Keyed by the private copy's path. */
-	files: Map<string, Version>;
-	unanswered: Set<string>;
+	files: Map<PathKey, Version>;
+	unanswered: Set<PathKey>;
 	tokens: Set<unknown>;
 	timer?: ReturnType<typeof setTimeout>;
 	settle?: ReturnType<typeof setTimeout>;
@@ -187,7 +190,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 			reason,
 		});
 	};
-	const queue = new Map<string, Version>();
+	const queue = new Map<PathKey, Version>();
 	let deliver: (message: Message) => void = () => {};
 	let session: Promise<string | undefined> | undefined;
 	let sessionDir: string | undefined;
@@ -310,7 +313,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 					throw new Error(
 						base ? "no workspace folder support" : "no private folder",
 					);
-				const file = uriToPath(entry.uri);
+				const file = diskPathForSyscall(diskPathOfUri(entry.uri));
 				// The root and the file can be spelled two ways (Windows 8.3
 				// names, a symlinked parent); the identities decide then.
 				const relative =
@@ -321,8 +324,9 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 					continue;
 				}
 				const copy = await copyVersion(current.dir, relative, entry.text);
-				current.files.set(normalizeMapKey(copy), entry);
-				current.unanswered.add(normalizeMapKey(copy));
+				const key = pathKeyOf(ownDiskPath(toolBaseDir(current.dir), copy));
+				current.files.set(key, entry);
+				current.unanswered.add(key);
 			} catch (error) {
 				recordFailure("copy-failed", String(error));
 			}
@@ -356,7 +360,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 	}
 
 	const enqueue = (entry: Version): void => {
-		const key = normalizeMapKey(uriToPath(entry.uri));
+		const key = keyOfUri(entry.uri);
 		const replaced = queue.get(key);
 		if (replaced) notCovered(replaced);
 		queue.set(key, entry);
@@ -366,14 +370,14 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 	/** The server's copy of a closed document's scan must not answer the next
 	 * one, whose versions restart. */
 	const close = (uri: string): void => {
-		const key = normalizeMapKey(uriToPath(uri));
+		const key = keyOfUri(uri);
 		for (const entry of [
 			queue.get(key),
 			...(scan?.batch ?? []),
 			...(finished?.batch ?? []),
 		]) {
 			if (!entry || entry.closed) continue;
-			if (normalizeMapKey(uriToPath(entry.uri)) !== key) continue;
+			if (keyOfUri(entry.uri) !== key) continue;
 			entry.closed = true;
 			if (!entry.settled) notCovered(entry);
 		}
@@ -381,7 +385,7 @@ export const opengrepPrivateRoot: TransportWrapper = ({
 	};
 
 	const onPublish = (params: Message): void => {
-		const copy = normalizeMapKey(uriToPath(String(params?.uri)));
+		const copy = keyOfUri(String(params?.uri));
 		// The first publish for a version counts. Any later one, and any for an
 		// older folder (the server republishes `[]` for them), is dropped.
 		const owner = [scan, finished].find((at) => at?.unanswered.has(copy));

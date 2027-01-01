@@ -4,7 +4,7 @@
  * Target modules (the coverage measurement is taken against exactly these):
  *   - `clients/path-utils.ts`   — `normalizeMapKey`/`normalizeFilePath`,
  *     `normalizePathSpelling`, `normalizeEphemeralMapKey`, `pathsEqual`,
- *     `relativeInside`, `splitPathSegments`, `uriToPath`/`pathToUri`
+ *     `relativeInside`, `splitPathSegments`, `uriKey`/`pathToUri`
  *   - `clients/finding-identity.ts` — `normalizeMessage`,
  *     `displayedMessage`, `messageIsCutWhenDisplayed`,
  *     `messageWithoutRulePrefix`, `findingIdentity`,
@@ -40,12 +40,12 @@
  *         backslash separators) key equal to the plain spelling.
  *     P10 `relativeInside` never returns a `..`-leading relative path, and
  *         a file under a directory NAMED `..foo` stays inside.
- *     P11 `uriToPath(pathToUri(p)) === normalizeMapKey(p)` for absolute
+ *     P11 `uriKey(pathToUri(p)) === normalizeMapKey(p)` for absolute
  *         POSIX-shaped p (the round-trip that exists).
  *     P12 `splitPathSegments` is separator-independent.
  *     P25 `normalizeLoggedPath` keeps a non-fully-qualified spelling and is
  *         idempotent.
- *     P26 `uriToDiskPath` decodes `pathToUri` WITHOUT normalization (the
+ *     P26 `diskPathOfUri` decodes `pathToUri` WITHOUT normalization (the
  *         decode-only round-trip).
  *     P27 `toProjectRelativePath` round-trips through the root, never
  *         escapes it, and is root-normalization invariant.
@@ -157,9 +157,9 @@ import {
 	splitPathSegments,
 	toPosix,
 	toProjectRelativePath,
-	uriToDiskPath,
-	uriToPath,
+	uriKey,
 } from "../../clients/path-utils.js";
+import { diskPathForSyscall, diskPathOfUri } from "../../clients/path-types.js";
 import { withPlatform } from "../support/platform-stub.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -746,7 +746,7 @@ describe("path-key properties (#5858)", () => {
 	);
 
 	it(
-		"P11 uriToPath inverts pathToUri for absolute POSIX spellings",
+		"P11 uriKey inverts pathToUri for absolute POSIX spellings",
 		async () => {
 			await withPlatform("linux", async () => {
 				await fc.assert(
@@ -755,7 +755,7 @@ describe("path-key properties (#5858)", () => {
 							(p) => p.startsWith("/") && !p.startsWith("//"),
 						),
 						(p) => {
-							expect(uriToPath(pathToUri(p))).toBe(normalizeMapKey(p));
+							expect(uriKey(pathToUri(p))).toBe(normalizeMapKey(p));
 						},
 					),
 					{ seed: SEED, numRuns: FS_NUM_RUNS },
@@ -808,7 +808,7 @@ describe("path-key properties (#5858)", () => {
 	);
 
 	it(
-		"P26 uriToDiskPath decodes pathToUri without normalization",
+		"P26 diskPathOfUri decodes pathToUri without normalization",
 		async () => {
 			await withPlatform("linux", async () => {
 				await fc.assert(
@@ -824,7 +824,7 @@ describe("path-key properties (#5858)", () => {
 								!p.includes("//"),
 						),
 						(p) => {
-							expect(uriToDiskPath(pathToUri(p))).toBe(p);
+							expect(diskPathForSyscall(diskPathOfUri(pathToUri(p)))).toBe(p);
 						},
 					),
 					{ seed: SEED, numRuns: FS_NUM_RUNS },

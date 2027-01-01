@@ -43,19 +43,19 @@ import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import {
 	normalizeMapKey,
 	pathToUri,
-	uriToPath,
+	uriKey,
 } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 import { openDocumentRecords } from "../../support/lsp-open-documents.js";
 
 // #6122: the fixture must spell the document the way the HOST names it. A
 // hostless `file:///project/...` URI is not a Windows file URL: Node's win32
-// `fileURLToPath` rejects it (ERR_INVALID_FILE_URL_PATH), so `uriToPath`'s
+// `fileURLToPath` rejects it (ERR_INVALID_FILE_URL_PATH), so `uriKey`'s
 // undecodable-URI fallback keys the raw URI string, and the analyzed-marker
 // wait — which keys the path — never sees the marker: 183 Windows-lane reds
 // while every Linux lane stayed green. Derive both spellings from the host's
 // own root and build the URI through `pathToUri`, the repo's one file-URI
-// producer, so the record side (`normalizeMapKey(uriToPath(uri))`) and the
+// producer, so the record side (`uriKey(uri)`) and the
 // lookup side (`normalizeMapKey(filePath)`) agree on every host.
 const FILE = path.join(path.parse(process.cwd()).root, "project", "tool.fsx");
 const KEY = normalizeMapKey(FILE);
@@ -151,7 +151,7 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		resetDegradationLedger();
 	});
 
-	// #6122: the record side keys the marker under normalizeMapKey(uriToPath(uri))
+	// #6122: the record side keys the marker under uriKey(uri)
 	// and the wait under normalizeMapKey(filePath); the fixture's URIs must
 	// survive that round trip on THIS host. The old hostless spelling did not on
 	// Windows (Node's win32 fileURLToPath rejects it), which is the 183-red
@@ -159,11 +159,9 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 	// the old fixture; the win32 arm is simulated by the probe quoted in the PR
 	// body, which does not prove Windows here.
 	it("the fixture's URIs key the marker record and the wait lookup to the paths they name", () => {
-		expect(normalizeMapKey(uriToPath(URI))).toBe(KEY);
-		expect(normalizeMapKey(uriToPath(OTHER_URI))).toBe(
-			normalizeMapKey(OTHER_FILE),
-		);
-		expect(normalizeMapKey(uriToPath(OTHER_URI))).not.toBe(KEY);
+		expect(uriKey(URI)).toBe(KEY);
+		expect(uriKey(OTHER_URI)).toBe(normalizeMapKey(OTHER_FILE));
+		expect(uriKey(OTHER_URI)).not.toBe(KEY);
 	});
 
 	it("is declared by fsharp and lean, and a command override keeps it", () => {

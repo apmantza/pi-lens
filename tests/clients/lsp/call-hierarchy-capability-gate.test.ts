@@ -2,7 +2,7 @@
  * #1803: `LSPService.incomingCalls`/`outgoingCalls` must not send
  * `callHierarchy/incomingCalls` or `callHierarchy/outgoingCalls` to a server
  * that never advertised `callHierarchyProvider` in its initialize result.
- * Both methods resolve their target via `getClientForFile(uriToPath(item.uri))`
+ * Both methods resolve their target via `getClientForFile` of the item's file
  * and call straight through — the same "chokepoint resolves the target
  * without a getOperationSupport() check" shape #1789 fixed for
  * `workspaceSymbol` (see workspace-symbol-capability-gate.test.ts). The gate
