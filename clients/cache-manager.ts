@@ -30,6 +30,14 @@ import {
 	relativeInside,
 	resolveUnfolded,
 } from "./path-utils.js";
+import {
+	type DiskPath,
+	diskPathForSyscall,
+	ownDiskPath,
+	type PathKey,
+	pathKeyOf,
+	toolBaseDir,
+} from "./path-types.js";
 import { realIsPidAlive } from "./pid-liveness.js";
 import type { AnalysisRootMode } from "./analysis-root.js";
 import { isJstsFactFile } from "./file-kinds.js";
@@ -161,15 +169,25 @@ function getTurnStatePath(cwd: string): string {
 // --- Cache Manager ---
 
 /**
- * The file a turn-state key names, as a map key. `toTurnStateKey` stores it
+ * The file a turn-state key names: `key` for identity, `disk` to open or show
+ * (a key may be case-folded). `toTurnStateKey` stores it
  * relative to the turn's `cwd`, or absolute outside it, so no folder is ever
- * guessed (#6375). The result is `normalizeMapKey`'s identity: a link in the
+ * guessed (#6375). The key is `normalizeMapKey`'s identity: a link in the
  * path is followed, `..` after a link is read as the kernel reads it, a deleted
  * file keeps its spelled tail under its nearest existing folder (lowercased on
  * Windows when no earlier spelling is known).
  */
-export function fromTurnStateKey(cwd: string, stored: string): string {
-	return normalizeMapKey(resolveUnfolded(stored, cwd));
+export function fromTurnStateKey(
+	cwd: string,
+	stored: string,
+): { key: PathKey; disk: DiskPath } {
+	const disk = ownDiskPath(toolBaseDir(cwd), stored);
+	return { key: pathKeyOf(disk), disk };
+}
+
+/** The same file for a caller that only opens or shows it: no filesystem call. */
+export function turnStateFile(cwd: string, stored: string): string {
+	return diskPathForSyscall(ownDiskPath(toolBaseDir(cwd), stored));
 }
 
 export class CacheManager {

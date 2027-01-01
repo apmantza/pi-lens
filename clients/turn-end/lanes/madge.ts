@@ -8,7 +8,7 @@
  * `--lens-turn-end-madge` / `turnEnd.madge.enabled=true`.
  */
 
-import { fromTurnStateKey } from "../../cache-manager.js";
+import { turnStateFile } from "../../cache-manager.js";
 import { bounded } from "../../deadline-utils.js";
 import type { DependencyChecker } from "../../dependency-checker.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
@@ -43,11 +43,11 @@ export async function checkTurnEndCircularImports(
 			// Checked concurrently (bounded) rather than one `await` per file: the
 			// shared circular-dep state update is folded inside checkFilesBatch so
 			// concurrent spawns can't clobber each other (#766).
-			const absolute = files.map((file) => fromTurnStateKey(cwd, file));
+			const absolute = files.map((file) => turnStateFile(cwd, file));
 			const batch = await depChecker.checkFilesBatch(absolute, cwd);
 			row = batch.stats;
-			for (const file of files) {
-				const result = batch.results.get(fromTurnStateKey(cwd, file));
+			for (const [index, file] of files.entries()) {
+				const result = batch.results.get(absolute[index]);
 				if (!result?.hasCircular || result.circular.length === 0) continue;
 				dbg(
 					`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`,

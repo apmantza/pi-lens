@@ -730,7 +730,7 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 			fs.mkdirSync(path.join(root, "other", "dir"));
 			fs.symlinkSync(path.join(root, "other", "dir"), path.join(cwd, "link"));
 
-			expect(fromTurnStateKey(cwd, cwd + "/link/../f.ts")).toBe(
+			expect(fromTurnStateKey(cwd, cwd + "/link/../f.ts").key).toBe(
 				normalizeMapKey(path.join(root, "other", "f.ts")),
 			);
 		},

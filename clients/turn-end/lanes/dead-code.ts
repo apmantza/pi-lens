@@ -8,6 +8,7 @@
  * edit. The project-wide list stays with `lens_diagnostics`.
  */
 
+import { type PathKey, pathKeyText } from "../../path-types.js";
 import {
 	DEAD_CODE_DELTA_MAX_SHOWN,
 	type DeadCodeClient,
@@ -50,7 +51,7 @@ interface DeadCodeRun {
 	newIssues: number;
 	suppressed: number;
 	/** Resolved paths of the turn's files. */
-	modifiedFiles: () => ReadonlySet<string>;
+	modifiedFiles: () => ReadonlySet<PathKey>;
 }
 
 /** One finished scan and what it is compared with, for the dead-code delta. */
@@ -59,7 +60,7 @@ interface DeadCodeDeltaSource {
 	/** The baseline row the scan was started against; absent when there was none. */
 	previousScan: DeadCodeResult | undefined;
 	/** Resolved paths of the files whose new findings are attributable to the agent. */
-	files: ReadonlySet<string>;
+	files: ReadonlySet<PathKey>;
 }
 
 /**
@@ -75,7 +76,7 @@ interface DeadCodeDeltaSource {
  */
 interface LateDeadCodeScan extends Omit<DeadCodeDeltaSource, "result"> {
 	/** Resolved paths edited while the scan ran: the next scan covers them. */
-	carry: Set<string>;
+	carry: Set<PathKey>;
 	/** The scan's result once it succeeded; null while it runs. */
 	settled: DeadCodeResult | null;
 	/** When the lane asked for the scan (`joinedEarlierScan`). */
@@ -137,7 +138,7 @@ function parkLateDeadCodeScan(
 	const { cwd, scope } = turn;
 	const scans = lateDeadCodeScansOf(scope);
 	const key = lateScanKey(client, cwd);
-	const fresh = { carry: new Set<string>(), settled: null };
+	const fresh = { carry: new Set<PathKey>(), settled: null };
 	const entry: LateDeadCodeScan = { ...parked, ...fresh };
 	scans.set(key, entry);
 	// Only `entry` goes: two turns of one session that reach the lane before
@@ -206,9 +207,11 @@ export async function runTurnEndDeadCode(
 	} else {
 		// Built only once a client has claimed this project, so an all-JS repo
 		// pays nothing per turn.
-		let modified: Set<string> | null = null;
+		let modified: Set<PathKey> | null = null;
 		const modifiedFiles = () =>
-			(modified ??= new Set(turn.files.map((f) => fromTurnStateKey(cwd, f))));
+			(modified ??= new Set(
+				turn.files.map((f) => fromTurnStateKey(cwd, f).key),
+			));
 		const reasons: string[] = [];
 		const run = {
 			turn,
@@ -254,7 +257,7 @@ async function runClient(
 	// still runs, nothing else starts and this turn's files wait for it.
 	const lateKey = lateScanKey(client, cwd);
 	const late = lateScans.get(lateKey);
-	let carried: ReadonlySet<string> = new Set();
+	let carried: ReadonlySet<PathKey> = new Set();
 	if (late?.settled) {
 		lateScans.delete(lateKey);
 		sources.push({ ...late, result: late.settled });
@@ -275,7 +278,7 @@ async function runClient(
 			return;
 		}
 		const files = new Set([...run.modifiedFiles(), ...carried]);
-		if (![...files].some((file) => client.owns(file))) {
+		if (![...files].some((file) => client.owns(pathKeyText(file)))) {
 			note("no_owned_files");
 			return;
 		}
@@ -302,7 +305,7 @@ async function runClient(
 async function scanClient(
 	run: DeadCodeRun,
 	client: DeadCodeClient,
-	files: ReadonlySet<string>,
+	files: ReadonlySet<PathKey>,
 	note: (reason: string) => void,
 ): Promise<DeadCodeDeltaSource | "budget-spent" | undefined> {
 	const { turn, meta } = run;

@@ -1,4 +1,5 @@
 import type { DeliveryHold } from "./turn-end/delivery-holds.js";
+import { type PathKey, pathKeyText } from "./path-types.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import {
@@ -161,7 +162,7 @@ function resolveGuardPath(filePath: string, cwd: string): string {
 	return path.resolve(cwd, filePath);
 }
 
-function guardPathKey(filePath: string, cwd: string): string {
+function guardPathKey(filePath: string, cwd: string): PathKey {
 	return advisoryPathKey(filePath, cwd);
 }
 
@@ -274,7 +275,7 @@ function blockerSectionFile(line: string): string | undefined {
  */
 interface BlockerSection {
 	/** The path key the section is attributed to. */
-	key: string;
+	key: PathKey;
 	/** The attribution line's own path spelling, for display. */
 	file: string;
 	/** The section's lines: its attribution line, then its body. */
@@ -1915,7 +1916,7 @@ function fileGone(filePath: string, cwd: string): boolean {
 function trimPartition(
 	partition: BlockerPartition,
 	cwd: string,
-	dropKeys: ReadonlySet<string>,
+	dropKeys: ReadonlySet<PathKey>,
 	leaves: (section: BlockerSection) => boolean,
 ): { kept: BlockerPartition | undefined; dropped: number } {
 	const sections = blockingProvenance(
@@ -2144,9 +2145,9 @@ function makesNoClaim(fields: StoredRecord | undefined): boolean {
 function attributedLines(
 	paragraph: string,
 	cwd: string,
-): Array<{ line: string; key: string }> | undefined {
-	let key: string | undefined;
-	const lines: Array<{ line: string; key: string }> = [];
+): Array<{ line: string; key: PathKey }> | undefined {
+	let key: PathKey | undefined;
+	const lines: Array<{ line: string; key: PathKey }> = [];
 	for (const line of paragraph.split("\n")) {
 		const file = blockerSectionFile(line);
 		if (file !== undefined) key = guardPathKey(file, cwd);
@@ -2158,7 +2159,7 @@ function attributedLines(
 
 /** Blockers by the file they report on, and the text no file owns. */
 interface ReportedBlockers {
-	files: Set<string>;
+	files: Set<PathKey>;
 	text: Set<string>;
 }
 
@@ -2464,8 +2465,10 @@ export function writeGitGuardRecord(
 	const fileSeqByPath = { ...record.fileSeqByPath };
 	for (const file of capped.files) {
 		const key = guardPathKey(file, cwd);
-		if (fileSeqByPath[key] === undefined) {
-			fileSeqByPath[key] = runtime.getFileSeq(resolveGuardPath(file, cwd));
+		if (fileSeqByPath[pathKeyText(key)] === undefined) {
+			fileSeqByPath[pathKeyText(key)] = runtime.getFileSeq(
+				resolveGuardPath(file, cwd),
+			);
 		}
 	}
 	const currentProvenance = snapshotAdvisoryProvenance({
@@ -2480,7 +2483,7 @@ export function writeGitGuardRecord(
 	});
 	const fileContentHashes = Object.fromEntries(
 		currentProvenance.files.map((file) => [
-			guardPathKey(file.path, cwd),
+			pathKeyText(guardPathKey(file.path, cwd)),
 			file.sha256,
 		]),
 	);
@@ -2643,7 +2646,7 @@ function unconfirmedRecordRemedy(
 		// #4733 r1 F6: a file outside the project is counted, never printed:
 		// its spelling is not the model's to see.
 		const named = new Set<string>();
-		const outsideKeys = new Set<string>();
+		const outsideKeys = new Set<PathKey>();
 		for (const section of sections) {
 			const resolved = resolveGuardPath(section.file, cwd);
 			if (isOutsideProjectRoot(resolved, cwd)) outsideKeys.add(section.key);
@@ -2961,7 +2964,7 @@ export function syncGitGuardRecord(
 	}
 	const fileSeqByPath: Record<string, number> = {};
 	for (const [filePath, seq] of runtime.getFileSeqEntries?.() ?? []) {
-		fileSeqByPath[guardPathKey(filePath, cwd)] = seq;
+		fileSeqByPath[pathKeyText(guardPathKey(filePath, cwd))] = seq;
 	}
 	const inlineFiles = entries.map((entry) =>
 		resolveGuardPath(entry.filePath, cwd),
@@ -3077,7 +3080,7 @@ export function mergeGitGuardTestFailure(
 	const existing = cacheRecord(cacheManager, cwd);
 	const fileSeqByPath: Record<string, number> = {};
 	for (const [filePath, seq] of runtime.getFileSeqEntries?.() ?? []) {
-		fileSeqByPath[guardPathKey(filePath, cwd)] = seq;
+		fileSeqByPath[pathKeyText(guardPathKey(filePath, cwd))] = seq;
 	}
 	const failedFiles = files.map((file) => resolveGuardPath(file, cwd));
 	const blockerContent = existing?.blockerContent;
@@ -3154,7 +3157,7 @@ export function recordedBlockerText(
 	if (text.length === 0) return [];
 	const current = record.affectedFiles
 		.map((file) => ({
-			recorded: record.fileContentHashes[guardPathKey(file, cwd)],
+			recorded: record.fileContentHashes[pathKeyText(guardPathKey(file, cwd))],
 			now: currentFileFingerprint(resolveGuardPath(file, cwd)),
 		}))
 		.filter(({ now }) => now !== "missing");
@@ -3316,7 +3319,10 @@ export function clearGitGuardTestFailure(
 		fileSeqByPath: Object.fromEntries(
 			runtime
 				.getFileSeqEntries()
-				.map(([filePath, seq]) => [guardPathKey(filePath, cwd), seq]),
+				.map(([filePath, seq]) => [
+					pathKeyText(guardPathKey(filePath, cwd)),
+					seq,
+				]),
 		),
 		fileContentHashes: {},
 		// #4943: the content is now the owner's blocker text.
@@ -3448,7 +3454,8 @@ export function adoptMissingRecordBlockers(
 				{
 					filePath,
 					summary: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
-					recordedHash: stored.fileContentHashes[guardPathKey(filePath, cwd)],
+					recordedHash:
+						stored.fileContentHashes[pathKeyText(guardPathKey(filePath, cwd))],
 					...(blockerWrittenAt !== undefined && {
 						recordedAtMs: blockerWrittenAt,
 					}),
@@ -3737,7 +3744,7 @@ export function evaluateGitGuard(
 	for (const file of record.affectedFiles) {
 		const resolved = resolveGuardPath(file, cwd);
 		const key = guardPathKey(resolved, cwd);
-		const recordedSeq = record.fileSeqByPath[key];
+		const recordedSeq = record.fileSeqByPath[pathKeyText(key)];
 		if (
 			recordedSeq === undefined ||
 			recordedSeq !== (runtime.getFileSeq?.(resolved) ?? 0)
@@ -3756,7 +3763,7 @@ export function evaluateGitGuard(
 				const currentHash = currentFileFingerprint(resolved);
 				if (currentHash !== "missing") {
 					liveFiles.push(resolved);
-					const expectedHash = record.fileContentHashes[key];
+					const expectedHash = record.fileContentHashes[pathKeyText(key)];
 					if (
 						!expectedHash ||
 						expectedHash.startsWith("unreadable:") ||

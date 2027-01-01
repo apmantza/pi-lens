@@ -1,13 +1,9 @@
 import * as fs from "node:fs";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
-import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
+import { diskPathForSyscall, type PathKey, pathKeyText } from "./path-types.js";
 import { logLatency } from "./latency-logger.js";
-import {
-	normalizeMapKey,
-	toProjectRelativePath,
-	resolveUnfolded,
-} from "./path-utils.js";
-import { fromTurnStateKey } from "./cache-manager.js";
+import { toProjectRelativePath } from "./path-utils.js";
+import { fromTurnStateKey, turnStateFile } from "./cache-manager.js";
 import {
 	type FindingPathFacts,
 	freshnessFromMtime,
@@ -64,13 +60,8 @@ export interface AdvisoryValidation {
 
 export const MAX_ADVISORY_AFFECTED_FILES = 256;
 
-export function advisoryPathKey(filePath: string, cwd: string): string {
-	return normalizeMapKey(resolveUnfolded(filePath, cwd));
-}
-
-/** The file a stamped path names: the one {@link advisoryPathKey} keys. */
-function capturedFile(filePath: string, cwd: string): string {
-	return diskPathForSyscall(ownDiskPath(toolBaseDir(cwd), filePath));
+export function advisoryPathKey(filePath: string, cwd: string): PathKey {
+	return fromTurnStateKey(cwd, filePath).key;
 }
 
 /** Shared with git guard: there is one SHA-256 implementation for advisories. */
@@ -88,7 +79,7 @@ function snapshotOne(
 	cwd: string,
 	role: AdvisoryFileRole,
 ): AdvisoryFileProvenance {
-	const resolved = capturedFile(filePath, cwd);
+	const resolved = turnStateFile(cwd, filePath);
 	try {
 		const stat = fs.statSync(resolved);
 		return {
@@ -122,7 +113,7 @@ export function snapshotAdvisoryProvenance(args: {
 	filelessParts?: true;
 	truncated?: boolean;
 }): AdvisoryProvenance {
-	const seen = new Set<string>();
+	const seen = new Set<PathKey>();
 	const files: AdvisoryFileProvenance[] = [];
 	for (const file of args.files) {
 		const key = advisoryPathKey(file.path, args.cwd);
@@ -234,9 +225,9 @@ export function validateAdvisoryProvenance(
 	// cited files alone: a cited file supersedes it, it does not discard it.
 	let subjectFiles = 0;
 	let deletedFiles = 0;
-	const changedPaths = new Set<string>();
+	const changedPaths = new Set<PathKey>();
 	for (const captured of provenance.files) {
-		const resolved = capturedFile(captured.path, cwd);
+		const resolved = turnStateFile(cwd, captured.path);
 		const reasonsBefore = reasons.length;
 		if (captured.role !== "cited") subjectFiles += 1;
 		let stat: fs.Stats;
@@ -247,36 +238,48 @@ export function validateAdvisoryProvenance(
 			if (code === "ENOENT") {
 				if (captured.sha256 !== "missing") {
 					deletedFiles += 1;
-					reasons.push(`missing:${advisoryPathKey(resolved, cwd)}`);
+					reasons.push(
+						`missing:${pathKeyText(advisoryPathKey(resolved, cwd))}`,
+					);
 					changedPaths.add(advisoryPathKey(resolved, cwd));
 				}
 			} else {
 				unknown = true;
-				reasons.push(`unreadable:${advisoryPathKey(resolved, cwd)}:${code}`);
+				reasons.push(
+					`unreadable:${pathKeyText(advisoryPathKey(resolved, cwd))}:${code}`,
+				);
 				changedPaths.add(advisoryPathKey(resolved, cwd));
 			}
 			continue;
 		}
 		if (captured.sha256.startsWith("unreadable:")) {
 			unknown = true;
-			reasons.push(`capture-unreadable:${advisoryPathKey(resolved, cwd)}`);
+			reasons.push(
+				`capture-unreadable:${pathKeyText(advisoryPathKey(resolved, cwd))}`,
+			);
 			changedPaths.add(advisoryPathKey(resolved, cwd));
 			continue;
 		}
 		if (captured.sha256 === "missing") {
-			reasons.push(`created:${advisoryPathKey(resolved, cwd)}`);
+			reasons.push(`created:${pathKeyText(advisoryPathKey(resolved, cwd))}`);
 			changedPaths.add(advisoryPathKey(resolved, cwd));
 			continue;
 		}
 		if (stat.size !== captured.size) {
-			reasons.push(`metadata-changed:${advisoryPathKey(resolved, cwd)}`);
+			reasons.push(
+				`metadata-changed:${pathKeyText(advisoryPathKey(resolved, cwd))}`,
+			);
 		}
 		const currentHash = advisoryFileHash(resolved);
 		if (currentHash.startsWith("unreadable:")) {
 			unknown = true;
-			reasons.push(`${currentHash}:${advisoryPathKey(resolved, cwd)}`);
+			reasons.push(
+				`${currentHash}:${pathKeyText(advisoryPathKey(resolved, cwd))}`,
+			);
 		} else if (currentHash !== captured.sha256) {
-			reasons.push(`content-changed:${advisoryPathKey(resolved, cwd)}`);
+			reasons.push(
+				`content-changed:${pathKeyText(advisoryPathKey(resolved, cwd))}`,
+			);
 		}
 		if (reasons.length > reasonsBefore)
 			changedPaths.add(advisoryPathKey(resolved, cwd));
@@ -465,9 +468,9 @@ export interface FindingPathPartition<T> {
 	/** Findings whose cited path is confirmed gone. */
 	dropped: T[];
 	/** Resolved dead paths, unique and in first-seen order. */
-	deadPaths: string[];
+	deadPaths: PathKey[];
 	/** Resolved edited-since-scan paths, unique and in first-seen order. */
-	stalePaths: string[];
+	stalePaths: PathKey[];
 	/** Unique cited paths actually probed. */
 	statCount: number;
 	/** True when the stat budget was hit and some findings failed open. */
@@ -513,7 +516,7 @@ export function partitionFindingsByCitedPath<T>(args: {
  * is the very defect this gate exists to close.
  */
 interface PathFactsMemo {
-	facts: Map<string, FindingPathFacts>;
+	facts: Map<PathKey, FindingPathFacts>;
 	probe: (resolvedPath: string) => FindingPathFacts;
 	/**
 	 * Stat allowance per SOURCE, not a shared pool (#3264 review F2). The facts
@@ -573,9 +576,9 @@ function partitionOneSource<T>(
 	const live: T[] = [];
 	const stale: T[] = [];
 	const dropped: T[] = [];
-	const deadPaths: string[] = [];
-	const stalePaths: string[] = [];
-	const seenPaths = new Set<string>();
+	const deadPaths: PathKey[] = [];
+	const stalePaths: PathKey[] = [];
+	const seenPaths = new Set<PathKey>();
 	// This SOURCE's own probes. A memo hit costs nothing, so an earlier source
 	// having paid for a path only ever helps this one (#3264 review F2).
 	let probed = 0;
@@ -594,7 +597,7 @@ function partitionOneSource<T>(
 		let verdict = rawVerdicts.get(verdictKey);
 		if (verdict === undefined) {
 			// The canonical key; a relative citation starts at `cwd` (#6375).
-			const resolved = fromTurnStateKey(args.cwd, cited);
+			const { key: resolved, disk } = fromTurnStateKey(args.cwd, cited);
 			let facts = memo.facts.get(resolved);
 			if (facts === undefined) {
 				if (probed >= memo.limit) {
@@ -606,7 +609,7 @@ function partitionOneSource<T>(
 					facts = { state: "unknown" };
 				} else {
 					probed += 1;
-					facts = memo.probe(resolved);
+					facts = memo.probe(diskPathForSyscall(disk));
 					memo.facts.set(resolved, facts);
 				}
 			}
@@ -816,7 +819,7 @@ function emitDeadPathDropRecord<T>(
 			statCount: partition.statCount,
 			samplePaths: partition.deadPaths
 				.slice(0, MAX_LOGGED_DEAD_PATHS)
-				.map((deadPath) => toProjectRelativePath(deadPath, cwd)),
+				.map((deadPath) => toProjectRelativePath(pathKeyText(deadPath), cwd)),
 			...(partition.truncated ? { truncated: true } : {}),
 		},
 	});
@@ -853,7 +856,7 @@ function emitStaleLineDemoteRecord<T>(
 			statCount: partition.statCount,
 			samplePaths: partition.stalePaths
 				.slice(0, MAX_LOGGED_DEAD_PATHS)
-				.map((stalePath) => toProjectRelativePath(stalePath, cwd)),
+				.map((stalePath) => toProjectRelativePath(pathKeyText(stalePath), cwd)),
 			// One store: the flat `scannedAt` field, unchanged. Several: the
 			// per-store map, because the whole point of the fold is that they
 			// differ — one flattened timestamp here would be the same authority

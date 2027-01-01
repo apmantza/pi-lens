@@ -7,12 +7,12 @@
  * Nothing after `fit` decides again whether a part was in the message.
  */
 
+import { type PathKey, diskPathForSyscall } from "../path-types.js";
 import {
-	advisoryPathKey,
 	MAX_ADVISORY_AFFECTED_FILES,
 	snapshotAdvisoryProvenance,
 } from "../advisory-provenance.js";
-import { fromTurnStateKey } from "../cache-manager.js";
+import { fromTurnStateKey, turnStateFile } from "../cache-manager.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { isReportedError, hasEntries } from "../dispatch/types.js";
 import { hashText } from "../finding-identity.js";
@@ -340,7 +340,7 @@ const filesWithCascadeDiagnostics = (cwd: string, cascade: Cascade): string[] =>
 	cascade.results.flatMap((result) =>
 		result.neighbors
 			.filter((neighbor) => neighbor.diagnostics.length > 0)
-			.map((neighbor) => fromTurnStateKey(cwd, neighbor.filePath)),
+			.map((neighbor) => turnStateFile(cwd, neighbor.filePath)),
 	);
 
 interface RepeatVerdict {
@@ -695,11 +695,14 @@ function stampProvenance(
 	// #4954 F6: a file only the text names is `cited`, so deleting it labels
 	// the message historical and never drops it; the first role a path gets
 	// wins, so a file the turn wrote and also cites stays `affected`.
-	const byKey = new Map<string, { path: string; role: "affected" | "cited" }>();
+	const byKey = new Map<
+		PathKey,
+		{ path: string; role: "affected" | "cited" }
+	>();
 	const add = (file: string, role: "affected" | "cited"): void => {
-		const resolved = fromTurnStateKey(cwd, file);
-		const key = advisoryPathKey(resolved, cwd);
-		if (!byKey.has(key)) byKey.set(key, { path: resolved, role });
+		const { key, disk } = fromTurnStateKey(cwd, file);
+		if (!byKey.has(key))
+			byKey.set(key, { path: diskPathForSyscall(disk), role });
 	};
 	for (const file of affectedFiles) add(file, "affected");
 	for (const file of [

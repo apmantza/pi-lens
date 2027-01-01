@@ -1,6 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CacheManager, ModifiedRange } from "./cache-manager.js";
+import {
+	type CacheManager,
+	fromTurnStateKey,
+	type ModifiedRange,
+} from "./cache-manager.js";
+import { type PathKey, revivePathKey } from "./path-types.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import {
 	hashText,
@@ -654,7 +659,7 @@ export interface BuildActionableWarningsArgs {
 	sessionId: string;
 	turnIndex: number;
 	files: string[];
-	modifiedRangesByFile: Map<string, ModifiedRange[]>;
+	modifiedRangesByFile: Map<PathKey, ModifiedRange[]>;
 	dispatchWarnings: ActionableWarningRecord[];
 	includeLspCodeActions: boolean;
 	projectSeqStart?: number;
@@ -667,7 +672,7 @@ export interface BuildActionableWarningsArgs {
 	branchEpoch?: number;
 	/** #3676: the guard's `lineageKey`, read beside `branchEpoch`. */
 	branchScope?: string;
-	fileSeqByPath?: Map<string, number>;
+	fileSeqByPath?: Map<PathKey, number>;
 	deltaOnly?: boolean;
 	dbg?: (msg: string) => void;
 	/** #2504: max files the LSP enrichment loop may touch in one turn. */
@@ -1307,7 +1312,8 @@ export async function enrichFileFromLsp(
 			return out;
 		}
 	}
-	const ranges = args.modifiedRangesByFile.get(normalizeMapKey(filePath)) ?? [];
+	const ranges =
+		args.modifiedRangesByFile.get(fromTurnStateKey(cwd, filePath).key) ?? [];
 	const diagsWarning = diags.filter((d) => d.severity === 2);
 	let deltaFiltered = 0;
 	let enriched = 0;
@@ -1450,7 +1456,7 @@ function assembleReport(
 		([filePath, warnings]) => ({
 			filePath,
 			displayPath: toRunnerDisplayPath(cwd, filePath),
-			fileSeq: args.fileSeqByPath?.get(normalizeMapKey(filePath)),
+			fileSeq: args.fileSeqByPath?.get(fromTurnStateKey(cwd, filePath).key),
 			// #2504 review round 5 (F2): the moment THIS file was observed. The
 			// report-level stamp remains the assembly moment and is only the
 			// last-resort fallback, for a caller that supplied no observations
@@ -1641,12 +1647,15 @@ export function mergeActionableWarningsReports(args: {
 	const newerReport = deferredPublish ? persisted : incoming;
 	const olderReport = deferredPublish ? incoming : persisted;
 
-	const byPath = new Map<string, ActionableWarningsReportFile>();
+	const byPath = new Map<PathKey, ActionableWarningsReportFile>();
+	const droppedFiles: string[] = [];
+	// A stored row that names no absolute file is no file's entry.
 	for (const entry of newerHalf) {
-		byPath.set(normalizeMapKey(entry.filePath), entry);
+		const key = revivePathKey(entry.filePath);
+		if (key === undefined) droppedFiles.push(String(entry.filePath));
+		else byPath.set(key, entry);
 	}
 
-	const droppedFiles: string[] = [];
 	let mergedFiles = 0;
 	for (const entry of olderHalf) {
 		// The scope guard. An in-band publish exists to add THIS turn's
@@ -1662,7 +1671,11 @@ export function mergeActionableWarningsReports(args: {
 			);
 			continue;
 		}
-		const key = normalizeMapKey(entry.filePath);
+		const key = revivePathKey(entry.filePath);
+		if (key === undefined) {
+			droppedFiles.push(String(entry.filePath));
+			continue;
+		}
 		const incumbent = byPath.get(key);
 		const liveBaseline = args.getFileSeq !== undefined;
 		const baselineSeq = args.getFileSeq?.(entry.filePath) ?? incumbent?.fileSeq;
