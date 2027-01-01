@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { loadWebTreeSitter } from "./deps/web-tree-sitter.js";
 import type { Symbol, SymbolKind, SymbolRef } from "./symbol-types.js";
 import { type TreeSitterClient, wasmQueryInput } from "./tree-sitter-client.js";
+import { markSoleBindings } from "./sole-binding.js";
 
 // Tree-sitter query patterns for symbol extraction
 const SYMBOL_QUERIES: Record<string, { defs: string; refs: string }> = {
@@ -1204,6 +1205,7 @@ export class TreeSitterSymbolExtractor {
 				const symbol = this.parseDefMatch(match, relativePath, lineAt);
 				if (symbol) symbols.push(symbol);
 			}
+			markSoleBindings(tree.rootNode, content, this.languageId, symbols);
 		}
 
 		// Extract references

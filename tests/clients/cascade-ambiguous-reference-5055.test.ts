@@ -549,6 +549,312 @@ const BOUND: Array<{
 	},
 ];
 
+/** The files the cascade names when `symbol` of `rel` changes. */
+async function namedReferrers(
+	files: Record<string, string>,
+	rel: string,
+	symbol: string,
+	edit?: [file: string, text: string],
+): Promise<string[]> {
+	const env = setupTestEnvironment("cascade-own-definition-");
+	const write = (file: string, text: string): string => {
+		const p = path.join(env.tmpDir, file);
+		fs.mkdirSync(path.dirname(p), { recursive: true });
+		fs.writeFileSync(p, text);
+		return p;
+	};
+	try {
+		for (const [file, text] of Object.entries(files)) write(file, text);
+		const { buildOrUpdateGraph } =
+			await import("../../clients/review-graph/builder.js");
+		const { computeImpactCascade } =
+			await import("../../clients/review-graph/query.js");
+		const { FactStore } = await import("../../clients/dispatch/fact-store.js");
+		const lib = path.join(env.tmpDir, rel);
+		const facts = new FactStore();
+		let graph = await buildOrUpdateGraph(env.tmpDir, [lib], facts);
+		if (edit)
+			graph = await buildOrUpdateGraph(env.tmpDir, [write(...edit)], facts);
+		const key = [...graph.fileNodes.keys()].find((k) => k.endsWith(rel))!;
+		graph.changedSymbolsByFile.set(key, [symbol]);
+		return (computeImpactCascade(graph, lib).nameOnlyReferrers ?? [])
+			.map((f) => toPosix(path.relative(env.tmpDir, f)))
+			.filter((f) => f !== rel)
+			.sort();
+	} finally {
+		env.cleanup();
+	}
+}
+
+const JS_RUN = "export function run() { return load(1); }\n";
+const PY_RUN = "def run():\n    load(1)\n";
+const ownJs = (form: string) =>
+	`function load(x) { return x; }\n${form}\n${JS_RUN}`;
+const ownPy = (form: string) =>
+	`def load(x):\n    return x\n\n${form}\n\n${PY_RUN}`;
+
+// Recurrence (#6871 reviews F1, F2, F5, F6): the check listed the rebinding
+// forms it knew, and each review found the next. It now lists the reads. Every
+// row is one file with its own `load` that calls it: `reads` proves the call is
+// its own, `binds` may have replaced it and must stay named.
+const FORMS: Array<{
+	name: string;
+	lib: [string, string];
+	ext: string;
+	file: (form: string) => string;
+	reads: string[];
+	binds: string[];
+}> = [
+	{
+		name: "typescript",
+		lib: ["lib.ts", "export function load(x) { return x; }\n"],
+		ext: "ts",
+		file: ownJs,
+		reads: [
+			"",
+			"load(2);",
+			"(load)(2);",
+			"(load as any)(2);",
+			"new load();",
+			"on(load);",
+			"function g() { return load; }",
+			"const g = () => load;",
+			"const a = load;",
+			"let b; b = load;",
+			"const a = [load];",
+			"const a = { load };",
+			"const a = { k: load };",
+			"const a = load === b;",
+			"const a = b ? load : c;",
+			"const a = load.name;",
+			"o.load = 1;",
+			"class K { #load = 1; }",
+			"function g(h = load) {}",
+			"const [q = load] = z;",
+			"const { q = load } = z;",
+			"type T = typeof load;",
+			"@load class K {}",
+			"export { load };",
+			"export default load;",
+			'import { load as g } from "q";',
+			"// load",
+			'const a = "load";',
+			"const a = /load/;",
+		],
+		binds: [
+			'async function g() { const m = await import("~/q.js"); const { load } = m; load(); }',
+			'function g() { const { load } = require("~/q"); load(); }',
+			'const { load } = require("~/q");',
+			'async function g() { load = await import("q"); }',
+			"(load) = x;",
+			"[load] = x;",
+			"[load as any] = x;",
+			"({ load } = x);",
+			"({ a: (load) } = x);",
+			"[load = 1] = x;",
+			"for (load of x) {}",
+			"load++;",
+			"load ||= x;",
+			"function g(load) {}",
+			"function g({ load }) {}",
+			"function g(...load) {}",
+			"const g = load => 1;",
+			"try {} catch (load) {}",
+			"function g() { let load; }",
+			"namespace N { export function load() {} }",
+			'import { load } from "q";',
+			'import load from "q";',
+			'import * as load from "q";',
+			'import { type load } from "q";',
+			"enum load { A }",
+			"class load {}",
+			"load: for (;;) {}",
+		],
+	},
+	{
+		name: "tsx",
+		lib: ["lib.tsx", "export function load(x) { return x; }\n"],
+		ext: "tsx",
+		file: ownJs,
+		reads: [
+			"const a = <b c={load} />;",
+			"const a = <load />;",
+			"const a = <b>load</b>;",
+		],
+		binds: ["const a = <b c={(load) => 1} />;"],
+	},
+	{
+		name: "typescript, whole files",
+		lib: ["lib.ts", "export function load(x) { return x; }\n"],
+		ext: "ts",
+		file: (form) => `${form}\n${JS_RUN}`,
+		reads: [
+			"export function load() {}",
+			"export default function load() {}",
+			"const load = () => { return 1; };",
+			"var load = () => { return 1; };",
+			"export const load = () => { return 1; };",
+			"const load =\n\tfunction () {};",
+		],
+		binds: [
+			"if (x) { function load() {} }",
+			"function g() { function load() {} }",
+			// The one binding is not the definition of that name.
+			"let load = q;\nconst o = { load: () => { return 1; } };",
+		],
+	},
+	{
+		name: "python",
+		lib: ["lib.py", "def load(x):\n    return x\n"],
+		ext: "py",
+		file: ownPy,
+		reads: [
+			"",
+			"load(2)",
+			"(load)(2)",
+			"on(load)",
+			"on(load=1)",
+			"load.cache_clear()",
+			"o.load = 1",
+			"@load\ndef g(): pass",
+			"def g():\n    return load",
+			"a = load",
+			"a, b = load, 1",
+			"a = [load]",
+			"a = (load, 1)",
+			"a = {'k': load}",
+			"a = b + load",
+			"a = b or load",
+			"a = b == load",
+			"a = load if b else c",
+			"try:\n    pass\nexcept load:\n    pass",
+			"def g(h=load): pass",
+			"def g(h: load): pass",
+			"def g() -> load: pass",
+			"x: load = 1",
+			"x: list[load] = 1",
+			"__all__ = ['load']",
+			"a = 'load x'",
+			"# load",
+		],
+		binds: [
+			"load = o.load",
+			"try:\n    load = o.load\nexcept E:\n    pass",
+			"load = getattr(o, 'load', load)",
+			"load, b = x",
+			"(load) = x",
+			"[load] = x",
+			"load: int = 1",
+			"load += 1",
+			"for load in x: pass",
+			"a = [1 for load in x]",
+			"with o as load: pass",
+			"with o as (load, b): pass",
+			"if (load := x): pass",
+			"import load",
+			"import a as load",
+			"from a import load",
+			"from a import b as load",
+			"from a import *",
+			"del load",
+			"def g():\n    global load\n    load = 1",
+			"match x:\n    case load: pass",
+			"match x:\n    case {'a': load}: pass",
+			"match x:\n    case [*load]: pass",
+			"try:\n    pass\nexcept E as load:\n    pass",
+			"globals()['load'] = x",
+			"class load: pass",
+			"a = lambda load: 1",
+			"def g(load): pass",
+			"def g(*load): pass",
+			"def g(load: int = 1): pass",
+			"if x:\n    def load(): pass",
+		],
+	},
+	{
+		name: "python, whole files",
+		lib: ["lib.py", "def load(x):\n    return x\n"],
+		ext: "py",
+		file: (form) => `${form}\n\n${PY_RUN}`,
+		reads: ["@wraps\ndef load(): pass", "from a import *\n\ndef load(): pass"],
+		binds: ["if x:\n    def load(): pass"],
+	},
+	{
+		name: "go",
+		lib: ["lib/lib.go", "package lib\n\nfunc load() {}\n"],
+		ext: "go",
+		file: (form) =>
+			`package load\n\nfunc load() {}\n\n${form}\n\nfunc run() { load() }\n`,
+		reads: [
+			"",
+			"func g() { (load)() }",
+			"func g() { on(load) }",
+			"func g() any { return load }",
+			"func g() { a = load }",
+			"func g() { a := load; on(a) }",
+			"var a = load",
+			"var a = load == nil",
+			"var a = []any{load}",
+			"func g() { o.load = 1 }",
+			'var a = "load"',
+			"var a = `load`",
+			"// load",
+		],
+		binds: [
+			"func g() { load := 1; on(load) }",
+			"func g() { a, load := 1, 2 }",
+			"func g() { load = nil }",
+			"func g() { var load int }",
+			"func g(load func()) { load() }",
+			"func g() (load int) { return }",
+			"func (load T) g() {}",
+			"func g() { for load := range x {} }",
+			"func g() { switch load := x.(type) {} }",
+		],
+	},
+	{
+		name: "bash",
+		lib: ["lib.sh", "load() { :; }\n"],
+		ext: "sh",
+		file: (form) =>
+			`#!/bin/bash\nload() { :; }\n${form}\nrun() {\n  load\n}\nrun\n`,
+		reads: [
+			"",
+			"load a",
+			"load-all a",
+			"trap load EXIT",
+			'trap "load" EXIT',
+			"trap 'load' EXIT",
+			'echo "x load"',
+			"export -f load",
+			'echo "$load"',
+			"a=load",
+			"load=1",
+			"case $1 in load) ;; esac",
+			"cat <<E\nload\nE",
+			"# load",
+		],
+		binds: [
+			"alias load=x",
+			"unset -f load",
+			"if x; then load() { :; }; fi",
+			"function load { :; }",
+			"source x.sh",
+			'source "$DIR/x.sh"',
+			". x.sh",
+		],
+	},
+	{
+		name: "bash, whole files",
+		lib: ["lib.sh", "load() { :; }\n"],
+		ext: "sh",
+		file: (form) => `#!/bin/bash\n${form}\nrun() {\n  load\n}\nrun\n`,
+		reads: ["function load { :; }"],
+		// The function sources its file when it is called, not where it stands.
+		binds: ['init() { source "$DIR/x.sh"; }\nload() { :; }\ninit'],
+	},
+];
+
 describe("a name its own file or import answers (#6867)", () => {
 	beforeEach(async () => {
 		vi.resetModules();
@@ -560,42 +866,53 @@ describe("a name its own file or import answers (#6867)", () => {
 	it.each(BOUND)(
 		"$name: only the unanswered referrers are named",
 		async ({ lib: [rel, body], bound, open }) => {
-			const env = setupTestEnvironment("cascade-own-definition-");
-			try {
-				for (const [file, text] of Object.entries({
-					[rel]: body,
-					...bound,
-					...open,
-				})) {
-					const p = path.join(env.tmpDir, file);
-					fs.mkdirSync(path.dirname(p), { recursive: true });
-					fs.writeFileSync(p, text);
-				}
-				const { buildOrUpdateGraph } =
-					await import("../../clients/review-graph/builder.js");
-				const { computeImpactCascade } =
-					await import("../../clients/review-graph/query.js");
-				const { FactStore } =
-					await import("../../clients/dispatch/fact-store.js");
-				const lib = path.join(env.tmpDir, rel);
-				const graph = await buildOrUpdateGraph(
-					env.tmpDir,
-					[lib],
-					new FactStore(),
-				);
-				const key = [...graph.fileNodes.keys()].find((k) => k.endsWith(rel))!;
-				graph.changedSymbolsByFile.set(key, ["main"]);
-				const named = (computeImpactCascade(graph, lib).nameOnlyReferrers ?? [])
-					.map((f) => toPosix(path.relative(env.tmpDir, f)))
-					.filter((f) => f !== rel)
-					.sort();
-				expect(named).toEqual(Object.keys(open).sort());
-			} finally {
-				env.cleanup();
-			}
+			expect(
+				await namedReferrers({ [rel]: body, ...bound, ...open }, rel, "main"),
+			).toEqual(Object.keys(open).sort());
 		},
 		60_000,
 	);
+
+	it.each(FORMS)(
+		"$name: a read keeps the own definition, any other form does not",
+		async ({ lib: [rel, body], ext, file, reads, binds }) => {
+			const forms = new Map(
+				[...reads, ...binds].map((form, i) => [`u${i}/u${i}.${ext}`, form]),
+			);
+			const files = [...forms].map(([name, form]) => [name, file(form)]);
+			const named = await namedReferrers(
+				{ [rel]: body, ...Object.fromEntries(files) },
+				rel,
+				"load",
+			);
+			expect(named.map((name) => forms.get(name)).sort()).toEqual(
+				[...binds].sort(),
+			);
+		},
+		60_000,
+	);
+
+	// Recurrence (#6871 review F3): the importer was bound while `__init__.py`
+	// led elsewhere, and an edit there alone left it bound.
+	it("an edit to another file or to its own brings the referrer back", async () => {
+		const lib = "def load(x):\n    return x\n";
+		const files = {
+			"pkg/__init__.py": "from pkg.other import load\n",
+			"pkg/mod.py": lib,
+			"pkg/other.py": lib,
+			"own.py": ownPy(""),
+			"user.py": `from pkg import load\n\n${PY_RUN}`,
+		};
+		const named = (edit: [string, string]) =>
+			namedReferrers(files, "pkg/mod.py", "load", edit);
+		expect(
+			await named(["pkg/__init__.py", "from pkg.mod import load\n"]),
+		).toEqual(["user.py"]);
+		expect(await named(["own.py", ownPy("load = speed.load")])).toEqual([
+			"own.py",
+			"user.py",
+		]);
+	}, 60_000);
 });
 
 describe("the cascade with a same-named sibling (#6867)", () => {

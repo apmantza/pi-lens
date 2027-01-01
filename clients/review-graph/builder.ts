@@ -4214,7 +4214,7 @@ function addJsTsFile(
 				String.raw`export\s+(?:async\s+)?(?:function|const|let|var)\s+${escapeRegExp(fn.name)}\b`,
 			).test(content),
 			metadata: {
-				moduleBinding: fn.isModuleBinding,
+				soleBinding: fn.soleBinding,
 				line: fn.line,
 				endLine: fn.endLine,
 				column: fn.column,
@@ -4618,6 +4618,7 @@ function addTreeSitterFile(
 					? { nameLine: symbol.nameLine, nameColumn: symbol.nameColumn }
 					: {}),
 				signature: symbol.signature,
+				soleBinding: symbol.soleBinding,
 				...featureHintMetadata(`${symbol.name} ${hintPath}`),
 			},
 		});
@@ -5459,26 +5460,6 @@ function withoutConstructors(graph: ReviewGraph, ids: string[]): string[] {
 	});
 }
 
-/**
- * #6867: the kinds whose top-level definition a bare call in the same file
- * names. A language is listed only where that scope rule holds: in Java, Ruby,
- * C++ or Rust a member or an inherited name can answer instead.
- */
-const FILE_SCOPE_KINDS: Record<string, readonly string[]> = {
-	python: ["function", "class"],
-	go: ["function"],
-	bash: ["function"],
-};
-
-function bindsBareName(node: ReviewGraphNode): boolean {
-	if (node.language === "jsts") return node.metadata?.moduleBinding === true;
-	return (
-		!node.qualifiedName &&
-		(FILE_SCOPE_KINDS[node.language ?? ""]?.includes(node.symbolKind ?? "") ??
-			false)
-	);
-}
-
 function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 	const symbolNameToIds = new Map<string, string[]>();
 	for (const node of graph.nodes.values()) {
@@ -5507,19 +5488,6 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			`file:${file}`,
 		);
 	};
-
-	// #6867: a Python import of the name, a later star import, or a later bash
-	// `source` can rebind it, so the own definition proves nothing.
-	const rebindable = (def: ReviewGraphNode): boolean =>
-		(graph.edgesByFrom.get(`file:${def.filePath}`) ?? []).some((edge) => {
-			if (edge.kind !== "imports") return false;
-			const later = Number(edge.metadata?.line) > Number(def.metadata?.line);
-			if (def.language === "bash") return later;
-			return (edge.metadata?.binds as PythonBinding[] | undefined)?.some(
-				(bind) =>
-					bind.local === def.symbolName || (bind.local === "*" && later),
-			);
-		});
 
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold
 	// the old objects go stale. Callers that keep the indexes live (the
@@ -5558,10 +5526,9 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			const from = graph.nodes.get(edge.from);
 			const own = candidates.filter((id) => {
 				const node = graph.nodes.get(id)!;
-				return node.filePath === from?.filePath && bindsBareName(node);
+				return node.filePath === from?.filePath && node.metadata?.soleBinding;
 			});
-			if (own.length > 0 && !own.some((id) => rebindable(graph.nodes.get(id)!)))
-				answers = own;
+			if (own.length > 0) answers = own;
 		}
 		if (answers.length === 1 && !unproven(edge, answers[0])) {
 			// One definition can answer the name (refs #655 — resolution
