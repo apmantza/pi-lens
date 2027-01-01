@@ -48,6 +48,8 @@ describe.skipIf(process.platform === "win32")(
 				`#!/bin/sh\nshift\nexec "${process.execPath}" "${BIOME}" "$@"\n`,
 				{ mode: 0o755 },
 			);
+			// biome's launcher asks `env` for node, which CI keeps outside /usr/bin.
+			fs.symlinkSync(process.execPath, path.join(bin, "node"));
 			vi.stubEnv("PATH", `${bin}${path.delimiter}/usr/bin:/bin`);
 			vi.stubEnv("PI_LENS_HOME", home.tmpDir);
 			file = path.join(env.tmpDir, "f.ts");
@@ -72,7 +74,8 @@ describe.skipIf(process.platform === "win32")(
 		}
 
 		it("leaves a file the project's biome.json excludes", async () => {
-			await fix({ files: { includes: ["**", "!f.ts"] } });
+			const result = await fix({ files: { includes: ["**", "!f.ts"] } });
+			expect(result).toMatchObject({ changed: false, failed: undefined });
 			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
 		});
 
