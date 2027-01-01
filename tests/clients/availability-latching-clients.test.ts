@@ -139,7 +139,7 @@ describe("knip availability (#1467)", () => {
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient(false);
 
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect(spawn.mock.calls.map(([cmd]) => cmd)).toEqual([shim]);
 	});
 
@@ -169,7 +169,7 @@ describe("knip availability (#1467)", () => {
 					? (versionOk as never)
 					: ({ stdout: "", stderr: "", status: 0 } as never),
 			);
-			expect(await client.ensureAvailable()).toBe(true);
+			expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		} finally {
 			removeTempDirSync(projectDir);
 		}

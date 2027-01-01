@@ -31,7 +31,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 	const nodePath = await import("node:path");
 	const answer = async (cmd: string, args: string[] = []) => {
 		spawned.push({ cmd, args });
-		if (cmd === "madge" && pathMadge.timesOut) {
+		if ((cmd === "madge" || cmd === "knip") && pathMadge.timesOut) {
 			return {
 				status: null,
 				stdout: "",
@@ -44,7 +44,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 		// A bare name, and every other tool, is not on this host.
 		if (
 			!nodePath.isAbsolute(cmd) ||
-			!nodePath.basename(cmd).startsWith("madge") ||
+			!/^(madge|knip)/.test(nodePath.basename(cmd)) ||
 			!nodeFs.existsSync(cmd)
 		) {
 			return {
@@ -97,6 +97,7 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => {
 
 import { CacheManager } from "../../clients/cache-manager.js";
 import { DependencyChecker } from "../../clients/dependency-checker.js";
+import { KnipClient } from "../../clients/knip-client.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -312,4 +313,33 @@ it("mode=full words its reason from the scan folder's probe", async () => {
 	const result = await modeFull(new DependencyChecker());
 
 	expect(result.cold).toContain("retry cooldown");
+});
+
+// Sibling: knip asked for the host's folder, then spawned a bare `knip`.
+it("knip does not answer for the parent with the session folder's yes", async () => {
+	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "1");
+	vi.spyOn(process, "cwd").mockReturnValue(session);
+	const bin = path.join(session, "node_modules", ".bin", "knip");
+	fs.mkdirSync(path.dirname(bin), { recursive: true });
+	fs.writeFileSync(bin, "#!/bin/sh\n", { mode: 0o755 });
+
+	const result = await new KnipClient().analyze(parent);
+
+	expect(result.summary).toContain("npm install -D knip");
+	// `--version` is the resolver's PATH probe; anything else is an analysis.
+	const runs = spawned.filter(
+		(call) =>
+			path.basename(call.cmd) === "knip" && !call.args.includes("--version"),
+	);
+	expect(runs).toEqual([]);
+});
+
+it("knip words its reason from the scanned folder's probe", async () => {
+	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "1");
+	vi.spyOn(process, "cwd").mockReturnValue(session);
+	pathMadge.timesOut = true;
+
+	const result = await new KnipClient().analyze(parent);
+
+	expect(result.failureKind).toBe("unavailable-transient");
 });

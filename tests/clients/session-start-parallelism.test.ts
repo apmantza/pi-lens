@@ -32,7 +32,7 @@ describe("tool availability async patterns", () => {
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient();
 
-		const result = client.ensureAvailable();
+		const result = client.ensureAvailable(process.cwd());
 		expect(result).toBeInstanceOf(Promise);
 		expect(typeof result.then).toBe("function");
 	});

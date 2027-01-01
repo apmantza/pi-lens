@@ -253,7 +253,7 @@ describe("client availability through the registry resolver (#5410)", () => {
 		plant(nodeModulesBin(), "knip");
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient();
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect((client as unknown as { knipCommand: string }).knipCommand).toBe(
 			"knip",
 		);
@@ -295,15 +295,15 @@ describe("client availability through the registry resolver (#5410)", () => {
 	it("knip: a trusted project's own node_modules/.bin/knip is available", async () => {
 		plant(nodeModulesBin(), "knip");
 		const { KnipClient } = await import("../../clients/knip-client.js");
-		expect(await new KnipClient().ensureAvailable()).toBe(true);
+		expect(await new KnipClient().ensureAvailable(process.cwd())).toBe(true);
 	});
 
 	it("knip: a repeated question probes the binary once", async () => {
 		plant(pathEnv.tmpDir, "knip");
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient();
-		expect(await client.ensureAvailable()).toBe(true);
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect(probeSpawns("knip")).toHaveLength(1);
 	});
 
