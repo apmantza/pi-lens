@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install --yes --no-install-recommends \
     dotnet-sdk-8.0 dotnet-sdk-10.0 file fish g++ gcc git jq libcurl4-openssl-dev \
     libedit2 libffi-dev libgmp-dev libicu-dev libncurses-dev libpython3-dev \
     libsqlite3-0 libstdc++-13-dev libtinfo6 libxml2-dev libyaml-dev libz3-dev \
-    m4 make nix-bin opam openjdk-21-jdk-headless openjdk-25-jdk-headless \
+    m4 make nix-bin ocaml opam openjdk-21-jdk-headless openjdk-25-jdk-headless \
     php-cli php-mbstring php-xml pkg-config procps python3 python3-pip \
     python3-venv rsync ruby ruby-bundler ruby-dev shellcheck sudo tzdata unzip xz-utils zip zlib1g-dev \
   && update-alternatives --set java /usr/lib/jvm/java-21-openjdk-amd64/bin/java \

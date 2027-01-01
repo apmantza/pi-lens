@@ -15,6 +15,7 @@
  * the way production does (`consumeTurnEndFindings`), then asserts the
  * producer's own state and the NEXT turn's message. The cap is never mocked.
  */
+import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { createHash } from "node:crypto";
 import {
 	rememberLateDelta,
@@ -2966,9 +2967,9 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		};
 	};
 
-	it("names a blocker the transcript shows in one line, and in full once the transcript lost it", async () => {
-		// RECURRENCE GUARDED: #5905, #6599. The line needs a full text to point at,
-		// and an entry that holds the line alone does not show the blocker.
+	it("leaves out a blocker the transcript shows, and says it in full once the transcript lost it", async () => {
+		// RECURRENCE GUARDED: #5905, #6599, #6815. An unwritten blocker the
+		// transcript shows is left out; one the transcript lost comes back whole.
 		const rig = makeRig("pi-lens-5905-pointer-");
 		try {
 			const host = piHost(rig);
@@ -2987,7 +2988,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 					),
 				);
 				expect(entry?.content.includes(FULL)).toBe(name === "one.ts");
-				expect(entry?.content).toContain("filler.ts");
+				// #6815: not written since, so only the first message has it.
+				expect(entry?.content.includes("filler.ts")).toBe(name === "one.ts");
 			}
 			expect(told).toEqual([
 				["filler.ts", "one.ts"],
@@ -3007,6 +3009,128 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			rig.cleanup();
 		}
 	});
+
+	it("says nothing on the quiet turn after a message that left a line out", async () => {
+		// RECURRENCE GUARDED: #6832 review F1. The duplicate key left out the
+		// dropped line, so a section no transcript entry answers for (a cascade
+		// neighbour not re-checked) was sent again on the next quiet turn.
+		const rig = makeRig("pi-lens-6815-quiet-");
+		const { recordDeliveredCascadeNeighbor, resetCascadePendingNeighbors } =
+			await import("../../clients/cascade-format.js");
+		resetCascadePendingNeighbors();
+		try {
+			const neighbor = path.join(rig.cwd, "n.ts");
+			fs.writeFileSync(neighbor, "export const c = 1;\n");
+			const past = new Date(Date.now() - 120_000);
+			fs.utimesSync(neighbor, past, past);
+			recordDeliveredCascadeNeighbor(
+				neighbor,
+				[
+					{
+						id: "lsp:test:1",
+						message: "pending error",
+						filePath: neighbor,
+						line: 1,
+						column: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "lsp",
+					} as Diagnostic,
+				],
+				1,
+				Date.now() - 60_000,
+			);
+			const host = piHost(rig);
+			const turn = async () => {
+				const entry = await host.turnEnd();
+				host.entries.settle(host.reader());
+				return entry?.content ?? "";
+			};
+			touch(rig, "other.ts");
+			expect(await turn()).toContain("n.ts");
+			expect(await turn()).toBe("");
+			linesBlocker(rig, "one.ts", 80, 1);
+			expect(await turn()).toContain("one.ts");
+			expect(await turn()).toBe("");
+		} finally {
+			resetCascadePendingNeighbors();
+			rig.cleanup();
+		}
+	});
+
+	it("sends a new advisory behind a left-out blocker longer than the cap", async () => {
+		// RECURRENCE GUARDED: #6832 review. The duplicate key was cut at the
+		// message cap, so a long left-out line pushed the advisory out of it and
+		// two different advisories read as one message.
+		const rig = makeRig("pi-lens-6815-cap-key-");
+		try {
+			const host = piHost(rig);
+			const turn = async () => {
+				const entry = await host.turnEnd();
+				host.entries.settle(host.reader());
+				return entry?.content ?? "";
+			};
+			const failed = (name: string, runnerId: string) =>
+				deferSettled(
+					rig,
+					name,
+					{
+						status: "failed",
+						semantic: "warning",
+						failureKind: "timeout",
+						failureMessage: "boom",
+						diagnostics: [],
+					},
+					runnerId,
+				);
+			fillerBlocker(rig, 1200);
+			expect(await turn()).toContain("filler.ts");
+			failed("run-a.ts", "first-runner");
+			const first = await turn();
+			expect(first).toContain("Deferred runner first-runner failed");
+			expect(first).not.toContain("filler.ts");
+			failed("run-b.ts", "second-runner");
+			expect(await turn()).toContain("Deferred runner second-runner failed");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each([
+		// On pi the transcript shows the line, so more room adds nothing.
+		{ host: "pi", withRoom: false },
+		{ host: "mcp", withRoom: true },
+	])(
+		"repeats an unchanged cut message only when more of it fits ($host)",
+		async ({ host: kind, withRoom }) => {
+			// RECURRENCE GUARDED: #6832 CI. The key names the uncut text, so a
+			// message the cap cut silenced the next turn that could say the rest.
+			const rig = makeRig("pi-lens-6815-cut-");
+			const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+			const saved = cap.maxChars;
+			try {
+				const host = piHost(rig);
+				let turns = 0;
+				const turn = async () => {
+					nextTurn(rig, ++turns);
+					if (kind === "mcp") return endTurn(rig);
+					const entry = await host.turnEnd();
+					host.entries.settle(host.reader());
+					return entry?.content ?? "";
+				};
+				fillerBlocker(rig, 1200);
+				expect(await turn()).toContain("truncated");
+				expect(await turn()).toBe("");
+				expect(await turn()).toBe("");
+				cap.maxChars = 5000;
+				expect((await turn()).includes("filler.ts")).toBe(withRoom);
+				expect(await turn()).toBe("");
+			} finally {
+				cap.maxChars = saved;
+				rig.cleanup();
+			}
+		},
+	);
 
 	/**
 	 * A settled late runner result for `run.ts`, one row per `[line, rule,
