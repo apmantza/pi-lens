@@ -43,6 +43,12 @@
       "execFile:getconf via tests/clients/biome-client-cwd.test.ts:59"
     ]
   },
+  "clients/biome-npx-config-5410.test.ts": {
+    "reason": "the defect is which biome.json the real biome binary finds from its working folder; a mocked spawn cannot answer that",
+    "routes": [
+      "spawn:biome via tests/clients/biome-npx-config-5410.test.ts"
+    ]
+  },
   "clients/bootstrap-lazy-liveness.test.ts": {
     "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
@@ -784,6 +790,12 @@
     "routes": [
       "spawn:node via async tests/clients/node-runtime.test.ts:110",
       "spawn:node via tests/clients/node-runtime.test.ts:122"
+    ]
+  },
+  "clients/npx-child-env-isolation.test.ts": {
+    "reason": "the defect is a child's own environment; only a real spawned npx can show what it received",
+    "routes": [
+      "spawn:npx via tests/clients/npx-child-env-isolation.test.ts:101"
     ]
   },
   "clients/observed-mutation-integration.test.ts": {

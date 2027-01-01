@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isFileKind } from "./file-kinds.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
-import { getIsolatedNpxSpawnOptions, probeToolAsync } from "./tool-probe.js";
+import { probeToolAsync } from "./tool-probe.js";
 import { createSingleFlight } from "./single-flight.js";
 import { autofixFailure } from "./file-utils.js";
 import { biomeConfigArgs, getAutofixCapability } from "./tool-policy.js";
@@ -75,38 +75,22 @@ export class BiomeClient {
 	}
 
 	/**
-	 * Resolve the fastest available biome binary for `cwd`.
-	 * Prefers local node_modules/.bin/biome (skip npx overhead ~1s).
-	 * Falls back to ~/.pi-lens/tools, then npx.
+	 * The installed biome for `cwd`: the project's own shim, else the managed
+	 * or a global one. `null` when there is none: biome never runs through
+	 * `npx`, which reads no project `biome.json` (#5410).
 	 *
 	 * In monorepos, callers should pass the project / sub-package root for the
 	 * edited file (typically `path.dirname(absolutePath)`). Omitting `cwd`
 	 * falls back to `process.cwd()`, which is wrong when pi is invoked from
 	 * a different directory than the file being edited.
 	 */
-	private async getBiomeBinary(
-		cwd?: string,
-	): Promise<{ cmd: string; args: string[] }> {
+	private async getBiomeBinary(cwd?: string): Promise<{ cmd: string } | null> {
 		const resolved = await resolveInstalledToolCommand(
 			cwd ?? process.cwd(),
 			"biome",
 			this.autoInstalledBinaryPath,
 		);
-		return resolved.command
-			? { cmd: resolved.command, args: [] }
-			: { cmd: "npx", args: ["@biomejs/biome"] };
-	}
-
-	private async spawnBiomeAsync(args: string[], timeout = 15000, cwd?: string) {
-		const { cmd, args: prefix } = await this.getBiomeBinary(cwd);
-		return safeSpawnAsync(cmd, [...prefix, ...args], {
-			timeout,
-			cwd,
-			// ONE neutral-cwd seam for npx/bunx fallbacks (#4193, #4268 acceptance 3),
-			// so a project `.npmrc` is never read; a resolved binary keeps the
-			// project cwd it was given (biome.json discovery).
-			...(cmd === "npx" || cmd === "bunx" ? getIsolatedNpxSpawnOptions() : {}),
-		});
+		return resolved.command ? { cmd: resolved.command } : null;
 	}
 
 	/**
@@ -141,15 +125,18 @@ export class BiomeClient {
 		// that overlapped the window and let the classifier see it (#1467).
 		const sampler = startHostStallSampler();
 		const startedAt = Date.now();
-		let result: Awaited<ReturnType<typeof this.spawnBiomeAsync>>;
+		let result: Awaited<ReturnType<typeof probeToolAsync>>;
 		let hostStallMs: number;
 		try {
 			// The presence probe asks whether biome answers at all, so it goes
-			// through the probe seam (no cwd) rather than through
-			// `spawnBiomeAsync`, whose optional `cwd` exists for the analysis
-			// spawns that DO resolve a project config (#2894).
-			const { cmd, args: prefix } = await this.getBiomeBinary();
-			result = await probeToolAsync(cmd, [...prefix, "--version"], {
+			// through the probe seam, with no cwd (#2894).
+			const binary = await this.getBiomeBinary();
+			// Nothing installed: installable, and nothing to spawn.
+			if (!binary) {
+				this.lastProbeCause = "not-found";
+				return { outcome: "missing" };
+			}
+			result = await probeToolAsync(binary.cmd, ["--version"], {
 				timeout: PROBE_TIMEOUT_MS,
 			});
 		} finally {
@@ -174,8 +161,8 @@ export class BiomeClient {
 		}
 
 		// `unclassifiedFailureOutcome: "missing"` preserves the pre-#1476
-		// meaning of a plain non-zero exit (npx reporting no biome package):
-		// still "missing", still installable. Only the timeout/abort arm changes.
+		// meaning of a plain non-zero exit: still "missing", still installable.
+		// Only the timeout/abort arm changes.
 		const { outcome, cause, evidence } = classifyProbeFailure(result, {
 			hostStallMs,
 			unclassifiedFailureOutcome: "missing",
@@ -283,13 +270,51 @@ export class BiomeClient {
 	}
 
 	/**
+	 * The biome that fixes THIS file, and the root it runs in, as
+	 * `RuffClient.resolveCommandForFile`. The installed one at that root, else
+	 * the installer's. `ensureAvailable` answers for `process.cwd()` and only
+	 * warms the session up; it never decides for a file.
+	 *
+	 * A repeated edit spawns nothing: the checker looks for a shim again, and
+	 * `resolveManagedToolClient` holds a failed install in its cooldown.
+	 */
+	async resolveCommandForFile(
+		filePath: string,
+		cwd?: string,
+	): Promise<{ cwd: string; command: string | null }> {
+		const configCwd = resolveToolCwd(
+			"runner",
+			"biome",
+			path.resolve(filePath),
+			{
+				...(cwd !== undefined && { cwd }),
+			},
+		).cwd;
+		const resolved = await resolveManagedToolClient({
+			toolId: "biome",
+			cwd: configCwd,
+			probe: async () => {
+				const found = await this.getBiomeBinary(configCwd);
+				return found
+					? { outcome: "success", value: found.cmd }
+					: { outcome: "missing" };
+			},
+			acceptInstalled: (installedPath) => installedPath,
+		});
+		return {
+			cwd: configCwd,
+			command: resolved.value ?? null,
+		};
+	}
+
+	/**
 	 * Async auto-fix variant for pipeline use (non-blocking spawn).
 	 * `cwd` is the dispatch language root (used for config discovery); when
 	 * omitted it defaults to the file's directory.
 	 */
 	async fixFileAsync(
 		filePath: string,
-		cwd?: string,
+		...args: [cwd?: string] | [cwd: string, biomeCommand: string | null]
 	): Promise<{
 		changed: boolean;
 		fixed: number;
@@ -297,14 +322,6 @@ export class BiomeClient {
 		/** The tool's own first line when the fix run failed (#6828). */
 		failed?: string | undefined;
 	}> {
-		if (!(await this.ensureAvailable())) {
-			return {
-				changed: false,
-				fixed: 0,
-				error: "Biome not available",
-			};
-		}
-
 		const absolutePath = path.resolve(filePath);
 		if (!fs.existsSync(absolutePath)) {
 			return {
@@ -317,12 +334,24 @@ export class BiomeClient {
 		try {
 			const before = await fs.promises.readFile(absolutePath, "utf-8");
 			const configCwd = resolveToolCwd("runner", "biome", absolutePath, {
-				...(cwd !== undefined && { cwd }),
+				...(args[0] !== undefined && { cwd: args[0] }),
 			}).cwd;
+			const binary =
+				args.length === 2
+					? args[1]
+					: (await this.resolveCommandForFile(absolutePath, args[0])).command;
+			if (!binary) {
+				return {
+					changed: false,
+					fixed: 0,
+					error: "Biome not available",
+				};
+			}
 			// Shared config-args seam (#1247): the lint runner consumes the same
 			// builder, so `lint --write` can never drift to biome's default
 			// config when a user config or the package fallback exists.
-			const result = await this.spawnBiomeAsync(
+			const result = await safeSpawnAsync(
+				binary,
 				[
 					"lint",
 					"--write",
@@ -331,8 +360,7 @@ export class BiomeClient {
 					...biomeConfigArgs(configCwd),
 					absolutePath,
 				],
-				15000,
-				configCwd,
+				{ timeout: 15000, cwd: configCwd },
 			);
 
 			const after = await fs.promises.readFile(absolutePath, "utf-8");

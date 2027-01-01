@@ -242,7 +242,8 @@ describe("client availability through the registry resolver (#5410)", () => {
 				call.args.includes("--reporters"),
 			);
 			expect(scanSpawn?.cmd).not.toBe(shim);
-			expect(scanSpawn?.cmd).toBe("npx");
+			// The scanned root's own answer (PATH), never `npx` (#5410).
+			expect(scanSpawn?.cmd).toBe("jscpd");
 		} finally {
 			other.cleanup();
 		}

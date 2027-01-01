@@ -659,6 +659,11 @@ describe("which failed test file may take the place of an edited file's test", (
 	function project() {
 		const cwd = makeRoot("pi-lens-6797-front-");
 		write(cwd, "package.json", '{"devDependencies":{"vitest":"*"}}');
+		// An installed vitest: with none, the run is refused (#5410).
+		write(
+			cwd,
+			"node_modules/.bin/vitest" + (process.platform === "win32" ? ".cmd" : ""),
+		);
 		for (const name of ["a", "b", "e"]) write(cwd, name + ".test.js");
 		for (const name of ["a", "b", "c", "e", "f"]) write(cwd, name + ".js");
 		const answers: Record<string, Answer> = {};
@@ -810,12 +815,17 @@ describe("which failed test file may take the place of an edited file's test", (
 		const { answers, runs, client, cwd, withoutOwnTest } = project();
 		answers["a.test.js"] = failed;
 		await runs("a.test.js");
+		fs.rmSync(path.join(cwd, "node_modules"), { recursive: true });
 		const refused = await client.runTestFileAsync(
 			path.join(cwd, "a.test.js"),
 			cwd,
 			{ runner: "vitest", config: RUNNERS.vitest!, requireOwnInstall: true },
 		);
 		expect(refused.notRun).toBe("no-runner-install");
+		write(
+			cwd,
+			"node_modules/.bin/vitest" + (process.platform === "win32" ? ".cmd" : ""),
+		);
 		expect(await runs("b.js")).toEqual(["b.test.js"]);
 		expect(withoutOwnTest()).toBe("a.test.js");
 	});

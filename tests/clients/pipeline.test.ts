@@ -183,7 +183,7 @@ describe("Pipeline", () => {
 		// Use mock clients to avoid real tool execution during tests
 		const mockBiome = {
 			isSupportedFile: () => true,
-			ensureAvailable: async () => false, // unavailable = won't run
+			resolveCommandForFile: async () => ({ cwd: "", command: null }), // unavailable = won't run
 			fixFileAsync: async () => ({
 				success: true,
 				changed: false,
@@ -433,7 +433,9 @@ describe("Pipeline", () => {
 			);
 		const filePath = createTempFile(tmpDir, "project-policy.ts", "const x=1");
 		const formatFile = vi.fn();
-		const ensureBiomeAvailable = vi.fn().mockResolvedValue(true);
+		const resolveBiomeCommand = vi
+			.fn()
+			.mockResolvedValue({ cwd: "", command: "biome" });
 		const diagnostic = {
 			id: "project-policy-diagnostic",
 			message: "unused var",
@@ -464,13 +466,13 @@ describe("Pipeline", () => {
 				getFormatService: () => ({ formatFile }) as any,
 				biomeClient: {
 					isSupportedFile: () => true,
-					ensureAvailable: ensureBiomeAvailable,
+					resolveCommandForFile: resolveBiomeCommand,
 				} as unknown as BiomeClient,
 			}),
 		);
 
 		expect(formatFile).not.toHaveBeenCalled();
-		expect(ensureBiomeAvailable).not.toHaveBeenCalled();
+		expect(resolveBiomeCommand).not.toHaveBeenCalled();
 		expect(dispatchLintWithResult).toHaveBeenCalledOnce();
 		expect(result.diagnostics).toEqual([diagnostic]);
 		expect(result.fileModified).toBe(false);
@@ -1143,7 +1145,7 @@ describe("Pipeline", () => {
 					getFormatService: () => ({ recordRead: vi.fn(), formatFile }) as any,
 					biomeClient: {
 						isSupportedFile: () => true,
-						ensureAvailable: async () => true,
+						resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 						fixFileAsync,
 					} as unknown as BiomeClient,
 				}),
@@ -1458,7 +1460,7 @@ describe("Pipeline", () => {
 
 			const mockBiome = {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => true,
+				resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 				fixFileAsync: async () => {
 					fs.writeFileSync(filePath, "const x = 1;\n");
 					return { success: true, changed: true, fixed: 1 };
@@ -1891,7 +1893,7 @@ describe("Pipeline", () => {
 			const deps = createMockDeps();
 			const fixBiome = {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => true,
+				resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 				fixFileAsync: async () => ({
 					success: true,
 					changed: true,
@@ -1978,7 +1980,7 @@ describe("Pipeline", () => {
 			let fixedAt = Number.POSITIVE_INFINITY;
 			deps.biomeClient = {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => true,
+				resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 				fixFileAsync: async () => {
 					fs.writeFileSync(filePath, "const x = 1;\n");
 					fixedAt = performance.now();

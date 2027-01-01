@@ -164,7 +164,7 @@ describe("pipeline changed-file discriminator keys by path identity (#4689)", ()
 		return {
 			biomeClient: {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => false,
+				resolveCommandForFile: async () => ({ cwd: "", command: null }),
 				fixFileAsync: async () => ({ success: true, changed: false, fixed: 0 }),
 			} as unknown as BiomeClient,
 			ruffClient: {

@@ -43,7 +43,8 @@ vi.mock("../../clients/package-manager.js", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("../../clients/package-manager.js")
 	>()),
-	findGlobalBinary: vi.fn(async () => undefined),
+	// An installed biome: with none there is nothing to probe (#5410).
+	findGlobalBinary: vi.fn(async () => "/installed/bin/biome"),
 }));
 
 const missingResult = {
