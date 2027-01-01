@@ -130,7 +130,9 @@ describe.skipIf(!canLink())(
 		});
 		const remove = (rel: string) => ({ kind: "delete", uri: uri(rel) });
 
-		const rows: Array<[string, () => unknown[], string[]]> = [
+		// The turn state keys an existing link by the file it reaches, so a link moved
+		// to a new name is its target there; the fourth column says so.
+		const rows: Array<[string, () => unknown[], string[], string[]?]> = [
 			// text
 			["text, plain", () => [text(uri("src/plain.ts"))], ["src/plain.ts"]],
 			["text, link", () => [text(uri("links/f.ts"))], ["src/target.ts"]],
@@ -186,11 +188,13 @@ describe.skipIf(!canLink())(
 				"rename from, link",
 				() => [rename("links/f.ts", "src/c.ts")],
 				["links/f.ts", "src/c.ts"],
+				["links/f.ts", "src/target.ts"],
 			],
 			[
 				"rename from, ignored link",
 				() => [rename("vendor-links/f.ts", "src/c.ts")],
 				["src/c.ts"],
+				["src/target.ts"],
 			],
 			[
 				"rename from, linked folder",
@@ -245,10 +249,10 @@ describe.skipIf(!canLink())(
 			],
 		];
 
-		it.each(rows)("%s", async (_name, changes, expected) => {
+		it.each(rows)("%s", async (_name, changes, expected, turn = expected) => {
 			const recorded = await record(changes());
 			expect(recorded.changes.sort()).toEqual(expected);
-			expect(recorded.turn).toEqual(expected);
+			expect(recorded.turn).toEqual(turn);
 		});
 
 		it("stamps the read guard of the file written through a link", async () => {
