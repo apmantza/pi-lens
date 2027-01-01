@@ -48,6 +48,7 @@ import {
 	pathToUri,
 	toPosix,
 } from "../../../clients/path-utils.js";
+import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 const fileOf = (uri: string) => decodeFileUri(uri)!;
@@ -690,18 +691,24 @@ describe("opengrep private root ordering (#6506)", () => {
 		expect(readFileSync(keep, "utf8")).toBe("mine");
 	});
 
-	it("asks to be replaced after the version limit, only when idle", async () => {
-		const h = harness();
-		await h.start();
-		await h.send("textDocument/didOpen", "f0.ts", 0, "x");
-		await h.scanStarted(1);
-		for (let i = 1; i < VERSION_LIMIT; i++)
-			await h.send("textDocument/didOpen", `f${i}.ts`, 0, "x");
-		h.publish(h.copyUri("f0.ts"), "");
-		await h.scanStarted(2);
-		expect(h.wrapped.recycleDue()).toBe(false);
-		for (let i = 1; i < VERSION_LIMIT; i++)
-			h.publish(h.copyUri(`f${i}.ts`), "");
-		expect(h.wrapped.recycleDue()).toBe(true);
-	});
+	it(
+		"asks to be replaced after the version limit, only when idle",
+		async () => {
+			const h = harness();
+			await h.start();
+			await h.send("textDocument/didOpen", "f0.ts", 0, "x");
+			await h.scanStarted(1);
+			for (let i = 1; i < VERSION_LIMIT; i++)
+				await h.send("textDocument/didOpen", `f${i}.ts`, 0, "x");
+			h.publish(h.copyUri("f0.ts"), "");
+			await h.scanStarted(2);
+			expect(h.wrapped.recycleDue()).toBe(false);
+			for (let i = 1; i < VERSION_LIMIT; i++)
+				h.publish(h.copyUri(`f${i}.ts`), "");
+			expect(h.wrapped.recycleDue()).toBe(true);
+			// It writes VERSION_LIMIT (500) files: 2.1 to 3.9 s on the Windows runner,
+			// and over 5 s on a busy one (run 53124176674).
+		},
+		scaledTestTimeout(5_000),
+	);
 });
