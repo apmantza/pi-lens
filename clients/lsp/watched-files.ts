@@ -19,7 +19,6 @@ import { freshnessFromMtime } from "../freshness.js";
 import { logLatency } from "../latency-logger.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
 import { isUnderDir } from "../path-utils.js";
-import { diskPathForSyscall, diskPathOfUri } from "../path-types.js";
 import { fileOperationFiltersMatch } from "./capability-detection.js";
 import type { CreatedEntry, DynamicRegistration } from "./client.js";
 import { normalizeMapKey, uriKey } from "./path-utils.js";
@@ -163,9 +162,8 @@ export class WatchedFiles {
 					if (!sent || !covers || host.resendRecheck !== "silent") return;
 					const told = wanted
 						.filter(({ type }) => type !== FILE_DELETED)
-						.map(({ uri }) => diskPathForSyscall(diskPathOfUri(uri)))
-						.filter((filePath) => covers(basename(filePath)))
-						.map(normalizeMapKey);
+						.map(({ uri }) => uriKey(uri))
+						.filter((filePath) => covers(basename(filePath)));
 					noteWatchedEventSent(host.serverId, host.root, told, at);
 				});
 			},
