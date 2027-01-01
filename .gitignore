@@ -106,6 +106,7 @@ migrate-*.js
 !docs/pi-lens-warden.md
 # #4361: the agent contract's moved text lives in these files.
 !docs/defect-shapes.md
+!docs/seam-owners.md
 # #5026: scripts/check-pr-body.mjs reads the alignment family names from here.
 !docs/alignment-families.md
 # #5510: the prose standard every role contract points at.

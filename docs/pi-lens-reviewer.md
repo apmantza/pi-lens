@@ -41,8 +41,8 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   optional ast-grep assist is #3684).
 - **Seam-owner screen.** For each new decision branch in the diff (a
   filter, freshness or verdict check, retire/keep rule, resolver,
-  install, or budget), name the owner it calls from the `AGENTS.md`
-  "Seam owners" table, or confirm by grep that the table has no owner
+  install, or budget), name the owner it calls from the
+  `docs/seam-owners.md` table, or confirm by grep that the table has no owner
   for it. A branch that re-derives an owner's rule is a shape-83
   finding, severity by the drift it allows (#6149 r3, maintainer
   decision 2026-12-14). An exported function, constant or table that
