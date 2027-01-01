@@ -481,7 +481,7 @@ const newSection = () => ({
 	sectionPrimaries: [] as string[],
 	// Round 6 (W2): the kept lines head the section (`renderCascadeResult`).
 	unansweredLines: [] as string[],
-	// #5790: whether the section shows a finding (see `noFindingParts`).
+	// #5790: whether the section shows a finding (see `TurnEndPart.noFinding`).
 	sectionShowsFinding: false,
 });
 type Section = ReturnType<typeof newSection>;

@@ -249,7 +249,7 @@ function blockerSectionFile(line: string): string | undefined {
  *   latched `blocking_provenance_untrusted` and refused every later commit —
  *   including after the agent fixed it.
  * - #1561: a section for a file `blockingFiles` omits must keep the gate
- *   closed, and so must a section no file owns at all. `blockerParts` is
+ *   closed, and so must a section no file owns at all. the blocker tier is
  *   multi-lane — the trivy CRITICAL report (`clients/runtime-turn.ts:2141`),
  *   knip (`:2147`), the secrets lane (`:2099`) and cascade (`:1340`) each push
  *   sections belonging to no file — and clearing one of those on a clean

@@ -338,7 +338,7 @@ describe("finding-delivery-gate render-seam scan (#1634 review F2, #3165)", () =
 		]);
 	});
 
-	it("RED PROOF: a new untagged advisoryParts.push seam is flagged, not silently accepted", () => {
+	it("RED PROOF: a new untagged addPart seam is flagged, not silently accepted", () => {
 		const problems = seamProblems(
 			"clients/runtime-turn.ts",
 			`
