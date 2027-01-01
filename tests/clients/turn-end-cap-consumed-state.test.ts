@@ -4155,19 +4155,30 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 	it.each([
 		{ how: "alone carries no instruction and no heading", blocker: false },
 		{ how: "beside a blocker keeps both", blocker: true },
-	])("an advisory $how", async ({ blocker }) => {
+		// #6878 review F1: the blocker was told, so #6815 leaves it out, and
+		// the instruction still prints above what is left.
+		{ how: "beside a blocker left out keeps both", blocker: true, told: true },
+	])("an advisory $how", async ({ blocker, told: earlier }) => {
 		// RECURRENCE GUARDED: #6869. The instruction and the advisory heading
 		// rode every turn-end message, also one that asked for nothing.
 		const rig = makeRig("pi-lens-6869-framing-");
 		try {
 			const host = piHost(rig);
 			if (blocker) fillerBlocker(rig, 200);
+			if (earlier) {
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+				touch(rig, "other.ts");
+				expect((await host.turnEnd())?.content).toContain("xxxx");
+				host.entries.settle(host.reader());
+				await lateTurn(rig, host);
+			}
 			late(rig, [[1, "r1", "a warning"]]);
 			const told = (await lateTurn(rig, host))?.content ?? "";
 			expect(told).toContain("r1 found 1 warning");
 			expect(told.includes("Fix 🔴 blockers before continuing.")).toBe(blocker);
 			expect(told.includes("ℹ️ Advisory")).toBe(blocker);
 			expect(told.includes("ℹ️ Advisory (optional):\n")).toBe(blocker);
+			if (earlier) expect(told).not.toContain("xxxx");
 		} finally {
 			rig.cleanup();
 		}

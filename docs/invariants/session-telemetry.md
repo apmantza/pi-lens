@@ -208,7 +208,7 @@
   The MCP host and a nested call have no transcript to read, so they always get
   the full text.
 
-  The line "Address 🔴 blockers before continuing" stands above a message that
+  The line "Fix 🔴 blockers before continuing" stands above a message that
   holds a blocker, an error or a failed test. The turn end marks a message with
   none of them (`noBlocker`, in the delivery slot only); one without the mark,
   from an older version or read from the record, keeps the line.

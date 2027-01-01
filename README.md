@@ -40,11 +40,7 @@ After an edit, the tool result carries any blocking findings, with the offending
   L4: 'randomInt' is declared but its value is never read.
       → const randomInt = Math.floor(result);
 
-[pi-lens automated check — not a user request] ℹ️ Advisory — no action required this turn:
-🟡 Fixable warnings introduced this turn: 1.
-Use lens_diagnostics with mode=delta to inspect these warnings.
-Files:
-  src/app.ts: 1
+[pi-lens, not a user request] ℹ️ 1 new warning in 1 file (typescript:7044×1). Optional; list: lens_diagnostics mode=delta
 ```
 
 The agent must clear a 🔴 blocker before it reports the task as done. A result marked partial, stale, or unconfirmed is never reported as clean.

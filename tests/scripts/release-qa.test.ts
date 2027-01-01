@@ -2583,7 +2583,7 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 	// A witness runCodemodeNestedProbe wrote against a real pi 0.99.2 (see its
 	// `_provenance`). Every mutation below starts from it, so the classifier is
 	// held to the shape pi really emits, not one this file typed.
-	const real = (): Witness =>
+	const recorded = (): Witness =>
 		JSON.parse(
 			fs.readFileSync(
 				path.join(
@@ -2596,6 +2596,21 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 				"utf8",
 			),
 		);
+	// #6869 shortened the header after this witness was recorded. The record
+	// stays as that build sent it; the probe looks for today's header, so the
+	// cases below read it under that one.
+	const real = (): Witness => {
+		const w = recorded();
+		for (const row of w.providerRows) {
+			row.userMessages = row.userMessages.map((t) =>
+				t.replace(
+					"[pi-lens automated check — not a user request]",
+					"[pi-lens, not a user request]",
+				),
+			);
+		}
+		return w;
+	};
 	const callAt = (w: Witness, id: string) => {
 		const call = [...w.nested, ...w.topLevel].find((c) => c.id === id);
 		if (!call) throw new Error(`fixture has no call ${id}`);
@@ -2615,6 +2630,11 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 		expect(verdict.status, verdict.detail).toBe("pass");
 		expect(verdict.shows).toContain("c1/4");
 		expect(verdict.shows).toContain("turn 2");
+	});
+
+	it("does not take the old header for today's turn_end check", () => {
+		// Recurrence: a probe needle loose enough to pass a stale build (#6878).
+		expect(classifyCodemodeNested(recorded()).status).toBe("fail");
 	});
 
 	it("fails when the nested edit-without-read was not blocked", () => {

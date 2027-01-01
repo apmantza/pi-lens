@@ -2596,7 +2596,7 @@ function activateExtension(
 		}
 	}
 
-	// Dynamic tooling (#pi 0.80.x+): deactivate the 5 situational tools so they
+	// Dynamic tooling (#pi 0.80.x+): deactivate the 7 situational tools so they
 	// start inactive and the model must call `pi_lens_activate_tools` to bring
 	// them in (next-turn visibility, per the docs' loader pattern). This used
 	// to run synchronously right here, immediately after registration — but

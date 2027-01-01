@@ -151,11 +151,13 @@ export function fit(
 		...staleSecrets.map(asIs),
 		// #3814: a blocking late-runner finding never reaches `advisories`; it
 		// rides the blocker replay. #6869: the heading only sets advisories apart
-		// from something to act on; alone, they carry none.
+		// from something to act on; alone, they carry none. A told blocker left
+		// out of `said` still prints the instruction, so the whole tier counts.
 		...advisories.map((raw) => {
 			const error = tellsError(raw);
 			const apart =
-				said.length + staleSecrets.length > 0 || advisories.some(tellsError);
+				blockers.length + staleSecrets.length > 0 ||
+				advisories.some(tellsError);
 			const label = apart ? `ℹ️ Advisory${error ? "" : " (optional)"}:\n` : "";
 			return { raw, label, text: `${label}${raw}` };
 		}),
