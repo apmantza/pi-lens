@@ -1,10 +1,8 @@
-import * as path from "node:path";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
+import { toProjectRelativePath } from "../../path-utils.js";
 import type { DuplicateClone, JscpdResult } from "../../jscpd-client.js";
 import type { ProjectDiagnostic } from "../types.js";
-
-function resolveClonePath(cwd: string, file: string): string {
-	return path.isAbsolute(file) ? file : path.resolve(cwd, file);
-}
 
 /**
  * A jscpd clone is a *relationship* between two spans (`fileA:startA` ↔
@@ -16,23 +14,24 @@ function jscpdCloneToProjectDiagnostics(
 	cwd: string,
 	clone: DuplicateClone,
 ): ProjectDiagnostic[] {
-	const a = resolveClonePath(cwd, clone.fileA);
-	const b = resolveClonePath(cwd, clone.fileB);
+	const ranIn = toolBaseDir(cwd);
+	const a = reportedPath(ranIn, clone.fileA, cwd);
+	const b = reportedPath(ranIn, clone.fileB, cwd);
 
 	const make = (
-		filePath: string,
+		at: typeof a,
 		line: number,
-		otherFile: string,
+		other: typeof a,
 		otherLine: number,
 	): ProjectDiagnostic => ({
-		filePath,
+		filePath: at.filePath,
 		line,
 		severity: "warning",
 		semantic: "warning",
 		tool: "jscpd",
 		runner: "jscpd",
 		rule: "jscpd:duplicate",
-		message: `Duplicate code (${clone.lines} lines) — also at ${path.relative(cwd, otherFile)}:${otherLine}`,
+		message: `${at.note}Duplicate code (${clone.lines} lines) — also at ${other.note}${toProjectRelativePath(other.filePath, cwd)}:${otherLine}`,
 		source: "project-scan",
 	});
 

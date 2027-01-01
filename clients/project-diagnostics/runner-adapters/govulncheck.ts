@@ -1,9 +1,10 @@
-import * as path from "node:path";
 import {
 	type GovulncheckFinding,
 	govulncheckProjectFrame,
 	type GovulncheckResult,
 } from "../../govulncheck-client.js";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import type { ProjectDiagnostic } from "../types.js";
 
 /**
@@ -17,10 +18,11 @@ export function govulncheckFindingToProjectDiagnostic(
 ): ProjectDiagnostic {
 	const frame = govulncheckProjectFrame(finding);
 	// govulncheck ran in `cwd` and prints a project file relative to it.
-	const filePath = path.resolve(cwd, frame?.filename ?? "go.mod");
+	const ranIn = toolBaseDir(cwd);
+	const at = reportedPath(ranIn, frame?.filename || "go.mod", cwd);
 	const fix = finding.fixedVersion ? ` (fixed in ${finding.fixedVersion})` : "";
 	return {
-		filePath,
+		filePath: at.filePath,
 		line: frame?.line,
 		severity: "warning",
 		semantic: "warning",
@@ -28,7 +30,7 @@ export function govulncheckFindingToProjectDiagnostic(
 		runner: "govulncheck",
 		rule: `govulncheck:${finding.osv}`,
 		code: finding.packageName ?? finding.module,
-		message: `Vulnerability ${finding.osv}: ${finding.summary ?? (frame ? "reachable vulnerable dependency" : "vulnerable dependency")}${frame ? "" : " (required, not called)"}${fix}`,
+		message: `${at.note}Vulnerability ${finding.osv}: ${finding.summary ?? (frame ? "reachable vulnerable dependency" : "vulnerable dependency")}${frame ? "" : " (required, not called)"}${fix}`,
 		source: "project-scan",
 	};
 }

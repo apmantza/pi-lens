@@ -3,9 +3,13 @@ import {
 	type TestFailure,
 	type TestResult,
 } from "../../test-runner-client.js";
+import {
+	diskPathForSyscall,
+	ownDiskPath,
+	toolBaseDir,
+} from "../../path-types.js";
 import type { ProjectDiagnostic } from "../types.js";
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { RuntimeCoordinator } from "../../runtime-coordinator.js";
 import {
 	advisoryPathKey,
@@ -270,7 +274,12 @@ export function testRunnerFindingsToProjectDiagnostics(
 	const root = cwd ?? process.cwd();
 	const missingKeys = new Set(
 		(cache.provenance?.files ?? [])
-			.filter((file) => !fs.existsSync(path.resolve(root, file.path)))
+			.filter(
+				(file) =>
+					!fs.existsSync(
+						diskPathForSyscall(ownDiskPath(toolBaseDir(root), file.path)),
+					),
+			)
 			.map((file) => advisoryPathKey(file.path, root)),
 	);
 	const historical =

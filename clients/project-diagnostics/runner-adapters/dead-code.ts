@@ -1,5 +1,6 @@
-import * as path from "node:path";
 import type { DeadCodeIssue, DeadCodeResult } from "../../dead-code-client.js";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import type { ProjectDiagnostic } from "../types.js";
 
 function deadCodeRunnerId(language: string): string {
@@ -24,19 +25,16 @@ export function deadCodeIssueToProjectDiagnostic(
 	language: string,
 ): ProjectDiagnostic {
 	const blocking = issue.category === "unlisted";
+	const at = reportedPath(toolBaseDir(cwd), issue.file, cwd);
 	return {
-		filePath: issue.file
-			? path.isAbsolute(issue.file)
-				? issue.file
-				: path.resolve(cwd, issue.file)
-			: cwd,
+		filePath: at.filePath,
 		line: issue.line,
 		severity: blocking ? "error" : "warning",
 		semantic: blocking ? "blocking" : "warning",
 		tool: "dead-code",
 		runner: deadCodeRunnerId(language),
 		rule: `dead-code:${issue.category}`,
-		message: deadCodeMessage(issue),
+		message: at.note + deadCodeMessage(issue),
 		source: "project-scan",
 	};
 }

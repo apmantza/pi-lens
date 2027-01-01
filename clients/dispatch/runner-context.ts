@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { recordDegradationOnce } from "../degradation-ledger.js";
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "../path-types.js";
 import {
 	isAbsoluteFilePath,
 	normalizeHostToolPath,
@@ -20,7 +21,7 @@ export function resolveRunnerPath(folder: string, filePath: string): string {
 	const named = normalizeHostToolPath(filePath);
 	// #4689: no `..` is folded here; after a linked folder it names another file.
 	return normalizeMapKey(
-		path.isAbsolute(named) ? named : resolveUnfolded(named, folder),
+		diskPathForSyscall(ownDiskPath(toolBaseDir(folder), named)),
 	);
 }
 
