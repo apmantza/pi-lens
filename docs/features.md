@@ -4,7 +4,7 @@
 
 pi-lens includes **51 language server definitions** (including four cross-cutting *auxiliary* scanners that attach alongside the file's language server — Opengrep, ast-grep, zizmor, and typos — and one opt-in, JS/TS-only auxiliary, fallow, off unless `fallow.enabled` is set; see below). LSP is **enabled by default**; use `--no-lsp` to disable it for a session. Servers are auto-discovered from PATH, project `node_modules`, and managed installs. When a server with a managed installer is not installed, pi-lens offers an interactive install prompt; toolchain-bundled servers, such as Lean's `lake`, are PATH-only, and pi-lens never installs or manages them.
 
-**LSP Idle Management:** In pi, all language servers stop about six minutes after the last turn end. In MCP hosts, a server stops after 20 minutes without use. The next request starts it again.
+**LSP Idle Management:** All language servers stop about six minutes after the last turn end in pi, or after the last tool call in an MCP host. During longer work, a single server stops after 20 minutes without use. The next request starts a stopped server again.
 
 **Warm files:** For language servers that index lazily (e.g. clangd), configure `warmFiles` in `.pi-lens/lsp.json` to open entry-point files at session start so the server has AST/index context before the first symbol query:
 
