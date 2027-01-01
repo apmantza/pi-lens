@@ -16,6 +16,173 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.9.2] - 2027-01-01
+
+### Changed
+
+#### Blockers and sessions
+
+- **An unchanged blocker is no longer repeated at each turn end.** A turn that has other things to report leaves out the line of a file it did not write, when the conversation still shows that file's errors at their lines. The commit guard and `lens_diagnostics` still list every one. A line that says it was not re-checked, or why it stands although its own tool is silent, is still repeated; a line whose only note is that its age is unknown is left out like any other. (refs #6815)
+
+#### Tools and reports
+
+- **Turn-end messages and tool definitions now use far less text.** The code-quality block is one line, an advisory on its own carries no instruction, and `project_report` and `effective_config` now load on demand through `pi_lens_activate_tools`. (refs #6869)
+
+#### Hosts and integrations
+
+- **Asking for diagnostics is no longer an edit.** `pilens_analyze` checks the file and refreshes symbol search, but no longer adds the file to the `pilens_turn_end` list; pass `files` to `pilens_turn_end` for a file no after-edit hook reported, and it says so when nothing was checked. `pi-lens-analyze` records an edit only for a PostToolUse payload of an edit tool or for `--hook` without a payload, so a hook that pipes a payload without `hook_event_name`, or passes `--file` without `--hook`, no longer registers the file. (refs #6776)
+
+### Removed
+
+#### Configuration and flags
+
+- **The `PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS` variable is now removed.** It had no effect: pi-lens never started the idle timer the variable set, so nothing changes in a running session. The index still keeps at most 8 workspaces. (refs #6758)
+
+### Fixed
+
+#### Language servers
+
+- **Some long checks just after an edit now answer sooner.** When
+  `lsp_diagnostics` is asked with a long `waitMs` and a Python, Lua, CUE,
+  Terraform or Dart server (or typos, zizmor, fallow) has already answered
+  clean, it waits that server's own time after the last change: terraform-ls
+  about 1.5 s instead of 8 s. Other servers, gopls and clangd included, and a
+  default call are unchanged. (refs #6175)
+
+- **LSP results name a file behind a linked folder as you opened it.** Rename and edit summaries, applied-edit results and module report users showed the link target; call hierarchy picked the target's server, and opengrep skipped a linked folder that leads outside the project. (refs #6375)
+
+- **A file with no project is no longer read clean after an edit.** A loose Rust, C#, F# or Lean file now reads "not checked", saying that its language server was given no project. It holds no commit, and a blocker recorded while the project file existed stays until the file is back in a project or is deleted. The full scan also stops advising a re-run for such files. (refs #6758)
+
+- **`mode=full` no longer calls a file clean when its server had no project for it.** In `lens_diagnostics`, a server that needs a project, such as rust-analyzer without a `Cargo.toml`, can answer with nothing for a file it never checked. The full scan now counts that file as unconfirmed and says why, as `lsp_diagnostics` does. Stored full-scan results from older versions are checked again once. (refs #6758)
+
+- **A missing tsconfig `extends` target is now named.** Errors that TypeScript's default options produce become warnings, unless the project sets the option itself, and the message names the config and the target to install or restore. Once the target is there, a TypeScript server reloads and gives fresh answers; a server that cannot reload keeps the label until it restarts. Where pi-lens cannot tell which config the server uses, errors keep blocking. Svelte files are covered too. (refs #6865)
+
+- **Each error now shows only its own quick fixes.** Before, each quick-fix request carried every diagnostic of the file, so one error listed the fixes of others. This also covers the warm attached session and `lsp_navigation`. (refs #6866)
+
+- **Findings of a file you have not touched for a while no longer disappear.** An edit of another file dropped stored answers older than four minutes, and the next check of an unchanged file then waited in vain and reported the scanners as unanswered. The stored findings now stay, and a file that is deleted and comes back with the same text is checked again. (refs #6863)
+
+- **ast-grep no longer stops answering after ordinary file opens.** It was sent change notices for files it had not asked to watch, and a few close together hung it for the rest of the session. A scanner now hears only about the files it watches, and does hear when one of those changes, so an edited ast-grep rule takes effect. (refs #6872)
+
+#### Blockers and sessions
+
+- **A slow linter no longer holds a commit for an error that was there before.** At a file's first edit, pi-lens gives the linters half a second to say what was already wrong. The errors of a slower one had an unknown age and held every commit until the session ended. pi-lens now asks it again after the turn, and says once that an error it finds in the old text is older than the session. This works for ruff, golangci-lint and the oxlint rules that follow no import, while the session changed no other file and ran only commands known to read. Any other error holds as before. (refs #4483)
+
+- **A shell command is no longer blamed for the edit made just before it.** A file you edited a moment before a bash call could be checked again as that command's write, and the result then showed a status line or a finding about a command that wrote nothing. (refs #4909)
+
+- **Secret and Go vulnerability messages now name the right file.** A name such as `app/x.go` lost its first folder when the session folder was also called `app`, so the message could point at a different file. (refs #6375)
+
+- **`cue vet` findings now name the file in the folder `cue` ran in.** In a subfolder they could name a same-named file at the project root. A relative path could also lose a folder named like the project, or move to a parent folder. (refs #6375)
+
+- **Turn end now keeps the right path for files you edited or deleted.** A deleted file could be reported, and held against a commit, as the same-named file one folder up, and `app/app/mod.py` as `app/mod.py`. (refs #6375)
+
+- **A project opened through a folder link keeps that folder path in turn-end findings.** Turn-end opened and reported its files under the link target. (refs #6375)
+
+#### Runners and scanners
+
+- **madge, Knip and vulture are now checked in the folder that is scanned.** One folder's answer was used for another, so a scan could report nothing analyzed or skip a tool the folder has. Each folder now gets its own answer, and madge and Knip are installed for it when allowed. (refs #5410)
+
+- **Tools with no local install now follow the project's config.** Biome, Prettier, madge, jscpd and the test runners no longer run through `npx` from pi-lens's own folder, where your `biome.json` and other config were not read, so excluded files could be rewritten. pi-lens now uses an installed tool, and installs Biome, Prettier, madge or jscpd when allowed. A test runner that is not installed is skipped. (refs #5410)
+
+- **Project scan findings land on the right file behind a linked folder.** When knip, jscpd, gitleaks or opengrep names a file with `..` after a linked folder, pi-lens now opens the file the tool meant. (refs #6375)
+
+- **A tool's network-path finding now lands on the edited file.** When a tool in a local folder reports a `\\server\share` path, clippy, credo, mypy and phpstan name the path in the message and do not open it. (refs #6375)
+
+- **Without Node.js, an unchecked file no longer reads as clean.** On pi's
+  standalone binary, the notice now names each linter that needs a missing
+  runtime, and a language server that cannot start says that it needs Node.js.
+  A linter that timed out, had no time left, or found that no build target
+  includes the file also keeps it unconfirmed on every write. (refs #6475)
+
+- **A deleted test file no longer holds the commit.** With `--lens-guard`, a failing test that you delete or move stops blocking the commit, and pi-lens says at the end of the turn that the hold ended because the file was deleted, not because it passed. Test files still there keep holding. (refs #6797)
+
+- **A failed autofix is now reported instead of reading as clean.** When a fixer refuses
+  its config, crashes or times out, the result names the fixer and the cause beside
+  the file's status, and the file write still succeeds. `detekt` no longer runs as an autofix
+  tool, because it corrects nothing without its `detekt-formatting` plugin. (refs #6828)
+
+- **.NET tests now run against the edited code.** A failing test or a compile error can no longer look like a pass from the previous build. (refs #6797)
+
+- **One test run per project at turn end.** Two edited test files of one .NET, Cargo, Gradle or Maven project no longer start two builds side by side, and a .NET project that does not compile or runs no test no longer passes quietly. (refs #6797)
+
+- **Python files without a ruff config now get fewer blockers.** Style and security
+  rules from the bundled ruff config are warnings. Syntax errors, code that breaks
+  when it runs and newly added unused code still block. The `pyright` command no
+  longer repeats a check the Pyright language server already answered under the
+  same config. A `[tool.ruff.*]` sub-table now counts as ruff config. (refs #6815)
+
+#### Tools and reports
+
+- **A PATH that pi-lens builds is clean.** When pi-lens adds folders to the PATH of a language server or tool, the result holds no empty, padded or repeated entry. (refs #6168)
+
+- **A path through a linked folder names the file your system opens.** A `..` after a linked folder is no longer cancelled as text, so reverse dependencies, circular dependencies, turn state, the change log and project ast-grep rules answer for the real file. (refs #6375)
+
+- **Refusals and load errors now show an object's content.** A wrong `auxiliary` or `ruleOffset` argument, and a load failure that throws a plain object, printed `[object Object]`. (refs #6375)
+
+- **Messages name a file outside the project by its full path.** MCP symbol headers, the MCP edit hook report, the duplicate-export block, `symbol_search` rows and `/lens-health` no longer show `../..`. (refs #6375)
+
+- **Some tool messages now show a path you can open.** The MCP
+  analyze result and `lens_diagnostic_mark` named a file outside the project
+  with `../` steps, and now give its full path. A file inside the project that
+  the mark tool or a full diagnostics scan named in full is now shown from the
+  project folder. (refs #6375)
+
+- **Stored records name the file you meant.** In a project opened through a folder link, a secret in a committed file is marked tracked, not untracked, and `/lens-tdi` counts a file once. A file reached by `..` after a linked folder is the one the system opens, for the complexity baseline and for the check that an advisory is still current. (refs #6375)
+
+- **A change in one package now reaches dependent packages in more languages.**
+  In an npm, pnpm, Cargo or Go workspace, pi-lens skipped Vue, Svelte, Java, C#,
+  Kotlin, PHP and Swift files when it looked for code that a change could
+  break. (refs #6376)
+
+- **A `madge` or `jscpd` that refuses to run is no longer reported as missing.** A broken `.madgerc` made `madge` fail its version check, and `lens_diagnostics` said it was unavailable on this host. The report now says the tool was found but refused to run, with its own error. (refs #6475)
+
+- **Project file edits now refresh import relationships.** Changing a project
+  file such as `go.mod`, `tsconfig.json`, or `pubspec.yaml` refreshes the review
+  graph even when the importing source files are unchanged. (refs #6726)
+
+- **A cancelled folder check now says which files it never started.** `source=lsp` with `path=<folder>` counted every file in the folder as scanned and did not mention the ones it never reached. A folder now prints like a list of files: it names the files never started, lists file errors, and shows the outcome counts. Finding rows stay relative to the folder. (refs #6758)
+
+- **A Python call no longer links to an unrelated function only because it shares its name.** Module reports, impact and cascade stop listing files that never import it. `from pkg import mod` now counts as an import of `pkg/mod.py`. (refs #6814)
+
+- **A file that calls its own function is no longer a listed dependent.** The turn-end note "Cascade could not place every dependent" named JavaScript, TypeScript, Python, Go and shell files that define the name themselves. A file stays listed when anything in it may bind that name again, such as a parameter, a local variable or a later import. (refs #6867)
+
+- **A slow formatter lookup no longer loses the format.** When the check for a formatter took longer than five seconds, pi-lens skipped the file, counted it as formatted and could let a second formatter rewrite it. It now tries again at the next turn end, then says once that the file was not formatted. (refs #4909)
+
+#### Configuration and flags
+
+- **Paths from git and config files now name the right file.** Ignored and
+  tracked files with accented names are recognised, `tsconfig.json` path aliases
+  start at the config that sets them, and the commit check, yamllint, opengrep
+  and seed lanes work from a folder reached through a link. (refs #6375)
+
+#### Hosts and integrations
+
+- **The Claude Code after-edit hook now records which lines an edit changed.** Turn-end
+  checks count only those lines as changed, as they do in pi, instead of the whole file
+  with its imports. The edit also joins the change log, and it is recorded even when the
+  analysis of the file fails. An edit whose lines the hook does not state still counts
+  the whole file. (refs #6776)
+
+### Internal
+
+<details>
+<summary>7 internal changes: tests, CI, tooling, and refactors</summary>
+
+- A test run no longer falls back to a `.ts` source when its built `.js` is missing. The import fails and asks for `npm run build`. (refs #4909)
+
+- The turn-end record lists a file once when two spellings name it (a project opened through a link). (refs #6375)
+
+- **Nightly format events.** Excluded, clean and broken-config rows for biome, prettier, ruff and stylua, an ocamlformat row and a detekt autofix row (known defect: detekt fixes nothing). (refs #6475)
+
+- The nightlies ask every supported test runner for a failing, a passing, a broken and a tool-less answer, and a skipped row fails; `scripts/local-nightly.mjs --test-runners=<names|all>` runs them on your machine (refs #6475).
+
+- The late-primary-findings tests reset the pending runner store between tests, so a shuffled order no longer fails a quiet-turn assertion. (refs #6804)
+
+- The contributor refresh now orders the README list by merged pull requests and issues, leaves the repository owner out of it, and names the five most frequent PR authors above it. (refs #4835)
+
+- **The npm page now names what pi-lens does and links to the README.** The keywords cover language servers, diagnostics and MCP instead of single tools.
+
+</details>
+
 ## [4.9.1] - 2026-12-31
 
 ### Added
