@@ -1229,7 +1229,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 		write("tsconfig.json", '{"extends":"@acme/cfg/tsconfig.json"}');
 		await startClient(undefined, "typescript");
 		const importer = write("importer.ts", importing("./absent"));
-		const hasMark = (row: object) =>
+		const hasMark = (row: { code?: unknown }) =>
 			Object.getOwnPropertySymbols(row).some(
 				(key) => key.description === "extendsGap",
 			);
