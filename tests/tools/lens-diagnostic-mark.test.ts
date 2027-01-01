@@ -974,7 +974,7 @@ describe("lens_diagnostic_mark win32 display paths", () => {
 			});
 			expect(result.isError).toBe(true);
 			expect(String(result.content[0]?.text)).toContain(
-				`Could not read ${toDisplayPath(path.resolve(tmpDir, "src/missing.ts"))}:`,
+				`Could not read ${toDisplayPath("src/missing.ts")}:`,
 			);
 		});
 	});
@@ -1063,5 +1063,42 @@ describe("lens_diagnostic_mark win32 display paths", () => {
 				`${toDisplayPath("src/a.ts")}:1`,
 			);
 		});
+	});
+});
+
+// #6375: recurrence: a refusal wrote `../../..` for a file outside the folder
+// and the full path for a missing file inside it.
+describe("lens_diagnostic_mark shown path", () => {
+	const markText = async (filePath: string) => {
+		const result = await run({
+			filePath,
+			rule: "no-x",
+			message: "x",
+			line: 1,
+			tool: "t",
+			disposition: "false-positive",
+		});
+		return result.content[0]?.text ?? "";
+	};
+
+	it("names a missing file inside the folder from the folder", async () => {
+		expect(await markText("src/gone.ts")).toContain(
+			`Could not read ${path.join("src", "gone.ts")}: `,
+		);
+	});
+
+	it("names a file outside the folder by its full path", async () => {
+		const outside = path.join(
+			path.dirname(tmpDir),
+			`${path.basename(tmpDir)}-out.ts`,
+		);
+		fs.writeFileSync(outside, "const a = 1;\n");
+		try {
+			const text = await markText(outside);
+			expect(text).toContain(`${outside}:1 `);
+			expect(text).not.toContain("..");
+		} finally {
+			fs.rmSync(outside, { force: true });
+		}
 	});
 });

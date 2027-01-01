@@ -2768,7 +2768,7 @@ describe("lens_diagnostics mode=full", () => {
 		expect(text).toContain("no server checks this file");
 		expect(text).toContain("opengrep answered");
 		expect(text).toContain(
-			"1 finding(s) from answering scanners left out of this merge, in /proj/src/CMakeLists.txt (1); to see them, run lens_diagnostics source=lsp with the file as path",
+			`1 finding(s) from answering scanners left out of this merge, in ${path.join("src", "CMakeLists.txt")} (1); to see them, run lens_diagnostics source=lsp with the file as path`,
 		);
 		expect(result.details).toMatchObject({
 			lspFilesConfirmed: 0,
@@ -2822,12 +2822,12 @@ describe("lens_diagnostics mode=full", () => {
 		const text = String(result.content[0].text);
 
 		expect(text).toContain(
-			"12 finding(s) from answering scanners left out of this merge, in /proj/p1/CMakeLists.txt (2), ",
+			`12 finding(s) from answering scanners left out of this merge, in ${path.join("p1", "CMakeLists.txt")} (2), `,
 		);
 		expect(text).toContain(
-			"/proj/p5/CMakeLists.txt (2) and 1 more file(s); to see them, run pilens_diagnostics source=lsp",
+			`${path.join("p5", "CMakeLists.txt")} (2) and 1 more file(s); to see them, run pilens_diagnostics source=lsp`,
 		);
-		expect(text).not.toContain("/proj/quiet/CMakeLists.txt (0)");
+		expect(text).not.toContain(`${path.join("quiet", "CMakeLists.txt")} (0)`);
 		expect(text).not.toContain("run lsp_diagnostics");
 	});
 

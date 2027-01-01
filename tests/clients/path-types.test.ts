@@ -4,6 +4,8 @@
  * string makes its `@ts-expect-error` unused, which is an error. Recurrence: a
  * branded `string & {…}` let every one of these compile.
  */
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { reportedPath } from "../../clients/dispatch/runners/utils/tool-failure.js";
@@ -13,8 +15,10 @@ import {
 	ownDiskPath,
 	pathKeyOf,
 	resolveReported,
+	showPath,
 	toolBaseDir,
 } from "../../clients/path-types.js";
+import { removeTempDirSync } from "./test-utils.js";
 
 /** Never called: the compiler is the test. */
 export function misuses(
@@ -41,6 +45,18 @@ export function misuses(
 	// @ts-expect-error a key is not a folder
 	void resolveReported(key, "a.py", disk);
 	void reportedPath(base, "a.py", raw);
+	const shown = showPath(base, raw);
+	void `${shown}`;
+	// @ts-expect-error shown text is not a key
+	void new Map<string, number>().get(shown);
+	// @ts-expect-error nor compared with one
+	void (shown === raw);
+	// @ts-expect-error nor a file to open
+	void fs.readFileSync(shown);
+	// @ts-expect-error nor shown again as if it were a path
+	void showPath(base, shown);
+	// @ts-expect-error the session root is not a folder until converted
+	void showPath(sessionRoot, raw);
 }
 
 describe("path types", () => {
@@ -49,4 +65,44 @@ describe("path types", () => {
 		const resolved = resolveReported(base, "a.py", ownDiskPath(base, "b.py"));
 		expect(resolved.ok && typeof resolved.disk).toBe("string");
 	});
+});
+
+// #6375: recurrence: each surface built its own text, so a file outside the
+// folder read `../..`, and a link could swap the caller's spelling for another.
+describe("showPath", () => {
+	const root = path.resolve("ws", "repo");
+	const show = (file: string) => showPath(toolBaseDir(root), file).toString();
+
+	it("is relative inside the folder, native separators", () => {
+		expect(show(path.join(root, "src", "a.ts"))).toBe(path.join("src", "a.ts"));
+	});
+
+	it("is the whole path outside the folder and for the folder itself", () => {
+		const outside = path.resolve("ws", "repo-b", "a.ts");
+		expect(show(outside)).toBe(outside);
+		expect(show(root)).toBe(root);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"keeps the spelling through a link and relativizes a linked folder",
+		() => {
+			const dir = fs.realpathSync.native(
+				fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-shown-")),
+			);
+			try {
+				fs.mkdirSync(path.join(dir, "real"));
+				fs.writeFileSync(path.join(dir, "real", "a.ts"), "");
+				fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
+				const from = (base: string, file: string) =>
+					showPath(
+						toolBaseDir(path.join(dir, base)),
+						path.join(dir, file),
+					).toString();
+				expect(from(".", "link/a.ts")).toBe(path.join("link", "a.ts"));
+				expect(from("link", "real/a.ts")).toBe("a.ts");
+			} finally {
+				removeTempDirSync(dir);
+			}
+		},
+	);
 });

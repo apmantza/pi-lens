@@ -2,8 +2,8 @@
  * Result formatter for the MCP `pilens_analyze` tool. Kept beside the server
  * so the ignored-result branch is testable without starting the stdio entry.
  */
-import * as path from "node:path";
 import type { McpAnalyzeResult } from "../clients/mcp/analyze.js";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { verdictUncheckedReason } from "../clients/dispatch/types.js";
 import { renderToolText as toolText } from "../tools/render-compact.js";
 
@@ -13,10 +13,10 @@ export function formatAnalyze(
 	mode: "warm" | "fresh",
 	servedBy?: string,
 ): { content: { type: "text"; text: string }[] } {
+	const shown = showPath(toolBaseDir(cwd), result.filePath);
 	if (result.ignored) {
-		const rel = path.relative(cwd, result.filePath) || result.filePath;
 		const text =
-			`${rel} [${mode}] — ignored: ${result.ignored.reason} (not analyzed)` +
+			`${shown} [${mode}] — ignored: ${result.ignored.reason} (not analyzed)` +
 			(servedBy ? `\n\nservedBy: ${servedBy}` : "");
 		return toolText(text, servedBy ? { ...result, servedBy } : result);
 	}
@@ -28,7 +28,7 @@ export function formatAnalyze(
 		: "";
 	const notChecked = verdictUncheckedReason(result.verdict);
 	const summary =
-		`${path.relative(cwd, result.filePath) || result.filePath} [${mode}] — ` +
+		`${shown} [${mode}] — ` +
 		`${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ` +
 		// #2420: advisories (hint/info-tier style opinions) are reported under
 		// their own label so they are no longer folded into the warning count.

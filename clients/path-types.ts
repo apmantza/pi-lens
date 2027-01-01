@@ -5,11 +5,18 @@
  * `path-utils.ts`; the casts here are the only producers.
  */
 import * as path from "node:path";
-import { isUncPath, normalizeMapKey, resolveUnfolded } from "./path-utils.js";
+import {
+	isUncPath,
+	normalizeMapKey,
+	resolveUnfolded,
+	toDisplayPath,
+	toProjectRelativePath,
+} from "./path-utils.js";
 
 declare const pathKeyBrand: unique symbol;
 declare const baseDirBrand: unique symbol;
 declare const diskPathBrand: unique symbol;
+declare const shownPathBrand: unique symbol;
 
 /** Identity for Map/Set keys and `===`. */
 export interface PathKey {
@@ -24,6 +31,12 @@ export interface BaseDir {
 /** A native path for a syscall or a diagnostic. */
 export interface DiskPath {
 	readonly [diskPathBrand]: true;
+}
+
+/** A path as a person or an agent reads it: text, not a key or a file to open. */
+export interface ShownPath {
+	readonly [shownPathBrand]: true;
+	toString(): string;
 }
 
 export type ResolveResult =
@@ -85,4 +98,17 @@ export function diskPathForSyscall(disk: DiskPath): string {
 export function pathKeyOf(disk: DiskPath): PathKey {
 	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	return normalizeMapKey(diskPathForSyscall(disk)) as unknown as PathKey;
+}
+
+/**
+ * `file` as text, seen from `base`: relative inside it (in the caller's own
+ * spelling through a link), else the whole path, never `../..`; native
+ * separators.
+ */
+export function showPath(base: BaseDir, file: string): ShownPath {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	const folder = base as unknown as string;
+	const shown = toDisplayPath(toProjectRelativePath(file, folder));
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return shown as unknown as ShownPath;
 }
