@@ -989,6 +989,38 @@ describe("lens_diagnostics mode=delta", () => {
 		}
 	});
 
+	// Recurrence guarded (#6758, #6840 review F2): a delta whose findings are
+	// all summarized or filtered takes its own return, which no test read.
+	it("a delta with only summarized or filtered findings names them", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							{
+								line: 1,
+								rule: "r",
+								tool: "ast-grep",
+								message: "note",
+								severity: "hint",
+							},
+						],
+					},
+				],
+				summary: { warnings: 1 },
+			},
+		});
+		const text = async (extra: Record<string, unknown>) =>
+			String((await run(tool, { mode: "delta", ...extra })).content[0].text);
+		const summarized = await text({});
+		expect(summarized).toContain("1 finding summarized or filtered out");
+		expect(summarized).toMatch(/\n {2}Inspect: run /);
+		expect(await text({ excludeRules: ["ast-grep:*"] })).toContain(
+			"No diagnostics matched the active rule filters (1 finding excluded by includeRules/excludeRules).",
+		);
+	});
+
 	it("returns clean message when caches are empty", async () => {
 		const result = await run(makeTool());
 		expect(String(result.content[0].text)).toContain("No");
