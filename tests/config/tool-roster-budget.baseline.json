@@ -59,12 +59,12 @@
 		}
 	},
 	"mcp": {
-		"budget": 21931,
-		"descriptionTotal": 3878,
+		"budget": 21923,
+		"descriptionTotal": 3871,
 		"schemaTotal": 16059,
 		"tools": {
 			"pilens_analyze": {
-				"description": 98,
+				"description": 86,
 				"schema": 823
 			},
 			"pilens_ast_grep_replace": {
@@ -132,7 +132,7 @@
 				"schema": 1248
 			},
 			"pilens_turn_end": {
-				"description": 91,
+				"description": 96,
 				"schema": 201
 			}
 		}

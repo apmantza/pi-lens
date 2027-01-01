@@ -2095,16 +2095,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:8a33dea8~dae8ad93": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
-			"pilens_* tool for an answer and is waiting for it. No pi hook " +
-			"is involved, so no hook budget applies; the await scan covers " +
-			"whole files rather than walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"mcp/server.ts#callTool:8b574bae~59871217": {
 		family: "hook-await",
 		site: "session_start",
@@ -2154,16 +2144,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:d0096ea8~399bce43": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
-			"pilens_* tool for an answer and is waiting for it. No pi hook " +
-			"is involved, so no hook budget applies; the await scan covers " +
-			"whole files rather than walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"mcp/server.ts#callTool:d0096ea8~3ba64d0e": {
 		family: "hook-await",
 		site: "off-hook",
@@ -2201,6 +2181,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
+	"mcp/server.ts#callTool:d0096ea8~bb0a0901": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
+			"pilens_* tool for an answer and is waiting for it. No pi hook " +
+			"is involved, so no hook budget applies; the await scan covers " +
+			"whole files rather than walking reachability.",
+		owner: "#2523 slice 2",
+	},
 	"mcp/server.ts#callTool:d0096ea8~cf386b8b": {
 		family: "hook-await",
 		site: "session_start",
@@ -2221,6 +2211,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 		owner: "#2523 slice 2",
 	},
 	"mcp/server.ts#callTool:d5bcaa8e~be1a6327": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
+			"pilens_* tool for an answer and is waiting for it. No pi hook " +
+			"is involved, so no hook budget applies; the await scan covers " +
+			"whole files rather than walking reachability.",
+		owner: "#2523 slice 2",
+	},
+	"mcp/server.ts#callTool:d6342815~ca6c3c35": {
 		family: "hook-await",
 		site: "off-hook",
 		reason:
@@ -2614,6 +2614,9 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	// which the one-hop walk does not follow. mcp/server.ts now imports them
 	// directly (#6776); hook-edit.ts holds the await of analyzeFile that
 	// server.ts held itself.
+	// server.ts calls `analyzeFile` for `pilens_analyze` again (asking is no
+	// edit), so analyze.ts is one hop too, for the same off-hook request.
+	"clients/mcp/analyze.ts",
 	"clients/mcp/hook-edit.ts",
 	"clients/mcp/ipc.ts",
 	"clients/mcp/review.ts",

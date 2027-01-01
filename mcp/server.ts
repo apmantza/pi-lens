@@ -822,7 +822,7 @@ const ALL_TOOLS = [
 	{
 		name: "pilens_analyze",
 		description:
-			"Check one file now with pi-lens's per-edit pipeline; it does not add the file to the pilens_turn_end list. Example: analyze `src/app.ts` after an edit.",
+			"Check one file now; it is not added to pilens_turn_end. Example: analyze `src/app.ts`.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -967,7 +967,7 @@ const ALL_TOOLS = [
 	{
 		name: "pilens_turn_end",
 		description:
-			"Summarize checks for files changed this turn. Example: pass `files` for a file no after-edit hook reported.",
+			"Summarize checks for files changed this turn. Example: pass `files` for a file no hook reported.",
 		inputSchema: {
 			type: "object",
 			properties: {
