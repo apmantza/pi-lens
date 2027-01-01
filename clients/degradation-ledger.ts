@@ -1854,14 +1854,6 @@ export type DegradationKind =
 	 */
 	| "mcp-warm-socket-held"
 	/**
-	 * `mcp-worklist-write-failed`: #6776: `pilens_analyze`, or a hook older than
-	 * the edit field, analysed a file and could not put it on the worklist, for
-	 * example with an unwritable data directory. The analysis is still answered;
-	 * the next turn end does not see the file. Subject is the project folder,
-	 * once per session, the error in the reason.
-	 */
-	| "mcp-worklist-write-failed"
-	/**
 	 * `mode-suppression`: #5400 narrows this to its one remaining meaning: a
 	 * user-facing notice the host mode cannot render, so it is logged instead of
 	 * shown in print/json mode (#1334, #1366). Subject is the notice surface

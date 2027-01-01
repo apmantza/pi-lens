@@ -716,7 +716,9 @@ describe.skipIf(ambientSocketNameIsShared())(
 	() => {
 		const TEXT = `import a from "x";\n${"// line\n".repeat(20)}one\ntwo\nthree\n`;
 		const WHOLE = "1-25 importsChanged";
-		const NAMES = "twice again gone odd failed old held stuck".split(" ");
+		const NAMES = "twice again gone odd failed old held edited asked".split(
+			" ",
+		);
 		const file = (name: string) => `src/${name}.ts`;
 		let project: Awaited<ReturnType<typeof startHookedProject>>;
 		const change = (name: string, from: string, to?: string) =>
@@ -773,20 +775,16 @@ describe.skipIf(ambientSocketNameIsShared())(
 			});
 		});
 
-		// #6833 review F7: the finished analysis was answered with an error.
-		it("a question while the worklist cannot be written: its answer", async () => {
-			const at = path.join(project.proj, file("stuck"));
-			const data = path.dirname(project.turnState);
-			fs.renameSync(data, `${data}.aside`);
-			fs.writeFileSync(data, "");
-			try {
-				const reply = await requestWarmAnalyze(project.proj, at);
-				expect(reply?.filePath).toBe(at);
-			} finally {
-				// A copy, no rename: the server may have made the folder again.
-				fs.rmSync(data, { recursive: true, force: true });
-				fs.cpSync(`${data}.aside`, data, { recursive: true });
-			}
+		it("a hook edit of one file, a question about another: only the edit", async () => {
+			await project.edited(change("edited", "one\n", "1\n"));
+			await project.ask(file("asked"));
+			expect(project.recordOf(file("edited")).worklist).toBe(
+				"src/edited.ts 22-22",
+			);
+			expect(project.recordOf(file("asked"))).toEqual({
+				worklist: "no entry",
+				changeLog: [],
+			});
 		});
 
 		it.each([
@@ -803,15 +801,16 @@ describe.skipIf(ambientSocketNameIsShared())(
 			});
 		});
 
-		// A hook of the version before sends the file and the folder only.
-		it("an old hook: the worklist entry it always got", async () => {
+		// A released hook (v4.9.1) sends `{file, cwd}` and nothing else: the
+		// socket's caller is a hook, so its edit must not be lost.
+		it("an old hook: an edit with unknown lines", async () => {
 			change("old", "one\n", "1\n");
 			const at = path.join(project.proj, file("old"));
 			const reply = await requestWarmAnalyze(project.proj, at);
 			expect(reply?.filePath).toBe(at);
 			expect(project.recordOf(file("old"))).toEqual({
 				worklist: `src/old.ts ${WHOLE}`,
-				changeLog: [],
+				changeLog: ["agent-tool:unknown src/old.ts 1-25 file seq 1"],
 			});
 		});
 

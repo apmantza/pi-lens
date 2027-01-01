@@ -72,6 +72,7 @@ import {
 	symbolSearch,
 	treeSitterRuntimeStatus,
 } from "../clients/lens-engine.js";
+import { analyzeFile } from "../clients/mcp/analyze.js";
 import { analyzeForSession } from "../clients/mcp/hook-edit.js";
 import { createMcpHost } from "../clients/mcp/host-shim.js";
 import {
@@ -511,7 +512,7 @@ function startIpcServer(): void {
 								const result = await analyzeForSession(
 									req.file,
 									req.cwd,
-									{ updateGraph: true },
+									{ refreshCaches: true },
 									req.edit,
 								);
 								socket.end(`${JSON.stringify({ result })}\n`);
@@ -821,7 +822,7 @@ const ALL_TOOLS = [
 	{
 		name: "pilens_analyze",
 		description:
-			"Run pi-lens's per-edit dispatch pipeline on one file. Example: analyze `src/app.ts` after an edit.",
+			"Check one file now with pi-lens's per-edit pipeline; it does not add the file to the pilens_turn_end list. Example: analyze `src/app.ts` after an edit.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -966,7 +967,7 @@ const ALL_TOOLS = [
 	{
 		name: "pilens_turn_end",
 		description:
-			"Summarize checks for files changed this turn. Example: pass `files` for an unanalysed file.",
+			"Summarize checks for files changed this turn. Example: pass `files` for a file no after-edit hook reported.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -1149,8 +1150,8 @@ async function callTool(
 		// with no dependency on warm-process-only state (unlike module_report's
 		// review graph or the warm LSP fleet). So a stale warm build force-routes
 		// to fresh even when the caller asked for warm: analyze's whole value is
-		// its diagnostics being CORRECT, and warm-only side effects (turn-state
-		// registration, graph update) are worth losing for one call rather than
+		// its diagnostics being CORRECT, and warm-only side effects (the graph
+		// and word-index refresh) are worth losing for one call rather than
 		// silently answering with old dispatch logic.
 		const forcedFresh = requestedMode === "warm" && isWarmBuildStale();
 		const mode = requestedMode === "fresh" || forcedFresh ? "fresh" : "warm";
@@ -1175,14 +1176,13 @@ async function callTool(
 		}
 
 		await ensureReady(cwd);
-		// Warm = an edit-detection path: register the file so pilens_turn_end picks
-		// it up without an explicit file list, and maintain the review graph
-		// (#536) so pilens_module_report/pilens_symbol_search reflect files
-		// analyzed via MCP, not just session-start state. `fresh` (above) stays
-		// read-only — it's an ephemeral forked worker.
-		const result = await analyzeForSession(file, cwd, {
+		// Asking is no edit (#6776): nothing joins the turn end's worklist. It
+		// does refresh the graph and the word index (#536), or a host without an
+		// after-edit hook gets a `pilens_symbol_search` that misses the new text.
+		// `fresh` (above) stays read-only: it's an ephemeral forked worker.
+		const result = await analyzeFile(file, cwd, {
 			flags,
-			updateGraph: true,
+			refreshCaches: true,
 		});
 		return formatAnalyze(result, cwd, "warm");
 	}

@@ -844,9 +844,16 @@ export async function startHookedProject(
 	});
 	const data = serverDataDir(env.PILENS_DATA_DIR);
 	const turnState = path.join(data, "turn-state.json");
+	let id = 2;
 	return {
 		proj,
 		turnState,
+		/** What an agent does: ask for one file's diagnostics. */
+		ask: (file: string) =>
+			server.request(++id, "tools/call", {
+				name: "pilens_analyze",
+				arguments: { file: path.join(proj, file), cwd: proj },
+			}),
 		/** Run the hook bin with the payload of an edit that landed. */
 		edited: (payload: Record<string, unknown>): Promise<string> =>
 			hook(proj, env, { hook_event_name: "PostToolUse", ...payload }, []),

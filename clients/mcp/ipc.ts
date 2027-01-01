@@ -754,8 +754,9 @@ export interface WarmAnalyzeRequest {
 	file: string;
 	cwd: string;
 	/**
-	 * Present when the file was just edited. A server older than the field reads
-	 * past it, and a hook older than the field asks as `pilens_analyze` does.
+	 * What the hook knows of the edit. A server older than the field reads past
+	 * it. A request without it comes from a hook older than the field, and is an
+	 * edit of unknown lines.
 	 */
 	edit?: HookEdit;
 }
