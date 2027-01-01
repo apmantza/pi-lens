@@ -2,6 +2,10 @@ import * as fs from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	_resetDiagnosticsPublishForTests,
 	BUS_DIAGNOSTICS_EVENT,
 	type PilensDiagnosticsPayload,
@@ -145,6 +149,7 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		recordDiagnostics(gone, [row("boom")]);
 		await flushed();
 		const held = Date.now();
+		resetDegradationLedger();
 		fs.rmSync(gone);
 		await reconcileStaleWidgetFiles();
 		await flushed();
@@ -163,6 +168,12 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		expect(said()).toEqual([]);
 		expect(admitted).toBe(false);
 		expect(exportWidgetState().files).toEqual([]);
+		// Six refused writes, one record of it.
+		expect(
+			getDegradationSummary().find(
+				(d) => d.kind === "widget-write-for-deleted-file",
+			)?.count,
+		).toBe(1);
 
 		// Written again, it is a file like any other.
 		file("gone.ts");
