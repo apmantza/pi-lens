@@ -72,7 +72,7 @@ import {
 	symbolSearch,
 	treeSitterRuntimeStatus,
 } from "../clients/lens-engine.js";
-import { analyzeFile } from "../clients/mcp/analyze.js";
+import { analyzeForSession } from "../clients/mcp/hook-edit.js";
 import { createMcpHost } from "../clients/mcp/host-shim.js";
 import {
 	boundUnixSocketKeepsIdentity,
@@ -508,10 +508,12 @@ function startIpcServer(): void {
 							// #5700: the hook route spawns the same resident server, so it
 							// restarts the same idle window as a tool call, at start and end.
 							await withMcpLspIdleWindow(async () => {
-								const result = await analyzeFile(req.file, req.cwd, {
-									registerTurnState: true,
-									updateGraph: true,
-								});
+								const result = await analyzeForSession(
+									req.file,
+									req.cwd,
+									{ updateGraph: true },
+									req.edit,
+								);
 								socket.end(`${JSON.stringify({ result })}\n`);
 							});
 						} catch (err) {
@@ -1178,9 +1180,8 @@ async function callTool(
 		// (#536) so pilens_module_report/pilens_symbol_search reflect files
 		// analyzed via MCP, not just session-start state. `fresh` (above) stays
 		// read-only — it's an ephemeral forked worker.
-		const result = await analyzeFile(file, cwd, {
+		const result = await analyzeForSession(file, cwd, {
 			flags,
-			registerTurnState: true,
 			updateGraph: true,
 		});
 		return formatAnalyze(result, cwd, "warm");

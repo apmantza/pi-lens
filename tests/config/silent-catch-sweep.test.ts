@@ -877,10 +877,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	},
 	"clients/mcp/analyze.ts": {
-		silent: 5,
-		sites: "242992710fcbf1d4",
+		silent: 4,
+		sites: "8c6166bd55f18b00",
 		reason: PRE_RULE,
-	}, // :485, :503, :600, :618, :660
+	}, // :504, :522, :668, :733 (5 -> 4, #6776: the worklist entry's catch went with its fold onto addWholeFilesToWorklist)
 	"clients/mcp/ipc.ts": {
 		silent: 6,
 		sites: "b22e4a1cef948ecb",
@@ -893,9 +893,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :92
 	"clients/mcp/session.ts": {
 		silent: 1,
-		sites: "a040008995acda53",
+		sites: "fbcc7c4611c26cb0",
 		reason: PRE_RULE,
-	}, // :320
+	}, // :583 (#6776: the same catch, now in addWholeFilesToWorklist)
 	"clients/memory-sampler.ts": {
 		silent: 2,
 		sites: "3c6855cadbc19a45",
@@ -1147,10 +1147,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 5,
-		sites: "fcb960fb95a12b1e",
+		silent: 4,
+		sites: "4998d741a55e3d4b",
 		reason: SHARP_TOOL_RESULT,
-	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce; 6 -> 5, #4483: `getFileStateHash` moved to content-stamp.ts)
+	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce; 6 -> 5, #4483: `getFileStateHash` moved to content-stamp.ts; 5 -> 4, #6776: the range reading's catch went with its fold onto recordFileEdited)
 	// 20 -> 13 (#6165): the test runs' seven moved to
 	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
 	// 13 -> 9 (#6165): the dead-code lane's four moved with it.

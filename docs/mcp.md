@@ -424,11 +424,12 @@ be exercised + debugged directly through Claude Code without running pi.
 - [ ] **booboo** full-codebase review tool (`/lens-booboo` → handleBooboo:
   complexity, AI-slop, TODOs, dead-code, dupes, type-coverage).
 - [ ] **command-equivalents**: TDI (technical-debt index), tool-status, git-guard.
-- [x] **auto turn-state from analyze** — `analyzeFile` gains opt-in
-  `registerTurnState` (default off so `fresh` benchmarking stays pure); the
-  edit-detection paths (warm `pilens_analyze` + the `pi-lens-analyze` hook bin's
-  warm route) enable it → write the file to on-disk turn-state via
-  `addModifiedRange`. The hook bin's cold fallback registers nothing: that
+- [x] **auto turn-state from analyze** — `analyzeForSession`
+  (`clients/mcp/hook-edit.ts`) puts the file on the on-disk turn-state for warm
+  `pilens_analyze` and for the `pi-lens-analyze` hook bin's warm route; `fresh`
+  benchmarking calls `analyzeFile` and stays pure. For an edit the hook reports,
+  only the lines its payload names count as changed, and the change log gets a
+  row, as in pi (#6776). The hook bin's cold fallback registers nothing: that
   process is no session, so no turn end of its own would read the entry (#5987).
   `pilens_turn_end` `files` is now OPTIONAL — call it with no args after edits and
   it picks up the auto-registered worklist. 2 unit tests + live-confirmed

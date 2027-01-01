@@ -44,6 +44,7 @@ import type { McpAnalyzeResult } from "../clients/mcp/analyze.js";
 import { verdictUncheckedReason } from "../clients/dispatch/types.js";
 import {
 	recordTurnEndOutcome,
+	type HookEdit,
 	requestWarmAnalyze,
 	requestWarmTurnEnd,
 	type WarmDiagnosticsFailureReason,
@@ -111,7 +112,26 @@ function formatReport(result: McpAnalyzeResult, cwd: string): string {
 interface HookPayload {
 	cwd?: string;
 	hook_event_name?: string;
+	tool_name?: string;
+	tool_use_id?: string;
 	tool_input?: { file_path?: string; path?: string };
+	/** An error text when the call failed. */
+	tool_response?: { structuredPatch?: unknown } | string | null;
+}
+
+/** The landed edit a payload tells of. Only PostToolUse follows one. */
+function hookEditOf(payload: HookPayload | undefined): HookEdit | undefined {
+	if (payload?.hook_event_name !== "PostToolUse") return undefined;
+	const response = payload.tool_response;
+	const tool = payload.tool_name || "unnamed";
+	return {
+		tool,
+		id: payload.tool_use_id,
+		patch:
+			tool === "Edit" && typeof response === "object"
+				? response?.structuredPatch
+				: undefined,
+	};
 }
 
 /**
@@ -329,7 +349,12 @@ async function main(): Promise<void> {
 		if (!file) process.exit(0); // nothing to analyze — stay silent
 
 		// Warm path first; a cold fallback avoids loading the graph until needed.
-		let result = await requestWarmAnalyze(cwd, file);
+		let result = await requestWarmAnalyze(
+			cwd,
+			file,
+			undefined,
+			hookEditOf(payload),
+		);
 		if (!result) {
 			const { analyzeFile } = await import("../clients/mcp/analyze.js");
 			// #5987: no turn-state entry. This process is no session: its entry

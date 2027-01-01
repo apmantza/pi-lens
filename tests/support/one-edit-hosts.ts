@@ -62,6 +62,8 @@ export type FileEdit =
 export interface Scenario {
 	/** The project as committed; `src/target.ts` is the file the facts name. */
 	files: Record<string, string>;
+	/** Links to folders of the project, by name. */
+	links?: Record<string, string>;
 	/** One list of edits per turn. */
 	turns: readonly (readonly FileEdit[])[];
 	/** What the language server answers. */
@@ -116,6 +118,8 @@ function seed(proj: string, scenario: Scenario): string {
 	);
 	for (const [file, content] of Object.entries(scenario.files))
 		write(file, content);
+	for (const [link, folder] of Object.entries(scenario.links ?? {}))
+		fs.symlinkSync(path.join(proj, folder), path.join(proj, link), "junction");
 	// The project's own rules: a finding that depends on no installed tool.
 	for (const [id, call, tier] of [
 		["RULE", "mustNotCall", "blocking"],
@@ -297,8 +301,8 @@ const graphBuilt = async (
 	);
 };
 
-/** A worklist file as text. */
-function worklist(file: string): string {
+/** A worklist file as text. It names its owner's kind only when it is not `host`. */
+function worklist(file: string, host: "pi" | "mcp"): string {
 	if (!fs.existsSync(file)) return "empty";
 	const state = JSON.parse(fs.readFileSync(file, "utf8")) as {
 		files: Record<
@@ -329,8 +333,9 @@ function worklist(file: string): string {
 		"turnCycles",
 		"maxCycles",
 	]);
+	const kind = state.owner?.kind;
 	return rows.length > 0
-		? `${state.owner?.kind}: ${rows.sort().join("; ")}${rest}`
+		? `${kind === host ? "" : `${kind}: `}${rows.sort().join("; ")}${rest}`
 		: `empty${rest}`;
 }
 
@@ -665,13 +670,104 @@ export default (pi) => pi.on("tool_result", ({ toolName }) => {
 		turnEnd,
 		worklist: scenario.turns.flatMap(({ length }) => {
 			last += length;
-			return length > 0 ? [worklist(path.join(copies, String(last - 1)))] : [];
+			return length > 0
+				? [worklist(path.join(copies, String(last - 1)), "pi")]
+				: [];
 		}),
 		commit: gate.includes(GATE_BLOCK) ? "refused" : afterCommit(gate, proj),
 		stderr: [],
 		session: plain(text("lens_diagnostics")[0] ?? "", proj),
 		graph: graphOf(text("module_report").at(-1) ?? ""),
 		wordIndex: indexed(text("symbol_search").at(-1) ?? "", target),
+	};
+}
+
+/**
+ * The one hunk of a one-place change, as Claude Code 2.1.358 sends it (captured
+ * from a real session): 1-based starts and three lines of context.
+ */
+function structuredPatch(before: string, after: string): unknown[] {
+	const [old, now] = [before, after].map((text) =>
+		text.replace(/\n$/, "").split("\n"),
+	);
+	let head = 0;
+	while (head < old.length && head < now.length && old[head] === now[head])
+		head += 1;
+	let tail = 0;
+	while (
+		tail < Math.min(old.length, now.length) - head &&
+		old.at(-1 - tail) === now.at(-1 - tail)
+	)
+		tail += 1;
+	if (head === old.length && head === now.length) return [];
+	const from = Math.max(0, head - 3);
+	const removed = old.slice(head, old.length - tail);
+	const added = now.slice(head, now.length - tail);
+	const below = old.slice(old.length - tail).slice(0, 3);
+	const context = head - from + below.length;
+	return [
+		{
+			oldStart: from + 1,
+			oldLines: context + removed.length,
+			newStart: from + 1,
+			newLines: context + added.length,
+			lines: [
+				...old.slice(from, head).map((line) => ` ${line}`),
+				...removed.map((line) => `-${line}`),
+				...added.map((line) => `+${line}`),
+				...below.map((line) => ` ${line}`),
+			],
+		},
+	];
+}
+
+let toolUses = 0;
+
+/**
+ * Do what Claude Code's `Edit` (`to` given) or `Write` does to the file, and
+ * return the part of its PostToolUse payload that tells of it.
+ */
+export function editAsClaudeCode(
+	at: string,
+	from: string,
+	to?: string,
+): Record<string, unknown> {
+	const before = fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
+	const after = to === undefined ? from : (before ?? "").replace(from, to);
+	fs.writeFileSync(at, after);
+	const shared = {
+		filePath: at,
+		originalFile: before ?? null,
+		structuredPatch: before === undefined ? [] : structuredPatch(before, after),
+		userModified: false,
+	};
+	return {
+		tool_use_id: `toolu_${++toolUses}`,
+		...(to === undefined
+			? {
+					tool_name: "Write",
+					tool_input: { file_path: at, content: from },
+					tool_response: {
+						type: before === undefined ? "create" : "update",
+						content: from,
+						...shared,
+					},
+				}
+			: {
+					tool_name: "Edit",
+					tool_input: {
+						file_path: at,
+						old_string: from,
+						new_string: to,
+						replace_all: false,
+					},
+					tool_response: {
+						oldString: from,
+						newString: to,
+						replaceAll: false,
+						...shared,
+					},
+				}),
 	};
 }
 
@@ -718,6 +814,57 @@ function hook(
 	});
 }
 
+const hookEnv = (home: string) => ({
+	PILENS_DATA_DIR: path.join(home, "data"),
+	PI_LENS_HOME: path.join(home, "home"),
+	PI_LENS_TEST_MODE: "0",
+	PI_LENS_ALLOW_SLOW_FS_SCAN: "1",
+	PI_LENS_WARM_STALENESS_CHECK: "0",
+});
+
+/** A resident server alone, for what the after-edit hook makes it record. */
+export async function startHookedProject(
+	root: string,
+	files: Record<string, string>,
+) {
+	const home = path.join(root, "hooked");
+	const proj = path.join(home, "proj");
+	seed(proj, { files, turns: [] });
+	const env = hookEnv(home);
+	const server = new McpHarness({ cwd: proj, env, defaultTimeoutMs: 60_000 });
+	await server.request(1, "initialize", {
+		protocolVersion: "2025-06-18",
+		capabilities: {},
+		clientInfo: { name: "hooked", version: "0" },
+	});
+	server.notify("notifications/initialized");
+	await server.request(2, "tools/call", {
+		name: "pilens_session_start",
+		arguments: { cwd: proj },
+	});
+	const data = serverDataDir(env.PILENS_DATA_DIR);
+	const turnState = path.join(data, "turn-state.json");
+	return {
+		proj,
+		turnState,
+		/** Run the hook bin with the payload of an edit that landed. */
+		edited: (payload: Record<string, unknown>): Promise<string> =>
+			hook(proj, env, { hook_event_name: "PostToolUse", ...payload }, []),
+		/** What the session holds of one file: its worklist entry and its rows. */
+		recordOf(file: string): { worklist: string; changeLog: string[] } {
+			const about = (row: string): boolean => row.includes(`${file} `);
+			return {
+				worklist:
+					worklist(turnState, "mcp").split("; ").find(about) ?? "no entry",
+				changeLog: stored(proj, data, env.PI_LENS_HOME, file).changeLog.filter(
+					about,
+				),
+			};
+		},
+		dispose: () => server.dispose(),
+	};
+}
+
 /** Claude Code: the bytes land on disk, then the after-edit and Stop hooks run. */
 export async function throughMcp(
 	root: string,
@@ -727,13 +874,7 @@ export async function throughMcp(
 	const home = path.join(root, "mcp", name);
 	const proj = path.join(home, "proj");
 	const target = seed(proj, scenario);
-	const env = {
-		PILENS_DATA_DIR: path.join(home, "data"),
-		PI_LENS_HOME: path.join(home, "home"),
-		PI_LENS_TEST_MODE: "0",
-		PI_LENS_ALLOW_SLOW_FS_SCAN: "1",
-		PI_LENS_WARM_STALENESS_CHECK: "0",
-	};
+	const env = hookEnv(home);
 	const server = new McpHarness({ cwd: proj, env, defaultTimeoutMs: 60_000 });
 	try {
 		let id = 0;
@@ -781,14 +922,7 @@ export async function throughMcp(
 					};
 				} else {
 					const [file, from, to] = change;
-					const at = path.join(proj, file);
-					fs.writeFileSync(
-						at,
-						to === undefined
-							? from
-							: fs.readFileSync(at, "utf8").replace(from, to),
-					);
-					payload = { tool_input: { file_path: at } };
+					payload = editAsClaudeCode(path.join(proj, file), from, to);
 				}
 				const out = await run({ hook_event_name: "PostToolUse", ...payload });
 				told.push(split(plain(out, proj)));
@@ -797,6 +931,7 @@ export async function throughMcp(
 				lists.push(
 					worklist(
 						path.join(serverDataDir(env.PILENS_DATA_DIR), "turn-state.json"),
+						"mcp",
 					),
 				);
 			turnEnd.push(plain(await run({ hook_event_name: "Stop" }), proj));
