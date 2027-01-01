@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { BoundedLruCache } from "../bounded-cache.js";
 import * as path from "node:path";
-import { realpathOrResolve } from "../path-utils.js";
+import { realpathOrResolve, walkUpDirs } from "../path-utils.js";
 import {
 	findGoverningTsconfigDir,
 	getDirectoryMarkers,
@@ -203,15 +203,15 @@ function isFile(file: string): boolean {
 }
 
 /** The name in the nearest `package.json` at or above `dir`. */
-function packageNameAbove(dir: string): unknown {
-	for (let at = dir; ; at = path.dirname(at)) {
+function packageNameAbove(dir: string): string | undefined {
+	for (const at of walkUpDirs(dir, { spelling: true })) {
 		const manifest = path.join(at, "package.json");
-		if (isFile(manifest)) {
-			const read = readResolverJson<{ name?: unknown }>(manifest, parseJsonc);
-			return read.kind === "ok" ? read.value?.name : undefined;
-		}
-		if (path.dirname(at) === at) return undefined;
+		if (!isFile(manifest)) continue;
+		const read = readResolverJson<{ name?: unknown }>(manifest, parseJsonc);
+		const name = read.kind === "ok" ? read.value?.name : undefined;
+		return typeof name === "string" ? name : undefined;
 	}
+	return undefined;
 }
 
 /**
@@ -257,13 +257,14 @@ function followExtends(
 export function governingConfigPath(filePath: string): string | undefined {
 	const start = path.dirname(path.resolve(filePath));
 	const tsconfigDir = governingTsconfigDir(start);
-	for (let dir = start; ; dir = path.dirname(dir)) {
+	// `spelling`: compared with `tsconfigDir`, which climbs the caller's spelling.
+	for (const dir of walkUpDirs(start, { spelling: true })) {
 		const jsconfig = path.join(dir, "jsconfig.json");
 		if (isFile(jsconfig)) {
 			if (dir !== tsconfigDir) return jsconfig;
 			if (/\.[cm]?jsx?$/i.test(filePath)) return undefined;
 		}
-		if (dir === tsconfigDir || path.dirname(dir) === dir) break;
+		if (dir === tsconfigDir) break;
 	}
 	return tsconfigDir && path.join(tsconfigDir, "tsconfig.json");
 }

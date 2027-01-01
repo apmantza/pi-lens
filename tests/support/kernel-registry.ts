@@ -1277,6 +1277,14 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["hasWorkspaceManifest:6edc6887"],
 			reason: MODULE_RESOLUTION,
 		},
+		"clients/review-graph/tsconfig-paths.ts#root-climb": {
+			sites: [
+				"7f06dd88",
+				"packageNameAbove:3472f8ed",
+				"governingConfigPath:999fbd88",
+			],
+			reason: CONFIG_LOOKUP,
+		},
 		"clients/review-graph/workspace-modules.ts#marker-list": {
 			sites: ["readModuleGraph:f254a4fe"],
 			reason: MODULE_RESOLUTION,

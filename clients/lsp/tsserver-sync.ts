@@ -135,7 +135,9 @@ export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
 
 /** tsserver `reloadProjects`; true when the server accepted it. `send` bounds the wait. */
 export async function reloadTsserverProjects(
-	send: (params: object) => Promise<{ success?: boolean } | undefined>,
+	send: (
+		params: Record<string, unknown>,
+	) => Promise<{ success?: boolean } | undefined>,
 ): Promise<boolean> {
 	const params = {
 		command: TSSERVER_REQUEST_COMMAND,
