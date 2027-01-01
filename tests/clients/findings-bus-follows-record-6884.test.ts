@@ -42,7 +42,10 @@ const wire = () =>
 			sent.push(payload as PilensDiagnosticsPayload);
 	});
 const flushed = () => Promise.resolve();
-const row = (message: string, extra: object = {}) => ({
+const row = (
+	message: string,
+	extra: { line?: number; tool?: string; serverId?: string | undefined } = {},
+) => ({
 	tool: "lsp",
 	serverId: "typescript",
 	severity: "error",

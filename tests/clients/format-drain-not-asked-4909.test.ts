@@ -101,7 +101,12 @@ const ruby = () =>
 		Gemfile: "gem 'standard'\ngem 'rubocop'\n",
 	});
 
-const drain = (service: object = new FormatService("format-not-asked", true)) =>
+const drain = (
+	service: Pick<FormatService, "recordRead" | "formatFile"> = new FormatService(
+		"format-not-asked",
+		true,
+	),
+) =>
 	handleAgentEnd({
 		ctxCwd: env.tmpDir,
 		getFlag: (name: string) => name === "no-lsp",
@@ -251,7 +256,7 @@ describe("pilens:format:done names the formatter that did not format", () => {
 			name: "rustfmt",
 			success: true,
 			changed: false,
-			outcome: "unavailable",
+			outcome: "unavailable" as const,
 			error: "rustfmt: formatter executable not found",
 		};
 		await drain({

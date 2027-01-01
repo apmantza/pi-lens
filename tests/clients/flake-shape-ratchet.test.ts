@@ -1941,6 +1941,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the shipped real pi host must reload the built extension and keep a third-party v1 bridge read connected to the live runtime across that lifecycle boundary (#4169)",
 	},
+	"real-process-spawn:real-harness/bus-listener-6884.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only a real pi host builds a new event bus and loads a listener extension again at /new (#6884)",
+	},
 	// 2026-10-07 (#4081): 1 -> 3. Whether teardown waits for, tree-kills and
 	// bounds a real child and its detached grandchildren, and whether removal
 	// outlasts a live writer, are only observable against real processes: an
@@ -2069,11 +2074,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the cache-only reports are built by the real pi host's lens_diagnostics tool after a real write; no in-process double reaches the text a model reads (#5287)",
-	},
-	"real-process-spawn:real-harness/bus-listener-6884.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"only a real pi host builds a new event bus and loads a listener extension again at /new (#6884)",
 	},
 	// #3870: the detector tests drive the analyzer's real CLI entry point as a
 	// real node subprocess over redacted fixture logs; an in-process call could
