@@ -125,12 +125,11 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 	});
 
 	it("releases the hold of a moved test", async () => {
-		const [file] = hold("a.test.ts");
-		h.edit("src.ts", "export const a = 1;\n");
-		await h.turnEnd({ flags: GUARD });
+		const [file, other] = hold("a.test.ts", "b.test.ts");
 		fs.renameSync(file as string, h.pathOf("moved.test.ts"));
 
-		expect((await commit())?.block).toBeFalsy();
+		expect((await commit())?.block).toBe(true);
+		expect(held()?.testFailureFiles).toEqual([other]);
 	});
 
 	it("says it at a read-only turn end", async () => {
@@ -231,15 +230,19 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		},
 	);
 
-	it("keeps the hold when the file system refuses the stat", () => {
-		// A link loop answers ELOOP on every platform that has links, root too.
-		const [file] = hold("a.test.ts");
-		h.remove("a.test.ts");
-		fs.symlinkSync(path.basename(file as string), file as string);
+	const links = process.platform !== "win32";
+	it.skipIf(!links)(
+		"keeps the hold when the file system refuses the stat",
+		() => {
+			// A link loop answers ELOOP, root too; Windows needs a privilege to link.
+			const [file] = hold("a.test.ts");
+			h.remove("a.test.ts");
+			fs.symlinkSync(path.basename(file as string), file as string);
 
-		expect(
-			releaseDeletedTestHolds(h.runtime, h.cacheManager, h.cwd),
-		).toBeUndefined();
-		expect(held()?.testFailureFiles).toHaveLength(1);
-	});
+			expect(
+				releaseDeletedTestHolds(h.runtime, h.cacheManager, h.cwd),
+			).toBeUndefined();
+			expect(held()?.testFailureFiles).toHaveLength(1);
+		},
+	);
 });
