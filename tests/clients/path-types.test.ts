@@ -83,26 +83,24 @@ describe("showPath", () => {
 		expect(show(root)).toBe(root);
 	});
 
-	it.skipIf(process.platform === "win32")(
-		"keeps the spelling through a link and relativizes a linked folder",
-		() => {
-			const dir = fs.realpathSync.native(
-				fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-shown-")),
-			);
-			try {
-				fs.mkdirSync(path.join(dir, "real"));
-				fs.writeFileSync(path.join(dir, "real", "a.ts"), "");
-				fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
-				const from = (base: string, file: string) =>
-					showPath(
-						toolBaseDir(path.join(dir, base)),
-						path.join(dir, file),
-					).toString();
-				expect(from(".", "link/a.ts")).toBe(path.join("link", "a.ts"));
-				expect(from("link", "real/a.ts")).toBe("a.ts");
-			} finally {
-				removeTempDirSync(dir);
-			}
-		},
-	);
+	it("keeps the spelling through a link and relativizes a linked folder", (context) => {
+		context.skip(process.platform === "win32", "symlinks need a privilege");
+		const dir = fs.realpathSync.native(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-shown-")),
+		);
+		try {
+			fs.mkdirSync(path.join(dir, "real"));
+			fs.writeFileSync(path.join(dir, "real", "a.ts"), "");
+			fs.symlinkSync(path.join(dir, "real"), path.join(dir, "link"));
+			const from = (base: string, file: string) =>
+				showPath(
+					toolBaseDir(path.join(dir, base)),
+					path.join(dir, file),
+				).toString();
+			expect(from(".", "link/a.ts")).toBe(path.join("link", "a.ts"));
+			expect(from("link", "real/a.ts")).toBe("a.ts");
+		} finally {
+			removeTempDirSync(dir);
+		}
+	});
 });
