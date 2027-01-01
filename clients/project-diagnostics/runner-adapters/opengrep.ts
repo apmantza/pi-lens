@@ -1,4 +1,5 @@
-import * as path from "node:path";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import type { OpengrepFinding, OpengrepResult } from "../../opengrep-client.js";
 import type { ProjectDiagnostic, ProjectDiagnosticSeverity } from "../types.js";
 
@@ -28,10 +29,9 @@ function opengrepFindingToProjectDiagnostic(
 ): ProjectDiagnostic {
 	const { severity, blocking } = severityFor(finding.severity);
 	const cweSuffix = finding.cwe?.length ? ` (${finding.cwe[0]})` : "";
+	const at = reportedPath(toolBaseDir(cwd), finding.path, cwd);
 	return {
-		filePath: path.isAbsolute(finding.path)
-			? finding.path
-			: path.resolve(cwd, finding.path),
+		filePath: at.filePath,
 		line: finding.startLine,
 		column: finding.startCol,
 		severity,
@@ -39,7 +39,7 @@ function opengrepFindingToProjectDiagnostic(
 		tool: "opengrep",
 		runner: "opengrep",
 		rule: `opengrep:${finding.checkId}`,
-		message: `${finding.message}${cweSuffix}`,
+		message: `${at.note}${finding.message}${cweSuffix}`,
 		source: "project-scan",
 	};
 }

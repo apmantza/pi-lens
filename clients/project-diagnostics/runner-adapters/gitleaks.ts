@@ -1,5 +1,6 @@
-import * as path from "node:path";
 import type { GitleaksFinding, GitleaksResult } from "../../gitleaks-client.js";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import type { ProjectDiagnostic } from "../types.js";
 
 /**
@@ -26,17 +27,16 @@ export function gitleaksFindingToProjectDiagnostic(
 		finding.pathStatus !== "scratch" &&
 		finding.pathStatus !== "ignored" &&
 		finding.pathStatus !== "nested-repository";
+	const at = reportedPath(toolBaseDir(cwd), finding.file, cwd);
 	return {
-		filePath: path.isAbsolute(finding.file)
-			? finding.file
-			: path.resolve(cwd, finding.file),
+		filePath: at.filePath,
 		line: finding.startLine,
 		severity: isBlocking ? "error" : "info",
 		semantic: isBlocking ? "blocking" : "none",
 		tool: "gitleaks",
 		runner: "gitleaks",
 		rule: `gitleaks:${finding.ruleId}`,
-		message: `Potential secret: ${finding.description || finding.ruleId}${statusSuffix}`,
+		message: `${at.note}Potential secret: ${finding.description || finding.ruleId}${statusSuffix}`,
 		source: "project-scan",
 	};
 }

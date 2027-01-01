@@ -427,12 +427,12 @@ describe("project diagnostics adapters", () => {
 			severity: "warning",
 			runner: "jscpd",
 			rule: "jscpd:duplicate",
-			message: `Duplicate code (18 lines) — also at ${path.join("src", "b.ts")}:80`,
+			message: `Duplicate code (18 lines) — also at src/b.ts:80`,
 		});
 		expect(diags[1]).toMatchObject({
 			filePath: path.join(tmp, "src/b.ts"),
 			line: 80,
-			message: `Duplicate code (18 lines) — also at ${path.join("src", "a.ts")}:42`,
+			message: `Duplicate code (18 lines) — also at src/a.ts:42`,
 		});
 	});
 
@@ -484,6 +484,16 @@ describe("project diagnostics adapters", () => {
 		]);
 		// Same member set → emitted once (one diagnostic per file, not per anchor).
 		expect(diags).toHaveLength(2);
+	});
+
+	// Recurrence: a dedupe key that drops the resolved file name collapses every
+	// cycle onto the first one.
+	it("keeps two madge cycles with different members", () => {
+		const diags = circularDepsToProjectDiagnostics(tmp, [
+			{ file: "src/a.ts", path: ["src/a.ts", "src/b.ts"] },
+			{ file: "src/c.ts", path: ["src/c.ts", "src/d.ts"] },
+		]);
+		expect(diags).toHaveLength(4);
 	});
 
 	it("maps call-graph impact findings to non-blocking diagnostics on the CALLER's file, with no line", () => {
