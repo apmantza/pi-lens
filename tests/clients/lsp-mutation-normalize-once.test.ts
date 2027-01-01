@@ -66,6 +66,7 @@ describe("lsp-mutation normalizes each path once (#2016)", () => {
 						},
 						fileDetails: files.map((filePath) => ({
 							filePath,
+							writtenPath: filePath,
 							range: { start: 1, end: 2 },
 							importsChanged: false,
 						})),

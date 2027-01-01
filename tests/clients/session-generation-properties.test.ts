@@ -295,6 +295,7 @@ async function execute(
 							fileDetails: [
 								{
 									filePath: writer.file,
+									writtenPath: writer.file,
 									range: { start: 1, end: 1 },
 									importsChanged: false,
 								},

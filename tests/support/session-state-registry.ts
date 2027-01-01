@@ -1028,6 +1028,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 							fileDetails: [
 								{
 									filePath,
+									writtenPath: filePath,
 									range: { start: 1, end: 1 },
 									importsChanged: false,
 								},

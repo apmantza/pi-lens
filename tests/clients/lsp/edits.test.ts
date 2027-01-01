@@ -496,7 +496,10 @@ describe("LSP workspace edits", () => {
 						(_, index) => index,
 					),
 					operationCounts: { textEdits: 100, create: 10, rename: 5, delete: 5 },
-					fileDetails: files.map((filePath) => ({ filePath })),
+					fileDetails: files.map((filePath) => ({
+						filePath,
+						writtenPath: filePath,
+					})),
 				},
 			],
 		});
