@@ -1242,22 +1242,12 @@
   ]
  },
  "clients/runtime-turn.ts": {
-  "claim": {
-   "`Deferred runner ${pending.runnerId} retry, ${ result.timeoutRetry !== true ? result.failureMessage : `${path}: ${ changed ? \"the file changed, so it is not checked\" : verdict.suppressed > 0 ? `checked; ${verdict.suppressed} finding${verdict.suppressed === 1 ? \"\" : \"s\"} suppressed by your marks` : onlyOld > 0 || told > 0 ? \"no new findings\" : \"checked clean\" }` }`": {
-    "count": 1,
-    "producer": "own",
-    "why": "#6520/#6523: the announced retry's closing line, decided after policy, delta and told filters: checked clean only when conclusive with nothing found, no new findings when only old/told warnings remain, the suppressed count when all are marked, and the gap reason (with partial findings beside it) when the retry did not finish"
-   }
-  },
+  "claim": {},
   "finding": [
    "`pi-lens LSP idle reset error reporter failed: ${reportErr}`",
    "\"PI_LENS_LSP_IDLE_RESET_REPORTER_FAILED\"",
    "\"turn_end: evicting stale turn-state owner\"",
    "`lsp idle reset failed: ${err}`",
-   "\"drainPendingRunnerFindings\"",
-   "`: ${result.failureMessage}`",
-   "`❌ Deferred runner ${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${detail}`",
-   "\"late_runner_findings\"",
    "` • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`",
    "`📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone:\\n${lines.join(\"\\n\")}`",
    "` • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`",
@@ -1276,11 +1266,7 @@
    "\"actionable_warnings_report\"",
    "`turn_end: actionable warning report failed: ${err}`",
    "\"code_quality_warnings_report\"",
-   "`turn_end: code quality warning report failed: ${err}`",
-   "`${observation.deferredServerIds.join(\", \")} deferred`",
-   "`${observation.silentServerIds.join(\", \")} silent`",
-   "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
-   "`${settledReason}: ${incompleteReason}`"
+   "`turn_end: code quality warning report failed: ${err}`"
   ],
   "neutral": [
    "\"advisory\"",
@@ -1288,12 +1274,6 @@
    "\"stale-secret\"",
    "\"resolved\"",
    "\"recheckBlockersOfChangedImports\"",
-   "\"deferred-runner-note-dropped\"",
-   "\"failed\"",
-   "\"skipped\"",
-   "`${pending.runnerId}:${cause}`",
-   "`the cap cut a deferred runner ${label} note for ${pending.runnerId}${cause ? `: ${cause}` : \"\"} and its owner can no longer replay it`",
-   "`${pending.runnerId}\\0${skipCause ?? \"\"}`",
    "\"\\n\"",
    "\"phase\"",
    "\"turn_end\"",
@@ -1316,13 +1296,11 @@
    "`turn_end: ${files.length} file(s) modified, cycles: ${turnState.turnCycles}/${turnState.maxCycles}, access: ${access}, owner: ${gateOwnerLabel}`",
    "\"turn_end: max cycles exceeded, clearing state and forcing through\"",
    "\"this-turn\"",
-   "\"carried\"",
    "\":\"",
    "\"turn-end-advisory-carry-dropped\"",
    "`${evicted} evicted: more lanes had cut items parked than the carry bound keeps`",
    "\"the cap cut items this lane had already re-offered once\"",
    "\"the cap cut a part that showed only items it had already re-offered once\"",
-   "`⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : \"\"}`",
    "\"\\n\\n\"",
    "` ... and ${more} more neighbor file(s)`",
    "\"cascade_pending_rendered\"",
@@ -1335,7 +1313,6 @@
    "`${lane} ${count}`",
    "`dropped from this turn's gitleaks/govulncheck/trivy sections (${byLane}) `",
    "\"(marked false-positive or won't-fix).\"",
-   "\"unknown\"",
    "\"the affected files may have unreported callers.\"",
    "\"call-graph\"",
    "` ${parseSymbolKey(calleeKey).symbolName ?? calleeKey}: ${summary}`",
@@ -1346,14 +1323,7 @@
    "\"lsp\"",
    "\"dispatch\"",
    "\"advisory_injected\"",
-   "\"|\"",
-   "\"clear\"",
-   "\"keep\"",
-   "`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`",
-   "`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`",
-   "`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`",
-   "\"deferred-servers\"",
-   "\"retry\""
+   "\"|\""
   ]
  },
  "clients/turn-end/lanes/dead-code.ts": {
@@ -2065,6 +2035,48 @@
    "\"\"",
    "\"detailed\"",
    "\"dropped\"",
+   "\"phase\""
+  ]
+ },
+ "clients/turn-end/late-runners.ts": {
+  "claim": {
+   "`Deferred runner ${pending.runnerId} retry, ${ result.timeoutRetry !== true ? result.failureMessage : `${path}: ${ changed ? \"the file changed, so it is not checked\" : verdict.suppressed > 0 ? `checked; ${verdict.suppressed} finding${verdict.suppressed === 1 ? \"\" : \"s\"} suppressed by your marks` : onlyOld > 0 || told > 0 ? \"no new findings\" : \"checked clean\" }` }`": {
+    "count": 1,
+    "producer": "own",
+    "why": "#6520/#6523: the announced retry's closing line, decided after policy, delta and told filters: checked clean only when conclusive with nothing found, no new findings when only old/told warnings remain, the suppressed count when all are marked, and the gap reason (with partial findings beside it) when the retry did not finish"
+   }
+  },
+  "finding": [
+   "`${observation.deferredServerIds.join(\", \")} deferred`",
+   "`${observation.silentServerIds.join(\", \")} silent`",
+   "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
+   "`${settledReason}: ${incompleteReason}`",
+   "`: ${result.failureMessage}`",
+   "`❌ Deferred runner ${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${detail}`",
+   "\"drainPendingRunnerFindings\"",
+   "\"late_runner_findings\""
+  ],
+  "neutral": [
+   "\"clear\"",
+   "\"keep\"",
+   "`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`",
+   "`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`",
+   "`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`",
+   "\"no-lsp\"",
+   "\"deferred-servers\"",
+   "\"deferred-runner-note-dropped\"",
+   "`${pending.runnerId}:${cause}`",
+   "`the cap cut a deferred runner ${label} note for ${pending.runnerId}${cause ? `: ${cause}` : \"\"} and its owner can no longer replay it`",
+   "\"carried\"",
+   "\"this-turn\"",
+   "\"\"",
+   "\"unknown\"",
+   "\"failed\"",
+   "\"skipped\"",
+   "`${pending.runnerId}\\0${skipCause ?? \"\"}`",
+   "`⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : \"\"}`",
+   "\"retry\"",
+   "\"turn_end\"",
    "\"phase\""
   ]
  },
