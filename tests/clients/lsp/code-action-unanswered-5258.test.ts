@@ -27,6 +27,8 @@ import type { ActionableWarningsReport } from "../../../clients/actionable-warni
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { runPersistentReverify } from "../../../clients/persistent-reverify.js";
+import { getLSPService, resetLSPService } from "../../../clients/lsp/index.js";
+import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 
@@ -283,6 +285,70 @@ describe("a codeAction nobody answered is not an empty list (#5258)", () => {
 			);
 			got[name] = actions?.map((a) => a.title);
 		}
+		expect(got).toEqual(
+			Object.fromEntries(
+				cases.map(([name, , codes]) => [
+					name,
+					codes.map((code) => "Fix " + code),
+				]),
+			),
+		);
+	});
+
+	// #6866 r2: `lsp_navigation` filled a missing column with 1, so a line-only
+	// codeAction on an indented error asked a cursor that touches nothing and
+	// answered "no quick fixes" once the context was filtered by range.
+	it("asks about whole lines when lsp_navigation gets no column (#6866)", async () => {
+		const rows = [
+			row("FIRST", [0, 4], [0, 8]),
+			row("SECOND", [1, 4], [1, 8]),
+			// after an astral character: inside the line only by UTF-16 length
+			row("LAST", [1, 11], [1, 12]),
+			row("OTHER", [2, 4], [2, 8]),
+		];
+		const filePath = register("per-diagnostic", {
+			FAKE_LSP_PULL_DIAGNOSTIC_ITEMS: JSON.stringify(rows),
+		});
+		const content = "    indented\r\n    next \u{1F600}x\r\n    last\r\n";
+		fs.writeFileSync(filePath, content);
+		await getLSPService().touchFile(filePath, content, {
+			diagnostics: "document",
+			source: "test",
+		});
+		expect(await getLSPService().getDiagnostics(filePath)).toHaveLength(
+			rows.length,
+		);
+		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+		const cases: [string, Record<string, unknown>, string[]][] = [
+			["a line", { line: 1 }, ["FIRST"]],
+			["a line, UTF-16 end", { line: 2 }, ["SECOND", "LAST"]],
+			["two lines", { line: 1, endLine: 2 }, ["FIRST", "SECOND", "LAST"]],
+			["no line or column", {}, ["FIRST"]],
+			["an explicit column", { line: 1, character: 1 }, []],
+			["an end column", { line: 1, endCharacter: 3 }, []],
+			["a symbol", { line: 2, symbol: "next" }, ["SECOND"]],
+			["a symbol not on the line", { line: 2, symbol: "absent" }, ["SECOND"]],
+			["a line past the end", { line: 99 }, []],
+		];
+		const got: Record<string, string[]> = {};
+		for (const [name, params] of cases) {
+			const result = await tool.execute(
+				name,
+				{ operation: "codeAction", path: filePath, ...params },
+				new AbortController().signal,
+				null,
+				{ cwd: tmp },
+			);
+			expect(result.isError).toBeUndefined();
+			if (name === "a line") {
+				// the note on the resolved column must not still say "column 1"
+				expect(JSON.stringify(result.details)).toContain("whole lines");
+			}
+			got[name] = [
+				...new Set(String(result.content[0]?.text).match(/Fix [A-Z]+/g)),
+			];
+		}
+		resetLSPService();
 		expect(got).toEqual(
 			Object.fromEntries(
 				cases.map(([name, , codes]) => [
