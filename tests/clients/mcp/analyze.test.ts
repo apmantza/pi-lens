@@ -68,6 +68,7 @@ import {
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
 import { RuffClient } from "../../../clients/ruff-client.js";
+import { unadmittedSpawnRoot } from "../../../clients/session-repository.js";
 import {
 	_resetHostVersionFloorForTests,
 	declareNoPiHost,
@@ -771,6 +772,24 @@ describe("analyzeFile", () => {
 		found.mockRestore();
 		fix.mockRestore();
 		resetProjectTrust();
+	});
+
+	// Recurrence (#6776): the edit owner is for files of the project. A file
+	// outside it is answered as a question is, and no edit of it is kept.
+	it("answers an edit outside the project as a question", async () => {
+		const cwd = path.join(tmpDir, "project");
+		fs.mkdirSync(cwd);
+		const roots: (string | undefined)[] = [];
+		vi.mocked(dispatchForFile).mockImplementation(async () => {
+			roots.push(unadmittedSpawnRoot());
+			return emptyResult;
+		});
+		await analyzeFile(tsFile, cwd);
+		const { told } = await analyzeForSession(tsFile, cwd, { tool: "Edit" });
+		expect(told).toBeUndefined();
+		expect(roots[0]).toBeDefined();
+		expect(roots).toEqual([roots[0], roots[0]]);
+		expect(readProjectChanges(cwd)).toEqual([]);
 	});
 
 	// Recurrence (#6776): a released hook sends no `edit` field.
