@@ -838,7 +838,7 @@ describe("who is told, by client (#6706)", () => {
 			vi.useRealTimers();
 		}
 
-		await waitFor(watched, (lines) => lines.length > 0);
+		await waitFor(watched, (lines) => lines.length > 1);
 		// The new file's Created, then one Changed for the five saves.
 		expect(watched().map((line) => line.slice(-1))).toEqual(["1", "2"]);
 	}, 30_000);
