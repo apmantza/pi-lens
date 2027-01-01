@@ -28,7 +28,7 @@
  * | Form | Live members |
  * | --- | --- |
  * | `iterator-head` | `clients/lsp/index.ts`, `clients/lsp/client.ts`, `scripts/check-pr-body.mjs` |
- * | `ordered-victim` | the comparator family: `clients/dispatch/integration.ts`, `clients/lsp/client-registry.ts` ×2, `clients/mcp/analyze.ts`, `clients/project-snapshot.ts`, `clients/read-guard.ts` ×2, `clients/review-graph/builder.ts`, `clients/workspace-topology.ts` ×2, `clients/widget-state.ts#pruneInactiveFileRecords` |
+ * | `ordered-victim` | the comparator family: `clients/dispatch/cascade-reverse-deps.ts`, `clients/lsp/client-registry.ts` ×2, `clients/mcp/analyze.ts`, `clients/project-snapshot.ts`, `clients/read-guard.ts` ×2, `clients/review-graph/builder.ts`, `clients/workspace-topology.ts` ×2, `clients/widget-state.ts#pruneInactiveFileRecords` |
  * | `ordered-scan` | `clients/debug-handles.ts`, `clients/lsp/document-drift.ts`, `clients/observed-mutation.ts`, `clients/resource-sampler.ts` |
  * | `count-truncation` | `clients/sgconfig.ts`, `clients/cache-manager.ts`, `clients/mutation-attribution.ts`, `clients/widget-state.ts` (retention cap), `scripts/analyze-pi-lens-logs.mjs#pushTop` |
  *
@@ -153,13 +153,11 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"reads, so adopting it would change which entry is evicted under a " +
 		"read-only workload; no bounded class carries an external recency stamp " +
 		"or a per-entry timer.",
-	"clients/dispatch/integration.ts#setReverseDepsEntry:cfec6940":
+	"clients/dispatch/cascade-reverse-deps.ts#setReverseDepsEntry:cfec6940":
 		"Not a bounded class's recency (#4580 round 2, comparator family): the " +
-		"victim is the oldest by the explicitly maintained `lastUsedAt` that " +
-		"`touchReverseDepsEntry` stamps, and the eviction clears the entry's " +
-		"armed idle timer. `BoundedLruCache`'s `get` would promote on the " +
-		"equality-checking reads this cache makes, changing eviction order; no " +
-		"bounded class carries an external recency stamp or a per-entry timer.",
+		"victim is the oldest by the explicitly maintained `lastUsedAt`. " +
+		"`BoundedLruCache`'s `get` would promote on the equality-checking reads " +
+		"this cache makes, changing eviction order.",
 	"clients/project-snapshot.ts#enforceAuthoritativeSnapshotCap:c15ce8a2":
 		"Not a bounded class's recency (#4580 round 2, comparator family): the " +
 		"victim is the oldest by the explicitly maintained `lastUsedAt`, and the " +
