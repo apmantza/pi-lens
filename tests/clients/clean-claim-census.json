@@ -1558,11 +1558,6 @@
  },
  "clients/runtime-tool-result.ts": {
   "claim": {
-   "\"cited-file-clean\"": {
-    "count": 1,
-    "producer": "own",
-    "why": "retire reason: the cited file's own check found no cross-file blocker"
-   },
    "\"tool-result-linked-worktree-clean\"": {
     "count": 1,
     "producer": "own",
@@ -1585,7 +1580,6 @@
    "\"failed\"",
    "\"disk-change-recovered-drift-failed\"",
    "`chunk ${index + 1} of ${total} rejected, so its ${dropped} ${noun} path(s) were never republished to a server: ${cause instanceof Error ? cause.message : String(cause)}`",
-   "`${count} issue(s) fixed`",
    "\"edit_post_edit_pipeline_failed\"",
    "\"pipeline_failed\"",
    "`runPipeline crash stack: ${(pipelineErr as Error).stack}`",
@@ -1667,8 +1661,6 @@
    "\"agent-write\"",
    "\"agent-edit\"",
    "`agent-tool:${classification.toolName}`",
-   "\"lens-turn-summary\"",
-   "\":\"",
    "\"export\\\\s+(?:async\\\\s+)?(?:function|class|const|let|type|interface)\\\\s+(\\\\w+)\"",
    "\"g\"",
    "\"utf-8\"",
@@ -2119,6 +2111,24 @@
    "\"the turn end threw before its message was final: \"",
    "`${held} section(s) handed back to their stores, ${dropped} dropped`",
    "`turn_end: retaining newer turn state (dispatch=${turnIndex}, current=${runtime.turnIndex})`",
+   "\"lens-guard\""
+  ]
+ },
+ "clients/edit-verdict.ts": {
+  "claim": {
+   "\"cited-file-clean\"": {
+    "count": 1,
+    "producer": "own",
+    "why": "retire reason: the cited file's own check found no cross-file blocker"
+   }
+  },
+  "finding": [
+   "`${count} issue(s) fixed`"
+  ],
+  "neutral": [
+   "\"lens-turn-summary\"",
+   "\":\"",
+   "\"\"",
    "\"lens-guard\""
   ]
  }

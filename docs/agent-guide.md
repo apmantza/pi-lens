@@ -282,10 +282,12 @@ Consequences for you:
 - **`edit`:** the file may change on disk after your turn ends. **Re-read before
   editing it again** (this also keeps the read-guard happy — the autofix nudge
   tells you which files changed).
-- **Delta mode:** `lens_diagnostics` shows only diagnostics *introduced this turn* by
-  default (`mode=delta`). A warning the file already had, or whose age pi-lens
-  cannot tell, is not listed there. Use `mode=all` (cache-wide) or `mode=full`
-  (fresh scan) for the complete picture.
+- **Delta mode:** `lens_diagnostics` defaults to `mode=delta`, which lists the
+  warnings from this turn. It does not list the errors of an edit, including an
+  error that was there before the session. The edit result tells you those. A
+  warning the file already had, or whose age pi-lens cannot tell, is not listed
+  either. Use `mode=all` (cache-wide) or `mode=full` (fresh scan) for the
+  complete picture.
 
 See `AGENTS.md`'s "Per-edit autofix mutation boundary (#1414)" invariant for the
 authoritative routing rules.

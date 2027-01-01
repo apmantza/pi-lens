@@ -348,6 +348,7 @@ const CENSUS_FILES = [
 	// From disk: a clean claim in any turn-end module is censused (#6758).
 	...turnEndModules(path.resolve(import.meta.dirname, "../..")),
 	"clients/runtime-tool-result.ts",
+	"clients/edit-verdict.ts",
 ];
 // 34: #6520's retry outcome line decides "checked clean" from the runner's own
 // usable, conclusive result and the freshness gate.

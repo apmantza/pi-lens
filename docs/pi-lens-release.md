@@ -111,7 +111,7 @@ notifier job runs only on a red result and costs at most 1 minute.
 
 **On a red:** `post-publish-notify` opens one issue per version, titled
 `release: published pi-lens@<version> does not install and load`, labelled
-`priority:p1` and `area:installer`. The body names a `registry-timeout` as a
+`priority:p1` and `area:installer` (`scripts/notify-post-publish.mjs` owns both). The body names a `registry-timeout` as a
 registry timeout, not an install failure, from the outcome files the cells
 upload. The package is already on npm and cannot be republished, so the job
 cannot stop it, only name it.

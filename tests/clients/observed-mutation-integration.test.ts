@@ -3876,3 +3876,57 @@ describe("#5885 — a capture bound the file pins also lifts the per-turn budget
 		}
 	});
 });
+
+describe("#6776: an observed write publishes only its verdict", () => {
+	it("records no warnings, turn summary or cascade for an observed write", async () => {
+		// RECURRENCE GUARDED: #6776. The routes share one publisher; a route
+		// record with the classified route's fields would give an observed
+		// write's result to the turn end, which it has never reached.
+		const env = setupTestEnvironment("pi-lens-6776-observed-route-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		try {
+			const filePath = path.join(env.tmpDir, "observed.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			const flags = (name: string) =>
+				name === "no-lsp" || name === "lens-turn-summary";
+			const event = patchEvent(filePath, "call-route");
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall({
+					...toolCallDeps({ event, cwd: env.tmpDir, runtime, cacheManager }),
+					getFlag: flags,
+				}),
+			);
+			fs.writeFileSync(filePath, SOURCE.replace("2", "22"));
+			vi.mocked(runPipeline).mockClear();
+			vi.mocked(runPipeline).mockResolvedValueOnce({
+				...PIPELINE_RESULT,
+				actionableWarnings: [{ filePath, message: "a" }],
+				codeQualityWarnings: [{ filePath, message: "q" }],
+				formattersUsed: ["biome"],
+				cascadePromise: Promise.resolve({
+					filePath,
+					result: undefined,
+					neighborCount: 1,
+					diagnosticCount: 1,
+				}),
+			} as never);
+			await handleToolResult({
+				...toolResultDeps({ event, runtime, cacheManager }),
+				getFlag: flags,
+			});
+
+			expect(runPipeline).toHaveBeenCalledTimes(1);
+			expect(runtime.peekActionableWarnings("s-2430")).toEqual([]);
+			expect(runtime.peekCodeQualityWarnings("s-2430")).toEqual([]);
+			expect(runtime.turnSummary.isEmpty()).toBe(true);
+			expect((await runtime.settleCascadeRuns(1000)).settled).toBe(0);
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+});
