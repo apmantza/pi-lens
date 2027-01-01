@@ -1481,15 +1481,19 @@ export async function runAutofix(
 			}
 
 			if (toolName === "biome") {
-				const biomeReady = biomeClient.isSupportedFile(filePath)
-					? await biomeClient.ensureAvailable()
-					: false;
-				if (!biomeReady) {
-					dbg(`autofix: biome unavailable or unsupported for ${filePath}`);
+				const biomeResolution = biomeClient.isSupportedFile(filePath)
+					? await biomeClient.resolveCommandForFile(filePath, cwd)
+					: undefined;
+				if (!biomeResolution || biomeResolution.command === null) {
+					dbg(`autofix: biome unavailable or unsupported for `);
 					continue;
 				}
 				if (hold) await hold.acquire();
-				const result = await biomeClient.fixFileAsync(filePath, cwd);
+				const result = await biomeClient.fixFileAsync(
+					filePath,
+					cwd,
+					biomeResolution.command,
+				);
 				book("biome", result.fixed, result.failed);
 				continue;
 			}

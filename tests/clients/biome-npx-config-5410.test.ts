@@ -15,13 +15,19 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTestEnvironment } from "./test-utils.js";
 
-const install = vi.hoisted(() => ({ path: undefined as string | undefined }));
+const install = vi.hoisted(() => ({
+	path: undefined as string | undefined,
+	calls: 0,
+}));
 
 vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("../../clients/installer/index.js")
 	>()),
-	ensureTool: vi.fn(async () => install.path),
+	ensureTool: vi.fn(async () => {
+		install.calls++;
+		return install.path;
+	}),
 }));
 
 const BIOME = fileURLToPath(
@@ -55,6 +61,7 @@ describe.skipIf(process.platform === "win32")(
 			file = path.join(env.tmpDir, "f.ts");
 			fs.writeFileSync(file, SOURCE);
 			install.path = BIOME;
+			install.calls = 0;
 		});
 
 		afterEach(() => {
@@ -122,6 +129,72 @@ describe.skipIf(process.platform === "win32")(
 				error: "Biome not available",
 			});
 			expect(fs.readFileSync(file, "utf-8")).toBe(SOURCE);
+		});
+
+		// Biome installed only in a subpackage, installs off: the process folder
+		// has none, and that answer must not decide for the subpackage's file.
+		async function autofixSubpackage(root: string, withShim: boolean) {
+			const pkg = path.join(root, "pkg");
+			fs.mkdirSync(pkg, { recursive: true });
+			// Declared and locked, as the autofix agreement asks.
+			fs.writeFileSync(
+				path.join(pkg, "package.json"),
+				'{ "devDependencies": { "@biomejs/biome": "2.0.0" } }\n',
+			);
+			fs.writeFileSync(
+				path.join(pkg, "package-lock.json"),
+				'{ "lockfileVersion": 3, "packages": { "node_modules/@biomejs/biome": { "version": "2.0.0" } } }\n',
+			);
+			fs.writeFileSync(path.join(pkg, "biome.json"), "{}\n");
+			const target = path.join(pkg, "f.ts");
+			fs.writeFileSync(target, SOURCE);
+			if (withShim) {
+				const shim = path.join(pkg, "node_modules", ".bin", "biome");
+				fs.mkdirSync(path.dirname(shim), { recursive: true });
+				fs.writeFileSync(
+					shim,
+					`#!/bin/sh\nexec "${process.execPath}" "${BIOME}" "$@"\n`,
+					{ mode: 0o755 },
+				);
+			}
+			// Installs off and nothing discoverable. The real installer would find
+			// this repository's own dev-dependency biome.
+			install.path = undefined;
+			vi.spyOn(process, "cwd").mockReturnValue(root);
+			const trust = await import("../../clients/project-trust.js");
+			trust.setProjectTrustState("trusted");
+			const { runAutofix } = await import("../../clients/pipeline.js");
+			const { BiomeClient } = await import("../../clients/biome-client.js");
+			const biomeClient = new BiomeClient();
+			const run = () =>
+				runAutofix(
+					target,
+					pkg,
+					() => false,
+					() => {},
+					{
+						biomeClient,
+						ruffClient: {} as never,
+						fixedThisTurn: new Set(),
+					},
+				);
+			return { target, run };
+		}
+
+		it("fixes a subpackage's file with its own biome when installs are off", async () => {
+			const { target, run } = await autofixSubpackage(env.tmpDir, true);
+			const result = await run();
+			expect(result.autofixTools).toContain("biome:1");
+			expect(fs.readFileSync(target, "utf-8")).toContain("const x = 1;");
+		});
+
+		it("asks the installer once for a project with no biome, not on every edit", async () => {
+			const { target, run } = await autofixSubpackage(env.tmpDir, false);
+			await run();
+			await run();
+			await run();
+			expect(install.calls).toBe(1);
+			expect(fs.readFileSync(target, "utf-8")).toBe(SOURCE);
 		});
 	},
 );

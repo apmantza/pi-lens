@@ -21,7 +21,6 @@ import { resolveToolCwd } from "./tool-cwd.js";
 import {
 	type ClientAvailabilityResult,
 	resolveInstalledToolCommand,
-	resolvePackageBinary,
 	resolveManagedToolClient,
 } from "./dispatch/runners/utils/runner-helpers.js";
 import {
@@ -270,6 +269,43 @@ export class BiomeClient {
 		return isFileKind(filePath, ["jsts", "json", "css"]);
 	}
 
+	private rootFor(absolutePath: string, cwd: string | undefined): string {
+		return resolveToolCwd("runner", "biome", absolutePath, {
+			...(cwd !== undefined && { cwd }),
+		}).cwd;
+	}
+
+	/**
+	 * The biome that fixes THIS file, and the root it runs in, as
+	 * `RuffClient.resolveCommandForFile`. The installed one at that root, else
+	 * the installer's. `ensureAvailable` answers for `process.cwd()` and only
+	 * warms the session up; it never decides for a file.
+	 *
+	 * A repeated edit spawns nothing: the checker looks for a shim again, and
+	 * `resolveManagedToolClient` holds a failed install in its cooldown.
+	 */
+	async resolveCommandForFile(
+		filePath: string,
+		cwd?: string,
+	): Promise<{ cwd: string; command: string | null }> {
+		const configCwd = this.rootFor(path.resolve(filePath), cwd);
+		const resolved = await resolveManagedToolClient({
+			toolId: "biome",
+			cwd: configCwd,
+			probe: async () => {
+				const found = await this.getBiomeBinary(configCwd);
+				return found
+					? { outcome: "success", value: found.cmd }
+					: { outcome: "missing" };
+			},
+			acceptInstalled: (installedPath) => installedPath,
+		});
+		return {
+			cwd: configCwd,
+			command: resolved.value ?? null,
+		};
+	}
+
 	/**
 	 * Async auto-fix variant for pipeline use (non-blocking spawn).
 	 * `cwd` is the dispatch language root (used for config discovery); when
@@ -277,7 +313,7 @@ export class BiomeClient {
 	 */
 	async fixFileAsync(
 		filePath: string,
-		cwd?: string,
+		...args: [cwd?: string] | [cwd: string, biomeCommand: string | null]
 	): Promise<{
 		changed: boolean;
 		fixed: number;
@@ -285,14 +321,6 @@ export class BiomeClient {
 		/** The tool's own first line when the fix run failed (#6828). */
 		failed?: string | undefined;
 	}> {
-		if (!(await this.ensureAvailable())) {
-			return {
-				changed: false,
-				fixed: 0,
-				error: "Biome not available",
-			};
-		}
-
 		const absolutePath = path.resolve(filePath);
 		if (!fs.existsSync(absolutePath)) {
 			return {
@@ -304,17 +332,11 @@ export class BiomeClient {
 
 		try {
 			const before = await fs.promises.readFile(absolutePath, "utf-8");
-			const configCwd = resolveToolCwd("runner", "biome", absolutePath, {
-				...(cwd !== undefined && { cwd }),
-			}).cwd;
-			// Shared config-args seam (#1247): the lint runner consumes the same
-			// builder, so `lint --write` can never drift to biome's default
-			// config when a user config or the package fallback exists.
-			// The probe answered for the process cwd; this file's root may hold
-			// no install of its own.
+			const configCwd = this.rootFor(absolutePath, args[0]);
 			const binary =
-				(await this.getBiomeBinary(configCwd))?.cmd ??
-				(await resolvePackageBinary("biome"));
+				args.length === 2
+					? args[1]
+					: (await this.resolveCommandForFile(absolutePath, args[0])).command;
 			if (!binary) {
 				return {
 					changed: false,
@@ -322,6 +344,9 @@ export class BiomeClient {
 					error: "Biome not available",
 				};
 			}
+			// Shared config-args seam (#1247): the lint runner consumes the same
+			// builder, so `lint --write` can never drift to biome's default
+			// config when a user config or the package fallback exists.
 			const result = await safeSpawnAsync(
 				binary,
 				[
