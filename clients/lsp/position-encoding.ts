@@ -468,6 +468,41 @@ export function toWireDiagnostics(
 	});
 }
 
+export function comparePosition(
+	a: { line: number; character: number },
+	b: { line: number; character: number },
+): number {
+	return a.line === b.line ? a.character - b.character : a.line - b.line;
+}
+
+/**
+ * #6866: the rows that belong in a codeAction request's context (LSP 3.18
+ * `CodeActionContext.diagnostics`: those overlapping the asked range). A
+ * server answers for each row it is given. Positions are in client (UTF-16)
+ * units, the stored rows' own. Two non-empty ranges must share a character; a
+ * cursor or a zero-width row also counts when it only touches an end.
+ */
+function diagnosticsOverlapping(
+	stored: LSPDiagnostic[],
+	line: number,
+	character: number,
+	endLine: number,
+	endCharacter: number,
+): LSPDiagnostic[] {
+	const start = { line, character };
+	const end = { line: endLine, character: endCharacter };
+	return stored.filter(({ range }) => {
+		const startToEnd = comparePosition(start, range.end);
+		const endToStart = comparePosition(range.start, end);
+		const empty =
+			comparePosition(start, end) === 0 ||
+			comparePosition(range.start, range.end) === 0;
+		return empty
+			? startToEnd <= 0 && endToStart <= 0
+			: startToEnd < 0 && endToStart < 0;
+	});
+}
+
 export function codeActionWireRange(
 	source: RangeSource,
 	filePath: string,
@@ -517,6 +552,28 @@ export function codeActionWireRange(
 			rawEnd,
 			"toEncoding",
 		),
+	};
+}
+
+/** The `range` and `context` of a codeAction request, in the server's units. */
+export function codeActionWireParams(
+	source: RangeSource,
+	filePath: string,
+	stored: LSPDiagnostic[],
+	line: number,
+	character: number,
+	endLine: number,
+	endCharacter: number,
+) {
+	const asked = [line, character, endLine, endCharacter] as const;
+	return {
+		range: codeActionWireRange(source, filePath, stored, ...asked),
+		context: {
+			diagnostics: toWireDiagnostics(
+				source,
+				diagnosticsOverlapping(stored, ...asked),
+			),
+		},
 	};
 }
 
