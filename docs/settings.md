@@ -156,10 +156,10 @@ servers or type checks. It refuses for a blocking finding on a line the commit
 adds.
 
 - It replays the commit as a dry run. Before the commit, the same command may
-  hold `git add`, `cd`, `export`, read-only git, `make`, and `npm test` or
-  `npm run`. `git rm` and `git mv` are accepted when `&&` follows them. Anything
-  else, such as a script, `cargo build` or `git reset`, is refused: run it
-  first, then commit.
+  hold steps that it can replay or skip, such as `git add`, `cd`, `export`,
+  `set -e`, `pwd`, read-only git, `make`, and `npm test` or `npm run`. `git rm`
+  and `git mv` need `&&` after them. It refuses a step that it cannot judge, such
+  as a script, `cargo build` or `git reset`: run that first, then commit.
 - A linter that is paused, or whose probe did not finish, refuses once. The next
   commit of the same content passes and records the gap. A linter that failed
   refuses every time.
