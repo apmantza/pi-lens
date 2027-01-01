@@ -2950,7 +2950,8 @@ export async function handleToolResult(
 									...(event.isError !== true ? recoveryScopes.writtenDirs : []),
 								],
 								dirtyBefore: pending.dirtyPaths,
-								integrationMarkersBefore: pending.integrationMarkersBefore,
+								// `integrationMarkersBefore` and `dirtyStamps` (#4909).
+								...pending,
 								...(integrationOutcome !== undefined && {
 									integration: integrationOutcome,
 								}),
