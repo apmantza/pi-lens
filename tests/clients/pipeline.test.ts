@@ -1339,7 +1339,9 @@ describe("Pipeline", () => {
 					],
 				}),
 			]);
-			expect(result.output).not.toMatch(/^✓ .*clean/);
+			// #6839 F3: both facts; the failure never stands for the status.
+			expect(result.output).toMatch(/^✓ .*clean[\s\S]*Auto-format failed/);
+			expect(result.checkedClean).toBe(false);
 		});
 
 		it("skips format when --no-autoformat flag is set", async () => {

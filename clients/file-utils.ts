@@ -53,6 +53,7 @@ import {
 	firstOutputLine,
 	processCutShort,
 } from "./dispatch/runners/utils/spawn-outcome.js";
+import { stripAnsi } from "./sanitize.js";
 import {
 	isPiOwnedTempPath,
 	isEphemeralCheckoutRoot,
@@ -2084,12 +2085,14 @@ export function resolveWriteResult(
 export interface AutofixExit {
 	readonly remain?: readonly number[];
 	readonly report?: "text" | "json";
+	/** The tool's own "none of the named files is mine" answer (#6839). */
+	readonly nothingToDo?: (run: SpawnResult) => boolean;
 }
 
 /**
  * One autofix run, judged (#6828). `changed` and `failed` are separate facts: a
- * fixer can rewrite the file and then fail. `failed` is the tool's own first
- * line. Neither set means it had nothing to fix, or was not tried.
+ * fixer can rewrite the file and then fail. `failed` is the tool's own cause.
+ * Neither set means it had nothing to fix, or was not tried.
  */
 export interface AutofixResult {
 	changed: boolean;
@@ -2107,7 +2110,7 @@ export function autofixFailure(
 	if (run.failure === "aborted") return undefined;
 	if (run.spawnFailure?.kind === "trust-refused") return undefined;
 	if (!processCutShort(run)) {
-		if (run.status === 0) return undefined;
+		if (run.status === 0 || exit.nothingToDo?.(run)) return undefined;
 		if (
 			exit.remain?.includes(run.status as number) &&
 			hasReport(run.stdout, exit.report)
@@ -2115,11 +2118,29 @@ export function autofixFailure(
 			return undefined;
 	}
 	return (
-		firstOutputLine(run.error?.message) ||
-		firstOutputLine(run.stderr) ||
-		firstOutputLine(run.stdout) ||
+		causeOf(run.error?.message) ||
+		causeOf(run.stderr) ||
+		causeOf(run.stdout) ||
 		`exited with status ${run.status}`
 	);
+}
+
+/** A JavaScript or Ruby stack frame: where a tool crashed, never why. */
+const STACK_FRAME = /^at\s|:\d+:in\s/;
+
+/**
+ * The first line of `text` that says something, and its last one when that is
+ * another: a tool names itself first and the cause last as often as the reverse
+ * (#6839: `ruff failed` ... `unknown field`). Wording only, never a verdict.
+ */
+function causeOf(text: string | undefined): string {
+	const lines = stripAnsi(text ?? "")
+		.split(/\r?\n/)
+		.map((line) => line.replace(/\p{Cc}/gu, " ").trim())
+		.filter((line) => /\p{L}/u.test(line) && !STACK_FRAME.test(line));
+	const first = firstOutputLine(lines[0]);
+	const last = firstOutputLine(lines.at(-1));
+	return first === last ? first : `${first}: ${last}`;
 }
 
 function hasReport(stdout: string, report: AutofixExit["report"]): boolean {

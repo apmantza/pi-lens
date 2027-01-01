@@ -76,6 +76,7 @@ import {
 	olderErrorsText,
 } from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import { decideOxlintNoFiles } from "./dispatch/runners/oxlint.js";
 import {
 	openFindings,
 	splitLateRows,
@@ -1069,7 +1070,14 @@ async function tryOxlintFix(
 		// `-f json`: a refused config also exits 1, and prints no report.
 		["--fix", "-f", "json", optionSafeTargetArg(cwd, filePath)],
 		cwd,
-		getAutofixCapability("oxlint"),
+		{
+			...getAutofixCapability("oxlint"),
+			// An excluded file: oxlint 1.60+ exits 1 with a banner. The flag that
+			// hushes it is refused by older releases.
+			nothingToDo: (run) =>
+				decideOxlintNoFiles(run, run.stdout, run.stderr).kind ===
+				"expected-no-files",
+		},
 	);
 }
 
@@ -3208,17 +3216,6 @@ async function analysePipeline(
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
 		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`;
 	}
-	if (autofixFailures?.length) {
-		output += `\n\n⚠️ Auto-fix failed: ${autofixFailures.join("; ")}`;
-	}
-	if (formatFailures.length > 0) {
-		const details = formatFailures.slice(0, 3).join("; ");
-		const suffix =
-			formatFailures.length > 3
-				? `; ... and ${formatFailures.length - 3} more`
-				: "";
-		output += `\n\n⚠️ Auto-format failed: ${details}${suffix}`;
-	}
 	// #1590: the notice itself is NOT rendered here. This layer does not know the
 	// text the agent sent, so it hands the display paths to `handleToolResult`,
 	// which renders the one notice with `renderPostAutofixNotice`.
@@ -3309,6 +3306,8 @@ async function analysePipeline(
 	// A formatter refused or not asked (#4909) leaves the run incomplete.
 	const formatSkipped =
 		formattersRefused.length > 0 || formatNotAsked !== undefined;
+	const writerFailed =
+		Boolean(autofixFailures?.length) || formatFailures.length > 0;
 	// #6776: listed errors say nothing of new warnings or of a check that did not
 	// finish, so the file's status stays beside them. Only the clean line goes.
 	const besideErrors = output === "\n\n" + openErrors.text;
@@ -3333,18 +3332,30 @@ async function analysePipeline(
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&
 			!dispatchResult.unknownWarnings &&
-			!formatSkipped;
+			!formatSkipped &&
+			!writerFailed;
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a hint renders no text) and no blocker it keeps.
 		checkedClean =
 			!besideErrors &&
 			!formatSkipped &&
+			!writerFailed &&
 			dispatchResult.verdict.checked &&
 			dispatchResult.verdict.runnerIds.includes("lsp") &&
 			storedDiagnostics.length === 0;
 	}
-	// #6550: beside the file's own status, never in its place.
+	// #6550, #6839: beside the file's own status, never in its place.
+	if (autofixFailures?.length)
+		output += `\n\n⚠️ Auto-fix failed: ${autofixFailures.join("; ")}`;
+	if (formatFailures.length > 0) {
+		const details = formatFailures.slice(0, 3).join("; ");
+		const suffix =
+			formatFailures.length > 3
+				? `; ... and ${formatFailures.length - 3} more`
+				: "";
+		output += `\n\n⚠️ Auto-format failed: ${details}${suffix}`;
+	}
 	if (formattersRefused.length > 0)
 		output += `\n\n⚠️ Auto-format not run: ${formattersRefused.join(", ")} (${PROJECT_CODE_REFUSED})`;
 	if (formatNotAsked)

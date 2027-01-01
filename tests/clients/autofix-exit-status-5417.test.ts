@@ -323,19 +323,26 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 
 	// ruff spawns by itself; rubocop goes through the shared helper.
 	it.each([
-		["ruff", "app.py", "ruff.toml", "ruff failed: bad ruff.toml"],
-		["rubocop", "app.rb", ".rubocop.yml", "cannot load such file -- nope_x"],
+		// ruff 0.17.3's own text for `nope = 1`, shortened.
+		[
+			"ruff",
+			"app.py",
+			"ruff.toml",
+			"ruff failed\n  Cause: Failed to load configuration `ruff.toml`\n  |\n1 | nope = 1\n  | ^\nunknown field `nope`",
+			"ruff failed: unknown field `nope`",
+		],
+		[
+			"rubocop",
+			"app.rb",
+			".rubocop.yml",
+			"cannot load such file -- nope_x",
+			"cannot load such file -- nope_x",
+		],
 	])(
 		"%s: a refused config is said and recorded once",
-		async (tool, file, config, line) => {
-			const first = await write(file, config, {
-				status: 2,
-				stderr: `${line}\nmore\n`,
-			});
-			const second = await write(file, config, {
-				status: 2,
-				stderr: `${line}\n`,
-			});
+		async (tool, file, config, stderr, line) => {
+			const first = await write(file, config, { status: 2, stderr });
+			const second = await write(file, config, { status: 2, stderr });
 
 			for (const result of [first, second]) {
 				expect(result.output).toContain(`Auto-fix failed: ${tool}: ${line}`);
@@ -496,6 +503,88 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 		});
 	});
 
+	// Recurrence (#6839 F1): oxlint exits 1 and prints a banner before its JSON
+	// when every file it is named is excluded, so each write of such a file read
+	// as a failed fixer. Output of oxlint 1.100.0.
+	const NO_FILES = (files: number) =>
+		"No files found to lint. Please check your paths and ignore patterns.\n" +
+		`{ "diagnostics": [],\n  "number_of_files": ${files},\n  "number_of_rules": 96,\n` +
+		'  "threads_count": 32,\n  "start_time": 0.007 }\n';
+
+	it.each([
+		["an excluded file is nothing to do", NO_FILES(0), []],
+		[
+			"a banner beside a linted file is a failure",
+			NO_FILES(1),
+			[expect.stringContaining("oxlint: No files found to lint.")],
+		],
+	])("oxlint: %s", async (_name, stdout, expected) => {
+		fs.writeFileSync(path.join(env.tmpDir, ".oxlintrc.json"), "{}\n");
+		// The tool agreement oxlint's autofix needs (#3005).
+		fs.writeFileSync(
+			path.join(env.tmpDir, "package.json"),
+			JSON.stringify({ devDependencies: { oxlint: "1.99.0" } }),
+		);
+		fs.writeFileSync(
+			path.join(env.tmpDir, "package-lock.json"),
+			JSON.stringify({
+				packages: { "node_modules/oxlint": { version: "1.99.0" } },
+			}),
+		);
+		const bin = path.join(env.tmpDir, "node_modules", ".bin");
+		fs.mkdirSync(bin, { recursive: true });
+		for (const name of ["oxlint", "oxlint.cmd"])
+			fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
+		const filePath = path.join(env.tmpDir, "a.js");
+		fs.writeFileSync(filePath, "x\n");
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
+			args.includes("--fix")
+				? { status: 1, stdout, stderr: "" }
+				: { status: 0, stdout: "1.0.0", stderr: "" },
+		);
+
+		const result = await runAutofix(
+			filePath,
+			env.tmpDir,
+			() => undefined,
+			() => {},
+			deps() as never,
+		);
+
+		expect(result.attemptedTools).toEqual(["oxlint"]);
+		expect(result.failures).toEqual(expected);
+	});
+
+	// Recurrence (#6839 F3): the failure line replaced the file's status, so its
+	// warnings and "unconfirmed" were never told.
+	it("a failed fixer stands beside the file's own status", async () => {
+		const result = await write("app.py", "ruff.toml", {
+			status: 2,
+			stderr: "ruff failed\nunknown field `nope`\n",
+		});
+
+		expect(result.output).toMatch(
+			/^⚠ Python unconfirmed [\s\S]*Auto-fix failed: ruff: ruff failed: unknown field `nope`/,
+		);
+		// The clean line would be news no longer: the transcript must keep it all.
+		expect(result.told?.allClear).toBe(false);
+		expect(result.checkedClean).toBe(false);
+	});
+
+	// Two causes of one tool are two records: the first line alone is shared.
+	it("ruff: two causes under one first line are two records", async () => {
+		for (const cause of ["unknown field `a`", "unknown field `b`"])
+			await write("app.py", "ruff.toml", {
+				status: 2,
+				stderr: `ruff failed\n${cause}\n`,
+			});
+
+		expect(records().sort()).toEqual([
+			"ruff failed: unknown field `a`",
+			"ruff failed: unknown field `b`",
+		]);
+	});
+
 	// The drain has no tool result to carry the line: it is a notice.
 	it("the deferred drain says a failed fixer and does not requeue it", async () => {
 		const runtime = new RuntimeCoordinator();
@@ -614,5 +703,44 @@ describe("autofixFailure (#6828)", () => {
 		],
 	])("%s", (_name, result, exit, expected) => {
 		expect(autofixFailure(result, exit)).toBe(expected);
+	});
+});
+
+// #6839 F2: the first line alone often names no cause. Each stderr is the real
+// text of the tool, shortened.
+describe("the cause a failed fixer is worded with (#6839)", () => {
+	it.each([
+		[
+			"sqlfluff traceback",
+			"Traceback (most recent call last):\n  File \"x.py\", line 10\n    sys.exit(cli())\n             ^^^^^\nKeyError: 'Unknown dialect'\n",
+			"Traceback (most recent call last):: KeyError: 'Unknown dialect'",
+		],
+		[
+			"eslint crash, stack frames last",
+			"\nOops! Something went wrong! :(\n\nESLint: 9.39.5\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-pkg'\n    at Object.getPackageJSONURL (node:internal/x:314:9)\n    at ModuleJob._link (node:internal/y:182:49)\n",
+			"Oops! Something went wrong! :(: Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'nope-pkg'",
+		],
+		[
+			"rubocop, ruby frames last",
+			"cannot load such file -- nope_x\n/gems/lib/rubocop/feature_loader.rb:46:in `rescue in load'\n/gems/bin/rubocop:25:in `<main>'\n",
+			"cannot load such file -- nope_x",
+		],
+		[
+			"closers and carets last",
+			"error: unclosed table, expected `]`\n 1 | [package\n   |         ^\n  }\n",
+			"error: unclosed table, expected `]`: 1 | [package",
+		],
+		[
+			"colour codes and a tab",
+			"\u001b[31mbad\tconfig\u001b[0m\u0007\n",
+			"bad config",
+		],
+		[
+			"each line cut once",
+			`${"a".repeat(300)}\n${"b".repeat(300)}\n`,
+			`${"a".repeat(200)}…: ${"b".repeat(200)}…`,
+		],
+	])("%s", (_name, stderr, expected) => {
+		expect(autofixFailure({ status: 2, stdout: "", stderr })).toBe(expected);
 	});
 });
