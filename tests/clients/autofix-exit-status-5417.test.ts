@@ -380,7 +380,10 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 				}),
 			);
 			const biome = new BiomeClient();
-			biome.ensureAvailable = async () => true;
+			biome.resolveCommandForFile = async () => ({
+				cwd: env.tmpDir,
+				command: "biome",
+			});
 
 			const result = await runAutofix(
 				filePath,
@@ -470,7 +473,10 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 				: { status: 1, stdout: "", stderr: "lint/x found 1 error\n" };
 		});
 		const biome = new BiomeClient();
-		biome.ensureAvailable = async () => true;
+		biome.resolveCommandForFile = async () => ({
+			cwd: env.tmpDir,
+			command: "biome",
+		});
 
 		const result = await runAutofix(
 			filePath,

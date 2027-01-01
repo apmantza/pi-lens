@@ -7,7 +7,7 @@
  * `getSpawnEnvironment` merges `process.env` UNDERNEATH the caller's override,
  * so removing a key from the override could not remove it from the child: the
  * strip was a no-op at all seven spawn sites. This test therefore observes the
- * CHILD: it drives the real formatter npx fallback through the real spawn
+ * CHILD: it drives a real `npx` version probe through the real spawn
  * seam, with a fake `npx` on PATH, and asserts what the spawned process
  * actually received.
  *
@@ -27,33 +27,10 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { probeToolAsync } from "../../clients/tool-probe.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
-// `resolveNpxFallback` asks the installer for a managed binary; undefined keeps
-// the fallback on the bare `npx` command so the isolated seam is what the test
-// exercises. The real spawn seam is deliberately NOT mocked.
-const ensureTool = vi.hoisted(() => vi.fn());
-vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../clients/installer/index.js")
-	>()),
-	ensureTool,
-}));
-
-/** Project lockfile evidence so the formatter agreement gate stays open. */
-function writeNodeAgreementEvidence(tmpDir: string): void {
-	fs.writeFileSync(
-		path.join(tmpDir, "package.json"),
-		JSON.stringify({ devDependencies: { prettier: "^3.0.0" } }),
-	);
-	fs.writeFileSync(
-		path.join(tmpDir, "package-lock.json"),
-		JSON.stringify({
-			lockfileVersion: 3,
-			packages: { "node_modules/prettier": { version: "3.0.0" } },
-		}),
-	);
-}
+// The spawn seam is deliberately NOT mocked.
 
 /**
  * Plant a fake `npx` on PATH that records the environment IT was spawned with
@@ -95,8 +72,6 @@ process.exit(0);
 describe("#4268 MED-8 cache-only npx child environment", () => {
 	beforeEach(() => {
 		setProjectTrustState("trusted");
-		ensureTool.mockReset();
-		ensureTool.mockResolvedValue(undefined);
 	});
 
 	afterEach(() => {
@@ -110,10 +85,7 @@ describe("#4268 MED-8 cache-only npx child environment", () => {
 		fs.mkdirSync(binDir, { recursive: true });
 		const outFile = path.join(env.tmpDir, "child-env.json");
 		try {
-			writeNodeAgreementEvidence(env.tmpDir);
 			plantFakeNpx(binDir, CHILD_SCRIPT);
-			const filePath = path.join(env.tmpDir, "formatted.js");
-			fs.writeFileSync(filePath, "const value = 1;\n");
 
 			// The hostile ambient npm config MED-8 names, plus the node child's
 			// own output path (which must survive the strip).
@@ -126,13 +98,7 @@ describe("#4268 MED-8 cache-only npx child environment", () => {
 			vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "0");
 			vi.stubEnv("PATH", `${binDir}${path.delimiter}${process.env.PATH ?? ""}`);
 
-			const mod = await import("../../clients/formatters.js");
-			const formatter = {
-				...mod.prettierFormatter,
-				resolveCommand: async () => null,
-			};
-			const result = await mod.formatFile(filePath, formatter);
-			expect(result.outcome).toBe("unchanged");
+			await probeToolAsync("npx", ["prettier", "--version"]);
 
 			expect(fs.existsSync(outFile)).toBe(true);
 			const child = JSON.parse(fs.readFileSync(outFile, "utf8")) as {

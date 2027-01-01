@@ -399,6 +399,13 @@ export interface TurnEndOutcome {
 	cut?: { budgetMs: number; filesNotCovered: number };
 }
 
+/** The line for a turn end without an advisory; covering nothing is not clean. */
+function quietTurnEnd({ cut, filesCovered, tests }: TurnEndOutcome): string {
+	return cut === undefined && filesCovered === 0 && !tests
+		? "Nothing was checked: no file is on the turn-end list. Pass `files` with the paths you edited."
+		: "No turn-end advisory.";
+}
+
 /**
  * The `pilens_turn_end` tool's reply for one outcome (#5987). A pass the wall
  * cut is an error reply that says so, never a clean `Turn-end over 0 file(s)`.
@@ -413,7 +420,7 @@ export function turnEndReply(outcome: TurnEndOutcome): {
 			: `Turn-end cut by its ${outcome.cut.budgetMs / 1000} s wall before it covered ${outcome.cut.filesNotCovered} file(s); the pass keeps running in the background.`;
 	const parts = [
 		lead,
-		outcome.turnEnd ?? "No turn-end advisory.",
+		outcome.turnEnd ?? quietTurnEnd(outcome),
 		outcome.tests ? `\nTests:\n${outcome.tests}` : "",
 	];
 	return {

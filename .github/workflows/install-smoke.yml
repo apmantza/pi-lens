@@ -471,6 +471,10 @@ jobs:
         run: npm run build:dist
 
       - name: Run the rows under the standalone pi
+        # Without a token GitHub allows 60 API calls an hour per address, shared by
+        # this runner's neighbours; a refused release lookup leaves both scanners out (#4909).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/standalone-pi-smoke.mjs
 
   # #4291, #5182: the tool-smoke LSP handshake layer (install + spawn +

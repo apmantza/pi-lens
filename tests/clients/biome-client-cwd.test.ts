@@ -58,19 +58,19 @@ describe("BiomeClient — per-cwd binary resolution (#121)", () => {
 			// invariant we can assert is that it is NOT the sub-package's binary.
 			const noCwd = await (
 				client as unknown as {
-					getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
+					getBiomeBinary(cwd?: string): Promise<{ cmd: string } | null>;
 				}
 			).getBiomeBinary();
-			expect(noCwd.cmd).not.toBe(subBiomeBin);
+			expect(noCwd?.cmd).not.toBe(subBiomeBin);
 
 			// With cwd pointing at the sub-package → finds the local binary
 			// before any pi-lens-global fallback.
 			const withCwd = await (
 				client as unknown as {
-					getBiomeBinary(cwd?: string): Promise<{ cmd: string }>;
+					getBiomeBinary(cwd?: string): Promise<{ cmd: string } | null>;
 				}
 			).getBiomeBinary(subPackageRoot);
-			expect(withCwd.cmd).toBe(subBiomeBin);
+			expect(withCwd?.cmd).toBe(subBiomeBin);
 		} finally {
 			cwdSpy.mockRestore();
 			// Sanity: spy restored.

@@ -90,7 +90,7 @@ function decisionRows(): Array<{ path: string; decision: string }> {
 function fixingBiome(content: (filePath: string) => string): BiomeClient {
 	return {
 		isSupportedFile: () => true,
-		ensureAvailable: async () => true,
+		resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 		fixFileAsync: async (filePath: string) => {
 			fs.writeFileSync(filePath, content(filePath));
 			return { success: true, changed: true, fixed: 1 };
@@ -436,7 +436,7 @@ describe("#1590 post-autofix instruction has one author", () => {
 				),
 				biomeClient: {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => true,
+					resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 					fixFileAsync: async (target: string) => {
 						fs.rmSync(target);
 						return { success: true, changed: true, fixed: 1 };

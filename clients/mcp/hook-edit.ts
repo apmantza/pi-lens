@@ -6,7 +6,6 @@
  */
 import { BoundedSet } from "../bounded-cache.js";
 import { MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
-import { recordDegradationOnce } from "../degradation-ledger.js";
 import { createSubsystemLogger } from "../extension-log.js";
 import {
 	diffTouchesImports,
@@ -20,7 +19,7 @@ import {
 	type McpAnalyzeResult,
 } from "./analyze.js";
 import type { HookEdit } from "./ipc.js";
-import { addWholeFilesToWorklist, getMcpSessionContext } from "./session.js";
+import { getMcpSessionContext } from "./session.js";
 
 /** A plugin's copy of the hook reports the same call again, beside the first. */
 const recordedCalls = new BoundedSet<string>(256);
@@ -80,32 +79,17 @@ export function readHookEdit({
 }
 
 /**
- * Analyse a file for the resident session. With `edit` the file was just
- * edited, and that is recorded before the analysis. Without it the call is a
- * question (`pilens_analyze`, or a hook older than the field): the file joins
- * the next turn end's worklist, and the change log gets no row.
+ * Analyse a file the after-edit hook sent, and register the edit before the
+ * analysis: the worklist and the change log. Every caller is a hook, so a call
+ * without `edit` (a hook older than the field) is an edit of unknown lines.
+ * Asking for diagnostics is no edit: `pilens_analyze` calls `analyzeFile`.
  */
 export async function analyzeForSession(
 	file: string,
 	cwd: string,
 	options: AnalyzeFileOptions,
-	edit?: HookEdit,
+	edit: HookEdit = { tool: "unknown" },
 ): Promise<McpAnalyzeResult> {
-	if (!edit) {
-		const result = await analyzeFile(file, cwd, options);
-		try {
-			if (!result.ignored)
-				addWholeFilesToWorklist(result.cwd, [result.filePath]);
-		} catch (err) {
-			// The analysis is done, and it is the answer.
-			recordDegradationOnce({
-				kind: "mcp-worklist-write-failed",
-				subject: result.cwd,
-				reason: `an analysed file did not join the next turn end's worklist: ${err}`,
-			});
-		}
-		return result;
-	}
 	const { runtime, cacheManager } = await getMcpSessionContext();
 	return analyzeFile(file, cwd, {
 		...options,

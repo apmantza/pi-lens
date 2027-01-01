@@ -298,7 +298,7 @@ function gatedFixer(holdBefore: "write" | "after-read") {
 	const resume = gate();
 	const fixer = {
 		isSupportedFile: () => true,
-		ensureAvailable: async () => true,
+		resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 		fixFileAsync: async (fp: string) => {
 			const before = fs.readFileSync(fp, "utf8");
 			if (holdBefore === "write") {
@@ -1220,10 +1220,10 @@ describe("formal/dispatch-pipeline replays", () => {
 				const probed = gate();
 				const fixer = {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => {
+					resolveCommandForFile: async () => {
 						probing.open();
 						await probed.p;
-						return true;
+						return { cwd: "", command: "biome" };
 					},
 					fixFileAsync: async (fp: string) => {
 						const before = fs.readFileSync(fp, "utf8");
@@ -1319,10 +1319,10 @@ describe("formal/dispatch-pipeline replays", () => {
 				const probed = gate();
 				const fixer = {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => {
+					resolveCommandForFile: async () => {
 						probing.open();
 						await probed.p;
-						return true;
+						return { cwd: "", command: "biome" };
 					},
 					fixFileAsync: async (fp: string) => {
 						const before = fs.readFileSync(fp, "utf8");
@@ -1448,7 +1448,7 @@ describe("formal/dispatch-pipeline replays", () => {
 					]);
 					const fixer = {
 						isSupportedFile: () => true,
-						ensureAvailable: async () => true,
+						resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 						fixFileAsync: async (fp: string) => {
 							const before = fs.readFileSync(fp, "utf8");
 							fs.writeFileSync(fp, before.replace("var ", "const "));
@@ -1854,10 +1854,10 @@ describe("formal/dispatch-pipeline replays", () => {
 			const installed = gate();
 			const client = {
 				isSupportedFile: () => true,
-				ensureAvailable: async () => {
+				resolveCommandForFile: async () => {
 					installing.open();
 					await installed.p;
-					return true;
+					return { cwd: "", command: "biome" };
 				},
 				fixFileAsync: async () => ({ success: true, changed: false, fixed: 0 }),
 			} as unknown as BiomeClient;
@@ -1933,7 +1933,7 @@ describe("formal/dispatch-pipeline replays", () => {
 				const crash = gate();
 				const fixer = {
 					isSupportedFile: () => true,
-					ensureAvailable: async () => true,
+					resolveCommandForFile: async () => ({ cwd: "", command: "biome" }),
 					fixFileAsync: async () => {
 						inFixer.open();
 						await crash.p;

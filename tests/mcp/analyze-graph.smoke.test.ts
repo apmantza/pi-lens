@@ -295,5 +295,16 @@ describe("pilens_analyze (warm) also maintains the word index over MCP (#536 rid
 		// Rank 1: the row names the new file at the identifier's line, which no
 		// pre-seeded snapshot entry can supply.
 		expect(tableRows(after)[0]).toEqual({ file: "widget.ts", line: 1 });
-	}, 30_000);
+
+		// #6776: asking is no edit, so neither file is on the turn end's list.
+		await harness.request(23, "tools/call", {
+			name: "pilens_analyze",
+			arguments: { file: path.join(projectDir, "base.ts"), cwd: projectDir },
+		});
+		const turnEnd = await harness.request(24, "tools/call", {
+			name: "pilens_turn_end",
+			arguments: { cwd: projectDir },
+		});
+		expect(textOf(turnEnd)).toContain("Turn-end over 0 file(s).");
+	}, 60_000);
 });

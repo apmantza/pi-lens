@@ -43,9 +43,7 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	ensureTool,
 	getManagedToolsDir: () => path.join(os.tmpdir(), "pilens-fake-home", "tools"),
 	// #1276: the madge staleness check revalidates bare resolved commands via
-	// isSpawnableCommand. Not exercised in this file (every resolution here
-	// falls through to the unmemoized `npx` fallback), but stubbed so a future
-	// bare-command case here doesn't throw on a missing mock export.
+	// isSpawnableCommand; every resolution here is the bare `madge`.
 	isSpawnableCommand: vi.fn(async () => true),
 }));
 
@@ -63,7 +61,8 @@ describe("DependencyChecker.checkFilesBatch telemetry (#766)", () => {
 		vi.resetAllMocks();
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-pilens-madge-stats-"));
 		findNodeToolBinary.mockResolvedValue(undefined);
-		ensureTool.mockResolvedValue(undefined);
+		// An installed madge: with none, nothing is spawned (#5410).
+		ensureTool.mockResolvedValue("madge");
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
 			if (args[0] === "--version") return VERSION_OK;
 			return { status: 0, error: null, stdout: "[]", stderr: "" };
@@ -177,7 +176,7 @@ describe("DependencyChecker.checkFilesBatch telemetry (#766)", () => {
 		expect(stats.cacheHits).toBe(1);
 		expect(stats.spawned).toBe(2);
 		expect(stats.failed).toBe(1);
-		expect(stats.commandKind).toBe("npx");
+		expect(stats.commandKind).toBe("path");
 		// Fast targets do not widen the shared latency record; aggregate counts
 		// above remain exact and slow targets are covered below.
 		expect(stats.targets).toEqual([]);

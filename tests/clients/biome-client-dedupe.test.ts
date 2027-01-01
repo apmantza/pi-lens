@@ -15,6 +15,7 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 		await importOriginal<typeof import("../../clients/installer/index.js")>()
 	).TOOLS,
 	ensureTool,
+	isSpawnableCommand: vi.fn(async () => true),
 	// #1500: the durable-absence arm reads the installer's own attempt record to
 	// tell an attempt that failed from one that never ran.
 	getInstallAttempt: vi.fn(() => undefined),
@@ -34,7 +35,8 @@ vi.mock("../../clients/package-manager.js", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("../../clients/package-manager.js")
 	>()),
-	findGlobalBinary: vi.fn(async () => undefined),
+	// An installed biome: with none there is nothing to probe (#5410).
+	findGlobalBinary: vi.fn(async () => "/installed/bin/biome"),
 }));
 
 describe("BiomeClient.ensureAvailable() — in-flight dedupe (#120)", () => {

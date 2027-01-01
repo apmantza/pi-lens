@@ -194,6 +194,7 @@ import {
 	FIRST_EMPTY_ANSWER_HOLD_MS,
 	getStrategy,
 } from "./wait-policy/index.js";
+import { serverWaitLeftMs } from "./wait-policy/server-wait.js";
 import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
 import {
 	FILE_CREATED,
@@ -4114,9 +4115,11 @@ const lastToldAtMs = new WeakMap<MessageConnection, number>();
 
 /**
  * #6508: what is left of `timeoutMs` for a wait that already holds a clean
- * answer. The budget counts from the last thing the server was told, not from
- * the ask: any file's text, a save or a watched change may still change the
- * answer. That is #6495's rule, for every server and event.
+ * answer. The wait counts from the last thing the server was told, not from the
+ * ask: any file's text, a save or a watched change may still change the answer.
+ * That is #6495's rule, for every server and event. How long it lasts is
+ * `serverWaitLeftMs`: the server's own time only where its first publish is
+ * complete, else the caller's limit.
  *
  * It never settles on the empty answer alone. gopls 0.23 and clangd publish an
  * empty set about 50 ms after a send and the findings for the same version 250
@@ -4138,9 +4141,8 @@ function budgetLeftForStoredAnswer(
 		readStoredAnswer(state, normalizedPath, { minVersion }).kind !== "clean"
 	)
 		return timeoutMs;
-	const now = Date.now();
-	const toldAt = lastToldAtMs.get(state.connection) ?? now;
-	return Math.min(timeoutMs, Math.max(0, toldAt + timeoutMs - now));
+	const toldAt = lastToldAtMs.get(state.connection);
+	return serverWaitLeftMs(state, toldAt, timeoutMs);
 }
 
 export async function clientWaitForDiagnostics(
