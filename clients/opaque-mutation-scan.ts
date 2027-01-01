@@ -68,6 +68,7 @@ import {
 } from "./path-utils.js";
 import { freshnessFromMtime } from "./freshness.js";
 import { getProcessSingleton } from "./process-singletons.js";
+import { printOf } from "./project-disk-stamp.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { createSingleFlight } from "./single-flight.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
@@ -144,6 +145,11 @@ export interface PendingOpaqueBaseline {
 	 * which is a different fact.
 	 */
 	dirtyPaths?: readonly string[];
+	/**
+	 * #4909: {@link stampDirtyPaths} of `dirtyPaths`, taken before the command
+	 * runs. A dirty file that still has its stamp was not written by it.
+	 */
+	dirtyStamps?: ReadonlyMap<string, string>;
 	/**
 	 * #5616: the coordinator's `projectSeq` when the command started. A file
 	 * pi-lens recorded a write to after it (`getFilesChangedSince`) had another
@@ -1296,6 +1302,8 @@ export interface GitRecoveryOptions {
 	 * mtime rule, and so does a set cut at {@link SAME_HEAD_DIRTY_SET_CAP}.
 	 */
 	dirtyBefore?: readonly string[] | undefined;
+	/** `PendingOpaqueBaseline.dirtyStamps`. A path with none keeps the mtime rule. */
+	dirtyStamps?: ReadonlyMap<string, string> | undefined;
 	/**
 	 * #5616: judge each changed path no named write claimed for credit to a
 	 * successful bash call. Set only for such a call; `observedWriters` returns
@@ -1537,6 +1545,27 @@ export async function captureGitDirtyPaths(
 }
 
 /**
+ * #4909: each path's disk stamp by map key. A path that cannot be stat'ed gets
+ * none, so the mtime window alone judges it.
+ */
+export function stampDirtyPaths(paths: readonly string[]): Map<string, string> {
+	const stamps = new Map<string, string>();
+	for (const key of paths) {
+		try {
+			stamps.set(key, printOf(key));
+		} catch (error) {
+			// No stamp is "unknown", never "unchanged": the mtime window answers.
+			recordDegradationOnce({
+				kind: "opaque-capture-refused",
+				subject: "stamp-unreadable",
+				reason: `a dirty path could not be stat'ed before a bash call, so only its mtime says whether the call wrote it: ${key} (${error})`,
+			});
+		}
+	}
+	return stamps;
+}
+
+/**
  * #6746: where a file that left the checkout can be now, by `git status`: every
  * path that differs from HEAD, and of those the ones HEAD does not have.
  * `undefined` when git could not answer, which is no evidence of a deletion.
@@ -1587,7 +1616,8 @@ export async function readSameHeadDiscards(
 
 /**
  * Files dirty in the working tree whose mtime falls inside
- * [startedAt - tolerance, now]. A destination named by the bash prescan (a
+ * [startedAt - tolerance, now] and whose stamp is not the one they had before
+ * the command (#4909). A destination named by the bash prescan (a
  * file, or a directory the command fills) that was clean before the command
  * skips the window, so a preserved mtime does not hide a write.
  * Porcelain -z parsing handles renames: the NEW path is the one filtered, and
@@ -1681,6 +1711,12 @@ export async function recoverOpaqueChangesViaGit(
 		try {
 			const stat = await fs.promises.stat(absPath);
 			if (!stat.isFile()) return false;
+			// #4909: the same stamp as before the command is not its write, however
+			// fresh the mtime: the window also covers an edit made just before.
+			if (
+				options.dirtyStamps?.get(normalizeMapKey(absPath)) === printOf(absPath)
+			)
+				return false;
 			if (isNamedWrite(absPath)) return true;
 			return (
 				freshnessFromMtime({ mtimeMs: stat.mtimeMs, referenceMs: floorMs })

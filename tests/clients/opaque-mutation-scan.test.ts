@@ -65,6 +65,7 @@ import {
 	recoverOpaqueChangesViaGit,
 	resetOpaqueMutationState,
 	SAME_HEAD_DIRTY_SET_CAP,
+	stampDirtyPaths,
 } from "../../clients/opaque-mutation-scan.js";
 import { extractWrittenPathsFromCommand } from "../../clients/bash-file-access.js";
 import { delayInside } from "../support/fault-injection.js";
@@ -349,6 +350,99 @@ describe("recoverOpaqueChangesViaGit (real git repo)", () => {
 			fs.rmSync(scriptFile, { force: true });
 		}
 	}
+
+	// Recurrence prevented (#4909, #6776): the mtime tolerance credited a bash
+	// call with an edit made 10 ms before it. The other rows are writes that
+	// must still count beside a pre-command stamp.
+	it.each([
+		{ name: "nothing touches it", counted: false, act: () => {} },
+		{
+			name: "same size and mtime, new bytes",
+			counted: true,
+			act: (file: string, at: Date) => {
+				fs.writeFileSync(file, "USER\n", "utf8");
+				fs.utimesSync(file, at, at);
+			},
+		},
+		{
+			name: "deleted and made again",
+			counted: true,
+			act: (file: string, at: Date) => {
+				fs.rmSync(file);
+				fs.writeFileSync(file, "user\n", "utf8");
+				fs.utimesSync(file, at, at);
+			},
+		},
+		{
+			name: "renamed onto",
+			counted: true,
+			act: (file: string) => {
+				fs.writeFileSync(file + ".new", "moved\n", "utf8");
+				fs.renameSync(file + ".new", file);
+			},
+		},
+	])(
+		"counts a file dirtied just before the call only if written again: $name (#4909)",
+		async ({ act, counted }) => {
+			const target = path.join(repoDir, "src", "base.ts");
+			const startedAt = Date.now();
+			const at = new Date(startedAt - 10);
+			fs.writeFileSync(target, "user\n", "utf8");
+			fs.utimesSync(target, at, at);
+			const dirtyStamps = stampDirtyPaths(
+				(await captureGitDirtyPaths(repoDir)) ?? [],
+			);
+			// Past the filesystem's coarse timestamp tick, so ctime can move.
+			const tick = path.join(repoDir, "tick");
+			const stampedAt = fs.statSync(target).ctimeMs;
+			do fs.writeFileSync(tick, "");
+			while (fs.statSync(tick).ctimeMs <= stampedAt);
+			fs.rmSync(tick);
+			act(target, at);
+
+			await expect(
+				recoverOpaqueChangesViaGit(repoDir, startedAt, { dirtyStamps }),
+			).resolves.toMatchObject({
+				verdict: "recovered",
+				paths: counted ? [normalizeMapKey(target)] : [],
+			});
+		},
+	);
+
+	// A failed baseline has no stamps: today's answer, never "nothing changed".
+	// Two calls each judge by their own baseline: the one taken before the write
+	// counts it, the one taken after does not.
+	it("judges each call by its own stamps, and by mtime alone without them (#4909)", async () => {
+		const target = path.join(repoDir, "src", "base.ts");
+		const startedAt = Date.now();
+		fs.writeFileSync(target, "edit\n", "utf8");
+		const first = stampDirtyPaths([normalizeMapKey(target)]);
+		fs.writeFileSync(target, "the first call's bytes\n", "utf8");
+		const second = stampDirtyPaths([normalizeMapKey(target)]);
+		const seen = async (dirtyStamps?: ReadonlyMap<string, string>) =>
+			(await recoverOpaqueChangesViaGit(repoDir, startedAt, { dirtyStamps }))
+				.paths;
+
+		expect(await seen(first)).toEqual([normalizeMapKey(target)]);
+		expect(await seen(second)).toEqual([]);
+		expect(await seen(undefined)).toEqual([normalizeMapKey(target)]);
+	});
+
+	// A path that cannot be stat'ed (here a NUL byte, which stat rejects on
+	// every platform) must not fail the baseline of the paths beside it.
+	it("stamps the readable paths beside an unreadable one (#4909)", () => {
+		resetDegradationLedger();
+		const target = path.join(repoDir, "src", "base.ts");
+
+		expect([...stampDirtyPaths(["bad\0path", target]).keys()]).toEqual([
+			target,
+		]);
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "opaque-capture-refused",
+			),
+		).toMatchObject([{ count: 1 }]);
+	});
 
 	it("reports modified and added files inside the mtime window", async () => {
 		const startedAt = Date.now();
@@ -1140,6 +1234,36 @@ describe("partial-recognition recovery (#2000 PR-B)", () => {
 		delete process.env.PILENS_DATA_DIR;
 		removeTempDirSync(repoDir);
 	});
+
+	// Recurrence prevented (#4909, #6776): a file edited within the 150 ms
+	// tolerance before a bash call was replayed as that call's write, and the
+	// agent read a status line about a command that wrote nothing. The second
+	// row is the other side: the command's own rewrite of a dirty file counts.
+	it.each([
+		{ name: "writes nothing", rewrite: false, rows: [] as string[] },
+		{ name: "rewrites it", rewrite: true, rows: ["edited.txt"] },
+	])(
+		"judges a file dirtied just before a bash call that $name (#4909)",
+		async ({ rewrite, rows }) => {
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = repoDir;
+			runtime.setTelemetryIdentity({ sessionId: "dirty-just-before" });
+			const edited = path.join(repoDir, "edited.txt");
+			fs.writeFileSync(edited, "the edit tool's bytes\n", "utf8");
+			const justBefore = new Date(Date.now() - 10);
+			fs.utimesSync(edited, justBefore, justBefore);
+			const command = "node -e 0";
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDeps(runtime, command)),
+			);
+			if (rewrite) fs.writeFileSync(edited, "the command's bytes\n", "utf8");
+			await handleToolResult(depsFor(runtime, command));
+
+			expect(readChangeLog().map((e) => path.basename(e.filePath))).toEqual(
+				rows,
+			);
+		},
+	);
 
 	it("mixed command: redirect once as agent-write, internal write as opaque-script", async () => {
 		const runtime = new RuntimeCoordinator();
