@@ -139,7 +139,7 @@ describe("knip availability (#1467)", () => {
 		const { KnipClient } = await import("../../clients/knip-client.js");
 		const client = new KnipClient(false);
 
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect(spawn.mock.calls.map(([cmd]) => cmd)).toEqual([shim]);
 	});
 
@@ -169,7 +169,7 @@ describe("knip availability (#1467)", () => {
 					? (versionOk as never)
 					: ({ stdout: "", stderr: "", status: 0 } as never),
 			);
-			expect(await client.ensureAvailable()).toBe(true);
+			expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		} finally {
 			removeTempDirSync(projectDir);
 		}
@@ -285,10 +285,10 @@ describe("a probe shared by a tool call that is aborted (#5097)", () => {
 			const client = await clients[tool]();
 
 			const toolCall = spawnAbortScope.run(esc.signal, () =>
-				client.ensureAvailable(),
+				client.ensureAvailable(process.cwd()),
 			);
 			await started;
-			const sessionStart = client.ensureAvailable();
+			const sessionStart = client.ensureAvailable(process.cwd());
 			esc.abort();
 			// The cancelled call ends now, with the probe still running.
 			expect(await endedAtOnce(toolCall)).toBe("AbortError");
@@ -296,7 +296,7 @@ describe("a probe shared by a tool call that is aborted (#5097)", () => {
 
 			expect(await sessionStart).toBe(true);
 			// The aborted call must not leave the tool unavailable for the cooldown.
-			expect(await client.ensureAvailable()).toBe(true);
+			expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		},
 	);
 });
@@ -342,10 +342,10 @@ describe("a first install shared with an aborted tool call (#5097)", () => {
 			const client = await clients[tool]();
 
 			const toolCall = spawnAbortScope.run(esc.signal, () =>
-				client.ensureAvailable(),
+				client.ensureAvailable(process.cwd()),
 			);
 			expect(await Promise.race([started, toolCall])).toBe("install");
-			const sessionStart = client.ensureAvailable();
+			const sessionStart = client.ensureAvailable(process.cwd());
 			esc.abort();
 			expect(await endedAtOnce(toolCall)).toBe("AbortError");
 			release();
@@ -512,20 +512,20 @@ describe("vulture availability (#1467)", () => {
 		const { PythonDeadCodeClient } =
 			await import("../../clients/dead-code-client.js");
 		const client = new PythonDeadCodeClient(false);
-		expect(await client.ensureAvailable()).toBe(false);
+		expect(await client.ensureAvailable(process.cwd())).toBe(false);
 		const probesAfterTransient = spawn.mock.calls.length;
 
 		advancePastCooldown();
 		spawn.mockResolvedValue(versionOk as never);
-		expect(await client.ensureAvailable()).toBe(true);
+		expect(await client.ensureAvailable(process.cwd())).toBe(true);
 		expect(spawn.mock.calls.length).toBeGreaterThan(probesAfterTransient);
 
 		const absent = new PythonDeadCodeClient(false);
 		spawn.mockResolvedValue(missingResult as never);
-		expect(await absent.ensureAvailable()).toBe(false);
+		expect(await absent.ensureAvailable(process.cwd())).toBe(false);
 		const probesAfterMissing = spawn.mock.calls.length;
 		vi.setSystemTime(new Date(Date.now() + 10 * TRANSIENT_BASE_COOLDOWN_MS));
-		expect(await absent.ensureAvailable()).toBe(false);
+		expect(await absent.ensureAvailable(process.cwd())).toBe(false);
 		expect(spawn.mock.calls.length).toBe(probesAfterMissing);
 	});
 });

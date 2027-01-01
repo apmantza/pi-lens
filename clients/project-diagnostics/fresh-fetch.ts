@@ -617,12 +617,12 @@ export async function fetchFreshProjectDiagnostics(
 
 		// madge — circular-dependency detection.
 		task("madge", async () => {
-			if (!(await clients.depChecker.ensureAvailable())) {
+			if (!(await clients.depChecker.ensureAvailable(analysisRoot))) {
 				markCold(
 					"madge",
 					reasonFromAvailabilityVerdict(
 						"madge",
-						clients.depChecker.getAvailabilityVerdict?.(),
+						clients.depChecker.getAvailabilityVerdict?.(analysisRoot),
 					),
 				);
 				return;

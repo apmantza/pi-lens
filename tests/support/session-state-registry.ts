@@ -1895,7 +1895,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"dead-code-client.ts": {
 		ownerKey: "project",
 		reason:
-			"in-flight scans and hard-failure back-off stamps are keyed by project root",
+			"in-flight scans, hard-failure back-off stamps and the vulture availability records (bounded) are keyed by project root",
 	},
 	"dependency-checker.ts": {
 		ownerKey: "project",
@@ -2691,7 +2691,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// state, not extra containers. See this file's EXEMPT_SESSION_STATE_FILES
 	// entry for why the turn boundary, not session_start, invalidates it.
 	"custom-rule-locations.ts": 1,
-	"dead-code-client.ts": 2,
+	// #5410: 2 -> 3. `roots`, the availability record per scanned root.
+	"dead-code-client.ts": 3,
 	// #2505: 3 -> 4. The fourth symbol is `INFORMATIONAL_DEGRADATION_KINDS`,
 	// an import-time `ReadonlySet` of kind names the health renderer prints
 	// without the warning marker — a lookup table, not session state
