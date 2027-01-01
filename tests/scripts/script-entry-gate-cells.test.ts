@@ -125,6 +125,7 @@ const CELLS: Record<string, Cell> = {
 	"lib/drive-late-delivery.mjs": { args: ["--child"] },
 	"local-nightly.mjs": {},
 	// The nightly's crash child. No tool name: the usage line and exit 2.
+	"lib/lsp-timing-store.mjs": {},
 	"lib/smoke-scanner-run.mjs": {},
 	// The absent-tool child. No output path: the usage line and exit 2.
 	"lib/test-runner-smoke.mjs": {},

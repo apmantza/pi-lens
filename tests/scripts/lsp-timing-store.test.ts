@@ -157,7 +157,7 @@ describe("stored nightly timings (#6475)", () => {
 	});
 
 	it("reads a missing, cut or old file as an empty store with one line", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-timings-"));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-timings-"));
 		try {
 			const file = path.join(dir, "store.json");
 			for (const content of [
@@ -180,7 +180,7 @@ describe("stored nightly timings (#6475)", () => {
 	});
 
 	it("writes only when asked, and lists only this run's rows for the local nightly", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-timings-"));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-timings-"));
 		try {
 			const file = path.join(dir, "store.json");
 			const log = () => {};
