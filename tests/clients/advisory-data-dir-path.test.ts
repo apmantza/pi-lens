@@ -204,6 +204,23 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 		}
 	});
 
+	// #6375: recurrence: a store outside the project, under a folder whose name
+	// holds a backslash, read as inside and skipped the fold that hides `$HOME`.
+	it.skipIf(process.platform === "win32")(
+		"an outside store under a backslash folder is still folded",
+		() => {
+			const cwd = makeProject("backslash", false);
+			const store = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-a\\b-"));
+			try {
+				process.env.PILENS_DATA_DIR = store;
+				expect(displayProjectDataPath(cwd, "cache")).not.toContain("\\");
+			} finally {
+				removeTempDirSync(cwd);
+				removeTempDirSync(store);
+			}
+		},
+	);
+
 	it("a custom PILENS_DATA_DIR: the advisory follows the override, not the legacy dir", async () => {
 		const cwd = makeProject("datadir", true); // legacy dir present AND ignored
 		const dataDir = fs.realpathSync(

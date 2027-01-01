@@ -1125,6 +1125,18 @@ describe("symbol_search tool", () => {
 			hit("scripts/authenticate.py", 3, 0.51, 2).file,
 		);
 
+		// #6375: recurrence: a hit outside the folder read `../other/x.ts`, and the
+		// `Next:` line handed that to the next call.
+		it("names a hit outside the folder by its full path, in the row and Next", () => {
+			const outside = path.resolve("pi-lens-symbolsearch-other", "x.ts");
+			const text = renderCompactSymbolSearch(
+				result([{ ...hit("a.ts", 12, 0.82, 3), file: outside }]),
+				{ cwd },
+			);
+			expect(text).toContain(`  1. ${outside} 12 (`);
+			expect(text).toContain(`Next: module_report ${outside}`);
+		});
+
 		it("renders the exact 2-hit golden with one annotated hit", () => {
 			const text = renderCompactSymbolSearch(
 				result([

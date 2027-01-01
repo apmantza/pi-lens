@@ -1014,6 +1014,15 @@ export function deletedMapKey(filePath: string): string {
 }
 
 /**
+ * `text` with forward slashes in the Windows dialect only. In a POSIX name a
+ * backslash is a character, and `x\\y.ts` shown as `x/y.ts` names another file
+ * (#6375).
+ */
+function foldSeparators(text: string, pathImpl: typeof path): string {
+	return pathImpl.sep === "\\" ? toPosix(text) : text;
+}
+
+/**
  * The ONE lexical containment test (#2556, shape 83). Returns `file` relative
  * to `root`, forward-slashed, when `file` is the root itself (`""`) or inside
  * it, and `undefined` when it is outside. Callers that need only the verdict
@@ -1041,7 +1050,7 @@ export function relativeInside(
 	return relative !== ".." &&
 		!relative.startsWith(`..${pathImpl.sep}`) &&
 		!pathImpl.isAbsolute(relative)
-		? relative.replace(/\\/g, "/")
+		? foldSeparators(relative, pathImpl)
 		: undefined;
 }
 
@@ -1100,7 +1109,7 @@ function relativeToProjectRoot(
 	canonicalRoot: () => string,
 ): string {
 	const p = isWindowsPath(filePath) ? win32 : path;
-	if (!p.isAbsolute(filePath)) return filePath.replace(/\\/g, "/");
+	if (!p.isAbsolute(filePath)) return foldSeparators(filePath, p);
 	const direct = relativeInside(projectRoot, filePath, p);
 	if (direct) return direct;
 	// #4101: a canonical key (`normalizeMapKey`: realpath on win32, so 8.3 names,
@@ -1113,7 +1122,7 @@ function relativeToProjectRoot(
 		p,
 	);
 	if (canonical) return canonical;
-	return filePath.replace(/\\/g, "/");
+	return foldSeparators(filePath, p);
 }
 
 /**

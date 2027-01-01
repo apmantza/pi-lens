@@ -250,6 +250,43 @@ describe("handleToolCall", () => {
 		}
 	});
 
+	// #6375: recurrence: the duplicate-export block named an outside file `../..`.
+	it("names an outside duplicate export by its full path", async () => {
+		const env = setupTestEnvironment("pi-lens-runtime-tool-call-dupe-");
+		try {
+			const projectRoot = path.join(env.tmpDir, "project");
+			const existing = createTempFile(
+				env.tmpDir,
+				"shared/lib.ts",
+				"export function helper() {}\n",
+			);
+			const filePath = createTempFile(projectRoot, "new.ts", "\n");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = projectRoot;
+			runtime.cachedExports.set("helper", existing);
+			const result = await handleToolCall(
+				baseDeps({
+					runtime,
+					ctx: { cwd: projectRoot },
+					getFlag: (name) => name === "no-lsp" || name === "no-complexity",
+					event: {
+						toolName: "write",
+						toolCallId: "dupe-write",
+						input: {
+							path: filePath,
+							content: "export function helper() {}\n",
+						},
+					},
+				}),
+			);
+			expect((result as { reason?: string } | undefined)?.reason).toContain(
+				`\`helper\` already exists in ${existing}`,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("does not collect a complexity baseline when disabled", async () => {
 		resetDegradationLedger();
 		const env = setupTestEnvironment("pi-lens-runtime-tool-call-complexity-");

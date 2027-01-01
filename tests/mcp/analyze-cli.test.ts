@@ -192,6 +192,18 @@ describe("pi-lens-analyze bin", { retry: 2 }, () => {
 		expect(header).toMatch(/0 blocking/);
 	}, 45_000);
 
+	// #6375: recurrence: the hook report named a file outside `--cwd` `../..`.
+	it("names a file outside the folder by its full path", async () => {
+		const inner = path.join(tmpDir, "inner");
+		fs.mkdirSync(inner, { recursive: true });
+		const { stdout, code } = await runBin([
+			`--file=${smellyFile}`,
+			`--cwd=${inner}`,
+		]);
+		expect(code).toBe(0);
+		expect(stdout.split("\n")[0]).toContain(`pi-lens: ${smellyFile} — `);
+	}, 45_000);
+
 	// #6680: the list is cut at 30 rows, and blockers sat behind the warnings, so
 	// the header counted blocking findings that no row named.
 	it("lists blocking findings before the 30-row cut", async () => {

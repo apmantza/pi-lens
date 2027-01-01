@@ -39,9 +39,11 @@ describe("formatAnalyze shown path", () => {
 	});
 
 	it("names a file inside the folder from the folder", () => {
-		expect(header(path.join(cwd, "src", "a.ts"))).toContain(
-			`${path.join("src", "a.ts")} [warm]`,
-		);
+		expect(
+			header(path.join(cwd, "src", "a.ts")).startsWith(
+				`${path.join("src", "a.ts")} [warm]`,
+			),
+		).toBe(true);
 	});
 });
 
