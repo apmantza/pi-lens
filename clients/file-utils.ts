@@ -841,7 +841,7 @@ export function displayProjectDataPath(
 	const absolute = path.resolve(getProjectDataDir(cwd), ...segments);
 	const absolutePosix = toPosix(absolute);
 	const relative = toProjectRelativePath(absolute, cwd);
-	if (toPosix(relative) !== absolutePosix) {
+	if (relative !== absolutePosix) {
 		return relative;
 	}
 	// `toProjectRelativePath` fell back to the (posix-ified) absolute path —

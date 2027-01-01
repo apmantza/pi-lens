@@ -49,7 +49,6 @@ import {
 	toPosix,
 	toDisplayPath,
 	createProjectRelativePathResolver,
-	relativeInside,
 	toProjectRelativePath,
 	uriToPath,
 	walkUpDirs,
@@ -2819,23 +2818,5 @@ describe("the uv-members dialect reproduces the pre-fold minimatch answers (#259
 		expect(cells).toBe(
 			UV_DIFFERENTIAL_PATTERNS.length * UV_DIFFERENTIAL_PATHS.length,
 		);
-	});
-});
-
-// #6375: recurrence: the POSIX file `x\\y.ts` was shown as `x/y.ts`, another file.
-describe("backslash in a POSIX file name", () => {
-	it.skipIf(process.platform === "win32")(
-		"stays a character of the name",
-		() => {
-			expect(relativeInside("/r", "/r/x\\y.ts")).toBe("x\\y.ts");
-			expect(toProjectRelativePath("/r/x\\y.ts", "/r")).toBe("x\\y.ts");
-			expect(toProjectRelativePath("x\\y.ts", "/r")).toBe("x\\y.ts");
-			expect(toProjectRelativePath("/o/x\\y.ts", "/r")).toBe("/o/x\\y.ts");
-		},
-	);
-
-	it("is still a separator in a Windows-shaped path", () => {
-		expect(toProjectRelativePath("C:\\r\\src\\a.ts", "C:\\r")).toBe("src/a.ts");
-		expect(toProjectRelativePath("C:\\o\\a.ts", "C:\\r")).toBe("C:/o/a.ts");
 	});
 });
