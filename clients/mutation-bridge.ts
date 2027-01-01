@@ -56,7 +56,11 @@ import {
 	type AnalysisRootMode,
 	canWriteAnalysisRoot,
 } from "./analysis-root.js";
-import type { CacheManager, ModifiedRange } from "./cache-manager.js";
+import type {
+	CacheManager,
+	ModifiedRange,
+	TurnStateOwner,
+} from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import { logLatency } from "./latency-logger.js";
@@ -246,8 +250,11 @@ export interface MutationBridgeDeps {
 			importsChanged: boolean,
 			cwd: string,
 			sessionId?: string | null,
+			ownerKind?: TurnStateOwner["kind"],
 		) => unknown;
 	};
+	/** Who holds the worklist entry; without it the writing pi session does. */
+	turnOwner?: Pick<TurnStateOwner, "kind" | "id">;
 	/** Workspace root used for turn-state and change-log bookkeeping. */
 	getProjectRoot(): string;
 	/** Formatter/language root for this file — the deferred pass's cwd. */
@@ -541,9 +548,11 @@ export type MutationRecordOptions = {
 			 * One range per changed hunk, possibly none (an edit whose ranges
 			 * nothing names). Turn state records each one, never their bounding
 			 * box, which would widen the turn-end scope to lines the write never
-			 * touched (maintainer decision on #5551, 2026-12-15).
+			 * touched (maintainer decision on #5551, 2026-12-15). `uncounted` is a
+			 * whole file nobody could read: turn state takes every line of it, and
+			 * the row, which would state a length, takes no range.
 			 */
-			hunks: readonly ModifiedRange[];
+			hunks: readonly ModifiedRange[] | "uncounted";
 	  }
 );
 
@@ -554,7 +563,7 @@ interface MutationBookkeepingContext {
 	deps: MutationBridgeDeps;
 	writer: MutationWriter;
 	/** The `tool-result` writer's hunks ({@link MutationRecordOptions}). */
-	hunks: readonly ModifiedRange[] | undefined;
+	hunks: readonly ModifiedRange[] | "uncounted" | undefined;
 	source: ProjectChangeSource;
 	runtime: ReturnType<MutationBridgeDeps["getRuntime"]>;
 	filePath: string;
@@ -698,6 +707,11 @@ function recordedRanges(ctx: MutationBookkeepingContext): {
 		);
 		return { turn: [range], receipt: range };
 	}
+	if (ctx.hunks === "uncounted")
+		return {
+			turn: [{ start: 1, end: Number.MAX_SAFE_INTEGER }],
+			receipt: undefined,
+		};
 	return {
 		turn: ctx.hunks,
 		receipt: ctx.hunks.length === 1 ? ctx.hunks[0] : undefined,
@@ -720,7 +734,8 @@ function applyTurnAndChangeLog(
 					range,
 					entry.importsChanged ?? false,
 					projectRoot,
-					entry.sessionId ?? runtime.telemetrySessionId,
+					deps.turnOwner?.id ?? entry.sessionId ?? runtime.telemetrySessionId,
+					...(deps.turnOwner ? [deps.turnOwner.kind] : []),
 				);
 		});
 	}
@@ -1099,7 +1114,7 @@ function runAdmittedMutation(
 }
 
 /** What a coordinator-side writer names to build its deps. */
-interface CoordinatorWrite {
+export interface CoordinatorWrite {
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;
 	session: LineageHandle;
@@ -1109,6 +1124,8 @@ interface CoordinatorWrite {
 	source: ProjectChangeSource;
 	/** #4943: the session that owns the records. */
 	sessionId: string | undefined;
+	/** The worklist's owner, for a host that is not a pi session (#6776). */
+	turnOwner?: Pick<TurnStateOwner, "kind" | "id">;
 	getFlag: (name: string, filePath?: string) => unknown;
 	dbg: (msg: string) => void;
 }
@@ -1141,6 +1158,7 @@ function coordinatorDeps(
 				),
 		}),
 		getCacheManager: () => args.cacheManager,
+		...(args.turnOwner && { turnOwner: args.turnOwner }),
 		getProjectRoot: () => args.turnStateCwd,
 		getDispatchCwd: () => args.turnStateCwd,
 		countFileLines,
@@ -1165,7 +1183,7 @@ function coordinatorDeps(
 export function recordToolResultWrite(
 	args: CoordinatorWrite & {
 		kind: "write" | "edit";
-		hunks: readonly ModifiedRange[];
+		hunks: readonly ModifiedRange[] | "uncounted";
 		importsChanged: boolean;
 		analysisRootMode: AnalysisRootMode;
 	},

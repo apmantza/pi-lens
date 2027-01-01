@@ -40,7 +40,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 2411, "skipBlankLines": true, "skipComments": true }
+          { "max": 2388, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -49,7 +49,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3453, "skipBlankLines": true, "skipComments": true }
+          { "max": 3415, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -148,16 +148,6 @@
         "clients/knip-client.ts",
         "clients/knip-scan-roots.ts",
         "clients/project-diagnostics/fresh-fetch.ts",
-        "clients/project-diagnostics/runner-adapters/call-graph-impact.ts",
-        "clients/project-diagnostics/runner-adapters/dead-code.ts",
-        "clients/project-diagnostics/runner-adapters/gitleaks.ts",
-        "clients/project-diagnostics/runner-adapters/govulncheck.ts",
-        "clients/project-diagnostics/runner-adapters/jscpd.ts",
-        "clients/project-diagnostics/runner-adapters/knip.ts",
-        "clients/project-diagnostics/runner-adapters/madge.ts",
-        "clients/project-diagnostics/runner-adapters/opengrep.ts",
-        "clients/project-diagnostics/runner-adapters/runner-findings.ts",
-        "clients/project-diagnostics/runner-adapters/trivy.ts",
         "clients/project-diagnostics/scanner.ts",
         "clients/config-locations.ts",
         "clients/config-resolve.ts",

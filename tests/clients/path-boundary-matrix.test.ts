@@ -35,6 +35,19 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { resolveRunnerPath } from "../../clients/dispatch/runner-context.js";
+import { parseGitleaksReport } from "../../clients/gitleaks-client.js";
+import { deadCodeResultToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/dead-code.js";
+import { gitleaksFindingToProjectDiagnostic } from "../../clients/project-diagnostics/runner-adapters/gitleaks.js";
+import { govulncheckFindingToProjectDiagnostic } from "../../clients/project-diagnostics/runner-adapters/govulncheck.js";
+import { jscpdResultToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/jscpd.js";
+import { knipIssuesToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/knip.js";
+import { circularDepsToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/madge.js";
+import { opengrepResultToProjectDiagnostics } from "../../clients/project-diagnostics/runner-adapters/opengrep.js";
+import {
+	trivyFindingToProjectDiagnostic,
+	trivySecretFindingToProjectDiagnostic,
+} from "../../clients/project-diagnostics/runner-adapters/trivy.js";
 import { asRunner } from "../support/runner-double.js";
 import { parseCredoJson } from "../../clients/dispatch/runners/credo.js";
 import { parseMypyOutput } from "../../clients/dispatch/runners/mypy.js";
@@ -115,6 +128,147 @@ const BOUNDARIES: Boundary[] = [
 			).diagnostics,
 	},
 ];
+
+/**
+ * What a project scanner printed from `ranIn`, read as the diagnostic
+ * `lens_diagnostics` shows (the parser too, where it is exported). A refused
+ * name lands on the scan folder, the only file a scan-wide report owns.
+ */
+const SCANNERS: Boundary[] = [
+	{
+		name: "gitleaks",
+		read: (ranIn, reported) =>
+			parseGitleaksReport(
+				JSON.stringify([{ RuleID: "r", File: reported, StartLine: 1 }]),
+			).map((f) => gitleaksFindingToProjectDiagnostic(ranIn, f)),
+	},
+	{
+		name: "trivy CVE target",
+		read: (ranIn, reported) => [
+			trivyFindingToProjectDiagnostic(ranIn, {
+				vulnerabilityId: "CVE-1",
+				pkgName: "p",
+				severity: "HIGH",
+				target: reported,
+			}),
+		],
+	},
+	{
+		name: "trivy secret",
+		read: (ranIn, reported) => [
+			trivySecretFindingToProjectDiagnostic(ranIn, {
+				ruleId: "r",
+				file: reported,
+				line: 1,
+			}),
+		],
+	},
+	{
+		name: "knip",
+		read: (ranIn, reported) =>
+			knipIssuesToProjectDiagnostics(ranIn, [
+				{ type: "export", name: "x", file: reported },
+			]),
+	},
+	{
+		name: "vulture",
+		read: (ranIn, reported) =>
+			deadCodeResultToProjectDiagnostics("/elsewhere", {
+				success: true,
+				language: "python",
+				scanRoot: ranIn,
+				unusedExports: [
+					{ category: "export", kind: "function", name: "x", file: reported },
+				],
+				unusedFiles: [],
+				unusedDeps: [],
+				unlistedDeps: [],
+				summary: "",
+			}),
+	},
+	{
+		name: "jscpd",
+		read: (ranIn, reported) =>
+			jscpdResultToProjectDiagnostics(ranIn, {
+				success: true,
+				clones: [
+					{
+						fileA: reported,
+						startA: 1,
+						fileB: "sub/x.py",
+						startB: 1,
+						lines: 5,
+						tokens: 50,
+					},
+				],
+				duplicatedLines: 5,
+				totalLines: 10,
+				percentage: 50,
+			}),
+	},
+	{
+		name: "madge",
+		read: (ranIn, reported) =>
+			circularDepsToProjectDiagnostics(ranIn, [
+				{ file: reported, path: [reported] },
+			]),
+	},
+	{
+		name: "opengrep",
+		read: (ranIn, reported) =>
+			opengrepResultToProjectDiagnostics(ranIn, {
+				scannedAt: "",
+				success: true,
+				findings: [
+					{
+						checkId: "c",
+						path: reported,
+						startLine: 1,
+						startCol: 1,
+						endLine: 1,
+						endCol: 1,
+						message: "m",
+						severity: "ERROR",
+					},
+				],
+			}),
+	},
+	{
+		name: "govulncheck",
+		read: (ranIn, reported) => [
+			govulncheckFindingToProjectDiagnostic(ranIn, {
+				osv: "GO-1",
+				trace: [{ module: "m", filename: reported, line: 1 }],
+			}),
+		],
+	},
+];
+
+describe.each(SCANNERS)("$name scan", (scanner) => {
+	it.each(CELLS.filter((c) => c.only !== false))("reads $name", (cell) => {
+		const [got] = scanner.read(ran, cell.reported(), ran);
+		expect(normalizeMapKey(got!.filePath)).toBe(normalizeMapKey(cell.is()));
+	});
+
+	it("shows a network path on the scan folder, unopened", () => {
+		realpaths.length = 0;
+		const [got] = scanner.read(ran, "//server/share/a.py", ran);
+		expect(got!.filePath).toBe(ran);
+		expect(got!.message).toContain(
+			"[reported for network path //server/share/a.py, not opened] ",
+		);
+		expect(realpaths.filter((p) => p.includes("server"))).toEqual([]);
+	});
+});
+
+describe("a resolved runner path", () => {
+	// On Windows a rooted name takes the folder's drive (the CI Windows leg).
+	it.each(CELLS.filter((c) => c.only !== false))("reads $name", (cell) => {
+		expect(resolveRunnerPath(ran, cell.reported())).toBe(
+			normalizeMapKey(cell.is()),
+		);
+	});
+});
 
 /** The one answer every line runner asks: is this report about the target? */
 function names(ranIn: string, reported: string, target: string) {

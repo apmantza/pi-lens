@@ -1,10 +1,12 @@
 import * as path from "node:path";
 import type { CircularDep } from "../../dependency-checker.js";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import { compareOrdinal } from "../../string-utils.js";
 import type { ProjectDiagnostic } from "../types.js";
 
-function resolveCyclePath(cwd: string, file: string): string {
-	return path.isAbsolute(file) ? file : path.resolve(cwd, file);
+function resolveCyclePath(cwd: string, file: string) {
+	return reportedPath(toolBaseDir(cwd), file, cwd);
 }
 
 /** The files making up a cycle: prefer the full `path`, fall back to `file`. */
@@ -23,16 +25,19 @@ function circularDepToProjectDiagnostics(
 ): ProjectDiagnostic[] {
 	const members = cycleMembers(dep);
 	const rendered = `${members.map((f) => path.basename(f)).join(" → ")} → ${path.basename(members[0] ?? "")}`;
-	return members.map((file) => ({
-		filePath: resolveCyclePath(cwd, file),
-		severity: "warning",
-		semantic: "warning",
-		tool: "madge",
-		runner: "madge",
-		rule: "madge:circular",
-		message: `Part of circular dependency: ${rendered}`,
-		source: "project-scan",
-	}));
+	return members.map((member) => {
+		const at = resolveCyclePath(cwd, member);
+		return {
+			filePath: at.filePath,
+			severity: "warning",
+			semantic: "warning",
+			tool: "madge",
+			runner: "madge",
+			rule: "madge:circular",
+			message: `${at.note}Part of circular dependency: ${rendered}`,
+			source: "project-scan",
+		};
+	});
 }
 
 /**
@@ -48,7 +53,7 @@ export function circularDepsToProjectDiagnostics(
 	const out: ProjectDiagnostic[] = [];
 	for (const dep of circular) {
 		const key = cycleMembers(dep)
-			.map((f) => resolveCyclePath(cwd, f))
+			.map((f) => resolveCyclePath(cwd, f).filePath)
 			.sort(compareOrdinal)
 			.join("|");
 		if (seen.has(key)) continue;

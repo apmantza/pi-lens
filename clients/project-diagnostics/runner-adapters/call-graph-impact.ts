@@ -1,10 +1,14 @@
-import * as path from "node:path";
 import {
 	parseSymbolKey,
 	type ImpactResult,
 	type SymbolKey,
 } from "../../call-graph.js";
 import { isTestRoleCollateral } from "../../collateral-test-role.js";
+import {
+	diskPathForSyscall,
+	ownDiskPath,
+	toolBaseDir,
+} from "../../path-types.js";
 import type { ProjectDiagnostic } from "../types.js";
 
 /**
@@ -17,10 +21,6 @@ export interface CallGraphImpactFinding {
 	/** The edited symbol whose callers are (potentially) impacted. */
 	calleeKey: SymbolKey;
 	results: ImpactResult[];
-}
-
-function resolveImpactFile(cwd: string, filePath: string): string {
-	return path.isAbsolute(filePath) ? filePath : path.resolve(cwd, filePath);
 }
 
 /**
@@ -116,7 +116,9 @@ export function callGraphImpactToProjectDiagnostics(
 
 			const { filePath } = parseSymbolKey(result.symbolKey);
 			if (!filePath) continue; // Nothing real to attribute this to.
-			const resolvedFile = resolveImpactFile(cwd, filePath);
+			const resolvedFile = diskPathForSyscall(
+				ownDiskPath(toolBaseDir(cwd), filePath),
+			);
 
 			// #1080: the call graph is derived from the tests-free review graph and is
 			// normally tests-free, but this adapter accepts arbitrary caller
