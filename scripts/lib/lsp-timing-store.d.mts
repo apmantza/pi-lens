@@ -22,6 +22,8 @@ export interface TimingDisagreement extends Omit<TimingRow, "nights"> {
 	/** Consecutive newest nights behind the verdict. */
 	nights: number;
 	measured: number | null;
+	/** `Infinity` when no night behind the verdict was unanswered. */
+	noAnswerMs: number;
 }
 export const STORE_PATH: string;
 export const KEEP_NIGHTS: number;

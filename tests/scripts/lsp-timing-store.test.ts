@@ -77,7 +77,7 @@ describe("stored nightly timings (#6475)", () => {
 		expect(samplesFromLog(log)[0]).not.toHaveProperty("ms");
 		const list = disagreements(nights(log, log));
 		expect(list[0]).toMatchObject({ verdict: "too short", measured: null });
-		expect(formatList(list)[0]).toContain("no answer within");
+		expect(formatList(list)[0]).toContain("no answer within 1500 ms");
 		// A try that gave up early, or was cut by the edit limit, says nothing.
 		expect(
 			disagreements(nights(editLine({ answered: false, serverMs: 30 }))),

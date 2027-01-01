@@ -187,7 +187,9 @@ export function disagreements(store) {
 		const measured = times.length
 			? Math.ceil(Math.max(...times) / STEP_MS) * STEP_MS
 			: null;
-		return [{ ...row, verdict: pending.value, nights, measured }];
+		// The shortest unanswered try: every such night waited at least this long.
+		const noAnswerMs = Math.min(...behind.flatMap((n) => n.noAnswerMs ?? []));
+		return [{ ...row, verdict: pending.value, nights, measured, noAnswerMs }];
 	});
 }
 
@@ -197,7 +199,7 @@ export function formatList(list) {
 	return list.map((row) => {
 		const measured =
 			row.measured === null
-				? `no answer within ${row.nights > 1 ? "the wait on each night" : `${row.waitMs} ms`}`
+				? `no answer within ${row.noAnswerMs} ms`
 				: `measured <= ${row.measured} ms`;
 		const inert =
 			row.ceilingMs &&
