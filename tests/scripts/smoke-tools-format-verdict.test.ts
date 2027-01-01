@@ -105,6 +105,7 @@ describe("classifyFormatRow (#2767)", () => {
 			),
 		).toEqual({
 			status: "pass",
+			idle: true,
 			detail: "black preserved the unconfigured file",
 		});
 	});

@@ -1,0 +1,88 @@
+/**
+ * Paths a tool reports, typed (#6375). Each type is a plain string at run time
+ * and an opaque interface to `tsc`, so a raw string, a key and a folder cannot
+ * stand in for one another. Every function delegates to the owner in
+ * `path-utils.ts`; the casts here are the only producers.
+ */
+import * as path from "node:path";
+import { isUncPath, normalizeMapKey, resolveUnfolded } from "./path-utils.js";
+
+declare const pathKeyBrand: unique symbol;
+declare const baseDirBrand: unique symbol;
+declare const diskPathBrand: unique symbol;
+
+/** Identity for Map/Set keys and `===`. */
+export interface PathKey {
+	readonly [pathKeyBrand]: true;
+}
+
+/** The folder a tool resolves its relative paths against, spelled as given. */
+export interface BaseDir {
+	readonly [baseDirBrand]: true;
+}
+
+/** A native path for a syscall or a diagnostic. */
+export interface DiskPath {
+	readonly [diskPathBrand]: true;
+}
+
+export type ResolveResult =
+	| { readonly ok: true; readonly disk: DiskPath }
+	| { readonly ok: false };
+
+export function toolBaseDir(folder: string): BaseDir {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return folder as unknown as BaseDir;
+}
+
+const isNetworkPath = (spelled: string) =>
+	// `\\?\C:\` is a local drive in device spelling.
+	isUncPath(spelled) && !/^[\\/]{2}\?[\\/][A-Za-z]:/.test(spelled);
+
+/** Windows also gives a rooted path with no drive the folder's drive. */
+function diskFrom(base: BaseDir, spelled: string): DiskPath {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	const folder = base as unknown as string;
+	const disk =
+		process.platform !== "win32" && path.isAbsolute(spelled)
+			? spelled
+			: resolveUnfolded(spelled, folder);
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return disk as unknown as DiskPath;
+}
+
+/** pi-lens's own path, not a tool's report: nothing refuses it. */
+export function ownDiskPath(base: BaseDir, own: string): DiskPath {
+	return diskFrom(base, own);
+}
+
+/**
+ * The file `reported` names from `base`. A network path is not one of the
+ * tool's files when neither its folder nor `target` is on a network, so it is
+ * refused before any filesystem call.
+ */
+export function resolveReported(
+	base: BaseDir,
+	reported: string,
+	target: DiskPath,
+): ResolveResult {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	const folder = base as unknown as string;
+	if (
+		isNetworkPath(reported) &&
+		!isNetworkPath(folder) &&
+		!isNetworkPath(diskPathForSyscall(target))
+	)
+		return { ok: false };
+	return { ok: true, disk: diskFrom(base, reported) };
+}
+
+export function diskPathForSyscall(disk: DiskPath): string {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return disk as unknown as string;
+}
+
+export function pathKeyOf(disk: DiskPath): PathKey {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return normalizeMapKey(diskPathForSyscall(disk)) as unknown as PathKey;
+}

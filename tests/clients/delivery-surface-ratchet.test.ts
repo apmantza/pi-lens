@@ -351,7 +351,8 @@ const CENSUS_FILES = [
 ];
 // 34: #6520's retry outcome line decides "checked clean" from the runner's own
 // usable, conclusive result and the freshness gate.
-const OWN_CLAIM_CEILING = 34;
+// 30: #6758 dropped the folder renderer and its four copies of batch claims.
+const OWN_CLAIM_CEILING = 30;
 
 /**
  * Registered delivery surfaces outside the census, each with why it renders no
@@ -684,7 +685,7 @@ describe("clean-claim census (#5258)", () => {
 		const problems = censusProblems(file, source, loadCensus()[file]!);
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toMatch(
-			/unclassified output site|registered x2, found x3/,
+			/unclassified output site|registered x1, found x2/,
 		);
 	});
 

@@ -39,7 +39,6 @@ import {
 	isAbsoluteFilePath,
 	isWindowsPath,
 	normalizeMapKey,
-	toPosix,
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
@@ -81,7 +80,12 @@ import {
 	RETRY_PENDING_NOTE,
 	withRejectedNotice,
 } from "./coverage-notice.js";
-import { resolveRunnerPath, toRunnerDisplayPath } from "./runner-context.js";
+import {
+	normalizeDiagnosticFilePath,
+	noteRelativeRunnerPaths,
+	resolveRunnerPath,
+	toRunnerDisplayPath,
+} from "./runner-context.js";
 import {
 	DROPPED_BY_RESET,
 	classifyObservedRunner,
@@ -2543,40 +2547,6 @@ async function dispatchHeld(
 /** Maximum wall-clock time a single runner may take before we abort it. */
 const RUNNER_TIMEOUT_MS = RUNTIME_CONFIG.dispatch.runnerTimeoutMs;
 
-function looksLikeDiagnosticCodePath(value: string): boolean {
-	if (!value) return false;
-	const text = value.trim();
-	if (!text) return false;
-	const base = path.basename(toPosix(text));
-	if (/^lsp:\d+(?::\d+)?$/i.test(text) || /^lsp:\d+(?::\d+)?$/i.test(base)) {
-		return true;
-	}
-	if (/^similarity[-:]/i.test(text) || /^similarity[-:]/i.test(base)) {
-		return true;
-	}
-	if (
-		/^[a-z-]+:\d+(?::\d+)?$/i.test(text) ||
-		/^[a-z-]+:\d+(?::\d+)?$/i.test(base)
-	) {
-		return true;
-	}
-	return false;
-}
-
-function normalizeDiagnosticFilePath(
-	ctx: DispatchContext,
-	rawPath?: string,
-): string {
-	if (typeof rawPath === "string" && looksLikeDiagnosticCodePath(rawPath)) {
-		ctx.log(
-			`runner path normalization: ignored diagnostic code-like path '${rawPath}', using current file`,
-		);
-		return resolveRunnerPath(ctx.cwd, ctx.filePath);
-	}
-
-	return resolveRunnerPath(ctx.cwd, rawPath || ctx.filePath);
-}
-
 /**
  * The `failureKind` of a failed run, for the latency.log runner row (#3796).
  * Inline and collect-later rows share it, so the log analyzer reads one place.
@@ -2720,9 +2690,11 @@ function publishLateResult(
 
 function normalizeRunnerResult(
 	ctx: DispatchContext,
+	runnerId: string,
 	result: RunnerResult,
 	defaultSemantic: OutputSemantic,
 ): RunnerResult {
+	noteRelativeRunnerPaths(ctx.filePath, runnerId, result.diagnostics);
 	return {
 		...result,
 		diagnostics: result.diagnostics.map((d) => ({
@@ -3011,6 +2983,7 @@ async function runRunner(
 						return;
 					const lateResult = normalizeRunnerResult(
 						ctx,
+						runner.id,
 						late.value.value,
 						defaultSemantic,
 					);
@@ -3035,7 +3008,7 @@ async function runRunner(
 			return skipped("trust-refused");
 
 		return noteTimeout(
-			normalizeRunnerResult(ctx, outcome.value, defaultSemantic),
+			normalizeRunnerResult(ctx, runner.id, outcome.value, defaultSemantic),
 		);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
