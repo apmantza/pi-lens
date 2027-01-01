@@ -79,7 +79,7 @@ import {
 	PYTHON_DECLARATION_CONCURRENCY,
 } from "../clients/python-environment.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { normalizeToLF } from "../clients/host-edit-normalize.js";
+import { lspLineTextAt } from "../clients/lsp/content-scan.js";
 import { readFilePath } from "./shared.js";
 const VALID_OPERATIONS = [
 	"definition",
@@ -1779,8 +1779,7 @@ export function createLspNavigationTool(
 			const lspEndLine = (endLine ?? line ?? 1) - 1;
 			// Used by codeAction alone. `.length` counts UTF-16 units, as LSP does.
 			const lspEndChar = wholeLines
-				? (normalizeToLF(openedFileContent ?? "").split("\n")[lspEndLine]
-						?.length ?? 0)
+				? lspLineTextAt(openedFileContent ?? "", lspEndLine).length
 				: (endCharacter ?? resolvedCharacter.character) - 1;
 
 			const runWorkspaceSymbolOperation = async (): Promise<SymbolNode[]> => {
