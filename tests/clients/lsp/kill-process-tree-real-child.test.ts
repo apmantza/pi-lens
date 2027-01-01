@@ -227,13 +227,22 @@ describe.skipIf(process.platform !== "linux")(
 		it("keeps the hold until the escalation SIGKILL has been issued, not before", async () => {
 			// The fast path's 1.5s escalation is the LAST signal a pid can get.
 			// Retiring the ownership hold at the top of that tick instead of the
-			// bottom makes the escalation itself the refused signal — the #2027
-			// SIGTERM-hardy grandchild survives, which is the whole failure this
-			// ladder exists to prevent.
-			const handle = await launchLspGroup();
+			// bottom makes the tick's own group SIGKILL refused, so it falls back
+			// to the direct child: the `stale.kill` assertion at the end reds on
+			// that. The ladder's own release still SIGKILLs a live group, so the
+			// grandchild dies in both orders; this case pins which signal carries
+			// the escalation.
+			// The group must outlive SIGTERM. A plain `sleep` group dies on the
+			// ladder's SIGTERM and is reaped soon after; once it is gone, the sweep
+			// that a shutdown row release runs retires the hold, and the tick has
+			// no ownership left to sign (#4909, the sweep's two signal-0 probes).
+			// The descendant here ignores SIGTERM, so the group is alive at the
+			// tick and the SIGKILL below is the signal this case observes.
+			const { handle, descendant } = await launchGroupOutlivingItsLeader();
 			const pid = handle.pid;
 			process.kill(pid, "SIGKILL");
 			await exited(handle.process);
+			expect(isGone(descendant)).toBe(false);
 
 			// A handle that never reports exit: `exited` stays false, so the
 			// escalation is reached. Fake timers, so no wall-clock wait.
@@ -255,6 +264,10 @@ describe.skipIf(process.platform !== "linux")(
 				expect(killSpy).toHaveBeenCalledWith(-pid, "SIGTERM");
 				await vi.advanceTimersByTimeAsync(1500);
 				expect(killSpy).toHaveBeenCalledWith(-pid, "SIGKILL");
+				// The tick's group kill was not refused into the direct-child
+				// fallback, which a hold retired before the tick produces (the
+				// ordering #3091 F1-r2b pinned; the mutation above reds here).
+				expect(stale.kill).not.toHaveBeenCalledWith("SIGKILL");
 			} finally {
 				vi.useRealTimers();
 			}
