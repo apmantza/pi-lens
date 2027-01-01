@@ -21,6 +21,7 @@ import {
 	blockerPartitionFields,
 	logCarriedDrops,
 	readTurnEndGuardRecord,
+	capAffectedFiles,
 	standingTestText,
 	type TurnEndFindingsCache,
 	writeGitGuardRecord,
@@ -828,12 +829,8 @@ function writeDelivered(
 			testFailureFiles: existingGuard?.testFailureFiles,
 		});
 	} else {
-		const affectedFiles = [...new Set(turnFiles)].slice(
-			0,
-			MAX_ADVISORY_AFFECTED_FILES,
-		);
-		const affectedFilesTruncated =
-			new Set(turnFiles).size > affectedFiles.length;
+		const { files: affectedFiles, truncated: affectedFilesTruncated } =
+			capAffectedFiles(turnFiles, cwd);
 		const staged: StagedTurnEnd = {
 			content,
 			provenance: stampProvenance(

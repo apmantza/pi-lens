@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { advisoryPathKey } from "../../clients/advisory-provenance.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { capAffectedFiles } from "../../clients/git-guard.js";
 import { mergeDeferredTargets } from "../../clients/deferred-test-targets.js";
 import { toRunnerDisplayPath } from "../../clients/dispatch/runner-context.js";
 import { recordMutationThroughSeam } from "../../clients/mutation-bridge.js";
@@ -25,6 +26,7 @@ import {
 	getReverseDepsFromIndex,
 } from "../../clients/reverse-deps.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 // Windows folds `..` before it follows a link, so there is nothing to lose.
@@ -55,6 +57,99 @@ describe.skipIf(process.platform === "win32")(
 		afterEach(() => {
 			vi.unstubAllEnvs();
 			removeTempDirSync(base);
+		});
+
+		// The worklist keeps the folder as opened and a cascade neighbour comes
+		// resolved: one edited file was listed twice and counted twice against
+		// the cap (#6375).
+		it.each([false, true])(
+			"lists an edited file once in a project opened through a link (guard %s)",
+			async (guard) => {
+				const opened = path.join(base, "opened");
+				fs.symlinkSync(repo, opened);
+				const edit = path.join(opened, "a.ts");
+				const neighbor = normalizeMapKey(edit);
+				const cacheManager = new CacheManager();
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = opened;
+				cacheManager.addModifiedRange(
+					edit,
+					{ start: 1, end: 1 },
+					false,
+					opened,
+					"s",
+				);
+				runtime.appendCascadeRun({
+					filePath: edit,
+					neighborCount: 1,
+					diagnosticCount: 1,
+					result: {
+						filePath: edit,
+						neighbors: [
+							{
+								filePath: neighbor,
+								reason: "imports",
+								lspTouched: true,
+								diagnostics: [
+									{
+										id: "x",
+										message: "boom",
+										filePath: neighbor,
+										severity: "error",
+										semantic: "blocking",
+										tool: "lsp",
+										line: 1,
+									},
+								],
+							},
+						],
+						formatted: "cascade: boom",
+					},
+				} as unknown as Parameters<typeof runtime.appendCascadeRun>[0]);
+				await handleTurnEnd({
+					ctxCwd: opened,
+					getFlag: (flag: string) => guard && flag === "lens-guard",
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					sessionId: "s",
+					knipClient: { ensureAvailable: async () => false },
+					deadCodeClients: [],
+					depChecker: { ensureAvailable: async () => false },
+					testRunnerClient: { getTestRunTarget: () => null },
+					resetLSPService: () => {},
+					resetFormatService: () => {},
+				} as unknown as Parameters<typeof handleTurnEnd>[0]);
+				expect(
+					cacheManager.readCache<{ affectedFiles: string[] }>(
+						"turn-end-findings",
+						opened,
+					)?.data.affectedFiles,
+				).toEqual([edit]);
+			},
+		);
+
+		// A link deleted before the commit must not take the real file's error
+		// out of the record (#6861 review F1).
+		it("lists the file itself when a link inside the project names it first", () => {
+			const real = path.join(repo, "a.ts");
+			const link = path.join(repo, "link.ts");
+			const linkedDir = path.join(repo, "linked");
+			fs.symlinkSync(real, link);
+			fs.symlinkSync(repo, linkedDir);
+			const inLinkedDir = path.join(linkedDir, "a.ts");
+			expect(capAffectedFiles([link, inLinkedDir, real], repo).files).toEqual([
+				real,
+			]);
+			expect(capAffectedFiles([real, link], repo).files).toEqual([real]);
+			expect(capAffectedFiles([link, inLinkedDir], repo).files).toEqual([link]);
+			const opened = path.join(base, "opened");
+			fs.symlinkSync(repo, opened);
+			const named = path.join(opened, "a.ts");
+			expect(
+				capAffectedFiles([path.join(opened, "link.ts"), named, real], opened)
+					.files,
+			).toEqual([named]);
 		});
 
 		it("finds the importers of a file named through the link", () => {
