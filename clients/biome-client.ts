@@ -15,7 +15,8 @@ import { isFileKind } from "./file-kinds.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { getIsolatedNpxSpawnOptions, probeToolAsync } from "./tool-probe.js";
 import { createSingleFlight } from "./single-flight.js";
-import { biomeConfigArgs } from "./tool-policy.js";
+import { autofixFailure } from "./file-utils.js";
+import { biomeConfigArgs, getAutofixCapability } from "./tool-policy.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 import {
 	type ClientAvailabilityResult,
@@ -294,6 +295,8 @@ export class BiomeClient {
 		changed: boolean;
 		fixed: number;
 		error?: string;
+		/** The tool's own first line when the fix run failed (#6828). */
+		failed?: string | undefined;
 	}> {
 		if (!(await this.ensureAvailable())) {
 			return {
@@ -323,19 +326,17 @@ export class BiomeClient {
 			// builder, so `lint --write` can never drift to biome's default
 			// config when a user config or the package fallback exists.
 			const result = await this.spawnBiomeAsync(
-				["lint", "--write", ...biomeConfigArgs(configCwd), absolutePath],
+				[
+					"lint",
+					"--write",
+					// A refused config also exits 1, and prints no report.
+					"--reporter=json",
+					...biomeConfigArgs(configCwd),
+					absolutePath,
+				],
 				15000,
 				configCwd,
 			);
-
-			if (result.error) {
-				return {
-					success: false,
-					changed: false,
-					fixed: 0,
-					error: result.error.message,
-				};
-			}
 
 			const after = await fs.promises.readFile(absolutePath, "utf-8");
 			const changed = before !== after;
@@ -344,7 +345,13 @@ export class BiomeClient {
 				this.log(`Fixed issue(s) in ${path.basename(filePath)}`);
 			}
 
-			return { success: true, changed, fixed: changed ? 1 : 0 };
+			const failed = autofixFailure(result, getAutofixCapability("biome"));
+			return {
+				success: failed === undefined,
+				changed,
+				fixed: changed ? 1 : 0,
+				failed,
+			};
 		} catch (err) {
 			return {
 				success: false,

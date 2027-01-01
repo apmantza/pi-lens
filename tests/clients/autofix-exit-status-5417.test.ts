@@ -25,7 +25,18 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-import { runAutofix } from "../../clients/pipeline.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import { runAutofix, runPipeline } from "../../clients/pipeline.js";
+import { RuffClient } from "../../clients/ruff-client.js";
+import { BiomeClient } from "../../clients/biome-client.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { autofixFailure } from "../../clients/file-utils.js";
+import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import type { SpawnResult } from "../../clients/safe-spawn.js";
 
 // `status` is an exit code missing from the caller's ignore list before the
 // fix: rubocop passed `[1]` and sqlfluff nothing, so rubocop/1 already held.
@@ -248,5 +259,249 @@ describe("a fixer that rewrites then exits nonzero is recorded as changed (#5417
 		);
 		expect(result.changedFiles).toContain(path.resolve(filePath));
 		expect(result.needsContentRefresh).toBe(true);
+	});
+});
+
+// #6828: a fixer that refused its config or crashed read as "nothing to fix":
+// no record, no message. The child is the only double.
+describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+
+	beforeEach(() => {
+		setProjectTrustState("trusted");
+		resetDegradationLedger();
+		safeSpawnAsync.mockReset();
+		env = setupTestEnvironment("pi-lens-autofix-failed-6828-");
+	});
+	afterEach(() => {
+		resetProjectTrust();
+		resetDegradationLedger();
+		env.cleanup();
+	});
+
+	const records = () =>
+		getDegradationSummary()
+			.filter((group) => group.kind === "autofix-failed")
+			.flatMap((group) => group.latestReasons.map((row) => row.reason));
+
+	async function write(
+		file: string,
+		config: string,
+		answer: { status: number; stdout?: string; stderr?: string },
+	) {
+		fs.writeFileSync(path.join(env.tmpDir, config), "{}\n");
+		const filePath = path.join(env.tmpDir, file);
+		fs.writeFileSync(filePath, "x = 1\n");
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
+			args.some((arg) => arg === filePath || arg.endsWith(file))
+				? { stdout: "", stderr: "", ...answer }
+				: { status: 0, stdout: "1.0.0", stderr: "" },
+		);
+		const ruff = new RuffClient();
+		ruff.resolveCommandForFile = async () => ({ command: "ruff" }) as never;
+		const result = await runPipeline(
+			{
+				filePath,
+				toolName: "write",
+				cwd: env.tmpDir,
+				projectRoot: env.tmpDir,
+				autofixMode: "immediate",
+				getFlag: (name) => name === "no-lsp" || name === "no-autoformat",
+				dbg: () => {},
+			},
+			{
+				biomeClient: { isSupportedFile: () => false } as never,
+				ruffClient: ruff,
+				fixedThisTurn: new Set<string>(),
+				getFormatService: () => {
+					throw new Error("no format");
+				},
+			},
+		);
+		return result;
+	}
+
+	// ruff spawns by itself; rubocop goes through the shared helper.
+	it.each([
+		["ruff", "app.py", "ruff.toml", "ruff failed: bad ruff.toml"],
+		["rubocop", "app.rb", ".rubocop.yml", "cannot load such file -- nope_x"],
+	])(
+		"%s: a refused config is said and recorded once",
+		async (tool, file, config, line) => {
+			const first = await write(file, config, {
+				status: 2,
+				stderr: `${line}\nmore\n`,
+			});
+			const second = await write(file, config, {
+				status: 2,
+				stderr: `${line}\n`,
+			});
+
+			for (const result of [first, second]) {
+				expect(result.output).toContain(`Auto-fix failed: ${tool}: ${line}`);
+				expect(result.isError).toBeFalsy();
+			}
+			expect(records()).toEqual([line]);
+		},
+	);
+
+	// biome spawns by itself, dart over the whole package.
+	it.each([
+		["biome", "a.ts", "biome.json", "biome.json:2:1 parse"],
+		["dart-analyze", "a.dart", "pubspec.yaml", "Could not read pubspec.yaml"],
+	])(
+		"%s: a failed run is reported by its own path",
+		async (tool, file, config, line) => {
+			fs.writeFileSync(path.join(env.tmpDir, config), "{}\n");
+			const filePath = path.join(env.tmpDir, file);
+			fs.writeFileSync(filePath, "x\n");
+			safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
+				args.includes("--version")
+					? { status: 0, stdout: "1.0.0", stderr: "" }
+					: { status: 1, stdout: "", stderr: `${line}\n` },
+			);
+			// The tool agreement biome's autofix needs (#3005).
+			const dev = { devDependencies: { "@biomejs/biome": "2.6.11" } };
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package.json"),
+				JSON.stringify(dev),
+			);
+			fs.writeFileSync(
+				path.join(env.tmpDir, "package-lock.json"),
+				JSON.stringify({
+					packages: { "node_modules/@biomejs/biome": { version: "2.6.11" } },
+				}),
+			);
+			const biome = new BiomeClient();
+			biome.ensureAvailable = async () => true;
+
+			const result = await runAutofix(
+				filePath,
+				env.tmpDir,
+				(name) => name === "lens-package-wide-autofix",
+				() => {},
+				{
+					biomeClient: biome,
+					ruffClient: new RuffClient(),
+					fixedThisTurn: new Set<string>(),
+				},
+			);
+
+			expect(result.failures).toEqual([`${tool}: ${line}`]);
+			expect(records()).toEqual([line]);
+		},
+	);
+
+	// The drain has no tool result to carry the line: it is a notice.
+	it("the deferred drain says a failed fixer and does not requeue it", async () => {
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		fs.writeFileSync(path.join(env.tmpDir, ".rubocop.yml"), "{}\n");
+		const filePath = path.join(env.tmpDir, "app.rb");
+		fs.writeFileSync(filePath, "x = 1\n");
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
+			args.includes("-a")
+				? { status: 2, stdout: "", stderr: "bad .rubocop.yml\n" }
+				: { status: 0, stdout: "1.0.0", stderr: "" },
+		);
+		runtime.deferMutation(filePath, env.tmpDir, "edit", env.tmpDir, "autofix");
+		const notices: string[] = [];
+		const drain = () =>
+			handleAgentEnd({
+				ctxCwd: env.tmpDir,
+				getFlag: (name: string) => name === "no-lsp",
+				notify: (msg: string) => notices.push(msg),
+				dbg: () => {},
+				runtime,
+				cacheManager: new CacheManager(false),
+				getFormatService: () => {
+					throw new Error("no format");
+				},
+				biomeClient: { isSupportedFile: () => false },
+				ruffClient: new RuffClient(),
+			} as unknown as Parameters<typeof handleAgentEnd>[0]);
+
+		await drain();
+
+		expect(notices).toContain(
+			"pi-lens: Auto-fix failed for app.rb: rubocop: bad .rubocop.yml",
+		);
+		expect(records()).toEqual(["bad .rubocop.yml"]);
+		expect(await drain()).toBeUndefined();
+	});
+
+	it.each([
+		["ruff", "app.py", "ruff.toml"],
+		["rubocop", "app.rb", ".rubocop.yml"],
+	])("%s: findings that remain record nothing", async (_tool, file, config) => {
+		const result = await write(file, config, {
+			status: 1,
+			stdout: "1 finding\n",
+		});
+
+		expect(result.output).not.toContain("Auto-fix failed");
+		expect(records()).toEqual([]);
+	});
+});
+
+// #6828: one judgement of a fixer run, for every way a run can end.
+describe("autofixFailure (#6828)", () => {
+	const run = (over: Partial<SpawnResult>): SpawnResult => ({
+		stdout: "",
+		stderr: "",
+		status: 1,
+		...over,
+	});
+	const json = { remain: [1], report: "json" } as const;
+	const text = { remain: [1], report: "text" } as const;
+
+	it.each([
+		["clean", run({ status: 0 }), json, undefined],
+		["remain, no report named", run({}), { remain: [1] }, undefined],
+		["remain with its json", run({ stdout: "[]" }), json, undefined],
+		["remain with its text", run({ stdout: "x.sql" }), text, undefined],
+		[
+			"refused config, plain text where json is due",
+			run({ stdout: "Failed to parse config\n" }),
+			json,
+			"Failed to parse config",
+		],
+		[
+			"refused config, nothing where text is due",
+			run({ stderr: "Traceback" }),
+			text,
+			"Traceback",
+		],
+		["no exit row", run({}), {}, "exited with status 1"],
+		[
+			"timed out",
+			run({ status: null, failure: "timeout", error: new Error("timed out") }),
+			json,
+			"timed out",
+		],
+		[
+			"killed",
+			run({ status: null, signal: "SIGKILL" }),
+			{},
+			"exited with status null",
+		],
+		[
+			"aborted by the caller",
+			run({ status: null, failure: "aborted", error: new Error("aborted") }),
+			{},
+			undefined,
+		],
+		[
+			"trust refused",
+			run({
+				status: null,
+				error: new Error("refused"),
+				spawnFailure: { kind: "trust-refused" } as never,
+			}),
+			{},
+			undefined,
+		],
+	])("%s", (_name, result, exit, expected) => {
+		expect(autofixFailure(result, exit)).toBe(expected);
 	});
 });

@@ -46,7 +46,7 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 		resolveToolCommandWithInstallFallback.mockClear();
 		detectFileChangedAfterCommand.mockImplementation(async () => {
 			fs.writeFileSync(filePath, "fun main() { println(1) }\n\n");
-			return 1;
+			return { changed: true };
 		});
 		resolveToolCommandWithInstallFallback.mockResolvedValue("ktlint");
 		filePath = path.join(env.tmpDir, "Example.kt");

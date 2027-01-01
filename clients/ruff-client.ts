@@ -16,7 +16,8 @@ import { isFileKind } from "./file-kinds.js";
 import { pathsEqual } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { resolveToolCwd } from "./tool-cwd.js";
-import { ruffConfigArgs } from "./tool-policy.js";
+import { autofixFailure } from "./file-utils.js";
+import { getAutofixCapability, ruffConfigArgs } from "./tool-policy.js";
 import { readOnlyCheckInvocation } from "./dispatch/runners/utils/read-only-check.js";
 
 // --- Types ---
@@ -105,6 +106,8 @@ export class RuffClient {
 		changed: boolean;
 		fixed: number;
 		error?: string;
+		/** The tool's own first line when the fix run failed (#6828). */
+		failed?: string | undefined;
 	}> {
 		const absolutePath = path.resolve(filePath);
 		// #2894: the root ruff resolves its config from comes from the shared
@@ -183,15 +186,6 @@ export class RuffClient {
 				{ timeout: 15000, cwd: ruffCwd },
 			);
 
-			if (fix.error) {
-				return {
-					success: false,
-					changed: false,
-					fixed: 0,
-					error: fix.error.message,
-				};
-			}
-
 			const after = await fs.promises.readFile(absolutePath, "utf-8");
 			const changed = before !== after;
 
@@ -203,7 +197,13 @@ export class RuffClient {
 
 			// The pre-check counts fixable findings of a file `check --fix` may skip
 			// as excluded: nothing was fixed unless the bytes changed.
-			return { success: true, changed, fixed: changed ? fixableCount : 0 };
+			const failed = autofixFailure(fix, getAutofixCapability("ruff"));
+			return {
+				success: failed === undefined,
+				changed,
+				fixed: changed ? fixableCount : 0,
+				failed,
+			};
 		} catch (err: any) {
 			return { success: false, changed: false, fixed: 0, error: err.message };
 		}

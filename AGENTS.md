@@ -465,6 +465,7 @@ owner to call and extend even where its concern also appears under
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
 | Durable read/modify/write | `clients/durable-store.ts` (`readDurableStore`, `commitDurableStore`, `commitDurableStoreAsync`, `jsonObjectStore`) | An unlocked read-modify-write of a shared record. |
+| Did a fixer's run fail, change the file, or find nothing to fix? | `clients/file-utils.ts` (`autofixFailure`, `detectFileChangedAfterCommand`) | A fixer result read as a count, where a failed run and nothing to fix are both zero. |
 | Degradation records | `clients/degradation-ledger.ts` (`recordDegradation`, `recordDegradationOnce`, `incrementDegradationCount`) | A free-form log or warning where a bounded ledger record belongs. |
 | Which files depend on this file through imports, re-exports and includes followed? | `clients/review-graph/query.ts` (`importDependentFiles`, `computeImpactCascade`, `computeTransitiveImpact`) | A walk over `imports` edges beside `importDependents`, which misses the importers behind a re-export. |
 | Which files does a Python import statement name, and can a file reach a definition its reference only names? | `clients/review-graph/import-resolvers.ts` (`resolveImportRef`); `clients/review-graph/python-bindings.ts` (`pythonBindingCheck`) | A `resolveImportToFiles` call on a Python source that drops the submodules it names, or a Python link from a unique name alone. |

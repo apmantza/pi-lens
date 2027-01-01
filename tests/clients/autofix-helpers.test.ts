@@ -93,7 +93,7 @@ describe("Autofix Helpers", () => {
 	});
 
 	describe("detectFileChangedAfterCommand", () => {
-		it("returns 0 when command does not modify the file", async () => {
+		it("reports no change when command does not modify the file", async () => {
 			const { tmpDir, cleanup } = setupTestEnvironment();
 			const filePath = createTempFile(tmpDir, "test.txt", "original");
 
@@ -104,11 +104,11 @@ describe("Autofix Helpers", () => {
 				tmpDir,
 			);
 
-			expect(result).toBe(0);
+			expect(result).toEqual({ changed: false });
 			cleanup();
 		});
 
-		it("returns 0 when file does not exist", async () => {
+		it("reports not tried when file does not exist", async () => {
 			const { tmpDir, cleanup } = setupTestEnvironment();
 			const filePath = path.join(tmpDir, "nonexistent.txt");
 
@@ -119,11 +119,11 @@ describe("Autofix Helpers", () => {
 				tmpDir,
 			);
 
-			expect(result).toBe(0);
+			expect(result).toEqual({ changed: false });
 			cleanup();
 		});
 
-		it("returns 0 when command exits with error", async () => {
+		it("reports the failure when command exits with error", async () => {
 			const { tmpDir, cleanup } = setupTestEnvironment();
 			const filePath = createTempFile(tmpDir, "test.txt", "original");
 
@@ -134,7 +134,10 @@ describe("Autofix Helpers", () => {
 				tmpDir,
 			);
 
-			expect(result).toBe(0);
+			expect(result).toEqual({
+				changed: false,
+				failed: "exited with status 1",
+			});
 			cleanup();
 		});
 	});

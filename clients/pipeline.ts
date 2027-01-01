@@ -104,7 +104,6 @@ import {
 	findMarkdownlintConfigFiles,
 	markdownlintCli2DeclineReason,
 	markdownlintConfigBase,
-	findToolConfig,
 	hasToolConfig,
 } from "./tool-config-presence.js";
 import {
@@ -126,6 +125,8 @@ import {
 } from "./dispatch/utils/format-utils.js";
 import { detectFileKind, getFileKindLabel } from "./file-kinds.js";
 import {
+	autofixFailure,
+	type AutofixResult,
 	detectFileChangedAfterCommand,
 	getProjectIgnoreMatcher,
 	isExcludedDirName,
@@ -176,6 +177,7 @@ import {
 import { establishToolAgreement } from "./tool-agreement.js";
 import { dropFindingsForMissingPaths } from "./advisory-provenance.js";
 import {
+	getAutofixCapability,
 	getAutofixPolicyForFile,
 	hasKtfmtConfig,
 	hasKtlintConfig,
@@ -705,19 +707,15 @@ const _eslintCache = new BoundedLruCache<
 
 /**
  * Run eslint --fix on a file. Runs a single spawn and diffs the file before/after,
- * same idiom as the other autofix helpers below. Exit code 1 (unfixable problems
- * remain) is allowed because fixes may still have been applied; only exit code 2
- * (config/fatal error) is treated as failure.
- * Returns 1 if the file changed, 0 if ESLint is not configured / not available /
- * made no changes.
+ * same idiom as the other autofix helpers below.
  */
 async function tryEslintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const userHasConfig = hasToolConfig("eslint", cwd);
-	if (!userHasConfig) return 0;
+	if (!userHasConfig) return { changed: false };
 	// PATH is part of command resolution; include it so an install or PATH
 	// refresh cannot leave a negative eslint result live for the session.
 	const cacheKey = `${path.resolve(cwd)}|${process.env.PATH ?? ""}`;
@@ -790,7 +788,7 @@ async function tryEslintFix(
 			);
 		}
 	}
-	if (cached.latch.read() !== true || !cached.bin) return 0;
+	if (cached.latch.read() !== true || !cached.bin) return { changed: false };
 	const cmd = cached.bin;
 	if (writeHold) await writeHold.acquire();
 
@@ -799,6 +797,7 @@ async function tryEslintFix(
 		cmd,
 		["--fix", "--no-error-on-unmatched-pattern", filePath],
 		cwd,
+		getAutofixCapability("eslint"),
 	);
 }
 
@@ -850,9 +849,9 @@ async function tryStylelintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "stylelint");
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 
 	return detectFileChangedAfterCommand(
@@ -860,6 +859,7 @@ async function tryStylelintFix(
 		cmd,
 		["--fix", "--allow-empty-input", filePath],
 		cwd,
+		getAutofixCapability("stylelint"),
 	);
 }
 
@@ -867,25 +867,31 @@ async function trySqlfluffFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "sqlfluff");
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 
 	const args = ["fix", "--force", filePath];
 	if (!hasToolConfig("sqlfluff", cwd)) {
 		args.splice(2, 0, "--dialect", "ansi");
 	}
-	return detectFileChangedAfterCommand(filePath, cmd, args, cwd);
+	return detectFileChangedAfterCommand(
+		filePath,
+		cmd,
+		args,
+		cwd,
+		getAutofixCapability("sqlfluff"),
+	);
 }
 
 async function tryRubocopFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const resolved = await resolveRubocopCommand(getRubocopCommand(cwd), cwd);
-	if (!resolved) return 0;
+	if (!resolved) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 
 	return detectFileChangedAfterCommand(
@@ -895,6 +901,7 @@ async function tryRubocopFix(
 		// `AllCops.Exclude` without it (#6741).
 		[...resolved.args, "-a", "--no-color", "--force-exclusion", filePath],
 		cwd,
+		getAutofixCapability("rubocop"),
 	);
 }
 
@@ -902,65 +909,58 @@ async function tryKtlintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "ktlint");
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 
-	return detectFileChangedAfterCommand(filePath, cmd, ["-F", filePath], cwd);
+	return detectFileChangedAfterCommand(
+		filePath,
+		cmd,
+		["-F", filePath],
+		cwd,
+		getAutofixCapability("ktlint"),
+	);
 }
 
 async function tryKtfmtFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	// Config-first: the autofix policy only reaches here when the project opted
 	// into ktfmt, so the registry resolver honors that gate. ktfmt writes the
 	// formatted file in place and exits 0; treat any byte change as the fix.
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "ktfmt");
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 	const absPath = path.resolve(cwd, filePath);
-	return detectFileChangedAfterCommand(filePath, cmd, [absPath], cwd);
+	return detectFileChangedAfterCommand(
+		filePath,
+		cmd,
+		[absPath],
+		cwd,
+		getAutofixCapability("ktfmt"),
+	);
 }
 
 async function tryGolangciLintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	// Config-first: the autofix policy only reaches here when a .golangci.* config
 	// exists. The registry resolver honors that gate (won't auto-install a
-	// config-first tool). golangci-lint exits non-zero when issues remain after
-	// --fix, so allow its issue-found codes.
+	// config-first tool).
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "golangci-lint");
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 	return detectFileChangedAfterCommand(
 		filePath,
 		cmd,
 		["run", "--fix", filePath],
 		cwd,
-	);
-}
-
-async function tryDetektFix(
-	filePath: string,
-	cwd: string,
-	writeHold?: FileMutationHold,
-): Promise<number> {
-	const configPath = findToolConfig("detekt", cwd)?.file;
-	if (!configPath) return 0;
-	const cmd = await resolveToolCommandWithInstallFallback(cwd, "detekt");
-	if (!cmd) return 0;
-	if (writeHold) await writeHold.acquire();
-	const absPath = path.resolve(cwd, filePath);
-	return detectFileChangedAfterCommand(
-		filePath,
-		cmd,
-		["--auto-correct", "--input", absPath, "--config", configPath],
-		cwd,
+		getAutofixCapability("golangci-lint"),
 	);
 }
 
@@ -969,11 +969,11 @@ async function tryMarkdownlintFix(
 	cwd: string,
 	writeHold?: FileMutationHold,
 	pathCommand?: string,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const cmd =
 		pathCommand ??
 		(await resolveToolCommandWithInstallFallback(cwd, "markdownlint"));
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 	if (pathCommand) {
 		const agreement = establishToolAgreement("markdownlint", cwd);
@@ -983,13 +983,13 @@ async function tryMarkdownlintFix(
 				subject: "node:markdownlint",
 				reason: "the project evidence changed before markdownlint could run",
 			});
-			return 0;
+			return { changed: false };
 		}
 	}
 	const discovery = findMarkdownlintConfigFiles(cwd);
 	// An unusable config name is a decline on both routes, never "no config"
 	// (#5891 r5); discovery recorded its reason.
-	if (discovery && "unusable" in discovery) return 0;
+	if (discovery && "unusable" in discovery) return { changed: false };
 	const selectedConfigs = discovery?.files;
 	if (pathCommand && !selectedConfigs) {
 		recordDegradationOnce({
@@ -997,7 +997,7 @@ async function tryMarkdownlintFix(
 			subject: "node:markdownlint",
 			reason: "the project config changed before markdownlint could run",
 		});
-		return 0;
+		return { changed: false };
 	}
 	// CLI2 loads both config families, so each effective file is admitted on
 	// its own; one family never hides the other's checks (#5891 r4).
@@ -1011,7 +1011,7 @@ async function tryMarkdownlintFix(
 				subject: "node:markdownlint",
 				reason: decline,
 			});
-			return 0;
+			return { changed: false };
 		}
 	}
 	// The run uses the base discovery checked, with or without a config there:
@@ -1030,7 +1030,7 @@ async function tryMarkdownlintFix(
 			subject: "node:markdownlint",
 			reason: "the markdownlint target cannot be passed as a safe glob",
 		});
-		return 0;
+		return { changed: false };
 	}
 	// Shared config-args seam (#1247): the lint runner consumes the same
 	// builder, so the bare --fix here can never fall back to markdownlint's
@@ -1051,6 +1051,7 @@ async function tryMarkdownlintFix(
 			targetArg,
 		],
 		fixCwd,
+		getAutofixCapability("markdownlint"),
 	);
 }
 
@@ -1058,15 +1059,17 @@ async function tryOxlintFix(
 	filePath: string,
 	cwd: string,
 	writeHold?: FileMutationHold,
-): Promise<number> {
+): Promise<AutofixResult> {
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "oxlint");
-	if (!cmd) return 0;
+	if (!cmd) return { changed: false };
 	if (writeHold) await writeHold.acquire();
 	return detectFileChangedAfterCommand(
 		filePath,
 		cmd,
-		["--fix", optionSafeTargetArg(cwd, filePath)],
+		// `-f json`: a refused config also exits 1, and prints no report.
+		["--fix", "-f", "json", optionSafeTargetArg(cwd, filePath)],
 		cwd,
+		getAutofixCapability("oxlint"),
 	);
 }
 
@@ -1109,6 +1112,8 @@ function deliverFixRunLoss(
 
 interface WholePackageFixOutcome {
 	changedFiles: string[];
+	/** The fixer's own first line when its run failed (#6828). */
+	failed?: string | undefined;
 	/**
 	 * The restore of agent edits the fixer overwrote (#3598). It started after
 	 * the project diff and takes pi's queue entry for each sibling (#3830), so
@@ -1150,6 +1155,7 @@ async function tryRustClippyFix(
 	if (writeHold) await writeHold.acquire();
 
 	const before = await snapshotProjectFiles(cargoDir);
+	let failed: string | undefined;
 	const { result: changedFiles, restoring } = await runWithFixRestore(
 		{
 			tool: "rust-clippy",
@@ -1163,10 +1169,12 @@ async function tryRustClippyFix(
 				["clippy", "--fix", "--allow-dirty", "--allow-staged", "-q"],
 				{ timeout: 30000, cwd: cargoDir },
 			),
-		(_result, agentEdited) =>
-			wholePackageChangedFiles(cargoDir, before, agentEdited),
+		(result, agentEdited) => {
+			failed = autofixFailure(result, getAutofixCapability("rust-clippy"));
+			return wholePackageChangedFiles(cargoDir, before, agentEdited);
+		},
 	);
-	return { changedFiles, restoring };
+	return { changedFiles, restoring, failed };
 }
 
 async function tryDartFix(
@@ -1183,6 +1191,7 @@ async function tryDartFix(
 	if (writeHold) await writeHold.acquire();
 
 	const before = await snapshotProjectFiles(pubspecDir);
+	let failed: string | undefined;
 	const { result: changedFiles, restoring } = await runWithFixRestore(
 		{
 			tool: "dart-analyze",
@@ -1195,10 +1204,12 @@ async function tryDartFix(
 				timeout: 30000,
 				cwd: pubspecDir,
 			}),
-		(_result, agentEdited) =>
-			wholePackageChangedFiles(pubspecDir, before, agentEdited),
+		(result, agentEdited) => {
+			failed = autofixFailure(result, getAutofixCapability("dart-analyze"));
+			return wholePackageChangedFiles(pubspecDir, before, agentEdited);
+		},
 	);
-	return { changedFiles, restoring };
+	return { changedFiles, restoring, failed };
 }
 
 // --- Pipeline phase helpers ---
@@ -1219,6 +1230,8 @@ export async function runAutofix(
 	attemptedTools: string[];
 	changedFiles: string[];
 	needsContentRefresh: boolean;
+	/** `tool: first line` of each fixer that failed (#6828). */
+	failures?: string[];
 	/**
 	 * Display paths of files a whole-package fixer overwrote an agent edit of
 	 * (unrestorable), or where one may not have survived (#3598). The restore
@@ -1255,10 +1268,37 @@ export async function runAutofix(
 	const attemptedTools: string[] = [];
 	const changedFiles = new Set<string>();
 	const restorings: Promise<FixRunLoss>[] = [];
+	const failures: string[] = [];
+	// #6828: one record per tool and cause; the write's status never changes.
+	const noteFailure = (tool: string, failed: string | undefined) => {
+		if (failed === undefined) return;
+		failures.push(`${tool}: ${failed}`);
+		dbg(`autofix: ${tool} failed: ${failed}`);
+		recordDegradationOnce({
+			kind: "autofix-failed",
+			subject: `${tool}:${failed}`,
+			reason: failed,
+		});
+	};
+	// #6828: every fixer's result is booked here, changed and failed apart.
+	const book = (
+		tool: string,
+		fixed: number,
+		failed: string | undefined,
+		files: readonly string[] = [path.resolve(filePath)],
+	) => {
+		noteFailure(tool, failed);
+		if (fixed <= 0) return;
+		fixedCount += fixed;
+		autofixTools.push(`${tool}:${fixed}`);
+		fixedThisTurn.add(filePath);
+		for (const file of files) changedFiles.add(file);
+		dbg(`autofix: ${tool} fixed ${fixed} issue(s) in ${filePath}`);
+		needsContentRefresh = true;
+	};
 	// #5851 r2: a writer refused by a mid-hold trust loss is an attempt, not a
 	// skip; the phase record carries a reason only when nothing was fixed.
 	let trustRefused = false;
-	const markTargetChanged = () => changedFiles.add(path.resolve(filePath));
 	let needsContentRefresh = false;
 
 	if (fixedThisTurn.has(filePath)) {
@@ -1295,7 +1335,6 @@ export async function runAutofix(
 		hasRubocopConfig: hasToolConfig("rubocop", cwd),
 		hasBiomeConfig: hasToolConfig("biome", cwd),
 		hasGolangciConfig: hasToolConfig("golangci-lint", cwd),
-		hasDetektConfig: hasToolConfig("detekt", cwd),
 		hasKtfmtConfig: hasKtfmtConfig(cwd),
 		hasKtlintConfig: hasKtlintConfig(cwd),
 		hasOxlintConfig: hasToolConfig("oxlint", cwd),
@@ -1415,14 +1454,7 @@ export async function runAutofix(
 					cwd,
 					ruffResolution.command,
 				);
-				if (result.success && result.fixed > 0) {
-					fixedCount += result.fixed;
-					autofixTools.push(`ruff:${result.fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: ruff fixed ${result.fixed} issue(s) in ${filePath}`);
-					needsContentRefresh = true;
-				}
+				book("ruff", result.fixed, result.failed);
 				continue;
 			}
 
@@ -1436,191 +1468,64 @@ export async function runAutofix(
 				}
 				if (hold) await hold.acquire();
 				const result = await biomeClient.fixFileAsync(filePath, cwd);
-				if (result.success && result.fixed > 0) {
-					fixedCount += result.fixed;
-					autofixTools.push(`biome:${result.fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: biome fixed ${result.fixed} issue(s) in ${filePath}`);
-					needsContentRefresh = true;
-				}
+				book("biome", result.fixed, result.failed);
 				continue;
 			}
 
-			if (toolName === "eslint") {
-				const eslintFixed = await tryEslintFix(filePath, cwd, hold);
-				if (eslintFixed > 0) {
-					fixedCount += eslintFixed;
-					autofixTools.push(`eslint:${eslintFixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: eslint fixed ${eslintFixed} issue(s) in ${filePath}`);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "stylelint") {
-				const stylelintFixed = await tryStylelintFix(filePath, cwd, hold);
-				if (stylelintFixed > 0) {
-					fixedCount += stylelintFixed;
-					autofixTools.push(`stylelint:${stylelintFixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(
-						`autofix: stylelint fixed ${stylelintFixed} issue(s) in ${filePath}`,
-					);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "sqlfluff") {
-				const sqlfluffFixed = await trySqlfluffFix(filePath, cwd, hold);
-				if (sqlfluffFixed > 0) {
-					fixedCount += sqlfluffFixed;
-					autofixTools.push(`sqlfluff:${sqlfluffFixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(
-						`autofix: sqlfluff fixed ${sqlfluffFixed} issue(s) in ${filePath}`,
-					);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "rubocop") {
-				const rubocopFixed = await tryRubocopFix(filePath, cwd, hold);
-				if (rubocopFixed > 0) {
-					fixedCount += rubocopFixed;
-					autofixTools.push(`rubocop:${rubocopFixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: rubocop fixed ${rubocopFixed} issue(s) in ${filePath}`);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "ktlint") {
-				const ktlintFixed = await tryKtlintFix(filePath, cwd, hold);
-				if (ktlintFixed > 0) {
-					fixedCount += ktlintFixed;
-					autofixTools.push(`ktlint:${ktlintFixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: ktlint fixed ${ktlintFixed} issue(s) in ${filePath}`);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "rust-clippy") {
-				const clippy = await tryRustClippyFix(filePath, sessionRoot, hold);
-				const clippyChangedFiles = clippy.changedFiles;
-				if (clippy.restoring)
-					restorings.push(displayLoss(cwd, clippy.restoring));
-				if (clippyChangedFiles.length > 0) {
-					fixedCount += clippyChangedFiles.length;
-					autofixTools.push(`rust-clippy:${clippyChangedFiles.length}`);
-					fixedThisTurn.add(filePath);
-					for (const changedFile of clippyChangedFiles)
-						changedFiles.add(changedFile);
-					dbg(
-						`autofix: rust-clippy changed ${clippyChangedFiles.length} file(s) from ${filePath}`,
-					);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "dart-analyze") {
-				const dart = await tryDartFix(filePath, sessionRoot, hold);
-				const dartChangedFiles = dart.changedFiles;
-				if (dart.restoring) restorings.push(displayLoss(cwd, dart.restoring));
-				if (dartChangedFiles.length > 0) {
-					fixedCount += dartChangedFiles.length;
-					autofixTools.push(`dart-analyze:${dartChangedFiles.length}`);
-					fixedThisTurn.add(filePath);
-					for (const changedFile of dartChangedFiles)
-						changedFiles.add(changedFile);
-					dbg(
-						`autofix: dart fix changed ${dartChangedFiles.length} file(s) from ${filePath}`,
-					);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "golangci-lint") {
-				const fixed = await tryGolangciLintFix(filePath, cwd, hold);
-				if (fixed > 0) {
-					fixedCount += fixed;
-					autofixTools.push(`golangci-lint:${fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: golangci-lint fixed ${filePath}`);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "detekt") {
-				const fixed = await tryDetektFix(filePath, cwd, hold);
-				if (fixed > 0) {
-					fixedCount += fixed;
-					autofixTools.push(`detekt:${fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: detekt --auto-correct fixed ${filePath}`);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "ktfmt") {
-				const fixed = await tryKtfmtFix(filePath, cwd, hold);
-				if (fixed > 0) {
-					fixedCount += fixed;
-					autofixTools.push(`ktfmt:${fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: ktfmt formatted ${filePath}`);
-					needsContentRefresh = true;
-				}
-				continue;
-			}
-
-			if (toolName === "markdownlint") {
-				const fixed = await tryMarkdownlintFix(
-					filePath,
-					cwd,
-					hold,
-					pathCommand ?? undefined,
+			if (toolName === "rust-clippy" || toolName === "dart-analyze") {
+				const run = toolName === "rust-clippy" ? tryRustClippyFix : tryDartFix;
+				const outcome = await run(filePath, sessionRoot, hold);
+				if (outcome.restoring)
+					restorings.push(displayLoss(cwd, outcome.restoring));
+				book(
+					toolName,
+					outcome.changedFiles.length,
+					outcome.failed,
+					outcome.changedFiles,
 				);
-				if (fixed > 0) {
-					fixedCount += fixed;
-					autofixTools.push(`markdownlint:${fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: markdownlint --fix fixed ${filePath}`);
-					needsContentRefresh = true;
-				}
 				continue;
 			}
 
-			if (toolName === "oxlint") {
-				const fixed = await tryOxlintFix(filePath, cwd, hold);
-				if (fixed > 0) {
-					fixedCount += fixed;
-					autofixTools.push(`oxlint:${fixed}`);
-					fixedThisTurn.add(filePath);
-					markTargetChanged();
-					dbg(`autofix: oxlint --fix fixed ${filePath}`);
-					needsContentRefresh = true;
-				}
+			// Direct calls: the cwd sweep (#2691) follows them by name.
+			let result: AutofixResult | undefined;
+			switch (toolName) {
+				case "eslint":
+					result = await tryEslintFix(filePath, cwd, hold);
+					break;
+				case "stylelint":
+					result = await tryStylelintFix(filePath, cwd, hold);
+					break;
+				case "sqlfluff":
+					result = await trySqlfluffFix(filePath, cwd, hold);
+					break;
+				case "rubocop":
+					result = await tryRubocopFix(filePath, cwd, hold);
+					break;
+				case "ktlint":
+					result = await tryKtlintFix(filePath, cwd, hold);
+					break;
+				case "ktfmt":
+					result = await tryKtfmtFix(filePath, cwd, hold);
+					break;
+				case "golangci-lint":
+					result = await tryGolangciLintFix(filePath, cwd, hold);
+					break;
+				case "oxlint":
+					result = await tryOxlintFix(filePath, cwd, hold);
+					break;
+				case "markdownlint":
+					result = await tryMarkdownlintFix(
+						filePath,
+						cwd,
+						hold,
+						pathCommand ?? undefined,
+					);
+					break;
+				// Reports only: it is no autofix name, so no policy selects it.
+				case "detekt":
+					break;
 			}
+			if (result) book(toolName, result.changed ? 1 : 0, result.failed);
 		} catch (err) {
 			// none: refuseUntrustedAutofix already recorded autofix-agreement-unavailable before throwing AutofixTrustRefused
 			if (!(err instanceof AutofixTrustRefused)) throw err;
@@ -1643,6 +1548,7 @@ export async function runAutofix(
 		attemptedTools,
 		changedFiles: [...changedFiles],
 		needsContentRefresh,
+		failures,
 		...(trustRefused && fixedCount === 0
 			? { skipReason: "trust_refused" as const }
 			: {}),
@@ -2718,6 +2624,7 @@ async function analysePipeline(
 	let autofixChangedFiles: string[] = [];
 	let autofixRestoring: Promise<FixRunLoss> | undefined;
 	let fixRefresh = false;
+	let autofixFailures: string[] | undefined;
 	let autofixSkipReason: string | undefined;
 	if (!writersAllowed) {
 		autofixSkipReason = "mutation_ownership_unproven";
@@ -2734,6 +2641,7 @@ async function analysePipeline(
 			needsContentRefresh: fixRefresh,
 			restoring: autofixRestoring,
 			skipReason: autofixSkipReason,
+			failures: autofixFailures,
 		} = await runAutofix(
 			filePath,
 			cwd,
@@ -3291,6 +3199,9 @@ async function analysePipeline(
 		const detail =
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
 		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`;
+	}
+	if (autofixFailures?.length) {
+		output += `\n\n⚠️ Auto-fix failed: ${autofixFailures.join("; ")}`;
 	}
 	if (formatFailures.length > 0) {
 		const details = formatFailures.slice(0, 3).join("; ");

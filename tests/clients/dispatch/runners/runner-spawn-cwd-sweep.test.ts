@@ -705,7 +705,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		// #5851 r2: the takeover's autofix-loop try/catch reindented the
 		// tryEslintFix call site, so the site id moved from f63ee33e. Same site,
 		// same reason.
-		"clients/pipeline.ts#runAutofix:a0876b51~a0876b51",
+		"clients/pipeline.ts#runAutofix:55318588~55318588",
 		"runAutofix forwards its own `cwd` parameter into tryEslintFix",
 	],
 	[

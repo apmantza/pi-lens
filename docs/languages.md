@@ -356,8 +356,8 @@ writes it.
 - A listed fixer runs without its config file, with these exceptions. The
   Node fixers (`eslint`, `oxlint`, `biome`, `stylelint`, `markdownlint`) run
   only where the project's `package.json` and lockfile pin them, and
-  `ktlint` does not run where Gradle runs it. `eslint` and `detekt` need
-  their config file, `rust-clippy` a `Cargo.toml`, and `dart-analyze` a
+  `ktlint` does not run where Gradle runs it. `eslint` needs
+  its config file, `rust-clippy` a `Cargo.toml`, and `dart-analyze` a
   `pubspec.yaml`.
 - If you leave out `autofix` but set `lint`, autofix uses your linters'
   fixers. A linter that cannot fix, such as `mypy` or `shellcheck`, fixes
@@ -367,8 +367,13 @@ writes it.
 
 The fixers are `eslint`, `oxlint`, `biome`, `ruff`, `stylelint`,
 `sqlfluff`, `rubocop`, `ktlint`, `ktfmt`, `rust-clippy`, `dart-analyze`,
-`golangci-lint`, `detekt`, and `markdownlint`. Only fixers that pi-lens
-considers safe to run on every write can be listed.
+`golangci-lint`, and `markdownlint`. Only fixers that pi-lens
+considers safe to run on every write can be listed. `detekt` only reports: its
+corrections need the `detekt-formatting` plugin.
+
+A fixer that fails (a refused config, a crash, a timeout) is named in the
+result with its own first line, as `Auto-fix failed: <tool>: <line>`. The
+write itself still succeeds.
 
 `autofix.enabled: true` cannot turn autofix on when it is off for the whole
 machine or project (`autofix.enabled: false` at the top level, or the
