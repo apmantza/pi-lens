@@ -21,18 +21,7 @@ const noName = (runner) => ({
 	got: `runner=${runner} passed=0 failed=1 error=no test=false file=false`,
 });
 
-/**
- * With no local install and no fetch, the answer is about the missing report
- * and names no tool. `offline=true` is what keeps the fetch off.
- */
-const noReport = (runner) => ({
-	issue,
-	got: `runner=${runner} passed=0 failed=0 error=yes offline=true reason=Could not read ${runner} test output (no report)`,
-});
-
 export const TEST_RUNNER_DEFECTS = {
-	"vitest-latest/absent": noReport("vitest"),
-	"jest-latest/absent": noReport("jest"),
 	// Vitest on Windows names the file.
 	"vitest-latest/failing": {
 		...noFile("vitest"),

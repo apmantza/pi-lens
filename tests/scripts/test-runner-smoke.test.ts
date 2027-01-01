@@ -55,6 +55,7 @@ type Seen = {
 	error?: string;
 	completed?: boolean;
 	didNotRun?: boolean;
+	notRun?: string;
 	text?: string;
 };
 const kind = (event: string, seen: Seen) =>
@@ -205,34 +206,24 @@ describe("TEST_RUNNER_ROWS", () => {
 		expect(gradle?.hide).toContain("gradlew");
 	});
 
-	// #6808 review: vitest's and jest's answer names no tool, hidden or not.
-	it.each(["vitest", "jest"])(
-		"states the %s absent answer only while its fetch is off",
-		async (runner) => {
-			const row = TEST_RUNNER_ROWS.find((r) => r.id === `${runner}-latest`);
-			const state = async (offline: boolean) => {
-				const rows = await evaluateTestRunnerRow(
-					{ ...row!, install: undefined, version: undefined },
-					{
-						newRoot,
-						observe: async () => ({ runner }),
-						absent: async () => ({
-							runner,
-							passed: 0,
-							failed: 0,
-							didNotRun: true,
-							offline,
-							error: `Could not read ${runner} test output (no report)`,
-						}),
-					},
-				);
-				return rows.find((r) => r.runner === "absent")?.state;
-			};
-			expect(row?.absentExtra).toEqual({ npm_config_offline: "true" });
-			expect(await state(true)).toBe("known-defect");
-			expect(await state(false)).toBe("fail");
+	// pi-lens runs vitest and jest only from an install (#5410). A fetch through
+	// npx, or an empty run without the typed refusal, must fail the row.
+	it.each(["vitest-latest", "jest-latest"])(
+		"the %s absent answer is right only as the typed refusal",
+		(id) => {
+			const row = TEST_RUNNER_ROWS.find((r) => r.id === id)!;
+			const absent = (seen: Seen) =>
+				judgeRun("absent", row, { runner: row.runner, ...seen }).kind;
+			expect(absent({ notRun: "no-runner-install" })).toBe("ok");
+			expect(absent({ passed: 0, failed: 0 })).toBe("wrong");
+			expect(absent({ didNotRun: true, error: GONE })).toBe("wrong");
+			expect(absent({ notRun: "no-runner-install", error: "x" })).toBe("wrong");
 		},
 	);
+
+	it("a runner started by name does not pass on that refusal", () => {
+		expect(kind("absent", { notRun: "no-runner-install" })).toBe("wrong");
+	});
 
 	it("has one row for every runner the client supports", () => {
 		const client = readFileSync(

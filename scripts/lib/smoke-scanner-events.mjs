@@ -158,7 +158,7 @@ export const SCANNER_EVENTS = {
 		ignored: { ".madgerc": '{ "excludeRegExp": ["^b\\\\.js$"] }\n' },
 		broken: { ".madgerc": "{ not json\n" },
 		refusal: {
-			broken: ["cold: madge did not analyse this root"],
+			broken: ["cold: madge was found but refused to run: SyntaxError"],
 			crash: ["cold: madge did not analyse this root"],
 		},
 		crash: "madge",
