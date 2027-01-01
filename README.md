@@ -78,8 +78,8 @@ In a project that pi has not trusted, these are off:
 - tool installs;
 - the project-wide checks and the tests named above that can run that code.
 
-The built-in checks, gitleaks and opengrep still run, unless you turned one
-off. A file reported as unchecked is not clean. To turn the checks on, run
+The built-in checks and opengrep still run, unless you turned one off. So does
+gitleaks, when the project has a gitleaks config, hook or dependency. A file reported as unchecked is not clean. To turn the checks on, run
 `/trust` and restart pi, or start a headless run with `--approve`.
 
 ## Commands you'll use

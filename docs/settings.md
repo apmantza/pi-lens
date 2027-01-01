@@ -155,9 +155,11 @@ It runs the linters, ast-grep and tree-sitter over those bytes, not language
 servers or type checks. It refuses for a blocking finding on a line the commit
 adds.
 
-- It replays the commit as a dry run. It accepts `git add`, `git rm`, `git mv`,
-  `cd`, `export`, build steps and read-only git before it in the same command.
-  It refuses a script or a `git reset` there: run that first, then commit.
+- It replays the commit as a dry run. Before the commit, the same command may
+  hold `git add`, `cd`, `export`, read-only git, `make`, and `npm test` or
+  `npm run`. `git rm` and `git mv` are accepted when `&&` follows them. Anything
+  else, such as a script, `cargo build` or `git reset`, is refused: run it
+  first, then commit.
 - A linter that is paused, or whose probe did not finish, refuses once. The next
   commit of the same content passes and records the gap. A linter that failed
   refuses every time.

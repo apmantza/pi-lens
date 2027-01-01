@@ -58,9 +58,9 @@ The **Stop hook** (`--turn-end`) runs the turn-end checks in the running server.
 It has no fallback, because only the server holds the session state. It skips
 with a line that names the reason when no server answers, when the server's build
 is stale or uses another schema, or when the pass does not finish in time.
-Findings from an unfinished pass come back on a later Stop. The hook also skips a
-`SubagentStop`. Its output shows in your transcript and does not reach the
-agent.
+Findings from an unfinished pass come back on a later Stop. Its output shows in
+your transcript and does not reach the agent. Register `--turn-end` for `Stop`
+only: on `SubagentStop` it would run the turn-end checks too.
 
 ## What runs when
 
@@ -71,8 +71,9 @@ agent.
 | Per session (`pilens_session_start`) | Full project scans, complexity baselines and language-server warm-up. |
 
 A `pilens_analyze` call checks the file and does not add it to the turn-end list.
-After edits that the edit hook reported, call `pilens_turn_end` with no `files`.
-Name any other edited file in `files`.
+After edits that the edit hook checked in the running server, call
+`pilens_turn_end` with no `files`. Name any other edited file in `files`,
+including one that the hook checked while no server was running.
 
 ## Warm and fresh mode
 
