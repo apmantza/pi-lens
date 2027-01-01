@@ -696,7 +696,9 @@ export interface RunnerDefinition {
  * instead of running the plain command that could write).
  * `outside-project-root` (#6105) is the language server's: the touch declined a
  * file outside every registered session root and asked no server
- * (`TouchFileResult.skipReason`). None of them is a verdict on the file
+ * (`TouchFileResult.skipReason`). `no-project-file` (#6758) is the language
+ * server's too: it needs a project and was given none, so its answer says
+ * nothing about the file (`judgeAnswer`). None of them is a verdict on the file
  * ({@link VERDICT_SKIP_REASONS}). */
 export const RUNNER_SKIP_REASONS = [
 	"no-files-matched",
@@ -716,6 +718,7 @@ export const RUNNER_SKIP_REASONS = [
 	"trust-refused",
 	"runtime-missing",
 	"outside-project-root",
+	"no-project-file",
 	"paused-after-timeout",
 	"not-compiled",
 	"build-failed",
@@ -775,6 +778,8 @@ const COMMIT_ALLOWED_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"probe-rejected",
 	"trust-refused",
 	"runtime-missing",
+	// #6758: a loose file never holds a commit.
+	"no-project-file",
 ];
 
 /** A linter that gave the commit gate no answer about one staged file. */
@@ -878,6 +883,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 		"a runtime it needs (such as Node.js or Java) is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
+	"no-project-file":
+		"its language server was given no project, so it may not have analysed the file",
 	"paused-after-timeout": "its run timed out this session, so it is paused",
 	// Also true for a `cfg` or feature that is off on this host (#6733).
 	"not-compiled":

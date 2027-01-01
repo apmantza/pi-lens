@@ -1460,6 +1460,7 @@ const HOLDS_NOTHING: readonly string[] = [
 	"probe-rejected",
 	"trust-refused",
 	"runtime-missing",
+	"no-project-file",
 ];
 
 describe("#6775 a staged Go file is judged in a copy of its package", () => {

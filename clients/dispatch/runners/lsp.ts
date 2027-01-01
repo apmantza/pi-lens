@@ -17,6 +17,7 @@ import {
 	resyncDocumentOnPastEof,
 } from "../../diagnostic-line-freshness.js";
 import { logExtension } from "../../extension-log.js";
+import { judgeAnswer } from "../../lsp/answer-verdict.js";
 import { getLspCapableKinds } from "../../language-policy.js";
 import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
 import {
@@ -260,6 +261,8 @@ const lspRunner: RunnerDefinition = {
 		// otherwise retires a live recorded blocker on it. Only an explicit
 		// `false` withholds it; absent or "unknown" does not.
 		let primaryAnswerStale = false;
+		// #6758: the answer is of a server that was given no project.
+		let noProjectFile = false;
 		let usedWarmAttach = false;
 		// #4645: the warm incumbent's answer to the membership probe this runner
 		// may not send itself; it stands in for that probe below.
@@ -638,6 +641,16 @@ const lspRunner: RunnerDefinition = {
 						(d) => d.serverId === undefined || !auxiliary.has(d.serverId),
 					);
 				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
+				// #6758: an answer is no verdict if its server had no project. The
+				// question is about folders, so a warm answer starts no server.
+				if (primaryAnswered) {
+					const judged = await judgeAnswer(diagnosticPath, ctx.cwd, {
+						confirmation: lspDiags.length === 0 ? "clean" : undefined,
+						rows: lspDiags,
+					});
+					noProjectFile = judged.rootFallback !== undefined;
+					primaryAnswered = !noProjectFile;
+				}
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these
 					// bytes, so a row stays only with provenance that its server
@@ -819,6 +832,9 @@ const lspRunner: RunnerDefinition = {
 									status: "skipped",
 									diagnostics: [],
 									semantic: "none",
+									...(noProjectFile && {
+										skipReason: "no-project-file" as const,
+									}),
 									...fields,
 								},
 					);

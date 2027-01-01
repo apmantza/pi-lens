@@ -322,10 +322,34 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				expect(details.provenFiles, `sweep ${attempt}`).toBe(0);
 				expect(details.lspFilesUnconfirmed, `sweep ${attempt}`).toBe(1);
 				expect(details.clean, `sweep ${attempt}`).not.toBe(true);
+				// #6758 recurrence: advised a re-run that cannot add a project.
+				expect(text, `sweep ${attempt}`).not.toContain("re-run mode=full");
+				expect(text, `sweep ${attempt}`).toContain(
+					"check these files from inside their project",
+				);
 			}
 		},
 		WAIT_TEST_TIMEOUT_MS,
 	);
+
+	// #6758 recurrence: a lookup that threw was told to change folders, though a
+	// re-run may answer.
+	it("keeps the re-run advice when the root lookup failed", async () => {
+		const { retryAdvice } = await import("../../tools/unconfirmed-reasons.js");
+		const answered = (cause: "failed" | "none") => ({
+			rootFallback: {
+				serverId: "rust",
+				serverName: "rust-analyzer",
+				rootMarkers: ["Cargo.toml"],
+				requiresProjectRoot: true,
+				cause,
+			},
+		});
+		const tally = new Map([["root", 1]]);
+
+		expect(retryAdvice([answered("failed")], tally)).toContain("re-run");
+		expect(retryAdvice([answered("none")], tally)).not.toContain("re-run");
+	});
 
 	it(
 		"mode=full keeps a Cargo project's file proven beside a rootless one, and clears once Cargo.toml appears",
@@ -368,6 +392,19 @@ describe("#3750 an empty result under a server-root fallback", () => {
 
 	// Recurrence guarded (#6758): an auxiliary's rows are no answer of the
 	// primary's, so beside them a rootless file is still unconfirmed.
+	// Recurrence guarded (#6758): a read that is already unconfirmed named a
+	// stale look as its cause.
+	it("names no stale risk for a read that is already unconfirmed", async () => {
+		const { judgeAnswer } = await import("../../clients/lsp/answer-verdict.js");
+		const dir = workspace({ "Cargo.toml": "[package]\n" });
+		const verdict = await judgeAnswer(source(dir, "s.rs"), dir, {
+			confirmation: "unconfirmed",
+			rows: [],
+			mayBeStale: true,
+		});
+		expect(verdict.staleRisk).toBe(false);
+	});
+
 	it("judges a rootless file by the primary's rows alone", async () => {
 		const { judgeAnswer } = await import("../../clients/lsp/answer-verdict.js");
 		const dir = workspace();
