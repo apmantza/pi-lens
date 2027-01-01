@@ -64,6 +64,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { readWatchMatchers } from "../../../clients/lsp/watch-queue.js";
 import { exceedsLspSyncLimits } from "../../../clients/lsp/content-limits.js";
 import { RUNTIME_CONFIG } from "../../../clients/runtime-config.js";
 import { applyWorkspaceEdit } from "../../../clients/lsp/edits.js";
@@ -1472,6 +1473,74 @@ describe("handleNotifyExternalChange (#1668)", () => {
 
 		expect(state.watched.size).toBe(0);
 		expect(state.connection.sendNotification).not.toHaveBeenCalled();
+	});
+});
+
+// #6872: ast-grep registered `**/*.{yml,yaml}`, was sent notices for .ts files
+// anyway, and stopped answering for the session after a burst of them.
+describe("a scanner hears only what its watchers name (#6872)", () => {
+	const watching = (
+		serverRole: "auxiliary" | "language",
+		watchers: unknown[] | null = [{ globPattern: "**/*.{yml,yaml}" }],
+	): LSPClientState => {
+		const state = createMockState({ serverRole });
+		if (watchers)
+			state.dynamicRegistrations.set("watch", {
+				method: "workspace/didChangeWatchedFiles",
+				watchers: readWatchMatchers({ watchers }, () => {}),
+			});
+		return state;
+	};
+
+	/** The URIs' names on the wire after one external batch. */
+	const told = (
+		state: LSPClientState,
+		files: Array<[string, number]>,
+	): string[] => {
+		for (const [file, type] of files)
+			handleNotifyExternalChange(state, file, type);
+		state.watched.flush();
+		return vi
+			.mocked(state.connection.sendNotification)
+			.mock.calls.filter((c) => c[0] === "workspace/didChangeWatchedFiles")
+			.flatMap((c) => (c[1] as { changes: Array<{ uri: string }> }).changes)
+			.map((change) => change.uri.slice(change.uri.lastIndexOf("/") + 1));
+	};
+
+	it.each([1, 2, 3])(
+		"sends a scanner no type-%i notice for a name its watchers do not cover",
+		(type) => {
+			const state = watching("auxiliary");
+			const serverTold = vi.spyOn(state.pulls, "serverTold");
+
+			expect(told(state, [["/project/app.ts", type]])).toEqual([]);
+			expect(serverTold).not.toHaveBeenCalled();
+		},
+	);
+
+	it("sends a scanner the covered names of a mixed batch", () => {
+		expect(
+			told(watching("auxiliary"), [
+				["/project/app.ts", 2],
+				["/project/rules/no-log.yml", 2],
+			]),
+		).toEqual(["no-log.yml"]);
+	});
+
+	it("leaves a language server with the same registration as it was", () => {
+		expect(told(watching("language"), [["/project/app.ts", 2]])).toEqual([
+			"app.ts",
+		]);
+	});
+
+	it.each<[string, unknown[] | null]>([
+		["registered nothing", null],
+		["registered an empty watcher list", []],
+		["registered a pattern that cannot be read", [{ globPattern: "[a" }]],
+	])("sends a scanner that %s every change", (_case, watchers) => {
+		expect(
+			told(watching("auxiliary", watchers), [["/project/app.ts", 2]]),
+		).toEqual(["app.ts"]);
 	});
 });
 
