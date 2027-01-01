@@ -53,10 +53,8 @@ import {
 } from "../../scripts/smoke-tools.mjs";
 import { parseFailingRows } from "../../scripts/lib/tool-smoke-drift.mjs";
 import {
-	carryNightKey,
 	classifyDirtyTailRow,
 	classifyTouchTraceRow,
-	compareCarryNights,
 	DIRTY_TAIL_LANGS,
 	DIRTY_TAIL_SAMPLES,
 	dirtyTailSampleConfig,
@@ -686,36 +684,6 @@ describe("applyBudgetBaseline", () => {
 		expect(row.state).toBe("setup-failed");
 		expect(row.verdict).toBe("landing-unconfirmed");
 		expect(row.detail).toContain("landing ceiling 20000ms");
-	});
-
-	// Recurrence (#6475): the v1 nights measured a touch without the disk write
-	// and save, and #6474's edit shape was not part of a night's identity, so a
-	// carry step could average two different measurements.
-	it("keys a night by its sample config and edit shape, and an old record carries nowhere", () => {
-		const night = (
-			editShape?: string,
-			sampleConfig = dirtyTailSampleConfig(1),
-		) =>
-			classifyDirtyTailRow({
-				fixture: "dart",
-				launch: "dart",
-				loadMode: "idle",
-				sampleConfig,
-				editShape,
-				expectedN: 1,
-				samples: [{ ms: 10, confirmed: true, found: true }],
-			});
-		const [old] = parseTouchMeasurementRows(
-			'LSP_DIRTY_TAIL {"kind":"dirty-tail","fixture":"dart","launch":"dart","loadMode":"idle","sampleConfig":"dirty-edit-tail-idle-n1-v1","state":"measured","reason":null,"expectedN":1,"n":1,"confirmedN":1,"foundN":1,"p50Ms":10,"p95Ms":10,"maxMs":10,"editShape":"moved-finding"}',
-		).dirtyTails;
-		expect(old.sampleConfig).toBe("dirty-edit-tail-idle-n1-v1");
-		for (const previous of [old, night("whitespace")])
-			expect(
-				compareCarryNights([night("moved-finding")], [previous]),
-			).toMatchObject({ matched: [], fresh: [night("moved-finding")] });
-		expect(
-			compareCarryNights([night("whitespace")], [night("whitespace")]).matched,
-		).toHaveLength(1);
 	});
 
 	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
@@ -2030,7 +1998,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 				evidence: "inconclusive",
 				inconclusiveReason: "missing-evidence",
 			});
-			expect(carryNightKey(row)).toBeNull();
 			expect(row).not.toHaveProperty(field);
 		},
 	);
@@ -2059,21 +2026,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			};
 			const present = parse(complete);
 			expect(present).toEqual(complete);
-			expect(carryNightKey(present)).toBe(
-				JSON.stringify([
-					complete.fixture,
-					complete.launch,
-					complete.loadMode,
-					complete.sampleConfig,
-					null,
-				]),
-			);
-			expect(compareCarryNights([present], [present])).toMatchObject({
-				matched: [{ current: present, previous: present }],
-				fresh: [],
-				absent: [],
-			});
-			expect(compareCarryNights([], [present]).absent).toEqual([present]);
 			for (const field of ["fixture", "launch", "loadMode", "sampleConfig"]) {
 				for (const value of [undefined, null, "", "  ", 42, {}]) {
 					const row = parse({ ...complete, [field]: value });
@@ -2081,7 +2033,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 						"inconclusive",
 					);
 					expect(row.inconclusiveReason).toBe("missing-evidence");
-					expect(carryNightKey(row)).toBeNull();
 					expect(row[field]).toEqual(value);
 				}
 			}
@@ -2089,12 +2040,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			expect(legacy).toMatchObject({
 				evidence: "inconclusive",
 				inconclusiveReason: "missing-evidence",
-			});
-			expect(carryNightKey(legacy)).toBeNull();
-			expect(compareCarryNights([legacy], [legacy])).toEqual({
-				matched: [],
-				fresh: [legacy],
-				absent: [legacy],
 			});
 			const relabelled = parse({
 				...complete,
@@ -2105,14 +2050,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 				evidence: "inconclusive",
 				inconclusiveReason: "missing-evidence",
 			});
-			expect(carryNightKey(relabelled)).toBe(carryNightKey(complete));
-			expect(compareCarryNights([relabelled], [complete]).matched).toEqual([
-				{
-					key: carryNightKey(complete),
-					current: relabelled,
-					previous: complete,
-				},
-			]);
 			for (const payload of ["{bad", "null", "42", '\"text\"']) {
 				const parsed = parseTouchMeasurementRows(`${prefix} ${payload}`);
 				expect(parsed).toEqual({
@@ -2121,94 +2058,9 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 					editTimings: [],
 					skipped: 1,
 				});
-				expect(
-					compareCarryNights(
-						[...parsed.traces, ...parsed.dirtyTails],
-						[complete],
-					).absent,
-				).toEqual([complete]);
 			}
 		},
 	);
-	it("keeps duplicate subjects keyed but inconclusive in carry-night comparisons", () => {
-		const row = classifyTouchTraceRow(observedTrace);
-		const line = `LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`;
-		const { traces } = parseTouchMeasurementRows(`${line}\n${line}`);
-		for (const duplicate of traces) {
-			expect(duplicate).toMatchObject({
-				evidence: "inconclusive",
-				inconclusiveReason: "duplicate-subject",
-			});
-			expect(carryNightKey(duplicate)).toBe(carryNightKey(row));
-		}
-		expect(compareCarryNights(traces, [row, row])).toEqual({
-			matched: traces.map((current) => ({
-				key: carryNightKey(row),
-				current,
-				previous: row,
-			})),
-			fresh: [],
-			absent: [],
-		});
-	});
-	it("conserves keyed and unkeyed carry-night populations", async () => {
-		await fc.assert(
-			fc.asyncProperty(
-				fc.array(
-					fc.record({
-						fixture: fc.option(fc.string({ minLength: 1 }), { nil: undefined }),
-						launch: fc.constant("dart"),
-						loadMode: fc.constant("idle"),
-						sampleConfig: fc.constant("v1"),
-					}),
-				),
-				(previous) => {
-					const result = compareCarryNights(previous, previous);
-					const unkeyed = previous.filter((row) => carryNightKey(row) === null);
-					expect(result.fresh).toEqual(unkeyed);
-					expect(result.absent).toEqual(unkeyed);
-					expect(result.matched.length + result.absent.length).toBe(
-						previous.length,
-					);
-					expect(result.matched.length + result.fresh.length).toBe(
-						previous.length,
-					);
-				},
-			),
-		);
-	});
-	it("keys carry-night comparison on fixture, launch, load mode and sample config only", () => {
-		const base = {
-			fixture: "dart",
-			launch: "dart language-server",
-			loadMode: "idle",
-			sampleConfig: dirtyTailSampleConfig(12),
-			serverVersion: "1.0",
-			evidence: "observed",
-		};
-		expect(carryNightKey(base)).toBe(
-			carryNightKey({ ...base, serverVersion: "2.0" }),
-		);
-		for (const patch of [
-			{ fixture: "cue" },
-			{ launch: "other" },
-			{ loadMode: "loaded" },
-			{ sampleConfig: dirtyTailSampleConfig(6) },
-		]) {
-			expect(carryNightKey({ ...base, ...patch })).not.toBe(
-				carryNightKey(base),
-			);
-		}
-		expect(carryNightKey({ ...base, sampleConfig: undefined })).toBeNull();
-		const comparison = compareCarryNights(
-			[base, { ...base, loadMode: "loaded" }],
-			[{ ...base, serverVersion: "0.9" }],
-		);
-		expect(comparison.matched).toHaveLength(1);
-		expect(comparison.matched[0].previous.serverVersion).toBe("0.9");
-		expect(comparison.fresh).toHaveLength(1);
-		expect(comparison.absent.length).toBe(comparison.matched.length - 1);
-	});
 });
 
 describe("production touch correlation (#6175)", () => {

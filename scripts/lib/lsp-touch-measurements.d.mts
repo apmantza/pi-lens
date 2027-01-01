@@ -46,16 +46,3 @@ export function parseTouchMeasurementRows(text: string): {
 	editTimings: Array<Record<string, unknown>>;
 	skipped: number;
 };
-export function carryNightKey(row: Record<string, unknown>): string | null;
-export function compareCarryNights(
-	currentRows?: Array<Record<string, unknown>>,
-	previousRows?: Array<Record<string, unknown>>,
-): {
-	matched: Array<{
-		key: string;
-		current: Record<string, unknown>;
-		previous: Record<string, unknown>;
-	}>;
-	fresh: Array<Record<string, unknown>>;
-	absent: Array<Record<string, unknown>>;
-};

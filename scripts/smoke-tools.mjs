@@ -7205,6 +7205,8 @@ export async function loadProductionBudgets() {
 		);
 	return {
 		ceilingMs,
+		// The strategy's own wait, uncapped: what the night's time is set against.
+		waitForIdentity: (id, variant) => getStrategy(id, variant)?.aggregateWaitMs,
 		budgetForIdentity: budgetFor,
 		budgetsFor: (fx) => {
 			const primaryId =
@@ -7632,6 +7634,8 @@ export async function runLspBudgets({
 		onWire?.(client, record);
 	});
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
+	const waitFor = budgetSpec?.waitForIdentity ?? deps?.waitForIdentity;
+	const ceilingMs = budgetSpec?.ceilingMs ?? deps?.ceilingMs;
 	const driveEdit = deps?.driveEdit ?? (await loadEditDriver(repoRoot, lsp));
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
 	const tailElapsedQueue = deps?.dirtyTailElapsedSequence
@@ -7659,6 +7663,8 @@ export async function runLspBudgets({
 	const cellTiming = () => {
 		const tries = [];
 		const listed = [];
+		// The server the cell judged and its own answer, for the stored timings.
+		let judgedServer;
 		return {
 			// `attempt`: what this one edit's answer and wire said. `afterMs`: the
 			// cell's wall time up to this try's answer, settles included.
@@ -7684,6 +7690,9 @@ export async function runLspBudgets({
 					auxMs: timing.auxMs,
 					...attempt,
 				});
+			},
+			judged(serverId, serverMs, answered, launchVariant) {
+				judgedServer = { serverId, launchVariant, serverMs, answered };
 			},
 			// `classify` judges the first try. A later try that `answered` is named
 			// on the row; after an unconfirmed first try it is its own red. An edit
@@ -7715,6 +7724,7 @@ export async function runLspBudgets({
 					retries: tries.length - 1,
 					retryMs: tries.at(-1).afterMs - first.wallMs,
 					attempts: listed,
+					...judgedServer,
 				};
 			},
 		};
@@ -7763,8 +7773,10 @@ export async function runLspBudgets({
 				};
 			timed = ` primary=${unreadable ? "?" : `${primaryMs}ms`} whole=${wholeMs}ms aux=${auxMs}ms retries=${retries} retry=${retryMs}ms`;
 			if (readiness) timed += ` readiness=${describeReadiness(readiness)}`;
+			const { serverId, launchVariant } = fields;
+			const waitMs = serverId && waitFor?.(serverId, launchVariant);
 			console.log(
-				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, ...fields, serverVersion, platform: process.platform })}`,
+				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, ...fields, serverVersion, platform: process.platform, waitMs, ceilingMs })}`,
 			);
 		}
 		let applied = applyBudgetBaseline(
@@ -7971,6 +7983,7 @@ export async function runLspBudgets({
 		let dirtyTailSkipReason = "not-measured";
 		// The primary server, which owns every tail fixture's seeded finding.
 		let tailOwnerId = null;
+		let tailVariant;
 		// The edit the tail sent: an owner that publishes only on change
 		// (marksman) has a different latency per shape. Null if none was sent.
 		let tailEditShape = null;
@@ -7991,7 +8004,9 @@ export async function runLspBudgets({
 				incompleteReason,
 				editShape: tailEditShape,
 			});
-			console.log(`LSP_DIRTY_TAIL ${JSON.stringify(row)}`);
+			console.log(
+				`LSP_DIRTY_TAIL ${JSON.stringify({ ...row, serverId: tailOwnerId, launchVariant: tailVariant, platform: process.platform, waitMs: tailOwnerId ? waitFor?.(tailOwnerId, tailVariant) : undefined, ceilingMs })}`,
+			);
 		};
 		try {
 			({ workspace, absFile, cleanup } = await (
@@ -8357,11 +8372,13 @@ export async function runLspBudgets({
 			// touchFile uses), not the fixture label. A declared
 			// expectLaunchVariant that the answering client violates is a
 			// fail row here too, not only in the clean gate.
+			let primaryVariant;
 			if (budgetSpec?.budgetForIdentity) {
 				const { id: liveId, variant: liveVariant } = await answeringClient(
 					lsp,
 					absFile,
 				);
+				primaryVariant = liveVariant;
 				if (liveId) {
 					spec = {
 						...spec,
@@ -8545,6 +8562,12 @@ export async function runLspBudgets({
 									aux.id === fx.finding?.server &&
 									first.arrivalMs(aux.id) !== undefined,
 							);
+							timing.judged(
+								own?.id ?? primaryId,
+								own ? first.arrivalMs(own.id) : first.primaryMs,
+								own ? true : first.confirmed,
+								own ? undefined : primaryVariant,
+							);
 							return classifyWarmClean({
 								elapsedMs: own ? first.arrivalMs(own.id) : first.primaryMs,
 								budgetMs: own ? own.budgetMs : spec.primaryMs,
@@ -8598,6 +8621,12 @@ export async function runLspBudgets({
 						)
 							? seeded.find((d) => first.arrivalMs(d.serverId))?.serverId
 							: undefined;
+						timing.judged(
+							arrived ?? primaryId,
+							arrived ? first.arrivalMs(arrived) : first.primaryMs,
+							arrived ? true : first.confirmed,
+							arrived ? undefined : primaryVariant,
+						);
 						return {
 							...classifySeededPath({
 								pathCell: "edit",
@@ -8873,15 +8902,25 @@ export async function runLspBudgets({
 					diags: auxDiags,
 				});
 				const verdict = timing.judge({
-					classify: (first) =>
-						classifyAuxiliaryPublish({
+					classify: (first) => {
+						const arrival = first.arrivalMs(aux.id);
+						// A finding with no arrival read is neither a time nor a
+						// non-answer.
+						if (arrival !== undefined || !seededIn(first.diags))
+							timing.judged(
+								aux.id,
+								arrival ?? first.wallMs,
+								arrival !== undefined,
+							);
+						return classifyAuxiliaryPublish({
 							found: seededIn(first.diags),
 							// This server's own answer: another auxiliary's wait is in the
 							// whole edit (opengrep on fallow's row, run 51373132456). With
 							// no arrival read, the whole edit, the longer time.
-							elapsedMs: first.arrivalMs(aux.id) ?? first.wallMs,
+							elapsedMs: arrival ?? first.wallMs,
 							budgetMs: aux.budgetMs,
-						}),
+						});
+					},
 				});
 				const sent = sentTexts.filter((s) => s.server === aux.id);
 				const resent = sent.some(
@@ -8911,6 +8950,7 @@ export async function runLspBudgets({
 				let stopReason = null;
 				tailOwnerId =
 					(await lsp.getWarmClientForFile?.(absFile))?.info?.id ?? null;
+				tailVariant = primaryVariant;
 				for (let i = 0; i < tailSamples; i++) {
 					if (serverExhausted()) {
 						stopReason = "server-ceiling";
