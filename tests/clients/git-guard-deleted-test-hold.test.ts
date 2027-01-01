@@ -19,6 +19,7 @@ import {
 	createTurnHarness,
 	type TurnHarness,
 } from "../support/turn-harness.js";
+import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 
 let h: TurnHarness & { cwd: string };
 let cleanup: () => void;
@@ -50,20 +51,20 @@ function hold(...names: string[]): string[] {
 }
 
 const commit = (runtime: RuntimeCoordinator = h.runtime) =>
-	handleToolCall({
-		event: { toolName: "bash", input: { command: "git commit -m x" } },
-		ctx: { cwd: h.cwd },
-		lensEnabled: true,
-		getFlag: (name: string) => name === "lens-guard",
-		dbg: () => {},
-		runtime,
-		cacheManager: h.cacheManager,
-		ensureLSPConfigInitialized: async () => {},
-		updateLspStatus: () => {},
-		resetLSPService: () => {},
-	} as unknown as Parameters<typeof handleToolCall>[0]) as Promise<
-		{ block?: boolean; reason?: string } | undefined
-	>;
+	runHandlerExpectingNoThrow(() =>
+		handleToolCall({
+			event: { toolName: "bash", input: { command: "git commit -m x" } },
+			ctx: { cwd: h.cwd },
+			lensEnabled: true,
+			getFlag: (name: string) => name === "lens-guard",
+			dbg: () => {},
+			runtime,
+			cacheManager: h.cacheManager,
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+			resetLSPService: () => {},
+		} as unknown as Parameters<typeof handleToolCall>[0]),
+	) as Promise<{ block?: boolean; reason?: string } | undefined>;
 
 const told = (): string =>
 	consumeTurnEndFindings(h.cacheManager, h.cwd, h.runtime)?.messages?.[0]

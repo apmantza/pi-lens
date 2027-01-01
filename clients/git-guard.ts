@@ -3173,9 +3173,9 @@ export function releaseDeletedTestHolds(
 	cacheManager: CacheManager,
 	cwd: string,
 ): string | undefined {
-	const record = cacheRecord(cacheManager, cwd);
-	if (!record?.testFailures) return undefined;
-	const gone = (record.testFailureFiles ?? []).filter((file) =>
+	const held = cacheRecord(cacheManager, cwd);
+	if (!held?.testFailures) return undefined;
+	const gone = (held.testFailureFiles ?? []).filter((file) =>
 		fileGone(file, cwd),
 	);
 	if (gone.length === 0) return undefined;
