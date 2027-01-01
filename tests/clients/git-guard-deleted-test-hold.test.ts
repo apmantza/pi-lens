@@ -157,6 +157,31 @@ describe("#6797: a deleted test file ends its commit hold", () => {
 		expect(held()?.testFailureFiles).toBeUndefined();
 	});
 
+	it("releases a record as master stored it", async () => {
+		const file = h.pathOf("a.test.ts");
+		h.cacheManager.writeCache(
+			"turn-end-findings",
+			{
+				content: "[Tests] failed",
+				testFailureContent: "[Tests] failed",
+				testFailureFiles: [file],
+				testFailures: true,
+				hasBlockers: true,
+				affectedFiles: [file],
+				sessionId: "a-master-session",
+				projectSeqStart: 0,
+				projectSeqEnd: 0,
+				fileSeqByPath: {},
+				fileContentHashes: {},
+				consumed: true,
+			},
+			h.cwd,
+		);
+
+		expect((await commit())?.block).toBeFalsy();
+		expect(told()).toContain("deleted. This is not a pass.");
+	});
+
 	it("does not hold again for a file that comes back", async () => {
 		h.edit("src.ts", "export const a = 1;\n");
 		hold("a.test.ts");
