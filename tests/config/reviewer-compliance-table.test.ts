@@ -130,9 +130,10 @@ describe("reviewer compliance pass (#4585)", () => {
 	// axes, path provenance, the executing rung, the cache key, the failure-path
 	// record, the model plus monitoring doc, and the whole-diff habit), so the
 	// count is pinned rather than ranged: a trimmed row is a lost rule. The 2026-12-07
-	// retro added the write-then-record row (#5925 G3), so the count is 24.
+	// retro added the write-then-record row (#5925 G3), and #4365 the row for
+	// redirected tests (#6770), so the count is 25.
 	it("pins the audited row population", () => {
-		expect(rows.length).toBe(24);
+		expect(rows.length).toBe(25);
 	});
 
 	it("gives every row a diff trigger, a rule anchor, evidence and a recurrence", () => {
