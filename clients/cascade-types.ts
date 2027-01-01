@@ -206,8 +206,8 @@ export interface CascadeRun {
 }
 
 /**
- * How long a cascade neighbour's diagnostics stay usable (#1816), in
- * `clients/lsp/index.ts`'s neighbour-diagnostics cache. #4486: the cascade
+ * How long after its publish `LSPService.getAllDiagnostics` still returns an
+ * answer (#1816). The client may keep an older one (#6863). #4486: the cascade
  * compute no longer reads it; an observation is current there only when it
  * was published after the edit (`isPostEditObservation` in
  * clients/dispatch/integration.ts), whatever its age.

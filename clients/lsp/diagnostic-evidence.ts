@@ -655,6 +655,16 @@ export function noteUnsentClear(
 	});
 }
 
+/** #6863: this answer was dropped while the server holds the document. Skipping
+ *  the next send of the same text would leave nobody to answer. */
+export function dropAnswerOfGoneFile(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	clearDiagnosticsForPath(state, normalizedPath);
+	ledgerFor(state, normalizedPath).recheckOwed = true;
+}
+
 /** #6524: the stored answer needs a fresh send, even of the same bytes. */
 export function recheckOwedForPath(
 	state: LSPClientState,

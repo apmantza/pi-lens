@@ -82,6 +82,7 @@ import {
 	type DiagnosticEvidence,
 	datePullAnswer,
 	diagnosticsPublishedAtForPath,
+	dropAnswerOfGoneFile,
 	dropPendingReceipt,
 	emptyAnswerStands,
 	expectSaveRescan,
@@ -875,16 +876,20 @@ export interface LSPClientInfo {
 			closed?: true;
 		}
 	>;
-	pruneDiagnostics(
-		predicate: (
-			filePath: string,
-			ts: number,
-			diags: LSPDiagnostic[],
-		) => boolean,
-	): number;
+	/**
+	 * Drop the stored answers of files that are gone, and those published before
+	 * `olderThan` for a document this client holds no sent record of. While it
+	 * holds one, the next send of the same text is skipped, so a dropped answer
+	 * would never be asked for again (#6863). A file that comes back with the
+	 * same text is sent again.
+	 */
+	pruneDiagnostics(rule: {
+		olderThan: number;
+		isGone: (filePath: string) => boolean;
+	}): number;
 	/**
 	 * The key of every file with tracked diagnostics, spelled as
-	 * `pruneDiagnostics` hands it to its predicate. Lets callers find the missing
+	 * `pruneDiagnostics` hands it to `isGone`. Lets callers find the missing
 	 * files asynchronously (off the event loop) before they prune.
 	 */
 	getTrackedDiagnosticPaths(): string[];
@@ -7335,7 +7340,7 @@ export async function createLSPClient(options: {
 			];
 		},
 
-		pruneDiagnostics(predicate) {
+		pruneDiagnostics({ olderThan, isGone }) {
 			let removed = 0;
 			const keys = new Set([
 				...state.evidence.pushDiagnostics.keys(),
@@ -7346,10 +7351,13 @@ export async function createLSPClient(options: {
 				// its quiet window. That publish replaces this answer; a later prune
 				// decides about it.
 				if (state.evidence.pendingDiagnostics.has(key)) continue;
-				const diags = getMergedDiagnosticsForPath(state, key);
-				const ts = diagnosticsPublishedAtForPath(state, key) ?? 0;
-				if (!predicate(key, ts, diags)) continue;
-				clearDiagnosticsForPath(state, key);
+				if (isGone(key)) dropAnswerOfGoneFile(state, key);
+				else if (
+					state.documents.sent(key) === undefined &&
+					(diagnosticsPublishedAtForPath(state, key) ?? 0) < olderThan
+				)
+					clearDiagnosticsForPath(state, key);
+				else continue;
 				removed++;
 			}
 			return removed;

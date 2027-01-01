@@ -45,6 +45,7 @@
  *   node scripts/smoke-tools.mjs [lang ...] [--step2] [--tier1] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-late-delivery [lang ...] [--parallel=N] (#6475: what the agent reads)
+ *   node scripts/smoke-tools.mjs --lsp-aged-answer [lang ...] [--install] (#6863: an old answer, asked for again)
  *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--cascade-step=N] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
@@ -87,6 +88,10 @@ import {
 	parseOwnerRepoFromGitRemote,
 } from "./lib/github-rest.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import {
+	agedAnswerPopulation,
+	runLspAgedAnswer,
+} from "./lib/drive-aged-answer.mjs";
 import { driveLateDelivery } from "./lib/drive-late-delivery.mjs";
 import {
 	CASCADE_CONCLUSIVE_DEADLINE_MS,
@@ -3783,6 +3788,7 @@ function parseArgs(argv) {
 	let install = false;
 	let lsp = false;
 	let lspBudgets = false;
+	let lspAgedAnswer = false;
 	let lspGate = false;
 	let opengrepEdits = false;
 	let lspCascade = false;
@@ -3809,6 +3815,7 @@ function parseArgs(argv) {
 		else if (arg === "--install") install = true;
 		else if (arg === "--lsp") lsp = true;
 		else if (arg === "--lsp-budgets") lspBudgets = true;
+		else if (arg === "--lsp-aged-answer") lspAgedAnswer = true;
 		else if (arg === "--lsp-gate") lspGate = true;
 		else if (arg === "--opengrep-edits") opengrepEdits = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
@@ -3844,6 +3851,7 @@ function parseArgs(argv) {
 		install,
 		lsp,
 		lspBudgets,
+		lspAgedAnswer,
 		lspGate,
 		opengrepEdits,
 		lspCascade,
@@ -10673,6 +10681,7 @@ async function main() {
 		install,
 		lsp,
 		lspBudgets,
+		lspAgedAnswer,
 		lspGate,
 		opengrepEdits,
 		lspCascade,
@@ -10722,6 +10731,21 @@ async function main() {
 
 	if (lspBudgets) {
 		return (await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0;
+	}
+
+	if (lspAgedAnswer) {
+		const harness = {
+			adoptFixtureProjectTrust,
+			asked,
+			bootstrapFixtureWorkspace,
+			heldWorkspaces,
+			population: agedAnswerPopulation(LSP_FIXTURES),
+			repoRoot,
+			report,
+			rows: liveRows(),
+			tracked,
+		};
+		return (await runLspAgedAnswer({ langs, install, harness })) > 0 ? 1 : 0;
 	}
 
 	if (lspLateDelivery) {
