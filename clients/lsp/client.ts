@@ -692,7 +692,7 @@ export interface LSPClientInfo {
 		 * and not yet announced to it, then send any waiting Created now. A read
 		 * that follows is then answered by a server that has heard of the path.
 		 */
-		announceCreated(entries: ReadonlyArray<CreatedEntry>): void;
+		announceCreated(...args: Parameters<WatchedFiles["announceCreated"]>): void;
 		/**
 		 * #6660: deliver one watched-files event per path after the service saw
 		 * it absent and now present. Bypasses the per-client announced mark and
@@ -6584,6 +6584,7 @@ function watchedFilesHost(state: LSPClientState): WatchedFilesHost {
 		serverId: state.serverId,
 		root: state.root,
 		launchVariant: state.launchVariant,
+		role: state.serverRole,
 		startedAtMs: state.startedAtMs,
 		get resendRecheck() {
 			return state.resendRecheck;
@@ -7197,10 +7198,10 @@ export async function createLSPClient(options: {
 			flushWatched() {
 				if (isClientAlive(state)) state.watched.flush();
 			},
-			announceCreated(entries) {
+			announceCreated(...args) {
 				// Detached from the touch: a send that throws a non-stream error
 				// is counted with the touch's own announcement failures.
-				state.watched.announceCreated(entries).catch((cause: unknown) => {
+				state.watched.announceCreated(...args).catch((cause: unknown) => {
 					incrementDegradationCount({
 						kind: "lsp-sibling-announcement",
 						subject: `${state.serverId}:workspace/didCreateFiles`,
@@ -7808,8 +7809,7 @@ function sendFenced(
 	params: unknown,
 ): Promise<boolean> {
 	// #6706: a waiting notice about a watched file leaves before the document.
-	if (method === "textDocument/didOpen" || method === "textDocument/didChange")
-		state.watched.flushIfOwed();
+	state.watched.flushIfOwed(uri);
 	const sent = safeSendNotification(state.connection, method, params);
 	armDiagnosticsFence(state, normalizedPath, uri);
 	return sent;

@@ -711,7 +711,9 @@ describe("what each server is told (#4535)", () => {
 		).toEqual([]);
 	}, 30_000);
 
-	it("is nothing for an auxiliary or a dead server", async () => {
+	// #6872: a scanner that registered watchers is looked for too, marked so no
+	// answer waits on its root; a dead server is not.
+	it("marks a scanner and lists nothing for a dead server", async () => {
 		const at = unresolved("roles");
 		await diagnose({ path: at("main.zed") }, at(""));
 		const real = service
@@ -730,10 +732,14 @@ describe("what each server is told (#4535)", () => {
 		clients.set("aux-4535", aux);
 		clients.set("dead-4535", dead);
 		try {
-			const told = service.closedFileWatchers().map((entry) => entry.client);
-			expect(told).toContain(real);
-			expect(told).not.toContain(aux);
-			expect(told).not.toContain(dead);
+			const listed = service.closedFileWatchers();
+			const marked = (client: unknown) =>
+				listed.find((entry) => entry.client === client)?.scanner;
+			expect([marked(real), marked(aux), marked(dead)]).toEqual([
+				false,
+				true,
+				undefined,
+			]);
 		} finally {
 			clients.delete("aux-4535");
 			clients.delete("dead-4535");

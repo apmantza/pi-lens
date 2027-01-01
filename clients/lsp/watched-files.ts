@@ -23,6 +23,7 @@ import { fileOperationFiltersMatch } from "./capability-detection.js";
 import type { CreatedEntry, DynamicRegistration } from "./client.js";
 import { normalizeMapKey, uriKey } from "./path-utils.js";
 import type { LspLaunchVariant, LspResendRecheck } from "./server-traits.js";
+import type { LspServerRole } from "./server-traits.js";
 import {
 	creationsReportedMissing,
 	importedModuleNames,
@@ -60,6 +61,7 @@ export interface WatchedFilesHost {
 	readonly serverId: string;
 	readonly root: string;
 	readonly launchVariant: LspLaunchVariant | undefined;
+	readonly role: LspServerRole | undefined;
 	/** #3827: unset means no claim about what the server's scan could read. */
 	readonly startedAtMs: number | undefined;
 	readonly resendRecheck: LspResendRecheck | undefined;
@@ -149,7 +151,11 @@ export class WatchedFiles {
 				if (!host.isAlive()) return;
 				// #5961: decided here, not at enqueue: a registration or withdrawal
 				// that lands inside the debounce window applies to what is queued.
-				const wanted = watchedChangesFor(changes, host.registrations());
+				const wanted = watchedChangesFor(
+					changes,
+					host.registrations(),
+					host.role,
+				);
 				host.noteCreations(changes);
 				// Before the empty check: an all-held batch must drop its echo entries.
 				host.noteFlushed(wanted);
@@ -194,8 +200,8 @@ export class WatchedFiles {
 	}
 
 	/** #6706: a document or pull leaves: send a waiting watched-only notice. */
-	flushIfOwed(): void {
-		this.queue.flushIfOwed();
+	flushIfOwed(sending?: string): void {
+		this.queue.flushIfOwed(sending);
 	}
 
 	/** #4320: a read follows: send a waiting Created. */
@@ -353,7 +359,10 @@ export class WatchedFiles {
 	 * #4320: queue Created for each existing path that is new to this server and
 	 * not yet announced to it, then send any waiting Created now.
 	 */
-	async announceCreated(entries: ReadonlyArray<CreatedEntry>): Promise<void> {
+	async announceCreated(
+		entries: ReadonlyArray<CreatedEntry>,
+		sending?: string,
+	): Promise<void> {
 		const host = this.host;
 		if (!host.isAlive()) return;
 		const didCreateUris: string[] = [];
@@ -398,7 +407,9 @@ export class WatchedFiles {
 		if (didCreateUris.length > 0 && host.isAlive()) {
 			await host.sendDidCreate(didCreateUris);
 		}
-		this.queue.flushIfOwed();
+		this.queue.flushIfOwed(
+			sending && host.uri(sending, normalizeMapKey(sending)),
+		);
 		this.queue.flushIfCreated();
 	}
 
