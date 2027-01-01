@@ -60,14 +60,14 @@ with a line that names the reason when no server answers, when the server's buil
 is stale or uses another schema, or when the pass does not finish in time.
 Findings from an unfinished pass come back on a later Stop. The hook also skips a
 `SubagentStop`. Its output shows in your transcript and does not reach the
-agent. With `--lens-guard`, blockers still hold a commit.
+agent.
 
 ## What runs when
 
 | When | What runs |
 | --- | --- |
 | Per edit (`pilens_analyze`, edit hook) | Language servers, tree-sitter, ast-grep, fact rules and linters on the file, errors and warnings. No formatting or fixing. |
-| Per turn (`pilens_turn_end`, Stop hook) | knip and jscpd on the edited files, circular dependencies, dependent files, tests, and the warning summaries. Tests run in the background, so the test section shows the previous turn's failures. |
+| Per turn (`pilens_turn_end`, Stop hook) | knip and jscpd on the edited files, circular dependencies, dependent files, tests, and the warning summaries. Tests run in the background, so their results can arrive on a later turn. |
 | Per session (`pilens_session_start`) | Full project scans, complexity baselines and language-server warm-up. |
 
 A `pilens_analyze` call checks the file and does not add it to the turn-end list.
