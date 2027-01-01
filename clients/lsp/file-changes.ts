@@ -384,8 +384,7 @@ export class FileChanges {
 		let told = false;
 		for (const [key, client] of this.host.clients()) {
 			if (!client.isAlive()) continue;
-			// #6872: a scanner that serves the file too reloads only on the notice,
-			// not on the document.
+			// #6872: a scanner serving the file too reloads only on the notice.
 			if (
 				!isAuxiliary(getServerById(client.serverId)) &&
 				[...serving].some((id) => key.startsWith(`${id}:`))
@@ -704,7 +703,7 @@ export class FileChanges {
 			saved &&
 			this.watchedAnnouncementHashes.get(normalizedPath) !== contentHash
 		) {
-			this.announceCreatedFiles([filePath]);
+			this.announceCreatedFiles([filePath], [], filePath);
 			if (this.tellWatchers(filePath, FILE_CHANGED)) {
 				this.watchedAnnouncementHashes.set(normalizedPath, contentHash);
 				this.noteUnheldSent(filePath);
@@ -715,7 +714,7 @@ export class FileChanges {
 		}
 		// #4320: a file new to a sibling's server must reach it as Created, as
 		// it does its owner; Pyrefly keeps a failed lookup through Changed.
-		this.announceCreatedFiles([filePath]);
+		this.announceCreatedFiles([filePath], [], filePath);
 		return Promise.all(
 			this.host.serversWithLiveReaderRoots(filePath).map((server) =>
 				this.host.registry.resolveServerRoot(server, filePath).then((root) => {
@@ -791,6 +790,7 @@ export class FileChanges {
 	announceCreatedFiles(
 		filePaths: readonly string[],
 		importTargets: readonly string[] = [],
+		sending?: string,
 	): void {
 		if (this.host.checkDestroyed()) return;
 		const at = Date.now();
@@ -839,7 +839,7 @@ export class FileChanges {
 					: [{ ...entry, bornAs: FILE_CHANGED }];
 			});
 			// Called with no entries too: the client still sends a waiting Created.
-			client.notify.announceCreated(entries);
+			client.notify.announceCreated(entries, sending);
 		}
 	}
 

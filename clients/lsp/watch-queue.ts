@@ -23,11 +23,8 @@
  * file's Created included. No folder, root or base takes part, so a path
  * spelling cannot drop one.
  *
- * #6872: a scanner (auxiliary role) that registered watchers is sent only what
- * one of them covers by name, every event kind, Deleted included. ast-grep
- * 0.51.4 registers `**\/*.{yml,yaml}`, reloads every rule on any notice and
- * stops answering after a few close together. A language server keeps the
- * #5961 rule above.
+ * #6872: a scanner that registered watchers is sent only what they cover, every
+ * kind. ast-grep 0.51.4 reloads on any notice and can stop answering.
  */
 
 import * as path from "node:path";
@@ -536,8 +533,7 @@ export class WatchedFilesQueue {
 	/**
 	 * #6706: send now when a notice about a file the server only watches is
 	 * waiting, so the document sent next is answered with that file re-read.
-	 * #6872: a notice about `sending` itself waits: a scanner re-reads its rules
-	 * for the files sent after, and repeated edits stay one notice.
+	 * #6872: a notice about `sending` itself waits, so repeated edits stay one.
 	 */
 	flushIfOwed(sending?: string): void {
 		for (const [uri, { owed }] of this.pending) {

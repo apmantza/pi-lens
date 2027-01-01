@@ -22,11 +22,8 @@ import { isUnderDir } from "../path-utils.js";
 import { fileOperationFiltersMatch } from "./capability-detection.js";
 import type { CreatedEntry, DynamicRegistration } from "./client.js";
 import { normalizeMapKey, uriKey } from "./path-utils.js";
-import type {
-	LspLaunchVariant,
-	LspResendRecheck,
-	LspServerRole,
-} from "./server-traits.js";
+import type { LspLaunchVariant, LspResendRecheck } from "./server-traits.js";
+import type { LspServerRole } from "./server-traits.js";
 import {
 	creationsReportedMissing,
 	importedModuleNames,
@@ -362,7 +359,10 @@ export class WatchedFiles {
 	 * #4320: queue Created for each existing path that is new to this server and
 	 * not yet announced to it, then send any waiting Created now.
 	 */
-	async announceCreated(entries: ReadonlyArray<CreatedEntry>): Promise<void> {
+	async announceCreated(
+		entries: ReadonlyArray<CreatedEntry>,
+		sending?: string,
+	): Promise<void> {
 		const host = this.host;
 		if (!host.isAlive()) return;
 		const didCreateUris: string[] = [];
@@ -407,7 +407,9 @@ export class WatchedFiles {
 		if (didCreateUris.length > 0 && host.isAlive()) {
 			await host.sendDidCreate(didCreateUris);
 		}
-		this.queue.flushIfOwed();
+		this.queue.flushIfOwed(
+			sending && host.uri(sending, normalizeMapKey(sending)),
+		);
 		this.queue.flushIfCreated();
 	}
 

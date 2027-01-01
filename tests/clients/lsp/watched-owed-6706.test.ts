@@ -817,20 +817,30 @@ describe("who is told, by client (#6706)", () => {
 				.split("\n")
 				.filter((line) => line.startsWith("watched "));
 
+		const { fileChanges } = service as unknown as {
+			fileChanges: {
+				touched(f: string, c: string, h: string, saved: boolean): unknown;
+			};
+		};
+
 		// A stopped clock: only a send can flush the batch.
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		try {
-			for (let edit = 0; edit < 5; edit++) {
-				p.created.notify.watchedFileChange(p.rule, 2, true);
-				await p.created.notify.open(p.rule, "id: r" + edit + "\n", "yaml");
-			}
+			await withClient("typos:" + p.root, p.created, async () => {
+				for (let edit = 0; edit < 5; edit++) {
+					const text = "id: r" + edit + "\n";
+					fileChanges.touched(p.rule, text, "hash-" + edit, true);
+					await p.created.notify.open(p.rule, text, "yaml");
+				}
+			});
 			await p.created.notify.open(path.join(p.root, "a.ts"), "a\n", "ts");
 		} finally {
 			vi.useRealTimers();
 		}
 
 		await waitFor(watched, (lines) => lines.length > 0);
-		expect(watched()).toHaveLength(1);
+		// The new file's Created, then one Changed for the five saves.
+		expect(watched().map((line) => line.slice(-1))).toEqual(["1", "2"]);
 	}, 30_000);
 
 	it("tells the server that handles the file once, though it watches it too", async () => {

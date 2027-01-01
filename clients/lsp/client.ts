@@ -692,7 +692,7 @@ export interface LSPClientInfo {
 		 * and not yet announced to it, then send any waiting Created now. A read
 		 * that follows is then answered by a server that has heard of the path.
 		 */
-		announceCreated(entries: ReadonlyArray<CreatedEntry>): void;
+		announceCreated(...args: Parameters<WatchedFiles["announceCreated"]>): void;
 		/**
 		 * #6660: deliver one watched-files event per path after the service saw
 		 * it absent and now present. Bypasses the per-client announced mark and
@@ -7198,10 +7198,10 @@ export async function createLSPClient(options: {
 			flushWatched() {
 				if (isClientAlive(state)) state.watched.flush();
 			},
-			announceCreated(entries) {
+			announceCreated(...args) {
 				// Detached from the touch: a send that throws a non-stream error
 				// is counted with the touch's own announcement failures.
-				state.watched.announceCreated(entries).catch((cause: unknown) => {
+				state.watched.announceCreated(...args).catch((cause: unknown) => {
 					incrementDegradationCount({
 						kind: "lsp-sibling-announcement",
 						subject: `${state.serverId}:workspace/didCreateFiles`,

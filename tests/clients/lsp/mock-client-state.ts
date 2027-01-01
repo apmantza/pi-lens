@@ -184,7 +184,7 @@ export function createMockState({
 			reloadProjects: async () => false,
 			noteCreations: () => {},
 			noteFlushed: () => {},
-			noteTold: () => {},
+			noteTold: () => state.pulls.serverTold(),
 			noteOwnNotice: () => {},
 		});
 	}
