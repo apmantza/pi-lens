@@ -189,9 +189,9 @@ export function capAffectedFiles(
 	files: string[];
 	truncated: boolean;
 } {
-	const byKey = new Map<PathKey, string>();
+	const byKey = new Map<string, string>();
 	for (const file of files) {
-		const key = guardPathKey(file, cwd);
+		const key = pathKeyText(guardPathKey(file, cwd));
 		if (!byKey.has(key)) byKey.set(key, resolveGuardPath(file, cwd));
 	}
 	const unique = [...byKey.values()];
