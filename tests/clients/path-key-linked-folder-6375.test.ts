@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { advisoryPathKey } from "../../clients/advisory-provenance.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { capAffectedFiles } from "../../clients/git-guard.js";
 import { mergeDeferredTargets } from "../../clients/deferred-test-targets.js";
 import { toRunnerDisplayPath } from "../../clients/dispatch/runner-context.js";
 import { recordMutationThroughSeam } from "../../clients/mutation-bridge.js";
@@ -127,6 +128,29 @@ describe.skipIf(process.platform === "win32")(
 				).toEqual([edit]);
 			},
 		);
+
+		// A link deleted before the commit must not take the real file's error
+		// out of the record (#6861 review F1).
+		it("lists the file itself when a link inside the project names it first", () => {
+			const real = path.join(repo, "a.ts");
+			const link = path.join(repo, "link.ts");
+			const linkedDir = path.join(repo, "linked");
+			fs.symlinkSync(real, link);
+			fs.symlinkSync(repo, linkedDir);
+			const inLinkedDir = path.join(linkedDir, "a.ts");
+			expect(capAffectedFiles([link, inLinkedDir, real], repo).files).toEqual([
+				real,
+			]);
+			expect(capAffectedFiles([real, link], repo).files).toEqual([real]);
+			expect(capAffectedFiles([link, inLinkedDir], repo).files).toEqual([link]);
+			const opened = path.join(base, "opened");
+			fs.symlinkSync(repo, opened);
+			const named = path.join(opened, "a.ts");
+			expect(
+				capAffectedFiles([path.join(opened, "link.ts"), named, real], opened)
+					.files,
+			).toEqual([named]);
+		});
 
 		it("finds the importers of a file named through the link", () => {
 			const a = normalizeMapKey(path.join(repo, "a.ts"));

@@ -16,7 +16,9 @@ import {
 import {
 	isOutsideProjectRoot,
 	isUnderDir,
+	normalizeEphemeralMapKey,
 	pathsEqual,
+	relativeInside,
 	shellDriveToNativePath,
 	toDisplayPath,
 	toPosix,
@@ -181,7 +183,25 @@ function currentFileFingerprint(filePath: string): string {
 	}
 }
 
-/** A record's file list: one spelling per file (the first), then the cap. */
+/**
+ * True when `spelled` reaches its file through no link inside the project. A
+ * link can be deleted while the file it named still has its error, and the
+ * commit gate reads the listed path from disk.
+ */
+function namesFileItself(spelled: string, key: string, cwd: string): boolean {
+	if (normalizeEphemeralMapKey(spelled) === key) return true;
+	const inside = relativeInside(cwd, spelled);
+	return (
+		inside !== undefined &&
+		normalizeEphemeralMapKey(inside) ===
+			relativeInside(pathKeyText(guardPathKey(cwd, cwd)), key)
+	);
+}
+
+/**
+ * A record's file list: one spelling per file, then the cap. The first spelling
+ * stays unless only a later one names the file itself.
+ */
 export function capAffectedFiles(
 	files: string[],
 	cwd: string,
@@ -192,7 +212,15 @@ export function capAffectedFiles(
 	const byKey = new Map<string, string>();
 	for (const file of files) {
 		const key = pathKeyText(guardPathKey(file, cwd));
-		if (!byKey.has(key)) byKey.set(key, resolveGuardPath(file, cwd));
+		const spelled = resolveGuardPath(file, cwd);
+		const kept = byKey.get(key);
+		if (
+			kept === undefined ||
+			(kept !== spelled &&
+				!namesFileItself(kept, key, cwd) &&
+				namesFileItself(spelled, key, cwd))
+		)
+			byKey.set(key, spelled);
 	}
 	const unique = [...byKey.values()];
 	return {
