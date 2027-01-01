@@ -67,7 +67,7 @@ agent.
 | When | What runs |
 | --- | --- |
 | Per edit (`pilens_analyze`, edit hook) | Language servers, tree-sitter, ast-grep, fact rules and linters on the file, errors and warnings. No formatting or fixing. |
-| Per turn (`pilens_turn_end`, Stop hook) | knip and jscpd on the edited files, circular dependencies, dependent files, tests, and the warning summaries. Tests run in the background, so their results can arrive on a later turn. |
+| Per turn (`pilens_turn_end`, Stop hook) | knip on the edited files, dependent files, tests, and the warning summaries. The circular-dependency check runs only with `turnEnd.madge.enabled`. Tests run in the background, so their results can arrive on a later turn. |
 | Per session (`pilens_session_start`) | Full project scans, complexity baselines and language-server warm-up. |
 
 A `pilens_analyze` call checks the file and does not add it to the turn-end list.

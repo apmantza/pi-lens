@@ -265,7 +265,9 @@ id. Your own `lsp.servers` entries use the id you gave them.
 The language server root is the nearest folder with `pyrightconfig.json`,
 `ty.toml`, or a `pyproject.toml` that has a `pyright`, `basedpyright` or `ty`
 table. Only without one do `.git`, `pyproject.toml`, `setup.py`, `setup.cfg`,
-`requirements.txt`, `Pipfile` or `poetry.lock` decide it.
+`requirements.txt`, `Pipfile` or `poetry.lock` decide it. In a trusted project, a
+nearer folder that has one of those files and its own virtual environment keeps
+its own root.
 
 ## The `lint` setting
 
