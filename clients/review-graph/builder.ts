@@ -191,7 +191,9 @@ import {
 // export/part, C/C++ include, Ruby require and shell source edges carry them too.
 // v14 (#6814): Python import edges carry what they bind, `from pkg import mod`
 // links the submodule, and a reference is linked only when a binding proves it.
-export const REVIEW_GRAPH_VERSION = "v14";
+// v15 (#6867): a bare call is linked to its own file's definition; a v14
+// snapshot keeps it on the name placeholder for unchanged files.
+export const REVIEW_GRAPH_VERSION = "v15";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -4212,6 +4214,7 @@ function addJsTsFile(
 				String.raw`export\s+(?:async\s+)?(?:function|const|let|var)\s+${escapeRegExp(fn.name)}\b`,
 			).test(content),
 			metadata: {
+				soleBinding: fn.soleBinding,
 				line: fn.line,
 				endLine: fn.endLine,
 				column: fn.column,
@@ -4615,6 +4618,7 @@ function addTreeSitterFile(
 					? { nameLine: symbol.nameLine, nameColumn: symbol.nameColumn }
 					: {}),
 				signature: symbol.signature,
+				soleBinding: symbol.soleBinding,
 				...featureHintMetadata(`${symbol.name} ${hintPath}`),
 			},
 		});
@@ -5515,12 +5519,23 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 				return resolved;
 			}
 		}
-		if (candidates.length === 1 && !unproven(edge, candidates[0])) {
-			// Exactly one same-named real symbol exists graph-wide: the bare-name
-			// match is provably unambiguous (refs #655 — resolution confidence).
+		// #6867: a bare call is answered by its own file's definition.
+		let answers = candidates;
+		// No listed language emits a type reference, so no receiver means bare.
+		if (edge.metadata?.receiver === undefined && candidates.length > 1) {
+			const from = graph.nodes.get(edge.from);
+			const own = candidates.filter((id) => {
+				const node = graph.nodes.get(id)!;
+				return node.filePath === from?.filePath && node.metadata?.soleBinding;
+			});
+			if (own.length > 0) answers = own;
+		}
+		if (answers.length === 1 && !unproven(edge, answers[0])) {
+			// One definition can answer the name (refs #655 — resolution
+			// confidence).
 			const resolved: ReviewGraphEdge = {
 				...edge,
-				to: candidates[0],
+				to: answers[0],
 				resolution: "exact",
 			};
 			replacements.push([edge, resolved]);
