@@ -189,6 +189,7 @@ import {
 } from "./sync-kind.js";
 import {
 	probeTsserverProjectIdentity,
+	reloadTsserverProjects,
 	TSSERVER_REQUEST_COMMAND,
 } from "./tsserver-sync.js";
 import {
@@ -539,7 +540,7 @@ export interface CreatedEntry {
 	bornAs?: number;
 }
 
-export interface LSPClientInfo extends Partial<Record<"watch", WatchedFiles>> {
+export interface LSPClientInfo {
 	serverId: string;
 	root: string;
 	/** Session cwd, distinct from the language-server project root. */
@@ -718,6 +719,7 @@ export interface LSPClientInfo extends Partial<Record<"watch", WatchedFiles>> {
 	 * diagnostics applies it itself.
 	 */
 	getSentSettings?(): Readonly<Record<string, unknown>> | undefined;
+	noteAnswer?(filePath: string, diagnostics: LSPDiagnostic[]): void;
 	/**
 	 * #1095: the stored content binding for the diagnostics currently tracked
 	 * for `filePath` — {version?, contentHash?} of the document version those
@@ -6611,22 +6613,19 @@ function watchedFilesHost(state: LSPClientState): WatchedFilesHost {
 			safeSendNotification(state.connection, "workspace/didCreateFiles", {
 				files: uris.map((uri) => ({ uri })),
 			}),
-		async reloadProjects() {
-			// No ambient abort signal: this call can run inside a touch's async
-			// context, and an aborted turn must not cancel the server's repair.
-			const response = await safeSendRequest<{ success?: boolean }>(
-				state.connection,
-				"workspace/executeCommand",
-				{
-					command: TSSERVER_REQUEST_COMMAND,
-					arguments: ["reloadProjects", {}],
-				},
-				undefined,
-				undefined,
-				{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
-			);
-			return response?.success === true;
-		},
+		// No ambient abort signal: this call can run inside a touch's async
+		// context, and an aborted turn must not cancel the server's repair.
+		reloadProjects: () =>
+			reloadTsserverProjects((params) =>
+				safeSendRequest(
+					state.connection,
+					"workspace/executeCommand",
+					params,
+					undefined,
+					undefined,
+					{ timeoutMs: EXECUTE_COMMAND_TIMEOUT_MS, cancel: true },
+				),
+			),
 		noteCreations: (changes) => noteCreationsAwaitingRefresh(state, changes),
 		noteFlushed: (wanted) => noteOwnNoticeFlushed(state, wanted),
 		noteTold: () => state.pulls.serverTold(),
@@ -7221,7 +7220,7 @@ export async function createLSPClient(options: {
 			return state.configLoadFailure?.message;
 		},
 
-		watch: state.watched,
+		noteAnswer: (path, rows) => state.watched.extendsGaps.note(path, rows),
 		getSentSettings() {
 			return settings;
 		},

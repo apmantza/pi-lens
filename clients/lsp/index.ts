@@ -392,7 +392,7 @@ function tsserverSyncChannel(
 		},
 		getSentSettings: () => client.getSentSettings?.(),
 		noteAnswer: (filePath: string, rows: LSPDiagnostic[]) =>
-			client.watch?.extendsGaps.note(filePath, rows),
+			client.noteAnswer?.(filePath, rows),
 		getDocumentUri: (filePath: string) => client.getDocumentUri?.(filePath),
 		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
 	};

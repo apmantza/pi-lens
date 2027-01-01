@@ -47,7 +47,7 @@ import * as path from "node:path";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { readProjectJson } from "../json-cache-read.js";
 import {
-	governingTsconfigDir,
+	governingConfigPath,
 	unloadedExtends,
 } from "../review-graph/tsconfig-paths.js";
 import { noteWorkspaceDependenciesChanged } from "./workspace-diagnostics-session.js";
@@ -380,11 +380,10 @@ export class ServerExtendsGaps {
 	note(filePath: string, diagnostics: HeldDiagnostic[]): void {
 		if (!EXTENDS_GAP_SERVERS.has(this.host.serverId)) return;
 		if (!diagnostics.length && !this.held.size) return;
-		const dir = path.dirname(realpathOrResolve(filePath));
-		const configDir = governingTsconfigDir(dir);
-		if (!configDir) return;
-		const configPath = path.join(configDir, "tsconfig.json");
-		const broken = unloadedExtends(dir, installedPackage);
+		const file = realpathOrResolve(filePath);
+		const configPath = governingConfigPath(file);
+		if (!configPath) return;
+		const broken = unloadedExtends(file, installedPackage);
 		if (broken) {
 			const restart = !this.host.canReloadProjects();
 			this.held.set(configPath, { ...broken, restart });
@@ -436,10 +435,7 @@ function demoteUnloadedExtendsDiagnostics(
 	if (!diagnostics.some(isTypeScriptServerError)) return diagnostics;
 	const gap: HeldGap | undefined =
 		diagnostics.map((d: HeldDiagnostic) => d.extendsGap).find(Boolean) ??
-		unloadedExtends(
-			path.dirname(realpathOrResolve(filePath)),
-			installedPackage,
-		);
+		unloadedExtends(realpathOrResolve(filePath), installedPackage);
 	if (!gap) return diagnostics;
 	const { configPath, target, packageName, restart } = gap;
 	const named = `${configPath} extends "${target}", which ${packageName ? "is not installed: install it" : "does not exist: restore or generate it"}${restart ? ", then restart the language server" : ""}`;
@@ -457,6 +453,7 @@ function demoteUnloadedExtendsDiagnostics(
 		return (
 			Number(d.code) === 2307 &&
 			missing !== undefined &&
+			packageName !== undefined &&
 			packageNameOf(missing) === packageName
 		);
 	});

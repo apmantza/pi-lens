@@ -134,13 +134,13 @@ export class WatchedFiles {
 		string,
 		UnrefreshedCreation
 	>(4096);
+	/** #6865: the broken `extends` this server's answers were given under. */
+	readonly extendsGaps: ServerExtendsGaps;
 	/**
 	 * #5835: per path, the module names its last received publication reports
 	 * missing. Taken at receipt, not from the debounced store, which a resend
 	 * clears and a pending timer has not filled yet.
 	 */
-	/** #6865: the broken `extends` this server's answers were given under. */
-	readonly extendsGaps: ServerExtendsGaps;
 	private readonly reportedMissingModules = new BoundedFifoMap<
 		string,
 		string[]

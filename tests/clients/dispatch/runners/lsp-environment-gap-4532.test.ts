@@ -754,6 +754,21 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 		],
 		["a config with no extends", () => put("tsconfig.json", {})],
 		[
+			"a config with references, which another config may compile for",
+			() =>
+				put("tsconfig.json", {
+					extends: PRESET,
+					references: [{ path: "./tsconfig.app.json" }],
+				}),
+		],
+		[
+			"a package that names itself",
+			() => put("package.json", { name: "@acme/cfg" }),
+		],
+		['an extends of "."', () => put("tsconfig.json", { extends: "." })],
+		['an extends of ".."', () => put("tsconfig.json", { extends: ".." })],
+		["a nearer jsconfig.json", () => put("src/jsconfig.json", {})],
+		[
 			"an extends cycle",
 			() => {
 				put("tsconfig.json", { extends: "./a.json" });
@@ -768,6 +783,29 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 				(group) => group.kind === "lsp-tsconfig-extends-unloaded",
 			),
 		).toBe(false);
+	});
+
+	it("keeps TS2307 blocking when only a relative target is missing", async () => {
+		put("tsconfig.json", { extends: "./gone" });
+		rows = [ts(2307, "Cannot find module '@/lib/nope' or its types.", 3)];
+		expect(await blockingCodes()).toEqual(["typescript:2307"]);
+	});
+
+	it("reads the extends of a jsconfig.json nearer than the tsconfig.json", async () => {
+		put("tsconfig.json", {});
+		put("src/jsconfig.json", { extends: PRESET });
+		expect(await blockingCodes()).not.toContain("typescript:5097");
+	});
+
+	it.each<[string, number]>([
+		["a.ts", 2],
+		["a.js", 1],
+	])("judges %s with both configs in one directory", (name, severity) => {
+		put("jsconfig.json", {});
+		const row = demoteEnvironmentGapDiagnostics(rows as never, {
+			filePath: path.join(root, name),
+		})[0];
+		expect(row.severity).toBe(severity);
 	});
 
 	/** One server instance's answer to `a.ts`, marked as the client marks it. */
@@ -793,6 +831,21 @@ describe("a tsconfig whose extends does not load (#6865)", () => {
 		});
 		return { gaps, asked };
 	};
+
+	it("asks again when the package goes and comes back", async () => {
+		const { gaps, asked } = server("typescript", true, true);
+		for (const round of [1, 2]) {
+			fs.rmSync(path.join(root, "node_modules", "@acme"), {
+				recursive: true,
+				force: true,
+			});
+			answerOf(gaps);
+			install();
+			answerOf(gaps);
+			await new Promise((done) => setImmediate(done));
+			expect(asked).toHaveLength(round);
+		}
+	});
 
 	it("keeps an old answer labelled and asks for one reload", async () => {
 		const startedAt = Date.now();

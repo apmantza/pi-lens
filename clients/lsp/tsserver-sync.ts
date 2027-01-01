@@ -133,6 +133,17 @@ export type TsserverFileRequestArgs = [
 /** The command only `typescript-language-server`-shaped servers advertise. */
 export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
 
+/** tsserver `reloadProjects`; true when the server accepted it. `send` bounds the wait. */
+export async function reloadTsserverProjects(
+	send: (params: object) => Promise<{ success?: boolean } | undefined>,
+): Promise<boolean> {
+	const params = {
+		command: TSSERVER_REQUEST_COMMAND,
+		arguments: ["reloadProjects", {}],
+	};
+	return (await send(params))?.success === true;
+}
+
 /**
  * #6581: whether this server can be asked for a file's diagnostics. Decided by
  * what it advertises, never by its id: a custom `servers.<id>` or a

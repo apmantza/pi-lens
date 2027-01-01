@@ -202,6 +202,18 @@ function isFile(file: string): boolean {
 	return fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 }
 
+/** The name in the nearest `package.json` at or above `dir`. */
+function packageNameAbove(dir: string): unknown {
+	for (let at = dir; ; at = path.dirname(at)) {
+		const manifest = path.join(at, "package.json");
+		if (isFile(manifest)) {
+			const read = readResolverJson<{ name?: unknown }>(manifest, parseJsonc);
+			return read.kind === "ok" ? read.value?.name : undefined;
+		}
+		if (path.dirname(at) === at) return undefined;
+	}
+}
+
 /**
  * Where one `extends` value leads: the config file to read next, `missing` when
  * TypeScript cannot load it (TS6053), or nothing when this cannot tell.
@@ -215,6 +227,8 @@ function followExtends(
 	) => string | undefined | true,
 ): { next?: string | undefined; missing?: true; packageName?: string } {
 	const fromDir = path.dirname(configPath);
+	// TypeScript loads these as directories; this does not follow them.
+	if (target === "." || target === "..") return {};
 	if (target.startsWith(".")) {
 		const exact = path.resolve(fromDir, target);
 		const next = [exact, resolveExtends(configPath, target) ?? exact].find(
@@ -226,7 +240,8 @@ function followExtends(
 		target,
 	);
 	const packageName = match?.[1];
-	if (!packageName) return {};
+	// A package may name itself; its `exports` then resolve the target.
+	if (!packageName || packageName === packageNameAbove(fromDir)) return {};
 	const found = installed(fromDir, packageName);
 	if (found === true) return {};
 	if (!found) return { missing: true, packageName };
@@ -235,29 +250,49 @@ function followExtends(
 }
 
 /**
+ * The config tsserver takes for `filePath`: the nearest `tsconfig.json`, or a
+ * `jsconfig.json` nearer than it. With both in one directory a JavaScript file
+ * goes to whichever includes it, which this cannot tell.
+ */
+export function governingConfigPath(filePath: string): string | undefined {
+	const start = path.dirname(path.resolve(filePath));
+	const tsconfigDir = governingTsconfigDir(start);
+	for (let dir = start; ; dir = path.dirname(dir)) {
+		const jsconfig = path.join(dir, "jsconfig.json");
+		if (isFile(jsconfig)) {
+			if (dir !== tsconfigDir) return jsconfig;
+			if (/\.[cm]?jsx?$/i.test(filePath)) return undefined;
+		}
+		if (dir === tsconfigDir || path.dirname(dir) === dir) break;
+	}
+	return tsconfigDir && path.join(tsconfigDir, "tsconfig.json");
+}
+
+/**
  * #6865: the first `extends` target, anywhere in the chain of the config that
- * governs `fileDir`, that does not load: a relative file that is absent, or a
+ * governs `filePath`, that does not load: a relative file that is absent, or a
  * package with no install. `installed` answers true when it finds the package
  * or cannot tell. An unreadable or malformed config, an absolute target and a
  * file not found inside an installed package (an `exports` map could name it)
  * answer nothing.
  */
 export function unloadedExtends(
-	fileDir: string,
+	filePath: string,
 	installed: (
 		fromDir: string,
 		packageName: string,
 	) => string | undefined | true,
 ): UnloadedExtends | undefined {
-	const configDir = governingTsconfigDir(path.resolve(fileDir));
-	if (!configDir) return undefined;
-	const configPath = path.join(configDir, "tsconfig.json");
+	const configPath = governingConfigPath(filePath);
+	if (!configPath) return undefined;
 	const seen = new Set<string>();
 	const visit = (current: string): UnloadedExtends | undefined => {
 		if (seen.has(current)) return undefined;
 		seen.add(current);
 		const read = readResolverJson<TsconfigJson | null>(current, parseJsonc);
 		if (read.kind !== "ok") return undefined;
+		// Another config may compile the file, and that one may be whole.
+		if (read.value?.references?.length) return undefined;
 		for (const target of [read.value?.extends ?? []].flat()) {
 			if (typeof target !== "string") continue;
 			const step = followExtends(current, target, installed);

@@ -464,7 +464,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		// #6865: the sync answer is marked as a publication is.
 		const note = vi.fn();
 		const client = makeClient({
-			watch: { extendsGaps: { note } },
+			noteAnswer: note,
 			executeReadOnlyCommand: makeSyncResponse({
 				semanticDiagnosticsSync: [syncDiag],
 			}),
