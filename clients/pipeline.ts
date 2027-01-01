@@ -77,6 +77,7 @@ import {
 } from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { decideOxlintNoFiles } from "./dispatch/runners/oxlint.js";
+import { clippyFixConfigRefusal } from "./dispatch/runners/rust-clippy.js";
 import {
 	openFindings,
 	splitLateRows,
@@ -1186,7 +1187,12 @@ async function tryRustClippyFix(
 				{ timeout: 30000, cwd: cargoDir },
 			),
 		(result, agentEdited) => {
-			failed = autofixFailure(result, getAutofixCapability("rust-clippy"));
+			failed =
+				autofixFailure(result, getAutofixCapability("rust-clippy")) ??
+				// A refused clippy.toml exits 101 with a report, as broken code does.
+				(result.status
+					? clippyFixConfigRefusal(result.stdout, filePath, cargoDir)
+					: undefined);
 			return wholePackageChangedFiles(cargoDir, before, agentEdited);
 		},
 	);

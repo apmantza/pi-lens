@@ -291,7 +291,6 @@ export class BiomeClient {
 		filePath: string,
 		cwd?: string,
 	): Promise<{
-		success: boolean;
 		changed: boolean;
 		fixed: number;
 		error?: string;
@@ -300,7 +299,6 @@ export class BiomeClient {
 	}> {
 		if (!(await this.ensureAvailable())) {
 			return {
-				success: false,
 				changed: false,
 				fixed: 0,
 				error: "Biome not available",
@@ -310,7 +308,6 @@ export class BiomeClient {
 		const absolutePath = path.resolve(filePath);
 		if (!fs.existsSync(absolutePath)) {
 			return {
-				success: false,
 				changed: false,
 				fixed: 0,
 				error: "File not found",
@@ -347,14 +344,12 @@ export class BiomeClient {
 
 			const failed = autofixFailure(result, getAutofixCapability("biome"));
 			return {
-				success: failed === undefined,
 				changed,
 				fixed: changed ? 1 : 0,
 				failed,
 			};
 		} catch (err) {
 			return {
-				success: false,
 				changed: false,
 				fixed: 0,
 				error: err instanceof Error ? err.message : String(err),

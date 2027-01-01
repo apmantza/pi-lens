@@ -410,6 +410,7 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 		fs.writeFileSync(filePath, 'pub fn f() -> u8 { "x" }\n');
 		const refusal = "error: no VCS found for this package";
 		let compiled = true;
+		let report = '{"reason":"build-finished","success":false}';
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
 			if (!args.includes("--fix"))
 				return { error: null, status: 0, stdout: "cargo 1.82.0", stderr: "" };
@@ -417,7 +418,7 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 			return {
 				error: null,
 				status: 101,
-				stdout: reports ? '{"reason":"build-finished","success":false}\n' : "",
+				stdout: reports ? `${report}\n` : "",
 				stderr: compiled ? "error: could not compile `fixture`" : refusal,
 			};
 		});
@@ -433,6 +434,18 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 		expect((await run()).failures).toEqual([]);
 		compiled = false;
 		expect((await run()).failures).toEqual([`rust-clippy: ${refusal}`]);
+
+		// cargo 1.99: a clippy.toml it refuses is a report too (#6839).
+		const message = {
+			level: "error",
+			message: "unknown field name",
+			spans: [{ file_name: path.join(env.tmpDir, "clippy.toml") }],
+		};
+		report = JSON.stringify({ reason: "compiler-message", message });
+		compiled = true;
+		expect((await run()).failures).toEqual([
+			"rust-clippy: clippy.toml: unknown field name",
+		]);
 	});
 
 	it("biome: findings that remain record nothing", async () => {

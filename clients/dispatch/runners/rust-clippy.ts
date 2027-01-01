@@ -275,16 +275,8 @@ const rustClippyRunner: RunnerDefinition = {
 				? "warning"
 				: "none";
 
-		// #6735: a clippy.toml clippy cannot read fails the run with a
-		// `compiler-message` whose span is that file.
 		const refused =
-			outcome.status === 0
-				? undefined
-				: allDiagnostics.find(
-						(d) =>
-							d.severity === "error" &&
-							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
-					);
+			outcome.status === 0 ? undefined : configRefusal(allDiagnostics);
 		const rejectedConfig = refused && {
 			file: path.resolve(pass.root, refused.filePath),
 			detail: refused.message,
@@ -616,6 +608,33 @@ export function parseClippyOutput(
 	}
 	if (hasEntries(diagnostics)) return diagnostics;
 	return cargoLines > 0 ? EMPTY_REPORT : null;
+}
+
+/**
+ * #6735: a clippy.toml clippy cannot read fails the run with a
+ * `compiler-message` whose span is that file.
+ */
+function configRefusal(all: readonly Diagnostic[]): Diagnostic | undefined {
+	return all.find(
+		(d) =>
+			d.severity === "error" && CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
+	);
+}
+
+/** Why a failed `clippy --fix` refused its config, from the same report (#6839). */
+export function clippyFixConfigRefusal(
+	stdout: string,
+	filePath: string,
+	cargoDir: string,
+): string | undefined {
+	let all: readonly Diagnostic[] = [];
+	readReport(stdout, (output, sink) => {
+		const answer = parseClippyOutput(output, filePath, cargoDir, sink);
+		if (answer !== null && answer !== EMPTY_REPORT) all = [...answer];
+		return answer;
+	});
+	const refused = configRefusal(all);
+	return refused && `${basename(refused.filePath)}: ${refused.message}`;
 }
 
 export default rustClippyRunner;

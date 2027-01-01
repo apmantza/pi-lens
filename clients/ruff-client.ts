@@ -102,7 +102,6 @@ export class RuffClient {
 		filePath: string,
 		...args: [cwd?: string] | [cwd: string, ruffCommand: string | null]
 	): Promise<{
-		success: boolean;
 		changed: boolean;
 		fixed: number;
 		error?: string;
@@ -127,7 +126,6 @@ export class RuffClient {
 				: await resolveToolCommandWithInstallFallback(ruffCwd, "ruff");
 		if (resolvedRuffCommand === null) {
 			return {
-				success: false,
 				changed: false,
 				fixed: 0,
 				error: "Ruff not available",
@@ -136,7 +134,6 @@ export class RuffClient {
 
 		if (!fs.existsSync(absolutePath)) {
 			return {
-				success: false,
 				changed: false,
 				fixed: 0,
 				error: "File not found",
@@ -200,13 +197,12 @@ export class RuffClient {
 			// counts as one when the pre-check could not say how many.
 			const failed = autofixFailure(fix, getAutofixCapability("ruff"));
 			return {
-				success: failed === undefined,
 				changed,
 				fixed: changed ? Math.max(1, fixableCount) : 0,
 				failed,
 			};
 		} catch (err: any) {
-			return { success: false, changed: false, fixed: 0, error: err.message };
+			return { changed: false, fixed: 0, error: err.message };
 		}
 	}
 
