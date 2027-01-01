@@ -1,0 +1,281 @@
+import * as fs from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	_resetDiagnosticsPublishForTests,
+	BUS_DIAGNOSTICS_EVENT,
+	type PilensDiagnosticsPayload,
+	wireDiagnosticsBusEmitter,
+} from "../../clients/diagnostics-publish.js";
+import {
+	beginScope,
+	nextOrderTurn,
+	retireScope,
+} from "../../clients/session-scope.js";
+import {
+	announceWidgetFindings,
+	clearWidgetState,
+	exportWidgetState,
+	getFileDiagnostics,
+	markWidgetFileBlockersStale,
+	recordDiagnostics,
+	recordLateServerAnswer,
+	recordRunner,
+	reconcileScanDiagnostics,
+	reconcileStaleWidgetFiles,
+	widgetStore,
+} from "../../clients/widget-state.js";
+import { writeOrderToken } from "../../clients/write-ordering-guard.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+// Recurrence (#6884): the findings record changed in about twenty places and
+// two of them told `pilens:diagnostics`. A listener kept a deleted file's
+// error, a finished session's errors, and read a file nobody checked as clean.
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let scope: ReturnType<typeof beginScope>;
+let sent: PilensDiagnosticsPayload[];
+
+const wire = () =>
+	wireDiagnosticsBusEmitter((name, payload) => {
+		if (name === BUS_DIAGNOSTICS_EVENT)
+			sent.push(payload as PilensDiagnosticsPayload);
+	});
+const flushed = () => Promise.resolve();
+const row = (message: string, extra: object = {}) => ({
+	tool: "lsp",
+	serverId: "typescript",
+	severity: "error",
+	semantic: "blocking" as const,
+	message,
+	line: 1,
+	...extra,
+});
+/** `path: messages` of each file entry, `path? reason` of each unchecked one. */
+const said = () =>
+	sent.map((m) => [
+		...m.files.map(
+			(f) => `${base(f.path)}: ${f.diagnostics.map((d) => d.message).join()}`,
+		),
+		...(m.unchecked ?? []).map((u) => `${base(u.path)}? ${u.reason}`),
+	]);
+const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-bus-record-");
+	scope = beginScope({ role: "primary" });
+	sent = [];
+	wire();
+});
+afterEach(() => {
+	retireScope(scope, "shutdown");
+	clearWidgetState();
+	_resetDiagnosticsPublishForTests();
+	env.cleanup();
+});
+
+function file(name: string): string {
+	const filePath = join(env.tmpDir, name);
+	fs.writeFileSync(filePath, "export const a = 1;\nexport const b = 2;\n");
+	return filePath;
+}
+const age = (filePath: string) =>
+	fs.utimesSync(filePath, new Date(1_000_000), new Date(1_000_000));
+const touch = (filePath: string) => {
+	const later = new Date(Date.now() + 60_000);
+	fs.utimesSync(filePath, later, later);
+};
+
+describe("pilens:diagnostics follows the findings record (#6884)", () => {
+	it("sends the answer a server gave after the edit", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [], undefined, undefined, {
+			reason: "typescript did not answer in time",
+		});
+		await flushed();
+		recordLateServerAnswer(a, "typescript", [row("late")], {
+			readAtMs: Date.now() + 1000,
+			proven: true,
+		});
+		await flushed();
+		expect(said()[0]).toEqual(["a.ts? typescript did not answer in time"]);
+		expect(said().at(-1)?.[0]).toBe("a.ts: late");
+	});
+
+	it("sends what an on-demand scan found, and what it cleared", async () => {
+		const a = file("a.ts");
+		reconcileScanDiagnostics(a, [row("found")], true, Date.now());
+		await flushed();
+		reconcileScanDiagnostics(a, [], true, Date.now());
+		await flushed();
+		expect(said()).toEqual([["a.ts: found"], ["a.ts: "]]);
+	});
+
+	it("sends an empty list for a deleted file, and nothing for a clean one", async () => {
+		const gone = file("gone.ts");
+		const clean = file("clean.ts");
+		recordDiagnostics(gone, [row("boom")]);
+		recordDiagnostics(clean, []);
+		await flushed();
+		sent.length = 0;
+		fs.rmSync(gone);
+		fs.rmSync(clean);
+		await reconcileStaleWidgetFiles();
+		await flushed();
+		expect(said()).toEqual([["gone.ts: "]]);
+	});
+
+	it("never sends a changed file nobody rechecked as clean", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [row("old", { serverId: undefined, tool: "tsc" })]);
+		await flushed();
+		sent.length = 0;
+		touch(a);
+		await reconcileStaleWidgetFiles();
+		await flushed();
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.files).toEqual([]);
+		expect(said()).toEqual([["a.ts? pending"]]);
+	});
+
+	it("says a blocker demoted by a dependency is not known, not clean", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [row("maybe")]);
+		await flushed();
+		sent.length = 0;
+		markWidgetFileBlockersStale(a, "dependency-drift");
+		await flushed();
+		expect(said()).toEqual([
+			["a.ts: maybe", "a.ts? a file it depends on changed"],
+		]);
+	});
+
+	it("sends known rows beside the server that stayed silent", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [row("known")], undefined, undefined, {
+			reason: "eslint did not answer",
+		});
+		await flushed();
+		expect(said()).toEqual([["a.ts: known", "a.ts? eslint did not answer"]]);
+		expect(sent[0]?.v).toBe(1);
+	});
+
+	it("sends a row a reader found past the end of the file", async () => {
+		const a = file("a.ts");
+		fs.writeFileSync(a, "x\n".repeat(9));
+		recordDiagnostics(a, [row("tail", { line: 9 })]);
+		await flushed();
+		sent.length = 0;
+		fs.writeFileSync(a, "x\n");
+		touch(a);
+		getFileDiagnostics(a);
+		await flushed();
+		await flushed();
+		expect(said()).toEqual([["a.ts? pending"]]);
+	});
+
+	it("batches one step into one message and skips what did not change", async () => {
+		const a = file("a.ts");
+		const b = file("b.ts");
+		recordDiagnostics(a, [row("first")]);
+		recordDiagnostics(b, [row("b")]);
+		recordDiagnostics(a, [row("second")]);
+		await flushed();
+		recordDiagnostics(b, [row("b")]);
+		await flushed();
+		recordRunner(b, "tsc", "running", 0);
+		await flushed();
+		expect(said()).toEqual([["a.ts: second", "b.ts: b"]]);
+		expect(sent.map((m) => m.seq)).toEqual([1]);
+	});
+
+	it("catches up after a stretch with no live listener target", async () => {
+		const a = file("a.ts");
+		const b = file("b.ts");
+		recordDiagnostics(a, [row("a")]);
+		await flushed();
+		wireDiagnosticsBusEmitter(undefined);
+		recordDiagnostics(a, []);
+		await flushed();
+		sent.length = 0;
+		wire();
+		recordDiagnostics(b, [row("b")]);
+		await flushed();
+		expect(said()).toEqual([["b.ts: b", "a.ts: "]]);
+	});
+});
+
+describe("session replacement (#6884)", () => {
+	const ctx = () => ({
+		reason: "new" as const,
+		source: "none" as const,
+		sessionManager: undefined,
+		cwd: env.tmpDir,
+	});
+	const start = async () => {
+		announceWidgetFindings();
+		await flushed();
+	};
+
+	it("/new retracts what was sent, and calls no unchecked file clean", async () => {
+		const a = file("a.ts");
+		const unknown = file("unknown.ts");
+		recordDiagnostics(a, [row("old session")]);
+		recordDiagnostics(unknown, [], undefined, undefined, { reason: "silent" });
+		await flushed();
+		sent.length = 0;
+		widgetStore.reset?.(scope);
+		await start();
+		expect(said()).toEqual([["a.ts: "]]);
+	});
+
+	it("/new retracts findings whose file became unchecked meanwhile", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [row("old session")]);
+		await flushed();
+		recordDiagnostics(a, [], undefined, undefined, { reason: "silent" });
+		await flushed();
+		sent.length = 0;
+		widgetStore.reset?.(scope);
+		await start();
+		expect(said()).toEqual([["a.ts: "]]);
+	});
+
+	it("/fork and /reload send the kept record again: their listeners start empty", async () => {
+		const a = file("a.ts");
+		recordDiagnostics(a, [row("kept")]);
+		await flushed();
+		sent.length = 0;
+		await start();
+		expect(said()).toEqual([["a.ts: kept"]]);
+	});
+
+	it.each(["reset", "restore"] as const)(
+		"refuses a pipeline of the replaced session that ends after the %s",
+		async (how) => {
+			const a = file("a.ts");
+			age(a);
+			const oldToken = writeOrderToken(nextOrderTurn(), 7);
+			const saved = exportWidgetState();
+			nextOrderTurn(); // the new session's own turn
+			if (how === "reset") widgetStore.reset?.(scope);
+			else
+				await widgetStore.restore(scope, saved, {
+					...ctx(),
+					reason: "resume",
+					source: "own-sidecar",
+					savedAt: Date.now(),
+				});
+			await start();
+			recordRunner(a, "tsc", "running", 0, undefined, oldToken);
+			recordDiagnostics(a, [row("replaced")], oldToken);
+			await flushed();
+			expect(said()).toEqual([]);
+			expect(exportWidgetState().files).toEqual([]);
+
+			recordDiagnostics(a, [row("live")], writeOrderToken(nextOrderTurn(), 1));
+			await flushed();
+			expect(said()).toEqual([["a.ts: live"]]);
+		},
+	);
+});

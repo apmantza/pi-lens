@@ -17,7 +17,7 @@ import {
 	publishFormatDone,
 	publishFormatStart,
 } from "./format-events-publish.js";
-import type { FormatService } from "./format-service.js";
+import type { FormatFailure, FormatService } from "./format-service.js";
 import { logLatency } from "./latency-logger.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import { admitBounded, emitBounded } from "./bounded-telemetry.js";
@@ -130,7 +130,7 @@ export interface AgentEndFormatSummary {
 	queued: number;
 	formatted: number;
 	changed: string[];
-	failed: Array<{ filePath: string; errors: string[] }>;
+	failed: Array<{ filePath: string; errors: FormatFailure[] }>;
 	skipped: Array<{ filePath: string; reason: string }>;
 	/**
 	 * Files whose selected formatter had no executable (#2413). Held apart from
@@ -748,7 +748,7 @@ async function drainAgentEnd(
 			});
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
-			summary.failed.push({ filePath, errors: [message] });
+			summary.failed.push({ filePath, errors: [{ reason: message }] });
 			requeue(
 				[
 					{
@@ -1098,6 +1098,8 @@ async function drainAgentEnd(
 				reason,
 			);
 
+		const unanswered: { filePath: string; formatters: readonly string[] }[] =
+			[];
 		for (const entry of work) {
 			if (!entry) continue;
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1115,7 +1117,7 @@ async function drainAgentEnd(
 			}
 			if (entry.error) {
 				dbg(`agent_end deferred_format failed for ${filePath}: ${entry.error}`);
-				summary.failed.push({ filePath, errors: [entry.error] });
+				summary.failed.push({ filePath, errors: [{ reason: entry.error }] });
 				requeueFormat(record, "format-failed");
 				continue;
 			}
@@ -1126,7 +1128,7 @@ async function drainAgentEnd(
 				if (ambientSignal?.aborted) continue;
 				const reason =
 					entry.error ?? "deferred formatter exceeded agent_settled budget";
-				summary.failed.push({ filePath, errors: [reason] });
+				summary.failed.push({ filePath, errors: [{ reason }] });
 				requeueFormat(record, "format-failed");
 				continue;
 			}
@@ -1134,6 +1136,7 @@ async function drainAgentEnd(
 			// #4909: not formatted, so not counted. One retry, then say so.
 			const notAsked = result.formatNotAsked;
 			if (notAsked) {
+				unanswered.push({ filePath, formatters: notAsked });
 				if (record.formatRequeueAttempts)
 					deliverDrainNotice(filePath, "not-formatted", "warning", () =>
 						formatNotAskedText(
@@ -1245,6 +1248,23 @@ async function drainAgentEnd(
 				turnIndex: records[0]!.queuedTurnIndex,
 				batchId: records[0]!.queuedTurnId,
 				settled: true,
+				failed: [
+					...summary.failed.flatMap(({ filePath, errors }) =>
+						errors.map((e) => ({ path: filePath, ...e })),
+					),
+					...summary.unavailable.map(({ filePath, formatter, reason }) => ({
+						path: filePath,
+						formatter,
+						reason,
+					})),
+					...unanswered.flatMap(({ filePath, formatters }) =>
+						formatters.map((formatter) => ({
+							path: filePath,
+							formatter,
+							reason: "its lookup did not answer in time",
+						})),
+					),
+				],
 				dbg,
 			});
 		if (!terminalFormatEventPublished) {

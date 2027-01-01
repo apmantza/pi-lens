@@ -2070,6 +2070,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the cache-only reports are built by the real pi host's lens_diagnostics tool after a real write; no in-process double reaches the text a model reads (#5287)",
 	},
+	"real-process-spawn:real-harness/bus-listener-6884.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only a real pi host builds a new event bus and loads a listener extension again at /new (#6884)",
+	},
 	// #3870: the detector tests drive the analyzer's real CLI entry point as a
 	// real node subprocess over redacted fixture logs; an in-process call could
 	// not prove the --root/--json/--since argv or the JSON report boundary.

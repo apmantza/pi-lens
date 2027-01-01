@@ -37,12 +37,14 @@ function publish(entry: {
 			if (entry.outcome === "emit_failed") throw new Error(entry.error);
 		});
 	}
+	if (entry.outcome === "skipped_disabled")
+		process.env.PI_LENS_BUS_PUBLISH = "0";
 	createBusPublisher(emitter, { module: "rollup-test" }).publish({
 		event: entry.event,
 		cwd: entry.cwd,
-		enabled: entry.outcome !== "skipped_disabled",
 		build: () => ({}),
 	});
+	delete process.env.PI_LENS_BUS_PUBLISH;
 }
 
 // S2d (gap 5, #1432 review): a session-end rollup — {emitted,

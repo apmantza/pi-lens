@@ -21,7 +21,7 @@ import {
 	splitPathSegments,
 } from "./path-utils.js";
 import { fitLine } from "./tui-fit.js";
-import { WriteOrderingGuard } from "./write-ordering-guard.js";
+import { WriteOrderingGuard, writeOrderToken } from "./write-ordering-guard.js";
 import { collectForwardImportMtimes } from "./blocker-freshness.js";
 import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
 import {
@@ -59,12 +59,13 @@ import {
 } from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
-import { defineSessionStore } from "./session-scope.js";
+import { currentOrderTurn, defineSessionStore } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
-	publishDiagnostics,
+	announceEverything,
+	type FindingsSource,
+	noteFindingsChanged,
 	type PilensDiagnosticEntry,
-	wasPreviouslyReportedDirty,
 } from "./diagnostics-publish.js";
 
 /**
@@ -554,6 +555,7 @@ let nextInactivePruneSize = MAX_INACTIVE_FILE_RECORDS + 1;
  */
 let widgetTurn = 0;
 
+/** Drops records for room. Not announced: nothing was proven about the files. */
 function pruneInactiveFileRecords(now = Date.now()): void {
 	if (files.size <= MAX_INACTIVE_FILE_RECORDS) return;
 	const victims = [...files.entries()]
@@ -1258,8 +1260,17 @@ export function importWidgetState(
 	}
 	pruneInactiveFileRecords();
 	sessionLanguages = state.sessionLanguages ?? [];
+	// The session start that restores it announces it (announceWidgetFindings).
 	requestRender();
 	return true;
+}
+
+/** #6884: a pipeline or scan of the replaced session can still finish; its write is refused. */
+function startSession(): void {
+	clearWidgetState();
+	const floor = writeOrderToken(currentOrderTurn(), 0) ?? 0;
+	diagnosticsWriteGuard.startAt(floor);
+	runnerWriteGuard.startAt(floor);
 }
 
 /**
@@ -1282,7 +1293,7 @@ export const widgetStore = defineSessionStore<PersistedWidgetState>({
 	},
 	snapshot: () => exportWidgetState(),
 	restore: async (_scope, payload, ctx) => {
-		clearWidgetState();
+		startSession();
 		const state = payload as PersistedWidgetState | undefined;
 		if (!state?.files) return { itemsIn: 0, itemsKept: 0 };
 		// Only a sidecar reaches here (startup, resume), and it carries savedAt.
@@ -1291,39 +1302,23 @@ export const widgetStore = defineSessionStore<PersistedWidgetState>({
 		// into the successor's emitter.
 		if (!_scope.isLive()) return { itemsIn: state.files.length, itemsKept: 0 };
 		importWidgetState(fresh);
-		// A resumed widget and a bus-only consumer must start from the same state.
-		// The v1 bus payload has no stale field, so a demoted (stale) row and a
-		// row with no recognized severity tier stay out, before the clean/dirty gate.
-		const files = getFileDiagnosticSummaries().map((f) => ({
-			filePath: f.filePath,
-			diagnostics: toBusEntries(f.diagnostics.filter((d) => d.stale !== true)),
-		}));
-		publishDiagnostics({
-			cwd: ctx.cwd,
-			files: files
-				.filter(
-					(f) =>
-						f.diagnostics.length > 0 || wasPreviouslyReportedDirty(f.filePath),
-				)
-				.map((f) => ({ path: f.filePath, diagnostics: f.diagnostics })),
-		});
 		return { itemsIn: state.files.length, itemsKept: fresh.files.length };
 	},
-	reset: () => clearWidgetState(),
+	reset: () => startSession(),
 	reason:
 		"the diagnostics a conversation's edits produced, which a resume and a relaunch show again",
 });
 
 /**
- * A file's rows as `pilens:diagnostics` (#502) carries them. A marked row is not
- * a finding, and a row with no recognized severity tier has no bus severity.
+ * Rows as `pilens:diagnostics` (#502) carries them. A row with no recognized
+ * severity tier has no bus severity.
  */
-export function toBusEntries(
+function toBusEntries(
 	rows: readonly WidgetDiagnostic[],
 ): PilensDiagnosticEntry[] {
 	return rows.flatMap((d) => {
 		const tier = classifyDiagnosticTier(d);
-		if (d.disposition !== undefined || tier === undefined) return [];
+		if (tier === undefined) return [];
 		return [
 			{
 				severity:
@@ -1569,6 +1564,7 @@ export function recordLateServerAnswer(
 	diagnostics: readonly RawWidgetDiagnostic[],
 	{ readAtMs, proven }: { readAtMs: number; proven: boolean },
 ): void {
+	const key = fileMapKey(filePath);
 	const mtimeMs = mtimeOf(filePath);
 	const changed =
 		freshnessFromMtime({ mtimeMs, referenceMs: readAtMs }).verdict === "stale";
@@ -1578,10 +1574,9 @@ export function recordLateServerAnswer(
 		proven && !changed ? "answered" : "unproven",
 	);
 	if (changed) {
-		if (noteChanged) requestRender();
+		if (noteChanged) requestRender([key]);
 		return;
 	}
-	const key = fileMapKey(filePath);
 	const held = files.get(key);
 	const newer = (held?.allDiagnostics ?? []).filter(
 		(d) =>
@@ -1598,7 +1593,7 @@ export function recordLateServerAnswer(
 	if (!proven) {
 		if (rows.length > 0)
 			addIncompleteScanRows(filePath, rows, undefined, readAtMs);
-		else if (noteChanged) requestRender();
+		else if (noteChanged) requestRender([key]);
 		return;
 	}
 	if (rows.length === 0 && !held) return;
@@ -1634,7 +1629,8 @@ export function settleOwedServer(
 	request: OwedRequest,
 	outcome: OwedOutcome,
 ): void {
-	if (foldOwedServer(request, outcome)) requestRender();
+	if (foldOwedServer(request, outcome))
+		requestRender([fileMapKey(request.filePath)]);
 }
 
 type OwedOutcome = "answered" | "unproven" | "gave up";
@@ -1983,7 +1979,7 @@ function commitDiagnostics(
 	// rows arrived, which is new evidence even when the clock stays (#5258).
 	rec.touchedTurn = widgetTurn;
 	files.set(key, rec);
-	requestRender();
+	requestRender([key]);
 }
 
 /**
@@ -2101,6 +2097,7 @@ function applyPastEofGate(
 	lineCountCache?: LineCountCache,
 ): void {
 	if (rec.allDiagnostics.length === 0) return;
+	const before = rec.allDiagnostics;
 	const { diagnostics } = demotePastEofDiagnostics({
 		store: "widget-state",
 		cwd: process.cwd(),
@@ -2111,6 +2108,13 @@ function applyPastEofGate(
 	rec.allDiagnostics = diagnostics;
 	rec.diagnostics = capStoredDiagnostics(diagnostics);
 	rec.diagnosticCounts = countDiagnostics(diagnostics);
+	// A reader found it, so no writer announces it.
+	if (
+		diagnostics.some(
+			(d, i) => (d.stale === true) !== (before[i]?.stale === true),
+		)
+	)
+		noteFindingsChanged(findingsSource, [fileMapKey(rec.filePath)]);
 }
 
 /** The newest per-entry `observedAt` in `diags`, or `fallback` when empty (or no
@@ -2600,11 +2604,9 @@ export async function reconcileStaleWidgetFiles(
 				// (`statFindingPath` owns the classification), with the same
 				// once-per-file record. A clean record has no rows to keep: it
 				// drops, so an unreadable file never reads as clean (#6200 CR4).
-				if (
-					rec.allDiagnostics.length === 0 ||
-					statFindingPath(rec.filePath).state === "missing"
-				)
-					return { mapKey, action: "missing" as const };
+				const gone = statFindingPath(rec.filePath).state === "missing";
+				if (rec.allDiagnostics.length === 0 || gone)
+					return { mapKey, action: "missing" as const, gone };
 				recordBlockerFreshnessUnknown(rec.filePath);
 				return { mapKey, action: "keep" as const };
 			}
@@ -2681,6 +2683,7 @@ export async function reconcileStaleWidgetFiles(
 		}),
 	);
 	let changed = 0;
+	const announce: string[] = [];
 	for (const v of verdicts) {
 		if (v.action === "keep") continue;
 		const rec = files.get(v.mapKey);
@@ -2688,9 +2691,12 @@ export async function reconcileStaleWidgetFiles(
 		changed += 1;
 		if (v.action === "missing") {
 			files.delete(v.mapKey);
+			// An unreadable file is not known to be clean, so it is not announced.
+			if (v.gone) announce.push(v.mapKey);
 			continue;
 		}
 		if (!rec) continue;
+		announce.push(v.mapKey);
 		// stale: the file changed and shed its stale entries (every one, or all but
 		// the fresher survivors). Keep the record as UNFINISHED evidence: recount
 		// and cap from the survivors, clear the final flag so every reader treats
@@ -2704,7 +2710,7 @@ export async function reconcileStaleWidgetFiles(
 		// No `touchedTurn` stamp: the sweep sheds stale evidence and observes
 		// nothing new, so the record keeps aging toward auto-clear.
 	}
-	if (changed > 0) requestRender();
+	if (changed > 0) requestRender(announce);
 	return changed;
 }
 
@@ -2749,7 +2755,8 @@ export async function reconcileStaleWidgetDependencyBlockers(
 ): Promise<WidgetDependencyBlockerReconcileResult> {
 	let demoted = 0;
 	let truncatedImports = 0;
-	for (const [, rec] of files.entries()) {
+	const announce: string[] = [];
+	for (const [key, rec] of files.entries()) {
 		// #1631 review F4: narrow demotion to LSP-sourced findings. The import-closure
 		// drift check only knows how to reason about IMPORT graphs — an ast-grep
 		// hardcoded-secret or a govulncheck CVE finding doesn't stop being true because
@@ -2800,11 +2807,12 @@ export async function reconcileStaleWidgetDependencyBlockers(
 			}
 		}
 		if (changed) {
+			announce.push(key);
 			rec.diagnosticCounts = countDiagnostics(rec.allDiagnostics);
 			rec.diagnostics = capStoredDiagnostics(rec.allDiagnostics);
 		}
 	}
-	if (demoted > 0) requestRender();
+	if (demoted > 0) requestRender(announce);
 	return { demoted, truncatedImports };
 }
 
@@ -2889,7 +2897,7 @@ export function markWidgetFileBlockersStale(
 	if (changed) {
 		rec.diagnosticCounts = countDiagnostics(rec.allDiagnostics);
 		rec.diagnostics = capStoredDiagnostics(rec.allDiagnostics);
-		requestRender();
+		requestRender([fileMapKey(filePath)]);
 	}
 	return changed;
 }
@@ -2940,7 +2948,7 @@ export function markWidgetFileDependencyGone(
 	rec.hasFinalDiagnosticsSnapshot = false;
 	const demoted =
 		imported && markWidgetFileBlockersStale(filePath, "dependency-drift");
-	if (wasFinal && !demoted) requestRender();
+	if (wasFinal && !demoted) requestRender([fileMapKey(filePath)]);
 	return wasFinal || demoted;
 }
 
@@ -3268,7 +3276,7 @@ function storeNarrowedRows(rec: FileRecord, rows: WidgetDiagnostic[]): void {
 	rec.allDiagnostics = rows;
 	rec.diagnostics = capStoredDiagnostics(rows);
 	rec.diagnosticCounts = countDiagnostics(rows);
-	requestRender();
+	requestRender([fileMapKey(rec.filePath)]);
 }
 
 /**
@@ -3823,7 +3831,7 @@ function formatFileRowVertical(
 	const formatterFailed = hasFailedFormatter(rec);
 	// #5258: a formatter row is drawn for a file no check completed on (still
 	// running, or one no check can cover), so the row says which, not `clean`.
-	const unproven = isPendingAnalysis(rec) ? "pending" : rec.uncheckedReason;
+	const unproven = unprovenReason(rec);
 	// Diagnostic severity outranks formatter failure (#1348 review): a file
 	// with blocking diagnostics shows the blocking dot even if a format also
 	// failed -- same precedence as the horizontal renderer.
@@ -4136,7 +4144,48 @@ function countBlockingIn(recs: readonly FileRecord[]): number {
 	return n;
 }
 
-function requestRender(): void {
+/** Why the record proves nothing about its file, or `undefined` when it does. */
+function unprovenReason(rec: FileRecord): string | undefined {
+	return isPendingAnalysis(rec) ? "pending" : rec.uncheckedReason;
+}
+
+/** #6884: what `pilens:diagnostics` says of a file, for every change of its record. */
+const findingsSource: FindingsSource = {
+	keys: () => files.keys(),
+	read: (key) => {
+		const rec = files.get(key);
+		if (!rec) return undefined;
+		applyPastEofGate(rec);
+		const live = rec.allDiagnostics.filter((d) => d.disposition === undefined);
+		return {
+			path: rec.filePath,
+			diagnostics: toBusEntries(
+				// The line of a past-EOF row is gone. Any other stale row stays, as on
+				// the panel, and the file is named in `unchecked` too.
+				live.filter((d) => d.staleReason !== "past-eof"),
+			),
+			// A row demoted because a dependency changed leaves the record final.
+			unchecked:
+				unprovenReason(rec) ??
+				(live.some((d) => d.stale === true)
+					? "a file it depends on changed"
+					: undefined),
+		};
+	},
+};
+
+/** #6884: a session started. Its listeners are new, so they get the whole record. */
+export function announceWidgetFindings(): void {
+	announceEverything(findingsSource);
+}
+
+/**
+ * The one change notice of this store. `changed` names the records whose
+ * findings, or whose proof of a check, may differ now: every writer of those
+ * passes them. A writer that changes neither passes nothing.
+ */
+function requestRender(changed: Iterable<string> = []): void {
+	noteFindingsChanged(findingsSource, changed);
 	requestRenderFn?.();
 	// A projection listener is a consumer of the store, never part of the
 	// write. A throw here must not escape the writer that already committed.

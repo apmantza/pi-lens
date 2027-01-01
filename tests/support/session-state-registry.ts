@@ -1910,7 +1910,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"diagnostics-publish.ts": {
 		ownerKey: "project",
-		reason: "diagnostics publisher registration and dirty-path dedupe",
+		reason:
+			"diagnostics publisher registration and what its consumers were sent",
 	},
 	"disk-changes.ts": {
 		ownerKey:
@@ -2711,7 +2712,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dependency-checker.ts": 9,
 	"diagnostic-dispositions.ts": 1,
 	"diagnostic-line-freshness.ts": 1,
-	"diagnostics-publish.ts": 1,
+	// #6884: 1 -> 2. `announced` is what consumers were sent; a session start
+	// marks it all for sending again. `noted` is emptied by every flush.
+	"diagnostics-publish.ts": 2,
 	"disk-changes.ts": 0,
 	// #6536: 1 -> 2. `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS` moved here from
 	// workspace-sweep.ts, an import-time constant no writer touches.

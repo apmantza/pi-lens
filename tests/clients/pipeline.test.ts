@@ -1622,7 +1622,8 @@ describe("Pipeline", () => {
 				expect.objectContaining({
 					v: 1,
 					source: "pi-lens",
-					files: [
+					// The bus is wired first here, so it also gets the older records.
+					files: expect.arrayContaining([
 						expect.objectContaining({
 							path: path.resolve(filePath).replace(/\\/g, "/"),
 							diagnostics: [
@@ -1634,7 +1635,7 @@ describe("Pipeline", () => {
 								}),
 							],
 						}),
-					],
+					]),
 				}),
 			);
 		});
