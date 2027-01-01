@@ -17,7 +17,9 @@ const DEVELOPER_TOOLS = ["health", "latency", "rebuild"] as const;
 const harnesses: McpHarness[] = [];
 const dirs: string[] = [];
 
-async function serverWith(config?: object): Promise<McpHarness> {
+async function serverWith(
+	config?: Record<string, unknown>,
+): Promise<McpHarness> {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-devtools-"));
 	dirs.push(cwd);
 	if (config)
