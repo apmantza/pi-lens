@@ -944,10 +944,14 @@ describe("moduleReport — review-graph who-uses-this", () => {
 		expect(report.available).toBe(true);
 		// usedBy/semantic still degrade to none — there's genuinely no graph data
 		// for this file — but the report must say WHY and that a rebuild would fix
-		// it, rather than looking identical to a fully-cold cache.
+		// it, rather than looking identical to a fully-cold cache. #4835: it names no
+		// tool that is off.
 		expect(report.provenance?.usedBy).toBe("none");
 		expect(report.semantic.source).toBe("none");
-		expect(report.warnings?.some((w) => /pilens_rebuild/.test(w))).toBe(true);
+		expect(
+			report.warnings?.some((w) => /Edit a source file or start/.test(w)),
+		).toBe(true);
+		expect(report.warnings?.some((w) => /pilens_rebuild/.test(w))).toBe(false);
 		expect(
 			report.warnings?.some((w) => /cached review graph exists/.test(w)),
 		).toBe(true);

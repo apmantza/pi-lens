@@ -73,7 +73,8 @@ loop. Two analysis modes resolve this:
   that imports the **freshly-built `dist/`** and runs the analysis, returning
   JSON. dist is rebuilt on disk → the next `fresh` call automatically reflects
   the latest commit. Slower (spawn + cold), but **honest** — this is the review
-  loop. Pair with `pilens_rebuild` so the loop is self-contained:
+  loop. Turn on `pilens_rebuild` and `pilens_latency` (off by default, see the tool
+  table) so the loop is self-contained:
   commit → `pilens_rebuild` → `pilens_analyze mode=fresh` → `pilens_latency`.
 
 `pilens_latency` returns the same schema as production `latency.log`, so a
@@ -118,14 +119,14 @@ New files:
 | `pilens_diagnostics` | `lens_diagnostics` | session or LSP diagnostics, selected by `source`, `scope`, and `severity`. `auxiliary` (`summary` default, `full`, `none`) groups, inlines, or omits auxiliary scanner findings; `includeRules`/`excludeRules` filter by `tool:rule`, bare rule, or `tool:*` (exclude wins); `ruleOffset` pages the auxiliary summary within the 16,000-character output budget. Omitted/filtered counts and any `nextRuleOffset` appear in the rendered text, since MCP strips `details`. |
 | `pilens_effective_config` | `effective_config` | resolved configuration and provenance, plus a digest of every config path inspected. Adding, removing or editing a readable config file resets the MCP session on the next call; edits to a file that stays unreadable (including one over 1 MiB) do not. |
 | `pilens_project_scan` | `scanProjectDiagnostics` | project-wide cheap scan. |
-| `pilens_latency` | `getLatencyReports` | latency records (latency.log schema). **Review-loop measurement.** |
-| `pilens_health` | `/lens-health` internals | runtime health snapshot. |
+| `pilens_latency` | `getLatencyReports` | latency records (latency.log schema). **Review-loop measurement.** Off by default (`tools.latency.enabled: true`). |
+| `pilens_health` | `/lens-health` internals | runtime health snapshot. Off by default (`tools.health.enabled: true`). |
 | `pilens_lsp_navigation` | `lsp_navigation` | IDE-style LSP navigation. |
 | `pilens_module_report` | `module_report` | navigable module outline and dependents. |
 | `pilens_project_report` | `project_report` | project-level structure and diagnostics report. |
 | `pilens_read_enclosing` | `read_enclosing` | read the smallest enclosing symbol or callback. |
 | `pilens_read_symbol` | `read_symbol` | read one symbol body. |
-| `pilens_rebuild` | `npm run build:dist` | rebuild dist so `fresh` reflects the latest commit. Makes the loop self-contained. |
+| `pilens_rebuild` | `npm run build:dist` | rebuild dist so `fresh` reflects the latest commit. Makes the loop self-contained. Off by default (`tools.rebuild.enabled: true`). |
 | `pilens_session_end` | session lifecycle | close the MCP session and flush lifecycle state. |
 | `pilens_session_start` | session lifecycle | initialize session state and caches. |
 | `pilens_symbol_search` | `symbol_search` | search the persisted symbol index. |

@@ -2256,6 +2256,8 @@ function exportHeadForPack(scratchRoot) {
  * (it produces a `config-ignored` degradation naming this file). Every other
  * ignored-input trigger I probed either was accepted as ordinary provenance
  * (an unknown key) or needed a network failure to reproduce (auto-install).
+ *
+ * It also turns `pilens_health` on (#4835), which rows read.
  */
 function setUpFixture(projectDir) {
 	fs.mkdirSync(projectDir, { recursive: true });
@@ -2269,7 +2271,7 @@ function setUpFixture(projectDir) {
 	);
 	fs.writeFileSync(
 		path.join(projectDir, ".pi-lens.json"),
-		'{\n\t"lsp": { "enabled": true }\n}\n',
+		'{\n\t"lsp": { "enabled": true },\n\t"tools": { "health": { "enabled": true } }\n}\n',
 	);
 	commitFixtureRepo(projectDir);
 }
