@@ -40,8 +40,12 @@ import { parseCredoJson } from "../../clients/dispatch/runners/credo.js";
 import { parseMypyOutput } from "../../clients/dispatch/runners/mypy.js";
 import { parsePhpstanJson } from "../../clients/dispatch/runners/phpstan.js";
 import { parseClippyOutput } from "../../clients/dispatch/runners/rust-clippy.js";
-import { readReport } from "../../clients/dispatch/runners/utils/tool-failure.js";
+import {
+	readReport,
+	reportedPath,
+} from "../../clients/dispatch/runners/utils/tool-failure.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { toolBaseDir } from "../../clients/path-types.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -189,6 +193,12 @@ const CELLS: Cell[] = [
 			path.join(ran, fs.existsSync(path.join(ran, "A.py")) ? "a.py" : "A.py"),
 	},
 	{
+		// POSIX: the plain absolute path. Windows: rooted, the folder's drive.
+		name: "an absolute path without a drive",
+		reported: () => path.join(ran, "a.py").replace(/^[A-Za-z]:/, ""),
+		is: () => path.join(ran, "a.py"),
+	},
+	{
 		name: "a Windows drive and separators",
 		reported: () =>
 			path
@@ -237,6 +247,99 @@ describe("the target comparison", () => {
 			expect(realpaths.filter((p) => p.includes("server"))).toEqual([]);
 		},
 	);
+});
+
+/**
+ * Which reports are refused: the tool's folder, pi-lens's target and the
+ * report, each local or on a share. Recurrence: #6834 r1, where a file on a
+ * share lost its findings.
+ */
+const FOLDERS = { local: "/proj", network: "//server/share" };
+const REPORTS = {
+	relative: "a.py",
+	drive: "C:\\proj\\a.py",
+	driveless: "/proj/a.py",
+	network: "//server/share/a.py",
+	device: "\\\\?\\C:\\proj\\a.py",
+};
+const GRID = Object.entries(FOLDERS).flatMap(([folderKind, folder]) =>
+	Object.entries(FOLDERS).flatMap(([targetKind, targetFolder]) =>
+		Object.entries(REPORTS).map(([reportKind, reported]) => ({
+			folderKind,
+			targetKind,
+			reportKind,
+			folder,
+			target: `${targetFolder}/a.py`,
+			reported,
+			refused:
+				reportKind === "network" &&
+				folderKind === "local" &&
+				targetKind === "local",
+		})),
+	),
+);
+
+describe("the network rule", () => {
+	it.each(GRID)(
+		"$folderKind folder, $targetKind target, $reportKind report",
+		({ folder, target, reported, refused }) => {
+			const got = reportedPath(toolBaseDir(folder), reported, target);
+			expect(got.note !== "").toBe(refused);
+		},
+	);
+
+	it.each([undefined, null, "", "  "])(
+		"reads the report %j as the edited file",
+		(blank) => {
+			expect(reportedPath(toolBaseDir("/proj"), blank, "/proj/a.py")).toEqual({
+				filePath: "/proj/a.py",
+				note: "",
+			});
+		},
+	);
+});
+
+describe("a file spelled as a network path, a tool in a local folder", () => {
+	it("keeps its own findings through the dispatcher", async () => {
+		const edited = `/${path.join(ran, "a.py").replaceAll("\\", "/")}`;
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: "ast-grep",
+				appliesTo: ["python"],
+				priority: 10,
+				async run(ctx) {
+					const { diagnostics } = readReport(ctx.filePath, (out, sink) => {
+						if (!sink.isTarget(ran, out, ctx.filePath)) return null;
+						const placed = reportedPath(toolBaseDir(ran), out, ctx.filePath);
+						return [
+							{
+								id: "f",
+								message: `${placed.note}bad`,
+								tool: "t",
+								filePath: placed.filePath,
+								severity: "warning" as const,
+								semantic: "warning" as const,
+							},
+						];
+					});
+					return { status: "succeeded", semantic: "warning", diagnostics };
+				},
+			}),
+		);
+		const ctx = createDispatchContext(
+			edited,
+			ran,
+			{ getFlag: (flag: string) => flag === "no-delta" },
+			new FactStore(),
+		);
+		const result = await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: ["ast-grep"] }],
+			registry,
+		);
+		expect(result.diagnostics.map((d) => d.message)).toEqual(["bad"]);
+	});
 });
 
 describe("a runner that hands the dispatcher a relative path", () => {

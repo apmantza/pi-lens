@@ -10,6 +10,7 @@ import { reportedPath } from "../../clients/dispatch/runners/utils/tool-failure.
 import {
 	type BaseDir,
 	type DiskPath,
+	ownDiskPath,
 	pathKeyOf,
 	resolveReported,
 	toolBaseDir,
@@ -22,6 +23,8 @@ export function misuses(
 	sessionRoot: string,
 	base: BaseDir,
 ): void {
+	// @ts-expect-error a raw string is not pi-lens's resolved target
+	void resolveReported(base, "a.py", raw);
 	const key = pathKeyOf(disk);
 	// @ts-expect-error a key is not compared with a raw string
 	void (key === raw);
@@ -34,15 +37,16 @@ export function misuses(
 	// @ts-expect-error the session root is not a tool folder until converted
 	void reportedPath(sessionRoot, "a.py", raw);
 	// @ts-expect-error nor is a file path
-	void resolveReported(raw, "a.py");
+	void resolveReported(raw, "a.py", disk);
 	// @ts-expect-error a key is not a folder
-	void resolveReported(key, "a.py");
+	void resolveReported(key, "a.py", disk);
 	void reportedPath(base, "a.py", raw);
 }
 
 describe("path types", () => {
 	it("are plain strings at run time", () => {
-		const resolved = resolveReported(toolBaseDir("/r"), "a.py");
+		const base = toolBaseDir("/r");
+		const resolved = resolveReported(base, "a.py", ownDiskPath(base, "b.py"));
 		expect(resolved.ok && typeof resolved.disk).toBe("string");
 	});
 });

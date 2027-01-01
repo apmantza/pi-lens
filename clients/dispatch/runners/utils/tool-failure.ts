@@ -11,6 +11,7 @@ import { truncateForLedger } from "../../../ledger-bounds.js";
 import {
 	type BaseDir,
 	diskPathForSyscall,
+	ownDiskPath,
 	pathKeyOf,
 	resolveReported,
 	toolBaseDir,
@@ -564,7 +565,11 @@ export function reportedPath(
 	fallback: string,
 ): { filePath: string; note: string } {
 	if (!reported?.trim()) return { filePath: fallback, note: "" };
-	const resolved = resolveReported(ranIn, reported);
+	const resolved = resolveReported(
+		ranIn,
+		reported,
+		ownDiskPath(ranIn, fallback),
+	);
 	if (!resolved.ok)
 		return {
 			filePath: fallback,
@@ -646,14 +651,14 @@ export function readReport<D>(
 		},
 		isTarget: (base, reported, target) => {
 			const folder = toolBaseDir(base);
-			const named = resolveReported(folder, reported);
-			const asked = resolveReported(folder, target);
+			const asked = ownDiskPath(folder, target);
+			const named = resolveReported(folder, reported, asked);
 			// A refused path is no file of ours and is never looked at.
-			if (!named.ok || !asked.ok) {
+			if (!named.ok) {
 				refused += 1;
 				return false;
 			}
-			if (pathKeyOf(named.disk) === pathKeyOf(asked.disk)) return true;
+			if (pathKeyOf(named.disk) === pathKeyOf(asked)) return true;
 			elsewhere.push(diskPathForSyscall(named.disk));
 			return false;
 		},

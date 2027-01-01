@@ -35,23 +35,46 @@ export function toolBaseDir(folder: string): BaseDir {
 	return folder as unknown as BaseDir;
 }
 
+const isNetworkPath = (spelled: string) =>
+	// `\\?\C:\` is a local drive in device spelling.
+	isUncPath(spelled) && !/^[\\/]{2}\?[\\/][A-Za-z]:/.test(spelled);
+
+/** Windows also gives a rooted path with no drive the folder's drive. */
+function diskFrom(base: BaseDir, spelled: string): DiskPath {
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	const folder = base as unknown as string;
+	const disk =
+		process.platform !== "win32" && path.isAbsolute(spelled)
+			? spelled
+			: resolveUnfolded(spelled, folder);
+	// SAFETY: every brand here is a plain string at run time; only this module casts it.
+	return disk as unknown as DiskPath;
+}
+
+/** pi-lens's own path, not a tool's report: nothing refuses it. */
+export function ownDiskPath(base: BaseDir, own: string): DiskPath {
+	return diskFrom(base, own);
+}
+
 /**
- * The file `reported` names from `base`. A network path from a local folder is
- * not one of its files, so it is refused before any filesystem call. A tool
- * whose own folder is on a share names its files that way.
+ * The file `reported` names from `base`. A network path is not one of the
+ * tool's files when neither its folder nor `target` is on a network, so it is
+ * refused before any filesystem call.
  */
 export function resolveReported(
 	base: BaseDir,
 	reported: string,
+	target: DiskPath,
 ): ResolveResult {
 	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	const folder = base as unknown as string;
-	if (isUncPath(reported) && !isUncPath(folder)) return { ok: false };
-	const disk = path.isAbsolute(reported)
-		? reported
-		: resolveUnfolded(reported, folder);
-	// SAFETY: every brand here is a plain string at run time; only this module casts it.
-	return { ok: true, disk: disk as unknown as DiskPath };
+	if (
+		isNetworkPath(reported) &&
+		!isNetworkPath(folder) &&
+		!isNetworkPath(diskPathForSyscall(target))
+	)
+		return { ok: false };
+	return { ok: true, disk: diskFrom(base, reported) };
 }
 
 export function diskPathForSyscall(disk: DiskPath): string {
