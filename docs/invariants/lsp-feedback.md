@@ -44,7 +44,8 @@
 - **Timeliness.** Give every wait a named budget from the wait policy table
   (`aggregateWaitMs`, `debounceMs`, `pullRetryBudgetMs`, `silentQuietWindowMs`,
   `workspaceIndexingWarmWaitMs`, `coldSpawnSyncConfirmMs`,
-  `progressBeginGraceMs` in `clients/lsp/wait-policy/strategies.ts`), capped by
+  `progressBeginGraceMs`; most live in `clients/lsp/wait-policy/strategies.ts`,
+  find the rest with `git grep`), capped by
   its dispatch ceiling and sized from a measurement. A burned budget reads
   inconclusive, never clean (`resolveTouchVerdict` with `diagnosticsTimedOut`).
   The nightly production-budget layer (`scripts/lib/lsp-production-budgets.mjs`:

@@ -151,7 +151,7 @@ This avoids spending time on a direction the maintainers may not accept.
 - [ ] New logic has tests (happy path, edge cases, regression test for bugs)
 - [ ] `npm run lint` passes (`tsc` type-checks the whole repo including tests, plus `oxlint` via `npm run lint:js` over plain `.mjs`/`.cjs`/`.js`)
 - [ ] Targeted test files for the touched seams pass locally after `npm run build`; the full suite is CI's job
-- [ ] `npm run build:dist` succeeds if you changed code under `clients/`, `commands/`, `tools/`, or `index.ts`
+- [ ] `npm run build:dist` succeeds if you changed code under `clients/`, `tools/`, or `index.ts`
 - [ ] `package-lock.json` is in sync with `package.json` (run `npm install` after dep changes)
 - [ ] `npm run check:allow-scripts` passes (a dependency bump that changes a lifecycle-script package moves its `allowScripts` entry in the same PR)
 - [ ] New rules, runners, or LSP servers follow the wiring checklists below
@@ -404,7 +404,7 @@ pi-lens is released under the [MIT License](LICENSE). By contributing, you agree
 
 This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). Read it before participating.
 
-If you land a pull request or report an issue that gets resolved, we'll add you to the [contributors table](README.md#contributors-) via [all-contributors](https://allcontributors.org/). If the all-contributors bot is installed, maintainers can comment `@all-contributors please add @username for code,bug`; otherwise update `.all-contributorsrc` and regenerate the table with `npx all-contributors-cli generate`. Keep `wrapperTemplate` absent from `.all-contributorsrc`: the CLI inserts invalid `</tr><br />` separators whenever that option is present.
+If you land a pull request or report an issue that gets resolved, we'll add you to the [contributors table](README.md#contributors) via [all-contributors](https://allcontributors.org/). If the all-contributors bot is installed, maintainers can comment `@all-contributors please add @username for code,bug`; otherwise update `.all-contributorsrc` and regenerate the table with `npx all-contributors-cli generate`. Keep `wrapperTemplate` absent from `.all-contributorsrc`: the CLI inserts invalid `</tr><br />` separators whenever that option is present.
 
 ## Questions?
 

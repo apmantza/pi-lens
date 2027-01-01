@@ -198,7 +198,7 @@
   `tests/index-4483-first-write-seed-witness.test.ts` and
   `tests/index-4483-late-baseline.test.ts`.
 - Every writer that names the files it will change takes the same seed before
-  it writes (#5553), through `captureWriterSeeds` in `clients/runtime-tool-call.ts`:
+  it writes (#5553), through `captureWriterSeeds` in `clients/pre-edit-capture.ts`:
   a bash command's written paths, an applied `ast_grep_replace`'s `paths`, an
   applied LSP rename's file, an unclassified tool's one path while the
   observational net still arms for it, and a tool learned from one observation.

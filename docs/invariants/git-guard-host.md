@@ -112,10 +112,10 @@
   imports its own host modules from `clients/mcp/` directly. A mirrored
   capability is one engine method plus one route. MCP transport remains
   hand-rolled and dependency-free.
-- Host SDK imports are type-only, except the one lazy, caught lookup of pi's
-  `withFileMutationQueue` in `index.ts` (#3506), admitted by count in
-  `tests/host-sdk-type-only.test.ts`; `clients/file-mutation-queue.ts` detects
-  and records a second SDK copy. Runtime dependencies belong in
-  `dependencies`.
+- Host SDK imports are type-only, except one lazy import in `index.ts` (#3506),
+  which `tests/host-sdk-type-only.test.ts` admits by count.
+  `clients/file-mutation-queue.ts` uses it to look up pi's
+  `withFileMutationQueue`, and records a failed lookup or a second SDK copy.
+  Runtime dependencies belong in `dependencies`.
 
 </important>
