@@ -475,33 +475,63 @@ describe("a failed autofix is told apart from nothing to fix (#6828)", () => {
 		expect(result.failures).toEqual([]);
 	});
 
-	// A fixer can rewrite the file and then fail: both facts are kept.
-	it("ruff: a run that rewrites and times out counts the change and the failure", async () => {
-		fs.writeFileSync(path.join(env.tmpDir, "ruff.toml"), "");
-		const filePath = path.join(env.tmpDir, "app.py");
-		fs.writeFileSync(filePath, "x = 1\n");
-		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
-			if (!args.includes("--fix"))
-				return { status: 1, stdout: '[{"fix":{}}]', stderr: "" };
-			fs.writeFileSync(filePath, "x = 2\n");
-			return {
-				status: null,
-				stdout: "",
-				stderr: "",
-				failure: "timeout",
-				error: new Error("Process timed out"),
+	// A fixer can rewrite the file and then fail: both facts reach the caller,
+	// also when the pre-check's report could not be read (#6839).
+	it.each([
+		["a readable pre-check", true],
+		["an unreadable pre-check", false],
+	])(
+		"ruff: a run that rewrites and times out keeps both facts, after %s",
+		async (_name, readable) => {
+			fs.writeFileSync(path.join(env.tmpDir, "ruff.toml"), "");
+			const filePath = path.join(env.tmpDir, "app.py");
+			fs.writeFileSync(filePath, "x = 1\n");
+			const at = { row: 1, column: 1 };
+			const finding = {
+				code: "F401",
+				message: "unused",
+				filename: filePath,
+				location: at,
+				end_location: at,
+				fix: { applicability: "safe" },
 			};
-		});
-		const ruff = new RuffClient();
-		ruff.resolveCommandForFile = async () => ({ command: "ruff" }) as never;
+			safeSpawnAsync.mockImplementation(
+				async (_cmd: string, args: string[]) => {
+					if (!args.includes("--fix"))
+						return {
+							status: 1,
+							stdout: readable ? JSON.stringify([finding]) : "",
+							stderr: "",
+						};
+					fs.writeFileSync(filePath, "x = 2\n");
+					return {
+						status: null,
+						stdout: "",
+						stderr: "",
+						failure: "timeout",
+						error: new Error("Process timed out"),
+					};
+				},
+			);
+			const ruff = new RuffClient();
+			ruff.resolveCommandForFile = async () => ({ command: "ruff" }) as never;
 
-		const result = await ruff.fixFileAsync(filePath, env.tmpDir, "ruff");
+			const result = await runAutofix(
+				filePath,
+				env.tmpDir,
+				() => false,
+				() => {},
+				{
+					biomeClient: new BiomeClient(),
+					ruffClient: ruff,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
 
-		expect(result).toMatchObject({
-			changed: true,
-			failed: "Process timed out",
-		});
-	});
+			expect(result.autofixTools).toEqual(["ruff:1"]);
+			expect(result.failures).toEqual(["ruff: Process timed out"]);
+		},
+	);
 
 	// Recurrence (#6839 F1): oxlint exits 1 and prints a banner before its JSON
 	// when every file it is named is excluded, so each write of such a file read

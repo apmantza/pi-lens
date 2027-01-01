@@ -151,6 +151,17 @@ describe("format and autofix verdicts (#6475)", () => {
 		expect(verdict.idle ?? false).toBe(status === "pass");
 	});
 
+	// Recurrence (#6839): right bytes hid that the fixer said it failed.
+	it("fails a right fix by a tool that also failed", () => {
+		const row = fix(["t"], "b");
+		const seen = { ...row, result: { ...row.result, failures: ["t: crash"] } };
+		const verdict = classifyAutofixRow(seen, { tool: "t", expected: "b" });
+		expect(verdict).toMatchObject({
+			status: "fail",
+			detail: "t failed: t: crash",
+		});
+	});
+
 	// Recurrence: on `.kt` ktlint fixes the file beside detekt, and the detekt
 	// row read that as detekt's own fix.
 	it("fails a fix that another tool applied", () => {

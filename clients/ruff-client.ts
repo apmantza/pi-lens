@@ -196,12 +196,13 @@ export class RuffClient {
 			}
 
 			// The pre-check counts fixable findings of a file `check --fix` may skip
-			// as excluded: nothing was fixed unless the bytes changed.
+			// as excluded: nothing was fixed unless the bytes changed. A rewrite
+			// counts as one when the pre-check could not say how many.
 			const failed = autofixFailure(fix, getAutofixCapability("ruff"));
 			return {
 				success: failed === undefined,
 				changed,
-				fixed: changed ? fixableCount : 0,
+				fixed: changed ? Math.max(1, fixableCount) : 0,
 				failed,
 			};
 		} catch (err: any) {
