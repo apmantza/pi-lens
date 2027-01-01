@@ -235,8 +235,9 @@ describe.skipIf(process.platform !== "linux")(
 			// The group must outlive SIGTERM. A plain `sleep` group dies on the
 			// ladder's SIGTERM and is reaped soon after. Once it is gone, any sweep
 			// of the held groups retires the hold, and the tick's SIGKILL is refused
-			// (#4909). CI recorded that state twice; which caller swept there is not
-			// known, and nothing in this case sweeps before the tick.
+			// (#4909). CI recorded that state in run 53146123126 (#6870); which
+			// caller swept there is not known, and nothing in this case sweeps once
+			// the group is gone and before the tick.
 			// The descendant here ignores SIGTERM, so the group is alive at the
 			// tick and the SIGKILL below is the signal this case observes.
 			const { handle, descendant } = await launchGroupOutlivingItsLeader();
