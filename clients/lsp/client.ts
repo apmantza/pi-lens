@@ -156,8 +156,7 @@ import {
 	ADVERTISED_POSITION_ENCODINGS,
 	ingestHoverResult,
 	ingestLspDiagnostics,
-	codeActionWireRange,
-	toWireDiagnostics,
+	codeActionWireParams,
 	toWirePosition,
 	negotiatePositionEncoding,
 	type PositionEncoding,
@@ -7607,7 +7606,7 @@ export async function createLSPClient(options: {
 				"textDocument/codeAction",
 				{
 					textDocument: { uri },
-					range: codeActionWireRange(
+					...codeActionWireParams(
 						state,
 						filePath,
 						stored,
@@ -7616,9 +7615,6 @@ export async function createLSPClient(options: {
 						endLine,
 						endCharacter,
 					),
-					context: {
-						diagnostics: toWireDiagnostics(state, stored),
-					},
 				},
 				filePath,
 			);
