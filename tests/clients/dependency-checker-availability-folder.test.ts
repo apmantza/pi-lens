@@ -22,6 +22,8 @@ import {
 } from "./test-utils.js";
 
 const install = vi.hoisted(() => ({ dir: "", done: new Set<string>() }));
+/** How a bare `madge` on PATH answers: not there, unless a case says so. */
+const pathMadge = vi.hoisted(() => ({ timesOut: false }));
 const spawned = vi.hoisted(() => [] as Array<{ cmd: string; args: string[] }>);
 
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
@@ -29,6 +31,16 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 	const nodePath = await import("node:path");
 	const answer = async (cmd: string, args: string[] = []) => {
 		spawned.push({ cmd, args });
+		if (cmd === "madge" && pathMadge.timesOut) {
+			return {
+				status: null,
+				stdout: "",
+				stderr: "",
+				failure: "timeout",
+				error: new Error("timed out"),
+				spawnFailure: { kind: "timeout" },
+			};
+		}
 		// A bare name, and every other tool, is not on this host.
 		if (
 			!nodePath.isAbsolute(cmd) ||
@@ -102,6 +114,7 @@ beforeEach(async () => {
 	await installLspServiceDouble();
 	setProjectTrustState("trusted");
 	spawned.length = 0;
+	pathMadge.timesOut = false;
 	const env = setupTestEnvironment("pi-lens-madge-folder-", {
 		rootMarker: false,
 	});
@@ -185,10 +198,13 @@ async function sessionStart(depChecker: DependencyChecker): Promise<string[]> {
 	return lines.filter((line) => line.startsWith("session_start madge: "));
 }
 
-async function turnEnd(depChecker: DependencyChecker): Promise<void> {
+async function turnEnd(
+	depChecker: DependencyChecker,
+	cwd = parent,
+): Promise<void> {
 	await checkTurnEndCircularImports(
 		{
-			cwd: parent,
+			cwd,
 			dbg: () => {},
 			storedLateOnly: false,
 			signal: undefined,
@@ -274,4 +290,26 @@ it("does not answer for the parent with the session folder's yes", async () => {
 	expect(await checker.ensureAvailable(parent)).toBe(false);
 	expect(checker.getAvailabilityVerdict(parent).outcome).toBe("missing");
 	expect(checker.getAvailabilityVerdict(session).outcome).toBe("success");
+});
+
+// The other direction: the scan folder has madge and the host's folder has none.
+it("the turn-end lane asks for the folder it scans, not the host's", async () => {
+	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "1");
+	vi.spyOn(process, "cwd").mockReturnValue(parent);
+	for (const name of ["a.ts", "b.ts"]) {
+		fs.copyFileSync(path.join(parent, name), path.join(session, name));
+	}
+
+	await turnEnd(new DependencyChecker(), session);
+
+	expect(scans()).toEqual([path.join(session, "a.ts")]);
+});
+
+it("mode=full words its reason from the scan folder's probe", async () => {
+	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "1");
+	pathMadge.timesOut = true;
+
+	const result = await modeFull(new DependencyChecker());
+
+	expect(result.cold).toContain("retry cooldown");
 });
