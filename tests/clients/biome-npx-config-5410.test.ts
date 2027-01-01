@@ -166,6 +166,7 @@ describe.skipIf(process.platform === "win32")(
 			const { runAutofix } = await import("../../clients/pipeline.js");
 			const { BiomeClient } = await import("../../clients/biome-client.js");
 			const biomeClient = new BiomeClient();
+			const acquire = vi.fn(async () => {});
 			const run = () =>
 				runAutofix(
 					target,
@@ -177,8 +178,10 @@ describe.skipIf(process.platform === "win32")(
 						ruffClient: {} as never,
 						fixedThisTurn: new Set(),
 					},
+					undefined,
+					{ acquire, enter: async () => {}, release: () => {} },
 				);
-			return { target, run };
+			return { target, run, acquire };
 		}
 
 		it("fixes a subpackage's file with its own biome when installs are off", async () => {
@@ -189,11 +192,16 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it("asks the installer once for a project with no biome, not on every edit", async () => {
-			const { target, run } = await autofixSubpackage(env.tmpDir, false);
+			const { target, run, acquire } = await autofixSubpackage(
+				env.tmpDir,
+				false,
+			);
 			await run();
 			await run();
 			await run();
 			expect(install.calls).toBe(1);
+			// With nothing to run, pi's edits are never held back.
+			expect(acquire).not.toHaveBeenCalled();
 			expect(fs.readFileSync(target, "utf-8")).toBe(SOURCE);
 		});
 	},
