@@ -259,6 +259,19 @@ export function settleRow(
 /** One autofix row's verdict: the tool must be selected and apply its fix. */
 export function classifyAutofixRow({ before, after, result }, fx) {
 	const attempted = result.attemptedTools.includes(fx.tool);
+	if (fx.excluded && attempted) {
+		const failures = result.failures?.join("; ");
+		return before === after && !failures
+			? {
+					status: "pass",
+					detail: `${fx.tool} left the excluded file alone`,
+					idle: true,
+				}
+			: {
+					status: "fail",
+					detail: `${fx.tool} on an excluded file: ${failures || "rewrote it"}`,
+				};
+	}
 	// The tool itself fixed it: `.kt` runs ktlint beside detekt.
 	const applied =
 		result.autofixTools.some((t) => t.startsWith(`${fx.tool}:`)) &&

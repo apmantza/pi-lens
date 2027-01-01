@@ -137,6 +137,20 @@ describe("format and autofix verdicts (#6475)", () => {
 		expect(classifyAutofixRow(row, { tool: "t", ...fx }).status).toBe(status);
 	});
 
+	// Recurrence (#6839): an excluded file read as a failed fixer on every write.
+	it.each([
+		["left alone", fix(["t"], "a", 0), [], "pass"],
+		["said to have failed", fix(["t"], "a", 0), ["t: no files"], "fail"],
+		["rewritten", fix(["t"], "b"), [], "fail"],
+		["not selected", fix([], "a", 0), [], "skip"],
+	])("excluded file %s", (_name, row, failures, status) => {
+		const seen = { ...row, result: { ...row.result, failures } };
+		const verdict = classifyAutofixRow(seen, { tool: "t", excluded: {} });
+		expect(verdict.status).toBe(status);
+		// A pass here did no work: settleRow must ask whether the tool answers.
+		expect(verdict.idle ?? false).toBe(status === "pass");
+	});
+
 	// Recurrence: on `.kt` ktlint fixes the file beside detekt, and the detekt
 	// row read that as detekt's own fix.
 	it("fails a fix that another tool applied", () => {
