@@ -974,7 +974,7 @@ describe.skipIf(ambientSocketNameIsShared())(
 			["a list", [], true],
 		])("edit as %s", async (_name, edit, records) => {
 			const at = path.join(project.proj, "src/asked.ts");
-			const before = project.recordOf("src/asked.ts").changeLog.length;
+			const before = project.recordOf("src/asked.ts").changeLog;
 			const reply = await requestWarmAnalyze(
 				project.proj,
 				at,
@@ -982,8 +982,12 @@ describe.skipIf(ambientSocketNameIsShared())(
 				edit as never,
 			);
 			expect(reply?.filePath).toBe(at);
-			expect(project.recordOf("src/asked.ts").changeLog.length > before).toBe(
-				records,
+			// The rows are not in the order they were logged.
+			const added = project
+				.recordOf("src/asked.ts")
+				.changeLog.filter((row) => !before.includes(row));
+			expect(added).toEqual(
+				records ? [expect.stringContaining("agent-tool:unknown ")] : [],
 			);
 		});
 	},
