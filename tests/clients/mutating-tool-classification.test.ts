@@ -265,6 +265,94 @@ describe("#2423 acceptance 1 — a third-party edit reaches the bookkeeping chai
 		}
 	});
 
+	// Recurrence (#6776): the box around two distant hunks also reads as an edit
+	// of every line between them.
+	it("records each range of an edit of two places", async () => {
+		await stubPipeline();
+		const env = setupTestEnvironment("pi-lens-6776-two-places-");
+		try {
+			const filePath = path.join(env.tmpDir, "two.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const cacheManager = new CacheManager(false);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.setTelemetryIdentity({ sessionId: "s-6776-two-places" });
+			runtime.beginTurn();
+			const place = (anchor: string) => ({
+				set_line: { anchor, new_text: "x" },
+			});
+			const event = {
+				toolName: "hashline_edit",
+				toolCallId: "call-two-places",
+				input: { path: filePath, operations: [place("1:ab"), place("4:ab")] },
+				content: [{ type: "text", text: "edited" }],
+			};
+			runPreflight(event, filePath);
+			await handleToolResult(toolResultDeps({ event, runtime, cacheManager }));
+
+			const [entry] = Object.values(
+				cacheManager.readTurnState(env.tmpDir).files,
+			);
+			expect(entry?.modifiedRanges).toEqual([
+				{ start: 1, end: 1 },
+				{ start: 4, end: 4 },
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6833 review F1, F2): a file over the 8 MiB read limit was logged
+	// as an edit of line 1, and a `details.diff` that is no text lost the edit.
+	it.each<
+		[string, number, Record<string, unknown>, [unknown, unknown, unknown]]
+	>([
+		[
+			"a write of 9 MiB: every line of it",
+			900_000,
+			{ toolName: "write" },
+			[[{ start: 1, end: 900_001 }], false, { start: 1, end: 900_001 }],
+		],
+		...[{ hunks: 1 }, "", ["+1 a"]].map(
+			(diff): [string, number, Record<string, unknown>, [null, null, null]] => [
+				`an edit whose diff is ${JSON.stringify(diff)}: as one without a diff`,
+				3,
+				{ toolName: "edit", details: { diff } },
+				[null, null, null],
+			],
+		),
+	])("records %s", async (_name, lines, sent, expected) => {
+		await stubPipeline();
+		const env = setupTestEnvironment("pi-lens-6776-record-");
+		try {
+			const filePath = path.join(env.tmpDir, "one.ts");
+			fs.writeFileSync(filePath, "const a=1\n".repeat(lines));
+			const cacheManager = new CacheManager(false);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.setTelemetryIdentity({ sessionId: "s-6776-record" });
+			runtime.beginTurn();
+			const event = {
+				toolCallId: "call-record",
+				input: { path: filePath },
+				content: [{ type: "text", text: "done" }],
+				...sent,
+			};
+			await handleToolResult(toolResultDeps({ event, runtime, cacheManager }));
+			const { files } = cacheManager.readTurnState(env.tmpDir);
+			const [entry] = Object.values(files);
+			expect(
+				readChangesSince(env.tmpDir, 0).map(({ changedRange }) => [
+					entry?.modifiedRanges ?? null,
+					entry?.importsChanged ?? null,
+					changedRange ?? null,
+				]),
+			).toEqual([expected]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("still ignores a tool that neither names nor shapes a mutation", async () => {
 		await stubPipeline();
 		const env = setupTestEnvironment("pi-lens-2423-negative-");

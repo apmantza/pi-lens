@@ -54,7 +54,7 @@ import {
 	registerSearchReads,
 	type SearchReadLocation,
 } from "./search-read-registration.js";
-import type { CacheManager } from "./cache-manager.js";
+import type { CacheManager, ModifiedRange } from "./cache-manager.js";
 import {
 	invalidateProjectIgnoreMatcherForPath,
 	isPiLensInternalPath,
@@ -147,6 +147,12 @@ import type {
 } from "./runtime-coordinator.js";
 import { EXPANSION_LIMIT_LINES } from "./read-expansion.js";
 import { type CascadeWrite, noteCascadeWrite } from "./cascade-format.js";
+import {
+	diffTouchesImports,
+	type FileEdited,
+	recordFileEdited,
+} from "./file-edited.js";
+import { rangesOfLines } from "./line-alignment.js";
 import {
 	checkoutInScopeAt,
 	resyncGitGuardAfterRetire,
@@ -929,34 +935,36 @@ function ensureToolResultClients(
 	});
 }
 
-function parseDiffRanges(diff: string): { start: number; end: number }[] {
-	const changedLines: number[] = [];
-	for (const line of diff.split("\n")) {
-		const match = line.match(/^[+-]\s*(\d+)\s/);
-		if (match) {
-			changedLines.push(Number.parseInt(match[1], 10));
-		}
-	}
+/** The lines pi's display diff numbers as added or removed. */
+function parseDiffRanges(diff: string): ModifiedRange[] {
+	return rangesOfLines(
+		diff.split("\n").flatMap((line) => {
+			const match = line.match(/^[+-]\s*(\d+)\s/);
+			return match ? [Number.parseInt(match[1], 10)] : [];
+		}),
+	);
+}
 
-	if (changedLines.length === 0) return [];
-
-	const sorted = [...new Set(changedLines)].sort((a, b) => a - b);
-	const ranges: { start: number; end: number }[] = [];
-	let rangeStart = sorted[0];
-	let rangeEnd = sorted[0];
-
-	for (const line of sorted.slice(1)) {
-		if (line <= rangeEnd + 1) {
-			rangeEnd = line;
-		} else {
-			ranges.push({ start: rangeStart, end: rangeEnd });
-			rangeStart = line;
-			rangeEnd = line;
-		}
-	}
-	ranges.push({ start: rangeStart, end: rangeEnd });
-
-	return ranges;
+/** What a classified call says it changed, as `recordFileEdited` takes it. */
+function changesOfCall(
+	mutation: MutatingToolClassification,
+	details: Partial<EditToolDetails> | undefined,
+): Pick<FileEdited, "lines" | "importsChanged"> {
+	if (mutation.kind === "write") return { lines: "whole" };
+	// #1334 S6: the host declares `diff` required; this reads what it sent.
+	const diff: unknown = details?.diff;
+	if (typeof diff === "string" && diff)
+		return {
+			lines: parseDiffRanges(diff),
+			importsChanged: diffTouchesImports(diff),
+		};
+	// #2423: a third-party edit ships no `details.diff`. Its shape adapter
+	// resolved the lines from the tool's own input, or no anchor resolved.
+	if (mutation.editRanges?.length)
+		return {
+			lines: mutation.editRanges.map(([start, end]) => ({ start, end })),
+		};
+	return { lines: mutation.provenance === "declared" ? "unknown" : [] };
 }
 
 // Deduplicates tool_result calls for the same post-write file state.
@@ -1100,7 +1108,7 @@ export type PipelineDispatchClaim =
  * ## Why this is NOT folded into `dispatchPipelineAnalysis`
  *
  * On the classified chain the latch check sits ABOVE `addModifiedRange` and
- * `recordToolResultWrite`. Moving it down into the helper would write
+ * `recordFileEdited`. Moving it down into the helper would write
  * `turn-state.json` ranges and an attributed change-log receipt for a state
  * already analysed this turn — the duplicate-recording inversion #2464 exists
  * to remove.
@@ -1600,9 +1608,9 @@ function publishInlineVerdict(args: {
 /**
  * #2464: the pipeline's own lint/diagnostics dispatch, factored out of the
  * block below that ALSO writes `turn-state.json` modified ranges and the
- * attributed change-log receipt (`recordToolResultWrite`, #5551). The
+ * attributed change-log receipt (`recordFileEdited`, #6776). The
  * classified chain in `handleToolResult` still does both, ahead of this
- * dispatch — see the call site right after `recordToolResultWrite` below.
+ * dispatch — see the call site right after `recordFileEdited` below.
  *
  * The observed-mutation early return (#2430/#2449 round 4, S4) is the SECOND
  * caller: the mutation bridge already recorded the turn-state range and the
@@ -4619,7 +4627,7 @@ export async function handleToolResult(
 	// #2464 review round 3 (F1): the in-flight dedup and the already-analysed
 	// latch moved into `claimPipelineDispatch`, shared verbatim with the observed
 	// call site, which shipped round 2 with NEITHER check. The position is
-	// unchanged — still ABOVE `recordToolResultWrite`, so a
+	// unchanged — still ABOVE `recordFileEdited`, so a
 	// duplicate state still writes no turn-state range and no change-log
 	// receipt. Nothing may await between this claim and the dispatch below: the
 	// claim is only atomic because `dispatchPipelineAnalysis` registers before
@@ -4698,98 +4706,29 @@ export async function handleToolResult(
 	// #3507: the turn this token was drawn in orders it across turns (#3540
 	// r2: the order turn, which a session reset never restarts).
 	const writeOrderTurn = runtime.writeOrderTurn;
-	let modifiedRanges: Array<{ start: number; end: number }> | undefined;
-	// #2423: ranges a shape adapter resolved from the tool's own input. Only a
-	// classified non-native edit shape sets these — a plain host `edit` carries
-	// its ranges in `details.diff` and is handled by the branch below.
-	const adapterRanges: Array<{ start: number; end: number }> | undefined =
-		mutation.editRanges && mutation.editRanges.length > 0
-			? mutation.editRanges.map(([start, end]) => ({ start, end }))
-			: mutation.touchedLines
-				? [{ start: mutation.touchedLines[0], end: mutation.touchedLines[1] }]
-				: undefined;
-	let importsChanged = false;
-	try {
-		// #1334 S6: the host DECLARES this payload (`EditToolDetails`, a
-		// type-only export), so use it instead of re-declaring `{ diff?: string }`
-		// here — the ad-hoc shape hid the sibling `patch`/`firstChangedLine`
-		// fields. `Partial<>` keeps the defensive posture: the host types mark
-		// `diff` required, but this runs against whatever a live host actually
-		// sent, and the `details?.diff` truthiness check below is what the code
-		// has always relied on.
-		const details = event.details as Partial<EditToolDetails> | undefined;
-		dbg(
-			`tool_result: details.diff=${details?.diff ? "present" : "missing"}, details keys: ${Object.keys(event.details || {}).join(", ")}`,
-		);
-		if (mutation.kind === "edit" && details?.diff) {
-			const diff = details.diff;
-			dbg(
-				`tool_result: diff content (first 500 chars): ${diff.substring(0, 500)}`,
-			);
-			modifiedRanges = parseDiffRanges(diff);
-			importsChanged = /import\s/.test(diff) || /from\s+['"]/.test(diff);
-			dbg(
-				`tool_result: parsed ${modifiedRanges.length} ranges, importsChanged=${importsChanged}`,
-			);
-		} else if (
-			mutation.kind === "edit" &&
-			adapterRanges &&
-			nodeFs.existsSync(filePath)
-		) {
-			// #2423: a third-party edit tool ships no host `details.diff`, so the
-			// diff branch above never fires and the file used to leave `files: {}`
-			// empty in turn-state.json. The shape adapter already resolved which
-			// lines the call touched — use those.
-			const content = nodeFs.readFileSync(filePath, "utf-8");
-			importsChanged = /^import\s/m.test(content);
-			modifiedRanges = adapterRanges;
-		} else if (
-			mutation.kind === "edit" &&
-			mutation.provenance === "declared" &&
-			nodeFs.existsSync(filePath)
-		) {
-			// #2423 review round 1 (F1): a third-party edit whose anchors did not
-			// resolve — a stale anchor, or the read-guard preflight never ran to
-			// resolve them — still CHANGED the file. Recording the whole file is a
-			// deliberate superset: turn state exists to say "this file changed,
-			// format and attribute it", and an empty `files` map is the exact
-			// symptom the issue reports. A host `edit` keeps its old behavior,
-			// because its ranges come from `details.diff` above.
-			const content = nodeFs.readFileSync(filePath, "utf-8");
-			importsChanged = /^import\s/m.test(content);
-			modifiedRanges = [{ start: 1, end: content.split("\n").length }];
-		} else if (mutation.kind === "write" && nodeFs.existsSync(filePath)) {
-			const content = nodeFs.readFileSync(filePath, "utf-8");
-			importsChanged = /^import\s/m.test(content);
-			modifiedRanges = [{ start: 1, end: content.split("\n").length }];
-		}
-	} catch (err) {
-		dbg(`turn state tracking error: ${err}`);
-		dbg(`turn state tracking error stack: ${(err as Error).stack}`);
-	}
-
-	// #5551: the call's own write records through the one writer body, one
-	// turn range per hunk while the session lives (#3596: turn-state.json is
-	// the live session's worklist, #2504) and its change-log row whatever the
-	// session, because the bytes landed.
-	recordToolResultWrite({
-		analysisRootMode,
-		runtime,
-		cacheManager,
-		session: writeSession,
-		filePath,
-		kind: mutation.kind,
-		hunks: modifiedRanges ?? [],
-		importsChanged,
-		turnStateCwd,
-		source: deps._mutationSourceOverride ?? sourceForMutation(mutation),
-		sessionId: deps.sessionId,
-		getFlag,
-		dbg,
-	});
-	// #5812 F2: the write outdates the file's last verdict before the early
-	// return below, which dispatches nothing when the clients are not ready.
-	noteCascadeWrite(filePath, []);
+	// Before every early return below: a session that ended or clients that are
+	// not ready dispatch nothing, and the bytes landed all the same.
+	const modifiedRanges = recordFileEdited(
+		{
+			filePath,
+			kind: mutation.kind,
+			source: deps._mutationSourceOverride ?? sourceForMutation(mutation),
+			...changesOfCall(
+				mutation,
+				event.details as Partial<EditToolDetails> | undefined,
+			),
+		},
+		{
+			analysisRootMode,
+			runtime,
+			cacheManager,
+			session: writeSession,
+			turnStateCwd,
+			sessionId: deps.sessionId,
+			getFlag,
+			dbg,
+		},
+	);
 
 	const turnStateMs = Date.now() - toolResultStart;
 	logLatency({

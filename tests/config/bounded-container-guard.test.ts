@@ -519,7 +519,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		// file's next extraction without a trap deletes it.
 		"clients/review-graph/builder.ts#touchWorkspaceGraph:cef88570",
 		"clients/review-graph/workspace-modules.ts#getDownstreamModules:49987247",
-		"clients/runtime-tool-result.ts#parseDiffRanges:eb9b9896",
+		"clients/runtime-tool-result.ts#changesOfCall:eb9b9896",
 		"clients/runtime-tool-result.ts#inFlightPipelines:5e20396b",
 		"clients/sgconfig.ts#materializeMergedRuleDir:8f144dfd",
 		"clients/tool-policy.ts#GRADLE_BUILD_LOGIC_SCAN_MAX_ENTRIES:2ff14979",

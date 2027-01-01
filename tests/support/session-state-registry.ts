@@ -2293,6 +2293,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"warm word-index cache keyed by path with its own freshness check. #2455 fix round 2: the widened detector (any class declared in clients/, not just clear()/delete()-owning ones) also now flags `warmGraphFacts`, a module-scope FactStore. #2455 fix round 3, F3: an earlier draft of this exemption claimed the MCP server has no pi session_start boundary to hook into. That is false — `clients/mcp/session.ts`'s runSessionStart calls handleSessionStart, and `mcp/server.ts` runs it both at boot (:252) and from the `pilens_session_start` tool (:1631) — so the exemption rests only on its real merits. `warmGraphFacts` is deliberately reused across calls by design (#536: buildOrUpdateGraph's incremental/cached tiers key off a stable instance, so a fresh store per call would defeat that reuse), and its entity-snapshot diff self-heals on eviction (wasBoundedSessionFactEvicted). It is NOT risk-free: the entity-snapshot key has no cwd component, so a warm process serving two projects that share a relative path could cross-contaminate a diff — filed as #2477, out of scope for the detector fix itself.",
 	},
+	"mcp/hook-edit.ts": {
+		ownerKey:
+			"process-wide: the tool-call ids of recorded edits, unique per call whatever session made it",
+		reason:
+			"#6776: two hooks can report one edit, so its id is kept for the second report, 256 at most (BoundedSet). A session_start reset between the two would record the edit twice.",
+	},
 	"mcp/session.ts": {
 		ownerKey: "session",
 		sessionSeamException:
@@ -2978,6 +2984,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// name) is now counted (2 → 3) under the widened "declared in clients/,
 	// any export shape" predicate. See this file's EXEMPT_SESSION_STATE_FILES
 	// entry above. #5394: 4 -> 5 for `inspectedConfigFingerprints` (BoundedLruCache).
+	"mcp/hook-edit.ts": 1,
 	"mcp/session.ts": 5,
 	"memory-sampler.ts": 0,
 	// #5086: the frozen node-kind tables moved here from complexity-client.ts,
