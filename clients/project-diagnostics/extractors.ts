@@ -1,3 +1,4 @@
+import { truncateForLedger } from "../ledger-bounds.js";
 import type {
 	AvailabilityCause,
 	AvailabilityOutcome,
@@ -131,6 +132,8 @@ export interface AvailabilityVerdictLike {
 	cause: AvailabilityCause | null;
 	/** Epoch ms after which a transient verdict may be re-probed; 0 = latched. */
 	retryAtMs: number;
+	/** Output of a present binary that rejected its version check. */
+	rejectedOutput?: string;
 }
 
 /**
@@ -162,6 +165,16 @@ export function reasonFromAvailabilityVerdict(
 		const remainingMs = verdict.retryAtMs - Date.now();
 		const remainingS = remainingMs > 0 ? Math.round(remainingMs / 1000) : 0;
 		return `${tool} availability probe — retry cooldown (${remainingS}s), not a missing install`;
+	}
+	if (cause === "probe-rejected") {
+		// The tool is installed. Its version check also reads the project's own
+		// config, so a broken config lands here (#6475).
+		const lines = (verdict.rejectedOutput ?? "")
+			.split("\n")
+			.map((line) => line.trim())
+			.filter(Boolean);
+		const said = lines.find((line) => /error/i.test(line)) ?? lines[0];
+		return `${tool} was found but refused to run${said ? `: ${truncateForLedger(said)}` : ""}`;
 	}
 	if (outcome === "non-installable") {
 		return `${tool} unavailable on this host (non-installable)`;
