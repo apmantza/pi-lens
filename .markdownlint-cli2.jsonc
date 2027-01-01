@@ -60,8 +60,7 @@
     // intended as ATX headings, and CommonMark itself does not render them
     // as headings (no space after '#'). False-positive-prone for this repo.
     "MD018": false,
-    // AGENTS.md uses tab-indented tables/data
-    // blocks (copy-pasted from tool output).
+    // CHANGELOG.md and HISTORY.md hold tab characters.
     "MD010": false,
     // docs/ast-grep_rules_catalog.md is a generated rule catalog; its table
     // cells embed raw rule-message text (e.g. a trailing "`" before a

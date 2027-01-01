@@ -428,7 +428,9 @@ complete field definitions are in
 
 Shared idle window (ms) after which every language-service client releases its
 hydrated program and shuts down, rebuilding on the next request, on the pi host
-and the MCP host alike. Only servers declared `resident` stay (#5700): today
+and the MCP host alike. In pi, all servers also stop about six minutes after
+the last turn end. This window does not stop a server
+declared `resident` (#5700): today
 the five project indexers held by #3952 (expert, kotlin, powershell, rust,
 svelte). Which servers are declared which way, and the nightly measurement
 behind each declaration, is in
