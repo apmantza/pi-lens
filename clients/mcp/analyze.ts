@@ -12,10 +12,13 @@
  * + perf impact first-hand rather than inferring it from pasted logs.
  */
 
-import { canWriteAnalysisRoot, resolveAnalysisRoot } from "../analysis-root.js";
+import {
+	type AnalysisRootMode,
+	canWriteAnalysisRoot,
+	resolveAnalysisRoot,
+} from "../analysis-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { CacheManager, MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
 import {
 	CASCADE_GRAPH_KINDS,
 	dispatchLintWithResult,
@@ -414,13 +417,15 @@ export interface AnalyzeFileOptions {
 	 */
 	record?: boolean;
 	/**
-	 * Mark the file as edited-this-turn in on-disk turn-state, so a subsequent
-	 * `pilens_turn_end` (knip/jscpd/dep/tests/cascade) picks it up with no
-	 * explicit file list. Default false — only the edit-detection paths (the
-	 * warm `pilens_analyze` and the PostToolUse-hook bin) enable it, so `fresh`
-	 * benchmarking doesn't pollute the real turn-state.
+	 * Called once the file is known not to be ignored, before anything analyses
+	 * it, with the paths resolved: where the after-edit hook records its edit
+	 * (#6776), so a dispatch that throws does not lose it.
 	 */
-	registerTurnState?: boolean;
+	beforeAnalysis?: (file: {
+		filePath: string;
+		cwd: string;
+		analysisRootMode: AnalysisRootMode;
+	}) => void;
 	/**
 	 * Maintain the review graph for this file after a successful dispatch — the
 	 * SAME `buildOrUpdateGraph` call pi's per-edit cascade path makes
@@ -440,8 +445,6 @@ export interface AnalyzeFileOptions {
 	 * stays read-only.
 	 */
 	updateGraph?: boolean;
-	/** Explicit MCP writer identity; null must never erase a pi owner. */
-	ownerId?: string;
 }
 
 /**
@@ -589,6 +592,7 @@ export async function analyzeFile(
 	// plan below, and whether this call may write SESSION state for the file —
 	// an adopted (foreign) root is served read-only here too.
 	const analysisRootMode = resolveAnalysisRoot(absPath, cwd);
+	options.beforeAnalysis?.({ filePath: absPath, cwd, analysisRootMode });
 	if (options.warmLsp !== false) {
 		await warmLspForFile(absPath, host);
 	}
@@ -645,25 +649,6 @@ export async function analyzeFile(
 		);
 		if (result.diagnostics.length > 0) {
 			getDiagnosticTracker().trackShown(result.diagnostics);
-		}
-	}
-
-	if (options.registerTurnState) {
-		// Full-file range, importsChanged=true (conservative → dep/knip re-check
-		// broadly). Clear any stale pi session ID because the MCP Stop route owns
-		// this workspace-scoped worklist independently. Best-effort.
-		try {
-			const lineCount = fs.readFileSync(absPath, "utf8").split("\n").length;
-			new CacheManager().addModifiedRange(
-				absPath,
-				{ start: 1, end: lineCount },
-				true,
-				cwd,
-				options.ownerId ?? MCP_TURN_STATE_OWNER_ID,
-				"mcp",
-			);
-		} catch {
-			// unreadable — skip turn-state registration
 		}
 	}
 
