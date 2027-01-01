@@ -427,12 +427,12 @@ describe("project diagnostics adapters", () => {
 			severity: "warning",
 			runner: "jscpd",
 			rule: "jscpd:duplicate",
-			message: `Duplicate code (18 lines) — also at ${path.join("src", "b.ts")}:80`,
+			message: `Duplicate code (18 lines) — also at src/b.ts:80`,
 		});
 		expect(diags[1]).toMatchObject({
 			filePath: path.join(tmp, "src/b.ts"),
 			line: 80,
-			message: `Duplicate code (18 lines) — also at ${path.join("src", "a.ts")}:42`,
+			message: `Duplicate code (18 lines) — also at src/a.ts:42`,
 		});
 	});
 
