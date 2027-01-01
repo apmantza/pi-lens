@@ -8,9 +8,9 @@ type ListedTool = {
 };
 
 const READ_CONTRACT =
-	"An outline shows shape, not bodies, and does not satisfy read-before-edit; `read_symbol` and `read_enclosing` return body text and record read coverage.";
+	"An outline does not count as a read for read-before-edit; `read_symbol` and `read_enclosing` bodies do.";
 const READ_CONTRACT_MCP =
-	"An outline shows shape, not bodies, and does not satisfy read-before-edit; `pilens_read_symbol` and `pilens_read_enclosing` return body text and record read coverage.";
+	"An outline does not count as a read for read-before-edit; `pilens_read_symbol` and `pilens_read_enclosing` bodies do.";
 const AST_OUTLINE_CONTRACT =
 	"An outline shows structure, not a symbol body, and does not satisfy read-before-edit; use read_symbol or read_enclosing for body coverage.";
 const MARK_CONTRACT =
@@ -20,12 +20,12 @@ const CONFIG_ARGS = "no command arguments beyond the binary";
 const CONFIG_DENY =
 	"tier-denied LSP decision cannot be lifted by a nearer config";
 const COLD_CACHE =
-	"On a cold cache, project_report and symbol_search return available: false with a retry hint and start a non-blocking background build; module_report degrades to outline-only with cache freshness explicit.";
+	"On a cold cache, project_report and symbol_search return available: false with a retry hint and build in the background; module_report returns an outline only and states cache freshness.";
 // The MCP surface serves the same sentence with the names it registers: the
 // shared description and the MCP literals route through translateGuidanceToolNames
 // (#5136 F1). A substring that matches both spellings would pass either one.
 const COLD_CACHE_MCP =
-	"On a cold cache, pilens_project_report and pilens_symbol_search return available: false with a retry hint and start a non-blocking background build; pilens_module_report degrades to outline-only with cache freshness explicit.";
+	"On a cold cache, pilens_project_report and pilens_symbol_search return available: false with a retry hint and build in the background; pilens_module_report returns an outline only and states cache freshness.";
 const CACHE_ONLY = "Empty cache is not proof of clean";
 
 function byName(tools: ListedTool[], name: string): string {

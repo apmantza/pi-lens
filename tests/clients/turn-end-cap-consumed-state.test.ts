@@ -100,6 +100,7 @@ import {
 	hasDeferredSkipNoticed,
 	peekTurnEndFindings,
 	waitingTurnEnd,
+	AUTOMATION_FRAMING,
 } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { beginScope, retireScope } from "../../clients/session-scope.js";
@@ -4151,6 +4152,27 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it.each([
+		{ how: "alone carries no instruction and no heading", blocker: false },
+		{ how: "beside a blocker keeps both", blocker: true },
+	])("an advisory $how", async ({ blocker }) => {
+		// RECURRENCE GUARDED: #6869. The instruction and the advisory heading
+		// rode every turn-end message, also one that asked for nothing.
+		const rig = makeRig("pi-lens-6869-framing-");
+		try {
+			const host = piHost(rig);
+			if (blocker) fillerBlocker(rig, 200);
+			late(rig, [[1, "r1", "a warning"]]);
+			const told = (await lateTurn(rig, host))?.content ?? "";
+			expect(told).toContain("r1 found 1 warning");
+			expect(told.includes("Fix 🔴 blockers before continuing.")).toBe(blocker);
+			expect(told.includes("ℹ️ Advisory")).toBe(blocker);
+			expect(told.includes("ℹ️ Advisory (optional):\n")).toBe(blocker);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("requeues the rows an oversized leading part could not print", async () => {
 		// RECURRENCE GUARDED: #6623. A leading part counted as delivered, cut rows lost.
 		const rig = makeRig("pi-lens-6623-leading-");
@@ -4165,7 +4187,9 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			for (let turn = 0; turn < 6; turn++) {
 				const content = (await lateTurn(rig, host))?.content ?? "";
 				told += content;
-				headings.push(...(content.match(/^\S+ found \d.*$/gm) ?? []));
+				// A message of advisories alone opens with the framing (#6869).
+				const body = content.replace(AUTOMATION_FRAMING, "");
+				headings.push(...(body.match(/^\S+ found \d.*$/gm) ?? []));
 			}
 			// F5, #6623 round 7: whole rows only, so the cut row is not counted
 			// in the heading and comes whole in the next message.
@@ -4348,8 +4372,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 	});
 
 	it.each([
-		{ how: "printed in part by the turn end starts no request", room: 750 },
-		{ how: "cut away by the turn end is told once when idle", room: 900 },
+		{ how: "printed in part by the turn end starts no request", room: 770 },
+		{ how: "cut away by the turn end is told once when idle", room: 920 },
 	])("a late scanner row $how", async ({ room }) => {
 		// RECURRENCE GUARDED: #6623. One opengrep row, cut by the turn-end cap,
 		// was sent again in full by the idle-time message.
@@ -4518,7 +4542,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				false,
 				SESSION,
 			)?.messages[0]?.content;
-			expect(peeked?.includes("Address 🔴 blockers")).toBe(row.line);
+			expect(peeked?.includes("Fix 🔴 blockers")).toBe(row.line);
 			const told = host.entries.draft(host.reader())?.content;
 			expect(told).toContain("[r1] bad");
 			if ("runner" in row)
@@ -4526,7 +4550,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 					`Deferred runner broken-${row.runner} ${row.runner}`,
 				);
 			expect(told?.includes("T-FAILED")).toBe(failed !== undefined);
-			expect(told?.includes("Address 🔴 blockers")).toBe(row.line);
+			expect(told?.includes("Fix 🔴 blockers")).toBe(row.line);
 		} finally {
 			rig.cleanup();
 		}
@@ -5019,7 +5043,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 						const told = request(rig);
 						expect(parts(told)).toEqual(expected);
 						// Nothing changed on disk since either copy was stamped.
-						expect(told).toContain("Address 🔴 blockers before continuing");
+						expect(told).toContain("Fix 🔴 blockers before continuing");
 						expect(request(rig)).toBeUndefined();
 					} finally {
 						rig.cleanup();
@@ -5167,7 +5191,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(taken).toContain("OLD-RECORD-BLOCKER");
 			// #5254 r1 F7: the old record's provenance is validated, not skipped:
 			// it matches the file, so the message is not labelled historical.
-			expect(taken).toContain("Address 🔴 blockers before continuing");
+			expect(taken).toContain("Fix 🔴 blockers before continuing");
 		} finally {
 			rig.cleanup();
 		}

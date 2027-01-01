@@ -261,7 +261,7 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 
 	// Same class, second call site. The sweep test below is what keeps a third
 	// one from being introduced; this pins the one that already existed.
-	it("the code-quality advisory resolves too", () => {
+	it("the code-quality advisory names the tool route and no store path", () => {
 		const cwd = makeProject("quality", false);
 		try {
 			const filePath = path.join(cwd, "src", "a.ts");
@@ -286,20 +286,11 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 				warnings: [record as never],
 			});
 			writeCodeQualityWarningsReport(new CacheManager(false), cwd, report);
-			const advisory = formatCodeQualityWarningsAdvisory(report, cwd) as string;
-			const advised = advisedRawPath(advisory);
-			expect(advised).not.toBe(".pi-lens/cache/code-quality-warnings.json");
-			const followed = followAdvisedPath(cwd, advised);
-			expectSamePath(
-				followed,
-				path.join(
-					getProjectDataDir(cwd),
-					"cache",
-					"code-quality-warnings.json",
-				),
-			);
-			expect(fs.existsSync(followed)).toBe(true);
-			expect(advisory).toContain("lens_diagnostics with mode=delta");
+			const advisory = formatCodeQualityWarningsAdvisory(report) as string;
+			// #6869: the line names no path, so none can be wrong; the delta view
+			// reads the cache the report was written to.
+			expect(advisory).toContain("list: lens_diagnostics mode=delta");
+			expect(advisory).not.toContain("code-quality-warnings.json");
 		} finally {
 			removeTempDirSync(cwd);
 		}

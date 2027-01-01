@@ -121,7 +121,7 @@ interface TurnEndView {
 	text: string;
 	/**
 	 * The framing header `consumeTurnEndFindings` prepends (`AUTOMATION_FRAMING`
-	 * plus either the imperative "Address 🔴 blockers" line or the historical
+	 * plus either the imperative "Fix 🔴 blockers" line or the historical
 	 * preamble a superseded provenance record earns). Held separately so it
 	 * cannot be mistaken for a blocker section — it is a wrapper, not a finding.
 	 */

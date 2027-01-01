@@ -47,7 +47,7 @@ export function createModuleReportTool(getProjectRoot: () => string) {
 		name: "module_report" as const,
 		label: "Module Report",
 		description:
-			"Return a navigable source-module outline with symbols, references, and read handles. An outline shows shape, not bodies, and does not satisfy read-before-edit; `read_symbol` and `read_enclosing` return body text and record read coverage. On a cold cache, project_report and symbol_search return available: false with a retry hint and start a non-blocking background build; module_report degrades to outline-only with cache freshness explicit. Example: use module_report on `src/app.ts` before read_symbol.",
+			"Return a navigable source-module outline with symbols, references, and read handles. An outline does not count as a read for read-before-edit; `read_symbol` and `read_enclosing` bodies do. On a cold cache, project_report and symbol_search return available: false with a retry hint and build in the background; module_report returns an outline only and states cache freshness.",
 		promptSnippet: "Outline a source module before reading a body",
 		renderResult: compactRenderResult<{
 			available?: boolean;
@@ -75,47 +75,44 @@ export function createModuleReportTool(getProjectRoot: () => string) {
 		}),
 		parameters: Type.Object({
 			path: Type.String({
-				description: "Source file, e.g. `src/app.ts`.",
+				description: "Source file.",
 			}),
 			maxRefsPerSymbol: Type.Optional(
 				Type.Number({
-					description: "Cap on who-uses-this entries per symbol (default 10).",
+					description: "Who-uses-this cap per symbol (default 10).",
 				}),
 			),
 			focus: Type.Optional(
 				Type.String({
-					description:
-						"Optional task hint used only to rank recommendedReads (does not expand scope or trigger scans).",
+					description: "Task hint that only ranks recommendedReads.",
 				}),
 			),
 			view: Type.Optional(
 				Type.String({
 					description:
-						'Output preset: projection \u00d7 format. "summary-text" (default) = metric fields off (no usedBy/fanout/complexity fields), text. "summary-json" = same fields, JSON. "full-text" = every field, text. "full-json" = every field, JSON (byte-identical to the pre-#5137 default). Metrics render as a cx:/fan: suffix and flags as [flag]; every field appears in the text cell, `kind` prints raw so it can be reused as read_symbol\'s kind filter, and an unavailable module still renders its callbacks and recommended reads. A summary cell states the omission in its PROVENANCE footer. A maxRefsPerSymbol argument promotes the projection to full and keeps the format.',
+						"summary-text (default), summary-json, full-text or full-json. summary drops usedBy/fanout/complexity fields; maxRefsPerSymbol promotes it to full. Text shows metrics as cx:/fan: and flags as [flag]; `kind` works as read_symbol's kind.",
 				}),
 			),
 			blastRadius: Type.Optional(
 				Type.Boolean({
 					description:
-						"Include the cross-file blast-radius section: transitive dependents aggregated to ranked file reads. Read-only over the cached graph (omitted when cold).",
+						"Add ranked transitive dependents from the cached graph (omitted when cold).",
 				}),
 			),
 			blastRadiusDepth: Type.Optional(
 				Type.Number({
-					description:
-						"Max hops for the blast-radius walk (default 3). Only used with blastRadius.",
+					description: "Blast-radius max hops (default 3).",
 				}),
 			),
 			callGraph: Type.Optional(
 				Type.Boolean({
 					description:
-						"Include bounded derived callers/callees from the cached FunctionCallGraph; cold or stale cache state is explicit.",
+						"Add bounded cached callers/callees; cold or stale is stated.",
 				}),
 			),
 			maxCallGraphEntries: Type.Optional(
 				Type.Number({
-					description:
-						"Per-direction cap for call-graph relations (default 20).",
+					description: "Call-graph cap per direction (default 20).",
 				}),
 			),
 		}),
@@ -261,7 +258,7 @@ export function createReadSymbolTool(
 		name: "read_symbol" as const,
 		label: "Read Symbol",
 		description:
-			"Return one symbol's verbatim source. An outline shows shape, not bodies, and does not satisfy read-before-edit; `read_symbol` and `read_enclosing` return body text and record read coverage. Example: use read_symbol after module_report identifies `parseConfig`.",
+			"Return one symbol's verbatim source. An outline does not count as a read for read-before-edit; `read_symbol` and `read_enclosing` bodies do.",
 		promptSnippet: "Read one symbol's body instead of the whole file",
 		renderResult: compactRenderResult<{
 			found?: boolean;
@@ -286,16 +283,16 @@ export function createReadSymbolTool(
 		}),
 		parameters: Type.Object({
 			path: Type.String({
-				description: "Absolute or workspace-relative path to the source file.",
+				description: "Source file, absolute or workspace-relative.",
 			}),
 			symbol: Type.String({
 				description:
-					"Exact symbol name or callback handle to read (e.g. a function, class, type, or module_report callbacks[].name). Accepts a dotted `Class.method` name to resolve a member.",
+					"Exact symbol or callback name (module_report callbacks[].name); `Class.method` names a member.",
 			}),
 			kind: Type.Optional(
 				Type.String({
 					description:
-						"Optional kind filter (e.g. function, interface, class) to disambiguate when multiple same-file symbols share the requested name. Omitting it returns the first match, same as today.",
+						"Kind filter (function, interface, class) for same-named symbols; default first match.",
 				}),
 			),
 		}),
@@ -393,7 +390,7 @@ export function createReadEnclosingTool(
 		name: "read_enclosing" as const,
 		label: "Read Enclosing",
 		description:
-			"Return the smallest symbol or callback enclosing a line. An outline shows shape, not bodies, and does not satisfy read-before-edit; `read_symbol` and `read_enclosing` return body text and record read coverage. Example: use read_enclosing after a diagnostic points to line 42.",
+			"Return the smallest symbol or callback enclosing a line. An outline does not count as a read for read-before-edit; `read_symbol` and `read_enclosing` bodies do.",
 		promptSnippet: "Read the enclosing symbol or callback body for a line",
 		renderResult: compactRenderResult<{
 			found?: boolean;
@@ -419,34 +416,32 @@ export function createReadEnclosingTool(
 		}),
 		parameters: Type.Object({
 			path: Type.String({
-				description: "Absolute or workspace-relative path to the source file.",
+				description: "Source file, absolute or workspace-relative.",
 			}),
 			line: Type.Number({
-				description: "1-based line number inside the desired symbol/callback.",
+				description: "1-based line inside the symbol.",
 			}),
 			kinds: Type.Optional(
 				Type.Array(Type.String(), {
 					description:
-						"Optional kind filter, e.g. function, method, callback, class, object_property_callback.",
+						"Kind filter, e.g. function, method, callback, class, object_property_callback.",
 				}),
 			),
 			maxLines: Type.Optional(
 				Type.Number({
-					description:
-						"Optional maximum body size to return. Oversized matches obey onOversize.",
+					description: "Max body size; larger matches follow onOversize.",
 				}),
 			),
 			onOversize: Type.Optional(
 				Type.String({
 					enum: ["error", "slice", "outline"],
 					description:
-						"Behavior when the enclosing body exceeds maxLines. error (default) returns metadata only; slice returns a bounded partial read around line; outline returns nested symbols/callbacks with read handles.",
+						"Over maxLines: error (default) returns metadata only; slice a bounded read around line; outline the nested read handles.",
 				}),
 			),
 			aroundLine: Type.Optional(
 				Type.Number({
-					description:
-						"Maximum lines for onOversize=slice; defaults to maxLines, then 80.",
+					description: "Slice line cap (default maxLines, then 80).",
 				}),
 			),
 		}),

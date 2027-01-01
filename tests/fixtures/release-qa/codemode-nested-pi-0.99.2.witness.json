@@ -98,7 +98,7 @@
       "turn": 2,
       "userMessages": [
         "[{\"type\":\"text\",\"text\":\"go\"}]",
-        "[pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.\n\nUnresolved from this turn — b.ts:\n🔴 STOP — 2 issue(s) must be fixed:\n  L2: Debugger statement — remove before committing\n    💡 Fix: remove this statement\n  L2: This is an unexpected use of the debugger statement."
+        "[pi-lens, not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.\n\nUnresolved from this turn — b.ts:\n🔴 STOP — 2 issue(s) must be fixed:\n  L2: Debugger statement — remove before committing\n    💡 Fix: remove this statement\n  L2: This is an unexpected use of the debugger statement."
       ]
     }
   ],

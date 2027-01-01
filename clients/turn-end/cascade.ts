@@ -918,8 +918,8 @@ function tellUncomputed(
 			r.indeterminate?.budget !== undefined,
 	);
 
-	// Factual/informational phrasing — the advisory tier wraps this with an
-	// "ℹ️ Advisory — no action required this turn:" label, so an imperative
+	// Factual/informational phrasing — this rides the advisory tier, whose
+	// heading says "(optional)" when one is printed, so an imperative
 	// ("review dependents manually") would contradict it. The #533 substance
 	// stays: a clean cascade result does NOT cover these files' dependents.
 	say(graphRuns, {

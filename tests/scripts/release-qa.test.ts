@@ -2696,7 +2696,7 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 	it.each([
 		[
 			"no provider request carries a check",
-			(t: string) => t.replace("[pi-lens automated check", "[note"),
+			(t: string) => t.replace("[pi-lens, not a user request]", "[note]"),
 		],
 		["the check names no file", (t: string) => t.replaceAll("b.ts", "x.ts")],
 		[

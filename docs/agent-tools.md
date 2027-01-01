@@ -13,18 +13,18 @@ logging one `lsp-diagnostics-compatibility` degradation per session. Callers
 should move to `pilens_diagnostics`.
 
 
-**Dynamic tooling.** Seven tools stay always-active on pi unless
+**Dynamic tooling.** Five tools stay always-active on pi unless
 `tools.<name>.enabled: false` turns one off: `lens_diagnostics`,
-`module_report`, `project_report`, `read_symbol`, `read_enclosing`,
-`symbol_search`, `effective_config`. Five situational tools — `ast_grep_search`, `ast_grep_replace`,
-`ast_grep_outline`, `lsp_navigation`, `lens_diagnostic_mark` —
+`module_report`, `read_symbol`, `read_enclosing`,
+`symbol_search`. Seven situational tools — `ast_grep_search`, `ast_grep_replace`,
+`ast_grep_outline`, `lsp_navigation`, `lens_diagnostic_mark`, `project_report`, `effective_config` —
 are registered but
 inactive by default under pi's lazy posture (`tools.lazy: false`, or a host
 without the dynamic-tool API, keeps them active); the model activates the ones it needs via the always-active
 loader tool `pi_lens_activate_tools`, per pi's dynamic-tool-loading API
 (`pi.setActiveTools`/`pi.getActiveTools`). The loader explicitly reports
 "Available starting next turn"; do not retry the tool in the same turn.
-Feature-detected: on hosts without that API, the five situational tools fall back
+Feature-detected: on hosts without that API, the seven situational tools fall back
 to being statically active, exactly as before (`tools/activate-tools.ts`, wired
 in `index.ts`).
 

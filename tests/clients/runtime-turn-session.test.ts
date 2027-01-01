@@ -1516,6 +1516,8 @@ describe("context injection framing", () => {
 				"ast_grep_replace",
 				"ast_grep_outline",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			],
 		}).join("\n");
 		expect(text).not.toContain("Situational");
@@ -1533,7 +1535,7 @@ describe("context injection framing", () => {
 		const match = /Situational \([^)]*\): ([^.]*)\./.exec(text);
 		return match ? match[1].split(", ") : [];
 	};
-	it("names all five enabled situational tools (#4682)", () => {
+	it("names all seven enabled situational tools (#4682)", () => {
 		const names = situationalBulletNames(
 			renderSessionStartGuidance().join("\n"),
 		);
@@ -1541,8 +1543,10 @@ describe("context injection framing", () => {
 			"ast_grep_outline",
 			"ast_grep_replace",
 			"ast_grep_search",
+			"effective_config",
 			"lens_diagnostic_mark",
 			"lsp_navigation",
+			"project_report",
 		]);
 	});
 	it("never names a situational tool disabled by tools.<name>.enabled (#4682)", () => {
@@ -1579,6 +1583,8 @@ describe("context injection framing", () => {
 				"ast_grep_replace",
 				"ast_grep_outline",
 				"lens_diagnostic_mark",
+				"project_report",
+				"effective_config",
 			],
 		}).join("\n");
 		// The header line still stands; only the empty list is dropped.
@@ -1592,10 +1598,10 @@ describe("context injection framing", () => {
 		// with its own render is not evidence).
 		const expected =
 			"📌 pi-lens active — automated checks run on every edit/write; blocking errors (including pre-existing) show inline and must be fixed.\n" +
-			"Key tools (see each tool's own description for args):\n" +
+			"Key tools:\n" +
 			"• lens_diagnostics — source=session reads cache; empty cache ≠ clean; use source=lsp scope=paths for changed files with absent or stale findings (aggregate hosts: lens(action=diagnostics)).\n" +
 			"• symbol_search → module_report → read_symbol/read_enclosing — ranked identifier search, then navigable outline/callback handles + exact body reads; cheaper than reading a whole file before editing.\n" +
-			"• Situational (activate via pi_lens_activate_tools if unlisted): ast_grep_search, ast_grep_replace, ast_grep_outline, lsp_navigation, lens_diagnostic_mark. Use ast_grep_search dump=true to inspect AST.";
+			"• Situational (activate via pi_lens_activate_tools if unlisted): ast_grep_search, ast_grep_replace, ast_grep_outline, lsp_navigation, lens_diagnostic_mark, project_report, effective_config. Use ast_grep_search dump=true to inspect AST.";
 		expect(SESSION_START_GUIDANCE).toEqual([expected]);
 		expect(renderSessionStartGuidance()).toEqual([expected]);
 	});

@@ -1576,8 +1576,8 @@ async function composeTurnEnd(
 		appendCodeQualityWarningsHistory(cwd, qualityReport);
 		const advisory = formatCodeQualityWarningsAdvisory(
 			qualityReport,
-			cwd,
 			host,
+			!getFlag("no-delta"),
 		);
 		// #4617: the advisory counts warnings per file over this turn's kept set.
 		if (advisory) {

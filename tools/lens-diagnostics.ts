@@ -461,7 +461,7 @@ export function createLensDiagnosticsTool(
 		name: "lens_diagnostics" as const,
 		label: "Project Diagnostics",
 		description:
-			'Query pi-lens diagnostics from the session cache or an active LSP probe, at paths or workspace scope. Empty cache is not proof of clean; probe changed paths when findings are absent or stale. Example: `{source: "lsp", scope: "paths", paths: ["src/app.ts"]}`.',
+			"Query pi-lens diagnostics from the session cache or an active LSP probe. Empty cache is not proof of clean; probe changed paths when findings are absent or stale.",
 		promptSnippet:
 			"lens_diagnostics source=session reads the session cache and an empty cache is not proof of a clean file; use source=lsp scope=paths for changed files when cached findings are absent or stale",
 		renderResult: compactRenderResult<{
@@ -656,8 +656,7 @@ export function createLensDiagnosticsTool(
 				Type.String({
 					enum: ["session", "lsp"],
 					description:
-						"Evidence source: session cache (empty cache is not proof of a " +
-						"clean file — use source=lsp for changed files) or an active LSP probe.",
+						"`lsp` probes now; `session` reads the session cache (empty cache ≠ clean).",
 				}),
 			),
 			scope: Type.Optional(
@@ -669,19 +668,19 @@ export function createLensDiagnosticsTool(
 						// source=session, and for source=lsp `delta` was byte-identical
 						// to `paths` (round-2 verify N/F4), so exposing it would only
 						// invite a caller to believe it does something distinct.
-						"Coverage scope: explicit paths, or workspace (default: current turn's delta for source=session).",
+						"Default for source=session: the current turn's delta.",
 				}),
 			),
 			mode: Type.Optional(
 				Type.String({
 					enum: ["delta", "all", "full"],
 					description:
-						"delta = current turn; all = cache-only; full = active LSP scan of paths. Empty cache is not proof of clean.",
+						"delta = current turn; all = cache only; full = active LSP scan of paths.",
 				}),
 			),
 			path: Type.Optional(
 				Type.String({
-					description: "One file or directory for source=lsp checks.",
+					description: "File or directory for source=lsp.",
 				}),
 			),
 			file: Type.Optional(Type.String({ description: "Alias for `path`." })),
@@ -690,18 +689,18 @@ export function createLensDiagnosticsTool(
 			),
 			concurrency: Type.Optional(
 				Type.Number({
-					description: "Source=lsp batch concurrency (maximum 16).",
+					description: "source=lsp batch concurrency (max 16).",
 				}),
 			),
 			waitMs: Type.Optional(
 				Type.Number({
-					description: "Source=lsp per-file wait budget in milliseconds.",
+					description: "source=lsp per-file wait, ms.",
 				}),
 			),
 			serverScope: Type.Optional(
 				Type.String({
 					enum: ["primary", "all"],
-					description: "Source=lsp server coverage: primary or all.",
+					description: "source=lsp servers.",
 				}),
 			),
 			refreshRunners: Type.Optional(
@@ -711,61 +710,60 @@ export function createLensDiagnosticsTool(
 						Type.String({ enum: ["cached", "cheap", "all", "none"] }),
 					],
 					{
-						description: "Analyzer refresh mode for full view.",
+						description: "Analyzer refresh in mode=full.",
 					},
 				),
 			),
 			maxProjectFiles: Type.Optional(
 				Type.Number({
-					description: "Project-file limit for cheap runners.",
+					description: "File cap for cheap runners.",
 				}),
 			),
 			maxLspFiles: Type.Optional(
 				Type.Number({
-					description: "File limit for the LSP sweep.",
+					description: "File cap for the LSP sweep.",
 				}),
 			),
 			includeGenerated: Type.Optional(
 				Type.Boolean({
-					description: "Include generated-name paths in full scans.",
+					description: "Full scans include generated-name paths.",
 				}),
 			),
 			analysisRoot: Type.Optional(
 				Type.String({
 					description:
-						"Explicit project directory for heavyweight analyzers; it must exist and resolve strictly below the home directory.",
+						"Project dir for heavyweight analyzers; must exist, strictly under home.",
 				}),
 			),
 			severity: Type.Optional(
 				Type.String({
 					enum: [...LSP_SEVERITY_FILTERS],
 					description:
-						"Filter by severity threshold (default: all): error shows errors; warning includes errors and warnings; information includes errors, warnings, and information; hint and all show every known tier.",
+						"Threshold (default all): a level includes the more severe ones; hint and all show every tier.",
 				}),
 			),
 			auxiliary: Type.Optional(
 				Type.String({
 					enum: ["summary", "full", "none"],
 					description:
-						"Presentation of auxiliary findings (default summary): summary groups non-blocking auxiliary rows by rule, full renders them inline, none omits them with a counted disclosure. An explicit value always wins over includeRules auto-promotion.",
+						"Auxiliary findings (default summary): summary groups non-blocking rows by rule, full inlines them, none omits them with a count. An explicit value beats includeRules promotion.",
 				}),
 			),
 			includeRules: Type.Optional(
 				Type.Array(Type.String(), {
 					description:
-						"Keep only findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); applies to primary and auxiliary rows. Non-empty without an explicit auxiliary mode renders auxiliaries inline.",
+						"Keep only tool:rule, bare rule or tool:* matches (case-insensitive). Without `auxiliary`, auxiliary matches render inline.",
 				}),
 			),
 			excludeRules: Type.Optional(
 				Type.Array(Type.String(), {
-					description:
-						"Omit findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); wins over includeRules.",
+					description: "Omit matches (same forms); beats includeRules.",
 				}),
 			),
 			ruleOffset: Type.Optional(
 				Type.Number({
 					description:
-						"Page offset into the auxiliary rule-type summary (integer >= 0, default 0); pair with the nextRuleOffset value the rendered text reports when the summary is char-capped.",
+						"Auxiliary rule-summary page offset (default 0); use the reported nextRuleOffset.",
 				}),
 			),
 			paths: Type.Optional(

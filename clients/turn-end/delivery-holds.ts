@@ -67,6 +67,8 @@ export interface DeliveryHold {
 export interface ComposedPart {
 	raw: string;
 	text: string;
+	/** The heading `text` opens with before `raw`; "" for none. */
+	label?: string;
 }
 
 export interface DeliveryHoldPlan {

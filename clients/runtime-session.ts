@@ -2669,7 +2669,7 @@ export function renderSessionStartGuidance(
 		lines.push(
 			options.codemodeExposure
 				? 'Key tools (call them from codemode scripts as tools.<name>; api("lens") shows their args):'
-				: "Key tools (see each tool's own description for args):",
+				: "Key tools:",
 		);
 		lines.push(...bullets);
 	}

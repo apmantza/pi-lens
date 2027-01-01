@@ -54,6 +54,8 @@ const ACTIVATION_TOOL = "pi_lens_activate_tools";
 const ACTIVATED_TOOL = "ast_grep_search";
 const NOT_ACTIVATED_TOOL = "ast_grep_replace";
 const LAZY_TOOLS = [
+	"effective_config",
+	"project_report",
 	"ast_grep_search",
 	"ast_grep_replace",
 	"ast_grep_outline",
@@ -63,7 +65,6 @@ const LAZY_TOOLS = [
 const ALWAYS_ACTIVE_TOOLS = [
 	"lens_diagnostics",
 	"symbol_search",
-	"project_report",
 	"module_report",
 	"read_symbol",
 	"read_enclosing",

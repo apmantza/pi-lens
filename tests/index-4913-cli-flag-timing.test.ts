@@ -211,7 +211,7 @@ describe("#4913: --no-lens-context reaches the context hook", () => {
 		return transcript
 			.filter((message) => message.role === "user")
 			.map((message) => transcriptText([message]))
-			.filter((text) => text.includes("[pi-lens automated"));
+			.filter((text) => text.includes("[pi-lens"));
 	}
 
 	/** Every injection across the requests from `from` on, as one string. */

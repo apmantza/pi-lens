@@ -110,6 +110,8 @@ describe("MCP situational dead-weight session end", () => {
 						"ast_grep_outline",
 						"lsp_navigation",
 						"lens_diagnostic_mark",
+						"project_report",
+						"effective_config",
 					],
 				},
 			}),
