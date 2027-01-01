@@ -522,10 +522,10 @@ describe("vulture availability (#1467)", () => {
 
 		const absent = new PythonDeadCodeClient(false);
 		spawn.mockResolvedValue(missingResult as never);
-		expect(await absent.ensureAvailable()).toBe(false);
+		expect(await absent.ensureAvailable(process.cwd())).toBe(false);
 		const probesAfterMissing = spawn.mock.calls.length;
 		vi.setSystemTime(new Date(Date.now() + 10 * TRANSIENT_BASE_COOLDOWN_MS));
-		expect(await absent.ensureAvailable()).toBe(false);
+		expect(await absent.ensureAvailable(process.cwd())).toBe(false);
 		expect(spawn.mock.calls.length).toBe(probesAfterMissing);
 	});
 });

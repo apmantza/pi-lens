@@ -6,6 +6,8 @@
  * a madge installed only in the session folder answered "yes" for a scan of
  * its parent, which then found none and reported "not analyzed".
  *
+ * Knip and vulture are the same shape on the same seam and share the fakes.
+ *
  * Its own file: no existing one drives session start, the turn-end lane and
  * the mode=full fetch over one two-folder layout. Only the process boundary
  * (spawn) and the download (`ensureTool`) are faked.
@@ -24,11 +26,22 @@ import {
 
 const install = vi.hoisted(() => ({ dir: "", done: new Set<string>() }));
 /** How a bare `madge` on PATH answers: not there, unless a case says so. */
+const hung = vi.hoisted(() => new Set<string>());
 const pathMadge = vi.hoisted(() => ({ timesOut: false }));
 const spawned = vi.hoisted(() => [] as Array<{ cmd: string; args: string[] }>);
 
 async function answerSpawn(cmd: string, args: string[] = []) {
 	spawned.push({ cmd, args });
+	if (hung.has(cmd)) {
+		return {
+			status: null,
+			stdout: "",
+			stderr: "",
+			failure: "timeout",
+			error: new Error("timed out"),
+			spawnFailure: { kind: "timeout" },
+		};
+	}
 	if ((cmd === "madge" || cmd === "knip") && pathMadge.timesOut) {
 		return {
 			status: null,
@@ -42,7 +55,7 @@ async function answerSpawn(cmd: string, args: string[] = []) {
 	// A bare name, and every other tool, is not on this host.
 	if (
 		!path.isAbsolute(cmd) ||
-		!/^(madge|knip)/.test(path.basename(cmd)) ||
+		!/^(madge|knip|vulture)/.test(path.basename(cmd)) ||
 		!fs.existsSync(cmd)
 	) {
 		return {
@@ -99,6 +112,7 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => {
 
 import { CacheManager } from "../../clients/cache-manager.js";
 import { DependencyChecker } from "../../clients/dependency-checker.js";
+import { PythonDeadCodeClient } from "../../clients/dead-code-client.js";
 import { KnipClient } from "../../clients/knip-client.js";
 import {
 	resetProjectTrust,
@@ -118,6 +132,7 @@ beforeEach(async () => {
 	setProjectTrustState("trusted");
 	spawned.length = 0;
 	pathMadge.timesOut = false;
+	hung.clear();
 	const env = setupTestEnvironment("pi-lens-madge-folder-", {
 		rootMarker: false,
 	});
@@ -345,4 +360,89 @@ it("knip words its reason from the scanned folder's probe", async () => {
 	const result = await new KnipClient().analyze(parent);
 
 	expect(result.failureKind).toBe("unavailable-transient");
+});
+
+// Recurrence: one folder's vulture answer was used for another.
+describe("vulture is asked per scanned root", () => {
+	/** A Python project under the layout, with its own venv vulture or not. */
+	function pyRoot(name: string, withVulture: boolean) {
+		const root = path.join(parent, name);
+		fs.mkdirSync(root, { recursive: true });
+		fs.writeFileSync(path.join(root, "pyproject.toml"), "[project]\n");
+		fs.writeFileSync(path.join(root, "a.py"), "x = 1\n");
+		const bin =
+			process.platform === "win32"
+				? path.join(root, ".venv", "Scripts", "vulture.exe")
+				: path.join(root, ".venv", "bin", "vulture");
+		if (withVulture) {
+			fs.mkdirSync(path.dirname(bin), { recursive: true });
+			fs.writeFileSync(bin, "", { mode: 0o755 });
+		}
+		return { root, bin };
+	}
+	const ran = (bin: string) => spawned.filter((call) => call.cmd === bin);
+
+	it("does not answer one root with another's venv copy", async () => {
+		const a = pyRoot("a", true);
+		const b = pyRoot("b", false);
+		const client = new PythonDeadCodeClient();
+
+		await client.analyze(a.root);
+		spawned.length = 0;
+		const result = await client.analyze(b.root);
+
+		expect(result.summary).toContain("vulture not installed");
+		expect(ran(a.bin)).toEqual([]);
+	});
+
+	it("finds a root's own copy after a root that has none", async () => {
+		const a = pyRoot("a", true);
+		const b = pyRoot("b", false);
+		const client = new PythonDeadCodeClient();
+
+		await client.analyze(b.root);
+		const result = await client.analyze(a.root);
+
+		expect(result.analyzed).toBe(true);
+		expect(ran(a.bin)).toHaveLength(2);
+	});
+
+	it("does not pause one root for another's timed-out probe", async () => {
+		const a = pyRoot("a", true);
+		const b = pyRoot("b", true);
+		hung.add(a.bin);
+		const client = new PythonDeadCodeClient();
+
+		await client.analyze(a.root);
+		const result = await client.analyze(b.root);
+
+		expect(result.analyzed).toBe(true);
+		expect(ran(b.bin)).toHaveLength(2);
+	});
+
+	it("shares one probe between two scans of a root, not between roots", async () => {
+		const a = pyRoot("a", true);
+		const b = pyRoot("b", true);
+		const client = new PythonDeadCodeClient();
+
+		await Promise.all([a, a, b].map((project) => client.analyze(project.root)));
+
+		const probes = (bin: string) =>
+			ran(bin).filter((call) => call.args.includes("--version"));
+		expect(probes(a.bin)).toHaveLength(1);
+		expect(probes(b.bin)).toHaveLength(1);
+	});
+
+	it("forgets the oldest of more than 32 roots and probes it again", async () => {
+		const first = pyRoot("first", true);
+		const client = new PythonDeadCodeClient();
+		await client.ensureAvailable(first.root);
+
+		for (let i = 0; i < 32; i++) {
+			await client.ensureAvailable(pyRoot("r" + i, false).root);
+		}
+		await client.ensureAvailable(first.root);
+
+		expect(ran(first.bin)).toHaveLength(2);
+	});
 });

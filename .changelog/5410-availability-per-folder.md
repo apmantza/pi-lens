@@ -4,4 +4,4 @@ audience: user
 area: runners
 ---
 
-- **madge and Knip are now checked in the folder that is scanned.** With either installed only in the session folder and the scan running on a parent folder, pi-lens said the tool was there and then did not analyze. It now installs it for that folder when allowed, or says it is not available. (refs #5410)
+- **madge, Knip and vulture are now checked in the folder that is scanned.** One folder's answer was used for another, so a scan could report nothing analyzed or skip a tool the folder has. Each folder now gets its own answer, and madge and Knip are installed for it when allowed. (refs #5410)
