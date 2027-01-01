@@ -193,12 +193,12 @@ import {
 	DEFAULT_AUX_GRACE_CEILING_MS,
 } from "./auxiliary-lifecycle.js";
 import { serverReportsNoDiagnostics } from "./wait-policy/no-diagnostics.js";
+import { readEnvDiagnosticsWaitMs } from "./wait-policy/server-wait.js";
 import { confirmSilence } from "./wait-policy/silence-gate.js";
 import {
 	classifyServerWaitTier,
 	getStrategy,
 	measuredQuietWindowMs,
-	readEnvDiagnosticsWaitMs,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";

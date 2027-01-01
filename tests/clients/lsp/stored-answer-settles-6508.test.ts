@@ -424,10 +424,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await server.publish([], 0);
 		await advance(700);
 
-		const from = Date.now();
-		const waiting = clientWait(server, 500);
-		await runClock(() => waiting.settled);
-		expect(Date.now() - from).toBeLessThan(50);
+		await expectSettlesAfter(clientWait(server, 500), 0);
 	});
 
 	// Recurrence #6175: silence is no answer, so no server time applies.
@@ -436,10 +433,7 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 		await server.sync(server.file, CLEAN);
 		await advance(700);
 
-		const from = Date.now();
-		const waiting = clientWait(server, 8000);
-		await runClock(() => waiting.settled);
-		expect(Date.now() - from).toBe(8000);
+		await expectSettlesAfter(clientWait(server, 8000), 8000);
 	});
 
 	// Recurrence #6175: a user who raised the wait override for a slow server

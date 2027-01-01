@@ -14,7 +14,7 @@
  */
 
 import { createRequire } from "node:module";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../../env-utils.js";
+import { positiveIntEnv } from "../../env-utils.js";
 import {
 	isTsgoLaunchVariant,
 	type LspLaunchVariant,
@@ -1274,35 +1274,4 @@ export function getStrategy(
 	// catalog row's optimistic claims reset and its restrictive fields stay.
 	if (launchVariant === "override") return overrideStrategy(serverId);
 	return SERVER_DIAGNOSTIC_STRATEGIES[serverId] ?? DEFAULT_STRATEGY;
-}
-
-/**
- * The user's `PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS` override, read at call time
- * so a changed environment stays live. Undefined when unset or not positive.
- */
-export function readEnvDiagnosticsWaitMs(): number | undefined {
-	return positiveIntEnv(
-		"PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS",
-		undefined,
-		MAX_TIMER_DELAY_MS,
-	);
-}
-
-/**
- * #6175: how long after a send this server may still publish: the user's
- * override, else the server's own row, never more than the caller's limit. A
- * fact about the server, not about who asks.
- */
-export function serverWaitMs(
-	server: {
-		readonly serverId: string;
-		readonly launchVariant?: LspLaunchVariant | undefined;
-	},
-	limitMs: number,
-): number {
-	return Math.min(
-		limitMs,
-		readEnvDiagnosticsWaitMs() ??
-			getStrategy(server.serverId, server.launchVariant).aggregateWaitMs,
-	);
 }
