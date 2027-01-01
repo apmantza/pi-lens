@@ -980,6 +980,17 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"#2526: `config_resolved` is a SESSION fact written by `loadLSPConfig`, which runs many times per session (session start, each served root, the MCP `ensureReady` boot, the first edit's ensure). The claim set is what collapses those to one row per session and served root. Review round 2 F1 MOVED the re-arm out of handleSessionStart's body into index.ts's session_start closure, beside resetCurrentPhaseForSession and behind the same #473 gate: index.ts's ensureLSPConfigInitialized resolves this session's config BEFORE handleSessionStart runs, so a re-arm inside the handler fired between the session's own two resolutions and the deferred loadLSPConfig wrote a second row for one session. Behind the #473 gate for the same reason as liveBrackets - a concurrent secondary never reaches handleSessionStart, so it never publishes an expectation line and must not re-arm a live primary's claims. Catalog shape 17 still applies in the other direction: a claim never re-armed silences a positive-observability record for the rest of the process.",
 	},
 	{
+		id: "lsp-environment-gap:tsconfig-extends-history",
+		module: "lsp/environment-gap.ts",
+		state: "tsconfigExtendsGaps",
+		policy: "process_lifetime",
+		ownerKey:
+			"process-wide: shared LSP pool: one missing-tsconfig-extends history per client/language server",
+		resetName: "resetEnvironmentGapState",
+		reason:
+			"#6865: a missing extended tsconfig is remembered after its package is installed so stale default-settings errors keep their label until the owning server reloads. The shared LSP pool may keep clients across sessions, so session_start must not clear another live server's gap; each server start clears its own entries and ClientRegistry.clearAfterShutdown calls resetEnvironmentGapState on real teardown.",
+	},
+	{
 		id: "lsp-index:globalLSPService",
 		module: "lsp/index.ts",
 		state: "globalLSPService",
@@ -2922,6 +2933,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6758: 3 -> 4, `DocumentDriftSync.tracker`, moved from lsp/index.ts.
 	"lsp/document-drift.ts": 4,
 	"lsp/document-notify-queue.ts": 2,
+	// #6865: `tsconfigExtendsGaps`, the bounded remembered missing-extends
+	// verdicts kept until the client is retired; registered above.
+	"lsp/environment-gap.ts": 1,
 	// #6758: `unheldStamps`, `goneRustModules`, `siblingAnnouncementHashes` and
 	// `watchedAnnouncementHashes`, bounded fields of the service's `FileChanges`:
 	// they go with the service.

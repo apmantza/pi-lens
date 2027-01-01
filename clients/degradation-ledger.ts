@@ -1351,13 +1351,15 @@ export type DegradationKind =
 	 */
 	| "lsp-empty-publish-unattributed"
 	/**
-	 * `lsp-environment-gap-demoted`: #4532: a TypeScript diagnostic was demoted from blocking to warning
-	 * because the file's root resolves no `node_modules`, so its ambient
-	 * declarations (`node:*` module types, the `NodeJS` namespace, `node`'s
-	 * globals) are absent. `clients/lsp/environment-gap.ts` produces it; the
-	 * subject is the admitted TypeScript code (`2307`, `2503`, `2304`), which is
-	 * also the admission key, so the count carries repeats and the ledger holds
-	 * at most three subjects per session. A refusal never records here.
+	 * `lsp-environment-gap-demoted`: #4532/#6865: a TypeScript-family diagnostic was demoted from blocking
+	 * to warning because the file's root resolves no `node_modules` or its
+	 * tsconfig extends a config file that could not be loaded.
+	 * `clients/lsp/environment-gap.ts` produces it; the subject is the admitted
+	 * TypeScript code (`2307`, `2503`, `2304`, `5097`, …), which is also the
+	 * admission key, so the count carries repeats. The tsconfig gap also records
+	 * one `tsconfig\0<config>\0<extends>` subject per gap per session, naming the
+	 * config, the file it could not load and the remedy. A refusal never records
+	 * here.
 	 */
 	| "lsp-environment-gap-demoted"
 	/**

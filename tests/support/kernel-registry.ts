@@ -1057,11 +1057,14 @@ const PROJECT_ROOT: Kernel = {
 		},
 		"clients/lsp/environment-gap.ts#root-climb": {
 			sites: [
-				"7f06dd88",
+				"03f954f3",
 				"declaredPackageNames:0e080ddb",
+				"readNearestTsconfig:0e080ddb",
+				"resolvePackageConfig:07fa6881",
 				"hasResolvableNodeModules:0e080ddb",
 			],
-			reason: BINARY_LOOKUP,
+			reason:
+				"node_modules resolution and the governing tsconfig lookup of the environment-gap rule: both read a config or install tree, neither picks the spawn root, which stays tool-cwd's question",
 		},
 		"clients/lsp/lombok.ts#marker-list": {
 			sites: ["LOMBOK_ENV_KEYS:3b77b4ca"],

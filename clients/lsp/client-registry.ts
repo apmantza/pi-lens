@@ -86,6 +86,10 @@ import {
 } from "./session-roots.js";
 import { recordSuccessfulLspSpawn } from "./spawn-history.js";
 import { isLspRequestTimeoutError } from "./request-timeout-error.js";
+import {
+	clearEnvironmentGapStateForServerStart,
+	resetEnvironmentGapState,
+} from "./environment-gap.js";
 
 /** Phase A bound: adopted roots are foreign workspaces, not session roots. */
 const ADOPTED_ROOT_CAP = 2;
@@ -1959,6 +1963,9 @@ export class ClientRegistry {
 						};
 
 			this.clients.set(key, client);
+			// #6865: a new tsconfig-reading server is the reload a missing-extends
+			// label was waiting for; its predecessor's stale gap memory stops here.
+			clearEnvironmentGapStateForServerStart(server.id, root);
 			// #3502: a verdict cached while no client was registered (a failed
 			// spawn's cold warm-up) does not describe this one.
 			this.hooks.forgetReadiness(key);
@@ -2326,6 +2333,7 @@ export class ClientRegistry {
 	/** After `lsp_service_reset`: every client generation is gone. */
 	clearAfterShutdown(): void {
 		this.clients.clear();
+		resetEnvironmentGapState();
 		this.broken.clear();
 		// #1934 review F1: map hygiene alongside the breaker it sits next to.
 		// Not load-bearing — every read follows its own attempt's write — but a
