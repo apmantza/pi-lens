@@ -40,7 +40,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 2411, "skipBlankLines": true, "skipComments": true }
+          { "max": 2357, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -49,7 +49,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3453, "skipBlankLines": true, "skipComments": true }
+          { "max": 3412, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -76,7 +76,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3934, "skipBlankLines": true, "skipComments": true }
+          { "max": 3546, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -85,7 +85,7 @@
       "rules": {
         "eslint/max-lines": [
           "error",
-          { "max": 3343, "skipBlankLines": true, "skipComments": true }
+          { "max": 2858, "skipBlankLines": true, "skipComments": true }
         ]
       }
     },
@@ -148,32 +148,19 @@
         "clients/knip-client.ts",
         "clients/knip-scan-roots.ts",
         "clients/project-diagnostics/fresh-fetch.ts",
-        "clients/project-diagnostics/runner-adapters/call-graph-impact.ts",
-        "clients/project-diagnostics/runner-adapters/dead-code.ts",
-        "clients/project-diagnostics/runner-adapters/gitleaks.ts",
-        "clients/project-diagnostics/runner-adapters/govulncheck.ts",
-        "clients/project-diagnostics/runner-adapters/jscpd.ts",
-        "clients/project-diagnostics/runner-adapters/knip.ts",
-        "clients/project-diagnostics/runner-adapters/madge.ts",
-        "clients/project-diagnostics/runner-adapters/opengrep.ts",
-        "clients/project-diagnostics/runner-adapters/runner-findings.ts",
-        "clients/project-diagnostics/runner-adapters/trivy.ts",
         "clients/project-diagnostics/scanner.ts",
         "clients/config-locations.ts",
         "clients/config-resolve.ts",
         "clients/dispatch/rule-policy.ts",
         "clients/git-check-attr.ts",
         "clients/git-guard.ts",
-        "clients/opengrep-config.ts",
         "clients/path-globs.ts",
         "clients/php-cs-fixer-config.ts",
         "clients/project-lens-config.ts",
         "clients/review-graph/tsconfig-paths.ts",
         "clients/sgconfig.ts",
         "clients/staged-delta.ts",
-        "clients/tool-config-presence.ts",
         "clients/actionable-warnings.ts",
-        "clients/advisory-provenance.ts",
         "clients/blocker-ledger.ts",
         "clients/code-quality-warnings.ts",
         "clients/inline-blocker-dispositions.ts",
@@ -189,7 +176,6 @@
         "tools/ast-grep-replace.ts",
         "tools/lens-diagnostic-mark.ts",
         "tools/lens-diagnostics.ts",
-        "tools/lsp-diagnostics.ts",
         "tools/shared.ts",
         "clients/lsp/config.ts",
         "clients/lsp/created-import-targets.ts",
@@ -281,7 +267,6 @@
         "clients/project-code-admission.ts",
         "clients/project-report.ts",
         "clients/python-environment.ts",
-        "clients/review-graph/git-identity.ts",
         "clients/review-graph/import-resolvers.ts",
         "clients/review-graph/workspace-modules.ts",
         "clients/ruff-client.ts",

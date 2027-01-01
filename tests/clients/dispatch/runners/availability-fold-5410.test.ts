@@ -599,28 +599,6 @@ describe("one availability ladder per binary (#5410)", () => {
 		).toBe(true);
 	});
 
-	// Recurrence: same pair for detekt.
-	it("probes detekt once across the lint runner and the fix", async () => {
-		const root = workspace.tmpDir;
-		const tool = plantTool(root, "detekt");
-		fs.writeFileSync(path.join(root, "detekt.yml"), "build:\n");
-		const file = path.join(root, "Main.kt");
-		fs.writeFileSync(file, "fun main() {}\n");
-		await dispatch(
-			file,
-			root,
-			(await import("../../../../clients/dispatch/runners/detekt.js")).default,
-		);
-		expect(probesOf(tool)).toHaveLength(1);
-		await autofix(file, root);
-		expect(probesOf(tool)).toHaveLength(1);
-		expect(
-			spawnCalls.some(
-				(c) => c.cmd === tool && c.args.includes("--auto-correct"),
-			),
-		).toBe(true);
-	});
-
 	// Recurrence (#5410 remainder): the ktfmt autofix lane kept a module-level
 	// checker of its own, so the registry never held its verdict, the
 	// `node_modules/.bin` rung the registry ladder walks was missing from it,

@@ -553,6 +553,34 @@ describe("#5621 the seed copy is excluded from git before it is written", () => 
 		expect(exclude(own)).toBe("");
 	}, 60_000);
 
+	// Recurrence (#6375): git printed `../.git` from a folder reached through a
+	// link, and folding the `..` wrote a `.git` beside the link.
+	it.skipIf(process.platform === "win32")(
+		"writes the line into the repository when its folder is reached through a link",
+		async () => {
+			const main = tsRepo("linked-folder");
+			const sub = path.join(main.dir, "pkg");
+			fs.mkdirSync(sub);
+			const link = path.join(cells.tmpDir, "via-link");
+			fs.symlinkSync(sub, link, "dir");
+			const file = path.join(link, "a.ts");
+			fs.writeFileSync(file, TS_WRITTEN);
+			// A repository can have no `info/`, so the folder is ours to create.
+			fs.rmSync(path.join(main.dir, ".git", "info"), {
+				recursive: true,
+				force: true,
+			});
+			await seed(link, file);
+			expect(exclude(path.join(main.dir, ".git"))).toContain(
+				SEED_PATTERN + "\n",
+			);
+			expect(fs.existsSync(path.join(cells.tmpDir, ".git", "info"))).toBe(
+				false,
+			);
+		},
+		60_000,
+	);
+
 	it("still writes the copy and records one failure per session when the exclude cannot be written", async () => {
 		const { dir, file } = tsRepo("unwritable");
 		// A directory where the file belongs: neither read nor appended to, for

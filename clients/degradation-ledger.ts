@@ -196,6 +196,8 @@ export type DegradationKind =
 	 */
 	| "ast-grep-rules-dir-missing"
 	| "autofix-agreement-unavailable"
+	/** `autofix-failed`: #6828: a fixer ran and failed (refused config, crash, timeout). Subject is `<tool>:<first line>`. */
+	| "autofix-failed"
 	/**
 	 * `aux-runner-findings-lost`: Gate B (`clients/dispatch/runners/ast-grep-napi.ts`) skipped the napi
 	 * fallback because the ast-grep LSP client has published for this file
@@ -281,8 +283,9 @@ export type DegradationKind =
 	 * whose blockers were all carried without a verdict, and which this
 	 * session already delivered for the same file, surface and blocker set, was
 	 * held back (`admitBlockerReplay`). The blockers stay in the record, the
-	 * commit gate and `lens_diagnostics`. Subject is `<surface>:<file>`;
-	 * counted.
+	 * commit gate and `lens_diagnostics`. #6815: also a turn-end line of a file
+	 * the turn did not write, whose blockers the transcript still shows
+	 * (surface `turn-end`). Subject is `<surface>:<file>`; counted.
 	 */
 	| "blocker-replay-suppressed"
 	/**
@@ -1853,6 +1856,14 @@ export type DegradationKind =
 	 */
 	| "mcp-warm-socket-held"
 	/**
+	 * `mcp-worklist-write-failed`: #6776: `pilens_analyze`, or a hook older than
+	 * the edit field, analysed a file and could not put it on the worklist, for
+	 * example with an unwritable data directory. The analysis is still answered;
+	 * the next turn end does not see the file. Subject is the project folder,
+	 * once per session, the error in the reason.
+	 */
+	| "mcp-worklist-write-failed"
+	/**
 	 * `mode-suppression`: #5400 narrows this to its one remaining meaning: a
 	 * user-facing notice the host mode cannot render, so it is logged instead of
 	 * shown in print/json mode (#1334, #1366). Subject is the notice surface
@@ -1948,8 +1959,10 @@ export type DegradationKind =
 	 * `opaque-capture-refused`: #4732: a tool other than bash was not diffed, or its diff could not
 	 * answer, so the files it wrote were not observed. Subject
 	 * `no-tool-call-id`: the host gave the call no id (a shared slot would take
-	 * a bash call's baseline). Any other subject is the recovery's unknown
-	 * verdict. Once per subject per session.
+	 * a bash call's baseline). Subject `stamp-unreadable`: #4909: a dirty path
+	 * could not be stat'ed before a bash call, so only its mtime judges it. Any
+	 * other subject is the recovery's unknown verdict. Once per subject per
+	 * session.
 	 */
 	| "opaque-capture-refused"
 	/** `opaque-mutation-ownership-boundary`: Opaque mutation was analyzed without granting autonomous writer rights. */
@@ -2470,6 +2483,12 @@ export type DegradationKind =
 	 * file clean, or did the parser fail to read it?".
 	 */
 	| "runner-parsed-nothing"
+	/**
+	 * `runner-relative-path`: #6375: a runner handed the dispatcher a relative
+	 * diagnostic path, which is read from the session folder rather than the
+	 * folder its tool ran in. Subject is the runner id, once per session.
+	 */
+	| "runner-relative-path"
 	/**
 	 * `runner-skip-cause`: #5258: a runner skipped because its tool could not be
 	 * found (`not-installed`) or the managed install is off

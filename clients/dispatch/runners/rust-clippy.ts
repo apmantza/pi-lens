@@ -21,6 +21,7 @@ import type {
 import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
+import { toolBaseDir } from "../../path-types.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
@@ -274,16 +275,8 @@ const rustClippyRunner: RunnerDefinition = {
 				? "warning"
 				: "none";
 
-		// #6735: a clippy.toml clippy cannot read fails the run with a
-		// `compiler-message` whose span is that file.
 		const refused =
-			outcome.status === 0
-				? undefined
-				: allDiagnostics.find(
-						(d) =>
-							d.severity === "error" &&
-							CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
-					);
+			outcome.status === 0 ? undefined : configRefusal(allDiagnostics);
 		const rejectedConfig = refused && {
 			file: path.resolve(pass.root, refused.filePath),
 			detail: refused.message,
@@ -587,9 +580,9 @@ export function parseClippyOutput(
 		// span.file is relative to the package root; resolve to absolute when
 		// the cargo dir is known so callers can filter by edited file (#265 B1).
 		const rawFile = span.file || span.file_name;
-		const filePath = cargoDir
-			? reportedPath(cargoDir, rawFile, fallbackPath)
-			: rawFile || fallbackPath;
+		const { filePath, note } = cargoDir
+			? reportedPath(toolBaseDir(cargoDir), rawFile, fallbackPath)
+			: { filePath: rawFile || fallbackPath, note: "" };
 
 		// #1802: preserve clippy's real six-level vocabulary instead of
 		// collapsing it. See `normalizeClippyLevel` above for the verified
@@ -600,7 +593,7 @@ export function parseClippyOutput(
 		const normalizedSeverity = normalizeClippyLevel(message.level ?? undefined);
 		diagnostics.push({
 			id: `clippy-${message.code?.code || "unknown"}`,
-			message: message.message,
+			message: note + message.message,
 			filePath,
 			line: span.line_start || 0,
 			column: span.column_start || 0,
@@ -615,6 +608,33 @@ export function parseClippyOutput(
 	}
 	if (hasEntries(diagnostics)) return diagnostics;
 	return cargoLines > 0 ? EMPTY_REPORT : null;
+}
+
+/**
+ * #6735: a clippy.toml clippy cannot read fails the run with a
+ * `compiler-message` whose span is that file.
+ */
+function configRefusal(all: readonly Diagnostic[]): Diagnostic | undefined {
+	return all.find(
+		(d) =>
+			d.severity === "error" && CLIPPY_CONFIG_FILES.has(basename(d.filePath)),
+	);
+}
+
+/** Why a failed `clippy --fix` refused its config, from the same report (#6839). */
+export function clippyFixConfigRefusal(
+	stdout: string,
+	filePath: string,
+	cargoDir: string,
+): string | undefined {
+	let all: readonly Diagnostic[] = [];
+	readReport(stdout, (output, sink) => {
+		const answer = parseClippyOutput(output, filePath, cargoDir, sink);
+		if (Array.isArray(answer)) all = answer;
+		return answer;
+	});
+	const refused = configRefusal(all);
+	return refused && `${basename(refused.filePath)}: ${refused.message}`;
 }
 
 export default rustClippyRunner;

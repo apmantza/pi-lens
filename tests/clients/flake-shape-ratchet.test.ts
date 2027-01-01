@@ -1147,6 +1147,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the cascade re-sends a dependent to a push-only server whose only answer predates the edit, read off the didChange frames a spawned jdtls-shaped stdio server receives and the publications they cause; an in-process client double answers only what it was told. #6709 adds one: which live server the real service names and what a silent one records",
 	},
+	// #6168: the PATH a child receives is only observable from the child.
+	"real-process-spawn:clients/child-search-path.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a real child printing its PATH shows what the spawn seam and the language-server launcher hand on; a stubbed spawn shows only the object passed in",
+	},
 	"real-process-spawn:clients/config-diagnostic-codes.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1236,6 +1242,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"real git children decide tracked-versus-ignored files from index state no stub reproduces",
+	},
+	"real-process-spawn:clients/gitleaks-scratch-exclusion.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"real git children decide which ids are tracked, including a committed link, from index state no stub reproduces",
 	},
 	// #3801 (review F2): split out of head-move-resync-4493; its spawns run through the kit.
 	"real-process-spawn:clients/head-move-resync-4476.test.ts": {
@@ -2867,6 +2878,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"the session-start warm is a fire-and-forget promise inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the record it writes",
 	},
 	// 2026-12-24: the start-up scan's project-code admission.
+	// 2027-01-01 (#6797): pi's order of turn end and commit needs a real session.
+	"ungoverned-wait-for:index-6797-deleted-test-hold.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6797: the turn end does not await its real test batch and the session exposes no event for it; the wait ends on the stored record",
+	},
 	"ungoverned-wait-for:index-project-code-admission.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:

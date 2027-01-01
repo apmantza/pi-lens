@@ -158,6 +158,10 @@ import { safeRm } from "./lib/safe-rm.mjs";
 import {
 	classifyAutofixRow,
 	classifyFormatRow,
+	FORMAT_EVENTS,
+	formatCopy,
+	formatterAnswers,
+	runFormatEvents,
 	settleRow,
 } from "./lib/smoke-format-events.mjs";
 import {
@@ -3494,6 +3498,13 @@ const FORMAT_FIXTURES = [
 		formatter: "swiftformat",
 		tools: [],
 	},
+	{
+		lang: "ocaml",
+		dir: "tests/fixtures/format-smoke/ocaml",
+		file: "messy.ml",
+		formatter: "ocamlformat",
+		tools: [],
+	},
 	// No evidence, one row per bucket that needs some: pi-lens must not write.
 	{
 		lang: "no-evidence-node",
@@ -3593,6 +3604,8 @@ const AUTOFIX_FIXTURES = [
 		dir: "tests/fixtures/autofix-smoke/dart",
 		file: "lib/messy.dart",
 		tool: "dart-analyze",
+		// Not a command id: production runs `dart` straight from PATH.
+		command: "dart",
 		tools: [],
 	},
 	{
@@ -3660,12 +3673,52 @@ const AUTOFIX_FIXTURES = [
 		tool: "ktfmt",
 		tools: ["ktfmt"],
 	},
-	// NOTE: detekt --auto-correct (Kotlin) is wired into the autofix policy +
-	// pipeline (config-first, mirroring the detekt runner's invocation) and guarded
-	// by the policy-consistency test, but has no live fixture here: validating it
-	// needs the detekt CLI plus the detekt-formatting plugin, which isn't a simple
-	// install. Live-validation is deferred to a CI job with that toolchain.
 ];
+
+/**
+ * The same rows with the file excluded by the tool's own config: nothing to do,
+ * never a failed fixer (#6839). ktfmt has no exclusion, and rust-clippy reads
+ * only what the crate reaches. biome has no row: this harness reaches it over
+ * npx from a neutral folder, where it reads no project config.
+ */
+const AUTOFIX_EXCLUSIONS = {
+	python: { "ruff.toml": 'line-length = 88\nexclude = ["messy.py"]\n' },
+	ruby: {
+		".rubocop.yml":
+			"AllCops:\n  NewCops: disable\n  Exclude:\n    - messy.rb\n",
+	},
+	sql: { ".sqlfluffignore": "messy.sql\n" },
+	dart: {
+		"analysis_options.yaml":
+			"analyzer:\n  exclude:\n    - lib/messy.dart\nlinter:\n  rules:\n    - prefer_const_declarations\n",
+	},
+	css: { ".stylelintignore": "messy.css\n" },
+	"javascript-eslint": {
+		"eslint.config.js":
+			'module.exports = [{ ignores: ["messy.js"] }, { rules: { semi: ["error", "always"] } }];\n',
+	},
+	go: {
+		".golangci.yml":
+			'version: "2"\nformatters:\n  enable:\n    - gofmt\n  exclusions:\n    paths:\n      - main.go\n',
+	},
+	markdown: { ".markdownlint-cli2.jsonc": '{ "ignores": ["messy.md"] }\n' },
+	"js-oxlint": {
+		".oxlintrc.json":
+			'{ "rules": { "eqeqeq": "error" }, "ignorePatterns": ["messy.js"] }\n',
+	},
+	"kotlin-ktlint": {
+		".editorconfig": "root = true\n[messy.kt]\nktlint = disabled\n",
+	},
+};
+AUTOFIX_FIXTURES.push(
+	...AUTOFIX_FIXTURES.filter((f) => AUTOFIX_EXCLUSIONS[f.lang]).map(
+		({ expected: _expected, ...f }) => ({
+			...f,
+			lang: `${f.lang}-excluded`,
+			excluded: AUTOFIX_EXCLUSIONS[f.lang],
+		}),
+	),
+);
 
 // Generous cold-spawn / handshake budgets — the harness is not on the hot path,
 // so give a cold server time to install (when --install), spawn, and initialize.
@@ -9387,6 +9440,17 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 	}
 
 	const rows = liveRows();
+	const events = deps?.events ?? FORMAT_EVENTS;
+	const expected = asked(langs, selected, FORMAT_FIXTURES);
+	const answered = new Map();
+	const answers = (formatter) => {
+		if (!answered.has(formatter))
+			answered.set(
+				formatter,
+				formatterAnswers(repoRoot, formatService, FORMAT_FIXTURES, formatter),
+			);
+		return answered.get(formatter);
+	};
 	for (const fx of tracked(selected)) {
 		await ensureFixtureTools(
 			install ? (fx.tools ?? []) : [],
@@ -9401,33 +9465,31 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 				}
 			},
 		);
-		const workspace = copyDirToTemp(fx.dir);
-		const absFile = path.join(workspace, fx.file);
-		const push = (status, detail) =>
+		const push = async (status, detail, idle) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.formatter,
-				...settleRow(fx.lang, "format", { status, detail }),
+				...settleRow(
+					fx.lang,
+					"format",
+					{ status, detail, idle },
+					{ answers: idle && (await answers(fx.formatter)) },
+				),
 				diags: 0,
 			});
+		let workspace;
 		try {
-			// Mirror runFormatPhase: establish the fileTime baseline (recordRead)
-			// before formatting so the external-modification guard doesn't skip.
-			formatService.recordRead(absFile);
-			// The service classifies the file's identity against the session root
-			// (#4689), so the scratch workspace is the session here.
-			const summary = await formatService.formatFile(absFile, {
-				sessionRoot: pathIdentity(workspace),
-			});
+			const run = await formatCopy(repoRoot, formatService, fx);
+			const { summary, target } = run;
+			workspace = run.workspace;
 			const names = summary.formatters.map((f) => f.name);
 			if (verbose) {
 				console.error(
 					`[${fx.lang}] formatters selected: ${names.join(", ") || "(none)"} | anyChanged=${summary.anyChanged} allSucceeded=${summary.allSucceeded}`,
 				);
 			}
-			const target = summary.formatters.find((f) => f.name === fx.formatter);
 			if (!target) {
-				push(
+				await push(
 					"skip",
 					names.length
 						? `expected '${fx.formatter}' not selected (got: ${names.join(", ")})`
@@ -9448,17 +9510,21 @@ export async function runFormatSmoke({ langs, install, verbose, deps }) {
 					verdict = { status: "fail", detail: err?.message ?? String(err) };
 				}
 			}
-			push(verdict.status, verdict.detail);
+			await push(verdict.status, verdict.detail, verdict.idle);
 		} catch (err) {
-			push("fail", `error: ${err?.message ?? err}`);
+			await push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			safeRm(workspace);
+			if (workspace) safeRm(workspace);
+			await runFormatEvents(repoRoot, formatService, fx, {
+				events,
+				rows,
+				expected,
+				answers,
+			});
 		}
 	}
 
-	return report(rows, "Format (select → reformat)", {
-		expected: asked(langs, selected, FORMAT_FIXTURES),
-	});
+	return report(rows, "Format (select → reformat)", { expected });
 }
 
 /**
@@ -9942,6 +10008,17 @@ async function loadAutofix() {
 	return { runAutofix, BiomeClient, RuffClient };
 }
 
+/** Whether a tool production runs straight from PATH answers at all. */
+async function commandAnswers(command) {
+	const { probeToolAsync } = await import(
+		pathToFileURL(path.join(repoRoot, "dist", "clients", "tool-probe.js")).href
+	);
+	const check = await probeToolAsync(command, ["--version"], {
+		timeout: 30_000,
+	});
+	return !check.error && check.status === 0;
+}
+
 /** Run production's safe autofix over a copy of one autofix row. */
 async function autofixRow(
 	{ runAutofix, BiomeClient, RuffClient },
@@ -9958,6 +10035,8 @@ async function autofixRow(
 		} catch {
 			// git unavailable — VCS-gated autofixers will just skip
 		}
+		for (const [name, text] of Object.entries(fx.excluded ?? {}))
+			fs.writeFileSync(path.join(workspace, name), text);
 		const absFile = path.join(workspace, fx.file);
 		const before = fs.readFileSync(absFile, "utf8");
 		const deps = {
@@ -10376,6 +10455,15 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	await adoptFixtureProjectTrust({ repoRoot });
 	const autofix = await loadAutofix();
 	const ensureTool = install ? await loadEnsureTool() : undefined;
+	// The resolver the fixers themselves ask: a version probe, or no command.
+	const { resolveToolCommandWithInstallFallback } = await import(
+		pathToFileURL(
+			path.join(
+				repoRoot,
+				"dist/clients/dispatch/runners/utils/runner-helpers.js",
+			),
+		).href
+	);
 
 	const selected = langs.length
 		? AUTOFIX_FIXTURES.filter((f) => langs.includes(f.lang))
@@ -10388,19 +10476,35 @@ async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
-		const push = (status, detail) =>
+		const push = async (status, detail, idle) =>
 			rows.push({
 				lang: fx.lang,
 				runner: fx.tool,
-				...settleRow(fx.lang, "autofix", { status, detail }),
+				...settleRow(
+					fx.lang,
+					"autofix",
+					{ status, detail, idle },
+					{
+						answers:
+							(status !== "pass" || idle) &&
+							(fx.command
+								? await commandAnswers(fx.command)
+								: Boolean(
+										await resolveToolCommandWithInstallFallback(
+											path.join(repoRoot, fx.dir),
+											fx.tool,
+										),
+									)),
+					},
+				),
 				diags: 0,
 			});
 		try {
 			const row = await autofixRow(autofix, fx, verbose);
-			const { status, detail } = classifyAutofixRow(row, fx);
-			push(status, detail);
+			const { status, detail, idle } = classifyAutofixRow(row, fx);
+			await push(status, detail, idle);
 		} catch (err) {
-			push("fail", `error: ${err?.message ?? err}`);
+			await push("fail", `error: ${err?.message ?? err}`);
 		}
 	}
 

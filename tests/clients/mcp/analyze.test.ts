@@ -51,6 +51,10 @@ vi.mock("../../../clients/review-graph/service.js", () => ({
 
 import { dispatchForFile } from "../../../clients/dispatch/dispatcher.js";
 import { CacheManager } from "../../../clients/cache-manager.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { resetDispatchBaselines } from "../../../clients/dispatch/integration.js";
 import { getDiagnosticTracker } from "../../../clients/diagnostic-tracker.js";
 import {
@@ -62,6 +66,7 @@ import {
 	renderWidget,
 } from "../../../clients/widget-state.js";
 import { analyzeFile } from "../../../clients/mcp/analyze.js";
+import { analyzeForSession } from "../../../clients/mcp/hook-edit.js";
 import {
 	_resetHostVersionFloorForTests,
 	declareNoPiHost,
@@ -71,6 +76,7 @@ import {
 	unchecked,
 	verdictUncheckedReason,
 } from "../../../clients/dispatch/types.js";
+import { readProjectChanges } from "../../../clients/project-changes.js";
 import { getFileDiagnostics } from "../../../clients/widget-state.js";
 import { createLensDiagnosticMarkTool } from "../../../tools/lens-diagnostic-mark.js";
 import { createCaseAliasFixture, pinFixtureHome } from "../test-utils.js";
@@ -371,11 +377,12 @@ describe("analyzeFile", () => {
 
 		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "app.ts\n");
 		invalidateProjectIgnoreMatcherForPath(path.join(tmpDir, ".gitignore"));
-		const result = await analyzeFile(tsFile, tmpDir);
+		const result = await analyzeForSession(tsFile, tmpDir, {});
 
 		expect(result.ignored).toMatchObject({
 			reason: "ignored by project ignore config",
 		});
+		expect(new CacheManager().readTurnState(tmpDir).files).toEqual({});
 		expect(vi.mocked(dispatchForFile)).not.toHaveBeenCalled();
 		expect(getFileDiagnosticSummaries()).toEqual([
 			expect.objectContaining({ filePath: tsFile, blocking: 1 }),
@@ -729,11 +736,59 @@ describe("analyzeFile", () => {
 		expect(getFileDiagnosticSummaries().length).toBe(0);
 	});
 
-	it("registers the file into turn-state when registerTurnState is set (#A)", async () => {
+	it("puts a file the session asks about on the worklist (#A)", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
-		await analyzeFile(tsFile, tmpDir, { registerTurnState: true });
+		await analyzeForSession(tsFile, tmpDir, {});
 		const turnState = new CacheManager().readTurnState(tmpDir);
 		expect(Object.keys(turnState.files).length).toBe(1);
+	});
+
+	// Recurrence (#6833 review F7): the finished analysis was lost with the entry.
+	it("answers when the worklist cannot be written, and records that once", async () => {
+		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
+		resetDegradationLedger();
+		const stuck = vi
+			.spyOn(CacheManager.prototype, "addModifiedRange")
+			.mockImplementation(() => {
+				throw new Error("disk full");
+			});
+		try {
+			for (let i = 0; i < 2; i++)
+				await expect(
+					analyzeForSession(tsFile, tmpDir, {}),
+				).resolves.toMatchObject({ filePath: tsFile });
+		} finally {
+			stuck.mockRestore();
+		}
+		expect(
+			getDegradationSummary().filter(
+				({ kind }) => kind === "mcp-worklist-write-failed",
+			),
+		).toMatchObject([
+			{
+				count: 1,
+				latestReasons: [{ reason: expect.stringContaining("disk full") }],
+			},
+		]);
+	});
+
+	// Recurrence (#6776): the entry was taken after the dispatch, so a dispatch
+	// that threw lost the edit. Two edits without an id are two edits.
+	it("keeps an edit whose analysis throws, and each edit without an id", async () => {
+		vi.mocked(dispatchForFile).mockRejectedValue(new Error("no dispatch"));
+		for (const id of [undefined, undefined, "", ""])
+			await expect(
+				analyzeForSession(tsFile, tmpDir, {}, { tool: "Write", id }),
+			).rejects.toThrow("no dispatch");
+		expect(
+			Object.keys(new CacheManager().readTurnState(tmpDir).files),
+		).toHaveLength(1);
+		expect(readProjectChanges(tmpDir).map((row) => row.source)).toEqual([
+			"agent-write",
+			"agent-write",
+			"agent-write",
+			"agent-write",
+		]);
 	});
 
 	it("claims a stale pi worklist with an explicit MCP owner without null-erasing it", async () => {
@@ -750,7 +805,7 @@ describe("analyzeFile", () => {
 		cache.writeTurnState(stale, tmpDir);
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 
-		await analyzeFile(tsFile, tmpDir, { registerTurnState: true });
+		await analyzeForSession(tsFile, tmpDir, {});
 
 		const state = cache.readTurnState(tmpDir);
 		expect(state.sessionId).toMatch(/^mcp-/);
@@ -1015,9 +1070,7 @@ describe("analyzeFile", () => {
 			fs.mkdirSync(path.join(home, ".git"));
 			const homeFile = path.join(home, "app.ts");
 			fs.writeFileSync(homeFile, "export const a = 1;\n");
-			const result = await analyzeFile("app.ts", "~", {
-				registerTurnState: true,
-			});
+			const result = await analyzeForSession("app.ts", "~", {});
 			expect(result.filePath).toBe(homeFile);
 			expect(vi.mocked(dispatchForFile).mock.calls[0][0].cwd).toBe(home);
 			expect(Object.keys(new CacheManager().readTurnState(home).files)).toEqual(

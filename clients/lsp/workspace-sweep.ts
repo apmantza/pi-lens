@@ -54,6 +54,8 @@ import {
 	touchPrimaryAnswered,
 	warmAnswerBinding,
 } from "./diagnostic-binding.js";
+import { judgeAnswer } from "./answer-verdict.js";
+import type { LspRootFallback } from "./server-roots.js";
 import { groupFilesByPrimaryServer, runPerServerGroups } from "./grouping.js";
 import { demoteInferredProjectDiagnostics } from "./inferred-project.js";
 import { lspLanguageIdForFile } from "./language-id.js";
@@ -132,6 +134,8 @@ function warmupRetryBackoffMs(): number {
 export type LSPWorkspaceUnconfirmedReason =
 	| "budget"
 	| "inconclusive"
+	// #3750: the server was given no project; `rootFallback` says why.
+	| "no_project_root"
 	| "coverage_gap"
 	| "service_destroyed"
 	| "error"
@@ -215,6 +219,8 @@ export interface LSPWorkspaceDiagnosticResult {
 	 * produces; absent only on a legacy/test double that predates this field.
 	 */
 	unconfirmedReason?: LSPWorkspaceUnconfirmedReason;
+	/** Set with `no_project_root`. */
+	rootFallback?: LspRootFallback;
 	/** #6175: every primary declares it reports no diagnostics (primary fact only). */
 	primaryNoDiagnostics?: true;
 	/** #6175: auxiliary servers whose answer stands beside a no-diagnostics primary. */
@@ -1545,12 +1551,11 @@ export class WorkspaceSweep {
 				// only those two persisted it as confirmed clean below. The
 				// touch's own verdict is the one shared answer.
 				const primaryAnswered = touchPrimaryAnswered(touchResult);
-				const timedOut =
+				const unanswered =
 					touchResult === undefined ||
 					inconclusive ||
 					declinedOutsideRoot ||
 					!primaryAnswered;
-				if (timedOut) timedOutFiles += 1;
 				// #1618: WHY, in priority order — the outer deadline (nothing came
 				// back at all) outranks an inner inconclusive signal, which outranks
 				// a narrower auxiliary coverage gap.
@@ -1559,7 +1564,7 @@ export class WorkspaceSweep {
 				// `inconclusive` (nothing was asked, so nothing timed out), and
 				// rendering it as "didn't complete within budget" would tell the
 				// reader to retry a request that will always be refused.
-				const unconfirmedReason: LSPWorkspaceUnconfirmedReason | undefined =
+				const touchReason: LSPWorkspaceUnconfirmedReason | undefined =
 					touchResult === undefined
 						? "budget"
 						: declinedOutsideRoot
@@ -1605,11 +1610,21 @@ export class WorkspaceSweep {
 							scanRoot: root,
 						})
 					: diagnostics;
+				const { rootFallback } = await judgeAnswer(filePath, cwd, {
+					confirmation: unanswered ? "unconfirmed" : undefined,
+					rows: filteredDiagnostics ?? [],
+				});
+				const timedOut = unanswered || rootFallback !== undefined;
+				if (timedOut) timedOutFiles += 1;
+				const unconfirmedReason = rootFallback
+					? "no_project_root"
+					: touchReason;
 				results.push({
 					filePath,
 					diagnostics: filteredDiagnostics ?? [],
 					count: filteredDiagnostics?.length ?? 0,
 					...(timedOut && { timedOut: true, unconfirmedReason }),
+					...(rootFallback && { rootFallback }),
 					...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
 					...(touchResult?.answeredServerIds !== undefined &&
 						touchResult.answeredServerIds.length > 0 && {

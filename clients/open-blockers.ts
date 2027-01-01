@@ -77,6 +77,8 @@ export interface BlockerSection {
 	moved: boolean;
 	/** The transcript shows each at its line now, and none that is over. */
 	known: boolean;
+	/** It carries a note on their status, which no entry's ids record. */
+	noted: boolean;
 	/** What `sent`, the part of `text` the message cap kept, tells of them. */
 	told(sent: string): ToldBlocker;
 }
@@ -119,6 +121,9 @@ export function blockerSection(
 	};
 	const { keptDiagnostics } = policy;
 	const whole = render(policy.body, keptDiagnostics);
+	const noted =
+		noteOn(keptDiagnostics.map(({ originUnknown: _said, ...d }) => d)) !==
+		undefined;
 	const stale = deadLines !== undefined;
 	const shown = transcript?.shownFindings(file, stale) ?? [];
 	if (keptDiagnostics.length === 0) {
@@ -133,6 +138,7 @@ export function blockerSection(
 			untold: !known,
 			moved: false,
 			known,
+			noted,
 			told: () => toldBlocker("", { file, fresh, still, cut: true, stale }),
 		};
 	}
@@ -177,6 +183,7 @@ export function blockerSection(
 		untold: fresh.length > 0,
 		moved,
 		known,
+		noted,
 		told: (sent) =>
 			toldBlocker(sent, {
 				file,

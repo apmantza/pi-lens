@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
+import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	normalizeMapKey,
@@ -68,6 +68,11 @@ export function advisoryPathKey(filePath: string, cwd: string): string {
 	return normalizeMapKey(resolveUnfolded(filePath, cwd));
 }
 
+/** The file a stamped path names: the one {@link advisoryPathKey} keys. */
+function capturedFile(filePath: string, cwd: string): string {
+	return diskPathForSyscall(ownDiskPath(toolBaseDir(cwd), filePath));
+}
+
 /** Shared with git guard: there is one SHA-256 implementation for advisories. */
 export function advisoryFileHash(filePath: string): string {
 	try {
@@ -83,7 +88,7 @@ function snapshotOne(
 	cwd: string,
 	role: AdvisoryFileRole,
 ): AdvisoryFileProvenance {
-	const resolved = path.resolve(cwd, filePath);
+	const resolved = capturedFile(filePath, cwd);
 	try {
 		const stat = fs.statSync(resolved);
 		return {
@@ -231,7 +236,7 @@ export function validateAdvisoryProvenance(
 	let deletedFiles = 0;
 	const changedPaths = new Set<string>();
 	for (const captured of provenance.files) {
-		const resolved = path.resolve(cwd, captured.path);
+		const resolved = capturedFile(captured.path, cwd);
 		const reasonsBefore = reasons.length;
 		if (captured.role !== "cited") subjectFiles += 1;
 		let stat: fs.Stats;

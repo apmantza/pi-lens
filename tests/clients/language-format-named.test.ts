@@ -151,23 +151,17 @@ describe.skipIf(process.platform === "win32")(
 			expect(fs.readFileSync(file, "utf8")).toBe("x\nran\n");
 		});
 
-		// detekt's fixer passes `--config`, so it cannot run without that file.
-		// The named detekt keeps the agreement's decline and its record; left
-		// to the fixer, it fixed nothing and recorded nothing.
-		it("records the decline of a named detekt that has no config file", async () => {
+		// #6828: detekt corrects nothing without its detekt-formatting plugin,
+		// so it is no autofix name: a config naming it is refused, not run.
+		it("refuses detekt as a named autofix tool", async () => {
 			resetDegradationLedger();
 			fx.writeProject({
 				languages: { kotlin: { autofix: { tools: ["detekt"] } } },
 			});
 			const fixed = await autofix(fx.writeFile("a.kt", "x\n"));
-			expect(fixed.autofixTools).toEqual([]);
+			expect(fixed.attemptedTools).not.toContain("detekt");
 			expect(getDegradationSummary()).toContainEqual(
-				expect.objectContaining({
-					kind: "autofix-agreement-unavailable",
-					latestReasons: [
-						expect.objectContaining({ subject: "project:detekt" }),
-					],
-				}),
+				expect.objectContaining({ kind: "config-ignored" }),
 			);
 		});
 

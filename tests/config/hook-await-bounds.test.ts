@@ -1649,7 +1649,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"the turn_end wall budget and deps.signal (#6758 moved it, unchanged).",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:146d222a~1e0a427e": {
+	"clients/runtime-turn.ts#composeTurnEnd:146d222a~cabf969c": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2095,6 +2095,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
+	"mcp/server.ts#callTool:8a33dea8~dae8ad93": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
+			"pilens_* tool for an answer and is waiting for it. No pi hook " +
+			"is involved, so no hook budget applies; the await scan covers " +
+			"whole files rather than walking reachability.",
+		owner: "#2523 slice 2",
+	},
 	"mcp/server.ts#callTool:8b574bae~59871217": {
 		family: "hook-await",
 		site: "session_start",
@@ -2220,16 +2230,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:d6342815~dae8ad93": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
-			"pilens_* tool for an answer and is waiting for it. No pi hook " +
-			"is involved, so no hook budget applies; the await scan covers " +
-			"whole files rather than walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"mcp/server.ts#callTool:d7e00d53~dea419fd": {
 		family: "hook-await",
 		site: "off-hook",
@@ -2283,14 +2283,14 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"the service lifecycle around the call (#5700).",
 		owner: "#5700",
 	},
-	"mcp/server.ts#startIpcServer:3c5e37d1~eba62a48": {
+	"mcp/server.ts#startIpcServer:56a9f799~ce4d7c75": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
 			"MCP warm `analyze` route: the analyzer await a hook client's request " +
 			"waits on, inside the #5700 idle-window wrapper. Same site label as " +
-			"before the wrapper (`3c5e37d1~71118152`); the key moved with its " +
-			"neighbourhood.",
+			"before the wrapper; the key moved when the call became " +
+			"`analyzeForSession` (#6776).",
 		owner: "#2523 slice 2",
 	},
 	"mcp/server.ts#startIpcServer:5ab112f3~9d48088e": {
@@ -2312,7 +2312,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"turn_end hook (AC8) and carries the same 3000ms contract.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#startIpcServer:6b60b979~0705393e": {
+	"mcp/server.ts#startIpcServer:6b60b979~90393eba": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2610,10 +2610,11 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/lsp/config.ts",
 	"clients/lsp/server-launch.ts",
 	"clients/lsp/server-roots.ts",
-	// The three clients/mcp/ modules were reached through lens-engine's
-	// re-exports, which the one-hop walk does not follow. mcp/server.ts now
-	// imports them directly (#6776); their awaits are unchanged.
-	"clients/mcp/analyze.ts",
+	// These clients/mcp/ modules were reached through lens-engine's re-exports,
+	// which the one-hop walk does not follow. mcp/server.ts now imports them
+	// directly (#6776); hook-edit.ts holds the await of analyzeFile that
+	// server.ts held itself.
+	"clients/mcp/hook-edit.ts",
 	"clients/mcp/ipc.ts",
 	"clients/mcp/review.ts",
 	"clients/metrics/complexity-baseline.ts",

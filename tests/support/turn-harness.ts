@@ -64,6 +64,7 @@ import * as path from "node:path";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
+import type { SessionScope } from "../../clients/session-scope.js";
 import {
 	AUTOMATION_FRAMING,
 	consumeTurnEndFindings,
@@ -176,7 +177,7 @@ const EMPTY_KNIP: KnipResult = {
 	summary: "skipped",
 } as KnipResult;
 
-interface TurnHarness {
+export interface TurnHarness {
 	/** The scenario's project root (a real temp dir). */
 	cwd: string;
 	clock: ScenarioClock;
@@ -263,6 +264,8 @@ interface TurnHarness {
 		 * secondary's turn, which `runtime.beginTurn(id)` started (#4617 r3).
 		 */
 		sessionId?: string;
+		/** The activation's scope, as a secondary session's turn end has one. */
+		sessionScope?: SessionScope;
 	}): Promise<TurnEndView>;
 
 	/**
@@ -313,7 +316,7 @@ interface TurnHarnessOptions {
  * Build a harness. Callers must call the returned `cleanup` in a `finally`;
  * {@link runTurnScenario} does that for them.
  */
-function createTurnHarness(options: TurnHarnessOptions = {}): {
+export function createTurnHarness(options: TurnHarnessOptions = {}): {
 	harness: TurnHarness;
 	cleanup: () => void;
 } {
@@ -430,6 +433,7 @@ function createTurnHarness(options: TurnHarnessOptions = {}): {
 				...(options?.sessionId !== undefined && {
 					sessionId: options.sessionId,
 				}),
+				sessionScope: options?.sessionScope,
 				// biome-ignore lint/suspicious/noExplicitAny: the dep surface is a
 				// dozen client interfaces; scenarios state only what they exercise.
 			} as any);

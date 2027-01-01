@@ -1277,6 +1277,102 @@ function getWindowsEnvironmentValue(
 	return key === undefined ? undefined : env[key];
 }
 
+// ============================================================================
+// SEARCH PATH (#6168): every child's PATH is read and built here
+// ============================================================================
+
+/**
+ * The search path `env` holds. Windows names are case-insensitive, so there the
+ * last spelling is the value; POSIX has one name, and `Path` is another
+ * variable.
+ */
+export function searchPathValue(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+): string | undefined {
+	return platform === "win32"
+		? getWindowsEnvironmentValue(env, "PATH")
+		: env.PATH;
+}
+
+/**
+ * Dedupe key for one PATH entry, under `platform`'s rules. Only the key is
+ * folded: the entry as written is what survives into the joined PATH.
+ *
+ * #1193 P3: each arm parses with its own `path` flavor, never the host's, and
+ * the POSIX arm folds no separator, because a backslash is a legal filename
+ * character there.
+ */
+function searchPathEntryKey(entry: string, platform: NodeJS.Platform): string {
+	// The kernel resolves `link/..` through the link, so text cannot fold it.
+	// Windows folds `..` as text before it looks.
+	if (platform !== "win32")
+		return entry.split("/").includes("..")
+			? entry
+			: path.posix.normalize(entry);
+	// A trailing backslash names the same folder. Quotes are kept: the command
+	// lookup does not read a quoted entry.
+	return path.win32.normalize(entry).replace(/\\$/, "").toLowerCase();
+}
+
+/**
+ * The entries of `values` as one search path: in order, trimmed, the first of
+ * each folder, and no empty entry. A
+ * relative entry is the user's choice and stays.
+ */
+export function combinePathValuesForPlatform(
+	values: Array<string | undefined>,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	const delimiter = platform === "win32" ? ";" : ":";
+	const entries = new Map<string, string>();
+	for (const value of values) {
+		for (const raw of value?.split(delimiter) ?? []) {
+			const entry = raw.trim();
+			if (!entry) continue;
+			const key = searchPathEntryKey(entry, platform);
+			if (!entries.has(key)) entries.set(key, entry);
+		}
+	}
+	return [...entries.values()].join(delimiter);
+}
+
+/**
+ * A child's environment: `base` with `prepend` before its search path, under
+ * one variable. The folder lists and their trust checks are the caller's.
+ */
+export function withSearchPath(
+	{ prepend }: { prepend: Array<string | undefined> },
+	base: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+	const value = combinePathValuesForPlatform(
+		[...prepend, searchPathValue(base, platform)],
+		platform,
+	);
+	return platform === "win32"
+		? mergeWindowsEnvironment(base, { PATH: value })
+		: { ...base, PATH: value };
+}
+
+/**
+ * Put `dir` first on this process's own search path, for later children to
+ * find a tool just installed there. A folder already listed stays where it is;
+ * an entry counts only as written, since a lookup does not trim it.
+ */
+export function addToProcessSearchPath(
+	dir: string,
+	platform: NodeJS.Platform = process.platform,
+): void {
+	const current = searchPathValue(process.env, platform);
+	const key = searchPathEntryKey(dir, platform);
+	const listed = current
+		?.split(platform === "win32" ? ";" : ":")
+		.some((entry) => searchPathEntryKey(entry, platform) === key);
+	if (listed) return;
+	process.env.PATH = combinePathValuesForPlatform([dir, current], platform);
+}
+
 function driveLetter(value: string): string | undefined {
 	const match = /^([A-Za-z]):/.exec(value);
 	return match?.[1]?.toUpperCase();

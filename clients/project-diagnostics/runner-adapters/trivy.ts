@@ -1,4 +1,5 @@
-import * as path from "node:path";
+import { reportedPath } from "../../dispatch/runners/utils/tool-failure.js";
+import { toolBaseDir } from "../../path-types.js";
 import type { TrivySecretFinding } from "../../secret-findings.js";
 import type { TrivyFinding, TrivyResult } from "../../trivy-client.js";
 import type { ProjectDiagnostic } from "../types.js";
@@ -12,24 +13,20 @@ export function trivyFindingToProjectDiagnostic(
 	cwd: string,
 	finding: TrivyFinding,
 ): ProjectDiagnostic {
-	const filePath = finding.target
-		? path.isAbsolute(finding.target)
-			? finding.target
-			: path.resolve(cwd, finding.target)
-		: cwd;
+	const at = reportedPath(toolBaseDir(cwd), finding.target, cwd);
 	const version = finding.installedVersion
 		? `@${finding.installedVersion}`
 		: "";
 	const fix = finding.fixedVersion ? ` (fixed in ${finding.fixedVersion})` : "";
 	return {
-		filePath,
+		filePath: at.filePath,
 		severity: "warning",
 		semantic: "warning",
 		tool: "trivy",
 		runner: "trivy",
 		rule: `trivy:${finding.vulnerabilityId}`,
 		code: finding.pkgName,
-		message: `${finding.severity} vulnerability ${finding.vulnerabilityId} in ${finding.pkgName}${version}${fix}`,
+		message: `${at.note}${finding.severity} vulnerability ${finding.vulnerabilityId} in ${finding.pkgName}${version}${fix}`,
 		source: "project-scan",
 	};
 }
@@ -50,17 +47,16 @@ export function trivySecretFindingToProjectDiagnostic(
 	cwd: string,
 	finding: TrivySecretFinding,
 ): ProjectDiagnostic {
+	const at = reportedPath(toolBaseDir(cwd), finding.file, cwd);
 	return {
-		filePath: path.isAbsolute(finding.file)
-			? finding.file
-			: path.resolve(cwd, finding.file),
+		filePath: at.filePath,
 		line: finding.line,
 		severity: "error",
 		semantic: "blocking",
 		tool: "trivy",
 		runner: "trivy",
 		rule: `trivy-secret:${finding.ruleId}`,
-		message: `Potential secret: ${finding.title || finding.ruleId}`,
+		message: `${at.note}Potential secret: ${finding.title || finding.ruleId}`,
 		source: "project-scan",
 	};
 }

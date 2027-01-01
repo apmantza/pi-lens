@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — real git children decide which ids are tracked; a stub would restate the index
 /**
  * #1562: gitleaks scanned gitignored scratch (`.pi/greedysearch-sources/`,
  * a pi-ecosystem web-research cache) and served a placeholder curl-doc-example
@@ -71,6 +72,34 @@ beforeEach(() => {
 afterEach(() => {
 	_resetTrackedFilesCacheForTests();
 });
+
+// #703: the tracked ids start at the project's identity. Recurrence: a project
+// opened through a link reported a committed secret's file as "untracked".
+it.skipIf(process.platform === "win32")(
+	"calls a tracked file tracked from a link to the project",
+	async () => {
+		const env = setupTestEnvironment("pi-lens-gitleaks-link-");
+		try {
+			const project = path.join(env.tmpDir, "project");
+			const linked = path.join(env.tmpDir, "link");
+			fs.mkdirSync(project);
+			fs.symlinkSync(project, linked, "dir");
+			initGitRepo(project);
+			fs.writeFileSync(path.join(project, "a.ts"), "x\n");
+			// A tracked link is the entry git lists, not its untracked target.
+			fs.writeFileSync(path.join(env.tmpDir, "outside.ts"), "x\n");
+			fs.symlinkSync("../outside.ts", path.join(project, "l.ts"));
+			execFileSync("git", ["add", "a.ts", "l.ts"], { cwd: project });
+			const result = await classifyAndFilterFindings(
+				[finding({ file: "a.ts" }), finding({ file: "l.ts" })],
+				linked,
+			);
+			expect(result.map((f) => f.pathStatus)).toEqual(["tracked", "tracked"]);
+		} finally {
+			env.cleanup();
+		}
+	},
+);
 
 describe("classifyAndFilterFindings — secrets-lane scratch exclusion (#1562)", () => {
 	it("demotes (does not delete) a finding under .pi/greedysearch-sources/** (the doc-example fixture from the incident)", async () => {

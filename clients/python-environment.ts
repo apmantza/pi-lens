@@ -27,6 +27,7 @@ import {
 } from "./python-ambient-environment.js";
 import { logExtension } from "./extension-log.js";
 import { getProjectTrustState } from "./project-trust.js";
+import { withSearchPath } from "./safe-spawn.js";
 
 export type PythonEnvironmentSource =
 	| "virtual-env"
@@ -467,18 +468,10 @@ export function augmentPythonEnvironment(
 ): NodeJS.ProcessEnv {
 	if (!environment) return baseEnvironment;
 
-	const inheritedPath =
-		baseEnvironment.PATH ?? baseEnvironment.Path ?? baseEnvironment.path ?? "";
-	const augmentedPath = inheritedPath
-		? `${environment.binDir}${path.delimiter}${inheritedPath}`
-		: environment.binDir;
-	const childEnvironment: NodeJS.ProcessEnv = {
-		...baseEnvironment,
-		PATH: augmentedPath,
+	return {
+		...withSearchPath({ prepend: [environment.binDir] }, baseEnvironment),
 		VIRTUAL_ENV: environment.root,
 	};
-	if (process.platform === "win32") childEnvironment.Path = augmentedPath;
-	return childEnvironment;
 }
 
 /** Return explicit project-environment candidates before a bare PATH fallback. */

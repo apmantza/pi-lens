@@ -28,6 +28,9 @@ import {
 	isAuxiliaryRow,
 	isPromotedAuxiliaryRow,
 	parseAuxiliaryParams,
+	planAuxiliary,
+	spacedSummaryBlock,
+	defaultAuxiliaryParams,
 	MAX_OUTPUT_CHARS,
 	type AuxiliaryRow,
 } from "../../clients/dispatch/auxiliary-summary.js";
@@ -79,6 +82,16 @@ describe("parseAuxiliaryParams (#6680)", () => {
 			expect(result.refusal.content[0].text).toContain("summary, full, none");
 		}
 	});
+
+	// Recurrence (#6830 review): a `null` argument was quoted as "unknown".
+	it.each([{ auxiliary: null }, { ruleOffset: null }])(
+		"quotes a null argument it refuses: %o",
+		(params) => {
+			const result = parseAuxiliaryParams(params);
+			expect(result.ok).toBe(false);
+			if (!result.ok) expect(result.refusal.content[0].text).toContain("null");
+		},
+	);
 
 	// Recurrence (#6375 lint, no-base-to-string): an object argument was quoted
 	// back to the agent as "[object Object]", which names nothing.
@@ -922,5 +935,42 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 			clearWidgetState();
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("the shared report plan (#6758)", () => {
+	// Recurrence: the count of error rows a report does not list was computed
+	// in two renderers, and no test read it through either.
+	it("counts an error row the rule filters removed as omitted", () => {
+		const plan = planAuxiliary(
+			[
+				row({ severity: "error", tool: "eslint", rule: "no-eval" }),
+				row({ semantic: "blocking", tool: "eslint", rule: "no-eval" }),
+				row({ severity: "warning", tool: "eslint", rule: "no-eval" }),
+				row({ severity: "error", tool: "eslint", rule: "kept" }),
+			],
+			{ ...defaultAuxiliaryParams(), excludeRules: ["eslint:no-eval"] },
+			process.cwd(),
+			"lens_diagnostics",
+		);
+		expect(plan.inline).toHaveLength(1);
+		expect(plan.omittedErrors).toBe(2);
+	});
+
+	// Recurrence: the blank line above the summary was written out in two
+	// renderers, and dropping it left every test green.
+	it("puts one blank line above a summary block that has rows, only then", () => {
+		const block = {
+			kind: "summary" as const,
+			lines: ["head", "row"],
+			rows: ["row"],
+			preambleCount: 1,
+		};
+		expect(spacedSummaryBlock(block)).toMatchObject({
+			lines: ["", "head", "row"],
+			preambleCount: 2,
+		});
+		const empty = { ...block, lines: [], rows: [], preambleCount: 0 };
+		expect(spacedSummaryBlock(empty).lines).toEqual([]);
 	});
 });

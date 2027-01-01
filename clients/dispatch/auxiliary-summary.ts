@@ -194,7 +194,7 @@ export function parseAuxiliaryParams(params: {
 			!(AUXILIARY_MODES as readonly string[]).includes(params.auxiliary)
 		) {
 			return refusal(
-				`Unknown auxiliary mode "${normalizeForLedger(params.auxiliary)}". Accepted modes: ${AUXILIARY_MODES.join(", ")}.`,
+				`Unknown auxiliary mode "${params.auxiliary === null ? "null" : normalizeForLedger(params.auxiliary)}". Accepted modes: ${AUXILIARY_MODES.join(", ")}.`,
 			);
 		}
 		explicitMode = params.auxiliary as AuxiliaryMode;
@@ -211,7 +211,7 @@ export function parseAuxiliaryParams(params: {
 			params.ruleOffset < 0
 		) {
 			return refusal(
-				`ruleOffset must be an integer >= 0; received ${normalizeForLedger(params.ruleOffset)}.`,
+				`ruleOffset must be an integer >= 0; received ${params.ruleOffset === null ? "null" : normalizeForLedger(params.ruleOffset)}.`,
 			);
 		}
 		ruleOffset = params.ruleOffset;
@@ -464,7 +464,7 @@ export function isPromotedAuxiliaryRow(
  * effective mode presents as a summary (`summary`), inline (`full`), or not
  * at all (`none`).
  */
-export function partitionAuxiliaryRows<T extends AuxiliaryRow>(
+function partitionAuxiliaryRows<T extends AuxiliaryRow>(
 	rows: readonly T[],
 	params: ParsedAuxiliaryParams,
 	cwd: string,
@@ -657,7 +657,7 @@ function auxiliaryInspectLine(toolName: string | undefined): string {
 }
 
 /** The `auxiliary="none"` disclosure: omitted rows are counted, never hidden. */
-export function auxiliaryOmittedLine(
+function auxiliaryOmittedLine(
 	count: number,
 	rows: readonly AuxiliaryRow[],
 ): string {
@@ -677,7 +677,7 @@ export function auxiliaryOmittedLine(
 }
 
 /** The all-filtered-out disclosure: a filter result never reads as clean. */
-export function ruleFilteredOutLine(filteredOutCount: number): string {
+function ruleFilteredOutLine(filteredOutCount: number): string {
 	return `No diagnostics matched the active rule filters (${filteredOutCount} finding${filteredOutCount === 1 ? "" : "s"} excluded by includeRules/excludeRules).`;
 }
 
@@ -963,7 +963,7 @@ const REPORT_OMISSION_LABEL: Record<
 };
 
 /** Priority tier of one listing entry. */
-export type AuxiliaryListingTier = 0 | 1 | 2 | 3;
+type AuxiliaryListingTier = 0 | 1 | 2 | 3;
 
 /**
  * The report block kind per {@link AuxiliaryListingTier}: primary errors
@@ -1298,5 +1298,300 @@ export function assembleAuxiliaryReport(
 			(keptRowCounts[summaryIndex] ?? 0) > 0
 				? (parts.ruleOffset ?? 0) + (keptRowCounts[summaryIndex] ?? 0)
 				: undefined,
+	};
+}
+
+/** The parameters a call that names none of the four gets. */
+export function defaultAuxiliaryParams(): ParsedAuxiliaryParams {
+	const parsed = parseAuxiliaryParams({});
+	if (!parsed.ok) throw new Error("default auxiliary params must parse");
+	return parsed.params;
+}
+
+const isAuxiliaryErrorRow = (row: AuxiliaryRow): boolean =>
+	row.severity === "error" || row.semantic === "blocking";
+
+interface AuxiliarySummaryBlockSpec {
+	kind: "summary";
+	lines: string[];
+	rows: string[];
+	preambleCount: number;
+}
+
+interface AuxiliaryPlan<T> {
+	params: ParsedAuxiliaryParams;
+	/** Rows the report lists one by one, in input order. */
+	inline: T[];
+	isPromoted(row: T): boolean;
+	/** Auxiliary rows before the rule filters. */
+	totalAuxiliary: number;
+	/** Rows of any kind the rule filters kept. */
+	keptCount: number;
+	keptAuxiliary: number;
+	inlineAuxiliary: number;
+	filteredOutCount: number;
+	/** Error rows the report does not list, before any char or row cap. */
+	omittedErrors: number;
+	summary: AuxiliaryRuleSummary[];
+	summaryBlock: AuxiliarySummaryBlockSpec;
+	summaryOutOfRange: boolean;
+	/** The out-of-range note and inspect hint, or the inspect hint alone. */
+	summaryFooter: string[];
+	/** The `auxiliary="none"` disclosure. */
+	omittedLine: string | undefined;
+}
+
+/**
+ * The one auxiliary plan every report renders: rule filter, partition, the
+ * rows listed inline, and the summary of the rest. `toolName` is the host's
+ * name for the inspect hint; `listsInline` names summarized rows a surface
+ * lists inline anyway.
+ */
+export function planAuxiliary<T extends AuxiliaryRow>(
+	rows: readonly T[],
+	params: ParsedAuxiliaryParams,
+	cwd: string,
+	toolName: string | undefined,
+	listsInline: (row: T) => boolean = () => false,
+): AuxiliaryPlan<T> {
+	const filtered = applyAuxiliaryRuleFilter(rows, params);
+	const { promoted, rest } = partitionAuxiliaryRows(filtered.kept, params, cwd);
+	const promotedSet = new Set(promoted);
+	const summarized = params.effectiveMode === "summary";
+	const listed = new Set(summarized ? rest.filter(listsInline) : []);
+	const inline =
+		params.effectiveMode === "full"
+			? filtered.kept
+			: filtered.kept.filter(
+					(row) =>
+						!isAuxiliaryRow(row) || promotedSet.has(row) || listed.has(row),
+				);
+	const summaryRows = summarized ? rest.filter((row) => !listed.has(row)) : [];
+	const summary = buildAuxiliarySummary(summaryRows);
+	const block = buildAuxiliarySummaryBlock(
+		summaryRows,
+		summary,
+		params,
+		toolName,
+	);
+	const inlineSet = new Set(inline);
+	return {
+		params,
+		inline,
+		isPromoted: (row) => promotedSet.has(row),
+		totalAuxiliary: rows.filter(isAuxiliaryRow).length,
+		keptCount: filtered.kept.length,
+		keptAuxiliary: filtered.kept.filter(isAuxiliaryRow).length,
+		inlineAuxiliary: inline.filter(isAuxiliaryRow).length,
+		filteredOutCount: filtered.filteredOutCount,
+		omittedErrors: rows.filter(
+			(row) => !inlineSet.has(row) && isAuxiliaryErrorRow(row),
+		).length,
+		summary,
+		summaryBlock: {
+			kind: "summary",
+			lines: [...block.headerLines, ...block.rowLines],
+			rows: block.rowLines,
+			preambleCount: block.headerLines.length,
+		},
+		summaryOutOfRange: block.outOfRangeLine !== undefined,
+		summaryFooter: block.outOfRangeLine
+			? [block.outOfRangeLine, block.inspectLine]
+			: block.rowLines.length > 0
+				? [block.inspectLine]
+				: [],
+		omittedLine:
+			params.effectiveMode === "none" && rest.length > 0
+				? auxiliaryOmittedLine(rest.length, rest)
+				: undefined,
+	};
+}
+
+/** The summary block with a blank line above it, when it has rows. */
+export function spacedSummaryBlock(
+	block: AuxiliarySummaryBlockSpec,
+): AuxiliarySummaryBlockSpec {
+	return block.rows.length === 0
+		? block
+		: {
+				...block,
+				lines: ["", ...block.lines],
+				preambleCount: block.preambleCount + 1,
+			};
+}
+
+/**
+ * The omitted and rule-filter disclosures of one report. `filteredOut` and
+ * `matched` default to the plan's; a surface with a second filtered tier
+ * passes the totals over both.
+ */
+export function auxiliaryDisclosures(
+	plan: AuxiliaryPlan<AuxiliaryRow>,
+	filteredOut = plan.filteredOutCount,
+	matched = plan.keptCount,
+): string[] {
+	return [
+		...(plan.omittedLine !== undefined ? [plan.omittedLine] : []),
+		...(filteredOut === 0
+			? []
+			: matched === 0
+				? [ruleFilteredOutLine(filteredOut)]
+				: [partialRuleFilteredOutLine(filteredOut, matched)]),
+	];
+}
+
+/** The `auxiliary*` details fields of a report that showed `shown` auxiliary rows. */
+export function auxiliaryDetails(
+	plan: AuxiliaryPlan<AuxiliaryRow>,
+	shown: number,
+	filteredOut = plan.filteredOutCount,
+) {
+	return {
+		auxiliaryMode: plan.params.effectiveMode,
+		auxiliaryShownCount: shown,
+		auxiliaryOmittedCount: plan.keptAuxiliary - shown,
+		auxiliarySummary: plan.summary,
+		...(filteredOut > 0 && { ruleFilteredOutCount: filteredOut }),
+	};
+}
+
+/**
+ * The promoted and remaining auxiliary blocks under the one heading.
+ * `shown` is every row the report lists; `lead` are the lines above the
+ * heading, which goes with the first of the two blocks that has rows.
+ */
+export function auxiliaryInlineBlocks<T extends AuxiliaryRow>(
+	plan: AuxiliaryPlan<T>,
+	shown: readonly T[],
+	format: (row: T) => string,
+	lead: readonly string[] = [],
+) {
+	const auxiliary = shown.filter(isAuxiliaryRow);
+	const promoted = auxiliary.filter(plan.isPromoted);
+	const rest = auxiliary.filter((row) => !plan.isPromoted(row));
+	const heading =
+		auxiliary.length > 0
+			? [...lead, `Auxiliary findings (${auxiliary.length}):`]
+			: [];
+	const block = (kind: "promoted" | "rest", rows: T[], head: string[]) => ({
+		kind,
+		lines: [...head, ...rows.map(format)],
+		rows,
+		preambleCount: head.length,
+		isErrorRow: (row: T) => row.severity === 1,
+	});
+	return {
+		promoted: block("promoted", promoted, promoted.length > 0 ? heading : []),
+		rest: block("rest", rest, promoted.length > 0 ? [] : heading),
+	};
+}
+
+interface AuxiliaryListingEntry {
+	line: string;
+	/** The planned row the line renders; absent for a line outside the plan. */
+	row?: AuxiliaryRow | undefined;
+	/** Error tier of a line with no planned row. */
+	error?: boolean;
+}
+
+export interface AuxiliaryListingGroup {
+	header: string;
+	trailerLines: string[];
+	entries: AuxiliaryListingEntry[];
+}
+
+/**
+ * A per-file listing with the summary block after it, inside the budget.
+ * Only a listing the budget would cut regroups into priority tiers, so an
+ * early file's auxiliary rows cannot push a later file's primary row out; an
+ * uncut report keeps the file order.
+ */
+export function assembleAuxiliaryListing<T extends AuxiliaryRow>(
+	plan: AuxiliaryPlan<T>,
+	groups: readonly AuxiliaryListingGroup[],
+	parts: {
+		before?: readonly string[];
+		summary: AuxiliarySummaryBlockSpec;
+		after: readonly string[];
+		maxChars?: number;
+	},
+) {
+	const maxChars = parts.maxChars ?? MAX_OUTPUT_CHARS;
+	const before = parts.before ?? [];
+	type Entry = { line: string; auxiliary: boolean; error: boolean };
+	const classified = groups.map((group) => ({
+		header: group.header,
+		trailerLines: group.trailerLines,
+		entries: group.entries.map(({ line, row, error }) => {
+			const auxiliary = row !== undefined && isAuxiliaryRow(row);
+			const isError = error ?? (row !== undefined && isAuxiliaryErrorRow(row));
+			const tier: AuxiliaryListingTier = auxiliary
+				? plan.isPromoted(row as T)
+					? 2
+					: 3
+				: isError
+					? 0
+					: 1;
+			return { line, tier, entry: { line, auxiliary, error: isError } };
+		}),
+	}));
+	const other = (line: string): Entry => ({
+		line,
+		auxiliary: false,
+		error: false,
+	});
+	const inOrder: Entry[] = classified.flatMap((group) => [
+		other(group.header),
+		...group.entries.map((entry) => entry.entry),
+		...group.trailerLines.map(other),
+	]);
+	const lines = inOrder.map((entry) => entry.line);
+	const tiered =
+		[...before, ...lines, ...parts.summary.lines, ...parts.after].join("\n")
+			.length > maxChars;
+	const tiers = tiered ? buildTieredListingBlocks(classified) : [];
+	const assembled = assembleAuxiliaryReport(
+		{
+			before,
+			blocks: [
+				...(tiered
+					? tiers.map((block, tierIndex) => ({
+							kind: AUXILIARY_TIER_BLOCK_KINDS[tierIndex]!,
+							lines: block.lines,
+							rows: block.lineEntries,
+							isErrorRow: (entry: Entry | undefined) => entry?.error ?? false,
+						}))
+					: [
+							{
+								kind: "listing" as const,
+								lines,
+								rows: inOrder,
+								isErrorRow: (entry: Entry) => entry.error,
+							},
+						]),
+				parts.summary,
+			],
+			after: parts.after,
+			ruleOffset: plan.params.ruleOffset,
+			summaryOutOfRange: plan.summaryOutOfRange,
+			priorOmittedErrors: plan.omittedErrors,
+		},
+		maxChars,
+	);
+	// Shown counts come from the lines that survived, not the pre-cut plan.
+	const surviving: Array<Entry | undefined> = tiered
+		? tiers.flatMap((block, tierIndex) =>
+				// Line-aligned entries, sliced by surviving lines;
+				// `keptRowCounts` counts real rows only.
+				block.lineEntries.slice(
+					0,
+					assembled.keptBlocks[tierIndex]?.length ?? 0,
+				),
+			)
+		: inOrder.slice(0, assembled.keptRowCounts[0]);
+	return {
+		...assembled,
+		shownAuxiliary: surviving.filter((entry) => entry?.auxiliary).length,
+		omittedErrors: plan.omittedErrors + assembled.charOmittedErrors,
 	};
 }

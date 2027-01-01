@@ -367,6 +367,45 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 		);
 		expect(group?.latestReasons[0]?.reason).toContain("v5");
 	});
+
+	// Recurrence guarded (#6758): a v6 sweep cached the empty answer of a server
+	// that was given no project as clean.
+	it("rejects a v6 cache so a rootless clean is not replayed", () => {
+		const filePath = path.join(tmp, "unpublished.ts");
+		fs.writeFileSync(filePath, "const value = 1;\n");
+		const stat = fs.statSync(filePath);
+		const key = cacheKeyFor(filePath);
+		const cachePath = path.join(
+			getProjectDataDir(tmp),
+			"cache",
+			"lsp-workspace-diagnostics.json",
+		);
+		fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+		fs.writeFileSync(
+			cachePath,
+			JSON.stringify({
+				version: 6,
+				entries: {
+					[key]: {
+						diagnostics: [],
+						count: 0,
+						mtimeMs: stat.mtimeMs,
+						scannedAt: Date.now(),
+						scopeKey: "all|",
+						diskStamp: "unchanged",
+						depIndexAtScan: false,
+						sizeBytes: stat.size,
+					},
+				},
+			}),
+		);
+		expect(loadWorkspaceDiagnosticsCache(tmp)).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(filePath, "all|")).toBeUndefined();
+		const group = getDegradationSummary().find(
+			(entry) => entry.kind === "lsp-workspace-cache-migration",
+		);
+		expect(group?.latestReasons[0]?.reason).toContain("v6");
+	});
 });
 
 describe("isEntryFresh (#671)", () => {

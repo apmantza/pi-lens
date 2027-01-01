@@ -197,6 +197,11 @@ exit 1
 	);
 }
 
+/** Where the child's `os.tmpdir()` points: Windows ignores `TMPDIR`. */
+function childTmp(dir: string): NodeJS.ProcessEnv {
+	return { TMPDIR: dir, TEMP: dir, TMP: dir };
+}
+
 async function runInstaller(
 	home: string,
 	binDir: string,
@@ -279,6 +284,26 @@ fi
 		});
 		expect(program.result.installed).toBe(true);
 		expect(program.result.path).toContain("pipx-bin");
+	});
+
+	// Recurrence (#6168): the installer's own PATH write kept the host's empty
+	// entry.
+	it("adds the installed tool's folder to PATH with no empty entry", async () => {
+		const root = scratchDir();
+		const bin = path.join(root, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		writeFakePythonUserInstall(bin);
+
+		const result = await runInstaller(root, bin, "ruff", {
+			FAKE_USER_BASE: path.join(root, "user-base"),
+			FAKE_PYTHON_LOG: path.join(root, "python.log"),
+			PATH: `${bin}${path.delimiter}`,
+		});
+
+		expect(result.result.path.split(path.delimiter)).toEqual([
+			path.join(root, "user-base", "bin"),
+			bin,
+		]);
 	});
 
 	it("falls through a missing pip3 to python3 -m pip", async () => {
@@ -915,7 +940,7 @@ describe("both pip and uv backends are constrained (#3396 round 2)", () => {
 				FAKE_PIPX_BIN: path.join(root, "pipx-bin"),
 				FAKE_APP: "cmake-language-server",
 				FAKE_BACKEND: "uv",
-				TMPDIR: spacedTmp,
+				...childTmp(spacedTmp),
 			},
 		);
 
@@ -946,7 +971,7 @@ describe("both pip and uv backends are constrained (#3396 round 2)", () => {
 				FAKE_APP: "cmake-language-server",
 				FAKE_BACKEND: "uv",
 				FAKE_REQUIRE_CONSTRAINT: "1",
-				TMPDIR: cleanTmp,
+				...childTmp(cleanTmp),
 			},
 		);
 

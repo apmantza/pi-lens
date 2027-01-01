@@ -4,6 +4,7 @@ import { hasToolConfig } from "../../tool-config-presence.js";
 import { delimiter } from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
+import { toolBaseDir } from "../../path-types.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -54,6 +55,7 @@ export function parseMypyOutput(
 	fallbackPath: string,
 	cwd: string,
 ): ReportAnswer<Diagnostic> {
+	const ranIn = toolBaseDir(cwd);
 	return readReportLines<Diagnostic>(raw, (line) => {
 		const match = line.match(
 			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/, // NOSONAR S8786: one line of mypy output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated ` [` (#6253)
@@ -64,11 +66,12 @@ export function parseMypyOutput(
 		if (level === "note") return REPORT_LINE; // skip contextual notes
 		const severity = level === "error" ? "error" : "warning";
 		const rule = errorCode ?? "mypy";
-		const filePath = reportedPath(cwd, file, fallbackPath);
+		const placed = reportedPath(ranIn, file, fallbackPath);
 		return {
 			id: `mypy-${lineNum}-${rule}`,
-			message: errorCode ? `[${errorCode}] ${message}` : message,
-			filePath,
+			message:
+				placed.note + (errorCode ? `[${errorCode}] ${message}` : message),
+			filePath: placed.filePath,
 			line: Number(lineNum),
 			column: col ? Number(col) : 1,
 			severity,

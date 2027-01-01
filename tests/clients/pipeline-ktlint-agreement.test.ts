@@ -15,6 +15,7 @@ import {
 	hasGradleKtlintPlugin,
 } from "../../clients/tool-policy.js";
 import { _getAgreementResolutionCountForTests } from "../../clients/tool-agreement.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const { resolveToolCommandWithInstallFallback } = vi.hoisted(() => ({
@@ -35,6 +36,10 @@ vi.mock("../../clients/file-utils.js", async (importOriginal) => ({
 	detectFileChangedAfterCommand,
 }));
 
+// These cases write up to 15,000 files or run 200 autofixes: under 0.4 s on
+// Linux, past Vitest's 5 s default on the Windows unit leg.
+const MANY_FILES_TIMEOUT_MS = scaledTestTimeout(60_000);
+
 describe("runAutofix ktlint project agreement (#3000)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 	let filePath: string;
@@ -46,7 +51,7 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 		resolveToolCommandWithInstallFallback.mockClear();
 		detectFileChangedAfterCommand.mockImplementation(async () => {
 			fs.writeFileSync(filePath, "fun main() { println(1) }\n\n");
-			return 1;
+			return { changed: true };
 		});
 		resolveToolCommandWithInstallFallback.mockResolvedValue("ktlint");
 		filePath = path.join(env.tmpDir, "Example.kt");
@@ -160,43 +165,49 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 		expect(resolveToolCommandWithInstallFallback).not.toHaveBeenCalled();
 	});
 
-	it("records one agreement decline across 200 autofix files", async () => {
-		fs.writeFileSync(
-			path.join(env.tmpDir, "build.gradle.kts"),
-			'plugins { id("org.jlleitschuh.gradle.ktlint") version "14.2.0" }\n',
-		);
-		const resolutionsBefore = _getAgreementResolutionCountForTests();
-		for (let index = 0; index < 200; index += 1) {
-			const currentFile = path.join(env.tmpDir, `Example${index}.kt`);
-			fs.writeFileSync(currentFile, "fun main() {}\n");
-			await runAutofix(
-				currentFile,
-				env.tmpDir,
-				() => undefined,
-				() => {},
-				{
-					biomeClient: { isSupportedFile: () => false } as never,
-					ruffClient: { isPythonFile: () => false } as never,
-					fixedThisTurn: new Set<string>(),
-				},
+	it(
+		"records one agreement decline across 200 autofix files",
+		async () => {
+			fs.writeFileSync(
+				path.join(env.tmpDir, "build.gradle.kts"),
+				'plugins { id("org.jlleitschuh.gradle.ktlint") version "14.2.0" }\n',
 			);
-		}
-		expect(_getAgreementResolutionCountForTests() - resolutionsBefore).toBe(1);
-
-		expect(getDegradationSummary()).toEqual([
-			{
-				kind: "autofix-agreement-unavailable",
-				count: 1,
-				droppedCount: 0,
-				latestReasons: [
+			const resolutionsBefore = _getAgreementResolutionCountForTests();
+			for (let index = 0; index < 200; index += 1) {
+				const currentFile = path.join(env.tmpDir, `Example${index}.kt`);
+				fs.writeFileSync(currentFile, "fun main() {}\n");
+				await runAutofix(
+					currentFile,
+					env.tmpDir,
+					() => undefined,
+					() => {},
 					{
-						subject: "kotlin:gradle-ktlint",
-						reason: expect.stringContaining("cannot be established"),
+						biomeClient: { isSupportedFile: () => false } as never,
+						ruffClient: { isPythonFile: () => false } as never,
+						fixedThisTurn: new Set<string>(),
 					},
-				],
-			},
-		]);
-	});
+				);
+			}
+			expect(_getAgreementResolutionCountForTests() - resolutionsBefore).toBe(
+				1,
+			);
+
+			expect(getDegradationSummary()).toEqual([
+				{
+					kind: "autofix-agreement-unavailable",
+					count: 1,
+					droppedCount: 0,
+					latestReasons: [
+						{
+							subject: "kotlin:gradle-ktlint",
+							reason: expect.stringContaining("cannot be established"),
+						},
+					],
+				},
+			]);
+		},
+		MANY_FILES_TIMEOUT_MS,
+	);
 
 	it.each([
 		["at the limit", GRADLE_BUILD_LOGIC_SCAN_MAX_ENTRIES - 1, false],
@@ -232,6 +243,7 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 					: [],
 			);
 		},
+		MANY_FILES_TIMEOUT_MS,
 	);
 
 	it("applies the lexical ownership edge matrix through runAutofix", async () => {
@@ -388,56 +400,60 @@ describe("runAutofix ktlint project agreement (#3000)", () => {
 		expect(result.fixedCount).toBe(1);
 	});
 
-	it("declines the ktlint write when the Gradle ownership scan exceeds its budget", async () => {
-		const noiseDir = path.join(env.tmpDir, "buildSrc", "noise");
-		fs.mkdirSync(noiseDir, { recursive: true });
-		for (
-			let index = 0;
-			index < GRADLE_BUILD_LOGIC_SCAN_MAX_ENTRIES;
-			index += 1
-		) {
-			fs.writeFileSync(path.join(noiseDir, `Noise${index}.kt`), "");
-		}
-		const before = fs.readFileSync(filePath, "utf8");
+	it(
+		"declines the ktlint write when the Gradle ownership scan exceeds its budget",
+		async () => {
+			const noiseDir = path.join(env.tmpDir, "buildSrc", "noise");
+			fs.mkdirSync(noiseDir, { recursive: true });
+			for (
+				let index = 0;
+				index < GRADLE_BUILD_LOGIC_SCAN_MAX_ENTRIES;
+				index += 1
+			) {
+				fs.writeFileSync(path.join(noiseDir, `Noise${index}.kt`), "");
+			}
+			const before = fs.readFileSync(filePath, "utf8");
 
-		const result = await runAutofix(
-			filePath,
-			env.tmpDir,
-			() => undefined,
-			() => {},
-			{
-				biomeClient: { isSupportedFile: () => false } as never,
-				ruffClient: { isPythonFile: () => false } as never,
-				fixedThisTurn: new Set<string>(),
-			},
-		);
+			const result = await runAutofix(
+				filePath,
+				env.tmpDir,
+				() => undefined,
+				() => {},
+				{
+					biomeClient: { isSupportedFile: () => false } as never,
+					ruffClient: { isPythonFile: () => false } as never,
+					fixedThisTurn: new Set<string>(),
+				},
+			);
 
-		expect(fs.readFileSync(filePath, "utf8")).toBe(before);
-		expect(result.fixedCount).toBe(0);
-		expect(resolveToolCommandWithInstallFallback).not.toHaveBeenCalled();
-		expect(getDegradationSummary()).toEqual([
-			{
-				kind: "gradle-ktlint-scan-budget-exceeded",
-				count: 1,
-				droppedCount: 0,
-				latestReasons: [
-					{
-						subject: "ktlint:gradle-build-logic",
-						reason: expect.stringContaining("budget"),
-					},
-				],
-			},
-			{
-				kind: "autofix-agreement-unavailable",
-				count: 1,
-				droppedCount: 0,
-				latestReasons: [
-					{
-						subject: "kotlin:gradle-ktlint",
-						reason: expect.stringContaining("cannot be established"),
-					},
-				],
-			},
-		]);
-	});
+			expect(fs.readFileSync(filePath, "utf8")).toBe(before);
+			expect(result.fixedCount).toBe(0);
+			expect(resolveToolCommandWithInstallFallback).not.toHaveBeenCalled();
+			expect(getDegradationSummary()).toEqual([
+				{
+					kind: "gradle-ktlint-scan-budget-exceeded",
+					count: 1,
+					droppedCount: 0,
+					latestReasons: [
+						{
+							subject: "ktlint:gradle-build-logic",
+							reason: expect.stringContaining("budget"),
+						},
+					],
+				},
+				{
+					kind: "autofix-agreement-unavailable",
+					count: 1,
+					droppedCount: 0,
+					latestReasons: [
+						{
+							subject: "kotlin:gradle-ktlint",
+							reason: expect.stringContaining("cannot be established"),
+						},
+					],
+				},
+			]);
+		},
+		MANY_FILES_TIMEOUT_MS,
+	);
 });

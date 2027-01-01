@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { combinePathValuesForPlatform } from "../../../clients/lsp/launch.js";
+import {
+	addToProcessSearchPath,
+	combinePathValuesForPlatform,
+	withSearchPath,
+} from "../../../clients/safe-spawn.js";
 
 describe("combinePathValuesForPlatform", () => {
 	it("merges path-like values case-sensitively on unix platforms", () => {
@@ -95,12 +99,71 @@ describe("combinePathValuesForPlatform path-key folding (#1193)", () => {
 // #6431: a registry PATH repeats process PATH folders quoted or with a
 // trailing backslash, which would otherwise reach the child twice.
 describe("combinePathValuesForPlatform Windows spellings", () => {
-	it("folds quotes and a trailing backslash, keeping a drive root apart", () => {
+	it("folds a trailing backslash, keeping quotes and a drive root apart", () => {
 		const merged = combinePathValuesForPlatform(
 			['"C:\\Tools";C:\\', "C:\\Tools\\;C:"],
 			"win32",
 		);
 
-		expect(merged).toBe('"C:\\Tools";C:\\;C:');
+		expect(merged).toBe('"C:\\Tools";C:\\;C:\\Tools\\;C:');
+	});
+});
+
+// #6168: the copies disagreed on the `Path` spelling and on a folder that was
+// already listed.
+describe("withSearchPath and addToProcessSearchPath", () => {
+	it("gives a Windows child one variable, from the parent's last spelling", () => {
+		const env = withSearchPath(
+			{ prepend: ["C:\\tool"] },
+			{ PATH: "", Path: "C:\\sys;c:\\TOOL" },
+			"win32",
+		);
+		expect(Object.entries(env)).toEqual([["PATH", "C:\\tool;C:\\sys"]]);
+	});
+
+	it("leaves a POSIX `Path` variable alone and does not search it", () => {
+		const env = withSearchPath(
+			{ prepend: ["/tool"] },
+			{ Path: "/other" },
+			"linux",
+		);
+		expect(env).toEqual({ PATH: "/tool", Path: "/other" });
+	});
+
+	// Recurrence (#6831 review): a folder the lookup could not read as listed
+	// (a `link/..` spelling, quotes, padding) kept the installed tool's folder
+	// off PATH.
+	it.each([
+		["linux", "/d/link/../bin", "/d/bin", ":"],
+		["linux", " /d/bin", "/d/bin", ":"],
+		["win32", '"C:\\Tools"', "C:\\Tools", ";"],
+	] as const)(
+		"%s: adds a folder listed only as %s",
+		(platform, listed, dir, d) => {
+			const saved = process.env.PATH;
+			try {
+				process.env.PATH = listed;
+				addToProcessSearchPath(dir, platform);
+				expect(process.env.PATH.split(d)[0]).toBe(dir);
+			} finally {
+				process.env.PATH = saved;
+			}
+		},
+	);
+
+	it("does not move a folder this process already searches", () => {
+		const saved = process.env.PATH;
+		try {
+			process.env.PATH = "/a:/tool:";
+			addToProcessSearchPath("/tool", "linux");
+			expect(process.env.PATH).toBe("/a:/tool:");
+			addToProcessSearchPath("/new", "linux");
+			expect(process.env.PATH).toBe("/new:/a:/tool");
+			process.env.PATH = "D:\\a;c:\\TOOLS\\";
+			addToProcessSearchPath("C:\\Tools", "win32");
+			expect(process.env.PATH).toBe("D:\\a;c:\\TOOLS\\");
+		} finally {
+			process.env.PATH = saved;
+		}
 	});
 });

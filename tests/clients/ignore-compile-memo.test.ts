@@ -67,7 +67,7 @@ describe("directory exclusions", () => {
 			"tools/app.Dsym/skip.py",
 			"src/distribution/keep.ts",
 			"tools/appXdSYM/keep.py",
-		].join("\n");
+		].join("\0");
 		const compile = vi.spyOn(globalThis, "RegExp");
 		const ids = parseTrackedFilesOutput(listing, process.cwd());
 		const constructions = compile.mock.calls.length;

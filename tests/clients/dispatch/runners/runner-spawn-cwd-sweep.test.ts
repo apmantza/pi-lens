@@ -554,7 +554,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is detectFileChangedAfterCommand's own `cwd` parameter; its callers live in other files, which a per-file scan cannot follow",
 	],
 	[
-		"clients/git-tracked-ignore.ts#fetchUntrackedIgnoredIds:3b26d235~dbf27697",
+		"clients/git-tracked-ignore.ts#fetchUntrackedIgnoredIds:d4174ec6~dbf27697",
 		"cwd is fetchUntrackedIgnoredIds' own `cwd` parameter; the checked site is collectUntrackedIgnoredIds in this file",
 	],
 	[
@@ -562,7 +562,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"collectUntrackedIgnoredIds forwards its own `cwd` parameter, the repository root its callers pass — same #2894 verdict as collectTrackedFiles: the cwd is the git query's SUBJECT",
 	],
 	[
-		"clients/git-tracked-ignore.ts#fetchTrackedFiles:5fc25306~dbf27697",
+		"clients/git-tracked-ignore.ts#fetchTrackedFiles:3157d1e1~dbf27697",
 		"cwd is fetchTrackedFiles' own `cwd` parameter; the checked site is collectTrackedFiles in this file",
 	],
 	[
@@ -694,7 +694,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is tryEslintFix's own `cwd` parameter, used for the eslint `--version` probe; the checked site is runAutofix in this file",
 	],
 	[
-		"clients/pipeline.ts#tryRustClippyFix:3944a385~5959ed5c",
+		"clients/pipeline.ts#tryRustClippyFix:3d05ff8a~5959ed5c",
 		'cwd is `cargoDir` = resolveProjectRoot(filePath, "language:rust")?.root, the Rust language row of the root seam (#6086): `cargo clippy --fix` must run at the root of the package the file lives in (#4689 item 6)',
 	],
 	[
@@ -705,7 +705,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		// #5851 r2: the takeover's autofix-loop try/catch reindented the
 		// tryEslintFix call site, so the site id moved from f63ee33e. Same site,
 		// same reason.
-		"clients/pipeline.ts#runAutofix:a0876b51~a0876b51",
+		"clients/pipeline.ts#runAutofix:55318588~55318588",
 		"runAutofix forwards its own `cwd` parameter into tryEslintFix",
 	],
 	[

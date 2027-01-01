@@ -87,10 +87,12 @@ import {
 // surface a content `binding` (boundToCurrentDisk) beyond the mtime proxy.
 // Legacy v1 entries are rejected by the version guard and re-scanned — a
 // deliberately clean break so no entry lacking the field is ever served.
-export const WORKSPACE_DIAGNOSTICS_CACHE_VERSION = 6;
-/** Versions a released pi-lens wrote before this one (v1-v5). */
+// v7 (#6758): a v6 sweep recorded the empty answer of a server that was given no
+// project as clean, and it replays while the project is unchanged.
+export const WORKSPACE_DIAGNOSTICS_CACHE_VERSION = 7;
+/** Versions a released pi-lens wrote before this one (v1-v6). */
 const RELEASED_OLDER_CACHE_VERSIONS: ReadonlySet<number> = new Set([
-	1, 2, 3, 4, 5,
+	1, 2, 3, 4, 5, 6,
 ]);
 const CACHE_FILE = "lsp-workspace-diagnostics.json";
 

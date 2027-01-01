@@ -3,7 +3,7 @@
  *
  * `clients/runtime-turn.ts`'s `handleTurnEnd` grew fourteen delivery lanes
  * inline: each read its own store, applied its own freshness/disposition
- * policy, and formatted its own section into `blockerParts`/`advisoryParts`,
+ * policy, and formatted its own section into the composer's lists,
  * so the composer had to know every lane's rules and no lane could be read,
  * tested, or reasoned about on its own. The lanes converged on ONE shape
  * anyway — read a store, gate the rows, render a tier — and that shape is
@@ -35,11 +35,11 @@
  *    lane's own kept shape, which no other module reads.
  *
  * 3. `render(kept, ctx)` — format the tiers. A lane returns its sections; it
- *    never pushes into the turn's arrays. The push stays in the composer so
+ *    never adds to the turn's message. The add stays in the composer so
  *    the `@delivery-surface:` seam scan in
  *    `tests/clients/finding-delivery-gate.test.ts` — which reads
  *    `clients/runtime-turn.ts` and `tools/lens-diagnostics.ts` — keeps seeing
- *    every agent-facing render seam. A lane that pushed from its own file
+ *    every agent-facing render seam. A lane that added from its own file
  *    would be invisible to that scan; the boundary test reds on it.
  *
  * The composer still owns everything that is not one lane's rule: the order
@@ -56,6 +56,7 @@ import type {
 	SourceFinding,
 } from "../advisory-provenance.js";
 import type { CacheEntry } from "../cache-manager.js";
+import type { TurnEndPart } from "./message.js";
 
 /**
  * The narrow window a lane gets onto the turn's shared state. Everything a
@@ -107,23 +108,6 @@ export type TurnEndLaneGates<S extends TurnEndLaneSources> = {
 };
 
 /**
- * One rendered section, with the files its text reports (#4617).
- *
- * A lane renders findings the agent reads, so the section's provenance
- * declaration belongs to the lane that knows which findings it printed: the
- * composer cannot recover it from the text. `cites` is every file the section
- * reports (a section with an "and N more" line reports all N, not only the
- * five it names); `filelessThisTurn` is a section with no file it could be
- * stale against, rendered from this turn's own evidence (a count, a crash
- * note). The union has no third arm: a section the stamp cannot speak for is
- * not a shape a lane may return, so `runtime-turn.ts`'s tier pushes never have
- * to guess.
- */
-export type TurnEndLanePart =
-	| { part: string; cites: readonly string[] }
-	| { part: string; filelessThisTurn: true };
-
-/**
  * What a lane contributes to the turn. Sections only — the composer pushes
  * them into the tiers it owns (see the module doc for why the push stays
  * there).
@@ -138,24 +122,24 @@ export type TurnEndLanePart =
  */
 export interface TurnEndLaneParts {
 	/** Blocker sections: findings that must be addressed before continuing. */
-	blockerParts?: readonly TurnEndLanePart[];
+	blockers?: readonly TurnEndPart[];
 	/** Demoted-finding sections (#1622 review M2's own tier). */
-	staleSecretParts?: readonly TurnEndLanePart[];
+	staleSecrets?: readonly TurnEndPart[];
 	/**
 	 * ℹ️ Advisory sections: informational this turn, never blocking.
 	 *
 	 * Withheld from this type until #1892's govulncheck round, by the rule
 	 * above and not by oversight: the secrets lane renders no advisory, so an
-	 * `advisoryParts` declared with the interface would have been a field
+	 * `advisories` declared with the interface would have been a field
 	 * nothing pushed — a lane could have filled it and had its whole output
 	 * dropped in silence, which is exactly the side channel the rule prevents.
 	 * It arrives with `clients/turn-end/lanes/govulncheck.ts`, the first lane
 	 * that renders an advisory, together with the composer's tagged push
 	 * (`// @delivery-surface: runtime-turn:govulncheck-advisory` above
-	 * `advisoryParts.push(...)` in `clients/runtime-turn.ts`) — the tag is
+	 * `message.addPart(...)` in `clients/runtime-turn.ts`) — the tag is
 	 * what makes this tier a registered delivery surface rather than a string.
 	 */
-	advisoryParts?: readonly TurnEndLanePart[];
+	advisories?: readonly TurnEndPart[];
 	/**
 	 * Store name → findings this lane dropped because of a stored disposition.
 	 * The composer folds these into the turn's ONE suppressed-by-disposition

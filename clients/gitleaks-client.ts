@@ -61,15 +61,17 @@ import * as path from "node:path";
 import { readProjectJson } from "./json-cache-read.js";
 import {
 	collectTrackedFiles,
+	trackedFileId,
 	collectUntrackedIgnoredIds,
 } from "./git-tracked-ignore.js";
 import {
-	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	realpathOrResolve,
 	relativeInside,
 	walkUpDirs,
 } from "./path-utils.js";
+import { toolBaseDir } from "./path-types.js";
+import { reportedPath } from "./dispatch/runners/utils/tool-failure.js";
 import { parseReportJson } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { SecurityScanClient } from "./security-scan-client.js";
@@ -528,16 +530,14 @@ export async function classifyAndFilterFindings(
 			classified.push({ ...finding, pathStatus: "scratch" });
 			continue;
 		}
-		const absPath = path.isAbsolute(finding.file)
-			? finding.file
-			: path.resolve(cwd, finding.file);
+		const absPath = reportedPath(toolBaseDir(cwd), finding.file, cwd).filePath;
 		if (isInsideNestedGitRepository(absPath, cwd)) {
 			classified.push({ ...finding, pathStatus: "nested-repository" });
 			continue;
 		}
 
 		let pathStatus: GitleaksFinding["pathStatus"];
-		if (trackedIds?.has(normalizeEphemeralMapKey(absPath))) {
+		if (trackedIds?.has(trackedFileId(absPath))) {
 			pathStatus = "tracked";
 		} else if (untrackedIgnoredIds?.has(normalizeMapKey(absPath))) {
 			pathStatus = "ignored";

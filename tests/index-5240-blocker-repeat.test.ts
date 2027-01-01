@@ -149,9 +149,8 @@ describe("#5532, #6599: a stuck blocker comes in full once", () => {
 				endTurn("done"),
 			]);
 			await run(handle, 10);
-			const bad = rendered(handle, "bad.ts");
-			expect(bad[0]).toBe("full");
-			expect(new Set(bad.slice(1))).toEqual(new Set(["pointer"]));
+			// #6815: never written again, so it does not ride the other's news.
+			expect(rendered(handle, "bad.ts")).toEqual(["full"]);
 			// The transient blocker is its own: a fix ends it, its return is news.
 			expect(rendered(handle, "a.ts")).toEqual([
 				"full",
@@ -183,13 +182,8 @@ describe("#5532, #6599: a stuck blocker comes in full once", () => {
 				...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
 			]);
 			await run(handle, 5);
-			expect(rendered(handle, "bad.ts")).toEqual([
-				"full",
-				"pointer",
-				"pointer",
-				"pointer",
-				"full",
-			]);
+			// #6815: nothing between its two writes.
+			expect(rendered(handle, "bad.ts")).toEqual(["full", "full"]);
 			expect(rendered(handle, "d.ts")[0]).toBe("full");
 			expect(handle.errors).toEqual([]);
 		},
@@ -211,7 +205,7 @@ describe("#5532, #6599: a stuck blocker comes in full once", () => {
 				...listen(),
 			]);
 			await run(handle, 4);
-			expect(rendered(handle, "bad.ts").at(-1)).toBe("pointer");
+			expect(rendered(handle, "bad.ts")).toEqual(["full"]);
 			await handle.prompt(LONG_PROMPT);
 			await handle.compact();
 			await handle.prompt("p6");

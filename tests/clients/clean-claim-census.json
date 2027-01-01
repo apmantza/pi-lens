@@ -120,19 +120,17 @@
    "`${recordsHeld.line}\\n`",
    "`\\n${recordsHeld.line}`",
    "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`",
-   "\"default auxiliary params must parse\"",
    "` · ${omitted} auxiliary omitted${filtered > 0 ? ` · ${filtered} rule-filtered` : \"\"}`",
    "` · ${details.auxiliaryOmittedCount ?? 0} auxiliary omitted${(details.ruleFilteredOutCount ?? 0) > 0 ? ` · ${details.ruleFilteredOutCount} rule-filtered` : \"\"}`",
    "\"Presentation of auxiliary findings (default summary): summary groups non-blocking auxiliary rows by rule, full renders them inline, none omits them with a counted disclosure. An explicit value always wins over includeRules auto-promotion.\"",
    "\"Keep only findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); applies to primary and auxiliary rows. Non-empty without an explicit auxiliary mode renders auxiliaries inline.\"",
    "\"Omit findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); wins over includeRules.\"",
    "\"Page offset into the auxiliary rule-type summary (integer >= 0, default 0); pair with the nextRuleOffset value the rendered text reports when the summary is char-capped.\"",
-   "`${auxBlockLines.join(\"\\n\")}\\n`",
+   "`${plan.summaryBlock.lines.join(\"\\n\")}\\n`",
    "`${auxDisclosureLines.join(\"\\n\")}\\n`",
    "`Current turn delta: ${deltaPopulation} finding${deltaPopulation === 1 ? \"\" : \"s\"} summarized or filtered out \\u2014 see below.`"
   ],
   "neutral": [
-   "\"listing\"",
    "\"refreshRunners not requested this call (quick mode) — pass \"",
    "`refreshRunners=cheap/all/cached to ${resolveLensToolName(\"lens_diagnostics\", host) ?? \"diagnostics\"} mode=full to run it`",
    "\"utf-8\"",
@@ -283,24 +281,9 @@
     "why": "zero diagnostics from the answering servers; withheld coverage named beside it"
    },
    "\"No diagnostics found.\"": {
-    "count": 2,
-    "producer": "own",
-    "why": "zero diagnostics from the answering servers; withheld coverage named beside it"
-   },
-   "`${clean} clean · ${unconfirmed} unconfirmed: `": {
-    "count": 1,
-    "producer": "own",
-    "why": "workspace count line from classifyBatchFileOutcome"
-   },
-   "`No diagnostics found. ${withheldDisclosure}`": {
     "count": 1,
     "producer": "own",
     "why": "zero diagnostics from the answering servers; withheld coverage named beside it"
-   },
-   "`${clean} other file${clean === 1 ? \"\" : \"s\"} confirmed clean, ${unconfirmed} unconfirmed: `": {
-    "count": 1,
-    "producer": "own",
-    "why": "batch count line from classifyBatchFileOutcome"
    }
   },
   "finding": [
@@ -325,7 +308,6 @@
    "\"cannot confirm clean (push-only, silent-on-clean, e.g. classic \"",
    "`NOT the same as 0 diagnostics; re-check after an edit${takesWaitMs ? \", or use waitMs to wait longer\" : \"\"}.`",
    "`Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(\", \")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? \"its findings are\" : \"their findings are\"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? \"that scanner\" : \"those scanners\"}; re-check after the next edit.${takesWaitMs ? \" waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner.\" : \"\"}`",
-   "`Auxiliary findings (${auxiliaryDiags.length}):`",
    "\"failed\"",
    "\"unavailable\"",
    "\"inconclusive\"",
@@ -351,26 +333,15 @@
    "\"from a server that cannot confirm clean (push-only, silent-on-clean; \"",
    "`paths directory expansion reached the ${MAX_FILES}-file cap; later entries were not checked`",
    "`Checks not confirmed: ${notConfirmed} (inconclusive/unavailable/unsupported/failed or not started).`",
-   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \"\" : \"s\"} were not confirmed because the batch was aborted.`",
    "\"File errors:\"",
    "\"LSP health warnings:\"",
    "`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`",
    "`Primary findings (${primaryDisplay.length}):`",
-   "`Auxiliary findings (${auxiliaryDisplay.length}):`",
-   "\"LSP unavailable for one or more files:\"",
-   "`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`",
    "\"no language server answer for this file's current content arrived\"",
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
-   "\"default auxiliary params must parse\"",
-   "\"lens_diagnostics\"",
-   "`Auxiliary findings (${promotedDiags.length}):`",
-   "`Total diagnostics: ${filteredTotal} matching (${ruleFilteredOutCount} filtered out by rule filters)`",
-   "`Auxiliary findings (${promotedKept.length}):`"
+   "\"lens_diagnostics\""
   ],
   "neutral": [
-   "\"promoted\"",
-   "\"summary\"",
-   "\"rest\"",
    "\"fileErrors\"",
    "` ${refused}.`",
    "\"all\"",
@@ -437,8 +408,7 @@
    "\"Batch aborted before this file completed.\"",
    "`File check exceeded ${batchFileDeadlineMs()}ms.`",
    "\"lsp-diagnostics-paths-cap\"",
-   "\"No file paths provided.\"",
-   "`Files checked: ${results.length}${capped ? ` (capped at ${MAX_FILES})` : \"\"}`",
+   "`Total diagnostics: ${plan.keptCount} matching (${plan.filteredOutCount} filtered out by rule filters)`",
    "`Total diagnostics: ${total}`",
    "`Concurrency: ${options.concurrency}`",
    "`Wait budget: ${options.waitMs}ms`",
@@ -447,8 +417,6 @@
    "`... (${omitted} more diagnostics not shown${errorClause})`",
    "`No supported source files found in: ${listed.map(toDisplayPath).join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}`",
    "\"directory\"",
-   "`Directory: ${toDisplayPath(absPath)}`",
-   "`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : \"\"}`",
    "\"unknown\"",
    "`${file}:${d.line + 1}:${(d.character ?? 0) + 1}`",
    "`[${d.source}]`",
@@ -474,7 +442,13 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
    "`no server checks this file (the server reports no diagnostics)${ answered.length > 0 ? `; ${answered.join(\", \")} answered` : \"\" }`",
    "`Auxiliary answered: ${answeredServerIds.join(\", \")}.`",
-   "\"pi\""
+   "\"pi\"",
+   "` (capped at ${MAX_FILES})`",
+   "`Files checked: ${results.length}${cappedNote(capped)}`",
+   "`Directory: ${toDisplayPath(root)}`",
+   "`Files scanned: ${results.length}${cappedNote(capped)}`",
+   "`Files with errors: ${withFindings}`",
+   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \" was\" : \"s were\"} never started because the batch was aborted.`"
   ]
  },
  "tools/unconfirmed-reasons.ts": {
@@ -495,7 +469,7 @@
    "\"stale binding\"",
    "\"primary disabled, fallback did not answer\"",
    "\"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)\"",
-   "`${count} ${UNCONFIRMED_REASON_COUNT_LABEL[reason]}`",
+   "`${count} ${words(UNCONFIRMED_REASON_COUNT_LABEL, reason)}`",
    "`${outcome.serverName} was not found at any launch path (tried: ${outcome.tried.join(\", \")}); install it or put it on PATH`"
   ],
   "neutral": [
@@ -989,6 +963,7 @@
    "\"analyze-cli-failed\""
   ],
   "neutral": [
+   "\"unnamed\"",
    "`--${name}=`",
    "\"utf8\"",
    "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
@@ -1037,6 +1012,13 @@
    }
   },
   "finding": [
+   "`${tool}: ${failed}`",
+   "`autofix: ${tool} failed: ${failed}`",
+   "\"autofix-failed\"",
+   "`${tool}:${failed}`",
+   "`${tool}:${fixed}`",
+   "`autofix: ${tool} fixed ${fixed} issue(s) in ${filePath}`",
+   "`\\n\\n⚠️ Auto-fix failed: ${autofixFailures.join(\"; \")}`",
    "\"unavailable\"",
    "\"--no-error-on-unmatched-pattern\"",
    "`fix-run loss notice failed: ${failure instanceof Error ? failure.message : String(failure)}`",
@@ -1046,14 +1028,7 @@
    "`autofix: skipped for ${filePath} (--no-autofix${source ? `, source=${source}` : \"\"})`",
    "\"autofix-agreement-unavailable\"",
    "`autofix: ruff unavailable for ${filePath}`",
-   "`autofix: ruff fixed ${result.fixed} issue(s) in ${filePath}`",
    "`autofix: biome unavailable or unsupported for ${filePath}`",
-   "`autofix: biome fixed ${result.fixed} issue(s) in ${filePath}`",
-   "`autofix: eslint fixed ${eslintFixed} issue(s) in ${filePath}`",
-   "`autofix: stylelint fixed ${stylelintFixed} issue(s) in ${filePath}`",
-   "`autofix: sqlfluff fixed ${sqlfluffFixed} issue(s) in ${filePath}`",
-   "`autofix: rubocop fixed ${rubocopFixed} issue(s) in ${filePath}`",
-   "`autofix: ktlint fixed ${ktlintFixed} issue(s) in ${filePath}`",
    "\"failed\"",
    "`LSP resync after autofix error: ${err}`",
    "`timed out after ${budgetMs}ms; reason: spawn-in-flight (server still cold-spawning)`",
@@ -1106,6 +1081,9 @@
    "`${toolName}:${realpathOrResolve(root)}`"
   ],
   "neutral": [
+   "\"-f\"",
+   "\"json\"",
+   "\"ruff\"",
    "\"phase\"",
    "\"eslint\"",
    "`${path.resolve(cwd)}|${process.env.PATH ?? \"\"}`",
@@ -1134,10 +1112,6 @@
    "\"ktfmt\"",
    "\"golangci-lint\"",
    "\"run\"",
-   "\"detekt\"",
-   "\"--auto-correct\"",
-   "\"--input\"",
-   "\"--config\"",
    "\"markdownlint\"",
    "\"oxlint\"",
    "\"cargo\"",
@@ -1147,6 +1121,7 @@
    "\"clippy\"",
    "\"--allow-dirty\"",
    "\"--allow-staged\"",
+   "\"--message-format=json\"",
    "\"-q\"",
    "\"dart\"",
    "\"language:dart\"",
@@ -1168,27 +1143,6 @@
    "`autofix: no safe preferred tools for ${filePath}`",
    "\"no_safe_tools\"",
    "`autofix: ${toolName} declined (${reason})`",
-   "`ruff:${result.fixed}`",
-   "`biome:${result.fixed}`",
-   "`eslint:${eslintFixed}`",
-   "`stylelint:${stylelintFixed}`",
-   "`sqlfluff:${sqlfluffFixed}`",
-   "`rubocop:${rubocopFixed}`",
-   "`ktlint:${ktlintFixed}`",
-   "`rust-clippy:${clippyChangedFiles.length}`",
-   "`autofix: rust-clippy changed ${clippyChangedFiles.length} file(s) from ${filePath}`",
-   "`dart-analyze:${dartChangedFiles.length}`",
-   "`autofix: dart fix changed ${dartChangedFiles.length} file(s) from ${filePath}`",
-   "`golangci-lint:${fixed}`",
-   "`autofix: golangci-lint fixed ${filePath}`",
-   "`detekt:${fixed}`",
-   "`autofix: detekt --auto-correct fixed ${filePath}`",
-   "`ktfmt:${fixed}`",
-   "`autofix: ktfmt formatted ${filePath}`",
-   "`markdownlint:${fixed}`",
-   "`autofix: markdownlint --fix fixed ${filePath}`",
-   "`oxlint:${fixed}`",
-   "`autofix: oxlint --fix fixed ${filePath}`",
    "`autofix: attempted ${attemptedTools.join(\",\")} for ${filePath}, but no fixes were applied`",
    "\"no-service\"",
    "\"inband_format_late_resync\"",
@@ -1351,7 +1305,7 @@
    "` (${entry.blockerCount} blocker(s)${clause})`",
    "\"blockers_found\"",
    "\"stale_secrets_pending\"",
-   "`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`",
+   "`turn_end: ${blockers.length} blocker section(s), ${advisories.length} advisory section(s) found, persisting for next context`",
    "`turn_end: delivery hold failed: ${cause}`",
    "\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"",
    "\"turn-end-findings\"",
@@ -1359,9 +1313,13 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
+   "`${countDrivenFileSet}::${hashText(keyText(composeParts(blockers)))}`"
   ],
   "neutral": [
+   "\"advisory\"",
+   "\"blocker\"",
+   "\"stale-secret\"",
+   "\"resolved\"",
    "\"recheckBlockersOfChangedImports\"",
    "\"deferred-runner-note-dropped\"",
    "\"failed\"",
@@ -1731,14 +1689,12 @@
    "`pi-lens skipped analysis for the edit at ${filePath} because it is outside the session root. Start pi in that directory or add it to the workspace to get analysis.`",
    "`tool_result: skipped pipeline - file outside project root or in node_modules: ${filePath}`",
    "\"write_failed\"",
-   "`tool_result: details.diff=${details?.diff ? \"present\" : \"missing\"}, details keys: ${Object.keys(event.details || {}).join(\", \")}`",
-   "`turn state tracking error: ${err}`",
-   "`turn state tracking error stack: ${(err as Error).stack}`",
    "`\\n\\n${formatBehaviorWarnings(behaviorWarnings)}`",
    "\"complexity-delta-failed\"",
    "`the complexity delta threw ${errorClassName(err)}`"
   ],
   "neutral": [
+   "\"whole\"",
    "\"merge\"",
    "\"rebase\"",
    "\"cherry-pick\"",
@@ -1866,8 +1822,6 @@
    "`tool_result: tracking turn state for ${event.toolName} on ${filePath}`",
    "`tool_result: skipping gitignored file ${filePath}`",
    "`tool_result: resolved dispatch cwd ${dispatchCwd} for ${filePath} (turnState cwd ${turnStateCwd})`",
-   "`tool_result: diff content (first 500 chars): ${diff.substring(0, 500)}`",
-   "`tool_result: parsed ${modifiedRanges.length} ranges, importsChanged=${importsChanged}`",
    "\"turn_state_tracking\"",
    "`tool_result fired for: ${filePath} (turn_state: ${turnStateMs}ms)`",
    "\"pipeline-analysis\"",
@@ -1905,6 +1859,7 @@
  "clients/turn-end/blockers.ts": {
   "claim": {},
   "finding": [
+   "\"turn-end\"",
    "\"turn-end-demoted\"",
    "\"demoted-finding-retired\"",
    "`widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`",
@@ -1998,6 +1953,11 @@
    "\"\"",
    "\"section\""
   ]
+ },
+ "clients/turn-end/deps.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": []
  },
  "clients/turn-end/delivery-holds.ts": {
   "claim": {},
@@ -2098,6 +2058,11 @@
    "`${kept}\\n${marker}`",
    "\"\""
   ]
+ },
+ "clients/turn-end/message.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": []
  },
  "clients/turn-end/project-scan.ts": {
   "claim": {},

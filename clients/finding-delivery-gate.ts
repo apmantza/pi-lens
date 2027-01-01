@@ -506,6 +506,11 @@ function replayIdentity(d: Diagnostic): string {
  *   an identical replay is held back and counted
  *   (`blocker-replay-suppressed`). The suppression is of the LINE only: the
  *   record, the commit gate, the widget and `lens_diagnostics` still hold it.
+ * - `turn-end` (#6815): a live blocker's line in a message that says other
+ *   things. Held back when the turn wrote no such file and the transcript
+ *   still replays each of its findings at its line (`known`). The transcript
+ *   is that record: a compaction, `/tree`, a fork or a cut delivery takes the
+ *   finding out of it. A host without one (MCP) never has `known`.
  * - `turn-end-demoted` (#1950, #4990): the drift axis and the coordinator's
  *   count of deliveries so far; the delivery that reaches the axis's cap
  *   carries the retirement note.
@@ -520,6 +525,12 @@ export function admitBlockerReplay(args: {
 	blockers: readonly Diagnostic[];
 }): { shown: "deliver" | "suppress"; commit?: BlockerReplayCommit };
 export function admitBlockerReplay(args: {
+	surface: "turn-end";
+	filePath: string;
+	written: boolean;
+	known: boolean;
+}): { shown: "deliver" | "suppress" };
+export function admitBlockerReplay(args: {
 	surface: "turn-end-demoted";
 	axis: "dependency-drift" | "self-drift";
 	staleDeliveries: number;
@@ -530,6 +541,12 @@ export function admitBlockerReplay(
 				surface: PerWriteSurface;
 				filePath: string;
 				blockers: readonly Diagnostic[];
+		  }
+		| {
+				surface: "turn-end";
+				filePath: string;
+				written: boolean;
+				known: boolean;
 		  }
 		| {
 				surface: "turn-end-demoted";
@@ -550,6 +567,16 @@ export function admitBlockerReplay(
 		};
 	}
 	const file = normalizeEphemeralMapKey(args.filePath);
+	if (args.surface === "turn-end") {
+		if (args.written || !args.known) return { shown: "deliver" };
+		incrementDegradationCount({
+			kind: "blocker-replay-suppressed",
+			subject: `turn-end:${file}`,
+			reason:
+				"the turn wrote no such file and the transcript still shows its blockers at their lines (#6815)",
+		});
+		return { shown: "suppress" };
+	}
 	if (
 		args.blockers.length === 0 ||
 		args.blockers.some((d) => d.unconfirmedBy === undefined)
@@ -683,8 +710,8 @@ export function admitsProjectWideFindings(
  *
  *   - Tagged render seams (#3165). Every production file under clients/,
  *     tools/ and mcp/, plus index.ts, is scanned (comments and strings
- *     blanked) for the seam shapes: a `blockerParts`/`advisoryParts`/
- *     `staleSecretParts` push, a `format*Mode` report function, and a
+ *     blanked) for the seam shapes: a turn-end `.addPart(` call, a
+ *     `format*Mode` report function, and a
  *     `formatCascadeNeighborDiagnostics` call. Each one needs an
  *     `@delivery-surface: <id>` tag on the line above, naming an entry here
  *     whose `file` is the seam's own file.
@@ -787,7 +814,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"Turn-end re-surfaced unresolved inline blockers.",
 		["sweepRecordedBlockers"],
 		["sweepRecordedBlockers({"],
-		{ evidenceMin: 2 },
+		{ evidenceMin: 3 },
 	),
 	// The same shared gate call and the same two stores as the live secrets
 	// tier — one lane renders both tiers, so this surface has no gate call and
@@ -940,6 +967,18 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["judgeDeferredRunnerFindings"],
 		["judgeDeferredRunnerFindings("],
 		{ evidenceMin: 4 },
+	),
+	"runtime-turn:deleted-test-release": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end sentence that a deleted test file's commit hold ended (#6797).",
+		"Worded by `clients/git-guard.ts` from a disk look this turn; not a finding.",
+		"live",
+	),
+	"runtime-turn:resolved-blockers": labeled(
+		RUNTIME_TURN_FILE,
+		"Turn-end lines naming the files whose inline blockers were resolved (#3218).",
+		"A status line about a retire this session recorded, not a finding.",
+		"live",
 	),
 	// #6758: the composer's push of the section and of the coverage notes
 	// `turn-end/cascade.ts` words. Each claims the one call; the labelling

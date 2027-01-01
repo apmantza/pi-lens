@@ -117,7 +117,10 @@ describe("autofix spawn timeout arms the cooldown (#5376)", () => {
 				env.tmpDir,
 			);
 			await vi.advanceTimersByTimeAsync(31_000);
-			expect(await pending).toBe(0);
+			expect(await pending).toEqual({
+				changed: false,
+				failed: expect.stringContaining("timed out"),
+			});
 			expect(isInSpawnTimeoutCooldown(cmd)).toBe(true);
 
 			// Later edit: the wedged tool is skipped without a second spawn.
@@ -129,7 +132,7 @@ describe("autofix spawn timeout arms the cooldown (#5376)", () => {
 					["--fix", filePath],
 					env.tmpDir,
 				),
-			).toBe(0);
+			).toEqual({ changed: false });
 			expect(spawnMock).not.toHaveBeenCalled();
 		} finally {
 			env.cleanup();

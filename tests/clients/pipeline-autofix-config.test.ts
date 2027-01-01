@@ -37,7 +37,9 @@ vi.mock("../../clients/file-utils.js", async (importOriginal) => {
 		await importOriginal<typeof import("../../clients/file-utils.js")>();
 	return {
 		...original,
-		detectFileChangedAfterCommand: vi.fn().mockResolvedValue(0),
+		detectFileChangedAfterCommand: vi
+			.fn()
+			.mockResolvedValue({ changed: false }),
 	};
 });
 
@@ -72,7 +74,9 @@ describe("runAutofix markdownlint config seam (#1247)", () => {
 			}),
 		);
 		vi.mocked(detectFileChangedAfterCommand).mockClear();
-		vi.mocked(detectFileChangedAfterCommand).mockResolvedValue(0);
+		vi.mocked(detectFileChangedAfterCommand).mockResolvedValue({
+			changed: false,
+		});
 	});
 
 	afterEach(() => {

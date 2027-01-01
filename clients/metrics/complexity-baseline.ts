@@ -31,6 +31,7 @@ import {
 } from "./function-metrics.js";
 import {
 	normalizeMapKey,
+	resolveUnfolded,
 	realpathOrResolve,
 	walkUpDirs,
 } from "../path-utils.js";
@@ -96,7 +97,7 @@ const GIT_TIMEOUT_MS = 2_000;
 
 /** The key a session's baseline store uses for `filePath`. */
 export function complexityBaselineKey(filePath: string): string {
-	return normalizeMapKey(nodePath.resolve(filePath));
+	return normalizeMapKey(resolveUnfolded(filePath));
 }
 
 /** Whether `content` is too large to measure ({@link MAX_MEASURED_BYTES}). */

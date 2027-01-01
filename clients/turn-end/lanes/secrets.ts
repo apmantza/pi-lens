@@ -26,7 +26,7 @@
  * - #1622 review M1: a demoted secret keeps its rule id and source; only the
  *   line is withheld. An agent triages `aws-access-token` differently from a
  *   low-confidence `generic-api-key`, and cannot do that from a bare path.
- * - #1622 review M2: the demoted tier is its OWN tier, never `advisoryParts`
+ * - #1622 review M2: the demoted tier is its OWN tier, never the advisory one
  *   ("no action required this turn" directly above copy telling the agent to
  *   re-scan).
  */
@@ -59,9 +59,9 @@ import type {
 	TurnEndLane,
 	TurnEndLaneContext,
 	TurnEndLaneGates,
-	TurnEndLanePart,
 	TurnEndLaneParts,
 } from "../lane.js";
+import type { TurnEndPart } from "../message.js";
 
 /**
  * The lane's two stores, keyed by the source identity the gate records.
@@ -214,10 +214,10 @@ function render(
 		sessionSecrets.map((f) => secretLocationKey(f.file, f.line, ctx.cwd)),
 	);
 	// Lane-local accumulators, deliberately NOT named after the turn's tiers:
-	// `blockerParts`/`staleSecretParts` are the composer's arrays, and a lane
+	// the message is the composer's, and a lane
 	// that pushed into one would be a render seam the `@delivery-surface:` tag
 	// scan cannot see (`tests/config/turn-end-lane-boundaries.test.ts`).
-	const blockerSections: TurnEndLanePart[] = [];
+	const blockerSections: TurnEndPart[] = [];
 	if (sessionSecrets.length) {
 		// Fold in ast-grep provenance ONLY where it coincides with a session
 		// secret — don't promote ast-grep-only findings out of their advisory
@@ -246,7 +246,10 @@ function render(
 		// #4617: the section reports these files' contents, so it carries them as
 		// the stamp's subject (`enriched`, not `shown`: the "and N more" line
 		// speaks for every one of them).
-		blockerSections.push({ part: report, cites: enriched.map((f) => f.file) });
+		blockerSections.push({
+			text: report,
+			speaksFor: { cites: enriched.map((f) => f.file) },
+		});
 	}
 
 	// Demoted secrets are addressed by FILE, never by line — the line is the one
@@ -271,7 +274,7 @@ function render(
 			staleSecretEntries.map((e) => [`${e.file}|${e.rule}|${e.source}`, e]),
 		).values(),
 	];
-	const staleSections: TurnEndLanePart[] = [];
+	const staleSections: TurnEndPart[] = [];
 	if (staleSecrets.length) {
 		const shown = staleSecrets.slice(0, 5);
 		let report =
@@ -286,14 +289,16 @@ function render(
 		// #4617: the tier names the files whose cached line numbers went stale —
 		// every one it reports, the "and N more" set included.
 		staleSections.push({
-			part: report,
-			cites: [...new Set(staleSecrets.map((entry) => entry.filePath))],
+			text: report,
+			speaksFor: {
+				cites: [...new Set(staleSecrets.map((entry) => entry.filePath))],
+			},
 		});
 	}
 
 	return {
-		blockerParts: blockerSections,
-		staleSecretParts: staleSections,
+		blockers: blockerSections,
+		staleSecrets: staleSections,
 		dispositionSuppressed: kept.suppressed,
 		deliveredLocationKeys,
 	};

@@ -1,3 +1,4 @@
+import type { AutofixExit } from "./file-utils.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { dirname, extname } from "node:path";
@@ -1008,7 +1009,7 @@ export interface AutofixPolicy {
 	named?: true;
 }
 
-export interface AutofixCapability {
+export interface AutofixCapability extends AutofixExit {
 	toolSupportsFix: boolean;
 	safePipelineAutofix: boolean;
 	fixKind: "pipeline" | "manual" | "suggestion" | "none";
@@ -1041,31 +1042,69 @@ export interface ToolCommandSpec {
 const AUTOFIX_CAPABILITIES = new Map<string, AutofixCapability>([
 	[
 		"biome",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+			report: "json",
+		},
 	],
 	[
 		"eslint",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+		},
 	],
 	[
 		"ruff",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+		},
 	],
 	[
 		"stylelint",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [2],
+		},
 	],
 	[
 		"sqlfluff",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+			report: "text",
+		},
 	],
 	[
 		"rubocop",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+		},
 	],
 	[
 		"ktlint",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+			report: "text",
+		},
 	],
 	[
 		"ktfmt",
@@ -1073,7 +1112,14 @@ const AUTOFIX_CAPABILITIES = new Map<string, AutofixCapability>([
 	],
 	[
 		"rust-clippy",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			// Code that does not compile yet: the clippy runner reports it.
+			remain: [101],
+			report: "text",
+		},
 	],
 	[
 		"dart-analyze",
@@ -1081,19 +1127,31 @@ const AUTOFIX_CAPABILITIES = new Map<string, AutofixCapability>([
 	],
 	[
 		"golangci-lint",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
-	],
-	[
-		"detekt",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+		},
 	],
 	[
 		"markdownlint",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+		},
 	],
 	[
 		"oxlint",
-		{ toolSupportsFix: true, safePipelineAutofix: true, fixKind: "pipeline" },
+		{
+			toolSupportsFix: true,
+			safePipelineAutofix: true,
+			fixKind: "pipeline",
+			remain: [1],
+			report: "json",
+		},
 	],
 ]);
 
@@ -1577,7 +1635,6 @@ export interface AutofixPolicyContext {
 	hasRubocopConfig?: boolean;
 	hasBiomeConfig?: boolean;
 	hasGolangciConfig?: boolean;
-	hasDetektConfig?: boolean;
 	hasOxlintConfig?: boolean;
 	hasKtfmtConfig?: boolean;
 	hasKtlintConfig?: boolean;
@@ -2028,7 +2085,6 @@ const LINT_RUNNER_FIXERS: ReadonlyMap<string, AutofixToolName> = new Map([
 	["rust-clippy", "rust-clippy"],
 	["dart-analyze", "dart-analyze"],
 	["golangci-lint", "golangci-lint"],
-	["detekt", "detekt"],
 	["markdownlint", "markdownlint"],
 ]);
 
@@ -2225,7 +2281,7 @@ function defaultAutofixPolicyForFile(
 	if ([".kt", ".kts"].includes(ext)) {
 		if (context.hasKtlintConfig) {
 			return {
-				toolNames: ["ktlint", "ktfmt", "detekt"],
+				toolNames: ["ktlint", "ktfmt"],
 				preferredTools: ["ktlint"],
 				defaultTool: "ktlint",
 				defaultWhenUnconfigured: false,
@@ -2234,10 +2290,11 @@ function defaultAutofixPolicyForFile(
 			};
 		}
 		// ktfmt is config-first and the project's explicit formatting choice, so it
-		// wins over both detekt and the ktlint smart-default when opted in (#129).
+		// wins over the ktlint smart-default when opted in (#129). detekt has no
+		// fixer: nothing corrects without its detekt-formatting plugin (#6828).
 		if (context.hasKtfmtConfig) {
 			return {
-				toolNames: ["ktfmt", "detekt", "ktlint"],
+				toolNames: ["ktfmt", "ktlint"],
 				preferredTools: ["ktfmt"],
 				defaultTool: "ktfmt",
 				defaultWhenUnconfigured: false,
@@ -2245,21 +2302,8 @@ function defaultAutofixPolicyForFile(
 				safe: true,
 			};
 		}
-		// detekt --auto-correct is config-first; with a detekt config present it
-		// wins over the ktlint smart-default (and is the autofix path on Windows,
-		// where ktlint's install is currently broken, #218).
-		if (context.hasDetektConfig) {
-			return {
-				toolNames: ["detekt", "ktlint"],
-				preferredTools: ["detekt"],
-				defaultTool: "detekt",
-				defaultWhenUnconfigured: false,
-				gate: "config-first",
-				safe: true,
-			};
-		}
 		return {
-			toolNames: ["ktlint", "detekt"],
+			toolNames: ["ktlint"],
 			preferredTools: ["ktlint"],
 			defaultTool: "ktlint",
 			defaultWhenUnconfigured: true,

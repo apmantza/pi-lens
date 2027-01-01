@@ -25,6 +25,8 @@ export const lspSpawnHeavyInclude = [
 	// overrides, one of them held 8 s before it answers; same contention
 	// class as tests/tools/diagnostics-route-switch-matrix.test.ts.
 	"tests/clients/cascade-unanswered-primary-4403.test.ts",
+	// #6168: starts a real child behind launchLSP to read its PATH.
+	"tests/clients/child-search-path.test.ts",
 	// #6711: dispatchLintWithResult against a real stdio fake server.
 	"tests/clients/dispatch/kindless-server-6711.test.ts",
 	"tests/clients/dispatch/runners/lsp-real-runner.test.ts",

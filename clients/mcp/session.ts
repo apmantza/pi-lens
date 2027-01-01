@@ -564,6 +564,41 @@ function commitStopDelivery(
 }
 
 /**
+ * Put files a caller named, not edits, on the next turn end's worklist, whole
+ * and with their imports changed. Returns how many the worklist now holds. No
+ * change-log row: a named file has not changed (#6776).
+ */
+export function addWholeFilesToWorklist(
+	cwd: string,
+	files: readonly string[],
+	cacheManager = new CacheManager(),
+): number {
+	let registered = 0;
+	for (const file of files) {
+		// Shape 74: `file` is a tool argument (`~`, `file://`).
+		const abs = resolveHostToolPath(file, cwd);
+		let lineCount = 1;
+		try {
+			lineCount = fs.readFileSync(abs, "utf8").split("\n").length;
+		} catch {
+			continue; // unreadable / deleted — skip
+		}
+		const worklist = cacheManager.addModifiedRange(
+			abs,
+			{ start: 1, end: lineCount },
+			true,
+			cwd,
+			MCP_TURN_STATE_OWNER_ID,
+			"mcp",
+		);
+		// The worklist declines a file outside the project (#2504) or under a
+		// live foreign owner, so only a file it now holds counts as registered.
+		if (worklist.files[cacheManager.toTurnStateKey(abs, cwd)]) registered++;
+	}
+	return registered;
+}
+
+/**
  * Run pi-lens's real turn_end over the files edited this "turn". The handler
  * reads edited files from turn-state, so we register the caller-supplied files
  * first (a full-file range, importsChanged=true so dep/knip re-check broadly).
@@ -578,28 +613,7 @@ async function runTurnEndNowImpl(
 	const ctx = await getMcpSessionContext();
 	const host = createMcpHost(undefined, cwd);
 
-	let registered = 0;
-	for (const file of files) {
-		// Shape 74: `file` is a tool argument (`~`, `file://`).
-		const abs = resolveHostToolPath(file, cwd);
-		let lineCount = 1;
-		try {
-			lineCount = fs.readFileSync(abs, "utf8").split("\n").length;
-		} catch {
-			continue; // unreadable / deleted — skip
-		}
-		const worklist = ctx.cacheManager.addModifiedRange(
-			abs,
-			{ start: 1, end: lineCount },
-			true,
-			cwd,
-			MCP_TURN_STATE_OWNER_ID,
-			"mcp",
-		);
-		// The worklist declines a file outside the project (#2504) or under a
-		// live foreign owner, so only a file it now holds counts as registered.
-		if (worklist.files[ctx.cacheManager.toTurnStateKey(abs, cwd)]) registered++;
-	}
+	const registered = addWholeFilesToWorklist(cwd, files, ctx.cacheManager);
 
 	const owner: TurnStateOwner = {
 		kind: "mcp",

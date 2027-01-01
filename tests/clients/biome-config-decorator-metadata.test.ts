@@ -217,7 +217,7 @@ describe.skipIf(!BINARIES_PRESENT)(
 				// Positive control: the config parsed, biome ran, and no other
 				// safe fix fired — so an unchanged import is evidence about THIS
 				// rule, not a silently failed run.
-				expect(result.success).toBe(true);
+				expect(result.failed).toBeUndefined();
 				expect(result.changed).toBe(false);
 				const after = fs.readFileSync(file, "utf-8");
 				expect(after).toContain('import { CounterModel } from "./model";');
@@ -240,7 +240,7 @@ describe.skipIf(!BINARIES_PRESENT)(
 					dir,
 				);
 
-				expect(result.success).toBe(true);
+				expect(result.failed).toBeUndefined();
 				expect(
 					fs.readFileSync(path.join(dir, "src", "widget.ts"), "utf-8"),
 				).toContain('import type { CounterModel } from "./model";');

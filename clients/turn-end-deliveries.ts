@@ -66,6 +66,8 @@ export type StagedTurnEnd = Pick<
 /** The content key of the last full delivery, and the session it was told to. */
 export interface LastDelivery {
 	signature: string;
+	/** #6815: digest of the message as the cap cut it; absent when sent whole. */
+	cut?: string | undefined;
 	sessionId: string;
 	/** The message's own `deliveryId`; absent on a slot from before #5905. */
 	deliveryId?: string | undefined;
@@ -145,6 +147,7 @@ const isLast = (part: unknown): boolean =>
 	isFields(part) &&
 	typeof part.at === "number" &&
 	isText(part.signature) &&
+	(part.cut === undefined || isText(part.cut)) &&
 	isText(part.sessionId) &&
 	(part.deliveryId === undefined || isText(part.deliveryId));
 
