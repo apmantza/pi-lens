@@ -7,7 +7,12 @@
  * call each, not the three stages of `lane.ts`.
  */
 
-import { type PathKey, diskPathForSyscall } from "../path-types.js";
+import {
+	diskPathForSyscall,
+	showPath,
+	toolBaseDir,
+	type PathKey,
+} from "../path-types.js";
 import {
 	type CacheEntry,
 	type CacheManager,
@@ -16,11 +21,9 @@ import {
 } from "../cache-manager.js";
 import { bounded } from "../deadline-utils.js";
 import { filterFindingsByDisposition } from "../dispatch/finding-policy.js";
-import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
 import { isHardFailureSummary } from "../hard-failure-summary.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
 import { logLatency } from "../latency-logger.js";
-import { toDisplayPath } from "../path-utils.js";
 import type { ProjectCodeAdmission } from "../project-code-admission.js";
 import type { ANALYZER_IDS } from "../project-diagnostics/fresh-fetch.js";
 import type { ProjectDiagnostic } from "../project-diagnostics/types.js";
@@ -227,7 +230,7 @@ export function sessionDisplayPath(
 	file: string,
 ): string {
 	const { disk } = fromTurnStateKey(scanRoot, file);
-	return toDisplayPath(toRunnerDisplayPath(cwd, diskPathForSyscall(disk)));
+	return showPath(toolBaseDir(cwd), diskPathForSyscall(disk)).toString();
 }
 
 /** The issues `previous` did not have, in the `modified` files (resolved paths). */

@@ -19,7 +19,6 @@
   "./clients/diagnostic-tracker.js",
   "./clients/diagnostics-publish.js",
   "./clients/dispatch/lazy.js",
-  "./clients/dispatch/runner-context.js",
   "./clients/disposition-publish.js",
   "./clients/event-loop-monitor.js",
   "./clients/extension-log.js",

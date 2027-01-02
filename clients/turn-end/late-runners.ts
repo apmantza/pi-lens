@@ -21,7 +21,6 @@ import {
 	requeueRunnerFindings,
 } from "../dispatch/pending-runner-findings.js";
 import { primaryGroupFor } from "../dispatch/primary-group.js";
-import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
 import {
 	type Diagnostic,
 	findingsResult,
@@ -38,7 +37,6 @@ import {
 	PRIMARY_UNAVAILABLE_CAUSE,
 	TOUCH_INCONCLUSIVE_REASON_PHRASE,
 } from "../lsp/diagnostic-binding.js";
-import { toDisplayPath } from "../path-utils.js";
 import { hasDeferredSkipNoticed } from "../runtime-context.js";
 import type { SessionScope } from "../session-scope.js";
 import {
@@ -56,6 +54,7 @@ import {
 import type { TurnEndDeps } from "./deps.js";
 import type { LateRows } from "./late-answers.js";
 import type { TurnEndHold, TurnEndPart } from "./message.js";
+import { showPath, toolBaseDir } from "../path-types.js";
 
 type Verdict = ReturnType<typeof judgeDeferredRunnerFindings>;
 
@@ -572,7 +571,7 @@ function tellRows(
 	verdict: Verdict,
 ): void {
 	const { rows, tally } = turn;
-	const path = toRunnerDisplayPath(turn.cwd, pending.filePath);
+	const path = showPath(toolBaseDir(turn.cwd), pending.filePath).toString();
 	const runnerKept = verdict.kept;
 	let splitRows: SplitRows | undefined;
 	let said: Diagnostic[] = [];
@@ -585,11 +584,7 @@ function tellRows(
 		);
 		rowsShown = runnerKept.length > advisoryKept.length;
 		if (advisoryKept.length > 0) {
-			splitRows = rows.split(
-				advisoryKept,
-				toDisplayPath(path),
-				pending.filePath,
-			);
+			splitRows = rows.split(advisoryKept, path, pending.filePath);
 			tally.deltaOld += splitRows.old;
 			tally.deltaUnknown += splitRows.unknown.length;
 			tally.alreadyTold += splitRows.alreadyTold;
@@ -616,7 +611,7 @@ function tellRows(
 	if (splitRows && hasEntries(said)) {
 		const renderPart = (shown?: number) =>
 			lateFindingsPart({
-				file: toDisplayPath(path),
+				file: path,
 				split: splitRows,
 				suppressed: verdict.suppressed,
 				shown,

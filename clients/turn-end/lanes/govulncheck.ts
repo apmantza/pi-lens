@@ -35,7 +35,6 @@
  */
 
 import { filterFindingsByDisposition } from "../../dispatch/finding-policy.js";
-import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
 import {
 	anchorGovulncheck,
 	type GovulncheckFinding,
@@ -53,6 +52,7 @@ import type {
 	TurnEndLaneParts,
 } from "../lane.js";
 import type { TurnEndPart } from "../message.js";
+import { showPath, toolBaseDir } from "../../path-types.js";
 
 /**
  * The lane's one store, keyed by the source identity the gate's bounded
@@ -148,7 +148,7 @@ function render(
 			// `collect` admits only findings with a project frame.
 			const { filename = "", line } = govulncheckProjectFrame(f) ?? {};
 			const stale = kept.stale.has(f);
-			const where = `${toRunnerDisplayPath(ctx.cwd, filename)}${!stale && line ? `:${line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`;
+			const where = `${showPath(toolBaseDir(ctx.cwd), filename)}${!stale && line ? `:${line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`;
 			const fix = f.fixedVersion
 				? ` — upgrade to ${f.fixedVersion} or later`
 				: " — no fix yet, track upstream";
