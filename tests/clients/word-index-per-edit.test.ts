@@ -8,12 +8,22 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { publishAgentDeletes } from "../../clients/agent-delete.js";
+import { BiomeClient } from "../../clients/biome-client.js";
+import { FormatService } from "../../clients/format-service.js";
+import { runPipeline } from "../../clients/pipeline.js";
+import {
+	flushProjectSnapshotPersistsForTests,
+	loadProjectSnapshot,
+} from "../../clients/project-snapshot.js";
+import { RuffClient } from "../../clients/ruff-client.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import {
 	buildWordIndex,
+	deserializeWordIndex,
+	flushWordIndexPersistsForTests,
 	WORD_INDEX_MAX_BYTES,
 	wordIndexPostingHits,
 } from "../../clients/word-index.js";
@@ -111,6 +121,51 @@ describe("refreshWordIndexForFile (#6776)", () => {
 
 			expect(sessionIndex.docCount).toBe(0);
 			expect(sessionIndex.postings.has("oldwidget")).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #6776: the refresh was part of the cascade, so `--no-lsp` skipped it, and
+	// the persist went to the file's language root instead of the project.
+	it("refreshes with the cascade off, persisted at the project root", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-no-cascade-");
+		try {
+			const packageRoot = path.join(env.tmpDir, "packages", "a");
+			fs.mkdirSync(packageRoot, { recursive: true });
+			const filePath = path.join(packageRoot, "notes.md");
+			fs.writeFileSync(filePath, "renderWidget\n");
+			const sessionIndex = buildWordIndex([
+				{ path: filePath, content: "oldWidget\n" },
+			]);
+
+			const result = await runPipeline(
+				{
+					filePath,
+					cwd: packageRoot,
+					projectRoot: env.tmpDir,
+					toolName: "write",
+					dbg: () => {},
+					getFlag: (name: string) =>
+						["no-lsp", "no-autoformat", "no-autofix"].includes(name),
+					wordIndex: sessionIndex,
+				},
+				{
+					biomeClient: new BiomeClient(),
+					ruffClient: new RuffClient(),
+					fixedThisTurn: new Set(),
+					getFormatService: () => new FormatService("word-index-no-cascade"),
+				},
+			);
+			await result.cascadePromise;
+
+			expect(sessionIndex.postings.has("renderwidget")).toBe(true);
+			flushWordIndexPersistsForTests();
+			flushProjectSnapshotPersistsForTests();
+			const persisted = deserializeWordIndex(
+				loadProjectSnapshot(env.tmpDir)?.wordIndex,
+			);
+			expect(persisted?.postings.has("renderwidget")).toBe(true);
 		} finally {
 			env.cleanup();
 		}
