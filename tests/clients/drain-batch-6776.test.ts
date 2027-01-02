@@ -134,9 +134,11 @@ describe("a drain batch on the bus (#6776)", () => {
 		]);
 		// The autofix change is announced before the formatters run.
 		expect(events[1]!.disk).toEqual(["x = 2\n", "x=1\n"]);
+		// `kinds` and `paths` as a format batch always had; `changed` is all.
 		expect(done()).toMatchObject({
-			kinds: ["autofix", "format"],
-			paths: [norm(fixed), norm(formatted)],
+			kinds: ["format"],
+			paths: [norm(formatted)],
+			changed: [norm(fixed), norm(formatted)],
 		});
 	});
 

@@ -347,8 +347,10 @@ to do or stopped with an error. A batch with autofix only sends both, with
 resyncs of a settled batch.
 
 On `done`, `files` is every file that `start` named and `changed` the files the
-batch rewrote, by autofix or format. `paths` is `changed` when `settled` is
-true (`[]`: no bytes changed). `pending` names the files that are queued again
+batch rewrote, by autofix or format. In a batch that ran the format step,
+`kinds` is `["format"]` and `paths` names the files the formatters changed
+(`[]`: none), as before; read `changed` for the autofix's files too. In a batch
+that did not, `kinds` is that of `start` and `paths` is `changed`. `pending` names the files that are queued again
 or may still be written, and is absent when there is none. `failed` names each
 formatter that did not format a file, and why: it failed, its program is
 missing, its lookup did not answer, or it may not run here. Without a

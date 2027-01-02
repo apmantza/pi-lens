@@ -28,6 +28,10 @@ export function createDrainBatch(dbg: (msg: string) => void) {
 		| undefined;
 	let closed = false;
 	const changed = new Set<string>();
+	// A batch that ran the format step keeps the `kinds` and `paths` its `done`
+	// always had: the format step's. `changed` names the autofix's files too.
+	let formatRan = false;
+	const formatted = new Set<string>();
 	const pending = new Set<string>();
 	const unsettled = new Set<string>();
 	const failed: FormatDoneFailure[] = [];
@@ -60,6 +64,9 @@ export function createDrainBatch(dbg: (msg: string) => void) {
 	};
 	return {
 		announce,
+		formatting(): void {
+			formatRan = true;
+		},
 		open(cwd: string, records: readonly BatchRecord[]): void {
 			const id = records[0];
 			if (!id) return;
@@ -79,6 +86,7 @@ export function createDrainBatch(dbg: (msg: string) => void) {
 		},
 		changed(reason: Kind, file: string, tools: readonly string[]): void {
 			changed.add(file);
+			if (reason === "format") formatted.add(file);
 			written[reason].set(file, [
 				...(written[reason].get(file) ?? []),
 				...tools,
@@ -133,8 +141,8 @@ export function createDrainBatch(dbg: (msg: string) => void) {
 				publishFormatDone({
 					cwd,
 					// Unsettled: the files whose outcome is not known, as before.
-					paths: [...(settled ? changed : unsettled)],
-					kinds,
+					paths: [...(!settled ? unsettled : formatRan ? formatted : changed)],
+					kinds: formatRan ? ["format"] : kinds,
 					...identity(id),
 					settled,
 					files,

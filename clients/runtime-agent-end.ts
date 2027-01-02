@@ -817,6 +817,7 @@ async function drainAgentEnd(
 		});
 
 	if (formatRecords.length > 0) {
+		batch.formatting();
 		// Formatter subprocesses are independent across files, so retain bounded
 		// overlap here. Result application stays admission-ordered below because
 		// its synchronous file reads/bookkeeping are observable shared state.
