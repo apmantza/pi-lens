@@ -357,12 +357,14 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 	it("discloses unverified session evidence on the real MCP wire", async () => {
 		// MCP strips details before delivery. The shared tool's TEXT must keep
 		// the state and a callable MCP recipe, even when no cached row exists.
+		const unseen = path.join(workspace.tmpDir, "unseen-session-evidence.txt");
+		fs.writeFileSync(unseen, "");
 		const res = await harness.request(600, "tools/call", {
 			name: "pilens_diagnostics",
 			arguments: {
 				source: "session",
 				scope: "paths",
-				paths: [path.join(workspace.tmpDir, "unseen-session-evidence.txt")],
+				paths: [unseen],
 			},
 		});
 		const result = res.result as {
@@ -1303,7 +1305,7 @@ describe("pi-lens MCP unknown arguments (#3749)", { retry: 2 }, () => {
 	// is the half of the report that a warning alone never fixed.
 	it("runs the reporter's `filePath` call scoped to that file, not on the default scope", async () => {
 		const result = await call("pilens_diagnostics", {
-			filePath: "/tmp/x/bad.ts",
+			filePath: import.meta.filename,
 		});
 		expect(result.isError).not.toBe(true);
 		expect(firstLine(result)).not.toContain("Ignored unknown argument");
@@ -1311,6 +1313,33 @@ describe("pi-lens MCP unknown arguments (#3749)", { retry: 2 }, () => {
 			"paths restricts this to cached findings",
 		);
 		expect(result.structuredContent).toBeUndefined();
+	}, 25_000);
+
+	// #6883: before the word index is built, MCP's retry answer names a missing
+	// path too; when every named path is missing it is an error.
+	it("names a missing symbol_search path before the index is built", async () => {
+		const note = `1 path(s) not found on disk: ${path.join("src", "nope.ts")}`;
+		// A fresh workspace per call: the first call's build must not warm the next.
+		const cold = async (paths: string[]) => {
+			const env = setupTestEnvironment("pi-lens-mcp-cold-missing-");
+			try {
+				fs.writeFileSync(path.join(env.tmpDir, "a.ts"), "export {};\n");
+				return await call("pilens_symbol_search", {
+					query: "authenticate",
+					cwd: env.tmpDir,
+					paths,
+				});
+			} finally {
+				env.cleanup();
+			}
+		};
+		const mixed = await cold(["a.ts", "src/nope.ts"]);
+		expect(mixed.isError).not.toBe(true);
+		expect(mixed.content[0]?.text).toContain("retry");
+		expect(mixed.content[0]?.text).toContain(`⚠ Skipped ${note}`);
+		const gone = await cold(["src/nope.ts"]);
+		expect(gone.isError).toBe(true);
+		expect(firstLine(gone)).toBe(note);
 	}, 25_000);
 
 	it("keeps a warning for a spelling that is not a declared alias", async () => {
@@ -1988,6 +2017,8 @@ describe("pi-lens MCP canonical `path` parameter (#5041)", { retry: 2 }, () => {
 	// was refused with "looks like a mistyped `filePath`, which was not sent",
 	// although the file was sent. The extra key is still reported, never refused.
 	it("runs a call that names its file and adds a mistyped sibling spelling", async () => {
+		fs.mkdirSync(path.join(workspace.tmpDir, "src"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.tmpDir, "src", "app.ts"), "");
 		const diagnostics = await call("pilens_diagnostics", {
 			path: "src/app.ts",
 			file_path: "src/app.ts",
@@ -2008,6 +2039,8 @@ describe("pi-lens MCP canonical `path` parameter (#5041)", { retry: 2 }, () => {
 	}, 60_000);
 
 	it("scopes pilens_diagnostics to the file an alias names", async () => {
+		fs.mkdirSync(path.join(workspace.tmpDir, "src"), { recursive: true });
+		fs.writeFileSync(path.join(workspace.tmpDir, "src", "app.ts"), "");
 		const result = await call("pilens_diagnostics", { file: "src/app.ts" });
 		expect(result.isError).not.toBe(true);
 		expect(text(result)).toContain("paths restricts this to cached findings");

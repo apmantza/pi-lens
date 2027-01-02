@@ -107,6 +107,26 @@ function birthTimeIsCtimeAlias(): boolean {
 	return birthIsCtimeAlias;
 }
 
+/**
+ * #6529: which folder is at `dir` now: `"gone"`, its identity, or `undefined`
+ * when this host cannot say (no stable inode, or a stat that failed for
+ * another reason). The birth time is part of it because a folder deleted and
+ * made again can get the same inode number; where Node reports ctime as the
+ * birth time it is left out, since every new file in the folder moves ctime.
+ */
+export function folderIdentity(dir: string): string | undefined {
+	try {
+		const stat = fs.statSync(dir, { bigint: true });
+		if (stat.ino === 0n) return undefined;
+		const birth = birthTimeIsCtimeAlias() ? 0n : stat.birthtimeNs;
+		return `${stat.dev}:${stat.ino}:${birth}`;
+	} catch (err) {
+		// none: `undefined` tells the caller this folder could not be read.
+		const code = (err as NodeJS.ErrnoException).code;
+		return code === "ENOENT" || code === "ENOTDIR" ? "gone" : undefined;
+	}
+}
+
 /** Test seam: forget the per-process answer, or pin it. */
 export function resetPathBirthForTests(ctimeAlias?: boolean): void {
 	birthIsCtimeAlias = ctimeAlias;

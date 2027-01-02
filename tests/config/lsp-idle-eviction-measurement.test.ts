@@ -1,3 +1,4 @@
+import { STORE_PATH } from "../../scripts/lib/lsp-timing-store.mjs";
 /**
  * #3645 governance: the nightly idle-eviction measurement must cover the whole
  * server registry, and its artifact must be regenerated, compared and
@@ -325,7 +326,10 @@ describe("nightly wiring of the idle-eviction document (#3645)", () => {
 			.split("\n")
 			.map((line) => line.trim())
 			.filter(Boolean);
-		expect([...addPaths].sort()).toEqual([...GENERATED_LSP_DOCS].sort());
+		// #6475: the stored nightly timings ride the same branch.
+		expect([...addPaths].sort()).toEqual(
+			[...GENERATED_LSP_DOCS, STORE_PATH].sort(),
+		);
 	});
 
 	// Recurrence: #4077, the PR job commits what the smoke job staged. A doc in

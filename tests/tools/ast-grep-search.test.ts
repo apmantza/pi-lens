@@ -7,7 +7,11 @@ import {
 	_telemetryErrorForTest,
 	createAstGrepSearchTool,
 } from "../../tools/ast-grep-search.js";
-import { pinFixtureHome, setupTestEnvironment } from "../clients/test-utils.js";
+import {
+	createTempFile,
+	pinFixtureHome,
+	setupTestEnvironment,
+} from "../clients/test-utils.js";
 import { TOOL_REGISTRY } from "../../clients/tool-config.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
@@ -46,6 +50,7 @@ describe("ast_grep_search tool", () => {
 		it("passes an absolute target when the model gives a relative path", async () => {
 			const env = setupTestEnvironment("pi-lens-sg-search-rel-");
 			try {
+				createTempFile(env.tmpDir, "src/a.ts", "");
 				const search = vi
 					.fn()
 					.mockResolvedValue({ matches: [], totalMatches: 0 });
@@ -453,7 +458,7 @@ describe("ast_grep_search tool", () => {
 				{
 					lang: "typescript",
 					nodeKind: "call_expression",
-					paths: ["src"],
+					paths: ["tests"],
 				},
 				controller.signal,
 				null,
@@ -475,7 +480,7 @@ describe("ast_grep_search tool", () => {
 
 			await tool.execute(
 				"signal-deadline-normal",
-				{ pattern: "foo($X)", lang: "typescript", paths: ["src"] },
+				{ pattern: "foo($X)", lang: "typescript", paths: ["tests"] },
 				controller.signal,
 				null,
 				{ cwd: "." },
@@ -768,6 +773,7 @@ describe("ast_grep_search tool", () => {
 		it("resolves relative paths before searchWithRule dispatch (#4233 V3-HIGH-01)", async () => {
 			const env = setupTestEnvironment("pi-lens-sg-search-rule-");
 			try {
+				createTempFile(env.tmpDir, "src/a.ts", "");
 				const searchWithRule = vi
 					.fn()
 					.mockResolvedValue({ matches: [], totalMatches: 0 });

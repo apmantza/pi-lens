@@ -36,7 +36,7 @@ const CLEAN_SIGNAL_NOTIFY_STEP_NAME = "Notify on silentOnClean drift";
 const DOCS_REFRESH_STEP_NAME = "Open/update LSP-docs refresh PR";
 const NOTIFY_IF =
 	"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')";
-const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')`;
+const PRS_IF = `${NOTIFY_IF} && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true' || needs.tool-smoke.outputs.timings_changed == 'true')`;
 
 type Step = {
 	name?: unknown;
@@ -156,7 +156,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 	it("runs the docs refresh writer only for scheduled/default-branch runs with a changed doc (#3380)", () => {
 		expect(workflow.jobs?.[PRS_JOB]?.if).toBe(PRS_IF);
 		expect(docsRefreshStep.if).toBe(
-			"needs.tool-smoke.outputs.docs_changed == 'true' && needs.tool-smoke.outputs.census == 'success'",
+			"(needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.timings_changed == 'true') && needs.tool-smoke.outputs.census == 'success'",
 		);
 	});
 

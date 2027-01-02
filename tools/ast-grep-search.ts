@@ -32,6 +32,7 @@ import {
 	readAstGrepLang,
 	MAX_PATHS_ENTRIES,
 	PATHS_GLOB_CLAUSE,
+	presentTargets,
 	readPathsArgument,
 } from "./shared.js";
 
@@ -702,7 +703,8 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 						details: {},
 					};
 				}
-				const searchPaths = pathsRead.entries;
+				const present = presentTargets(pathsRead, ctx.cwd);
+				const searchPaths = present.targets;
 				const PAGE_SIZE = Math.max(
 					1,
 					Math.min(
@@ -795,6 +797,18 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					};
 				}
 
+				// #6883: dump and validateOnly above read no path.
+				if (present.refusal) {
+					logOutcome("error", { errorRaw: present.refusal });
+					return {
+						content: [
+							{ type: "text" as const, text: `Error: ${present.refusal}` },
+						],
+						isError: true,
+						details: {},
+					};
+				}
+
 				// Phase 4: raw YAML rule passthrough — routes through sg scan --config
 				if (effectiveRule && effectiveRule.trim().length > 0) {
 					if (abortSignal?.aborted) return abortError();
@@ -834,7 +848,10 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					const matchLocations = toMatchLocations(page, context);
 					return {
 						content: [
-							{ type: "text" as const, text: `${output}${paginationNote}` },
+							{
+								type: "text" as const,
+								text: `${output}${paginationNote}${present.note}`,
+							},
 						],
 						details: {
 							matchCount: page.length,
@@ -908,7 +925,9 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 				});
 				const matchLocations = toMatchLocations(page, context);
 				return {
-					content: [{ type: "text" as const, text: finalOutput }],
+					content: [
+						{ type: "text" as const, text: `${finalOutput}${present.note}` },
+					],
 					details: {
 						matchCount: page.length,
 						totalMatches: result.matches.length,
