@@ -6,6 +6,7 @@
  * rendered from and never from the text.
  */
 import { Type } from "../clients/deps/typebox.js";
+import type { LensToolHost } from "../clients/tool-config.js";
 
 const STATUSES = ["ok", "empty", "unavailable", "error"] as const;
 
@@ -17,6 +18,8 @@ export interface ToolDataItem {
 	rule?: string;
 	name?: string;
 	message?: string;
+	/** The finding is from an earlier read of the file. */
+	stale?: boolean;
 }
 
 export interface NotChecked {
@@ -47,6 +50,7 @@ export const toolDataSchema = Type.Union([
 				rule: text(),
 				name: text(),
 				message: text(),
+				stale: Type.Optional(Type.Boolean()),
 			}),
 		),
 		notChecked: Type.Array(
@@ -96,4 +100,63 @@ export function failedData(
 export function addNotChecked(data: ToolData, gap: NotChecked): ToolData {
 	const answer = { ...data, notChecked: [...data.notChecked, gap] };
 	return { ...answer, status: statusOf(answer) };
+}
+
+/**
+ * One diagnostic row as data. The caller passes the line and column its line of
+ * text shows; `information` is spelled as the `severity` parameter spells it.
+ */
+export function diagnosticItem(
+	file: string,
+	row: {
+		line?: number | undefined;
+		col?: number | undefined;
+		severity?: string | undefined;
+		rule?: string | number | undefined;
+		message: string;
+		stale?: boolean | undefined;
+	},
+): ToolDataItem {
+	const { line, col, severity, rule, message, stale } = row;
+	return {
+		file,
+		...(line !== undefined && { line }),
+		...(line !== undefined && col !== undefined && { col }),
+		...(severity !== undefined && {
+			severity: severity === "info" ? "information" : severity,
+		}),
+		...(rule !== undefined && { rule: String(rule) }),
+		message,
+		...(stale && { stale: true }),
+	};
+}
+
+/** The rows a note of the text stands for: none when the note is empty. */
+export function noteRows(what: string, note: string | undefined): NotChecked[] {
+	const reason = note?.trim().replace(/^⚠ /, "");
+	return reason ? [{ what, reason }] : [];
+}
+
+/**
+ * Give every failed call its data, and give MCP none: its wire carries the text
+ * only, and a client may show `structuredContent` in place of it.
+ */
+export function withToolData<
+	A extends unknown[],
+	R extends {
+		content: Array<{ type: "text"; text: string }>;
+		isError?: boolean;
+		structuredContent?: ToolData;
+	},
+>(execute: (...args: A) => Promise<R>) {
+	return async (...args: A) => {
+		const result = await execute(...args);
+		if ((args[4] as { host?: LensToolHost }).host === "mcp") {
+			const { structuredContent: _, ...textOnly } = result;
+			return textOnly as R;
+		}
+		if (!result.isError || result.structuredContent) return result;
+		const reason = result.content[0]?.text ?? "failed";
+		return { ...result, structuredContent: failedData("error", reason) };
+	};
 }

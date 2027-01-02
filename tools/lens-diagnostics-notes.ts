@@ -38,6 +38,12 @@ import {
 } from "../clients/widget-state.js";
 import { isAuxiliaryRow } from "../clients/dispatch/auxiliary-summary.js";
 import { STALE_LINE_MARKER } from "../clients/stale-marker.js";
+import {
+	diagnosticItem,
+	type NotChecked,
+	noteRows,
+	type ToolDataItem,
+} from "./tool-data.js";
 
 /** #6680: the summarized/filtered counts, in the words the render shows. */
 export function auxSessionSuffix(
@@ -64,6 +70,20 @@ export function notRequestedReason(host: LensToolHost): string {
 	);
 }
 
+/** The rule a project delta row names in its text and in its data. */
+export function projectDeltaRule(diagnostic: ProjectDiagnostic): string {
+	return diagnostic.rule ?? diagnostic.code ?? diagnostic.runner;
+}
+
+/** The rule a warning delta row names in its text and in its data. */
+export function deltaWarningRule(w: {
+	rule?: string;
+	code?: string;
+	tool?: string;
+}): string | undefined {
+	return w.rule ?? w.code ?? w.tool;
+}
+
 export function formatProjectDeltaDiagnostic(
 	diagnostic: ProjectDiagnostic,
 	stale: boolean,
@@ -78,7 +98,7 @@ export function formatProjectDeltaDiagnostic(
 		: diagnostic.semantic === "blocking" || diagnostic.severity === "error"
 			? "🔴"
 			: "ℹ";
-	const rule = diagnostic.rule ?? diagnostic.code ?? diagnostic.runner;
+	const rule = projectDeltaRule(diagnostic);
 	const where = stale ? STALE_LINE_MARKER : `L${diagnostic.line ?? "?"}`;
 	return `  ${marker} ${where}  ${rule}  ${diagnostic.message}`;
 }
@@ -192,6 +212,69 @@ export function tallyLspPrimaryVsAuxiliary(results: LaneAnswer[]): {
 		}
 	}
 	return { primary, auxiliary };
+}
+
+/** One row for each file no check completed on, every one of them. */
+export function uncheckedRows(
+	summaries: readonly FileDiagnosticSummary[],
+	cwd: string,
+): NotChecked[] {
+	return summaries.flatMap((s) =>
+		noteRows(
+			showPath(toolBaseDir(cwd), s.filePath).toString(),
+			s.uncheckedReason,
+		),
+	);
+}
+
+/** The data of one line of the delta report; a demoted line has no coordinate. */
+export function deltaItem(
+	file: string,
+	owner: unknown,
+	rule: string | undefined,
+	stale: boolean,
+): ToolDataItem {
+	const w = owner as {
+		line?: number;
+		column?: number;
+		severity?: string;
+		message: string;
+	};
+	return diagnosticItem(file, {
+		line: stale ? undefined : w.line,
+		col: w.column,
+		severity: w.severity,
+		rule,
+		message: w.message,
+		stale,
+	});
+}
+
+/** One actionable/quality delta row's data, from its record. */
+export function deltaWarningItem(file: string, owner: unknown): ToolDataItem {
+	const w = owner as {
+		rule?: string;
+		code?: string;
+		tool?: string;
+		stale?: boolean;
+	};
+	return deltaItem(file, owner, deltaWarningRule(w), w.stale === true);
+}
+
+/** One project delta row's data and error tier, from its record. */
+export function deltaProjectItem(
+	file: string,
+	owner: unknown,
+): { data: ToolDataItem; error: boolean } {
+	const { diagnostic, stale } = owner as {
+		diagnostic: ProjectDiagnostic;
+		stale: boolean;
+	};
+	return {
+		data: deltaItem(file, diagnostic, projectDeltaRule(diagnostic), stale),
+		error:
+			diagnostic.severity === "error" || diagnostic.semantic === "blocking",
+	};
 }
 
 /** Files a report names as not checked before it says `+N more`. */
@@ -441,9 +524,39 @@ export function analyzerNotes(input: {
 					.map(([id, ms]) => `${id} (${formatCacheAgeOld(ms)})`)
 					.join(", ")}.`
 			: "";
+	// The same lanes as rows of `notChecked`, each with the reason its note gives.
+	const idRows = (ids: readonly string[], reason: (id: string) => string) =>
+		ids.map((id) => ({ what: id, reason: reason(id) }));
+	const cheapScanRan =
+		projectRunnersRequested &&
+		(refreshRunners !== "cached" ||
+			projectScan?.scannedNow === true ||
+			Number.isFinite(cheapScanScannedAtMs));
+	const gaps: NotChecked[] = [
+		...(extracted.unsafeRoot || extracted.analysisRootError
+			? noteRows("heavyweight analyzers", coldNote)
+			: idRows(genuinelyColdIds, (id) =>
+					projectRunnersRequested
+						? formatNotRunEntry(id, extracted.coldReasons)
+						: notRequestedReason(host),
+				)),
+		...idRows(
+			partialIds,
+			(id) => extracted.partialReasons?.[id] ?? "coverage is incomplete",
+		),
+		...failedAnalyzers.map(({ id, summary }) => ({
+			what: id,
+			reason: summary,
+		})),
+		...idRows([...abortedIds], () => abortedNote.trim()),
+		...noteRows("test-runner", testRunnerEditScopedNote),
+		...noteRows("project walk", walkUnsafeRootNote),
+		...noteRows("project scan", scanTruncatedNote),
+		...noteRows("generated files", generatedSkipNote),
+		...noteRows("project scan", cheapScanRan ? "" : cheapScanStatusNote),
+	];
 	return {
-		abortedIds,
-		genuinelyColdIds,
+		gaps,
 		partialIds,
 		coldNote,
 		partialNote,

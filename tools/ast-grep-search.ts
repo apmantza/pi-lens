@@ -47,6 +47,7 @@ import {
 	type NotChecked,
 	type ToolData,
 	toolDataSchema,
+	withToolData,
 } from "./tool-data.js";
 
 /**
@@ -427,30 +428,6 @@ export function astGrepDumpCompatibilityResult(
 				},
 			},
 		},
-	};
-}
-
-/**
- * Give every failed call its data, and give MCP none: its wire carries the text
- * only, and a client may show `structuredContent` in place of it.
- */
-function withSearchData<
-	A extends unknown[],
-	R extends {
-		content: Array<{ type: "text"; text: string }>;
-		isError?: boolean;
-		structuredContent?: ToolData;
-	},
->(execute: (...args: A) => Promise<R>) {
-	return async (...args: A) => {
-		const result = await execute(...args);
-		if ((args[4] as { host?: LensToolHost }).host === "mcp") {
-			const { structuredContent: _, ...textOnly } = result;
-			return textOnly as R;
-		}
-		if (!result.isError || result.structuredContent) return result;
-		const reason = result.content[0]?.text ?? "failed";
-		return { ...result, structuredContent: failedData("error", reason) };
 	};
 }
 
@@ -1135,5 +1112,5 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 			}
 		},
 	});
-	return { ...tool, execute: withSearchData(tool.execute) };
+	return { ...tool, execute: withToolData(tool.execute) };
 }

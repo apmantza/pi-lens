@@ -173,6 +173,7 @@
         "mcp/server.ts",
         "tools/ast-grep-replace.ts",
         "tools/lens-diagnostics.ts",
+        "tools/lens-diagnostics-scope.ts",
         "tools/shared.ts",
         "clients/lsp/config.ts",
         "clients/lsp/created-import-targets.ts",

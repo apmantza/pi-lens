@@ -54,12 +54,11 @@
    "\"blocker_freshness_widget_gate\"",
    "\"actionable-warnings\"",
    "\"code-quality-warnings\"",
-   "` ⚠ ${where} ${w.rule ?? w.code ?? w.tool} ${w.message}`",
+   "` ⚠ ${where} ${deltaWarningRule(w)} ${w.message}`",
    "` (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`",
    "\" (re-verify incomplete)\"",
    "`\\n${uncheckedDeltaLine}`",
    "`Summary (turn delta): ${aw} actionable warning${aw === 1 ? \"\" : \"s\"} · ${cq} quality issue${cq === 1 ? \"\" : \"s\"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? \"\" : \"s\"}`",
-   "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \"",
    "\"error\"",
    "\"inconclusive\"",
    "\"projectDelta rows fell back to the fold time because generatedAt could not be parsed\"",
@@ -145,10 +144,8 @@
    "\"pi\"",
    "\"drop\"",
    "`L${w.line ?? \"?\"}`",
-   "` ℹ ${where} ${w.rule ?? w.code ?? w.tool} ${w.message}`",
+   "` ℹ ${where} ${deltaWarningRule(w)} ${w.message}`",
    "\"\\n\"",
-   "\"already dispatched this session — mode=delta/all can't see files it \"",
-   "\"hasn't touched. Use mode=full to actively scan exactly these paths.\"",
    "\":\"",
    "\"retire\"",
    "\"keep\"",
@@ -192,7 +189,6 @@
    "\" \"",
    "\"past-eof\"",
    "`L${d.line ?? \"?\"}`",
-   "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files ${diagnosed}):`",
    "\"scan-truncated\"",
    "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
@@ -210,7 +206,20 @@
    "\"File cap for cheap runners.\"",
    "\"File cap for the LSP sweep.\"",
    "\"Full scans include generated-name paths.\"",
-   "\"Project dir for heavyweight analyzers; must exist, strictly under home.\""
+   "\"Project dir for heavyweight analyzers; must exist, strictly under home.\"",
+   "\"re-verify incomplete\"",
+   "\"findings not listed\"",
+   "\"unavailable\"",
+   "\"stored findings\"",
+   "\"scan\"",
+   "\"pending\"",
+   "\"no cached evidence\"",
+   "\"changed since it was read; omitted as stale\"",
+   "\"session cache\"",
+   "\"recorded blockers\"",
+   "\"no check proves these files clean\"",
+   "`… ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
+   "` ${more}`"
   ]
  },
  "tools/lens-diagnostics-notes.ts": {
@@ -252,7 +261,12 @@
    "\"\"",
    "\"unknown\"",
    "\", \"",
-   "\"pi\""
+   "\"pi\"",
+   "\"heavyweight analyzers\"",
+   "\"coverage is incomplete\"",
+   "\"project walk\"",
+   "\"project scan\"",
+   "\"generated files\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -310,7 +324,6 @@
    "`${describeRootFallback(rootFallback)}. NOT the same as 0 diagnostics; `",
    "\"cannot confirm clean (push-only, silent-on-clean, e.g. classic \"",
    "`NOT the same as 0 diagnostics; re-check after an edit${takesWaitMs ? \", or use waitMs to wait longer\" : \"\"}.`",
-   "`Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(\", \")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? \"its findings are\" : \"their findings are\"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? \"that scanner\" : \"those scanners\"}; re-check after the next edit.${takesWaitMs ? \" waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner.\" : \"\"}`",
    "\"failed\"",
    "\"unavailable\"",
    "\"inconclusive\"",
@@ -340,6 +353,7 @@
    "`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`",
    "`Primary findings (${primaryDisplay.length}):`",
    "\"no language server answer for this file's current content arrived\"",
+   "\"no server checks this file\"",
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
    "\"lens_diagnostics\""
   ],
@@ -386,11 +400,6 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}.`",
    "\" \"",
    "\"\\n\"",
-   "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
-   "`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? \"\" : \"s\"} not shown`",
-   "`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
-   "\"auxiliary rows dropped first\"",
-   "`, including ${omittedErrors} error${omittedErrors === 1 ? \"\" : \"s\"}`",
    "\"unstarted\"",
    "\"so the language itself was not confirmed.\"",
    "`${head}.`",
@@ -410,18 +419,8 @@
    "`Wait budget: ${options.waitMs}ms`",
    "`Outcomes: ${Object.entries(outcomeCounts) .map(([outcome, count]) => `${outcome}=${count}`) .join(\", \")}`",
    "\"Files too large for LSP diagnostics:\"",
-   "`... (${omitted} more diagnostics not shown${errorClause})`",
    "`No supported source files found in: ${listed.map(toDisplayPath).join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}`",
    "\"directory\"",
-   "\"unknown\"",
-   "`${file}:${d.line + 1}:${(d.character ?? 0) + 1}`",
-   "`[${d.source}]`",
-   "` (${d.code})`",
-   "`${loc}: ${sevName}${src}${code}: ${d.message}`",
-   "`L${diag.range.start.line + 1}:${(diag.range.start.character ?? 0) + 1}`",
-   "`[${diag.source}]`",
-   "` (${diag.code})`",
-   "`${loc}: ${sevName}${src}${code}: ${diag.message}`",
    "\"lsp-empty-classification-failed\"",
    "`the silent-on-clean classification of an empty answer failed (${cause instanceof Error ? cause.message : String(cause)}); the file reads unconfirmed, not clean`",
    "`Unhandled ${what}: ${String(value)}`",
@@ -441,7 +440,12 @@
    "`Directory: ${toDisplayPath(root)}`",
    "`Files scanned: ${results.length}${cappedNote(capped)}`",
    "`Files with errors: ${withFindings}`",
-   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \" was\" : \"s were\"} never started because the batch was aborted.`"
+   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \" was\" : \"s were\"} never started because the batch was aborted.`",
+   "\"paths\"",
+   "\"findings not listed\"",
+   "`${incompleteFiles} file(s) never started because the batch was aborted`",
+   "\"files\"",
+   "`capped at ${MAX_FILES} files`"
   ]
  },
  "tools/unconfirmed-reasons.ts": {
@@ -2142,6 +2146,48 @@
    "\"\"",
    "\"\\n\\n\"",
    "\"\\n\""
+  ]
+ },
+ "tools/lsp-diagnostics-rows.ts": {
+  "claim": {},
+  "finding": [
+   "`Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(\", \")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? \"its findings are\" : \"their findings are\"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? \"that scanner\" : \"those scanners\"}; re-check after the next edit.${takesWaitMs ? \" waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner.\" : \"\"}`"
+  ],
+  "neutral": [
+   "\"\"",
+   "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
+   "`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? \"\" : \"s\"} not shown`",
+   "`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
+   "\"auxiliary rows dropped first\"",
+   "`, including ${omittedErrors} error${omittedErrors === 1 ? \"\" : \"s\"}`",
+   "`... (${omitted} more diagnostics not shown${errorClause})`",
+   "\"unknown\"",
+   "`${file}:${d.line + 1}:${(d.character ?? 0) + 1}`",
+   "`[${d.source}]`",
+   "` (${d.code})`",
+   "`${loc}: ${sevName}${src}${code}: ${d.message}`",
+   "`L${diag.range.start.line + 1}:${(diag.range.start.character ?? 0) + 1}`",
+   "`[${diag.source}]`",
+   "` (${diag.code})`",
+   "`${loc}: ${sevName}${src}${code}: ${diag.message}`"
+  ]
+ },
+ "tools/lens-diagnostics-scope.ts": {
+  "claim": {},
+  "finding": [
+   "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \""
+  ],
+  "neutral": [
+   "\"\"",
+   "\"already dispatched this session — mode=delta/all can't see files it \"",
+   "\"hasn't touched. Use mode=full to actively scan exactly these paths.\""
+  ]
+ },
+ "tools/lens-diagnostics-snapshot.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": [
+   "\"all\""
   ]
  }
 }

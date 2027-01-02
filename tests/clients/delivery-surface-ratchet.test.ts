@@ -339,6 +339,9 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
  * moves it into the census.
  */
 const CENSUS_FILES = [
+	"tools/lens-diagnostics-scope.ts",
+	"tools/lens-diagnostics-snapshot.ts",
+	"tools/lsp-diagnostics-rows.ts",
 	"tools/lens-diagnostics-notes.ts",
 	"tools/lens-diagnostics.ts",
 	"tools/lsp-diagnostics.ts",

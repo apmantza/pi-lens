@@ -25,6 +25,7 @@ import {
 } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
+import type { ToolData } from "../../tools/tool-data.js";
 
 describe("lens_diagnostics mode=full names an enabled opt-in as not run (#5287)", () => {
 	let tmp: string;
@@ -63,7 +64,10 @@ describe("lens_diagnostics mode=full names an enabled opt-in as not run (#5287)"
 			new AbortController().signal,
 			null as never,
 			{ cwd: tmp } as never,
-		)) as { content: Array<{ text: string }> };
+		)) as {
+			content: Array<{ text: string }>;
+			structuredContent?: ToolData;
+		};
 		const calls = runWorkspaceDiagnostics.mock.calls as unknown as Array<
 			[
 				string,
@@ -81,6 +85,7 @@ describe("lens_diagnostics mode=full names an enabled opt-in as not run (#5287)"
 		return {
 			text: result.content.map((c) => c.text).join("\n"),
 			excluded: [...(excludedIds ?? [])].sort(),
+			data: result.structuredContent,
 		};
 	}
 
@@ -97,6 +102,18 @@ describe("lens_diagnostics mode=full names an enabled opt-in as not run (#5287)"
 			"Switched off, not run (auxiliary LSP): opengrep. Opt-in, not run by this check: fallow.",
 		);
 	});
+
+	// Recurrence: a full sweep's data listed a switched-off scanner as unchecked
+	// for as long as the setting stayed; `lsp_diagnostics` did not (#6776).
+	it.each(["no-opengrep", "lens-fallow"])(
+		"does not count a scanner left out by %s as unchecked in the data",
+		async (flag) => {
+			const { text, data } = await sweep(new Set([flag]));
+			expect(text).toContain("not run");
+			const plain = await sweep(new Set());
+			expect(data?.notChecked).toEqual(plain.data?.notChecked);
+		},
+	);
 
 	it("adds nothing for an operator who never asked for the opt-in", async () => {
 		const { text, excluded } = await sweep(new Set(["no-opengrep"]));

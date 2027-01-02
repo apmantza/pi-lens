@@ -202,8 +202,8 @@ two move together or not at all.
 
 ### Tool results in code mode
 
-A script in pi's code mode reads typed data from `ast_grep_search`; the other
-tools give it their text. The shape is `status`, `items`, `notChecked` and an
+A script in pi's code mode reads typed data from `ast_grep_search` and
+`lens_diagnostics`; the other tools give it their text. The shape is `status`, `items`, `notChecked` and an
 optional `page` (`tools/tool-data.ts`). The names, and the four `status` values
 `ok`, `empty`, `unavailable` and `error`, are kept under the window above. A
 later release may add a field.
@@ -221,6 +221,11 @@ later release may add a field.
   path of a rule search, so `skip` does not repeat or lose a match.
 - A script gets a thrown `Error` with the text when pi refuses the arguments or
   the tool itself throws.
+- For `lens_diagnostics`, `items` are the diagnostics the text lists, and each
+  server, linter, scanner, path or file without an answer, and a cut list, is a
+  `notChecked` row. `stale` marks a finding from an earlier read of its file.
+- A scanner your settings switch off, or an opt-in one this check does not start,
+  is not part of the check: it is no `notChecked` row.
 - `dump` and `validateOnly` give the text as a string when they succeed.
 - The tool does not know about a file or folder that ast-grep could not read or
   skipped as ignored, so `notChecked` does not name it.

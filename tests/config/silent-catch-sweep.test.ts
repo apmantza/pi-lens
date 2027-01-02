@@ -1429,10 +1429,16 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	"tools/lens-diagnostics.ts": {
 		// 7 -> 6 (#5041): the `paths` cap guard's try/catch is gone, because the
 		// shared reader refuses an over-cap list before the scope is built.
-		silent: 5,
-		sites: "0b00a91877bfcaaa",
+		// 5 -> 3 (#6776): two moved unchanged to lens-diagnostics-scope.ts.
+		silent: 3,
+		sites: "66dab3b196c9c981",
 		reason: PRE_RULE,
-	}, // :280, :1016, :1612, :1672, :2400
+	}, // :339, :1237, :2457
+	"tools/lens-diagnostics-scope.ts": {
+		silent: 2,
+		sites: "c42ea5bdf87e2cdb",
+		reason: PRE_RULE,
+	}, // moved unchanged from lens-diagnostics.ts (#6776)
 	"tools/lsp-diagnostics.ts": {
 		silent: 4,
 		sites: "993ca95c3c234f3b",

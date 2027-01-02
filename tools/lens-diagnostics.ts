@@ -78,17 +78,41 @@ import {
 	readFilePath,
 	readPathsArgument,
 } from "./shared.js";
-import { combineAbortSignals } from "../clients/deadline-utils.js";
-import { getProjectIgnoreMatcher } from "../clients/file-utils.js";
 import {
-	isWithinForm,
+	shouldUseCachedProjectDiagnostics,
+	shouldRefreshProjectDiagnostics,
+	shouldIncludeProjectRunners,
+	foldExtraDiagnosticsIntoSnapshot,
+} from "./lens-diagnostics-snapshot.js";
+import {
+	type PathsScope,
+	resolvePathsScope,
+	pathsScopeCacheOnlyNote,
+	createScopedFileFilter,
+	filterProjectDiagnosticsSnapshot,
+	filterProjectDiagnosticsDeltaReport,
+	applyProjectRulePolicy,
+} from "./lens-diagnostics-scope.js";
+import {
+	addNotChecked,
+	answeredData,
+	diagnosticItem,
+	failedData,
+	type NotChecked,
+	noteRows,
+	toolDataSchema,
+	type ToolDataItem,
+	withToolData,
+	type ToolData,
+} from "./tool-data.js";
+import { combineAbortSignals } from "../clients/deadline-utils.js";
+import {
 	isWithinPathForm,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
 	normalizeMapKey,
 	realpathOrResolve,
 	toDisplayPath,
-	resolveUnfolded,
 } from "../clients/path-utils.js";
 import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
@@ -121,7 +145,6 @@ import {
 	loadProjectDiagnosticsDeltaReport,
 	hasOutdatedProjectDiagnosticsSnapshot,
 	loadProjectDiagnosticsSnapshot,
-	PROJECT_DIAGNOSTICS_CACHE_VERSION,
 	reconcileProjectDiagnosticsSnapshot,
 } from "../clients/project-diagnostics/cache.js";
 import {
@@ -168,6 +191,7 @@ import {
 import {
 	applyAuxiliaryRuleFilter,
 	assembleAuxiliaryReport,
+	unlistedReasons,
 	auxiliarySeverityName,
 	MAX_OUTPUT_CHARS,
 	parseAuxiliaryParams,
@@ -184,6 +208,10 @@ import {
 import { detectFileRolesBatch } from "../clients/file-role.js";
 import {
 	analyzerNotes,
+	deltaProjectItem,
+	deltaWarningItem,
+	deltaWarningRule,
+	uncheckedRows,
 	auxSessionSuffix,
 	formatLspServerBreakdown,
 	formatProjectDeltaDiagnostic,
@@ -437,13 +465,14 @@ export function createLensDiagnosticsTool(
 		getLspService,
 		getFlag,
 	);
-	return {
+	const tool = {
 		name: "lens_diagnostics" as const,
 		label: "Project Diagnostics",
 		description:
 			"Query pi-lens diagnostics from the session cache or an active LSP probe. Empty cache is not proof of clean; probe changed paths when findings are absent or stale.",
 		promptSnippet:
 			"lens_diagnostics source=session reads the session cache and an empty cache is not proof of a clean file; use source=lsp scope=paths for changed files when cached findings are absent or stale",
+		outputSchema: toolDataSchema,
 		renderResult: compactRenderResult<{
 			mode?: string;
 			phase?: string;
@@ -1106,6 +1135,7 @@ export function createLensDiagnosticsTool(
 			);
 		},
 	};
+	return { ...tool, execute: withToolData(tool.execute) };
 }
 
 // ── delta mode ────────────────────────────────────────────────────────────────
@@ -1187,10 +1217,9 @@ function appendProjectDiagnosticsDeltaLines(
 	for (const [filePath, fileDiagnostics] of byFile) {
 		const group = getDeltaFileGroup(groups, cwd, filePath);
 		for (const diagnostic of fileDiagnostics) {
-			group.projectLines.push(
-				formatProjectDeltaDiagnostic(diagnostic, staleSet.has(diagnostic)),
-			);
-			group.projectOwners.push(diagnostic);
+			const stale = staleSet.has(diagnostic);
+			group.projectLines.push(formatProjectDeltaDiagnostic(diagnostic, stale));
+			group.projectOwners.push({ diagnostic, stale });
 		}
 	}
 	return {
@@ -1603,7 +1632,7 @@ function formatDeltaMode(
 	host?: LensToolHost,
 	// #6680: the parsed auxiliary params, forwarded by the tool entry.
 	auxiliaryParams?: ParsedAuxiliaryParams,
-): { content: [{ type: "text"; text: string }]; details: object } {
+): ModeAnswer {
 	const actionableEntry = cacheManager.readCache<ActionableWarningsReport>(
 		"actionable-warnings",
 		cwd,
@@ -1788,7 +1817,7 @@ function formatDeltaMode(
 		for (const w of file.warnings) {
 			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
 			group.actionableLines.push(
-				`  ⚠ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
+				`  ⚠ ${where}  ${deltaWarningRule(w)}  ${w.message}`,
 			);
 			group.actionableOwners.push(w);
 		}
@@ -1806,7 +1835,7 @@ function formatDeltaMode(
 		for (const w of file.warnings) {
 			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
 			group.qualityLines.push(
-				`  ℹ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
+				`  ℹ ${where}  ${deltaWarningRule(w)}  ${w.message}`,
 			);
 			group.qualityOwners.push(w);
 		}
@@ -1846,10 +1875,10 @@ function formatDeltaMode(
 	const deltaAdaptedByItem = new Map(
 		deltaAdapted.map((entry) => [entry.item, entry]),
 	);
-	const owned = (line: string, owner: unknown) => ({
+	const owned = (line: string, owner: unknown, data: ToolDataItem) => ({
 		line,
-		row:
-			owner === undefined ? undefined : deltaAdaptedByItem.get(owner as never),
+		row: deltaAdaptedByItem.get(owner as never),
+		data,
 	});
 	const listingGroups: AuxiliaryListingGroup[] = [...groups.values()].map(
 		(group) => {
@@ -1864,21 +1893,18 @@ function formatDeltaMode(
 				header: group.rel,
 				trailerLines,
 				entries: [
-					...group.actionableLines.map((line, index) =>
-						owned(line, group.actionableOwners[index]),
-					),
-					...group.qualityLines.map((line, index) =>
-						owned(line, group.qualityOwners[index]),
-					),
+					...group.actionableLines.map((line, index) => {
+						const owner = group.actionableOwners[index];
+						return owned(line, owner, deltaWarningItem(group.rel, owner));
+					}),
+					...group.qualityLines.map((line, index) => {
+						const owner = group.qualityOwners[index];
+						return owned(line, owner, deltaWarningItem(group.rel, owner));
+					}),
 					...group.projectLines.map((line, index) => {
-						const owner = group.projectOwners[index] as
-							| ProjectDiagnostic
-							| undefined;
-						return {
-							line,
-							error:
-								owner?.severity === "error" || owner?.semantic === "blocking",
-						};
+						const owner = group.projectOwners[index];
+						const { data, error } = deltaProjectItem(group.rel, owner);
+						return { ...owned(line, owner, data), error };
 					}),
 				],
 			};
@@ -1895,6 +1921,22 @@ function formatDeltaMode(
 		(count, file) => count + file.warnings.length,
 		0,
 	);
+
+	const uncheckedSummaries = getFileDiagnosticSummaries().filter(
+		(f) => includeFile(f.filePath) && f.uncheckedReason !== undefined,
+	);
+	const deltaData = (items: ToolDataItem[], truncatedByChars: boolean) =>
+		answeredData(items, [
+			...[...groups.values()].flatMap((group) =>
+				noteRows(group.rel, group.incomplete ? "re-verify incomplete" : ""),
+			),
+			...uncheckedRows(uncheckedSummaries, cwd),
+			...noteRows("paths", pathsScopeCacheOnlyNote(pathsScope)),
+			...unlistedReasons(plan, {
+				disclosures: deltaDisclosures,
+				truncatedByChars,
+			}).flatMap((reason) => noteRows("findings not listed", reason)),
+		]);
 
 	if (listingGroups.length === 0) {
 		// The empty-delta claim is chosen from the
@@ -1923,9 +1965,6 @@ function formatDeltaMode(
 		text += carriedOverText(carried);
 		// #5287: an empty delta after a write no check completed on is a statement
 		// about the delta only; the unchecked file is named beside it.
-		const uncheckedSummaries = getFileDiagnosticSummaries().filter(
-			(f) => includeFile(f.filePath) && f.uncheckedReason !== undefined,
-		);
 		const uncheckedDeltaLine = uncheckedFilesLine(
 			uncheckedSummaries,
 			cwd,
@@ -1949,6 +1988,7 @@ function formatDeltaMode(
 		});
 		return {
 			content: [{ type: "text" as const, text: emptyAssembled.text }],
+			structuredContent: deltaData([], emptyAssembled.truncatedByChars),
 			details: {
 				mode: "delta",
 				// #6680: this branch also fires when every row was summarized
@@ -1990,6 +2030,10 @@ function formatDeltaMode(
 	const deltaFinalOmittedErrors = deltaAssembled.omittedErrors;
 	return {
 		content: [{ type: "text" as const, text: deltaAssembled.text }],
+		structuredContent: deltaData(
+			deltaAssembled.shownData as ToolDataItem[],
+			deltaAssembled.truncatedByChars,
+		),
 		details: {
 			mode: "delta",
 			actionableWarnings: aw,
@@ -2015,177 +2059,6 @@ function formatDeltaMode(
 }
 
 // ── all mode ──────────────────────────────────────────────────────────────────
-
-function createCurrentIgnoreFilter(cwd: string): (filePath: string) => boolean {
-	try {
-		const matcher = getProjectIgnoreMatcher(cwd);
-		return (filePath: string) =>
-			!matcher.isIgnored(path.resolve(filePath), false);
-	} catch {
-		// Diagnostics should remain available even if an ignore config/root probe is
-		// temporarily unreadable. Walkers already treat config load failures as
-		// non-fatal; match that behavior for cached diagnostic presentation.
-		return () => true;
-	}
-}
-
-// ── paths scope restrictor (#461) ─────────────────────────────────────────────
-//
-// `paths` narrows any mode to an explicit file/directory list — a wrapper tool
-// (e.g. "check exactly the git-staged files") passes whatever a `git diff
-// --name-only` gave it. Entries may be files or directories (directories match
-// as prefixes — cheap via the same predicate, and "run on src/" is a natural
-// wrapper call); relative entries resolve against cwd. Deliberately NOT run
-// through the project ignore matcher for explicitly-listed files, matching
-// `lsp_diagnostics`' `paths` param, which also takes explicit entries as-is
-// (only its directory/auto-walk mode applies the ignore matcher) — an agent
-// that names a file by hand is assumed to mean it regardless of `.gitignore`.
-
-interface PathsScope {
-	/** True when the file (or a directory prefix of it) was requested. */
-	includeFile: (filePath: string) => boolean;
-	/** True only when the exact file was explicitly named by the caller. */
-	includeExplicitFile: (filePath: string) => boolean;
-	/** Absolute paths of requested entries that don't exist on disk. */
-	missing: string[];
-	/**
-	 * Resolved, on-disk-existing absolute FILE paths (directory entries are
-	 * expanded lazily via `includeFile`'s prefix match, never eagerly listed).
-	 * This is what mode=full feeds to the active LSP sweep / cheap scanner as an
-	 * explicit file list — a nonexistent entry has nothing to scan.
-	 */
-	existingEntries: string[];
-	/**
-	 * True when any entry was a directory. mode=full then falls back to the
-	 * normal project walk (narrowed by includeFile) — passing only
-	 * `existingEntries` would silently skip every file under the requested
-	 * directories, an under-scan the caller has no way to detect.
-	 */
-	hasDirectoryEntries: boolean;
-}
-
-/**
- * Resolves the `paths` entries into a scope predicate. Returns `undefined` when
- * the caller sent none (callers then fall back to no restriction). The entries
- * arrive from `readPathsArgument` (#5041), already admitted and host-resolved.
- */
-function resolvePathsScope(entries: string[]): PathsScope | undefined {
-	if (entries.length === 0) return undefined;
-
-	const missing: string[] = [];
-	const fileEntries: string[] = [];
-	const existingEntries: string[] = [];
-	const dirEntries: string[] = [];
-	for (const entry of entries) {
-		let stat: fsSync.Stats;
-		try {
-			stat = fsSync.statSync(entry);
-		} catch {
-			// Nonexistent on disk right now — still treated as a file-key match
-			// candidate for the delta/all cache filter (not just dropped): the
-			// wrapper use case passes git output, where a deleted-but-staged path
-			// legitimately has no on-disk file yet may still have cached findings
-			// from before deletion. Excluded from `existingEntries` (nothing to
-			// actively scan) and recorded in `missing` for mode=full's skipped-note.
-			missing.push(entry);
-			fileEntries.push(entry);
-			continue;
-		}
-		if (stat.isDirectory()) {
-			dirEntries.push(entry);
-		} else {
-			fileEntries.push(entry);
-			existingEntries.push(entry);
-		}
-	}
-
-	const fileKeys = new Set(fileEntries.map((f) => normalizeFilePath(f)));
-	const dirPrefixes = dirEntries.map((d) => normalizeFilePath(d));
-
-	const includeExplicitFile = (filePath: string): boolean =>
-		fileKeys.has(normalizeFilePath(resolveUnfolded(filePath)));
-	const includeFile = (filePath: string): boolean => {
-		const key = normalizeFilePath(resolveUnfolded(filePath));
-		if (fileKeys.has(key)) return true;
-		return dirPrefixes.some((prefix) => isWithinForm(key, prefix));
-	};
-
-	return {
-		includeFile,
-		includeExplicitFile,
-		missing,
-		existingEntries,
-		hasDirectoryEntries: dirEntries.length > 0,
-	};
-}
-
-/** Short, honest note for delta/all when `paths` filtered everything out — these modes are cache-only, so an unseen file legitimately shows nothing. */
-function pathsScopeCacheOnlyNote(scope: PathsScope | undefined): string {
-	if (!scope) return "";
-	return (
-		"\n\nNote: paths restricts this to cached findings for files pi-lens has " +
-		"already dispatched this session — mode=delta/all can't see files it " +
-		"hasn't touched. Use mode=full to actively scan exactly these paths."
-	);
-}
-
-function createScopedFileFilter(
-	cwd: string,
-	pathsScope?: PathsScope,
-): (filePath: string) => boolean {
-	const ignoreFile = createCurrentIgnoreFilter(cwd);
-	return (filePath: string) => {
-		if (!pathsScope) return ignoreFile(filePath);
-		if (!pathsScope.includeFile(filePath)) return false;
-		return pathsScope.includeExplicitFile(filePath) || ignoreFile(filePath);
-	};
-}
-
-function filterProjectDiagnosticsSnapshot(
-	snapshot: ProjectDiagnosticsSnapshot | undefined,
-	includeFile: (filePath: string) => boolean,
-): ProjectDiagnosticsSnapshot | undefined {
-	if (!snapshot) return undefined;
-	return {
-		...snapshot,
-		diagnostics: snapshot.diagnostics.filter((d) => includeFile(d.filePath)),
-	};
-}
-
-function filterProjectDiagnosticsDeltaReport(
-	report: ProjectDiagnosticsDeltaReport | undefined,
-	includeFile: (filePath: string) => boolean,
-): ProjectDiagnosticsDeltaReport | undefined {
-	if (!report) return undefined;
-	return {
-		...report,
-		diagnostics: report.diagnostics.filter((d) => includeFile(d.filePath)),
-	};
-}
-
-/**
- * Apply the project rule policy to a project-diagnostics snapshot/delta
- * report's `diagnostics` list, in place of the collection's shape. Used by
- * `formatFullMode` so `projectSnapshot.diagnostics.length` /
- * `projectDelta.diagnostics.length` — which feed both the merged summaries
- * and the `details.projectDiagnostics`/`details.projectDiagnosticsDelta`
- * counts — already reflect the policy instead of reporting a pre-policy
- * count that disagrees with the rendered text.
- */
-function applyProjectRulePolicy<T extends { diagnostics: ProjectDiagnostic[] }>(
-	value: T | undefined,
-	policyMap: RulePolicy | undefined,
-	root: string,
-): T | undefined {
-	if (!value) return undefined;
-	return {
-		...value,
-		diagnostics: applyRulePolicy(value.diagnostics, policyMap, {
-			root,
-			filePath: value.diagnostics[0]?.filePath ?? root,
-		}),
-	};
-}
 
 /** A diagnostic counts as error-like when it blocks or has error severity.
  * A `stale` (#1641 past-EOF) entry is excluded — its cited line no longer
@@ -2661,51 +2534,6 @@ async function applyInlineSuppressionsToSummaries(
 	);
 }
 
-function shouldUseCachedProjectDiagnostics(value: unknown): boolean {
-	return value === "cached";
-}
-
-function shouldRefreshProjectDiagnostics(value: unknown): boolean {
-	return value === "cheap" || value === "all";
-}
-
-/** True when full mode should include project-runner state at all (any non-none refreshRunners). */
-function shouldIncludeProjectRunners(value: unknown): boolean {
-	return shouldRefreshProjectDiagnostics(value) || value === "cached";
-}
-
-/**
- * Merge cache-derived diagnostics from the analyzer extractors (jscpd, madge,
- * gitleaks, knip …) into the scanned project snapshot: append to the existing
- * one (recording the runners), or synthesize a minimal snapshot when there was
- * no in-process scan. Returns the snapshot unchanged when there is nothing extra.
- */
-function foldExtraDiagnosticsIntoSnapshot(
-	snapshot: ProjectDiagnosticsSnapshot | undefined,
-	extra: ProjectDiagnostic[],
-	runners: string[],
-	cwd: string,
-): ProjectDiagnosticsSnapshot | undefined {
-	if (extra.length === 0) return snapshot;
-	if (snapshot) {
-		const merged = new Set([...snapshot.runners, ...runners]);
-		return {
-			...snapshot,
-			diagnostics: [...snapshot.diagnostics, ...extra],
-			runners: [...merged],
-		};
-	}
-	return {
-		version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
-		cwd,
-		tier: "all",
-		scannedAt: new Date().toISOString(),
-		diagnostics: extra,
-		filesScanned: 0,
-		runners,
-	};
-}
-
 async function getProjectDiagnosticsSnapshotForFullMode(
 	cwd: string,
 	options: {
@@ -2808,11 +2636,7 @@ async function formatFullMode(
 		/** #6680: the parsed auxiliary params for the merged report. */
 		auxiliaryParams?: ParsedAuxiliaryParams;
 	} = {},
-): Promise<{
-	content: [{ type: "text"; text: string }];
-	isError?: boolean;
-	details: object;
-}> {
+): Promise<ModeAnswer & { isError?: boolean }> {
 	const runWorkspaceDiagnostics = lspService.runWorkspaceDiagnostics;
 	if (typeof runWorkspaceDiagnostics !== "function") {
 		return {
@@ -2822,6 +2646,11 @@ async function formatFullMode(
 					text: "LSP service does not support project-wide workspace diagnostics.",
 				},
 			],
+			structuredContent: failedData(
+				"unavailable",
+				"LSP service does not support project-wide workspace diagnostics.",
+				"lsp",
+			),
 			details: { mode: "full", filesChecked: 0, lspUnavailable: true },
 		};
 	}
@@ -3527,6 +3356,7 @@ async function formatFullMode(
 		freshNote,
 		cachedAgeMs,
 		cachedAgeNote,
+		gaps: laneGaps,
 	} = analyzerNotes({
 		extracted,
 		projectRunnersRequested,
@@ -3651,6 +3481,21 @@ async function formatFullMode(
 				trailingNotesText,
 		},
 	);
+	const gaps: NotChecked[] = [
+		...unconfirmedLspResults.map((result) => ({
+			what: showPath(toolBaseDir(cwd), result.filePath).toString(),
+			reason: formatUnconfirmedReasonClause(
+				tallyUnconfirmedReasons([result], mismatchedLspResults),
+			),
+		})),
+		...uncoveredScannerIds.map((what) => ({
+			what,
+			reason: auxiliaryCoverageNote.trim(),
+		})),
+		...noteRows("stored findings", keptNote),
+		...laneGaps,
+		...noteRows("scan", abortedPrefix),
+	];
 	// #4638 r3 (N2): every return below builds on `result`, so the disclosure of
 	// rows the declaration withheld is added once, here, to details (its text
 	// rides in `trailingText` above, inside the budget assembly).
@@ -3662,6 +3507,7 @@ async function formatFullMode(
 		: formatted;
 	const resultWithCold = {
 		...result,
+		structuredContent: gaps.reduce(addNotChecked, result.structuredContent!),
 		details: {
 			...result.details,
 			coldRunners: extracted.cold,
@@ -3752,6 +3598,7 @@ async function formatFullMode(
 					text: resultWithCold.content[0].text,
 				},
 			],
+			structuredContent: resultWithCold.structuredContent,
 			details: { ...resultWithCold.details, timedOut },
 		};
 	}
@@ -3773,6 +3620,13 @@ async function projectResolvedCwd(
 		diagnostics: summary.diagnostics ?? [],
 	};
 }
+
+/** What each mode of the tool answers. */
+type ModeAnswer = {
+	content: [{ type: "text"; text: string }];
+	details: object;
+	structuredContent?: ToolData;
+};
 
 /**
  * #5788 review F6: the blocker records behind the session read's all-clear
@@ -3862,7 +3716,7 @@ async function formatAllMode(
 		/** Reserved trailing disclosures (mode=full): rendered inside the budget, never dropped, and counted by the final assembly. */
 		trailingText?: string;
 	},
-): Promise<{ content: [{ type: "text"; text: string }]; details: object }> {
+): Promise<ModeAnswer> {
 	// mode=full already actively scanned exactly the requested paths, so a zero
 	// result there IS a legitimate clean read — the cache-only note only applies
 	// to delta/all, which is why this is gated on detailOverrides.mode !== "full".
@@ -3992,10 +3846,8 @@ async function formatAllMode(
 		resolveLensToolName("lens_diagnostics", sessionEvidence?.host ?? "pi"),
 	);
 	const auxKeptRows = new Set(plan.inline.map((entry) => entry.row));
-	const auxDisclosureLines = [
-		...plan.summaryFooter,
-		...auxiliaryDisclosures(plan),
-	];
+	const disclosures = auxiliaryDisclosures(plan);
+	const auxDisclosureLines = [...plan.summaryFooter, ...disclosures];
 
 	// Filter to files with actual issues. A file whose only findings were
 	// demoted by the #1641 past-EOF gate, or left by a changed file (#6536), has
@@ -4055,6 +3907,12 @@ async function formatAllMode(
 	);
 	let validationStatus: string | undefined;
 	let validationNote = "";
+	const sessionGaps = uncheckedRows(visibleSummaries, cwd);
+	const fileGaps = (files: readonly string[], reason: string) =>
+		files.map((file) => ({
+			what: showPath(toolBaseDir(cwd), file).toString(),
+			reason,
+		}));
 	let evidenceDetails: Record<string, unknown> = {};
 	if (!isFullMode) {
 		// Evidence is scoped and post-policy, but intentionally PRE-severity:
@@ -4151,6 +4009,23 @@ async function formatAllMode(
 						: "") +
 					" LSP may not cover these files; use a file-appropriate validator for unsupported or missing files.\n"
 				: "Session cache only; not active validation.\n";
+		sessionGaps.push(
+			...fileGaps(
+				pending.map((s) => s.filePath),
+				"pending",
+			),
+			...fileGaps(unverified, "no cached evidence"),
+			...fileGaps(
+				sessionEvidence?.stalePaths ?? [],
+				"changed since it was read; omitted as stale",
+			),
+			...noteRows(
+				"session cache",
+				validationStatus === "inconclusive" || validationStatus === "unverified"
+					? validationNote.split("\n")[0]
+					: "",
+			),
+		);
 		// One bounded decision row per call; no diagnostic content or path list.
 		logLatency({
 			type: "phase",
@@ -4232,6 +4107,23 @@ async function formatAllMode(
 
 	const recordsHeld = admitSessionAllClear(heldRecords, blockerRecords?.host);
 	const recordsHeldNote = recordsHeld.clean ? "" : `\n${recordsHeld.line}`;
+	sessionGaps.push(
+		...noteRows("recorded blockers", recordsHeld.clean ? "" : recordsHeld.line),
+	);
+	const sessionData = (
+		items: ToolDataItem[],
+		truncatedByChars: boolean,
+		capped: NotChecked[] = [],
+	) =>
+		answeredData(items, [
+			...sessionGaps,
+			...capped,
+			...unlistedReasons(plan, {
+				disclosures,
+				suppressedLine,
+				truncatedByChars,
+			}).flatMap((reason) => noteRows("findings not listed", reason)),
+		]);
 
 	if (withIssues.length === 0) {
 		const clean = cleanVerdict({
@@ -4263,8 +4155,17 @@ async function formatAllMode(
 			suppressedNote +
 			pathsNote +
 			(auxiliary?.trailingText ?? "");
+		const data = sessionData([], false);
 		return {
 			content: [{ type: "text" as const, text }],
+			// A read that proves nothing is not an empty one (`cleanVerdict`).
+			structuredContent:
+				clean || data.notChecked.length > 0
+					? data
+					: addNotChecked(data, {
+							what: "session",
+							reason: "no check proves these files clean",
+						}),
 			details: {
 				...detailOverrides,
 				...evidenceDetails,
@@ -4300,6 +4201,7 @@ async function formatAllMode(
 		auxAdapted.map((entry) => [entry.row, entry]),
 	);
 	const listingGroups: AuxiliaryListingGroup[] = [];
+	const cappedFiles: NotChecked[] = [];
 	let totalBlocking = 0;
 	let totalErrors = 0;
 	let totalWarnings = 0;
@@ -4371,12 +4273,23 @@ async function formatAllMode(
 			const staleTag = d.stale && !pastEof ? ` ${STALE_LINE_MARKER}` : "";
 			const auxEntry = auxAdaptedByRow.get(d);
 			const diagLine = `  ${marker}${loc}: ${msg}${tag}${flaggedTag}${staleTag}`;
-			group.entries.push({ line: diagLine, row: auxEntry });
+			group.entries.push({
+				line: diagLine,
+				row: auxEntry,
+				data: diagnosticItem(rel, {
+					line: pastEof ? undefined : d.line,
+					col: d.col,
+					severity: d.severity,
+					rule: label,
+					message: msg,
+					stale: d.stale,
+				}),
+			});
 		}
 		if (matching.length > shown.length) {
-			group.trailerLines.push(
-				`  … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`,
-			);
+			const more = `… ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`;
+			group.trailerLines.push(`  ${more}`);
+			cappedFiles.push({ what: rel, reason: more });
 		}
 
 		totalBlocking += s.blocking;
@@ -4449,6 +4362,11 @@ async function formatAllMode(
 				text: assembled.text,
 			},
 		],
+		structuredContent: sessionData(
+			assembled.shownData as ToolDataItem[],
+			assembled.truncatedByChars,
+			cappedFiles,
+		),
 		details: {
 			...detailOverrides,
 			...evidenceDetails,

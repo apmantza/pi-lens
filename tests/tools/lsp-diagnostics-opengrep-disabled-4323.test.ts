@@ -29,6 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { ToolData } from "../../tools/tool-data.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -80,7 +81,11 @@ async function diagnose(
 	params: Record<string, unknown>,
 	getFlag?: (name: string, filePath?: string) => boolean | string | undefined,
 	confirmed?: ConfirmedNoBlockers[],
-): Promise<{ text: string; details: Record<string, unknown> }> {
+): Promise<{
+	text: string;
+	details: Record<string, unknown>;
+	data: ToolData | undefined;
+}> {
 	const { createLspDiagnosticsTool } =
 		await import("../../tools/lsp-diagnostics.js");
 	const { getLSPService } = await import("../../clients/lsp/index.js");
@@ -98,10 +103,12 @@ async function diagnose(
 	)) as {
 		content: Array<{ text?: string }>;
 		details?: Record<string, unknown>;
+		structuredContent?: ToolData;
 	};
 	return {
 		text: String(result.content[0]?.text),
 		details: result.details ?? {},
+		data: result.structuredContent,
 	};
 }
 
@@ -455,6 +462,17 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		expect(after.text).not.toContain(OPENGREP_FINDING);
 		// #6680: the switched-off row must not reappear through the summary either.
 		expect(after.text).not.toContain("opengrep:FAKE1001");
+	});
+
+	// Recurrence: the one-file route called a clean file "unavailable" for as
+	// long as one scanner stayed switched off; every other route did not (#6776).
+	it("does not count the switched-off scanner as unchecked in the data", async () => {
+		const one = await diagnose({ path: probe }, noOpengrep);
+		const two = await diagnose({ paths: [probe, secondProbe] }, noOpengrep);
+
+		expect(one.text).toMatch(/Switched off, not run: .*\bopengrep\b/);
+		for (const { data } of [one, two])
+			expect(data).toEqual({ status: "empty", items: [], notChecked: [] });
 	});
 
 	// The YAML server never starts, so the cases below reach the clientless

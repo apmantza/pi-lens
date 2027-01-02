@@ -7,6 +7,17 @@
 
 import * as fs from "node:fs";
 import {
+	type FileDiag,
+	capDiagnostics,
+	diagnosticsCapSummary,
+	omittedDiagnosticsLine,
+	applySeverityFilter,
+	formatDisplayDiag,
+	formatDiag,
+	MAX_DIAGNOSTICS,
+	auxiliaryCoverageLine,
+} from "./lsp-diagnostics-rows.js";
+import {
 	getLSPService,
 	groupFilesByPrimaryServer,
 	runPerServerGroups,
@@ -46,6 +57,7 @@ import {
 } from "../clients/tool-config.js";
 import {
 	assembleAuxiliaryReport,
+	unlistedReasons,
 	auxiliaryDetails,
 	auxiliaryDisclosures,
 	auxiliaryInlineBlocks,
@@ -68,7 +80,6 @@ import {
 } from "../clients/python-environment.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../clients/env-utils.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
-import { capFindings } from "../clients/findings-cap.js";
 import {
 	combineAbortSignals,
 	untilAborted,
@@ -126,6 +137,13 @@ import {
 	STALE_RISK_REASON,
 	describeUnavailableReason,
 } from "./unconfirmed-reasons.js";
+import {
+	answeredData,
+	diagnosticItem,
+	failedData,
+	type NotChecked,
+	noteRows,
+} from "./tool-data.js";
 import { makeProgressReporter } from "./scan-progress.js";
 import { isWarmAttached } from "../clients/warm-attach.js";
 import { RUNTIME_CONFIG } from "../clients/runtime-config.js";
@@ -136,7 +154,6 @@ import {
 } from "../clients/lsp/created-import-targets.js";
 
 export const MAX_BATCH_FILES = 100;
-const MAX_DIAGNOSTICS = 200;
 const DEFAULT_BATCH_CONCURRENCY = 8;
 const MAX_BATCH_CONCURRENCY = 16;
 const DEFAULT_BATCH_FILE_DEADLINE_MS = 15_000;
@@ -250,17 +267,6 @@ export type LspDiagnosticsFlagReader = (
 	projectRoot?: string,
 ) => boolean | string | undefined;
 
-type FileDiag = {
-	file: string;
-	line?: number;
-	character?: number;
-	severity: number;
-	message: string;
-	source?: string;
-	serverId?: string;
-	code?: string | number;
-};
-
 /**
  * #4638 review (F6): the delivery disclosure a filtered result carries. One
  * shape on every tool (`details.withheldCompile`): `count` is the total and
@@ -366,8 +372,10 @@ type FileDiagnosticResult = {
 	confirmation?: "clean" | "unconfirmed";
 	/** #5258: no recognized confirmation arrived for this content. */
 	unanswered?: true;
-	/** #5943: auxiliaries that did not confirm when the primary confirmed clean. */
+	/** Auxiliaries that did not answer, whatever the primary said. */
 	unconfirmedAuxiliaryServerIds?: readonly string[];
+	/** #5943: the primary confirmed clean, so only those auxiliaries are open. */
+	auxiliaryUnconfirmedOnly?: true;
 	/** #4638 review (F6): what the declaration withheld from this file's delivery. */
 	withheldCompile?: PythonCompileWithheld;
 	tooLargeReason?: string;
@@ -637,6 +645,11 @@ export function createLspDiagnosticsTool(
 					content: [
 						{ type: "text" as const, text: "LSP service not available." },
 					],
+					structuredContent: failedData(
+						"unavailable",
+						"LSP service not available.",
+						"lsp",
+					),
 					isError: true,
 					details: {},
 				};
@@ -749,6 +762,7 @@ export function createLspDiagnosticsTool(
 					);
 					return {
 						content: [{ type: "text" as const, text }],
+						structuredContent: answeredData([], noteRows("paths", text)),
 						details: {
 							mode: "batch",
 							severity,
@@ -1837,8 +1851,11 @@ async function collectFileDiagnosticResult(
 			inconclusiveReason: STALE_RISK_REASON,
 		}),
 		...(rootFallback && { rootFallback }),
-		...(auxiliaryUnconfirmedOnly && {
+		...(unconfirmedServerIds.length > 0 && {
 			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
+		}),
+		...(auxiliaryUnconfirmedOnly && {
+			auxiliaryUnconfirmedOnly: true as const,
 		}),
 		...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
 		...(primaryNoDiagnostics &&
@@ -2019,19 +2036,6 @@ export function primaryVerdictLine(
 		: notCleanLine;
 }
 
-/**
- * #1470: names the auxiliaries a read does not speak for, so "no auxiliary
- * findings" can never be read as "the security scanners found nothing".
- */
-export function auxiliaryCoverageLine(
-	unconfirmedServerIds: readonly string[],
-	takesWaitMs = true,
-): string | undefined {
-	return unconfirmedServerIds.length > 0
-		? `Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(", ")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? "its findings are" : "their findings are"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? "that scanner" : "those scanners"}; re-check after the next edit.${takesWaitMs ? " waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner." : ""}`
-		: undefined;
-}
-
 async function runFileDiagnostics(
 	absPath: string,
 	severity: string,
@@ -2078,6 +2082,10 @@ async function runFileDiagnostics(
 	if (tooLargeReason !== undefined) {
 		return {
 			content: [{ type: "text" as const, text: tooLargeReason }],
+			structuredContent: answeredData(
+				[],
+				noteRows(toDisplayPath(absPath), tooLargeReason),
+			),
 			details: {
 				filePath: absPath,
 				mode: "file",
@@ -2142,6 +2150,7 @@ async function runFileDiagnostics(
 	// stated as a count, never left to read as "nothing was wrong here"
 	// (AGENTS.md shape 10). Bounded: one line per call, whatever the count.
 	const suppressedLine = dispositionSuppressedLine(policy.suppressed);
+	const disclosures = auxiliaryDisclosures(plan);
 	// #4638 review (F6): the single-file route discloses a withheld row on the
 	// model-facing text exactly as the batch and directory renderers do; the
 	// ledger alone is silencing (AGENTS.md shape 10).
@@ -2191,7 +2200,7 @@ async function runFileDiagnostics(
 		if (auxiliaryAnsweredLine) before.push(auxiliaryAnsweredLine, "");
 		const after: string[] = [
 			...plan.summaryFooter,
-			...auxiliaryDisclosures(plan).flatMap((line) => ["", line]),
+			...disclosures.flatMap((line) => ["", line]),
 			...(coverageLine ? ["", coverageLine] : []),
 			...(suppressedLine ? ["", suppressedLine] : []),
 			...(withheldLine ? ["", withheldLine] : []),
@@ -2239,8 +2248,43 @@ async function runFileDiagnostics(
 		shownRows = limited.filter((d) => shownSet.has(d));
 	}
 
+	const shownFile = toDisplayPath(absPath);
+	const gaps: NotChecked[] = [
+		// The primary's verdict decides; `coverage`, not a hidden row, lowers the
+		// file's confirmation for a silent auxiliary.
+		...(primaryVerdict.confirmation === "unconfirmed"
+			? noteRows(shownFile, primaryLine)
+			: []),
+		...noteRows("lsp", unavailable),
+		...unconfirmedServerIds.flatMap((id) => noteRows(id, coverageLine)),
+		...noteRows(
+			"findings not listed",
+			truncated ? diagnosticsCapSummary(total, limited.length, capped) : "",
+		),
+		...unlistedReasons(plan, {
+			disclosures,
+			suppressedLine,
+			truncatedByChars,
+		}).flatMap((reason) => noteRows("findings not listed", reason)),
+	];
+
 	return {
 		content: [{ type: "text" as const, text }],
+		structuredContent: answeredData(
+			shownRows.map((d) =>
+				diagnosticItem(shownFile, {
+					line:
+						d.range?.start?.line === undefined
+							? undefined
+							: d.range.start.line + 1,
+					col: (d.range?.start?.character ?? 0) + 1,
+					severity: SEVERITY_NAMES[d.severity],
+					rule: d.code ?? d.source,
+					message: d.message,
+				}),
+			),
+			gaps,
+		),
 		details: {
 			filePath: absPath,
 			mode: "file",
@@ -2399,12 +2443,9 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				rootFallbackReasons.add(describeRootFallback(result.rootFallback));
 			}
 			// #5943: primary confirmed clean, only auxiliary server(s) unconfirmed.
-			if (
-				result.unconfirmedAuxiliaryServerIds &&
-				result.unconfirmedAuxiliaryServerIds.length > 0
-			) {
+			if (result.auxiliaryUnconfirmedOnly) {
 				auxiliaryUnconfirmedCount += 1;
-				for (const serverId of result.unconfirmedAuxiliaryServerIds) {
+				for (const serverId of result.unconfirmedAuxiliaryServerIds ?? []) {
 					auxiliaryUnconfirmedServerIds.add(serverId);
 				}
 			}
@@ -2486,6 +2527,7 @@ function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 			: undefined) ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
+		(result.primaryNoDiagnostics ? "no server checks this file" : undefined) ??
 		// #5258: only an inconclusive file carries the no-answer wording; an
 		// unsupported or unavailable one keeps its specific reason below.
 		(result.outcome === "inconclusive"
@@ -2909,6 +2951,7 @@ type ScanView = {
 	details: (filesChecked: number) => Record<string, unknown>;
 	// #3965: requested directories that held no eligible file.
 	directoriesWithoutFiles: string[];
+	capped: boolean;
 };
 
 function cappedNote(capped: boolean): string {
@@ -2932,6 +2975,7 @@ function pathListView(
 			...(capped ? { capped: true } : {}),
 		}),
 		directoriesWithoutFiles,
+		capped,
 	};
 }
 
@@ -2955,6 +2999,7 @@ function folderView(root: string, capped: boolean): ScanView {
 			capped,
 		}),
 		directoriesWithoutFiles: [],
+		capped,
 	};
 }
 
@@ -3163,8 +3208,55 @@ async function runBatchFileDiagnostics(
 				].join("\n")
 			: assembled.text;
 
+	const gaps: NotChecked[] = [
+		...results.flatMap((r) => {
+			const coverage = auxiliaryCoverageLine(
+				r.unconfirmedAuxiliaryServerIds ?? [],
+			);
+			const checked = r.outcome === "clean" || r.outcome === "findings";
+			const own = checked
+				? undefined
+				: (batchOutcomeReason(r) ??
+					(r.auxiliaryUnconfirmedOnly ? undefined : r.outcome));
+			return [own, coverage].flatMap((reason) =>
+				noteRows(shownFile(r.file), reason),
+			);
+		}),
+		...noteRows(
+			"batch",
+			incompleteFiles > 0
+				? `${incompleteFiles} file(s) never started because the batch was aborted`
+				: "",
+		),
+		...noteRows("paths", directoriesWithoutFiles.length > 0 ? emptyText : ""),
+		...noteRows("files", view.capped ? `capped at ${MAX_FILES} files` : ""),
+		...noteRows(
+			"findings not listed",
+			truncated
+				? omittedDiagnosticsLine(omittedDiagnostics, omittedErrors)
+				: "",
+		),
+		...unlistedReasons(plan, {
+			disclosures,
+			suppressedLine,
+			truncatedByChars,
+		}).flatMap((reason) => noteRows("findings not listed", reason)),
+	];
+
 	return {
 		content: [{ type: "text" as const, text }],
+		structuredContent: answeredData(
+			shownDisplay.map((d) =>
+				diagnosticItem(shownFile(d.file), {
+					line: d.line === undefined ? undefined : d.line + 1,
+					col: (d.character ?? 0) + 1,
+					severity: SEVERITY_NAMES[d.severity],
+					rule: d.code ?? d.source,
+					message: d.message,
+				}),
+			),
+			gaps,
+		),
 		details: {
 			...view.details(results.length),
 			severity,
@@ -3246,6 +3338,10 @@ async function runDirectoryDiagnostics(
 					text: describeDirectoriesWithoutFiles([absPath]).text,
 				},
 			],
+			structuredContent: answeredData(
+				[],
+				noteRows("paths", describeDirectoriesWithoutFiles([absPath]).text),
+			),
 			details: {
 				filePath: absPath,
 				mode: "directory",
@@ -3265,129 +3361,3 @@ async function runDirectoryDiagnostics(
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
-
-/**
- * #6680: the one cap for a diagnostics list. `capFindings` (the shared owner
- * in `clients/findings-cap.ts`) selects in priority order (primary errors,
- * other primary rows, promoted auxiliary rows, auxiliary errors, other
- * auxiliary rows; without a promoted predicate the middle three collapse to
- * auxiliary errors); this caller counts the hidden rows by kind. A slice before
- * ranking let auxiliary hints in an early file decide which later primary
- * errors survived.
- */
-type CappedDiagnostics<T> = {
-	kept: T[];
-	truncated: boolean;
-	omitted: number;
-	omittedErrors: number;
-	/** Hidden primary rows that are not errors. */
-	omittedPrimary: number;
-	omittedAuxiliary: number;
-};
-
-function capDiagnostics<T extends { severity: number }>(
-	rows: readonly T[],
-	isPrimary: (row: T) => boolean,
-	cap = MAX_DIAGNOSTICS,
-	// #6680: promoted auxiliary rows outrank the inline auxiliary remainder
-	// (budget priority 3 over 5); absent, the pre-#6680 four buckets hold.
-	isPromoted?: (row: T) => boolean,
-): CappedDiagnostics<T> {
-	const { kept, hidden } = capFindings(rows, cap, (row) => {
-		const error = row.severity === 1;
-		if (isPrimary(row)) return error ? 0 : 1;
-		if (isPromoted !== undefined) return isPromoted(row) ? 2 : error ? 3 : 4;
-		return error ? 2 : 3;
-	});
-	let omittedErrors = 0;
-	let omittedPrimary = 0;
-	let omittedAuxiliary = 0;
-	for (const row of hidden) {
-		const error = row.severity === 1;
-		if (error) omittedErrors += 1;
-		if (!isPrimary(row)) omittedAuxiliary += 1;
-		else if (!error) omittedPrimary += 1;
-	}
-	return {
-		kept,
-		truncated: hidden.length > 0,
-		omitted: hidden.length,
-		omittedErrors,
-		omittedPrimary,
-		omittedAuxiliary,
-	};
-}
-
-function diagnosticsCapSummary(
-	total: number,
-	shown: number,
-	omitted: Pick<
-		CappedDiagnostics<unknown>,
-		"omittedErrors" | "omittedPrimary" | "omittedAuxiliary"
-	>,
-): string {
-	const reasons: string[] = [];
-	if (omitted.omittedErrors > 0) {
-		reasons.push(
-			`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? "" : "s"} not shown`,
-		);
-	}
-	if (omitted.omittedPrimary > 0) {
-		reasons.push(
-			`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? "" : "s"} not shown`,
-		);
-	}
-	if (omitted.omittedAuxiliary > 0)
-		reasons.push("auxiliary rows dropped first");
-	return `Found ${total} diagnostics (showing ${shown}; ${reasons.join("; ")}):`;
-}
-
-function omittedDiagnosticsLine(
-	omitted: number,
-	omittedErrors: number,
-): string {
-	const errorClause =
-		omittedErrors > 0
-			? `, including ${omittedErrors} error${omittedErrors === 1 ? "" : "s"}`
-			: "";
-	return `... (${omitted} more diagnostics not shown${errorClause})`;
-}
-
-function applySeverityFilter<T extends { severity: number }>(
-	diags: T[],
-	severity: string,
-): T[] {
-	if (severity === "all") return diags;
-	const maxLevel: Record<string, number> = {
-		error: 1,
-		warning: 2,
-		information: 3,
-		hint: 4,
-	};
-	const max = maxLevel[severity] ?? 0;
-	if (max === 0) return diags;
-	return diags.filter((d) => (d.severity ?? 3) <= max);
-}
-
-function formatDisplayDiag(d: FileDiag): string {
-	const sevName = SEVERITY_NAMES[d.severity] ?? "unknown";
-	const file = toDisplayPath(d.file);
-	const loc =
-		d.line !== undefined
-			? `${file}:${d.line + 1}:${(d.character ?? 0) + 1}`
-			: file;
-	const src = d.source ? `[${d.source}]` : "";
-	const code = d.code ? ` (${d.code})` : "";
-	return `${loc}: ${sevName}${src}${code}: ${d.message}`;
-}
-
-function formatDiag(diag: LSPDiagnostic): string {
-	const loc =
-		diag.range?.start?.line !== undefined
-			? `L${diag.range.start.line + 1}:${(diag.range.start.character ?? 0) + 1}`
-			: "";
-	const src = diag.source ? `[${diag.source}]` : "";
-	const code = diag.code ? ` (${diag.code})` : "";
-	const sevName = SEVERITY_NAMES[diag.severity] ?? "unknown";
-	return `${loc}: ${sevName}${src}${code}: ${diag.message}`;
-}

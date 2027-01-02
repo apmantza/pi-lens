@@ -486,6 +486,7 @@ export interface ModeResult {
 	content: [{ type: "text"; text: string }];
 	details: object;
 	isError?: boolean;
+	structuredContent?: ToolData;
 }
 
 /** The `details` counts that say a mode rendered, or just dropped, a finding. */
@@ -528,8 +529,16 @@ export function nameMissingPaths<R extends ModeResult>(
 		};
 	}
 	const [{ text: body }] = result.content;
+	const { structuredContent: data } = result;
 	return {
 		...result,
 		content: [{ type: "text", text: `${body}\n\n⚠ Skipped ${text}` }],
+		...(data && {
+			structuredContent: missing.reduce(
+				(all, what) =>
+					addNotChecked(all, { what, reason: "not found on disk" }),
+				data,
+			),
+		}),
 	};
 }

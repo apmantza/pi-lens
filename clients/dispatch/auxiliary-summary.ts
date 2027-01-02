@@ -1440,6 +1440,33 @@ export function auxiliaryDisclosures(
 	];
 }
 
+/**
+ * Why a report lists fewer findings than it matched, in the report's own words:
+ * its {@link auxiliaryDisclosures} and suppression line, the summary, the cut.
+ */
+export function unlistedReasons(
+	plan: AuxiliaryPlan<AuxiliaryRow>,
+	said: {
+		disclosures: readonly string[];
+		suppressedLine?: string | undefined;
+		truncatedByChars: boolean;
+	},
+): string[] {
+	const summary = plan.summaryOutOfRange
+		? plan.summaryFooter[0]
+		: plan.summaryBlock.rows.length > 0
+			? plan.summaryBlock.lines.find((line) => line !== "")
+			: undefined;
+	return [
+		...said.disclosures,
+		...(said.suppressedLine ? [said.suppressedLine] : []),
+		...(summary !== undefined ? [summary] : []),
+		...(said.truncatedByChars
+			? ["The list was cut to the output budget."]
+			: []),
+	];
+}
+
 /** The `auxiliary*` details fields of a report that showed `shown` auxiliary rows. */
 export function auxiliaryDetails(
 	plan: AuxiliaryPlan<AuxiliaryRow>,
@@ -1492,6 +1519,8 @@ interface AuxiliaryListingEntry {
 	row?: AuxiliaryRow | undefined;
 	/** Error tier of a line with no planned row. */
 	error?: boolean;
+	/** The caller's typed form of the line, returned when the line survives. */
+	data?: unknown;
 }
 
 export interface AuxiliaryListingGroup {
@@ -1518,11 +1547,16 @@ export function assembleAuxiliaryListing<T extends AuxiliaryRow>(
 ) {
 	const maxChars = parts.maxChars ?? MAX_OUTPUT_CHARS;
 	const before = parts.before ?? [];
-	type Entry = { line: string; auxiliary: boolean; error: boolean };
+	type Entry = {
+		line: string;
+		auxiliary: boolean;
+		error: boolean;
+		data?: unknown;
+	};
 	const classified = groups.map((group) => ({
 		header: group.header,
 		trailerLines: group.trailerLines,
-		entries: group.entries.map(({ line, row, error }) => {
+		entries: group.entries.map(({ line, row, error, data }) => {
 			const auxiliary = row !== undefined && isAuxiliaryRow(row);
 			const isError = error ?? (row !== undefined && isAuxiliaryErrorRow(row));
 			const tier: AuxiliaryListingTier = auxiliary
@@ -1532,7 +1566,7 @@ export function assembleAuxiliaryListing<T extends AuxiliaryRow>(
 				: isError
 					? 0
 					: 1;
-			return { line, tier, entry: { line, auxiliary, error: isError } };
+			return { line, tier, entry: { line, auxiliary, error: isError, data } };
 		}),
 	}));
 	const other = (line: string): Entry => ({
@@ -1592,6 +1626,7 @@ export function assembleAuxiliaryListing<T extends AuxiliaryRow>(
 	return {
 		...assembled,
 		shownAuxiliary: surviving.filter((entry) => entry?.auxiliary).length,
+		shownData: surviving.flatMap((entry) => entry?.data ?? []),
 		omittedErrors: plan.omittedErrors + assembled.charOmittedErrors,
 	};
 }
