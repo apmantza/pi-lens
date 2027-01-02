@@ -519,10 +519,22 @@ describePosix("the spawn seam in a refused project", () => {
 	// sgconfig.yml names, unless the command line names another config.
 	it("gives the ast-grep CLI the config pi-lens ships", async () => {
 		const root = project("app");
-		fs.writeFileSync(
-			path.join(env.tmpDir, "bin", "npx"),
-			'#!/bin/sh\necho "$*" >> \'' + log + "'\necho 'ast-grep 0.45.3'\n",
-		);
+		// A global install is asked before the copy pi-lens ships.
+		const globalBin = path.join(env.tmpDir, "bun", "bin");
+		fs.mkdirSync(globalBin, { recursive: true });
+		vi.stubEnv("BUN_INSTALL", path.dirname(globalBin));
+		for (const file of [
+			path.join(env.tmpDir, "bin", "bun"),
+			path.join(globalBin, "ast-grep"),
+		]) {
+			fs.writeFileSync(
+				file,
+				'#!/bin/sh\necho "ast-grep $*" >> \'' +
+					log +
+					"'\necho 'ast-grep 0.45.3'\n",
+				{ mode: 0o755 },
+			);
+		}
 		const sg = new SgRunner();
 		expect(await sg.ensureAvailable()).toBe(true);
 		const commandLine = async (run: () => Promise<unknown>) => {
