@@ -59,7 +59,6 @@ describe("lane notes", () => {
 			extracted: {
 				diagnostics: [],
 				runners: [],
-				analyzed: [],
 				authoritativeCoverage: [],
 				cold: ["knip"],
 				failed: [],
