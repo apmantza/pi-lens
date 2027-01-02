@@ -758,7 +758,8 @@ function createEndFinder(text: string) {
 		}
 		const entry = ends.get(label);
 		if (!entry) return undefined;
-		while (entry.at[entry.passed] < from) entry.passed++;
+		while ((entry.at[entry.passed] ?? Number.POSITIVE_INFINITY) < from)
+			entry.passed++;
 		return entry.at[entry.passed];
 	};
 }
