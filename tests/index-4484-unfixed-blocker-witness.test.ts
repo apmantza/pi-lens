@@ -2522,7 +2522,9 @@ describe("#4484 witness, round 6: Gate B answers only for what its server sees",
 		const PRE = `${AG_PRE}export const unusedVar = 1;\n`;
 		const FIXED = PRE.replace("): unknown {", "): string {");
 		boundary.lsp.enabled = true;
-		const s = await openSession("p43", "src/p43.ts", FIXED);
+		// The cleanup writes the clean file, so no later directory probe sees
+		// the unusedVar warning this cell needs from the runner.
+		const s = await openSession("p43", "src/p43.ts", AG_FIXED);
 		await s.write(FIXED);
 		expect(await s.edit(PRE, [3])).toContain("🔴 STOP");
 		serverCovers();
