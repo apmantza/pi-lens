@@ -891,6 +891,7 @@ function cleanStaleTsBuildInfo(cwd: string): string[] {
 function activateExtension(
 	hostPi: ExtensionAPI,
 	loadHostSdk: () => Promise<typeof HostSdk>,
+	releaseSharedCore: () => void,
 ) {
 	// #1434: every pi-lens entry point registered through this API runs inside a
 	// capture window, so a dependency writing to console during our work reaches
@@ -998,6 +999,8 @@ function activateExtension(
 	const endDisposedMember = (
 		member: (typeof liveSessionMembers)[number],
 	): void => {
+		// #6905: its leave would have let go of the shared core too.
+		if (!liveSessionMembers.some(isLiveSessionMember)) releaseSharedCore();
 		if (!member.scope) return;
 		// #6296 F7: a disposed member's cascade cell dies with it, before the
 		// binding goes away and no id lookup can find the scope again.
@@ -3278,6 +3281,11 @@ function activateExtension(
 					// is populated well before it's first read in practice.
 					void checkCrossProcessLspBudget();
 					updateRuntimeIdentityFromCtx(ctx);
+					if (sessionReason === "reload") {
+						// When another session keeps this core alive across /reload,
+						// re-read this session's LSP config (#6905).
+						_lspConfigInitializedCwds.clear();
+					}
 					try {
 						await ensureLSPConfigInitialized(ctx.cwd ?? process.cwd());
 					} catch (cfgErr) {
@@ -5362,13 +5370,17 @@ function activateExtension(
  * pi calls this with one argument. The built package's entry
  * (scripts/dist-entry/index.mjs) passes its own SDK import as the second,
  * because pi's loader serves the SDK only to that file, not to the core that
- * Node loads (#6473).
+ * Node loads (#6473). The third ends this activation's hold on the shared core
+ * when pi disposed its sessions without a `session_shutdown` (#6905).
  */
 export default function (
 	pi: ExtensionAPI,
 	loadHostSdk = () => import("@earendil-works/pi-coding-agent"),
+	releaseSharedCore = () => {},
 ) {
-	return runInConsoleCaptureWindow(() => activateExtension(pi, loadHostSdk));
+	return runInConsoleCaptureWindow(() =>
+		activateExtension(pi, loadHostSdk, releaseSharedCore),
+	);
 }
 
 // #1434: the import graph has finished evaluating, so the module window closes

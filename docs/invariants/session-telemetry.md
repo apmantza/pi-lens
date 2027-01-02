@@ -15,6 +15,11 @@
   bind only from a live primary `SessionScope`; `clients/process-bridge.ts`
   accepts only a strictly newer scope ticket, so a concurrent secondary or
   stale activation cannot rebind a held bridge/task to its runtime (#4258).
+- Sessions of one process share the loaded core only while another session
+  holds it open and its bytes match; otherwise a load takes a fresh core, so a
+  lone `/reload` drops every module memo (#6905). `scripts/dist-entry/index.mjs`
+  owns the holds. Shutdown ends one; `endDisposedMember` in `index.ts` ends it
+  for a session pi only disposed. Add no memo reset on reload instead.
 - Session degradation uses the ledger's bounded once/count APIs and resets at
   the correct primary session boundary. `SessionStartClassification`
   (`clients/session-lifecycle.ts`): `primary` and `sequential-replacement`
