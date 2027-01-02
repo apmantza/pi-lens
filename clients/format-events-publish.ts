@@ -77,12 +77,7 @@
  * spamming.
  */
 import { normalizeFilePath } from "./path-utils.js";
-import {
-	createBusPublisher,
-	createLiveBusEmitter,
-	type BusEmitFn,
-	type BusEmitGetter,
-} from "./live-bus-emitter.js";
+import { busEmitter, createBusPublisher } from "./live-bus-emitter.js";
 
 export const BUS_FORMAT_QUEUED_EVENT = "pilens:format:queued";
 export const BUS_FORMAT_QUEUED_VERSION = 1;
@@ -159,41 +154,22 @@ interface AutofixStartPayload {
 	eligibleCount: number;
 }
 
-const liveEmitter = createLiveBusEmitter();
-const queuedPublisher = createBusPublisher(liveEmitter, {
+const queuedPublisher = createBusPublisher(busEmitter, {
 	module: "format-events-publish",
 });
-const startPublisher = createBusPublisher(liveEmitter, {
+const startPublisher = createBusPublisher(busEmitter, {
 	module: "format-events-publish",
 });
-const donePublisher = createBusPublisher(liveEmitter, {
+const donePublisher = createBusPublisher(busEmitter, {
 	module: "format-events-publish",
 });
-const autofixStartPublisher = createBusPublisher(liveEmitter, {
+const autofixStartPublisher = createBusPublisher(busEmitter, {
 	module: "format-events-publish",
 });
-
-/**
- * Wire the emit function from pi's `pi.events` bus. Called once at extension
- * factory time from index.ts, alongside `wireBusEmitter` (#482) and
- * `wireDiagnosticsBusEmitter` (#502) — all three producers share the
- * identical `pi.events.emit` binding, wired separately per producer.
- */
-export function wireFormatEventsBusEmitter(
-	emitFn: BusEmitFn | undefined,
-): void {
-	liveEmitter.wire(emitFn);
-}
-
-export function wireFormatEventsBusEmitterGetter(
-	getter: BusEmitGetter | undefined,
-): void {
-	liveEmitter.wireGetter(getter);
-}
 
 /** Test-only: reset module state between test files. */
 export function _resetFormatEventsPublishForTests(): void {
-	liveEmitter.reset();
+	busEmitter.reset();
 	queuedPublisher.reset();
 	startPublisher.reset();
 	donePublisher.reset();

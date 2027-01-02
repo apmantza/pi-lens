@@ -8,6 +8,7 @@
  * only the fix defines, so each case fails on an ASSERTION against pre-fix
  * code rather than on a missing module.
  */
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,10 +61,7 @@ import {
 	runObservedSettledSweep,
 } from "../../clients/observed-mutation.js";
 import { readChangesSince } from "../../clients/project-changes.js";
-import {
-	_resetFormatEventsPublishForTests,
-	wireFormatEventsBusEmitter,
-} from "../../clients/format-events-publish.js";
+import { _resetFormatEventsPublishForTests } from "../../clients/format-events-publish.js";
 import { countFileLines } from "../../clients/read-guard-tool-lines.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -762,7 +760,7 @@ describe("#4139 pi-lens tool attribution boundary", () => {
 			fs.writeFileSync(filePath, "const value = 1;\n");
 			const { runtime, cacheManager } = newSession(env.tmpDir);
 			const emitted: Array<{ event: string; payload: unknown }> = [];
-			wireFormatEventsBusEmitter((event, payload) => {
+			wireBus(() => (event, payload) => {
 				emitted.push({ event, payload });
 			});
 			const tool = createLensDiagnosticMarkTool(

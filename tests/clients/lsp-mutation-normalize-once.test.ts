@@ -50,7 +50,8 @@ describe("lsp-mutation normalizes each path once (#2016)", () => {
 				tool: "workspace/applyEdit",
 				source: "lsp-edit",
 				emitSummary: false,
-				publishFilesTouched: (paths) => recorded.push(...paths),
+				// Proves the per-file bookkeeping ran for every path.
+				readGuard: { recordWritten: (file) => recorded.push(file) },
 			};
 
 			normalizeCalls.length = 0;

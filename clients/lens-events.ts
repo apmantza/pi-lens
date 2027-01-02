@@ -1,10 +1,6 @@
 import { logExtension } from "./extension-log.js";
 import type { Diagnostic } from "./dispatch/types.js";
-import {
-	createBusPublisher,
-	createLiveBusEmitter,
-	type BusEmitGetter,
-} from "./live-bus-emitter.js";
+import { busEmitter, createBusPublisher } from "./live-bus-emitter.js";
 
 const LENS_EVENT_VERSION = 1;
 
@@ -54,13 +50,6 @@ export interface LensTurnFindingsPayload {
 	content: string;
 }
 
-const liveEmitter = createLiveBusEmitter();
-
-/** Keep deferred deliveries on the live extension activation. */
-export function initLensEventsGetter(getter: BusEmitGetter | undefined): void {
-	liveEmitter.wireGetter(getter);
-}
-
 function truncateText(
 	value: string | undefined,
 	maxChars: number,
@@ -91,7 +80,7 @@ function normalizeDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] {
 // success, so a later failure records a fresh degradation rather than being
 // silently absorbed by an earlier one (AGENTS.md's "one bus-stale degradation
 // per occurrence" invariant).
-const publisher = createBusPublisher(liveEmitter, {
+const publisher = createBusPublisher(busEmitter, {
 	module: "lens-events",
 	onUnwired: (eventName) =>
 		logExtension({
@@ -104,7 +93,7 @@ const publisher = createBusPublisher(liveEmitter, {
 
 /** Test-only: reset module state between test files. */
 export function _resetForTests(): void {
-	liveEmitter.reset();
+	busEmitter.reset();
 	publisher.reset();
 }
 

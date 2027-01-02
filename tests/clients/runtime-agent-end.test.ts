@@ -1,3 +1,4 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as fs from "node:fs";
 import {
@@ -46,14 +47,8 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "./test-utils.js";
-import {
-	_resetForTests as resetBusPublish,
-	wireBusEmitter,
-} from "../../clients/bus-publish.js";
-import {
-	_resetFormatEventsPublishForTests as resetFormatEventsPublish,
-	wireFormatEventsBusEmitter,
-} from "../../clients/format-events-publish.js";
+import { _resetForTests as resetBusPublish } from "../../clients/bus-publish.js";
+import { _resetFormatEventsPublishForTests as resetFormatEventsPublish } from "../../clients/format-events-publish.js";
 
 // Only the "stale report" test below enables lens-actionable-warning-autofix,
 // and it returns before reaching applyConservativeActionableWarningFixes (the
@@ -1419,7 +1414,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			await handleAgentEnd({
 				ctxCwd: env.tmpDir,
@@ -1472,7 +1467,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			});
 
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			await handleAgentEnd({
 				ctxCwd: env.tmpDir,
@@ -1534,7 +1529,7 @@ describe("runtime-agent-end deferred formatting", () => {
 				releaseLate = resolve;
 			});
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			const drain = handleAgentEnd({
 				ctxCwd: env.tmpDir,
 				currentSessionId: "session-4213",
@@ -1594,7 +1589,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			runtime.projectRoot = env.tmpDir;
 			runtime.deferFormat(filePath, env.tmpDir, "edit", env.tmpDir);
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			const never = new Promise<never>(() => {});
 			const drain = handleAgentEnd({
 				ctxCwd: env.tmpDir,
@@ -1660,7 +1655,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			runtime.projectRoot = env.tmpDir;
 
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			await handleAgentEnd({
 				ctxCwd: env.tmpDir,
@@ -1700,7 +1695,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			runtime.projectRoot = env.tmpDir;
 			runtime.deferFormat(filePath, env.tmpDir, "edit", env.tmpDir);
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			await handleAgentEnd({
 				ctxCwd: env.tmpDir,
 				getFlag: (name) => name === "no-lsp",
@@ -1752,7 +1747,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			await handleAgentEnd({
 				ctxCwd: env.tmpDir,
@@ -1847,7 +1842,7 @@ describe("runtime-agent-end deferred formatting", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			await handleAgentEnd({
 				ctxCwd: env.tmpDir,
@@ -2106,7 +2101,7 @@ describe("runtime-agent-end deferred formatting", () => {
 				});
 
 				const emit = vi.fn();
-				wireFormatEventsBusEmitter(emit);
+				wireBus(() => emit);
 
 				await handleAgentEnd({
 					ctxCwd: env.tmpDir,
@@ -2157,7 +2152,7 @@ describe("runtime-agent-end deferred formatting", () => {
 				const report = eligibleReport(filePath, 1);
 
 				const emit = vi.fn();
-				wireFormatEventsBusEmitter(emit);
+				wireBus(() => emit);
 
 				await handleAgentEnd({
 					ctxCwd: env.tmpDir,
@@ -2197,7 +2192,7 @@ describe("runtime-agent-end deferred formatting", () => {
 				runtime.projectRoot = env.tmpDir;
 
 				const emit = vi.fn();
-				wireFormatEventsBusEmitter(emit);
+				wireBus(() => emit);
 
 				await handleAgentEnd({
 					ctxCwd: env.tmpDir,
@@ -2257,7 +2252,7 @@ describe("runtime-agent-end deferred formatting", () => {
 
 				const dbg = vi.fn();
 				const emit = vi.fn();
-				wireFormatEventsBusEmitter(emit);
+				wireBus(() => emit);
 
 				await handleAgentEnd({
 					ctxCwd: env.tmpDir,

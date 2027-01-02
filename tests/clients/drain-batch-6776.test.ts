@@ -3,19 +3,14 @@
  * arrived after autofix had written the file, and an autofix-only or throwing
  * drain never sent `done`, so a listener waited for ever.
  */
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
-import {
-	_resetForTests as resetBusPublish,
-	wireBusEmitter,
-} from "../../clients/bus-publish.js";
-import {
-	_resetFormatEventsPublishForTests,
-	wireFormatEventsBusEmitter,
-} from "../../clients/format-events-publish.js";
+import { _resetForTests as resetBusPublish } from "../../clients/bus-publish.js";
+import { _resetFormatEventsPublishForTests } from "../../clients/format-events-publish.js";
 import { HOOK_WALL_BUDGET_MS } from "../../clients/hook-budgets.js";
 import { normalizeFilePath } from "../../clients/path-utils.js";
 import {
@@ -44,8 +39,8 @@ beforeEach(() => {
 		const disk = files.map((file) => fs.readFileSync(file, "utf-8"));
 		events.push({ name, data, disk });
 	};
-	wireBusEmitter(record);
-	wireFormatEventsBusEmitter(record);
+	wireBus(() => record);
+	wireBus(() => record);
 });
 
 afterEach(() => {
