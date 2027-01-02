@@ -1924,6 +1924,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
 	},
+	// #6895: the gate-hold cases need a real repository.
+	"real-process-spawn:index-6895-skipped-scanner.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the commit gate holds nothing outside a git repository, so the fixture is initialised with a real `git init`",
+	},
 	// 2026-12-01 (#5831): the file's MCP hosts were spawned through the harness;
 	// its exit-join case spawns one runner through safeSpawnAsync, whose row
 	// removal is chained on that child's real close.

@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — the commit cases run `git init` on the fixture: the gate holds nothing outside a repository.
 // flake-shape: raw-timer-wait — the late answer of a real LSP child process (scripted to 6 s) must land before the next turn; the session exposes no event for it.
 /**
  * #6895: what a subagent child reads of its writes. Recurrences prevented: a
