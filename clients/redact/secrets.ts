@@ -779,9 +779,9 @@ function redactPrivateKeyBlocks(text: string, found?: Set<string>): string {
 
 		const label = text.slice(labelStart, labelEnd);
 		if (!isPrivateKeyLabel(label)) {
-			const next = labelEnd + PEM_DELIMITER.length;
-			result += text.slice(cursor, next);
-			cursor = next;
+			// The dashes after the label may open the next header.
+			result += text.slice(cursor, labelEnd);
+			cursor = labelEnd;
 			continue;
 		}
 

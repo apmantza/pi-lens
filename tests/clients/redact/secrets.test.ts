@@ -514,6 +514,18 @@ describe("where a private key block ends (#2804)", () => {
 		expect(redactSecrets(text)).toBe(MARK);
 	});
 
+	// Recurrence prevented: text that only starts like a header took the next
+	// header's dashes with it, so that key stayed in the output.
+	it.each(["some notes", "see "])(
+		"finds a key header after a marker followed by %j",
+		(words) => {
+			const text = `${["-----BE", "GIN "].join("")}${words}\n${BEGIN}\n${KEY_LINE}\n${END}\ntail`;
+			expect(redactSecrets(text)).toBe(
+				`${["-----BE", "GIN "].join("")}${words}\n${MARK}\ntail`,
+			);
+		},
+	);
+
 	it("stops at a second header and hides that key too", () => {
 		const text = `${BEGIN}\nsome words here\n${BEGIN}\n${KEY_LINE}\n${END}\ntail`;
 		expect(redactSecrets(text)).toBe(`${MARK}\nsome words here\n${MARK}\ntail`);
