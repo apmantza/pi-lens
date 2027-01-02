@@ -38,7 +38,7 @@ import {
 import {
 	_resetWarmWordIndexCacheForTests,
 	acquireWarmWordIndex,
-} from "../../clients/mcp/analyze.js";
+} from "../../clients/word-index-live.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { matchingCloseIndex } from "../support/sweep-kit.js";

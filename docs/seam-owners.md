@@ -192,6 +192,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 | May these bytes answer a command or path lookup under pi trust? | `clients/session-repository.ts` (`isUntrustedProjectPath`, `isRefusedCommandPath`, `trustedProjectRoot`) | A project-path test of your own, or a caller-threaded root. |
 | Generations | `clients/generation-guard.ts` (`createGenerationSource`, `createGenerationMap`, `GenerationHandle`) | A hand-rolled epoch or counter that rejects late work. |
 | Session role decision | `clients/session-lifecycle.ts` (`decideSessionStart`) | A per-host re-derivation of primary, replacement, or secondary. |
+| An edited or deleted file reaching the search index, and the live index a search reads | `clients/word-index-live.ts` (`refreshWordIndexForFile`, `acquireWarmWordIndex`) | A size cap, writable-root check, document update or persist of your own after an edit. |
 | MCP rendezvous and IPC paths | `clients/mcp/ipc.ts` (`ipcPathForCwd`, `diagnosticsIpcPathForCwd`) | A spelled-out socket path or a second rendezvous derivation. |
 
 Layout with no single decision owner above, kept from the former block:

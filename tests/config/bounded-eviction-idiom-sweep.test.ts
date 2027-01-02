@@ -187,7 +187,7 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"Unconsumed reads are the second eligibility partition, ordered by " +
 		"fileLastUsed only after consumed eviction. evictFile clears associated " +
 		"read/authorship state; a single FIFO/LRU container cannot encode the two passes.",
-	"clients/mcp/analyze.ts#enforceWarmWordIndexLruCap:625c660e":
+	"clients/word-index-live.ts#enforceWarmWordIndexLruCap:625c660e":
 		"Only unleased warm roots may be evicted; lastUsedAt orders eligible roots " +
 		"and evictWarmWordIndex performs retirement. Neither bounded class has " +
 		"lease eligibility plus explicitly maintained recency.",

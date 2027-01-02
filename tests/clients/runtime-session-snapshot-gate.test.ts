@@ -29,6 +29,7 @@ import {
 	getProjectSnapshotMetaPath,
 	getProjectSnapshotPath,
 	getSnapshotBodyReadCountForTests,
+	PROJECT_SNAPSHOT_VERSION,
 	resetSnapshotBodyReadCountForTests,
 	saveProjectSnapshot,
 } from "../../clients/project-snapshot.js";
@@ -39,6 +40,11 @@ import {
 	readProjectChanges,
 	resetSequenceFoldCountForTests,
 } from "../../clients/project-changes.js";
+import {
+	buildWordIndex,
+	serializeWordIndex,
+} from "../../clients/word-index.js";
+import { acquireWarmWordIndex } from "../../clients/word-index-live.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -288,6 +294,42 @@ describe("session_start snapshot meta-gate (#947)", () => {
 			);
 			expect(snapshotLoadRecord()).toMatchObject({ fresh: true, seq: 0 });
 			expect(snapshotLoadRecord()?.skippedStale).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #6776: a hydrated index the session holds but never publishes is a second
+	// copy, which the session's save then writes over the edited one.
+	it("makes the hydrated word index the live one", async () => {
+		const env = setupTestEnvironment("pi-lens-meta-gate-word-index-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = makeProject(env);
+			saveProjectSnapshot(cwd, {
+				version: PROJECT_SNAPSHOT_VERSION,
+				projectRoot: cwd,
+				generatedAt: new Date().toISOString(),
+				seq: 0,
+				files: {},
+				symbols: {},
+				reverseDeps: {},
+				cachedExports: [],
+				wordIndex: serializeWordIndex(
+					buildWordIndex([
+						{ path: path.join(cwd, "index.ts"), content: "seededWidget" },
+					]),
+				),
+			});
+			_resetProjectSnapshotParseCacheForTests();
+
+			const deps = makeDeps(cwd);
+			await handleSessionStart(deps);
+
+			expect(deps.runtime.wordIndex).not.toBeNull();
+			const lease = acquireWarmWordIndex(cwd, { load: false });
+			expect(lease.index).toBe(deps.runtime.wordIndex);
+			lease.release();
 		} finally {
 			env.cleanup();
 		}

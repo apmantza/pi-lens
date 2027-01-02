@@ -1028,6 +1028,12 @@ export type WordIndexPreflightFiles = Array<{
 	size: number;
 }> & { truncated: boolean };
 
+/** What the word index admits: these walk options, for a build and for one edit. */
+export const WORD_INDEX_WALK = {
+	prioritizeCodeKinds: true,
+	includeNamedFiles: true,
+} as const;
+
 /**
  * Collect the bounded `{path, content}` doc set `buildWordIndex` consumes —
  * the ONE file-walk-and-read implementation shared by every build path
@@ -1072,8 +1078,7 @@ export async function collectWordIndexDocs(
 		? preflightFiles.map((file) => file.path)
 		: await collectSourceFilesAsync(root, {
 				maxFiles,
-				prioritizeCodeKinds: true,
-				includeNamedFiles: true,
+				...WORD_INDEX_WALK,
 			});
 	const truncated = preflightFiles?.truncated ?? files.length === maxFiles;
 	const docs = Object.assign(
@@ -1219,8 +1224,7 @@ export async function refreshWordIndexIncrementally(
 	const sourceWalkStartMs = Date.now();
 	const walked = await collectSourceFilesAsync(root, {
 		maxFiles,
-		prioritizeCodeKinds: true,
-		includeNamedFiles: true,
+		...WORD_INDEX_WALK,
 	});
 	const sourceWalkMs = Date.now() - sourceWalkStartMs;
 	if (!shouldContinue()) throw new Error("word index refresh superseded");
@@ -2602,7 +2606,7 @@ export function deserializeWordIndex(
 
 // --- Published-index notification (#4583) -----------------------------------
 //
-// The MCP-side warm cache (`acquireWarmWordIndex`, clients/mcp/analyze.ts)
+// The MCP-side warm cache (`acquireWarmWordIndex`, clients/word-index-live.ts)
 // caches "checked, nothing usable" per root so a query does not re-read the
 // snapshot on every call. A build that finishes AFTER that entry was created
 // publishes a usable index, and nothing told the cache: every later
@@ -2622,7 +2626,7 @@ export type WordIndexPublishedListener = (
 let wordIndexPublishedListener: WordIndexPublishedListener | undefined;
 
 /**
- * Install the warm-cache subscriber (clients/mcp/analyze.ts); `undefined`
+ * Install the warm-cache subscriber (clients/word-index-live.ts); `undefined`
  * clears it. One slot, because one cache owner exists per process.
  */
 export function setWordIndexPublishedListener(

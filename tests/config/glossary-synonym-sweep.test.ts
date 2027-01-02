@@ -657,6 +657,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/tool-policy.ts": 2,
 		"clients/tool-set-policy.ts": 1,
 		"clients/widget-state.ts": 1,
+		// #6776: the persisted-index load, moved from clients/mcp/analyze.ts.
+		"clients/word-index-live.ts": 2,
 		"clients/word-index.ts": 8,
 		"tools/lens-diagnostics.ts": 12,
 		"tools/lsp-navigation.ts": 9,

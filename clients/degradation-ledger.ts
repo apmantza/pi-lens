@@ -3045,6 +3045,8 @@ export type DegradationKind =
 	 * the per-kind entry bound is reached.
 	 */
 	| "word-index-orphan-file-id"
+	/** `word-index-refresh-failed`: an edited file did not reach the search index (#6776). */
+	| "word-index-refresh-failed"
 	| "workspace-glob-cap"
 	/**
 	 * `zizmor-offline`: #5400 (the #1535 record, split out of
