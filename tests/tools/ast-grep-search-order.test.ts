@@ -9,6 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { createAstGrepSearchTool } from "../../tools/ast-grep-search.js";
 import type { ToolData } from "../../tools/tool-data.js";
 
@@ -208,6 +209,9 @@ describe("ast_grep_search says what real ast-grep read", () => {
 				},
 			],
 		});
+		expect(getDegradationSummary()).toContainEqual(
+			expect.objectContaining({ kind: "project-file-unreadable", count: 1 }),
+		);
 	});
 
 	it.skipIf(!canLock)("gives a named unreadable file its reason", async () => {

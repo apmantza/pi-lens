@@ -5,6 +5,7 @@
  * Handles: spawn, spawnSync, temp dir management, JSON parsing.
  */
 
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { createSubsystemLogger } from "./extension-log.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
 import * as fs from "node:fs";
@@ -398,6 +399,11 @@ async function spawnReporting(
 			named.push(target);
 			const reason = (err as NodeJS.ErrnoException).code ?? "unknown error";
 			refused.push({ file: target, reason });
+			recordDegradationOnce({
+				kind: "project-file-unreadable",
+				subject: target,
+				reason: `${reason}; ast-grep searched without it`,
+			});
 		}
 	}
 	if (named.length === 0) return { result: await spawn([]) };
