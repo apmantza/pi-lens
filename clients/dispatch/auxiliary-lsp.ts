@@ -25,7 +25,10 @@ import type { FileRole } from "../file-role.js";
 import { findLocalOpengrepConfig } from "../opengrep-config.js";
 import { findLocalTyposConfig } from "../typos-config.js";
 import { findLocalZizmorConfig } from "../zizmor-config.js";
-import { isServerDisabled } from "../lsp/config.js";
+import {
+	getServersForFileWithConfig,
+	isServerDisabled,
+} from "../lsp/config.js";
 import { classifyDefect } from "./diagnostic-taxonomy.js";
 import {
 	isRuleIgnoredForPath,
@@ -41,6 +44,8 @@ export interface AuxiliaryLspProfile {
 	tool: string;
 	/** Matches `LSPDiagnostic.source` the server emits (e.g. Opengrep → "Semgrep"). */
 	sourceMatch: RegExp;
+	/** The runner that checks the file in process when this server does not. */
+	inProcessRunnerId?: string;
 	/** Default-on auxiliaries: this boolean flag turns one off. */
 	killSwitchFlag?: string;
 	enabledByDefault: boolean;
@@ -190,6 +195,7 @@ export const AUXILIARY_LSP_PROFILES: readonly AuxiliaryLspProfile[] = [
 		// ast-grep tags its LSP diagnostics `source: "ast-grep"`.
 		sourceMatch: /ast[-_]?grep/i,
 		killSwitchFlag: "no-ast-grep",
+		inProcessRunnerId: "ast-grep-napi",
 		enabledByDefault: true,
 		// Matches the in-process ast-grep-napi runner's own `skipTestFiles: true`
 		// (#687) — that flag stops applying the moment the ast-grep binary is
@@ -233,6 +239,7 @@ export const AUXILIARY_LSP_PROFILES: readonly AuxiliaryLspProfile[] = [
 		// typos-lsp tags its LSP diagnostics `source: "typos"`.
 		sourceMatch: /typos/i,
 		killSwitchFlag: "no-typos",
+		inProcessRunnerId: "spellcheck",
 		enabledByDefault: true,
 		// typos is allow-list based (only KNOWN misspellings with a known
 		// correction), but as an always-on advisory we only let it BLOCK when the
@@ -290,28 +297,69 @@ export type GetFlag = (
 	filePath?: string,
 ) => boolean | string | undefined;
 
+/** Why a session leaves its auxiliary scanners out, in the agent's words. */
+export type ScannerSkipReason =
+	| "a subagent process"
+	| "too many language servers on this machine";
+
+/**
+ * The one answer to "does this session run the auxiliary scanners?" (#449
+ * slice 2: the machine-wide LSP budget; #713: subagent light mode, which
+ * PI_LENS_SUBAGENT_FULL=1 turns off). Per session, not per file.
+ */
+function sessionScannerSkipReason(): ScannerSkipReason | undefined {
+	if (isSubagentSession()) return "a subagent process";
+	return shouldDegradeAuxiliaryLsp()
+		? "too many language servers on this machine"
+		: undefined;
+}
+
+/** The auxiliaries the operator's configuration has on. */
+function configuredAuxiliaryProfiles(
+	getFlag: GetFlag,
+	filePath?: string,
+): AuxiliaryLspProfile[] {
+	return AUXILIARY_LSP_PROFILES.filter((p) =>
+		isEnabledByConfiguration(p, getFlag, filePath),
+	);
+}
+
 /** The auxiliary server ids enabled for this turn (the lsp runner passes these
- *  to `touchFile` since it — not the LSP service — owns flag access).
- *
- * #449 slice 2 (prototype): when this process decided at `session_start` that
- * the machine-wide LSP budget is exceeded (`clients/lsp-budget.ts`), auxiliary
- * servers are skipped entirely for the rest of the session — the primary
- * language server per file is unaffected. This is a per-SESSION degrade, not
- * per-file: once over budget, this session never spawns its auxiliary fleet,
- * rather than flip-flopping file to file. */
+ *  to `touchFile` since it — not the LSP service — owns flag access). */
 export function enabledAuxiliaryLspServerIds(
 	getFlag: GetFlag,
 	filePath?: string,
 ): string[] {
-	// #449 slice 2 (budget): skip auxiliaries when machine-wide LSP budget is
-	// exceeded. #713 (subagent light mode): reuse the same seam — a subagent
-	// session also skips auxiliaries; the parent session already runs them on
-	// the same cwd. PI_LENS_SUBAGENT_FULL=1 restores full behavior via
-	// isSubagentSession() returning false.
-	if (shouldDegradeAuxiliaryLsp() || isSubagentSession()) return [];
-	return AUXILIARY_LSP_PROFILES.flatMap((p) =>
-		isEnabledByConfiguration(p, getFlag, filePath) ? [p.serverId] : [],
+	if (sessionScannerSkipReason()) return [];
+	return configuredAuxiliaryProfiles(getFlag, filePath).map((p) => p.serverId);
+}
+
+/**
+ * #6895: the scanners that would have checked this file in a full session and
+ * that this session leaves out, with the reason. One that the configuration
+ * turns off, that does not attach to the file, that skips test files, or whose
+ * in-process runner (`ranRunnerIds`) checked the file instead, is not named.
+ */
+export function skippedAuxiliaryScanners(
+	getFlag: GetFlag,
+	filePath: string,
+	fileRole: FileRole,
+	ranRunnerIds: ReadonlySet<string>,
+): { reason: ScannerSkipReason; serverIds: string[] } | undefined {
+	const reason = sessionScannerSkipReason();
+	if (!reason) return undefined;
+	const attached = new Set(
+		getServersForFileWithConfig(filePath).map((server) => server.id),
 	);
+	const serverIds = configuredAuxiliaryProfiles(getFlag, filePath)
+		.filter(
+			(p) =>
+				attached.has(p.serverId) &&
+				!(p.skipTestFiles && fileRole === "test") &&
+				!ranRunnerIds.has(p.inProcessRunnerId ?? ""),
+		)
+		.map((p) => p.serverId);
+	return serverIds.length > 0 ? { reason, serverIds } : undefined;
 }
 
 /**
