@@ -16,7 +16,13 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
+	BLOCKING_FILE,
+	CLEAN_FILE,
+	commitAttempt,
 	endTurn,
+	GATE_BLOCK,
+	GUARDED_FLAGS,
+	RAN_MARKER,
 	step,
 	toolResults,
 	writeTarget,
@@ -26,6 +32,7 @@ import {
 	piSessionFixture,
 	startPiSession,
 } from "./support/pi-session.js";
+import { execFileSync } from "./support/git-fixture-env.js";
 import { withEnv } from "./support/with-env.js";
 
 const SERVER = fileURLToPath(
@@ -68,11 +75,15 @@ function project(name: string) {
 	return { proj, file: path.join(proj, "a.ts"), script };
 }
 
-const session = (proj: string, calls: ReturnType<typeof writeTarget>[]) =>
+const session = (
+	proj: string,
+	calls: ReturnType<typeof writeTarget>[],
+	flags: ReadonlyArray<[string, boolean]> = [],
+) =>
 	startPiSession({
 		root: fixture.root,
 		cwd: proj,
-		flags: new Map([["no-lsp", false]]),
+		flags: new Map([...flags, ["no-lsp", false]]),
 		responses: calls.flatMap((call) => [step(call), endTurn()]),
 	});
 
@@ -133,3 +144,61 @@ it(
 		expect(second).not.toContain("✓");
 	},
 );
+
+const ERROR = { severity: 1, message: "SCRIPTED-ERROR" };
+
+// Recurrence: a skipped scanner read as "no check answered", so a plain delete
+// of a blocked file refused the commit (#6900 V1).
+for (const { name, project: id, blocked, next, items, silent, refused } of [
+	{
+		name: "runs a commit beside a new file checked without a scanner",
+		project: "gate-new",
+		blocked: BLOCKING_FILE,
+		next: CLEAN_FILE,
+		items: [],
+		silent: false,
+		refused: false,
+	},
+	{
+		name: "runs a commit when a new file with the same bytes checked clean",
+		project: "gate-moved",
+		blocked: CLEAN_FILE,
+		next: CLEAN_FILE,
+		items: [ERROR],
+		silent: false,
+		refused: false,
+	},
+	{
+		name: "holds a commit beside a new file the language server never answered",
+		project: "gate-silent",
+		blocked: BLOCKING_FILE,
+		next: CLEAN_FILE,
+		items: [],
+		silent: true,
+		refused: true,
+	},
+]) {
+	it(name, { timeout: 120_000 }, async () => {
+		const { proj, file, script } = project(id);
+		script(0, items);
+		execFileSync("git", ["init", "-q"], { cwd: proj });
+		const handle = await session(
+			proj,
+			[
+				writeTarget(file, blocked),
+				writeTarget(path.join(proj, "b.ts"), next),
+				commitAttempt(),
+			],
+			GUARDED_FLAGS,
+		);
+		await handle.prompt("p1");
+		script(silent ? 60_000 : 0);
+		await handle.prompt("p2");
+		fs.rmSync(file);
+		await handle.prompt("p3");
+
+		const [commit] = texts(handle, "bash");
+		if (refused) expect(commit).toContain(GATE_BLOCK);
+		else expect(commit).toContain(RAN_MARKER);
+	});
+}

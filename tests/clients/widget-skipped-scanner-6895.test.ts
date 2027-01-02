@@ -3,9 +3,18 @@
  * record. Recurrence prevented: a late or deferred answer ended the whole
  * unchecked reason and the file read clean.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import {
+	_resetDiagnosticsPublishForTests,
+	BUS_DIAGNOSTICS_EVENT,
+	type PilensDiagnosticsPayload,
+	wireDiagnosticsBusEmitter,
+} from "../../clients/diagnostics-publish.js";
 import type { SkippedScanners } from "../../clients/dispatch/auxiliary-lsp.js";
 import {
+	advanceWidgetTurn,
 	clearWidgetState,
 	exportWidgetState,
 	getFileDiagnosticSummaries,
@@ -13,8 +22,10 @@ import {
 	recordDeferredRunnerOutcome,
 	recordDiagnostics,
 	reconcileScanDiagnostics,
+	renderWidget,
 	settleOwedServer,
 } from "../../clients/widget-state.js";
+import { setupTestEnvironment } from "./test-utils.js";
 
 const FILE = "/project/a.ts";
 const SKIPPED: SkippedScanners = {
@@ -96,5 +107,34 @@ describe("widget record and a skipped scanner", () => {
 		clearWidgetState();
 		importWidgetState(saved);
 		expect(reason()).toBeUndefined();
+	});
+
+	// #6900 V2: each reader of the record that shows or keeps the reason.
+	it("says the skip on the bus and the footer, and keeps the record", async () => {
+		const env = setupTestEnvironment("pi-lens-skip-6895-");
+		const sent: PilensDiagnosticsPayload[] = [];
+		wireDiagnosticsBusEmitter((name, payload) => {
+			if (name === BUS_DIAGNOSTICS_EVENT)
+				sent.push(payload as PilensDiagnosticsPayload);
+		});
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export const a = 1;\n");
+			recordDiagnostics(file, [], undefined, undefined, { skipped: SKIPPED });
+			await Promise.resolve();
+			expect(sent.at(-1)?.unchecked?.map((u) => u.reason)).toEqual([SAID]);
+
+			const footer = renderWidget(200, { fg: (_, text) => text });
+			expect(footer.join("\n")).toContain(`a.ts: ${SAID}`);
+			expect(footer.join("\n")).toContain("1 unchecked");
+			expect(footer.join("\n")).toMatch(/⚠ a\.ts/);
+
+			advanceWidgetTurn(1);
+			advanceWidgetTurn(1);
+			expect(reason()).toBe(SAID);
+		} finally {
+			_resetDiagnosticsPublishForTests();
+			env.cleanup();
+		}
 	});
 });

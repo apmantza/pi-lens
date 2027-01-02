@@ -2960,13 +2960,14 @@ export function listWidgetCheckedFiles(): string[] {
 /**
  * #6746: when the file's row last stated an answer, and whether that answer
  * holds no blocker. `undefined` when it states none, or when no check of its
- * kind completed.
+ * kind completed. Its readers decide whether a commit is held, so it asks the
+ * waiting reason alone: a skipped scanner never holds one (#6895).
  */
 export function widgetAnswerOf(
 	filePath: string,
 ): { atMs: number; clean: boolean } | undefined {
 	const rec = files.get(fileMapKey(filePath));
-	if (rec?.answeredAt === undefined || uncheckedReasonOf(rec) !== undefined)
+	if (rec?.answeredAt === undefined || rec.uncheckedReason !== undefined)
 		return undefined;
 	const clean = !rec.allDiagnostics.some(isBlocking);
 	return rec.hasFinalDiagnosticsSnapshot || !clean
