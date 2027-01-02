@@ -245,12 +245,9 @@ export async function refreshWordIndexForFile(
 		if (!index) return;
 		// Read and queued with no await between, so two updates of one file land
 		// in the order they read it.
-		let content: string | undefined;
-		try {
-			content = fs.readFileSync(absPath, "utf8");
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-		}
+		const content = fs.existsSync(absPath)
+			? fs.readFileSync(absPath, "utf8")
+			: undefined;
 		// #4242: the index is session state, so only a file the session owns may
 		// enter it. Asked once a write is otherwise due, so the record names a
 		// real refusal.

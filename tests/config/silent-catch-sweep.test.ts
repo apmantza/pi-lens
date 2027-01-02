@@ -883,10 +883,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	},
 	"clients/mcp/analyze.ts": {
-		silent: 4,
-		sites: "8c6166bd55f18b00",
+		silent: 3,
+		sites: "9197515738df86c7",
 		reason: PRE_RULE,
-	}, // :504, :522, :668, :733 (5 -> 4, #6776: the worklist entry's catch went with its fold onto addWholeFilesToWorklist)
+	}, // :282, :300, :446 (4 -> 3, #6776: the word-index update's catch left with the block)
 	"clients/mcp/ipc.ts": {
 		silent: 6,
 		sites: "b22e4a1cef948ecb",
@@ -1483,7 +1483,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // two silent handlers.
 // 1105 -> 1103 (#6165): the test runs' three copies of the delivery callback's
 // handler are one, in `clients/turn-end/test-runs.ts`.
-const PINNED_TOTAL = 1095;
+const PINNED_TOTAL = 1094;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;
