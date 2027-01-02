@@ -34,6 +34,7 @@ import {
 import { ReadGuard, type ReadContentBinding } from "./read-guard.js";
 import { sanitizeCorrelationId } from "./read-guard-logger.js";
 import type { RuleScanResult } from "./rules-scanner.js";
+import { sessionWorkRoot } from "./session-owner.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { TurnSummaryCollector } from "./turn-summary.js";
 import { deriveProviderFromModelId } from "./model-provider.js";
@@ -1603,8 +1604,9 @@ export class RuntimeCoordinator {
 		return Array.from(this._pipelineCrashCounts.entries());
 	}
 
+	/** The folder that checks the running session's work (#6895). */
 	get projectRoot(): string {
-		return this._projectRoot;
+		return sessionWorkRoot() ?? this._projectRoot;
 	}
 
 	set projectRoot(value: string) {

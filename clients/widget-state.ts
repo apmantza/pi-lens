@@ -60,6 +60,12 @@ import {
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
 import { defineSessionStore, nextOrderTurn } from "./session-scope.js";
+import {
+	currentSessionOwner,
+	isAnotherSession,
+	isInOwnFolder,
+	type SessionOwner,
+} from "./session-owner.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
 	announceEverything,
@@ -459,6 +465,11 @@ interface FileRecord {
 	 * observes nothing new, so a swept record keeps aging toward auto-clear.
 	 */
 	touchedTurn: number;
+	/**
+	 * #6895: the session whose check wrote the record, and its folder. A later
+	 * answer about the same check keeps it.
+	 */
+	owner: SessionOwner;
 }
 
 /** Which deferred coverage a widget record owes (see `deferredCoverageOwed`). */
@@ -492,6 +503,25 @@ interface LspRecord {
 // ── Module state ─────────────────────────────────────────────────────────────
 
 const files = new Map<string, FileRecord>();
+
+/** The records of the running session's folder, whoever wrote them (#6895). */
+function ownFolderRecords(): FileRecord[] {
+	return [...files.values()].filter((rec) =>
+		isInOwnFolder(rec.filePath, rec.owner),
+	);
+}
+
+/** How many files with findings only other sessions' folders hold (#6895). */
+export function countOtherFolderFindingFiles(
+	includeFile: (filePath: string) => boolean,
+): number {
+	return [...files.values()].filter(
+		(rec) =>
+			!isInOwnFolder(rec.filePath, rec.owner) &&
+			includeFile(rec.filePath) &&
+			rec.allDiagnostics.some((d) => d.disposition === undefined),
+	).length;
+}
 /**
  * #6884: the files whose record left because they were deleted. A check that
  * read one before the delete may still settle; {@link storeRecord} refuses its
@@ -1057,6 +1087,8 @@ export interface PersistedWidgetState {
 		touchedAt: number;
 		/** #6746: absent in a snapshot older than the field, which states no answer. */
 		answeredAt?: number;
+		/** #6895: absent for the first session's own record, and in an older snapshot. */
+		owner?: SessionOwner;
 	}>;
 }
 
@@ -1070,7 +1102,7 @@ export function exportWidgetState(): PersistedWidgetState {
 		version: WIDGET_STATE_VERSION,
 		rawMessages: true,
 		sessionLanguages: [...sessionLanguages],
-		files: [...files.values()].map((rec) => ({
+		files: ownFolderRecords().map((rec) => ({
 			filePath: rec.filePath,
 			runners: [...rec.runners.entries()],
 			formatters: [...rec.formatters.entries()],
@@ -1087,6 +1119,7 @@ export function exportWidgetState(): PersistedWidgetState {
 			}),
 			touchedAt: rec.touchedAt,
 			...(rec.answeredAt !== undefined && { answeredAt: rec.answeredAt }),
+			...(rec.owner.sessionId !== undefined && { owner: rec.owner }),
 		})),
 	};
 }
@@ -1264,6 +1297,7 @@ export function importWidgetState(
 			}),
 			touchedAt: recordTouchedAt,
 			...(typeof f.answeredAt === "number" && { answeredAt: f.answeredAt }),
+			owner: f.owner ?? currentSessionOwner(),
 			touchedTurn: widgetTurn,
 		});
 	}
@@ -1501,6 +1535,8 @@ export function recordDiagnostics(
 	// `observedAt`) is observed now.
 	const observedTs = observedAt ?? Date.now();
 	const rec = getOrCreate(filePath, key);
+	// The whole result is this run's, so the record is its session's (#6895).
+	rec.owner = currentSessionOwner();
 	// Update the unchecked fields BEFORE `commitDiagnostics` notifies listeners:
 	// the store-change listener reads this record, and an empty snapshot with an
 	// unchecked reason must publish `⚠ N unchecked`, never the intermediate
@@ -2704,7 +2740,8 @@ export async function reconcileStaleWidgetFiles(
 	for (const v of verdicts) {
 		if (v.action === "keep") continue;
 		const rec = files.get(v.mapKey);
-		if (rec) onStaleFile?.(rec.filePath);
+		if (rec && isInOwnFolder(rec.filePath, rec.owner))
+			onStaleFile?.(rec.filePath);
 		changed += 1;
 		if (v.action === "missing") {
 			files.delete(v.mapKey);
@@ -3120,6 +3157,8 @@ export interface FileDiagnosticSummary {
 	uncheckedReason?: string;
 	/** #5287: set with `uncheckedReason` when no check can ever cover the file. */
 	uncheckedInapplicable?: true;
+	/** #6895: another session in this process recorded the file. */
+	otherSession?: true;
 	/**
 	 * The full, uncapped LIVE diagnostics for this file (not limited by the TUI's
 	 * per-file storage cap). `blocking + errors + warnings` may exceed
@@ -3134,7 +3173,8 @@ export interface FileDiagnosticSummary {
 }
 
 /**
- * Return current diagnostics for every file pi-lens has seen this session.
+ * Return current diagnostics for every file pi-lens has seen in the running
+ * session's folder, each marked when another session recorded it (#6895).
  * Used by lens_diagnostics tool (mode: "all"). Exposes the FULL per-file
  * diagnostic set — decoupled from the widget's display cap — so the agent sees
  * everything, not just the 12 the TUI keeps for rendering.
@@ -3159,7 +3199,7 @@ export interface FileDiagnosticSummary {
  * rule 3, and `lens_diagnostic_mark`'s cross-check re-marks through them.
  */
 export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
-	return [...files.values()].map((rec) => {
+	return ownFolderRecords().map((rec) => {
 		applyPastEofGate(rec);
 		const live = rec.allDiagnostics.filter((d) => d.disposition === undefined);
 		return {
@@ -3175,6 +3215,7 @@ export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
 			...(rec.uncheckedInapplicable === true && {
 				uncheckedInapplicable: true,
 			}),
+			...(isAnotherSession(rec.owner) && { otherSession: true }),
 			diagnostics: live.map((d) => ({ ...d })),
 		};
 	});
@@ -3561,7 +3602,7 @@ function clearHideElapsed(clean: boolean): boolean {
 
 /** The current store's tallies, without rendering a widget frame. */
 export function getWidgetSummary(): WidgetSummary {
-	const records = [...files.values()];
+	const records = ownFolderRecords();
 	const renderable: FileRecord[] = [];
 	const unchecked: FileRecord[] = [];
 	for (const rec of records) {
@@ -3592,16 +3633,16 @@ export function renderWidget(
 	const w = Math.max(1, width || 80);
 	const useHorizontal = w >= HORIZONTAL_MIN_WIDTH;
 
-	if (files.size === 0 && lspServers.size === 0) {
+	// #5460: `files` is one record per path key, and the counts read all of them.
+	// A display-name dedupe let a clean same-named file hide a blocking one.
+	const records = ownFolderRecords();
+	if (records.length === 0 && lspServers.size === 0) {
 		resetClearHide();
 		return [];
 	}
 
 	const lines: string[] = [];
 
-	// #5460: `files` is one record per path key, and the counts read all of them.
-	// A display-name dedupe let a clean same-named file hide a blocking one.
-	const records = [...files.values()];
 	// The five row slots go to the highest tiers first (#4625 round 3): a retained
 	// record's `touchedAt` is its sweep time, so capping by recency alone let it
 	// take a slot from a blocking file and the header counted a row the frame
@@ -4067,6 +4108,7 @@ function getOrCreate(filePath: string, key = fileMapKey(filePath)): FileRecord {
 			hasFinalDiagnosticsSnapshot: false,
 			touchedAt: Date.now(),
 			touchedTurn: widgetTurn,
+			owner: currentSessionOwner(),
 		}
 	);
 }

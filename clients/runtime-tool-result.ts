@@ -39,6 +39,7 @@ import {
 	realpathOrResolve,
 } from "./path-utils.js";
 import { resolveToolCallFilePath } from "./host-tool-path.js";
+import { rootForFile, runForFile } from "./session-owner.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
@@ -85,6 +86,7 @@ import { resolveLanguageRootForFile } from "./language-profile.js";
 import { runInFileProject } from "./project-code-admission.js";
 import { logLatency } from "./latency-logger.js";
 import {
+	bashDerivedWrite,
 	classifyMutatingTool,
 	isBashDerivedReplay,
 	isProviderReplayCall,
@@ -2164,6 +2166,8 @@ export async function handleToolResult(
 	// (`readToolResultPathField`); no fallback cascade is open-coded here.
 	const rawFilePath = readToolResultPathField(event);
 	const workspaceRoot = runtime.projectRoot || process.cwd();
+	const isRecordable = (candidate: string): boolean =>
+		isRecordableProjectPath(candidate, rootForFile(candidate, workspaceRoot));
 	let bashAuthorshipConfirmed =
 		deps._allowAutonomousWriters ??
 		deps._readGuardAuthorship ??
@@ -2556,9 +2560,10 @@ export async function handleToolResult(
 			// rule, not a second derivation here. It resolves the file's real path,
 			// so a worktree reached through a symlinked spelling is admitted exactly
 			// like the real one; the OWNER root still answers which ignores apply.
-			if (!canWriteAnalysisRoot(resolveAnalysisRoot(wp, workspaceRoot)))
+			const fileRoot = rootForFile(wp, workspaceRoot);
+			if (!canWriteAnalysisRoot(resolveAnalysisRoot(wp, fileRoot)))
 				return false;
-			if (isRecordableProjectPath(wp, workspaceRoot)) return true;
+			if (isRecordable(wp)) return true;
 			const owner = ownerRootOf(wp);
 			return (
 				owner !== undefined &&
@@ -3357,50 +3362,42 @@ export async function handleToolResult(
 			// path early-returns on failed host results before attribution,
 			// which would silently drop exactly the partial writes invariant 5
 			// says to attribute.
-			const syntheticEvent = {
-				...event,
-				toolName: "write",
-				input: { path: wp },
-				isError: false,
-				// #2423: pi-lens SYNTHESIZED this write from a bash command, so the
-				// seam reports `provenance: "bash-derived"` and a consumer can tell
-				// it apart from the host's own write tool.
-				[PI_LENS_SYNTHETIC_MUTATION_FIELD]: "bash",
-			};
-			const syntheticResult = await handleToolResult({
-				...deps,
-				event: syntheticEvent,
-				// #4713 F2: the checkout that owns this written path, so the ignore
-				// gate below asks the root that admitted the write.
-				_ownerRoot: ownerRootOf(wp),
-				_autofixMode: autofixMode,
-				_mutationSourceOverride: isOpaque ? "opaque-script" : undefined,
-				// #5616: a credited script write is authored for the blocker channel
-				// and the gate, but no pre-write check covered its bytes, so the read
-				// guard keeps them UNKNOWN as before, and pi-lens's format and
-				// autofix (and their agent_end queues) leave them alone.
-				_readGuardAuthorship: recognizedAuthoredSet.has(wp),
-				_pathAlreadyResolved: true,
-				_ownWriteStamp: {
-					stampFileTime: false,
-					...(toolCallId !== undefined && { toolCallId }),
-				},
-				// Opaque recovery is mutation evidence only. The synthetic call still
-				// records freshness and runs diagnostics, but it cannot format/autofix
-				// or issue an edit-directed blocker/actionable instruction. A call
-				// credited with the write (#5616) gets the instructions, not the writers.
-				_allowAutonomousWriters:
-					recognizedAuthoredSet.has(wp) || scriptCredited.has(wp),
-				// #5616: what the withheld line may say pi-lens knows: a recovered
-				// path changed in this call's window; any other was named by it.
-				_withheldEvidence: isOpaque ? "changed" : "named",
-				_sessionGeneration: writeSession,
-				// #6296 r7: the outer entry's cell capture, never the replacement
-				// cell a shutdown may have swapped in while this re-entry queued.
-				_cascadeOwner: cascadeOwner,
-				// #6009: past the cap the path is recorded and not analysed.
-				_dispatchCapped: cappedWriteSet.has(wp),
-			});
+			const syntheticResult = await runForFile(wp, () =>
+				handleToolResult({
+					...deps,
+					event: bashDerivedWrite(event, wp),
+					// #4713 F2: the checkout that owns this written path, so the ignore
+					// gate below asks the root that admitted the write.
+					_ownerRoot: ownerRootOf(wp),
+					_autofixMode: autofixMode,
+					_mutationSourceOverride: isOpaque ? "opaque-script" : undefined,
+					// #5616: a credited script write is authored for the blocker channel
+					// and the gate, but no pre-write check covered its bytes, so the read
+					// guard keeps them UNKNOWN as before, and pi-lens's format and
+					// autofix (and their agent_end queues) leave them alone.
+					_readGuardAuthorship: recognizedAuthoredSet.has(wp),
+					_pathAlreadyResolved: true,
+					_ownWriteStamp: {
+						stampFileTime: false,
+						...(toolCallId !== undefined && { toolCallId }),
+					},
+					// Opaque recovery is mutation evidence only. The synthetic call still
+					// records freshness and runs diagnostics, but it cannot format/autofix
+					// or issue an edit-directed blocker/actionable instruction. A call
+					// credited with the write (#5616) gets the instructions, not the writers.
+					_allowAutonomousWriters:
+						recognizedAuthoredSet.has(wp) || scriptCredited.has(wp),
+					// #5616: what the withheld line may say pi-lens knows: a recovered
+					// path changed in this call's window; any other was named by it.
+					_withheldEvidence: isOpaque ? "changed" : "named",
+					_sessionGeneration: writeSession,
+					// #6296 r7: the outer entry's cell capture, never the replacement
+					// cell a shutdown may have swapped in while this re-entry queued.
+					_cascadeOwner: cascadeOwner,
+					// #6009: past the cap the path is recorded and not analysed.
+					_dispatchCapped: cappedWriteSet.has(wp),
+				}),
+			);
 			if (syntheticResult) {
 				// #1590: forward verbatim. The synthetic call phrased its own notice,
 				// so a second verdict out here could only contradict it.
@@ -3436,7 +3433,7 @@ export async function handleToolResult(
 			const parsedSpans = extractReadPathsFromCommand(
 				command,
 				workspaceRoot,
-				(candidate) => isRecordableProjectPath(candidate, workspaceRoot),
+				isRecordable,
 				clipped,
 			);
 			let spans = parsedSpans;
@@ -3487,7 +3484,7 @@ export async function handleToolResult(
 				}
 			}
 			for (const span of spans) {
-				if (!isRecordableProjectPath(span.filePath, workspaceRoot)) continue;
+				if (!isRecordable(span.filePath)) continue;
 				deps.readGuard?.recordRead({
 					filePath: span.filePath,
 					requestedOffset: span.offset,
@@ -3775,8 +3772,7 @@ export async function handleToolResult(
 				}),
 			getStoredLineHashes: (candidate) =>
 				storedLineHashesFor(deps.readGuard, candidate),
-			isRecordable: (candidate) =>
-				isRecordableProjectPath(candidate, workspaceRoot),
+			isRecordable,
 			dbg,
 		});
 		observedReplayed = observed.replayed;

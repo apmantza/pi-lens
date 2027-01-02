@@ -1918,6 +1918,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
 	},
+	// 2027-01-02 (#6895): two sessions in two git folders; each one's commit is
+	// held on its own folder's blockers only.
+	"real-process-spawn:index-6895-session-own-folder.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the commit gate reads which checkout a commit is made in from real git folders; a stubbed answer would be the thing under test",
+	},
 	// 2026-12-01 (#5831): the file's MCP hosts were spawned through the harness;
 	// its exit-join case spawns one runner through safeSpawnAsync, whose row
 	// removal is chained on that child's real close.

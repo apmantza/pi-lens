@@ -207,8 +207,8 @@ describe("pi context delivers the primary's own queued advisory (#3748)", () => 
  *
  * Real: the extension, both session starts, the real `tool_result` handler and
  * its root classification, the advisory queue and the `context_with_system`
- * drain. The secondary's root sits OUTSIDE the primary's, so the coordinator's
- * root classifies the secondary's edit.
+ * drain. The secondary works in the primary's folder and edits outside it: a
+ * session's edit is judged against its own folder (#6895).
  */
 describe("a tool_result advisory reaches the session that made the edit (#5108 F1)", () => {
 	async function twoSessions(secondaryRoot: string) {
@@ -247,7 +247,7 @@ describe("a tool_result advisory reaches the session that made the edit (#5108 F
 	it("delivers the outside-root notice to the secondary, not the primary", async () => {
 		const file = path.join(outsideRoot, "outside.ts");
 		fs.writeFileSync(file, "export const value = 1;\n");
-		const { pi, contextOf } = await twoSessions(outsideRoot);
+		const { pi, contextOf } = await twoSessions(tmpDir);
 		await pi.emit(
 			"tool_result",
 			{
@@ -256,10 +256,10 @@ describe("a tool_result advisory reaches the session that made the edit (#5108 F
 				input: { path: file },
 				content: [{ type: "text", text: "ok" }],
 			},
-			makeCtx({ cwd: outsideRoot, sessionId: "pi-5108-secondary" }),
+			makeCtx({ cwd: tmpDir, sessionId: "pi-5108-secondary" }),
 		);
 
-		const secondary = await contextOf(outsideRoot, "pi-5108-secondary");
+		const secondary = await contextOf(tmpDir, "pi-5108-secondary");
 		const primary = await contextOf(tmpDir, "pi-5108-primary");
 		expect(secondary).toContain("outside the session root");
 		expect(secondary).toContain("outside.ts");
@@ -267,15 +267,15 @@ describe("a tool_result advisory reaches the session that made the edit (#5108 F
 	});
 
 	it("delivers the adopted-project notice to the secondary, not the primary", async () => {
-		// A project marker makes the secondary's root a separate project of the
-		// coordinator's, the `adopted` class.
+		// A project marker makes the folder a separate project, the `adopted`
+		// class.
 		fs.writeFileSync(
 			path.join(outsideRoot, "package.json"),
 			'{"name":"adopted-5108"}\n',
 		);
 		const file = path.join(outsideRoot, "adopted.ts");
 		fs.writeFileSync(file, "export const value = 1;\n");
-		const { pi, contextOf } = await twoSessions(outsideRoot);
+		const { pi, contextOf } = await twoSessions(tmpDir);
 		await pi.emit(
 			"tool_result",
 			{
@@ -284,10 +284,10 @@ describe("a tool_result advisory reaches the session that made the edit (#5108 F
 				input: { path: file },
 				content: [{ type: "text", text: "ok" }],
 			},
-			makeCtx({ cwd: outsideRoot, sessionId: "pi-5108-secondary" }),
+			makeCtx({ cwd: tmpDir, sessionId: "pi-5108-secondary" }),
 		);
 
-		const secondary = await contextOf(outsideRoot, "pi-5108-secondary");
+		const secondary = await contextOf(tmpDir, "pi-5108-secondary");
 		const primary = await contextOf(tmpDir, "pi-5108-primary");
 		expect(secondary).toContain("as a separate project");
 		expect(primary).not.toContain("as a separate project");

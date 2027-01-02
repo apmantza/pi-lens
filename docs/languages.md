@@ -454,7 +454,8 @@ file that sets it supplies the whole list. pi-lens never merges two lists.
 A project's `.pi-lens.json` can set `languages` without pi marking the
 project trusted. `languages` only picks among tools that already exist, and
 it cannot add a command to run. A tool that runs project code still needs
-trust before it starts.
+trust before it starts. A second session in the same pi process that works in
+another folder needs pi's saved answer for that folder.
 
 ## When a project has its own tool config
 
