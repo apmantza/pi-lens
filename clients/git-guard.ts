@@ -2533,9 +2533,10 @@ export function writeGitGuardRecord(
 			) ?? [],
 	)) {
 		const text = pathKeyText(key);
-		const observed =
-			runtime.blockers?.recordedHashOf(resolveGuardPath(file, cwd)) ??
-			earlier?.[text];
+		const filePath = resolveGuardPath(file, cwd);
+		const observed = runtime.blockers?.hasInlineBlocker(filePath)
+			? runtime.blockers.recordedHashOf(filePath)
+			: earlier?.[text];
 		if (observed !== undefined && text in fileContentHashes)
 			fileContentHashes[text] = observed;
 	}
@@ -3499,8 +3500,8 @@ function sectionBody(file: string, [header = "", ...body]: string[]): string {
  * hand-off), so the look that follows asks git about them as about any other.
  * Only while the record is about the present project state.
  *
- * #5968: with `others`, those of sessions other than the committing one whose
- * file is there and in the committed tree. Their stored hash says whether the
+ * #5968: with `otherThan`, the committing session, those of every other session
+ * whose file is there. Their stored hash says whether the
  * file changed since. Text no file owns keeps its whole partition stored, and
  * the gate refuses on it (`session_mismatch`).
  */
@@ -3508,41 +3509,42 @@ export function adoptStoredBlockers(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	cwd: string,
-	others?: { me: string; inScope: ((file: string) => boolean) | undefined },
+	otherThan?: string,
 ): void {
 	const stored = cacheRecord(cacheManager, cwd);
 	if (!stored) return;
-	if (!others && stored.projectSeqEnd !== runtime.projectSeq) return;
+	if (otherThan === undefined && stored.projectSeqEnd !== runtime.projectSeq)
+		return;
 	for (const { sessionId, blockerWrittenAt, ...partition } of recordPartitions(
 		stored,
 	)) {
-		if (others && sessionId === others.me) continue;
+		if (sessionId === otherThan) continue;
 		const { sections, unowned } = splitBlockerSections(
 			partition.blockerContent,
 			partition.blockingFiles,
 			cwd,
 		);
-		if (others && unowned) continue;
+		if (otherThan !== undefined && unowned) continue;
 		for (const { file, lines } of sections) {
 			const filePath = resolveGuardPath(file, cwd);
 			const missing = currentFileFingerprint(filePath) === "missing";
-			if (missing === (others !== undefined)) continue;
-			if (others?.inScope && !others.inScope(filePath)) continue;
+			if (missing === (otherThan !== undefined)) continue;
 			const hash =
 				stored.fileContentHashes[pathKeyText(guardPathKey(filePath, cwd))];
 			runtime.blockers.adoptStoredBlocker(
 				{
 					filePath,
-					summary: others
-						? sectionBody(file, lines)
-						: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
+					summary:
+						otherThan !== undefined
+							? sectionBody(file, lines)
+							: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
 					// A file that could not be read then has no bytes to compare.
 					recordedHash: hash?.startsWith("unreadable:") ? undefined : hash,
-					...(others && { stored: true }),
-					...(!others &&
-						blockerWrittenAt !== undefined && {
-							recordedAtMs: blockerWrittenAt,
-						}),
+					...(otherThan !== undefined
+						? { stored: true }
+						: blockerWrittenAt !== undefined && {
+								recordedAtMs: blockerWrittenAt,
+							}),
 				},
 				sessionId,
 			);
@@ -3715,7 +3717,7 @@ function judgeCommit(
 		// find it changed refuses once instead, and asks for the re-check. Same
 		// session, same resync.
 		// #5968: whichever session recorded it, here or in the stored record.
-		adoptStoredBlockers(runtime, cacheManager, cwd, { me, inScope });
+		adoptStoredBlockers(runtime, cacheManager, cwd, me);
 		const changed = runtime.blockers.retireInlineBlockersChangedOnDisk({
 			sessionId,
 			gate: { inScope },

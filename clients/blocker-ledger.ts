@@ -2252,7 +2252,7 @@ export class BlockerLedger {
 				continue;
 			}
 			this._pendingInlineBlockers.delete(existing.filePath);
-			if (goneImport === undefined && !existing.policySuppressed)
+			if (goneImport === undefined)
 				this._released.set(existing.filePath, {
 					blocker: {
 						...existing,
@@ -2292,8 +2292,7 @@ export class BlockerLedger {
 			)
 				continue;
 			this._released.delete(blocker.filePath);
-			if (!this._pendingInlineBlockers.has(blocker.filePath))
-				this._pendingInlineBlockers.set(blocker.filePath, blocker);
+			this._pendingInlineBlockers.set(blocker.filePath, blocker);
 		}
 	}
 

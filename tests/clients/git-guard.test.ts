@@ -4610,6 +4610,155 @@ describe("#5968: another session's stored section is judged by its file", () => 
 		}
 	});
 
+	it.each(["clean check", "new blocker"] as const)(
+		"does not call a released file unchecked after this session's own %s of it",
+		(answer) => {
+			// RECURRENCE GUARDED: a notice that outlives the check it asks for
+			// (#5968): it would name a file pi-lens has read since.
+			const env = setupTestEnvironment("pi-lens-5968-answered-");
+			try {
+				const { files, runtime, commit, fixOutside } = storedFor(env.tmpDir, [
+					"a.ts",
+				]);
+				const file = files[0] ?? "";
+				fixOutside();
+				commit();
+				expect(commit()).toEqual({ block: false });
+				if (answer === "new blocker") ownBlocker(runtime, file);
+				else runtime.blockers.clearInlineBlockers(file, 99);
+				expect(
+					uncheckedCommitNotice(runtime, env.tmpDir, {
+						toolName: "bash",
+						input: { command: "git commit -m x" },
+					}),
+				).toBeUndefined();
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	it("lets nothing go while the same session's text names no file", () => {
+		// RECURRENCE GUARDED: #4750 through the #5968 release: a CVE report that
+		// names no file is answered by no outside fix beside it.
+		const env = setupTestEnvironment("pi-lens-5968-unowned-");
+		try {
+			const { commit, fixOutside } = storedFor(
+				env.tmpDir,
+				["a.ts"],
+				(stored) => ({
+					...stored,
+					blockerContent: `CRITICAL CVE-1\n\n${stored.blockerContent}`,
+				}),
+			);
+			fixOutside();
+			for (let turn = 0; turn < 3; turn += 1)
+				expect(commit().reason).toContain("(session_mismatch)");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("still refuses for a missing file the stored record is no longer current about", () => {
+		// RECURRENCE GUARDED: #6746: nothing asked git where the file went, so a
+		// commit that carries the blocked bytes at a new path must not pass.
+		const env = setupTestEnvironment("pi-lens-5968-missing-");
+		try {
+			const { files, commit } = storedFor(env.tmpDir, ["a.ts"], (stored) => ({
+				...stored,
+				projectSeqEnd: stored.projectSeqEnd + 1,
+			}));
+			fs.renameSync(files[0] ?? "", path.join(env.tmpDir, "moved.ts"));
+			expect(commit().reason).toContain("(session_mismatch)");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("takes the released section out without storing that session's other blockers here", () => {
+		// RECURRENCE GUARDED: #5052 (a blocker stored in a cache its own session
+		// does not write, so that session's fix never takes it out).
+		const env = setupTestEnvironment("pi-lens-5968-trim-");
+		try {
+			const { runtime, cache, commit, fixOutside } = storedFor(env.tmpDir, [
+				"a.ts",
+			]);
+			const live = path.join(env.tmpDir, "b.ts");
+			fs.writeFileSync(live, "debugger;\n");
+			runtime.blockers.recordInlineBlockers(
+				live,
+				"still broken",
+				runtime.nextWriteIndex(),
+				["tsc"],
+				[1],
+				{ size: 10, sha256: hashFileBytes(live) },
+				undefined,
+				undefined,
+				undefined,
+				EARLIER,
+			);
+			fixOutside();
+			commit();
+			expect(commit().reason).toContain("still broken");
+			expect(storedData(cache, env.tmpDir)).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("stores the hash of the bytes this session's newest blocker was found in", () => {
+		// RECURRENCE GUARDED: a slip of #5968 itself: the stored hash was kept
+		// through the owner's own next blocking write, so the next process read
+		// that write as an outside change and let the blocker go.
+		const env = setupTestEnvironment("pi-lens-5968-own-hash-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			const runtime = sessionA(env.tmpDir);
+			const cache = new CacheManager(false);
+			for (const [bytes, baseline] of [
+				["debugger;\n", true],
+				["debugger; // again\n", true],
+				["debugger; // no baseline\n", false],
+			] as const) {
+				fs.writeFileSync(file, bytes);
+				runtime.blockers.recordInlineBlockers(
+					file,
+					"still broken",
+					runtime.nextWriteIndex(),
+					["tsc"],
+					[1],
+					baseline
+						? { size: bytes.length, sha256: hashFileBytes(file) }
+						: undefined,
+				);
+				syncGitGuardRecord(runtime, cache, env.tmpDir, file);
+				expect(
+					Object.values(storedData(cache, env.tmpDir)?.fileContentHashes ?? {}),
+				).toEqual([hashFileBytes(file)]);
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("refuses again for the same outside change once the recorded bytes were back in between", () => {
+		// RECURRENCE GUARDED: #5968's decision, a change starts its own refusal: a
+		// refusal spent before a revert let the later change through unnamed.
+		const env = setupTestEnvironment("pi-lens-5968-again-");
+		try {
+			const { files, commit, fixOutside } = storedFor(env.tmpDir, ["a.ts"]);
+			fixOutside();
+			expect(commit().reason).toContain("changed outside pi-lens");
+			fs.writeFileSync(files[0] ?? "", "debugger;\n");
+			expect(commit().reason).toContain("issue 1 is unsafe");
+			fixOutside();
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("keeps the blocker out of this session's own store", () => {
 		// RECURRENCE GUARDED: a design slip of #5968 itself: judged in the ledger
 		// and left there, another session's blocker joined this one's turn end.
