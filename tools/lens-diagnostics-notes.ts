@@ -70,6 +70,20 @@ export function notRequestedReason(host: LensToolHost): string {
 	);
 }
 
+/** The rule a project delta row names in its text and in its data. */
+export function projectDeltaRule(diagnostic: ProjectDiagnostic): string {
+	return diagnostic.rule ?? diagnostic.code ?? diagnostic.runner;
+}
+
+/** The rule a warning delta row names in its text and in its data. */
+export function deltaWarningRule(w: {
+	rule?: string;
+	code?: string;
+	tool?: string;
+}): string | undefined {
+	return w.rule ?? w.code ?? w.tool;
+}
+
 export function formatProjectDeltaDiagnostic(
 	diagnostic: ProjectDiagnostic,
 	stale: boolean,
@@ -84,7 +98,7 @@ export function formatProjectDeltaDiagnostic(
 		: diagnostic.semantic === "blocking" || diagnostic.severity === "error"
 			? "🔴"
 			: "ℹ";
-	const rule = diagnostic.rule ?? diagnostic.code ?? diagnostic.runner;
+	const rule = projectDeltaRule(diagnostic);
 	const where = stale ? STALE_LINE_MARKER : `L${diagnostic.line ?? "?"}`;
 	return `  ${marker} ${where}  ${rule}  ${diagnostic.message}`;
 }
@@ -216,28 +230,51 @@ export function uncheckedRows(
 /** The data of one line of the delta report; a demoted line has no coordinate. */
 export function deltaItem(
 	file: string,
-	line: string,
 	owner: unknown,
+	rule: string | undefined,
+	stale: boolean,
 ): ToolDataItem {
 	const w = owner as {
 		line?: number;
 		column?: number;
 		severity?: string;
-		rule?: string;
-		code?: string;
-		tool?: string;
-		runner?: string;
 		message: string;
 	};
-	const stale = line.includes(STALE_LINE_MARKER);
 	return diagnosticItem(file, {
 		line: stale ? undefined : w.line,
 		col: w.column,
 		severity: w.severity,
-		rule: w.rule ?? w.code ?? w.tool ?? w.runner,
+		rule,
 		message: w.message,
 		stale,
 	});
+}
+
+/** One actionable/quality delta row's data, from its record. */
+export function deltaWarningItem(file: string, owner: unknown): ToolDataItem {
+	const w = owner as {
+		rule?: string;
+		code?: string;
+		tool?: string;
+		stale?: boolean;
+	};
+	return deltaItem(file, owner, deltaWarningRule(w), w.stale === true);
+}
+
+/** One project delta row's data and error tier, from its record. */
+export function deltaProjectItem(
+	file: string,
+	owner: unknown,
+): { data: ToolDataItem; error: boolean } {
+	const { diagnostic, stale } = owner as {
+		diagnostic: ProjectDiagnostic;
+		stale: boolean;
+	};
+	return {
+		data: deltaItem(file, diagnostic, projectDeltaRule(diagnostic), stale),
+		error:
+			diagnostic.severity === "error" || diagnostic.semantic === "blocking",
+	};
 }
 
 /** Files a report names as not checked before it says `+N more`. */

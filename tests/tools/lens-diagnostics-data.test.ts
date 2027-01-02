@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IN_FLIGHT_REASON } from "../../clients/dispatch/types.js";
+import { STALE_LINE_MARKER } from "../../clients/stale-marker.js";
 import {
 	clearWidgetState,
 	recordDiagnostics,
@@ -198,6 +199,37 @@ describe("lens_diagnostics typed data (#6776)", () => {
 		summary: { warnings: 1 },
 	};
 
+	function deltaReport(
+		overrides: {
+			message?: string;
+			generatedAt?: string;
+			reVerifyIncomplete?: boolean;
+			tool?: string;
+		} = {},
+	) {
+		return {
+			...(overrides.generatedAt !== undefined && {
+				generatedAt: overrides.generatedAt,
+			}),
+			files: [
+				{
+					filePath: file,
+					...(overrides.reVerifyIncomplete && { reVerifyIncomplete: true }),
+					warnings: [
+						{
+							...warnings.files[0]!.warnings[0]!,
+							...(overrides.message !== undefined && {
+								message: overrides.message,
+							}),
+							...(overrides.tool !== undefined && { tool: overrides.tool }),
+						},
+					],
+				},
+			],
+			summary: { warnings: 1 },
+		};
+	}
+
 	it("mode=delta holds the warning its text holds", async () => {
 		warnings.files[0]!.filePath = file;
 		const { text, data } = await call(
@@ -208,6 +240,134 @@ describe("lens_diagnostics typed data (#6776)", () => {
 		expect(data?.items, JSON.stringify(data)).toMatchObject([
 			{ file: "a.ts", line: 3, message: MESSAGE },
 		]);
+	});
+
+	it("keeps a fresh finding whose message quotes the stale marker", async () => {
+		const message = `finding quotes ${STALE_LINE_MARKER}`;
+		const { text, data } = await call(
+			{ mode: "delta" },
+			{
+				cache: {
+					"actionable-warnings": deltaReport({
+						message,
+						generatedAt: new Date().toISOString(),
+					}),
+				},
+			},
+		);
+		expect(text).toContain("L3");
+		expect(data?.items?.[0]).toMatchObject({
+			file: "a.ts",
+			line: 3,
+			message,
+		});
+		expect(data?.items?.[0]?.stale).toBeUndefined();
+	});
+
+	it("marks a delta row stale from the record", async () => {
+		const { text, data } = await call(
+			{ mode: "delta" },
+			{
+				cache: {
+					"actionable-warnings": deltaReport({
+						generatedAt: new Date(Date.now() - 120_000).toISOString(),
+					}),
+				},
+			},
+		);
+		expect(text).toContain(STALE_LINE_MARKER);
+		expect(data?.items?.[0]).toMatchObject({ file: "a.ts", stale: true });
+		expect(data?.items?.[0]?.line).toBeUndefined();
+	});
+
+	it("keeps the warning tier's rule fallback out of the delta data", async () => {
+		const { text, data } = await call(
+			{ mode: "delta" },
+			{
+				cache: {
+					"actionable-warnings": {
+						generatedAt: new Date().toISOString(),
+						files: [
+							{
+								filePath: file,
+								warnings: [
+									{
+										line: 3,
+										runner: "eslint-only-runner",
+										message: MESSAGE,
+										severity: "warning",
+									},
+								],
+							},
+						],
+						summary: { warnings: 1 },
+					},
+				},
+			},
+		);
+		expect(text).not.toContain("eslint-only-runner");
+		expect(data?.items?.[0]?.rule).toBeUndefined();
+	});
+
+	it("names a file whose re-verify pass was incomplete", async () => {
+		const { text, data } = await call(
+			{ mode: "delta" },
+			{
+				cache: {
+					"actionable-warnings": deltaReport({
+						generatedAt: new Date().toISOString(),
+						reVerifyIncomplete: true,
+					}),
+				},
+			},
+		);
+		expect(text).toContain("(re-verify incomplete)");
+		expect(data?.notChecked).toContainEqual({
+			what: "a.ts",
+			reason: "re-verify incomplete",
+		});
+	});
+
+	it("names the omitted auxiliary rows when auxiliary=none", async () => {
+		const { text, data } = await call(
+			{ mode: "delta", auxiliary: "none" },
+			{
+				cache: {
+					"actionable-warnings": deltaReport({
+						generatedAt: new Date().toISOString(),
+						tool: "ast-grep",
+					}),
+				},
+			},
+		);
+		const gap = data?.notChecked.find(
+			(row) => row.what === "findings not listed",
+		);
+		expect(gap, JSON.stringify(data)).toBeDefined();
+		expect(gap!.reason).toContain(
+			'Auxiliary findings omitted (auxiliary="none")',
+		);
+		expect(text).toContain(gap!.reason);
+	});
+
+	it("names a file whose row list was capped in mode=all", async () => {
+		recordDiagnostics(
+			file,
+			Array.from({ length: 51 }, (_, index) => ({
+				tool: "eslint",
+				rule: "r",
+				message: `finding ${index}`,
+				severity: "warning",
+				line: 2,
+			})),
+		);
+		const { text, data } = await call({ mode: "all" });
+		expect(data?.items).toHaveLength(50);
+		const gap = data?.notChecked.find(
+			(row) => row.what === "a.ts" && row.reason.includes("more in this file"),
+		);
+		expect(gap, JSON.stringify(data)).toBeDefined();
+		expect(text).toContain(gap!.reason);
 	});
 
 	it("mode=delta with nothing new is empty, and unavailable beside an unchecked file", async () => {

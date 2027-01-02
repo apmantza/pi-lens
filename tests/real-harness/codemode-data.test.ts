@@ -22,6 +22,7 @@ import {
 const realPiAvailable =
 	spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
 const tool = createAstGrepSearchTool({} as never);
+const diagnosticsTool = createLensDiagnosticsTool({} as never, {} as never);
 
 // TypeScript answers with one error, YAML answers with none, the Python server
 // never starts: the three cases a script has to tell apart.
@@ -119,6 +120,12 @@ describe.skipIf(!realPiAvailable)(
 				expect(seen.find((t) => t.name === "ast_grep_search")).toMatchObject({
 					descriptionBytes: Buffer.byteLength(tool.description),
 					schemaBytes: Buffer.byteLength(JSON.stringify(tool.parameters)),
+				});
+				expect(seen.find((t) => t.name === "lens_diagnostics")).toMatchObject({
+					descriptionBytes: Buffer.byteLength(diagnosticsTool.description),
+					schemaBytes: Buffer.byteLength(
+						JSON.stringify(diagnosticsTool.parameters),
+					),
 				});
 			});
 		}, 60_000);

@@ -265,6 +265,20 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 		);
 	}, 30_000);
 
+	it("names the missing primary language server in the file-route data", async () => {
+		fs.writeFileSync(probe, '{"fake-lsp-clean": }\n');
+
+		const result = await diagnose("all", { path: probe });
+
+		const gap = (result.data?.notChecked ?? []).find(
+			(row) =>
+				row.what === probe &&
+				row.reason.includes("Primary LSP (json): not available"),
+		);
+		expect(gap, JSON.stringify(result.data)).toBeDefined();
+		expect(result.text).toContain(gap!.reason);
+	}, 30_000);
+
 	it("names the missing language server in a batch check", async () => {
 		fs.writeFileSync(probe, '{"fake-lsp-clean": }\n');
 		fs.writeFileSync(secondProbe, '{"fake-lsp-clean": 1,}\n');

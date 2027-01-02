@@ -208,7 +208,9 @@ import {
 import { detectFileRolesBatch } from "../clients/file-role.js";
 import {
 	analyzerNotes,
-	deltaItem,
+	deltaProjectItem,
+	deltaWarningItem,
+	deltaWarningRule,
 	uncheckedRows,
 	auxSessionSuffix,
 	formatLspServerBreakdown,
@@ -1215,10 +1217,9 @@ function appendProjectDiagnosticsDeltaLines(
 	for (const [filePath, fileDiagnostics] of byFile) {
 		const group = getDeltaFileGroup(groups, cwd, filePath);
 		for (const diagnostic of fileDiagnostics) {
-			group.projectLines.push(
-				formatProjectDeltaDiagnostic(diagnostic, staleSet.has(diagnostic)),
-			);
-			group.projectOwners.push(diagnostic);
+			const stale = staleSet.has(diagnostic);
+			group.projectLines.push(formatProjectDeltaDiagnostic(diagnostic, stale));
+			group.projectOwners.push({ diagnostic, stale });
 		}
 	}
 	return {
@@ -1816,7 +1817,7 @@ function formatDeltaMode(
 		for (const w of file.warnings) {
 			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
 			group.actionableLines.push(
-				`  ⚠ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
+				`  ⚠ ${where}  ${deltaWarningRule(w)}  ${w.message}`,
 			);
 			group.actionableOwners.push(w);
 		}
@@ -1834,7 +1835,7 @@ function formatDeltaMode(
 		for (const w of file.warnings) {
 			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
 			group.qualityLines.push(
-				`  ℹ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
+				`  ℹ ${where}  ${deltaWarningRule(w)}  ${w.message}`,
 			);
 			group.qualityOwners.push(w);
 		}
@@ -1874,10 +1875,10 @@ function formatDeltaMode(
 	const deltaAdaptedByItem = new Map(
 		deltaAdapted.map((entry) => [entry.item, entry]),
 	);
-	const owned = (line: string, owner: unknown, file: string) => ({
+	const owned = (line: string, owner: unknown, data: ToolDataItem) => ({
 		line,
 		row: deltaAdaptedByItem.get(owner as never),
-		data: deltaItem(file, line, owner),
+		data,
 	});
 	const listingGroups: AuxiliaryListingGroup[] = [...groups.values()].map(
 		(group) => {
@@ -1892,19 +1893,18 @@ function formatDeltaMode(
 				header: group.rel,
 				trailerLines,
 				entries: [
-					...group.actionableLines.map((line, index) =>
-						owned(line, group.actionableOwners[index], group.rel),
-					),
-					...group.qualityLines.map((line, index) =>
-						owned(line, group.qualityOwners[index], group.rel),
-					),
+					...group.actionableLines.map((line, index) => {
+						const owner = group.actionableOwners[index];
+						return owned(line, owner, deltaWarningItem(group.rel, owner));
+					}),
+					...group.qualityLines.map((line, index) => {
+						const owner = group.qualityOwners[index];
+						return owned(line, owner, deltaWarningItem(group.rel, owner));
+					}),
 					...group.projectLines.map((line, index) => {
-						const owner = group.projectOwners[index] as ProjectDiagnostic;
-						return {
-							...owned(line, owner, group.rel),
-							error:
-								owner.severity === "error" || owner.semantic === "blocking",
-						};
+						const owner = group.projectOwners[index];
+						const { data, error } = deltaProjectItem(group.rel, owner);
+						return { ...owned(line, owner, data), error };
 					}),
 				],
 			};
