@@ -65,9 +65,9 @@ import {
 	renderLspNavigationText,
 	symbolKindLabel,
 } from "./lsp-navigation-text.js";
+import { auxiliaryCoverageLine } from "./lsp-diagnostics-rows.js";
 import {
 	applyProbeFindingPolicy,
-	auxiliaryCoverageLine,
 	checkFile,
 	mergeWithheld,
 	primaryVerdictLine,

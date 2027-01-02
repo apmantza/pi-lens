@@ -306,7 +306,9 @@ describe("lens_diagnostics typed data (#6776)", () => {
 			},
 		);
 		expect(text).not.toContain("eslint-only-runner");
-		expect(data?.items?.[0]?.rule).toBeUndefined();
+		expect(data?.items).toHaveLength(1);
+		expect(data?.items[0]).toMatchObject({ message: MESSAGE });
+		expect(data?.items[0]?.rule).toBeUndefined();
 	});
 
 	it("names a file whose re-verify pass was incomplete", async () => {
@@ -386,6 +388,39 @@ describe("lens_diagnostics typed data (#6776)", () => {
 			reason: IN_FLIGHT_REASON,
 		});
 	});
+
+	// Recurrence: rows a rule filter left out reached a script as "empty".
+	it.each(["delta", "all"])(
+		"says in mode=%s that the rule filters left every row out",
+		async (mode) => {
+			recordDiagnostics(file, [
+				{
+					tool: "eslint",
+					rule: "r",
+					message: MESSAGE,
+					severity: "warning",
+					line: 2,
+				},
+			]);
+			const { text, data } = await call(
+				{ mode, includeRules: ["nothing-has-this-rule"] },
+				{
+					cache: {
+						"actionable-warnings": deltaReport({
+							generatedAt: new Date().toISOString(),
+						}),
+					},
+				},
+			);
+			expect(data?.items).toEqual([]);
+			expect(data?.status).toBe("unavailable");
+			const gap = data?.notChecked.find((row) =>
+				row.reason.includes("excluded by includeRules/excludeRules"),
+			);
+			expect(gap, JSON.stringify(data)).toBeDefined();
+			expect(text).toContain(gap!.reason);
+		},
+	);
 
 	it("a row the severity filter hides does not make a delta unavailable", async () => {
 		warnings.files[0]!.filePath = file;

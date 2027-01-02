@@ -29,6 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { ToolData } from "../../tools/tool-data.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -80,7 +81,11 @@ async function diagnose(
 	params: Record<string, unknown>,
 	getFlag?: (name: string, filePath?: string) => boolean | string | undefined,
 	confirmed?: ConfirmedNoBlockers[],
-): Promise<{ text: string; details: Record<string, unknown> }> {
+): Promise<{
+	text: string;
+	details: Record<string, unknown>;
+	data: ToolData | undefined;
+}> {
 	const { createLspDiagnosticsTool } =
 		await import("../../tools/lsp-diagnostics.js");
 	const { getLSPService } = await import("../../clients/lsp/index.js");
@@ -98,10 +103,12 @@ async function diagnose(
 	)) as {
 		content: Array<{ text?: string }>;
 		details?: Record<string, unknown>;
+		structuredContent?: ToolData;
 	};
 	return {
 		text: String(result.content[0]?.text),
 		details: result.details ?? {},
+		data: result.structuredContent,
 	};
 }
 
@@ -455,6 +462,19 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		expect(after.text).not.toContain(OPENGREP_FINDING);
 		// #6680: the switched-off row must not reappear through the summary either.
 		expect(after.text).not.toContain("opengrep:FAKE1001");
+	});
+
+	// Recurrence: a script read "empty" from a two-file check whose one scanner
+	// was switched off; only the one-file check named it (#6776).
+	it("names the switched-off scanner once in the data of a batch", async () => {
+		const one = await diagnose({ path: probe }, noOpengrep);
+		const two = await diagnose({ paths: [probe, secondProbe] }, noOpengrep);
+
+		const named = (data: ToolData | undefined) =>
+			(data?.notChecked ?? []).filter((row) => row.what === "opengrep");
+		expect(named(one.data)).toHaveLength(1);
+		expect(named(two.data)).toEqual(named(one.data));
+		expect(two.data?.status).toBe("unavailable");
 	});
 
 	// The YAML server never starts, so the cases below reach the clientless

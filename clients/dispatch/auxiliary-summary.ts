@@ -1440,10 +1440,17 @@ export function auxiliaryDisclosures(
 	];
 }
 
-/** Why a report lists fewer findings than it matched, in its own words. */
+/**
+ * Why a report lists fewer findings than it matched, in the report's own words:
+ * its {@link auxiliaryDisclosures} and suppression line, the summary, the cut.
+ */
 export function unlistedReasons(
 	plan: AuxiliaryPlan<AuxiliaryRow>,
-	truncatedByChars: boolean,
+	said: {
+		disclosures: readonly string[];
+		suppressedLine?: string | undefined;
+		truncatedByChars: boolean;
+	},
 ): string[] {
 	const summary = plan.summaryOutOfRange
 		? plan.summaryFooter[0]
@@ -1451,9 +1458,12 @@ export function unlistedReasons(
 			? plan.summaryBlock.lines.find((line) => line !== "")
 			: undefined;
 	return [
-		...(plan.omittedLine !== undefined ? [plan.omittedLine] : []),
+		...said.disclosures,
+		...(said.suppressedLine ? [said.suppressedLine] : []),
 		...(summary !== undefined ? [summary] : []),
-		...(truncatedByChars ? ["The list was cut to the output budget."] : []),
+		...(said.truncatedByChars
+			? ["The list was cut to the output budget."]
+			: []),
 	];
 }
 

@@ -34,6 +34,7 @@ import {
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
+import type { ToolData } from "../../tools/tool-data.js";
 
 const PREFIX = "pi-lens-1634-all-full-";
 const KEPT = "Cannot find name 'missing'.";
@@ -91,6 +92,13 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 		params: Record<string, unknown>,
 		diagnostics = serverDiagnostics(),
 	): Promise<string> {
+		return (await runBoth(params, diagnostics)).text;
+	}
+
+	async function runBoth(
+		params: Record<string, unknown>,
+		diagnostics = serverDiagnostics(),
+	): Promise<{ text: string; data: ToolData | undefined }> {
 		const service = makeLspServiceDouble({
 			runWorkspaceDiagnostics: vi.fn(async () => [
 				{ filePath: file, diagnostics, count: diagnostics.length },
@@ -108,8 +116,14 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 			new AbortController().signal,
 			null as never,
 			{ cwd: tmp } as never,
-		)) as { content: Array<{ text: string }> };
-		return result.content.map((c) => c.text).join("\n");
+		)) as {
+			content: Array<{ text: string }>;
+			structuredContent?: ToolData;
+		};
+		return {
+			text: result.content.map((c) => c.text).join("\n"),
+			data: result.structuredContent,
+		};
 	}
 
 	async function mark(
@@ -228,12 +242,22 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 		const full = await run({ mode: "full", paths: [file] });
 		await mark(KEPT, 1, 2304);
 		await mark(MARKED, 2, 2322);
-		const all = await run({ mode: "all", paths: [file] });
+		const { text: all, data } = await runBoth({ mode: "all", paths: [file] });
 
 		expect(rows(full)).toHaveLength(2);
 		expect(rows(all)).toEqual([]);
 		expect(all).toContain("suppressed by disposition: 2 finding(s)");
 		expect(all).toContain("Not a clean verdict");
+		expect(data).toMatchObject({
+			status: "unavailable",
+			items: [],
+			notChecked: [
+				{
+					what: "findings not listed",
+					reason: expect.stringContaining("Not a clean verdict"),
+				},
+			],
+		});
 	});
 
 	it("counts only what is hidden inside the call's paths and severity", async () => {

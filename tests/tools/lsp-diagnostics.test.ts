@@ -55,6 +55,7 @@ import {
 	checkFile,
 	createLspDiagnosticsTool,
 } from "../../tools/lsp-diagnostics.js";
+import type { ToolData } from "../../tools/tool-data.js";
 import {
 	normalizeMapKey,
 	toDisplayPath,
@@ -2099,6 +2100,51 @@ describe("lsp_diagnostics tool", () => {
 				expect(text).toContain("opengrep");
 				// The primary's own verdict is untouched — no silent-on-clean text.
 				expect(text).not.toContain("push-only, silent-on-clean");
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+
+		// Recurrence: beside a primary finding, a batch dropped the scanner that
+		// did not answer, so a script read the file as fully checked (#6776).
+		it("names an unanswered auxiliary in the data of a batch whose primary found something", async () => {
+			(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+				diags: [
+					{
+						severity: 1,
+						message: "primary finding",
+						source: "marksman",
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+					},
+				],
+				confirmation: "partial",
+				unconfirmedServerIds: ["opengrep"],
+			});
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-marksman-beside-"),
+			);
+			const files = ["a.md", "b.md"].map((name) => path.join(tmpDir, name));
+			for (const file of files) fs.writeFileSync(file, "# Example\n");
+
+			try {
+				const result = (await runMarkdown(
+					{ paths: files, severity: "all", serverScope: "all", waitMs: 500 },
+					files,
+				)) as { structuredContent?: ToolData };
+				const data = result.structuredContent;
+				expect(data?.items.map((item) => item.message)).toEqual([
+					"primary finding",
+					"primary finding",
+				]);
+				expect(data?.notChecked).toEqual(
+					files.map((file) => ({
+						what: toDisplayPath(file),
+						reason: expect.stringContaining("opengrep did not answer"),
+					})),
+				);
 			} finally {
 				removeTempDirSync(tmpDir);
 			}

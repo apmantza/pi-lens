@@ -15,6 +15,9 @@ import {
 	formatDisplayDiag,
 	formatDiag,
 	MAX_DIAGNOSTICS,
+	auxiliariesNotRun,
+	auxiliaryCoverageLine,
+	notRunRows,
 } from "./lsp-diagnostics-rows.js";
 import {
 	getLSPService,
@@ -27,7 +30,6 @@ import {
 	type WorkspaceDiagnosticsCacheContext,
 } from "../clients/lsp/workspace-diagnostics-cache.js";
 import {
-	auxiliaryServerAppliesToFile,
 	getServersForFileWithConfig,
 	primaryServerId,
 } from "../clients/lsp/config.js";
@@ -371,8 +373,10 @@ type FileDiagnosticResult = {
 	confirmation?: "clean" | "unconfirmed";
 	/** #5258: no recognized confirmation arrived for this content. */
 	unanswered?: true;
-	/** #5943: auxiliaries that did not confirm when the primary confirmed clean. */
+	/** Auxiliaries that did not answer, whatever the primary said. */
 	unconfirmedAuxiliaryServerIds?: readonly string[];
+	/** #5943: the primary confirmed clean, so only those auxiliaries are open. */
+	auxiliaryUnconfirmedOnly?: true;
 	/** #4638 review (F6): what the declaration withheld from this file's delivery. */
 	withheldCompile?: PythonCompileWithheld;
 	tooLargeReason?: string;
@@ -1848,8 +1852,11 @@ async function collectFileDiagnosticResult(
 			inconclusiveReason: STALE_RISK_REASON,
 		}),
 		...(rootFallback && { rootFallback }),
-		...(auxiliaryUnconfirmedOnly && {
+		...(unconfirmedServerIds.length > 0 && {
 			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
+		}),
+		...(auxiliaryUnconfirmedOnly && {
+			auxiliaryUnconfirmedOnly: true as const,
 		}),
 		...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
 		...(primaryNoDiagnostics &&
@@ -2030,19 +2037,6 @@ export function primaryVerdictLine(
 		: notCleanLine;
 }
 
-/**
- * #1470: names the auxiliaries a read does not speak for, so "no auxiliary
- * findings" can never be read as "the security scanners found nothing".
- */
-export function auxiliaryCoverageLine(
-	unconfirmedServerIds: readonly string[],
-	takesWaitMs = true,
-): string | undefined {
-	return unconfirmedServerIds.length > 0
-		? `Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(", ")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? "its findings are" : "their findings are"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? "that scanner" : "those scanners"}; re-check after the next edit.${takesWaitMs ? " waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner." : ""}`
-		: undefined;
-}
-
 async function runFileDiagnostics(
 	absPath: string,
 	severity: string,
@@ -2157,6 +2151,7 @@ async function runFileDiagnostics(
 	// stated as a count, never left to read as "nothing was wrong here"
 	// (AGENTS.md shape 10). Bounded: one line per call, whatever the count.
 	const suppressedLine = dispositionSuppressedLine(policy.suppressed);
+	const disclosures = auxiliaryDisclosures(plan);
 	// #4638 review (F6): the single-file route discloses a withheld row on the
 	// model-facing text exactly as the batch and directory renderers do; the
 	// ledger alone is silencing (AGENTS.md shape 10).
@@ -2165,12 +2160,11 @@ async function runFileDiagnostics(
 	// #4323 (#4391 F8): an auxiliary the operator turned off never ran, so a bare
 	// "No auxiliary findings." would read like a scanner result. Name it. A
 	// primary-only check never asks an auxiliary, so it keeps the plain line.
-	const notRunServerIds =
-		serverScope === "all" && excludeServerIds && excludeServerIds.size > 0
-			? [...excludeServerIds]
-					.filter((id) => auxiliaryServerAppliesToFile(id, absPath))
-					.sort()
-			: [];
+	const notRunServerIds = auxiliariesNotRun(
+		absPath,
+		serverScope,
+		excludeServerIds,
+	);
 	// #4956 F2: an enabled opt-in server is not "switched off"; the all-server
 	// door simply does not start it (its findings arrive with edits).
 	const noAuxiliaryLine = [
@@ -2206,7 +2200,7 @@ async function runFileDiagnostics(
 		if (auxiliaryAnsweredLine) before.push(auxiliaryAnsweredLine, "");
 		const after: string[] = [
 			...plan.summaryFooter,
-			...auxiliaryDisclosures(plan).flatMap((line) => ["", line]),
+			...disclosures.flatMap((line) => ["", line]),
 			...(coverageLine ? ["", coverageLine] : []),
 			...(suppressedLine ? ["", suppressedLine] : []),
 			...(withheldLine ? ["", withheldLine] : []),
@@ -2263,16 +2257,16 @@ async function runFileDiagnostics(
 			: []),
 		...noteRows("lsp", unavailable),
 		...unconfirmedServerIds.flatMap((id) => noteRows(id, coverageLine)),
-		...notRunServerIds.flatMap((id) =>
-			noteRows(id, auxiliaryNotRunSentences([id]).join(" ")),
-		),
+		...notRunRows(notRunServerIds),
 		...noteRows(
 			"findings not listed",
 			truncated ? diagnosticsCapSummary(total, limited.length, capped) : "",
 		),
-		...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
-			noteRows("findings not listed", reason),
-		),
+		...unlistedReasons(plan, {
+			disclosures,
+			suppressedLine,
+			truncatedByChars,
+		}).flatMap((reason) => noteRows("findings not listed", reason)),
 	];
 
 	return {
@@ -2450,12 +2444,9 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				rootFallbackReasons.add(describeRootFallback(result.rootFallback));
 			}
 			// #5943: primary confirmed clean, only auxiliary server(s) unconfirmed.
-			if (
-				result.unconfirmedAuxiliaryServerIds &&
-				result.unconfirmedAuxiliaryServerIds.length > 0
-			) {
+			if (result.auxiliaryUnconfirmedOnly) {
 				auxiliaryUnconfirmedCount += 1;
-				for (const serverId of result.unconfirmedAuxiliaryServerIds) {
+				for (const serverId of result.unconfirmedAuxiliaryServerIds ?? []) {
 					auxiliaryUnconfirmedServerIds.add(serverId);
 				}
 			}
@@ -2737,6 +2728,7 @@ async function collectBatchDiagnostics(
 	rootFallbackReasons: string[];
 	primaryUnavailable: PrimaryUnavailableTally;
 	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
+	notRunServerIds: ReadonlySet<string>;
 	outcomeCounts: Record<BatchFileOutcome, number>;
 	incompleteFiles: number;
 	// #6680: the aggregate auxiliary plan the renderer presents and counts from.
@@ -2941,6 +2933,11 @@ async function collectBatchDiagnostics(
 		rootFallbackReasons,
 		primaryUnavailable,
 		auxiliaryUnconfirmed,
+		notRunServerIds: new Set(
+			results.flatMap(({ file, error }) =>
+				error ? [] : auxiliariesNotRun(file, serverScope, excludeForFile(file)),
+			),
+		),
 		outcomeCounts,
 		incompleteFiles: Math.max(0, files.length - results.length),
 		plan,
@@ -3036,6 +3033,7 @@ async function runBatchFileDiagnostics(
 		rootFallbackReasons,
 		primaryUnavailable,
 		auxiliaryUnconfirmed,
+		notRunServerIds,
 		outcomeCounts,
 		incompleteFiles,
 		plan,
@@ -3218,11 +3216,19 @@ async function runBatchFileDiagnostics(
 			: assembled.text;
 
 	const gaps: NotChecked[] = [
-		...results
-			.filter((r) => r.outcome !== "clean" && r.outcome !== "findings")
-			.flatMap((r) =>
-				noteRows(shownFile(r.file), batchOutcomeReason(r) ?? r.outcome),
-			),
+		...results.flatMap((r) => {
+			const coverage = auxiliaryCoverageLine(
+				r.unconfirmedAuxiliaryServerIds ?? [],
+			);
+			const checked = r.outcome === "clean" || r.outcome === "findings";
+			const own = checked
+				? undefined
+				: (batchOutcomeReason(r) ?? (coverage ? undefined : r.outcome));
+			return [own, coverage].flatMap((reason) =>
+				noteRows(shownFile(r.file), reason),
+			);
+		}),
+		...notRunRows(notRunServerIds),
 		...noteRows(
 			"batch",
 			incompleteFiles > 0
@@ -3237,9 +3243,11 @@ async function runBatchFileDiagnostics(
 				? omittedDiagnosticsLine(omittedDiagnostics, omittedErrors)
 				: "",
 		),
-		...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
-			noteRows("findings not listed", reason),
-		),
+		...unlistedReasons(plan, {
+			disclosures,
+			suppressedLine,
+			truncatedByChars,
+		}).flatMap((reason) => noteRows("findings not listed", reason)),
 	];
 
 	return {

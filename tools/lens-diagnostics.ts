@@ -1932,9 +1932,10 @@ function formatDeltaMode(
 			),
 			...uncheckedRows(uncheckedSummaries, cwd),
 			...noteRows("paths", pathsScopeCacheOnlyNote(pathsScope)),
-			...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
-				noteRows("findings not listed", reason),
-			),
+			...unlistedReasons(plan, {
+				disclosures: deltaDisclosures,
+				truncatedByChars,
+			}).flatMap((reason) => noteRows("findings not listed", reason)),
 		]);
 
 	if (listingGroups.length === 0) {
@@ -3846,10 +3847,8 @@ async function formatAllMode(
 		resolveLensToolName("lens_diagnostics", sessionEvidence?.host ?? "pi"),
 	);
 	const auxKeptRows = new Set(plan.inline.map((entry) => entry.row));
-	const auxDisclosureLines = [
-		...plan.summaryFooter,
-		...auxiliaryDisclosures(plan),
-	];
+	const disclosures = auxiliaryDisclosures(plan);
+	const auxDisclosureLines = [...plan.summaryFooter, ...disclosures];
 
 	// Filter to files with actual issues. A file whose only findings were
 	// demoted by the #1641 past-EOF gate, or left by a changed file (#6536), has
@@ -4120,9 +4119,11 @@ async function formatAllMode(
 		answeredData(items, [
 			...sessionGaps,
 			...capped,
-			...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
-				noteRows("findings not listed", reason),
-			),
+			...unlistedReasons(plan, {
+				disclosures,
+				suppressedLine,
+				truncatedByChars,
+			}).flatMap((reason) => noteRows("findings not listed", reason)),
 		]);
 
 	if (withIssues.length === 0) {

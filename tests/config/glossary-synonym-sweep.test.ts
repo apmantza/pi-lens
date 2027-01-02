@@ -663,7 +663,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"tools/lens-diagnostics.ts": 12,
 		// #6776: moved unchanged out of lens-diagnostics.ts.
 		"tools/lens-diagnostics-scope.ts": 4,
-		"tools/lens-diagnostics-snapshot.ts": 8,
+		"tools/lens-diagnostics-snapshot.ts": 6,
 		"tools/lsp-navigation.ts": 9,
 		// 22 -> 23 (#1634): `pilens_project_scan` reads the policy's suppressed
 		// count off the scan result its handler already names `snapshot`.
