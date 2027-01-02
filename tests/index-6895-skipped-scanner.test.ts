@@ -119,6 +119,7 @@ it(
 		const [early, , late] = texts(handle, "lens_diagnostics");
 		expect(early).toContain("not run (a subagent process); typescript silent");
 		expect(late).toContain("not run (a subagent process)");
+		expect(late).not.toContain("typescript silent");
 		expect(late).not.toContain("✓");
 	},
 );

@@ -214,6 +214,9 @@ export const lspSpawnHeavyInclude = [
 	// #6776: one edit through a real pi AgentSession and through a real MCP server
 	// with the Claude Code hook bin, both over a real scripted language server.
 	"tests/index-6776-one-edit-parity.test.ts",
+	// #6895: a real pi AgentSession over a real scripted language server, whose
+	// late answer is waited for.
+	"tests/index-6895-skipped-scanner.test.ts",
 	"tests/mcp/analyze-cli.test.ts",
 	// #5700: the MCP child's language server is released on its own idle timer;
 	// the read polls the server's trace on a real-clock deadline (shape 86,
