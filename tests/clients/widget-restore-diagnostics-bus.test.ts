@@ -1,3 +1,4 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,7 +10,6 @@ import {
 	_resetDiagnosticsPublishForTests,
 	BUS_DIAGNOSTICS_EVENT,
 	type PilensDiagnosticsPayload,
-	wireDiagnosticsBusEmitter,
 } from "../../clients/diagnostics-publish.js";
 import { normalizeFilePath } from "../../clients/path-utils.js";
 import { beginScope, retireScope } from "../../clients/session-scope.js";
@@ -35,7 +35,7 @@ beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-restore-bus-");
 	scope = beginScope({ role: "primary" });
 	received = [];
-	wireDiagnosticsBusEmitter((name, payload) => {
+	wireBus(() => (name, payload) => {
 		if (name === BUS_DIAGNOSTICS_EVENT)
 			received.push(payload as PilensDiagnosticsPayload);
 	});

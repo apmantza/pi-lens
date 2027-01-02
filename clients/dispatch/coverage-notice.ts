@@ -6,10 +6,15 @@
 import * as path from "node:path";
 import { primaryGroupFor } from "./primary-group.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
+import {
+	skippedAuxiliaryScanners,
+	skippedScannersText,
+} from "./auxiliary-lsp.js";
 import { getToolPlan } from "./plan.js";
 import { DISABLED_BY_CONFIG_SKIP_REASON } from "./disabled-runners.js";
 import {
 	checkedVerdict,
+	hasUsableResult,
 	IN_FLIGHT_REASON,
 	isNotApplicableSkipReason,
 	NO_ANALYZER_REASON,
@@ -613,13 +618,71 @@ const UNSAID_SKIP_REASONS = [
 const CUT_SHORT = "it did not finish in time";
 
 /**
+ * #6895: a scanner this session leaves out leaves the file unconfirmed on every
+ * write, and is said once per session and reason.
+ */
+export function buildCoverageNotice(
+	ctx: DispatchContext,
+	runnerLatencies: RunnerLatency[],
+	dedupe: boolean,
+): CoverageNotice {
+	const result = buildLinterCoverageNotice(ctx, runnerLatencies, dedupe);
+	// No scanner runs in any session where the lsp runner did not.
+	if (
+		ctx.pi.getFlag("no-lsp") ||
+		!runnerLatencies.some((r) => r.runnerId === "lsp")
+	)
+		return result;
+	const skipped = skippedAuxiliaryScanners(
+		(flag, filePath) => ctx.pi.getFlag(flag, filePath),
+		ctx.filePath,
+		ctx.fileRole,
+		new Set(runnerLatencies.filter(hasUsableResult).map((r) => r.runnerId)),
+		ctx.blockingOnly === true,
+	);
+	if (!skipped) return result;
+	const stated = skippedScannersText(skipped);
+	const { verdict } = result;
+	const judged: CoverageNotice = {
+		...result,
+		verdict: verdict.checked
+			? { checked: false, reason: stated, skipped }
+			: {
+					...verdict,
+					reason: `${stated}; ${verdict.reason}`,
+					waiting: verdict.reason,
+					skipped,
+				},
+	};
+	const key = `\0light:${skipped.why}`;
+	if (dedupe && coverageNoticeSeen.has(key)) return judged;
+	if (dedupe) coverageNoticeSeen.add(key);
+	const line = judged.notice?.message.includes("not a clean result")
+		? `${stated}.`
+		: `${stated}, so this file was not fully checked (not a clean result).`;
+	return {
+		...judged,
+		notice: judged.notice
+			? { ...judged.notice, message: `${judged.notice.message} ${line}` }
+			: {
+					id: `coverage-light:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
+					message: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — ${line}`,
+					filePath: ctx.filePath,
+					severity: "warning",
+					semantic: "warning",
+					tool: "pi-lens",
+				},
+	};
+}
+
+/**
  * #6733: a linter that did not check the file for a reason only the agent can
  * act on, whichever other checker answered. A timed-out, cut-off or paused linter is
  * said once per session and linter; a file no target compiles, or a linter with
  * no time left, once per file, and a linter whose runtime is missing once per
  * session. Any of them leaves the file unconfirmed on every write.
  */
-export function buildCoverageNotice(
+function buildLinterCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
 	dedupe: boolean,

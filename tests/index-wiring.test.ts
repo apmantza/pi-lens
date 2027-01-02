@@ -1,3 +1,4 @@
+import { wireBus } from "../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -159,7 +160,6 @@ import extension from "../index.js";
 import {
 	_resetForTests as resetBusPublishForTests,
 	publishFilesTouched,
-	wireBusEmitter,
 } from "../clients/bus-publish.js";
 import {
 	getDegradationSummary,
@@ -391,7 +391,7 @@ describe("index.ts extension wiring", () => {
 			});
 
 			const dbg = vi.fn();
-			wireBusEmitter(() => {
+			wireBus(() => () => {
 				throw new Error(
 					"This extension ctx is stale after session replacement or reload",
 				);
@@ -431,7 +431,7 @@ describe("index.ts extension wiring", () => {
 			extension(subagentApi);
 			// Model another activation winning the module singleton after factory
 			// load. The guarded session_start itself must reclaim the wiring.
-			wireBusEmitter(() => {
+			wireBus(() => () => {
 				throw new Error(
 					"This extension ctx is stale after session replacement or reload",
 				);

@@ -30,6 +30,8 @@ interface MemberCallSite {
 	receiver: string;
 	/** The called method/property name. */
 	method: string;
+	/** #6867: `receiver` holds a module loaded by a computed name. */
+	computedImport?: boolean;
 }
 
 export interface FunctionSummary {
@@ -180,6 +182,19 @@ function memberCallSite(callee: TsNode): MemberCallSite | undefined {
 	return { receiver: object.text, method: property.text };
 }
 
+/** #6867: `x = await import(name)`, where `name` is not a literal. */
+function computedImportBinding(children: TsNode[]): string | undefined {
+	const id = children.find((c: TsNode) => c?.type === "identifier");
+	const awaited = children.find((c: TsNode) => c?.type === "await_expression");
+	const call = awaited ? firstNamedChild(awaited) : undefined;
+	if (!id || call?.type !== "call_expression") return undefined;
+	const args = firstChildOfType(call, "arguments");
+	const source = args ? firstNamedChild(args) : undefined;
+	if (call.children[0]?.type !== "import" || source?.type === "string")
+		return undefined;
+	return id.text;
+}
+
 /**
  * Best-effort receiver -> class-name map for one function (refs #655 phase
  * 2). Two clear, common shapes only — see {@link FunctionSummary.receiverTypes}.
@@ -255,6 +270,7 @@ function summarizeBody(fn: TsNode, params: TsNode[]): BodySummary {
 	const calls = new Set<string>();
 	const memberCallSites: MemberCallSite[] = [];
 	const receiverTypes = parameterReceiverTypes(params);
+	const computed = new Set<string>();
 	// JS, TS and TSX share one metrics table.
 	const metrics = measureFunction(fn, "typescript", (node, type, children) => {
 		if (type === "await_expression") {
@@ -265,6 +281,8 @@ function summarizeBody(fn: TsNode, params: TsNode[]): BodySummary {
 			addCallFacts(children[0], calls, memberCallSites);
 		} else if (type === "variable_declarator") {
 			addNewReceiverType(children, receiverTypes);
+			const loaded = computedImportBinding(children);
+			if (loaded) computed.add(loaded);
 		}
 	});
 	return {
@@ -274,7 +292,9 @@ function summarizeBody(fn: TsNode, params: TsNode[]): BodySummary {
 		maxNestingDepth: metrics.nesting,
 		parameterCount: metrics.parameters,
 		outgoingCalls: [...calls],
-		memberCallSites,
+		memberCallSites: memberCallSites.map((site) =>
+			computed.has(site.receiver) ? { ...site, computedImport: true } : site,
+		),
 		receiverTypes,
 	};
 }

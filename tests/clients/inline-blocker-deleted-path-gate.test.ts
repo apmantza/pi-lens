@@ -35,6 +35,7 @@
  * green by disagreeing with itself.
  */
 
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -42,7 +43,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 import type { FunctionCallGraph } from "../../clients/call-graph.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
-import { initLensEventsGetter } from "../../clients/lens-events.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
 import { CacheManager, fromTurnStateKey } from "../../clients/cache-manager.js";
@@ -586,7 +586,7 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 		);
 		fs.rmSync(config);
 		const published: string[] = [];
-		initLensEventsGetter(() => (_name: string, payload: unknown) => {
+		wireBus(() => (_name: string, payload: unknown) => {
 			const event = payload as { cwd: string; filePaths?: string[] };
 			// Another case's late delivery can still publish.
 			if (event.cwd === cwd) published.push(...(event.filePaths ?? []));
@@ -595,7 +595,7 @@ describe("#6375 turn end resolves a stored path against the turn's cwd", () => {
 		const got = await guardedTurnEnd(s);
 		// The bus publishes on a later tick.
 		await new Promise((resolve) => setImmediate(resolve));
-		initLensEventsGetter(undefined);
+		wireBus(undefined);
 
 		const expected = keys(config, live);
 		// The event names files as edited: native separators on Windows.

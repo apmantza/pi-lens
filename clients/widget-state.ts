@@ -8,6 +8,8 @@ import {
 	canGoUnasked,
 	type GetFlag,
 	isAuxiliarySwitchedOff,
+	type SkippedScanners,
+	skippedScannersText,
 } from "./dispatch/auxiliary-lsp.js";
 import {
 	demotePastEofDiagnostics,
@@ -417,6 +419,12 @@ interface FileRecord {
 	 */
 	uncheckedReason?: string;
 	/**
+	 * #6895: scanners this session did not run on the file. Apart from
+	 * `uncheckedReason`, which a late or deferred answer ends; only a check that
+	 * ran the scanner ends this. Read both through {@link uncheckedReasonOf}.
+	 */
+	skipped?: SkippedScanners;
+	/**
 	 * #5287: no check can ever cover this file (no file kind, a generated file),
 	 * so nothing retires `uncheckedReason`. Only the write's own line and the
 	 * reports say so; the footer neither counts such a file nor lets it stand
@@ -600,7 +608,7 @@ function holdsAutoClearSignal(rec: FileRecord): boolean {
 	return (
 		!rec.hasFinalDiagnosticsSnapshot ||
 		rec.allDiagnostics.length > 0 ||
-		rec.uncheckedReason !== undefined ||
+		uncheckedReasonOf(rec) !== undefined ||
 		hasFailedFormatter(rec)
 	);
 }
@@ -1050,6 +1058,8 @@ export interface PersistedWidgetState {
 		hasFinalDiagnosticsSnapshot: boolean;
 		/** #5258: absent in a snapshot older than the field, which reads as checked. */
 		uncheckedReason?: string;
+		/** #6895: absent in an older snapshot. */
+		skipped?: SkippedScanners;
 		/** #5287: absent in a snapshot older than the field, which reads as coverable. */
 		uncheckedInapplicable?: true;
 		/** #6146 r3: absent in an older snapshot; re-classified from the reason on import. */
@@ -1081,6 +1091,7 @@ export function exportWidgetState(): PersistedWidgetState {
 			...(rec.uncheckedReason !== undefined && {
 				uncheckedReason: rec.uncheckedReason,
 			}),
+			...(rec.skipped && { skipped: rec.skipped }),
 			...(rec.uncheckedInapplicable && { uncheckedInapplicable: true }),
 			...(rec.deferredCoverageOwed !== undefined && {
 				deferredCoverageOwed: rec.deferredCoverageOwed,
@@ -1253,6 +1264,7 @@ export function importWidgetState(
 			hasFinalDiagnosticsSnapshot:
 				(f.hasFinalDiagnosticsSnapshot ?? false) &&
 				!savedWithoutProofOfCheck(f),
+			...(f.skipped && { skipped: f.skipped }),
 			...(typeof f.uncheckedReason === "string" && {
 				uncheckedReason: f.uncheckedReason,
 				...(f.uncheckedInapplicable === true && {
@@ -1475,9 +1487,10 @@ export function recordDiagnostics(
 	// produced `diagnostics` was unchecked (`recordedUnchecked(verdict)`).
 	// Omitted by a scan that answers for the file (a workspace LSP reconcile).
 	unchecked?: {
-		reason: string;
+		reason?: string | undefined;
 		inapplicable?: true;
 		scanners?: UnansweredScanners;
+		skipped?: SkippedScanners;
 	},
 	// #6536: servers this scan did not ask; their stored rows stand as observed.
 	keepServerIds?: ReadonlySet<string>,
@@ -1505,7 +1518,16 @@ export function recordDiagnostics(
 	// the store-change listener reads this record, and an empty snapshot with an
 	// unchecked reason must publish `⚠ N unchecked`, never the intermediate
 	// `✓ clean` the pre-update record would draw.
-	if (unchecked === undefined) {
+	// #6895: a scan that answers for the file ends the skip of each scanner it
+	// asked; `keepServerIds` are the ones it did not.
+	const skipped =
+		unchecked === undefined
+			? rec.skipped?.scanners.filter((s) => keepServerIds?.has(s.serverId))
+			: unchecked.skipped?.scanners;
+	const why = (unchecked?.skipped ?? rec.skipped)?.why;
+	if (why && skipped?.length) rec.skipped = { why, scanners: skipped };
+	else delete rec.skipped;
+	if (unchecked?.reason === undefined) {
 		delete rec.uncheckedReason;
 		delete rec.uncheckedInapplicable;
 		delete rec.deferredCoverageOwed;
@@ -1518,7 +1540,7 @@ export function recordDiagnostics(
 		else rec.deferredCoverageOwed = owed;
 	}
 	// #6626: only the servers' partial-coverage verdict is theirs to lift.
-	if (unchecked?.scanners && keepServerIds?.size) {
+	if (unchecked?.scanners && unchecked.reason && keepServerIds?.size) {
 		const silent = new Set(unchecked.scanners.silentServerIds);
 		rec.owedNote = {
 			reason: unchecked.reason,
@@ -2938,7 +2960,8 @@ export function listWidgetCheckedFiles(): string[] {
 /**
  * #6746: when the file's row last stated an answer, and whether that answer
  * holds no blocker. `undefined` when it states none, or when no check of its
- * kind completed.
+ * kind completed. Its readers decide whether a commit is held, so it asks the
+ * waiting reason alone: a skipped scanner never holds one (#6895).
  */
 export function widgetAnswerOf(
 	filePath: string,
@@ -3169,8 +3192,8 @@ export function getFileDiagnosticSummaries(): FileDiagnosticSummary[] {
 			warnings: rec.diagnosticCounts.warnings,
 			advisories: countAdvisories(live),
 			hasFinalSnapshot: !isPendingAnalysis(rec),
-			...(rec.uncheckedReason !== undefined && {
-				uncheckedReason: rec.uncheckedReason,
+			...(uncheckedReasonOf(rec) !== undefined && {
+				uncheckedReason: uncheckedReasonOf(rec),
 			}),
 			...(rec.uncheckedInapplicable === true && {
 				uncheckedInapplicable: true,
@@ -3705,10 +3728,11 @@ export function renderWidget(
 	const lastUnchecked = uncheckedFiles.sort(
 		(a, b) => b.touchedAt - a.touchedAt,
 	)[0];
-	if (lastUnchecked?.uncheckedReason !== undefined) {
+	const lastReason = lastUnchecked && uncheckedReasonOf(lastUnchecked);
+	if (lastUnchecked && lastReason !== undefined) {
 		lines.push(
 			fitLine(
-				` ${yellow("⚠")} ${dim(`${labelOf(lastUnchecked)}: ${lastUnchecked.uncheckedReason}`)}`,
+				` ${yellow("⚠")} ${dim(`${labelOf(lastUnchecked)}: ${lastReason}`)}`,
 				w,
 			),
 		);
@@ -4121,7 +4145,7 @@ function hasLiveDiagnostic(rec: FileRecord): boolean {
 // visible there; `isPendingAnalysis` still keeps it out of the clean tier.
 function isUncheckedClean(rec: FileRecord): boolean {
 	return (
-		rec.uncheckedReason !== undefined &&
+		uncheckedReasonOf(rec) !== undefined &&
 		rec.uncheckedInapplicable !== true &&
 		classifyFileTier(rec) === "clean"
 	);
@@ -4185,9 +4209,18 @@ function countBlockingIn(recs: readonly FileRecord[]): number {
 	return n;
 }
 
+/** #6895: the one join of a record's waiting reason and its skipped scanners. */
+function uncheckedReasonOf(rec: FileRecord): string | undefined {
+	const parts = [
+		rec.skipped && skippedScannersText(rec.skipped),
+		rec.uncheckedReason,
+	].filter(Boolean);
+	return parts.length > 0 ? parts.join("; ") : undefined;
+}
+
 /** Why the record proves nothing about its file, or `undefined` when it does. */
 function unprovenReason(rec: FileRecord): string | undefined {
-	return isPendingAnalysis(rec) ? "pending" : rec.uncheckedReason;
+	return isPendingAnalysis(rec) ? "pending" : uncheckedReasonOf(rec);
 }
 
 /** #6884: what `pilens:diagnostics` says of a file, for every change of its record. */

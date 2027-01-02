@@ -97,6 +97,7 @@ import {
 	resetVerifiedPathAttributionGuessCount,
 } from "../../clients/path-attribution-telemetry.js";
 import { toPosix } from "../../clients/path-utils.js";
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as formatEventsPublish from "../../clients/format-events-publish.js";
 import {
 	createTempFile,
@@ -6258,7 +6259,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = env.tmpDir;
 			const emit = vi.fn();
-			formatEventsPublish.wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			const base = {
 				getFlag: () => false,
 				dbg: () => {},
@@ -6535,7 +6536,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			fs.writeFileSync(filePath, "export const x = 1;\n");
 
 			const emit = vi.fn();
-			formatEventsPublish.wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			const baseDeps = {
 				getFlag: () => false,
@@ -9274,7 +9275,7 @@ describe("#5551: the chain's recorder steps", () => {
 	beforeEach(() => {
 		clearLastAnalyzedStateCache();
 		published.length = 0;
-		formatEventsPublish.wireFormatEventsBusEmitter((_event, payload) => {
+		wireBus(() => (_event, payload) => {
 			published.push(payload as { kinds: string[] });
 		});
 		vi.mocked(runPipeline).mockReset();
