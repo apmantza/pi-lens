@@ -30,6 +30,7 @@ vi.mock("../../clients/latency-logger.js", async (importOriginal) => {
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { OWN_RULES_MAX_BYTES } from "../../clients/own-rules-limit.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -276,6 +277,47 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 
 			expect(content).not.toContain("Resolved this turn");
 			expect(resolvedBlockerFileCounts()).toEqual([0]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("counts a fixed language server blocker as resolved in a file over the own-rules size limit (#6911)", () => {
+		const env = setupTestEnvironment("pi-lens-6911-lsp-resolved-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.beginTurn();
+			const target = path.join(env.tmpDir, "big.ts");
+			fs.writeFileSync(target, "x".repeat(OWN_RULES_MAX_BYTES + 1));
+			runtime.blockers.recordInlineBlockers(
+				target,
+				SUMMARY,
+				1,
+				["lsp"],
+				[1],
+				undefined,
+				[
+					{
+						id: "ts-1",
+						message: "type error",
+						filePath: "big.ts",
+						line: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "lsp",
+						runnerId: "lsp",
+						serverId: "tsserver",
+					},
+				],
+			);
+			expect(runtime.blockers.clearInlineBlockers(target, 2)).toBe(true);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
+			expect(
+				runtime.blockers.consumeResolvedBlockerFiles(() => false),
+			).toMatchObject({
+				files: [{ filePath: target, blockerCount: 1 }],
+				dropped: 0,
+			});
 		} finally {
 			env.cleanup();
 		}

@@ -136,6 +136,32 @@ describe("#6911 the limit", () => {
 			[],
 		);
 	});
+
+	it("keeps recorded blockers beside a released one when the file shrinks back", () => {
+		const facts = new FactStore();
+		const own = { runnerId: "tree-sitter" };
+		const lsp = { runnerId: "lsp", serverId: "tsserver" };
+		const over = ofBytes(OWN_RULES_MAX_BYTES + 1);
+		expect(releaseOverOwnRulesLimit([own, lsp], file, over, facts)).toEqual([
+			lsp,
+		]);
+		expect(
+			releaseOverOwnRulesLimit([lsp], file, "const a = 1;\n", facts),
+		).toEqual([lsp, own]);
+	});
+
+	it("notes only own-rule blockers as released when a mixed file outgrows the limit", () => {
+		const facts = new FactStore();
+		const own = { runnerId: "tree-sitter" };
+		const lsp = { runnerId: "lsp", serverId: "tsserver" };
+		const over = ofBytes(OWN_RULES_MAX_BYTES + 1);
+		expect(releaseOverOwnRulesLimit([own, lsp], file, over, facts)).toEqual([
+			lsp,
+		]);
+		expect(releaseOverOwnRulesLimit([], file, "const a = 1;\n", facts)).toEqual(
+			[own],
+		);
+	});
 });
 
 describe("#6911 no walk over the limit", () => {
