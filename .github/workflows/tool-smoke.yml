@@ -300,6 +300,7 @@ jobs:
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
       runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
+      timings_changed: ${{ steps.lsp_timings.outputs.changed }}
       census: ${{ steps.lsp_census.outcome }}
       seed_matrix: ${{ steps.seed_matrix.outcome }}
       lsp_matrix: ${{ steps.lsp_matrix.outcome }}
@@ -1085,6 +1086,28 @@ jobs:
           node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
           exit "$status"
 
+      # #6475: fold tonight's budget and tail timings into the stored nights
+      # and list where they disagree with strategies.ts. Never a red row. Its
+      # own artifact: the refresh-PR inputs are staged before the budgets run.
+      - name: Store the night's server timings
+        id: lsp_timings
+        # Also when the budgets did not run: the seeded history still has to
+        # reach the refresh PR.
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          set -o pipefail
+          node scripts/lib/lsp-timing-store.mjs --log "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" --write | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.lsp_timings.outputs.changed == 'true' }}
+        with:
+          name: tool-smoke-timings
+          path: scripts/data/lsp-edit-timings.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
       # #6475 (#6171 R4): what the agent finally reads when a diagnosis arrives
       # late, per server, in a real pi session. Its own step and time budget;
       # same scratch home as the budgets layer.
@@ -1235,7 +1258,7 @@ jobs:
   tool-smoke-prs:
     name: Open refresh PRs
     needs: tool-smoke
-    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true')
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true' || needs.tool-smoke.outputs.timings_changed == 'true')
     runs-on: ubuntu-latest
     # Three create-pull-request calls (a push and an API call each).
     timeout-minutes: 10
@@ -1248,11 +1271,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true'
         with:
           name: tool-smoke-pr-inputs
           path: ${{ runner.temp }}/pr-inputs
       - name: Overlay the regenerated files
+        if: needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true'
         run: cp -r "$RUNNER_TEMP/pr-inputs/files/." .
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.tool-smoke.outputs.timings_changed == 'true'
+        with:
+          name: tool-smoke-timings
+          path: scripts/data
 
       # #4514: a refresh that only records a degraded night (41 servers
       # captured fell to 16, five classified cells flipped to `unknown`) must
@@ -1295,7 +1325,7 @@ jobs:
       # columns and sections named in scripts/lib/refresh-flips.mjs are benign.
       - name: Compose the refresh PR body (capability flips against HEAD)
         id: landing
-        if: needs.tool-smoke.outputs.docs_changed == 'true' && needs.tool-smoke.outputs.census == 'success'
+        if: (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.timings_changed == 'true') && needs.tool-smoke.outputs.census == 'success'
         env:
           APP_TOKEN_MINTED: ${{ steps.app_token.outputs.token != '' }}
           AUTOMERGE_OPT_IN: ${{ vars.LSP_REFRESH_AUTOMERGE == 'true' }}
@@ -1315,7 +1345,7 @@ jobs:
       # caps/tier change), so this is low-noise. No-ops when nothing changed.
       - name: Open/update LSP-docs refresh PR
         id: refresh_pr
-        if: needs.tool-smoke.outputs.docs_changed == 'true' && needs.tool-smoke.outputs.census == 'success'
+        if: (needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.timings_changed == 'true') && needs.tool-smoke.outputs.census == 'success'
         continue-on-error: true
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
@@ -1326,6 +1356,7 @@ jobs:
             docs/lsp-capability-matrix.md
             docs/servercapabilities.md
             docs/lsp-idle-eviction.md
+            scripts/data/lsp-edit-timings.json
           commit-message: 'docs(nightly): refresh LSP capability docs'
           title: 'docs(nightly): refresh LSP capability docs (refs #3217)'
           body-path: ${{ runner.temp }}/lsp-refresh-pr-body.md

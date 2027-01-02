@@ -11,6 +11,7 @@ export interface EditTiming {
 	auxMs: number | null;
 	unreadable: string | null;
 	auxArrivalMs?: Record<string, number>;
+	auxOutcome?: Record<string, string>;
 	readiness?: Readiness;
 }
 

@@ -2330,9 +2330,9 @@ export class LSPService {
 			);
 			if (!root) continue;
 			const key = `${server.id}:${normalizeMapKey(root)}`;
-			const existing = this.state.clients.get(key);
+			const existing = this.clientRegistry.liveClient(key);
 			if (
-				existing?.isAlive() &&
+				existing &&
 				this.clientRegistry.servesDocument(server, filePath, existing)
 			) {
 				return { client: existing, info: server };
@@ -2385,16 +2385,13 @@ export class LSPService {
 			);
 			if (!root) continue;
 			const key = `${server.id}:${normalizeMapKey(root)}`;
-			const client = this.state.clients.get(key);
+			const client = this.clientRegistry.liveClient(key);
 			// #2324 F1: per-file grain. `diagnosticsVersion` is client-global —
 			// any sibling path's publication bumps it, so it cannot answer "did
 			// THIS server publish for THIS file?" (client.ts:339-341). A file
 			// this server never touched would otherwise read as gated-open the
 			// moment any other file on the same client got a publication.
-			if (
-				client?.isAlive() &&
-				client.getDiagnosticsVersionForPath(filePath) > 0
-			) {
+			if (client && client.getDiagnosticsVersionForPath(filePath) > 0) {
 				return true;
 			}
 		}
@@ -2424,8 +2421,8 @@ export class LSPService {
 		for (const [serverId, root] of resolvedPrimaryRoots) {
 			if (ready.has(serverId)) continue;
 			const key = `${serverId}:${root}`;
-			const client = this.state.clients.get(key);
-			if (client?.isAlive()) {
+			const client = this.clientRegistry.liveClient(key);
+			if (client) {
 				serverIds.push(serverId);
 				live.push({ serverId, root, client });
 			} else if (this.clientRegistry.isKeyInFlight(key)) {
@@ -2765,8 +2762,8 @@ export class LSPService {
 					);
 					if (!root) continue;
 					key = `${serverId}:${normalizeMapKey(root)}`;
-					client = this.state.clients.get(key);
-					if (!client?.isAlive()) continue;
+					client = this.clientRegistry.liveClient(key);
+					if (!client) continue;
 				}
 				await this.openPendingPrimaryFile(key, client, server, path);
 			} catch (cause) {
@@ -2866,8 +2863,8 @@ export class LSPService {
 				if (!root) continue;
 				key = `${server.id}:${normalizeMapKey(root)}`;
 			}
-			const client = this.state.clients.get(key);
-			if (!client?.isAlive()) {
+			const client = this.clientRegistry.liveClient(key);
+			if (!client) {
 				const demotedAt = this.notifyPacer.stallDemotedAt(key);
 				if (demotedAt !== undefined) {
 					out.set(server.id, {
@@ -2969,10 +2966,10 @@ export class LSPService {
 		serverId: string,
 	): [string, LSPClientInfo] | undefined {
 		const holding = [...this.state.clients].filter(
-			([, held]) =>
+			([key, held]) =>
 				held.serverId === serverId &&
-				held.isAlive() &&
-				documentIsOpenOn(held, filePath),
+				documentIsOpenOn(held, filePath) &&
+				this.clientRegistry.liveClient(key) === held,
 		);
 		return holding.length === 1 ? holding[0] : undefined;
 	}
@@ -3057,8 +3054,8 @@ export class LSPService {
 			);
 			if (!root) return false;
 			const key = `${server.id}:${normalizeMapKey(root)}`;
-			const client = this.state.clients.get(key);
-			if (!client?.isAlive()) return false;
+			const client = this.clientRegistry.liveClient(key);
+			if (!client) return false;
 			const result = await client.notify.open(
 				filePath,
 				content,
@@ -7125,10 +7122,10 @@ export class LSPService {
 				filePath,
 			);
 			if (!root) continue;
-			const entry = this.state.clients.get(
+			const entry = this.clientRegistry.liveClient(
 				`${server.id}:${normalizeMapKey(root)}`,
 			);
-			if (!entry?.isAlive()) continue;
+			if (!entry) continue;
 			const run = entry.executeReadOnlyCommand;
 			if (typeof run !== "function") continue;
 			// #6581: the file's first live client may be an auxiliary. A custom
@@ -7224,13 +7221,13 @@ export class LSPService {
 					filePath,
 				);
 				if (!root) continue;
-				const client = this.state.clients.get(
+				const client = this.clientRegistry.liveClient(
 					`${server.id}:${normalizeMapKey(root)}`,
 				);
 				// #6709: a live client that declines this document does not serve it,
 				// as in `getWarmClientForFile` (#5957).
 				if (
-					!client?.isAlive() ||
+					!client ||
 					!this.clientRegistry.servesDocument(server, filePath, client)
 				)
 					continue;

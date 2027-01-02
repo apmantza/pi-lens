@@ -41,6 +41,7 @@ import {
 	pathsEqual,
 	rootsOverlap,
 } from "../path-utils.js";
+import { folderIdentity } from "../path-birth.js";
 import {
 	assertInstallAllowed,
 	getProjectTrustGeneration,
@@ -695,6 +696,35 @@ export class ClientRegistry {
 		);
 	}
 
+	/** The folder each client was started in ({@link folderIdentity}). */
+	private readonly startedIn = new WeakMap<
+		LSPClientInfo,
+		{ root: string; id: string }
+	>();
+
+	/**
+	 * #6529: is the client's root still the folder it was started in? A server
+	 * whose folder was deleted and made again sits in the deleted one; Swift's
+	 * then answers every request with an empty full report. Every lookup that
+	 * asks a client about its project goes through here or through
+	 * {@link liveClient}. A host that cannot tell two folders apart reads `same`.
+	 */
+	private rootFolder(client: LSPClientInfo): "same" | "replaced" | "gone" {
+		const started = this.startedIn.get(client);
+		if (started === undefined) return "same";
+		const now = folderIdentity(started.root);
+		if (now === "gone") return "gone";
+		return now === undefined || now === started.id ? "same" : "replaced";
+	}
+
+	/** The running client of a key, unless its folder was replaced or is gone. */
+	liveClient(key: string): LSPClientInfo | undefined {
+		const client = this.clients.get(key);
+		return client?.isAlive() && this.rootFolder(client) === "same"
+			? client
+			: undefined;
+	}
+
 	private async withClientSpawnGate<T>(
 		operation: () => Promise<T>,
 	): Promise<T> {
@@ -1219,28 +1249,53 @@ export class ClientRegistry {
 			onOutcome?.("warm-reuse");
 			return { client, info: server };
 		};
+		const again = () =>
+			this.acquireClientForServer(
+				filePath,
+				server,
+				resolvedRoots,
+				onSpawnInFlight,
+				onOutcome,
+				rootMemo,
+			);
 		const existing = this.clients.get(key);
 		if (existing) {
 			if (await this.refusedNow(server, root, key, onOutcome)) return undefined;
 			// The trust read awaited: a restart may have retired this client or put
 			// another in its place. Retiring by key would then orphan the new one.
-			if (this.clients.get(key) !== existing) {
-				return this.acquireClientForServer(
-					filePath,
-					server,
-					resolvedRoots,
-					onSpawnInFlight,
-					onOutcome,
-					rootMemo,
-				);
-			}
-			if (existing.isAlive() && existing.recycleDue?.() === true) {
-				// #6506: a planned replacement, never a death: no breaker count.
-				logRecycle(server.id, root);
-				this.hooks.releaseNotifyWrite(key);
-				await existing.shutdown({ reason: "recycle" });
+			if (this.clients.get(key) !== existing) return again();
+			if (existing.isAlive()) {
+				const folder = this.rootFolder(existing);
+				if (folder === "gone") {
+					// #6529: nothing to check, and no server can start there. The client
+					// stays: the folder may come back, and idle eviction releases it.
+					recordDegradationOnce({
+						kind: "lsp-root-declined",
+						subject: key,
+						reason: `LSP root declined for ${server.id}: the project folder is gone`,
+					});
+					onOutcome?.("declined");
+					return undefined;
+				}
+				if (folder === "same" && existing.recycleDue?.() !== true)
+					return reuse(existing);
+				// #6506, #6529: a planned replacement, never a death: no breaker
+				// count. Retired before the awaited shutdown, so a second caller
+				// cannot retire the client that takes its place.
+				if (folder === "same") logRecycle(server.id, root);
+				else
+					incrementDegradationCount({
+						kind: "lsp-root-replaced",
+						subject: key,
+						reason: `${server.id} restarted: its project folder was replaced`,
+					});
 				this.retireClient(key);
-			} else if (existing.isAlive()) return reuse(existing);
+				const reason = folder === "same" ? "recycle" : "root_replaced";
+				await existing.shutdown({ reason }).catch(() => {
+					// none: the old process is given up either way, and the new one starts.
+				});
+				return again();
+			}
 			// Dead client — was previously alive, now needs respawn
 			const spawnedAt = this.clientSpawnedAt.get(key);
 			// #1127: capture BEFORE calling existing.shutdown() below — both
@@ -1534,14 +1589,7 @@ export class ClientRegistry {
 					if (this.inFlight.get(key) === spawnPromise) {
 						this.inFlight.delete(key);
 					}
-					return this.acquireClientForServer(
-						filePath,
-						server,
-						resolvedRoots,
-						onSpawnInFlight,
-						onOutcome,
-						rootMemo,
-					);
+					return again();
 				}
 			}
 			// The verdict read is synchronous and sits in the same microtask as
@@ -1760,6 +1808,9 @@ export class ClientRegistry {
 		}
 		const isOptionalServer = OPTIONAL_LSP_SERVER_IDS.has(server.id); // NOSONAR: set intentionally empty — no optional servers configured yet
 		const startedAt = Date.now();
+		// Read before the process starts, so a folder replaced during the start
+		// is seen by the next acquisition.
+		const startFolder = folderIdentity(root);
 		logSessionStart(
 			`lsp spawn ${server.id}: start root=${root} install=${allowInstall ? "enabled" : "disabled"} file=${filePath}`,
 		);
@@ -1959,6 +2010,8 @@ export class ClientRegistry {
 						};
 
 			this.clients.set(key, client);
+			if (startFolder !== undefined && startFolder !== "gone")
+				this.startedIn.set(client, { root, id: startFolder });
 			// #3502: a verdict cached while no client was registered (a failed
 			// spawn's cold warm-up) does not describe this one.
 			this.hooks.forgetReadiness(key);
