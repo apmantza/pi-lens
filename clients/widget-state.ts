@@ -59,7 +59,7 @@ import {
 } from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
-import { currentOrderTurn, defineSessionStore } from "./session-scope.js";
+import { defineSessionStore, nextOrderTurn } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
 	announceEverything,
@@ -1274,10 +1274,14 @@ export function importWidgetState(
 	return true;
 }
 
-/** #6884: a pipeline or scan of the replaced session can still finish; its write is refused. */
+/**
+ * #6884: a pipeline or scan of the replaced session can still finish; its write
+ * is refused. The turn is drawn here, as the first turn of the new session can
+ * start later than that.
+ */
 function startSession(): void {
 	clearWidgetState();
-	const floor = writeOrderToken(currentOrderTurn(), 0) ?? 0;
+	const floor = writeOrderToken(nextOrderTurn(), 0) ?? 0;
 	diagnosticsWriteGuard.startAt(floor);
 	runnerWriteGuard.startAt(floor);
 }

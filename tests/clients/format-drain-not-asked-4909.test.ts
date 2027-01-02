@@ -107,8 +107,10 @@ const drain = (
 		"format-not-asked",
 		true,
 	),
+	ruffClient?: Record<string, unknown>,
 ) =>
 	handleAgentEnd({
+		...(ruffClient && { ruffClient, biomeClient: {} }),
 		ctxCwd: env.tmpDir,
 		getFlag: (name: string) => name === "no-lsp",
 		notify: (msg: string) => notices.push(msg),
@@ -276,6 +278,41 @@ describe("pilens:format:done names the formatter that did not format", () => {
 				reason: gone.error,
 			},
 		]);
+	});
+
+	// Recurrence (#6889 r3): an autofix that threw was listed here with no
+	// formatter, which says that the format step failed.
+	it("does not list an autofix that failed", async () => {
+		const filePath = queue("a.py", "x = 1\n", { "ruff.toml": "" });
+		runtime.deferMutation(filePath, env.tmpDir, "edit", env.tmpDir, "autofix");
+		const ruff = {
+			name: "ruff",
+			success: true,
+			changed: false,
+			outcome: "unchanged" as const,
+		};
+		const summary = await drain(
+			{
+				recordRead: () => {},
+				formatFile: async () => ({
+					filePath,
+					formatters: [ruff],
+					anyChanged: false,
+					allSucceeded: true,
+				}),
+			},
+			{
+				isPythonFile: () => true,
+				resolveCommandForFile: async () => {
+					throw new Error("the fixer crashed");
+				},
+			},
+		);
+		expect(summary?.failed).toEqual([
+			{ filePath, errors: [{ reason: "the fixer crashed" }] },
+		]);
+		expect(done).toHaveLength(1);
+		expect(done[0]).not.toHaveProperty("failed");
 	});
 
 	it("carries no list when the formatter ran", async () => {

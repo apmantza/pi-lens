@@ -289,8 +289,8 @@ slows or fails the work it is about. No event is sent from the MCP server.
 `/reload`; each time it runs every extension again. pi-lens then sends the
 findings it still holds as `pilens:diagnostics`, and an empty list for a file
 whose findings it sent before and no longer holds. The other nine events are
-not repeated. A late answer of an earlier turn of a replaced session does not
-reach the new session's findings.
+not repeated. A late answer of a replaced session does not reach the new
+session's findings.
 
 **A deleted file stays gone.** Its findings are retracted with an empty list. A
 check that read the file before the delete and ends after it adds nothing.

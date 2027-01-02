@@ -193,6 +193,66 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		expect(said()).toEqual([["a.ts: "]]);
 	});
 
+	// Recurrence (#6889 r3): the failed message took the proof of the delete with
+	// it, and the listener kept the file as unchecked for good.
+	it.each([
+		[
+			"deleted",
+			async (a: string) => {
+				fs.rmSync(a);
+				await reconcileStaleWidgetFiles();
+			},
+			["a.ts: ", "b.ts: later"],
+		],
+		[
+			"found clean",
+			async (a: string) => {
+				recordDiagnostics(a, []);
+			},
+			["a.ts: ", "b.ts: later"],
+		],
+		[
+			"found clean, then dropped from the record",
+			async (a: string) => {
+				recordDiagnostics(a, []);
+				await flushed();
+				clearWidgetState();
+			},
+			["a.ts: ", "b.ts: later"],
+		],
+		[
+			"still unchecked, then dropped from the record",
+			async (a: string) => {
+				recordDiagnostics(a, [], undefined, undefined, { reason: "other" });
+				await flushed();
+				clearWidgetState();
+			},
+			["b.ts: later"],
+		],
+		[
+			"dropped from the record with no proof",
+			async () => clearWidgetState(),
+			["b.ts: later"],
+		],
+	] as const)(
+		"after a failed send, an unchecked file that was %s",
+		async (_how, change, expected) => {
+			const a = file("a.ts");
+			recordDiagnostics(a, [], undefined, undefined, { reason: "silent" });
+			await flushed();
+			sent.length = 0;
+			wireDiagnosticsBusEmitter(() => {
+				throw new Error("the listener's host is gone");
+			});
+			await change(a);
+			await flushed();
+			wire();
+			recordDiagnostics(file("b.ts"), [row("later")]);
+			await flushed();
+			expect(said().flat().sort()).toEqual(expected);
+		},
+	);
+
 	describe("a change that only its own writer knows", () => {
 		const owed = async () => {
 			const a = file("a.ts");
@@ -363,7 +423,7 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		wire();
 		recordDiagnostics(b, [row("b")]);
 		await flushed();
-		expect(said()).toEqual([["b.ts: b", "a.ts: "]]);
+		expect(said()).toEqual([["a.ts: ", "b.ts: b"]]);
 	});
 });
 
@@ -419,7 +479,6 @@ describe("session replacement (#6884)", () => {
 			age(a);
 			const oldToken = writeOrderToken(nextOrderTurn(), 7);
 			const saved = exportWidgetState();
-			nextOrderTurn(); // the new session's own turn
 			if (how === "reset") widgetStore.reset?.(scope);
 			else
 				await widgetStore.restore(scope, saved, {

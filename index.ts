@@ -3407,6 +3407,7 @@ function activateExtension(
 							return loadSessionState(stateCwd, parentId);
 						},
 					});
+					runtime.adoptOrderTurn();
 					logScopeTransition(scope, {
 						transition: "start",
 						reason: sessionReason,

@@ -2746,8 +2746,15 @@ async function analysePipeline(
 			: undefined;
 	// #3506: the token belongs to the read. When the analysed bytes are not the
 	// ones first read (this pipeline's own write, or an edit queued ahead of
-	// it), draw a fresh one while the queue still holds the file.
-	if (fileContent !== readContent && ctx.telemetry && ctx.nextWriteIndex) {
+	// it), draw a fresh one while the queue still holds the file. #6884: a run
+	// of a replaced session keeps its old token, which the widget refuses.
+	const replaced = ctx.sessionGeneration?.isCurrent() === false;
+	if (
+		!replaced &&
+		fileContent !== readContent &&
+		ctx.telemetry &&
+		ctx.nextWriteIndex
+	) {
 		ctx.telemetry = { ...ctx.telemetry, ...ctx.nextWriteIndex() };
 	}
 	writeHold?.release();

@@ -1100,6 +1100,18 @@ async function drainAgentEnd(
 
 		const unanswered: { filePath: string; formatters: readonly string[] }[] =
 			[];
+		// #6884: `summary.failed` also holds the autofixes that failed, which the
+		// format event does not name.
+		const notFormatted: AgentEndFormatSummary["failed"] = [];
+		const failFormat = (
+			record: (typeof formatRecords)[number],
+			filePath: string,
+			errors: FormatFailure[],
+		) => {
+			notFormatted.push({ filePath, errors });
+			summary.failed.push({ filePath, errors });
+			requeueFormat(record, "format-failed");
+		};
 		for (const entry of work) {
 			if (!entry) continue;
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1117,8 +1129,7 @@ async function drainAgentEnd(
 			}
 			if (entry.error) {
 				dbg(`agent_end deferred_format failed for ${filePath}: ${entry.error}`);
-				summary.failed.push({ filePath, errors: [{ reason: entry.error }] });
-				requeueFormat(record, "format-failed");
+				failFormat(record, filePath, [{ reason: entry.error }]);
 				continue;
 			}
 			const result = entry.result;
@@ -1128,8 +1139,7 @@ async function drainAgentEnd(
 				if (ambientSignal?.aborted) continue;
 				const reason =
 					entry.error ?? "deferred formatter exceeded agent_settled budget";
-				summary.failed.push({ filePath, errors: [{ reason }] });
-				requeueFormat(record, "format-failed");
+				failFormat(record, filePath, [{ reason }]);
 				continue;
 			}
 
@@ -1154,8 +1164,7 @@ async function drainAgentEnd(
 			summary.formatted++;
 
 			if (result.formatFailures.length > 0) {
-				summary.failed.push({ filePath, errors: result.formatFailures });
-				requeueFormat(record, "format-failed");
+				failFormat(record, filePath, result.formatFailures);
 			}
 
 			// #2413: an unavailable formatter is durable, not transient — record it
@@ -1252,7 +1261,7 @@ async function drainAgentEnd(
 				batchId: records[0]!.queuedTurnId,
 				settled: true,
 				failed: [
-					...summary.failed.flatMap(({ filePath, errors }) =>
+					...notFormatted.flatMap(({ filePath, errors }) =>
 						errors.map((e) => ({ path: filePath, ...e })),
 					),
 					...summary.unavailable.map(({ filePath, formatter, reason }) => ({

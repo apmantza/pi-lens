@@ -510,12 +510,30 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			await publishDiagnostics(entry, fresh.noteFindingsChanged);
 			expect(await outcomes()).toContain("emit_failed");
 
-			// Disabled: the kill switch logs once.
+			// Disabled: the kill switch logs once. The publisher read the switch
+			// already, and its reset would set the latch, so this takes a module
+			// that nothing touched.
 			process.env.PI_LENS_BUS_PUBLISH = "0";
-			fresh._resetDiagnosticsPublishForTests();
-			await publishDiagnostics(entry, fresh.noteFindingsChanged);
+			vi.resetModules();
+			const off = await import("../../clients/diagnostics-publish.js");
+			await publishDiagnostics(entry, off.noteFindingsChanged);
 			expect(await outcomes()).toContain("skipped_disabled");
 		});
+	});
+
+	// Recurrence (#6889 r3): a failed send keeps files for the next one. Kept
+	// without a limit, a session that nobody listens to grows with each delete.
+	it("keeps no file for the next message while nobody listens", async () => {
+		const read = vi.fn(() => undefined);
+		const gone: FindingsSource = { keys: () => [], read };
+		for (let n = 0; n < 50; n++) {
+			noteFindingsChanged(gone, ["/repo/gone-" + n]);
+			await Promise.resolve();
+		}
+		wireDiagnosticsBusEmitter(vi.fn());
+		noteFindingsChanged(gone, ["/repo/last"]);
+		await Promise.resolve();
+		expect(read.mock.calls).toEqual([["/repo/last"]]);
 	});
 
 	describe("bus-events.log (persistent trace)", () => {

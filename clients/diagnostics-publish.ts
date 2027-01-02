@@ -145,7 +145,10 @@ interface Announced {
 
 /** What a consumer holds: every file whose last message was not an empty list. */
 const announced = new Map<string, Announced>();
-/** Files changed since the last flush. Emptied by every flush. */
+/**
+ * Files changed since the last flush. Every flush empties it, except that a
+ * message that did not get through leaves the empty lists it owed.
+ */
 let noted = new Set<string>();
 /** The next flush compares the whole record: a message did not get through, or a session started. */
 let compareAll = false;
@@ -217,6 +220,11 @@ export function announceEverything(source: FindingsSource): void {
 	noteFindingsChanged(source, []);
 }
 
+/** The record has no finding for the file, and every check of it answered or it is gone. */
+function holdsNothing(now: FileFindings | undefined): boolean {
+	return !now?.diagnostics.length && now?.unchecked === undefined;
+}
+
 function flushFindings(source: FindingsSource): void {
 	const explicit = noted;
 	noted = new Set();
@@ -233,7 +241,7 @@ function flushFindings(source: FindingsSource): void {
 			for (const key of keys) {
 				const last = announced.get(key);
 				const now = source.read(key);
-				if (!now?.diagnostics.length && now?.unchecked === undefined) {
+				if (!now || holdsNothing(now)) {
 					if (!last) continue;
 					// A record that left without a notice proves nothing: an empty
 					// list would call a file nobody checked clean.
@@ -281,7 +289,14 @@ function flushFindings(source: FindingsSource): void {
 		}),
 	});
 	compareAll = !delivered;
-	if (!delivered) return;
+	if (!delivered) {
+		// The next flush compares everything, but cannot tell a deleted file from
+		// one that left without a notice. Only files that consumers hold are kept,
+		// so nothing grows while nobody listens.
+		for (const key of explicit)
+			if (announced.has(key) && holdsNothing(source.read(key))) noted.add(key);
+		return;
+	}
 	for (const [key, entry] of next) {
 		if (entry) announced.set(key, entry);
 		else announced.delete(key);
