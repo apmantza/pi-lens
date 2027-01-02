@@ -238,7 +238,7 @@ function retainByPredicate(
 	return { kept, retired };
 }
 
-describe("retainRecordedFindings keeps the predicate's answers (#6911)", () => {
+describe("keyed pairing answers as the predicate did (#6911)", () => {
 	// Lines 4 and 5 are past the text: unread, so any prior matches them.
 	const TEXT = "a();\nb();\nc();";
 	const textHashes = TEXT.split("\n").map(lineHashOf);
