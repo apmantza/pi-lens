@@ -697,7 +697,10 @@ export class ClientRegistry {
 	}
 
 	/** The folder each client was started in ({@link folderIdentity}). */
-	private readonly startedIn = new WeakMap<LSPClientInfo, string>();
+	private readonly startedIn = new WeakMap<
+		LSPClientInfo,
+		{ root: string; id: string }
+	>();
 
 	/**
 	 * #6529: is the client's root still the folder it was started in? A server
@@ -709,9 +712,9 @@ export class ClientRegistry {
 	private rootFolder(client: LSPClientInfo): "same" | "replaced" | "gone" {
 		const started = this.startedIn.get(client);
 		if (started === undefined) return "same";
-		const now = folderIdentity(client.root);
+		const now = folderIdentity(started.root);
 		if (now === "gone") return "gone";
-		return now === undefined || now === started ? "same" : "replaced";
+		return now === undefined || now === started.id ? "same" : "replaced";
 	}
 
 	/** The running client of a key, unless its folder was replaced or is gone. */
@@ -2008,7 +2011,7 @@ export class ClientRegistry {
 
 			this.clients.set(key, client);
 			if (startFolder !== undefined && startFolder !== "gone")
-				this.startedIn.set(client, startFolder);
+				this.startedIn.set(client, { root, id: startFolder });
 			// #3502: a verdict cached while no client was registered (a failed
 			// spawn's cold warm-up) does not describe this one.
 			this.hooks.forgetReadiness(key);

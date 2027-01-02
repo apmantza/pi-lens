@@ -1772,6 +1772,10 @@ describe("ClientRegistry and a replaced project folder (#6529)", () => {
 		expect(outcomes).toEqual(["declined"]);
 		expect(f.registry.liveClient(f.key)).toBeUndefined();
 		expect(f.spawn).toHaveBeenCalledTimes(1);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-root-declined")
+				?.count,
+		).toBe(1);
 
 		// The same folder put back is the folder the server was started in.
 		fs.renameSync(parked, f.root);
