@@ -226,6 +226,12 @@ export type DegradationKind =
 	 * Subject: `fixed-point`; once per ledger session.
 	 */
 	| "background-write-drain-deadline"
+	/**
+	 * `bash-secret-redacted`: a known token shape in a shell tool's output was
+	 * replaced before the model and the session file got it (#2804). Subject:
+	 * the shape's kind, never the text or its length; once per kind and session.
+	 */
+	| "bash-secret-redacted"
 	| "bash-view-clipped"
 	/**
 	 * `bash-write-scope-guessed`: A bash command filled a directory the scan could not read (`rsync ... "$D"`,
@@ -2773,6 +2779,12 @@ export type DegradationKind =
 	 * eligible alternatives remain discoverable in the existing order/limits.
 	 */
 	| "test-discovery-foreign-checkout"
+	/**
+	 * `test-report-unread`: #6797: a green gradle run's report folder or file
+	 * could not be opened, so the run kept its exit code's answer.
+	 * `test-runner-client.ts`, subject `<report dir>`; once per session.
+	 */
+	| "test-report-unread"
 	/**
 	 * `test-run-no-completed-result`: #5257: a turn-end test batch ended with no completed, parsed passing
 	 * result (empty, skipped-only, unreadable report, or every target gone), so

@@ -1346,6 +1346,8 @@ const PROJECT_ROOT: Kernel = {
 				"RUNNERS:fd167c74",
 				"foreignGitRoot:3e8dc594",
 				"foreignGitRoot:7b9138e1",
+				// #6797: the module whose reports a finished gradle run wrote.
+				"readGradleCounts:ac0422d0",
 			],
 			reason: TEST_RUNNER_DETECTION,
 		},

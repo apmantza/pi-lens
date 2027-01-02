@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { requestBootstrapClients } from "./bootstrap.js";
 import type { CacheManager } from "./cache-manager.js";
 import { resolveSessionConfigRoot } from "./analysis-root.js";
+import { rootForFile } from "./session-owner.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
@@ -658,6 +659,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	// handle captured after that await would land this session's file in the
 	// successor's store, which then never takes its own baseline.
 	const callSession = runtime.captureSessionGeneration();
+	const sessionCwd = ctx.cwd ?? runtime.projectRoot;
 
 	// #2423 review round 4, finding F5: the hashline anchor memo is keyed by
 	// mtime+size, which a same-size rewrite inside one mtime tick cannot
@@ -758,12 +760,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	// #6746: after the HEAD look, which carries what a checkout moved.
 	const commits =
 		getFlag("lens-guard") && isGitCommitOrPushAttempt(toolName, event.input);
-	if (commits)
-		adoptMissingRecordBlockers(
-			runtime,
-			cacheManager,
-			ctx.cwd ?? runtime.projectRoot,
-		);
+	if (commits) adoptMissingRecordBlockers(runtime, cacheManager, sessionCwd);
 	if (headRoot) await lookForGoneBlockedFiles(headRoot, runtime, ctx.signal);
 	// #5553: every writer but a classified host `write` or `edit` that names a
 	// file it is about to change takes the pre-edit seed here, before the write
@@ -984,7 +981,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				toolCallId: observedCallId,
 				toolName,
 				targetPath: observedPath,
-				cwd: ctx.cwd ?? runtime.projectRoot,
+				cwd: sessionCwd,
 				sessionGeneration: runtime.sessionGeneration,
 				// #3613 F2: the budget of this session's own turn.
 				turnIndex: runtime.turnKey(deps.sessionId),
@@ -1009,9 +1006,8 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		// through the same collect-later owner the deferred-runner absorb
 		// uses, so the gate blocks while the late error holds. Peeks only:
 		// turn end still owns delivery.
-		const commitCwd = ctx.cwd ?? runtime.projectRoot;
 		const absorbed = (await bounded(
-			absorbLatePrimaryBlockers(runtime, commitCwd, deps.sessionId),
+			absorbLatePrimaryBlockers(runtime, sessionCwd, deps.sessionId),
 			{
 				ms: HOOK_WALL_BUDGET_MS.agent_end,
 				signal: ctx.signal,
@@ -1023,15 +1019,15 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		// record (as evaluateGitGuard does for settled runners), scoped to
 		// the committing checkout, so a fresh process still sees them.
 		if (absorbed.recorded > 0 || absorbed.retiredFiles.length > 0) {
-			const scope = resolveCommitScope(toolName, event.input, commitCwd);
+			const scope = resolveCommitScope(toolName, event.input, sessionCwd);
 			const inScope = scope
-				? (target: string) => scope.contains(path.resolve(commitCwd, target))
+				? (target: string) => scope.contains(path.resolve(sessionCwd, target))
 				: undefined;
 			if (absorbed.recorded > 0) {
 				syncGitGuardRecord(
 					runtime,
 					cacheManager,
-					commitCwd,
+					sessionCwd,
 					undefined,
 					undefined,
 					undefined,
@@ -1043,7 +1039,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				syncGitGuardRecord(
 					runtime,
 					cacheManager,
-					commitCwd,
+					sessionCwd,
 					retiredFile,
 					undefined,
 					undefined,
@@ -1055,7 +1051,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		const guard = evaluateGitGuard(
 			runtime,
 			cacheManager,
-			ctx.cwd ?? runtime.projectRoot,
+			sessionCwd,
 			ctx.host ?? "pi",
 			deps.sessionId,
 			{ toolName, input: event.input },
@@ -1068,11 +1064,14 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		}
 		// #5553: the record above holds what pi-lens saw written; this reads the
 		// staged delta itself, so bytes nobody authored are judged too.
-		const gateCwd = ctx.cwd ?? runtime.projectRoot;
 		const stagedGuard = await gateStagedDelta(
 			toolName,
 			event.input,
-			{ cwd: gateCwd, projectRoot: runtime.projectRoot || gateCwd, getFlag },
+			{
+				cwd: sessionCwd,
+				projectRoot: runtime.projectRoot || sessionCwd,
+				getFlag,
+			},
 			ctx.signal,
 		);
 		if (stagedGuard.block) {
@@ -1094,7 +1093,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		const sharedCheckout = await evaluateSharedCheckoutGuard(
 			toolName,
 			event.input,
-			ctx.cwd ?? runtime.projectRoot ?? process.cwd(),
+			sessionCwd,
 		);
 		if (sharedCheckout.block) {
 			return {
@@ -1126,10 +1125,9 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 			// (cycling the FIFO(128) registry out from under the operator's
 			// `lsp.disabledServers` denial) and an adopted project was laundered
 			// into a session root.
-			const sessionRoot = ctx.cwd ?? runtime.projectRoot ?? process.cwd();
 			const configRoot = filePath
-				? resolveSessionConfigRoot(filePath, sessionRoot).register
-				: sessionRoot;
+				? resolveSessionConfigRoot(filePath, sessionCwd).register
+				: sessionCwd;
 			if (configRoot) await ensureLSPConfigInitialized(configRoot);
 		} catch (cfgErr) {
 			dbg(`lsp config init failed during tool_call: ${cfgErr}`);
@@ -1173,7 +1171,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				.readGuardFor(deps.sessionId)
 				.captureWriteBinding?.(filePath),
 			skipped: targetIgnored,
-			originCwd: ctx.cwd ?? runtime.projectRoot,
+			originCwd: sessionCwd,
 		});
 		// #3598: this mutation is now in flight, so a running whole-package fixer
 		// must not write an older capture over it. Cleared at its tool_result, or
@@ -2289,11 +2287,12 @@ function namedWriterTargets(
 	projectRoot: string,
 ): string[] {
 	return [...new Set(filePaths)].filter((candidate) => {
+		const root = rootForFile(candidate, projectRoot);
 		try {
 			return (
 				nodeFs.statSync(candidate).isFile() &&
-				!isExternalOrVendorFile(candidate, projectRoot) &&
-				!isPathIgnoredByProject(candidate, projectRoot, false)
+				!isExternalOrVendorFile(candidate, root) &&
+				!isPathIgnoredByProject(candidate, root, false)
 			);
 		} catch {
 			// none: a path that cannot be stat'd has no bytes to seed.

@@ -675,6 +675,16 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "6ee390a8e1f70391",
 		reason: PRE_RULE,
 	}, // :225
+	"clients/lsp/collect-file.ts": {
+		silent: 1,
+		sites: "4bcfbbaac834a9ef",
+		reason: PRE_RULE,
+	}, // #6758: moved unchanged from tools/lsp-diagnostics.ts
+	"clients/lsp/path-scope.ts": {
+		silent: 3,
+		sites: "ecd8f48424b0befe",
+		reason: PRE_RULE,
+	}, // #6758: moved unchanged from tools/lsp-diagnostics.ts
 	"clients/lsp/client-registry.ts": {
 		silent: 7,
 		sites: "87d3431cc7f32995",
@@ -1424,10 +1434,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :280, :1016, :1612, :1672, :2400
 	"tools/lsp-diagnostics.ts": {
-		silent: 8,
-		sites: "0a9d39a0b1484483",
+		silent: 4,
+		sites: "993ca95c3c234f3b",
 		reason: PRE_RULE,
-	}, // :472, :506, :786, :1088, :1418, :1651, :1698, :2839
+	}, // 8 -> 4 (#6758): four moved unchanged to clients/lsp/collect-file.ts and path-scope.ts
 	"tools/lsp-navigation.ts": {
 		silent: 8,
 		sites: "ccba81db9f8f5c71",

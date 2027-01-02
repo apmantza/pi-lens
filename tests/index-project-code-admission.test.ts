@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PROJECT_CODE_REFUSED } from "../clients/project-trust.js";
 import {
 	endTurn,
@@ -25,7 +25,11 @@ import {
 	startPiSession,
 } from "./support/pi-session.js";
 
-const fixture = piSessionFixture();
+// Not at load: where every case is skipped, no `afterAll` removes the folder.
+let fixture: ReturnType<typeof piSessionFixture>;
+beforeAll(() => {
+	fixture = piSessionFixture();
+});
 const SESSION_TIMEOUT_MS = 90_000;
 
 afterEach(() => {
@@ -217,12 +221,22 @@ async function driveSibling(
 	name: string,
 	trusted: { first: boolean; second: boolean },
 	secondRoot: (root: string) => string,
+	savedForSecond?: boolean,
 ) {
 	analyzerOnPath();
 	const root = path.join(fixture.root, name, "proj");
 	const other = secondRoot(root);
 	addProjectFiles(root);
 	if (other !== root) addProjectFiles(other);
+	if (savedForSecond !== undefined) {
+		const agent = path.join(fixture.root, name, "agent");
+		fs.mkdirSync(agent, { recursive: true });
+		fs.writeFileSync(
+			path.join(agent, "trust.json"),
+			JSON.stringify({ [other]: savedForSecond }),
+		);
+		vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+	}
 	vi.spyOn(process, "cwd").mockReturnValue(root);
 	const before = refusals();
 	let second: PiSession | undefined;
@@ -285,7 +299,9 @@ describe.skipIf(process.platform === "win32")(
 		const same = (root: string) => root;
 		const elsewhere = (root: string) =>
 			path.join(path.dirname(root), "elsewhere");
-		for (const [name, trusted, where, expected] of [
+		// `saved` is the second folder's answer. Without one the result depends on
+		// whether a folder above the temporary one has pi resources.
+		for (const [name, trusted, where, expected, saved] of [
 			[
 				"trusted subagent in an untrusted project",
 				{ first: false, second: true },
@@ -309,11 +325,19 @@ describe.skipIf(process.platform === "win32")(
 				{ first: true, second: true },
 				elsewhere,
 				{ inFirst: true, inSecond: true },
+				true,
+			],
+			[
+				"both trusted, the second by its own folder's settings",
+				{ first: true, second: true },
+				elsewhere,
+				{ inFirst: true, inSecond: false },
+				false,
 			],
 		] as const)
 			it(name, { timeout: SESSION_TIMEOUT_MS }, async () => {
 				expect(
-					await driveSibling(name.replaceAll(" ", "-"), trusted, where),
+					await driveSibling(name.replaceAll(" ", "-"), trusted, where, saved),
 				).toEqual({ ...expected, errors: [] });
 			});
 	},

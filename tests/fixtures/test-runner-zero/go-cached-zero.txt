@@ -1,0 +1,1 @@
+ok  	canary	(cached) [no tests to run]
