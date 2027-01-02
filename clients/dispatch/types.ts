@@ -340,6 +340,8 @@ export interface DispatchResult {
 	resolvedCount: number;
 	/** Formatted output for display */
 	output: string;
+	/** #6776: `output` carries the notice that the file was not fully checked. */
+	coverageNoticed?: boolean;
 	/** Blocking-only portion of output (without auto-fix section) — for turn_end re-surfacing */
 	blockerOutput: string;
 	/** Whether any blockers were found */
@@ -1639,6 +1641,11 @@ export interface DispatchContext {
 	 * `false`.
 	 */
 	readonly coveringLaneAnswered?: (lane: RunnerLane) => boolean;
+	/**
+	 * #6776: false when the host has no moment after the edit's reply, so every
+	 * runner of the edit answers inside it. Absent reads `true`.
+	 */
+	readonly canDeliverLater?: boolean;
 	/** Ordered per-file pipeline token used by widget reconciliation (#1198). */
 	readonly writeIndex?: number;
 	/**

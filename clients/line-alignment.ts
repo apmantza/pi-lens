@@ -94,7 +94,8 @@ export function stampLineHashes<
 	content: string | undefined,
 	isOwn: (d: T) => boolean,
 ): T[] {
-	if (content === undefined) return [...findings];
+	// `null` is the fact of a file that could not be read.
+	if (typeof content !== "string") return [...findings];
 	let lines: string[] | undefined;
 	return findings.map((d) => {
 		if (d.lineHash !== undefined || d.line === undefined || !isOwn(d)) return d;

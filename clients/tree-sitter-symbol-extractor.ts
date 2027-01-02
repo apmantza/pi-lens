@@ -9,7 +9,12 @@ import * as path from "node:path";
 import { loadWebTreeSitter } from "./deps/web-tree-sitter.js";
 import type { Symbol, SymbolKind, SymbolRef } from "./symbol-types.js";
 import { type TreeSitterClient, wasmQueryInput } from "./tree-sitter-client.js";
-import { markSoleBindings } from "./sole-binding.js";
+import {
+	csharpQualifiers,
+	markSoleBindings,
+	rustCallPaths,
+} from "./sole-binding.js";
+import type { TsNode } from "./tree-sitter-shared.js";
 
 // Tree-sitter query patterns for symbol extraction
 const SYMBOL_QUERIES: Record<string, { defs: string; refs: string }> = {
@@ -1072,6 +1077,18 @@ function pythonReceiver(match: any): string | undefined {
 	return node?.type === "identifier" ? [node.text, ...parts].join(".") : "";
 }
 
+/** #6867: `Name.method()` in C# gives `Name`; any other member call `""`. */
+// biome-ignore lint/suspicious/noExplicitAny: tree-sitter match
+function memberReceiver(match: any): string | undefined {
+	// biome-ignore lint/suspicious/noExplicitAny: tree-sitter capture
+	const method = match.captures.find((c: any) =>
+		["callMethod", "callField"].includes(c.name),
+	);
+	if (!method) return undefined;
+	const object = method.node.parent.childForFieldName("expression");
+	return object?.text ?? "";
+}
+
 /** #6814: the names a Python import statement binds, from the source node. */
 // biome-ignore lint/suspicious/noExplicitAny: tree-sitter node
 function pythonBindings(sourceNode: any): PythonBinding[] {
@@ -1215,8 +1232,12 @@ export class TreeSitterSymbolExtractor {
 				if (ref && this.languageId === "python") {
 					ref.receiver = pythonReceiver(match);
 				}
+				if (ref && ["rust", "csharp"].includes(this.languageId)) {
+					ref.receiver = memberReceiver(match);
+				}
 				if (ref) refs.push(ref);
 			}
+			this.bindRefs(refs, tree.rootNode, content);
 		}
 
 		return {
@@ -1232,6 +1253,24 @@ export class TreeSitterSymbolExtractor {
 				? { syntaxErrors: true as const }
 				: {}),
 		};
+	}
+
+	/** #6867: what the file's own text says about each reference's name. */
+	private bindRefs(refs: SymbolRef[], root: TsNode, content: string): void {
+		if (this.languageId === "rust") {
+			const paths = rustCallPaths(root, content);
+			for (const ref of refs) {
+				if (ref.receiver !== undefined) continue;
+				const path = paths.get(ref.symbolName ?? "");
+				if (path) ref.boundPath = path;
+			}
+		} else if (this.languageId === "csharp") {
+			const named = new Set(refs.flatMap((ref) => ref.receiver || []));
+			const kept = csharpQualifiers(root, content, named);
+			for (const ref of refs) {
+				if (ref.receiver && !kept.has(ref.receiver)) ref.receiver = "";
+			}
+		}
 	}
 
 	/**
@@ -1297,6 +1336,7 @@ export class TreeSitterSymbolExtractor {
 			| {
 					startPosition: { row: number; column: number };
 					endPosition: { row: number; column: number };
+					parent?: { parent?: unknown } | null;
 			  }
 			| undefined;
 
@@ -1407,6 +1447,11 @@ export class TreeSitterSymbolExtractor {
 			signature,
 			isExported,
 			...(local ? { local: true } : {}),
+			...(this.languageId === "rust" &&
+			kind === "function" &&
+			!defNode.parent?.parent
+				? { fileLevel: true as const }
+				: {}),
 			...(visibility ? { visibility } : {}),
 			...(decorators.length > 0 ? { decorators } : {}),
 			...(isAsync ? { isAsync: true } : {}),

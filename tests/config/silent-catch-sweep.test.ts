@@ -773,9 +773,16 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// `syncClosedFiles` moved, unchanged, to clients/lsp/file-changes.ts (its row below).
 	// 11 (#6758): same handlers; touchFile's steps now loop over one record per
 	// server, so two of them have new site names.
+	// 5 (#6758): the six handlers of the wait moved, unchanged, to
+	// clients/lsp/touch-wait.ts (its row below).
+	"clients/lsp/touch-wait.ts": {
+		silent: 6,
+		sites: "dc11ca9d20d2f39a",
+		reason: SHARP_DID_SAVE,
+	},
 	"clients/lsp/index.ts": {
-		silent: 11,
-		sites: "5e816a8aded559ff",
+		silent: 5,
+		sites: "430abfe7d39857cb",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -894,9 +901,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	},
 	"clients/mcp/analyze.ts": {
 		silent: 4,
-		sites: "8c6166bd55f18b00",
+		sites: "4827ca997dfbe49b",
 		reason: PRE_RULE,
-	}, // :504, :522, :668, :733 (5 -> 4, #6776: the worklist entry's catch went with its fold onto addWholeFilesToWorklist)
+	}, // :501, :519, :567, :632 (5 -> 4, #6776: the worklist entry's catch went with its fold onto addWholeFilesToWorklist; two moved unchanged into refreshFileCaches)
 	"clients/mcp/ipc.ts": {
 		silent: 6,
 		sites: "b22e4a1cef948ecb",

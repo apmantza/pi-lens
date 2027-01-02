@@ -133,12 +133,6 @@ export const CASCADE_FIXTURES = [
 				edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
 				expect: "chosen",
 				callers: ["src/caller.rs"],
-				defect: {
-					skipReason: "indeterminate",
-					named: ["src/caller.rs", "src/own.rs"],
-					reason:
-						"a second function of the same name leaves the real caller unchecked and names the file that defines its own (#6867)",
-				},
 			},
 		],
 		edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
@@ -247,12 +241,6 @@ export const CASCADE_FIXTURES = [
 				edit: { from: "(x: number): number", to: "(x: string): string" },
 				expect: "noted",
 				callers: ["src/computed.ts"],
-				defect: {
-					skipReason: "no_neighbors",
-					named: [],
-					reason:
-						"a JS/TS caller that imports by a computed name gets no edge and no name-only reference",
-				},
 			},
 		],
 		edit: { from: "(x: number): number", to: "(x: string): string" },
@@ -281,12 +269,6 @@ export const CASCADE_FIXTURES = [
 				edit: { from: "int lonely(int x)", to: "string lonely(string x)" },
 				expect: "chosen",
 				callers: ["Caller.cs"],
-				defect: {
-					skipReason: "indeterminate",
-					named: ["Caller.cs", "Own.cs"],
-					reason:
-						"a second method of the same name leaves the real caller unchecked and names the class that defines its own (#6867)",
-				},
 			},
 		],
 		edit: { from: "int foo(int x)", to: "string foo(string x)" },

@@ -83,7 +83,11 @@ function write(file: string, text: string, old = false): void {
 
 type OutsideRootInput =
 	| string
-	| { readonly registeredDir?: string; readonly unreadable?: string };
+	| {
+			readonly registeredDir?: string;
+			readonly unreadable?: string;
+			readonly configOnly?: boolean;
+	  };
 
 function watcherFor(
 	root: string,
@@ -704,8 +708,9 @@ describe("a dependency folder beside the project (#6637)", () => {
 
 	it("refuses an outside folder whose path cannot be resolved", async () => {
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
-		const missing = path.join(env.tmpDir, "missing-dep");
-		watchers = [watcherFor(project, [missing], Date.now() - 60_000)];
+		const loop = path.join(env.tmpDir, "loop-dep");
+		fs.symlinkSync("loop-dep", loop);
+		watchers = [watcherFor(project, [loop], Date.now() - 60_000)];
 		const answer = await lookBeforeAnswer(
 			project,
 			[path.join(project, "src", "main.rs")],
@@ -1675,6 +1680,29 @@ describe("outside folder admission by path shape (#6637)", () => {
 		});
 	});
 
+	// Recurrence: gopls's missing `vendor` read unconfirmed. Only a folder
+	// that is not there holds nothing: one that cannot be resolved is not that.
+	it("ignores a missing folder in the project, looks at a missing sibling as empty, refuses a link loop", () => {
+		const env = setupTestEnvironment("pi-lens-outside-missing-");
+		try {
+			setProjectTrustState("trusted");
+			const app = path.join(env.tmpDir, "app");
+			fs.mkdirSync(app);
+			fs.symlinkSync("loop", path.join(app, "loop"));
+			const decide = (dir: string) => admitOutsideFolder(dir, app);
+			const unresolved = { kind: "refuse", unconfirmed: true };
+			expect(decide(path.join(app, "vendor"))).toEqual({ kind: "ignore" });
+			expect(decide(path.join(app, "loop"))).toMatchObject(unresolved);
+			expect(decide(path.join(env.tmpDir, "gone"))).toMatchObject({
+				kind: "admit",
+				missing: true,
+			});
+		} finally {
+			resetProjectTrust();
+			env.cleanup();
+		}
+	});
+
 	it("refuses everything when trust is absent", () => {
 		expect(
 			judgeOutsideFolderPath("/work/dep", bounds({ trusted: false })),
@@ -2197,11 +2225,12 @@ describe("folder lifecycle outside the project (#6637)", () => {
 		expect(report.size).toBe(1);
 	}, 30_000);
 
-	it("marks unconfirmed when the folder is deleted and reports changes when it returns", async () => {
+	it("sends a deleted folder's files as deleted and a returned one's as new, and stays confirmed", async () => {
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
 		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
 		watchers = [watcherFor(project, [dep], Date.now() - 60_000)];
 		await lookForOutOfBandChanges(project, "tool_result");
+		const seen = recordPublishes();
 		fs.rmSync(dep, { recursive: true, force: true });
 		const gone = await lookBeforeAnswer(
 			project,
@@ -2211,13 +2240,32 @@ describe("folder lifecycle outside the project (#6637)", () => {
 				livePrimaryClientRoots: () => [],
 			},
 		);
-		expect(gone.mayBeStale(path.join(project, "src", "main.rs"))).toBe(true);
-		expect(gone.diskStamp).toBeUndefined();
+		expect(gone.mayBeStale(path.join(project, "src", "main.rs"))).toBe(false);
 
-		write(path.join(dep, "src", "lib.rs"), "pub fn back() {}\n");
-		const seen = recordPublishes();
+		write(path.join(dep, "src", "lib.rs"), "pub fn back() {}\n", true);
 		await lookForOutOfBandChanges(project, "tool_result");
-		expect(changeTypes(seen[0])).toEqual([["dep/src/lib.rs", "changed"]]);
+		await lookForOutOfBandChanges(project, "tool_result");
+		expect(seen.map(changeTypes)).toEqual([
+			[["dep/src/lib.rs", "deleted"]],
+			[["dep/src/lib.rs", "created"]],
+		]);
+	}, 30_000);
+
+	// Recurrence: a link's lost target read as an empty folder and confirmed.
+	it("leaves the answer unconfirmed while a registered link has lost its target", async () => {
+		const alias = path.join(env.tmpDir, "dep-alias");
+		fs.symlinkSync(dep, alias, "junction");
+		const main = path.join(project, "src", "main.rs");
+		write(main, "fn main() {}\n", true);
+		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
+		watchers = [watcherFor(project, [alias], Date.now() - 60_000)];
+		await lookForOutOfBandChanges(project, "tool_result");
+		fs.rmSync(dep, { recursive: true, force: true });
+		const look = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(look.mayBeStale(main)).toBe(true);
 	}, 30_000);
 
 	it("never reads when trust is absent, then recovers and announces fresh files", async () => {
@@ -2759,9 +2807,10 @@ describe("outside folder serialization and answer snapshot (#6637)", () => {
 	it("reads the answer's watcher list after the look when a client is replaced", async () => {
 		const main = path.join(project, "src", "main.ts");
 		write(main, "export const m = 1;\n", true);
-		const missing = path.join(env.tmpDir, "missing-outside");
+		const loop = path.join(env.tmpDir, "loop-outside");
+		fs.symlinkSync("loop-outside", loop);
 		const clientA = watcherFor(project, [], 1);
-		const clientA2 = watcherFor(project, [missing], 2);
+		const clientA2 = watcherFor(project, [loop], 2);
 		watchers = [clientA];
 		await lookForOutOfBandChanges(project, "tool_result");
 		write(path.join(project, "package-lock.json"), "{}\n");
@@ -2808,5 +2857,184 @@ describe("outside folder serialization and answer snapshot (#6637)", () => {
 		} finally {
 			release();
 		}
+	}, 30_000);
+});
+
+// Recurrence (#6896 review): a folder the project's config named, and pi-lens
+// could not watch, left every answer unconfirmed.
+describe("a folder only the config names (#6637)", () => {
+	const main = () => path.join(project, "src", "main.rs");
+	const config = (registeredDir: string) => ({
+		registeredDir,
+		configOnly: true,
+	});
+	const watch = (...roots: OutsideRootInput[]) => {
+		write(main(), "fn main() {}\n", true);
+		watchers = [watcherFor(project, roots, Date.now() - 60_000)];
+	};
+	const stale = async () =>
+		(
+			await lookBeforeAnswer(project, [main()], {
+				closedFileWatchers: () => watchers,
+				livePrimaryClientRoots: () => [],
+			})
+		).mayBeStale(main());
+	/** A folder past the 1,024-folder limit; its name sorts before `dep`. */
+	const tooLarge = (name = "big") => {
+		const dir = path.join(env.tmpDir, name);
+		for (let i = 0; i < 1030; i++)
+			fs.mkdirSync(path.join(dir, `d${i}`), { recursive: true });
+		return dir;
+	};
+	const skips = () =>
+		getDegradationSummary()
+			.filter((entry) => entry.kind.startsWith("lsp-outside-root-look-"))
+			.flatMap((entry) => entry.latestReasons.map((row) => row.reason));
+
+	it("keeps a server's folder confirmed and watched beside one over the limit", async () => {
+		write(path.join(dep, "lib.rs"), "pub fn old() {}\n", true);
+		watch(dep, config(tooLarge()));
+		expect(await stale()).toBe(false);
+		write(path.join(dep, "lib.rs"), "pub fn newer() {}\n");
+		const seen = recordPublishes();
+		expect(await stale()).toBe(false);
+		expect(seen.map(changeTypes)).toEqual([[["dep/lib.rs", "changed"]]]);
+	}, 30_000);
+
+	it("does not walk it again once it was over the limit", async () => {
+		const big = tooLarge();
+		watch(config(big));
+		expect(await stale()).toBe(false);
+		const realReaddir = fsp.readdir;
+		let reads = 0;
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)).startsWith(normalizeMapKey(big)))
+				reads += 1;
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		expect(await stale()).toBe(false);
+		expect(reads).toBe(0);
+		expect(skips()).toEqual([
+			expect.stringContaining("only the project's config names it"),
+		]);
+	}, 30_000);
+
+	it.each([
+		["under the same spelling", false],
+		["through a link", true],
+	])(
+		"keeps the server's rule when both name it %s",
+		async (_label, link) => {
+			const big = tooLarge();
+			const other = link ? path.join(env.tmpDir, "big-alias") : big;
+			if (link) fs.symlinkSync(big, other);
+			watch(big, config(other));
+			expect(await stale()).toBe(true);
+		},
+		30_000,
+	);
+
+	it("does not walk a server's folder as part of an over-limit parent", async () => {
+		const big = tooLarge();
+		const child = path.join(big, "child");
+		write(path.join(child, "lib.rs"), "pub fn old() {}\n", true);
+		watch(child, config(big));
+		expect(await stale()).toBe(false);
+		write(path.join(child, "lib.rs"), "pub fn newer() {}\n");
+		const seen = recordPublishes();
+		expect(await stale()).toBe(false);
+		expect(seen.map(changeTypes)).toEqual([[["big/child/lib.rs", "changed"]]]);
+	}, 30_000);
+
+	it("stays confirmed past the eight-folder limit and on an unresolvable path", async () => {
+		const loop = path.join(env.tmpDir, "loop");
+		fs.symlinkSync("loop", loop);
+		const dirs = Array.from({ length: 9 }, (_, i) =>
+			path.join(env.tmpDir, `dep${i}`),
+		);
+		for (const dir of dirs) write(path.join(dir, "lib.rs"), "\n", true);
+		watch(config(loop), ...dirs.map(config));
+		expect(await stale()).toBe(false);
+		expect(skips().join("\n")).toContain("more than 8 outside folders");
+		expect(skips().join("\n")).toContain("the path cannot be resolved");
+	}, 30_000);
+
+	// Recurrence: the lookup below a plain file threw and ended the whole look.
+	it("stays confirmed for a config folder named below a plain file", async () => {
+		const file = path.join(env.tmpDir, "plain");
+		write(file, "text\n", true);
+		watch(config(path.join(file, "child")), config(path.join(file, "a", "b")));
+		expect(await stale()).toBe(false);
+		expect(skips()).toEqual([]);
+	}, 30_000);
+
+	it("records an unread config once per file and reason, in words for a file", async () => {
+		const file = path.join(project, "pyproject.toml");
+		watch(
+			{ ...config(file), unreadable: "first form" },
+			{ ...config(file), unreadable: "second form" },
+		);
+		expect(await stale()).toBe(false);
+		expect(await stale()).toBe(false);
+		expect(skips()).toHaveLength(2);
+		for (const reason of skips()) {
+			expect(reason).toMatch(/^config file .*pyproject\.toml was not read/);
+		}
+	}, 30_000);
+
+	it("sends a folder that appears as new, once, and as deleted when it goes", async () => {
+		const later = path.join(env.tmpDir, "later");
+		watch(config(later));
+		expect(await stale()).toBe(false);
+		write(path.join(later, "lib.rs"), "pub fn x() {}\n", true);
+		const seen = recordPublishes();
+		expect(await stale()).toBe(false);
+		expect(await stale()).toBe(false);
+		expect(synced.map(normalizeMapKey)).toContain(
+			normalizeMapKey(path.join(later, "lib.rs")),
+		);
+		fs.rmSync(later, { recursive: true, force: true });
+		expect(await stale()).toBe(false);
+		expect(seen.map(changeTypes)).toEqual([
+			[["later/lib.rs", "created"]],
+			[["later/lib.rs", "deleted"]],
+		]);
+		expect(skips()).toEqual([]);
+	}, 30_000);
+
+	it("does not count a missing folder that follows eight real ones", async () => {
+		const dirs = Array.from({ length: 8 }, (_, i) =>
+			path.join(env.tmpDir, `dep${i}`),
+		);
+		for (const dir of dirs) write(path.join(dir, "lib.rs"), "\n", true);
+		watch(...dirs, path.join(env.tmpDir, "absent"));
+		expect(await stale()).toBe(false);
+	}, 30_000);
+
+	// Another client's config folder holds the one this client's server names.
+	it("does not report a server's client for another's over-limit parent", async () => {
+		const big = tooLarge();
+		const child = path.join(big, "child");
+		write(path.join(child, "lib.rs"), "pub fn old() {}\n", true);
+		watch(child);
+		watchers.push(watcherFor(project, [config(big)], Date.now() - 30_000));
+		expect(await stale()).toBe(false);
+	}, 30_000);
+
+	it("does not count a missing folder toward the eight", async () => {
+		write(path.join(dep, "lib.rs"), "pub fn old() {}\n", true);
+		const missing = Array.from({ length: 8 }, (_, i) =>
+			path.join(env.tmpDir, `absent${i}`),
+		);
+		watch(...missing, dep);
+		expect(await stale()).toBe(false);
+		write(path.join(dep, "lib.rs"), "pub fn newer() {}\n");
+		const seen = recordPublishes();
+		expect(await stale()).toBe(false);
+		expect(seen.map(changeTypes)).toEqual([[["dep/lib.rs", "changed"]]]);
 	}, 30_000);
 });

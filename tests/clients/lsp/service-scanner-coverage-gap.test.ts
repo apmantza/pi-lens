@@ -1652,30 +1652,44 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 		// given its own inline `contentHash === touchContentHash` test sailed
 		// through green.
 		//
-		// Both atoms are pinned now. `touchContentHash` is readable only by the one
-		// comparator every content-bound question goes through (including
-		// `carried`, which asks it before the notify), and the pre-notify
-		// snapshot is readable only by `auxCoversThisContent`. A door that invents
-		// its own rule has to reference one of them and turns this red.
-		const source = await fs.readFile(
-			fileURLToPath(new URL("../../../clients/lsp/index.ts", import.meta.url)),
-			"utf-8",
+		// Both atoms are pinned now. A content-addressed binding is compared with
+		// the touch's hash only by the one comparator every content-bound question
+		// goes through (including `carried`, which asks it before the notify), and
+		// the pre-notify snapshot is readable only by `auxCoversThisContent`. A
+		// door that invents its own rule has to do one of the two and turns this
+		// red. #6758: the touch's send is in index.ts, its wait in touch-wait.ts.
+		const read = async (name: string): Promise<string[]> =>
+			(
+				await fs.readFile(
+					fileURLToPath(
+						new URL("../../../clients/lsp/" + name, import.meta.url),
+					),
+					"utf-8",
+				)
+			)
+				.split("\n")
+				.filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line));
+		const code = [
+			...(await read("touch-wait.ts")),
+			...(await read("index.ts")),
+		];
+		const hashSites = code.filter((line) =>
+			/[bB]inding\??\.contentHash\s*[=!]==|[=!]==\s*(contentHash\b|[\w.?]*[bB]inding\??\.contentHash)/.test(
+				line,
+			),
 		);
-		const code = source
-			.split("\n")
-			.filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line));
-		const hashSites = code.filter((line) => line.includes("touchContentHash"));
+		// The comparator, and the send's question about the text it last sent.
 		expect(hashSites).toHaveLength(2);
-		expect(hashSites[0]).toContain("const touchContentHash");
-		expect(hashSites[1]).toContain("=== touchContentHash");
+		expect(hashSites[0]).toContain("binding?.contentHash === contentHash");
+		expect(hashSites[1]).toContain("?.hash === contentHash");
 		const snapshotSites = code.filter((line) =>
 			line.includes("boundBeforeSend"),
 		);
-		// The record's field, the one line that fills it, the one that reads it.
+		// The record's field, the one line that reads it, the one that fills it.
 		expect(snapshotSites).toHaveLength(3);
 		expect(snapshotSites[0]).toContain("readonly boundBeforeSend: boolean;");
-		expect(snapshotSites[1]).toContain("boundBeforeSend:");
-		expect(snapshotSites[2]).toContain("(entry.boundBeforeSend ||");
+		expect(snapshotSites[1]).toContain("(entry.boundBeforeSend ||");
+		expect(snapshotSites[2]).toContain("boundBeforeSend:");
 	});
 
 	/**

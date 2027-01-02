@@ -71,7 +71,7 @@ import {
 	resolveProjectReferenceImport,
 	resolveWorkspacePackageImport,
 } from "./import-resolvers.js";
-import { pythonBindingCheck } from "./python-bindings.js";
+import { nameBinding } from "./name-binding.js";
 import {
 	loadResolverProjectFiles,
 	type ResolverInputStamp,
@@ -193,7 +193,9 @@ import {
 // links the submodule, and a reference is linked only when a binding proves it.
 // v15 (#6867): a bare call is linked to its own file's definition; a v14
 // snapshot keeps it on the name placeholder for unchanged files.
-export const REVIEW_GRAPH_VERSION = "v15";
+// v16 (#6867): a Rust `use` and a C# class name bind a call, and a call on a
+// computed JS/TS import is kept as unplaced.
+export const REVIEW_GRAPH_VERSION = "v16";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -4291,6 +4293,28 @@ function addJsTsFile(
 				});
 				continue;
 			}
+			// #6867: the module came from a computed name, so the call may reach
+			// any definition of the method's name: kept as unplaced.
+			if (site.computedImport) {
+				const placeholderId = `${UNRESOLVED_NAME_NODE_PREFIX}${site.method}`;
+				if (!graph.nodes.has(placeholderId)) {
+					addNode(graph, {
+						id: placeholderId,
+						kind: "symbol",
+						language: "jsts",
+						symbolName: site.method,
+						metadata: { unresolvedName: site.method },
+					});
+				}
+				addEdge(graph, {
+					from: symbolId,
+					to: placeholderId,
+					kind: "calls",
+					metadata: { unresolvedName: callText, computedImport: true },
+					resolution: "name-only",
+				});
+				continue;
+			}
 			// Receiver type unknown — falls back to the same "definite external"
 			// placeholder the pre-#655 code used for every dotted call;
 			// conservative (never claims a resolution tier it can't back up).
@@ -4618,6 +4642,7 @@ function addTreeSitterFile(
 					? { nameLine: symbol.nameLine, nameColumn: symbol.nameColumn }
 					: {}),
 				signature: symbol.signature,
+				fileLevel: symbol.fileLevel,
 				soleBinding: symbol.soleBinding,
 				...featureHintMetadata(`${symbol.name} ${hintPath}`),
 			},
@@ -4647,6 +4672,7 @@ function addTreeSitterFile(
 				column: ref.column,
 				referenceKind: ref.referenceKind ?? "unknown",
 				...(ref.receiver !== undefined && { receiver: ref.receiver }),
+				...(ref.boundPath && { boundPath: ref.boundPath }),
 			},
 			// Always starts bare-name-only (the extractor has no scope/type info);
 			// resolveDeferredSymbolEdges may upgrade this to "exact" below.
@@ -5474,79 +5500,25 @@ function resolveDeferredSymbolEdges(graph: ReviewGraph, rebuild = true): void {
 			symbolNameToIds.set(name, withoutConstructors(graph, ids));
 	}
 
-	const pythonReaches = pythonBindingCheck(graph);
-	// #6814: in Python a lone same-named definition proves nothing by itself;
-	// the file must be able to reach it. Other languages keep name uniqueness.
-	const unproven = (edge: ReviewGraphEdge, candidate: string): boolean => {
-		const from = graph.nodes.get(edge.from);
-		const file = graph.nodes.get(candidate)?.filePath;
-		if (from?.language !== "python" || !file) return false;
-		return !pythonReaches(
-			edge.from,
-			graph.nodes.get(edge.to)?.symbolName ?? "",
-			edge.metadata?.receiver as string | undefined,
-			`file:${file}`,
-		);
-	};
-
 	// #2074: this pass REPLACES edge objects, so the adjacency buckets that hold
 	// the old objects go stale. Callers that keep the indexes live (the
 	// incremental path, which no longer reindexes afterwards) need each
 	// replacement patched into the buckets; collect them here rather than paying
 	// a whole-graph reindex for a handful of newly resolved edges.
 	const replacements: Array<[ReviewGraphEdge, ReviewGraphEdge]> = [];
+	const bind = nameBinding(graph);
 	graph.edges = graph.edges.map((edge) => {
 		const targetNode = graph.nodes.get(edge.to);
 		if (!targetNode?.metadata?.unresolvedName) return edge;
 		const candidates = symbolNameToIds.get(targetNode.symbolName ?? "") ?? [];
-		// refs #655 phase 2 ("import" tier): the calling file's own imports named
-		// exactly which in-project file this bare callee comes from (see
-		// `addJsTsFile`'s `importHintFile`). Narrow to that file BEFORE the
-		// graph-wide uniqueness check — a name that's ambiguous project-wide can
-		// still be unambiguous once scoped to the one file it was imported from.
-		const importHintFile = edge.metadata?.importHintFile as string | undefined;
-		if (importHintFile) {
-			const scoped = candidates.filter(
-				(id) => graph.nodes.get(id)?.filePath === importHintFile,
-			);
-			if (scoped.length === 1) {
-				const resolved: ReviewGraphEdge = {
-					...edge,
-					to: scoped[0],
-					resolution: "import",
-				};
-				replacements.push([edge, resolved]);
-				return resolved;
-			}
-		}
-		// #6867: a bare call is answered by its own file's definition.
-		let answers = candidates;
-		// No listed language emits a type reference, so no receiver means bare.
-		if (edge.metadata?.receiver === undefined && candidates.length > 1) {
-			const from = graph.nodes.get(edge.from);
-			const own = candidates.filter((id) => {
-				const node = graph.nodes.get(id)!;
-				return node.filePath === from?.filePath && node.metadata?.soleBinding;
-			});
-			if (own.length > 0) answers = own;
-		}
-		if (answers.length === 1 && !unproven(edge, answers[0])) {
-			// One definition can answer the name (refs #655 — resolution
-			// confidence).
-			const resolved: ReviewGraphEdge = {
-				...edge,
-				to: answers[0],
-				resolution: "exact",
-			};
-			replacements.push([edge, resolved]);
-			return resolved;
-		}
-		// 0 or 2+ candidates (and no import hint narrowed it), or a Python name
-		// no binding can reach: stays on the
-		// unresolved placeholder, resolution stays "name-only" (set at edge
-		// creation) — a consumer must not treat this edge's target as a
-		// confirmed graph node.
-		return edge;
+		const bound = bind(edge, targetNode.symbolName ?? "", candidates);
+		// Unbound: stays on the unresolved placeholder, resolution stays
+		// "name-only" (set at edge creation) — a consumer must not treat this
+		// edge's target as a confirmed graph node.
+		if (!bound) return edge;
+		const resolved: ReviewGraphEdge = { ...edge, ...bound };
+		replacements.push([edge, resolved]);
+		return resolved;
 	});
 	if (rebuild) {
 		rebuildIndexes(graph);
