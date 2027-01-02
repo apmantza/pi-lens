@@ -11,6 +11,7 @@
  * Driven through the real tool, widget store and project scanner; the language
  * server process (`makeLspServiceDouble`) and the analyzer spawns are doubled.
  */
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +31,6 @@ import {
 	STALE_RECONCILE_DEBOUNCE_MS,
 	widgetStore,
 } from "../../clients/widget-state.js";
-import { wireDiagnosticsBusEmitter } from "../../clients/diagnostics-publish.js";
 import { formatIssuesStatus } from "../../clients/issues-status.js";
 import { beginScope } from "../../clients/session-scope.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
@@ -460,7 +460,7 @@ describe("a row that reads changed (#6536)", () => {
 
 	afterEach(() => {
 		clearWidgetState();
-		wireDiagnosticsBusEmitter(undefined);
+		wireBus(undefined);
 		removeTempDirSync(tmp);
 	});
 
@@ -639,7 +639,7 @@ describe("a row that reads changed (#6536)", () => {
 	it("resumes as stale, and stays out of the published payload", async () => {
 		await reconcileStaleWidgetFiles();
 		const published: unknown[] = [];
-		wireDiagnosticsBusEmitter((_channel, payload) => published.push(payload));
+		wireBus(() => (_channel, payload) => published.push(payload));
 		await resume();
 		expect(rows()).toMatchObject([{ stale: true, staleReason: "changed" }]);
 		expect(getWidgetSummary().totalBlocking).toBe(0);

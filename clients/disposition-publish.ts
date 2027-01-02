@@ -22,12 +22,7 @@
  * field's meaning must bump `v`.
  */
 import { normalizeFilePath } from "./path-utils.js";
-import {
-	createBusPublisher,
-	createLiveBusEmitter,
-	type BusEmitFn,
-	type BusEmitGetter,
-} from "./live-bus-emitter.js";
+import { busEmitter, createBusPublisher } from "./live-bus-emitter.js";
 
 export const BUS_DISPOSITION_EVENT = "pilens:diagnostic:disposition";
 export const BUS_DISPOSITION_VERSION = 1;
@@ -47,31 +42,13 @@ export interface PilensDispositionPayload {
 	message?: string;
 }
 
-const liveEmitter = createLiveBusEmitter();
-const publisher = createBusPublisher(liveEmitter, {
+const publisher = createBusPublisher(busEmitter, {
 	module: "disposition-publish",
 });
 
-/**
- * Wire the emit function from pi's `pi.events` bus. Called once at extension
- * factory time from index.ts, same call as `wireDiagnosticsBusEmitter` (#502)
- * — both producers share the identical `pi.events.emit` binding. Never called
- * ⇒ `publishDisposition` no-ops, which is exactly the state unit tests and
- * the MCP server path run in (no pi host, no `pi.events`).
- */
-export function wireDispositionBusEmitter(emitFn: BusEmitFn | undefined): void {
-	liveEmitter.wire(emitFn);
-}
-
-export function wireDispositionBusEmitterGetter(
-	getter: BusEmitGetter | undefined,
-): void {
-	liveEmitter.wireGetter(getter);
-}
-
 /** Test-only: reset module state between test files. */
 export function _resetDispositionPublishForTests(): void {
-	liveEmitter.reset();
+	busEmitter.reset();
 	publisher.reset();
 }
 

@@ -4,6 +4,7 @@
  * formatted and never tried it again, and in-band a runner-up rewrote the file
  * in another style than the project's.
  */
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,7 +54,6 @@ import { type PipelineDeps, runPipeline } from "../../clients/pipeline.js";
 import {
 	_resetFormatEventsPublishForTests,
 	BUS_FORMAT_DONE_EVENT,
-	wireFormatEventsBusEmitter,
 } from "../../clients/format-events-publish.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -227,7 +227,7 @@ describe("pilens:format:done names the formatter that did not format", () => {
 	let done: { paths: string[]; failed?: object[] }[];
 	beforeEach(() => {
 		done = [];
-		wireFormatEventsBusEmitter((name, payload) => {
+		wireBus(() => (name, payload) => {
 			if (name === BUS_FORMAT_DONE_EVENT) done.push(payload as never);
 		});
 	});

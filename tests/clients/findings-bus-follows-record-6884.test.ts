@@ -1,3 +1,4 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,7 +10,6 @@ import {
 	_resetDiagnosticsPublishForTests,
 	BUS_DIAGNOSTICS_EVENT,
 	type PilensDiagnosticsPayload,
-	wireDiagnosticsBusEmitter,
 } from "../../clients/diagnostics-publish.js";
 import {
 	beginScope,
@@ -46,7 +46,7 @@ let scope: ReturnType<typeof beginScope>;
 let sent: PilensDiagnosticsPayload[];
 
 const wire = () =>
-	wireDiagnosticsBusEmitter((name, payload) => {
+	wireBus(() => (name, payload) => {
 		if (name === BUS_DIAGNOSTICS_EVENT)
 			sent.push(payload as PilensDiagnosticsPayload);
 	});
@@ -241,7 +241,7 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 			recordDiagnostics(a, [], undefined, undefined, { reason: "silent" });
 			await flushed();
 			sent.length = 0;
-			wireDiagnosticsBusEmitter(() => {
+			wireBus(() => () => {
 				throw new Error("the listener's host is gone");
 			});
 			await change(a);
@@ -416,7 +416,7 @@ describe("pilens:diagnostics follows the findings record (#6884)", () => {
 		const b = file("b.ts");
 		recordDiagnostics(a, [row("a")]);
 		await flushed();
-		wireDiagnosticsBusEmitter(undefined);
+		wireBus(undefined);
 		recordDiagnostics(a, []);
 		await flushed();
 		sent.length = 0;

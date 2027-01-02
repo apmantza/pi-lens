@@ -1034,6 +1034,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the read-only host bound is a live wall deadline racing a held handler; the inner pipeline-bound unit witness uses fake timers, so it adds no real wait",
 	},
+	// #6895: the late answer comes from a real child on a real clock.
+	"raw-timer-wait:index-6895-skipped-scanner.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the late answer of a scripted LSP child must land before the next turn; the session exposes no event for it, and the assertion is on the reply text, never on elapsed time",
+	},
 	// #5700 r2 (review r1 F1, F6): one case starts a call 9 s before the MCP
 	// child's idle window ends, the other reads the trace 5 s past a window's end.
 	"raw-timer-wait:mcp/lsp-resident-budget-5700.smoke.test.ts": {
@@ -1924,6 +1930,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
+	},
+	// #6895: the gate-hold cases need a real repository.
+	"real-process-spawn:index-6895-skipped-scanner.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the commit gate holds nothing outside a git repository, so the fixture is initialised with a real `git init`",
 	},
 	// 2026-12-01 (#5831): the file's MCP hosts were spawned through the harness;
 	// its exit-join case spawns one runner through safeSpawnAsync, whose row
