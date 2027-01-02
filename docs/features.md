@@ -273,7 +273,7 @@ and nothing waits for a listener.
 | `pilens:files:touched` | pi-lens wrote files itself (autofix or format) | what the agent's own tools wrote, or that the files were checked again |
 | `pilens:format:queued` | a file enters the queue for the format at the end of the run | that it will be formatted |
 | `pilens:format:start` | before a batch of queued files is first written (autofix, then format) | which tools run |
-| `pilens:format:done` | the batch ended, once for every `start` | that a file without an entry in `failed` has a formatter |
+| `pilens:format:done` | the batch ended, once for every `start` (not when an overdue formatter never exits) | that a file without an entry in `failed` has a formatter |
 | `pilens:autofix:start` | quick fixes at the end of the run start, with at least one fix to try | that a fix was applied: that is a `pilens:files:touched` |
 | `pilens:diagnostics` | what pi-lens holds about a file changed | that a file it does not name is clean |
 | `pilens:diagnostic:disposition` | a finding was marked (false positive, suppress, defer, flagged) | that the finding is solved |
@@ -344,7 +344,8 @@ non-empty claimed batch, before the batch's first write, and `done` once for
 every `start`, also when the batch was aborted, ran out of time, found nothing
 to do or stopped with an error. A batch with autofix only sends both, with
 `kinds: ["autofix"]`. `done` comes after the formatters and any late-write
-resyncs of a settled batch.
+resyncs of a settled batch: when a formatter that outlived its own budget never
+exits, no `done` comes.
 
 On `done`, `files` is every file that `start` named and `changed` the files the
 batch rewrote, by autofix or format. In a batch that ran the format step,
@@ -359,7 +360,7 @@ missing, its lookup did not answer, or it may not run here. Without a
 `settled: true` means that every formatter that was asked did its work.
 
 `settled` is false when the outcome of some file is not known: a formatter
-remained unsettled after the bounded drain (a `deferred-format-unsettled`
+was still running when its time ran out or the run was aborted (a `deferred-format-unsettled`
 degradation is recorded), or the drain stopped with an error. `paths` then
 names those files, they have no `failed` entry, and `changed` still names what
 was rewritten. A later formatter write is resynced by the late continuation

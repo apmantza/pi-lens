@@ -40,7 +40,6 @@ beforeEach(() => {
 		events.push({ name, data, disk });
 	};
 	wireBus(() => record);
-	wireBus(() => record);
 });
 
 afterEach(() => {
@@ -119,6 +118,7 @@ describe("a drain batch on the bus (#6776)", () => {
 			files: [norm(file)],
 			changed: [norm(file)],
 		});
+		expect(done()).not.toHaveProperty("autofixFailed");
 	});
 
 	it("names the autofix and the format changes in one done", async () => {

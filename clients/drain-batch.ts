@@ -115,7 +115,7 @@ export function createDrainBatch(dbg: (msg: string) => void) {
 				kind: "deferred-format-unsettled",
 				subject: opened?.id.queuedTurnId ?? file,
 				reason:
-					"a deferred formatter remained unsettled after the bounded drain; the done event names the pending files and settled=false",
+					"the drain stopped waiting for a deferred formatter (budget or abort); the done event names the pending files and settled=false",
 			});
 		},
 		/**
