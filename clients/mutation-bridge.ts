@@ -255,8 +255,8 @@ export interface MutationBridgeDeps {
 	};
 	/** Who holds the worklist entry; without it the writing pi session does. */
 	turnOwner?: Pick<TurnStateOwner, "kind" | "id">;
-	/** Workspace root used for turn-state and change-log bookkeeping. */
-	getProjectRoot(): string;
+	/** The folder that checks `filePath`: its turn-state and change-log root. */
+	getProjectRoot(filePath: string): string;
 	/** Formatter/language root for this file — the deferred pass's cwd. */
 	getDispatchCwd(filePath: string): string;
 	/** Line count used when a `write` records no explicit range. */
@@ -1085,7 +1085,7 @@ function runAdmittedMutation(
 		source: opts?.source ?? `agent-tool:${classification.toolName}`,
 		runtime: deps.getRuntime(),
 		filePath: entry.filePath,
-		projectRoot: deps.getProjectRoot(),
+		projectRoot: deps.getProjectRoot(entry.filePath),
 		dispatchCwd: deps.getDispatchCwd(entry.filePath),
 	};
 	const queued: Array<"autofix" | "format"> = [];

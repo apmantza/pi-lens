@@ -204,6 +204,12 @@ import { detectFileRolesBatch } from "../clients/file-role.js";
 import { STALE_LINE_MARKER } from "../clients/stale-marker.js";
 import { makeProgressReporter, scanningSummaryLine } from "./scan-progress.js";
 import {
+	carriedOverText,
+	diagnosedBy,
+	leftOutLines,
+	originMark,
+} from "./session-origin-text.js";
+import {
 	formatUnconfirmedReasonClause,
 	tallyUnconfirmedReasons,
 	retryAdvice,
@@ -1961,10 +1967,7 @@ function formatDeltaMode(
 				),
 			}))
 			.filter((f) => f.diagnostics.length > 0);
-		const carriedIssues = carried.reduce((n, f) => n + f.diagnostics.length, 0);
-		if (carried.length > 0) {
-			text += ` ${carriedIssues} finding${carriedIssues === 1 ? "" : "s"} across ${carried.length} file${carried.length === 1 ? "" : "s"} carried over from earlier this session — use mode=all to see them.`;
-		}
+		text += carriedOverText(carried);
 		// #5287: an empty delta after a write no check completed on is a statement
 		// about the delta only; the unchecked file is named beside it.
 		const uncheckedSummaries = getFileDiagnosticSummaries().filter(
@@ -2407,9 +2410,10 @@ function summarizeDiagnostics(
 	// the reason no check completed and whether no check can ever cover the file.
 	// Dropping the reason reads the file as "no findings"; dropping the flag
 	// reads a generated file as coverable again (#5391 V1, a policy re-summary).
+	// Dropping the session's mark reads another session's work as this one's.
 	carried?: Pick<
 		FileDiagnosticSummary,
-		"uncheckedReason" | "uncheckedInapplicable"
+		"uncheckedReason" | "uncheckedInapplicable" | "otherSession"
 	>,
 ): FileDiagnosticSummary {
 	let blocking = 0;
@@ -2447,6 +2451,7 @@ function summarizeDiagnostics(
 		...(carried?.uncheckedInapplicable === true && {
 			uncheckedInapplicable: true as const,
 		}),
+		...(carried?.otherSession === true && { otherSession: true as const }),
 		diagnostics,
 	};
 }
@@ -4629,6 +4634,8 @@ async function formatAllMode(
 	const cleanEvidence = { scope: claimKeys.size, proven: provenCount };
 	const proofDetails = isFullMode ? { provenFiles: provenCount } : {};
 
+	const leftOut = leftOutLines(includeFile);
+
 	const recordsHeld = admitSessionAllClear(heldRecords, blockerRecords?.host);
 	const recordsHeldNote = recordsHeld.clean ? "" : `\n${recordsHeld.line}`;
 
@@ -4637,6 +4644,9 @@ async function formatAllMode(
 			...cleanEvidence,
 			findings: heldRecords.length,
 		});
+		// #6895: whose work the clean line speaks for: the files it counts.
+		const claimed = [...claimKeys].flatMap((k) => summaryByKey.get(k) ?? []);
+		const diagnosed = diagnosedBy(claimed);
 		const text =
 			(visibleSummaries.length === 0
 				? recordsHeld.clean
@@ -4644,8 +4654,9 @@ async function formatAllMode(
 					: ""
 				: !clean
 					? ""
-					: `No ${severity === "all" ? "" : severity + " "}issues across ${provenCount} file${provenCount === 1 ? "" : "s"} diagnosed this session. ✓\n`) +
+					: `No ${severity === "all" ? "" : severity + " "}issues across ${provenCount} file${provenCount === 1 ? "" : "s"} ${diagnosed}. ✓\n`) +
 			(recordsHeld.clean ? "" : `${recordsHeld.line}\n`) +
+			leftOut.map((line) => line + "\n").join("") +
 			(uncheckedLine ? `${uncheckedLine}\n` : "") +
 			validationNote +
 			(plan.summaryBlock.lines.length > 0
@@ -4719,6 +4730,7 @@ async function formatAllMode(
 		if (staleCount > 0) {
 			parts.push(`${staleCount} stale — re-run to confirm`);
 		}
+		parts.push(...originMark(s));
 		// #2777 N1: files with no primary LSP server have no resolvedCwd —
 		// omit the term rather than rendering the literal `cwd=undefined`.
 		if (s.resolvedCwd !== undefined)
@@ -4787,8 +4799,9 @@ async function formatAllMode(
 	// `blocking === 0`, same guard as the per-file row above: it shows the
 	// drift-demoted findings the blocking line can't, without ever printing the
 	// same findings twice under two labels when blocking > 0.
+	const diagnosed = diagnosedBy(visibleSummaries);
 	const summary = [
-		`\nSummary (${visibleSummaries.length} files diagnosed this session):`,
+		`\nSummary (${visibleSummaries.length} files ${diagnosed}):`,
 		totalBlocking > 0
 			? `  🔴 ${totalBlocking} blocking error${totalBlocking === 1 ? "" : "s"}`
 			: null,
@@ -4816,6 +4829,7 @@ async function formatAllMode(
 	const afterLines: string[] = [
 		...auxDisclosureLines,
 		...splitPiece(summary),
+		...leftOut,
 		...splitPiece(recordsHeldNote),
 		...splitPiece(uncheckedNote),
 	];

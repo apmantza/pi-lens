@@ -18,6 +18,7 @@ import {
 	type SearchCreditReason,
 	scanFileLines,
 } from "./read-guard.js";
+import { rootForFile } from "./session-owner.js";
 
 /** Clamp a delivered-context count to a usable non-negative integer. */
 function normalizeMargin(value: number | undefined): number | undefined {
@@ -94,8 +95,9 @@ export function registerSearchReads(
 		const abs = path.isAbsolute(loc.file)
 			? loc.file
 			: path.resolve(opts.projectRoot, loc.file);
-		if (isExternalOrVendorFile(abs, opts.projectRoot)) continue;
-		if (isPathIgnoredByProject(abs, opts.projectRoot, false)) continue;
+		const root = rootForFile(abs, opts.projectRoot);
+		if (isExternalOrVendorFile(abs, root)) continue;
+		if (isPathIgnoredByProject(abs, root, false)) continue;
 		try {
 			if (!nodeFs.statSync(abs).isFile()) continue;
 		} catch {
