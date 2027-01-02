@@ -19,13 +19,18 @@
  *    COMPLETE current diagnostic set for each file it mentions. An event
  *    mentioning path P replaces everything a consumer previously held for P
  *    — never merge/append across events for the same path.
- * 2. **Empty array = explicitly clean.** When a previously-reported file's
- *    diagnostics clear, this producer emits `{path, diagnostics: []}` for it
- *    exactly once, on the transition. Silence never means clean (the #240
+ * 2. **Empty array = nothing held any more.** When a file this producer
+ *    reported has no finding left and every check of it answered, or its record
+ *    is gone (the file was deleted, a new session started), this producer emits
+ *    `{path, diagnostics: []}` for it once. Silence never means clean (the #240
  *    doctrine, applied here on the producer side) — a consumer that stops
  *    hearing about a path has learned NOTHING about its current state.
+ *    A file whose result is not known is listed in `unchecked` instead, with
+ *    the reason. It is then left out of `files`, unless it also has known
+ *    findings, which always show: then it is in both (#6884). Findings held
+ *    for a file that is only in `unchecked` are out of date, not solved.
  * 3. **Monotonic `seq` + `ts` per emission.** `seq` increments once per
- *    `publishDiagnostics` call (module-level counter, process-lifetime
+ *    message (module-level counter, process-lifetime
  *    monotonic — never reset except in tests). Out-of-order receipt resolves
  *    deterministically: higher `seq` always wins, lower is discarded.
  * 4. **`pilens:files:touched` (#482) is an INVALIDATION HINT, not new data.**
@@ -37,23 +42,18 @@
  *    files:touched path as "diagnostics pending" until the next
  *    pilens:diagnostics event mentions it (at any seq).
  *
- * Late-joiners are a non-problem in-process: extensions activate at
- * `session_start`, before any turn emits, so v1 is push-only (no
- * request/replay). #478's future `pilens:rpc:diagnostics` pull API reuses
- * this exact `PilensDiagnosticsPayload` shape verbatim — push and pull are
- * two deliveries of the same schema over the same lens-engine seam; #478
- * stays separately gated on #449 registry dogfooding.
+ * A consumer starts empty at every session start, also at `/resume`, `/fork`
+ * and `/reload` (pi runs every extension again), so {@link announceEverything}
+ * sends the whole record there. There is no request/replay.
  *
- * ## Emission seam
+ * ## Emission seam (#6884)
  *
- * `publishDiagnostics` is called once per write batch immediately after
- * `recordDiagnostics` (clients/widget-state.ts) commits the FINAL per-file
- * diagnostic set for that batch — i.e. after format, autofix, and dispatch
- * have all run (see pipeline.ts's phase order). This guarantees the emitted
- * event reflects post-batch latest state, not an intermediate runner result:
- * widget-state's `allDiagnostics` store is exactly what `recordDiagnostics`
- * just wrote, so reading it back at the same call site can't race a later
- * write in the same batch.
+ * The findings record (clients/widget-state.ts) calls
+ * {@link noteFindingsChanged} from its one change notice, and nothing else
+ * sends this event. One microtask later the noted files are read back and
+ * compared with what was sent last; only a difference is sent. The microtask
+ * batches the writes of one step into one message and still runs before the
+ * pipeline that wrote them returns.
  *
  * Versioning policy: frozen-additive, same discipline as #482. New optional
  * fields may be added under `v: 1`; a breaking change to an existing field's
@@ -67,7 +67,7 @@ import {
 	type BusEmitFn,
 	type BusEmitGetter,
 } from "./live-bus-emitter.js";
-import { isBusPublishEnabled } from "./bus-publish.js";
+import { getActivePrimaryRoot } from "./session-lifecycle.js";
 
 export const BUS_DIAGNOSTICS_EVENT = "pilens:diagnostics";
 export const BUS_DIAGNOSTICS_VERSION = 1;
@@ -88,21 +88,20 @@ export interface PilensDiagnosticEntry {
 interface PilensDiagnosticsFileEntry {
 	/** Absolute, normalized path (forward slashes, canonical casing — same normalization as #482 `paths`). */
 	path: string;
-	/** Complete current diagnostic set for this file (full-replace; see CONSUMER CONTRACT above). Empty = explicitly clean. */
+	/** Complete current diagnostic set for this file (full-replace; see CONSUMER CONTRACT above). Empty = nothing held any more. */
 	diagnostics: PilensDiagnosticEntry[];
 	/** Set when the true diagnostic count exceeded `MAX_DIAGNOSTICS_PER_FILE_EVENT` and this entry was capped. */
 	truncated?: boolean;
 }
 
-/**
- * Versioned payload for `pilens:diagnostics` (#502). This schema is shared
- * VERBATIM with #478's future `pilens:rpc:diagnostics` pull response — push
- * (this event) and pull (#478) are two deliveries of the same shape over the
- * same lens-engine seam. Do not fork the shape for one delivery mechanism;
- * change it here and both inherit the change.
- *
- * See the module doc comment above for the full staleness/replace contract.
- */
+/** A file whose current state is not known. Never to be read as clean. */
+interface PilensUncheckedEntry {
+	path: string;
+	/** Why, in words: what did not answer, or `pending`. */
+	reason: string;
+}
+
+/** Versioned payload for `pilens:diagnostics` (#502). See the module doc above for the contract. */
 export interface PilensDiagnosticsPayload {
 	v: typeof BUS_DIAGNOSTICS_VERSION;
 	source: "pi-lens";
@@ -112,6 +111,8 @@ export interface PilensDiagnosticsPayload {
 	/** Emission wall-clock time, ms since epoch. */
 	ts: number;
 	files: PilensDiagnosticsFileEntry[];
+	/** #6884: files whose result is not known. Absent when there is none. */
+	unchecked?: PilensUncheckedEntry[];
 }
 
 const liveEmitter = createLiveBusEmitter();
@@ -120,8 +121,38 @@ const publisher = createBusPublisher(liveEmitter, {
 });
 let seqCounter = 0;
 
-/** Paths this producer has reported with at least one non-empty diagnostics array, so we know when to fire the one-time clean-transition event. */
-const reportedDirtyPaths = new Set<string>();
+/** What the findings record says of one file now. */
+interface FileFindings {
+	path: string;
+	diagnostics: PilensDiagnosticEntry[];
+	/** Why the file's result is not known, when it is not. */
+	unchecked?: string | undefined;
+}
+
+/** The findings record, as this producer reads it. Keys are the record's own. */
+export interface FindingsSource {
+	keys(): Iterable<string>;
+	read(key: string): FileFindings | undefined;
+}
+
+interface Announced {
+	path: string;
+	/** What was sent, serialized. Empty: must be sent again. */
+	sent: string;
+	/** Consumers were sent findings for it, and no empty list since. */
+	hasRows: boolean;
+}
+
+/** What a consumer holds: every file whose last message was not an empty list. */
+const announced = new Map<string, Announced>();
+/**
+ * Files changed since the last flush. Every flush empties it, except that a
+ * message that did not get through leaves the empty lists it owed.
+ */
+let noted = new Set<string>();
+/** The next flush compares the whole record: a message did not get through, or a session started. */
+let compareAll = false;
+let flushQueued = false;
 
 /**
  * Wire the emit function from pi's `pi.events` bus. Called once at extension
@@ -143,22 +174,9 @@ export function _resetDiagnosticsPublishForTests(): void {
 	liveEmitter.reset();
 	publisher.reset();
 	seqCounter = 0;
-	reportedDirtyPaths.clear();
-}
-
-interface PublishDiagnosticsFileInput {
-	/** Absolute path (pre-normalization — this function normalizes). */
-	path: string;
-	/** Current FULL diagnostic set for this file (this call's complete picture — full-replace semantics). */
-	diagnostics: PilensDiagnosticEntry[];
-}
-
-export interface PublishDiagnosticsArgs {
-	cwd: string;
-	files: PublishDiagnosticsFileInput[];
-	/** Loop guard, mirrors #482: set when triggered by an ingested bus event. Always false in practice (pi-lens consumes nothing today); exists so a future consumer can't wire a publish -> react -> publish cycle. */
-	origin?: "bus";
-	dbg?: (msg: string) => void;
+	announced.clear();
+	noted = new Set();
+	compareAll = false;
 }
 
 function capDiagnostics(diagnostics: PilensDiagnosticEntry[]): {
@@ -177,48 +195,83 @@ function capDiagnostics(diagnostics: PilensDiagnosticEntry[]): {
 	return { capped: kept, truncated: true };
 }
 
-/**
- * Publish one `pilens:diagnostics` event for a write batch's final
- * per-file diagnostic state. Fire-and-forget: never throws, never awaited.
- *
- * Full-replace semantics (see module doc): each `files` entry here is
- * treated as the COMPLETE current set for that path. Additionally, for
- * every path in `reportedDirtyPaths` that is NOT present in this call's
- * `files` list but has gone clean via a prior call in THIS same invocation,
- * callers must pass an explicit `{path, diagnostics: []}` entry — this
- * function does not infer clean transitions for paths it isn't told about.
- * The one caller (the pipeline write-batch seam) always passes the
- * single file it just analyzed, so the common clean-transition path is:
- * dispatch returns zero diagnostics for a file this producer previously
- * reported dirty -> caller passes `{path, diagnostics: []}` -> emitted once,
- * `reportedDirtyPaths` drops the path so a SECOND clean run of the same file
- * does not re-emit (still clean -> silence is fine once the transition
- * itself has been announced).
- */
-export function publishDiagnostics(args: PublishDiagnosticsArgs): void {
-	if (args.origin === "bus") return;
-	if (args.files.length === 0) return;
-	publisher.publish<PilensDiagnosticsPayload>({
-		event: BUS_DIAGNOSTICS_EVENT,
-		enabled: isBusPublishEnabled(),
-		cwd: args.cwd,
-		build: (cwd) => {
-			const fileEntries: PilensDiagnosticsFileEntry[] = args.files.map((f) => {
-				const normPath = normalizeFilePath(f.path);
-				const { capped, truncated } = capDiagnostics(f.diagnostics);
-				if (capped.length > 0) {
-					reportedDirtyPaths.add(normPath);
-				} else {
-					reportedDirtyPaths.delete(normPath);
-				}
-				const entry: PilensDiagnosticsFileEntry = {
-					path: normPath,
-					diagnostics: capped,
-				};
-				if (truncated) entry.truncated = true;
-				return entry;
-			});
+/** The record changed for `keys`. Cheap and never throws: the work is in the flush. */
+export function noteFindingsChanged(
+	source: FindingsSource,
+	keys: Iterable<string>,
+): void {
+	for (const key of keys) noted.add(key);
+	if (flushQueued || (noted.size === 0 && !compareAll)) return;
+	flushQueued = true;
+	queueMicrotask(() => {
+		flushQueued = false;
+		flushFindings(source);
+	});
+}
 
+/**
+ * A session started: its consumers hold nothing, or what the replaced session
+ * sent. Send every file that has something to say, and an empty list for each
+ * file with findings that is gone.
+ */
+export function announceEverything(source: FindingsSource): void {
+	for (const last of announced.values()) last.sent = "";
+	compareAll = true;
+	noteFindingsChanged(source, []);
+}
+
+/** The record has no finding for the file, and every check of it answered or it is gone. */
+function holdsNothing(now: FileFindings | undefined): boolean {
+	return !now?.diagnostics.length && now?.unchecked === undefined;
+}
+
+function flushFindings(source: FindingsSource): void {
+	const explicit = noted;
+	noted = new Set();
+	const next = new Map<string, Announced | undefined>();
+	const delivered = publisher.publish<PilensDiagnosticsPayload>({
+		event: BUS_DIAGNOSTICS_EVENT,
+		cwd: getActivePrimaryRoot() ?? process.cwd(),
+		build: (cwd) => {
+			const files: PilensDiagnosticsFileEntry[] = [];
+			const unchecked: PilensUncheckedEntry[] = [];
+			const keys = compareAll
+				? new Set([...explicit, ...announced.keys(), ...source.keys()])
+				: explicit;
+			for (const key of keys) {
+				const last = announced.get(key);
+				const now = source.read(key);
+				if (!now || holdsNothing(now)) {
+					if (!last) continue;
+					// A record that left without a notice proves nothing: an empty
+					// list would call a file nobody checked clean.
+					if (!now && !last.hasRows && !explicit.has(key)) {
+						announced.delete(key);
+						continue;
+					}
+					files.push({ path: last.path, diagnostics: [] });
+					next.set(key, undefined);
+					continue;
+				}
+				const { capped, truncated } = capDiagnostics(now.diagnostics);
+				const path = normalizeFilePath(now.path);
+				const sent = JSON.stringify([path, capped, truncated, now.unchecked]);
+				if (last?.sent === sent) continue;
+				if (capped.length > 0)
+					files.push({
+						path,
+						diagnostics: capped,
+						...(truncated && { truncated }),
+					});
+				if (now.unchecked !== undefined)
+					unchecked.push({ path, reason: now.unchecked });
+				next.set(key, {
+					path,
+					sent,
+					hasRows: capped.length > 0 || last?.hasRows === true,
+				});
+			}
+			if (next.size === 0) return undefined;
 			seqCounter += 1;
 			return {
 				v: BUS_DIAGNOSTICS_VERSION,
@@ -226,23 +279,26 @@ export function publishDiagnostics(args: PublishDiagnosticsArgs): void {
 				cwd,
 				seq: seqCounter,
 				ts: Date.now(),
-				files: fileEntries,
+				files,
+				...(unchecked.length > 0 && { unchecked }),
 			};
 		},
 		emittedFields: (payload) => ({
 			fileCount: payload.files.length,
 			seq: payload.seq,
 		}),
-		dbg: args.dbg,
 	});
-}
-
-/**
- * Whether `path` was last reported with a non-empty diagnostic set (i.e. a
- * clean run for it now would be a transition worth emitting `[]` for).
- * Exposed for the pipeline call site to decide whether to include a
- * currently-clean file in the batch it passes to `publishDiagnostics`.
- */
-export function wasPreviouslyReportedDirty(path: string): boolean {
-	return reportedDirtyPaths.has(normalizeFilePath(path));
+	compareAll = !delivered;
+	if (!delivered) {
+		// The next flush compares everything, but cannot tell a deleted file from
+		// one that left without a notice. Only files that consumers hold are kept,
+		// so nothing grows while nobody listens.
+		for (const key of explicit)
+			if (announced.has(key) && holdsNothing(source.read(key))) noted.add(key);
+		return;
+	}
+	for (const [key, entry] of next) {
+		if (entry) announced.set(key, entry);
+		else announced.delete(key);
+	}
 }

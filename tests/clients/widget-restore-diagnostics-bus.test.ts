@@ -9,11 +9,12 @@ import {
 	_resetDiagnosticsPublishForTests,
 	BUS_DIAGNOSTICS_EVENT,
 	type PilensDiagnosticsPayload,
-	publishDiagnostics,
 	wireDiagnosticsBusEmitter,
 } from "../../clients/diagnostics-publish.js";
+import { normalizeFilePath } from "../../clients/path-utils.js";
 import { beginScope, retireScope } from "../../clients/session-scope.js";
 import {
+	announceWidgetFindings,
 	clearWidgetState,
 	exportWidgetState,
 	getFileDiagnosticSummaries,
@@ -58,13 +59,22 @@ function freshFile(name: string): string {
 
 async function restore(saved = exportWidgetState()) {
 	clearWidgetState();
-	return widgetStore.restore(scope, saved, {
+	const kept = await widgetStore.restore(scope, saved, {
 		reason: "resume",
 		source: "own-sidecar",
 		savedAt: 2_000_000,
 		sessionManager: undefined,
 		cwd: env.tmpDir,
 	});
+	await sessionStarts();
+	return kept;
+}
+
+/** What index.ts does once the stores hold the new session's state. */
+async function sessionStarts() {
+	received.length = 0;
+	announceWidgetFindings();
+	await Promise.resolve();
 }
 
 describe("widget sidecar restore and diagnostics bus", () => {
@@ -90,7 +100,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: kept,
+				path: normalizeFilePath(kept),
 				diagnostics: [
 					{
 						severity: "error",
@@ -139,7 +149,9 @@ describe("widget sidecar restore and diagnostics bus", () => {
 				renderWidget(120, { fg: (_color, text) => text }).join("\n"),
 			).toContain("suppressed: 2");
 			expect(received).toHaveLength(1);
-			expect(received[0].files).toEqual([{ path: mixed, diagnostics: [live] }]);
+			expect(received[0].files).toEqual([
+				{ path: normalizeFilePath(mixed), diagnostics: [live] },
+			]);
 		},
 	);
 
@@ -169,30 +181,35 @@ describe("widget sidecar restore and diagnostics bus", () => {
 					}),
 				},
 			]);
-			expect(received).toEqual([]);
+			expect(received.flatMap((m) => m.files)).toEqual([]);
+			expect(received.flatMap((m) => m.unchecked ?? [])).toEqual(
+				state === "clean"
+					? []
+					: [
+							{
+								path: normalizeFilePath(file),
+								reason: state === "pending" ? "pending" : "checker unavailable",
+							},
+						],
+			);
 		},
 	);
 
 	it("announces a previously reported dirty file becoming clean only once", async () => {
 		// #5302: preserve the live publisher's dirty-to-clean side of the gate.
 		const file = freshFile("cleaned.ts");
-		publishDiagnostics({
-			cwd: env.tmpDir,
-			files: [
-				{
-					path: file,
-					diagnostics: [{ tool: "tsc", severity: "error", message: "old" }],
-				},
-			],
-		});
-		received.length = 0;
-		recordDiagnostics(file, []);
-
-		await restore();
-
+		recordDiagnostics(file, [
+			{ tool: "tsc", severity: "error", message: "old" },
+		]);
+		await Promise.resolve();
 		expect(received).toHaveLength(1);
-		expect(received[0].files).toEqual([{ path: file, diagnostics: [] }]);
-		received.length = 0;
+		recordDiagnostics(file, []);
+		await Promise.resolve();
+		expect(received).toHaveLength(2);
+		expect(received[1].files).toEqual([
+			{ path: normalizeFilePath(file), diagnostics: [] },
+		]);
+
 		await restore();
 		expect(received).toEqual([]);
 	});
@@ -217,7 +234,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: file,
+				path: normalizeFilePath(file),
 				diagnostics: [
 					{ severity: "warning", message: "legacy", tool: "unknown" },
 				],
@@ -259,7 +276,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: shrunk,
+				path: normalizeFilePath(shrunk),
 				diagnostics: [
 					{ severity: "warning", message: "live", tool: "tsc", line: 1 },
 				],
@@ -289,7 +306,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].files).toEqual([
 			{
-				path: mixed,
+				path: normalizeFilePath(mixed),
 				diagnostics: [{ severity: "warning", message: "good", tool: "tsc" }],
 			},
 		]);
@@ -314,6 +331,7 @@ describe("widget sidecar restore and diagnostics bus", () => {
 		});
 		retireScope(scope, "superseded");
 		await pending;
+		await sessionStarts();
 
 		expect(getFileDiagnosticSummaries()).toEqual([]);
 		expect(received).toEqual([]);

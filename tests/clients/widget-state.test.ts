@@ -48,7 +48,6 @@ import {
 	setWidgetChangeCallback,
 	WIDGET_CLEAR_HIDE_DELAY_MS,
 	WIDGET_STATE_VERSION,
-	widgetStore,
 } from "../../clients/widget-state.js";
 import { beginScope } from "../../clients/session-scope.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
@@ -3390,18 +3389,22 @@ describe("renderWidget hideWhenClean", () => {
 		});
 
 		it("shows ✓ clean for the full delay after the store restores a clean sidecar, then hides", async () => {
+			// A restore starts a session, which refuses the small order tokens
+			// that other cases here write with: this case takes its own module.
+			vi.resetModules();
+			const own = await import("../../clients/widget-state.js");
 			const file = path.join(env.tmpDir, "a.ts");
 			nodeFs.writeFileSync(file, "export {};\n");
-			setSessionLanguages(["jsts"]);
-			recordRunner(file, "type-safety", "succeeded", 0);
-			recordDiagnostics(file, []);
+			own.setSessionLanguages(["jsts"]);
+			own.recordRunner(file, "type-safety", "succeeded", 0);
+			own.recordDiagnostics(file, []);
 			// The previous session hid its clean widget before it saved.
-			renderWidget(120, theme, hide);
+			own.renderWidget(120, theme, hide);
 			vi.advanceTimersByTime(delay);
-			expect(renderWidget(120, theme, hide)).toEqual([]);
-			const saved = exportWidgetState();
+			expect(own.renderWidget(120, theme, hide)).toEqual([]);
+			const saved = own.exportWidgetState();
 
-			await widgetStore.restore(beginScope({ role: "primary" }), saved, {
+			await own.widgetStore.restore(beginScope({ role: "primary" }), saved, {
 				reason: "resume",
 				source: "own-sidecar",
 				savedAt: nodeFs.statSync(file).mtimeMs + 1000,
@@ -3409,14 +3412,18 @@ describe("renderWidget hideWhenClean", () => {
 				cwd: env.tmpDir,
 			});
 
-			expect(getFileDiagnosticSummaries().map((f) => f.filePath)).toEqual([
+			expect(own.getFileDiagnosticSummaries().map((f) => f.filePath)).toEqual([
 				file,
 			]);
-			expect(visibleFrame(renderWidget(120, theme, hide))).toContain("✓ clean");
+			expect(visibleFrame(own.renderWidget(120, theme, hide))).toContain(
+				"✓ clean",
+			);
 			vi.advanceTimersByTime(delay - 1);
-			expect(visibleFrame(renderWidget(120, theme, hide))).toContain("✓ clean");
+			expect(visibleFrame(own.renderWidget(120, theme, hide))).toContain(
+				"✓ clean",
+			);
 			vi.advanceTimersByTime(1);
-			expect(renderWidget(120, theme, hide)).toEqual([]);
+			expect(own.renderWidget(120, theme, hide)).toEqual([]);
 		});
 	});
 });

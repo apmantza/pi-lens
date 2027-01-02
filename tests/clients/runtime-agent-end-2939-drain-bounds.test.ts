@@ -142,7 +142,9 @@ describe("#2939 W2 — work past the agent_settled bound is requeued, not droppe
 		expect(summary?.failed).toEqual([
 			{
 				filePath,
-				errors: ["deferred formatter exceeded agent_settled budget"],
+				errors: [
+					{ reason: "deferred formatter exceeded agent_settled budget" },
+				],
 			},
 		]);
 		expect(runtime.pendingDeferredMutationCount).toBe(1);

@@ -443,7 +443,9 @@ describe("#3527: the drain's format runs inside pi's mutation queue", () => {
 		expect(summary?.failed).toEqual([
 			{
 				filePath,
-				errors: ["deferred formatter exceeded agent_settled budget"],
+				errors: [
+					{ reason: "deferred formatter exceeded agent_settled budget" },
+				],
 			},
 		]);
 		const agent = agentAppend("const y=2\n");

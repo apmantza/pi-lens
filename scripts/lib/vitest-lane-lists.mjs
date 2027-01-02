@@ -363,6 +363,8 @@ export const realHarnessInclude = [
 	"tests/real-harness/bridge-reload-ts.test.ts",
 	"tests/real-harness/clean-verdict.test.ts",
 	"tests/real-harness/unchecked-report.test.ts",
+	// #6884: a listener extension across /new, in the real event bus.
+	"tests/real-harness/bus-listener-6884.test.ts",
 	"tests/real-harness/diagnostic-provenance.test.ts",
 	"tests/real-harness/provider-compatibility.test.ts",
 	"tests/real-harness/read-guard-moves.test.ts",

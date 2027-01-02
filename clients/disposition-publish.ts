@@ -8,10 +8,10 @@
  * shares none of diagnostics-publish's module state or contract —
  * dispositions are point-in-time FACTS ("a mark just happened"), not
  * full-replace state snapshots, so the seq counter, the
- * previously-reported-dirty set, and the whole staleness/replace consumer
+ * record of what was sent, and the whole staleness/replace consumer
  * contract over there simply don't apply here. Only the emit plumbing shape
- * and the `PI_LENS_BUS_PUBLISH` kill switch (`isBusPublishEnabled`, imported
- * from bus-publish.ts) are shared, same as every other producer sibling.
+ * and the `PI_LENS_BUS_PUBLISH` kill switch (both in live-bus-emitter.ts)
+ * are shared, same as every other producer sibling.
  *
  * Fire-and-forget: publishing must never affect the mark path's success or
  * latency. Any failure is swallowed; `dbg` fires at most once per process on
@@ -21,7 +21,6 @@
  * optional fields may be added under `v: 1`; a breaking change to an existing
  * field's meaning must bump `v`.
  */
-import { isBusPublishEnabled } from "./bus-publish.js";
 import { normalizeFilePath } from "./path-utils.js";
 import {
 	createBusPublisher,
@@ -97,7 +96,6 @@ export interface PublishDispositionArgs {
 export function publishDisposition(args: PublishDispositionArgs): void {
 	publisher.publish<PilensDispositionPayload>({
 		event: BUS_DISPOSITION_EVENT,
-		enabled: isBusPublishEnabled(),
 		cwd: args.cwd,
 		build: (cwd) => ({
 			v: BUS_DISPOSITION_VERSION,

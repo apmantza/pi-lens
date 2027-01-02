@@ -82,6 +82,7 @@ import {
 	renderWidget,
 	scheduleStaleReconcile,
 	setRenderCallback,
+	announceWidgetFindings,
 	setWidgetChangeCallback,
 	clearWidgetChangeCallback,
 	wireWidgetDispositionSubscriber,
@@ -3407,6 +3408,7 @@ function activateExtension(
 							return loadSessionState(stateCwd, parentId);
 						},
 					});
+					runtime.adoptOrderTurn();
 					logScopeTransition(scope, {
 						transition: "start",
 						reason: sessionReason,
@@ -3424,6 +3426,7 @@ function activateExtension(
 					// The host clears extension statuses on a session reset, so the
 					// dedupe must not suppress this session's first publish.
 					setWidgetChangeCallback(updateIssuesStatus);
+					announceWidgetFindings();
 					resetIssuesStatusPublish();
 					updateIssuesStatus();
 
