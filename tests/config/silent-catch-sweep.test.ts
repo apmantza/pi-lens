@@ -763,9 +763,16 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// `syncClosedFiles` moved, unchanged, to clients/lsp/file-changes.ts (its row below).
 	// 11 (#6758): same handlers; touchFile's steps now loop over one record per
 	// server, so two of them have new site names.
+	// 5 (#6758): the six handlers of the wait moved, unchanged, to
+	// clients/lsp/touch-wait.ts (its row below).
+	"clients/lsp/touch-wait.ts": {
+		silent: 6,
+		sites: "dc11ca9d20d2f39a",
+		reason: SHARP_DID_SAVE,
+	},
 	"clients/lsp/index.ts": {
-		silent: 11,
-		sites: "5e816a8aded559ff",
+		silent: 5,
+		sites: "430abfe7d39857cb",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain

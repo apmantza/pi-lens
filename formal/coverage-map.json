@@ -307,6 +307,11 @@
       "lsp-server-content",
       "store-freshness"
     ],
+    "clients/lsp/touch-wait.ts": [
+      "late-aux-drain",
+      "lsp-diagnostics-freshness",
+      "lsp-server-content"
+    ],
     "clients/lsp/client-registry.ts": [
       "lsp-crash",
       "lsp-idle-reset",

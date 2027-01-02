@@ -403,6 +403,15 @@ interface SourceFile {
 	source: string;
 }
 
+/**
+ * The service and, since #6758, its own wait. That file reads only the clients
+ * the service hands it, so a call there is no route of its own.
+ */
+const SERVICE_FILES = new Set([
+	"clients/lsp/index.ts",
+	"clients/lsp/touch-wait.ts",
+]);
+
 /** The production trees a route can live in; the service itself is excluded. */
 function productionSources(): SourceFile[] {
 	const files = [
@@ -416,7 +425,7 @@ function productionSources(): SourceFile[] {
 			rel: relativePosix(repoRoot, file),
 			source: fs.readFileSync(file, "utf8"),
 		}))
-		.filter((file) => file.rel !== "clients/lsp/index.ts");
+		.filter((file) => !SERVICE_FILES.has(file.rel));
 }
 
 /** `clientScope` and `diagnostics` as written in a call's last object argument. */
