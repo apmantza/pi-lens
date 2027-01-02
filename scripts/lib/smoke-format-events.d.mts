@@ -1,4 +1,3 @@
-export const DECLARED_FORMAT_SKIPS: Record<string, string>;
 export function classifyFormatRow(
 	target: {
 		changed?: boolean;
@@ -12,7 +11,7 @@ export function settleRow(
 	row: string,
 	layer: "format" | "autofix" | `format-${string}`,
 	verdict: { status: string; detail: string; idle?: boolean },
-	options?: { skips?: Record<string, string>; answers?: boolean },
+	options?: { answers?: boolean },
 ): { state: string; detail: string };
 export function classifyAutofixRow(
 	row: {

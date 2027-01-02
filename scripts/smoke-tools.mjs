@@ -177,7 +177,6 @@ import {
 } from "./lib/scratch-dir.mjs";
 import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
 import {
-	DECLARED_SKIPS,
 	declare,
 	judgeAutofix,
 	judgeEvent,
@@ -682,7 +681,7 @@ const FIXTURES = [
 		dir: "tests/fixtures/tool-smoke/gleam",
 		file: "src/smoke.gleam",
 		targets: ["gleam-check"],
-		tools: [],
+		tools: ["gleam"],
 		expectDiagnostic: true,
 	},
 	// cue-vet (#1522): an evaluation error (conflicting concrete value) — the
@@ -3359,7 +3358,7 @@ const FORMAT_FIXTURES = [
 		dir: "tests/fixtures/format-smoke/gleam",
 		file: "messy.gleam",
 		formatter: "gleam",
-		tools: [],
+		tools: ["gleam"],
 	},
 	{
 		lang: "typst",
@@ -10385,9 +10384,7 @@ export async function runLinterEvents(
 			lang: linter,
 			runner: event,
 			diags: 0,
-			...declare(linter, event, judged, {
-				skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
-			}),
+			...declare(linter, event, judged),
 		});
 	const changes = new Set();
 	let compared = 0;

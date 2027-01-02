@@ -9,14 +9,6 @@ import { safeRm } from "./safe-rm.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./scratch-dir.mjs";
 import { declare, judgeAutofix } from "./smoke-linter-events.mjs";
 
-/**
- * Rows of a local run that may skip, with why the image cannot hold the tool,
- * keyed by row name. GitHub's runner excuses nothing.
- */
-export const DECLARED_FORMAT_SKIPS = {
-	powershell: "the local image has pwsh without the PSScriptAnalyzer module",
-};
-
 /** pi-lens's words for a tool the project never chose (#3005). */
 const DECLINED = "project tool agreement could not be established";
 
@@ -232,21 +224,18 @@ export const FORMAT_KNOWN_DEFECTS = {};
 const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
 
 /**
- * The row state of a verdict, after the declared skips. A pass that needed no
- * work (`idle`) and a known defect can both read the same with no tool at all,
- * so each stands only when the caller shows that the tool `answers`; else the
- * row is a skip.
+ * The row state of a verdict, after the known defects. Every skip fails. A pass
+ * that needed no work (`idle`) and a known defect can both read the same with
+ * no tool at all, so each stands only when the caller shows that the tool
+ * `answers`; else the row fails as a skip.
  */
 export function settleRow(
 	row,
 	layer,
 	{ status, detail, idle },
-	{
-		skips = process.env.GITHUB_ACTIONS ? {} : DECLARED_FORMAT_SKIPS,
-		answers = false,
-	} = {},
+	{ answers = false } = {},
 ) {
-	const tables = { skips, known: FORMAT_KNOWN_DEFECTS };
+	const tables = { known: FORMAT_KNOWN_DEFECTS };
 	const judged = { kind: KINDS[status], detail, got: detail };
 	const settled = declare(row, layer, judged, tables);
 	const unproven =

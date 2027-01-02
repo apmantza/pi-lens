@@ -108,7 +108,10 @@ install_elixir() {
   unzip -q -o "$file" -d "$ELIXIR"
   chmod +x "$ELIXIR/language_server.sh" "$ELIXIR/launch.sh"
   # No pipe: an elixir that ends before it reads would fail the install (141).
-  MIX_INSTALL_DIR="$ELIXIR/mix-installs" elixir "$ELIXIR/quiet_install.exs" <<<""
+  # The launcher sets MIX_ENV=prod before quiet_install.exs, so provisioning
+  # builds the same prod cache the server starts from and installs nothing then.
+  MIX_ENV=prod MIX_INSTALL_DIR="$ELIXIR/mix-installs" \
+    elixir "$ELIXIR/quiet_install.exs" <<<""
 }
 publish_elixir() {
   local version runtime

@@ -1,8 +1,26 @@
 /**
- * Pick the fixtures one local run executes (#6498). `populations` maps each
- * harness layer to its fixtures; `serversOf` names the registry servers a
- * fixture runs. A name is a fixture or a server; no name picks every fixture.
+ * Rows that load a toolchain the shared LSP recipe already provisions. SwiftLint
+ * loads libsourcekitdInProc.so from the Swift toolchain even in a linter-only
+ * run, so a linter plan that includes it asks for that server payload.
  */
+export const ROW_TOOLCHAINS = {
+	swiftlint: ["swift"],
+};
+
+/** Add the toolchain payloads the selected rows need to the server list. */
+export function addToolchainServers(
+	layers,
+	servers,
+	toolchains = ROW_TOOLCHAINS,
+) {
+	const out = [...servers];
+	for (const planned of Object.values(layers))
+		for (const lang of planned)
+			for (const id of toolchains[lang] ?? [])
+				if (!out.includes(id)) out.push(id);
+	return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /** #6634: the fixture langs each installer program file serves. */
 export function programFixtures(fixtures, tools) {
 	const binaryOf = new Map(
@@ -18,6 +36,11 @@ export function programFixtures(fixtures, tools) {
 	return programs;
 }
 
+/**
+ * Pick the fixtures one local run executes (#6498). `populations` maps each
+ * harness layer to its fixtures; `serversOf` names the registry servers a
+ * fixture runs. A name is a fixture or a server; no name picks every fixture.
+ */
 export function select(populations, wantedLayers, names, serversOf) {
 	const matches = (fx, name) =>
 		fx.lang === name || serversOf(fx).includes(name);

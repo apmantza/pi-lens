@@ -20,3 +20,9 @@ export function refusal(
 	populations: Record<string, Fixture[]>,
 	listed: boolean,
 ): string;
+export const ROW_TOOLCHAINS: Record<string, string[]>;
+export function addToolchainServers(
+	layers: Record<string, string[]>,
+	servers: string[],
+	toolchains?: Record<string, string[]>,
+): string[];

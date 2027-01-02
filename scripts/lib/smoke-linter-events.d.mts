@@ -45,7 +45,6 @@ export interface LinterSpec {
 	autofix: EventSpec | { row: string };
 }
 export const LINTER_EVENTS: Record<string, LinterSpec>;
-export const DECLARED_SKIPS: Record<string, string>;
 export const KNOWN_DEFECTS: Record<string, { issue: number; got: Answer }>;
 export function linterNames(): string[];
 export const NOT_LINTERS: Record<string, string>;
@@ -106,7 +105,6 @@ export function declare(
 	event: string,
 	judged: Judgement,
 	lists?: {
-		skips?: Record<string, string>;
 		known?: Record<
 			string,
 			{ issue: number; got: Answer; platforms?: string[] }
