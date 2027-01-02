@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — the analyzer clients spawn real tools; the shared bootstrapSeamMock doubles them.
 /**
  * #6591: `lens_diagnostics mode=full` with `analysisRoot` on another checkout
  * removed this project's stored findings of a runner that states no file list.
@@ -12,13 +13,11 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 
-const { loadBootstrapClients } = vi.hoisted(() => ({
-	loadBootstrapClients: vi.fn(),
-}));
-vi.mock("../../clients/bootstrap.js", async (importOriginal) => ({
-	...(await importOriginal()),
-	loadBootstrapClients,
-}));
+const { loadClients } = vi.hoisted(() => ({ loadClients: vi.fn() }));
+vi.mock("../../clients/bootstrap.js", async () => {
+	const { bootstrapSeamMock } = await import("../support/bootstrap-mock.js");
+	return bootstrapSeamMock(loadClients);
+});
 
 import {
 	clearWidgetState,
@@ -90,7 +89,7 @@ describe("mode=full retires only what the scanned root contains (#6591)", () => 
 
 	beforeEach(() => {
 		clearWidgetState();
-		loadBootstrapClients.mockResolvedValue(clients);
+		loadClients.mockResolvedValue(clients);
 		env = setupTestEnvironment("pi-lens-analysis-root-");
 		const base = fs.realpathSync(env.tmpDir);
 		// An explicit analysis root must lie below the home directory.

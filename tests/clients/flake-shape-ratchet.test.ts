@@ -829,6 +829,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"tool installation and discovery are the network boundary; the stub hands the real formatter resolution a managed path while the FormatService, selection and formatFile stay real and only the formatter child is doubled",
 		},
+	// 2027-01-02 (#6591): the analyzer clients are the process boundary.
+	"in-process-mock:tools/lens-diagnostics-analysis-root-6591.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the analyzer clients would start real tools; they are doubled through the shared bootstrapSeamMock while the tool, the fetch and the widget store run for real",
+		},
 	// 2026-10-21 (#4638 review F10): the owner is wrapped, not replaced — every
 	// other export stays real — so the edit path's walks can be counted per file
 	// instead of inferred from the delivery result.

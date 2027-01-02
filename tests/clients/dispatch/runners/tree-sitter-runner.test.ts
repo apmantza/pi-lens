@@ -30,7 +30,6 @@ async function loadRunnerWithClient(isAvailable: boolean, initResult: boolean) {
 	vi.doMock("../../../../clients/tree-sitter-query-loader.js", () => ({
 		queryLoader: {
 			loadQueries: vi.fn().mockResolvedValue(new Map()),
-			getQueriesForLanguage: vi.fn().mockReturnValue([]),
 			getAllQueries: vi.fn().mockReturnValue([]),
 		},
 		queriesForLanguage: () => [],
@@ -222,7 +221,6 @@ describe("tree-sitter runner — metadata", () => {
 		vi.doMock("../../../../clients/tree-sitter-query-loader.js", () => ({
 			queryLoader: {
 				loadQueries: vi.fn().mockResolvedValue(new Map()),
-				getQueriesForLanguage: vi.fn().mockReturnValue([]),
 				getAllQueries: vi.fn().mockReturnValue([]),
 			},
 			queriesForLanguage: (

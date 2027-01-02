@@ -74,7 +74,6 @@ import {
 	isBundledQueryFile,
 	type TreeSitterQuery,
 	TreeSitterQueryLoader,
-	findMatchingQuery,
 	queriesForLanguage,
 } from "./tree-sitter-query-loader.js";
 
@@ -3001,7 +3000,7 @@ export class TreeSitterClient {
 		queryDef?: TreeSitterQuery;
 	} {
 		// Try to find matching query from loaded files
-		const loadedQuery = findMatchingQuery(pattern, rules);
+		const loadedQuery = this.queryLoader.findMatchingQuery(pattern, rules);
 
 		if (loadedQuery) {
 			this.dbg(`Using loaded query: ${loadedQuery.id}`);

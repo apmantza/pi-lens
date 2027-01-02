@@ -402,91 +402,6 @@ export interface TreeSitterQuery {
 	filePath: string;
 }
 
-/**
- * Find matching query for a pattern string
- */
-export function findMatchingQuery(
-	pattern: string,
-	langQueries: readonly TreeSitterQuery[],
-): TreeSitterQuery | undefined {
-	// Check for pattern keywords
-	for (const query of langQueries) {
-		// Match by ID
-		if (pattern.includes(query.id)) return query;
-
-		// Match by keywords in pattern
-		switch (query.id) {
-			case "empty-catch":
-				if (pattern.includes("empty-catch") || pattern.includes("catch {}"))
-					return query;
-				break;
-			case "debugger-statement":
-				if (pattern.includes("debugger")) return query;
-				break;
-			case "await-in-loop":
-				if (pattern.includes("await-in-loop") || pattern.includes("await"))
-					return query;
-				break;
-			case "hardcoded-secrets":
-				if (
-					pattern.includes("hardcoded") ||
-					pattern.includes("api_key") ||
-					pattern.includes("password")
-				)
-					return query;
-				break;
-			case "dangerously-set-inner-html":
-				if (pattern.includes("dangerously") || pattern.includes("innerHTML"))
-					return query;
-				break;
-			case "nested-ternary":
-				if (pattern.includes("ternary") || pattern.includes("? :"))
-					return query;
-				break;
-			case "no-eval":
-				if (pattern.includes("eval") && !pattern.includes("console"))
-					return query;
-				break;
-			case "deep-promise-chain":
-				if (pattern.includes(".then") && pattern.includes(".catch"))
-					return query;
-				break;
-			case "console-statement":
-				if (pattern.includes("console") && !pattern.includes("test"))
-					return query;
-				break;
-			case "long-parameter-list":
-				if (pattern.includes("PARAMS")) return query;
-				break;
-			// Python queries
-			case "bare-except":
-				if (pattern.includes("bare-except") || pattern.includes("except:"))
-					return query;
-				break;
-			case "mutable-default-arg":
-				if (pattern.includes("mutable") || pattern.includes("default"))
-					return query;
-				break;
-			case "wildcard-import":
-				if (pattern.includes("wildcard") || pattern.includes("import *"))
-					return query;
-				break;
-			case "eval-exec":
-				if (pattern.includes("eval") || pattern.includes("exec")) return query;
-				break;
-			case "is-vs-equals":
-				if (pattern.includes("is") || pattern.includes("equals")) return query;
-				break;
-			case "unreachable-except":
-				if (pattern.includes("unreachable") || pattern.includes("except"))
-					return query;
-				break;
-		}
-	}
-
-	return undefined;
-}
-
 export class TreeSitterQueryLoader {
 	private queries: Map<string, TreeSitterQuery[]> = new Map();
 	private loaded = false;
@@ -816,6 +731,93 @@ export class TreeSitterQueryLoader {
 	/**
 	 * Get a specific query by ID
 	 */
+	/**
+	 * Find matching query for a pattern string
+	 */
+	findMatchingQuery(
+		pattern: string,
+		langQueries: readonly TreeSitterQuery[],
+	): TreeSitterQuery | undefined {
+		// Check for pattern keywords
+		for (const query of langQueries) {
+			// Match by ID
+			if (pattern.includes(query.id)) return query;
+
+			// Match by keywords in pattern
+			switch (query.id) {
+				case "empty-catch":
+					if (pattern.includes("empty-catch") || pattern.includes("catch {}"))
+						return query;
+					break;
+				case "debugger-statement":
+					if (pattern.includes("debugger")) return query;
+					break;
+				case "await-in-loop":
+					if (pattern.includes("await-in-loop") || pattern.includes("await"))
+						return query;
+					break;
+				case "hardcoded-secrets":
+					if (
+						pattern.includes("hardcoded") ||
+						pattern.includes("api_key") ||
+						pattern.includes("password")
+					)
+						return query;
+					break;
+				case "dangerously-set-inner-html":
+					if (pattern.includes("dangerously") || pattern.includes("innerHTML"))
+						return query;
+					break;
+				case "nested-ternary":
+					if (pattern.includes("ternary") || pattern.includes("? :"))
+						return query;
+					break;
+				case "no-eval":
+					if (pattern.includes("eval") && !pattern.includes("console"))
+						return query;
+					break;
+				case "deep-promise-chain":
+					if (pattern.includes(".then") && pattern.includes(".catch"))
+						return query;
+					break;
+				case "console-statement":
+					if (pattern.includes("console") && !pattern.includes("test"))
+						return query;
+					break;
+				case "long-parameter-list":
+					if (pattern.includes("PARAMS")) return query;
+					break;
+				// Python queries
+				case "bare-except":
+					if (pattern.includes("bare-except") || pattern.includes("except:"))
+						return query;
+					break;
+				case "mutable-default-arg":
+					if (pattern.includes("mutable") || pattern.includes("default"))
+						return query;
+					break;
+				case "wildcard-import":
+					if (pattern.includes("wildcard") || pattern.includes("import *"))
+						return query;
+					break;
+				case "eval-exec":
+					if (pattern.includes("eval") || pattern.includes("exec"))
+						return query;
+					break;
+				case "is-vs-equals":
+					if (pattern.includes("is") || pattern.includes("equals"))
+						return query;
+					break;
+				case "unreachable-except":
+					if (pattern.includes("unreachable") || pattern.includes("except"))
+						return query;
+					break;
+			}
+		}
+
+		return undefined;
+	}
+
 	getQueryById(id: string): TreeSitterQuery | undefined {
 		for (const langQueries of this.queries.values()) {
 			const query = langQueries.find((q) => q.id === id);
