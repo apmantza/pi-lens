@@ -820,15 +820,89 @@
       "x-stability": "experimental"
     },
     "maxProjectFiles": {
+      "anyOf": [
+        {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "x-stability": "stable"
+        },
+        {
+          "type": "string",
+          "pattern": "^(?=[0-9.]*[1-9])[0-9]{1,15}(?:\\.[0-9]{1,15})?$",
+          "x-stability": "stable"
+        }
+      ],
+      "description": "a positive finite number or a plain decimal string",
       "x-stability": "stable"
     },
     "reviewGraph": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "maxFiles": {
+          "anyOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "x-stability": "experimental"
+            },
+            {
+              "type": "string",
+              "pattern": "^(?=[0-9.]*[1-9])[0-9]{1,15}(?:\\.[0-9]{1,15})?$",
+              "x-stability": "experimental"
+            }
+          ],
+          "description": "a positive finite number or a plain decimal string",
+          "x-stability": "experimental"
+        }
+      },
       "x-stability": "stable"
     },
     "trivy": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-stability": "experimental"
+        },
+        "minSeverity": {
+          "type": "string",
+          "enum": [
+            "LOW",
+            "low",
+            "Low",
+            "MEDIUM",
+            "medium",
+            "Medium",
+            "HIGH",
+            "high",
+            "High",
+            "CRITICAL",
+            "critical",
+            "Critical"
+          ],
+          "x-stability": "experimental"
+        }
+      },
       "x-stability": "stable"
     },
     "helm": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "renderValidation": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "x-stability": "experimental"
+            }
+          },
+          "x-stability": "experimental"
+        }
+      },
       "x-stability": "stable"
     },
     "servers": {

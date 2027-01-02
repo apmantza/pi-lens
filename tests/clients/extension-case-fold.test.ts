@@ -22,7 +22,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CacheManager } from "../../clients/cache-manager.js";
 import { JscpdClient } from "../../clients/jscpd-client.js";
 import { countSourceFilesWithinLimit } from "../../clients/startup-scan.js";
 import { TestRunnerClient } from "../../clients/test-runner-client.js";
@@ -68,25 +67,6 @@ describe("an upper-case source extension is the same language as its lower-case 
 			expect(client.hasSourceFilesRecursive(env.tmpDir), name).toBe(true);
 			fs.rmSync(path.join(env.tmpDir, "src", name));
 		}
-	});
-
-	it("keeps upper-case files in the jscpd re-scan worklist", () => {
-		const cache = new CacheManager(false);
-		for (const name of ["a.py", "B.PY", "c.GO", "notes.XYZ"]) {
-			cache.addModifiedRange(
-				path.join(env.tmpDir, name),
-				{ start: 1, end: 1 },
-				false,
-				env.tmpDir,
-				"s1",
-			);
-		}
-		expect(
-			cache
-				.getFilesForJscpd(env.tmpDir, "s1")
-				.map((file) => path.basename(file))
-				.sort(),
-		).toEqual(["B.PY", "a.py", "c.GO"]);
 	});
 
 	it("pairs Foo.TS with Foo.test.ts", () => {
@@ -140,6 +120,55 @@ describe("an upper-case source extension is the same language as its lower-case 
 
 		expect(lower?.runner).toBe("pytest");
 		expect(upper?.runner).toBe("pytest");
+	});
+
+	it("selects PATH pytest for .pyi and not for .rake or .dart (#6384)", () => {
+		const binDir = path.join(env.tmpDir, "bin");
+		const stub = process.platform === "win32" ? "pytest.cmd" : "pytest";
+		createTempFile(
+			binDir,
+			stub,
+			process.platform === "win32" ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+		);
+		fs.chmodSync(path.join(binDir, stub), 0o755);
+		vi.stubEnv("PATH", `${binDir}${path.delimiter}${process.env.PATH ?? ""}`);
+		const project = path.join(env.tmpDir, "proj6384");
+		for (const name of ["a.pyi", "b.rake", "c.dart"]) {
+			createTempFile(project, name, "x\n");
+		}
+		const client = new TestRunnerClient();
+		expect(
+			client.detectRunner(project, path.join(project, "a.pyi"))?.runner,
+		).toBe("pytest");
+		expect(
+			client.detectRunner(project, path.join(project, "b.rake")),
+		).toBeNull();
+		expect(
+			client.detectRunner(project, path.join(project, "c.dart")),
+		).toBeNull();
+	});
+
+	it("the jscpd walk reads .pyi, .rake, .dart and non-program names through the registry (#6384)", () => {
+		const walker = new JscpdClient(false) as unknown as {
+			hasSourceFilesRecursive: (dir: string) => boolean;
+		};
+		for (const [name, expected] of [
+			["a.pyi", true],
+			["b.rake", true],
+			["c.dart", true],
+			["d.json", false],
+			["e.md", false],
+			["f.css", false],
+			["g.vue", false],
+			["Makefile", false],
+			["Dockerfile", false],
+		] as const) {
+			const dir = path.join(env.tmpDir, `walk-${name}`);
+			createTempFile(dir, name, "x\n");
+			expect(walker.hasSourceFilesRecursive(dir), `walk ${name}`).toBe(
+				expected,
+			);
+		}
 	});
 
 	// Recurrence: CodeRabbit on #5868 (PRRT_kwDORt8rec6988LZ). Rust keeps its

@@ -31,13 +31,9 @@ import {
 	toPosix,
 } from "./path-utils.js";
 import { getJscpdMaxEntriesDerived } from "./project-scale.js";
-import { isJstsFactFile } from "./file-kinds.js";
 import { isDeclarationFile } from "./generated-artifacts.js";
+import { type LanguageId, resolveLanguage } from "./language-registry.js";
 
-// Non-JS/TS source extensions jscpd's tokenizers cover; the JS/TS family
-// answers through the registry seam (`isJstsFactFile`) (#5446).
-const JSCPD_WALK_OTHER_SOURCE =
-	/\.(py|pyi|java|go|rs|rb|php|swift|kt|kts|dart|lua|scala|c|h|cpp|cc|cxx|hpp|hxx|cs|m|mm)$/i;
 import {
 	resolveToolCommandWithInstallFallback,
 	toolBinaryVerdict,
@@ -47,6 +43,23 @@ import { nestedWorktreeOffsets } from "./scratch-tree-policy.js";
 import { parseReportJson, runReportScan } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { shouldRecurseIntoDir, walkTreeStackSync } from "./source-walker.js";
+
+/**
+ * Languages whose files make a duplicate scan worth starting. The registry says
+ * which extensions are theirs. jscpd 5.4.4 does not compare twelve of those:
+ * `.sc`, `.php3`-`.php5`, `.txx`, `.c++m`, `.clcpp`, `.cp`, `.cxxm`, `.cu`,
+ * `.cuh` and `.hip`.
+ */
+const JSCPD_LANGUAGE_IDS = new Set<LanguageId>(
+	"c cpp csharp dart go java javascript javascriptreact kotlin lua php python ruby rust scala swift typescript typescriptreact".split(
+		" ",
+	) as LanguageId[],
+);
+
+function startsDuplicateScan(fileName: string): boolean {
+	const entry = resolveLanguage(fileName);
+	return entry !== undefined && JSCPD_LANGUAGE_IDS.has(entry.id);
+}
 
 // --- Types ---
 
@@ -248,10 +261,7 @@ export class JscpdClient {
 				// #1974: extension gate before isIgnored — the regex test is cheap
 				// per-call; isIgnored recompiles minimatch patterns per ancestor dir
 				// and should only run for files that already look like source.
-				if (
-					isJstsFactFile(entry.name) ||
-					JSCPD_WALK_OTHER_SOURCE.test(entry.name)
-				) {
+				if (startsDuplicateScan(entry.name)) {
 					if (isDeclarationFile(entry.name)) return "skip";
 					if (ignoreMatcher.isIgnored(fullPath, false)) return "skip";
 					return "stop";

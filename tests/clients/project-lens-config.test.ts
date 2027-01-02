@@ -19,6 +19,7 @@ import { readFlagConfigValue } from "../../clients/lens-flag-registry.js";
 import { FRESHNESS_CADENCE_MS } from "../../clients/freshness-cadence.js";
 import { isPathIgnoredByProject } from "../../clients/file-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
+import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { useConfigPath } from "../support/global-config.js";
 
 // #1333: these config/telemetry warnings no longer reach the terminal — pi owns
@@ -408,7 +409,7 @@ describe("loadPiLensProjectConfig", () => {
 			expect(cfg.reviewGraph?.maxFiles).toBeUndefined();
 			expect(console.error).toHaveBeenCalledWith(
 				expect.stringContaining(
-					"reviewGraph.maxFiles must be a positive finite number",
+					"/reviewGraph/maxFiles must be a positive finite number or a plain decimal string",
 				),
 			);
 		});
@@ -422,7 +423,7 @@ describe("loadPiLensProjectConfig", () => {
 			expect(cfg.reviewGraph?.maxFiles).toBeUndefined();
 			expect(console.error).toHaveBeenCalledWith(
 				expect.stringContaining(
-					"reviewGraph.maxFiles must be a positive finite number",
+					"/reviewGraph/maxFiles must be a positive finite number or a plain decimal string",
 				),
 			);
 		});
@@ -435,7 +436,7 @@ describe("loadPiLensProjectConfig", () => {
 			const cfg = loadPiLensProjectConfig(tmpDir);
 			expect(cfg.reviewGraph).toBeUndefined();
 			expect(console.error).toHaveBeenCalledWith(
-				expect.stringContaining("reviewGraph must be an object"),
+				expect.stringContaining("expected an object, got string"),
 			);
 		});
 
@@ -451,7 +452,7 @@ describe("loadPiLensProjectConfig", () => {
 			const calls = (
 				console.error as unknown as { mock: { calls: unknown[][] } }
 			).mock.calls.filter((args) =>
-				String(args[0]).includes("reviewGraph.maxFiles"),
+				String(args[0]).includes("/reviewGraph/maxFiles"),
 			);
 			expect(calls.length).toBe(1);
 		});
@@ -561,9 +562,9 @@ describe("loadPiLensProjectConfig", () => {
 			expect(warnedFor("deprecated project config")).toBe(false);
 		});
 
-		it("does NOT warn on the pi-lens-native `trivy` key (read via .raw)", () => {
-			// `trivy.enabled`/`trivy.minSeverity` are read off PiLensProjectConfig.raw
-			// by trivy-client.ts — a legitimate opt-in, must not look like a typo.
+		it("does NOT warn on the pi-lens-native `trivy` key (read from validated config)", () => {
+			// `trivy.enabled`/`trivy.minSeverity` are validated config leaves read by
+			// trivy-client.ts — a legitimate opt-in, must not look like a typo.
 			fs.writeFileSync(
 				path.join(tmpDir, ".pi-lens.json"),
 				JSON.stringify({ trivy: { enabled: true, minSeverity: "HIGH" } }),
@@ -1764,5 +1765,245 @@ describe("layered project config from a package directory (#5291)", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("wrong-typed config leaves get one notice and the default (#6004)", () => {
+	beforeEach(() => {
+		resetDegradationLedger();
+		resetProjectLensConfigCache();
+	});
+
+	function writeProject(value: unknown): string {
+		const file = path.join(tmpDir, ".pi-lens.json");
+		fs.writeFileSync(file, JSON.stringify(value));
+		return file;
+	}
+
+	function ignoredConfig(): {
+		count: number;
+		rows: Array<{ subject: string; reason: string }>;
+	} {
+		const group = getDegradationSummary().find(
+			(entry) => entry.kind === "config-ignored",
+		);
+		return group
+			? { count: group.count, rows: group.latestReasons }
+			: { count: 0, rows: [] };
+	}
+
+	it.each([
+		[
+			"reviewGraph.maxFiles = true",
+			{ reviewGraph: { maxFiles: true } },
+			"/reviewGraph/maxFiles",
+		],
+		[
+			"reviewGraph.maxFiles = [500]",
+			{ reviewGraph: { maxFiles: [500] } },
+			"/reviewGraph/maxFiles",
+		],
+		[
+			'reviewGraph.maxFiles = "1e3"',
+			{ reviewGraph: { maxFiles: "1e3" } },
+			"/reviewGraph/maxFiles",
+		],
+		[
+			'reviewGraph.maxFiles = "0x400"',
+			{ reviewGraph: { maxFiles: "0x400" } },
+			"/reviewGraph/maxFiles",
+		],
+		[
+			"reviewGraph.maxFiles = null",
+			{ reviewGraph: { maxFiles: null } },
+			"/reviewGraph/maxFiles",
+		],
+		[
+			'trivy.enabled = "true"',
+			{ trivy: { enabled: "true" } },
+			"/trivy/enabled",
+		],
+		["trivy.enabled = 1", { trivy: { enabled: 1 } }, "/trivy/enabled"],
+		[
+			'trivy.minSeverity = "LOWW"',
+			{ trivy: { minSeverity: "LOWW" } },
+			"/trivy/minSeverity",
+		],
+		[
+			"trivy.minSeverity = 1",
+			{ trivy: { minSeverity: 1 } },
+			"/trivy/minSeverity",
+		],
+		[
+			"helm.renderValidation.enabled = 1",
+			{ helm: { renderValidation: { enabled: 1 } } },
+			"/helm/renderValidation/enabled",
+		],
+		[
+			'helm.renderValidation.enabled = "true"',
+			{ helm: { renderValidation: { enabled: "true" } } },
+			"/helm/renderValidation/enabled",
+		],
+	] as const)(
+		"%s gets one config-ignored record and the default",
+		(_label, raw, key) => {
+			const file = writeProject(raw);
+			const cfg = loadPiLensProjectConfig(tmpDir) as ReturnType<
+				typeof loadPiLensProjectConfig
+			> & {
+				trivy?: { enabled?: boolean; minSeverity?: string };
+				helm?: { renderValidation?: { enabled?: boolean } };
+			};
+			expect(cfg.reviewGraph?.maxFiles).toBeUndefined();
+			expect(cfg.trivy?.enabled).toBeUndefined();
+			expect(cfg.trivy?.minSeverity).toBeUndefined();
+			expect(cfg.helm?.renderValidation?.enabled).toBeUndefined();
+			const { count, rows } = ignoredConfig();
+			expect(count).toBe(1);
+			expect(rows.map((row) => row.subject)).toEqual([
+				truncateForLedger(`${file}\0${key}`),
+			]);
+		},
+	);
+
+	const ACCEPTED_LIMITS = [
+		["5000", 5000],
+		["8000.7", 8000.7],
+	] as const;
+	const REJECTED_LIMIT_SHAPES = [
+		["boolean", true],
+		["array", [500]],
+		["object", { n: 500 }],
+		["exponent string", "1e3"],
+		["string that overflows to Infinity", "9".repeat(310)],
+		["string that underflows to 0", `0.${"0".repeat(400)}1`],
+		["hex string", "0x400"],
+		["non-numeric string", "abc"],
+		["zero", 0],
+		["negative", -5],
+		["zero string", "0"],
+		["null", null],
+	] as const;
+
+	it.each(ACCEPTED_LIMITS)(
+		"maxProjectFiles accepts %s as %d with no notice",
+		(value, expected) => {
+			writeProject({ maxProjectFiles: value });
+			const cfg = loadPiLensProjectConfig(tmpDir);
+			expect(cfg.maxProjectFiles).toBe(expected);
+			expect(ignoredConfig().count).toBe(0);
+		},
+	);
+
+	it.each(REJECTED_LIMIT_SHAPES)(
+		"maxProjectFiles rejects %s with one notice and the default",
+		(_shape, value) => {
+			const file = writeProject({ maxProjectFiles: value });
+			const cfg = loadPiLensProjectConfig(tmpDir);
+			expect(cfg.maxProjectFiles).toBeUndefined();
+			const { count, rows } = ignoredConfig();
+			expect(count).toBe(1);
+			expect(rows.map((row) => row.subject)).toEqual([
+				truncateForLedger(`${file}\0/maxProjectFiles`),
+			]);
+		},
+	);
+
+	it.each(ACCEPTED_LIMITS)(
+		"reviewGraph.maxFiles accepts %s as %d with no notice",
+		(value, expected) => {
+			writeProject({ reviewGraph: { maxFiles: value } });
+			const cfg = loadPiLensProjectConfig(tmpDir);
+			expect(cfg.reviewGraph).toEqual({ maxFiles: Math.floor(expected) });
+			expect(ignoredConfig().count).toBe(0);
+		},
+	);
+
+	it.each(REJECTED_LIMIT_SHAPES)(
+		"reviewGraph.maxFiles rejects %s with one notice and the default",
+		(_shape, value) => {
+			const file = writeProject({ reviewGraph: { maxFiles: value } });
+			const cfg = loadPiLensProjectConfig(tmpDir);
+			expect(cfg.reviewGraph).toBeUndefined();
+			const { count, rows } = ignoredConfig();
+			expect(count).toBe(1);
+			expect(rows.map((row) => row.subject)).toEqual([
+				truncateForLedger(`${file}\0/reviewGraph/maxFiles`),
+			]);
+		},
+	);
+
+	it("accepts typed trivy and helm leaves with no notice", () => {
+		writeProject({
+			trivy: { enabled: true, minSeverity: "MEDIUM" },
+			helm: { renderValidation: { enabled: true } },
+		});
+		const cfg = loadPiLensProjectConfig(tmpDir) as ReturnType<
+			typeof loadPiLensProjectConfig
+		> & {
+			trivy?: { enabled?: boolean; minSeverity?: string };
+			helm?: { renderValidation?: { enabled?: boolean } };
+		};
+		expect(cfg.trivy).toEqual({ enabled: true, minSeverity: "MEDIUM" });
+		expect(cfg.helm).toEqual({ renderValidation: { enabled: true } });
+		expect(ignoredConfig().count).toBe(0);
+	});
+
+	it("accepts a lowercase severity in the typed leaf", () => {
+		writeProject({ trivy: { minSeverity: "low" } });
+		const cfg = loadPiLensProjectConfig(tmpDir) as ReturnType<
+			typeof loadPiLensProjectConfig
+		> & { trivy?: { enabled?: boolean; minSeverity?: string } };
+		expect(cfg.trivy?.minSeverity).toBe("low");
+		expect(ignoredConfig().count).toBe(0);
+	});
+
+	it("keeps inherited values and reports one notice per bad value through the layered route", () => {
+		const pkg = path.join(tmpDir, "pkg");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(
+			path.join(tmpDir, ".pi-lens.json"),
+			JSON.stringify({
+				maxProjectFiles: 7000,
+				reviewGraph: { maxFiles: 9000 },
+				trivy: { enabled: true, minSeverity: "LOW" },
+				helm: { renderValidation: { enabled: true } },
+			}),
+		);
+		const pkgFile = path.join(pkg, ".pi-lens.json");
+		fs.writeFileSync(
+			pkgFile,
+			JSON.stringify({
+				maxProjectFiles: "1e3",
+				reviewGraph: { maxFiles: "0x400" },
+				trivy: { enabled: "true", minSeverity: "LOWW" },
+				helm: { renderValidation: { enabled: 1 } },
+			}),
+		);
+		const cfg = loadPiLensProjectConfig(pkg) as ReturnType<
+			typeof loadPiLensProjectConfig
+		> & {
+			trivy?: { enabled?: boolean; minSeverity?: string };
+			helm?: { renderValidation?: { enabled?: boolean } };
+		};
+		expect(cfg.maxProjectFiles).toBe(7000);
+		expect(cfg.reviewGraph).toEqual({ maxFiles: 9000 });
+		expect(cfg.trivy).toEqual({ enabled: true, minSeverity: "LOW" });
+		expect(cfg.helm).toEqual({ renderValidation: { enabled: true } });
+		const { count, rows } = ignoredConfig();
+		expect(count).toBe(5);
+		expect(
+			rows.map((row) => row.subject).sort((a, b) => a.localeCompare(b)),
+		).toEqual(
+			[
+				"/maxProjectFiles",
+				"/reviewGraph/maxFiles",
+				"/trivy/enabled",
+				"/trivy/minSeverity",
+				"/helm/renderValidation/enabled",
+			]
+				.map((key) => truncateForLedger(`${pkgFile}\0${key}`))
+				.sort((a, b) => a.localeCompare(b)),
+		);
 	});
 });

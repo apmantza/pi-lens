@@ -478,6 +478,39 @@ function rulePolicyEntryNode(): ConfigSchemaNode {
 	};
 }
 
+/**
+ * A file-limit leaf shared by `maxProjectFiles` and `reviewGraph.maxFiles`
+ * (#6004): a positive finite number, or a plain decimal string such as
+ * `"5000"`. Exponents (`"1e3"`), hex (`"0x400"`), booleans, arrays, objects
+ * and zero/negative values fail the leaf with `PILENS_CFG_0005`. So does a
+ * part longer than 15 digits, which could read as `Infinity` or `0`.
+ */
+const POSITIVE_DECIMAL_STRING =
+	"^(?=[0-9.]*[1-9])[0-9]{1,15}(?:\\.[0-9]{1,15})?$";
+function positiveFileLimitNode(tier: StabilityTier): ConfigSchemaNode {
+	const leaf = { [STABILITY_TIER_KEY]: tier };
+	return {
+		anyOf: [
+			{ type: "number", exclusiveMinimum: 0, ...leaf },
+			{ type: "string", pattern: POSITIVE_DECIMAL_STRING, ...leaf },
+		],
+		description: "a positive finite number or a plain decimal string",
+		...leaf,
+	};
+}
+
+/** `resolveSeverityFloor` reads a level in any of these spellings. */
+const TRIVY_MIN_SEVERITIES: readonly string[] = [
+	"LOW",
+	"MEDIUM",
+	"HIGH",
+	"CRITICAL",
+].flatMap((level) => [
+	level,
+	level.toLowerCase(),
+	level[0] + level.slice(1).toLowerCase(),
+]);
+
 function buildConfigSchema(): ConfigSchemaNode {
 	const properties: Record<string, ConfigSchemaNode> = {};
 
@@ -544,6 +577,43 @@ function buildConfigSchema(): ConfigSchemaNode {
 			[STABILITY_TIER_KEY]: "stable",
 		};
 	}
+	properties.maxProjectFiles = positiveFileLimitNode("stable");
+	properties.reviewGraph = {
+		type: "object",
+		additionalProperties: true,
+		properties: {
+			maxFiles: positiveFileLimitNode("experimental"),
+		},
+		[STABILITY_TIER_KEY]: "stable",
+	};
+	properties.trivy = {
+		type: "object",
+		additionalProperties: true,
+		properties: {
+			enabled: { type: "boolean", [STABILITY_TIER_KEY]: "experimental" },
+			minSeverity: {
+				type: "string",
+				enum: [...TRIVY_MIN_SEVERITIES],
+				[STABILITY_TIER_KEY]: "experimental",
+			},
+		},
+		[STABILITY_TIER_KEY]: "stable",
+	};
+	properties.helm = {
+		type: "object",
+		additionalProperties: true,
+		properties: {
+			renderValidation: {
+				type: "object",
+				additionalProperties: true,
+				properties: {
+					enabled: { type: "boolean", [STABILITY_TIER_KEY]: "experimental" },
+				},
+				[STABILITY_TIER_KEY]: "experimental",
+			},
+		},
+		[STABILITY_TIER_KEY]: "stable",
+	};
 	properties.startup = {
 		type: "object",
 		additionalProperties: true,

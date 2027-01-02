@@ -29,6 +29,7 @@ import {
 	type FileKind,
 } from "./file-kinds.js";
 import { isTestRolePath } from "./file-role.js";
+import { resolveLanguage } from "./language-registry.js";
 import { resolveLanguageRootForFile } from "./language-profile.js";
 import {
 	findGlobalBinary,
@@ -1241,7 +1242,7 @@ export class TestRunnerClient {
 		// Priority 5: Check if pytest is available globally (Python files only)
 		const isPythonSource =
 			typeof sourceFilePath === "string" &&
-			sourceFilePath.toLowerCase().endsWith(".py");
+			resolveLanguage(sourceFilePath)?.id === "python";
 		if (!isPythonSource) return null;
 
 		// #5410 D2: `resolveExec` runs this answer when the project has no

@@ -240,7 +240,8 @@ describe("global pi-lens config", () => {
 		"names the project scope of %s in global config (#4637)",
 		(key) => {
 			const home = makeTempHome();
-			const configPath = writeConfig(home, JSON.stringify({ [key]: {} }));
+			const value = key === "maxProjectFiles" ? 5000 : {};
+			const configPath = writeConfig(home, JSON.stringify({ [key]: value }));
 			expect(loadPiLensGlobalConfig(configPath)).not.toHaveProperty(key);
 			expect(console.error).toHaveBeenCalledWith(
 				expect.stringContaining(
