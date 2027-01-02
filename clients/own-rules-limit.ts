@@ -42,8 +42,8 @@ export function tooLargeForOwnRules(
 }
 
 interface BlockerSource {
-	runnerId?: string;
-	serverId?: string;
+	runnerId?: string | undefined;
+	serverId?: string | undefined;
 }
 
 /** Only pi-lens's own rules stand behind the row: no server, no other tool. */
