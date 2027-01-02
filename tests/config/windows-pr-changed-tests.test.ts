@@ -218,14 +218,17 @@ describe("the Windows per-PR test selection (#6122)", () => {
 	it("leaves a file the Windows baseline names to the weekly run", () => {
 		const { rows } = JSON.parse(
 			readFileSync("tests/support/windows-nightly-known-red.json", "utf8"),
-		) as { rows: Array<{ file: string }> };
-		const known = rows[0]?.file ?? "";
+		) as { rows: Array<{ file: string; test?: string }> };
+		const whole = new Set(rows.filter((r) => !r.test).map((r) => r.file));
+		const known = [...whole][0] ?? "";
+		// Only one of its cases is known red, so the others still judge.
+		const partly = rows.find((r) => r.test && !whole.has(r.file))?.file ?? "";
 		const fresh = "tests/clients/not-known-red.test.ts";
 		const { runFiles, metadata } = select(
-			{ [known]: TEST_SOURCE, [fresh]: TEST_SOURCE },
-			status("M", known, "M", fresh),
+			{ [known]: TEST_SOURCE, [partly]: TEST_SOURCE, [fresh]: TEST_SOURCE },
+			status("M", known, "M", partly, "M", fresh),
 		);
-		expect(runFiles).toEqual([fresh]);
+		expect(new Set(runFiles)).toEqual(new Set([partly, fresh]));
 		expect(metadata.excluded).toEqual([
 			expect.objectContaining({
 				file: known,

@@ -294,7 +294,8 @@ function readWindowsKnownRedFiles() {
 	);
 	if (errors.length > 0)
 		throw new Error(`Windows known-red baseline refused: ${errors.join("; ")}`);
-	return rows.map((row) => row.file);
+	// A row with a `test` excuses that one case: the file's others still judge.
+	return rows.filter((row) => row.test === undefined).map((row) => row.file);
 }
 
 function loadLaneMetadata(override) {
