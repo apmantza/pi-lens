@@ -6,6 +6,7 @@ import { unusedSgconfigNotice } from "../clients/sg-runner.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import * as os from "node:os";
 import * as path from "node:path";
+import { addNotChecked, type ToolData } from "./tool-data.js";
 import { Type } from "../clients/deps/typebox.js";
 import { expandPathsEntry } from "../clients/path-globs.js";
 import {
@@ -462,7 +463,20 @@ export function withSgconfigNotice<
 			// An error answer comes with no result of a run to qualify.
 			if (!notice || !first || result.isError) return result;
 			const text = `${first.text}\n\n${notice}`;
-			return { ...result, content: [{ ...first, text }, ...rest] };
+			// The typed result, where a tool has one, names the same gap.
+			const { structuredContent: data } = result as {
+				structuredContent?: ToolData;
+			};
+			return {
+				...result,
+				content: [{ ...first, text }, ...rest],
+				...(data && {
+					structuredContent: addNotChecked(data, {
+						what: "sgconfig",
+						reason: notice,
+					}),
+				}),
+			};
 		},
 	};
 }

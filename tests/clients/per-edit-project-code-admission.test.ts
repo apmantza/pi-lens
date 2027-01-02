@@ -609,6 +609,14 @@ describePosix("the spawn seam in a refused project", () => {
 			expect(await text()).not.toContain("did not use");
 			fs.writeFileSync(path.join(root, "sgconfig.yml"), "ruleDirs: []\n");
 			expect(await text()).toContain(notice);
+			// #6776: the typed result names the same gap, so it is not "empty".
+			if (name === "search")
+				expect(await answer(params)).toMatchObject({
+					structuredContent: {
+						status: "unavailable",
+						notChecked: [{ what: "sgconfig" }],
+					},
+				});
 			// A parameter error ran nothing, so it says nothing about a config.
 			const refused = await answer(unusable);
 			expect(refused).toMatchObject({ isError: true });

@@ -200,6 +200,24 @@ Removing a row from `DEPRECATED_CONFIG_SURFACES` while the reader still exists,
 or removing the reader while the row still exists, fails the registry test. The
 two move together or not at all.
 
+### Tool results in code mode
+
+A script in pi's code mode reads typed data from `ast_grep_search`; the other
+tools give it their text. The shape is `status`, `items`, `notChecked` and an
+optional `page` (`tools/tool-data.ts`). The names, and the four `status` values
+`ok`, `empty`, `unavailable` and `error`, are kept under the window above. A
+later release may add a field.
+
+- `empty` means everything asked about was searched and nothing was found.
+- `unavailable` means no rows while something was not checked, or no search ran.
+- `page` is present when rows were left out; `next` is the `skip` for the rest.
+- `error` and `unavailable` calls return data and do not throw.
+- A script gets a thrown `Error` with the text when pi refuses the arguments or
+  the tool itself throws.
+- `dump` and `validateOnly` give the text as a string when they succeed.
+- The tool does not know about a file or folder that ast-grep could not read or
+  skipped as ignored, so `notChecked` does not name it.
+
 ## 5. The config core
 
 `clients/config-core/` is the one place a pi-lens configuration is validated,

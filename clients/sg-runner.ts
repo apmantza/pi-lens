@@ -299,6 +299,11 @@ function sgMatchesAtScanRoot(matches: SgMatch[], scanCwd: string): SgMatch[] {
 	}));
 }
 
+/** The length-cut match text, shared by the listing and the typed rows. */
+export function matchSnippet(text: string): string {
+	return text.length > 100 ? `${text.slice(0, 100)}...` : text;
+}
+
 export class SgRunner {
 	private log: (msg: string) => void;
 	private sgPath: string | null = null;
@@ -1362,7 +1367,7 @@ export class SgRunner {
 		const shown = matches.slice(0, maxItems);
 		const lines = shown.map((m) => {
 			const loc = `${m.file}:${m.range.start.line + 1}:${m.range.start.column + 1}`;
-			const text = m.text.length > 100 ? `${m.text.slice(0, 100)}...` : m.text;
+			const text = matchSnippet(m.text);
 			const langSuffix = m.language ? `  [${m.language}]` : "";
 			const base =
 				isDryRun && m.replacement

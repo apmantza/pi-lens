@@ -5,7 +5,9 @@
  */
 
 import { Type } from "../clients/deps/typebox.js";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { toDisplayPath } from "../clients/path-utils.js";
+import { matchSnippet } from "../clients/sg-runner.js";
 import type { AstGrepClient } from "../clients/ast-grep-client.js";
 import type { AstGrepMatch } from "../clients/ast-grep-types.js";
 import {
@@ -35,6 +37,13 @@ import {
 	presentTargets,
 	readPathsArgument,
 } from "./shared.js";
+import {
+	answeredData,
+	failedData,
+	type NotChecked,
+	type ToolData,
+	toolDataSchema,
+} from "./tool-data.js";
 
 /**
  * Build the agent-facing error text, appending a remediation hint derived from
@@ -118,6 +127,29 @@ function formatGroupedByFile(matches: AstGrepMatch[]): string {
 		lines.push(`${toDisplayPath(file)} (${group.length}): ${locs}`);
 	}
 	return lines.join("\n");
+}
+
+/** The typed rows of one page, each spelled and cut as in its line of text. */
+function toData(
+	page: AstGrepMatch[],
+	grouped: boolean,
+	skip: number,
+	total: number,
+	hasMore: boolean,
+	notChecked: NotChecked[],
+): ToolData {
+	const items = page.map((m) => ({
+		file: grouped ? toDisplayPath(m.file) : m.file,
+		line: (m.range?.start?.line ?? 0) + 1,
+		col: (m.range?.start?.column ?? 0) + 1,
+		message: matchSnippet(m.text ?? ""),
+	}));
+	const next = hasMore && page.length > 0 ? skip + page.length : undefined;
+	return answeredData(
+		items,
+		notChecked,
+		skip > 0 || hasMore ? { returned: items.length, total, next } : undefined,
+	);
 }
 
 type MatchLocation = {
@@ -324,10 +356,35 @@ export function astGrepDumpCompatibilityResult(
 	};
 }
 
+/**
+ * Give every failed call its data, and give MCP none: its wire carries the text
+ * only, and a client may show `structuredContent` in place of it.
+ */
+function withSearchData<
+	A extends unknown[],
+	R extends {
+		content: Array<{ type: "text"; text: string }>;
+		isError?: boolean;
+		structuredContent?: ToolData;
+	},
+>(execute: (...args: A) => Promise<R>) {
+	return async (...args: A) => {
+		const result = await execute(...args);
+		if ((args[4] as { host?: LensToolHost }).host === "mcp") {
+			const { structuredContent: _, ...textOnly } = result;
+			return textOnly as R;
+		}
+		if (!result.isError || result.structuredContent) return result;
+		const reason = result.content[0]?.text ?? "failed";
+		return { ...result, structuredContent: failedData("error", reason) };
+	};
+}
+
 export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 	const shared = astGrepSharedParams();
-	return withSgconfigNotice({
+	const tool = withSgconfigNotice({
 		name: "ast_grep_search" as const,
+		outputSchema: toolDataSchema,
 		label: "AST Search",
 		description:
 			"Search source by AST structure rather than text. Example: find calls with `console.log($MSG)`.",
@@ -519,6 +576,7 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					content: [
 						{ type: "text" as const, text: "Error: operation aborted" },
 					],
+					structuredContent: failedData("unavailable", "operation aborted"),
 					isError: true,
 					details: {},
 				};
@@ -606,6 +664,10 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 								text: "ast-grep CLI not found. Install: npm i -D @ast-grep/cli",
 							},
 						],
+						structuredContent: failedData(
+							"unavailable",
+							"ast-grep CLI not found",
+						),
 						isError: true,
 						details: {},
 					};
@@ -705,6 +767,11 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 				}
 				const present = presentTargets(pathsRead, ctx.cwd);
 				const searchPaths = present.targets;
+				const base = toolBaseDir(ctx.cwd || ".");
+				const skipped: NotChecked[] = (pathsRead.missing ?? []).map((file) => ({
+					what: showPath(base, file).toString(),
+					reason: "not found on disk",
+				}));
 				const PAGE_SIZE = Math.max(
 					1,
 					Math.min(
@@ -853,6 +920,14 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 								text: `${output}${paginationNote}${present.note}`,
 							},
 						],
+						structuredContent: toData(
+							page,
+							groupByFile === true,
+							skipOffset,
+							ruleResult.matches.length,
+							hasMore,
+							skipped,
+						),
 						details: {
 							matchCount: page.length,
 							totalMatches: ruleResult.totalMatches,
@@ -928,6 +1003,14 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					content: [
 						{ type: "text" as const, text: `${finalOutput}${present.note}` },
 					],
+					structuredContent: toData(
+						page,
+						groupByFile === true,
+						skipOffset,
+						result.matches.length,
+						hasMore,
+						skipped,
+					),
 					details: {
 						matchCount: page.length,
 						totalMatches: result.matches.length,
@@ -954,4 +1037,5 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 			}
 		},
 	});
+	return { ...tool, execute: withSearchData(tool.execute) };
 }
