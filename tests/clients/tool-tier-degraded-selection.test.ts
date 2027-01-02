@@ -168,6 +168,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	vi.useRealTimers();
+	vi.unstubAllEnvs();
 	await resetDispatchAvailabilityState();
 	(await import("../../clients/project-trust.js")).resetProjectTrust();
 });
@@ -198,6 +199,9 @@ describe("SgRunner.doEnsureAvailable: a stalled DIRECT tier is provisional (#156
 		expect(await runner.ensureAvailable()).toBe(true);
 		expect(safeSpawnAsync.mock.calls.length).toBeGreaterThan(probesAfterFirst);
 		// The direct binary must not keep the npx win's folder and npm settings.
+		// Under Git Bash on Windows `exec` starts `bash -c` instead.
+		vi.stubEnv("MSYSTEM", "");
+		vi.stubEnv("GIT_SHELL", "");
 		await runner.exec(["run", "--pattern", "x"]);
 		const [cmd, , options] = safeSpawnAsync.mock.calls.at(-1) ?? [];
 		expect([cmd, options?.stripNpmConfig]).toEqual(["ast-grep", undefined]);

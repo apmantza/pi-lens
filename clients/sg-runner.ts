@@ -476,9 +476,8 @@ export class SgRunner {
 	 *
 	 * The sweep returns at the first candidate that answers, so at the moment of
 	 * a win this is exactly the set of preferred tiers the winner did not beat on
-	 * the merits. Fallbacks are excluded on purpose: `npx` is asked before the
-	 * global-bin and platform-package tiers, and a slow `npx` says nothing about
-	 * a winner that is a real binary.
+	 * the merits. Fallbacks are excluded on purpose: a slow `npx` says nothing
+	 * about a winner that is a real binary.
 	 *
 	 * Basenames, because a candidate can be an absolute global-bin or
 	 * platform-package path and this list is written to latency.log (#1568

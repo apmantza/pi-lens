@@ -447,6 +447,9 @@ describe("SgRunner", () => {
 		it("runs pi-lens's own binary although npx has a copy too", async () => {
 			const own = path.resolve("own", "ast-grep");
 			ownBinary.mockReturnValue(own);
+			// Under Git Bash on Windows `exec` starts `bash -c` instead.
+			vi.stubEnv("MSYSTEM", "");
+			vi.stubEnv("GIT_SHELL", "");
 			const spawned: string[] = [];
 			safeSpawnAsync.mockImplementation(async (cmd: string) => {
 				spawned.push(cmd);
@@ -462,6 +465,35 @@ describe("SgRunner", () => {
 				await runner.exec(["run", "--pattern", "x"]);
 				expect(spawned).not.toContain("npx");
 				expect(spawned.at(-1)).toBe(own);
+			} finally {
+				ownBinary.mockReturnValue(undefined);
+				resetProjectTrust();
+				vi.unstubAllEnvs();
+			}
+		});
+
+		// #1476: a slow host is not a missing tool. Only a cached npx copy may stall
+		// without stopping the install.
+		it("installs nothing when pi-lens's own binary only timed out", async () => {
+			const own = path.resolve("own", "ast-grep");
+			ownBinary.mockReturnValue(own);
+			safeSpawnAsync.mockImplementation(async (cmd: string) =>
+				cmd === own
+					? {
+							status: null,
+							stdout: "",
+							stderr: "",
+							error: new Error("Process timed out after 5000ms"),
+							failure: "timeout",
+							spawnFailure: { kind: "timeout" },
+						}
+					: { status: 1, stdout: "", stderr: "missing" },
+			);
+			setProjectTrustState("untrusted");
+			try {
+				const { SgRunner } = await import("../../clients/sg-runner.js");
+				expect(await new SgRunner().ensureAvailable()).toBe(false);
+				expect(ensureTool).not.toHaveBeenCalled();
 			} finally {
 				ownBinary.mockReturnValue(undefined);
 				resetProjectTrust();
