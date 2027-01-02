@@ -111,6 +111,9 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		removeTempDirSync(tmp);
 	});
 
+	// When the sweep double read the file; a row keeps this stamp.
+	const sweptAt = Date.now();
+
 	async function full(
 		flags: Record<string, boolean> = {},
 		args: Record<string, unknown> = {},
@@ -120,7 +123,8 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		const service = makeLspServiceDouble({
 			runWorkspaceDiagnostics: vi.fn(async () => {
 				await duringSweep();
-				return [{ filePath: file, diagnostics, count: diagnostics.length }];
+				const count = diagnostics.length;
+				return [{ filePath: file, diagnostics, count, observedAt: sweptAt }];
 			}),
 		});
 		const lens = createLensDiagnosticsTool(
@@ -187,7 +191,16 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 					errors: blocks ? 1 : 0,
 					warnings: blocks ? 0 : 1,
 					diagnostics: [
-						{ severity, semantic: blocks ? "blocking" : "warning" },
+						{
+							severity,
+							semantic: blocks ? "blocking" : "warning",
+							// A mark is anchored by tool, and a later check
+							// replaces rows by server.
+							tool: source === "typescript" ? "lsp" : source,
+							serverId: source,
+							source,
+							observedAt: sweptAt,
+						},
 					],
 				},
 			]);
