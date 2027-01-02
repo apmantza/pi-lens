@@ -125,6 +125,20 @@ describe("gopls's config", () => {
 	});
 });
 
+// Recurrence: a config that cannot be opened read as "names no folder".
+describe("a config file that cannot be read", () => {
+	it.each([
+		["python", "pyrightconfig.json"],
+		["go", "go.mod"],
+	])("reports %s's %s", (serverId, file) => {
+		fs.mkdirSync(path.join(app, file));
+		expect(read(serverId)).toEqual({
+			dirs: [],
+			unreadable: [path.join("app", file)],
+		});
+	});
+});
+
 describe("when the config is read", () => {
 	// Recurrence: a list kept from before an edit of the config.
 	it("reads it again after it changes", () => {

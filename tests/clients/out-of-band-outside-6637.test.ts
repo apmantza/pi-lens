@@ -1675,6 +1675,26 @@ describe("outside folder admission by path shape (#6637)", () => {
 		});
 	});
 
+	// Recurrence: gopls's missing `vendor` read unconfirmed. Only a folder
+	// that is not there is ignored: one that cannot be resolved is not.
+	it("ignores a missing folder in the project, not a link loop or a missing sibling", () => {
+		const env = setupTestEnvironment("pi-lens-outside-missing-");
+		try {
+			setProjectTrustState("trusted");
+			const app = path.join(env.tmpDir, "app");
+			fs.mkdirSync(app);
+			fs.symlinkSync("loop", path.join(app, "loop"));
+			const decide = (dir: string) => admitOutsideFolder(dir, app);
+			const unresolved = { kind: "refuse", unconfirmed: true };
+			expect(decide(path.join(app, "vendor"))).toEqual({ kind: "ignore" });
+			expect(decide(path.join(app, "loop"))).toMatchObject(unresolved);
+			expect(decide(path.join(env.tmpDir, "gone"))).toMatchObject(unresolved);
+		} finally {
+			resetProjectTrust();
+			env.cleanup();
+		}
+	});
+
 	it("refuses everything when trust is absent", () => {
 		expect(
 			judgeOutsideFolderPath("/work/dep", bounds({ trusted: false })),
