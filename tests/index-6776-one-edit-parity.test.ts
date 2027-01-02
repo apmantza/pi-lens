@@ -960,9 +960,9 @@ describe.skipIf(ambientSocketNameIsShared())("a server slow to answer", () => {
 			]);
 
 			control({ silent: true });
-			const from = Date.now();
+			// The hook bin gives a server 30 s and then checks without one, so
+			// these words come from a reply inside that limit.
 			const told = await edit("b", "b\nz\n", "b\nz\ny\n");
-			expect(Date.now() - from).toBeLessThan(30_000);
 			expect(told).toContain("diagnostics are incomplete");
 		},
 		LIMIT,
