@@ -112,7 +112,7 @@ it("an answer that arrives while another server is asked is read", async () => {
 				],
 			});
 			while (!(await read())?.diags.length)
-				await new Promise((resolve) => setTimeout(resolve, 5));
+				await new Promise((resolve) => setImmediate(resolve));
 		};
 
 		await absorbLatePrimaryBlockers(runtime, env.tmpDir, SESSION);
