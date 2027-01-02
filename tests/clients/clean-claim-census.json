@@ -24,7 +24,7 @@
     "producer": "own",
     "why": "delta body: no new finding this turn; carried findings follow it"
    },
-   "`No ${severity === \"all\" ? \"\" : severity + \" \"}issues across ${provenCount} file${provenCount === 1 ? \"\" : \"s\"} diagnosed this session. ✓\\n`": {
+   "`No ${severity === \"all\" ? \"\" : severity + \" \"}issues across ${provenCount} file${provenCount === 1 ? \"\" : \"s\"} ${diagnosed}. ✓\\n`": {
     "count": 1,
     "producer": "cleanVerdict",
     "guard": "clean",
@@ -57,7 +57,6 @@
    "` ⚠ ${where} ${w.rule ?? w.code ?? w.tool} ${w.message}`",
    "` (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`",
    "\" (re-verify incomplete)\"",
-   "` ${carriedIssues} finding${carriedIssues === 1 ? \"\" : \"s\"} across ${carried.length} file${carried.length === 1 ? \"\" : \"s\"} carried over from earlier this session — use mode=all to see them.`",
    "`\\n${uncheckedDeltaLine}`",
    "`Summary (turn delta): ${aw} actionable warning${aw === 1 ? \"\" : \"s\"} · ${cq} quality issue${cq === 1 ? \"\" : \"s\"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? \"\" : \"s\"}`",
    "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \"",
@@ -194,7 +193,7 @@
    "\"past-eof\"",
    "`L${d.line ?? \"?\"}`",
    "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
-   "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
+   "`\\nSummary (${visibleSummaries.length} files ${diagnosed}):`",
    "\"scan-truncated\"",
    "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
    "`${showPath(toolBaseDir(cwd), result.filePath)} (${result.diagnostics?.length})`",
@@ -1459,6 +1458,7 @@
    "\"turn-end-test-root-skipped\"",
    "\"sequence-unavailable\"",
    "\"FAIL\"",
+   "\"NONE\"",
    {
     "literal": "`error: ${error} (${passed} passed before)`",
     "count": 1
@@ -1704,7 +1704,6 @@
    "\"undrained\"",
    "\"write\"",
    "\"immediate\"",
-   "\"bash\"",
    "\"opaque-script\"",
    "\"bash-view-clipped\"",
    "\"multi-span\"",

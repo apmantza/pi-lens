@@ -314,17 +314,15 @@ describe("#4943 R1: a bridged write is drained by the session that made it", () 
 	);
 
 	it(
-		"queues nothing for a second primary in another root, so neither settle drains its writes",
+		"drains the writes of a second primary in another root at its own settle",
 		{ timeout: TWO_SESSION_TIMEOUT_MS },
 		async () => {
 			// RECURRENCE GUARDED: the two-primaries row of the #4943 R1 state table
 			// (pi-web hosts every project's session in one process). The second
-			// root's start is declined (`secondary-root`), its files are outside the
-			// coordinator's root, so neither its native write nor its bridged write
-			// queues a deferred record, and its settle runs the owned-only claim
-			// over nothing. A change that lets that root queue records (the #4242
-			// peer redesign) turns this red and must revisit the row: whose settle
-			// drains them, and whether its turn end delivers.
+			// root's start is declined (`secondary-root`), but its calls are judged
+			// in its own folder (#6895), so its native write and its bridged write
+			// queue deferred records it owns. Its own settle drains them; the first
+			// session's later settle finds nothing of it.
 			const primaryProj = project("two-roots-a");
 			const otherProj = project("two-roots-b");
 			const bridged = path.join(otherProj, "src", "note.ts");
@@ -372,8 +370,10 @@ describe("#4943 R1: a bridged write is drained by the session that made it", () 
 			expect(await secondarySettles(primary, [primary, other])).toEqual([
 				otherId,
 			]);
-			expect(await drainsOf(primary, bridged)).toEqual([]);
-			expect(await drainsOf(primary, native)).toEqual([]);
+			for (const file of [bridged, native])
+				expect(await drainsWhenTheyLand(primary, file)).toEqual([
+					{ drainedBy: otherId, owner: otherId },
+				]);
 			expect(primary.errors).toEqual([]);
 			expect(other.errors).toEqual([]);
 			await other.dispose();

@@ -2769,6 +2769,12 @@ export type DegradationKind =
 	 */
 	| "test-discovery-foreign-checkout"
 	/**
+	 * `test-report-unread`: #6797: a green gradle run's report folder or file
+	 * could not be opened, so the run kept its exit code's answer.
+	 * `test-runner-client.ts`, subject `<report dir>`; once per session.
+	 */
+	| "test-report-unread"
+	/**
 	 * `test-run-no-completed-result`: #5257: a turn-end test batch ended with no completed, parsed passing
 	 * result (empty, skipped-only, unreadable report, or every target gone), so
 	 * the test-failure blocker was left alone instead of cleared as a clean run.
@@ -3045,6 +3051,8 @@ export type DegradationKind =
 	 * the per-kind entry bound is reached.
 	 */
 	| "word-index-orphan-file-id"
+	/** `word-index-refresh-failed`: an edited file did not reach the search index (#6776). */
+	| "word-index-refresh-failed"
 	| "workspace-glob-cap"
 	/**
 	 * `zizmor-offline`: #5400 (the #1535 record, split out of

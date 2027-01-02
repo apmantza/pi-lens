@@ -139,6 +139,8 @@ const TMP_TARGET_PATTERN = /\btmp[A-Z]\w*|os\.tmpdir\(\)/;
  * `tests/clients/installer/probe-cache.test.ts`'s #1609 additions — layer b).
  */
 export const EXEMPT_RAW_WRITE_FILES: Readonly<Record<string, string>> = {
+	"golangci-file-patch.ts":
+		"writes the one-file patch golangci-lint reads into a fresh temporary directory, removed after the run",
 	// --- Defines the seam itself ---
 	"atomic-write.ts": "defines writeFileAtomic/writeFileAtomicAsync",
 	"generation-lock.ts":

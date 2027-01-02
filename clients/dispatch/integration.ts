@@ -27,7 +27,6 @@ import {
 	type RunnerResultSink,
 	skipGeneratedFile,
 } from "./dispatcher.js";
-import { emitBounded } from "../bounded-telemetry.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
@@ -47,7 +46,6 @@ import {
 import { sessionFacts } from "./session-facts.js";
 import { FactStore, setFactStoreEvictionReporter } from "./fact-store.js";
 import {
-	canWriteAnalysisRoot,
 	resolveAnalysisRoot,
 	type AnalysisRootMode,
 } from "../analysis-root.js";
@@ -192,12 +190,6 @@ import { importDependentFiles } from "../review-graph/query.js";
 import { clearModuleGraphCache } from "../review-graph/workspace-modules.js";
 import { releaseWorkspaceTopologyIdleTimers } from "../workspace-topology.js";
 import { RUNTIME_CONFIG } from "../runtime-config.js";
-import {
-	removeWordIndexDocumentAsync,
-	updateWordIndexDocumentForEdit,
-	WORD_INDEX_MAX_BYTES,
-	type WordIndex,
-} from "../word-index.js";
 import { reconcileCascadeNeighborLspErrors } from "../widget-state.js";
 import { writeOrderToken } from "../write-ordering-guard.js";
 import { findAuxiliaryProfileForSource } from "./auxiliary-lsp.js";
@@ -970,111 +962,6 @@ function isIgnoredCascadeNeighbor(filePath: string, cwd: string): boolean {
 }
 
 /**
- * #348 phase 2 per-edit seam: update the warm in-memory word index for one
- * file, mirroring the review graph's per-edit rebuild at the same call site.
- *
- * Rules (each a documented, deliberate simplicity choice, not an oversight):
- *  - `wordIndex` null (no index loaded yet) ⇒ no-op. Cold-session handoff is
- *    OWNED by phase 1's lifecycle/background build, never invented here — an
- *    edit arriving before that build finishes just doesn't update anything;
- *    the eventual full build already reflects every file on disk, incl. this
- *    edit, so nothing is lost, only delayed.
- *  - `wordIndex.forward` undefined (pre-phase-2 index shape, e.g. a snapshot
- *    persisted before this feature or one still using the old serialized
- *    shape) ⇒ no-op. `updateWordIndexDocument` already refuses to mutate a
- *    forward-index-less index (see its doc comment) — this is the same rule
- *    surfaced one layer up so the caller isn't left guessing why nothing
- *    happened. The NEXT full rebuild (session-start lifecycle) installs a
- *    forward-index-bearing index that later edits CAN update incrementally.
- *  - `content` undefined (pipeline couldn't read the file — deleted, or a
- *    transient race) ⇒ no-op. Deletions aren't plumbed at this seam (this
- *    call site only ever sees the edited file's post-write content, never a
- *    delete event) — a removed file ages out at the next full rebuild, same
- *    scope boundary the review graph accepts for deletes.
- *  - File over the shared `WORD_INDEX_MAX_BYTES` cap ⇒ removed/absent from
- *    the index (never partially indexed) — same cap phase 1's build path
- *    enforces via `collectWordIndexDocs`.
- *  - The file's analysis root is not writable by this session (`adopted`, or
- *    `none`) ⇒ no-op. The index is SESSION state, and an adopted root is a
- *    foreign project the session serves read-only: it gets LSP and the
- *    allowlisted per-file linters, never a session-keyed record (#4242). This
- *    is `canWriteAnalysisRoot`'s rule, the same one the formatter and the
- *    autofix writer ask, resolved against the authoritative workspace root
- *    rather than the language root this cascade runs in.
- *  - On a successful update, `onUpdated` fires so the caller can schedule a
- *    debounced persist (never a synchronous write per edit — same #260
- *    discipline as the graph).
- *
- * Race safety against a build-in-progress: the update runs cooperatively, on
- * an 8 ms budget, through the word index's own per-index operation queue
- * (#2067 AC4). It used to run synchronously here, on the reasoning that two
- * overlapping cascades (#450's unawaited concurrency) could not interleave
- * mid-mutation if nothing ever yielded — the reviewer's 300-document probe had
- * lost 1,719 postings during an 8 ms yield. That hazard is what the queue
- * closed: every async operation on one index is chained behind the previous
- * one in call order, so overlapping cascades are ordered rather than
- * interleaved, and the cooperative arena compactor is separately proof against
- * a synchronous edit landing mid-copy (#2117 review F2). What the synchronous
- * variant could not fix is its own cost: one replacement on a 2,600-document
- * corpus held the event loop for the whole replacement, which is the block
- * #2067 measured at 1.1 s before interning and still tens of ms after it.
- *
- * The only cross-build hazard is a full session-start rebuild REPLACING
- * `runtime.wordIndex` with a new object between the caller reading
- * `runtime.wordIndex` (in runtime-tool-result.ts, synchronous) and this
- * function receiving it — in that case this call simply mutates whichever
- * index object it was handed (old or new), and the other one is
- * abandoned/superseded, never corrupted.
- */
-async function updateWordIndexForCascade(args: {
-	wordIndex?: WordIndex | null;
-	filePath: string;
-	content?: string;
-	/**
-	 * Authoritative workspace root (`PipelineContext.projectRoot`), against which
-	 * the file's analysis-root class is resolved. `cwd` at the call site is the
-	 * LANGUAGE root, which in an adopted project is a directory the session does
-	 * not own — resolving against it would call a foreign file a `session` one.
-	 */
-	sessionRoot: string;
-	onUpdated?: (index: WordIndex) => void;
-	dbg?: (msg: string) => void;
-}): Promise<void> {
-	const { wordIndex, filePath, content, onUpdated, dbg, sessionRoot } = args;
-	if (!wordIndex || !wordIndex.forward) return;
-	if (content === undefined) return;
-	// #4242: the index is session state, so only a file the session owns may
-	// enter it. Asked only once a write was otherwise going to happen, so the
-	// record below names a real refusal rather than a cold-index no-op.
-	if (!canWriteAnalysisRoot(resolveAnalysisRoot(filePath, sessionRoot))) {
-		emitBounded(
-			"adopted_root_writer_skipped",
-			`${filePath}:word-index`,
-			{
-				filePath,
-				durationMs: 0,
-				metadata: { writer: "word-index" },
-			},
-			{ ledgerKind: "adopted-root-writer-skipped", risingEdgePer: "identity" },
-		);
-		return;
-	}
-
-	const byteLength = Buffer.byteLength(content, "utf-8");
-	if (byteLength > WORD_INDEX_MAX_BYTES) {
-		await removeWordIndexDocumentAsync(wordIndex, filePath);
-		dbg?.(`word-index per-edit: dropped ${filePath} (over size cap)`);
-	} else {
-		await updateWordIndexDocumentForEdit(wordIndex, {
-			path: filePath,
-			content,
-		});
-		dbg?.(`word-index per-edit: updated ${filePath}`);
-	}
-	onUpdated?.(wordIndex);
-}
-
-/**
  * #4438: the most an ambient file's change adds to the cascade. Such a file
  * reaches every JS/TS file of the project, so the expansion takes the most
  * central ones by reverse-dependency rank and discloses the cut.
@@ -1171,26 +1058,10 @@ export async function computeCascadeForFile(
 		/** Current turn_end cascade settle start, or undefined outside that wait. */
 		turnEndCascadeSettleStart?: () => number | undefined;
 		/**
-		 * Post-format/post-fix file content, already read by the pipeline before
-		 * this deferred cascade runs (#348 phase 2). Reused here to update the
-		 * warm in-memory word index at the SAME seam as the graph rebuild below —
-		 * no extra I/O path, just one file's tokenization. `undefined` when the
-		 * pipeline couldn't read the file (deleted, race) — the word-index update
-		 * is skipped in that case.
+		 * The bytes the pipeline read for this edit, which #6500 matches against
+		 * the language server's record. `undefined` when it could not read them.
 		 */
 		fileContent?: string;
-		/**
-		 * Live reference to `runtime.wordIndex` (#348 phase 2). `null` means no
-		 * index is loaded in memory yet — the per-edit path is then a documented
-		 * no-op (cold handoff): phase 1's lifecycle/background build owns "cold",
-		 * never this seam. A non-null index with no `forward` map (pre-phase-2 /
-		 * deserialized from an old snapshot) is also a no-op — the caller's next
-		 * full rebuild installs a forward-index-bearing index that later edits
-		 * CAN update incrementally.
-		 */
-		wordIndex?: WordIndex | null;
-		/** Debounced-persist hook for the updated word index (#348 phase 2). */
-		onWordIndexUpdated?: (index: WordIndex) => void;
 		/**
 		 * #6296 r5: the owner scope and cascade cell object captured at dispatch.
 		 * Once its scope is retired, the run owes that session no late answer.
@@ -1215,8 +1086,6 @@ export async function computeCascadeForFile(
 			seqState,
 			turnEndCascadeSettleStart,
 			fileContent,
-			wordIndex,
-			onWordIndexUpdated,
 			sessionOwner,
 		} = options;
 		// #3540: the primary edit's widget order, turn first.
@@ -1268,30 +1137,6 @@ export async function computeCascadeForFile(
 		// B10: record this file as a primary edit so later cascade calls in the same
 		// turn won't show it as a neighbor.
 		primaryFilesThisTurn.add(normalizedFileKey);
-
-		// #348 phase 2: warm per-edit word-index maintenance, review-graph style —
-		// update at the SAME seam as the graph rebuild below, using content the
-		// pipeline already read (no extra I/O). See computeCascadeForFile's
-		// `wordIndex`/`fileContent` doc comments for the cold/no-forward-index
-		// no-op rules.
-		//
-		// Keyed by `path.resolve(filePath)` (native separators, tool-input casing).
-		// Since #1025 the word index's path maps are `PathKeyedMap`s that fold every
-		// key through `wordIndexKey` (`normalizeEphemeralMapKey` — slash-fold +
-		// win32-lowercase) INTERNALLY, so this per-edit key and the build path's own
-		// walk-derived key (`collectWordIndexDocs` → `collectSourceFilesAsync`)
-		// collapse to the same entry regardless of on-disk-vs-input casing/separator.
-		// The old hazard — this update silently orphaning a SECOND entry next to the
-		// walker's original-cased one — is now structurally impossible at the map
-		// layer, so this seam no longer has to hand-match the build path's key shape.
-		await updateWordIndexForCascade({
-			wordIndex,
-			filePath: nodePath.resolve(filePath),
-			content: fileContent,
-			sessionRoot: projectRoot ?? cwd,
-			onUpdated: onWordIndexUpdated,
-			dbg,
-		});
 
 		let impact: ReturnType<typeof computeImpactCascade> = {
 			filePath: normalizedFile,

@@ -14,6 +14,7 @@ import {
 	recordDiagnostics,
 	recordLsp,
 } from "../clients/widget-state.js";
+import { withSessionOwner } from "../clients/session-owner.js";
 import { saveSessionState } from "../clients/session-state-store.js";
 import extension from "../index.js";
 import { useGlobalConfig } from "./support/global-config.js";
@@ -62,6 +63,42 @@ afterEach(async () => {
 });
 
 describe("pi-lens-issues status", () => {
+	// #6895: one findings map answered for every session, so a second session's
+	// file of another folder was counted and shown by the first.
+	it("keeps the first session's widget frame and footer on its own folder", async () => {
+		const env = setupTestEnvironment("pi-lens-issues-two-");
+		const [a, b] = ["a", "b"].map((name) => path.join(env.tmpDir, name));
+		const breakFile = (file: string) =>
+			recordDiagnostics(file, [
+				{ severity: "error", semantic: "blocking", message: "bad", line: 1 },
+			]);
+		const ctx = await startSession({ ui: { issuesStatus: true } }, { cwd: a! });
+		const mount = ctx.widgetCalls.find((call) => call.key === "pi-lens")!;
+		const component = (
+			mount.content as (
+				tui: { requestRender: () => void },
+				theme: { fg: (color: string, text: string) => string },
+			) => { render: (width: number) => string[] }
+		)({ requestRender: () => {} }, { fg: (_color, text) => text });
+		const footer = () => issueStatuses(ctx).at(-1);
+		breakFile(path.join(a!, "mine_a.ts"));
+		const before = footer();
+		expect(before).toMatch(/1/);
+
+		// The store change and the repaint both start inside the second
+		// session's call.
+		const frame = withSessionOwner({ sessionId: "second", root: b! }, () => {
+			for (const name of ["one_b.ts", "two_b.ts"])
+				breakFile(path.join(b!, name));
+			return component.render(160).join("\n");
+		});
+
+		expect(frame).toContain("mine_a.ts");
+		expect(frame).not.toContain("one_b.ts");
+		expect(footer()).toBe(before);
+		env.cleanup();
+	});
+
 	it(
 		"publishes nothing when lens-issues-status is off",
 		async () => {

@@ -13,7 +13,10 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
-import { projectCodeAdmission } from "../../clients/project-code-admission.js";
+import {
+	projectCodeAdmission,
+	secondSessionMayRunItsCode,
+} from "../../clients/project-code-admission.js";
 import {
 	PROJECT_CODE_REFUSED,
 	type ProjectTrustState,
@@ -145,6 +148,47 @@ describe("a root that is asked about", () => {
 			false,
 		);
 	});
+});
+
+// #6895: a second session uses its own folder's settings.
+describe("a second session's folder", () => {
+	const ask = (folder: string | undefined, answered?: string) => {
+		setProjectTrustState("trusted", answered);
+		return secondSessionMayRunItsCode(folder);
+	};
+
+	it("uses its own folder's settings, and the first session's inside it", async () => {
+		const beside = withPiResources("other", "beside");
+		const inside = withPiResources("around", "session", "inside");
+		expect(await ask(beside, session)).toBe(false);
+		expect(await ask(inside, session)).toBe(true);
+		save({ [beside]: true, [inside]: false });
+		expect(await ask(beside, session)).toBe(true);
+		expect(await ask(inside, session)).toBe(false);
+		expect(await ask(session, session)).toBe(true);
+	});
+
+	it("needs both folders to be known", async () => {
+		expect(await ask(session)).toBe(false);
+		expect(await ask(undefined, session)).toBe(false);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"is the folder a link leads to",
+		async () => {
+			const link = path.join(dir("links"), "session");
+			fs.symlinkSync(session, link);
+			save({ [session]: false });
+			expect(await ask(link, session)).toBe(true);
+			expect(await ask(session, link)).toBe(true);
+			const beside = withPiResources("other", "beside");
+			const besideLink = path.join(dir("links"), "beside");
+			fs.symlinkSync(beside, besideLink);
+			expect(await ask(besideLink, session)).toBe(false);
+			save({ [beside]: true });
+			expect(await ask(besideLink, session)).toBe(true);
+		},
+	);
 });
 
 describe("refusal", () => {

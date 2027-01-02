@@ -1,0 +1,7 @@
+warning: Cannot parse YAML file: 2:1: error: parser: while parsing a flow sequence in line 1, column 13
+did not find expected ',' or ']':
+only_rules: [unclosed
+^ – Falling back to default configuration
+Linting Swift files at paths /probe/sw/bad.swift
+Linting 'bad.swift' (1/1)
+Done linting! Found 1 violation, 1 serious in 1 file.

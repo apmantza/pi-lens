@@ -946,6 +946,20 @@ function readToolName(event: unknown): string | undefined {
  */
 export const PI_LENS_SYNTHETIC_MUTATION_FIELD = "piLensSyntheticMutation";
 
+/** The per-file `write` result pi-lens synthesizes from a bash command's. */
+export function bashDerivedWrite<T extends object>(event: T, filePath: string) {
+	return {
+		...event,
+		toolName: "write",
+		input: { path: filePath },
+		isError: false,
+		// #2423: pi-lens SYNTHESIZED this write from a bash command, so the
+		// seam reports `provenance: "bash-derived"` and a consumer can tell
+		// it apart from the host's own write tool.
+		[PI_LENS_SYNTHETIC_MUTATION_FIELD]: "bash",
+	};
+}
+
 /**
  * Whether `event` is a per-file `tool_result` pi-lens synthesized from a bash
  * command (the marker's value is exactly `"bash"`), not a call the host made.

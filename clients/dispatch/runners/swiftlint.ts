@@ -170,6 +170,12 @@ function parseSwiftLintOutput(
 
 const NOTHING_LINTABLE = "Error: No lintable files found at paths:";
 
+/**
+ * How SwiftLint ends its report of a config it could not read: it then lints
+ * with its default configuration and exits as for any run (0.65.1, #6735).
+ */
+const FELL_BACK_TO_DEFAULTS = "– Falling back to default configuration";
+
 const swiftlintRunner: RunnerDefinition = {
 	id: "swiftlint",
 	appliesTo: ["swift"],
@@ -214,6 +220,10 @@ const swiftlintRunner: RunnerDefinition = {
 		// SwiftLint exits non-zero on violations — stdout still has the JSON, so
 		// a nonzero exit whose JSON yields nothing is a parser break (#1948),
 		// which `finishParsedRun` reports as failed/parser_error (#5411).
+		const said = (result.stderr ?? "").split("\n");
+		const refused = said.findIndex((line) =>
+			line.endsWith(FELL_BACK_TO_DEFAULTS),
+		);
 		const run = parseToolRun(
 			"swiftlint",
 			{
@@ -225,6 +235,15 @@ const swiftlintRunner: RunnerDefinition = {
 				exitCodes: { ran: [1, 2] },
 			},
 			(out, sink) => parseSwiftLintOutput(out, ctx.filePath, cwd, sink),
+			{
+				rejectedConfig:
+					refused >= 0
+						? {
+								file: path.join(cwd, ".swiftlint.yml"),
+								detail: said.slice(0, refused + 1).join("\n"),
+							}
+						: undefined,
+			},
 		);
 		if (run.skipped) return run.skipped;
 

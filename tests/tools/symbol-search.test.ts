@@ -15,7 +15,7 @@ import {
 	loadProjectSnapshot,
 	saveProjectSnapshot,
 } from "../../clients/project-snapshot.js";
-import { _resetWarmWordIndexCacheForTests } from "../../clients/mcp/analyze.js";
+import { _resetWarmWordIndexCacheForTests } from "../../clients/word-index-live.js";
 import {
 	buildOrUpdateGraph,
 	clearReviewGraphWorkspaceCache,

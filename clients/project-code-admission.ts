@@ -22,6 +22,7 @@ import {
 } from "./path-utils.js";
 import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
 import {
+	getProjectTrustFolder,
 	getProjectTrustState,
 	PROJECT_CODE_REFUSED,
 	type ProjectTrustState,
@@ -75,6 +76,22 @@ async function rootMayRunItsCode(
 	if (!session && (inside || around || isUntrustedProjectPath(root)))
 		return false;
 	return (await readAdoptedProjectTrust(root, signal, inside)) === "trusted";
+}
+
+/**
+ * May a second session in this process run the code of its own `folder`? Asked
+ * once where its calls enter, so every reader below may take the running
+ * session's folder as the one the process answer is about.
+ */
+export async function secondSessionMayRunItsCode(
+	folder: string | undefined,
+): Promise<boolean> {
+	const answered = getProjectTrustFolder();
+	return (
+		folder !== undefined &&
+		answered !== undefined &&
+		rootMayRunItsCode(folder, answered)
+	);
 }
 
 /** The directory a target stands for: itself for a directory, its parent otherwise. */

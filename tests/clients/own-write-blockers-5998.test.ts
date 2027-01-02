@@ -42,6 +42,10 @@ import {
 } from "../../clients/project-trust.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	setFirstSession,
+	withSessionOwner,
+} from "../../clients/session-owner.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -132,6 +136,29 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		fs.writeFileSync(file, text);
 		settle();
 	};
+
+	// Recurrence: #6895. A package-wide writer moves files of several folders. A
+	// rule only a second session's folder switches off kept a blocker above that
+	// folder out of the commit gate.
+	it("judges a moved row by the settings of the folder that checks its file", () => {
+		const sub = path.join(env.tmpDir, "sub");
+		fs.mkdirSync(sub);
+		fs.writeFileSync(
+			path.join(sub, ".pi-lens.json"),
+			JSON.stringify({ rules: { "off-rule": { disable: ["off-rule"] } } }),
+		);
+		const file = blocked("above.ts", BEFORE, { rule: "off-rule" });
+		runtime.blockers.applyInlineBlockerPolicyVerdicts([file]);
+		setFirstSession(() => ({ root: env.tmpDir }));
+		try {
+			withSessionOwner({ sessionId: "second", root: sub }, () =>
+				ownWrite(file, AFTER),
+			);
+		} finally {
+			setFirstSession(() => ({ root: "" }));
+		}
+		expect(record(file)?.policySuppressed).toBe(false);
+	});
 
 	it("moves the record's bytes and row, and keeps its owner and its read time", () => {
 		const file = blocked("a.ts", BEFORE, {}, "other-session");

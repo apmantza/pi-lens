@@ -88,8 +88,10 @@ const INSTALL_REFUSAL_WARNING_CAP = 200;
 // of registering callbacks -- a per-instance listener with no teardown path
 // strongly retains every instance ever constructed.
 const answer = () =>
-	getProcessSingleton("project-trust", 1, () => ({
+	getProcessSingleton("project-trust", 2, () => ({
 		state: "unknown" as ProjectTrustState,
+		/** The folder the answer is about; `undefined` for a host that names none. */
+		folder: undefined as string | undefined,
 		generation: 0,
 	}));
 
@@ -148,9 +150,16 @@ export function readProjectTrustFromContext(ctx: unknown): ProjectTrustState {
 	}
 }
 
-/** Latch a trust state directly (tests, and the ctx adoption path below). */
-export function setProjectTrustState(next: ProjectTrustState): void {
+/**
+ * Latch a trust state directly (tests, and the ctx adoption path below), with
+ * the folder it is about: the two are one fact.
+ */
+export function setProjectTrustState(
+	next: ProjectTrustState,
+	folder?: string,
+): void {
 	const previous = answer().state;
+	answer().folder = folder;
 	latchProjectTrustState(next);
 	if (previous !== next) {
 		logExtension({
@@ -190,15 +199,21 @@ export function adoptProjectTrustFromContext(ctx: unknown): ProjectTrustState {
 export function adoptProjectTrustFromPorts(
 	ports: import("./host-ports.js").HostPorts,
 	primary: boolean,
+	folder?: string,
 ): ProjectTrustState {
 	const next = ports.trust.isProjectTrusted();
-	if (primary) setProjectTrustState(next);
+	if (primary) setProjectTrustState(next, folder);
 	else if (next === "trusted") return getProjectTrustState();
 	return next;
 }
 
 export function getProjectTrustState(): ProjectTrustState {
 	return refusedScope?.getStore() ? "untrusted" : answer().state;
+}
+
+/** The folder {@link getProjectTrustState} is about, for every loaded copy. */
+export function getProjectTrustFolder(): string | undefined {
+	return answer().folder;
 }
 
 /** Test/teardown-only: back to the fail-open default. */

@@ -1,0 +1,11 @@
+*
+
+Pending: (Failures listed here are expected and do not affect your suite's status)
+
+  1) c p
+     # Temporarily skipped with xit
+     # ./spec/x_spec.rb:2
+
+Finished in 0.00095 seconds (files took 0.03204 seconds to load)
+1 example, 0 failures, 1 pending
+

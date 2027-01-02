@@ -56,7 +56,7 @@ processes (another CLI, a browser, a live provider) that don't belong on an
 unattended per-edit turn. This is a fixed, built-in list; there is no
 per-project config knob for it. If a runner itself fails to complete (a
 timeout, or a missing provider/binary — not a failing assertion), pi-lens
-delivers it as an advisory ("could not complete last turn"), not as a
+delivers it as an advisory ("Note from last turn's test run"), not as a
 "fix before continuing" blocker — you didn't introduce anything to fix.
 
 You don't invoke these. They happen. Your job is to **read the results** and **respond**.

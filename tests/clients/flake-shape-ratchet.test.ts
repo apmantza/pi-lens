@@ -1784,6 +1784,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"which programs git starts from a repository's own settings is git's behaviour; a stub starts none",
 	},
+	"real-process-spawn:clients/word-index-per-edit.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a walk keeps a tracked file an ignore pattern names; the edit path must answer as git does, which needs a real index",
+	},
 	"real-process-spawn:clients/worker-home-pin-hermeticity.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1930,6 +1935,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the subject is whether the bytes a real sed, ast-grep, language-server rename or foreign tool wrote reach git's own commit with the inherited blocker still counted; a stub answers only what it was told",
+	},
+	// 2027-01-02 (#6895): two sessions in two git folders; each one's commit is
+	// held on its own folder's blockers only.
+	"real-process-spawn:index-6895-session-own-folder.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the commit gate reads which checkout a commit is made in from real git folders; a stubbed answer would be the thing under test",
 	},
 	// #6895: the gate-hold cases need a real repository.
 	"real-process-spawn:index-6895-skipped-scanner.test.ts": {
@@ -2930,6 +2942,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"the session-start warm is a fire-and-forget promise inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the record it writes",
+	},
+	"ungoverned-wait-for:index-6776-live-index.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"a real pi session builds and saves its index in the background; the wait ends on the saved file",
 	},
 	// 2026-12-24: the start-up scan's project-code admission.
 	// 2027-01-01 (#6797): pi's order of turn end and commit needs a real session.

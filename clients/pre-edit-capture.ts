@@ -13,6 +13,7 @@ import type { PreEditBytes } from "./dispatch/pre-edit-seed.js";
 import { logLatency } from "./latency-logger.js";
 import { readFileAtRef } from "./metrics/complexity-baseline.js";
 import { runInFileProject } from "./project-code-admission.js";
+import { rootForFile } from "./session-owner.js";
 
 /** What a seed capture reads from the hook that runs it. */
 export interface WriterSeedDeps {
@@ -165,7 +166,10 @@ function capturePreEditSeed(
 	spanless: boolean,
 	before: ((signal?: AbortSignal) => Promise<PreEditBytes>) | undefined,
 ): Promise<PreEditCaptureResult> {
-	const workspaceRoot = deps.projectRoot || process.cwd();
+	const workspaceRoot = rootForFile(
+		filePath,
+		deps.projectRoot || process.cwd(),
+	);
 	const pi = { getFlag: (flag: string) => deps.getFlag(flag, filePath) };
 	return loadDispatchIntegration()
 		.then(({ capturePreEditLinterFindings }) =>

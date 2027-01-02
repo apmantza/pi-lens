@@ -129,7 +129,10 @@ import {
 	replayThroughMutationBridge,
 	storedLineHashesFor,
 } from "./clients/observed-mutation-sources.js";
-import { classifyMutatingTool } from "./clients/mutating-tool.js";
+import {
+	classifyMutatingTool,
+	readToolResultPathField,
+} from "./clients/mutating-tool.js";
 import { isEditClassToolResult } from "./clients/bash-file-access.js";
 import { resolveLanguageRootForFile } from "./clients/language-profile.js";
 import { countFileLines } from "./clients/read-guard-tool-lines.js";
@@ -273,7 +276,14 @@ import {
 	readHostModelIdentity,
 	RuntimeCoordinator,
 } from "./clients/runtime-coordinator.js";
+import { secondSessionMayRunItsCode } from "./clients/project-code-admission.js";
 import { handleSessionStart } from "./clients/runtime-session.js";
+import {
+	keepSessionOwner,
+	rootForFile,
+	setFirstSession,
+	withSessionOwner,
+} from "./clients/session-owner.js";
 import { resetTurnContext } from "./clients/turn-context.js";
 import { handleToolCall } from "./clients/runtime-tool-call.js";
 import {
@@ -707,6 +717,10 @@ function log(_msg: string) {
 // --- State ---
 
 const runtime = new RuntimeCoordinator();
+setFirstSession(() => ({
+	sessionId: runtime.telemetrySessionId,
+	root: runtime.projectRoot,
+}));
 // #2423 review round 1 (F6): module scope, beside `runtime`, NOT inside
 // `activateExtension`. The mutation bridge and the read bridge are registered
 // once per process (`_mutationBridgeRegistered`) and hold their dependencies
@@ -937,6 +951,9 @@ function activateExtension(
 		role: "primary" | "concurrent-secondary";
 		ctx: unknown;
 		scope?: SessionScope;
+		/** A second session: its folder, and whether that may run its code. */
+		folder?: string | undefined;
+		mayRunCode?: boolean;
 		onDisposed: () => void;
 	}> = [];
 	// Whether this activation ever ran a full admission (#4106: an activation
@@ -1110,24 +1127,55 @@ function activateExtension(
 		);
 	};
 	/**
-	 * A second session in this process answers to pi for itself: while pi does
-	 * not trust it, every call pi makes into it runs refused. pi passes the
-	 * session's ctx last; a call without one has no answer, so it is refused
-	 * too. `session_start` decides the role, so it is not judged by the old one.
+	 * Every call pi makes for a second session in this process runs as that
+	 * session, and refused unless pi trusts it and its own folder may run its
+	 * code. pi passes the session's ctx last; a call without one has no answer,
+	 * so it is refused too. `session_start` decides the role, so it is not
+	 * judged by the old one; each turn asks about the folder again.
 	 */
 	function underOwnTrust(
 		fn: (...args: unknown[]) => unknown,
 	): (...args: unknown[]) => unknown {
 		return function (this: unknown, ...args: unknown[]): unknown {
-			const run = () => fn.apply(this, args);
 			const ctx = args.at(-1) as { isProjectTrusted?: unknown } | undefined;
 			const event = args[0] as { type?: unknown } | undefined;
-			const allowed =
-				roleOfSession(ctx) !== "concurrent-secondary" ||
+			const call = () => fn.apply(this, args);
+			if (
 				event?.type === "session_start" ||
-				(typeof ctx?.isProjectTrusted === "function" &&
-					readProjectTrustFromContext(ctx) === "trusted");
-			return allowed ? run() : withProjectTrustRefused(run);
+				roleOfSession(ctx) !== "concurrent-secondary"
+			)
+				return call();
+			const sessionId = getStableSessionId(ctx);
+			const member = liveSessionMembers.find(
+				(live) => live.sessionId === sessionId,
+			);
+			const filePath =
+				event?.type === "tool_call" || event?.type === "tool_result"
+					? resolveToolCallFilePath(
+							readToolResultPathField(event),
+							member?.folder,
+							runtime.projectRoot,
+						)?.path
+					: undefined;
+			const run = () =>
+				member?.folder === undefined
+					? call()
+					: withSessionOwner(
+							{ sessionId, root: member.folder, filePath },
+							call,
+						);
+			const enter = () =>
+				typeof ctx?.isProjectTrusted === "function" &&
+				readProjectTrustFromContext(ctx) === "trusted" &&
+				member?.mayRunCode === true
+					? run()
+					: withProjectTrustRefused(run);
+			return member && event?.type === "turn_start"
+				? secondSessionMayRunItsCode(member.folder).then((may) => {
+						member.mayRunCode = may;
+						return enter();
+					})
+				: enter();
 		};
 	}
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
@@ -1176,7 +1224,12 @@ function activateExtension(
 	}
 	function updateIssuesStatus(): void {
 		const enabled = getLensFlag("lens-issues-status") === true;
-		const next = enabled ? formatIssuesStatus(getWidgetSummary()) : undefined;
+		const next = enabled
+			? formatIssuesStatus(
+					// A second session's write lands here too; the footer is the first's.
+					withSessionOwner(undefined, getWidgetSummary),
+				)
+			: undefined;
 		if (issuesStatusPublished && next === lastIssuesStatus) return;
 		// Flag off from the start: publish nothing, so the footer is
 		// byte-identical to a pi-lens without the feature.
@@ -1455,17 +1508,22 @@ function activateExtension(
 	// Each singleton is registered once; later activations only refresh the getter.
 	_bridgeGetFlag = getLensFlag;
 
+	// A tool of a second session reaches the bridges too, for files that lie
+	// above its folder (#6895).
+	const bridgeRootOf = (filePath: string): string =>
+		rootForFile(filePath, runtime.projectRoot);
+
 	// Mutation bridge (#2423): same live-getter discipline as the read bridge.
 	// An in-process producer that writes a file outside pi-lens's tool-event
 	// path records it here, and the same bookkeeping runs.
 	const mutationBridgeDeps: MutationBridgeDeps = {
 		getRuntime: () => runtime,
 		getCacheManager: () => cacheManager,
-		getProjectRoot: () => runtime.projectRoot || process.cwd(),
+		getProjectRoot: (filePath) => bridgeRootOf(filePath) || process.cwd(),
 		getDispatchCwd: (filePath: string) =>
 			resolveLanguageRootForFile(
 				filePath,
-				runtime.projectRoot || process.cwd(),
+				bridgeRootOf(filePath) || process.cwd(),
 			),
 		countFileLines,
 		// #2465: unlike the read bridge below (whose whole purpose IS the
@@ -1478,7 +1536,7 @@ function activateExtension(
 		// path-scope only (ignored/vendor); the flag is threaded separately
 		// below via `shouldStampReadGuard`.
 		isRecordable(filePath: string): boolean {
-			return isRecordableProjectPath(filePath, runtime.projectRoot);
+			return isRecordableProjectPath(filePath, bridgeRootOf(filePath));
 		},
 		shouldStampReadGuard(): boolean {
 			return !getBridgeFlag(_bridgeGetFlag, "mutation");
@@ -1499,14 +1557,14 @@ function activateExtension(
 		getFlag: (name: string, bridge?: "read" | "mutation" | "io") =>
 			getBridgeFlag(_bridgeGetFlag, bridge ?? "io", name),
 		isExternalOrVendorFile: (filePath: string) =>
-			isExternalOrVendorFile(filePath, runtime.projectRoot),
+			isExternalOrVendorFile(filePath, bridgeRootOf(filePath)),
 		isPathIgnoredByProject: (filePath: string) =>
-			isPathIgnoredByProject(filePath, runtime.projectRoot, false),
+			isPathIgnoredByProject(filePath, bridgeRootOf(filePath), false),
 		// #6541: the bridge's delete is the agent's, as `rm` is.
 		publishDelete: (filePath: string, lsp: boolean) =>
 			import("./clients/agent-delete.js").then(({ publishAgentDeletes }) =>
 				publishAgentDeletes({
-					root: runtime.projectRoot,
+					root: bridgeRootOf(filePath),
 					gone: [filePath],
 					source: "bridge-delete",
 					runtime,
@@ -1547,7 +1605,7 @@ function activateExtension(
 					// the obstruction here, so failure must fall toward not blocking the
 					// user's later edit; recording while disabled is harmless.
 					if (getBridgeFlag(_bridgeGetFlag, "read")) return false;
-					return isRecordableProjectPath(filePath, runtime.projectRoot);
+					return isRecordableProjectPath(filePath, bridgeRootOf(filePath));
 				},
 				forward: (entry) => recordIOEntry(entry, ioBridgeDeps),
 			},
@@ -1712,6 +1770,8 @@ function activateExtension(
 				// to hide, and flipping the state unseen would make the next blocker
 				// frame open collapsed (#6049 review).
 				let renderedLines = 0;
+				// A repaint can start inside another session's call (#6895).
+				const asOwner = keepSessionOwner();
 				renderInvalidator = () => tui.requestRender();
 				setRenderCallback(() => {
 					scheduleStaleReconcile(getLensFlag);
@@ -1726,11 +1786,13 @@ function activateExtension(
 				return {
 					render: (width: number) => {
 						scheduleStaleReconcile(getLensFlag);
-						const lines = renderWidget(width, theme, {
-							compact: compactWidget,
-							hideWhenClean: widgetHideWhenClean,
-							collapsed: lensWidgetCollapsed,
-						});
+						const lines = asOwner(() =>
+							renderWidget(width, theme, {
+								compact: compactWidget,
+								hideWhenClean: widgetHideWhenClean,
+								collapsed: lensWidgetCollapsed,
+							}),
+						);
 						renderedLines = lines.length;
 						// Above the editor, a trailing blank line separates the
 						// widget from the next widget stacked beneath it.
@@ -2975,6 +3037,7 @@ function activateExtension(
 					const trustState = adoptProjectTrustFromPorts(
 						hostPorts,
 						sessionStartDecision.runFullSessionStart,
+						sessionStartCwd,
 					);
 					if (trustState !== "unknown") {
 						dbg(`session_start: project trust = ${trustState}`);
@@ -3100,6 +3163,11 @@ function activateExtension(
 								},
 							});
 						deliverHostFloorNotice(ctx);
+						startingMember.folder = sessionStartCwd;
+						startingMember.mayRunCode =
+							await secondSessionMayRunItsCode(sessionStartCwd);
+						if (trustState === "trusted" && !startingMember.mayRunCode)
+							notifyUi(ctx, UNTRUSTED_PROJECT_NOTICE, "warning");
 						return;
 					}
 
@@ -3834,7 +3902,11 @@ function activateExtension(
 			setWidgetChangeCallback(updateIssuesStatus);
 		// Trust can change without a new session. Re-adopt before this turn can
 		// reach any install-capable or LSP-spawn path.
-		adoptProjectTrustFromPorts(hostPorts, roleOfSession(ctx) === "primary");
+		adoptProjectTrustFromPorts(
+			hostPorts,
+			roleOfSession(ctx) === "primary",
+			ctx?.cwd,
+		);
 		if (
 			lensWidgetVisible &&
 			ctx?.ui &&
