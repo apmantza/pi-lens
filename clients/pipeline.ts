@@ -2430,7 +2430,9 @@ function carryRecordedBlockers(
 	for (const copy of stillHeld) {
 		if (keptRecorded.has(copy)) continue;
 		const key = foldedFindingIdentity(copy);
-		unclaimed.set(key, [...(unclaimed.get(key) ?? []), copy]);
+		const group = unclaimed.get(key);
+		if (group) group.push(copy);
+		else unclaimed.set(key, [copy]);
 	}
 	const mayBeEdited = (line: number | undefined) =>
 		line === undefined ||
