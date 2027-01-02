@@ -24,13 +24,14 @@ const MARK = "[REDACTED:github-token]";
 const call = (name: string, args: Record<string, unknown>) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 
-/** One tool call, then a closing reply, in a project holding `output.txt`. */
+/** `times` tool calls, then a closing reply, in a project holding `output.txt`. */
 async function run(
 	name: string,
 	tool: string,
 	args: Record<string, unknown>,
 	text: string,
 	flags?: ReadonlyMap<string, boolean>,
+	times = 1,
 ): Promise<PiSession> {
 	const cwd = path.join(fixture.root, name);
 	fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
@@ -40,7 +41,10 @@ async function run(
 		cwd,
 		sessionsDir: path.join(fixture.root, `${name}-sessions`),
 		flags,
-		responses: [call(tool, args), fauxAssistantMessage([fauxText("done")])],
+		responses: [
+			...Array.from({ length: times }, () => call(tool, args)),
+			fauxAssistantMessage([fauxText("done")]),
+		],
 	});
 	await handle.prompt("go");
 	expect(handle.errors).toEqual([]);
@@ -85,7 +89,9 @@ describe("known token shapes in command output (#2804)", () => {
 			"record",
 			"bash",
 			{ command: "cat output.txt" },
-			`${TOKEN}\n${TOKEN}\n`,
+			`${TOKEN}\n`,
+			undefined,
+			2,
 		);
 		const rows = (await handle.latencyRows()).rows.filter(
 			(row) =>
