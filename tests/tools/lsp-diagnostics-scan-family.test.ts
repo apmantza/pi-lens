@@ -24,7 +24,7 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { resolveDirectoryScanExtensions } from "../../tools/lsp-diagnostics.js";
+import { resolveDirectoryScanExtensions } from "../../clients/lsp/path-scope.js";
 
 const golden = JSON.parse(
 	readFileSync(
