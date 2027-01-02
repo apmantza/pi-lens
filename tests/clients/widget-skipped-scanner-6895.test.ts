@@ -12,6 +12,7 @@ import {
 	type PilensDiagnosticsPayload,
 } from "../../clients/diagnostics-publish.js";
 import type { SkippedScanners } from "../../clients/dispatch/auxiliary-lsp.js";
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import {
 	advanceWidgetTurn,
 	clearWidgetState,
@@ -133,6 +134,7 @@ describe("widget record and a skipped scanner", () => {
 			advanceWidgetTurn(1);
 			expect(reason()).toBe(SAID);
 		} finally {
+			wireBus(undefined);
 			_resetDiagnosticsPublishForTests();
 			env.cleanup();
 		}
