@@ -1440,6 +1440,10 @@ export async function startPiSession(
 		throw new Error(
 			"startPiSession: extraExtensions is path mode only; this helper does not pin an inline factory's place in pi's load order",
 		);
+	// The process-wide LSP service comes from the copy of `clients/lsp` that
+	// loaded last. Teardown loads this side's copy: without this line, sessions
+	// after the first ran on it, and the extension never saw their late answers.
+	if (!options.inlineFactory) await import("../../clients/lsp/index.js");
 	const args: SessionArgs = {
 		root: options.root,
 		flags: flagMap(DEFAULT_FLAGS, options.flags),
