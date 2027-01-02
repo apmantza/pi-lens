@@ -1523,19 +1523,6 @@
       "execFile:getconf via tests/clients/word-index-path-divergence.test.ts:177"
     ]
   },
-  "clients/word-index-per-edit.test.ts": {
-    "reason": "starts real `git`: the parity of an edit's admission with a build's walk depends on git's tracked and ignored answers (one case commits an ignored file), which a mock would restate.",
-    "routes": [
-      "spawn:git via tests/clients/word-index-per-edit.test.ts:93",
-      "spawn:git via tests/clients/word-index-per-edit.test.ts:158",
-      "spawn:git via async tests/clients/word-index-per-edit.test.ts:181",
-      "spawn:git via async tests/clients/word-index-per-edit.test.ts:223",
-      "spawn:git via tests/clients/word-index-per-edit.test.ts:249",
-      "spawn:git via tests/clients/word-index-per-edit.test.ts:310",
-      "spawn:git via tests/clients/word-index-per-edit.test.ts:354",
-      "spawn:git via tests/clients/word-index-per-edit.test.ts:414"
-    ]
-  },
   "clients/word-index-session-refresh.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/word-index-session-refresh.test.ts:70), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
