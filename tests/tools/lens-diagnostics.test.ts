@@ -7530,7 +7530,7 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 
 	it("mode=full canonicalizes raw LSP rows to the session rule identity (opengrep:rule-x, ts:2345)", async () => {
 		// REAL raw diagnostics driven through the production merge
-		// (`lspDiagnosticToWidget` in mergeDiagnosticsWithWidgetSummaries)
+		// (`judgeLspFile` in mergeDiagnosticsWithWidgetSummaries)
 		// into formatAllMode's summary/filter — not a synthetic widget row.
 		const files = [
 			{

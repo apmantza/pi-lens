@@ -72,6 +72,17 @@ export function anchorToPriorAnalysis(
 		}
 		return lineMap;
 	};
+	// #6918: is this line one the prior bytes already held, unchanged? With no
+	// alignment nobody can tell.
+	let keptLines: Set<number | undefined> | undefined;
+	const isKeptLine = (line: number): boolean | undefined => {
+		const map = alignment();
+		if (!map) return undefined;
+		keptLines ??= new Set(
+			Array.from(prior?.lineHashes ?? [], (_, i) => map(i + 1)),
+		);
+		return keptLines.has(line);
+	};
 	const unplaced = () =>
 		recordDegradationOnce({
 			kind: "blocker-position-unaligned",
@@ -137,6 +148,7 @@ export function anchorToPriorAnalysis(
 		);
 	return {
 		positionOf,
+		isKeptLine,
 		lineKeys,
 		lines,
 		owed,

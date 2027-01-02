@@ -33,7 +33,7 @@ import {
 	registerWorkspaceTopologyReset,
 } from "./workspace-topology.js";
 import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
-import { isJstsFactFile } from "./file-kinds.js";
+import { resolveLanguage } from "./language-registry.js";
 
 // #758: hard ceiling on the number of directory entries the startup source
 // count walk will visit before it gives up and declares the tree too big to
@@ -45,9 +45,18 @@ import { isJstsFactFile } from "./file-kinds.js";
 // same pattern already guards jscpd-client.ts's hasSourceFilesRecursive walk.
 export const MAX_STARTUP_SCAN_ENTRIES = 50_000;
 
-// #5446: the JS/TS family answers through the registry seam
-// (`isJstsFactFile`, file-kinds.ts); only the non-TS tail is spelled here.
-const NON_JSTS_SOURCE_FILE_PATTERN = /\.(py|go|rs|rb)$/i;
+// This count turns startup scans and LSP warm-up off above the limit, so it
+// keeps master's narrow set: JS/TS family plus python, go, rust and ruby.
+const STARTUP_COUNTED_LANGUAGE_IDS = new Set<string>([
+	"javascript",
+	"javascriptreact",
+	"typescript",
+	"typescriptreact",
+	"python",
+	"go",
+	"rust",
+	"ruby",
+]);
 
 export interface StartupScanContext {
 	cwd: string;
@@ -289,8 +298,7 @@ function makeSourceCountVisitor(
 		// entries the cheap regex already flags as source.
 		if (
 			entry.isFile() &&
-			(isJstsFactFile(entry.name) ||
-				NON_JSTS_SOURCE_FILE_PATTERN.test(entry.name)) &&
+			STARTUP_COUNTED_LANGUAGE_IDS.has(resolveLanguage(entry.name)?.id ?? "") &&
 			!ignoreMatcher.isIgnored(fullPath, false)
 		) {
 			state.count += 1;

@@ -10,6 +10,7 @@ import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
+import { rootForFile } from "./session-owner.js";
 
 /**
  * #5998: a hold on the blocker records of the file a pi-lens writer is about to
@@ -89,7 +90,7 @@ function followOwnWrite(
 	beforeSha256: string,
 	bytes: Buffer,
 ): void {
-	const root = runtime.projectRoot;
+	const root = rootForFile(filePath, runtime.projectRoot);
 	const anchoring = anchorToPriorAnalysis(
 		runtime.blockers.getAnalysisAnchor(filePath),
 		bytes.toString("utf-8"),

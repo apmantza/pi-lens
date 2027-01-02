@@ -555,7 +555,7 @@ function testFindingsCurrentPrefix(
 	runnerErrorOnly: boolean | undefined,
 ): string {
 	return runnerErrorOnly
-		? "Test runner could not complete last turn (advisory — not a failure introduced this turn):"
+		? "Note from last turn's test run (advisory — not a failure introduced this turn):"
 		: "Test failures detected last turn — fix before continuing:";
 }
 

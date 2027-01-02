@@ -1,0 +1,5 @@
+.
+
+Finished in 0.00092 seconds (files took 0.03184 seconds to load)
+1 example, 0 failures
+

@@ -119,9 +119,11 @@
   root table.
 - One process holds one trust answer, and it is the primary activation's: only
   its `session_start` and `turn_start` write it (`adoptProjectTrustFromPorts`).
-  A second activation in the process never writes. While pi refuses that
-  activation, each call pi makes into it reads `untrusted`, and no other
-  activation is affected. `tests/index-project-trust-wiring.test.ts` pins both
+  The answer and the folder it is about are one fact (`getProjectTrustFolder`).
+  A second activation in the process never writes. Each call pi makes into it
+  reads `untrusted` unless pi trusts that activation and its own folder may run
+  its code by the saved-answer rule (`secondSessionMayRunItsCode`, asked at its
+  start and at each turn). No other activation is affected. `tests/index-project-trust-wiring.test.ts` pins both
   directions.
 - Under pi, project trust is consumed through `isProjectTrusted`; pi-lens never
   registers the host's trust-answer handler. `compileLspRegistry` is the one admission

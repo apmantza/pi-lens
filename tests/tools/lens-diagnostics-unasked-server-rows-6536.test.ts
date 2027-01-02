@@ -15,6 +15,7 @@ import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LSPDiagnostic } from "../../clients/lsp/client.js";
 import { initLSPConfig } from "../../clients/lsp/config.js";
 import { saveProjectDiagnosticsSnapshot } from "../../clients/project-diagnostics/cache.js";
 import { scanProjectDiagnostics } from "../../clients/project-diagnostics/scanner.js";
@@ -110,15 +111,20 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		removeTempDirSync(tmp);
 	});
 
+	// When the sweep double read the file; a row keeps this stamp.
+	const sweptAt = Date.now();
+
 	async function full(
 		flags: Record<string, boolean> = {},
 		args: Record<string, unknown> = {},
 		duringSweep: () => Promise<unknown> = async () => {},
+		diagnostics: LSPDiagnostic[] = [],
 	) {
 		const service = makeLspServiceDouble({
 			runWorkspaceDiagnostics: vi.fn(async () => {
 				await duringSweep();
-				return [{ filePath: file, diagnostics: [], count: 0 }];
+				const count = diagnostics.length;
+				return [{ filePath: file, diagnostics, count, observedAt: sweptAt }];
 			}),
 		});
 		const lens = createLensDiagnosticsTool(
@@ -150,6 +156,64 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		getFileDiagnosticSummaries().flatMap((s) =>
 			s.diagnostics.map((d) => d.message),
 		);
+
+	// Recurrence prevented: mode=full converted the sweep's answer a second time
+	// without the auxiliary policy, so a helper's advisory ERROR was stored and
+	// counted as a blocker while lsp_diagnostics stored a warning.
+	const helperError = (source: string): LSPDiagnostic => ({
+		severity: 1,
+		source,
+		serverId: source,
+		code: "probe",
+		message: "helper finding",
+		range: {
+			start: { line: 0, character: 0 },
+			end: { line: 0, character: 1 },
+		},
+	});
+
+	it.each([
+		["typos", undefined, "warning"],
+		["typos", "typos.toml", "error"],
+		["zizmor", undefined, "warning"],
+		["zizmor", "zizmor.yml", "error"],
+		["ast-grep", undefined, "error"],
+		["typescript", undefined, "error"],
+	])(
+		"judges a %s ERROR (config %s) as %s in the report and the store",
+		async (source, config, severity) => {
+			if (config) fs.writeFileSync(path.join(tmp, config), "");
+			const { text } = await full({}, {}, undefined, [helperError(source)]);
+			const blocks = severity === "error";
+			expect(getFileDiagnosticSummaries()).toMatchObject([
+				{
+					blocking: blocks ? 1 : 0,
+					errors: blocks ? 1 : 0,
+					warnings: blocks ? 0 : 1,
+					diagnostics: [
+						{
+							severity,
+							semantic: blocks ? "blocking" : "warning",
+							// A mark is anchored by tool, and a later check
+							// replaces rows by server.
+							tool: source === "typescript" ? "lsp" : source,
+							serverId: source,
+							source,
+							observedAt: sweptAt,
+						},
+					],
+				},
+			]);
+			expect(text).toContain(blocks ? "🔴 1 blocking error" : "\n  1 warning");
+		},
+	);
+
+	it("lists no ast-grep row on a test file, as the write path does not", async () => {
+		file = path.join(tmp, "a.test.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		await full({}, {}, undefined, [helperError("ast-grep")]);
+		expect(stored()).toEqual([]);
+	});
 
 	it("keeps and names an enabled opt-in server's row and drops an asked server's", async () => {
 		recordDiagnostics(file, [

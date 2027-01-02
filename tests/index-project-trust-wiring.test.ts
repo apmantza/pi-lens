@@ -1,7 +1,15 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import extension from "../index.js";
 import {
 	getProjectTrustState,
@@ -69,6 +77,12 @@ function tmpProject(): string {
 	tmpDirs.push(dir);
 	return dir;
 }
+
+// A host-floor case gives pi a broken manifest. Loaded first under it, pi's
+// package fails for the rest of the process, and no saved answer can be read.
+beforeAll(async () => {
+	await import("@earendil-works/pi-coding-agent");
+});
 
 beforeEach(() => {
 	resetProjectTrust();
@@ -183,11 +197,12 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 	it("follows a change in the first session, and in a second one", async () => {
 		let first = true;
 		let second = true;
+		const folder = tmpProject();
 		const seen: unknown[] = [];
 		const session = (trusted: () => boolean) => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
-			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+			const ctx = makeCtx({ cwd: folder, isProjectTrusted: true });
 			ctx.isProjectTrusted = trusted;
 			return { pi, ctx };
 		};
@@ -195,7 +210,6 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		const two = session(() => second);
 		await one.pi.emit("session_start", {}, one.ctx);
 		await two.pi.emit("session_start", {}, two.ctx);
-		const folder = tmpProject();
 		const read = async () => {
 			await one.pi.emit("turn_start", {}, one.ctx);
 			const own = getProjectTrustState();
@@ -225,6 +239,80 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 			["untrusted", "untrusted", "untrusted"],
 			["trusted", "trusted", "trusted"],
 		]);
+	});
+
+	// #6895: a second session's settings are read at its start and at each turn.
+	it("reads a second session's settings at its start and at each turn", async () => {
+		const [agent, one, two] = [tmpProject(), tmpProject(), tmpProject()];
+		vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+		const save = (answer: boolean) =>
+			fs.writeFileSync(
+				path.join(agent, "trust.json"),
+				JSON.stringify({ [two]: answer }),
+			);
+		try {
+			const [first, second] = [createPiMock(), createPiMock()];
+			for (const pi of [first, second]) extension(pi.asExtensionAPI());
+			const firstCtx = makeCtx({ cwd: one, isProjectTrusted: true });
+			const ctx = makeCtx({ cwd: two, isProjectTrusted: true });
+			await first.emit("session_start", {}, firstCtx);
+			await first.emit("turn_start", {}, firstCtx);
+			save(false);
+			await second.emit("session_start", { type: "session_start" }, ctx);
+			expect(ctx.notifications).toContainEqual({
+				message: UNTRUSTED_PROJECT_NOTICE,
+				type: "warning",
+			});
+			const third = createPiMock();
+			extension(third.asExtensionAPI());
+			const inside = makeCtx({ cwd: one, isProjectTrusted: true });
+			await third.emit("session_start", { type: "session_start" }, inside);
+			expect(inside.notifications).toEqual([]);
+			const seen: string[] = [];
+			Object.defineProperty(ctx, "cwd", {
+				get: () => {
+					seen.push(getProjectTrustState());
+					return two;
+				},
+			});
+			const during = async (type: string) => {
+				seen.length = 0;
+				await second.emit(type, { type }, ctx);
+				return [...new Set(seen)];
+			};
+			expect(await during("turn_end")).toEqual(["untrusted"]);
+			save(true);
+			expect(await during("turn_start")).toEqual(["trusted"]);
+			expect(await during("turn_end")).toEqual(["trusted"]);
+			save(false);
+			expect(await during("turn_start")).toEqual(["untrusted"]);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	// Recurrence: the restart ran under the role and the refusal of its old
+	// start, so a session that is now the first one started with its checks off.
+	it("starts as the first session when it was a refused second one", async () => {
+		const [one, two] = [createPiMock(), createPiMock()];
+		for (const pi of [one, two]) extension(pi.asExtensionAPI());
+		const ctxOf = (trusted: boolean) =>
+			makeCtx({ cwd: tmpProject(), isProjectTrusted: trusted });
+		const first = ctxOf(true);
+		await one.emit("session_start", {}, first);
+		await two.emit("session_start", { type: "session_start" }, ctxOf(false));
+		await one.emit("session_shutdown", { reason: "quit" }, first);
+		const seen = new Set<string>();
+		const again = ctxOf(true);
+		const { cwd } = again;
+		Object.defineProperty(again, "cwd", {
+			get: () => {
+				seen.add(getProjectTrustState());
+				return cwd;
+			},
+		});
+		await two.emit("session_start", { type: "session_start" }, again);
+		expect([...seen]).toEqual(["trusted"]);
 	});
 
 	// Only a second session has to show an answer of its own per call: pi also

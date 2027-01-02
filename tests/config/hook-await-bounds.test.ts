@@ -1267,7 +1267,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// `bounded()` call (`call:clients/staged-delta.ts#gateStagedDelta:...`) with
 	// `ctx.signal` and its own 20 s wall budget, and turns a read that gave no
 	// answer into a refusal. A second wrap here would spend the budget twice.
-	"clients/runtime-tool-call.ts#handleToolCallImpl:1689e577~ee312146": {
+	"clients/runtime-tool-call.ts#handleToolCallImpl:1689e577~d75d4c82": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1277,7 +1277,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"records.",
 		owner: "#5553",
 	},
-	"clients/runtime-tool-call.ts#handleToolCallImpl:1f887b0e~81c1d77f": {
+	"clients/runtime-tool-call.ts#handleToolCallImpl:1f887b0e~7450a683": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1372,7 +1372,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"notes the absence.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-call.ts#handleToolCallImpl:d02155c8~70c4d835": {
+	"clients/runtime-tool-call.ts#handleToolCallImpl:d02155c8~6d49f5b0": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1459,7 +1459,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"join.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-result.ts#handleToolResult:a1bef279~57385903": {
+	"clients/runtime-tool-result.ts#handleToolResult:7553ced6~60e69ba8": {
 		family: "hook-await",
 		site: "tool_result_edit",
 		reason:
@@ -1974,6 +1974,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"session_start. The spawn has a leaf timeout; the dynamic " +
 			"module load and resolution above it have none.",
 		owner: "#2523 slice 2",
+	},
+	// #6895: a declined second session asks about its own folder once.
+	"index.ts#activateExtension:be8531e2~fc630cd0": {
+		family: "hook-await",
+		site: "session_start",
+		reason:
+			"`secondSessionMayRunItsCode`: its only await, of " +
+			"`readAdoptedProjectTrust`, loads pi's trust reader under `bounded()` " +
+			"inside the helper and answers untrusted when that is cut; a wrapper " +
+			"one level down reads as unbounded to this line scan.",
+		owner: "#6895",
 	},
 	"index.ts#activateExtension:c70fadbc~d53e4145": {
 		family: "hook-await",
@@ -4480,7 +4491,7 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 			// await. Take the live registered occurrence from it, not a hand-typed
 			// hash, and prove below that it is a real exemption.
 			const rel = "clients/runtime-tool-result.ts";
-			const registeredKey = `${rel}#handleToolResult:a1bef279~57385903`;
+			const registeredKey = `${rel}#handleToolResult:7553ced6~60e69ba8`;
 			const registered = awaits.occurrences.find(
 				(o) => o.key === registeredKey,
 			);
