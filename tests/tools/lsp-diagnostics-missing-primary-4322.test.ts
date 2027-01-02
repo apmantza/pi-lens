@@ -32,6 +32,7 @@ import {
 	getFileDiagnostics,
 	reconcileScanDiagnostics,
 } from "../../clients/widget-state.js";
+import type { ToolData } from "../../tools/tool-data.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -121,6 +122,7 @@ async function diagnose(
 ): Promise<{
 	text: string;
 	details: Record<string, unknown>;
+	data?: ToolData;
 }> {
 	const { createLspDiagnosticsTool } =
 		await import("../../tools/lsp-diagnostics.js");
@@ -136,10 +138,12 @@ async function diagnose(
 	)) as {
 		content: Array<{ text?: string }>;
 		details?: Record<string, unknown>;
+		structuredContent?: ToolData;
 	};
 	return {
 		text: String(result.content[0]?.text),
 		details: result.details ?? {},
+		data: result.structuredContent,
 	};
 }
 
@@ -456,6 +460,11 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 			expect.stringContaining("Primary LSP (json): not available"),
 			expect.stringContaining("Primary LSP (json): not available"),
 		]);
+		// #6776: findings from an auxiliary alone leave the language unchecked.
+		const unchecked = (result.data?.notChecked ?? []).filter((row) =>
+			row.reason.includes("Primary LSP (json): not available"),
+		);
+		expect(unchecked).toHaveLength(2);
 		expect(retired).toEqual([]);
 	}, 30_000);
 
