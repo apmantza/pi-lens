@@ -1464,6 +1464,7 @@ async function dispatchPipelineAnalysis(args: {
 			signal: deps.signal,
 			inlineDeliveryAvailable: () =>
 				!args.delivery.abandoned && !deps.hostDelivery?.abandoned,
+			canDeliverLater: true,
 			filePath,
 			toolName: event.toolName,
 			autofixMode,

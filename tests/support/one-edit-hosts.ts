@@ -861,11 +861,12 @@ const hookEnv = (home: string) => ({
 export async function startHookedProject(
 	root: string,
 	files: Record<string, string>,
+	extraEnv: Record<string, string> = {},
 ) {
 	const home = path.join(root, "hooked");
 	const proj = path.join(home, "proj");
 	seed(proj, { files, turns: [] });
-	const env = hookEnv(home);
+	const env = { ...hookEnv(home), ...extraEnv };
 	const server = new McpHarness({ cwd: proj, env, defaultTimeoutMs: 60_000 });
 	await server.request(1, "initialize", {
 		protocolVersion: "2025-06-18",

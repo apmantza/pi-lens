@@ -1265,9 +1265,10 @@ async function runGroup(
 		// Only post-write dispatches participate. Project scans and direct API
 		// callers must retain their existing synchronous semantics. An import
 		// re-check (#6560) has no write to answer: it always settles later.
+		// #6776: a host with no later moment waits for every other answer.
 		const observedTier = ctx.importRecheck
 			? "collect-later"
-			: ctx.writeIndex === undefined
+			: ctx.writeIndex === undefined || ctx.canDeliverLater === false
 				? "inline"
 				: classifyObservedRunner(projectRoot, runner.id, ctx);
 		if (observedTier === "collect-later") {

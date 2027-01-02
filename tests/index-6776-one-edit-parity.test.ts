@@ -614,21 +614,41 @@ const run = (name: string) => {
 };
 const LIMIT = scaledTestTimeout(60_000);
 
+// Lets the runner wait past the 5 s after which the next run moves off the
+// edit (`COLLECT_LATER_THRESHOLD_MS`).
+const SLOW_ENV = "PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS";
+
 // A name shared by another process on this machine would answer for ours.
 describe.skipIf(ambientSocketNameIsShared())("one edit, pi and MCP", () => {
 	// This scenario takes the process's first pi session: in a process that quit
 	// one and starts another (no real pi does) late answers are not taken in.
 	const LATE = "a late answer";
 	let late: Awaited<ReturnType<typeof run>>;
+	let slowPi: Awaited<ReturnType<typeof throughPi>>;
 	beforeAll(async () => {
 		// Each scenario waits for the graph file; it need not take 1.5 s.
 		vi.stubEnv("PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS", "50");
 		// Both hosts and the servers they start resolve tools on this PATH.
 		vi.stubEnv("PATH", pathWithoutCue(fixture.root));
 		late = await run(LATE);
-	}, LIMIT);
+		// The slow server again under pi, which keeps its late delivery.
+		vi.stubEnv(SLOW_ENV, "10000");
+		slowPi = await throughPi(fixture.root, "slow", {
+			files: { [T]: base },
+			server: { ...says("SLOW-FINDING"), delayMs: 6_500 },
+			turns: [[[T, ...clean]], [[T, "+ 1;", "+ 2;"]]],
+		});
+		vi.stubEnv(SLOW_ENV, undefined);
+	}, LIMIT * 2);
 	afterAll(() => {
 		vi.unstubAllEnvs();
+	});
+
+	// Recurrence (#6892 r3): the hook's wait must not become pi's.
+	it("keeps pi's late delivery for a server slow to answer", () => {
+		expect(slowPi.notice[1]).toContain(
+			"Pending runners (reported at turn end): lsp",
+		);
 	});
 
 	it.each(Object.entries(CASES))(
@@ -874,6 +894,76 @@ describe.skipIf(ambientSocketNameIsShared())("a cold language server", () => {
 				),
 			);
 			expect(told).toContain("COLD-FINDING");
+		},
+		LIMIT,
+	);
+});
+
+// Recurrence (#6892 r2): after one check over 5 s the next edits left the server
+// out of their reply, and the hook has no later moment to hear it. About 40 s:
+// the server is late on purpose, and the raised cap lets the runner see that.
+const SLOW_CAP = { [SLOW_ENV]: "10000" };
+
+describe.skipIf(ambientSocketNameIsShared())("a server slow to answer", () => {
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	const control = (answer: Record<string, unknown>, ...named: string[]) =>
+		fs.writeFileSync(
+			path.join(path.dirname(project.proj), "server.json"),
+			JSON.stringify({
+				...answer,
+				items: named.map((message, line) => ({
+					severity: 1,
+					message,
+					line,
+				})),
+			}),
+		);
+	const edit = (name: string, before: string, after: string) => {
+		const at = path.join(project.proj, "src", name + ".ts");
+		return project.edited(editAsClaudeCode(at, before, after));
+	};
+	beforeAll(async () => {
+		project = await startHookedProject(
+			path.join(fixture.root, "slow-first"),
+			{ "src/a.ts": "a\n", "src/b.ts": "b\n" },
+			SLOW_CAP,
+		);
+		control({ delayMs: 6_500 }, "FIRST-FINDING");
+		expect(await edit("a", "a\n", "a\nb\n")).toContain("FIRST-FINDING");
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	// One test: each step needs the one before it, and a hung server stays hung.
+	it(
+		"names every later error in its own reply, and a hang is never clean",
+		async () => {
+			let before = "a\nb\n";
+			for (const message of ["SECOND-FINDING", "THIRD-FINDING"]) {
+				control({ delayMs: 500 }, message, message, message, message);
+				const after = before + message + "\n";
+				const told = await edit("a", before, after);
+				expect(told).toContain(message);
+				expect(told).not.toContain("Pending runners");
+				before = after;
+			}
+
+			// Two agents, one server process.
+			control({ delayMs: 500 }, "BOTH-FINDING", "BOTH-FINDING");
+			expect(
+				await Promise.all([
+					edit("a", before, before + "z\n"),
+					edit("b", "b\n", "b\nz\n"),
+				]),
+			).toEqual([
+				expect.stringContaining("BOTH-FINDING"),
+				expect.stringContaining("BOTH-FINDING"),
+			]);
+
+			control({ silent: true });
+			const from = Date.now();
+			const told = await edit("b", "b\nz\n", "b\nz\ny\n");
+			expect(Date.now() - from).toBeLessThan(30_000);
+			expect(told).toContain("diagnostics are incomplete");
 		},
 		LIMIT,
 	);

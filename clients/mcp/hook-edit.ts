@@ -168,6 +168,8 @@ export async function analyzeForSession(
 			toolName: edit.tool,
 			// The host's agent wrote the bytes, and pi-lens rewrites none of them.
 			bytesAuthored: false,
+			// Claude Code has no moment between two edits to hear an answer.
+			canDeliverLater: false,
 			modifiedRanges: lines,
 			getFlag,
 			dbg,

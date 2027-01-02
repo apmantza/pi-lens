@@ -41,7 +41,8 @@ export type EditToCheck = Pick<
 	| "cascadeOwner"
 	| "checkDependents"
 	| "onFixRunLoss"
->;
+> &
+	Required<Pick<PipelineContext, "canDeliverLater">>;
 
 export interface EditChecker {
 	runtime: RuntimeCoordinator;

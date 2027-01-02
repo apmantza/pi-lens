@@ -1639,6 +1639,11 @@ export interface DispatchContext {
 	 * `false`.
 	 */
 	readonly coveringLaneAnswered?: (lane: RunnerLane) => boolean;
+	/**
+	 * #6776: false when the host has no moment after the edit's reply, so every
+	 * runner of the edit answers inside it. Absent reads `true`.
+	 */
+	readonly canDeliverLater?: boolean;
 	/** Ordered per-file pipeline token used by widget reconciliation (#1198). */
 	readonly writeIndex?: number;
 	/**

@@ -410,6 +410,8 @@ export interface PipelineContext {
 	getFlagSource?: (name: string, filePath?: string) => PiLensFlagSource;
 	/** #5165: live hook-delivery state, read when findings are logged. */
 	inlineDeliveryAvailable?: () => boolean;
+	/** #6776: can the host deliver an answer after this edit's reply? */
+	canDeliverLater?: boolean;
 	/** Debug logger */
 	dbg: (msg: string) => void;
 	/**
@@ -2835,6 +2837,7 @@ async function analysePipeline(
 			// #3568: a collect-later runner defers its result to a turn end.
 			sessionGeneration: ctx.sessionGeneration,
 			sessionId: ctx.telemetry?.sessionId,
+			canDeliverLater: ctx.canDeliverLater,
 			telemetryModel: ctx.telemetry?.modelId,
 			telemetryProvider: ctx.telemetry?.provider,
 			// #4484 round 3 (R4): lines owed to runners that had no verdict.
