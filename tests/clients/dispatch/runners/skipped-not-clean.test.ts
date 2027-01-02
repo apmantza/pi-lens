@@ -1,4 +1,4 @@
-// lane: default. The process boundary (safe-spawn) is the only double.
+// lane: default. The only module double is the process boundary (safe-spawn).
 /**
  * #6775: a Go run that checked nothing read as clean, and the autofix of a
  * package of several files fixed nothing. The vet outputs are real captures (go 1.26.12).
@@ -22,13 +22,8 @@ vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	>()),
 	safeSpawnAsync,
 }));
-vi.mock("../../../../clients/go-client.js", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../../../clients/go-client.js")>();
-	actual.goClient.findGoPathAsync = async () => "go";
-	return actual;
-});
 
+import { goClient } from "../../../../clients/go-client.js";
 import goVet from "../../../../clients/dispatch/runners/go-vet.js";
 
 const capture = (name: string) =>
@@ -47,6 +42,7 @@ let dir: string;
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-skipped-"));
 	safeSpawnAsync.mockReset();
+	vi.spyOn(goClient, "findGoPathAsync").mockResolvedValue("go");
 });
 afterEach(() => {
 	resetProjectTrust();

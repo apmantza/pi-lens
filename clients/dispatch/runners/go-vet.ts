@@ -117,7 +117,7 @@ const goVetRunner: RunnerDefinition = {
 						vetLines += 1;
 						if (sink.isTarget(cwd, m[1].trim(), ctx.filePath)) {
 							// A file built alone lacks its siblings' names.
-							if (alone && goErrorUnjudged(m[4], ctx.filePath, true))
+							if (alone && goErrorUnjudged(m[4] ?? "", ctx.filePath, true))
 								partly = true;
 							else relevant.push(line);
 						} else

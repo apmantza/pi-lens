@@ -23,7 +23,7 @@ import {
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { goLintTarget } from "./go-client.js";
-import { scannerReportParentDir } from "./scanner-temp-root.js";
+import { withOwnFilePatch } from "./golangci-file-patch.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
@@ -32,7 +32,6 @@ import {
 	pathsEqual,
 	realpathOrResolve,
 	toDisplayPath,
-	toPosix,
 } from "./path-utils.js";
 import { resolveProjectRoot } from "./tool-cwd.js";
 import {
@@ -977,38 +976,8 @@ async function tryGolangciLintFix(
 			getAutofixCapability("golangci-lint"),
 		);
 	if (target === absPath) return fix([filePath]);
-	// `--fix` rewrites every file with a finding. A patch that adds this file
-	// alone keeps the findings, and so the fixes, to it.
-	const dir = nodeFs.mkdtempSync(
-		path.join(scannerReportParentDir(), "pi-lens-golangci-fix-"),
-	);
-	try {
-		const patch = path.join(dir, "only.patch");
-		const name = toPosix(path.relative(cwd, absPath));
-		const lines = nodeFs
-			.readFileSync(absPath, "utf8")
-			.replace(/\n$/, "")
-			.split("\n");
-		nodeFs.writeFileSync(
-			patch,
-			[
-				"diff --git a/" + name + " b/" + name,
-				"--- /dev/null",
-				"+++ b/" + name,
-				"@@ -0,0 +1," + lines.length + " @@",
-				...lines.map((line) => "+" + line),
-				"",
-			].join("\n"),
-		);
-		return await fix([
-			"--new-from-patch=" + patch,
-			"--max-issues-per-linter=0",
-			"--max-same-issues=0",
-			target,
-		]);
-	} finally {
-		nodeFs.rmSync(dir, { recursive: true, force: true });
-	}
+	// `--fix` rewrites every file with a finding, so a patch narrows it.
+	return withOwnFilePatch(cwd, absPath, (flags) => fix([...flags, target]));
 }
 
 async function tryMarkdownlintFix(
