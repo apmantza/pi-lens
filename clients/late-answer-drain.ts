@@ -217,10 +217,9 @@ function recordJudgedAnswer(
 				? verdict
 				: undefined;
 	const diskHash = bytes && hashContentBytes(bytes);
-	const aboutHash = verdict.kind === "answered" ? verdict.aboutHash : undefined;
 	// Findings that name another text are not this file's.
 	const aboutOther =
-		diskHash !== undefined && aboutHash !== undefined && aboutHash !== diskHash;
+		verdict.kind === "answered" && aboutOtherText(verdict.aboutHash, diskHash);
 	recordLateServerAnswer(
 		pair.filePath,
 		pair.serverId,
@@ -468,15 +467,44 @@ export function untoldLateFindings(
 	return kept.filter((d) => !pair.toldKeys?.has(lateFindingKey(d)));
 }
 
-/** The record of a delivered answer that {@link untoldLateFindings} reads. */
+/** A verdict a reader records as read: it told, cleared or confirmed nothing. */
+type ReadLateAnswer = Exclude<
+	LateAnswerVerdict,
+	{ kind: "gone" | "demoted" | "recover" | "waiting" }
+>;
+
+/**
+ * The record of a delivered answer, for every reader: what it told
+ * ({@link untoldLateFindings}) and, apart from that, whether the pair is done
+ * with this publication. A check that still runs (#6471) and an answer about
+ * other text than the disk's (#6094) are not: the text may come back, and then
+ * this answer can still clear a recorded error.
+ */
 export function deliveredLateAnswer(
+	filePath: string,
 	publishedAtMs: number | undefined,
-	answer: LateAnswerFindings,
+	answer: ReadLateAnswer,
 ): DeliveredLateAnswer {
+	const bytes = readBytes(filePath);
+	const open =
+		(answer.kind === "answered" && answer.partial) ||
+		(answer.kind !== "unconfirmed" &&
+			aboutOtherText(answer.aboutHash, bytes && hashContentBytes(bytes)));
 	return {
-		publishedAtMs: answer.partial ? undefined : publishedAtMs,
-		keys: answer.kept.map(lateFindingKey),
+		publishedAtMs: open ? undefined : publishedAtMs,
+		keys: answer.kind === "answered" ? answer.kept.map(lateFindingKey) : [],
+		clean: answer.kind === "clean",
 	};
+}
+
+/** Does the answer name other bytes than the disk's? An unnamed one does not. */
+function aboutOtherText(
+	aboutHash: string | undefined,
+	diskHash: string | undefined,
+): boolean {
+	return (
+		diskHash !== undefined && aboutHash !== undefined && aboutHash !== diskHash
+	);
 }
 
 /** The one wording of a late answer's findings (#6471). */
@@ -698,16 +726,17 @@ export function reconcileLateAnswer(
 	const markedAtMs = questionAskedAt(pair, answer.publishedAt);
 	const { kept } = answer;
 	const bytes = readBytes(filePath);
+	const diskHash = bytes ? hashContentBytes(bytes) : undefined;
 	const recorded = recordLateAnswerBlockers(
 		runtime,
 		filePath,
 		serverId,
 		kept,
 		markedAtMs,
-		bytes,
+		// An answer about other text takes no baseline from these bytes.
+		aboutOtherText(answer.aboutHash, diskHash) ? undefined : bytes,
 		pair.sessionId ?? sessionId,
 	);
-	const diskHash = bytes ? hashContentBytes(bytes) : undefined;
 	if (!mayRetireRecorded(answer, diskHash)) return { recorded, retired: 0 };
 	// #6745: it retires the error an earlier cascade told of this file too.
 	// One it reports again is on the blocker record now.
@@ -812,51 +841,84 @@ export async function readLateAnswers(args: {
 	storedOnly?: boolean;
 }): Promise<Map<string, LateAnswerEntry>> {
 	const { service, filePath, pairs } = args;
-	const read = (serverIds: string[]) =>
-		service.readCachedDiagnosticsForServers(filePath, new Set(serverIds));
-	const answers = await read(pairs.map((pair) => pair.serverId));
-	if (!args.storedOnly) await requestOwedAnswers(args, answers);
+	const read = () =>
+		service.readCachedDiagnosticsForServers(
+			filePath,
+			new Set(pairs.map((pair) => pair.serverId)),
+		);
+	const first = await read();
+	const needsProof = (
+		pair: PendingAuxCoverageEntry,
+		entry: LateAnswerEntry | undefined,
+	): entry is LateAnswerEntry =>
+		entry?.confirmable === true &&
+		hasNewerLatePublication(pair, entry.publishedAt) &&
+		holdsRecordedRow(args.runtime, pair, args.sessionId);
+	const requested = args.storedOnly
+		? []
+		: await requestOwedAnswers(args, first);
+	const proofs = new Map<
+		string,
+		Awaited<ReturnType<LateAnswerService["confirmCachedAnswer"]>>
+	>();
 	for (const pair of pairs) {
-		const entry = answers.get(pair.serverId);
-		if (
-			entry?.confirmable !== true ||
-			!hasNewerLatePublication(pair, entry.publishedAt) ||
-			!holdsRecordedRow(args.runtime, pair, args.sessionId)
-		)
-			continue;
 		// A stored-only read sends nothing, so its answer stays unconfirmed.
-		const confirmed = args.storedOnly
-			? undefined
-			: await service.confirmCachedAnswer(
-					filePath,
-					pair.serverId,
-					args.confirmBy,
-					args.signal,
-				);
-		if (!args.storedOnly && (!confirmed || confirmed === "requested")) {
-			// #6597: the reply may have shown that there is nothing to ask this
-			// server for. Its publication then decides, as in every later read.
-			const reread = (await read([pair.serverId])).get(pair.serverId);
-			if (reread && reread.confirmable !== true) {
-				answers.set(pair.serverId, reread);
-				continue;
-			}
+		if (args.storedOnly || !needsProof(pair, first.get(pair.serverId)))
+			continue;
+		proofs.set(
+			pair.serverId,
+			await service.confirmCachedAnswer(
+				filePath,
+				pair.serverId,
+				args.confirmBy,
+				args.signal,
+			),
+		);
+	}
+	// #6094: a question takes time, and any server may answer in it, so every
+	// pair is read again once after the last one.
+	const answers =
+		requested.length > 0 || proofs.size > 0
+			? new Map([...first, ...(await read())])
+			: first;
+	for (const pair of pairs) {
+		const proof = proofs.get(pair.serverId);
+		const asked = first.get(pair.serverId);
+		if (proof && proof !== "requested" && asked) {
+			answers.set(pair.serverId, { ...asked, ...proof });
+			continue;
+		}
+		// #6597: the reply may have shown that there is nothing to ask this
+		// server for. Its publication then decides, as in every later read.
+		const entry = answers.get(pair.serverId);
+		if (!needsProof(pair, entry)) continue;
+		if (proofs.has(pair.serverId))
 			recordDegradationOnce({
 				kind: "late-answer-unconfirmed",
 				subject: `${pair.serverId}:${normalizeMapKey(filePath)}`,
 				reason:
 					"the server gave no proof in time for the text it holds, so the recorded error stays",
 			});
-		}
-		if (confirmed && confirmed !== "requested")
-			answers.set(pair.serverId, { ...entry, ...confirmed });
-		else
-			answers.set(pair.serverId, {
-				...entry,
-				unconfirmed: true,
-				...(entry.diags.length === 0 && { publishedAt: undefined }),
-			});
+		answers.set(pair.serverId, {
+			...entry,
+			unconfirmed: true,
+			...(entry.diags.length === 0 && { publishedAt: undefined }),
+		});
 	}
+	for (const { serverId, hash } of requested)
+		if (
+			lateRequestsSent(
+				lateRequestKey(filePath, serverId),
+				hash,
+				answers.get(serverId)?.answerSerial,
+			) >= MAX_UNANSWERED_LATE_REQUESTS
+		)
+			recordDegradationOnce({
+				kind: "late-answer-unconfirmed",
+				subject: `${serverId}:${normalizeMapKey(filePath)}`,
+				reason:
+					"the server answered none of the requests for its late answer, so the file stays unanswered until it changes",
+			});
 	return answers;
 }
 
@@ -864,7 +926,7 @@ export async function readLateAnswers(args: {
  * #6162: request the answer of every file and server that owes a primary pair
  * one, all inside the reader's one deadline. One request serves every session's
  * pair: a second would make the first reply stale. The reply lands in the
- * client's cache, which is read again. A server that gave no answer to
+ * client's cache, which the caller reads again. A server that gave no answer to
  * {@link MAX_UNANSWERED_LATE_REQUESTS} requests about the same bytes is not
  * asked again until they change; the pair stays owed. Nothing is asked about
  * other bytes than the disk's: an empty reply would read as clean.
@@ -872,8 +934,9 @@ export async function readLateAnswers(args: {
 async function requestOwedAnswers(
 	args: Parameters<typeof readLateAnswers>[0],
 	answers: Map<string, LateAnswerEntry>,
-): Promise<void> {
+): Promise<{ serverId: string; hash: string }[]> {
 	const { service, filePath } = args;
+	const requested: { serverId: string; hash: string }[] = [];
 	const owed = new Set(
 		args.pairs
 			.filter(
@@ -892,10 +955,10 @@ async function requestOwedAnswers(
 			const entry = answers.get(serverId);
 			const hash = entry?.requestableHash;
 			const key = lateRequestKey(filePath, serverId);
-			const unanswered = (read = entry) =>
+			const unanswered = () =>
 				hash === undefined
 					? 0
-					: lateRequestsSent(key, hash, read?.answerSerial);
+					: lateRequestsSent(key, hash, entry?.answerSerial);
 			if (
 				hash === undefined ||
 				args.requested?.has(key) ||
@@ -918,22 +981,10 @@ async function requestOwedAnswers(
 				return;
 			}
 			args.requested?.add(key);
-			const reread = (
-				await service.readCachedDiagnosticsForServers(
-					filePath,
-					new Set([serverId]),
-				)
-			).get(serverId);
-			if (reread) answers.set(serverId, reread);
-			if (unanswered(reread) >= MAX_UNANSWERED_LATE_REQUESTS)
-				recordDegradationOnce({
-					kind: "late-answer-unconfirmed",
-					subject: `${serverId}:${normalizeMapKey(filePath)}`,
-					reason:
-						"the server answered none of the requests for its late answer, so the file stays unanswered until it changes",
-				});
+			requested.push({ serverId, hash });
 		}),
 	);
+	return requested;
 }
 
 /**
@@ -1062,11 +1113,10 @@ export async function absorbLatePrimaryBlockers(
 			if (
 				pair.role === "primary" &&
 				verdict.kind === "clean" &&
-				keepSettledPrimaryPair(pair, {
-					publishedAtMs: entry?.publishedAt,
-					keys: [],
-					clean: true,
-				})
+				keepSettledPrimaryPair(
+					pair,
+					deliveredLateAnswer(filePath, entry?.publishedAt, verdict),
+				)
 			) {
 				// #6645 r5: a clean primary answer is a finished boundary for its
 				// errors, as the settle and turn-end drains record it.
@@ -1175,7 +1225,7 @@ export async function collectSettledLateAnswers(args: {
 		};
 		const processed: Array<{
 			pair: PendingAuxCoverageEntry;
-			answer: LateAnswerVerdict;
+			answer: ReadLateAnswer;
 			publishedAt: number | undefined;
 			isPrimary: boolean;
 			notCovered: boolean;
@@ -1594,14 +1644,11 @@ export async function collectSettledLateAnswers(args: {
 			// #6430 r9 G1: settle never consumes a primary pair. It records the
 			// answer it read, an empty one too, so only a newer publication is
 			// told (#6094).
-			if (answer.kind === "clean" || answer.kind === "unconfirmed")
-				keepSettledPrimaryPair(pair, {
-					publishedAtMs: publishedAt,
-					keys: [],
-					clean: answer.kind === "clean",
-				});
-			else if (answer.kind === "answered" && answer.kept.length > 0)
-				keepSettledPrimaryPair(pair, deliveredLateAnswer(publishedAt, answer));
+			if (answer.kind !== "answered" || answer.kept.length > 0)
+				keepSettledPrimaryPair(
+					pair,
+					deliveredLateAnswer(pair.filePath, publishedAt, answer),
+				);
 		}
 		logLatency({
 			type: "phase",
