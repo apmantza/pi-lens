@@ -1252,9 +1252,9 @@
    "\"PI_LENS_LSP_IDLE_RESET_REPORTER_FAILED\"",
    "\"turn_end: evicting stale turn-state owner\"",
    "`lsp idle reset failed: ${err}`",
-   "` • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`",
+   "` • ${showPath(toolBaseDir(cwd), pending.entry.filePath)}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`",
    "`📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone:\\n${lines.join(\"\\n\")}`",
-   "` • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`",
+   "` • ${showPath(toolBaseDir(cwd), entry.filePath)}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`",
    "`📐 Cascade errors from an earlier turn whose file changed outside pi since they were checked — not re-checked, named this once:\\n${lines.join(\"\\n\")}`",
    "`suppressed by disposition: ${dispositionSuppressedTotal} finding(s) `",
    "\"turn_end: marking error debt check for next session\"",
@@ -1385,7 +1385,7 @@
   "claim": {},
   "finding": [
    "\"turn-end-knip-root-skipped\"",
-   "`${toRunnerDisplayPath(cwd, root)} not scanned: ${why}`",
+   "`${showPath(toolBaseDir(cwd), root)} not scanned: ${why}`",
    "`turn_end: skipping knip after recent failure: ${last.backoff}`",
    "`${nestedWorktrees} linked worktree(s) nested under the scan root: knip walks them as project files and the scan did not fit the turn_end budget; add their directory (for example /.worktrees/) to .gitignore to drop the cost`",
    "`turn_end: keeping last good knip cache; this run failed: ${result.summary}`",
@@ -1482,7 +1482,7 @@
    "`turn touched more test targets than one turn may fire; ran ${TEST_RUNNER_MAX_TARGETS}, skipped ${count.overCap} — re-run the remainder with lens_diagnostics or edit them in a smaller batch`",
    "`turn_end: test target count capped at ${TEST_RUNNER_MAX_TARGETS}, ${count.overCap} skipped`",
    "`${root} has no ${runner} install of its own${ambientNote}; its tests were skipped rather than fetched through npx or run in another environment`",
-   "`turn_end: skipped ${toRunnerDisplayPath(cwd, file)}: ${notRun} in ${root}`",
+   "`turn_end: skipped ${showPath(toolBaseDir(cwd), file)}: ${notRun} in ${root}`",
    "`${cwd}:${stopReason}`",
    "`test batch stopped early (${stopReason}); ${deferred.length} target(s) killed or never dispatched, deferred to the next turn`",
    "`turn_end: test batch stopped early (${stopReason}), ${deferred.length} target(s) deferred to the next turn`",
@@ -1507,7 +1507,7 @@
    "\"carry\"",
    "\"test-runner-batch-capped\"",
    "`${cwd}:deferral-exhausted`",
-   "`turn_end: re-running deferred test target ${toRunnerDisplayPath(cwd, testFile)} (${carried.runner}) from the previous turn's cut batch`",
+   "`turn_end: re-running deferred test target ${showPath(toolBaseDir(cwd), testFile)} (${carried.runner}) from the previous turn's cut batch`",
    "\"test_runner_deferral\"",
    "`turn_end: ${display} → no test file found${isNeighbor ? \" (cascade-neighbor)\" : \"\"}`",
    "\".\"",
@@ -1857,7 +1857,7 @@
    "\"delivered\"",
    "`${rendered.text}\\n${carrySuffix}`",
    "\"cascade_test_targets\"",
-   "` ${toDisplayPath(toRunnerDisplayPath(cwd, s.testFile))} (${s.runner})`",
+   "` ${showPath(toolBaseDir(cwd), s.testFile)} (${s.runner})`",
    "`🧪 Likely tests for affected neighbors:\\n${testLines.join(\"\\n\")}`",
    "`\\n ... and ${testSuggestions.length - 5} more`",
    "\"cascade_injected\"",
@@ -1960,7 +1960,7 @@
   "claim": {},
   "finding": [
    "\"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\\n\"",
-   "`${toRunnerDisplayPath(ctx.cwd, filename)}${!stale && line ? `:${line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
+   "`${showPath(toolBaseDir(ctx.cwd), filename)}${!stale && line ? `:${line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
    "` — upgrade to ${f.fixedVersion} or later`",
    "\" — no fix yet, track upstream\"",
    "` ${f.osv} (${where})${fix}\\n`",
@@ -1989,7 +1989,7 @@
   "claim": {},
   "finding": [
    "\"🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:\\n\"",
-   "`${toRunnerDisplayPath(ctx.cwd, f.file)}:${f.line}`",
+   "`${showPath(toolBaseDir(ctx.cwd), f.file)}:${f.line}`",
    "` ${where} — ${f.rule} [${f.sources.join(\" + \")}]${f.description ? `: ${f.description}` : \"\"}\\n`",
    "` … and ${enriched.length - shown.length} more\\n`",
    "`🔑 ACTION NEEDED — secrets were flagged in files that changed after the scan. ${STALE_LINE_MARKER}\\n`",
@@ -2004,7 +2004,7 @@
    "\"gitleaks classification exceeded the turn_end budget; retained raw findings to fail open\"",
    "\"gitleaks\"",
    "\"trivy\"",
-   "`${e.file}|${e.rule}|${e.source}`"
+   "`${e.filePath}|${e.rule}|${e.source}`"
   ]
  },
  "clients/turn-end/late-answers.ts": {

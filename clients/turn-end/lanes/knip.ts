@@ -36,6 +36,7 @@ import {
 	storeScanUnlessWorse,
 	withRowForFailureWrite,
 } from "../project-scan.js";
+import { showPath, toolBaseDir } from "../../path-types.js";
 
 type KnipTurnMeta = ScanTurnMeta & {
 	/** #3901: items re-offered because the cap cut them on the previous turn. */
@@ -98,7 +99,7 @@ export async function runTurnEndKnip(
 		incrementDegradationCount({
 			kind: "turn-end-knip-root-skipped",
 			subject,
-			reason: `${toRunnerDisplayPath(cwd, root)} not scanned: ${why}`,
+			reason: `${showPath(toolBaseDir(cwd), root)} not scanned: ${why}`,
 		});
 	};
 	const why = `more than ${MAX_KNIP_ROOTS_PER_TURN} checkouts edited this turn`;

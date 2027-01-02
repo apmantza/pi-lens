@@ -174,7 +174,7 @@ describe.each(["trivy", "govulncheck"] as const)(
 
 				const line = findingLine(await turnEnd(p), scanner);
 
-				expect(line).toContain("app/x.go");
+				expect(line).toContain(path.join("app", "x.go"));
 				if (scanner === "trivy") {
 					// The commit answer blocks; it names no file for a cached scan.
 					const answer = evaluateGitGuard(p.runtime, p.cacheManager, p.cwd);
@@ -204,7 +204,7 @@ describe.each(["trivy", "govulncheck"] as const)(
 				// A secret IS the deleted file's text, so it drops; a CVE stays,
 				// under its own name.
 				if (scanner === "trivy") expect(line).toBe("");
-				else expect(line).toContain("(app/x.go ");
+				else expect(line).toContain(`(${path.join("app", "x.go")} `);
 			} finally {
 				p.env.cleanup();
 			}

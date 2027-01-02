@@ -88,8 +88,12 @@ describe("computeCascadeForFile over a real Java import graph (#5040)", () => {
 				(run.observedNeighborPaths ?? []).map((p) => path.resolve(p)).sort(),
 			).toEqual([b, c].map((p) => path.resolve(p)).sort());
 			const formatted = run.result?.formatted ?? "";
-			expect(formatted).toContain('<diagnostics file="src/app/B.java"');
-			expect(formatted).toContain('<diagnostics file="src/app/C.java"');
+			expect(formatted).toContain(
+				`<diagnostics file="${path.join("src", "app", "B.java")}"`,
+			);
+			expect(formatted).toContain(
+				`<diagnostics file="${path.join("src", "app", "C.java")}"`,
+			);
 		} finally {
 			env.cleanup();
 		}

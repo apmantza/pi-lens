@@ -12,7 +12,12 @@
  * lists survive a write is the record owner's rule (`commitTestRunRecord`).
  */
 
-import { type PathKey, diskPathForSyscall } from "../path-types.js";
+import {
+	diskPathForSyscall,
+	showPath,
+	toolBaseDir,
+	type PathKey,
+} from "../path-types.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -616,7 +621,7 @@ async function selectCarriedTargets(
 			deferralAttempts: attempts,
 		});
 		turn.dbg(
-			`turn_end: re-running deferred test target ${toRunnerDisplayPath(cwd, testFile)} (${carried.runner}) from the previous turn's cut batch`,
+			`turn_end: re-running deferred test target ${showPath(toolBaseDir(cwd), testFile)} (${carried.runner}) from the previous turn's cut batch`,
 		);
 	}
 	if (count.dropped > 0) {
@@ -665,7 +670,7 @@ function retire(
 	testFile: string,
 	attempts: number,
 ): void {
-	const shown = toRunnerDisplayPath(cwd, testFile);
+	const shown = showPath(toolBaseDir(cwd), testFile).toString();
 	retiredKeys.add(normalizeMapKey(testFile));
 	deferrals.retired.push({ testFile, runner, attempts, sessionId });
 	// Never silent, and counted rather than once-per-subject: this is the ledger
@@ -713,7 +718,7 @@ async function selectCandidateTargets(
 		const key = normalizeMapKey(target.testFile);
 		if (seen.has(key)) continue;
 		seen.add(key);
-		const shown = toRunnerDisplayPath(cwd, target.testFile);
+		const shown = showPath(toolBaseDir(cwd), target.testFile).toString();
 		// #2522: THE gate that makes the deferral cap a cap. Whichever strategy
 		// produced it, a target retired this session is not fired again.
 		if (selection.retiredKeys.has(key)) {
@@ -988,10 +993,10 @@ function withoutRefusedRuns(
 	return settled.filter((result) => {
 		if (result.status === "rejected" || !result.value.notRun) return true;
 		const { file, runner, notRun } = result.value;
-		const root = toRunnerDisplayPath(
-			cwd,
+		const root = showPath(
+			toolBaseDir(cwd),
 			targetOf(batch, file)?.testRoot ?? cwd,
-		);
+		).toString();
 		// #3871: name the refused borrow only when the shell actually set an
 		// ambient Python environment.
 		const ambientNote =
@@ -1004,7 +1009,7 @@ function withoutRefusedRuns(
 			reason: `${root} has no ${runner} install of its own${ambientNote}; its tests were skipped rather than fetched through npx or run in another environment`,
 		});
 		batch.turn.dbg(
-			`turn_end: skipped ${toRunnerDisplayPath(cwd, file)}: ${notRun} in ${root}`,
+			`turn_end: skipped ${showPath(toolBaseDir(cwd), file)}: ${notRun} in ${root}`,
 		);
 		return false;
 	});
@@ -1256,7 +1261,9 @@ function publishFindings(
 
 function cutNote(cwd: string, cut: readonly DeferredTestTarget[]): string {
 	if (cut.length === 0) return "";
-	const names = cut.map((target) => toRunnerDisplayPath(cwd, target.testFile));
+	const names = cut.map((target) =>
+		showPath(toolBaseDir(cwd), target.testFile).toString(),
+	);
 	return `${cut.length} test target(s) did not finish within the turn-end batch budget and are deferred to the next turn (they run first): ${names.join(", ")}`;
 }
 

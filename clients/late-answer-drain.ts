@@ -61,7 +61,7 @@ import { type Diagnostic, isOutsideEditScope } from "./dispatch/types.js";
 import { releaseUnowedRestatements } from "./owed-restatement.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
-import { normalizeMapKey, pathsEqual, toDisplayPath } from "./path-utils.js";
+import { normalizeMapKey, pathsEqual } from "./path-utils.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 import * as fs from "node:fs";
@@ -90,6 +90,7 @@ import {
 	recordLateServerAnswer,
 	settleOwedServer,
 } from "./widget-state.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 
 /** What one reader's probe of a pair's client cache returned. */
 export interface LateAnswerEntry {
@@ -1489,9 +1490,10 @@ export async function collectSettledLateAnswers(args: {
 					held: false,
 				};
 				processed.push(item);
-				const displayPath = toDisplayPath(
-					toRunnerDisplayPath(args.cwd, pair.filePath),
-				);
+				const displayPath = showPath(
+					toolBaseDir(args.cwd),
+					pair.filePath,
+				).toString();
 				const untold = untoldLateFindings(pair, kept);
 				// #6623: a row the transcript shows, or this message carries, is
 				// not told again. #6625: an old or unplaced warning starts no
