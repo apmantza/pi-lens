@@ -2271,8 +2271,7 @@ function buildEnrichedBlockerOutput(
  * position, so an identical warning on another line never keeps it.
  * #6918: a row with no place (its line was edited) takes one held copy of its
  * identity that nothing else claimed. An untouched line (`isKeptLine`, else
- * outside `editRanges`) holds another occurrence, unless the row is
- * `positionStale`: pi-lens rewrote its line itself.
+ * outside `editRanges`) holds another occurrence.
  * #6603: silence from one tool clears nothing another still says. A row this
  * would retire stays while any row of the whole run, held-back ones included,
  * states its problem (`reportsSameProblem`). When that row is itself an
@@ -2443,8 +2442,7 @@ function carryRecordedBlockers(
 			typeof at === "number"
 				? undefined
 				: unclaimed.get(foldedFindingIdentity(d));
-		const taken =
-			copies?.findIndex((c) => d.positionStale || mayBeEdited(c.line)) ?? -1;
+		const taken = copies?.findIndex((c) => mayBeEdited(c.line)) ?? -1;
 		const edited = taken < 0 ? undefined : copies?.splice(taken, 1)[0];
 		if (edited) {
 			carried.push(edited);

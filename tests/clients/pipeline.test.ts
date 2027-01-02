@@ -14,7 +14,6 @@ import { normalizeMapKey } from "../../clients/path-utils.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { boundedAnchor, lineHashesOf } from "../../clients/line-alignment.js";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -362,14 +361,14 @@ describe("Pipeline", () => {
 		expect(hashed).toBe(1);
 	});
 
-	// #6918: pi-lens's own format rewrote the blocker's line (`positionStale`,
-	// #5998), so the copy sits on a line no later write edits.
+	// #6918: a row no line places takes one held copy on a whole-file write, and
+	// never the copy another row already stands on. No prior analysis: no alignment.
 	it.each([
 		["alone", false],
 		// Its one copy already stands for the row still on its line.
 		["beside a twin that still stands", true],
 	] as const)(
-		"records one row for a blocker its own write moved off its record, %s (#6918)",
+		"records one row for a blocker whose line no longer matches, %s (#6918)",
 		async (_label, twin) => {
 			const now = "const a = 1;\nconst unusedVar = 2;\n";
 			const filePath = createTempFile(tmpDir, "own.ts", now);
@@ -400,10 +399,8 @@ describe("Pipeline", () => {
 				createMockContext(filePath, {
 					priorInlineBlockers: () => [
 						...(twin ? [row] : []),
-						{ ...row, lineHash: 1, positionStale: true },
+						{ ...row, lineHash: 1 },
 					],
-					priorAnalysisAnchor: () =>
-						boundedAnchor(lineHashesOf(now), new Map()),
 				}),
 				createMockDeps(),
 			);
