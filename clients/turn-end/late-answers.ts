@@ -578,7 +578,7 @@ function tellFindings(
 		// #6094: a finished one of a primary may still be replaced.
 		const read =
 			isPrimaryPair && !verdict.partial
-				? deliveredLateAnswer(cachedEntry.publishedAt, verdict)
+				? deliveredLateAnswer(filePath, cachedEntry.publishedAt, verdict)
 				: undefined;
 		if ((verdict.partial || read) && settlePair(drain, pair, read) === "kept")
 			tally.kept += 1;
@@ -592,7 +592,7 @@ function tellFindings(
 	 * publish then has a pair to tell the rest or release the gate.
 	 */
 	const delivered = isPrimaryPair
-		? deliveredLateAnswer(cachedEntry.publishedAt, verdict)
+		? deliveredLateAnswer(filePath, cachedEntry.publishedAt, verdict)
 		: undefined;
 	if (runtime.isCurrentSession(holdScope.scopeId)) {
 		// #6094 r13 (Ez, E8): the same reconcile the commit gate's
@@ -726,11 +726,11 @@ function tellClean(
 	if (isPrimaryPair)
 		countSettlement(
 			drain,
-			settlePair(drain, pair, {
-				publishedAtMs: cachedEntry.publishedAt,
-				keys: [],
-				clean: verdict.kind === "clean",
-			}),
+			settlePair(
+				drain,
+				pair,
+				deliveredLateAnswer(filePath, cachedEntry.publishedAt, verdict),
+			),
 		);
 }
 
