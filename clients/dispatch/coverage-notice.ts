@@ -718,7 +718,6 @@ function buildLinterCoverageNotice(
 		const key = `${ctx.sessionId ?? ""}\0${reason}:${perRunner ? row.runnerId : ctx.filePath}`;
 		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);
-		if (unsaid.includes(stated)) continue;
 		// The primary notice may already state it for this runner.
 		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
 	}

@@ -9,13 +9,18 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { extractForwardImports } from "../../clients/blocker-freshness.js";
 import {
-	clearProviders,
+	_getForwardImportParsesForTests,
+	extractForwardImports,
+} from "../../clients/blocker-freshness.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	registerProvider,
 	runProviders,
 } from "../../clients/dispatch/fact-runner.js";
-import { fileContentProvider } from "../../clients/dispatch/facts/file-content.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import astGrepRunner from "../../clients/dispatch/runners/ast-grep-napi.js";
 import factRulesRunner from "../../clients/dispatch/runners/fact-rules.js";
@@ -23,12 +28,16 @@ import treeSitterRunner from "../../clients/dispatch/runners/tree-sitter.js";
 import { scanTruncationNotice } from "../../clients/lens-engine.js";
 import {
 	OWN_RULES_MAX_BYTES,
-	heldByOwnRulesOnly,
+	releaseOverOwnRulesLimit,
 	tooLargeForOwnRules,
 } from "../../clients/own-rules-limit.js";
 import { scanProjectDiagnostics } from "../../clients/project-diagnostics/scanner.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
 import { removeTempDirSync } from "./test-utils.js";
+
+// A head each scan lane finds something in, under the limit.
+const HEAD =
+	'debugger;\ntry { a(); } catch (e) {}\nif (a == null) { eval("1"); }\nconst p = new Promise(async () => {});\nexport const t = a ? true : false;\n';
 
 let tmp: string;
 let file: string;
@@ -45,8 +54,20 @@ beforeEach(() => {
 	file = path.join(tmp, "a.ts");
 });
 afterEach(() => {
-	clearProviders();
 	removeTempDirSync(tmp);
+});
+
+// Registered once beside the real providers, which the scanner's import loads.
+let probeRuns = 0;
+registerProvider({
+	id: "probe",
+	provides: ["file.probe"],
+	coverage: null,
+	requires: ["file.content"],
+	appliesTo: () => true,
+	run: () => {
+		probeRuns++;
+	},
 });
 
 describe("#6911 the limit", () => {
@@ -71,14 +92,24 @@ describe("#6911 the limit", () => {
 		);
 	});
 
-	it("keeps a recorded blocker any other tool states", () => {
+	it("releases only the blockers its own rules alone recorded", () => {
+		resetDegradationLedger();
 		const own = { runnerId: "tree-sitter" };
-		expect(heldByOwnRulesOnly(own)).toBe(true);
-		expect(heldByOwnRulesOnly({ runnerId: "oxlint" })).toBe(false);
+		const others = [
+			{ runnerId: "oxlint" },
+			{ ...own, heldBy: [{ runnerId: "oxlint" }] },
+			{ ...own, serverId: "ast-grep" },
+		];
+		const rows = [own, ...others];
+		expect(releaseOverOwnRulesLimit(rows, file, "x")).toEqual(rows);
 		expect(
-			heldByOwnRulesOnly({ ...own, heldBy: [{ runnerId: "oxlint" }] }),
-		).toBe(false);
-		expect(heldByOwnRulesOnly({ ...own, serverId: "ast-grep" })).toBe(false);
+			releaseOverOwnRulesLimit(rows, file, ofBytes(OWN_RULES_MAX_BYTES + 1)),
+		).toEqual(others);
+		expect(
+			getDegradationSummary().find(
+				(g) => g.kind === "blocker-released-too-large",
+			)?.count,
+		).toBe(1);
 	});
 });
 
@@ -88,20 +119,9 @@ describe("#6911 no walk over the limit", () => {
 		[OWN_RULES_MAX_BYTES + 1, 0],
 	])("runs %i bytes through %i parsing provider", async (bytes, runs) => {
 		fs.writeFileSync(file, ofBytes(bytes));
-		let ran = 0;
-		registerProvider(fileContentProvider);
-		registerProvider({
-			id: "probe",
-			provides: ["file.probe"],
-			coverage: null,
-			requires: ["file.content"],
-			appliesTo: () => true,
-			run: () => {
-				ran++;
-			},
-		});
+		probeRuns = 0;
 		await runProviders(makeRunnerCtx(file, tmp, { facts: new FactStore() }));
-		expect(ran).toBe(runs);
+		expect(probeRuns).toBe(runs);
 	});
 
 	it.each([
@@ -124,17 +144,36 @@ describe("#6911 no walk over the limit", () => {
 	});
 
 	it("does not read the imports of a file over the limit", async () => {
+		fs.writeFileSync(path.join(tmp, "b.ts"), "export const b = 1;\n");
 		fs.writeFileSync(file, 'import "./b";\n' + ofBytes(OWN_RULES_MAX_BYTES));
-		expect(await extractForwardImports(file, "typescript")).toMatchObject({
+		const parses = _getForwardImportParsesForTests();
+		const small = path.join(tmp, "c.ts");
+		fs.writeFileSync(small, 'import "./b";\n');
+		expect(await extractForwardImports(tmp, small)).toMatchObject({
+			complete: true,
+		});
+		expect(await extractForwardImports(tmp, file)).toMatchObject({
 			complete: false,
 		});
+		expect(_getForwardImportParsesForTests()).toBe(parses + 1);
+	});
+
+	it("control: the scan finds the same head under the limit", async () => {
+		fs.writeFileSync(file, HEAD);
+		const snapshot = await scanProjectDiagnostics({
+			cwd: tmp,
+			tier: "cheap",
+		});
+		expect(snapshot.tooLargeFiles).toBeUndefined();
+		expect([...new Set(snapshot.diagnostics.map((d) => d.runner))]).toEqual([
+			"tree-sitter",
+			"fact-rules",
+			"ast-grep-napi",
+		]);
 	});
 
 	it("marks the full scan partial and says why", async () => {
-		fs.writeFileSync(
-			file,
-			"try {} catch (e) {}\n" + ofBytes(OWN_RULES_MAX_BYTES),
-		);
+		fs.writeFileSync(file, HEAD + ofBytes(OWN_RULES_MAX_BYTES));
 		const snapshot = await scanProjectDiagnostics({ cwd: tmp, tier: "cheap" });
 		expect(snapshot.tooLargeFiles).toBe(1);
 		expect(snapshot.partialRunners).toEqual({

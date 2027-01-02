@@ -5,6 +5,8 @@
  * rules"; a skip is `file-too-large`, never a clean result.
  */
 import { statSync } from "node:fs";
+import { incrementDegradationCount } from "./degradation-ledger.js";
+import { normalizeMapKey } from "./path-utils.js";
 
 export const OWN_RULES_MAX_BYTES = 1024 * 1024;
 
@@ -42,16 +44,38 @@ interface BlockerSource {
 	serverId?: string;
 }
 
-/**
- * Whether only pi-lens's own rules stand behind a recorded blocker. Over the
- * limit no run of theirs can confirm or retire it, so the write releases it and
- * says "not checked"; a row another tool states stays.
- */
-export function heldByOwnRulesOnly(
+/** Only pi-lens's own rules stand behind the row: no server, no other tool. */
+function heldByOwnRulesOnly(
 	row: BlockerSource & { heldBy?: readonly BlockerSource[] },
 ): boolean {
 	return [row, ...(row.heldBy ?? [])].every(
 		({ runnerId, serverId }) =>
 			serverId === undefined && OWN_RULE_RUNNER_IDS.has(runnerId ?? ""),
 	);
+}
+
+/**
+ * Over the limit no own rule can confirm or retire the blocker it recorded, and
+ * the blocker would hold every commit. The write drops it before the carry; the
+ * coverage notice says the file was not checked. A row another tool states
+ * stays.
+ */
+export function releaseOverOwnRulesLimit<
+	Row extends BlockerSource & { heldBy?: readonly BlockerSource[] },
+>(
+	recorded: readonly Row[],
+	filePath: string,
+	content: string | undefined,
+): readonly Row[] {
+	if (recorded.length === 0 || !tooLargeForOwnRules(filePath, content))
+		return recorded;
+	const kept = recorded.filter((row) => !heldByOwnRulesOnly(row));
+	if (kept.length < recorded.length)
+		incrementDegradationCount({
+			kind: "blocker-released-too-large",
+			subject: normalizeMapKey(filePath),
+			reason:
+				"the file is over the own rules' size limit, so a blocker they recorded was released unconfirmed (#6911)",
+		});
+	return kept;
 }
