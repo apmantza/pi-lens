@@ -6,15 +6,13 @@
  * then the real `handleTurnEnd` over one widget record. Doubled only at the
  * language-server boundary.
  */
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
-import {
-	_resetDiagnosticsPublishForTests,
-	wireDiagnosticsBusEmitter,
-} from "../../clients/diagnostics-publish.js";
+import { _resetDiagnosticsPublishForTests } from "../../clients/diagnostics-publish.js";
 import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import { FormatService } from "../../clients/format-service.js";
 import {
@@ -1038,7 +1036,7 @@ describe("pilens:diagnostics after an unanswered write (#6626)", () => {
 
 	beforeEach(() => {
 		sent = [];
-		wireDiagnosticsBusEmitter((_event, payload) => {
+		wireBus(() => (_event, payload) => {
 			const { files } = payload as {
 				files: { diagnostics: { message: string }[] }[];
 			};

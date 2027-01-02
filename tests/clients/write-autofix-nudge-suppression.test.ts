@@ -13,6 +13,7 @@
  *   3. deferred autofix   ⇒ nudges unchanged (that path shows nothing)
  */
 
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +26,6 @@ import { takeAgentNudge } from "../support/agent-nudges.js";
 import {
 	_resetForTests as resetBusPublish,
 	publishFilesTouched,
-	wireBusEmitter,
 } from "../../clients/bus-publish.js";
 import type { ReadGuard } from "../../clients/read-guard.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -54,7 +54,7 @@ const alwaysRelevantGuard = {
 	recordWritten: () => {},
 } as unknown as ReadGuard;
 
-function wireBus() {
+function wireNudgeBus() {
 	const handlers: Array<(data: unknown) => void> = [];
 	const bus = {
 		on: (_channel: string, handler: (data: unknown) => void) => {
@@ -71,7 +71,7 @@ function wireBus() {
 			{ scope: NUDGE_SCOPE.capture(), readGuard: alwaysRelevantGuard },
 		],
 	});
-	wireBusEmitter((channel, data) => {
+	wireBus(() => (channel, data) => {
 		bus.emit(channel, data);
 	});
 }
@@ -126,7 +126,7 @@ describe("#1464 write-path autofix nudge suppression", () => {
 		vi.mocked(runPipeline).mockReset();
 		_resetAgentNudgeForTests();
 		resetBusPublish();
-		wireBus();
+		wireNudgeBus();
 	});
 
 	afterEach(() => {

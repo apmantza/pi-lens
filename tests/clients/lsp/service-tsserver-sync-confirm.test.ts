@@ -3871,8 +3871,10 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 			);
 		// These reads observe admission through touchFile, not a shaped probe.
 		const probes = (
-			service as unknown as { firstContactWaits: Map<string, unknown> }
-		).firstContactWaits;
+			service as unknown as {
+				answerWaits: { latches: { probes: Map<string, unknown> } };
+			}
+		).answerWaits.latches.probes;
 		timers.start();
 		const first = touch(0);
 		await waitFor(
@@ -4116,8 +4118,10 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 						}),
 				});
 			const probes = (
-				service as unknown as { firstContactWaits: Map<string, unknown> }
-			).firstContactWaits;
+				service as unknown as {
+					answerWaits: { latches: { probes: Map<string, unknown> } };
+				}
+			).answerWaits.latches.probes;
 			const first = touch(0);
 			await waitFor(
 				() => wire.emitter.listenerCount("diagnostics"),

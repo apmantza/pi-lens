@@ -17,7 +17,9 @@ interface Import {
  * The check over one pass of the graph. `receiver` is absent for a bare name,
  * the dotted name before `.name`, or `""` for any other expression.
  */
-export function pythonBindingCheck(graph: ReviewGraph) {
+export function pythonBindingCheck(
+	graph: Pick<ReviewGraph, "nodes" | "edges" | "fileNodes">,
+) {
 	let index: Map<string, Import[]> | undefined;
 	const sysPathFile = pythonSysPathImports(graph.fileNodes);
 	const importsOf = (file: string): Import[] => {

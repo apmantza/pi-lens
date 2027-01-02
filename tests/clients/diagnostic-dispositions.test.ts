@@ -1,3 +1,4 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -21,7 +22,6 @@ import {
 	_resetDispositionPublishForTests,
 	BUS_DISPOSITION_EVENT,
 	BUS_DISPOSITION_VERSION,
-	wireDispositionBusEmitter,
 	type PilensDispositionPayload,
 } from "../../clients/disposition-publish.js";
 import {
@@ -1178,7 +1178,7 @@ describe("mark telemetry (#690 — NDJSON log + pilens:diagnostic:disposition)",
 
 	it("publishes the v1 bus payload when an emitter is wired", () => {
 		const emit = vi.fn();
-		wireDispositionBusEmitter(emit);
+		wireBus(() => emit);
 
 		const anchor = mark("flagged", "fix later");
 
@@ -1211,7 +1211,7 @@ describe("mark telemetry (#690 — NDJSON log + pilens:diagnostic:disposition)",
 		process.env.PI_LENS_BUS_PUBLISH = "0";
 		_resetBusPublishForTests();
 		const emit = vi.fn();
-		wireDispositionBusEmitter(emit);
+		wireBus(() => emit);
 
 		mark("false-positive");
 
@@ -1244,7 +1244,7 @@ describe("mark telemetry (#690 — NDJSON log + pilens:diagnostic:disposition)",
 	});
 
 	it("swallows an emit throw — the mark itself must never fail on telemetry", () => {
-		wireDispositionBusEmitter(() => {
+		wireBus(() => () => {
 			throw new Error("bus explosion");
 		});
 		expect(() => mark("flagged")).not.toThrow();

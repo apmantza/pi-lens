@@ -3,7 +3,7 @@
  *
  * Sibling to `clients/bus-publish.ts` (the #482 `pilens:files:touched`
  * producer) rather than a new export crammed into that file: the two events
- * share the emit plumbing (`wireBusEmitter`) and the `PI_LENS_BUS_PUBLISH`
+ * share the emit plumbing (`wireBus`) and the `PI_LENS_BUS_PUBLISH`
  * kill switch, but this producer owns its OWN piece of module state (the
  * previously-reported-paths set for clean-transition tracking, the seq
  * counter) that has nothing to do with files-touched.
@@ -61,12 +61,7 @@
  */
 import { capFindings } from "./findings-cap.js";
 import { normalizeFilePath } from "./path-utils.js";
-import {
-	createBusPublisher,
-	createLiveBusEmitter,
-	type BusEmitFn,
-	type BusEmitGetter,
-} from "./live-bus-emitter.js";
+import { busEmitter, createBusPublisher } from "./live-bus-emitter.js";
 import { getActivePrimaryRoot } from "./session-lifecycle.js";
 
 export const BUS_DIAGNOSTICS_EVENT = "pilens:diagnostics";
@@ -115,8 +110,7 @@ export interface PilensDiagnosticsPayload {
 	unchecked?: PilensUncheckedEntry[];
 }
 
-const liveEmitter = createLiveBusEmitter();
-const publisher = createBusPublisher(liveEmitter, {
+const publisher = createBusPublisher(busEmitter, {
 	module: "diagnostics-publish",
 });
 let seqCounter = 0;
@@ -154,24 +148,9 @@ let noted = new Set<string>();
 let compareAll = false;
 let flushQueued = false;
 
-/**
- * Wire the emit function from pi's `pi.events` bus. Called once at extension
- * factory time from index.ts, same call as `wireBusEmitter` (#482) — both
- * producers share the identical `pi.events.emit` binding.
- */
-export function wireDiagnosticsBusEmitter(emitFn: BusEmitFn | undefined): void {
-	liveEmitter.wire(emitFn);
-}
-
-export function wireDiagnosticsBusEmitterGetter(
-	getter: BusEmitGetter | undefined,
-): void {
-	liveEmitter.wireGetter(getter);
-}
-
 /** Test-only: reset module state between test files. */
 export function _resetDiagnosticsPublishForTests(): void {
-	liveEmitter.reset();
+	busEmitter.reset();
 	publisher.reset();
 	seqCounter = 0;
 	announced.clear();

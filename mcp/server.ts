@@ -514,13 +514,11 @@ function startIpcServer(): void {
 								// `null` says the caller asks; it edited nothing. Any other
 								// shape but an object is a hook that says nothing.
 								const { edit } = req;
-								const options = { refreshCaches: true };
 								const result = await (edit === null
-									? analyzeFile(req.file, req.cwd, options)
+									? analyzeFile(req.file, req.cwd, { refreshCaches: true })
 									: analyzeForSession(
 											req.file,
 											req.cwd,
-											options,
 											typeof edit === "object" && !Array.isArray(edit)
 												? edit
 												: undefined,

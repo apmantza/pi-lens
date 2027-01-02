@@ -59,11 +59,11 @@ const MODULE_NAME = "pending-aux-coverage";
  */
 const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	markPendingAuxiliaryCoverage: {
-		file: "clients/lsp/index.ts",
+		file: "clients/lsp/touch-wait.ts",
 		why: "the aux-grace wait's producer mark (a fresh object per mark)",
 	},
 	markUnpublishedScan: {
-		file: "clients/lsp/index.ts",
+		file: "clients/lsp/touch-wait.ts",
 		why: "the aux-grace wait's mark for a scan that ended unpublished (#6512 V5)",
 	},
 	markPendingLatePrimaryCoverage: {

@@ -336,4 +336,13 @@ describe("stampLineHashes", () => {
 		expect(stamped[3]).toBe(findings[3]);
 		expect(findings[0]).not.toHaveProperty("lineHash");
 	});
+
+	// Recurrence (#6892 review F2): the content fact of a file that is gone is
+	// `null`, and a split of it threw.
+	it("stamps nothing for a file that could not be read", () => {
+		const findings = [{ line: 1 }];
+		expect(stampLineHashes(findings, null as never, () => true)).toEqual(
+			findings,
+		);
+	});
 });

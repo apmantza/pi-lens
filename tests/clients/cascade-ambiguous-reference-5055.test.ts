@@ -14,7 +14,7 @@
  *
  * Each case builds the dependent the way the kind really does it without an
  * import edge the graph can follow (a TypeScript injected global, a Ruby
- * autoloaded constant, a Rust `use` of a sibling module, a C forward
+ * autoloaded constant, a Rust glob `use` of a sibling module, a C forward
  * declaration, a Python builtins-injected name), edits the exporter and asks
  * for the cascade twice: once with a unique definition (resolves, a neighbour)
  * and once with a second same-named definition elsewhere (unresolved).
@@ -72,12 +72,12 @@ const KINDS: KindCase[] = [
 		second: { "other.rb": "class Other\n  def self.foo\n    0\n  end\nend\n" },
 	},
 	{
-		kind: "rust (use of a sibling module)",
+		kind: "rust (glob use of a sibling module)",
 		files: {
 			"Cargo.toml": '[package]\nname = "ex"\nversion = "0.1.0"\n',
 			"src/main.rs": "mod lib;\nmod app;\nfn main() {}\n",
 			"src/lib.rs": "pub fn foo(x: i32) -> i32 { x }\n",
-			"src/app.rs": "use crate::lib::foo;\npub fn run() -> i32 { foo(1) }\n",
+			"src/app.rs": "use crate::lib::*;\npub fn run() -> i32 { foo(1) }\n",
 		},
 		edit: ["src/lib.rs", "foo(x: i32)", "foo(x: String)"],
 		dependent: "src/app.rs",

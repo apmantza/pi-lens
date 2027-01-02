@@ -67,15 +67,20 @@ async function readStdin(): Promise<string> {
 	return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Claude Code runs hooks side by side, so every answer names its file. */
+const heading = ({ filePath }: McpAnalyzeResult, cwd: string): string =>
+	`🔎 pi-lens: ${showPath(toolBaseDir(cwd), filePath)}`;
+
+/** The words for a question, the cold pass and a server older than `told`. */
 function formatReport(result: McpAnalyzeResult, cwd: string): string {
-	const rel = showPath(toolBaseDir(cwd), result.filePath);
+	const head = heading(result, cwd);
 	if (result.ignored)
-		return `🔎 pi-lens: ${rel} — ignored: ${result.ignored.reason} (not analyzed)`;
+		return `${head} — ignored: ${result.ignored.reason} (not analyzed)`;
 	const notChecked = verdictUncheckedReason(result.verdict);
 	const lines = [
 		// #2420: advisories (hint/info-tier style opinions) reported under their
 		// own label — no longer folded into the warning count on this surface.
-		`🔎 pi-lens: ${rel} — ${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ${result.counts.advisories} advisory(ies)`,
+		`${head} — ${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ${result.counts.advisories} advisory(ies)`,
 		...(notChecked === undefined
 			? []
 			: [`  ⚠ not checked: ${notChecked} (no findings is not a clean result)`]),
@@ -380,6 +385,11 @@ async function main(): Promise<void> {
 		const { flushProbeCache } = await import("../clients/installer/index.js");
 		await flushProbeCache();
 
+		if (result.told !== undefined) {
+			if (result.told)
+				await writeReport(`${heading(result, cwd)}\n${result.told}`, hookMode);
+			process.exit(0);
+		}
 		// A checked file with no findings is the one silent answer (clean → no noise).
 		if (
 			result.counts.diagnostics === 0 &&

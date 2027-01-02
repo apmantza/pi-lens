@@ -2349,7 +2349,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"with `listening` or its error, and no hook is waiting on it.",
 		owner: "#5986",
 	},
-	"mcp/server.ts#startIpcServer:cdffbf92~a6827da4": {
+	"mcp/server.ts#startIpcServer:cdffbf92~804c9fe0": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2435,14 +2435,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`withDeadline` fires once and can end a millisecond early.",
 		owner: "#6387",
 	},
-	"race:clients/lsp/index.ts#LSPService:41c0b191~3a67aa96": {
-		family: "hand-rolled-race",
-		site: "off-hook",
-		reason:
-			"LSP wait race with a hand-rolled timer arm (the `maxWaitMs` " +
-			"family #2523's inventory names). Slice 2's fold worklist.",
-		owner: "#2523 slice 2",
-	},
 	"race:clients/lsp/index.ts#LSPService:d7953776~763e332c": {
 		family: "hand-rolled-race",
 		site: "off-hook",
@@ -2463,6 +2455,14 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"launch succeeded, and an `error` or `exit` event before it " +
 			"means the launch failed.",
 		owner: "#6387",
+	},
+	"race:clients/lsp/touch-wait.ts#TouchWait:41c0b191~3a67aa96": {
+		family: "hand-rolled-race",
+		site: "off-hook",
+		reason:
+			"LSP wait race with a hand-rolled timer arm (the `maxWaitMs` " +
+			"family #2523's inventory names). Slice 2's fold worklist.",
+		owner: "#2523 slice 2",
 	},
 	"race:clients/mcp/ipc.ts#probeIpcSocketListener:f3992055~f51af630": {
 		family: "hand-rolled-race",
@@ -2857,14 +2857,6 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 		signal:
 			"args.signal comes from the live hook ctx.signal, passed through the shared late-answer drain; absent only in MCP and standalone unit harnesses, where its deadline still bounds the send.",
 	},
-	"call:clients/lsp/index.ts#LSPService:4da1e4ca~3228bbca": {
-		work: "pure-read",
-		signal:
-			"`getAmbientAbortSignal()` carries the active turn abort when touchFile runs " +
-			"inside a hook and is absent only in a bare unit harness. The LSP service's " +
-			"shutdown signal supplies the second live bound for retired generations; the " +
-			"hook budget remains live in either case.",
-	},
 	"call:clients/lsp/index.ts#LSPService:55b587e6~3997fa51": {
 		work: "outlives:ClientRegistry spawn (the in-flight spawn registers its client)",
 		signal:
@@ -2905,6 +2897,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 		work: "pure-read",
 		signal:
 			"Same `undefined` signal and edit `tool_result` budget as `NearestRoot`: `RootFunction` receives no hook signal until #2523 AC4 threads one. A fired bound returns `undefined` from the nearest-root lookup (#5937).",
+	},
+	"call:clients/lsp/touch-wait.ts#TouchWait:4da1e4ca~bfc7cb04": {
+		work: "pure-read",
+		signal:
+			"`getAmbientAbortSignal()` carries the active turn abort when touchFile runs " +
+			"inside a hook and is absent only in a bare unit harness. The LSP service's " +
+			"shutdown signal supplies the second live bound for retired generations; the " +
+			"hook budget remains live in either case.",
 	},
 	"call:clients/mcp/session.ts#runSessionStart:8d9498e9~c78f4265": {
 		work: "outlives:handleSessionStart handler (UNPROVEN leak; MCP has no host abort signal and the handler owns background scans and deferred delivery)",

@@ -2444,22 +2444,27 @@ export class RuntimeCoordinator {
 		return { claimed, staleClaimed, deferredToOwner, droppedOrphans };
 	}
 
-	/** Return claimed records that were never started by an aborted drain. */
+	/**
+	 * Return claimed records that were never started by an aborted drain.
+	 * Answers the files the queue took: the retry cap drops the others.
+	 */
 	requeueDeferredFormatFiles(
 		records: DeferredFormatRecord[],
 		capFormatFailures = true,
-	): void {
+	): string[] {
+		const queued: string[] = [];
 		for (const record of records) {
+			const key = record.filePath;
 			const formatRequeueAttempts = record.formatRequeueAttempts ?? 0;
 			if (capFormatFailures && formatRequeueAttempts >= 1) {
 				recordDegradationOnce({
 					kind: "formatter-requeue-dropped",
-					subject: record.filePath,
+					subject: key,
 					reason: "deferred formatter failure retry cap reached",
 				});
 				continue;
 			}
-			const key = record.filePath;
+			queued.push(key);
 			const existing = this._pendingDeferredMutations.get(key);
 			if (existing) {
 				for (const kind of record.kinds) existing.kinds.add(kind);
@@ -2486,6 +2491,7 @@ export class RuntimeCoordinator {
 				toolNames: new Set(record.toolNames),
 			});
 		}
+		return queued;
 	}
 
 	claimDeferredMutations(
@@ -2507,8 +2513,8 @@ export class RuntimeCoordinator {
 	requeueDeferredMutations(
 		records: DeferredMutationRecord[],
 		capFormatFailures = false,
-	): void {
-		this.requeueDeferredFormatFiles(records, capFormatFailures);
+	): string[] {
+		return this.requeueDeferredFormatFiles(records, capFormatFailures);
 	}
 
 	shouldWarmLspOnRead(filePath: string, maxAgeMs = 120_000): boolean {
