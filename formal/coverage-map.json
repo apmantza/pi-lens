@@ -356,6 +356,11 @@
       "lsp-idle-reset",
       "store-freshness"
     ],
+    "clients/lsp/owed-answer-opens.ts": [
+      "late-aux-drain",
+      "lsp-server-content",
+      "session-straddle"
+    ],
     "clients/lsp/pending-aux-coverage.ts": [
       "late-aux-drain",
       "session-straddle",

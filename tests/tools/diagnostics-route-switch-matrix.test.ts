@@ -133,8 +133,6 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	recoverUnattributedAnswer:
 		"a document recovery sync: after an ambiguous version-less burst it resends one file's content through the notify seam and returns whether that send went out, never diagnostics rows",
 	notifyExternalFileChange: SYNC,
-	reconcilePendingPrimaryOpen:
-		"a state reconcile sync: opens an owed, unopened file on a live primary and pulls once for a pull server, returning no diagnostics rows",
 	sendDeletedFiles: SYNC,
 	notifyOutOfBandFileChanges: SYNC,
 	announceCreatedFiles: SYNC,

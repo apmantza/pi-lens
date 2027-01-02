@@ -299,9 +299,39 @@ export function foldedFindingIdentity(d: {
 /**
  * #4484 round 4: the position a carry reads when a recorded finding has no
  * usable position (no alignment, or round 5's stale line). The finding then
- * matches its identity anywhere `matchesAnywhere` allows.
+ * matches its identity anywhere its {@link LineKeys} allow.
  */
 export const ANY_POSITION = "anywhere";
+
+/** The line-text key of a finding that any line text matches. */
+export const ANY_LINE_TEXT = "any-text";
+
+/**
+ * Which line text a finding stands on, for a match at {@link ANY_POSITION}: a
+ * prior finding takes an observed one of its own key. `ANY_LINE_TEXT` on either
+ * side matches; `undefined` matches nothing, except that a prior
+ * `ANY_LINE_TEXT` takes any observed finding. A key, not a test of a pair, so
+ * pairing reads each finding once (#6911).
+ */
+export interface LineKeys<T> {
+	prior: (finding: T) => number | typeof ANY_LINE_TEXT | undefined;
+	observed: (finding: T) => number | typeof ANY_LINE_TEXT | undefined;
+}
+
+/** Observed findings of one key, in observed order. */
+interface Row<T> {
+	d: T;
+	order: number;
+}
+interface Queue<T> {
+	rows: Row<T>[];
+	next: number;
+}
+function file<K, T>(map: Map<K, Queue<T>>, key: K, d: T, order: number): void {
+	const queue = map.get(key);
+	if (queue) queue.rows.push({ d, order });
+	else map.set(key, { rows: [{ d, order }], next: 0 });
+}
 
 /**
  * #4484: which recorded findings a fresh observation leaves standing (R3 in
@@ -317,7 +347,7 @@ export const ANY_POSITION = "anywhere";
  * Round 4: a prior finding at {@link ANY_POSITION} (no usable position) is
  * matched by its identity at any line, after every positioned prior finding
  * took its match; that fails closed. Round 5: only by an observed finding
- * `matchesAnywhere` accepts (its line holds the prior finding's text), so a
+ * `lineKeys` accept (its line holds the prior finding's text), so a
  * same-rule finding on another line's text never stands in. An unmatched prior entry
  * survives only when `keepUnobserved` says its source gave no verdict;
  * otherwise the observation retired it. Observed findings no prior entry
@@ -337,43 +367,59 @@ export function retainRecordedFindings<
 	options: {
 		positionOf: (finding: T) => number | undefined | typeof ANY_POSITION;
 		keepUnobserved: (finding: T) => boolean;
-		matchesAnywhere?: (prior: T, observed: T) => boolean;
+		lineKeys?: LineKeys<T>;
 	},
 ): { kept: T[]; retired: T[] } {
 	const identity = foldedFindingIdentity;
-	const byPlace = new Map<string, T[]>();
-	const byIdentity = new Map<string, T[]>();
-	const file = (map: Map<string, T[]>, key: string, d: T) => {
-		const bucket = map.get(key);
-		if (bucket) bucket.push(d);
-		else map.set(key, [d]);
-	};
-	for (const d of observed) {
-		file(byIdentity, identity(d), d);
-		if (d.line !== undefined) file(byPlace, `${identity(d)}@${d.line}`, d);
-	}
+	const byPlace = new Map<string, Queue<T>>();
+	const byIdentity = new Map<string, Queue<T>>();
+	observed.forEach((d, order) => {
+		const key = identity(d);
+		file(byIdentity, key, d, order);
+		if (d.line !== undefined) file(byPlace, `${key}@${d.line}`, d, order);
+	});
 	const taken = new Set<T>();
-	const take = (
-		bucket: T[] | undefined,
-		accepts: (d: T) => boolean = () => true,
-	): T | undefined => {
-		const match = bucket?.find((d) => !taken.has(d) && accepts(d));
-		if (match !== undefined) taken.add(match);
-		return match;
+	// The first row of a queue nobody took. A row is passed over once.
+	const head = (queue: Queue<T> | undefined): Row<T> | undefined => {
+		if (!queue) return undefined;
+		let row = queue.rows[queue.next];
+		while (row && taken.has(row.d)) row = queue.rows[++queue.next];
+		return row;
+	};
+	const take = (row: Row<T> | undefined): T | undefined => {
+		if (row) taken.add(row.d);
+		return row?.d;
+	};
+	const byText = new Map<string, Map<unknown, Queue<T>>>();
+	const takeOnText = (d: T): T | undefined => {
+		const key = identity(d);
+		const keys = options.lineKeys;
+		const wanted = keys ? keys.prior(d) : ANY_LINE_TEXT;
+		if (wanted === undefined) return undefined;
+		// No keys, or a prior any text matches: the first of its identity.
+		if (!keys || wanted === ANY_LINE_TEXT)
+			return take(head(byIdentity.get(key)));
+		let texts = byText.get(key);
+		if (!texts) {
+			texts = new Map();
+			for (const row of byIdentity.get(key)?.rows ?? []) {
+				file(texts, keys.observed(row.d), row.d, row.order);
+			}
+			byText.set(key, texts);
+		}
+		const same = head(texts.get(wanted));
+		const any = head(texts.get(ANY_LINE_TEXT));
+		return take(any && !(same && same.order < any.order) ? any : same);
 	};
 	const positions = prior.map((d) => options.positionOf(d));
 	const matches = prior.map((d, i) => {
 		const at = positions[i];
 		return typeof at === "number"
-			? take(byPlace.get(`${identity(d)}@${at}`))
+			? take(head(byPlace.get(`${identity(d)}@${at}`)))
 			: undefined;
 	});
 	prior.forEach((d, i) => {
-		if (positions[i] === ANY_POSITION)
-			matches[i] = take(
-				byIdentity.get(identity(d)),
-				(o) => options.matchesAnywhere?.(d, o) ?? true,
-			);
+		if (positions[i] === ANY_POSITION) matches[i] = takeOnText(d);
 	});
 	const kept: T[] = [];
 	const retired: T[] = [];
@@ -406,7 +452,7 @@ export function recordedFindingsStillReported<
 	observed: readonly T[],
 	place: {
 		positionOf: (finding: T) => number | undefined | typeof ANY_POSITION;
-		matchesAnywhere?: (prior: T, observed: T) => boolean;
+		lineKeys?: LineKeys<T>;
 	},
 ): Array<{ recorded: T; observed: T }> {
 	if (recorded.length === 0 || observed.length === 0) return [];

@@ -5,13 +5,16 @@
  */
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import type { Diagnostic, InconclusiveSources } from "./dispatch/types.js";
-import { ANY_POSITION } from "./finding-identity.js";
+import {
+	ANY_LINE_TEXT,
+	ANY_POSITION,
+	type LineKeys,
+} from "./finding-identity.js";
 import {
 	alignLines,
 	type AnalysisAnchor,
 	boundedAnchor,
-	lineHashesOf,
-	lineHashOf,
+	lineReader,
 	type LineMap,
 	linesOfRanges,
 	linesOwedByContent,
@@ -29,7 +32,7 @@ import { normalizeMapKey } from "./path-utils.js";
  * caps, or a change past the edit cap) it is {@link ANY_POSITION}, counted
  * once per file. Round 5: so is a blocker whose line no longer holds its own
  * text in the anchor's bytes (`lineHash`: an earlier write without alignment
- * kept it at an older line number). `matchesAnywhere` then admits only an
+ * kept it at an older line number). `lineKeys` then admits only an
  * observed finding on a line with the blocker's text; #4509: so is one the
  * record marks `positionStale`. `owed` is the anchor's
  * owed lines per runner, in this run's bytes (R4): remapped ranges with an
@@ -45,33 +48,19 @@ export function anchorToPriorAnalysis(
 	fileBytes: Buffer | undefined,
 	filePath: string,
 ) {
+	const lines = fileContent === undefined ? undefined : lineReader(fileContent);
 	let hashes: Uint32Array | undefined | null = null;
 	const currentHashes = (): Uint32Array | undefined => {
 		// The inline blocker baseline's own cap.
 		hashes ??=
-			fileContent !== undefined &&
-			fileBytes !== undefined &&
-			fileBytes.byteLength <= 2 * 1024 * 1024
-				? lineHashesOf(fileContent)
+			fileBytes !== undefined && fileBytes.byteLength <= 2 * 1024 * 1024
+				? lines?.all()
 				: undefined;
 		return hashes ?? undefined;
 	};
-	let lines: string[] | undefined;
-	const lineCount = () =>
-		currentHashes()?.length ?? fileContent?.split(/\r?\n/).length ?? 0;
+	const lineCount = () => lines?.count ?? 0;
 	// One line's text in these bytes (undefined: unread).
-	const textAt = (line: number): string | undefined => {
-		if (fileContent === undefined) return undefined;
-		lines ??= fileContent.split(/\r?\n/);
-		return lines[line - 1];
-	};
-	// One line's hash in these bytes, also past the caps (undefined: unread).
-	const hashAt = (line: number): number | undefined => {
-		const all = currentHashes();
-		if (all) return all[line - 1];
-		const text = textAt(line);
-		return text === undefined ? undefined : lineHashOf(text);
-	};
+	const textAt = (line: number): string | undefined => lines?.textAt(line);
 	let lineMap: LineMap | undefined | null = null;
 	const alignment = (): LineMap | undefined => {
 		if (lineMap === null) {
@@ -105,11 +94,12 @@ export function anchorToPriorAnalysis(
 		unplaced();
 		return ANY_POSITION;
 	};
-	const matchesAnywhere = (prior: Diagnostic, observed: Diagnostic) => {
-		if (prior.lineHash === undefined || observed.line === undefined)
-			return true;
-		const text = hashAt(observed.line);
-		return text === undefined || text === prior.lineHash;
+	// A side without a line or a hash, also past the caps, matches any text.
+	const lineKeys: LineKeys<Diagnostic> = {
+		prior: (d) => d.lineHash ?? ANY_LINE_TEXT,
+		observed: (d) =>
+			(d.line === undefined ? undefined : lines?.hashAt(d.line)) ??
+			ANY_LINE_TEXT,
 	};
 	const owed = new Map<string, { start: number; end: number }[]>();
 	const owe = (runnerId: string, ranges: { start: number; end: number }[]) => {
@@ -147,7 +137,8 @@ export function anchorToPriorAnalysis(
 		);
 	return {
 		positionOf,
-		matchesAnywhere,
+		lineKeys,
+		lines,
 		owed,
 		next(
 			sources: InconclusiveSources | undefined,

@@ -1657,7 +1657,8 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 		// goes through (including `carried`, which asks it before the notify), and
 		// the pre-notify snapshot is readable only by `auxCoversThisContent`. A
 		// door that invents its own rule has to do one of the two and turns this
-		// red. #6758: the touch's send is in index.ts, its wait in touch-wait.ts.
+		// red. #6758: the touch's send is in index.ts, its wait in touch-wait.ts, the
+		// late open of an owed file in owed-answer-opens.ts.
 		const read = async (name: string): Promise<string[]> =>
 			(
 				await fs.readFile(
@@ -1672,6 +1673,7 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 		const code = [
 			...(await read("touch-wait.ts")),
 			...(await read("index.ts")),
+			...(await read("owed-answer-opens.ts")),
 		];
 		const hashSites = code.filter((line) =>
 			/[bB]inding\??\.contentHash\s*[=!]==|[=!]==\s*(contentHash\b|[\w.?]*[bB]inding\??\.contentHash)/.test(
