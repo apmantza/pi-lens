@@ -896,7 +896,7 @@ export function resolveLanguage(filePath: string): LanguageEntry | undefined {
 /** Whether `filePath` is program code for project-wide source walks (#6384). */
 export function isProgramSourceFile(filePath: string): boolean {
 	const entry = resolveLanguage(filePath);
-	if (!entry || entry.code === false) return false;
+	if (!entry) return false;
 	return entry.code ?? (entry.kind === undefined || CODE_KINDS.has(entry.kind));
 }
 
