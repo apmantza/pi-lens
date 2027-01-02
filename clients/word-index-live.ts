@@ -52,7 +52,7 @@ interface WarmWordIndexEntry {
 	held: boolean;
 	/**
 	 * Files refreshed since the last publish, which may have read older text.
-	 * One per distinct path; cleared by a publish, dropped with the entry.
+	 * One per distinct path; cleared by a session's publish, dropped with the entry.
 	 */
 	noted: PathKeyedMap<true>;
 }
@@ -201,6 +201,20 @@ function recordRefreshFailure(absPath: string, err: unknown): void {
 	});
 }
 
+/**
+ * Did whoever built `index` read `absPath` as it is on disk now? The stamp is
+ * taken before the read, so a stamp that still holds vouches for the text. An
+ * edit's entry carries no time and never matches.
+ */
+function builtFromDisk(index: WordIndex, absPath: string): boolean {
+	const stat = fs.statSync(absPath, { throwIfNoEntry: false });
+	return (
+		stat !== undefined &&
+		index.fileMtimes.get(absPath) === stat.mtimeMs &&
+		index.fileSizes.get(absPath) === stat.size
+	);
+}
+
 /** Bring a just-loaded or just-published index up to the noted files, now. */
 function applyNoted(key: string, entry: WarmWordIndexEntry): void {
 	const { index } = entry;
@@ -208,6 +222,7 @@ function applyNoted(key: string, entry: WarmWordIndexEntry): void {
 	for (const noted of entry.noted.keys()) {
 		const absPath = spelledUnder(key, noted);
 		try {
+			if (builtFromDisk(index, absPath)) continue;
 			const { drop, content } = planRefresh(index, key, absPath);
 			for (const file of drop) removeWordIndexDocument(index, file);
 			if (content !== undefined)
@@ -278,7 +293,8 @@ function adoptPublishedWarmWordIndex(
 	entry.held = session;
 	entry.lastUsedAt = Date.now();
 	applyNoted(key, entry);
-	entry.noted.clear();
+	// Any other build leaves them for the session's, which may be older.
+	if (session) entry.noted.clear();
 	scheduleWarmWordIndexIdleEviction(key, entry);
 	enforceWarmWordIndexLruCap();
 	logWordIndex({

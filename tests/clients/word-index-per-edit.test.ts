@@ -425,6 +425,56 @@ describe("refreshWordIndexForFile (#6776)", () => {
 		}
 	});
 
+	// PR #6899 review F7: /new read every file edited so far again, at once.
+	it("takes the build's text of a file nobody changed since the build read it", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-built-");
+		try {
+			const same = path.join(env.tmpDir, "same.ts");
+			const later = path.join(env.tmpDir, "later.ts");
+			const longer = path.join(env.tmpDir, "longer.ts");
+			const built = buildWordIndex(
+				[same, later, longer].map((file) => {
+					fs.writeFileSync(file, "export function renderWidget() {}");
+					const { mtimeMs, size } = fs.statSync(file);
+					return { path: file, content: "builtText", mtimeMs, size };
+				}),
+			);
+			const { atime, mtime } = fs.statSync(longer);
+			fs.utimesSync(later, atime, new Date(mtime.getTime() + 5000));
+			fs.writeFileSync(longer, "export function renderWidgetAgain() {}");
+			fs.utimesSync(longer, atime, mtime);
+			built.fileMtimes.set(longer, fs.statSync(longer).mtimeMs);
+			for (const file of [same, later, longer])
+				await refreshWordIndexForFile(file, env.tmpDir);
+
+			publish(env.tmpDir, built);
+			expect(hits(built, "builttext")).toEqual([same]);
+			expect(hits(built, "renderwidget")).toEqual([later]);
+			expect(hits(built, "renderwidgetagain")).toEqual([longer]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// PR #6899 review F8: a search's own build took the notes with it.
+	it("keeps the edited files for the session's publish when a search's build comes first", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-cold-first-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+			const older = () =>
+				buildWordIndex([{ path: filePath, content: "oldWidget" }]);
+
+			notifyWordIndexPublished(env.tmpDir, older(), "cold_query");
+			const session = older();
+			publish(env.tmpDir, session);
+			expect(hits(session, "renderwidget")).toEqual([filePath]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// A walk keeps a tracked file that an ignore pattern names; so must an edit.
 	it("admits a tracked file that .gitignore names", async () => {
 		const env = setupTestEnvironment("word-index-per-edit-tracked-");
