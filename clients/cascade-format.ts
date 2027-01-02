@@ -654,9 +654,11 @@ export function forgetCascadePendingNeighbor(
 // #5804: the sources that reached a verdict on each file's last write. A
 // note lives until that file's next write is recorded. Bounded like the
 // record: an evicted note reads as "no answer", which keeps the file's errors.
-const answeredWrites = new BoundedFifoMap<string, readonly string[]>(
-	MAX_PENDING_NEIGHBORS,
-);
+// `askedAt` is when the write's claim was drawn, before any server was asked.
+const answeredWrites = new BoundedFifoMap<
+	string,
+	{ sources: readonly string[]; askedAt: number }
+>(MAX_PENDING_NEIGHBORS);
 
 // #5834: the latest write of a file owns that file's verdict. Each write
 // bumps its file's stamp and holds a handle captured after the bump; an
@@ -687,12 +689,14 @@ export interface CascadeWrite {
 
 function claimLatestWrite(key: string): CascadeWrite {
 	const handle = latestWrites.capture(key);
+	const askedAt = Date.now();
 	return {
 		handle,
 		answer(sources) {
 			handle.guardedWrite("answer-note", () => {
 				answeredWrites.delete(key);
-				if (sources.length > 0) answeredWrites.set(key, [...sources]);
+				if (sources.length > 0)
+					answeredWrites.set(key, { sources: [...sources], askedAt });
 			});
 		},
 		reread: () => claimLatestWrite(key),
@@ -725,9 +729,9 @@ export function noteCascadeWrite(
 	const key = normalizeMapKey(filePath);
 	latestWrites.bump(key);
 	answeredWrites.delete(key);
-	if (verdictSourceIds.length > 0)
-		answeredWrites.set(key, [...verdictSourceIds]);
-	return claimLatestWrite(key);
+	const write = claimLatestWrite(key);
+	write.answer(verdictSourceIds);
+	return write;
 }
 
 /**
@@ -736,6 +740,25 @@ export function noteCascadeWrite(
  * keeps its own tool id (#5804, `forgetCascadePendingNeighbor`).
  */
 export const PRIMARY_SERVER_SOURCES: readonly string[] = ["lsp"];
+
+/**
+ * Does `filePath`'s own check speak for it beside an edit whose bytes reached
+ * the language server at `editSentAt`? Only when the primary server answered a
+ * check that began after that (#6776): an older answer never saw the edit, in
+ * this turn or an earlier one. An unknown `editSentAt` is not covered.
+ */
+export function ownCheckCovers(
+	filePath: string,
+	editSentAt: number | undefined,
+): boolean {
+	const answer = answeredWrites.get(normalizeMapKey(filePath));
+	return (
+		answer !== undefined &&
+		editSentAt !== undefined &&
+		answer.askedAt > editSentAt &&
+		PRIMARY_SERVER_SOURCES.every((source) => answer.sources.includes(source))
+	);
+}
 
 /**
  * #5804: turn end, for a file pi wrote this turn. The write's own dispatch
@@ -753,7 +776,7 @@ export function settleCascadePendingAfterWrite(
 	at: number,
 ): boolean {
 	const key = normalizeMapKey(filePath);
-	const covered = answeredWrites.get(key) ?? [];
+	const covered = answeredWrites.get(key)?.sources ?? [];
 	forgetCascadePendingNeighbor(filePath, undefined, covered);
 	const entry = pendingNeighbors.get(key);
 	if (!entry)

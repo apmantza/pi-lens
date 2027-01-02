@@ -2955,7 +2955,8 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 				neighborCount: 1,
 				diagnosticCount: 1,
 				observedNeighborPaths: [n1],
-				checkedAt: Date.now(),
+				checkedAt: Date.now() - 1_000,
+				editSentAt: Date.now() - 1_000,
 			} as any);
 			edit(cacheManager, n1, env.tmpDir);
 			await turnEndOf(runtime, cacheManager, env.tmpDir);
@@ -2966,6 +2967,48 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 			env.cleanup();
 		}
 	});
+
+	// Recurrence (#6776): pi edits the importer, its check answers, and the next
+	// edit of the same turn breaks it. "Edited this turn" dropped the importer
+	// from the record and from the advisory, though its answer never saw the break.
+	it.each([
+		{ answer: "before", sentInMs: 1_000, pending: 1, named: true },
+		{ answer: "after", sentInMs: -1_000, pending: 0, named: false },
+	])(
+		"an importer pi edited, whose own check began $answer the edit that breaks it",
+		async ({ sentInMs, pending, named }) => {
+			const env = setupTestEnvironment("cascade-6776-importer-first-");
+			try {
+				const runtime = new RuntimeCoordinator();
+				const cacheManager = new CacheManager(false);
+				const cwd = env.tmpDir;
+				const [a, n1, n2] = ["a.ts", "n1.ts", "n2.ts"].map((f) =>
+					path.join(cwd, f),
+				);
+				runtime.beginTurn();
+				for (const file of [n1, n2, a]) edit(cacheManager, file, cwd);
+				runtime.appendCascadeRun({
+					filePath: a,
+					result: await computedResult(cwd, a, [[n1, ["n1 error"]]]),
+					neighborCount: 2,
+					diagnosticCount: 1,
+					observedNeighborPaths: [n1],
+					unconfirmed: {
+						count: 1,
+						servers: [{ serverId: "typescript", waitMs: 1000, paths: [n2] }],
+					},
+					editSentAt: Date.now() + sentInMs,
+				} as any);
+				const text = await turnEndOf(runtime, cacheManager, cwd);
+				const { listCascadePendingNeighbors } =
+					await import("../../clients/cascade-format.js");
+				expect(listCascadePendingNeighbors()).toHaveLength(pending);
+				expect(text.includes("typescript: n2.ts")).toBe(named);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 
 	describe("cascade_delivery: one terminal record per run", () => {
 		function deliveryRows(filePath: string) {

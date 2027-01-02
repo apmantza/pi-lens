@@ -228,23 +228,35 @@ describe("a dependent reached by name alone (#5055)", () => {
 		expect(run.indeterminate).toBeUndefined();
 	}, 60_000);
 
-	// Recurrence: a referrer edited in the same turn is the cascade's own
-	// primary (B10): its dispatch run is the authoritative answer, so naming it
-	// as an unproven dependent would double-report a file pi is already checking.
-	it("a referrer edited in the same turn is accounted for: the run still reads no_neighbors", async () => {
-		const c = KINDS[0];
-		const { run } = await cascadeAfterEdit(
-			c,
-			c.second,
-			[],
-			async (cascade, dir) => {
-				// The agent edited the dependent first; its own cascade run marks it primary.
-				await cascade(path.join(dir, c.dependent));
-			},
-		);
-		expect(run.skipReason).toBe("no_neighbors");
-		expect(run.indeterminate).toBeUndefined();
-	}, 60_000);
+	// Recurrence: naming a referrer whose own check has answered since the edit
+	// double-reports a file pi is already checking (B10). An answer from before
+	// the edit never saw it, and hid the referrer for the whole session (#6776).
+	it.each([
+		{ answer: "after", askedInMs: 60_000, skipReason: "no_neighbors" },
+		{ answer: "before", askedInMs: -60_000, skipReason: "indeterminate" },
+	])(
+		"a referrer whose own check began $answer the edit reads $skipReason",
+		async ({ askedInMs, skipReason }) => {
+			const c = KINDS[0];
+			const { run } = await cascadeAfterEdit(
+				c,
+				c.second,
+				[],
+				async (cascade, dir) => {
+					const dependent = path.join(dir, c.dependent);
+					await cascade(dependent);
+					const { noteCascadeWrite } =
+						await import("../../clients/cascade-format.js");
+					const askedAt = Date.now() + askedInMs;
+					const clock = vi.spyOn(Date, "now").mockReturnValue(askedAt);
+					noteCascadeWrite(dependent, ["lsp"]);
+					clock.mockRestore();
+				},
+			);
+			expect(run.skipReason).toBe(skipReason);
+		},
+		60_000,
+	);
 
 	// Recurrence: the exporter's own recursion. Its call to the changed symbol
 	// also stays on the name-only placeholder once a second definition exists,

@@ -18,6 +18,7 @@ import {
 	markCascadeUnansweredPrimariesDelivered,
 	recordDeliveredCascadeNeighbor,
 	renderCascadeResult,
+	ownCheckCovers,
 	settleCascadeWrites,
 } from "../cascade-format.js";
 import { cascadeSettleWaitMs } from "../cascade-budget.js";
@@ -564,7 +565,12 @@ function addResult(
 			// its own dispatch; the record keeps nothing for it, even when a
 			// run read it before the edit. #5804: `editedKeys` holds only the
 			// files whose write a language server answered for.
-			if (editedKeys.has(normalizeMapKey(n.filePath))) continue;
+			// #6776: and only when that answer came after the edit this run is of.
+			if (
+				editedKeys.has(normalizeMapKey(n.filePath)) &&
+				ownCheckCovers(n.filePath, sectionRun?.editSentAt)
+			)
+				continue;
 			if (primaryUnanswered.has(normalizeMapKey(n.filePath))) continue;
 			section.sectionObservations.push({
 				filePath: n.filePath,
@@ -1048,7 +1054,8 @@ async function tellUnconfirmed(
 		for (const group of run.unconfirmed?.servers ?? []) {
 			for (const neighborPath of group.paths) {
 				const nk = normalizeMapKey(neighborPath);
-				if (editedKeys.has(nk)) continue;
+				if (editedKeys.has(nk) && ownCheckCovers(neighborPath, run.editSentAt))
+					continue;
 				if (answeredLate.has(dependentKey(group.serverId, neighborPath)))
 					continue;
 				const observer = lastObserver.get(nk)?.run;

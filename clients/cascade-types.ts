@@ -183,6 +183,8 @@ export interface CascadeRun {
 	 * age; a re-parked deferred compute has none and reads "age unknown".
 	 */
 	checkedAt?: number;
+	/** When the language server got the edit this run is of (`ownCheckCovers`). */
+	editSentAt?: number;
 	/**
 	 * #1443: how many turn boundaries this run has survived without being
 	 * consumed. Stamped by `RuntimeCoordinator.beginTurn` when it carries a run
