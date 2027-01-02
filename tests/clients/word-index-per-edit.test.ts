@@ -7,6 +7,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { publishAgentDeletes } from "../../clients/agent-delete.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import {
 	buildWordIndex,
 	WORD_INDEX_MAX_BYTES,
@@ -22,7 +27,10 @@ import { countClockReads } from "../support/perf-harness.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 describe("refreshWordIndexForFile (#6776)", () => {
-	beforeEach(() => _resetWarmWordIndexCacheForTests());
+	beforeEach(() => {
+		_resetWarmWordIndexCacheForTests();
+		resetDegradationLedger();
+	});
 
 	it("puts the file on disk into the session's index, which searches then read", async () => {
 		const env = setupTestEnvironment("word-index-per-edit-");
@@ -62,6 +70,7 @@ describe("refreshWordIndexForFile (#6776)", () => {
 			expect(lease.index).toBeUndefined();
 			lease.release();
 			expect(_getWarmWordIndexCacheStateForTests().size).toBe(1);
+			expect(getDegradationSummary()).toEqual([]);
 		} finally {
 			env.cleanup();
 		}
@@ -81,6 +90,10 @@ describe("refreshWordIndexForFile (#6776)", () => {
 
 			expect(sessionIndex.postings.has("oldwidget")).toBe(true);
 			expect(sessionIndex.postings.has("renderwidget")).toBe(false);
+			// Nor does it become the live index.
+			const lease = acquireWarmWordIndex(env.tmpDir);
+			expect(lease.index).toBeUndefined();
+			lease.release();
 		} finally {
 			env.cleanup();
 		}
@@ -98,6 +111,50 @@ describe("refreshWordIndexForFile (#6776)", () => {
 
 			expect(sessionIndex.docCount).toBe(0);
 			expect(sessionIndex.postings.has("oldwidget")).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #6776: the drop has a caller. Without it search names a deleted file until
+	// the next session start.
+	it("drops a file the agent deleted", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-delete-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			const sessionIndex = buildWordIndex([
+				{ path: filePath, content: "export function oldWidget() {}" },
+			]);
+
+			await publishAgentDeletes({
+				root: env.tmpDir,
+				gone: [filePath],
+				source: "bash-delete",
+				wordIndex: sessionIndex,
+				lsp: false,
+			});
+
+			expect(sessionIndex.docCount).toBe(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps the document and records a file it cannot read", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-unreadable-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			fs.mkdirSync(filePath); // reading a folder fails, but it is not gone
+			const sessionIndex = buildWordIndex([
+				{ path: filePath, content: "export function oldWidget() {}" },
+			]);
+
+			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
+
+			expect(sessionIndex.docCount).toBe(1);
+			expect(getDegradationSummary().map((entry) => entry.kind)).toContain(
+				"word-index-refresh-failed",
+			);
 		} finally {
 			env.cleanup();
 		}
