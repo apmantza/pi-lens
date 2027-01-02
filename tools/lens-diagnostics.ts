@@ -3493,7 +3493,6 @@ async function formatFullMode(
 			reason: auxiliaryCoverageNote.trim(),
 		})),
 		...noteRows("stored findings", keptNote),
-		...noteRows("switched off", switchedOffNote),
 		...laneGaps,
 		...noteRows("scan", abortedPrefix),
 	];

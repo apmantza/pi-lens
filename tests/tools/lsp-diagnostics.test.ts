@@ -2150,6 +2150,57 @@ describe("lsp_diagnostics tool", () => {
 			}
 		});
 
+		// Recurrence: the scanner's gap hid the language's own, so a script read
+		// the file as checked by its language server (#6776).
+		it.each([
+			[
+				"a server that declares it gives none",
+				{ primaryNoDiagnostics: true, inconclusive: true },
+				"no server checks this file",
+			],
+			[
+				"a server with no pull provider that published nothing",
+				{ diagnosticsUnsupportedServerIds: ["marksman"] },
+				"inconclusive",
+			],
+			[
+				"a server that confirmed the file clean",
+				{ primaryAnswered: true, confirmation: "partial" },
+				undefined,
+			],
+		])(
+			"names the primary beside an unanswered auxiliary in batch data only when it did not answer: %s",
+			async (_name, answer, own) => {
+				mocked.cascadeTier = "tier3-silent";
+				(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+					diags: [],
+					primaryAnswered: false,
+					...answer,
+					unconfirmedServerIds: ["opengrep"],
+				});
+				const tmpDir = fs.mkdtempSync(
+					path.join(os.tmpdir(), "pi-lens-marksman-both-"),
+				);
+				const file = path.join(tmpDir, "a.md");
+				fs.writeFileSync(file, "# Example\n");
+				try {
+					const { structuredContent: data } = (await runMarkdown(
+						{ paths: [file], severity: "all", serverScope: "all", waitMs: 500 },
+						[file],
+					)) as { structuredContent?: ToolData };
+					expect(data?.notChecked).toEqual([
+						...(own ? [{ what: toDisplayPath(file), reason: own }] : []),
+						{
+							what: toDisplayPath(file),
+							reason: expect.stringContaining("opengrep did not answer"),
+						},
+					]);
+				} finally {
+					removeTempDirSync(tmpDir);
+				}
+			},
+		);
+
 		// #1470 F2: the WARM-ATTACH consumer path. A warm session never reaches the
 		// local `touchFile` branch above — `isWarmAttached()` sends every file to
 		// the incumbent instead — so the two tests below are the ones that actually

@@ -2527,6 +2527,7 @@ function batchOutcomeReason(result: FileDiagnosticResult): string | undefined {
 			: undefined) ??
 		// #4322: a file only auxiliaries answered for names its language server.
 		result.primaryUnavailable ??
+		(result.primaryNoDiagnostics ? "no server checks this file" : undefined) ??
 		// #5258: only an inconclusive file carries the no-answer wording; an
 		// unsupported or unavailable one keeps its specific reason below.
 		(result.outcome === "inconclusive"
@@ -3215,7 +3216,8 @@ async function runBatchFileDiagnostics(
 			const checked = r.outcome === "clean" || r.outcome === "findings";
 			const own = checked
 				? undefined
-				: (batchOutcomeReason(r) ?? (coverage ? undefined : r.outcome));
+				: (batchOutcomeReason(r) ??
+					(r.auxiliaryUnconfirmedOnly ? undefined : r.outcome));
 			return [own, coverage].flatMap((reason) =>
 				noteRows(shownFile(r.file), reason),
 			);
