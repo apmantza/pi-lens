@@ -1642,7 +1642,7 @@ describe("typed result for scripts", () => {
 			totalMatches: 0,
 			truncated: false,
 			matches,
-			files: [{ read: [], unread: [], skipped: 0, ...report(paths) }],
+			files: [{ named: paths, read: [], unread: [], ...report(paths) }],
 		});
 		return {
 			search: vi.fn(async (_p: string, _l: string, paths: string[]) =>
@@ -1681,10 +1681,9 @@ describe("typed result for scripts", () => {
 			"an empty file",
 			reporting(([file = ""]) => ({
 				unread: [{ file, reason: "emptyFile" }],
-				skipped: 1,
 			})),
 		],
-		["names lost to the output cap", reporting(() => ({ namesLost: true }))],
+		["a file no report speaks for", reporting(() => ({ named: [] }))],
 		["no report", { search: vi.fn().mockResolvedValue({ matches: [] }) }],
 	])("adds no row for %s", async (_name, overrides) => {
 		const { data } = await run(named, overrides);
@@ -1698,27 +1697,6 @@ describe("typed result for scripts", () => {
 		);
 		expect(data?.notChecked).toEqual([
 			{ what: tsx, reason: "the rule does not apply to it" },
-		]);
-	});
-
-	it("counts the unread files of a folder and names up to three", async () => {
-		const unread = ["d", "c", "b", "a"].map((file) => ({
-			file: path.resolve(file),
-			reason: "permissionDenied",
-		}));
-		const { data } = await run(
-			{ paths: ["src"] },
-			reporting(() => ({ unread, skipped: 4 })),
-		);
-		expect(data?.notChecked[0]?.what).toMatch(
-			/^4 files \(.*a, .*b, .*c, \.\.\.\)$/,
-		);
-		const countOnly = await run(
-			{ paths: ["src"] },
-			reporting(() => ({ skipped: 1 })),
-		);
-		expect(countOnly.data?.notChecked).toEqual([
-			{ what: "1 file", reason: "could not be read" },
 		]);
 	});
 

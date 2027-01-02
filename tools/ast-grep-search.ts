@@ -9,7 +9,6 @@ import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
 import { matchSnippet, type SgFileReport } from "../clients/sg-runner.js";
-import * as fs from "node:fs";
 import {
 	type AstGrepClient,
 	extractRuleLanguage,
@@ -161,25 +160,21 @@ function toData(
 const INJECTED_IN_HTML = new Set(["javascript", "typescript", "css"]);
 
 /**
- * What ast-grep did not look at (refs #6776), from its own report: each named
- * file it did not read as the searched language, and one row for the files it
- * could not read inside folders. A file with a match was looked at.
+ * The named files ast-grep did not look at (refs #6776), from its own report:
+ * each one it did not read as the searched language. A file with a match was
+ * looked at.
  */
 function notReadRows(
 	reports: SgFileReport[],
-	targets: string[],
 	matches: AstGrepMatch[],
 	lang: string,
 	cwd: string,
 ): NotChecked[] {
 	const base = toolBaseDir(cwd);
 	const key = (file: string) => normalizeMapKey(resolveHostToolPath(file, cwd));
-	const shown = (file: string) => showPath(base, file).toString();
 	const named = new Map(
-		targets
-			.filter((target) =>
-				fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
-			)
+		reports
+			.flatMap((report) => report.named)
 			.map((target) => [key(target), target]),
 	);
 	const searched = lang.toLowerCase();
@@ -201,9 +196,8 @@ function notReadRows(
 			})
 			.map((entry) => key(entry.file)),
 	]);
-	const judged = reports.length > 0 && !reports.some((r) => r.namesLost);
 	const rows: NotChecked[] = [];
-	for (const [id, target] of judged ? named : []) {
+	for (const [id, target] of named) {
 		const why = unread.get(id)?.reason;
 		// An empty file holds nothing to search.
 		if (looked.has(id) || why === "emptyFile") continue;
@@ -211,29 +205,12 @@ function notReadRows(
 			(e) => key(e.file) === id && e.language.toLowerCase() === searched,
 		);
 		rows.push({
-			what: shown(target),
+			what: showPath(base, target).toString(),
 			reason: why
 				? `could not be read (${why})`
 				: ofLanguage
 					? "the rule does not apply to it"
 					: `not a ${lang} file`,
-		});
-	}
-	const inFolders = [...unread].filter(([id]) => !named.has(id));
-	const names = inFolders
-		.filter(([, entry]) => entry.reason !== "emptyFile")
-		.map(([, entry]) => shown(entry.file))
-		.sort();
-	const notCounted = [...unread].length - names.length;
-	const count = Math.max(
-		names.length,
-		reports.reduce((sum, report) => sum + report.skipped, 0) - notCounted,
-	);
-	if (count > 0) {
-		const some = names.slice(0, 3).concat(count > 3 ? ["..."] : []);
-		rows.push({
-			what: `${count} file${count === 1 ? "" : "s"}${some.length ? ` (${some.join(", ")})` : ""}`,
-			reason: "could not be read",
 		});
 	}
 	return rows;
@@ -980,7 +957,6 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 				) => {
 					const rows = notReadRows(
 						reports ?? [],
-						searchPaths,
 						matches,
 						searched,
 						ctx.cwd || ".",

@@ -173,14 +173,12 @@ export interface SgResult {
 
 /** What `ast-grep --inspect` reports about one run (refs #6776). */
 export interface SgFileReport {
+	/** The named files this report speaks for. */
+	named: readonly string[];
 	/** The files read, once per language; `rules` is set by `scan` only. */
 	read: Array<{ file: string; language: string; rules?: number }>;
 	/** The files met and left unread, with ast-grep's own reason. */
 	unread: Array<{ file: string; reason: string }>;
-	/** How many files were left unread, which is known without their names. */
-	skipped: number;
-	/** The names were too much output, so no file can be called unread. */
-	namesLost?: boolean;
 }
 
 export type SgFailureKind =
@@ -338,23 +336,28 @@ const INSPECT_LINE = /^sg: (?:summary|entity)\|/;
 const INSPECT_READ =
 	/^sg: entity\|file\|(.+): language=([A-Za-z]+)(?:,appliedRuleCount=(\d+))?$/;
 const INSPECT_UNREAD = /^sg: entity\|file\|(.+): skipped=([A-Za-z]+)$/;
-const INSPECT_COUNT =
-	/^sg: summary\|file: scannedFileCount=\d+,skippedFileCount=(\d+)$/;
+/** The lines that say nothing about a file. */
+const INSPECT_OTHER =
+	/^sg: (?:summary\|(?:project|file|rule): |entity\|rule\|)/;
 
+/**
+ * `files` is absent when an `sg:` line is not one of the known forms: ast-grep
+ * writes errors into the middle of a line, and a torn report could call a file
+ * it read unread.
+ */
 function parseInspect(
 	stderr: string,
 	cwd: string,
-): { files: SgFileReport; stderr: string } {
-	const files: SgFileReport = { read: [], unread: [], skipped: 0 };
+): { files?: Pick<SgFileReport, "read" | "unread">; stderr: string } {
+	const files: Pick<SgFileReport, "read" | "unread"> = {
+		read: [],
+		unread: [],
+	};
 	const rest: string[] = [];
+	let known = true;
 	for (const line of stderr.split(/\r?\n/)) {
-		if (!INSPECT_LINE.test(line)) {
-			rest.push(line);
-			continue;
-		}
 		const [, readFile, language, rules] = INSPECT_READ.exec(line) ?? [];
 		const [, unreadFile, reason] = INSPECT_UNREAD.exec(line) ?? [];
-		const count = INSPECT_COUNT.exec(line)?.[1];
 		if (readFile && language) {
 			files.read.push({
 				file: path.resolve(cwd, readFile),
@@ -363,46 +366,40 @@ function parseInspect(
 			});
 		} else if (unreadFile && reason) {
 			files.unread.push({ file: path.resolve(cwd, unreadFile), reason });
-		} else if (count) {
-			files.skipped = Number(count);
+		} else if (line.startsWith("sg: ") && !INSPECT_OTHER.test(line)) {
+			known = false;
 		}
+		if (!INSPECT_LINE.test(line)) rest.push(line);
 	}
-	return { files, stderr: rest.join("\n") };
+	return { ...(known ? { files } : {}), stderr: rest.join("\n") };
 }
 
 /**
- * Run ast-grep and, when `targets` are given, learn which files it read
- * (refs #6776). Naming every file costs about 15 % on a large tree and counts
- * against the output cap, so a folder-only run asks for the count and asks
- * again for names only when a file was left unread. A version that refuses
- * `--inspect` answers without a report.
+ * Run ast-grep and, when a target is a file, learn whether it was read (refs
+ * #6776). A folder-only search asks for nothing. A run that refuses
+ * `--inspect`, or that the report pushed over the output cap, is repeated
+ * without it and claims nothing.
  */
 async function spawnReporting(
 	spawn: (inspectArgs: string[]) => Promise<SpawnResult>,
 	targets: readonly string[] | undefined,
 	cwd: string,
 ): Promise<{ result: SpawnResult; files?: SgFileReport }> {
-	if (!targets) return { result: await spawn([]) };
-	const named = targets.some((target) =>
+	const named = (targets ?? []).filter((target) =>
 		fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
 	);
-	let listed = named;
-	let result = await spawn(["--inspect", listed ? "entity" : "summary"]);
-	if (result.status === 2 && result.stderr.includes("'--inspect'"))
+	if (named.length === 0) return { result: await spawn([]) };
+	const result = await spawn(["--inspect", "entity"]);
+	if (
+		(result.status === 2 && result.stderr.includes("'--inspect'")) ||
+		truncatedByOutputCap(result)
+	)
 		return { result: await spawn([]) };
-	const namesLost = listed && truncatedByOutputCap(result);
-	if (namesLost) {
-		listed = false;
-		result = await spawn(["--inspect", "summary"]);
-	}
-	const parsed = parseInspect(result.stderr, cwd);
-	let files = namesLost ? { ...parsed.files, namesLost } : parsed.files;
-	if (!listed && !namesLost && files.skipped > 0) {
-		const again = await spawn(["--inspect", "entity"]);
-		if (!again.error && !truncatedByOutputCap(again))
-			files = parseInspect(again.stderr, cwd).files;
-	}
-	return { result: { ...result, stderr: parsed.stderr }, files };
+	const { files, stderr } = parseInspect(result.stderr, cwd);
+	return {
+		result: { ...result, stderr },
+		...(files ? { files: { named, ...files } } : {}),
+	};
 }
 
 /** The length-cut match text, shared by the listing and the typed rows. */

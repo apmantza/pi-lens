@@ -92,7 +92,6 @@ describe("ast_grep_search says what real ast-grep read", () => {
 			["a.rake", "foo 1\n"],
 			["x.xhtml", "<p>hi</p>\n"],
 			["s.html", "<script>foo(2)</script>\n"],
-			["lib/ok.ts", "bar(1);\n"],
 			["lib/locked.ts", "foo(1);\n"],
 			["lib/empty.ts", ""],
 		] as const) {
@@ -164,22 +163,6 @@ describe("ast_grep_search says what real ast-grep read", () => {
 		expect(skips).toEqual([]);
 		expect(data?.status).toBe("empty");
 	});
-
-	it.skipIf(!canLock).each([
-		["a folder", {}, ["lib"]],
-		["a folder, by rule", rule("typescript"), ["lib"]],
-	])(
-		"%s: an unreadable file is not read as empty",
-		async (_name, query, paths) => {
-			const { skips, data } = await search({ paths, ...query });
-			const what = "1 file (".concat(path.join("lib", "locked.ts"), ")");
-			expect(skips).toEqual(["⚠ Skipped, could not be read: ".concat(what)]);
-			expect(data).toMatchObject({
-				status: "unavailable",
-				notChecked: [{ what, reason: "could not be read" }],
-			});
-		},
-	);
 
 	it.skipIf(!canLock)("gives a named unreadable file its reason", async () => {
 		const { skips } = await search({ paths: ["lib/locked.ts"] });

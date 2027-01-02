@@ -204,10 +204,6 @@ describe("SgRunner", () => {
 			stderr: string,
 			extra: { status?: number; stdout?: string } = {},
 		) => ({ status: 0, error: undefined, stdout: "[]", stderr, ...extra });
-		const count = (skipped: number) =>
-			"sg: summary|file: scannedFileCount=3,skippedFileCount=".concat(
-				String(skipped),
-			);
 		const asked = () =>
 			safeSpawnAsync.mock.calls.map((call) => {
 				const args = call[1] as string[];
@@ -231,60 +227,71 @@ describe("SgRunner", () => {
 			});
 		}
 
+		const summary = "sg: summary|file: scannedFileCount=3,skippedFileCount=0";
+		const readLine = "sg: entity|file|a.ts: language=TypeScript";
+
 		it("keeps its own lines out of the failure checks", async () => {
 			safeSpawnAsync.mockResolvedValue(
-				reply(count(0), { status: 1, stdout: "" }),
+				reply(summary, { status: 1, stdout: "" }),
 			);
-			expect((await exec(root)).error).toBeUndefined();
+			expect((await exec(file)).error).toBeUndefined();
 			safeSpawnAsync.mockResolvedValue(
-				reply("sg: entityERROR: broke\n".concat(count(0)), {
-					status: 2,
-					stdout: "",
-				}),
+				reply("ERROR: broke\n".concat(summary), { status: 2, stdout: "" }),
 			);
-			expect((await exec(root)).error).toBe("sg: entityERROR: broke");
-			safeSpawnAsync.mockResolvedValue(
-				reply("ERROR: broke\n".concat(count(0)), { status: 2, stdout: "" }),
-			);
-			expect((await exec(root)).error).toBe("ERROR: broke");
+			expect((await exec(file)).error).toBe("ERROR: broke");
 		});
 
-		it("asks a folder for names only when a file was left unread", async () => {
-			safeSpawnAsync.mockResolvedValue(reply(count(0)));
-			await exec(root);
-			expect(asked()).toEqual(["summary"]);
-			safeSpawnAsync.mockClear();
-			safeSpawnAsync.mockResolvedValueOnce(reply(count(1)));
-			safeSpawnAsync.mockResolvedValueOnce(
+		// The two halves are what a folder error left of one line.
+		it("claims nothing for a run whose report has a torn line", async () => {
+			safeSpawnAsync.mockResolvedValue(
 				reply(
-					"sg: entity|file|a.ts: skipped=permissionDenied\n".concat(count(1)),
+					[
+						"sg: entityERROR: d/locked: Permission denied (os error 13)",
+						"|file|d/h.html: language=Html",
+						readLine,
+						summary,
+					].join("\n"),
 				),
 			);
-			const result = await exec(root);
-			expect(asked()).toEqual(["summary", "entity"]);
-			expect(result.files?.unread).toEqual([
-				{ file: path.resolve("a.ts"), reason: "permissionDenied" },
-			]);
+			expect((await exec(file)).files).toBeUndefined();
 		});
 
-		it("keeps the count when the names do not fit the output cap", async () => {
-			safeSpawnAsync.mockResolvedValueOnce(capKilledSpawnResult());
-			safeSpawnAsync.mockResolvedValueOnce(reply(count(2)));
-			const result = await exec(file);
-			expect(asked()).toEqual(["entity", "summary"]);
-			expect(result).toMatchObject({
-				files: { namesLost: true, skipped: 2 },
+		it("reports the named files, past the lines that name none", async () => {
+			safeSpawnAsync.mockResolvedValue(
+				reply(
+					[
+						"sg: summary|project: isProject=false",
+						"sg: entity|rule|r: finalSeverity=Hint",
+						readLine,
+						summary,
+						"sg: summary|rule: effectiveRuleCount=1,skippedRuleCount=0",
+					].join("\r\n"),
+				),
+			);
+			expect((await exec(file)).files).toEqual({
+				named: [file],
+				read: [{ file: path.resolve("a.ts"), language: "TypeScript" }],
+				unread: [],
 			});
-			expect(result.error).toBeUndefined();
 		});
 
-		it("searches without a report when the version refuses the flag", async () => {
-			safeSpawnAsync.mockResolvedValueOnce(
+		it("asks a folder for nothing", async () => {
+			safeSpawnAsync.mockResolvedValue(reply(""));
+			expect((await exec(root)).files).toBeUndefined();
+			expect(asked()).toEqual(["none"]);
+		});
+
+		it.each([
+			[
+				"the version refuses the flag",
 				reply("error: unexpected argument '--inspect' found", {
 					status: 2,
 					stdout: "",
 				}),
-			);
+			],
+			["the report passes the output cap", capKilledSpawnResult()],
+		])("searches again without a report when %s", async (_name, first) => {
+			safeSpawnAsync.mockResolvedValueOnce(first);
 			safeSpawnAsync.mockResolvedValueOnce(reply(""));
 			const result = await exec(file);
 			expect(asked()).toEqual(["entity", "none"]);
