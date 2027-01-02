@@ -46,8 +46,8 @@ Two Claude Code hooks, in `settings.json`, run checks without a tool call:
 Both hooks reach the running server over a socket for the project (a named pipe
 on Windows). One server holds the socket for a project, and every client's hooks
 reach that server. A server that finds the socket taken runs without it and
-records `mcp-warm-socket-held` in `pilens_health`. It does not take over when the
-first server exits, so start a new server then.
+records `mcp-warm-socket-held`, which `pilens_health` shows (off by default). It
+does not take over when the first server exits, so start a new server then.
 
 The **edit hook** (`--hook`) checks the file, with language servers, in the
 running server. Its report reaches the agent: every error, old ones too, a
@@ -90,9 +90,10 @@ including one that the hook checked while no server was running.
   0 is not "clean". Check the `lsp` field (`ran`, `status`, `diagnosticCount`),
   or use `warm`.
 
-To measure a change to pi-lens, run `pilens_rebuild`, then `pilens_analyze` with
-`mode: "fresh"`, then `pilens_latency`. `pilens_rebuild` is listed only in a
-checkout that can rebuild itself.
+To measure a change to pi-lens, turn on `pilens_rebuild` and `pilens_latency`.
+Both are off by default, see the tool table. Run `pilens_rebuild`, then
+`pilens_analyze` with `mode: "fresh"`, then `pilens_latency`. `pilens_rebuild` is
+listed only in a checkout that can rebuild itself.
 
 ## MCP tool surface
 
@@ -104,14 +105,14 @@ checkout that can rebuild itself.
 | `pilens_diagnostics` | `lens_diagnostics` | session or LSP diagnostics, selected by `source`, `scope`, and `severity`. `auxiliary` (`summary` default, `full`, `none`) groups, inlines, or omits auxiliary scanner findings; `includeRules`/`excludeRules` filter by `tool:rule`, bare rule, or `tool:*` (exclude wins); `ruleOffset` pages the auxiliary summary within the 16,000-character output budget. Omitted/filtered counts and any `nextRuleOffset` appear in the rendered text, since MCP strips `details`. |
 | `pilens_effective_config` | `effective_config` | resolved configuration and provenance, plus a digest of every config path inspected. Adding, removing or editing a readable config file resets the MCP session on the next call; edits to a file that stays unreadable (including one over 1 MiB) do not. |
 | `pilens_project_scan` | `scanProjectDiagnostics` | project-wide cheap scan. |
-| `pilens_latency` | `getLatencyReports` | latency records (latency.log schema). **Review-loop measurement.** |
-| `pilens_health` | `/lens-health` internals | runtime health snapshot. |
+| `pilens_latency` | `getLatencyReports` | latency records (latency.log schema). **Review-loop measurement.** Off by default (`tools.latency.enabled: true`). |
+| `pilens_health` | `/lens-health` internals | runtime health snapshot. Off by default (`tools.health.enabled: true`). |
 | `pilens_lsp_navigation` | `lsp_navigation` | IDE-style LSP navigation. |
 | `pilens_module_report` | `module_report` | navigable module outline and dependents. |
 | `pilens_project_report` | `project_report` | project-level structure and diagnostics report. |
 | `pilens_read_enclosing` | `read_enclosing` | read the smallest enclosing symbol or callback. |
 | `pilens_read_symbol` | `read_symbol` | read one symbol body. |
-| `pilens_rebuild` | `npm run build:dist` | rebuild dist so `fresh` reflects the latest commit. Makes the loop self-contained. |
+| `pilens_rebuild` | `npm run build:dist` | rebuild dist so `fresh` reflects the latest commit. Makes the loop self-contained. Off by default (`tools.rebuild.enabled: true`). |
 | `pilens_session_end` | session lifecycle | close the MCP session and flush lifecycle state. |
 | `pilens_session_start` | session lifecycle | initialize session state and caches. |
 | `pilens_symbol_search` | `symbol_search` | search the persisted symbol index. |

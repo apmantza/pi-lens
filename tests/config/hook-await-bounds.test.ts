@@ -2044,16 +2044,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"whole files rather than walking reachability.",
 		owner: "#2523 slice 2",
 	},
-	"mcp/server.ts#callTool:4b0b855d~76e20372": {
-		family: "hook-await",
-		site: "off-hook",
-		reason:
-			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
-			"pilens_* tool for an answer and is waiting for it. No pi hook " +
-			"is involved, so no hook budget applies; the await scan covers " +
-			"whole files rather than walking reachability.",
-		owner: "#2523 slice 2",
-	},
 	"mcp/server.ts#callTool:5c4ca6a0~4f3f69c0": {
 		family: "hook-await",
 		site: "off-hook",
@@ -2262,6 +2252,16 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"reader now has, registered once here for the MCP mirror. Re-keyed " +
 			"at #5393 r2: the same await, its call text gained `filterOnly`.",
 		owner: "#5371",
+	},
+	"mcp/server.ts#callTool:e9d245b3~34f346ac": {
+		family: "hook-await",
+		site: "off-hook",
+		reason:
+			"MCP tool-REQUEST handler (`callTool`): an agent asked a " +
+			"pilens_* tool for an answer and is waiting for it. No pi hook " +
+			"is involved, so no hook budget applies; the await scan covers " +
+			"whole files rather than walking reachability.",
+		owner: "#2523 slice 2",
 	},
 	"mcp/server.ts#ensureReady:9d37dcc9~2d2d543a": {
 		family: "hook-await",

@@ -341,8 +341,9 @@ prefix: `pilens_diagnostics`, `pilens_analyze`, `pilens_module_report`,
 `pilens_symbol_search`, `pilens_read_symbol`, `pilens_read_enclosing`,
 `pilens_project_report`, `pilens_project_scan`, `pilens_lsp_navigation`,
 `pilens_ast_grep_search`/`pilens_ast_grep_replace`,
-`pilens_session_start`/`pilens_turn_end`, `pilens_health`, `pilens_latency`,
-`pilens_rebuild` (source checkouts only). Note MCP has **no read-guard** — mirror reads
+`pilens_session_start`/`pilens_turn_end`. `pilens_health`, `pilens_latency` and
+`pilens_rebuild` (source checkouts only) are off by default; the user turns one
+on with `tools.<health|latency|rebuild>.enabled: true`. Note MCP has **no read-guard** — mirror reads
 don't record edit coverage. Prefer the **warm** review path; MCP `fresh` mode
 cold-spawns the LSP and honestly under-reports it (never a silent clean `0`).
 

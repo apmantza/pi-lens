@@ -72,7 +72,6 @@ import {
 	MAX_TIMER_DELAY_MS,
 	positiveIntEnv,
 	testNpmScriptOverride,
-	testOnlyEnv,
 } from "../env-utils.js";
 import {
 	isFullyQualified,
@@ -96,6 +95,11 @@ import { createGunzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { downloadInstallerFile as streamDownloadInstallerFile } from "./download.js";
 import { extractVersionToken } from "./version-token.js";
+import {
+	installerPlatform,
+	moveIntoPlace,
+	removeScratch,
+} from "./move-into-place.js";
 import { TRANSIENT_MAX_COOLDOWN_MS } from "../dispatch/runners/utils/availability-policy.js";
 import {
 	getDegradationLedgerGeneration,
@@ -573,7 +577,10 @@ async function publishStaged(
 		(a, b) => Number(b === payload) - Number(a === payload),
 	);
 	for (const name of names) {
-		await fs.rename(path.join(stageDir, name), path.join(GITHUB_BIN_DIR, name));
+		await moveIntoPlace(
+			path.join(stageDir, name),
+			path.join(GITHUB_BIN_DIR, name),
+		);
 	}
 	return destination;
 }
@@ -616,15 +623,6 @@ export async function installedFileStamp(
 // Debug flag - set via PI_LENS_DEBUG=1 or --debug
 const DEBUG =
 	process.env.PI_LENS_DEBUG === "1" || process.argv.includes("--debug");
-
-/** Test-only platform seam for Windows resource-layout coverage on Linux CI. */
-function installerPlatform(): NodeJS.Platform {
-	const override = testOnlyEnv("PI_LENS_TEST_PLATFORM");
-	if (override === "win32" || override === "linux") {
-		return override;
-	}
-	return process.platform;
-}
 
 /**
  * Log debug messages only when DEBUG is enabled
@@ -4782,7 +4780,7 @@ async function installGitHubTool(
 			`github-install ${tool.id}: downloaded ${asset.name} (${downloadedBytes} bytes, ${Date.now() - downloadStart}ms)`,
 		);
 	} catch (err) {
-		await fs.rm(downloadPath, { force: true });
+		await removeScratch(downloadPath);
 		recordDegradationOnce({
 			kind: "managed-tool-download",
 			subject: tool.id,
@@ -4803,7 +4801,7 @@ async function installGitHubTool(
 				stageDir,
 				`${tool.id}${assetName.endsWith(".phar") ? ".phar" : ".jar"}`,
 			);
-			await fs.rename(downloadPath, assetPath);
+			await moveIntoPlace(downloadPath, assetPath);
 			if (!isWindows) await fs.chmod(assetPath, 0o750);
 			const launcherName = isWindows ? `${binaryName}.bat` : binaryName;
 			destPath = path.join(stageDir, launcherName);
@@ -4825,13 +4823,16 @@ async function installGitHubTool(
 				createGunzip(),
 				createWriteStream(decompressedPath),
 			);
-			await fs.rename(decompressedPath, destPath);
+			await moveIntoPlace(decompressedPath, destPath);
 			if (!isWindows) await fs.chmod(destPath, 0o750);
 		} else if (assetName.endsWith(".tar.gz") || assetName.endsWith(".tar.xz")) {
 			// Write archive to temp file, extract with system tar
 			const tmpArchive = path.join(GITHUB_BIN_DIR, `_tmp_${assetName}`);
-			await fs.rename(downloadPath, tmpArchive);
+			await moveIntoPlace(downloadPath, tmpArchive);
 			const tmpDir = path.join(GITHUB_BIN_DIR, `_tmp_extract_${tool.id}`);
+			// An earlier run's leftover would be searched beside the new archive,
+			// and its older binary published. A failure here stops the install.
+			await fs.rm(tmpDir, { recursive: true, force: true });
 			await fs.mkdir(tmpDir, { recursive: true });
 
 			const extracted = await runCommand(
@@ -4839,10 +4840,10 @@ async function installGitHubTool(
 				["xf", tmpArchive, "-C", tmpDir],
 				GITHUB_BIN_DIR,
 			);
-			await fs.rm(tmpArchive, { force: true });
+			await removeScratch(tmpArchive);
 
 			if (!extracted) {
-				await fs.rm(tmpDir, { recursive: true, force: true });
+				await removeScratch(tmpDir);
 				logSessionStart(
 					`github-install ${tool.id}: tar extraction failed for ${assetName}`,
 				);
@@ -4861,7 +4862,7 @@ async function installGitHubTool(
 				getArchiveBinaryCandidates(tarBinaryName, platform, assetName),
 			);
 			if (!tarSrcBinary) {
-				await fs.rm(tmpDir, { recursive: true, force: true });
+				await removeScratch(tmpDir);
 				logSessionStart(
 					`github-install ${tool.id}: binary candidates ${JSON.stringify(
 						getArchiveBinaryCandidates(tarBinaryName, platform, assetName),
@@ -4869,20 +4870,20 @@ async function installGitHubTool(
 				);
 				return undefined;
 			}
-			await fs.rename(tarSrcBinary, destPath);
-			await fs.rm(tmpDir, { recursive: true, force: true });
+			await moveIntoPlace(tarSrcBinary, destPath);
+			await removeScratch(tmpDir);
 			if (!isWindows) await fs.chmod(destPath, 0o750);
 		} else if (assetName.endsWith(".zip")) {
 			const tmpArchive = path.join(GITHUB_BIN_DIR, `_tmp_${assetName}`);
-			await fs.rename(downloadPath, tmpArchive);
+			await moveIntoPlace(downloadPath, tmpArchive);
 			const tmpDir = path.join(GITHUB_BIN_DIR, `_tmp_extract_${tool.id}`);
 
 			const unpacked = await unpackArchive(tmpArchive, tmpDir);
 
-			await fs.rm(tmpArchive, { force: true });
+			await removeScratch(tmpArchive);
 
 			if (!unpacked.ok) {
-				await fs.rm(tmpDir, { recursive: true, force: true });
+				await removeScratch(tmpDir);
 				reportUnpackFailure(tool.id, "zip", unpacked);
 				logSessionStart(
 					`github-install ${tool.id}: zip extraction failed for ${assetName} (${unpacked.reason}: ${unpacked.detail})`,
@@ -4897,7 +4898,7 @@ async function installGitHubTool(
 				getArchiveBinaryCandidates(archiveBinaryName, platform, assetName),
 			);
 			if (!srcBinary) {
-				await fs.rm(tmpDir, { recursive: true, force: true });
+				await removeScratch(tmpDir);
 				logSessionStart(
 					`github-install ${tool.id}: binary candidates ${JSON.stringify(
 						getArchiveBinaryCandidates(archiveBinaryName, platform, assetName),
@@ -4909,19 +4910,19 @@ async function installGitHubTool(
 				const siblingDir = path.dirname(srcBinary);
 				for (const entry of await fs.readdir(siblingDir)) {
 					if (entry.toLowerCase().endsWith(".dll")) {
-						await fs.rename(
+						await moveIntoPlace(
 							path.join(siblingDir, entry),
 							path.join(stageDir, entry),
 						);
 					}
 				}
 			}
-			await fs.rename(srcBinary, destPath);
-			await fs.rm(tmpDir, { recursive: true, force: true });
+			await moveIntoPlace(srcBinary, destPath);
+			await removeScratch(tmpDir);
 			if (!isWindows) await fs.chmod(destPath, 0o750);
 		} else {
 			// Bare binary (e.g. shfmt_*_linux_amd64)
-			await fs.rename(downloadPath, destPath);
+			await moveIntoPlace(downloadPath, destPath);
 			if (!isWindows) await fs.chmod(destPath, 0o750);
 		}
 
@@ -4945,12 +4946,12 @@ async function installGitHubTool(
 					extraAsset.browser_download_url,
 					extraPath,
 				);
-				await fs.rename(extraPath, path.join(stageDir, extraName));
+				await moveIntoPlace(extraPath, path.join(stageDir, extraName));
 				logSessionStart(
 					`github-install ${tool.id}: installed extra asset ${extraName} (${bytes} bytes)`,
 				);
 			} catch (err) {
-				await fs.rm(extraPath, { force: true });
+				await removeScratch(extraPath);
 				recordDegradationOnce({
 					kind: "managed-tool-download",
 					subject: `${tool.id}:${extraName}`,
@@ -4979,9 +4980,9 @@ async function installGitHubTool(
 		);
 		return undefined;
 	} finally {
-		await fs.rm(downloadPath, { force: true });
-		await fs.rm(`${downloadPath}.decompressed`, { force: true });
-		await fs.rm(stageDir, { recursive: true, force: true });
+		await removeScratch(downloadPath);
+		await removeScratch(`${downloadPath}.decompressed`);
+		await removeScratch(stageDir);
 	}
 }
 
@@ -5795,7 +5796,7 @@ async function installMavenTool(
 	try {
 		await streamDownloadInstallerFile(url, jarDownloadPath);
 	} catch (err) {
-		await fs.rm(jarDownloadPath, { force: true });
+		await removeScratch(jarDownloadPath);
 		recordDegradationOnce({
 			kind: "managed-tool-download",
 			subject: tool.id,
@@ -5815,7 +5816,7 @@ async function installMavenTool(
 		assertManagedBinDirInsidePinnedHome(tool.id);
 		await fs.mkdir(stageDir, { recursive: true });
 		const jarPath = path.join(stageDir, `${tool.id}.jar`);
-		await fs.rename(jarDownloadPath, jarPath);
+		await moveIntoPlace(jarDownloadPath, jarPath);
 
 		// Launcher so the tool resolves as a normal command in the managed bin.
 		const launcherName = isWindows ? `${binaryName}.bat` : binaryName;
@@ -5844,14 +5845,13 @@ async function installMavenTool(
 		debugLog(`[maven] installed ${tool.name} → ${published}`);
 		return published;
 	} catch (err) {
-		await fs.rm(jarDownloadPath, { force: true });
 		logSessionStart(
 			`maven-install ${tool.id}: install failed: ${(err as Error).message}`,
 		);
 		return undefined;
 	} finally {
-		await fs.rm(jarDownloadPath, { force: true });
-		await fs.rm(stageDir, { recursive: true, force: true });
+		await removeScratch(jarDownloadPath);
+		await removeScratch(stageDir);
 	}
 }
 
@@ -5930,8 +5930,8 @@ async function stripExtractedArchiveRoot(
 		if (entries.length !== 1 || !entry?.isDirectory()) return false;
 		const root = path.join(dir, entry.name);
 		for (const child of await fs.readdir(root))
-			await fs.rename(path.join(root, child), path.join(dir, child));
-		await fs.rm(root, { recursive: true, force: true });
+			await moveIntoPlace(path.join(root, child), path.join(dir, child));
+		await removeScratch(root);
 	}
 	return true;
 }
@@ -5944,10 +5944,10 @@ async function stripExtractedArchiveRoot(
  * Both renames are same-volume directory renames (TOOLS_DIR never spans a
  * filesystem boundary here), so each one individually is as close to atomic
  * as the OS gives us. The gap between them — `finalDir` briefly absent — is
- * unavoidable without OS-level directory-swap support, but it is now
- * MICROSECONDS, not "however long the network download and tar extraction
- * take", and a failure on the second rename restores the backup rather than
- * leaving `finalDir` gone.
+ * unavoidable without OS-level directory-swap support, but it is now one
+ * rename, plus up to 3.1 s of waits when Windows holds the new tree, not
+ * "however long the network download and tar extraction take". A failure on
+ * the second rename restores the backup rather than leaving `finalDir` gone.
  *
  * Worst case (#1759 review R4): the second rename AND the rollback rename it
  * triggers both fail (e.g. the volume went read-only mid-swap). `finalDir` is
@@ -5984,11 +5984,11 @@ export async function swapExtractedDir(
 		if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
 	}
 	try {
-		await fs.rename(tmpDir, finalDir);
+		await moveIntoPlace(tmpDir, finalDir);
 	} catch (err) {
 		if (hadPrevious) {
 			try {
-				await fs.rename(backupDir, finalDir);
+				await moveIntoPlace(backupDir, finalDir);
 			} catch (rollbackErr) {
 				// The double-failure worst case: `finalDir` is empty and the only
 				// surviving copy is the orphan at `backupDir`. Record it — this is
@@ -6007,7 +6007,7 @@ export async function swapExtractedDir(
 		throw err;
 	}
 	if (hadPrevious) {
-		await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+		await removeScratch(backupDir);
 	}
 }
 
@@ -6081,7 +6081,7 @@ async function installArchiveTool(
 		({ bytes: archiveBytes, sha256: archiveDigest } =
 			await streamDownloadInstallerFile(url, archiveDownloadPath));
 	} catch (err) {
-		await fs.rm(archiveDownloadPath, { force: true });
+		await removeScratch(archiveDownloadPath);
 		recordDegradationOnce({
 			kind: "managed-tool-download",
 			subject: tool.id,
@@ -6114,7 +6114,7 @@ async function installArchiveTool(
 		logSessionStart(
 			`archive-install ${tool.id}: refused ${reason} (got ${digest}, pinned ${pinned ?? "none"}) — keeping installed version`,
 		);
-		await fs.rm(archiveDownloadPath, { force: true });
+		await removeScratch(archiveDownloadPath);
 		return undefined;
 	}
 
@@ -6133,7 +6133,7 @@ async function installArchiveTool(
 	const tmpArchive = path.join(TOOLS_DIR, archiveName);
 	try {
 		await fs.mkdir(TOOLS_DIR, { recursive: true });
-		await fs.rename(archiveDownloadPath, tmpArchive);
+		await moveIntoPlace(archiveDownloadPath, tmpArchive);
 
 		// `--strip-components=N` drops N leading path components. Default 1 drops a
 		// versioned top-level dir so a launcher path stays stable (bin/… not
@@ -6146,15 +6146,13 @@ async function installArchiveTool(
 			tmpExtractDir,
 			stripComponents,
 		);
-		await fs.rm(tmpArchive, { force: true });
+		await removeScratch(tmpArchive);
 		if (!unpacked.ok) {
 			reportUnpackFailure(tool.id, archiveKind, unpacked);
 			logSessionStart(
 				`archive-install ${tool.id}: ${archiveKind} extraction failed (${unpacked.reason}: ${unpacked.detail}) — keeping installed version`,
 			);
-			await fs
-				.rm(tmpExtractDir, { recursive: true, force: true })
-				.catch(() => {});
+			await removeScratch(tmpExtractDir);
 			return undefined;
 		}
 		if (
@@ -6169,9 +6167,7 @@ async function installArchiveTool(
 			logSessionStart(
 				`archive-install ${tool.id}: ${archiveKind} layout invalid — keeping installed version`,
 			);
-			await fs
-				.rm(tmpExtractDir, { recursive: true, force: true })
-				.catch(() => {});
+			await removeScratch(tmpExtractDir);
 			return undefined;
 		}
 
@@ -6195,9 +6191,7 @@ async function installArchiveTool(
 				logSessionStart(
 					`archive-install ${tool.id}: ${archiveKind} marker missing after extraction — keeping installed version`,
 				);
-				await fs
-					.rm(tmpExtractDir, { recursive: true, force: true })
-					.catch(() => {});
+				await removeScratch(tmpExtractDir);
 				return undefined;
 			}
 			await swapExtractedDir(tool.id, tmpExtractDir, extractDir);
@@ -6226,9 +6220,7 @@ async function installArchiveTool(
 			logSessionStart(
 				`archive-install ${tool.id}: ${archiveKind} launcher missing after extraction — keeping installed version`,
 			);
-			await fs
-				.rm(tmpExtractDir, { recursive: true, force: true })
-				.catch(() => {});
+			await removeScratch(tmpExtractDir);
 			return undefined;
 		}
 		if (!isWindows) await fs.chmod(tmpResolvedInner, 0o750).catch(() => {});
@@ -6251,9 +6243,7 @@ async function installArchiveTool(
 			logSessionStart(
 				`archive-install ${tool.id}: ${archiveKind} launcher is empty or not executable — keeping installed version`,
 			);
-			await fs
-				.rm(tmpExtractDir, { recursive: true, force: true })
-				.catch(() => {});
+			await removeScratch(tmpExtractDir);
 			return undefined;
 		}
 
@@ -6267,7 +6257,7 @@ async function installArchiveTool(
 				path.join(extractDir, path.relative(tmpExtractDir, tmpResolvedInner)),
 			))
 		) {
-			await fs.rm(tmpExtractDir, { recursive: true, force: true });
+			await removeScratch(tmpExtractDir);
 			return undefined;
 		}
 
@@ -6310,11 +6300,9 @@ async function installArchiveTool(
 		debugLog(`[archive] installed ${tool.name} → ${shimPath}`);
 		return shimPath;
 	} catch (err) {
-		await fs.rm(archiveDownloadPath, { force: true }).catch(() => {});
-		await fs.rm(tmpArchive, { force: true }).catch(() => {});
-		await fs
-			.rm(tmpExtractDir, { recursive: true, force: true })
-			.catch(() => {});
+		await removeScratch(archiveDownloadPath);
+		await removeScratch(tmpArchive);
+		await removeScratch(tmpExtractDir);
 		logSessionStart(
 			`archive-install ${tool.id}: install failed: ${(err as Error).message} — keeping installed version`,
 		);

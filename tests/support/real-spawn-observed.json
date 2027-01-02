@@ -1790,6 +1790,13 @@
       "spawn:node via tests/mcp/harness.ts:98"
     ]
   },
+  "mcp/developer-tools.test.ts": {
+    "reason": "drives the real MCP stdio server: the defaults must hold in tools/list and tools/call of a server process that reads its own cwd's config, which a mock would not prove (#4835).",
+    "routes": [
+      "spawn:node via tests/mcp/harness.ts:98",
+      "spawnSync:ps via tests/support/process-tree.ts:87"
+    ]
+  },
   "mcp/effective-config-launch-not-found-6051.smoke.test.ts": {
     "reason": "#6051: the text a host agent reads is rendered by the MCP server child, in whose process the launch record lives, so the case needs the real stdio server (the harness's `node`) and a real failed spawn of an absent binary in that child (empty PATH, install kill switch on). A mocked server would seed the record the line renders.",
     "routes": [

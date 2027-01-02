@@ -737,7 +737,8 @@ describe("index.ts extension wiring", () => {
 			const health = ctx.notifications.map((n) => n.message).join("\n");
 			expect(health).toContain("Tools enabled:");
 			expect(health).toContain(
-				"Tools disabled: ast_grep_replace, health (2 total)",
+				// latency and rebuild are off by default (#4835).
+				"Tools disabled: ast_grep_replace, health, latency, rebuild (4 total)",
 			);
 			expect(health).not.toContain(
 				"Tools disabled: ast_grep_replace, health and",

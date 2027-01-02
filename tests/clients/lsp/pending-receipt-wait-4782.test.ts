@@ -522,3 +522,123 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 		expect(readFinding).not.toHaveBeenCalled();
 	});
 });
+
+// #6094: a pull answer must not end the wait while a publish for the file sits
+// in the quiet window. Measured on rust-analyzer 1.100.0: the publish with the
+// error arrived, the empty pull ended the wait before it was stored (8 of 16
+// edits). Real wait and publish handler; the pull reply is the only double.
+describe("#6094: a pull answer waits for a pending publish", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	function pullHarness(items: LSPDiagnostic[]) {
+		const harnessed = harness({
+			workspaceDiagnosticsSupport: {
+				advertised: true,
+				mode: "pull",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "static",
+			},
+		});
+		vi.mocked(harnessed.state.connection.sendRequest).mockResolvedValue({
+			kind: "full",
+			items,
+		});
+		return harnessed;
+	}
+	// A wait that met a pending publish pays a second quiet window after the
+	// store, as every push answer does. The first empty pull is held this long before it may end the wait
+	// (FIRST_EMPTY_ANSWER_HOLD_MS); a publish just before the end of the hold
+	// is still in its quiet window then.
+	const HOLD_MS = 400;
+	/** Start a wait; publish `diagnostics` shortly before the hold ends. */
+	async function waitWithLatePublish(
+		diagnostics: LSPDiagnostic[],
+		version?: number,
+	) {
+		const { state, publish } = pullHarness([]);
+		const started = startWait(state);
+		await vi.advanceTimersByTimeAsync(HOLD_MS - 50);
+		publish({
+			uri: URI,
+			diagnostics,
+			...(version !== undefined && { version }),
+		});
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await started.wait;
+		return started.settled;
+	}
+	const HINT: LSPDiagnostic = {
+		...STALE,
+		severity: 4,
+		message: "a pulled hint",
+	};
+
+	it("reads the pending error before an empty pull ends the wait", async () => {
+		const settled = await waitWithLatePublish([FOUND]);
+
+		expect(settled.read).toEqual([FOUND]);
+		expect(settled.at).toBe(HOLD_MS - 50 + 2 * QUIET_MS);
+	});
+
+	// The same shape on the other pull answer: a pulled hint is not the pushed
+	// error that is still on its way.
+	it("reads the pending error before a found pull ends the wait", async () => {
+		const { state, publish } = pullHarness([HINT]);
+		publish({ uri: URI, diagnostics: [FOUND] });
+
+		const { wait, settled } = startWait(state);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await wait;
+
+		expect(settled.read).toEqual([FOUND]);
+		expect(settled.at).toBe(2 * QUIET_MS);
+	});
+
+	// Control: a clean edit with nothing pending is not delayed.
+	it("ends the wait with the hold on an empty pull with no pending publish", async () => {
+		const { state } = pullHarness([]);
+
+		const { wait, settled } = startWait(state);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await wait;
+
+		expect(settled.at).toBe(HOLD_MS);
+	});
+
+	// Control: a pending empty publish reads clean, within the quiet window.
+	it("reads clean after a pending empty publish", async () => {
+		const settled = await waitWithLatePublish([]);
+
+		expect(settled.read).toEqual([]);
+		expect(settled.at).toBe(HOLD_MS - 50 + 2 * QUIET_MS);
+	});
+
+	// An empty publish about older text is dropped at store time and holds the
+	// wait for no longer than its quiet window.
+	it("ends the wait when an older version's empty publish is dropped", async () => {
+		const settled = await waitWithLatePublish([], 0);
+
+		expect(settled.at).toBe(HOLD_MS - 50 + QUIET_MS);
+	});
+
+	// A server that never stops publishing ends the wait at its deadline.
+	it("ends at the deadline while a publish stays pending", async () => {
+		const { state, publish } = pullHarness([]);
+		publish({ uri: URI, diagnostics: [FOUND] });
+
+		const { wait, settled } = startWait(state);
+		for (let at = 0; at < WAIT_MS; at += QUIET_MS - 50) {
+			await vi.advanceTimersByTimeAsync(QUIET_MS - 50);
+			publish({ uri: URI, diagnostics: [FOUND] });
+		}
+		await wait;
+
+		expect(settled.at).toBe(WAIT_MS);
+	});
+});

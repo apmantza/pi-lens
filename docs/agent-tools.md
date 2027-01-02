@@ -346,7 +346,8 @@ alone.
 - **Health, latency and the cheap project scan are not pi tools.** pi has the
   `/lens-health` slash command ([tools.md](tools.md)); the MCP mirror alone
   exposes `pilens_health`, `pilens_latency` and `pilens_project_scan`
-  ([mcp.md](mcp.md)).
+  ([mcp.md](mcp.md)). `pilens_health` and `pilens_latency` are off by default
+  (`tools.health.enabled: true`, `tools.latency.enabled: true`).
 - **`lens_diagnostics mode=full`** — full project-wide review: LSP + the cached
   heavyweight analyzers (jscpd, madge, gitleaks, govulncheck, trivy, dead-code)
   folded in via `refreshRunners`.

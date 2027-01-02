@@ -331,7 +331,7 @@ describe("pilens_symbol_search footer on a stale snapshot (#5104)", () => {
 		const footer = text.split("\n\n")[1]?.split("\n");
 		expect(footer).toEqual([
 			"Index covers 1 files.",
-			"Project snapshot last updated 2h ago; run pilens_analyze on recently-changed files, pilens_session_start, or pilens_rebuild to refresh it.",
+			"Project snapshot last updated 2h ago. Run pilens_analyze on recently-changed files or pilens_session_start to refresh it.",
 			"Next: pilens_module_report auth.ts",
 		]);
 	}, 30_000);
