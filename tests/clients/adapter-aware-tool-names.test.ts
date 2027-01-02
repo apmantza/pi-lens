@@ -261,9 +261,16 @@ describe("#2535 adapter-aware agent tool names", () => {
 			{ strings: "keep" },
 		);
 		expect(source).toContain("host: ctx.host ?? ");
-		const callStart = source.indexOf("generatedSkipNotice(projectSnapshot,");
+		// #6758: the notice is written in the notes module, from the host the
+		// tool hands it.
+		expect(source).toMatch(/analyzerNotes\(\{[^}]*\bhost,/);
+		const notes = stripSource(
+			fs.readFileSync("tools/lens-diagnostics-notes.ts", "utf8"),
+			{ strings: "keep" },
+		);
+		const callStart = notes.indexOf("generatedSkipNotice(projectSnapshot,");
 		expect(callStart).toBeGreaterThanOrEqual(0);
-		const call = source.slice(callStart, source.indexOf(")", callStart));
+		const call = notes.slice(callStart, notes.indexOf(")", callStart));
 		expect(call).toContain("host");
 	});
 

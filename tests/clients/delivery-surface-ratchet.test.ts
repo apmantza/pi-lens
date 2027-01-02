@@ -337,6 +337,7 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
  * moves it into the census.
  */
 const CENSUS_FILES = [
+	"tools/lens-diagnostics-notes.ts",
 	"tools/lens-diagnostics.ts",
 	"tools/lsp-diagnostics.ts",
 	"tools/unconfirmed-reasons.ts",
@@ -801,7 +802,7 @@ describe("clean-claim census (#5258)", () => {
 	it("reds a negation line swapped for a clean one", () => {
 		// Recurrence: #5554 review B5/B6, a count-only registry passed a
 		// "not a clean verdict" line rewritten to claim clean.
-		const file = "tools/lens-diagnostics.ts";
+		const file = "tools/lens-diagnostics-notes.ts";
 		const original = readCensusSource(file);
 		const source = original.replace(
 			"Absence of their findings is NOT a clean verdict.`",
