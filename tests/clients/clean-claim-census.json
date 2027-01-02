@@ -1457,6 +1457,7 @@
    "\"turn-end-test-root-skipped\"",
    "\"sequence-unavailable\"",
    "\"FAIL\"",
+   "\"NONE\"",
    {
     "literal": "`error: ${error} (${passed} passed before)`",
     "count": 1

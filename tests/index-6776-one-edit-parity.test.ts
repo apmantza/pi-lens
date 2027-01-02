@@ -132,11 +132,7 @@ const cleanEdit: Row = {
 	changeLog: logged(`agent-edit ${T} 3-5 file seq 1`),
 	session: CLEAN,
 	graph: "semantic.source=review-graph f used by 1",
-	wordIndex: differs(
-		"known defect in pi: after one symbol_search the session keeps answering from that copy of the index (#6776)",
-		"does not find the edit",
-		"finds the edit",
-	),
+	wordIndex: "finds the edit",
 	runners: "lsp:succeeded tree-sitter:succeeded",
 	stderr: [],
 	editRow: edits("edit"),
@@ -174,11 +170,6 @@ const held = (found: string, files = 1): Partial<Row> => ({
 	blockerRecord: differs(NO_GATE, `held: ${T}`, "none"),
 	commit: differs(NO_HOOK, "refused", "ran"),
 	session: `${report(found, files)} | ${HELD}`,
-	wordIndex: differs(
-		"known defect in pi: the index does not get an edit that has a blocker (#6776)",
-		"does not find the edit",
-		"finds the edit",
-	),
 });
 const RULE = "🔴 L4: RULE-FINDING [rule]";
 const newError: Partial<Row> = {
@@ -223,7 +214,7 @@ const shellWrite: Partial<Row> = {
 		]),
 		"semantic.source=review-graph",
 	),
-	wordIndex: "does not find the edit",
+	wordIndex: differs(SHELL, "finds the edit", "does not find the edit"),
 	runners: differs(
 		SHELL,
 		"lsp:succeeded tree-sitter:failed tree-sitter:succeeded",

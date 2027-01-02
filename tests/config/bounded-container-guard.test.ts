@@ -503,7 +503,6 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/language-registry.ts#BY_EXTENSION:57f0562b",
 		"clients/language-registry.ts#extensionOf:2d198141",
 		"clients/lsp/workspace-diagnostics-cache.ts#MAX_REGISTERED_CWDS:22ef7f62",
-		"clients/mcp/analyze.ts#DEFAULT_WORD_INDEX_MAX_WARM_ROOTS:bf4b47c4",
 		"clients/mcp/session.ts#pendingTurnEndDeliveries:c1cb62ff",
 		"clients/module-report.ts#tsLangForFile:39ccfde7",
 		"clients/project-lens-config.ts#EMPTY_PROJECT_CONFIG:a4d79b04",
@@ -596,6 +595,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/review-graph/builder.ts#dedupeResolvedEdges:8f3325e5",
 		"clients/sgconfig.ts#parseRuleDocuments:c3278646",
 		"clients/smells-rollup.ts#shouldCheckSmellsThisTurn:a818f473",
+		"clients/word-index-live.ts#DEFAULT_WORD_INDEX_MAX_WARM_ROOTS:bf4b47c4",
 		"clients/word-index.ts#updateWordIndexDocument:8b5e4c9e",
 		"clients/word-index.ts#isCanonicalWordIndexToken:99249de8",
 		// #4583: `buildStatuses`, the one-entry-per-project-root build guard; the

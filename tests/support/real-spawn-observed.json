@@ -372,6 +372,12 @@
       "execFile:getconf via tests/clients/language-profile-warmup.test.ts:41"
     ]
   },
+  "clients/late-answer-widget-6626.test.ts": {
+    "reason": "starts real `git` child process(es) through the cascade's ignore matcher. The count is the same as before #6776 (132); the refresh left the cascade, so git now starts inside the test's own call where the census sees it.",
+    "routes": [
+      "spawn:git via tests/clients/late-answer-widget-6626.test.ts:193"
+    ]
+  },
   "clients/latency-age-not-duration-5379.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/latency-age-not-duration-5379.test.ts:209), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

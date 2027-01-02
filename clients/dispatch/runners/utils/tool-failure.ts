@@ -1027,6 +1027,16 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 	);
 }
 
+/**
+ * A package that did not build, judged as far as one file alone can be
+ * (#6775): most checks do not run behind a compile error, so the file is not
+ * checked; what was found is delivered.
+ */
+export function notWhollyBuilt(verdict: RunnerVerdict): RunnerVerdict {
+	const { diagnostics, semantic } = verdict;
+	return { ...skipped("build-failed"), diagnostics, semantic };
+}
+
 /** Type-only brand of a completed {@link LaneCheck}: an ES private name, so a literal cannot state one. */
 declare class OwnedCheck {
 	// oxlint-disable-next-line no-unused-private-class-members -- a type-only brand: the private name is the nominal type, never read at runtime (#5258).

@@ -34,6 +34,7 @@ import {
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
+	notWhollyBuilt,
 	parseToolRun,
 	readReport,
 	type ReportAnswer,
@@ -408,11 +409,7 @@ const golangciRunner: RunnerDefinition = {
 			// clean excluded file stays clean, since golangci-lint did analyse it.
 			analysed,
 		});
-		if (!run.partly) return verdict;
-		// Most linters do not run behind a compile error, so after one this run
-		// cannot judge the file is not checked; what was found is delivered.
-		const { diagnostics, semantic } = verdict;
-		return { ...skipped("build-failed"), diagnostics, semantic };
+		return run.partly ? notWhollyBuilt(verdict) : verdict;
 	},
 };
 

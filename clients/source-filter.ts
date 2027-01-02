@@ -30,7 +30,7 @@ import {
 	SPECIAL_FILENAMES,
 } from "./file-kinds.js";
 import { logLatency } from "./latency-logger.js";
-import { normalizeEphemeralMapKey } from "./path-utils.js";
+import { normalizeEphemeralMapKey, relativeInside } from "./path-utils.js";
 import { isSlowFs, SLOW_FS_REDUCED_MAX_FILES } from "./slow-fs.js";
 import {
 	type DirectoryListing,
@@ -1042,6 +1042,56 @@ export async function collectSourceFilesWithBudgetAsync(
 		}),
 		entriesVisited: budget.visited,
 	};
+}
+
+/**
+ * Would a walk of `dir` with `options` keep `file`? The walk's own per-entry
+ * verdict, asked of each folder on the way and then of the file (#6776). Sync:
+ * the caller primes the tracked-file set (`ensureTrackedIndex`) if it must
+ * match a walk on a tracked file an ignore pattern names.
+ */
+export function isSourceWalkFile(
+	dir: string,
+	file: string,
+	options?: SourceCollectionOptions,
+): boolean {
+	const rootDir = path.resolve(dir);
+	const below = relativeInside(rootDir, file);
+	if (below === undefined) return false;
+	const segments = below.split("/");
+	const cfg = resolveCollectionConfig(rootDir, options);
+	const attributeBatch = new SourceAttributeBatch();
+	let parent = rootDir;
+	for (const [index, name] of segments.entries()) {
+		const fullPath = path.join(parent, name);
+		const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+		if (!stat) return false;
+		const { recurseInto, keepFile } = classifyEntry(
+			// SAFETY: classifyEntry reads only `name` and the kind predicates.
+			Object.assign(stat, { name }) as unknown as fs.Dirent,
+			fullPath,
+			cfg,
+			undefined,
+			undefined,
+			undefined,
+			attributeBatch,
+			parent,
+		);
+		if (index === segments.length - 1 && keepFile) return true;
+		if (index < segments.length - 1 && !recurseInto) return false;
+		parent = fullPath;
+	}
+	// A file whose generated verdict waits on its git attributes.
+	let kept = false;
+	attributeBatch.flush({
+		maxFiles: 1,
+		includeFile: cfg.options?.includeFile,
+		counters: createSourceWalkSkipCounters(),
+		pushKept: () => {
+			kept = true;
+		},
+	});
+	return kept;
 }
 
 /**

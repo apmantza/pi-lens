@@ -12,19 +12,13 @@
  * + perf impact first-hand rather than inferring it from pasted logs.
  */
 
-import {
-	type AnalysisRootMode,
-	canWriteAnalysisRoot,
-	resolveAnalysisRoot,
-} from "../analysis-root.js";
+import { resolveAnalysisRoot } from "../analysis-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
 	CASCADE_GRAPH_KINDS,
 	dispatchLintWithResult,
 } from "../dispatch/integration.js";
-import { emitBounded } from "../bounded-telemetry.js";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { FactStore } from "../dispatch/fact-store.js";
 import {
 	type CoverageVerdict,
@@ -36,25 +30,13 @@ import { detectFileKind } from "../file-kinds.js";
 import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import { getLSPService } from "../lsp/capabilities.js";
-import { PathKeyedMap } from "../path-keyed-map.js";
 import { isUnderDir, normalizeMapKey } from "../path-utils.js";
 import { resolveHostToolPath } from "../host-tool-path.js";
 import { runInFileProject } from "../project-code-admission.js";
-import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
 import { withUnadmittedRootSpawns } from "../session-repository.js";
 import { classifyDiagnosticTier, recordDiagnostics } from "../widget-state.js";
-import {
-	deserializeWordIndex,
-	removeWordIndexDocumentAsync,
-	scheduleWordIndexPersist,
-	setWordIndexPublishedListener,
-	updateWordIndexDocumentForEdit,
-	WORD_INDEX_MAX_BYTES,
-	type WordIndex,
-	type WordIndexPublishTrigger,
-} from "../word-index.js";
-import { logWordIndex } from "../word-index-logger.js";
+import { refreshWordIndexForFile } from "../word-index-live.js";
 import { createMcpHost } from "./host-shim.js";
 
 // #536: module-scoped FactStore for the warm-analyze graph seam, mirroring the
@@ -66,214 +48,6 @@ import { createMcpHost } from "./host-shim.js";
 // Subject labels this store's capacity-eviction telemetry distinctly from
 // the other five production FactStore instances (#2243 review round 3, F1).
 const warmGraphFacts = new FactStore("mcp-analyze");
-
-// #536 rider (issue body: "when #348 phase 2 lands, the word-index per-edit
-// update should ride the SAME seam so both indexes stay warm together"):
-// MCP has no RuntimeCoordinator/`runtime.wordIndex` to hold a live index the
-// way pi's per-edit seam does (clients/dispatch/integration.ts's
-// `updateWordIndexForCascade`, called from clients/runtime-tool-result.ts with
-// `runtime.wordIndex`) — this process-scoped Map is the MCP-side equivalent: a
-// per-cwd live WordIndex, loaded once from the persisted snapshot and mutated
-// in place thereafter, mirroring `runtime.wordIndex`'s lifecycle for a process
-// that has no other place to hold it. `undefined` cached value = "checked,
-// nothing usable" (index missing or pre-phase-2/no-forward-map), distinct from
-// "never checked" (key absent) — avoids re-attempting a snapshot load with no
-// forward index on every single analyze call.
-const DEFAULT_WORD_INDEX_IDLE_EVICT_MS = 20 * 60_000;
-const DEFAULT_WORD_INDEX_MAX_WARM_ROOTS = 8;
-
-interface WarmWordIndexEntry {
-	index: WordIndex | undefined;
-	timer: ReturnType<typeof setTimeout> | undefined;
-	leases: number;
-	lastUsedAt: number;
-	generation: number;
-}
-
-const warmWordIndexes = new PathKeyedMap<WarmWordIndexEntry>(normalizeMapKey);
-
-function idleEvictMs(): number {
-	return positiveIntEnv(
-		"PI_LENS_WORD_INDEX_IDLE_EVICT_MS",
-		DEFAULT_WORD_INDEX_IDLE_EVICT_MS,
-		MAX_TIMER_DELAY_MS,
-	);
-}
-
-function maxWarmRoots(): number {
-	return positiveIntEnv(
-		"PI_LENS_WORD_INDEX_MAX_WARM_ROOTS",
-		DEFAULT_WORD_INDEX_MAX_WARM_ROOTS,
-	);
-}
-
-function clearWarmWordIndexTimer(entry: WarmWordIndexEntry): void {
-	if (entry.timer) clearTimeout(entry.timer);
-	entry.timer = undefined;
-}
-
-function evictWarmWordIndex(
-	key: string,
-	entry: WarmWordIndexEntry,
-	reason: "idle" | "lru",
-): boolean {
-	if (entry.leases > 0 || warmWordIndexes.get(key) !== entry) return false;
-	clearWarmWordIndexTimer(entry);
-	warmWordIndexes.delete(key);
-	logWordIndex({
-		phase: "warm_cache_evicted",
-		cwd: key,
-		trigger: "mcp",
-		reason,
-	});
-	return true;
-}
-
-function scheduleWarmWordIndexIdleEviction(
-	key: string,
-	entry: WarmWordIndexEntry,
-): void {
-	clearWarmWordIndexTimer(entry);
-	const generation = ++entry.generation;
-	const timer = setTimeout(() => {
-		entry.timer = undefined;
-		if (warmWordIndexes.get(key) !== entry || entry.generation !== generation)
-			return;
-		if (!evictWarmWordIndex(key, entry, "idle"))
-			scheduleWarmWordIndexIdleEviction(key, entry);
-	}, idleEvictMs());
-	timer.unref?.();
-	entry.timer = timer;
-}
-
-function enforceWarmWordIndexLruCap(): void {
-	while (warmWordIndexes.size > maxWarmRoots()) {
-		const victim = [...warmWordIndexes.entries()]
-			.filter(([, entry]) => entry.leases === 0)
-			.sort(([, a], [, b]) => a.lastUsedAt - b.lastUsedAt)[0];
-		if (!victim || !evictWarmWordIndex(victim[0], victim[1], "lru")) return;
-	}
-}
-
-export interface WarmWordIndexLease {
-	index: WordIndex | undefined;
-	release(): void;
-}
-
-/**
- * The predicate an entry caches: a queryable index needs the forward map the
- * per-edit seam replaces postings through. Shared by creation and by the
- * post-build adoption below so both admit exactly the same shape.
- */
-function usableWarmWordIndex(
-	index: WordIndex | undefined,
-): WordIndex | undefined {
-	return index?.forward ? index : undefined;
-}
-
-/**
- * Look up (loading from the persisted snapshot on first use per cwd) the warm
- * in-memory word index this analyze facade keeps mutated in place. Exported so
- * `symbolSearch()` (clients/lens-engine.ts) can prefer this live copy over a
- * fresh disk read when one exists for the cwd — otherwise a query immediately
- * following a warm `pilens_analyze` call in the SAME process would read a
- * stale on-disk snapshot until the debounced persist (default 1500ms) flushes.
- */
-export function acquireWarmWordIndex(cwd: string): WarmWordIndexLease {
-	const key = path.resolve(cwd);
-	let entry = warmWordIndexes.get(key);
-	if (!entry) {
-		const snapshot = loadProjectSnapshot(key);
-		const index = usableWarmWordIndex(
-			deserializeWordIndex(snapshot?.wordIndex) ?? undefined,
-		);
-		entry = {
-			index,
-			timer: undefined,
-			leases: 0,
-			lastUsedAt: Date.now(),
-			generation: 0,
-		};
-		warmWordIndexes.set(key, entry);
-	}
-	entry.leases++;
-	entry.lastUsedAt = Date.now();
-	scheduleWarmWordIndexIdleEviction(key, entry);
-	enforceWarmWordIndexLruCap();
-	let released = false;
-	return {
-		index: entry.index,
-		release() {
-			if (released) return;
-			released = true;
-			entry.leases = Math.max(0, entry.leases - 1);
-			entry.lastUsedAt = Date.now();
-			if (warmWordIndexes.get(key) === entry) {
-				scheduleWarmWordIndexIdleEviction(key, entry);
-				enforceWarmWordIndexLruCap();
-			}
-		},
-	};
-}
-
-/**
- * #4583: adopt a just-published index into the warm entry that was created
- * while that build was still running. Two guards, both load-bearing:
- *  - only an entry with NO index changes. A live entry is the copy every
- *    `pilens_analyze` edit is applied to in place and re-persisted on a
- *    debounce, so replacing it would drop edits that have not landed yet.
- *  - only the entry for the publishing root changes (the map key), so a build
- *    for one project never fills another project's empty entry.
- */
-function adoptPublishedWarmWordIndex(
-	cwd: string,
-	published: WordIndex,
-	trigger: WordIndexPublishTrigger,
-): void {
-	const index = usableWarmWordIndex(published);
-	if (!index) return;
-	const key = path.resolve(cwd);
-	const entry = warmWordIndexes.get(key);
-	if (!entry || entry.index) return;
-	entry.index = index;
-	entry.lastUsedAt = Date.now();
-	scheduleWarmWordIndexIdleEviction(key, entry);
-	logWordIndex({
-		phase: "warm_cache_adopted",
-		cwd: key,
-		trigger,
-		indexedFileCount: index.docCount,
-		tokens: index.postings.size,
-	});
-}
-
-// #4583: the cache owner subscribes to the builders' publish seam at module
-// load, mirroring the NDJSON loggers' own self-registration. A process that
-// never loads this module holds no warm entry, so it has nothing to adopt.
-setWordIndexPublishedListener(adoptPublishedWarmWordIndex);
-
-/**
- * Test-only reset — the module-level warm cache otherwise survives across
- * unrelated test cases in the same vitest worker.
- */
-export function _resetWarmWordIndexCacheForTests(): void {
-	for (const entry of warmWordIndexes.values()) clearWarmWordIndexTimer(entry);
-	warmWordIndexes.clear();
-}
-
-export function _getWarmWordIndexCacheStateForTests(): {
-	size: number;
-	keys: string[];
-	timers: Array<ReturnType<typeof setTimeout>>;
-} {
-	return {
-		size: warmWordIndexes.size,
-		keys: [...warmWordIndexes.keys()],
-		timers: [...warmWordIndexes.values()].flatMap((entry) =>
-			entry.timer ? [entry.timer] : [],
-		),
-	};
-}
 
 // Generous warm-up budgets: a cold language server needs to spawn AND publish
 // diagnostics. The per-edit dispatch runner caps these tightly (spawn budget +
@@ -551,7 +325,6 @@ export async function admitFile(
 export async function refreshFileCaches(
 	cwd: string,
 	absPath: string,
-	analysisRootMode: AnalysisRootMode,
 ): Promise<void> {
 	// #536: maintain the review graph on a successful warm analysis — the same
 	// call pi's per-edit cascade path makes (computeCascadeForFile), gated the
@@ -570,73 +343,8 @@ export async function refreshFileCaches(
 		}
 	}
 
-	// #536 rider: ride the SAME seam for the word index (#348 phase 2's
-	// per-edit primitive), mirroring pi's `updateWordIndexForCascade`
-	// (clients/dispatch/integration.ts) rule-for-rule rather than reusing it
-	// directly — that function is module-private and reads its file-content
-	// argument from the pipeline's already-read buffer, whereas this seam
-	// reads the file itself (no pipeline hook here). Same rules: a cached
-	// index with no `forward` map (or none loaded) ⇒ no-op (no incremental
-	// primitive available — the eventual full rebuild covers it); an
-	// oversized file is REMOVED, never partially indexed; the update is
-	// cooperative and serialized through the index's own operation queue
-	// (#2067 AC4), so this seam no longer holds the event loop for a whole
-	// replacement either; a successful update schedules the SAME debounced persist
-	// (`scheduleWordIndexPersist`, `PI_LENS_WORD_INDEX_PERSIST_DEBOUNCE_MS`)
-	// pi's path uses — no second persist mechanism. And (#4242) the index is
-	// SESSION state, so `canWriteAnalysisRoot` refuses an adopted root's file
-	// exactly as the pi cascade seam does — the class is resolved against
-	// `cwd`, the workspace this warm index belongs to, never against what
-	// `pilens_analyze` was pointed at.
-	//
-	// Key shape: `absPath` (`path.resolve` of the tool-input path). Since #1025
-	// the word index's path maps fold every key through `wordIndexKey`
-	// INTERNALLY (PathKeyedMap), so this edit-form key and the build path's
-	// walk-derived key converge on the same entry regardless of casing/
-	// separator — the old duplicate-orphan hazard is gone at the map layer.
-	// The refusal is recorded only once a write was otherwise going to happen:
-	// no warm index, or unreadable content, return first (the cascade seam's
-	// order), so a cold process never logs a skipped write that had no target.
-	const warmLease = acquireWarmWordIndex(cwd);
-	const warmIndex = warmLease.index;
-	try {
-		if (warmIndex) {
-			try {
-				const content = fs.readFileSync(absPath, "utf8");
-				if (!canWriteAnalysisRoot(analysisRootMode)) {
-					emitBounded(
-						"adopted_root_writer_skipped",
-						`${absPath}:word-index`,
-						{
-							filePath: absPath,
-							durationMs: 0,
-							metadata: { writer: "word-index" },
-						},
-						{
-							ledgerKind: "adopted-root-writer-skipped",
-							risingEdgePer: "identity",
-						},
-					);
-				} else {
-					const byteLength = Buffer.byteLength(content, "utf-8");
-					if (byteLength > WORD_INDEX_MAX_BYTES) {
-						await removeWordIndexDocumentAsync(warmIndex, absPath);
-					} else {
-						await updateWordIndexDocumentForEdit(warmIndex, {
-							path: absPath,
-							content,
-						});
-					}
-					scheduleWordIndexPersist(cwd, warmIndex);
-				}
-			} catch {
-				// unreadable/deleted, or an update failure — best-effort, same as the
-				// graph update above.
-			}
-		}
-	} finally {
-		warmLease.release();
-	}
+	// `load`: no session may publish here, and the stored copy must stay current.
+	await refreshWordIndexForFile(absPath, cwd, { load: true });
 }
 
 /**
@@ -749,8 +457,13 @@ export async function analyzeFile(
 		}
 	}
 
-	if (options.refreshCaches && !result.hasBlockers)
-		await refreshFileCaches(cwd, absPath, analysisRootMode);
+	if (options.refreshCaches) {
+		// The graph waits for a file without blockers, as pi's cascade does. The
+		// search index does not (#6776): no later step brings this edit in.
+		if (result.hasBlockers)
+			await refreshWordIndexForFile(absPath, cwd, { load: true });
+		else await refreshFileCaches(cwd, absPath);
+	}
 
 	const latencyReport = result.latencyReport;
 	// #3752: the listed set, not just `result.diagnostics`, so every count above

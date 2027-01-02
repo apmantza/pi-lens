@@ -2306,7 +2306,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"mcp/analyze.ts": {
 		ownerKey: "project",
 		reason:
-			"warm word-index cache keyed by path with its own freshness check. #2455 fix round 2: the widened detector (any class declared in clients/, not just clear()/delete()-owning ones) also now flags `warmGraphFacts`, a module-scope FactStore. #2455 fix round 3, F3: an earlier draft of this exemption claimed the MCP server has no pi session_start boundary to hook into. That is false — `clients/mcp/session.ts`'s runSessionStart calls handleSessionStart, and `mcp/server.ts` runs it both at boot (:252) and from the `pilens_session_start` tool (:1631) — so the exemption rests only on its real merits. `warmGraphFacts` is deliberately reused across calls by design (#536: buildOrUpdateGraph's incremental/cached tiers key off a stable instance, so a fresh store per call would defeat that reuse), and its entity-snapshot diff self-heals on eviction (wasBoundedSessionFactEvicted). It is NOT risk-free: the entity-snapshot key has no cwd component, so a warm process serving two projects that share a relative path could cross-contaminate a diff — filed as #2477, out of scope for the detector fix itself.",
+			"#2455 fix round 2: the widened detector (any class declared in clients/, not just clear()/delete()-owning ones) flags `warmGraphFacts`, a module-scope FactStore. #2455 fix round 3, F3: an earlier draft of this exemption claimed the MCP server has no pi session_start boundary to hook into. That is false — `clients/mcp/session.ts`'s runSessionStart calls handleSessionStart, and `mcp/server.ts` runs it both at boot (:252) and from the `pilens_session_start` tool (:1631) — so the exemption rests only on its real merits. `warmGraphFacts` is deliberately reused across calls by design (#536: buildOrUpdateGraph's incremental/cached tiers key off a stable instance, so a fresh store per call would defeat that reuse), and its entity-snapshot diff self-heals on eviction (wasBoundedSessionFactEvicted). It is NOT risk-free: the entity-snapshot key has no cwd component, so a warm process serving two projects that share a relative path could cross-contaminate a diff — filed as #2477, out of scope for the detector fix itself.",
 	},
 	"mcp/hook-edit.ts": {
 		ownerKey:
@@ -2616,6 +2616,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"the module Maps files, deletedFiles and lspServers hold the footer records of the one primary session and are rebuilt from their sources; widgetStore carries the snapshot across a transition (SESSION_STORE_REGISTRY widget)",
 		reason:
 			"widget render state, rebuilt from the sources it displays. #2275 added `renderedDependencyDriftFiles`, the set of files whose dependency-drift demotions the footer has drawn since the last turn end: it is drained (emptied) by every turn end's delivery-cap step and cleared by clearWidgetState, so it is turn-scoped working state that cannot outlive a session even without its own reset",
+	},
+	"word-index-live.ts": {
+		ownerKey: "project",
+		reason:
+			"warm word-index cache keyed by path with its own freshness check, moved from mcp/analyze.ts (#6776); idle and LRU eviction bound it, a session_start publish makes the session's index the entry, which idle time then keeps.",
 	},
 	"word-index-store.ts": {
 		ownerKey: "project",
@@ -3010,7 +3015,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// counted (1 → 2) under the widened "declared in clients/" predicate. See
 	// this file's EXEMPT_SESSION_STATE_FILES entry above for why it stays
 	// exempt rather than registered.
-	"mcp/analyze.ts": 2,
+	"mcp/analyze.ts": 1,
 	// #2455 fix round 2: `turnEndQueue` (a non-exported `TurnEndQueue`,
 	// unreachable by the round-1 `export class` regex and undiscoverable by its
 	// clear()/delete()-shaped-method filter — it exposes `reset()`, not either
@@ -3236,6 +3241,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// exemption above already covers them; only the pin was stale.
 	// #6884: 5 to 6 with `deletedFiles`, cleared wherever `files` is.
 	"widget-state.ts": 6,
+	"word-index-live.ts": 1,
 	"word-index-store.ts": 3,
 	// #2068 added the per-index dirty-file set; it is process-local wire-cache
 	// state and is cleared by serialization, so it needs no session reset.

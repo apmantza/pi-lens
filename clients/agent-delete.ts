@@ -8,6 +8,7 @@
  * kept its clean row or its old finding. A folder reached no server at all,
  * because no server is asked about a path with no extension.
  */
+import { refreshWordIndexForFile } from "./word-index-live.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
@@ -166,6 +167,9 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 				| GoneImportersResult
 				| undefined;
 		}
+		// #6776: search stops naming what is gone, and everything under it.
+		for (const filePath of args.gone)
+			await refreshWordIndexForFile(filePath, args.root);
 		logLatency({
 			type: "phase",
 			phase: "agent_delete_published",

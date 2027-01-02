@@ -473,6 +473,9 @@
     "clients/project-changes.ts": [
       "snapshot-freshness"
     ],
+    "clients/word-index-live.ts": [
+      "store-freshness"
+    ],
     "clients/word-index.ts": [
       "snapshot-promotion"
     ],

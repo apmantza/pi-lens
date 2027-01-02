@@ -28,7 +28,7 @@ import { resolveLanguageScope } from "./language-registry.js";
 import { initLSPConfig } from "./lsp/config.js";
 import { peekLSPService } from "./lsp/capabilities.js";
 import { slowStartRetryNotice } from "./lsp/client-registry.js";
-import { acquireWarmWordIndex } from "./mcp/analyze.js";
+import { acquireWarmWordIndex } from "./word-index-live.js";
 import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,

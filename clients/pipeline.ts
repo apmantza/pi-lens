@@ -22,6 +22,8 @@ import {
 } from "./finding-delivery-gate.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
+import { goLintTarget } from "./go-client.js";
+import { withOwnFilePatch } from "./golangci-file-patch.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
@@ -153,7 +155,7 @@ import { classifyTreeSitterWasmError } from "./tree-sitter-client.js";
 import { BoundedLruCache } from "./bounded-cache.js";
 import type { RuffClient } from "./ruff-client.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import type { WordIndex } from "./word-index.js";
+import { refreshWordIndexForFile } from "./word-index-live.js";
 import { getAmbientAbortSignal, safeSpawnAsync } from "./safe-spawn.js";
 import { probeToolAsync } from "./tool-probe.js";
 import {
@@ -424,16 +426,6 @@ export interface PipelineContext {
 	};
 	/** Current turn_end cascade settle start, or undefined outside that wait. */
 	turnEndCascadeSettleStart?: () => number | undefined;
-	/**
-	 * Live reference to `runtime.wordIndex` (#348 phase 2), threaded to the
-	 * deferred cascade so it can update the warm in-memory word index at the
-	 * same seam as the graph rebuild. `null`/absent ⇒ documented no-op (see
-	 * `updateWordIndexForCascade` in dispatch/integration.ts) — never a
-	 * synchronous build here.
-	 */
-	wordIndex?: WordIndex | null;
-	/** Debounced-persist hook fired after a successful per-edit update. */
-	onWordIndexUpdated?: (index: WordIndex) => void;
 	/**
 	 * #3512: the session current when this pipeline was dispatched, handed to
 	 * the deferred cascade so a touch it records after a same-cwd replacement
@@ -961,14 +953,23 @@ async function tryGolangciLintFix(
 	// config-first tool).
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "golangci-lint");
 	if (!cmd) return { changed: false };
+	// #6775: given one file, golangci-lint compiles it alone and fixes nothing
+	// in a package of several. With no tags the file's package is named only when
+	// a plain build loads it.
+	const absPath = path.resolve(cwd, filePath);
 	if (writeHold) await writeHold.acquire();
-	return detectFileChangedAfterCommand(
-		filePath,
-		cmd,
-		["run", "--fix", filePath],
-		cwd,
-		getAutofixCapability("golangci-lint"),
-	);
+	const target = await goLintTarget(cwd, absPath, [], Date.now() + 30_000);
+	const fix = (args: string[]) =>
+		detectFileChangedAfterCommand(
+			filePath,
+			cmd,
+			["run", "--fix", ...args],
+			cwd,
+			getAutofixCapability("golangci-lint"),
+		);
+	if (target === absPath) return fix([filePath]);
+	// `--fix` rewrites every file with a finding, so a patch narrows it.
+	return withOwnFilePatch(cwd, absPath, (flags) => fix([...flags, target]));
 }
 
 async function tryMarkdownlintFix(
@@ -2800,6 +2801,11 @@ async function analysePipeline(
 		ctx.telemetry = { ...ctx.telemetry, ...ctx.nextWriteIndex() };
 	}
 	writeHold?.release();
+	// #6776: the search index follows the edit itself, whatever the checks and
+	// the cascade below find.
+	await refreshWordIndexForFile(filePath, ctx.projectRoot ?? cwd, {
+		dbg,
+	});
 
 	// --- 4. LSP file sync ---
 	// Sync once with final post-format/post-fix content so dispatch and cascade
@@ -3299,8 +3305,6 @@ async function analysePipeline(
 				seqState: ctx.seqState,
 				turnEndCascadeSettleStart: ctx.turnEndCascadeSettleStart,
 				fileContent,
-				wordIndex: ctx.wordIndex,
-				onWordIndexUpdated: ctx.onWordIndexUpdated,
 				...(ctx.cascadeOwner ? { sessionOwner: ctx.cascadeOwner } : {}),
 				sessionId: ctx.telemetry?.sessionId,
 			})

@@ -86,7 +86,7 @@ export async function analyzeForSession(
 
 	// Beside the check, never after it: a first edit builds the whole project's
 	// graph, and the reply has 30 s for both (#6776).
-	const caches = refreshFileCaches(cwd, filePath, analysisRootMode);
+	const caches = refreshFileCaches(cwd, filePath);
 	const checks = checkEdit(
 		{
 			filePath,

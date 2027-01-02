@@ -475,6 +475,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "scratch",
 		why: "a scoped gitleaks config in the scan's output directory",
 	},
+	"clients/golangci-file-patch.ts": {
+		sites: 3,
+		cls: "scratch",
+		why: "the one-file patch golangci-lint --fix reads, in a temporary directory removed after the run",
+	},
 	"clients/grammar-source.ts": {
 		sites: 2,
 		cls: "install",

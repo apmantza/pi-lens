@@ -407,15 +407,6 @@ const PATH_IDENTITY: Kernel = {
 			],
 			reason: LSP_REGISTERED_CACHE_ROOTS,
 		}, // :748, :749
-		"clients/mcp/analyze.ts#path-resolve-keyed": {
-			sites: [
-				"acquireWarmWordIndex:af7516a1",
-				"acquireWarmWordIndex:13b8f995",
-				"acquireWarmWordIndex:2aaf0654",
-				"adoptPublishedWarmWordIndex:08d1808b",
-			],
-			reason: SPELLING_MEMO,
-		}, // :174, :187, :201, :226
 		"clients/ndjson-logger.ts#path-resolve-keyed": {
 			sites: ["createNdjsonLogger:7bde783f", "createNdjsonLogger:e4866438"],
 			reason: LOCAL_DEDUPE,
@@ -519,6 +510,15 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["checkTurnEndCircularImports:ddbece4c"],
 			reason: RUN_LOCAL_ITERATED,
 		},
+		"clients/word-index-live.ts#path-resolve-keyed": {
+			sites: [
+				"acquireWarmWordIndex:af7516a1",
+				"acquireWarmWordIndex:13b8f995",
+				"acquireWarmWordIndex:2aaf0654",
+				"adoptPublishedWarmWordIndex:08d1808b",
+			],
+			reason: SPELLING_MEMO,
+		}, // :174, :187, :201, :226
 		"clients/workspace-topology.ts#path-resolve-keyed": {
 			sites: [
 				"getDirectoryMarkers:25f07579",
@@ -1346,6 +1346,8 @@ const PROJECT_ROOT: Kernel = {
 				"RUNNERS:fd167c74",
 				"foreignGitRoot:3e8dc594",
 				"foreignGitRoot:7b9138e1",
+				// #6797: the module whose reports a finished gradle run wrote.
+				"readGradleCounts:ac0422d0",
 			],
 			reason: TEST_RUNNER_DETECTION,
 		},

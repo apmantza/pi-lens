@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
-import { readBoundedFile } from "./bounded-file-read.js";
+import { readBoundedFile, readRegularFileHead } from "./bounded-file-read.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import {
 	LEDGER_FIELD_MAX,
@@ -65,6 +65,7 @@ import { safeSpawnAsync } from "./safe-spawn.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
 import { stripAnsi } from "./sanitize.js";
 import { resolveGitCheckout } from "./review-graph/git-identity.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 
 // --- Types ---
@@ -511,6 +512,93 @@ export function isExcludedTestTarget(
 	);
 }
 
+/**
+ * The counts sit in a report's root element, ahead of the tests' own output. A
+ * Java class name, the one long field before them, is at most 65535 bytes.
+ */
+const GRADLE_REPORT_HEAD_BYTES = 64 * 1024;
+
+/** The counts of one module's report folder, or undefined when unread. */
+function readGradleReports(
+	dir: string,
+): { passed: number; skipped: number } | undefined {
+	let read = 0;
+	let passed = 0;
+	let skipped = 0;
+	// Another build layout keeps its reports elsewhere: none here to open.
+	if (!fs.existsSync(dir)) return undefined;
+	try {
+		for (const name of fs.readdirSync(dir)) {
+			if (!name.startsWith("TEST-") || !name.endsWith(".xml")) continue;
+			const head = readRegularFileHead(
+				path.join(dir, name),
+				GRADLE_REPORT_HEAD_BYTES,
+			);
+			if (!head) throw new Error("not a readable file");
+			// Gradle's own attribute order, on the root element.
+			const suite =
+				/<testsuite name="[^"]*" tests="(\d+)" skipped="(\d+)"/.exec(head.text);
+			if (!suite) return undefined;
+			read += 1;
+			passed += Number(suite[1]) - Number(suite[2]);
+			skipped += Number(suite[2]);
+		}
+	} catch {
+		recordDegradationOnce({
+			kind: "test-report-unread",
+			subject: dir,
+			reason:
+				"gradle's test reports could not be opened; the exit code decided the run",
+		});
+		return undefined;
+	}
+	// With XML reports off the folder holds none: unread, not zero.
+	return read > 0 ? { passed, skipped } : undefined;
+}
+
+/**
+ * #6797: what a green `gradle test` ran, or undefined when nothing says. A run
+ * prints no counts, so they come from the JUnit XML of every module a covered
+ * test file is in; gradle keeps or restores it for an UP-TO-DATE or FROM-CACHE
+ * task.
+ */
+function readGradleCounts(
+	output: string,
+	testFiles: readonly string[],
+	spawnCwd: string,
+): { passed: number; skipped: number } | undefined {
+	const tasks = [
+		...normalizeToLF(output).matchAll(/^> Task \S*:test(?: ([A-Z-]+))?$/gm),
+	];
+	// Gradle writes no report for such a task; an older one may remain.
+	if (tasks.length > 0 && tasks.every((t) => t[1] === "NO-SOURCE"))
+		return { passed: 0, skipped: 0 };
+	const dirs = new Set(
+		testFiles.map((testFile) =>
+			path.join(
+				resolveToolCwd("runner", "gradle", testFile, {
+					cwd: spawnCwd,
+					rootMarkers: ["build.gradle", "build.gradle.kts"],
+					suppressTelemetry: true,
+				}).cwd,
+				"build",
+				"test-results",
+				"test",
+			),
+		),
+	);
+	let passed = 0;
+	let skipped = 0;
+	for (const dir of dirs) {
+		const counts = readGradleReports(dir);
+		// One unread module leaves the count unknown, so the pass stands.
+		if (!counts) return undefined;
+		passed += counts.passed;
+		skipped += counts.skipped;
+	}
+	return { passed, skipped };
+}
+
 // --- Runner Detection ---
 
 export const RUNNERS: Record<string, RunnerConfig> = {
@@ -622,7 +710,8 @@ export const RUNNERS: Record<string, RunnerConfig> = {
 		kinds: ["java", "kotlin"],
 		configFiles: ["pom.xml"],
 		command: "mvn",
-		args: (_testFile, _cwd) => ["test", "-q"],
+		// Not `-q`: it drops the `Tests run:` lines of a green run (#6797).
+		args: (_testFile, _cwd) => ["test", "-B"],
 		parseJson: false,
 	},
 	rspec: {
@@ -2054,6 +2143,7 @@ export class TestRunnerClient {
 						displayRoot ?? cwd,
 						cwd,
 						spawnCwd,
+						request.alsoCovers,
 					);
 					break;
 			}
@@ -3107,6 +3197,7 @@ export class TestRunnerClient {
 		displayRoot: string = path.dirname(testFile),
 		cwd: string = path.dirname(testFile),
 		spawnCwd: string = cwd,
+		alsoCovers: readonly string[] = [],
 	): TestResult {
 		// Colour codes would hide the line starts the .NET selectors anchor on.
 		const plainStdout = stripAnsi(stdout);
@@ -3130,14 +3221,25 @@ export class TestRunnerClient {
 		// other runner reported a zero it never measured.
 		const duration = this.parseGenericRunnerDuration(output, runner);
 
-		const cargoSummary = output.match(
-			/test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;/i,
-		);
-		if (cargoSummary) {
-			passed = Number.parseInt(cargoSummary[1], 10);
-			failed = Number.parseInt(cargoSummary[2], 10);
-			skipped = Number.parseInt(cargoSummary[3], 10);
-			matched = true;
+		// One summary per target. Zero is the answer only when every target
+		// printed one (#6797).
+		const cargoSummaries = [
+			...output.matchAll(
+				/test result:\s+\w+\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;/gi,
+			),
+		];
+		for (const summary of cargoSummaries) {
+			passed += Number.parseInt(summary[1], 10);
+			failed += Number.parseInt(summary[2], 10);
+			skipped += Number.parseInt(summary[3], 10);
+		}
+		if (cargoSummaries.length > 0) {
+			const targets = output.match(/^[^\S\n]+(?:Running|Doc-tests) /gm);
+			// A red run was read whatever it counted.
+			matched =
+				exitCode !== 0 ||
+				passed + failed > 0 ||
+				(targets?.length ?? 0) <= cargoSummaries.length;
 		}
 
 		const vstestSummary = output.match(
@@ -3204,27 +3306,42 @@ export class TestRunnerClient {
 			skipped = mavenSkipped;
 			passed = Math.max(0, total - failed - skipped);
 			matched = true;
+		} else if (
+			runner === "maven" &&
+			exitCode === 0 &&
+			/^\[INFO\] (?:No tests to run\.|Tests are skipped\.)$/m.test(
+				normalizeToLF(output),
+			)
+		) {
+			matched = true;
 		}
 
-		const rspecSummary = output.match(
-			/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?/i,
+		// The runner prints its own summary last on stdout, after what the tests
+		// print there. What they print on stderr counts only when stdout has none.
+		const lastSummary = (summary: RegExp): RegExpMatchArray | undefined =>
+			[...plainStdout.matchAll(summary)].at(-1) ??
+			[...output.matchAll(summary)].at(-1);
+		const rspecSummary = lastSummary(
+			/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?(?:,\s+(\d+)\s+pending)?/gi,
 		);
 		if (rspecSummary) {
 			const total = Number.parseInt(rspecSummary[1], 10);
 			failed = Number.parseInt(rspecSummary[2], 10);
-			passed = Math.max(0, total - failed);
+			skipped = Number.parseInt(rspecSummary[3] ?? "0", 10);
+			passed = Math.max(0, total - failed - skipped);
 			matched = true;
 		}
 
-		const minitestSummary = output.match(
-			/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?/i,
+		const minitestSummary = lastSummary(
+			/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?(?:,\s+(\d+)\s+skips)?/gi,
 		);
 		if (minitestSummary) {
 			const total = Number.parseInt(minitestSummary[1], 10);
 			const failures = Number.parseInt(minitestSummary[2], 10);
 			const errors = Number.parseInt(minitestSummary[3], 10);
 			failed = failures + errors;
-			passed = Math.max(0, total - failed);
+			skipped = Number.parseInt(minitestSummary[4] ?? "0", 10);
+			passed = Math.max(0, total - failed - skipped);
 			matched = true;
 		}
 
@@ -3236,6 +3353,16 @@ export class TestRunnerClient {
 			failed = Number.parseInt(gradleSummary[2], 10);
 			passed = Math.max(0, total - failed);
 			matched = true;
+		} else if (runner === "gradle" && exitCode === 0) {
+			const counts = readGradleCounts(
+				output,
+				[testFile, ...alsoCovers],
+				spawnCwd,
+			);
+			if (counts) {
+				({ passed, skipped } = counts);
+				matched = true;
+			}
 		}
 
 		// #1487/#1524/#1524-r3: `--- FAIL: TestName` is extracted first and
@@ -3305,8 +3432,15 @@ export class TestRunnerClient {
 			const goFailPackage =
 				/^FAIL(?![^\n]*\[(?:build|setup) failed\])[^\S\n]+\S+/m.test(output);
 			const goOkPackages = [
-				...output.matchAll(/^ok[^\S\n]+\S+[^\S\n]+[\d.]+s/gm),
+				...output.matchAll(
+					/^ok[^\S\n]+\S+[^\S\n]+(?:[\d.]+s|\(cached\))(?![^\n]*\[no tests to run\])/gm,
+				),
 			];
+			matched ||=
+				exitCode === 0 &&
+				/^(?:ok|\?)[^\S\n][^\n]*\[no (?:tests to run|test files)\]/m.test(
+					output,
+				);
 			if (goFailNames.length > 0 || goFailPackage) {
 				failed = Math.max(failed, goTopLevelFailCount || 1);
 				matched = true;
@@ -3447,7 +3581,9 @@ export class TestRunnerClient {
 			failed = 1;
 		}
 
-		if (passed === 0 && failed === 0 && skipped === 0 && exitCode === 0) {
+		// A count that was read stands, zero included. Only a green run with
+		// none read still counts as a pass, so a held file has a way out (#6797).
+		if (!matched && exitCode === 0) {
 			// Without restored test SDK props, dotnet can silently skip the project (#6797).
 			if (runner === "dotnet" && !output.trim()) {
 				return this.emptyResult(
@@ -3466,7 +3602,9 @@ export class TestRunnerClient {
 			const lines = output.split("\n");
 			// A build warning can match "fail" before VSTest names the test.
 			const testLine =
-				runner === "dotnet" && lines.find((l) => /^[ \t]*Failed .+ \[/.test(l));
+				(runner === "dotnet" &&
+					lines.find((l) => /^[ \t]*Failed .+ \[/.test(l))) ||
+				(runner === "maven" && lines.find((l) => l.startsWith("[ERROR]")));
 			const firstLine =
 				(compileError
 					? basenameForShape(compileError[1]!) + compileError[2]
@@ -3537,10 +3675,11 @@ export class TestRunnerClient {
 				: `[Tests] ⚠ Could not run tests: ${result.error}`;
 		}
 
-		const total = result.passed + result.failed + result.skipped;
-		if (total === 0) {
-			return ""; // No tests to report
+		// #6797: its own answer, neither a pass nor a failure.
+		if (result.passed === 0 && result.failed === 0) {
+			return `[Tests] ∅ No test ran (${result.skipped} skipped) — ${result.runner}. This is not a pass.`;
 		}
+		const total = result.passed + result.failed + result.skipped;
 
 		// #1479 deliberately does NOT change this surface. The agent-facing
 		// string already suppressed the suffix for a 0, so an unmeasured run

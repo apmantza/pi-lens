@@ -21,7 +21,6 @@ import {
 	type LineageHandle,
 	sessionFencedFixedThisTurn,
 } from "./session-scope.js";
-import { scheduleWordIndexPersist } from "./word-index.js";
 
 export type EditToCheck = Pick<
 	PipelineContext,
@@ -125,13 +124,6 @@ export function checkEdit(
 				// The settle clock is live because the deferred cascade may reach its
 				// budget derivation before or after turn_end starts waiting.
 				turnEndCascadeSettleStart: () => runtime.getTurnEndCascadeSettleStart(),
-				// #348 phase 2: live reference so the deferred cascade can update the
-				// warm word index in place at the same seam as the graph rebuild.
-				// `runPipeline` hands it to the cascade before it returns.
-				wordIndex: runtime.wordIndex,
-				onWordIndexUpdated: (index) => {
-					scheduleWordIndexPersist(dispatchCwd, index, edit.dbg);
-				},
 				sessionGeneration: session,
 				// #3559: the re-token's turn, read when it is drawn.
 				nextWriteIndex: () => {
