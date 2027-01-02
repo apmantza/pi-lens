@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	rootForFile,
+	sessionWorkRoot,
 	setFirstSession,
 	withSessionOwner,
 } from "../../clients/session-owner.js";
@@ -25,6 +26,7 @@ import {
 	recordDiagnostics,
 	recordRunner,
 } from "../../clients/widget-state.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const cleanups: Array<() => void> = [];
@@ -137,10 +139,91 @@ describe("#6895: what a session sees of another session's findings", () => {
 			withSessionOwner({ sessionId: "second", root: sub }, () =>
 				rootForFile(file, sub),
 			);
-		expect(rootOf(path.join(sub, "own.ts"))).toBe(sub);
+		expect(rootOf(path.join(sub, "own.ts"))).toBe(normalizeMapKey(sub));
 		expect(rootOf(path.join(a, "above.ts"))).toBe(a);
 		expect(rootOf(path.join(b, "beside.ts"))).toBe(sub);
 		expect(rootForFile(path.join(a, "above.ts"), sub)).toBe(sub);
+	});
+
+	// Recurrence: a call that names a file above and reaches one in the
+	// session's own folder judged that one under the first session's settings.
+	it("checks its own file under its own folder when the call names one above", () => {
+		const [a] = folders();
+		const sub = path.join(a, "sub");
+		const own = {
+			sessionId: "second",
+			root: sub,
+			filePath: path.join(a, "x.ts"),
+		};
+		withSessionOwner(own, () => {
+			expect(sessionWorkRoot()).toBe(a);
+			expect(rootForFile(path.join(sub, "own.ts"), a)).toBe(
+				normalizeMapKey(sub),
+			);
+		});
+	});
+
+	/** `mode=all`, read by a first session in `cwd`. */
+	async function report(cwd: string): Promise<string> {
+		const tool = createLensDiagnosticsTool(
+			{ readCache: () => undefined } as never,
+			() => cwd,
+		);
+		const result = await tool.execute(
+			"1",
+			{ mode: "all" },
+			new AbortController().signal,
+			null as never,
+			{ cwd } as never,
+		);
+		return (result as { content: Array<{ text: string }> }).content[0]!.text;
+	}
+
+	// Recurrence: a rule the project switched off rebuilt the file's row
+	// without the mark, so another session's finding read as this one's.
+	it("keeps the mark on a row a rule switch shortened", async () => {
+		const [a] = folders();
+		fs.writeFileSync(
+			path.join(a, ".pi-lens.json"),
+			JSON.stringify({ rules: { "off-rule": { disable: ["off-rule"] } } }),
+		);
+		const file = path.join(a, "theirs.ts");
+		fs.writeFileSync(file, "debugger;\n");
+		withSessionOwner({ sessionId: "second", root: a }, () =>
+			recordDiagnostics(
+				file,
+				["off-rule", "on-rule"].map((rule) => ({
+					severity: "error",
+					semantic: "blocking",
+					tool: "lint",
+					message: rule,
+					rule,
+					line: 1,
+				})),
+			),
+		);
+		const text = await report(a);
+		expect(text).not.toContain("off-rule");
+		expect(text).toMatch(/theirs\.ts .*\(from another session\)/);
+	});
+
+	// Recurrence: "1 file diagnosed, 1 by another session" named a file that
+	// session never got checked, beside one of this session's own.
+	it("counts another session's share over the files the clean line counts", async () => {
+		const [a] = folders();
+		const clean = path.join(a, "mine.ts");
+		const unchecked = path.join(a, "theirs.zzz");
+		for (const file of [clean, unchecked]) fs.writeFileSync(file, "x\n");
+		recordDiagnostics(clean, []);
+		withSessionOwner({ sessionId: "second", root: a }, () =>
+			recordDiagnostics(unchecked, [], undefined, undefined, {
+				reason: "no analyzer handles this file type",
+				inapplicable: true,
+			}),
+		);
+		expect(await report(a)).toContain(
+			"No issues across 1 file diagnosed this session.",
+		);
 	});
 
 	it("reports a changed file to the session whose folder holds it", async () => {

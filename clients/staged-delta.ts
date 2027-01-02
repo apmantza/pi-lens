@@ -63,6 +63,7 @@ import {
 import { diskPathForSyscall, ownDiskPath, toolBaseDir } from "./path-types.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
+import { rootForFile } from "./session-owner.js";
 import { truncatedByOutputCap } from "./spawn-output-cap.js";
 
 const GIT_TIMEOUT_MS = 5000;
@@ -793,10 +794,11 @@ async function judgeFile(
 	| StagedDeltaVerdict
 > {
 	const { abs } = candidate;
-	const file = toProjectRelativePath(abs, deps.projectRoot);
+	const root = rootForFile(abs, deps.projectRoot);
+	const file = toProjectRelativePath(abs, root);
 	if (
-		isExternalOrVendorFile(abs, deps.projectRoot) ||
-		isPathIgnoredByProject(abs, deps.projectRoot, false)
+		isExternalOrVendorFile(abs, root) ||
+		isPathIgnoredByProject(abs, root, false)
 	)
 		return { judged: false, file };
 	const blob = async (id: string): Promise<string | StagedDeltaVerdict> => {
@@ -831,7 +833,7 @@ async function judgeFile(
 	const integration = await loadDispatchIntegration();
 	const run = await integration.collectStagedLaneBlockers(
 		abs,
-		deps.projectRoot,
+		root,
 		{ getFlag: deps.getFlag },
 		candidate.fromWork ? undefined : committed,
 		candidate.movedFrom,
@@ -861,7 +863,7 @@ async function judgeFile(
 	if (blockers.length === 0) return { judged: true, file, gaps };
 	const policy = applyInlineBlockerPolicy(
 		{ filePath: abs, summary: "", diagnostics: blockers as Diagnostic[] },
-		deps.projectRoot,
+		root,
 	);
 	if (policy.kept === 0) return { judged: true, file, gaps };
 	return { judged: true, file, body: policy.body ?? "", gaps };

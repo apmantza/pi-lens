@@ -72,13 +72,15 @@ export function keepSessionOwner(): <T>(run: () => T) => T {
 
 /**
  * The folder that checks `filePath` for the running session, whose own is
- * `root`. A file outside a second session's folder and inside the first
+ * `root`. A second session's own files stay under its own folder, also in a call
+ * that names one above it. A file outside that folder and inside the first
  * session's is the first's to judge: seen from a folder inside its project, a
  * file has no root and would go unchecked.
  */
 export function rootForFile(filePath: string, root: string): string {
 	const own = scope?.getStore();
-	if (!own || isUnderDir(filePath, own.root)) return root;
+	if (!own) return root;
+	if (isUnderDir(filePath, own.root)) return own.root;
 	const first = firstSession().root;
 	return isUnderDir(filePath, first) ? first : root;
 }

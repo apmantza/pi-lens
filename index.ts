@@ -280,6 +280,7 @@ import { secondSessionMayRunItsCode } from "./clients/project-code-admission.js"
 import { handleSessionStart } from "./clients/runtime-session.js";
 import {
 	keepSessionOwner,
+	rootForFile,
 	setFirstSession,
 	withSessionOwner,
 } from "./clients/session-owner.js";
@@ -1507,17 +1508,22 @@ function activateExtension(
 	// Each singleton is registered once; later activations only refresh the getter.
 	_bridgeGetFlag = getLensFlag;
 
+	// A tool of a second session reaches the bridges too, for files that lie
+	// above its folder (#6895).
+	const bridgeRootOf = (filePath: string): string =>
+		rootForFile(filePath, runtime.projectRoot);
+
 	// Mutation bridge (#2423): same live-getter discipline as the read bridge.
 	// An in-process producer that writes a file outside pi-lens's tool-event
 	// path records it here, and the same bookkeeping runs.
 	const mutationBridgeDeps: MutationBridgeDeps = {
 		getRuntime: () => runtime,
 		getCacheManager: () => cacheManager,
-		getProjectRoot: () => runtime.projectRoot || process.cwd(),
+		getProjectRoot: (filePath) => bridgeRootOf(filePath) || process.cwd(),
 		getDispatchCwd: (filePath: string) =>
 			resolveLanguageRootForFile(
 				filePath,
-				runtime.projectRoot || process.cwd(),
+				bridgeRootOf(filePath) || process.cwd(),
 			),
 		countFileLines,
 		// #2465: unlike the read bridge below (whose whole purpose IS the
@@ -1530,7 +1536,7 @@ function activateExtension(
 		// path-scope only (ignored/vendor); the flag is threaded separately
 		// below via `shouldStampReadGuard`.
 		isRecordable(filePath: string): boolean {
-			return isRecordableProjectPath(filePath, runtime.projectRoot);
+			return isRecordableProjectPath(filePath, bridgeRootOf(filePath));
 		},
 		shouldStampReadGuard(): boolean {
 			return !getBridgeFlag(_bridgeGetFlag, "mutation");
@@ -1551,14 +1557,14 @@ function activateExtension(
 		getFlag: (name: string, bridge?: "read" | "mutation" | "io") =>
 			getBridgeFlag(_bridgeGetFlag, bridge ?? "io", name),
 		isExternalOrVendorFile: (filePath: string) =>
-			isExternalOrVendorFile(filePath, runtime.projectRoot),
+			isExternalOrVendorFile(filePath, bridgeRootOf(filePath)),
 		isPathIgnoredByProject: (filePath: string) =>
-			isPathIgnoredByProject(filePath, runtime.projectRoot, false),
+			isPathIgnoredByProject(filePath, bridgeRootOf(filePath), false),
 		// #6541: the bridge's delete is the agent's, as `rm` is.
 		publishDelete: (filePath: string, lsp: boolean) =>
 			import("./clients/agent-delete.js").then(({ publishAgentDeletes }) =>
 				publishAgentDeletes({
-					root: runtime.projectRoot,
+					root: bridgeRootOf(filePath),
 					gone: [filePath],
 					source: "bridge-delete",
 					runtime,
@@ -1599,7 +1605,7 @@ function activateExtension(
 					// the obstruction here, so failure must fall toward not blocking the
 					// user's later edit; recording while disabled is harmless.
 					if (getBridgeFlag(_bridgeGetFlag, "read")) return false;
-					return isRecordableProjectPath(filePath, runtime.projectRoot);
+					return isRecordableProjectPath(filePath, bridgeRootOf(filePath));
 				},
 				forward: (entry) => recordIOEntry(entry, ioBridgeDeps),
 			},

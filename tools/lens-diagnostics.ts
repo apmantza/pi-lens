@@ -2431,9 +2431,10 @@ function summarizeDiagnostics(
 	// the reason no check completed and whether no check can ever cover the file.
 	// Dropping the reason reads the file as "no findings"; dropping the flag
 	// reads a generated file as coverable again (#5391 V1, a policy re-summary).
+	// Dropping the session's mark reads another session's work as this one's.
 	carried?: Pick<
 		FileDiagnosticSummary,
-		"uncheckedReason" | "uncheckedInapplicable"
+		"uncheckedReason" | "uncheckedInapplicable" | "otherSession"
 	>,
 ): FileDiagnosticSummary {
 	let blocking = 0;
@@ -2471,6 +2472,7 @@ function summarizeDiagnostics(
 		...(carried?.uncheckedInapplicable === true && {
 			uncheckedInapplicable: true as const,
 		}),
+		...(carried?.otherSession === true && { otherSession: true as const }),
 		diagnostics,
 	};
 }
@@ -4660,8 +4662,6 @@ async function formatAllMode(
 	const cleanEvidence = { scope: claimKeys.size, proven: provenCount };
 	const proofDetails = isFullMode ? { provenFiles: provenCount } : {};
 
-	// #6895: whose work the counts below speak for.
-	const diagnosed = diagnosedBy(visibleSummaries);
 	const leftOut = leftOutLines(includeFile);
 
 	const recordsHeld = admitSessionAllClear(heldRecords, blockerRecords?.host);
@@ -4672,6 +4672,9 @@ async function formatAllMode(
 			...cleanEvidence,
 			findings: heldRecords.length,
 		});
+		// #6895: whose work the clean line speaks for: the files it counts.
+		const claimed = [...claimKeys].flatMap((k) => summaryByKey.get(k) ?? []);
+		const diagnosed = diagnosedBy(claimed);
 		const text =
 			(visibleSummaries.length === 0
 				? recordsHeld.clean
@@ -4824,6 +4827,7 @@ async function formatAllMode(
 	// `blocking === 0`, same guard as the per-file row above: it shows the
 	// drift-demoted findings the blocking line can't, without ever printing the
 	// same findings twice under two labels when blocking > 0.
+	const diagnosed = diagnosedBy(visibleSummaries);
 	const summary = [
 		`\nSummary (${visibleSummaries.length} files ${diagnosed}):`,
 		totalBlocking > 0

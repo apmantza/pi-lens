@@ -2045,6 +2045,21 @@ function composePartialApplyResult(
 	};
 }
 
+/** The files of one command, each under the folder that answers for it. */
+function groupByRoot(
+	files: readonly string[],
+	rootOf: (file: string) => string,
+): Map<string, string[]> {
+	const groups = new Map<string, string[]>();
+	for (const file of files) {
+		const root = rootOf(file);
+		const group = groups.get(root);
+		if (group) group.push(file);
+		else groups.set(root, [file]);
+	}
+	return groups;
+}
+
 export async function handleToolResult(
 	deps: ToolResultDeps,
 ): Promise<ToolResultReturn> {
@@ -2090,8 +2105,10 @@ export async function handleToolResult(
 	// (`readToolResultPathField`); no fallback cascade is open-coded here.
 	const rawFilePath = readToolResultPathField(event);
 	const workspaceRoot = runtime.projectRoot || process.cwd();
+	// The folder that checks a file this call touched (#6895).
+	const rootOf = (file: string): string => rootForFile(file, workspaceRoot);
 	const isRecordable = (candidate: string): boolean =>
-		isRecordableProjectPath(candidate, rootForFile(candidate, workspaceRoot));
+		isRecordableProjectPath(candidate, rootOf(candidate));
 	let bashAuthorshipConfirmed =
 		deps._allowAutonomousWriters ??
 		deps._readGuardAuthorship ??
@@ -2484,7 +2501,7 @@ export async function handleToolResult(
 			// rule, not a second derivation here. It resolves the file's real path,
 			// so a worktree reached through a symlinked spelling is admitted exactly
 			// like the real one; the OWNER root still answers which ignores apply.
-			const fileRoot = rootForFile(wp, workspaceRoot);
+			const fileRoot = rootOf(wp);
 			if (!canWriteAnalysisRoot(resolveAnalysisRoot(wp, fileRoot)))
 				return false;
 			if (isRecordable(wp)) return true;
@@ -3046,19 +3063,16 @@ export async function handleToolResult(
 			// written path feeds (the awaited primary phase), and `recovered-drift`
 			// is the recovered subset's detached follow-up.
 			ensureDiskChangeSubscribers();
-			const sendsByRoot = new Map<string, string[]>();
-			for (const file of sentPopulation) {
-				// #2050: the root that OWNS the file. A recovered path from a linked
-				// worktree belongs to that worktree's clients, not to the session
-				// root's (which hold no document for it); the fallback keeps the
-				// pre-existing answer for a path no recovery root covers.
-				const owner =
+			// #2050: the root that OWNS the file. A recovered path from a linked
+			// worktree belongs to that worktree's clients, not to the session
+			// root's (which hold no document for it); the fallback keeps the
+			// pre-existing answer for a path no recovery root covers.
+			const sendsByRoot = groupByRoot(
+				sentPopulation,
+				(file) =>
 					ownerRootOf(file) ??
-					(isUnderDir(path.resolve(file), scanRoot) ? scanRoot : workspaceRoot);
-				const bucket = sendsByRoot.get(owner);
-				if (bucket) bucket.push(file);
-				else sendsByRoot.set(owner, [file]);
-			}
+					(isUnderDir(path.resolve(file), scanRoot) ? scanRoot : rootOf(file)),
+			);
 			const publishes = Promise.all(
 				[...sendsByRoot].map(async ([root, files]) => ({
 					root,
@@ -3097,13 +3111,10 @@ export async function handleToolResult(
 			// primaries in the awaited phase and is dispatched on its own, so
 			// publishing it here ran a second LSP drift pass over the same bytes
 			// (#2050 r2, `disk-change-detectors-4535` "a parser-recognized write").
-			const driftByRoot = new Map<string, string[]>();
-			for (const file of opaquePaths) {
-				const root = ownerRootOf(file) ?? scanRoot;
-				const bucket = driftByRoot.get(root);
-				if (bucket) bucket.push(file);
-				else driftByRoot.set(root, [file]);
-			}
+			const driftByRoot = groupByRoot(
+				opaquePaths,
+				(file) => ownerRootOf(file) ?? scanRoot,
+			);
 			if (driftByRoot.size > 0)
 				void primaryPhase
 					.then(() =>
@@ -3227,24 +3238,28 @@ export async function handleToolResult(
 			command,
 			scanRoot,
 			{
-				isExternalOrVendorFile: (p) => isExternalOrVendorFile(p, workspaceRoot),
+				isExternalOrVendorFile: (p) => isExternalOrVendorFile(p, rootOf(p)),
 				isPathIgnoredByProject: (p) =>
-					isPathIgnoredByProject(p, workspaceRoot, false),
+					isPathIgnoredByProject(p, rootOf(p), false),
 			},
 			getFlag("no-read-guard") ? undefined : deps.readGuard,
 		);
 		if (deleted.length > 0) {
 			const deleteSignal = deps.signal ?? undefined;
 			await bounded(
-				publishAgentDeletes({
-					root: workspaceRoot,
-					gone: deleted,
-					arrived: written,
-					source: "bash-delete",
-					runtime,
-					readGuard: deps.readGuard,
-					lsp: !getFlag("no-lsp"),
-				}),
+				Promise.all(
+					[...groupByRoot(deleted, rootOf)].map(([root, gone]) =>
+						publishAgentDeletes({
+							root,
+							gone,
+							arrived: written,
+							source: "bash-delete",
+							runtime,
+							readGuard: deps.readGuard,
+							lsp: !getFlag("no-lsp"),
+						}),
+					),
+				),
 				{
 					ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
 					signal: deleteSignal,
@@ -3916,9 +3931,10 @@ export async function handleToolResult(
 					// #4737 r4: the file's own class, never the named path's: a refused
 					// relative path leaves `filePath` unset, and a sibling is not the
 					// file the tool named.
+					const observedRoot = rootOf(observedPath);
 					const observedRootMode = classifyAnalysisRoot(
 						observedPath,
-						workspaceRoot,
+						observedRoot,
 					).mode;
 					const observedDispatchSignal = deps.signal;
 					const observedJoinSignal = deps.signal;
@@ -3947,7 +3963,7 @@ export async function handleToolResult(
 					// it publishes.
 					const observedWriteIndex = runtime.nextWriteIndex();
 					const observedWriteOrderTurn = runtime.writeOrderTurn;
-					const observedTurnStateCwd = path.resolve(workspaceRoot);
+					const observedTurnStateCwd = path.resolve(observedRoot);
 					const observedDelivery = { abandoned: false };
 					const observedDispatchOutcome = await bounded(
 						dispatchPipelineAnalysis({
@@ -3957,7 +3973,7 @@ export async function handleToolResult(
 							filePath: observedPath,
 							dispatchCwd: resolveLanguageRootForFile(
 								observedPath,
-								workspaceRoot,
+								observedRoot,
 							),
 							turnStateCwd: observedTurnStateCwd,
 							analysisRootMode: observedRootMode,

@@ -16,11 +16,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionFactory,
+	ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "../clients/deps/typebox.js";
 import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../clients/latency-logger.js";
+import { normalizeMapKey } from "../clients/path-utils.js";
 import { execFileSync } from "./support/git-fixture-env.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 import {
@@ -139,6 +144,20 @@ const SECOND_COPY: Partial<PiSessionOptions> = {
 	inlineFactory: async () =>
 		(await import("../index.js")).default as unknown as ExtensionFactory,
 };
+
+const git = (cwd: string, ...args: string[]): unknown =>
+	execFileSync("git", args, { cwd });
+
+/** The rows one phase has logged in this file so far. */
+async function phaseRows(phase: string) {
+	await flushLatencyLog();
+	return readNdjsonRows(getLatencyLogPath()).rows.filter(
+		(row) => row.phase === phase,
+	);
+}
+
+const seededCount = (row: unknown): number =>
+	(row as { metadata: { seeded: number } }).metadata.seeded;
 
 const last = (handle: PiSession, tool: string): string =>
 	toolResults(handle.requests.at(-1) ?? [], tool).at(-1)?.text ?? "";
@@ -303,7 +322,7 @@ describe(
 			async (_name, folder, answer) => {
 				const [a, b] = [project(`${folder}-a`), project(`${folder}-b`)];
 				if (answer !== undefined) answerFor(b, answer);
-				for (const cwd of [a, b]) execFileSync("git", ["init", "-q"], { cwd });
+				for (const cwd of [a, b]) git(cwd, "init", "-q");
 				const first = await open(a, [
 					step(writeTarget(path.join(a, "bad.ts"), BLOCKING_FILE)),
 					endTurn(),
@@ -357,7 +376,7 @@ describe(
 				const root = project(`above-${tool}`);
 				const sub = path.join(root, "sub");
 				fs.mkdirSync(sub);
-				execFileSync("git", ["init", "-q"], { cwd: root });
+				git(root, "init", "-q");
 				const first = await open(root, [
 					ALL(),
 					endTurn(),
@@ -410,14 +429,150 @@ describe(
 			);
 			await second.prompt("append");
 			// The seed tells an old finding from a new one; its row names the file.
-			await flushLatencyLog();
-			expect(
-				readNdjsonRows(getLatencyLogPath()).rows.filter(
-					(row) =>
-						row.phase === "pre_edit_capture" &&
-						path.basename(String(row.filePath)) === "old.ts",
-				),
-			).toHaveLength(1);
+			const captures = (await phaseRows("pre_edit_capture")).filter(
+				(row) => path.basename(String(row.filePath)) === "old.ts",
+			);
+			expect(captures).toHaveLength(1);
+			expect(captures[0]).toMatchObject({ result: "seeded" });
+			expect(seededCount(captures[0])).toBeGreaterThan(0);
+		});
+
+		/** A checkout with one committed file, a first session, and a second in `sub`. */
+		async function aboveSecond(
+			name: string,
+			file: string,
+			text: string,
+			calls: (above: string, sub: string) => readonly PiFauxReply[],
+			options: Partial<PiSessionOptions> = {},
+		) {
+			const root = project(name, { [file]: text, "sub/own.ts": CLEAN_FILE });
+			const sub = path.join(root, "sub");
+			for (const args of [
+				["init", "-q"],
+				["add", "-A"],
+				["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+			])
+				git(root, ...args);
+			await open(root, [], [], SECOND_COPY);
+			const above = path.join(root, file);
+			const second = await open(sub, [...calls(above, sub), endTurn()], [], {
+				...SECOND_COPY,
+				...options,
+			});
+			await second.prompt("work above");
+			expect(second.errors).toEqual([]);
+			return { root, sub, above, second };
+		}
+
+		it("lets a second session edit the line above its folder that its grep showed", async () => {
+			const { above } = await aboveSecond(
+				"above-grep",
+				"seen.ts",
+				CLEAN_FILE,
+				(file) => [
+					step(
+						fauxToolCall("bash", { command: "grep -n 'return a' ../seen.ts" }),
+					),
+					step(
+						fauxToolCall("edit", {
+							path: file,
+							edits: [{ oldText: "return a;", newText: "return a + 1;" }],
+						}),
+					),
+				],
+			);
+			expect(fs.readFileSync(above, "utf8")).toContain("return a + 1;");
+		});
+
+		it("publishes each file above its folder or in it that a second session removes under the folder that checks it", async () => {
+			const { root, sub } = await aboveSecond(
+				"above-rm",
+				"gone.ts",
+				CLEAN_FILE,
+				() => [step(fauxToolCall("bash", { command: "rm ../gone.ts own.ts" }))],
+			);
+			const rows = (await phaseRows("agent_delete_published"))
+				.map((row) => normalizeMapKey(String(row.filePath)))
+				.filter((at) => at.startsWith(normalizeMapKey(root)));
+			expect(rows.sort()).toEqual([root, sub].map(normalizeMapKey));
+		});
+
+		it("sends a file a command wrote above its folder to that folder's servers", async () => {
+			const { root } = await aboveSecond(
+				"above-send",
+				"sent.ts",
+				CLEAN_FILE,
+				(file) => [
+					step(
+						fauxToolCall("bash", {
+							command: `echo 'export const n = 1;' >> ${file}`,
+						}),
+					),
+				],
+			);
+			const roots = (await phaseRows("disk_change_published"))
+				.filter((row) => JSON.stringify(row).includes("bash-recovery"))
+				.map((row) => normalizeMapKey(String(row.filePath)))
+				.filter((at) => at.startsWith(normalizeMapKey(root)));
+			expect(roots).toEqual([normalizeMapKey(root)]);
+		});
+
+		it("checks a file above its folder that another extension's tool rewrote", async () => {
+			const { above } = await aboveSecond(
+				"above-tool",
+				"tool.ts",
+				CLEAN_FILE,
+				(file) => [
+					step(fauxToolCall("blind_patch", { file_path: file })),
+					ALL(),
+				],
+				{
+					customTools: [
+						{
+							name: "blind_patch",
+							label: "Blind patch",
+							description: "Rewrite one file.",
+							parameters: Type.Object({ file_path: Type.String() }),
+							async execute(_id: string, { file_path }: { file_path: string }) {
+								fs.writeFileSync(file_path, BLOCKING_FILE);
+								return { content: [{ type: "text", text: "ok" }], details: {} };
+							},
+						} as ToolDefinition,
+					],
+				},
+			);
+			// Its result waits for the check only under the budget of an unknown
+			// tool, so the check itself is what is asserted: it ran, and under the
+			// folder whose trust answer lets its linters start.
+			await expect
+				.poll(
+					async () =>
+						(await phaseRows("dispatch_lint")).map((row) => row.filePath),
+					{ timeout: 10_000 },
+				)
+				.toContain(above);
+			const refused = readNdjsonRows(getLatencyLogPath()).rows.filter(
+				(row) =>
+					row.filePath === above &&
+					JSON.stringify(row.metadata ?? {}).includes("trust-refused"),
+			);
+			expect(refused).toEqual([]);
+		});
+
+		it("holds its commit on a staged blocker above its folder that nobody wrote through pi", async () => {
+			const { second } = await aboveSecond(
+				"above-staged",
+				"staged.ts",
+				CLEAN_FILE,
+				(file) => [
+					async () => {
+						fs.writeFileSync(file, BLOCKING_FILE);
+						git(path.dirname(file), "add", "staged.ts");
+						return step(commitAttempt()) as never;
+					},
+				],
+			);
+			expect(last(second, "bash")).toContain(GATE_BLOCK);
 		});
 
 		it("calls a folder its own after its session became the first one", async () => {
