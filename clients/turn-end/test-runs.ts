@@ -1350,8 +1350,7 @@ function publishFailures(batch: TestBatch, verdict: BatchVerdict): void {
 function publishPartial(batch: TestBatch, verdict: BatchVerdict): void {
 	const { cut, settledCount } = verdict;
 	if (yieldsToNewerBatch(batch, cut, "deferred ")) return;
-	const content = [cutNote(batch.cwd, cut), ...verdict.notes].join("\n\n");
-	publishFindings(batch, verdict, content, true);
+	publishFindings(batch, verdict, cutNote(batch.cwd, cut), true);
 	batch.turn.dbg(
 		`turn_end: partial test batch — ${settledCount} target(s) settled, ${cut.length} deferred to the next turn; NOT recorded as a clean run`,
 	);
@@ -1369,7 +1368,7 @@ function publishClean(batch: TestBatch, verdict: BatchVerdict): void {
 	const passed = completedFiles(batch, verdict.results);
 	const note = verdict.notes.join("\n\n");
 	// #6797: never over a finding nobody has read (#5257).
-	if (note && (passed.length > 0 || !readTestRunRecord(turn, cwd)?.content))
+	if (note && !readTestRunRecord(turn, cwd)?.content)
 		publishFindings(batch, verdict, note, true);
 	else {
 		commitTestRunRecord(turn.cacheManager, cwd, {

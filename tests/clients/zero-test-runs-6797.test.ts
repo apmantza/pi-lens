@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 
 const spawned = vi.hoisted(() => ({ stdout: "", status: 0 }));
+import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	safeSpawnAsync: vi.fn(async () => ({ ...spawned, stderr: "" })),
@@ -130,6 +131,22 @@ describe("#6797 what a green run counts", () => {
 		expect((await run("gradle", fixture("gradle-pass.txt"))).passed).toBe(1);
 	});
 
+	it.each([
+		["printed no task line (`-q`)", "gradle-pass.xml", 1],
+		["a report in another shape", "gradle-ignored.xml", 1],
+	])("gradle that %s", async (what, xml, passed) => {
+		gradleReport(xml);
+		if (what.startsWith("a report"))
+			write("build/test-results/test/TEST-Other.xml", "<testsuite/>\n");
+		expect((await run("gradle", "")).passed).toBe(passed);
+	});
+
+	it("asks maven for the counts a quiet run drops", async () => {
+		await run("maven", "");
+		expect(vi.mocked(safeSpawnAsync).mock.lastCall?.[1]).toContain("-B");
+		expect(vi.mocked(safeSpawnAsync).mock.lastCall?.[1]).not.toContain("-q");
+	});
+
 	it("keeps the pass when a cargo target printed no count", async () => {
 		// A `harness = false` target prints its `Running` line and no summary.
 		const output = `${fixture("cargo-zero.txt")}     Running tests/own.rs (target/debug/own)\n`;
@@ -137,7 +154,7 @@ describe("#6797 what a green run counts", () => {
 	});
 
 	it("keeps a crashed cargo target a failure, zeros elsewhere", async () => {
-		const output = `${fixture("cargo-zero.txt")}     Running tests/own.rs (target/debug/own)\n`;
+		const output = `${fixture("cargo-zero.txt")}     Running tests/own.rs (target/debug/own)\nerror: test failed\n`;
 		expect((await run("cargo", output, 101)).failed).toBe(1);
 	});
 
@@ -174,6 +191,7 @@ async function turnEnd(runner: string, output: string, unread?: string) {
 	]);
 	if (unread)
 		cacheManager.writeCache("test-runner-findings", { content: unread }, cwd);
+	const lines: string[] = [];
 	let stored: () => void = () => {};
 	const done = new Promise<void>((resolve) => {
 		stored = resolve;
@@ -185,6 +203,7 @@ async function turnEnd(runner: string, output: string, unread?: string) {
 			testRunnerClient: new TestRunnerClient(false),
 			getFlag: (name) => name === "lens-guard",
 			dbg: (line) => {
+				lines.push(line);
 				if (/all tests passed|no completed test|failure\(s\) cached/.test(line))
 					stored();
 			},
@@ -198,6 +217,7 @@ async function turnEnd(runner: string, output: string, unread?: string) {
 	);
 	await done;
 	return {
+		lines,
 		record: cacheManager.readCache<TestRunnerFindingsCache>(
 			"test-runner-findings",
 			cwd,
@@ -216,7 +236,8 @@ describe("#6797 a zero-test run at turn end", () => {
 		["gradle", "gradle-nosource.txt", "0 skipped"],
 		["minitest", "minitest-skip.txt", "1 skipped"],
 	])("%s says so and lifts no hold", async (runner, file, skipped) => {
-		const { record, held } = await turnEnd(runner, fixture(file));
+		const { record, held, lines } = await turnEnd(runner, fixture(file));
+		expect(lines.join("\n")).toContain("NONE 0p/0f");
 		expect(record?.content).toBe(
 			`[Tests] ∅ No test ran (${skipped}) — ${runner}. This is not a pass.`,
 		);

@@ -522,11 +522,8 @@ function readGradleCounts(
 	spawnCwd: string,
 ): { passed: number; skipped: number } | undefined {
 	const tasks = [...output.matchAll(/^> Task \S*:test(?: ([A-Z-]+))?\r?$/gm)];
-	// Gradle leaves no report of its own for these two.
-	if (
-		tasks.length > 0 &&
-		tasks.every((t) => /^(?:NO-SOURCE|SKIPPED)$/.test(t[1]))
-	)
+	// Gradle writes no report for such a task; an older one may remain.
+	if (tasks.length > 0 && tasks.every((t) => t[1] === "NO-SOURCE"))
 		return { passed: 0, skipped: 0 };
 	const module = resolveToolCwd("runner", "gradle", testFile, {
 		cwd: spawnCwd,
@@ -3613,7 +3610,6 @@ export class TestRunnerClient {
 				: `[Tests] ⚠ Could not run tests: ${result.error}`;
 		}
 
-		if (result.notRun) return "";
 		// #6797: its own answer, neither a pass nor a failure.
 		if (result.passed === 0 && result.failed === 0) {
 			return `[Tests] ∅ No test ran (${result.skipped} skipped) — ${result.runner}. This is not a pass.`;
