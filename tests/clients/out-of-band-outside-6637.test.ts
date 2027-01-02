@@ -2977,6 +2977,25 @@ describe("a folder only the config names (#6637)", () => {
 		expect(skips()).toEqual([]);
 	}, 30_000);
 
+	it("does not count a missing folder that follows eight real ones", async () => {
+		const dirs = Array.from({ length: 8 }, (_, i) =>
+			path.join(env.tmpDir, `dep${i}`),
+		);
+		for (const dir of dirs) write(path.join(dir, "lib.rs"), "\n", true);
+		watch(...dirs, path.join(env.tmpDir, "absent"));
+		expect(await stale()).toBe(false);
+	}, 30_000);
+
+	// Another client's config folder holds the one this client's server names.
+	it("does not report a server's client for another's over-limit parent", async () => {
+		const big = tooLarge();
+		const child = path.join(big, "child");
+		write(path.join(child, "lib.rs"), "pub fn old() {}\n", true);
+		watch(child);
+		watchers.push(watcherFor(project, [config(big)], Date.now() - 30_000));
+		expect(await stale()).toBe(false);
+	}, 30_000);
+
 	it("does not count a missing folder toward the eight", async () => {
 		write(path.join(dep, "lib.rs"), "pub fn old() {}\n", true);
 		const missing = Array.from({ length: 8 }, (_, i) =>
