@@ -84,11 +84,12 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 			rust({
 				"src/caller.rs": USE + CALL,
 				"src/listed.rs": `use crate::lone::{lonely};\n${CALL}`,
+				"src/tested.rs": `${USE}${CALL}mod t { use super::*; fn d() { lonely(1); } }\n`,
 				"src/wrong.rs": `use crate::other::lonely;\n${CALL}`,
 				"src/un.rs": CALL,
 			}),
 			"src/lone.rs",
-			["src/caller.rs", "src/listed.rs"],
+			["src/caller.rs", "src/listed.rs", "src/tested.rs"],
 		],
 		[
 			"csharp",
@@ -144,6 +145,14 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 		["a path outside the crate", `use ext::lone::lonely;\n${CALL}`],
 		["a renamed import", `use crate::lone::other as lonely;\n${CALL}`],
 		["no use at all", CALL],
+		[
+			"a glob use in a nested module",
+			`${USE}mod t { use crate::other::*; fn c() { lonely(1); } }\n`,
+		],
+		[
+			"a parent glob inside a function",
+			`${USE}fn c() { use super::*; lonely(1); }\n`,
+		],
 		["a syntax error", `${USE}${CALL}fn (\n`],
 	])("rust: %s binds nothing", async (_case, body) => {
 		const run = await cascade(rust({ "src/caller.rs": body }), "src/lone.rs");
@@ -231,6 +240,17 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 			"a second class of the name",
 			csCall("Caller", "Lone.lonely(1)"),
 			{ "Second.cs": csClass("Lone", "public static int Other;") },
+		],
+		[
+			"a partial type",
+			csCall("Caller", "Lone.lonely(1)").replace("class", "partial class"),
+			{},
+		],
+		["a type with a base", csCall("Caller : Base", "Lone.lonely(1)"), {}],
+		[
+			"a type nested in one with a base",
+			`class Out : Base\n{\n${csCall("In", "Lone.lonely(1)")}}\n`,
+			{},
 		],
 		["a bare call", csCall("Caller", "lonely(1)"), {}],
 		["a qualified receiver", csCall("Caller", "N.Lone.lonely(1)"), {}],

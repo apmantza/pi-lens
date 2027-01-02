@@ -109,6 +109,19 @@ function addUses(declaration: TsNode, uses: Map<string, Set<string>>): void {
 }
 
 /**
+ * Whether an inner scope has a glob `use`, which can bind a name over the
+ * file's own. `use super::*` of an inline module only hands the file's on.
+ */
+function hasInnerGlob(root: TsNode): boolean {
+	return root.descendantsOfType("use_wildcard").some((glob: TsNode) => {
+		let use = glob;
+		while (use.type !== "use_declaration") use = use.parent;
+		if (use.parent.id === root.id) return false;
+		return glob.text !== "super::*" || use.parent.parent?.type !== "mod_item";
+	});
+}
+
+/**
  * #6867: the path a Rust file's `use` binds each called bare name to. A name
  * with two paths, or any use of it other than a call, proves nothing.
  */
@@ -118,7 +131,7 @@ export function rustCallPaths(
 ): Map<string, string> {
 	const uses = new Map<string, Set<string>>();
 	const paths = new Map<string, string>();
-	if (root.hasError) return paths;
+	if (root.hasError || hasInnerGlob(root)) return paths;
 	for (const node of root.namedChildren) {
 		if (node.type === "use_declaration") addUses(node, uses);
 	}
@@ -141,9 +154,23 @@ export function rustCallPaths(
 	return paths;
 }
 
+/** Whether a type around `node` can have members that this file does not show. */
+function hasMembersElsewhere(node: TsNode): boolean {
+	for (let at = node.parent; at; at = at.parent) {
+		const elsewhere = at.children.some(
+			(child: TsNode) =>
+				child.type === "base_list" ||
+				(child.type === "modifier" && child.text === "partial"),
+		);
+		if (elsewhere) return true;
+	}
+	return false;
+}
+
 /**
  * #6867: the words of `names` that this C# file only ever writes left of a
- * `.`, so that none of them is a variable, field, alias or own type here.
+ * `.`, so that none of them is a variable, field, alias or own type here. A
+ * partial type or one with a base may hold such a member in another file.
  */
 export function csharpQualifiers(
 	root: TsNode,
@@ -156,7 +183,8 @@ export function csharpQualifiers(
 		const { parent } = leaf;
 		if (
 			parent.type !== "member_access_expression" ||
-			parent.childForFieldName("expression").id !== leaf.id
+			parent.childForFieldName("expression").id !== leaf.id ||
+			hasMembersElsewhere(leaf)
 		)
 			qualifiers.delete(name);
 	});
