@@ -40,7 +40,7 @@ const LANGS = Object.keys(RULES) as Lang[];
 
 let dir: string;
 let seq = 0;
-let loaded: Map<string, TreeSitterQuery[]>;
+let loaded: ReadonlyMap<string, TreeSitterQuery[]>;
 beforeAll(async () => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-secrets-"));
 	loaded = await new TreeSitterQueryLoader().loadQueries(process.cwd());

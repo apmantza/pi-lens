@@ -71,7 +71,6 @@ vi.mock(
 		fetchFreshProjectDiagnostics: async () => ({
 			diagnostics: [],
 			runners: [],
-			analyzed: [],
 			authoritativeCoverage: [],
 			cold: [],
 			coldReasons: {},

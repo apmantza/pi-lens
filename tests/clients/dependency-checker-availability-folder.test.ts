@@ -255,7 +255,9 @@ async function modeFull(depChecker: DependencyChecker) {
 		} as never,
 	);
 	return {
-		analyzed: result.analyzed.includes("madge"),
+		analyzed: (result.authoritativeCoverage ?? []).some(
+			(entry) => entry.runnerId === "madge",
+		),
 		cold: result.coldReasons?.madge,
 	};
 }

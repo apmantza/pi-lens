@@ -37,7 +37,9 @@ import { writeFileAtomic } from "../atomic-write.js";
 // fingerprint, poisoning every future process. The bump forces every v6 entry
 // (hashed under the old metadata-only formula) to miss once on upgrade, so a
 // silently-poisoned v6 entry can't be trusted by the new code.
-export const CACHE_VERSION = "v7";
+// v8 (#6591): a v7 entry could be filled with another project's rules, under a
+// matching hash. No v7 entry is read again.
+export const CACHE_VERSION = "v8";
 
 /**
  * Bundled rule files ship with the extension and are immutable within a

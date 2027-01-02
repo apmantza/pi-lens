@@ -164,7 +164,6 @@ beforeEach(() => {
 	freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 		diagnostics: [],
 		runners: [],
-		analyzed: [],
 		cold: [],
 		timings: {},
 	});
@@ -834,7 +833,9 @@ describe("lens_diagnostics schema", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: ["knip"],
-			analyzed: ["knip"],
+			authoritativeCoverage: [
+				{ runnerId: "knip", root: path.resolve("/proj") },
+			],
 			cold: [],
 			timings: {},
 			failed: [],
@@ -860,7 +861,6 @@ describe("lens_diagnostics schema", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: [],
 			cold: [],
 			timings: {},
 			failed: [],
@@ -1934,7 +1934,9 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["jscpd"],
+			authoritativeCoverage: [
+				{ runnerId: "jscpd", root: path.resolve("/proj") },
+			],
 			cold: ["gitleaks"],
 			timings: { jscpd: 1 },
 		});
@@ -1987,13 +1989,16 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["jscpd"],
+			authoritativeCoverage: [
+				{ runnerId: "jscpd", root: path.resolve("/proj") },
+			],
 			cold: [],
 			timings: { jscpd: 1 },
 		});
 		// The phase ring is process-global; start from a known state so the
 		// assertion is about THIS call.
 		_setRecentPhasesForTest([]);
+		resetOncePerSessionPhases();
 
 		await run(
 			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
@@ -2002,6 +2007,8 @@ describe("lens_diagnostics mode=full", () => {
 
 		const phases = getRecentLoggedPhases().map((entry) => entry.phase);
 		expect(phases).toContain("runner_authoritative_widget_retire");
+		// jscpd lists no files, so it writes no per-coverage row.
+		expect(phases).not.toContain("runner_coverage_retired");
 	});
 
 	it("logs no runner retirement row when nothing was retired", async () => {
@@ -2027,7 +2034,9 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["jscpd"],
+			authoritativeCoverage: [
+				{ runnerId: "jscpd", root: path.resolve("/proj") },
+			],
 			cold: ["gitleaks"],
 			timings: { jscpd: 1 },
 		});
@@ -2063,10 +2072,10 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep", "knip"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
+				{ runnerId: "knip", root: path.resolve("/proj") },
 				{
 					runnerId: "opengrep",
 					root: path.resolve("/proj"),
@@ -2124,7 +2133,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -2142,7 +2150,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -2197,7 +2204,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -2251,7 +2257,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -3591,7 +3596,6 @@ describe("lens_diagnostics mode=full", () => {
 				},
 			],
 			runners: ["opengrep"],
-			analyzed: [],
 			cold: [],
 			partial: ["opengrep"],
 			partialReasons: { opengrep: "invalid UTF-8" },
