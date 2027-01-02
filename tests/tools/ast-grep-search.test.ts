@@ -1545,6 +1545,7 @@ describe("typed result for scripts", () => {
 		const { text, data } = await run({}, search(2));
 		expect(data?.status).toBe("ok");
 		expect(data?.page).toBeUndefined();
+		expect(data?.items[0]?.message).toBe("x".repeat(100).concat("..."));
 		expect(asLines(data)).toEqual(lines(text));
 	});
 
