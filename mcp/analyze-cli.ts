@@ -4,7 +4,9 @@
  *
  * Per-edit (default): a Claude Code PostToolUse hook (matched to Edit|Write)
  * that fires pi-lens automatically after every edit, the way pi's per-edit
- * pipeline does. Also usable as a plain CLI for testing/debugging. Reuses the
+ * pipeline does. With the MCP server running it also reports what the edit did
+ * to the files that depend on it (#6776). Also usable as a plain CLI for
+ * testing/debugging. Reuses the
  * Tier 1 `analyzeFile` facade and defaults to `no-lsp` so inline feedback is
  * FAST (cold LSP would cost ~5s per edit and under-report anyway — pull
  * `pilens_analyze` against the warm MCP server for the type-check). The fast
@@ -12,8 +14,8 @@
  * complexity) are complete even in a cold process.
  *
  * Per-turn (`--turn-end`, or a Claude Code `Stop` payload on stdin): the
- * analogue of pi's agent_end — incremental knip/madge, cascade-to-dependents,
- * tests, actionable-warnings aggregation. WARM-ONLY: it drives the real
+ * analogue of pi's agent_end — incremental knip/madge, tests and
+ * actionable-warnings aggregation. WARM-ONLY: it drives the real
  * `handleTurnEnd` inside the running MCP server over the workspace IPC socket
  * and never falls back to a cold pass, because only the warm process owns the
  * session state and pending turn work. A skip reports WHY, on stdout as well as
@@ -315,12 +317,9 @@ async function main(): Promise<void> {
 		if (!file) process.exit(0); // nothing to analyze — stay silent
 
 		// Warm path first; a cold fallback avoids loading the graph until needed.
-		let result = await requestWarmAnalyze(
-			cwd,
-			file,
-			undefined,
-			hookEditOf(payload, hookMode),
-		);
+		const edit = hookEditOf(payload, hookMode);
+		let dependentsUnchecked: string | undefined;
+		let result = await requestWarmAnalyze(cwd, file, undefined, edit);
 		if (!result) {
 			const { analyzeFile } = await import("../clients/mcp/analyze.js");
 			// #5987: no turn-state entry. This process is no session: its entry
@@ -330,12 +329,21 @@ async function main(): Promise<void> {
 				flags: withLsp ? {} : { "no-lsp": true },
 				record: false,
 			});
+			const { CASCADE_GRAPH_KINDS } =
+				await import("../clients/dispatch/integration.js");
+			// A question never asks about them; a kind without a graph has none.
+			if (
+				edit &&
+				!result.ignored &&
+				CASCADE_GRAPH_KINDS.has(result.fileKind ?? "")
+			)
+				dependentsUnchecked = "no pi-lens server answered";
 		}
 		// One-shot consumers cannot rely on the installer's unref'd debounce.
 		const { flushProbeCache } = await import("../clients/installer/index.js");
 		await flushProbeCache();
 
-		const report = editReport(result, cwd);
+		const report = editReport(result, cwd, dependentsUnchecked);
 		if (report !== undefined) await writeReport(report, hookMode);
 		process.exit(0);
 	} catch (err) {

@@ -957,7 +957,8 @@
    "\"pi-lens turn-end skipped: SubagentStop (the main agent's Stop runs the pass)\\n\"",
    "`🔎 pi-lens turn-end skipped (${outcome.reason}): ${detail}`",
    "`pi-lens-analyze failed: ${reason}`",
-   "\"analyze-cli-failed\""
+   "\"analyze-cli-failed\"",
+   "\"no pi-lens server answered\""
   ],
   "neutral": [
    "`--${name}=`",
@@ -1835,7 +1836,9 @@
    "`diagnostics could not be freshly confirmed (${reasons}) and were withheld — a clean `",
    "\"cascade diagnostics withheld (binding rejected)\"",
    "`but some eligible dependents were not checked because the cascade budget `",
-   "`but ${bucket.reason === \"binding-rejected\" ? \"the answer was bound to different bytes\" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`",
+   "\"the answer was bound to different bytes\"",
+   "`${phrase.replace(/ within (?:the wait|its) budget$/u, \"\")}${within}`",
+   "`but ${timed}; a clean cascade result does not cover them.`",
    "\"unconfirmed\"",
    "\"cascade_unconfirmed_rendered\""
   ],
@@ -1870,19 +1873,20 @@
    "`cascade result does not cover them.`",
    "`Cascade checked the selected neighbors for ${fileCount} edited file(s) this turn, `",
    "`was exhausted (${reasons}); a clean cascade result does not cover them.`",
-   "\"cascade budget omitted eligible dependents\"",
-   "`cascade budget checked ${budget.selectedCount} of ${budget.eligibleCount} eligible dependents (${budget.truncatedCount} omitted)`",
-   "`${detail}; transitive expansion was capped before all eligible dependents were enumerated`",
+   "\"check limited to some dependents\"",
+   "`check limited to the ${budget.selectedCount} most connected of ${budget.eligibleCount} files that depend on this one`",
+   "`${base}; transitive expansion was capped`",
+   "`check limited to ${budget.selectedCount} dependent(s); transitive expansion was capped`",
    "\"cascade_indeterminate\"",
    "\"no-answer\"",
    "`${reason}:${group.serverId}`",
    "`${items.slice(0, max).join(\", \")} (+${items.length - max} more)`",
-   "` within ${bucket.waitMs} ms`",
-   "`Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, `",
+   "` within ${group.waitMs} ms`",
+   "`Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, `",
    "`but its cached answer predates this edit; a clean cascade result does not cover them.`",
-   "`Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, `",
+   "`Cascade sent ${paths.length} dependent(s) of ${dependents} to ${group.serverId}, `",
    "`but no answer arrived${within}; a clean cascade result does not cover them.`",
-   "`${cause}\\n • ${serverId}: ${capped(paths, 5)}`",
+   "`${cause}\\n • ${group.serverId}: ${capped(paths, 5)}`",
    "\"cascade_carry_rendered\"",
    "\"cascade_merge\"",
    "\"turn_end\"",
@@ -2117,13 +2121,25 @@
    }
   },
   "finding": [
-   "`${count} issue(s) fixed`"
+   "`${count} issue(s) fixed`",
+   "\"language servers are turned off\"",
+   "\"they were still being checked at reply time\"",
+   "\"a file was edited again during the check\"",
+   "\"the edited file has blocking errors; they are checked once it has none\""
   ],
   "neutral": [
    "\"lens-turn-summary\"",
    "\":\"",
    "\"\"",
-   "\"lens-guard\""
+   "\"lens-guard\"",
+   "\"tool_result_edit\"",
+   "\"reply-dependents\"",
+   "\"delivered\"",
+   "\"dropped\"",
+   "\"reply-late\"",
+   "\"reply\"",
+   "\"reply_cascade_cap\"",
+   "`${sessionId ?? \"\"}\\0${normalizeMapKey(filePath)}`"
   ]
  },
  "clients/host/edit-report.ts": {
@@ -2137,7 +2153,8 @@
    "\"🔴\"",
    "\"⚠\"",
    "\" (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)\"",
-   "`\\u26a0 not checked: ${reason} (no findings is not a clean result)`"
+   "`\\u26a0 not checked: ${reason} (no findings is not a clean result)`",
+   "`\\u26a0 dependents not fully checked: ${reason}`"
   ],
   "neutral": [
    "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
@@ -2145,7 +2162,8 @@
    "`, including ${hiddenBlocking} blocking`",
    "\"\"",
    "\"\\n\\n\"",
-   "\"\\n\""
+   "\"\\n\"",
+   "`${formatReport(result, cwd)}\\n ${dependentsGap(dependentsUnchecked)}`"
   ]
  },
  "tools/lsp-diagnostics-rows.ts": {

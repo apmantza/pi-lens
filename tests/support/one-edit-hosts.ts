@@ -291,7 +291,7 @@ const searchIndexSaved = (dataDir: () => string, proj: string): Promise<void> =>
 	});
 
 /** Both hosts build the graph in the background; the edit waits for it. */
-const graphBuilt = async (
+export const graphBuilt = async (
 	data: () => string,
 	target: string,
 ): Promise<void> => {

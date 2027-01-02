@@ -714,7 +714,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "dispatch-integration:sessionCaches",
 		module: "dispatch/integration.ts",
-		state: "primaryFilesThisTurn, sessionSlopRuleCounts, stagedDeltaFacts",
+		state: "sessionSlopRuleCounts, stagedDeltaFacts",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:

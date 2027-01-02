@@ -102,6 +102,7 @@ import {
 	composeCascadeSection,
 	formatCascadeNeighborDiagnostics,
 	getCascadePendingNeighborCount,
+	ownCheckCovers,
 	recordCascadeFindingPolicy,
 	resetCascadePendingNeighbors,
 	resetCascadeUnansweredPrimariesDelivered,
@@ -524,7 +525,6 @@ export function resetDispatchBaselines(cwd?: string): void {
 	clearModuleGraphCache();
 	resetCascadeUnansweredPrimariesDelivered();
 	resetCascadePendingNeighbors();
-	primaryFilesThisTurn.clear();
 	cascadeSessionStats = {
 		runs: 0,
 		diagnosticsSurfaced: 0,
@@ -583,18 +583,6 @@ export function getDispatchCascadeCacheStats(): {
 		pendingNeighborCount: getCascadePendingNeighborCount(),
 		sessionFactEntries: sessionFacts.getSessionFactEntryCount(),
 	};
-}
-
-// B10: tracks files that were the *primary* edited file this turn.
-// These are excluded from cascade neighbor results — their own pipeline run
-// already reported their diagnostics authoritatively.
-let cascadeTurnScope = 0;
-const primaryFilesThisTurn = new Set<string>();
-
-function ensureCascadeTurnScope(turnSeq: number): void {
-	if (turnSeq === cascadeTurnScope) return;
-	cascadeTurnScope = turnSeq;
-	primaryFilesThisTurn.clear();
 }
 
 /** #6500: the moment the client sent these bytes and the moment this compute
@@ -1091,8 +1079,6 @@ export async function computeCascadeForFile(
 		// #3540: the primary edit's widget order, turn first.
 		const widgetOrder = writeOrderToken(orderTurn, writeSeq);
 
-		ensureCascadeTurnScope(turnSeq);
-
 		if (hasBlockers) {
 			logCascade({
 				phase: "cascade_skip",
@@ -1134,9 +1120,20 @@ export async function computeCascadeForFile(
 		const normalizedFile = resolveRunnerPath(cwd, filePath);
 		const normalizedFileKey = normalizeMapKey(normalizedFile);
 
-		// B10: record this file as a primary edit so later cascade calls in the same
-		// turn won't show it as a neighbor.
-		primaryFilesThisTurn.add(normalizedFileKey);
+		// #6500: when the client first sent these bytes. Its record is for these
+		// bytes only when the hash matches; otherwise (no record, a sync that did
+		// not land, a newer write) the compute's start stays the bound.
+		const sent = getLSPService().getTrackedContent?.(normalizedFile, cwd);
+		const editSentAt =
+			fileContent !== undefined &&
+			sent?.hash === hashDiagnosticContent(fileContent)
+				? (sent.changedAtMs ?? cascadeStart)
+				: cascadeStart;
+		// B10: no neighbor of this edit: the file itself, and one whose own check
+		// has answered for it since the edit.
+		const speaksForItself = (file: string): boolean =>
+			normalizeMapKey(file) === normalizedFileKey ||
+			ownCheckCovers(file, editSentAt);
 
 		let impact: ReturnType<typeof computeImpactCascade> = {
 			filePath: normalizedFile,
@@ -1155,7 +1152,7 @@ export async function computeCascadeForFile(
 		let cascadeFilterDroppedCount = 0;
 		// #1446 item 4: how many eligible neighbors the flat CASCADE_NEIGHBOUR_BUDGET
 		// cut off, distinct from candidates dropped by the filters above it
-		// (missing on disk, vendor, ignored, already-primary-this-turn) — those are
+		// (missing on disk, vendor, ignored, one that speaks for itself) — those are
 		// never actionable regardless of budget, so counting them as "truncated"
 		// would overstate what a larger budget could actually recover.
 		let cascadeBudgetTruncated = 0;
@@ -1545,9 +1542,7 @@ export async function computeCascadeForFile(
 				// Honour the project's ignore config: a user-ignored neighbour (e.g.
 				// `**/*.test.ts`) must not surface as collateral cascade noise (#297).
 				.filter((n) => !isIgnoredCascadeNeighbor(n, cwd))
-				// B10: exclude files already edited as primary this turn — their own pipeline
-				// run is the authoritative diagnostic source; showing them as neighbors is noise.
-				.filter((n) => !primaryFilesThisTurn.has(normalizeMapKey(n)))
+				.filter((n) => !speaksForItself(n))
 				.sort((a, b) => {
 					const rank = (p: string) =>
 						importerSet.has(p) ? 0 : callerSet.has(p) ? 1 : 2;
@@ -1557,8 +1552,8 @@ export async function computeCascadeForFile(
 			// name-only placeholder is a dependent the graph could not see. When the
 			// run has no neighbor to check, that file is the difference between a
 			// leaf and an unproven dependent set, so it leaves the run indeterminate
-			// instead of `no_neighbors`. Only a file edited this turn is accounted
-			// for (B10: its own pipeline run answers for it), and a file removed
+			// instead of `no_neighbors`. Only a file that speaks for itself is
+			// accounted for (B10), and a file removed
 			// outside pi is gone, which the seq fast path's cached graph does not
 			// know until its periodic re-verify (the neighbour chain above filters
 			// the same way). The graph holds no test, vendor or ignored file, so no
@@ -1568,9 +1563,7 @@ export async function computeCascadeForFile(
 			// of 515 files of this repo's own graph.
 			if (eligibleNeighbors.length === 0 && !impact.indeterminate) {
 				const unplaced = (impact.nameOnlyReferrers ?? []).filter(
-					(f) =>
-						!primaryFilesThisTurn.has(normalizeMapKey(f)) &&
-						nodeFs.existsSync(f),
+					(f) => !speaksForItself(f) && nodeFs.existsSync(f),
 				);
 				if (unplaced.length > 0) {
 					const shown = unplaced
@@ -1683,15 +1676,6 @@ export async function computeCascadeForFile(
 		// of this Map is ever introduced, the memoized binding would freeze stale — re-read
 		// a fresh getAllDiagnostics() result at binding-read time instead of caching it.
 		const allDiags = await lspService.getAllDiagnostics();
-		// #6500: when the client first sent these bytes. Its record is for these
-		// bytes only when the hash matches; otherwise (no record, a sync that did
-		// not land, a newer write) the compute's start stays the bound.
-		const sent = lspService.getTrackedContent?.(normalizedFile, cwd);
-		const editSentAt =
-			fileContent !== undefined &&
-			sent?.hash === hashDiagnosticContent(fileContent)
-				? (sent.changedAtMs ?? cascadeStart)
-				: cascadeStart;
 		// #6708: the gate and the wait tier share a neighbour's capability read.
 		// Kept only when it names a live language server: before that, the
 		// touch may still start one.
@@ -2743,7 +2727,7 @@ export async function computeCascadeForFile(
 			const bindingRejected = await appendFallbackNeighbors(
 				neighbors,
 				allDiags,
-				normalizedFileKey,
+				speaksForItself,
 				cwd,
 				filePath,
 				cascadeDisplay,
@@ -2755,7 +2739,7 @@ export async function computeCascadeForFile(
 			const bindingRejected = await appendFallbackNeighbors(
 				neighbors,
 				allDiags,
-				normalizedFileKey,
+				speaksForItself,
 				cwd,
 				filePath,
 				cascadeDisplay,
@@ -2975,6 +2959,7 @@ export async function computeCascadeForFile(
 					neighborCount: visibleNeighbors.length,
 					diagnosticCount: diagCount,
 					skipReason: "indeterminate",
+					editSentAt,
 					...(impact.indeterminate && { indeterminate: impact.indeterminate }),
 					selectedNeighborPaths: sortedNeighbors.slice(),
 					...(unconfirmed && { unconfirmed }),
@@ -3017,6 +3002,7 @@ export async function computeCascadeForFile(
 			// #4495 round 3: the read bound of the neighbours listed above that
 			// carry none of their own (the cached answers).
 			checkedAt: editSentAt,
+			editSentAt,
 			...(unconfirmed && { unconfirmed }),
 			...(observedNeighborPaths && { observedNeighborPaths }),
 			// #1023: even when some fallback neighbors surfaced, a degraded graph means
@@ -3042,7 +3028,7 @@ async function appendFallbackNeighbors(
 		string,
 		{ diags: import("../lsp/client.js").LSPDiagnostic[]; ts: number }
 	>,
-	normalizedFileKey: string,
+	speaksForItself: (file: string) => boolean,
 	cwd: string,
 	filePath: string,
 	/** The run's shared display-policy seam (#3157) — see `cascadeDisplay` in
@@ -3060,9 +3046,8 @@ async function appendFallbackNeighbors(
 	for (const [diagPath, entry] of allDiags) {
 		const { diags } = entry;
 		const diagKey = normalizeMapKey(diagPath);
-		if (diagKey === normalizedFileKey || seen.has(diagKey)) continue;
+		if (seen.has(diagKey) || speaksForItself(diagPath)) continue;
 		if (allowedPaths && !allowedPaths.has(diagKey)) continue;
-		if (primaryFilesThisTurn.has(diagKey)) continue;
 		if (isExternalOrVendorFile(diagPath, cwd)) continue;
 		if (isIgnoredCascadeNeighbor(diagPath, cwd)) continue;
 		// #1080: a KNOWN test-role file must not surface as a collateral fallback

@@ -513,6 +513,8 @@ interface PendingNeighbor {
 	errors: Map<string, PendingNeighborError>;
 	/** When the observation behind the record was made. */
 	checkedAt: number;
+	/** When the breaking edit reached the language server (#6924 F5). */
+	editSentAt: number;
 }
 
 /** One recorded error: when the agent first saw it, and what a later mark
@@ -588,6 +590,7 @@ export function recordDeliveredCascadeNeighbor(
 	diagnostics: readonly Diagnostic[],
 	turn: number,
 	checkedAt: number,
+	editSentAt = checkedAt,
 ): void {
 	const key = normalizeMapKey(filePath);
 	const previous = pendingNeighbors.get(key);
@@ -611,7 +614,10 @@ export function recordDeliveredCascadeNeighbor(
 	// The cap lives in the map (#4570): `set` evicts the oldest entries and
 	// reports them, so the degradation is recorded once for the batch rather
 	// than inside a hand-rolled evict-oldest loop.
-	if (pendingNeighbors.set(key, { filePath, errors, checkedAt }).length > 0) {
+	if (
+		pendingNeighbors.set(key, { filePath, errors, checkedAt, editSentAt })
+			.length > 0
+	) {
 		recordDegradationOnce({
 			kind: "cascade-pending-neighbors-evicted",
 			subject: `cap=${MAX_PENDING_NEIGHBORS}`,
@@ -654,9 +660,11 @@ export function forgetCascadePendingNeighbor(
 // #5804: the sources that reached a verdict on each file's last write. A
 // note lives until that file's next write is recorded. Bounded like the
 // record: an evicted note reads as "no answer", which keeps the file's errors.
-const answeredWrites = new BoundedFifoMap<string, readonly string[]>(
-	MAX_PENDING_NEIGHBORS,
-);
+// `askedAt` is when the write's claim was drawn, before any server was asked.
+const answeredWrites = new BoundedFifoMap<
+	string,
+	{ sources: readonly string[]; askedAt: number }
+>(MAX_PENDING_NEIGHBORS);
 
 // #5834: the latest write of a file owns that file's verdict. Each write
 // bumps its file's stamp and holds a handle captured after the bump; an
@@ -687,12 +695,14 @@ export interface CascadeWrite {
 
 function claimLatestWrite(key: string): CascadeWrite {
 	const handle = latestWrites.capture(key);
+	const askedAt = Date.now();
 	return {
 		handle,
 		answer(sources) {
 			handle.guardedWrite("answer-note", () => {
 				answeredWrites.delete(key);
-				if (sources.length > 0) answeredWrites.set(key, [...sources]);
+				if (sources.length > 0)
+					answeredWrites.set(key, { sources: [...sources], askedAt });
 			});
 		},
 		reread: () => claimLatestWrite(key),
@@ -725,9 +735,9 @@ export function noteCascadeWrite(
 	const key = normalizeMapKey(filePath);
 	latestWrites.bump(key);
 	answeredWrites.delete(key);
-	if (verdictSourceIds.length > 0)
-		answeredWrites.set(key, [...verdictSourceIds]);
-	return claimLatestWrite(key);
+	const write = claimLatestWrite(key);
+	write.answer(verdictSourceIds);
+	return write;
 }
 
 /**
@@ -738,14 +748,36 @@ export function noteCascadeWrite(
 export const PRIMARY_SERVER_SOURCES: readonly string[] = ["lsp"];
 
 /**
+ * Does `filePath`'s own check speak for it beside an edit whose bytes reached
+ * the language server at `editSentAt`? Only when the primary server answered a
+ * check that began after that (#6776): an older answer never saw the edit, in
+ * this turn or an earlier one. An unknown `editSentAt` is not covered.
+ */
+export function ownCheckCovers(
+	filePath: string,
+	editSentAt: number | undefined,
+	sources: readonly string[] = PRIMARY_SERVER_SOURCES,
+): boolean {
+	const answer = answeredWrites.get(normalizeMapKey(filePath));
+	return (
+		answer !== undefined &&
+		editSentAt !== undefined &&
+		answer.askedAt > editSentAt &&
+		sources.every((source) => answer.sources.includes(source))
+	);
+}
+
+/**
  * #5804: turn end, for a file pi wrote this turn. The write's own dispatch
  * reports what is left of the errors its verdict sources raise, so the record
  * forgets those rows, by the per-row rule of
  * {@link forgetCascadePendingNeighbor} (#5812 F1: an `lsp` answer says nothing
- * about an `opengrep` row). Returns true when the primary server answered
- * and no row is left. Otherwise the file is not known clean: the record keeps
- * the rest and its observation moves to `at`, so the freshness gate reads
- * pi's own unconfirmed rewrite as a claim the record carries, not as an edit
+ * about an `opengrep` row), only when the write's check began after the
+ * breaking edit ({@link ownCheckCovers}, #6924 F5). Returns true when the
+ * primary server answered and no row is left. Otherwise the file is not known
+ * clean: the record keeps the rest and its observation moves to `at` when this
+ * turn rewrote it without a covering answer, so the freshness gate reads pi's
+ * own unconfirmed rewrite as a claim the record carries, not as an edit
  * outside pi.
  */
 export function settleCascadePendingAfterWrite(
@@ -753,12 +785,20 @@ export function settleCascadePendingAfterWrite(
 	at: number,
 ): boolean {
 	const key = normalizeMapKey(filePath);
-	const covered = answeredWrites.get(key) ?? [];
-	forgetCascadePendingNeighbor(filePath, undefined, covered);
+	const answer = answeredWrites.get(key);
 	const entry = pendingNeighbors.get(key);
 	if (!entry)
-		return PRIMARY_SERVER_SOURCES.every((source) => covered.includes(source));
-	entry.checkedAt = Math.max(entry.checkedAt, at);
+		return (
+			answer !== undefined &&
+			PRIMARY_SERVER_SOURCES.every((source) => answer.sources.includes(source))
+		);
+	if (answer !== undefined && !ownCheckCovers(filePath, entry.editSentAt, []))
+		return false;
+	const covered = answer?.sources ?? [];
+	forgetCascadePendingNeighbor(filePath, undefined, covered);
+	const remaining = pendingNeighbors.get(key);
+	if (!remaining) return ownCheckCovers(filePath, entry.editSentAt);
+	remaining.checkedAt = Math.max(remaining.checkedAt, at);
 	// One count per file key, the carry record the inline blockers use.
 	incrementDegradationCount({
 		kind: "blocker-carried-unobserved",

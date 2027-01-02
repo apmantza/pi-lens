@@ -2824,6 +2824,13 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"because this call supplies the seam's own `bootstrapShutdownController` " +
 			"as `shutdownSignal`. The tool_call demand passes the ambient signal.",
 	},
+	"call:clients/edit-verdict.ts#dependentsForReply:8d9498e9~1416c6e4": {
+		work: "outlives:cascade compute (ends on its own turn-end cap; a run that settles late is logged and dropped)",
+		signal:
+			"None: the reply to a hook's socket request (#6776) has no host signal. " +
+			"The wall clock is the bound: 2 s after the edit's own checks, at most " +
+			"27 s after the request.",
+	},
 	"call:clients/format-service.ts#FormatService:6ec6083f~f49a0718": {
 		work: "outlives:FormatService hold (the formatter child owns a file mutation hold to its exit, #3506)",
 		signal:
@@ -2905,6 +2912,12 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"inside a hook and is absent only in a bare unit harness. The LSP service's " +
 			"shutdown signal supplies the second live bound for retired generations; the " +
 			"hook budget remains live in either case.",
+	},
+	"call:clients/mcp/hook-edit.ts#analyzeForSession:8d9498e9~d14c7b96": {
+		work: "outlives:refreshFileCaches (the server process keeps the graph and word index it writes)",
+		signal:
+			"None, and the same wall clock as the dependents beside it " +
+			"(`dependentsForReply`): this MCP request has no host signal.",
 	},
 	"call:clients/mcp/session.ts#runSessionStart:8d9498e9~c78f4265": {
 		work: "outlives:handleSessionStart handler (UNPROVEN leak; MCP has no host abort signal and the handler owns background scans and deferred delivery)",

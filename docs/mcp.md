@@ -52,11 +52,14 @@ does not take over when the first server exits, so start a new server then.
 The **edit hook** (`--hook`) checks the file, with language servers, in the
 running server. Its report reaches the agent: every error, old ones too, a
 warning only when the edit added it, and any check that did not answer. An error
-that stays is held for `pilens_turn_end`. Files that depend on the edited file
-are not checked. With no server, the hook checks the file in its own process
-without language servers, lists everything it finds, and says when a file was not
-checked. Pass `--lsp` (`pi-lens-analyze --hook --lsp`) to run that no-server
-fallback with language servers enabled.
+that stays is held for `pilens_turn_end`. The report also lists the errors of the
+files that depend on the edited file. It waits at most 2 s for them after the
+file's own checks; when some did not answer by then, it says `dependents not
+fully checked` and why. With no server, the hook checks the file in its own
+process without language servers and without the files that depend on it, lists
+everything it finds, and says what was not checked. Pass `--lsp`
+(`pi-lens-analyze --hook --lsp`) to run that no-server fallback with language
+servers enabled.
 
 The **Stop hook** (`--turn-end`) runs the turn-end checks in the running server.
 It has no fallback, because only the server holds the session state. It skips
@@ -70,8 +73,8 @@ only: on `SubagentStop` it would run the turn-end checks too.
 
 | When | What runs |
 | --- | --- |
-| Per edit (`pilens_analyze`, edit hook) | Language servers, tree-sitter, ast-grep, fact rules and linters on the file, errors and warnings. No formatting or fixing. |
-| Per turn (`pilens_turn_end`, Stop hook) | knip on the edited files, dependent files, tests, and the warning summaries. The circular-dependency check runs only with `turnEnd.madge.enabled`. Tests run in the background, so their results can arrive on a later turn. |
+| Per edit (`pilens_analyze`, edit hook) | Language servers, tree-sitter, ast-grep, fact rules and linters on the file, errors and warnings. No formatting or fixing. The edit hook with a running server also checks the files that depend on the edited file; `pilens_analyze` does not. |
+| Per turn (`pilens_turn_end`, Stop hook) | knip on the edited files, tests, and the warning summaries. The circular-dependency check runs only with `turnEnd.madge.enabled`. Tests run in the background, so their results can arrive on a later turn. |
 | Per session (`pilens_session_start`) | Full project scans, complexity baselines and language-server warm-up. |
 
 A `pilens_analyze` call checks the file and does not add it to the turn-end list.

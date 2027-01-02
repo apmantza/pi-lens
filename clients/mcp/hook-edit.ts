@@ -6,6 +6,7 @@ import { resolveAnalysisRoot } from "../analysis-root.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
 import { type Diagnostic, unchecked } from "../dispatch/types.js";
+import { bounded } from "../deadline-utils.js";
 import { checkEdit } from "../edit-check.js";
 import { HOOK_EDIT_ROUTE, publishEditVerdict } from "../edit-verdict.js";
 import { type HookEdit, readHookEdit } from "../host/claude-edit.js";
@@ -34,6 +35,12 @@ const recordedCalls = new BoundedFifoMap<
 	string,
 	{ lines: ReturnType<typeof recordFileEdited> }
 >(256);
+/** The hook gives up on the server after 30 s, and would then tell nothing. */
+const REPLY_WITHIN_MS = 27_000;
+/** How long the dependents and the caches may hold back the edit's own answer. */
+const BESIDE_CHECKS_MS = 2_000;
+export const replyDeadline = (startedAt: number, checkedAt: number): number =>
+	Math.min(startedAt + REPLY_WITHIN_MS, checkedAt + BESIDE_CHECKS_MS);
 const dbg = createSubsystemLogger("mcp-hook-edit", "error");
 
 /**
@@ -49,6 +56,7 @@ export async function analyzeForSession(
 	workspaceCwd: string,
 	edit: HookEdit = { tool: "unknown" },
 ): Promise<McpAnalyzeResult> {
+	const startedAt = Date.now();
 	const { runtime, cacheManager, clients } = await getMcpSessionContext();
 	const {
 		cwd,
@@ -93,12 +101,11 @@ export async function analyzeForSession(
 			toolName: edit.tool,
 			// The host's agent wrote the bytes, and pi-lens rewrites none of them.
 			bytesAuthored: false,
-			// Claude Code has no moment between two edits to hear an answer.
-			canDeliverLater: false,
+			canDeliverLater: HOOK_EDIT_ROUTE.canDeliverLater,
 			modifiedRanges: lines,
 			getFlag,
 			dbg,
-			checkDependents: HOOK_EDIT_ROUTE.handOnCascade,
+			cascadeOwner: runtime.captureCascadeCell(),
 		},
 		{
 			...where,
@@ -111,7 +118,8 @@ export async function analyzeForSession(
 		},
 	);
 	const result = await checks.run;
-	publishEditVerdict({
+	const replyBy = replyDeadline(startedAt, Date.now());
+	const { dependents } = publishEditVerdict({
 		...where,
 		...write,
 		route: HOOK_EDIT_ROUTE,
@@ -123,9 +131,17 @@ export async function analyzeForSession(
 		authored: true,
 		getFlag,
 		sessionId: undefined,
+		replyBy,
 	});
-	// With a blocker too: no later step of this host brings the edit in.
-	await caches;
+	const reply = (await dependents) ?? { unchecked: [] };
+	// With a blocker too: no later step of this host brings the edit in. Past the
+	// bound it goes on beside the reply.
+	await bounded(caches, {
+		ms: Math.max(1, replyBy - Date.now()),
+		signal: undefined,
+		hook: "tool_result_edit",
+		label: "reply-caches",
+	});
 
 	const { diagnostics = [], fixedCount = 0 } = result;
 	const isBlocker = ({ semantic }: Diagnostic) => semantic === "blocking";
@@ -136,7 +152,7 @@ export async function analyzeForSession(
 		durationMs: Date.now() - start,
 		hasBlockers: result.hasBlockers,
 		verdict: result.verdict ?? unchecked("no check ran"),
-		told: toldOf(result),
+		told: toldOf(result, reply),
 		// For a hook older than `told`.
 		counts: {
 			diagnostics: diagnostics.length,

@@ -38,7 +38,6 @@ export type EditToCheck = Pick<
 	| "getFlagSource"
 	| "dbg"
 	| "cascadeOwner"
-	| "checkDependents"
 	| "onFixRunLoss"
 > &
 	Required<Pick<PipelineContext, "canDeliverLater">>;

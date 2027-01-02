@@ -6,6 +6,7 @@ import {
 	type CoverageVerdict,
 	verdictUncheckedReason,
 } from "../dispatch/types.js";
+import type { DependentsReply } from "../edit-verdict.js";
 import { capFindings } from "../findings-cap.js";
 import { showPath, toolBaseDir } from "../path-types.js";
 import type { PipelineResult } from "../pipeline.js";
@@ -33,8 +34,28 @@ export interface EditAnswer {
 	lsp?: { status: string };
 }
 
-/** What the agent hears of the edit; nothing only when a check found it clean. */
-export function toldOf({ output, told, verdict }: PipelineResult): string {
+/**
+ * What the agent hears of the edit and of the files that depend on it; nothing
+ * only when a check found them clean.
+ */
+export function toldOf(
+	result: PipelineResult,
+	dependents: DependentsReply,
+): string {
+	return [
+		ownChecks(result),
+		dependents.findings?.trim(),
+		dependents.scopeNote?.trim(),
+		...dependents.unchecked.map((reason) => dependentsGap(reason)),
+	]
+		.filter(Boolean)
+		.join("\n\n");
+}
+
+const dependentsGap = (reason: string): string =>
+	`\u26a0 dependents not fully checked: ${reason}`;
+
+function ownChecks({ output, told, verdict }: PipelineResult): string {
 	if (told?.allClear) return "";
 	// The pipeline says once that a check is not done (#5258), and the hook's
 	// agent has no status line that still says so beside a later reply.
@@ -93,13 +114,19 @@ function formatReport(result: EditAnswer, cwd: string): string {
 	return lines.join("\n");
 }
 
-/** The text for one answer, or nothing when there is nothing to say. */
+/**
+ * The text for one answer, or nothing when there is nothing to say.
+ * `dependentsUnchecked` says why an answer without `told` covers no dependents.
+ */
 export function editReport(
 	result: EditAnswer,
 	cwd: string,
+	dependentsUnchecked?: string,
 ): string | undefined {
 	if (result.told !== undefined)
 		return result.told ? `${heading(result, cwd)}\n${result.told}` : undefined;
+	if (dependentsUnchecked !== undefined)
+		return `${formatReport(result, cwd)}\n  ${dependentsGap(dependentsUnchecked)}`;
 	// A checked file with no findings is the one silent answer (clean → no noise).
 	if (
 		result.counts.diagnostics === 0 &&

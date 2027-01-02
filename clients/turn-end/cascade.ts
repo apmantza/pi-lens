@@ -18,6 +18,7 @@ import {
 	markCascadeUnansweredPrimariesDelivered,
 	recordDeliveredCascadeNeighbor,
 	renderCascadeResult,
+	ownCheckCovers,
 	settleCascadeWrites,
 } from "../cascade-format.js";
 import { cascadeSettleWaitMs } from "../cascade-budget.js";
@@ -37,6 +38,7 @@ import { dependentKey, dependentsAnsweredSince } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { TOUCH_INCONCLUSIVE_REASON_PHRASE } from "../lsp/diagnostic-binding.js";
 import { normalizeMapKey, resolveUnfolded } from "../path-utils.js";
+import type { CascadeIndeterminate } from "../review-graph/types.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { SessionScope } from "../session-scope.js";
 import type { TestRunnerClient } from "../test-runner-client.js";
@@ -182,7 +184,7 @@ function fieldsHoldCleanValues<T extends object>(
  * impact header and the inconclusive note. Any other form keeps the section
  * in the commit gate's record.
  */
-function cascadeSectionShowsNoFinding(
+export function cascadeSectionShowsNoFinding(
 	result: CascadeResult,
 	ownedNeighbors: readonly CascadeNeighborResult[],
 ): boolean {
@@ -199,7 +201,7 @@ function cascadeSectionShowsNoFinding(
  * Whether a later write made `run` stale. A superseded run is dropped with a
  * record.
  */
-function keepUnsuperseded(
+export function keepUnsuperseded(
 	runtime: RuntimeCoordinator,
 	run: CascadeRun,
 ): boolean {
@@ -468,6 +470,7 @@ const newSection = () => ({
 		filePath: string;
 		diagnostics: CascadeResult["neighbors"][number]["diagnostics"];
 		checkedAt: number | undefined;
+		editSentAt: number | undefined;
 	}>,
 	// #4403 round 5 (V1): the servers whose "no language server answered"
 	// line this section shows. They are marked delivered only when the
@@ -564,12 +567,18 @@ function addResult(
 			// its own dispatch; the record keeps nothing for it, even when a
 			// run read it before the edit. #5804: `editedKeys` holds only the
 			// files whose write a language server answered for.
-			if (editedKeys.has(normalizeMapKey(n.filePath))) continue;
+			// #6776: and only when that answer came after the edit this run is of.
+			if (
+				editedKeys.has(normalizeMapKey(n.filePath)) &&
+				ownCheckCovers(n.filePath, sectionRun?.editSentAt)
+			)
+				continue;
 			if (primaryUnanswered.has(normalizeMapKey(n.filePath))) continue;
 			section.sectionObservations.push({
 				filePath: n.filePath,
 				diagnostics: n.diagnostics,
 				checkedAt: n.checkedAt ?? sectionRun?.checkedAt,
+				editSentAt: sectionRun?.editSentAt,
 			});
 		}
 		tally.injectedNeighbors += ownedNeighbors.length;
@@ -703,6 +712,7 @@ function tellSection(
 						carriedKeys.has(normalizeMapKey(o.filePath))
 							? Math.max(readBound, settleAt)
 							: readBound,
+						o.editSentAt ?? readBound,
 					);
 				}
 			},
@@ -952,14 +962,7 @@ function tellUncomputed(
 			`Cascade checked the selected neighbors for ${fileCount} edited file(s) this turn, ` +
 			`but some eligible dependents were not checked because the cascade budget ` +
 			`was exhausted (${reasons}); a clean cascade result does not cover them.`,
-		fallbackDetail: (r) => {
-			const budget = r.indeterminate?.budget;
-			if (!budget) return "cascade budget omitted eligible dependents";
-			const detail = `cascade budget checked ${budget.selectedCount} of ${budget.eligibleCount} eligible dependents (${budget.truncatedCount} omitted)`;
-			return budget.transitiveTruncated
-				? `${detail}; transitive expansion was capped before all eligible dependents were enumerated`
-				: detail;
-		},
+		fallbackDetail: (r) => cascadeCapScope(r.indeterminate),
 	});
 
 	const fileCount = new Set(
@@ -1000,6 +1003,69 @@ function tellUncomputed(
 			...(byFile.length > 20 && { byFileTruncated: byFile.length - 20 }),
 		},
 	});
+}
+
+/** Agent-facing text for an indeterminate run without its own detail (#6924 F1). */
+export function cascadeIndeterminateDetail(
+	indeterminate: CascadeIndeterminate,
+): string {
+	if (indeterminate.detail) return indeterminate.detail;
+	if (indeterminate.reason === "missing_node")
+		return "changed file not in the review graph";
+	return indeterminate.reason;
+}
+
+/** Scope wording for a capped dependent check, shared by reply and turn end (#6924 F2). */
+export function cascadeCapScope(indeterminate?: CascadeIndeterminate): string {
+	const budget = indeterminate?.budget;
+	if (!budget)
+		return indeterminate?.detail ?? "check limited to some dependents";
+	if (budget.truncatedCount > 0) {
+		const base = `check limited to the ${budget.selectedCount} most connected of ${budget.eligibleCount} files that depend on this one`;
+		return budget.transitiveTruncated
+			? `${base}; transitive expansion was capped`
+			: base;
+	}
+	if (budget.transitiveTruncated) {
+		return `check limited to ${budget.selectedCount} dependent(s); transitive expansion was capped`;
+	}
+	return indeterminate?.detail ?? "check limited to some dependents";
+}
+
+/** One server's unanswered dependents of `primaries`, as the agent reads it. */
+export function unconfirmedGap(
+	group: { serverId: string; reason: CascadeUnconfirmedReason; waitMs: number },
+	primaries: string[],
+	paths: string[],
+): string {
+	const capped = (items: string[], max: number): string =>
+		items.length > max
+			? `${items.slice(0, max).join(", ")} (+${items.length - max} more)`
+			: items.join(", ");
+	const within = group.waitMs > 0 ? ` within ${group.waitMs} ms` : "";
+	const dependents = capped(primaries, 3);
+	const phrase =
+		group.reason === "binding-rejected"
+			? "the answer was bound to different bytes"
+			: (TOUCH_INCONCLUSIVE_REASON_PHRASE[
+					group.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE
+				] ?? group.reason);
+	// #6924 F3: drop the trailing "within the wait/its budget" when waitMs is known.
+	const timed = within
+		? `${phrase.replace(/ within (?:the wait|its) budget$/u, "")}${within}`
+		: phrase;
+	// #5040: one sentence per cause. A reused pre-edit answer DID arrive,
+	// so the no-answer wording would be false for it.
+	const cause =
+		group.reason === "pre-edit-answer"
+			? `Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
+				`but its cached answer predates this edit; a clean cascade result does not cover them.`
+			: group.reason === "no-answer"
+				? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${group.serverId}, ` +
+					`but no answer arrived${within}; a clean cascade result does not cover them.`
+				: `Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
+					`but ${timed}; a clean cascade result does not cover them.`;
+	return `${cause}\n  • ${group.serverId}: ${capped(paths, 5)}`;
 }
 
 /** The dependents that were asked about and did not answer, then the rows. */
@@ -1048,7 +1114,8 @@ async function tellUnconfirmed(
 		for (const group of run.unconfirmed?.servers ?? []) {
 			for (const neighborPath of group.paths) {
 				const nk = normalizeMapKey(neighborPath);
-				if (editedKeys.has(nk)) continue;
+				if (editedKeys.has(nk) && ownCheckCovers(neighborPath, run.editSentAt))
+					continue;
 				if (answeredLate.has(dependentKey(group.serverId, neighborPath)))
 					continue;
 				const observer = lastObserver.get(nk)?.run;
@@ -1086,16 +1153,11 @@ async function tellUnconfirmed(
 			}
 		}
 	}
-	const capped = (items: string[], max: number): string =>
-		items.length > max
-			? `${items.slice(0, max).join(", ")} (+${items.length - max} more)`
-			: items.join(", ");
 	const blocks: string[] = [];
 	/** #4617: the files the lines name, as `capped` shows them. */
 	const unconfirmedNamed: string[] = [];
 	let pathCount = 0;
 	for (const bucket of byServer.values()) {
-		const serverId = bucket.serverId;
 		const paths = [...bucket.paths.values()];
 		for (const display of [
 			...[...bucket.primaries].slice(0, 3),
@@ -1104,20 +1166,7 @@ async function tellUnconfirmed(
 			unconfirmedNamed.push(bucket.raw.get(display) ?? display);
 		}
 		pathCount += paths.length;
-		const within = bucket.waitMs > 0 ? ` within ${bucket.waitMs} ms` : "";
-		const dependents = capped([...bucket.primaries], 3);
-		// #5040: one sentence per cause. A reused pre-edit answer DID arrive,
-		// so the no-answer wording would be false for it.
-		const cause =
-			bucket.reason === "pre-edit-answer"
-				? `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-					`but its cached answer predates this edit; a clean cascade result does not cover them.`
-				: bucket.reason === "no-answer"
-					? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
-						`but no answer arrived${within}; a clean cascade result does not cover them.`
-					: `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-						`but ${bucket.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`;
-		blocks.push(`${cause}\n  • ${serverId}: ${capped(paths, 5)}`);
+		blocks.push(unconfirmedGap(bucket, [...bucket.primaries], paths));
 	}
 	if (blocks.length > 0) {
 		const pendingAdvisory = withCarryLabel(
