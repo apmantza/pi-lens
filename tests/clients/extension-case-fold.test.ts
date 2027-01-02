@@ -22,7 +22,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CacheManager } from "../../clients/cache-manager.js";
 import { JscpdClient } from "../../clients/jscpd-client.js";
 import { countSourceFilesWithinLimit } from "../../clients/startup-scan.js";
 import { TestRunnerClient } from "../../clients/test-runner-client.js";
@@ -68,25 +67,6 @@ describe("an upper-case source extension is the same language as its lower-case 
 			expect(client.hasSourceFilesRecursive(env.tmpDir), name).toBe(true);
 			fs.rmSync(path.join(env.tmpDir, "src", name));
 		}
-	});
-
-	it("keeps upper-case files in the jscpd re-scan worklist", () => {
-		const cache = new CacheManager(false);
-		for (const name of ["a.py", "B.PY", "c.GO", "notes.XYZ"]) {
-			cache.addModifiedRange(
-				path.join(env.tmpDir, name),
-				{ start: 1, end: 1 },
-				false,
-				env.tmpDir,
-				"s1",
-			);
-		}
-		expect(
-			cache
-				.getFilesForJscpd(env.tmpDir, "s1")
-				.map((file) => path.basename(file))
-				.sort(),
-		).toEqual(["B.PY", "a.py", "c.GO"]);
 	});
 
 	it("pairs Foo.TS with Foo.test.ts", () => {
@@ -168,11 +148,10 @@ describe("an upper-case source extension is the same language as its lower-case 
 		).toBeNull();
 	});
 
-	it("jscpd walk and re-scan agree on .pyi, .rake, .dart and non-program names (#6384)", () => {
+	it("the jscpd walk reads .pyi, .rake, .dart and non-program names through the registry (#6384)", () => {
 		const walker = new JscpdClient(false) as unknown as {
 			hasSourceFilesRecursive: (dir: string) => boolean;
 		};
-		const cache = new CacheManager(false);
 		for (const [name, expected] of [
 			["a.pyi", true],
 			["b.rake", true],
@@ -189,17 +168,6 @@ describe("an upper-case source extension is the same language as its lower-case 
 			expect(walker.hasSourceFilesRecursive(dir), `walk ${name}`).toBe(
 				expected,
 			);
-			cache.addModifiedRange(
-				path.join(dir, name),
-				{ start: 1, end: 1 },
-				false,
-				env.tmpDir,
-				`session-${name}`,
-			);
-			const rescanned = cache
-				.getFilesForJscpd(env.tmpDir, `session-${name}`)
-				.some((f) => path.basename(f) === name);
-			expect(rescanned, `re-scan ${name}`).toBe(expected);
 		}
 	});
 

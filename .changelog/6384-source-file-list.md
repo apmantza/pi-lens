@@ -4,4 +4,7 @@ audience: user
 area: runners
 ---
 
-- **Duplicate checks no longer skip some source files.** Ruby `.rake`/`.gemspec`/`.ru`, Dart, Lua, Scala, Kotlin `.kts`, C/C++ variants such as `.m`, `.mm`, `.cc`, `.hxx` and `.cxx`, and PHP aliases now trigger duplicate scanning and are re-scanned after edits, and `.pyi` files count as Python at startup and select pytest. (refs #6384)
+- **Duplicate checks and startup counts no longer miss some source files.** A
+  project with only `.rake`, `.gemspec`, `.ru`, `.phtml` or less common C++ files
+  such as `.hh`, `.inl` and `.cppm` now gets a duplicate scan. Startup counts
+  `.pyi` and `.rake` files, and an edited `.pyi` file selects pytest. (refs #6384)

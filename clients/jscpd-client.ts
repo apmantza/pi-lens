@@ -32,7 +32,7 @@ import {
 } from "./path-utils.js";
 import { getJscpdMaxEntriesDerived } from "./project-scale.js";
 import { isDeclarationFile } from "./generated-artifacts.js";
-import { isJscpdSourceFile } from "./jscpd-formats.js";
+import { type LanguageId, resolveLanguage } from "./language-registry.js";
 
 import {
 	resolveToolCommandWithInstallFallback,
@@ -43,6 +43,22 @@ import { nestedWorktreeOffsets } from "./scratch-tree-policy.js";
 import { parseReportJson, runReportScan } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { shouldRecurseIntoDir, walkTreeStackSync } from "./source-walker.js";
+
+/**
+ * Languages whose files make a duplicate scan worth starting. The registry says
+ * which extensions are theirs. jscpd 5.4.4 reads most of those, not all: `.sc`,
+ * `.php3`-`.php5`, `.txx` and the CUDA and HIP spellings are not compared.
+ */
+const JSCPD_LANGUAGE_IDS = new Set<LanguageId>(
+	"c cpp csharp dart go java javascript javascriptreact kotlin lua php python ruby rust scala swift typescript typescriptreact".split(
+		" ",
+	) as LanguageId[],
+);
+
+function startsDuplicateScan(fileName: string): boolean {
+	const entry = resolveLanguage(fileName);
+	return entry !== undefined && JSCPD_LANGUAGE_IDS.has(entry.id);
+}
 
 // --- Types ---
 
@@ -244,7 +260,7 @@ export class JscpdClient {
 				// #1974: extension gate before isIgnored — the regex test is cheap
 				// per-call; isIgnored recompiles minimatch patterns per ancestor dir
 				// and should only run for files that already look like source.
-				if (isJscpdSourceFile(entry.name)) {
+				if (startsDuplicateScan(entry.name)) {
 					if (isDeclarationFile(entry.name)) return "skip";
 					if (ignoreMatcher.isIgnored(fullPath, false)) return "skip";
 					return "stop";

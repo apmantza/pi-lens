@@ -40,7 +40,6 @@ import {
 } from "./path-types.js";
 import { realIsPidAlive } from "./pid-liveness.js";
 import type { AnalysisRootMode } from "./analysis-root.js";
-import { isJscpdSourceFile } from "./jscpd-formats.js";
 
 // --- Types ---
 
@@ -1217,15 +1216,6 @@ export class CacheManager {
 	isMaxCyclesExceeded(cwd: string, sessionId?: string): boolean {
 		const state = this.readTurnState(cwd, sessionId);
 		return state.turnCycles >= state.maxCycles;
-	}
-
-	/**
-	 * Get files that need jscpd re-scan (any edit).
-	 * Only returns source code files jscpd can meaningfully analyse.
-	 */
-	getFilesForJscpd(cwd: string, sessionId?: string): string[] {
-		const state = this.readTurnState(cwd, sessionId);
-		return Object.keys(state.files).filter((f) => isJscpdSourceFile(f));
 	}
 
 	/**
