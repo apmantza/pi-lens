@@ -104,8 +104,11 @@ describe("resolveSeverityFloor", () => {
 	});
 
 	it("lowers the floor to MEDIUM when configured", () => {
-		writeConfig("MEDIUM");
-		expect(resolveSeverityFloor(tmp)).toEqual(["MEDIUM", "HIGH", "CRITICAL"]);
+		// #6004: the config check once took "Medium" for a wrong value.
+		for (const level of ["MEDIUM", "Medium", "medium"]) {
+			writeConfig(level);
+			expect(resolveSeverityFloor(tmp)).toEqual(["MEDIUM", "HIGH", "CRITICAL"]);
+		}
 	});
 
 	it("lowers the floor to LOW (everything) when configured", () => {

@@ -133,6 +133,13 @@ function everyRecognizedKey(): Record<string, unknown> {
 	for (const key of recognizedTopLevelKeys()) {
 		if (key === "$schema") value[key] = "https://pi-lens.dev/schema/v1.json";
 		else if (key === "lsp") value[key] = {};
+		else if (key === "maxProjectFiles") value[key] = 5000;
+		else if (key === "reviewGraph") value[key] = { maxFiles: 5000 };
+		else if (key === "trivy") value[key] = { enabled: true };
+		else if (key === "helm")
+			value[key] = {
+				renderValidation: { enabled: true },
+			};
 		else value[key] = true;
 	}
 	return value;

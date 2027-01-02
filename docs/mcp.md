@@ -57,7 +57,9 @@ files that depend on the edited file. It waits at most 2 s for them after the
 file's own checks; when some did not answer by then, it says `dependents not
 fully checked` and why. With no server, the hook checks the file in its own
 process without language servers and without the files that depend on it, lists
-everything it finds, and says what was not checked.
+everything it finds, and says what was not checked. Pass `--lsp`
+(`pi-lens-analyze --hook --lsp`) to run that no-server fallback with language
+servers enabled.
 
 The **Stop hook** (`--turn-end`) runs the turn-end checks in the running server.
 It has no fallback, because only the server holds the session state. It skips

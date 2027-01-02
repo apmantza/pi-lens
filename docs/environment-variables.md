@@ -234,6 +234,29 @@ records (5.8 s), too few to derive a percentile. A release leaves one
 `post_settle_persist` or `backstop`). Releasing costs the next persist a full
 re-serialize.
 
+## Slow filesystem mode
+
+### `PI_LENS_ALLOW_SLOW_FS_SCAN`
+
+Set to `1` to disable slow-filesystem reduced-scan mode. When the probe's
+median `stat` cost crosses its threshold, pi-lens caps synchronous scans and
+reports one degradation notice; this escape hatch always returns the full scan
+path. **Default:** unset (detection stays active). Any value other than `1`
+does not turn the override on.
+
+## Subagent sessions
+
+### `PI_LENS_SUBAGENT_FULL`
+
+Set to `1` to force full (non-light) behavior inside a detected subagent
+session. Light mode recognizes nicobailon/pi-subagents (`PI_SUBAGENT_CHILD=1`)
+and avtc-pi-subagent (`PI_SUBAGENT_CHILD_AGENT` plus
+`PI_SUBAGENT_PARENT_PID`), and skips heavyweight startup scans, background
+auxiliary language servers, and the session-start language server until an
+edit, a write, or an explicit LSP tool call starts it. Setting this variable to
+`1` turns light mode off for either vocabulary. **Default:** unset (auto-detect).
+See [Subagent compatibility](subagent-compat.md).
+
 ## Install control
 
 ### `PI_LENS_DISABLE_LSP_INSTALL`
@@ -368,6 +391,16 @@ Explicit path to a Lombok jar for the Java language server, used when
 auto-resolution does not find one. The legacy `LOMBOK_JAR` variable is also
 honored.
 
+### `JDTLS_PATH`
+
+Path to the `jdtls` executable the Java language server runs. **Default:**
+`jdtls` from `PATH`.
+
+### `JDTLS_JVM_ARGS`
+
+JVM arguments for `jdtls`. pi-lens reads them to check whether a Lombok
+`-javaagent` is already present before adding its own. **Default:** unset.
+
 ### `GROOVY_LANGUAGE_SERVER_JAR`
 
 Path to the `groovy-language-server-all.jar` the built-in Groovy row runs as
@@ -377,6 +410,20 @@ a checkout of GroovyLanguageServer/groovy-language-server and point this at
 `build/libs/groovy-language-server-all.jar`. Java 17 or newer is found the same
 way the Java language server finds it. A path that is not a file reads as not
 installed, and the session start log says so.
+
+## Tool overrides
+
+### `TFLINT_CONFIG_FILE`
+
+When set, pi-lens does not pass `--config` to `tflint`, leaving the config
+choice to tflint's own precedence. Unset lets pi-lens pass the config file it
+discovered for the edited file's directory.
+
+### `ZIZMOR_OFFLINE`
+
+When non-empty, zizmor stays offline: pi-lens derives no GitHub token for it
+and zizmor forces offline mode regardless of any token. **Default:** unset
+(online when a token exists).
 
 ## Memory / idle eviction
 

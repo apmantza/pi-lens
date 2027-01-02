@@ -510,6 +510,10 @@ function validFillerFor(key: string): unknown {
 	const emptyObject: Record<string, unknown> = {};
 	const emptyArray: unknown[] = [];
 	if (key === "$schema") return "https://pi-lens.dev/schema/v1.json";
+	if (key === "maxProjectFiles") return 5000;
+	if (key === "reviewGraph") return { maxFiles: 5000 };
+	if (key === "trivy") return { enabled: true };
+	if (key === "helm") return { renderValidation: { enabled: true } };
 	const declared = LSP_KEY_TYPES[key];
 	if (key === "lsp") return emptyObject;
 	if (declared === "object") return emptyObject;

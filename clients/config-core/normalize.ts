@@ -196,6 +196,14 @@ function record(
 	});
 }
 
+function recordViolation(context: WalkContext, reason: string): void {
+	record(context, {
+		code: "PILENS_CFG_0005",
+		key: pointerOf(context.path),
+		reason,
+	});
+}
+
 function walk(
 	value: unknown,
 	schema: ConfigSchemaNode | undefined,
@@ -500,11 +508,10 @@ function walkScalar(
 ): Walked {
 	const check = SCALAR_CHECKS[declared];
 	if (!check(value)) {
-		record(context, {
-			code: "PILENS_CFG_0005",
-			key: pointerOf(context.path),
-			reason: `expected ${declared}, got ${jsonTypeName(value)}; ignored`,
-		});
+		recordViolation(
+			context,
+			`expected ${declared}, got ${jsonTypeName(value)}; ignored`,
+		);
 		return DROPPED;
 	}
 	const minLength = schema?.minLength;
@@ -514,11 +521,36 @@ function walkScalar(
 		typeof value === "string" &&
 		value.length < minLength
 	) {
-		record(context, {
-			code: "PILENS_CFG_0005",
-			key: pointerOf(context.path),
-			reason: `string must contain at least ${minLength} character${minLength === 1 ? "" : "s"}; ignored`,
-		});
+		recordViolation(
+			context,
+			`string must contain at least ${minLength} character${minLength === 1 ? "" : "s"}; ignored`,
+		);
+		return DROPPED;
+	}
+	const exclusiveMinimum = schema?.exclusiveMinimum;
+	if (
+		(declared === "number" || declared === "integer") &&
+		typeof exclusiveMinimum === "number" &&
+		typeof value === "number" &&
+		value <= exclusiveMinimum
+	) {
+		recordViolation(
+			context,
+			`number must be greater than ${exclusiveMinimum}; ignored`,
+		);
+		return DROPPED;
+	}
+	const pattern = schema?.pattern;
+	if (
+		declared === "string" &&
+		typeof pattern === "string" &&
+		typeof value === "string" &&
+		!new RegExp(pattern).test(value)
+	) {
+		recordViolation(
+			context,
+			"string does not match the required pattern; ignored",
+		);
 		return DROPPED;
 	}
 	return checkEnum(value, schema, context) ? value : DROPPED;
