@@ -44,6 +44,9 @@ const mockSupportsLSP = vi.hoisted(() => vi.fn((_file: string) => false));
 // (refreshCaches flag, blockers, file-kind eligibility) without exercising the
 // real graph builder — that's covered by tests/mcp/analyze-graph.smoke.test.ts
 // (real end-to-end graph build) and the review-graph suite's own unit tests.
+// The double builds no graph, and a hook's reply says so.
+const NO_GRAPH =
+	"\u26a0 dependents not fully checked: cascade computation failed";
 const mockBuildOrUpdateGraph = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../../../clients/review-graph/service.js", () => ({
 	buildOrUpdateGraph: mockBuildOrUpdateGraph,
@@ -748,7 +751,7 @@ describe("analyzeFile", () => {
 		});
 		const { told } = await analyzeForSession(tsFile, tmpDir);
 		expect(told).toBe(
-			`⚠ not checked: ${reason} (no findings is not a clean result)`,
+			`⚠ not checked: ${reason} (no findings is not a clean result)\n\n${NO_GRAPH}`,
 		);
 	});
 
@@ -767,7 +770,7 @@ describe("analyzeFile", () => {
 			.spyOn(RuffClient.prototype, "fixFileAsync")
 			.mockResolvedValue({ changed: false, fixed: 0 });
 		const { told } = await analyzeForSession(file, tmpDir, { tool: "Edit" });
-		expect(told).toBe("");
+		expect(told).toBe(NO_GRAPH);
 		expect(fix).not.toHaveBeenCalled();
 		found.mockRestore();
 		fix.mockRestore();

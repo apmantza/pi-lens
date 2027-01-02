@@ -10,15 +10,26 @@ import {
 } from "./analysis-root.js";
 import type { CacheManager } from "./cache-manager.js";
 import type { CascadeWrite } from "./cascade-format.js";
+import { logCascadeDelivery } from "./cascade-logger.js";
+import type { CascadeRun } from "./cascade-types.js";
+import { bounded } from "./deadline-utils.js";
+import { CASCADE_GRAPH_KINDS } from "./dispatch/integration.js";
+import { detectFileKind } from "./file-kinds.js";
 import {
 	checkoutInScopeAt,
 	resyncGitGuardAfterRetire,
 	syncGitGuardRecord,
 } from "./git-guard.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 import type { PipelineResult } from "./pipeline.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { LineageHandle } from "./session-scope.js";
+import {
+	cascadeSectionShowsNoFinding,
+	keepUnsuperseded,
+	unconfirmedGap,
+} from "./turn-end/cascade.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 
 /**
@@ -26,8 +37,13 @@ import { writeOrderToken } from "./write-ordering-guard.js";
  * publishes. A record, so a new caller states its answer to each here.
  */
 export interface EditRoute {
-	/** Queue the pipeline's cascade for the turn end. */
+	/** Tell what the edit did to the files that depend on it. */
 	handOnCascade: boolean;
+	/**
+	 * Does the text of this host's turn end reach the agent? If not, what there
+	 * is to tell has to be in the reply to the edit.
+	 */
+	canDeliverLater: boolean;
 	/** Keep the actionable and code-quality warnings for the turn end. */
 	recordWarnings: boolean;
 	/** Feed the opt-in per-turn summary (#484). */
@@ -37,6 +53,7 @@ export interface EditRoute {
 /** An edit or write that pi classified and is still waiting on. */
 export const CLASSIFIED_EDIT_ROUTE: Readonly<EditRoute> = {
 	handOnCascade: true,
+	canDeliverLater: true,
 	recordWarnings: true,
 	summariseTurn: true,
 };
@@ -48,27 +65,102 @@ export const CLASSIFIED_EDIT_ROUTE: Readonly<EditRoute> = {
  */
 export const VERDICT_ONLY_ROUTE: Readonly<EditRoute> = {
 	handOnCascade: false,
+	canDeliverLater: true,
 	recordWarnings: false,
 	summariseTurn: false,
 };
 
 /**
- * An edit a hook told of (#6776). It is asked for no dependents yet, and
- * nothing on that host reads the turn summary, which would only grow.
+ * An edit a hook told of (#6776). Claude Code shows its agent nothing of a turn
+ * end, and nothing on that host reads the turn summary, which would only grow.
  */
 export const HOOK_EDIT_ROUTE: Readonly<EditRoute> = {
-	handOnCascade: false,
+	handOnCascade: true,
+	canDeliverLater: false,
 	recordWarnings: true,
 	summariseTurn: false,
 };
 
+/** What a reply says of the files that depend on the edit. */
+export interface DependentsReply {
+	/** The cascade section, in the words of pi's turn end. */
+	findings?: string | undefined;
+	/** Why the findings, or their absence, do not cover every dependent. */
+	unchecked: string[];
+}
+
+/** The dependents, within the reply's time; a late run is logged, never told. */
+async function dependentsForReply(
+	{ runtime, filePath, result, cascadeWrite, turnStateCwd }: VerdictArgs,
+	replyBy = Date.now(),
+): Promise<DependentsReply> {
+	// A kind without a graph has no dependents pi-lens knows of.
+	if (!CASCADE_GRAPH_KINDS.has(detectFileKind(filePath) ?? ""))
+		return { unchecked: [] };
+	if (!result.cascadePromise)
+		return { unchecked: ["language servers are turned off"] };
+	const startedAt = Date.now();
+	const run = await bounded(result.cascadePromise, {
+		ms: Math.max(1, replyBy - startedAt),
+		// The hook's socket carries no cancel.
+		signal: undefined,
+		hook: "tool_result_edit",
+		label: "reply-dependents",
+	});
+	const tell = (from: CascadeRun, reason: string, told: boolean) =>
+		logCascadeDelivery(from, reason, told ? "delivered" : "dropped", {
+			elapsedMs: Date.now() - startedAt,
+		});
+	if (!run) {
+		void result.cascadePromise.then((late) => tell(late, "reply-late", false));
+		return { unchecked: ["they were still being checked at reply time"] };
+	}
+	if (!cascadeWrite.handle.isCurrent() || !keepUnsuperseded(runtime, run)) {
+		tell(run, "superseded", false);
+		return { unchecked: ["a file was edited again during the check"] };
+	}
+	tell(run, "reply", true);
+	const show = (file: string) =>
+		showPath(toolBaseDir(turnStateCwd), file).toString();
+	const { result: found, indeterminate, unconfirmed, skipReason } = run;
+	const unanswered = found?.unansweredPrimaries;
+	return {
+		findings:
+			found && !cascadeSectionShowsNoFinding(found, found.neighbors)
+				? (unanswered?.formattedWithoutNotes ?? found.formatted)
+				: undefined,
+		unchecked: [
+			...(skipReason === "blockers"
+				? [
+						"the edited file has blocking errors; they are checked once it has none",
+					]
+				: []),
+			// By design, not a gap (#1445).
+			...(indeterminate && indeterminate.reason !== "excluded_by_role"
+				? [indeterminate.detail ?? indeterminate.reason]
+				: []),
+			...(unanswered?.notes ?? []).map(({ line }) => line.replace(/^⚠️ /u, "")),
+			...(unconfirmed?.servers ?? []).map((group) =>
+				unconfirmedGap(group, [show(filePath)], group.paths.map(show)),
+			),
+		],
+	};
+}
+
+/**
+ * Publish what the checks found. On a host whose turn end the agent does not
+ * hear, `dependents` is what the reply has to say of them, by `replyBy` at the
+ * latest; everything else is published before this returns.
+ */
 export function publishEditVerdict(
 	args: VerdictArgs & {
 		route: Readonly<EditRoute>;
 		/** Whose turn state the cascade joins; the write's session when left out. */
 		cascadeOwner?: Parameters<RuntimeCoordinator["appendCascadePromise"]>[4];
+		/** When a host without a later turn end answers; `Date.now()` units. */
+		replyBy?: number;
 	},
-): void {
+): { dependents?: Promise<DependentsReply> } {
 	const {
 		route,
 		runtime,
@@ -79,7 +171,7 @@ export function publishEditVerdict(
 		getFlag,
 		sessionId,
 	} = args;
-	if (route.handOnCascade && result.cascadePromise) {
+	if (route.handOnCascade && route.canDeliverLater && result.cascadePromise) {
 		runtime.appendCascadePromise(
 			result.cascadePromise,
 			writeSession,
@@ -116,6 +208,9 @@ export function publishEditVerdict(
 		});
 	}
 	publishInlineVerdict(args);
+	return route.handOnCascade && !route.canDeliverLater
+		? { dependents: dependentsForReply(args, args.replyBy) }
+		: {};
 }
 
 export function recordTurnSummary(args: {

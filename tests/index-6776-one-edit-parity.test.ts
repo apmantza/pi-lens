@@ -50,6 +50,8 @@ const isDiffers = (fact: unknown): fact is Differs<unknown> =>
 const T = "src/target.ts";
 const FN = "export function f(): number {\n\treturn a;\n}\n";
 const base = `const a = 1;\n${FN}`;
+/** Imports the function of `T`. */
+const USER = 'import { f } from "./target";\nexport const u = f();\n';
 /** Puts a finding on line 1 well away from the edit below it. */
 const FAR = "// line\n".repeat(30);
 /** The edit most scenarios make: new lines in `f`, the first naming PROBE. */
@@ -75,6 +77,9 @@ const HEAD = "Fix 🔴 blockers before continuing. | ";
 const HELD = `⚠ 1 file still holds a recorded blocker no check has retired, so no findings here is not a clean result: ${T} (1).`;
 const gap = (what: string, file = T) =>
 	`⚠ 1 file not checked, so no findings is not a clean result: ${file}: ${what}.`;
+/** What the hook's reply adds about the files that depend on the edit. */
+const DEPENDENTS = "\u26a0 dependents not fully checked: ";
+const WHEN_FIXED = `${DEPENDENTS}the edited file has blocking errors; they are checked once it has none`;
 const STOP = "🔴 STOP — 1 issue(s) must be fixed:";
 const ADVISED = `${STOP} | → mustNotCall | ${HINT}`;
 /** The report of a session that holds one blocking finding. */
@@ -120,6 +125,16 @@ const silent = uncovered(
 	"coverage: typescript silent — diagnostics are incomplete (not a clean result).",
 	" | cause: typescript: no document diagnostics arrived within the wait budget.",
 );
+
+/** An edit with a blocker: pi checks its dependents once it is fixed, unsaid. */
+const blocked = (...notice: string[]) =>
+	differs(
+		"stated reason: pi's turn end asks for the blocker to be fixed first; a reply that names no dependents must not read as if they were checked",
+		notice,
+		notice.map((line) =>
+			line.startsWith(STOP) ? `${line} | ${WHEN_FIXED}` : line,
+		),
+	);
 
 /** What a clean edit leaves; every scenario below states only what it changes. */
 const cleanEdit: Row = {
@@ -176,7 +191,7 @@ const newError: Partial<Row> = {
 	...longer,
 	...held(RULE),
 	told: ["error L4 RULE-FINDING"],
-	notice: [ADVISED],
+	notice: blocked(ADVISED),
 	turnEnd: again(toldAgain("L4: RULE-FINDING")),
 	graph: ungraphed,
 	runners: "lsp:succeeded tree-sitter:failed",
@@ -223,6 +238,24 @@ const shellWrite: Partial<Row> = {
 	editRow: differs(SHELL, `${PRE}, ${RUN}, write completed`, "none"),
 };
 
+/** Told where the host's agent hears it: pi's turn end, the hook's reply. */
+const IN_REPLY =
+	"stated reason: Claude Code shows its agent nothing of a turn end, so the reply to the edit tells what it did to the files that depend on it";
+const CASCADE =
+	'🕸️ Impact cascade from edited file: | Direct importers: user.ts | Check next: user.ts | Risk: exported symbol changed | 📐 Cascade errors in 1 neighbor file(s) — fix before finishing turn: | <diagnostics file="src/user.ts" reason="imports"> | line 1, col 1 rule=scripted:1: IMPORTER-FINDING | </diagnostics>';
+const NO_ANSWER =
+	"Cascade asked typescript about 1 dependent(s) of src/target.ts, but no document diagnostics arrived within the wait budget within 2000 ms; a clean cascade result does not cover them. | • typescript: src/user.ts";
+const STILL_BROKEN = `${HEAD}Unresolved from this turn — src/user.ts: | 🔴 STOP — 1 issue(s) must be fixed: | L1: IMPORTER-FINDING`;
+const IMPORTER_REPORT =
+	"src/user.ts  🔴 1 blocking  cwd=<proj> | 🔴 L1: IMPORTER-FINDING [scripted:1] | Summary (2 files diagnosed this session): | 🔴 1 blocking error";
+const brokenImporter: Partial<Row> = {
+	...held(""),
+	notice: differs(IN_REPLY, [TICK], [CASCADE]),
+	graph: "semantic.source=review-graph",
+	blockerRecord: differs(NO_GATE, `held: ${T},src/user.ts`, "none"),
+	session: IMPORTER_REPORT,
+};
+
 const CASES: Record<
 	string,
 	Scenario & { row: Partial<Row>; analyze?: string }
@@ -240,7 +273,7 @@ const CASES: Record<
 		row: {
 			...held("🔴 L1: SERVER-FINDING [scripted:1]"),
 			told: ["error L1 SERVER-FINDING"],
-			notice: [`${STOP} | → const a = 1;`],
+			notice: blocked(`${STOP} | → const a = 1;`),
 			turnEnd: again(toldAgain("L1: SERVER-FINDING", 1, "")),
 			graph: ungraphed,
 			runners: "lsp:failed tree-sitter:succeeded",
@@ -300,7 +333,7 @@ const CASES: Record<
 			notice: differs(
 				"stated reason: a hook that prints for a clean file costs the agent a message per edit",
 				[ADVISED, TICK],
-				[ADVISED, ""],
+				[`${ADVISED} | ${WHEN_FIXED}`, ""],
 			),
 			turnEnd: differs(
 				"stated reason: the hook cannot see what its agent was told; its host starts no turn, so it counts the writes of the session",
@@ -421,29 +454,87 @@ const CASES: Record<
 	"a broken importer": {
 		files: {
 			[T]: base,
-			"src/user.ts": 'import { f } from "./target";\nexport const u = f();\n',
+			"src/user.ts": USER,
 		},
 		server: { ...says("IMPORTER-FINDING"), whenText: "import { f }" },
 		turns: [[[T, "function f", `function ${PROBE}`]]],
 		row: {
-			...held(""),
-			graph: "semantic.source=review-graph",
+			...brokenImporter,
 			turnEnd: differs(
-				"known defect: the importer's error is never told (#6776)",
+				IN_REPLY,
 				[
-					`${HEAD}🕸️ Impact cascade from edited file: | Direct importers: user.ts | Check next: user.ts | Risk: exported symbol changed | 📐 Cascade errors in 1 neighbor file(s) — fix before finishing turn: | <diagnostics file="src/user.ts" reason="imports"> | line 1, col 1 rule=scripted:1: IMPORTER-FINDING | </diagnostics> || ${HEAD}📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone: | • src/user.ts: 1 error(s) unresolved`,
+					`${HEAD}${CASCADE} || ${HEAD}📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone: | • src/user.ts: 1 error(s) unresolved`,
 				],
 				[""],
-			),
-			blockerRecord: differs(NO_GATE, `held: ${T},src/user.ts`, "none"),
-			session: differs(
-				"known defect: the importer's error is not in the report (#6776)",
-				`src/user.ts  🔴 1 blocking  cwd=<proj> | 🔴 L1: IMPORTER-FINDING [scripted:1] | Summary (2 files diagnosed this session): | 🔴 1 blocking error`,
-				CLEAN,
 			),
 			worklist: [`${T} 2-2`],
 			changeLog: logged(`agent-edit ${T} 2-2 file seq 1`),
 			wordIndex: cleanEdit.wordIndex,
+		},
+	},
+	// Recurrence (#6776): a file edited earlier was left out of every later check
+	// of what depends on an edit: in pi for the turn, on the hook for good.
+	"an importer edited before the edit that breaks it": {
+		files: { [T]: base, "src/user.ts": USER },
+		server: {
+			...says("IMPORTER-FINDING"),
+			whenText: "import { f }",
+			whenOpen: PROBE,
+		},
+		turns: [
+			[["src/user.ts", "u = f", "v = f"]],
+			[[T, "function f", `function ${PROBE}`]],
+		],
+		row: {
+			...brokenImporter,
+			told: ["", ""],
+			notice: differs(IN_REPLY, [TICK, TICK], ["", CASCADE]),
+			turnEnd: differs(
+				IN_REPLY,
+				[
+					"",
+					`${HEAD}${CASCADE} || ${STILL_BROKEN} | 📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone: | • src/user.ts: 1 error(s) unresolved`,
+				],
+				["", STILL_BROKEN],
+			),
+			session: `${IMPORTER_REPORT} | ⚠ 1 file still holds a recorded blocker no check has retired, so no findings here is not a clean result: src/user.ts (1).`,
+			worklist: ["src/user.ts 2-2 importsChanged", `${T} 2-2`],
+			changeLog: logged(
+				`agent-edit ${T} 2-2 file seq 1`,
+				"agent-edit src/user.ts 2-2 file seq 1",
+			),
+			wordIndex: cleanEdit.wordIndex,
+		},
+	},
+	// Recurrence (#6776): a reply that waits for a silent importer, or that reads
+	// clean when nobody answered for it.
+	"an importer no server answers for": {
+		files: { [T]: base, "src/user.ts": USER },
+		server: { items: [], silentWhen: "import { f }" },
+		turns: [[[T, ...edit("betterNotCall();")]]],
+		row: {
+			...longer,
+			told: ["warning L4 NOTE-FINDING"],
+			// The reply's bound and the cascade's own wait are both 2 s, so either
+			// of them may be the one that ends it.
+			notice: differs(
+				IN_REPLY,
+				[NEW_WARNING],
+				[
+					expect.toBeOneOf([
+						`${NEW_WARNING} | ${DEPENDENTS}${NO_ANSWER}`,
+						`${NEW_WARNING} | ${DEPENDENTS}they were still being checked at reply time`,
+					]),
+				],
+			),
+			turnEnd: differs(
+				IN_REPLY,
+				[
+					`🕸️ Impact cascade from edited file: | Direct importers: user.ts | Direct callers: target.ts | Check next: user.ts | Risk: exported symbol changed | ⚠️ Cascade diagnostics inconclusive for 1 neighbor file(s) — no clean result was confirmed: | src/user.ts | ℹ️ Advisory (optional): | ${NO_ANSWER} | ${NEW_AT_TURN_END}`,
+				],
+				[NEW_AT_TURN_END],
+			),
+			session: WARNED,
 		},
 	},
 	"a silent server": {
@@ -508,10 +599,10 @@ const CASES: Record<
 			...newError,
 			...held(RULE, 2),
 			told: ["error L4 RULE-FINDING", ""],
-			notice: [
+			notice: blocked(
 				ADVISED,
 				"⚠ .txt unconfirmed — no analyzer handles this file type",
-			],
+			),
 			session: `${report(RULE, 2)} | ${HELD} | ${gap("no analyzer handles this file type", "notes.txt")}`,
 			worklist: [`notes.txt 3-5; ${T} 3-6`],
 			changeLog: logged(
@@ -528,10 +619,10 @@ const CASES: Record<
 			runners:
 				"lsp:succeeded lsp:succeeded tree-sitter:failed tree-sitter:failed",
 			told: ["error L4 RULE-FINDING", ""],
-			notice: [
+			notice: blocked(
 				ADVISED,
 				"🔴 Still unfixed: 1 blocker reported earlier (L4 rule).",
-			],
+			),
 			graph: "semantic.source=review-graph f used by 1",
 			turnEnd: differs(
 				"stated reason: the hook cannot see what its agent was told, and an error may repeat",
@@ -569,7 +660,7 @@ const CASES: Record<
 					`${ADVISED} | 🟡 1 warning(s): | Pi-lens jsts analysis unavailable — lsp: it can run the project's own code, and pi has not trusted the project, so this file was not checked (not a clean result).`,
 				],
 				[
-					`🔴 STOP — 2 issue(s) must be fixed: | → const a = 1; | → mustNotCall | ${HINT}`,
+					`🔴 STOP — 2 issue(s) must be fixed: | → const a = 1; | → mustNotCall | ${HINT} | ${WHEN_FIXED}`,
 				],
 			),
 			turnEnd: again(toldAgain("L1: SERVER-FINDING | L4: RULE-FINDING", 2)),
@@ -1011,7 +1102,9 @@ describe.skipIf(ambientSocketNameIsShared()).each<[string, Partial<Scenario>]>([
 		"says it in every reply that lists findings, and once in each",
 		async () => {
 			const first = await edit("new.ts", "a\n", "a\nb\n");
-			expect(first.match(/not a clean result/g)).toHaveLength(1);
+			// The dependents have a line of their own.
+			const own = (reply: string) => reply.split(DEPENDENTS)[0];
+			expect(own(first).match(/not a clean result/g)).toHaveLength(1);
 			expect(first).not.toContain(NOT_CHECKED);
 
 			const blocked = await edit("new.ts", "b\n", "b\nmustNotCall();\n");
@@ -1020,7 +1113,7 @@ describe.skipIf(ambientSocketNameIsShared()).each<[string, Partial<Scenario>]>([
 
 			const old = await edit("old.ts", "a\n", "a\nb\n");
 			expect(old).toContain("does not block");
-			expect(old.match(/not a clean result|unconfirmed/g)).toHaveLength(1);
+			expect(own(old).match(/not a clean result|unconfirmed/g)).toHaveLength(1);
 		},
 		LIMIT,
 	);
@@ -1105,6 +1198,9 @@ describe.skipIf(ambientSocketNameIsShared()).each(["warm", "cold"])(
 							},
 				);
 				expect(told).toContain("RULE-FINDING");
+				expect(told.includes("checked: no pi-lens server answered")).toBe(
+					server === "cold" && source !== undefined,
+				);
 				// A cold fallback is no session and records nothing (#5987).
 				const recorded = server === "warm" && source !== undefined;
 				expect(project.recordOf(file(name))).toEqual({

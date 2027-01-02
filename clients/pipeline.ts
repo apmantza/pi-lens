@@ -432,9 +432,7 @@ export interface PipelineContext {
 	 */
 	sessionGeneration?: GenerationHandle;
 	/** #6296: the session scope and cascade cell object captured at dispatch. */
-	cascadeOwner?: CascadeCapture;
-	/** #6776: false leaves the files that depend on this one unchecked. */
-	checkDependents?: boolean;
+	cascadeOwner?: CascadeCapture | undefined;
 	/**
 	 * #3506: draws a fresh `telemetry.writeIndex` when the bytes this pipeline
 	 * analyses are not the bytes its handler's token was drawn for. #3559: with
@@ -3259,8 +3257,7 @@ async function analysePipeline(
 		writeSeq: ctx.telemetry?.writeIndex,
 		projectSeq: ctx.seqState?.projectSeq(),
 	};
-	const noCascade = getFlag("no-lsp") || ctx.checkDependents === false;
-	const cascadePromise = noCascade
+	const cascadePromise = getFlag("no-lsp")
 		? undefined
 		: computeCascadeForFile(filePath, cwd, {
 				hasBlockers,

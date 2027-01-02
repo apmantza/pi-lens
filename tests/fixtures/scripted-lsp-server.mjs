@@ -40,6 +40,9 @@
 // `answersSecondEdit` with `whenText`: on the first edit that brings that text
 // into a document the server reports a failed load (`experimental/serverStatus`)
 // and fails the pull; from the next edit on it is healthy and answers (#6475).
+// `whenOpen` holds `items` back until some open document has that string too: an
+// importer that is clean until the file it imports changes. `silentWhen` leaves
+// the pulls of a document with that string unanswered, and no others (#6776).
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
@@ -217,7 +220,8 @@ function handle(message) {
 			fs.writeFileSync(deadMarker, "");
 			process.exit(1);
 		}
-		if (silent) {
+		const text = documents.get(message.params.textDocument.uri) ?? "";
+		if (silent || (script.silentWhen && text.includes(script.silentWhen))) {
 			if (cwdFile) fs.writeFileSync(`${process.env.SCRIPTED_LSP_CONTROL}.asked`, "");
 			return;
 		}
@@ -229,13 +233,14 @@ function handle(message) {
 			});
 			return;
 		}
-		const text = documents.get(message.params.textDocument.uri) ?? "";
 		const published =
 			!script.saveOnly || saved.has(message.params.textDocument.uri);
 		const items =
 			!script.checkOnSave &&
 			published &&
 			(cwdFile === undefined || fs.existsSync(cwdFile)) &&
+			(script.whenOpen === undefined ||
+				[...documents.values()].some((open) => open.includes(script.whenOpen))) &&
 			(whenText === undefined || text.includes(whenText))
 				? script.items
 				: [];

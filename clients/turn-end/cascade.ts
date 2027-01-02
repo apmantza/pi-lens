@@ -183,7 +183,7 @@ function fieldsHoldCleanValues<T extends object>(
  * impact header and the inconclusive note. Any other form keeps the section
  * in the commit gate's record.
  */
-function cascadeSectionShowsNoFinding(
+export function cascadeSectionShowsNoFinding(
 	result: CascadeResult,
 	ownedNeighbors: readonly CascadeNeighborResult[],
 ): boolean {
@@ -200,7 +200,7 @@ function cascadeSectionShowsNoFinding(
  * Whether a later write made `run` stale. A superseded run is dropped with a
  * record.
  */
-function keepUnsuperseded(
+export function keepUnsuperseded(
 	runtime: RuntimeCoordinator,
 	run: CascadeRun,
 ): boolean {
@@ -1008,6 +1008,32 @@ function tellUncomputed(
 	});
 }
 
+/** One server's unanswered dependents of `primaries`, as the agent reads it. */
+export function unconfirmedGap(
+	group: { serverId: string; reason: CascadeUnconfirmedReason; waitMs: number },
+	primaries: string[],
+	paths: string[],
+): string {
+	const capped = (items: string[], max: number): string =>
+		items.length > max
+			? `${items.slice(0, max).join(", ")} (+${items.length - max} more)`
+			: items.join(", ");
+	const within = group.waitMs > 0 ? ` within ${group.waitMs} ms` : "";
+	const dependents = capped(primaries, 3);
+	// #5040: one sentence per cause. A reused pre-edit answer DID arrive,
+	// so the no-answer wording would be false for it.
+	const cause =
+		group.reason === "pre-edit-answer"
+			? `Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
+				`but its cached answer predates this edit; a clean cascade result does not cover them.`
+			: group.reason === "no-answer"
+				? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${group.serverId}, ` +
+					`but no answer arrived${within}; a clean cascade result does not cover them.`
+				: `Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
+					`but ${group.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[group.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? group.reason)}${within}; a clean cascade result does not cover them.`;
+	return `${cause}\n  • ${group.serverId}: ${capped(paths, 5)}`;
+}
+
 /** The dependents that were asked about and did not answer, then the rows. */
 async function tellUnconfirmed(
 	input: CascadeTurnInput,
@@ -1093,16 +1119,11 @@ async function tellUnconfirmed(
 			}
 		}
 	}
-	const capped = (items: string[], max: number): string =>
-		items.length > max
-			? `${items.slice(0, max).join(", ")} (+${items.length - max} more)`
-			: items.join(", ");
 	const blocks: string[] = [];
 	/** #4617: the files the lines name, as `capped` shows them. */
 	const unconfirmedNamed: string[] = [];
 	let pathCount = 0;
 	for (const bucket of byServer.values()) {
-		const serverId = bucket.serverId;
 		const paths = [...bucket.paths.values()];
 		for (const display of [
 			...[...bucket.primaries].slice(0, 3),
@@ -1111,20 +1132,7 @@ async function tellUnconfirmed(
 			unconfirmedNamed.push(bucket.raw.get(display) ?? display);
 		}
 		pathCount += paths.length;
-		const within = bucket.waitMs > 0 ? ` within ${bucket.waitMs} ms` : "";
-		const dependents = capped([...bucket.primaries], 3);
-		// #5040: one sentence per cause. A reused pre-edit answer DID arrive,
-		// so the no-answer wording would be false for it.
-		const cause =
-			bucket.reason === "pre-edit-answer"
-				? `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-					`but its cached answer predates this edit; a clean cascade result does not cover them.`
-				: bucket.reason === "no-answer"
-					? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
-						`but no answer arrived${within}; a clean cascade result does not cover them.`
-					: `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-						`but ${bucket.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`;
-		blocks.push(`${cause}\n  • ${serverId}: ${capped(paths, 5)}`);
+		blocks.push(unconfirmedGap(bucket, [...bucket.primaries], paths));
 	}
 	if (blocks.length > 0) {
 		const pendingAdvisory = withCarryLabel(

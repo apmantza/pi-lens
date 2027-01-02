@@ -956,7 +956,8 @@
    "\"pi-lens turn-end skipped: SubagentStop (the main agent's Stop runs the pass)\\n\"",
    "`🔎 pi-lens turn-end skipped (${outcome.reason}): ${detail}`",
    "`pi-lens-analyze failed: ${reason}`",
-   "\"analyze-cli-failed\""
+   "\"analyze-cli-failed\"",
+   "\"no pi-lens server answered\""
   ],
   "neutral": [
    "`--${name}=`",
@@ -1834,7 +1835,7 @@
    "`diagnostics could not be freshly confirmed (${reasons}) and were withheld — a clean `",
    "\"cascade diagnostics withheld (binding rejected)\"",
    "`but some eligible dependents were not checked because the cascade budget `",
-   "`but ${bucket.reason === \"binding-rejected\" ? \"the answer was bound to different bytes\" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`",
+   "`but ${group.reason === \"binding-rejected\" ? \"the answer was bound to different bytes\" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[group.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? group.reason)}${within}; a clean cascade result does not cover them.`",
    "\"unconfirmed\"",
    "\"cascade_unconfirmed_rendered\""
   ],
@@ -1876,12 +1877,12 @@
    "\"no-answer\"",
    "`${reason}:${group.serverId}`",
    "`${items.slice(0, max).join(\", \")} (+${items.length - max} more)`",
-   "` within ${bucket.waitMs} ms`",
-   "`Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, `",
+   "` within ${group.waitMs} ms`",
+   "`Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, `",
    "`but its cached answer predates this edit; a clean cascade result does not cover them.`",
-   "`Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, `",
+   "`Cascade sent ${paths.length} dependent(s) of ${dependents} to ${group.serverId}, `",
    "`but no answer arrived${within}; a clean cascade result does not cover them.`",
-   "`${cause}\\n • ${serverId}: ${capped(paths, 5)}`",
+   "`${cause}\\n • ${group.serverId}: ${capped(paths, 5)}`",
    "\"cascade_carry_rendered\"",
    "\"cascade_merge\"",
    "\"turn_end\"",
@@ -2116,13 +2117,24 @@
    }
   },
   "finding": [
-   "`${count} issue(s) fixed`"
+   "`${count} issue(s) fixed`",
+   "\"language servers are turned off\"",
+   "\"they were still being checked at reply time\"",
+   "\"a file was edited again during the check\"",
+   "\"the edited file has blocking errors; they are checked once it has none\""
   ],
   "neutral": [
    "\"lens-turn-summary\"",
    "\":\"",
    "\"\"",
-   "\"lens-guard\""
+   "\"lens-guard\"",
+   "\"tool_result_edit\"",
+   "\"reply-dependents\"",
+   "\"delivered\"",
+   "\"dropped\"",
+   "\"reply-late\"",
+   "\"superseded\"",
+   "\"reply\""
   ]
  },
  "clients/host/edit-report.ts": {
@@ -2136,7 +2148,8 @@
    "\"🔴\"",
    "\"⚠\"",
    "\" (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)\"",
-   "`\\u26a0 not checked: ${reason} (no findings is not a clean result)`"
+   "`\\u26a0 not checked: ${reason} (no findings is not a clean result)`",
+   "`\\u26a0 dependents not fully checked: ${reason}`"
   ],
   "neutral": [
    "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
@@ -2144,7 +2157,8 @@
    "`, including ${hiddenBlocking} blocking`",
    "\"\"",
    "\"\\n\\n\"",
-   "\"\\n\""
+   "\"\\n\"",
+   "`${formatReport(result, cwd)}\\n ${dependentsGap(dependentsUnchecked)}`"
   ]
  }
 }

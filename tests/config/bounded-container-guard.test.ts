@@ -472,7 +472,6 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/diagnostics-publish.ts#announced:9ce85afa",
 		"clients/dispatch/coverage-notice.ts#4e5c8069",
 		"clients/dispatch/integration.ts#FACT_RULE_IDS:8d2583ad",
-		"clients/dispatch/integration.ts#cascadeTurnScope:20fbf3b2",
 		"clients/dispatch/rule-id-normalize.ts#bundledCodeRabbitRules:8617a0bf",
 		"clients/dispatch/runners/helm-lint.ts#37e3b6ea",
 		"clients/dispatch/runners/helm-render.ts#37e3b6ea",
