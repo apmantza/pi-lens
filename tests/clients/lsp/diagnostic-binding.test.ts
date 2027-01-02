@@ -8,13 +8,10 @@ import {
 	composeBoundToCurrentDisk,
 	createDiskBindingCache,
 	hashDiagnosticContent,
-	noteServerLacksNode,
 	primaryUnavailableCause,
 	PRIMARY_UNAVAILABLE_CAUSE,
-	serverLacksNode,
 	touchPrimaryAnswered,
 } from "../../../clients/lsp/diagnostic-binding.js";
-import { resetSessionScopedState } from "../../../clients/runtime-session.js";
 
 const tmpDirs: string[] = [];
 function mkTmpFile(name: string, content: string): string {
@@ -176,21 +173,6 @@ describe("#6098 project-trust primary cause", () => {
 		expect(PRIMARY_UNAVAILABLE_CAUSE.eitherTrust).toContain(
 			"lsp.disabledServers",
 		);
-	});
-});
-
-describe("#6905 diagnostic-binding — session reset", () => {
-	it("forgets a server's missing-Node memory at a session reset", () => {
-		noteServerLacksNode("probe-no-node", true);
-		try {
-			expect(serverLacksNode("probe-no-node")).toBe(true);
-			expect(primaryUnavailableCause(["probe-no-node"], [])).toBe("noNode");
-			resetSessionScopedState();
-			expect(serverLacksNode("probe-no-node")).toBe(false);
-			expect(primaryUnavailableCause(["probe-no-node"], [])).toBe("unstarted");
-		} finally {
-			noteServerLacksNode("probe-no-node", false);
-		}
 	});
 });
 

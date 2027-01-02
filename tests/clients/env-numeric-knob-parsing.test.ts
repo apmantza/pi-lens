@@ -36,7 +36,7 @@ import {
 	graphPersistDebounceMs,
 } from "../../clients/review-graph/builder.js";
 import {
-	resetRunnerTimeoutFloorCache,
+	_resetRunnerTimeoutFloorCacheForTests,
 	getRunnerTimeoutFloorMs,
 } from "../../clients/runtime-config.js";
 import { scheduleManagedToolRefresh } from "../../clients/runtime-session.js";
@@ -360,9 +360,9 @@ describe("#4907 a wait knob set to thirty days stops at Node's timer ceiling", (
 
 	it("the runner timeout floor stops at the ceiling", () => {
 		setKnob("PI_LENS_RUNNER_TIMEOUT_FLOOR_MS", THIRTY_DAYS);
-		resetRunnerTimeoutFloorCache();
+		_resetRunnerTimeoutFloorCacheForTests();
 		expect(getRunnerTimeoutFloorMs()).toBe(TIMER_CEILING);
-		resetRunnerTimeoutFloorCache();
+		_resetRunnerTimeoutFloorCacheForTests();
 	});
 
 	it("the full-scan wall clock and the idle reset it floors stop at the ceiling", () => {

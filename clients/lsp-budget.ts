@@ -234,9 +234,6 @@ export async function checkCrossProcessLspBudget(
 		isPidAlive?: (pid: number) => boolean;
 	} = {},
 ): Promise<void> {
-	// A session starts with no inherited decision: an emptied registry must
-	// stop degrading this session, as a fresh core did on /reload (#6905).
-	cachedDecision = undefined;
 	if (!isCrossProcessBudgetEnabled() || !isInstanceRegistryEnabled()) return;
 	try {
 		const registry = testOverrides.registry ?? (await readInstanceRegistry());

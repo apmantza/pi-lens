@@ -526,11 +526,6 @@ export type PrimaryUnavailableCause = keyof typeof PRIMARY_UNAVAILABLE_CAUSE;
 /** Language server ids whose latest start failed for want of Node. */
 const serversLackingNode = new BoundedSet<string>(128);
 
-/** Clear the failed-start memory at a primary session start. */
-export function resetServerLacksNodeState(): void {
-	serversLackingNode.clear();
-}
-
 /** The client registry's word on each start (`startNotingNode`). */
 export function noteServerLacksNode(serverId: string, lacked: boolean): void {
 	if (lacked) serversLackingNode.add(serverId);

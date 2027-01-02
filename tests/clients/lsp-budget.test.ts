@@ -294,24 +294,6 @@ describe("shouldDegradeAuxiliaryLsp (module-scope decision cache)", () => {
 		expect(shouldDegradeAuxiliaryLsp()).toBe(false);
 	});
 
-	it("a session-start check over an empty registry drops the previous pressure", async () => {
-		await checkCrossProcessLspBudget({
-			registry: [
-				instance({
-					pid: 1,
-					lspChildren: childrenOfCount(16, "typescript", 100),
-				}),
-			],
-			isPidAlive: () => true,
-		});
-		expect(shouldDegradeAuxiliaryLsp()).toBe(true);
-		await checkCrossProcessLspBudget({
-			registry: [],
-			isPidAlive: () => true,
-		});
-		expect(shouldDegradeAuxiliaryLsp()).toBe(false);
-	});
-
 	it("caches pressure from a fabricated registry file at the boundary", async () => {
 		const tmp = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-budget-registry-"),

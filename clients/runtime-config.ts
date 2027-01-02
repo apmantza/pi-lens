@@ -22,7 +22,7 @@ let _runnerTimeoutFloorCache: number | undefined;
  *   3. 0 (no floor — runner budgets and the 30 s default apply as-is)
  *
  * Lazy + memoized so importing `runtime-config.ts` does not trigger disk IO.
- * The config file is read at most once per session, on first dispatch.
+ * The config file is read at most once per process, on first dispatch.
  *
  * @example ~/.pi-lens/config.json
  * ```json
@@ -53,8 +53,11 @@ export function getRunnerTimeoutFloorMs(): number {
 	return _runnerTimeoutFloorCache;
 }
 
-/** Clear the memoized floor so the next call re-reads config and env. */
-export function resetRunnerTimeoutFloorCache(): void {
+/**
+ * Test-only: clear the memoized floor so a subsequent call re-reads the
+ * config file and env var. Use after mutating either in a test.
+ */
+export function _resetRunnerTimeoutFloorCacheForTests(): void {
 	_runnerTimeoutFloorCache = undefined;
 }
 

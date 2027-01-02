@@ -27,7 +27,7 @@ import {
 import { getFullScanWallClockMs } from "../../clients/lsp/workspace-sweep-hold.js";
 import { quietWindowWaitMs } from "../../clients/quiet-window-config.js";
 import {
-	resetRunnerTimeoutFloorCache,
+	_resetRunnerTimeoutFloorCacheForTests,
 	getRunnerTimeoutFloorMs,
 } from "../../clients/runtime-config.js";
 import {
@@ -113,9 +113,9 @@ const READERS: readonly Reader[] = [
 	{
 		env: "PI_LENS_RUNNER_TIMEOUT_FLOOR_MS",
 		read: () => {
-			resetRunnerTimeoutFloorCache();
+			_resetRunnerTimeoutFloorCacheForTests();
 			const floor = getRunnerTimeoutFloorMs();
-			resetRunnerTimeoutFloorCache();
+			_resetRunnerTimeoutFloorCacheForTests();
 			return floor;
 		},
 		expected: (raw) => positiveOrDefault(raw, (n) => n, 0),
