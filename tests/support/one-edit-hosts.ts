@@ -376,6 +376,7 @@ function stored(
 		"projectSeqEnd",
 		"fileSeqByPath",
 		"fileContentHashes",
+		"blockerContentHashes",
 		"affectedFilesTruncated",
 		"blockerWrittenAt",
 		"consumed",
