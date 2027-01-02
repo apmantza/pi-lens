@@ -94,7 +94,6 @@ describe("coverage notice and a scanner the session leaves out", () => {
 			reason: `opengrep, ast-grep, typos ${NOT_RUN}`,
 		});
 		expect(first.output).toContain("not a clean result");
-		expect(first.output).toContain("source=lsp");
 		expect(second.verdict).toMatchObject({ checked: false });
 		expect(second.output).not.toContain("not a clean result");
 	});
@@ -144,17 +143,6 @@ describe("coverage notice and a scanner the session leaves out", () => {
 
 		const noLsp = await asSubagent(() => push("src.ts", { "no-lsp": true }));
 		expect(noLsp.output).not.toContain("not run (");
-	});
-
-	it("does not offer an opt-in scanner for an explicit check", async () => {
-		const result = await asSubagent(() =>
-			push("src.ts", { "lens-fallow": true }),
-		);
-
-		expect(result.verdict).toMatchObject({
-			reason: "opengrep, ast-grep, typos, fallow not run (a subagent process)",
-		});
-		expect(result.output).toContain("To ask opengrep, ast-grep, typos, run");
 	});
 
 	it("says nothing where the language server runner did not run", async () => {

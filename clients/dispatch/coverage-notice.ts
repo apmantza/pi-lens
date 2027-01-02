@@ -6,10 +6,7 @@
 import * as path from "node:path";
 import { primaryGroupFor } from "./primary-group.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
-import {
-	isOptInAuxiliaryServerId,
-	skippedAuxiliaryScanners,
-} from "./auxiliary-lsp.js";
+import { skippedAuxiliaryScanners } from "./auxiliary-lsp.js";
 import { getToolPlan } from "./plan.js";
 import { DISABLED_BY_CONFIG_SKIP_REASON } from "./disabled-runners.js";
 import {
@@ -654,15 +651,7 @@ export function buildCoverageNotice(
 	const key = `${ctx.sessionId ?? ""}\0light:${skipped.reason}`;
 	if (dedupe && coverageNoticeSeen.has(key)) return judged;
 	if (dedupe) coverageNoticeSeen.add(key);
-	// An explicit source=lsp check asks every scanner but an opt-in one.
-	const askable = skipped.serverIds.filter(
-		(id) => !isOptInAuxiliaryServerId(id),
-	);
-	const hint =
-		askable.length > 0
-			? ` To ask ${askable.join(", ")}, run the diagnostics tool once with source=lsp and this file as path.`
-			: "";
-	const line = `${stated}, so this file was not fully checked (not a clean result).${hint}`;
+	const line = `${stated}, so this file was not fully checked (not a clean result).`;
 	return {
 		...judged,
 		notice: judged.notice
