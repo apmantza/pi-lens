@@ -5614,3 +5614,95 @@ it("#6758: the no-project skip holds no commit", async () => {
 	const row = { status: "skipped", skipReason: "no-project-file" as const };
 	expect(unansweredAtCommit("lsp", row)).toBeUndefined();
 });
+
+// #6918 recurrence: a blocker that only blocks by promotion was released when
+// its line was edited but not fixed. Its copy is held back as already seen, the
+// edited line has no position, and the commit went through.
+describe("#6918: an edited line that still holds the problem keeps its blocker", () => {
+	const OK = "const a = 1;\n";
+	const cases = [
+		{ name: "unused value", bad: "const unusedVar = 2;", config: {} },
+		{
+			name: "class member",
+			bad: "class A { #unusedMember = 1; }",
+			config: {},
+		},
+		{
+			name: "warning as error",
+			bad: "const x = WARN_ME;",
+			config: { warningsAsErrors: { enabled: true } },
+		},
+		{
+			// Past the 2 MiB hash cap there is no line alignment at all.
+			name: "unused value in a file over 2 MiB",
+			bad: "const unusedVar = 2;" + " /* pad */".repeat(200_000),
+			config: {},
+		},
+	];
+	const linesOf = (file: string) =>
+		(getFileDiagnostics(file) ?? [])
+			.filter((d) => d.semantic === "blocking")
+			.map((d) => d.line);
+
+	it.each(cases.map((c, i) => ({ ...c, i })))(
+		"keeps the $name blocker through an edit of its line, until it is removed",
+		async ({ bad, config, i }) => {
+			boundary.lsp.enabled = true;
+			const s = await openSession(`6918-${i}`, `src/p6918-${i}.ts`, OK, config);
+			await s.write(OK);
+			expect(await s.write(OK + bad + "\n")).toContain("🔴 STOP");
+			expect(await s.commitBlocked()).toBe(true);
+			const touched = await s.write(OK + bad + " // touched\n");
+			expect(touched).toMatch(STILL_UNFIXED);
+			expect(await s.commitBlocked()).toBe(true);
+			expect(await s.endTurn()).not.toContain("Resolved this turn");
+			await s.write(OK);
+			expect(await s.commitBlocked()).toBe(false);
+			expect(await s.endTurn()).toContain("Resolved this turn");
+			pendingCleanup = undefined;
+		},
+		120_000,
+	);
+
+	// G1 of PR #5909: two equal rows, one fixed. Exactly one stays, on the line
+	// that still holds the problem, whether or not that line was edited too.
+	it.each([
+		["the other line untouched", "const unusedVar = 2;", 2],
+		["the other line edited", "const unusedVar = 2; // touched", 2],
+	] as const)(
+		"keeps one of two equal rows when one is fixed, %s",
+		async (_label, left, line) => {
+			boundary.lsp.enabled = true;
+			const s = await openSession(
+				`6918-twin-${line}-${left.length}`,
+				`src/twin-${left.length}.ts`,
+				OK,
+			);
+			const twin = "const unusedVar = 2;\n";
+			await s.write(OK);
+			await s.write(OK + twin + "const b = 2;\n" + twin);
+			expect(linesOf(s.target)).toEqual([2, 4]);
+			await s.write(OK + left + "\nconst b = 2;\n");
+			expect(linesOf(s.target)).toEqual([line]);
+			expect(await s.commitBlocked()).toBe(true);
+			await fixAndDrain(s);
+		},
+		120_000,
+	);
+
+	// An equal value the file already held was never recorded. Its untouched line
+	// must not stand in for the recorded one that was removed.
+	it("releases a removed blocker beside an older equal one on an untouched line", async () => {
+		boundary.lsp.enabled = true;
+		const old = OK + "const unusedVar = 2;\nconst b = 2;\n";
+		const s = await openSession("6918-old", "src/old-twin.ts", OK);
+		fs.writeFileSync(s.target, old);
+		await s.write(old);
+		expect(await s.commitBlocked()).toBe(false);
+		await s.write(old + "const unusedVar = 2;\n");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.write(old);
+		expect(await s.commitBlocked()).toBe(false);
+		await fixAndDrain(s);
+	}, 120_000);
+});
