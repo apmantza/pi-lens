@@ -39,7 +39,12 @@ import * as path from "node:path";
 import { detectFileKind } from "./file-kinds.js";
 import { logLatency } from "./latency-logger.js";
 import { annotateMiddleMan } from "./middle-man-analysis.js";
-import { normalizeMapKey, toProjectRelativePath } from "./path-utils.js";
+import { notFoundOnDisk, toolBaseDir } from "./path-types.js";
+import {
+	isGone,
+	normalizeMapKey,
+	toProjectRelativePath,
+} from "./path-utils.js";
 import {
 	loadCallGraph,
 	type CallGraphCacheIdentity,
@@ -2008,6 +2013,13 @@ function unavailableReport(displayPath: string, error?: string): ModuleReport {
 	};
 }
 
+/** Why a file could not be read: absent and unreadable are two answers. */
+function readFailure(absPath: string, cwd: string, err: unknown): string {
+	return isGone(absPath)
+		? notFoundOnDisk(toolBaseDir(cwd), [absPath])
+		: diagnosticMessage(err);
+}
+
 /**
  * Build a structured report for a single module. Read-only, single mode (#256):
  * tree-sitter extract + 3-tier-cached review graph (who-uses-this, imports,
@@ -2036,8 +2048,11 @@ export async function moduleReport(
 	let content: string;
 	try {
 		content = fs.readFileSync(absPath, "utf-8");
-	} catch {
-		return unavailableReport(toDisplayPath(absPath, cwd));
+	} catch (err) {
+		return unavailableReport(
+			toDisplayPath(absPath, cwd),
+			readFailure(absPath, cwd, err),
+		);
 	}
 
 	const kind = detectFileKind(absPath);
@@ -2794,7 +2809,7 @@ export async function readSymbol(
 			found: false,
 			path: absPath,
 			name: symbolName,
-			error: diagnosticMessage(err),
+			error: readFailure(absPath, cwd, err),
 		};
 	}
 
@@ -3117,9 +3132,14 @@ export async function readEnclosing(
 	let content: string;
 	try {
 		content = fs.readFileSync(absPath, "utf-8");
-	} catch {
+	} catch (err) {
 		log(false);
-		return { found: false, path: absPath, line: targetLine };
+		return {
+			found: false,
+			path: absPath,
+			line: targetLine,
+			error: readFailure(absPath, cwd, err),
+		};
 	}
 
 	const kind = detectFileKind(absPath);

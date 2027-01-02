@@ -84,7 +84,6 @@ import {
 	normalizeDiagnosticFilePath,
 	noteRelativeRunnerPaths,
 	resolveRunnerPath,
-	toRunnerDisplayPath,
 } from "./runner-context.js";
 import {
 	DROPPED_BY_RESET,
@@ -187,6 +186,7 @@ import {
 } from "./utils/format-utils.js";
 import { isCrossFileBlocker } from "../inline-blocker-fields.js";
 import { registerRunnerId } from "./known-runner-ids.js";
+import { showPath, toolBaseDir } from "../path-types.js";
 
 // --- Runner Registry ---
 
@@ -2720,7 +2720,7 @@ function retryGap(ctx: DispatchContext, why: string): RunnerResult {
 		diagnostics: [],
 		semantic: "warning",
 		failureKind: "timeout",
-		failureMessage: `${toRunnerDisplayPath(ctx.cwd, ctx.filePath)}: ${why} This file is not checked.`,
+		failureMessage: `${showPath(toolBaseDir(ctx.cwd), ctx.filePath)}: ${why} This file is not checked.`,
 		timeoutRetry: "gap",
 	};
 }
@@ -2808,7 +2808,7 @@ function queueTimeoutRetry(
 		const target = startSpawnTimeoutRetry(retry);
 		if (!target) return DROPPED_BY_RESET;
 		if (target.ctx.filePath !== ctx.filePath) {
-			const to = toRunnerDisplayPath(ctx.cwd, target.ctx.filePath);
+			const to = showPath(toolBaseDir(ctx.cwd), target.ctx.filePath).toString();
 			const gap = retryGap(ctx, `Timed out; the retry moved to ${to}.`);
 			publishLateResult(announced, runner.id, gap);
 		}

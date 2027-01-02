@@ -1317,7 +1317,11 @@ async function callTool(
 				: undefined;
 		const paths = pathsRead.entries.length > 0 ? pathsRead.entries : undefined;
 		const lang = typeof args.lang === "string" ? args.lang : undefined;
-		const result = await symbolSearch(query, cwd, limit, { paths, lang });
+		const result = await symbolSearch(query, cwd, limit, {
+			paths,
+			lang,
+			...(pathsRead.missing ? { missing: pathsRead.missing } : {}),
+		});
 		// #5135: the engine owns the one refusal sentence for a call with neither
 		// terms nor scope; a term-less call that carries `paths`/`lang` returns a
 		// listing, never this refusal.

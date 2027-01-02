@@ -6,7 +6,12 @@ import {
 	publishActionableWarningsReport,
 	writeDeferredActionableWarningsReport,
 } from "./actionable-warnings.js";
-import { type PathKey, diskPathForSyscall } from "./path-types.js";
+import {
+	diskPathForSyscall,
+	showPath,
+	toolBaseDir,
+	type PathKey,
+} from "./path-types.js";
 import { logActionableWarningsEvent } from "./actionable-warnings-logger.js";
 import {
 	appendCodeQualityWarningsHistory,
@@ -26,15 +31,9 @@ import {
 } from "./git-guard.js";
 import { readDeliverySlot } from "./turn-end-deliveries.js";
 import { logCascade } from "./cascade-logger.js";
-import {
-	isUnderDir,
-	normalizeMapKey,
-	pathsEqual,
-	toDisplayPath,
-} from "./path-utils.js";
+import { isUnderDir, normalizeMapKey, pathsEqual } from "./path-utils.js";
 import { compareOrdinal } from "./string-utils.js";
 
-import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { displayedMessage } from "./finding-identity.js";
 import {
 	admitsProjectWideFindings,
@@ -1776,7 +1775,7 @@ async function composeTurnEnd(
 			.reverse()
 			.map(
 				(pending) =>
-					`  • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`,
+					`  • ${showPath(toolBaseDir(cwd), pending.entry.filePath)}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`,
 			);
 		unresolvedShown = lines.length;
 		const more = unresolvedNeighbors.length - lines.length;
@@ -1791,7 +1790,7 @@ async function composeTurnEnd(
 	if (changedShown.length > 0) {
 		const lines = changedShown.map(
 			(entry) =>
-				`  • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`,
+				`  • ${showPath(toolBaseDir(cwd), entry.filePath)}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`,
 		);
 		const more = changedNeighbors.length - changedShown.length;
 		if (more > 0) lines.push(`  ... and ${more} more neighbor file(s)`);

@@ -69,7 +69,7 @@ const TOOLS = [
 		run: (cli: Cli, lang: unknown) =>
 			createAstGrepOutlineTool(cli as never).execute(
 				"lang-3",
-				{ paths: ["src"], lang } as never,
+				{ paths: [import.meta.dirname], lang } as never,
 				undefined,
 				null,
 				{ cwd: "/proj" },

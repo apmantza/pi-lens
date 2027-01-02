@@ -2,7 +2,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createAstGrepReplaceTool } from "../../tools/ast-grep-replace.js";
-import { pinFixtureHome, setupTestEnvironment } from "../clients/test-utils.js";
+import {
+	createTempFile,
+	pinFixtureHome,
+	setupTestEnvironment,
+} from "../clients/test-utils.js";
 
 function makeClient(
 	overrides: Partial<Parameters<typeof createAstGrepReplaceTool>[0]> = {},
@@ -23,6 +27,7 @@ describe("ast_grep_replace tool", () => {
 		it("passes an absolute target to the pattern replace", async () => {
 			const env = setupTestEnvironment("pi-lens-sg-replace-rel-");
 			try {
+				createTempFile(env.tmpDir, "src/a.ts", "");
 				const replace = vi
 					.fn()
 					.mockResolvedValue({ matches: [], totalMatches: 0, applied: false });
@@ -57,6 +62,7 @@ describe("ast_grep_replace tool", () => {
 		it("passes an absolute target to a structural rule replace", async () => {
 			const env = setupTestEnvironment("pi-lens-sg-replace-rule-rel-");
 			try {
+				createTempFile(env.tmpDir, "src/a.ts", "");
 				const replaceWithRule = vi.fn().mockResolvedValue({
 					matches: [],
 					totalMatches: 0,
@@ -200,6 +206,7 @@ describe("ast_grep_replace tool", () => {
 			const pin = pinFixtureHome("sg-replace-5039-scoped");
 			const replace = vi.fn().mockResolvedValue({ matches: [] });
 			try {
+				fs.mkdirSync(path.join(pin.home, "proj"), { recursive: true });
 				const tool = createAstGrepReplaceTool(makeClient({ replace }));
 				await tool.execute(
 					"home-paths",

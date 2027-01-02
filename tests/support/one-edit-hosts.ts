@@ -515,7 +515,9 @@ function indexed(search: string, target: string): string {
 		const found = /^\d+\.\s+(\S+)\s/.exec(line);
 		return found ? [found[1]] : [];
 	});
-	if (hits.includes(target)) return "finds the edit";
+	// The search prints a hit in the platform's separator (`showPath`).
+	const shown = path.join(...target.split("/"));
+	if (hits.includes(shown)) return "finds the edit";
 	return hits.length > 0 || search.includes("No files matched")
 		? "does not find the edit"
 		: search;

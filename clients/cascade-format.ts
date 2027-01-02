@@ -33,8 +33,8 @@ import {
 } from "./lsp/diagnostic-binding.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
-import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 
 export function formatCascadeNeighborDiagnostics(
 	cwd: string,
@@ -81,7 +81,7 @@ export function formatCascadeNeighborDiagnostics(
 			? `📐 Cascade errors in ${withErrors.length} ${noun} file(s) — fix before finishing turn:`
 			: "";
 	for (const neighbor of withErrors) {
-		const display = toRunnerDisplayPath(cwd, neighbor.filePath);
+		const display = showPath(toolBaseDir(cwd), neighbor.filePath).toString();
 		const reason = options.includeReason ? ` reason="${neighbor.reason}"` : "";
 		out += `\n<diagnostics file="${display}"${reason}>`;
 		for (const d of neighbor.diagnostics) {
@@ -103,7 +103,7 @@ export function formatCascadeNeighborDiagnostics(
 		if (out) out += "\n";
 		out += `⚠️ Cascade diagnostics inconclusive for ${inconclusive.length} ${noun} file(s) — no clean result was confirmed:`;
 		for (const neighbor of inconclusive) {
-			out += `\n  ${toRunnerDisplayPath(cwd, neighbor.filePath)}`;
+			out += `\n  ${showPath(toolBaseDir(cwd), neighbor.filePath)}`;
 		}
 	}
 	if (uncovered.length > 0) {
@@ -111,7 +111,7 @@ export function formatCascadeNeighborDiagnostics(
 		out += `⚠️ Cascade scanners did not cover ${uncovered.length} ${noun} file(s) — no findings does NOT mean clean here:`;
 		for (const neighbor of uncovered) {
 			const servers = (neighbor.unconfirmedServerIds ?? []).join(", ");
-			out += `\n  ${toRunnerDisplayPath(cwd, neighbor.filePath)} (not scanned by ${servers})`;
+			out += `\n  ${showPath(toolBaseDir(cwd), neighbor.filePath)} (not scanned by ${servers})`;
 		}
 	}
 	return out;

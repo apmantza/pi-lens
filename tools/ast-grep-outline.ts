@@ -11,6 +11,7 @@ import {
 	MAX_PATHS_ENTRIES,
 	PATHS_GLOB_CLAUSE,
 	readAstGrepLang,
+	presentTargets,
 	readPathsArgument,
 } from "./shared.js";
 
@@ -148,7 +149,9 @@ export function createAstGrepOutlineTool(astGrepClient: AstGrepClient) {
 			if (langError) return errorResult(`Error: ${langError}`);
 			// The CLI receives absolute targets (execFile-style args — no shell
 			// interpolation).
-			const absPaths = pathsRead.entries;
+			const present = presentTargets(pathsRead, cwd);
+			if (present.refusal) return errorResult(`Error: ${present.refusal}`);
+			const absPaths = present.targets;
 
 			if (!(await astGrepClient.ensureAvailable())) {
 				return errorResult(
@@ -194,7 +197,7 @@ export function createAstGrepOutlineTool(astGrepClient: AstGrepClient) {
 					content: [
 						{
 							type: "text" as const,
-							text: "No outline items found (syntax-only — try module_report, or check lang/paths).",
+							text: `No outline items found (syntax-only — try module_report, or check lang/paths).${present.note}`,
 						},
 					],
 					details: { files: 0, items: 0 },
@@ -217,7 +220,9 @@ export function createAstGrepOutlineTool(astGrepClient: AstGrepClient) {
 				);
 			}
 			return {
-				content: [{ type: "text" as const, text: lines.join("\n") }],
+				content: [
+					{ type: "text" as const, text: `${lines.join("\n")}${present.note}` },
+				],
 				details: {
 					files: files.length,
 					items: totalItems,

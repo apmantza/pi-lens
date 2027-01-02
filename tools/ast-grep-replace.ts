@@ -38,6 +38,7 @@ import {
 	defaultedCwdHomeRefusal,
 	PATHS_GLOB_CLAUSE,
 	readAstGrepLang,
+	presentTargets,
 	readPathsArgument,
 } from "./shared.js";
 
@@ -233,7 +234,24 @@ export function createAstGrepReplaceTool(
 					details: {},
 				};
 			}
-			const searchPaths = pathsRead.entries;
+			// #6883: a missing entry means the caller's picture of the scope is
+			// wrong, and writing a narrower scope can leave a rename half done, so
+			// apply refuses; the dry run previews the rest.
+			const present = presentTargets(pathsRead, ctx.cwd);
+			const pathsError =
+				present.refusal ??
+				(applyFlag && present.notFound
+					? `${present.notFound}. Nothing was written: apply needs every \`paths\` entry to exist.`
+					: undefined);
+			if (pathsError) {
+				logOutcome("error", { errorRaw: pathsError });
+				return {
+					content: [{ type: "text" as const, text: `Error: ${pathsError}` }],
+					isError: true,
+					details: {},
+				};
+			}
+			const searchPaths = present.targets;
 			const sessionRoot = path.resolve(ctx.cwd ?? process.cwd());
 			const inFileProject = <T>(run: () => Promise<T>): Promise<T> =>
 				runInFileProject(searchPaths, sessionRoot, run);
@@ -357,7 +375,9 @@ export function createAstGrepReplaceTool(
 					matchCount: ruleResult.matches.length,
 				});
 				return {
-					content: [{ type: "text" as const, text: output }],
+					content: [
+						{ type: "text" as const, text: `${output}${present.note}` },
+					],
 					details: {
 						matchCount: ruleResult.matches.length,
 						applied: applyFlag,
@@ -413,7 +433,7 @@ export function createAstGrepReplaceTool(
 			});
 
 			return {
-				content: [{ type: "text" as const, text: output }],
+				content: [{ type: "text" as const, text: `${output}${present.note}` }],
 				details: {
 					matchCount: result.matches.length,
 					totalMatches: result.totalMatches,
