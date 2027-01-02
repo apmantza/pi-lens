@@ -58,7 +58,9 @@
   answers for: text no file owns, another session's failing test run, and a
   section the gate could not read into the ledger. What the next commit gets,
   whichever session recorded the blocker (live, ended, resumed, forked, or only
-  in the stored record):
+  in the stored record) is below. Two sessions can hold blockers in one file
+  about different bytes, so each stored section carries its owner's own hash
+  (`BlockerPartition.contentHashes`) and answers by that alone:
 
   | The file | The commit |
   | --- | --- |

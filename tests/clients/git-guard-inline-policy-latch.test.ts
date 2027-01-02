@@ -1240,6 +1240,9 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const V5532_KEYS = ["blockerDeliveries"];
 			// #5905 adds one: the id of the transcript entry. Same reader rule.
 			const V5905_KEYS = ["deliveryId"];
+			// #5968 adds one: the hash of the bytes each blocker is about. The same
+			// reader rule holds: an older version decides by `fileContentHashes`.
+			const V5968_KEYS = ["blockerContentHashes"];
 			expect(
 				Object.keys(after).filter(
 					(key) =>
@@ -1247,7 +1250,8 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 						!V4750_KEYS.includes(key) &&
 						!V4943_KEYS.includes(key) &&
 						!V5532_KEYS.includes(key) &&
-						!V5905_KEYS.includes(key),
+						!V5905_KEYS.includes(key) &&
+						!V5968_KEYS.includes(key),
 				),
 			).toEqual([]);
 		} finally {

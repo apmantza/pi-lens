@@ -127,6 +127,8 @@ export interface TurnEndFindingsCache {
 	carriedBlockers?: BlockerPartition[] | undefined;
 	/** When `sessionId` wrote the top-level sections (#4750, `BlockerPartition`). */
 	blockerWrittenAt?: number | undefined;
+	/** The top-level sections' hashes (#5968, `BlockerPartition.contentHashes`). */
+	blockerContentHashes?: Record<string, string> | undefined;
 	/**
 	 * The session whose turn end composed `content` (#4943), the only session
 	 * whose next request takes it. Absent, `content` is the owner's
@@ -152,6 +154,13 @@ export interface BlockerPartition {
 	 * owner's text is.
 	 */
 	blockerWrittenAt?: number | undefined;
+	/**
+	 * Per file key, the hash of the bytes this owner's section is about (#5968):
+	 * two sessions can hold verdicts of one file about different bytes. Only
+	 * `writeGitGuardRecord` sets it. Absent in a record released before #5968,
+	 * whose one hash per file (`fileContentHashes`) then answers.
+	 */
+	contentHashes?: Record<string, string> | undefined;
 }
 
 export type GuardDecision = {
@@ -1746,10 +1755,9 @@ function isTurnEndFindingsCache(value: unknown): value is TurnEndFindingsCache {
 			(seq) => typeof seq === "number" && Number.isFinite(seq),
 		) &&
 		!!record.fileContentHashes &&
-		typeof record.fileContentHashes === "object" &&
-		Object.values(record.fileContentHashes).every(
-			(hash) => typeof hash === "string",
-		) &&
+		wellFormedHashes(record.fileContentHashes) &&
+		(record.blockerContentHashes === undefined ||
+			wellFormedHashes(record.blockerContentHashes)) &&
 		(record.affectedFilesTruncated === undefined ||
 			typeof record.affectedFilesTruncated === "boolean") &&
 		(record.blockingFiles === undefined ||
@@ -1787,7 +1795,9 @@ function carriesWellFormedBlockers(
 			partition.blockerContent.length > 0 &&
 			Array.isArray(partition.blockingFiles) &&
 			partition.blockingFiles.every((file) => typeof file === "string") &&
-			wellFormedStamp(partition.blockerWrittenAt);
+			wellFormedStamp(partition.blockerWrittenAt) &&
+			(partition.contentHashes === undefined ||
+				wellFormedHashes(partition.contentHashes));
 		if (ok) owners.add(partition.sessionId);
 		return ok;
 	});
@@ -1800,6 +1810,15 @@ function carriesWellFormedBlockers(
  */
 function wellFormedStamp(stamp: unknown): boolean {
 	return stamp === undefined || Number.isFinite(stamp);
+}
+
+/** A hash per file key. Any other value is not a record, so the gate refuses it. */
+function wellFormedHashes(hashes: unknown): boolean {
+	return (
+		typeof hashes === "object" &&
+		hashes !== null &&
+		Object.values(hashes).every((hash) => typeof hash === "string")
+	);
 }
 
 /** A stored record's fields as read, before any of them is trusted. */
@@ -1889,6 +1908,7 @@ function recordPartitions(record: TurnEndFindingsCache): BlockerPartition[] {
 					blockerContent: record.blockerContent,
 					blockingFiles: record.blockingFiles ?? [],
 					blockerWrittenAt: record.blockerWrittenAt,
+					contentHashes: record.blockerContentHashes,
 				},
 			]
 		: [];
@@ -2484,6 +2504,50 @@ function recordOwner(
 		: runtime.telemetrySessionId;
 }
 
+/**
+ * #5968: the hash of the bytes each file of `partition` was found blocked in.
+ * Sampling the file again at a write about another file hid an outside fix from
+ * every later session, and one hash per file gave a newer section the bytes of
+ * another session's older one. So a section answers by its own owner alone:
+ * that session's live record, then what the stored record holds of its section,
+ * and only then the file as it is `now`.
+ */
+function sectionHashes(
+	{ sessionId, blockerContent, blockingFiles }: BlockerPartition,
+	earlier: TurnEndFindingsCache | undefined,
+	now: Readonly<Record<string, string>>,
+	runtime: RuntimeCoordinator,
+	cwd: string,
+): Record<string, string> {
+	const hashes: Record<string, string> = {};
+	for (const { key, file } of blockingProvenance(
+		blockerContent,
+		blockingFiles,
+		cwd,
+	) ?? []) {
+		const text = pathKeyText(key);
+		const filePath = resolveGuardPath(file, cwd);
+		const hash =
+			(runtime.blockers?.inlineBlockerOwner(filePath) === sessionId
+				? runtime.blockers.recordedHashOf(filePath)
+				: earlier && sectionHashOf(earlier, sessionId, text)) ?? now[text];
+		if (hash !== undefined) hashes[text] = hash;
+	}
+	return hashes;
+}
+
+/** The stored hash of `owner`'s section of a file, as it was written. */
+function sectionHashOf(
+	stored: TurnEndFindingsCache,
+	owner: string,
+	fileKey: string,
+): string | undefined {
+	const hashes = recordPartitions(stored).find(
+		({ sessionId }) => sessionId === owner,
+	)?.contentHashes;
+	return (hashes ?? stored.fileContentHashes)[fileKey];
+}
+
 /** Persist a complete, bounded, content-bound guard record. */
 export function writeGitGuardRecord(
 	cacheManager: CacheManager,
@@ -2514,32 +2578,29 @@ export function writeGitGuardRecord(
 		})),
 		truncated: capped.truncated,
 	});
-	// #5968: a section's hash is of the bytes its blocker was found in. Sampling
-	// it again at a write about another file hid an outside fix from every later
-	// session. The live record knows those bytes best, then the stored hash.
-	const earlier = storedRecord(cacheManager, cwd)?.fields?.fileContentHashes;
 	const fileContentHashes = Object.fromEntries(
 		currentProvenance.files.map((file) => [
 			pathKeyText(guardPathKey(file.path, cwd)),
 			file.sha256,
 		]),
 	);
-	for (const { key, file } of recordPartitions(record).flatMap(
-		(partition) =>
-			blockingProvenance(
-				partition.blockerContent,
-				partition.blockingFiles,
-				cwd,
-			) ?? [],
-	)) {
-		const text = pathKeyText(key);
-		const filePath = resolveGuardPath(file, cwd);
-		const observed = runtime.blockers?.hasInlineBlocker(filePath)
-			? runtime.blockers.recordedHashOf(filePath)
-			: earlier?.[text];
-		if (observed !== undefined && text in fileContentHashes)
-			fileContentHashes[text] = observed;
-	}
+	const earlier = storedRecord(cacheManager, cwd)?.fields;
+	const sections = recordPartitions(record).map((partition) => ({
+		...partition,
+		contentHashes: sectionHashes(
+			partition,
+			isTurnEndFindingsCache(earlier) ? earlier : undefined,
+			fileContentHashes,
+			runtime,
+			cwd,
+		),
+	}));
+	// The record's one hash per file is its first section's.
+	for (const { contentHashes } of [...sections].reverse())
+		for (const [text, hash] of Object.entries(contentHashes))
+			if (text in fileContentHashes) fileContentHashes[text] = hash;
+	const hashesOf = (owner: string) =>
+		sections.find(({ sessionId }) => sessionId === owner)?.contentHashes;
 	const data: TurnEndFindingsCache = {
 		...record,
 		affectedFiles: capped.files,
@@ -2549,6 +2610,11 @@ export function writeGitGuardRecord(
 			? capAffectedFiles(record.blockingFiles, cwd).files
 			: undefined,
 		fileContentHashes,
+		blockerContentHashes: hashesOf(record.sessionId),
+		carriedBlockers: record.carriedBlockers?.map((partition) => ({
+			...partition,
+			contentHashes: hashesOf(partition.sessionId),
+		})),
 		provenance: record.provenance ?? currentProvenance,
 	};
 	try {
@@ -3491,14 +3557,18 @@ function sectionBody(file: string, [header = "", ...body]: string[]): string {
 	return [after, ...body].filter(Boolean).join("\n");
 }
 
-/** A stored section's content hash, or `undefined` when absent or unreadable. */
+/** The hash of `owner`'s stored section, or `undefined` when absent or unreadable. */
 function storedSectionHash(
 	stored: TurnEndFindingsCache,
+	owner: string,
 	filePath: string,
 	cwd: string,
 ): string | undefined {
-	const hash =
-		stored.fileContentHashes[pathKeyText(guardPathKey(filePath, cwd))];
+	const hash = sectionHashOf(
+		stored,
+		owner,
+		pathKeyText(guardPathKey(filePath, cwd)),
+	);
 	return hash?.startsWith("unreadable:") ? undefined : hash;
 }
 
@@ -3548,7 +3618,7 @@ export function adoptStoredBlockers(
 							? sectionBody(file, lines)
 							: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
 					// A file that could not be read then has no bytes to compare.
-					recordedHash: storedSectionHash(stored, filePath, cwd),
+					recordedHash: storedSectionHash(stored, sessionId, filePath, cwd),
 					...(otherThan !== undefined
 						? { stored: true }
 						: blockerWrittenAt !== undefined && {
@@ -3743,7 +3813,7 @@ function judgeCommit(
 							.filter((filePath) =>
 								runtime.blockers.wasReleased(
 									filePath,
-									storedSectionHash(recorded, filePath, cwd),
+									storedSectionHash(recorded, owner, filePath, cwd),
 								),
 							)
 							.map((filePath) => ({ filePath, owner })),
@@ -3758,7 +3828,8 @@ function judgeCommit(
 					owner === me ||
 					(recorded !== undefined &&
 						recordedHash !== undefined &&
-						storedSectionHash(recorded, filePath, cwd) === recordedHash),
+						owner !== undefined &&
+						storedSectionHash(recorded, owner, filePath, cwd) === recordedHash),
 			),
 			...letGo,
 			// #4483: a slow linter's answer may have come since the turn end wrote
