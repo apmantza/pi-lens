@@ -388,4 +388,6 @@ export const realHarnessInclude = [
 	"tests/real-harness/npm-layout-6473.test.ts",
 	// #6480: the shipped commands from a packed install, with no pi.
 	"tests/real-harness/npm-commands-6480.test.ts",
+	// #6905: two SDK sessions in one process over an npm layout, reloading.
+	"tests/real-harness/one-core-6905.test.ts",
 ];

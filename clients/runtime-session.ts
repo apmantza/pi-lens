@@ -148,6 +148,8 @@ import {
 } from "./mutation-attribution.js";
 import { resetObservedMutationNet } from "./observed-mutation.js";
 import { resetPendingAuxiliaryCoverage } from "./lsp/pending-aux-coverage.js";
+import { resetServerLacksNodeState } from "./lsp/diagnostic-binding.js";
+import { resetRunnerTimeoutFloorCache } from "./runtime-config.js";
 import { resetWorkspaceTopology } from "./workspace-topology.js";
 import { resetZizmorTokenAvailability } from "./zizmor-config.js";
 import { resetSpawnTimeoutCooldowns } from "./spawn-timeout-cooldown.js";
@@ -2542,6 +2544,10 @@ export function resetSessionScopedState(
 	// written before this instant assert findings from a session that is over,
 	// so they must revalidate before they can be served as current again.
 	resetWorkspaceDiagnosticsCacheSession(sessionStartMs);
+	// Values a fresh core reset on /reload and nothing else did: the runner
+	// timeout floor and a server's missing-Node memory (#6905).
+	resetRunnerTimeoutFloorCache();
+	resetServerLacksNodeState();
 	// #4780 review: the managed-tool refresh timer is armed by ONE activation
 	// and, without this, outlives a `/reload` with that activation's own
 	// `rulePack` decision. Cancel it here, beside the budget reset above: the

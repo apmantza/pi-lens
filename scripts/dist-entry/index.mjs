@@ -8,6 +8,8 @@
 // took 7 to 9 s and 1.2 GB on the first start after every install. Now the
 // loader transforms only this file, and Node loads core.cjs. Keep it small, and
 // keep every import of a host module here: core.cjs cannot resolve one.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as piTui from "@earendil-works/pi-tui";
 import * as typebox from "typebox";
@@ -15,10 +17,18 @@ import * as typebox from "typebox";
 function loadCore() {
 	const require = createRequire(import.meta.url);
 	const file = require.resolve("./core.cjs");
-	// pi evaluates this file again on /reload. Without this, Node would answer
-	// with the core it already has, and an update would need a restart.
+	// pi evaluates this file again on /reload and when a second session starts
+	// in another folder. Reuse the loaded core while its bytes are unchanged,
+	// and replace it on /reload only after an update (#6905).
+	const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
+	const cached = require.cache[file]?.exports;
+	if (cached?.__piLensCoreDigest === digest) return cached.__piLensCore;
 	delete require.cache[file];
-	return require(file)({ typebox, "@earendil-works/pi-tui": piTui });
+	const factory = require(file);
+	const core = factory({ typebox, "@earendil-works/pi-tui": piTui });
+	factory.__piLensCoreDigest = digest;
+	factory.__piLensCore = core;
+	return core;
 }
 
 const core = loadCore();

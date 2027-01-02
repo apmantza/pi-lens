@@ -3,8 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getPiLensGlobalConfigPath } from "../../clients/lens-config.js";
+import { resetSessionScopedState } from "../../clients/runtime-session.js";
 import {
-	_resetRunnerTimeoutFloorCacheForTests,
+	resetRunnerTimeoutFloorCache,
 	getRunnerTimeoutFloorMs,
 } from "../../clients/runtime-config.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -24,14 +25,14 @@ beforeEach(() => {
 	previousFloor = process.env.PI_LENS_RUNNER_TIMEOUT_FLOOR_MS;
 	setConfigPath(undefined);
 	delete process.env.PI_LENS_RUNNER_TIMEOUT_FLOOR_MS;
-	_resetRunnerTimeoutFloorCacheForTests();
+	resetRunnerTimeoutFloorCache();
 });
 
 afterEach(() => {
 	if (previousFloor === undefined)
 		delete process.env.PI_LENS_RUNNER_TIMEOUT_FLOOR_MS;
 	else process.env.PI_LENS_RUNNER_TIMEOUT_FLOOR_MS = previousFloor;
-	_resetRunnerTimeoutFloorCacheForTests();
+	resetRunnerTimeoutFloorCache();
 	for (const dir of tmpDirs.splice(0)) {
 		removeTempDirSync(dir);
 	}
@@ -103,7 +104,25 @@ describe("getRunnerTimeoutFloorMs", () => {
 		process.env.PI_LENS_RUNNER_TIMEOUT_FLOOR_MS = "120000";
 		expect(getRunnerTimeoutFloorMs()).toBe(60000);
 
-		_resetRunnerTimeoutFloorCacheForTests();
+		resetRunnerTimeoutFloorCache();
 		expect(getRunnerTimeoutFloorMs()).toBe(120000);
+	});
+
+	it("a session reset re-reads an edited config floor (#6905)", () => {
+		const home = makeTempHome();
+		const file = getPiLensGlobalConfigPath(home);
+		setConfigPath(
+			file,
+			JSON.stringify({ dispatch: { runnerTimeoutFloorMs: 90000 } }),
+		);
+		expect(getRunnerTimeoutFloorMs()).toBe(90000);
+
+		setConfigPath(
+			file,
+			JSON.stringify({ dispatch: { runnerTimeoutFloorMs: 60000 } }),
+		);
+		expect(getRunnerTimeoutFloorMs()).toBe(90000);
+		resetSessionScopedState();
+		expect(getRunnerTimeoutFloorMs()).toBe(60000);
 	});
 });

@@ -3278,6 +3278,10 @@ function activateExtension(
 					// is populated well before it's first read in practice.
 					void checkCrossProcessLspBudget();
 					updateRuntimeIdentityFromCtx(ctx);
+					// One core serves every evaluation now, so re-read this
+					// session's LSP config rather than trusting a memo kept
+					// from before its reload (#6905).
+					_lspConfigInitializedCwds.clear();
 					try {
 						await ensureLSPConfigInitialized(ctx.cwd ?? process.cwd());
 					} catch (cfgErr) {

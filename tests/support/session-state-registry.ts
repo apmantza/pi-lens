@@ -1487,6 +1487,17 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"#1615: the once-per-correction memo that suppresses repeat compensating rows is a per-session claim, so a new session must be able to log its own correction.",
 	},
 	{
+		id: "runtime-config:runnerTimeoutFloorCache",
+		module: "runtime-config.ts",
+		state: "_runnerTimeoutFloorCache",
+		policy: "session_start",
+		ownerKey:
+			"process-wide: the runner timeout floor is read from this machine's global config and environment",
+		resetName: "resetRunnerTimeoutFloorCache",
+		reason:
+			"#6905: one shared core keeps the first session's memoized floor across /reload, so a global config or environment change between sessions must re-read it at the session boundary.",
+	},
+	{
 		id: "rust-client:rustClientAvailability",
 		module: "rust-client.ts",
 		state:
@@ -2479,11 +2490,6 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"extraction IR keyed by cwd and file, invalidated by the graph build that produced it",
 	},
-	"runtime-config.ts": {
-		ownerKey:
-			"process-wide: the environment-derived runner timeout floor of this process",
-		reason: "env-derived runner timeout floor",
-	},
 	"runtime-coordinator.ts": {
 		ownerKey: "session",
 		sessionSeamException:
@@ -3124,7 +3130,6 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6726: one module snapshot per active resolver pass. The weak keys
 	// die with their passes, and no later session can read an old pass's result.
 	"review-graph/workspace-modules.ts": 2,
-	"runtime-config.ts": 0,
 	// #5120 r2: 31 -> 32 for _partialApplies, a WeakMap keyed by one call's own
 	// input object, so no session reads another's entry and none needs a reset.
 	// #5551: 32 -> 33 for _callWrites, a per-call written set the session

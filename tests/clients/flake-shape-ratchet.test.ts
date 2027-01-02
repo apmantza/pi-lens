@@ -2055,6 +2055,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6473: whether pi's loader transforms the installed bundle is decided inside a real pi over an npm layout; an in-process import resolves the checkout's own host packages",
 	},
+	"real-process-spawn:real-harness/one-core-6905.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6905: whether two SDK sessions in one process share one installed core, whether /reload replaces it only after core bytes change, and whether a live peer survives a reload are decided by pi's real loader over an npm layout with no host peers; one child process runs the two live sessions and their scripted server",
+	},
 	"real-process-spawn:real-harness/outside-root.test.ts": {
 		detector: "real-process-spawn",
 		reason:
