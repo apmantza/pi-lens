@@ -810,6 +810,7 @@ jobs:
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
+          export PSModulePath="$RUNNER_TEMP/linters/psmodules${PSModulePath:+:$PSModulePath}"
           PATH="$RUNNER_TEMP/linters/bin:$PATH" node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
 
       # Nightly `lens_diagnostics mode=full` row (#2780): the clean gate above

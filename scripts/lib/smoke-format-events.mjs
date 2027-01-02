@@ -227,7 +227,7 @@ const KINDS = { pass: "ok", fail: "wrong", skip: "skip" };
  * The row state of a verdict, after the known defects. Every skip fails. A pass
  * that needed no work (`idle`) and a known defect can both read the same with
  * no tool at all, so each stands only when the caller shows that the tool
- * `answers`; else the row is a skip.
+ * `answers`; else the row fails as a skip.
  */
 export function settleRow(
 	row,

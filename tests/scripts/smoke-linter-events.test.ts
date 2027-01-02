@@ -266,7 +266,9 @@ describe("declaring a row", () => {
 	it("reds a skip of any linter", () => {
 		expect(declare("a", "fixed", skip, lists).state).toBe("fail");
 		expect(declare("a", "broken", skip, lists).state).toBe("fail");
-		expect(declare("b", "fixed", skip, lists).state).toBe("fail");
+		// These two were once let off; the shipped lists must not excuse them.
+		expect(declare("psscriptanalyzer", "fixed", skip).state).toBe("fail");
+		expect(declare("swiftlint", "fixed", skip).state).toBe("fail");
 	});
 });
 

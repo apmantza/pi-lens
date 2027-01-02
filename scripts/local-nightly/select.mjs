@@ -18,7 +18,7 @@ export function addToolchainServers(
 		for (const lang of planned)
 			for (const id of toolchains[lang] ?? [])
 				if (!out.includes(id)) out.push(id);
-	return out.sort();
+	return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** #6634: the fixture langs each installer program file serves. */
