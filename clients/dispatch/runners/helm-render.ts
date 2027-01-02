@@ -167,12 +167,7 @@ const SKIPPED: RunnerVerdict = {
 export function isHelmRenderEnabled(workspaceRoot: string): boolean {
 	try {
 		const config = peekPiLensProjectConfig(workspaceRoot);
-		const helmConfig = (
-			config.raw as
-				| { helm?: { renderValidation?: { enabled?: unknown } } }
-				| undefined
-		)?.helm;
-		return helmConfig?.renderValidation?.enabled === true;
+		return config.helm?.renderValidation?.enabled === true;
 	} catch {
 		return false;
 	}

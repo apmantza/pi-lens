@@ -129,6 +129,42 @@ describe("validate: schema violations are dropped with PILENS_CFG_0005 (#2425)",
 			"expected integer, got number; ignored",
 		);
 	});
+
+	it("drops a number at or below exclusiveMinimum", () => {
+		for (const value of [0, -1]) {
+			const result = validate(
+				{ a: value },
+				{
+					type: "object",
+					properties: {
+						a: { type: "number", exclusiveMinimum: 0 },
+					},
+				},
+			);
+			expect(result.value).toEqual({});
+			expect(result.records[0].code).toBe("PILENS_CFG_0005");
+			expect(result.records[0].reason).toBe(
+				"number must be greater than 0; ignored",
+			);
+		}
+	});
+
+	it("drops a string that does not match pattern", () => {
+		const result = validate(
+			{ a: "1e3" },
+			{
+				type: "object",
+				properties: {
+					a: { type: "string", pattern: "^[0-9]+$" },
+				},
+			},
+		);
+		expect(result.value).toEqual({});
+		expect(result.records[0].code).toBe("PILENS_CFG_0005");
+		expect(result.records[0].reason).toBe(
+			"string does not match the required pattern; ignored",
+		);
+	});
 });
 
 describe("validate is bounded on both growing axes (#2425)", () => {

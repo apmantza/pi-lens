@@ -21,15 +21,13 @@
  *   - `reviewGraph.maxFiles` — explicit review-graph file-budget override
  *     (#775 R2), for monorepos that want a bigger graph than
  *     `project-scale.ts`'s adaptive taper would derive from
- *     `maxProjectFiles` alone. Tolerantly parsed (numeric strings coerce via
- *     `toPositiveFinite`, same as `maxProjectFiles`) and clamped to
- *     `[100, 20_000]` — a value outside that range is silently clamped
- *     rather than rejected (still an explicit, deliberate opt-in; only a
- *     non-numeric/non-positive value warns and is dropped). Read by
- *     `getReviewGraphMaxFilesDerived`, where it takes precedence over the
- *     taper (but the subsystem's own PRE-EXISTING
- *     `PI_LENS_REVIEW_GRAPH_MAX_FILES` env override still wins outright over
- *     both, unchanged).
+ *     `maxProjectFiles` alone. It shares `maxProjectFiles`'s parse rule — a
+ *     positive finite number or a plain decimal string, validated by the
+ *     schema — and is clamped to `[100, 20_000]`, so an out-of-range value is
+ *     clamped rather than rejected. Read by `getReviewGraphMaxFilesDerived`,
+ *     where it takes precedence over the taper (but the subsystem's own
+ *     PRE-EXISTING `PI_LENS_REVIEW_GRAPH_MAX_FILES` env override still wins
+ *     outright over both, unchanged).
  *
  *   - `format.enabled`, `autofix.enabled`, and
  *     `actionableWarnings.autoFix.enabled` — project-owned mutation controls.
@@ -73,7 +71,6 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { toPositiveFinite } from "./env-utils.js";
 import { FRESHNESS_CADENCE_MS } from "./freshness-cadence.js";
 import {
 	assignFlagConfigSection,
@@ -240,6 +237,21 @@ export interface PiLensProjectConfig {
 	 * (`clients/opaque-mutation-scan.ts`); this loader only carries it.
 	 */
 	opaqueScan?: { nonWriterTools?: string[] };
+	/** Validated `trivy.*` leaves (schema-typed, #6004). */
+	trivy?: {
+		enabled?: boolean;
+		minSeverity?:
+			| "LOW"
+			| "MEDIUM"
+			| "HIGH"
+			| "CRITICAL"
+			| "low"
+			| "medium"
+			| "high"
+			| "critical";
+	};
+	/** Validated `helm.renderValidation` leaves (schema-typed, #6004). */
+	helm?: { renderValidation?: { enabled?: boolean } };
 	/**
 	 * Base project-size scale knob (#776) — see `clients/project-scale.ts`.
 	 * `undefined` means "use the env override / default chain".
@@ -1149,6 +1161,12 @@ function ignoreLines(value: unknown): string[] {
 		: [];
 }
 
+/** The string-to-number half of the schema's positive file-limit rule. */
+function fileLimitNumber(value: unknown): number | undefined {
+	if (typeof value === "number") return value;
+	return typeof value === "string" ? Number(value) : undefined;
+}
+
 /**
  * The shared field parsing of one project-tier config value (#5291).
  *
@@ -1256,47 +1274,23 @@ function parseProjectConfigFields(
 		}
 	}
 
-	let maxProjectFiles: number | undefined;
-	if ("maxProjectFiles" in obj) {
-		if (
-			typeof obj.maxProjectFiles === "number" &&
-			Number.isFinite(obj.maxProjectFiles) &&
-			obj.maxProjectFiles > 0
-		) {
-			maxProjectFiles = obj.maxProjectFiles;
-		} else {
-			note(
-				"maxProjectFiles must be a positive finite number",
-				"PILENS_CFG_0005",
-			);
-		}
-	}
-
+	const maxProjectFiles = fileLimitNumber(obj.maxProjectFiles);
 	let reviewGraph: PiLensProjectReviewGraphConfig | undefined;
-	if (obj.reviewGraph !== undefined) {
-		if (
-			!obj.reviewGraph ||
-			typeof obj.reviewGraph !== "object" ||
-			Array.isArray(obj.reviewGraph)
-		) {
-			note("reviewGraph must be an object", "PILENS_CFG_0005");
-		} else {
-			const rg = obj.reviewGraph as Record<string, unknown>;
-			if ("maxFiles" in rg) {
-				const parsed = toPositiveFinite(rg.maxFiles);
-				if (parsed > 0) {
-					const clamped = Math.min(
-						REVIEW_GRAPH_MAX_FILES_MAX,
-						Math.max(REVIEW_GRAPH_MAX_FILES_MIN, Math.floor(parsed)),
-					);
-					reviewGraph = { maxFiles: clamped };
-				} else {
-					note(
-						"reviewGraph.maxFiles must be a positive finite number",
-						"PILENS_CFG_0005",
-					);
-				}
-			}
+	if (
+		obj.reviewGraph &&
+		typeof obj.reviewGraph === "object" &&
+		!Array.isArray(obj.reviewGraph)
+	) {
+		const parsed = fileLimitNumber(
+			(obj.reviewGraph as Record<string, unknown>).maxFiles,
+		);
+		if (parsed !== undefined) {
+			reviewGraph = {
+				maxFiles: Math.min(
+					REVIEW_GRAPH_MAX_FILES_MAX,
+					Math.max(REVIEW_GRAPH_MAX_FILES_MIN, Math.floor(parsed)),
+				),
+			};
 		}
 	}
 
@@ -1474,6 +1468,8 @@ function parseProjectConfigFields(
 		warnUnhonoredKey(configKey, true);
 	}
 
+	const trivy = obj.trivy as PiLensProjectConfig["trivy"];
+	const helm = obj.helm as PiLensProjectConfig["helm"];
 	return {
 		...(toolConfig === undefined ? {} : { tools: toolConfig }),
 		...(startup === undefined ? {} : { startup }),
@@ -1487,6 +1483,8 @@ function parseProjectConfigFields(
 			PiLensProjectConfig,
 			"format" | "autofix" | "actionableWarnings"
 		>),
+		...(trivy === undefined ? {} : { trivy }),
+		...(helm === undefined ? {} : { helm }),
 		maxProjectFiles,
 		reviewGraph,
 		raw,
@@ -1545,8 +1543,8 @@ function parseConfigFile(configPath: string): ParsedConfigFile {
 	// here exactly as they do in the LSP loader. `raw` is the VALIDATED value
 	// rather than the parse output, which is the one place the field's
 	// documented "the parsed JSON as-is" narrows: a `__proto__` key or a
-	// 4000-deep blob no longer rides into `.raw`'s consumers (`trivy-client.ts`,
-	// the helm-render runner).
+	// 4000-deep blob no longer rides into `.raw`'s remaining consumer
+	// (`effective-config.ts`'s tool lookup).
 	const document: ConfigDocument = {
 		tier: "project",
 		file: configPath,

@@ -157,6 +157,7 @@ pi --no-lsp              # Disable unified LSP diagnostics
 pi --no-autoformat       # Skip auto-formatting entirely
 pi --immediate-format    # Format immediately after each edit instead of deferring to agent_end
 pi --no-autofix          # Skip auto-fix (Biome, Ruff, ESLint, stylelint, sqlfluff, RuboCop)
+pi --lens-package-wide-autofix # Allow package-wide autofixers in a trusted project (autofix.packageWide in .pi-lens.json; default off)
 pi --no-tests            # Skip test runner
 pi --no-delta            # Disable delta mode (show all warnings, not only new ones)
 pi --lens-guard          # Block git commit/push when unresolved blockers exist (experimental)
@@ -251,6 +252,8 @@ extension has. PostToolUse runs the per-edit pass, `Stop` runs the per-turn one:
 The `Stop` hook only works against a running MCP server because only that
 process owns the session state and pending turn work. With no warm server the
 turn-end is skipped, not faked. One line in the transcript names the reason.
+Add `--lsp` to the edit hook (`pi-lens-analyze --hook --lsp`) when the no-server
+fallback should run with language servers instead of disabling them.
 
 ## Troubleshooting
 
