@@ -213,6 +213,33 @@ describe("the Windows per-PR test selection (#6122)", () => {
 		expect(kept.metadata.excluded).toEqual([]);
 	});
 
+	// Recurrence (#6911): a changed file with a known-red row took 11 of the
+	// job's 13 minutes, and no failure in it could have failed the run.
+	it("leaves a file the Windows baseline names to the weekly run", () => {
+		const { rows } = JSON.parse(
+			readFileSync("tests/support/windows-nightly-known-red.json", "utf8"),
+		) as { rows: Array<{ file: string; test?: string }> };
+		const whole = new Set(rows.filter((r) => !r.test).map((r) => r.file));
+		const known = [...whole][0] ?? "";
+		// Only one of its cases is known red, so the others still judge.
+		const partly = rows.find((r) => r.test && !whole.has(r.file))?.file ?? "";
+		const fresh = "tests/clients/not-known-red.test.ts";
+		const { runFiles, metadata } = select(
+			{ [known]: TEST_SOURCE, [partly]: TEST_SOURCE, [fresh]: TEST_SOURCE },
+			status("M", known, "M", partly, "M", fresh),
+		);
+		expect(new Set(runFiles)).toEqual(new Set([partly, fresh]));
+		expect(metadata.excluded).toEqual([
+			expect.objectContaining({
+				file: known,
+				reason: "known red on Windows; the weekly Windows run judges it",
+			}),
+		]);
+		expect(formatPrSelectionSummary(metadata).join("\n")).toContain(
+			`${known}: known red on Windows`,
+		);
+	});
+
 	it("fails when a lane list is empty or unreadable", () => {
 		expect(() =>
 			planChangedTestSelection({

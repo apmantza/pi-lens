@@ -981,6 +981,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "d6b7074c6b6f2835",
 		reason: SHARP_INSTALL_STAMP,
 	}, // :450, :489, :677 (#6637: walkScope unreadable dir still reports)
+	"clients/own-rules-limit.ts": {
+		silent: 1,
+		sites: "d45a83f778becf50",
+		reason:
+			"#6911: a file that cannot be stat'd is not too large; the reader that opens it records what it is",
+	}, // :37
 	"clients/package-manager.ts": {
 		silent: 1,
 		sites: "916b28a100745a49",
@@ -1047,10 +1053,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :967
 	"clients/project-diagnostics/scanner.ts": {
-		silent: 6,
-		sites: "c06f059c67d74e32",
+		silent: 5,
+		sites: "c65a4ae9f111cec2",
 		reason: PRE_RULE,
-	}, // :243, :262, :290, :320, :344, :383
+	}, // :264, :289, :323, :376, :427 (#6911 removed the ast-grep size stat)
 	"clients/project-lens-config.ts": {
 		silent: 2,
 		sites: "66b197093fa5ab77",

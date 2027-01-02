@@ -20,6 +20,7 @@ import type {
 } from "../types.js";
 import { faultSkip, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
+import { tooLargeForOwnRules } from "../../own-rules-limit.js";
 import { runRules } from "../fact-rule-runner.js";
 import {
 	checkCompleted,
@@ -33,6 +34,12 @@ const factRulesRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS + 1,
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
+		const content = ctx.facts.getFileFact<string | null>(
+			ctx.filePath,
+			"file.content",
+		);
+		if (tooLargeForOwnRules(ctx.filePath, content))
+			return skipped("file-too-large");
 		const run = runRules(ctx);
 		return finishLaneRun({
 			findings: run.diagnostics,

@@ -1461,6 +1461,7 @@ const HOLDS_NOTHING: readonly string[] = [
 	"trust-refused",
 	"runtime-missing",
 	"no-project-file",
+	"file-too-large",
 ];
 
 describe("#6775 a staged Go file is judged in a copy of its package", () => {
@@ -1816,25 +1817,19 @@ describe("#6759 a staged file its linter did not check", () => {
 		},
 	);
 
+	// #6911: a file pi-lens chose not to read never holds a commit.
 	it(
-		"refuses a file over the size limit once, then commits with one record",
+		"commits a file over the own rules' size limit, with no record",
 		{ timeout: 120_000 },
 		async () => {
 			const proj = seedProject("too-large", { "README.md": "x\n" });
 			write(proj, "big.css", "a { color: red; }\n".repeat(60_000));
 			git(proj, "add", "big.css");
-			const first = await decide(proj, COMMIT_CMD, { budgetMs: 60_000 });
-			expectOutcome(first, "unknown lane_incomplete");
-			expect(first.reason).toContain(
-				`big.css: ast-grep-napi (${SKIP_REASON_PHRASE["file-too-large"]}) gave no answer`,
-			);
 			expectOutcome(
 				await decide(proj, COMMIT_CMD, { budgetMs: 60_000 }),
 				"commits",
 			);
-			expect(acceptedRecords().map((r) => r.reason)).toEqual([
-				`committed unchecked by ast-grep-napi (${SKIP_REASON_PHRASE["file-too-large"]})`,
-			]);
+			expect(acceptedRecords()).toEqual([]);
 		},
 	);
 

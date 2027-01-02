@@ -162,6 +162,29 @@ const absentKey = (filePath: string) => `session.preEditAbsent.${filePath}`;
 const recordOf = (facts: FactStore, filePath: string) =>
 	facts.getBoundedSessionFact<PreEditRecord>(recordKey(filePath));
 
+const releasedKey = (filePath: string) =>
+	`session.releasedForSize.${normalizeMapKey(filePath)}`;
+export function noteReleased<T>(
+	facts: FactStore,
+	filePath: string,
+	rows: readonly T[],
+): void {
+	const key = releasedKey(filePath);
+	const prior = facts.getBoundedSessionFact<readonly T[]>(key) ?? [];
+	// A record that stays hands over the same rows on every later check.
+	if (rows.length > 0)
+		facts.setBoundedSessionFact(key, [...new Set([...prior, ...rows])]);
+}
+export function takeReleased<T>(
+	facts: FactStore,
+	filePath: string,
+): readonly T[] {
+	const key = releasedKey(filePath);
+	const rows = facts.getBoundedSessionFact<readonly T[]>(key) ?? [];
+	if (rows.length > 0) facts.setBoundedSessionFact(key, []);
+	return rows;
+}
+
 /** Why nobody knows how old this linter's findings are; `undefined`: it answered. */
 function unknownReason(
 	seed: PreEditRecord | undefined,

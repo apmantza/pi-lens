@@ -1,3 +1,4 @@
+import { tooLargeForOwnRules } from "../own-rules-limit.js";
 import type { FactProvider } from "./fact-provider-types.js";
 import { scheduleProviders } from "./fact-scheduler.js";
 import type { DispatchContext } from "./types.js";
@@ -32,12 +33,22 @@ export async function runProviders(ctx: DispatchContext): Promise<void> {
 	const applicable = providers.filter((p) => p.appliesTo(ctx));
 	const ordered = scheduleProviders(applicable);
 
+	// #6911: every provider but the content reader parses; over the size limit
+	// none runs, and the rules skip by the same answer.
+	let tooLarge: boolean | undefined;
 	for (const provider of ordered) {
 		// Skip if all provided facts are already present
 		const allPresent = provider.provides.every((key) =>
 			ctx.facts.hasFileFact(ctx.filePath, key),
 		);
 		if (allPresent) continue;
+		if (provider.requires.includes("file.content")) {
+			tooLarge ??= tooLargeForOwnRules(
+				ctx.filePath,
+				ctx.facts.getFileFact<string | null>(ctx.filePath, "file.content"),
+			);
+			if (tooLarge) continue;
+		}
 
 		await provider.run(ctx, ctx.facts);
 	}

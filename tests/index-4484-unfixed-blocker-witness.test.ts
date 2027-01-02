@@ -705,6 +705,10 @@ import {
 	settlePendingRunnerFindingsForTests,
 } from "../clients/dispatch/pending-runner-findings.js";
 import {
+	noteSpawnTimeout,
+	resetSpawnTimeoutCooldowns,
+} from "../clients/spawn-timeout-cooldown.js";
+import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../clients/latency-logger.js";
@@ -798,6 +802,7 @@ afterEach(async () => {
 	boundary.ag.other = 0;
 	boundary.sh.silent = false;
 	resetPendingRunnerFindings();
+	resetSpawnTimeoutCooldowns();
 	if (originalTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
 	else process.env.PI_LENS_TEST_MODE = originalTestMode;
 });
@@ -819,6 +824,16 @@ const scrub = (s: string) =>
  * runner under test is the per-edit one, not the substitute for a server.
  */
 const AST_GREP_OFF = { "no-ast-grep": true };
+
+/** Arm the product's spawn-timeout pause for one runner: a skip, no verdict. */
+function pauseRunner(runnerId: string) {
+	noteSpawnTimeout({
+		tool: runnerId,
+		command: runnerId,
+		subject: runnerId,
+		phase: "lint",
+	});
+}
 
 /** One host session over one file, through the registered handlers. */
 async function openSession(
@@ -1926,33 +1941,33 @@ describe("#4484 witness, round 3: position, verdict and owed lines", () => {
 	}, 120_000);
 
 	// Recurrence (F2, review probe P2): the ast-grep runner skips a file over
-	// 1 MiB without reading it, and the edit said clean.
-	it("keeps an ast-grep blocker pending when the file outgrows the runner's size cap (row 11)", async () => {
+	// 1 MiB without reading it, so the size limit releases the blocker it
+	// recorded unconfirmed: the write says not checked, never clean, and holds
+	// no commit. A file still under the limit keeps its blocker (row 7).
+	it("releases an ast-grep blocker when the file outgrows the runner's size cap (row 11)", async () => {
+		const AG_FIXED = AG_PRE.replace("): unknown {", "): string {");
 		const s = await openSession(
 			"sg",
 			"src/skip-ag.ts",
-			AG_PRE,
+			AG_FIXED,
 			SCOPED,
 			AST_GREP_OFF,
 		);
-		const AG_FIXED = AG_PRE.replace("): unknown {", "): string {");
 		await s.write(AG_FIXED);
 		expect(await s.edit(AG_PRE, [3])).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
 		const big = `${AG_PRE}// ${"x".repeat(1_100_000)}\n`;
 		const w2 = await s.edit(big, [6]);
 		expect(w2).not.toMatch(/✓ .*clean/);
-		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier \(L3\b/);
-		expect(await s.commitBlocked()).toBe(true);
+		expect(w2).toContain("pi-lens rules not checked: too large (over 1 MB)");
+		expect(w2).not.toMatch(/Still unfixed/);
+		expect(w2).not.toContain("does not block");
+		expect(await s.commitBlocked()).toBe(false);
 		expect(await s.endTurn()).not.toContain("Resolved this turn");
 		pendingCleanup = async () => {
 			await s.write(AG_FIXED);
 			await s.endTurn();
 		};
-		// #5784: a runner's no-verdict carry names the runner, and no
-		// language-server probe, which would not re-check it.
-		expect(w2).toMatch(
-			/1 recorded earlier was not re-checked on this write \([\w-]+ gave no verdict\), so only a later write its check answers can retire it\./,
-		);
 		await fixAndDrain(s);
 	}, 120_000);
 
@@ -2087,7 +2102,9 @@ describe("#4484 witness, round 4: no alignment fails closed", () => {
 
 	// G1's third path (round-4 brief item 4): past the blocker baseline's
 	// 2 MiB cap the write's bytes get no line hashes, so it has no alignment.
-	it("keeps a tree-sitter blocker pending when the file outgrows the 2 MiB hash cap (row 4)", async () => {
+	// #6911: over 1 MiB the own rules release the blocker they recorded
+	// unconfirmed, so the write says not checked and holds no commit.
+	it("releases a tree-sitter blocker when the file outgrows the 2 MiB hash cap (row 4)", async () => {
 		const s = await openSession(
 			"ug",
 			"src/hashcap-ts.ts",
@@ -2106,8 +2123,13 @@ describe("#4484 witness, round 4: no alignment fails closed", () => {
 			Array.from({ length: 2100 }, (_, i) => i + 1),
 		);
 		expect(w2).not.toMatch(/✓ .*clean/);
-		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier/);
-		expect(await s.commitBlocked()).toBe(true);
+		expect(w2).toContain("pi-lens rules not checked: too large (over 1 MB)");
+		expect(w2).not.toMatch(/Still unfixed/);
+		expect(await s.commitBlocked()).toBe(false);
+		pendingCleanup = async () => {
+			await s.write(TS_FIXED);
+			await s.endTurn();
+		};
 		await fixAndDrain(s);
 	}, 120_000);
 
@@ -2155,8 +2177,6 @@ describe("#4484 witness, round 5: a fallback holds only what its evidence names"
 	const AG_FIXED = AG_PRE.replace("): unknown {", "): string {");
 	const PAD = Array.from({ length: 1100 }, (_, i) => `// pad ${i}`).join("\n");
 	const padRange = Array.from({ length: 1100 }, (_, i) => i + 1);
-	// Past the ast-grep runner's 1 MiB cap: it skips without reading the file.
-	const OVER_CAP = `// ${"x".repeat(1_100_000)}`;
 
 	// Recurrence (K1, verify probe P22): with no alignment the carry matched
 	// the agent's fixed `debugger` by identity alone, so an untouched,
@@ -2203,11 +2223,11 @@ describe("#4484 witness, round 5: a fallback holds only what its evidence names"
 		);
 		await s.write(AG_FIXED);
 		expect(await s.edit(AG_PRE, [3])).toContain("🔴 STOP");
-		// Unaligned, and past the runner's size cap: no verdict, no position.
-		const w2 = await s.edit(`${PAD}\n${AG_PRE}${OVER_CAP}\n`, [
-			...padRange,
-			1106,
-		]);
+		// Unaligned, and the runner is paused after a spawn timeout: no
+		// verdict, no position.
+		pauseRunner("ast-grep-napi");
+		const w2 = await s.edit(`${PAD}\n${AG_PRE}// tail\n`, [...padRange, 1106]);
+		resetSpawnTimeoutCooldowns();
 		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier/);
 		// Dropping the padding line aligns, and the runner reads the file again.
 		const w3 = await s.edit(`${PAD}\n${AG_PRE}`, [1106]);
@@ -2222,6 +2242,7 @@ describe("#4484 witness, round 5: a fallback holds only what its evidence names"
 	// runner the whole file, and an untouched, pre-existing finding became a
 	// new STOP (TLC MutOwedByContent).
 	it("owes a runner that skipped a file with no record only the lines it skipped (row 9, P23)", async () => {
+		boundary.lsp.enabled = true;
 		const BASE = `${AG_PRE}export const k = 1;\n`;
 		fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
 		fs.writeFileSync(path.join(tmpDir, "src/owed-pre.ts"), BASE);
@@ -2229,22 +2250,33 @@ describe("#4484 witness, round 5: a fallback holds only what its evidence names"
 			"owpre",
 			"src/owed-pre.ts",
 			AG_FIXED,
-			SCOPED,
-			AST_GREP_OFF,
+			{},
+			{ "no-lsp": true },
 		);
 		const W0 = BASE.replace("k = 1", "k = 2");
-		// #5258: this session runs --no-lsp, so no primary checker ran and the
-		// line says so instead of `✓ clean`. The row's claim is that no write
-		// turns the pre-existing finding into a STOP.
-		const noStop = (text: string) => {
+		// No primary checker answered, so the line says unconfirmed instead of
+		// `✓ clean`. The row's claim is that no write turns the pre-existing
+		// finding into a STOP.
+		const noStop = (text: string, notClean = /⚠ .*unconfirmed/) => {
 			expect(text).not.toContain("STOP");
-			expect(text).toMatch(/⚠ .*unconfirmed/);
+			expect(text).toMatch(notClean);
 		};
 		noStop(await s.edit(W0, [6]));
 		// The skipped lines hold a copy of the pre-existing finding's own line,
-		// so owed positions must be remapped, not matched by text.
+		// so owed positions must be remapped, not matched by text. The ast-grep
+		// server covers the file but is silent, so napi's covered skip owes the
+		// edit's lines instead of counting as a verdict.
 		const COPY = AG_PRE.split("\n").slice(2, 5).join("\n");
-		noStop(await s.edit(`${W0}${COPY}\n${OVER_CAP}\n`, [7, 8, 9, 10]));
+		boundary.ag.published = true;
+		boundary.ag.cutoff = true;
+		s.setFlag("no-lsp", false);
+		noStop(
+			await s.edit(`${W0}${COPY}\n// tail\n`, [7, 8, 9, 10]),
+			/ast-grep silent[\s\S]*not a clean result/,
+		);
+		s.setFlag("no-lsp", true);
+		boundary.ag.published = false;
+		boundary.ag.cutoff = false;
 		noStop(await s.edit(W0, [6]));
 		expect(await s.commitBlocked()).toBe(false);
 		pendingCleanup = undefined;
@@ -2261,16 +2293,19 @@ describe("#4484 witness, round 5: a fallback holds only what its evidence names"
 		const s = await openSession(
 			"owrec",
 			"src/owed-rec.ts",
-			AG_PRE,
+			`${TS_BAD}${AG_PRE}`,
 			SCOPED,
 			AST_GREP_OFF,
 		);
-		// The debugger blocks (tree-sitter, recorded); the ast-grep runner skips
-		// the file past its size cap and owes the edit's lines.
-		const w1 = await s.edit(`${TS_BAD}${AG_PRE}${OVER_CAP}\n`, [1, 7]);
+		await s.write(AG_FIXED);
+		// The debugger blocks (tree-sitter, recorded); the ast-grep runner is
+		// paused after a spawn timeout and owes the edit's lines.
+		pauseRunner("ast-grep-napi");
+		const w1 = await s.edit(`${TS_BAD}${AG_PRE}// tail\n`, [1, 7]);
+		resetSpawnTimeoutCooldowns();
 		expect(w1).toContain("🔴 STOP");
 		expect(w1).not.toContain("no-unknown-returns");
-		// Unaligned, and back under the cap: the owed lines moved by 1100.
+		// Unaligned: the owed lines moved by 1100.
 		const w2 = await s.edit(`${PAD}\n${TS_BAD}${AG_PRE}`, padRange);
 		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier \(L1101\b/);
 		// #6776: told as an error that does not block, never a new STOP.
@@ -2487,7 +2522,9 @@ describe("#4484 witness, round 6: Gate B answers only for what its server sees",
 		const PRE = `${AG_PRE}export const unusedVar = 1;\n`;
 		const FIXED = PRE.replace("): unknown {", "): string {");
 		boundary.lsp.enabled = true;
-		const s = await openSession("p43", "src/p43.ts", FIXED);
+		// The cleanup writes the clean file, so no later directory probe sees
+		// the unusedVar warning this cell needs from the runner.
+		const s = await openSession("p43", "src/p43.ts", AG_FIXED);
 		await s.write(FIXED);
 		expect(await s.edit(PRE, [3])).toContain("🔴 STOP");
 		serverCovers();
@@ -2746,11 +2783,10 @@ describe("#4509 witness: a recorded blocker is judged by a run of its own runner
 		);
 		await s.write(AG_FIXED);
 		expect(await s.edit(AG_PRE, [3])).toContain("🔴 STOP");
-		// Unaligned, and past napi's size cap: no verdict, and no place.
-		const w2 = await s.edit(`${PADC}\n${AG_PRE}${OVER_CAP}\n`, [
-			...padRange,
-			1106,
-		]);
+		// Unaligned, and napi is paused after a spawn timeout: no verdict, no place.
+		pauseRunner("ast-grep-napi");
+		const w2 = await s.edit(`${PADC}\n${AG_PRE}// tail\n`, [...padRange, 1106]);
+		resetSpawnTimeoutCooldowns();
 		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier/);
 		const w3 = await s.edit(`${PADC}\n${AG_PRE}`, [1106]);
 		expect(w3).not.toMatch(/✓ .*clean/);
@@ -2781,9 +2817,11 @@ describe("#4509 witness: a recorded blocker is judged by a run of its own runner
 		const big = `${PAD}\n${AG_FIXED}`;
 		await s.write(big);
 		expect(await s.edit(`${PAD}\n${AG_PRE}`, [1103])).toContain("🔴 STOP");
-		// The padding goes, past napi's size cap: no verdict, and no place.
+		// The padding goes, and napi is paused after a spawn timeout: no
+		// verdict, no place.
+		pauseRunner("ast-grep-napi");
 		const w2 = await s.edit(
-			`${AG_PRE}export const tail = 1;\n${OVER_CAP}\n`,
+			`${AG_PRE}export const tail = 1;\n// tail\n`,
 			[1, 2, 3, 4, 5, 6, 7, 8],
 		);
 		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier/);
@@ -2797,10 +2835,8 @@ describe("#4509 witness: a recorded blocker is judged by a run of its own runner
 		expect(await s.commitBlocked()).toBe(true);
 		// #5784: the same unconfirmed blocker on the next write: its line is held
 		// back as an identical replay, and the blocker stays pending.
-		const w3 = await s.edit(
-			`${AG_PRE}export const tail = 2;\n${OVER_CAP}\n`,
-			[7],
-		);
+		const w3 = await s.edit(`${AG_PRE}export const tail = 2;\n// tail\n`, [7]);
+		resetSpawnTimeoutCooldowns();
 		expect(w3).not.toMatch(/Still unfixed|clean/);
 		expect(await s.commitBlocked()).toBe(true);
 		expect(w2).toMatch(

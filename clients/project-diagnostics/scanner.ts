@@ -18,6 +18,7 @@ import {
 import type { Diagnostic } from "../dispatch/types.js";
 import { detectFileKind, isJstsFactFile } from "../file-kinds.js";
 import { isTestFile } from "../file-utils.js";
+import { tooLargeForOwnRules } from "../own-rules-limit.js";
 import { isAtOrAboveHomeDir, realpathOrResolve } from "../path-utils.js";
 import { getProjectDiagnosticsScannerMaxFiles } from "../project-scale.js";
 import { captureReviewGraphStructuralIr } from "../review-graph/builder.js";
@@ -58,7 +59,6 @@ import "../dispatch/integration.js";
 
 // Skip files this large: matches the per-edit ast-grep runner's guard so a single
 // generated megafile can't dominate a project scan.
-const AST_GREP_MAX_FILE_BYTES = 1024 * 1024;
 // Project-audit budgets — looser than the per-edit runner's 10/50 (which exist to
 // keep inline output bounded), since a project scan is an explicit, expensive call.
 const AST_GREP_SCAN_MAX_MATCHES_PER_RULE = 25;
@@ -140,6 +140,7 @@ interface FileMajorScan {
 	 */
 	fingerprints: Record<string, ProjectScanFileFingerprint>;
 	partialRunners?: Record<string, number>;
+	tooLargeFiles?: number;
 }
 
 /**
@@ -210,6 +211,7 @@ async function scanFileMajorRules(
 	// #5258: files each runner did not fully check, so its rows (or none) are
 	// not published as a complete answer.
 	const partialRunners: Record<string, number> = {};
+	let tooLargeFiles = 0;
 	const markPartial = (runner: string): void => {
 		partialRunners[runner] = (partialRunners[runner] ?? 0) + 1;
 	};
@@ -344,17 +346,9 @@ async function scanFileMajorRules(
 			const langId =
 				grammarId && hasTreeSitterRules(grammarId) ? grammarId : undefined;
 			const factEligible = isJstsFactFile(filePath);
-			// Eligibility is the file's own (extension and size), never the
+			// Eligibility is the file's own (its extension), never the
 			// parser's: an eligible file the parser cannot check is partial.
-			let astGrepEligible = astGrepCanHandle(filePath);
-			if (astGrepEligible) {
-				try {
-					astGrepEligible =
-						fs.statSync(filePath).size <= AST_GREP_MAX_FILE_BYTES;
-				} catch {
-					// Unreadable stays eligible, so it is marked below.
-				}
-			}
+			const astGrepEligible = astGrepCanHandle(filePath);
 			const astGrepLang =
 				astGrepEligible && sgModule
 					? astGrepGetLang(filePath, sgModule)
@@ -392,14 +386,26 @@ async function scanFileMajorRules(
 			const rowsBeforeFile =
 				treeSitter.length + factRules.length + astGrep.length;
 
+			// #6911: over the limit the own rules read nothing. Their lanes are
+			// partial for this file, and the scan says why.
+			const tooLarge =
+				content !== null && tooLargeForOwnRules(filePath, content);
+			if (tooLarge) {
+				tooLargeFiles++;
+				if (langId) markPartial("tree-sitter");
+				if (factEligible) markPartial("fact-rules");
+				if (astGrepEligible) markPartial("ast-grep-napi");
+			}
+
 			try {
-				await scanTreeSitterFile(filePath, langId, content, secretOnly);
+				if (!tooLarge)
+					await scanTreeSitterFile(filePath, langId, content, secretOnly);
 				if (isTreeSitterWasmAborted()) {
 					wasmAborted = true;
 					break;
 				}
 
-				if (factEligible) {
+				if (factEligible && !tooLarge) {
 					await scanFactRulesFile(filePath, content, secretOnly);
 					if (isTreeSitterWasmAborted()) {
 						wasmAborted = true;
@@ -434,7 +440,7 @@ async function scanFileMajorRules(
 					astGrep.length = 0;
 					break;
 				}
-				if (astGrepEligible) {
+				if (astGrepEligible && !tooLarge) {
 					if (astGrepLang && content !== null) {
 						scanAstGrepFile(filePath, content, astGrepLang, secretOnly);
 					} else markPartial("ast-grep-napi");
@@ -495,6 +501,7 @@ async function scanFileMajorRules(
 			wasmAborted,
 			fingerprints,
 			partialRunners,
+			tooLargeFiles,
 		};
 	}
 
@@ -540,6 +547,7 @@ async function scanFileMajorRules(
 		wasmAborted,
 		fingerprints,
 		partialRunners,
+		tooLargeFiles,
 	};
 }
 
@@ -608,6 +616,7 @@ export async function scanProjectDiagnostics(
 	let wasmAborted = false;
 	let filesScanned = scanFiles.length;
 	let partialRunners: Record<string, number> = {};
+	let tooLargeFiles = 0;
 	if (!signal?.aborted) {
 		// All in-process syntax consumers share one file-major pass (#675/#896).
 		const scanned = await scanFileMajorRules(
@@ -620,6 +629,7 @@ export async function scanProjectDiagnostics(
 		runners.push("tree-sitter", "fact-rules");
 		wasmAborted = scanned.wasmAborted;
 		partialRunners = scanned.partialRunners ?? {};
+		tooLargeFiles = scanned.tooLargeFiles ?? 0;
 		if (wasmAborted) filesScanned = scanned.filesScanned;
 		if (!signal?.aborted && !wasmAborted) {
 			diagnostics.push(...scanned.astGrep);
@@ -654,6 +664,7 @@ export async function scanProjectDiagnostics(
 		snapshot.scanTruncated = true;
 	if (Object.keys(partialRunners).length > 0) {
 		snapshot.partialRunners = partialRunners;
+		if (tooLargeFiles > 0) snapshot.tooLargeFiles = tooLargeFiles;
 	}
 	// #1107 phase 2: only present when nonzero, same convention as the
 	// truncation flag above — a healthy scan with no generated-name skips

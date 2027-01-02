@@ -12,6 +12,7 @@
 import { normalizeForLedger } from "../../ledger-bounds.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as fs from "node:fs";
+import { tooLargeForOwnRules } from "../../own-rules-limit.js";
 import * as path from "node:path";
 import {
 	incrementDegradationCount,
@@ -1493,14 +1494,11 @@ const astGrepNapiRunner: RunnerDefinition = {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 
-		let stats: import("fs").Stats;
+		// A file deleted since the write has no verdict, whatever the facts hold.
 		try {
-			stats = fs.statSync(ctx.filePath);
+			fs.statSync(ctx.filePath);
 		} catch {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
-		}
-		if (stats.size > 1024 * 1024) {
-			return skipped("file-too-large");
 		}
 
 		let content: string;
@@ -1508,6 +1506,9 @@ const astGrepNapiRunner: RunnerDefinition = {
 			ctx.filePath,
 			"file.content",
 		);
+		if (tooLargeForOwnRules(ctx.filePath, contentFromFacts)) {
+			return skipped("file-too-large");
+		}
 		if (contentFromFacts !== undefined && contentFromFacts !== null) {
 			content = contentFromFacts;
 		} else {

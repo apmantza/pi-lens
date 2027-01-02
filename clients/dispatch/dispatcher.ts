@@ -40,6 +40,7 @@ import {
 	isWindowsPath,
 	normalizeMapKey,
 } from "../path-utils.js";
+import { OWN_RULE_RUNNER_IDS } from "../own-rules-limit.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
 import { isCallerRelease } from "../single-flight.js";
@@ -1622,15 +1623,9 @@ export function isAttributeGeneratedFile(ctx: DispatchContext): boolean {
 // attribute-generated file must not open/touch it in the primary or auxiliary
 // servers (F2). The opengrep auxiliary LSP scanner therefore does not run here;
 // the CLI/in-process secret lanes below still do.
-const SECRET_SCAN_RUNNER_IDS: ReadonlySet<string> = new Set([
-	"tree-sitter",
-	"ast-grep-napi",
-	"fact-rules",
-]);
-
 /** Whether this runner can produce a secret finding for a generated file. */
 export function isSecretScanRunner(runnerId: string): boolean {
-	return SECRET_SCAN_RUNNER_IDS.has(runnerId);
+	return OWN_RULE_RUNNER_IDS.has(runnerId);
 }
 
 /**

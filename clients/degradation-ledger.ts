@@ -285,6 +285,11 @@ export type DegradationKind =
 	 */
 	| "blocker-position-unaligned"
 	/**
+	 * `blocker-released-too-large`: #6911: a file grew over the own rules' size limit, so a blocker
+	 * they recorded was released unconfirmed. Counted per file.
+	 */
+	| "blocker-released-too-large"
+	/**
 	 * `blocker-replay-suppressed`: #5784: a per-write blocker line (the withheld line, `Still unfixed`)
 	 * whose blockers were all carried without a verdict, and which this
 	 * session already delivered for the same file, surface and blocker set, was

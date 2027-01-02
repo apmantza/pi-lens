@@ -801,6 +801,8 @@ const COMMIT_ALLOWED_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"runtime-missing",
 	// #6758: a loose file never holds a commit.
 	"no-project-file",
+	// #6911: a size pi-lens chose not to read is not a gap to accept.
+	"file-too-large",
 ];
 
 /** A linter that gave the commit gate no answer about one staged file. */
@@ -914,7 +916,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"config-rejected": "its config was rejected",
 	"not-tried": "there was no time left to check it",
 	"read-unconfirmed": "the tool did not say whether it read it",
-	"file-too-large": "the file is over its size limit",
+	"file-too-large": "too large",
 };
 
 /**

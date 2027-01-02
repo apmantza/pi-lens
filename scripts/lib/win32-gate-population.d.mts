@@ -52,6 +52,7 @@ export interface LaneMetadataOverride {
 	lspSpawnHeavy: Set<string> | string[];
 	integration: Set<string> | string[];
 	realHarness: Set<string> | string[];
+	knownRed?: Set<string> | string[];
 }
 export declare function classifyChangedTestFile(
 	root: string,
