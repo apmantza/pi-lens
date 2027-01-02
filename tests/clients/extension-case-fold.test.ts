@@ -142,6 +142,67 @@ describe("an upper-case source extension is the same language as its lower-case 
 		expect(upper?.runner).toBe("pytest");
 	});
 
+	it("selects PATH pytest for .pyi and not for .rake or .dart (#6384)", () => {
+		const binDir = path.join(env.tmpDir, "bin");
+		const stub = process.platform === "win32" ? "pytest.cmd" : "pytest";
+		createTempFile(
+			binDir,
+			stub,
+			process.platform === "win32" ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+		);
+		fs.chmodSync(path.join(binDir, stub), 0o755);
+		vi.stubEnv("PATH", `${binDir}${path.delimiter}${process.env.PATH ?? ""}`);
+		const project = path.join(env.tmpDir, "proj6384");
+		for (const name of ["a.pyi", "b.rake", "c.dart"]) {
+			createTempFile(project, name, "x\n");
+		}
+		const client = new TestRunnerClient();
+		expect(
+			client.detectRunner(project, path.join(project, "a.pyi"))?.runner,
+		).toBe("pytest");
+		expect(
+			client.detectRunner(project, path.join(project, "b.rake")),
+		).toBeNull();
+		expect(
+			client.detectRunner(project, path.join(project, "c.dart")),
+		).toBeNull();
+	});
+
+	it("jscpd walk and re-scan agree on .pyi, .rake, .dart and non-program names (#6384)", () => {
+		const walker = new JscpdClient(false) as unknown as {
+			hasSourceFilesRecursive: (dir: string) => boolean;
+		};
+		const cache = new CacheManager(false);
+		for (const [name, expected] of [
+			["a.pyi", true],
+			["b.rake", true],
+			["c.dart", true],
+			["d.json", false],
+			["e.md", false],
+			["f.css", false],
+			["g.vue", false],
+			["Makefile", false],
+			["Dockerfile", false],
+		] as const) {
+			const dir = path.join(env.tmpDir, `walk-${name}`);
+			createTempFile(dir, name, "x\n");
+			expect(walker.hasSourceFilesRecursive(dir), `walk ${name}`).toBe(
+				expected,
+			);
+			cache.addModifiedRange(
+				path.join(dir, name),
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				`session-${name}`,
+			);
+			const rescanned = cache
+				.getFilesForJscpd(env.tmpDir, `session-${name}`)
+				.some((f) => path.basename(f) === name);
+			expect(rescanned, `re-scan ${name}`).toBe(expected);
+		}
+	});
+
 	// Recurrence: CodeRabbit on #5868 (PRRT_kwDORt8rec6988LZ). Rust keeps its
 	// inline tests in the source, so the same-directory candidate probed the
 	// pattern's `.rs` spelling: `lib.RS` looked for `lib.rs`, found nothing

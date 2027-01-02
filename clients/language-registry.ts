@@ -30,6 +30,7 @@
 
 import {
 	type FileKind,
+	CODE_KINDS,
 	GROOVY_FILENAMES,
 	KIND_EXTENSIONS,
 	SPECIAL_FILENAMES,
@@ -227,6 +228,8 @@ export interface LanguageEntry {
 	readonly id: LanguageId;
 	/** Coarse FileKind this language maps onto, when file-kinds.ts has one. */
 	readonly kind?: FileKind;
+	/** Whether files carry program code for project-wide source walks; defaults true (#6384). */
+	readonly code?: boolean;
 	/** Lowercase, dot-prefixed extensions this language owns. */
 	readonly extensions: readonly string[];
 	/** Exact basenames (case-insensitive) this language owns. */
@@ -269,7 +272,7 @@ export interface LanguageEntry {
 /** The registry. Sorted by id; one entry per language, one owner per extension. */
 export const LANGUAGES: readonly LanguageEntry[] = [
 	{ id: "ada", extensions: [".adb", ".ads"] },
-	{ id: "astro", extensions: [".astro"] },
+	{ id: "astro", extensions: [".astro"], code: false },
 	{ id: "c", kind: "cxx", extensions: [".c", ".h"], grammar: "c" },
 	{
 		id: "clojure",
@@ -344,6 +347,7 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 		id: "cue",
 		kind: "cue",
 		extensions: [".cue"],
+		code: false,
 		grammar: "cue",
 		// The cue grammar and its symbol queries ship, but no extension resolver
 		// has ever routed `.cue` to them; kind-keyed consumers reach it anyway.
@@ -355,6 +359,7 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 		kind: "docker",
 		extensions: [".dockerfile"],
 		filenames: ["Dockerfile"],
+		code: false,
 	},
 	{
 		id: "elixir",
@@ -370,8 +375,8 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 	{ id: "go", kind: "go", extensions: [".go"], grammar: "go" },
 	// go.mod / go.sum: the LSP id is plain `go`, but they are not Go source and
 	// file-kinds.ts deliberately does not classify them.
-	{ id: "go-mod", extensions: [".mod", ".sum"], lspId: "go" },
-	{ id: "graphql", extensions: [".graphql", ".gql"] },
+	{ id: "go-mod", extensions: [".mod", ".sum"], lspId: "go", code: false },
+	{ id: "graphql", extensions: [".graphql", ".gql"], code: false },
 	// Groovy source plus the two named Gradle scripts and the Jenkins pipeline
 	// entrypoint (#5235). The vendored grammar reaches `.groovy .gvy .gy .gsh`
 	// by extension and `Jenkinsfile`/`build.gradle`/`settings.gradle` by kind;
@@ -385,7 +390,7 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 		grammar: "groovy",
 	},
 	{ id: "haskell", kind: "haskell", extensions: [".hs", ".lhs"] },
-	{ id: "helm", kind: "helm-template", extensions: [".tpl"] },
+	{ id: "helm", kind: "helm-template", extensions: [".tpl"], code: false },
 	{
 		id: "html",
 		kind: "html",
@@ -484,8 +489,8 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 		kind: "powershell",
 		extensions: [".ps1", ".psm1", ".psd1"],
 	},
-	{ id: "prisma", kind: "prisma", extensions: [".prisma"] },
-	{ id: "proto", extensions: [".proto"] },
+	{ id: "prisma", kind: "prisma", extensions: [".prisma"], code: false },
+	{ id: "proto", extensions: [".proto"], code: false },
 	{
 		id: "python",
 		kind: "python",
@@ -496,7 +501,7 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 	},
 	{ id: "r", extensions: [".r"] },
 	// Rusty Object Notation: served as `rust` by the LSP seam, not Rust source.
-	{ id: "ron", extensions: [".ron"], lspId: "rust" },
+	{ id: "ron", extensions: [".ron"], lspId: "rust", code: false },
 	{
 		id: "ruby",
 		kind: "ruby",
@@ -519,7 +524,7 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 		grammarExtensions: [".sh", ".bash"],
 	},
 	{ id: "sql", kind: "sql", extensions: [".sql"] },
-	{ id: "svelte", kind: "jsts", extensions: [".svelte"] },
+	{ id: "svelte", kind: "jsts", extensions: [".svelte"], code: false },
 	{ id: "swift", kind: "swift", extensions: [".swift"], grammar: "swift" },
 	{ id: "systemverilog", extensions: [".sv"] },
 	{ id: "terraform", kind: "terraform", extensions: [".tf"] },
@@ -529,7 +534,12 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 	// assignment as "Unexpected attribute" (hashicorp/vscode-terraform#1672).
 	// Same kind, so the same server, runners, and formatter policy; only the LSP
 	// `languageId` differs.
-	{ id: "terraform-vars", kind: "terraform", extensions: [".tfvars"] },
+	{
+		id: "terraform-vars",
+		kind: "terraform",
+		extensions: [".tfvars"],
+		code: false,
+	},
 	{
 		id: "terragrunt",
 		kind: "terragrunt",
@@ -557,13 +567,14 @@ export const LANGUAGES: readonly LanguageEntry[] = [
 		extensions: [".tsx"],
 		grammar: "tsx",
 	},
-	{ id: "typst", extensions: [".typ", ".typc"] },
+	{ id: "typst", extensions: [".typ", ".typc"], code: false },
 	{ id: "verilog", extensions: [".v"] },
 	{ id: "vhdl", extensions: [".vhd", ".vhdl"] },
 	{
 		id: "vue",
 		kind: "jsts",
 		extensions: [".vue"],
+		code: false,
 		grammar: "vue",
 		// The vue grammar ships as wasm but no extension resolver routes to it;
 		// the jsts fact providers deliberately skip .vue/.svelte (file-kinds.ts).
@@ -880,6 +891,13 @@ export function resolveLanguage(filePath: string): LanguageEntry | undefined {
 		if (pattern.test(base)) return BY_KIND.get(kind);
 	}
 	return undefined;
+}
+
+/** Whether `filePath` is program code for project-wide source walks (#6384). */
+export function isProgramSourceFile(filePath: string): boolean {
+	const entry = resolveLanguage(filePath);
+	if (!entry || entry.code === false) return false;
+	return entry.code ?? (entry.kind === undefined || CODE_KINDS.has(entry.kind));
 }
 
 /**

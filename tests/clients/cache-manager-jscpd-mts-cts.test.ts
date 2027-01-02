@@ -54,6 +54,37 @@ describe("#5446 getFilesForJscpd keeps the JS/TS family through the registry", (
 		expect(files).toEqual(["a.mts", "b.cts", "c.ts", "d.py"]);
 	});
 
+	it("keeps .pyi, .rake and .dart in the jscpd worklist and drops non-program formats (#6384)", () => {
+		const names = [
+			"a.pyi",
+			"b.rake",
+			"c.dart",
+			"A.DART",
+			"d.json",
+			"e.md",
+			"f.css",
+			"g.vue",
+			"Makefile",
+			"Dockerfile",
+		];
+		for (const name of names) {
+			cache.addModifiedRange(
+				path.join(env.tmpDir, name),
+				RANGE,
+				false,
+				env.tmpDir,
+				"s3",
+			);
+		}
+
+		expect(
+			cache
+				.getFilesForJscpd(env.tmpDir, "s3")
+				.map((f) => path.basename(f))
+				.sort(),
+		).toEqual(["A.DART", "a.pyi", "b.rake", "c.dart"]);
+	});
+
 	it("still drops an extension no jscpd tokenizer owns", () => {
 		cache.addModifiedRange(
 			path.join(env.tmpDir, "notes.xyz"),

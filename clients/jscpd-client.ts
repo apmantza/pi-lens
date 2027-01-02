@@ -31,13 +31,9 @@ import {
 	toPosix,
 } from "./path-utils.js";
 import { getJscpdMaxEntriesDerived } from "./project-scale.js";
-import { isJstsFactFile } from "./file-kinds.js";
 import { isDeclarationFile } from "./generated-artifacts.js";
+import { isJscpdSourceFile } from "./jscpd-formats.js";
 
-// Non-JS/TS source extensions jscpd's tokenizers cover; the JS/TS family
-// answers through the registry seam (`isJstsFactFile`) (#5446).
-const JSCPD_WALK_OTHER_SOURCE =
-	/\.(py|pyi|java|go|rs|rb|php|swift|kt|kts|dart|lua|scala|c|h|cpp|cc|cxx|hpp|hxx|cs|m|mm)$/i;
 import {
 	resolveToolCommandWithInstallFallback,
 	toolBinaryVerdict,
@@ -248,10 +244,7 @@ export class JscpdClient {
 				// #1974: extension gate before isIgnored — the regex test is cheap
 				// per-call; isIgnored recompiles minimatch patterns per ancestor dir
 				// and should only run for files that already look like source.
-				if (
-					isJstsFactFile(entry.name) ||
-					JSCPD_WALK_OTHER_SOURCE.test(entry.name)
-				) {
+				if (isJscpdSourceFile(entry.name)) {
 					if (isDeclarationFile(entry.name)) return "skip";
 					if (ignoreMatcher.isIgnored(fullPath, false)) return "skip";
 					return "stop";

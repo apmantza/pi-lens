@@ -58,4 +58,30 @@ describe("#5446 startup-scan counts the JS/TS family through the registry", () =
 			env.cleanup();
 		}
 	});
+
+	it("counts .pyi, .rake and .dart sources and keeps non-program names out (#6384)", () => {
+		const env = setupTestEnvironment("pi-lens-6384-startup-");
+		try {
+			for (const name of [
+				"src/a.pyi",
+				"src/b.rake",
+				"src/c.dart",
+				"src/Makefile",
+				"src/d.json",
+				"src/e.md",
+				"src/f.css",
+				"src/g.vue",
+				"src/Dockerfile",
+			]) {
+				fs.mkdirSync(path.dirname(path.join(env.tmpDir, name)), {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(env.tmpDir, name), "x\n");
+			}
+
+			expect(countSourceFilesWithinLimit(env.tmpDir, 100)).toBe(4);
+		} finally {
+			env.cleanup();
+		}
+	});
 });

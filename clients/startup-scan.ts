@@ -33,7 +33,7 @@ import {
 	registerWorkspaceTopologyReset,
 } from "./workspace-topology.js";
 import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
-import { isJstsFactFile } from "./file-kinds.js";
+import { isProgramSourceFile } from "./language-registry.js";
 
 // #758: hard ceiling on the number of directory entries the startup source
 // count walk will visit before it gives up and declares the tree too big to
@@ -44,10 +44,6 @@ import { isJstsFactFile } from "./file-kinds.js";
 // seconds. Capping total entries bounds that worst case deterministically. The
 // same pattern already guards jscpd-client.ts's hasSourceFilesRecursive walk.
 export const MAX_STARTUP_SCAN_ENTRIES = 50_000;
-
-// #5446: the JS/TS family answers through the registry seam
-// (`isJstsFactFile`, file-kinds.ts); only the non-TS tail is spelled here.
-const NON_JSTS_SOURCE_FILE_PATTERN = /\.(py|go|rs|rb)$/i;
 
 export interface StartupScanContext {
 	cwd: string;
@@ -289,8 +285,7 @@ function makeSourceCountVisitor(
 		// entries the cheap regex already flags as source.
 		if (
 			entry.isFile() &&
-			(isJstsFactFile(entry.name) ||
-				NON_JSTS_SOURCE_FILE_PATTERN.test(entry.name)) &&
+			isProgramSourceFile(entry.name) &&
 			!ignoreMatcher.isIgnored(fullPath, false)
 		) {
 			state.count += 1;
