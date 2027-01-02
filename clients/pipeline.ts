@@ -1908,24 +1908,28 @@ function buildAllClearOutput(
 		dispatchResult.unknownWarnings ?? 0,
 		warnings.length > 0,
 	);
-	if (verdict.checked && first) {
+	let newWarnings = "";
+	if (first) {
 		const count = warnings.length;
 		const label = crossFileRowLabel(first, filePath);
 		const line = first.line ? `L${first.line}: ` : "";
 		const message = truncateForLedger(foldSpace(first.message));
 		const more = count > 1 ? ` (+${count - 1} more)` : "";
-		return `\u26a0 ${langLabel}: ${count} new warning${count === 1 ? "" : "s"}, no blockers · ${elapsed}ms\n  ${label}${line}${message}${more}${unknown && `\n  ${unknown}`}`;
+		newWarnings = `\u26a0 ${langLabel}: ${count} new warning${count === 1 ? "" : "s"}${verdict.checked ? ", no blockers" : ""} · ${elapsed}ms\n  ${label}${line}${message}${more}${unknown && `\n  ${unknown}`}`;
 	}
+	if (verdict.checked && newWarnings) return newWarnings;
 	if (verdict.checked && unknown)
 		return `\u26a0 ${langLabel}: no blockers · ${elapsed}ms\n  ${unknown}`;
 	if (verdict.checked && noCleanLine) return "";
-	return verdict.checked
+	const status = verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
 		: tellOnce(
 				`\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`,
 				`\u26a0 ${langLabel} unconfirmed, for the same reason as before.`,
 				{ topic: `unconfirmed ${langLabel}` },
 			);
+	// #6895: unconfirmed says nothing about the warnings another tool found.
+	return [status, newWarnings].filter(Boolean).join("\n");
 }
 
 /**

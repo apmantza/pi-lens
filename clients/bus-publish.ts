@@ -20,12 +20,7 @@
 import { normalizeFilePath } from "./path-utils.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { appendRecentTouches } from "./recent-touches.js";
-import {
-	createBusPublisher,
-	createLiveBusEmitter,
-	type BusEmitFn,
-	type BusEmitGetter,
-} from "./live-bus-emitter.js";
+import { busEmitter, createBusPublisher } from "./live-bus-emitter.js";
 
 export const BUS_FILES_TOUCHED_EVENT = "pilens:files:touched";
 export const BUS_FILES_TOUCHED_VERSION = 1;
@@ -66,32 +61,16 @@ export interface FilesTouchedPayload {
 	fixes?: FixProvenanceEntry[];
 }
 
-const liveEmitter = createLiveBusEmitter();
 // The publish path, its once-per-process skip rows and its failure latch live
 // in the shared seam (see live-bus-emitter.ts's module doc for why the two
 // structural-no-op outcomes are logged once, not on every call).
-const publisher = createBusPublisher(liveEmitter, {
+const publisher = createBusPublisher(busEmitter, {
 	module: "bus-publish",
 });
 
-/**
- * Wire the emit function from pi's `pi.events` bus. Called once at extension
- * factory time from index.ts (module-level singleton, same pattern as
- * `initLensEvents`). Never called ⇒ `publishFilesTouched` no-ops, which is
- * exactly the state unit tests and the MCP server path run in (no pi host,
- * no `pi.events`).
- */
-export function wireBusEmitter(emitFn: BusEmitFn | undefined): void {
-	liveEmitter.wire(emitFn);
-}
-
-export function wireBusEmitterGetter(getter: BusEmitGetter | undefined): void {
-	liveEmitter.wireGetter(getter);
-}
-
 /** Test-only: reset module state between test files. */
 export function _resetForTests(): void {
-	liveEmitter.reset();
+	busEmitter.reset();
 	publisher.reset();
 }
 

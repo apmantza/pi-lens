@@ -145,8 +145,7 @@ export interface LspMutationContext {
 		>;
 	};
 	cacheManager?: LspMutationCacheManager;
-	/** Existing autonomous-write publishers. Agent-owned navigation edits do not set these. */
-	publishFilesTouched?: (paths: string[]) => void;
+	/** Autonomous writes only; agent-owned navigation edits do not set it. */
 	recordAutofix?: (filePath: string) => void;
 	dbg?: (message: string) => void;
 	/** Batch callers can defer the single terminal log until all edits are attempted. */
@@ -482,9 +481,6 @@ function bookkeepLspMutation(
 				context.recordAutofix(filePath);
 			}
 		}
-	}
-	if (context.publishFilesTouched && details.length > 0) {
-		context.publishFilesTouched(details.map((detail) => detail.writtenPath));
 	}
 }
 
