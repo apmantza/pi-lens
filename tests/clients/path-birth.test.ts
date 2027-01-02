@@ -149,6 +149,8 @@ describe("folderIdentity (#6529)", () => {
 			resetPathBirthForTests(ctimeAlias);
 			const before = folderIdentity(dir);
 			expect(before).toMatch(/^\d+:\d+:\d+$/);
+			// This disk may report a true birth, so the alias case pins its absence.
+			if (ctimeAlias) expect(before).toMatch(/:0$/);
 			const changed = fs.statSync(dir).ctimeMs;
 			// The first files can land in the clock tick of the folder's creation.
 			for (let i = 0; fs.statSync(dir).ctimeMs === changed; i++)
