@@ -120,6 +120,7 @@ describe("gopls's config", () => {
 
 	it.each([
 		"replace example.com/dep => example.com/fork\n",
+		'use "../a"\n',
 		'replace example.com/dep => "../a dep"\n',
 		"replace example.com/dep ../dep\n",
 		"replace example.com/dep => ../dep v1.0.0 extra\n",
