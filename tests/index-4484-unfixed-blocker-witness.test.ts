@@ -5633,8 +5633,7 @@ describe("#6918: an edited line that still holds the problem keeps its blocker",
 			config: { warningsAsErrors: { enabled: true } },
 		},
 		{
-			// Past the 2 MiB hash cap there is no line alignment at all.
-			name: "unused value in a file over 2 MiB",
+			name: "unused value on a 2 MB line",
 			bad: "const unusedVar = 2;" + " /* pad */".repeat(200_000),
 			config: {},
 		},
