@@ -18,6 +18,7 @@ import type {
 	PrimaryUnavailableCause,
 	TouchInconclusiveReason,
 } from "../lsp/diagnostic-binding.js";
+import type { SkippedScanners } from "./auxiliary-lsp.js";
 import type { FileKind } from "../file-kinds.js";
 import type { FileRole } from "../file-role.js";
 import type { ConfiguredLint } from "../language-config.js";
@@ -440,7 +441,17 @@ export type CoverageVerdict =
 			tier: "primary" | "fallback";
 			runnerIds: readonly [string, ...string[]];
 	  }
-	| { checked: false; reason: string; inapplicable?: true; repeat?: true };
+	| {
+			checked: false;
+			/** What the reply prints. */
+			reason: string;
+			inapplicable?: true;
+			repeat?: true;
+			/** #6895: the scanners this session left out, and the rest of `reason`
+			 *  if anything else kept the file unchecked. */
+			skipped?: SkippedScanners;
+			waiting?: string;
+	  };
 
 /**
  * Surface policy the `unchecked` arm carries (#5258 r2). `inapplicable`: no
@@ -489,12 +500,20 @@ export const recordedUnchecked = (
 	verdict: CoverageVerdict,
 	sources?: InconclusiveSources,
 ):
-	| { reason: string; inapplicable?: true; scanners?: UnansweredScanners }
+	| {
+			reason?: string;
+			inapplicable?: true;
+			scanners?: UnansweredScanners;
+			skipped?: SkippedScanners;
+	  }
 	| undefined =>
 	verdict.checked
 		? undefined
 		: {
-				reason: verdict.reason,
+				// #6895: the skip is stored apart, so no settle of the rest ends it.
+				...(verdict.skipped
+					? { skipped: verdict.skipped, reason: verdict.waiting }
+					: { reason: verdict.reason }),
 				...(verdict.inapplicable && { inapplicable: true as const }),
 				...(sources?.scanners && { scanners: sources.scanners }),
 			};

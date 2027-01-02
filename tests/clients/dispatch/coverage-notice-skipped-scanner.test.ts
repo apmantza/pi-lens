@@ -39,6 +39,7 @@ describe("coverage notice and a scanner the session leaves out", () => {
 		file = "src.ts",
 		flags: Record<string, boolean> = {},
 		runnerIds = ["lsp"],
+		blockingOnly = false,
 	) => {
 		const groups: RunnerGroup[] = [{ mode: "all", runnerIds }];
 		return dispatchForFile(
@@ -47,6 +48,7 @@ describe("coverage notice and a scanner the session leaves out", () => {
 				"/project",
 				{ getFlag: (flag) => flags[flag] ?? false },
 				new FactStore(),
+				blockingOnly,
 			),
 			groups,
 			registry,
@@ -129,9 +131,18 @@ describe("coverage notice and a scanner the session leaves out", () => {
 			expect(testFile.verdict).toMatchObject({
 				reason: `opengrep, typos ${NOT_RUN}`,
 			});
-			const inProcess = await push("src.ts", {}, ["lsp", "ast-grep-napi"]);
-			expect(inProcess.verdict).toMatchObject({
+			const full = await push("src.ts", {}, ["lsp", "ast-grep-napi"]);
+			expect(full.verdict).toMatchObject({
 				reason: `opengrep, typos ${NOT_RUN}`,
+			});
+			const errorsOnly = await push(
+				"src.ts",
+				{},
+				["lsp", "ast-grep-napi"],
+				true,
+			);
+			expect(errorsOnly.verdict).toMatchObject({
+				reason: `opengrep, ast-grep warning rules, typos ${NOT_RUN}`,
 			});
 		});
 	});

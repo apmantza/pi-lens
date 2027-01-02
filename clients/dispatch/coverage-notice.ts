@@ -6,7 +6,10 @@
 import * as path from "node:path";
 import { primaryGroupFor } from "./primary-group.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
-import { skippedAuxiliaryScanners } from "./auxiliary-lsp.js";
+import {
+	skippedAuxiliaryScanners,
+	skippedScannersText,
+} from "./auxiliary-lsp.js";
 import { getToolPlan } from "./plan.js";
 import { DISABLED_BY_CONFIG_SKIP_REASON } from "./disabled-runners.js";
 import {
@@ -635,23 +638,28 @@ export function buildCoverageNotice(
 		ctx.filePath,
 		ctx.fileRole,
 		new Set(runnerLatencies.filter(hasUsableResult).map((r) => r.runnerId)),
+		ctx.blockingOnly === true,
 	);
 	if (!skipped) return result;
-	const stated = `${skipped.serverIds.join(", ")} not run (${skipped.reason})`;
+	const stated = skippedScannersText(skipped);
 	const { verdict } = result;
-	// widget-state reads the in-flight reason whole and a deferred one by its
-	// end, so the scanners go in front and an in-flight reason stays as it is.
-	let judged = result;
-	if (verdict.checked) judged = { ...result, verdict: unchecked(stated) };
-	else if (verdict.reason !== IN_FLIGHT_REASON)
-		judged = {
-			...result,
-			verdict: { ...verdict, reason: `${stated}; ${verdict.reason}` },
-		};
-	const key = `${ctx.sessionId ?? ""}\0light:${skipped.reason}`;
+	const judged: CoverageNotice = {
+		...result,
+		verdict: verdict.checked
+			? { checked: false, reason: stated, skipped }
+			: {
+					...verdict,
+					reason: `${stated}; ${verdict.reason}`,
+					waiting: verdict.reason,
+					skipped,
+				},
+	};
+	const key = `\0light:${skipped.why}`;
 	if (dedupe && coverageNoticeSeen.has(key)) return judged;
 	if (dedupe) coverageNoticeSeen.add(key);
-	const line = `${stated}, so this file was not fully checked (not a clean result).`;
+	const line = judged.notice?.message.includes("not a clean result")
+		? `${stated}.`
+		: `${stated}, so this file was not fully checked (not a clean result).`;
 	return {
 		...judged,
 		notice: judged.notice

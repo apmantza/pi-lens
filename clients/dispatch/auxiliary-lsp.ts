@@ -46,6 +46,8 @@ export interface AuxiliaryLspProfile {
 	sourceMatch: RegExp;
 	/** The runner that checks the file in process when this server does not. */
 	inProcessRunnerId?: string;
+	/** What is still left out when that runner evaluated error rules only. */
+	inProcessLeftOut?: string;
 	/** Default-on auxiliaries: this boolean flag turns one off. */
 	killSwitchFlag?: string;
 	enabledByDefault: boolean;
@@ -196,6 +198,7 @@ export const AUXILIARY_LSP_PROFILES: readonly AuxiliaryLspProfile[] = [
 		sourceMatch: /ast[-_]?grep/i,
 		killSwitchFlag: "no-ast-grep",
 		inProcessRunnerId: "ast-grep-napi",
+		inProcessLeftOut: "ast-grep warning rules",
 		enabledByDefault: true,
 		// Matches the in-process ast-grep-napi runner's own `skipTestFiles: true`
 		// (#687) — that flag stops applying the moment the ast-grep binary is
@@ -302,6 +305,16 @@ export type ScannerSkipReason =
 	| "a subagent process"
 	| "too many language servers on this machine";
 
+/** The scanners a session left out of one file: a fact about that check, which
+ *  no late answer of another server ends (#6895). */
+export interface SkippedScanners {
+	why: ScannerSkipReason;
+	scanners: { serverId: string; name: string }[];
+}
+
+export const skippedScannersText = ({ why, scanners }: SkippedScanners) =>
+	`${scanners.map((s) => s.name).join(", ")} not run (${why})`;
+
 /**
  * The one answer to "does this session run the auxiliary scanners?" (#449
  * slice 2: the machine-wide LSP budget; #713: subagent light mode, which
@@ -336,30 +349,35 @@ export function enabledAuxiliaryLspServerIds(
 
 /**
  * #6895: the scanners that would have checked this file in a full session and
- * that this session leaves out, with the reason. One that the configuration
- * turns off, that does not attach to the file, that skips test files, or whose
- * in-process runner (`ranRunnerIds`) checked the file instead, is not named.
+ * that this session leaves out. One that the configuration turns off, that does
+ * not attach to the file, that skips test files, or whose in-process runner
+ * (`ranRunnerIds`) checked the file in full, is not named.
  */
 export function skippedAuxiliaryScanners(
 	getFlag: GetFlag,
 	filePath: string,
 	fileRole: FileRole,
 	ranRunnerIds: ReadonlySet<string>,
-): { reason: ScannerSkipReason; serverIds: string[] } | undefined {
-	const reason = sessionScannerSkipReason();
-	if (!reason) return undefined;
+	errorRulesOnly: boolean,
+): SkippedScanners | undefined {
+	const why = sessionScannerSkipReason();
+	if (!why) return undefined;
 	const attached = new Set(
 		getServersForFileWithConfig(filePath).map((server) => server.id),
 	);
-	const serverIds = configuredAuxiliaryProfiles(getFlag, filePath)
-		.filter(
-			(p) =>
-				attached.has(p.serverId) &&
-				!(p.skipTestFiles && fileRole === "test") &&
-				!ranRunnerIds.has(p.inProcessRunnerId ?? ""),
-		)
-		.map((p) => p.serverId);
-	return serverIds.length > 0 ? { reason, serverIds } : undefined;
+	const scanners = configuredAuxiliaryProfiles(getFlag, filePath).flatMap(
+		(p) => {
+			if (!attached.has(p.serverId)) return [];
+			if (p.skipTestFiles && fileRole === "test") return [];
+			const name = !ranRunnerIds.has(p.inProcessRunnerId ?? "")
+				? p.serverId
+				: errorRulesOnly
+					? p.inProcessLeftOut
+					: undefined;
+			return name ? [{ serverId: p.serverId, name }] : [];
+		},
+	);
+	return scanners.length > 0 ? { why, scanners } : undefined;
 }
 
 /**
