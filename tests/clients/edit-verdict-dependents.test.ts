@@ -132,6 +132,9 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 		const { told } = publish(Promise.resolve(run({ skipReason: "clean" })));
 		expect(await told).toBe(OWN);
 		expect(await deliveries()).toEqual([["reply", "delivered"]]);
+		// Nor is it kept for the turn end, which would tell it a second time.
+		await runtime.settleCascadeRuns(100);
+		expect(runtime.consumeCascadeRuns()).toEqual([]);
 	});
 
 	it.each<[string, Partial<CascadeRun>, string]>([

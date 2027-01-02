@@ -232,11 +232,23 @@ describe("a dependent reached by name alone (#5055)", () => {
 	// double-reports a file pi is already checking (B10). An answer from before
 	// the edit never saw it, and hid the referrer for the whole session (#6776).
 	it.each([
-		{ answer: "after", askedInMs: 60_000, skipReason: "no_neighbors" },
-		{ answer: "before", askedInMs: -60_000, skipReason: "indeterminate" },
+		{ by: "lsp", at: "after", askedInMs: 60_000, skipReason: "no_neighbors" },
+		{
+			by: "lsp",
+			at: "before",
+			askedInMs: -60_000,
+			skipReason: "indeterminate",
+		},
+		// No language server answered, so nothing says what the edit broke in it.
+		{
+			by: "biome",
+			at: "after",
+			askedInMs: 60_000,
+			skipReason: "indeterminate",
+		},
 	])(
-		"a referrer whose own check began $answer the edit reads $skipReason",
-		async ({ askedInMs, skipReason }) => {
+		"a referrer whose own check by $by began $at the edit reads $skipReason",
+		async ({ by, askedInMs, skipReason }) => {
 			const c = KINDS[0];
 			const { run } = await cascadeAfterEdit(
 				c,
@@ -249,7 +261,7 @@ describe("a dependent reached by name alone (#5055)", () => {
 						await import("../../clients/cascade-format.js");
 					const askedAt = Date.now() + askedInMs;
 					const clock = vi.spyOn(Date, "now").mockReturnValue(askedAt);
-					noteCascadeWrite(dependent, ["lsp"]);
+					noteCascadeWrite(dependent, [by]);
 					clock.mockRestore();
 				},
 			);
