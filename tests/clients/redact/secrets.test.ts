@@ -479,6 +479,30 @@ describe("where a private key block ends (#2804)", () => {
 		},
 	);
 
+	const far = "word ".repeat(30);
+	it.each([
+		["a 39-character run", "a".repeat(39)],
+		["a run far along a line", `${far}${"a".repeat(40)}`],
+		["a header name far along a line", `${far}Comment: x`],
+		["a short run with another prefix", `${KEY_LINE}\nsee abc`],
+	])("does not take %s for key text", (_name, tail) => {
+		const last = tail.slice(tail.lastIndexOf("\n") + 1);
+		expect(redactSecrets(`${BEGIN}\n${tail}`)).toBe(
+			tail === last ? `${MARK}\n${tail}` : `${MARK}\n${last}`,
+		);
+	});
+
+	it("keeps what follows an END it did not pair with", () => {
+		const tail = `-----END ${"OTHER KEY-----"}${"a".repeat(40)}`;
+		expect(redactSecrets(`${BEGIN} say ${tail}`)).toBe(`${MARK} say ${tail}`);
+		expect(redactSecrets(`${BEGIN}${tail}`)).toBe(`${MARK}${tail}`);
+	});
+
+	it("reads past an escaped quote inside a JSON string", () => {
+		const text = JSON.stringify(`${BEGIN}\nComment: "mine"\n${KEY_LINE}`);
+		expect(redactSecrets(text)).toBe(`"${MARK}"`);
+	});
+
 	it("takes a key written as joined source strings", () => {
 		const source = `const k = "${BEGIN}\\n" +\n  "${KEY_LINE}\\n" +\n  "${END}\\n";`;
 		expect(redactSecrets(source)).toBe(`const k = "${MARK}\\n";`);
@@ -502,11 +526,14 @@ describe("a large output is scanned once (#2804)", () => {
 	const MB = 1 << 20;
 	const fill = (unit: string) => unit.repeat(Math.ceil(MB / unit.length));
 
+	// The old header scan was cheaper per byte: it needs more to be over time.
+	const fill4 = (unit: string) => fill(unit).repeat(4);
+
 	it.each([
 		["_authToken=", fill("_authToken=")],
 		["a chain of JWT segments", fill(["ey", "Jaaaaa."].join(""))],
-		["a chain without a JWT", `${["ey", "Jaaaaa"].join("")}${fill(".")}`],
-		["a repeated key header", fill(`${privateKeyBegin("PRIVATE KEY")}"`)],
+		["a chain without a JWT", `${["ey", "Jaaaaa"].join("")}${fill4(".")}`],
+		["a repeated key header", fill4(`${privateKeyBegin("PRIVATE KEY")}"`)],
 		[
 			"a long line before each header",
 			`${fill(`${"A".repeat(40)}${privateKeyBegin("PRIVATE KEY")}`)}${privateKeyEnd("PRIVATE KEY")}`,
