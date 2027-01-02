@@ -481,9 +481,10 @@ dependency`) is released. **Default:** 20 minutes (`1200000`).
 
 ### `PI_LENS_BUS_PUBLISH`
 
-Set to `0` to disable publishing the `pilens:files:touched` event on pi's
-shared `pi.events` bus (see `docs/features.md` — "Bus Events" — for the full
-payload contract). Enabled by default. Publishing is fire-and-forget and
+Set to `0` to stop all ten events that pi-lens sends on pi's shared
+`pi.events` bus: the `pilens:*` and the `pi-lens/*` events (see
+`docs/features.md` — "Bus Events" — for the list and the payloads). It is read
+once, when the first event is due. Enabled by default. Publishing is fire-and-forget and
 never affects the write path's own success or latency, so this switch exists
 purely to opt out of the broadcast, e.g. if another extension's bus listener
 misbehaves.

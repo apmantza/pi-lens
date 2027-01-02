@@ -13,13 +13,14 @@ import {
 	BUS_DIAGNOSTICS_EVENT,
 	BUS_DIAGNOSTICS_VERSION,
 	MAX_DIAGNOSTICS_PER_FILE_EVENT,
-	publishDiagnostics,
-	wasPreviouslyReportedDirty,
+	type FindingsSource,
+	noteFindingsChanged,
 	wireDiagnosticsBusEmitter,
 	wireDiagnosticsBusEmitterGetter,
 	type PilensDiagnosticEntry,
 	type PilensDiagnosticsPayload,
 } from "../../clients/diagnostics-publish.js";
+import { normalizeFilePath } from "../../clients/path-utils.js";
 
 function diag(
 	overrides: Partial<PilensDiagnosticEntry> = {},
@@ -32,10 +33,34 @@ function diag(
 	};
 }
 
+/** The producer reads the findings record; a map stands for it here. */
+const record = new Map<
+	string,
+	NonNullable<ReturnType<FindingsSource["read"]>>
+>();
+const source: FindingsSource = {
+	keys: () => record.keys(),
+	read: (key) => record.get(key),
+};
+async function publishDiagnostics(
+	{
+		files,
+	}: { files: { path: string; diagnostics: PilensDiagnosticEntry[] }[] },
+	note = noteFindingsChanged,
+): Promise<void> {
+	for (const file of files) record.set(file.path, file);
+	note(
+		source,
+		files.map((file) => file.path),
+	);
+	await Promise.resolve();
+}
+
 describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 	const originalEnv = process.env.PI_LENS_BUS_PUBLISH;
 
 	beforeEach(async () => {
+		record.clear();
 		_resetDiagnosticsPublishForTests();
 		_resetBusPublishForTests();
 		resetDegradationLedger();
@@ -56,8 +81,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [
 				{
 					path: "/repo/a.ts",
@@ -87,30 +111,14 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		]);
 	});
 
-	it("normalizes paths and cwd (backslashes -> forward slashes)", async () => {
-		const emit = vi.fn();
-		wireDiagnosticsBusEmitter(emit);
-
-		publishDiagnostics({
-			cwd: "C:\\repo",
-			files: [{ path: "C:\\repo\\src\\a.ts", diagnostics: [diag()] }],
-		});
-
-		const payload = emit.mock.calls[0][1] as PilensDiagnosticsPayload;
-		expect(payload.cwd).not.toContain("\\");
-		expect(payload.files[0].path).not.toContain("\\");
-	});
-
 	it("full-replace: an event mentioning a path carries the COMPLETE diagnostic set, not a delta", async () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag(), diag(), diag()] }],
 		});
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 		});
 
@@ -123,15 +131,12 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		wireDiagnosticsBusEmitter(emit);
 
 		// dirty
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 		});
-		expect(wasPreviouslyReportedDirty("/repo/a.ts")).toBe(true);
 
 		// transitions to clean -> caller passes explicit []
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [] }],
 		});
 		expect(emit).toHaveBeenCalledTimes(2);
@@ -139,46 +144,37 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		expect(cleanPayload.files).toEqual([
 			{ path: expect.any(String), diagnostics: [] },
 		]);
-		expect(wasPreviouslyReportedDirty("/repo/a.ts")).toBe(false);
 	});
 
 	it("does not repeatedly fire the clean event for an already-clean file", async () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 		});
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [] }],
 		});
 		expect(emit).toHaveBeenCalledTimes(2);
 
-		// A caller that (incorrectly) re-announces clean for an already-clean
-		// path still gets an emit (the function doesn't suppress caller-driven
-		// re-announcements) — but wasPreviouslyReportedDirty correctly reports
-		// false so a well-behaved caller (the pipeline seam) would not call
-		// again. This test documents that the SUPPRESSION responsibility is the
-		// caller's (via wasPreviouslyReportedDirty), not this function's.
-		expect(wasPreviouslyReportedDirty("/repo/a.ts")).toBe(false);
+		await publishDiagnostics({
+			files: [{ path: "/repo/a.ts", diagnostics: [] }],
+		});
+		expect(emit).toHaveBeenCalledTimes(2);
 	});
 
 	it("seq is monotonic across multiple emissions", async () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 		});
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/b.ts", diagnostics: [diag()] }],
 		});
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/c.ts", diagnostics: [diag()] }],
 		});
 
@@ -200,8 +196,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 					severity: i % 2 === 0 ? "error" : "warning",
 				}),
 		);
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: many }],
 		});
 
@@ -216,8 +211,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 		});
 
@@ -232,71 +226,43 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 		});
 
 		expect(emit).not.toHaveBeenCalled();
 	});
 
-	it("does not emit for an empty files batch", async () => {
-		const emit = vi.fn();
-		wireDiagnosticsBusEmitter(emit);
-
-		publishDiagnostics({ cwd: "/repo", files: [] });
-
-		expect(emit).not.toHaveBeenCalled();
-	});
-
-	it("origin-flag loop guard: events originating from an ingested bus event never re-publish", async () => {
-		const emit = vi.fn();
-		wireDiagnosticsBusEmitter(emit);
-
-		publishDiagnostics({
-			cwd: "/repo",
-			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
-			origin: "bus",
-		});
-
-		expect(emit).not.toHaveBeenCalled();
-	});
-
-	it("swallows emit throws and logs once via dbg without affecting the caller", async () => {
+	// Recurrence: a message that did not get through left the consumer on the
+	// old rows until the same file was edited again (#6884).
+	it("sends after a failed emit what the failed message held", async () => {
 		const emit = vi.fn(() => {
 			throw new Error("bus explosion");
 		});
 		wireDiagnosticsBusEmitter(emit);
-		const dbg = vi.fn();
-
-		expect(() =>
-			publishDiagnostics({
-				cwd: "/repo",
-				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
-				dbg,
-			}),
-		).not.toThrow();
-		expect(dbg).toHaveBeenCalledTimes(1);
-
-		expect(() =>
-			publishDiagnostics({
-				cwd: "/repo",
-				files: [{ path: "/repo/b.ts", diagnostics: [diag()] }],
-				dbg,
-			}),
-		).not.toThrow();
-		expect(dbg).toHaveBeenCalledTimes(1);
+		await publishDiagnostics({
+			files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
+		});
+		const working = vi.fn();
+		wireDiagnosticsBusEmitter(working);
+		await publishDiagnostics({
+			files: [{ path: "/repo/b.ts", diagnostics: [diag()] }],
+		});
+		const payload = working.mock.calls[0]?.[1] as PilensDiagnosticsPayload;
+		expect(payload.files.map((f) => f.path)).toEqual([
+			"/repo/b.ts",
+			"/repo/a.ts",
+		]);
 	});
 
 	it("batches multiple files in one event", async () => {
 		const emit = vi.fn();
 		wireDiagnosticsBusEmitter(emit);
 
-		publishDiagnostics({
-			cwd: "/repo",
+		await publishDiagnostics({
 			files: [
 				{ path: "/repo/a.ts", diagnostics: [diag()] },
-				{ path: "/repo/b.ts", diagnostics: [] },
+				{ path: "/repo/b.ts", diagnostics: [diag()] },
 			],
 		});
 
@@ -309,11 +275,10 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 	// event's size, and its error-first selection decides which findings a bus
 	// consumer ever sees. Each case below pins one branch of it.
 	describe("per-file cap (#4365)", () => {
-		const publishOne = (diagnostics: PilensDiagnosticEntry[]) => {
+		const publishOne = async (diagnostics: PilensDiagnosticEntry[]) => {
 			const emit = vi.fn();
 			wireDiagnosticsBusEmitter(emit);
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics }],
 			});
 			return (emit.mock.calls[0][1] as PilensDiagnosticsPayload).files[0];
@@ -338,7 +303,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			];
 			expect(set).toHaveLength(MAX_DIAGNOSTICS_PER_FILE_EVENT);
 
-			const entry = publishOne(set);
+			const entry = await publishOne(set);
 
 			expect(entry.diagnostics.map((d) => d.message)).toEqual(
 				set.map((d) => d.message),
@@ -354,7 +319,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			// would keep the early warnings ahead of the later errors.
 			const w = many("warning", 10, "w");
 			const e = many("error", 5, "e");
-			const entry = publishOne([
+			const entry = await publishOne([
 				w[0],
 				w[1],
 				e[0],
@@ -396,7 +361,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			// `rest.slice(0, -n)` leaks warnings and every error past the cap.
 			const errors = many("error", MAX_DIAGNOSTICS_PER_FILE_EVENT + 3, "e");
 
-			const entry = publishOne([...many("warning", 5, "w"), ...errors]);
+			const entry = await publishOne([...many("warning", 5, "w"), ...errors]);
 
 			expect(entry.diagnostics.map((d) => d.message)).toEqual(
 				errors.slice(0, MAX_DIAGNOSTICS_PER_FILE_EVENT).map((d) => d.message),
@@ -408,7 +373,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			// Pins `rest` as the exact complement of `errors` (survivors on the
 			// `rest` filter's `!==` and its `"error"` literal): info and hint
 			// entries must neither displace the error nor be dropped or doubled.
-			const entry = publishOne([
+			const entry = await publishOne([
 				...many("info", 8, "i"),
 				...many("hint", 8, "h"),
 				diag({ severity: "error", message: "e0" }),
@@ -434,13 +399,11 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			let current = first;
 			wireDiagnosticsBusEmitterGetter(() => current);
 
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			});
 			current = second;
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/b.ts", diagnostics: [diag()] }],
 			});
 
@@ -464,8 +427,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			};
 			wireDiagnosticsBusEmitterGetter(() => ({ emit, ctx: staleCtx }));
 
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			});
 
@@ -474,7 +436,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 				expect.objectContaining({
 					event: BUS_DIAGNOSTICS_EVENT,
 					outcome: "skipped_stale_session",
-					cwd: expect.stringContaining("repo"),
+					cwd: normalizeFilePath(process.cwd()),
 				}),
 			);
 			// The decline is the ONLY row: no emit_failed from a fall-through to the
@@ -500,28 +462,23 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			const recovered = vi.fn();
 			let currentEmit: (channel: string, data: unknown) => void = stale;
 			wireDiagnosticsBusEmitterGetter(() => currentEmit);
-			const dbg = vi.fn();
 			const publish = (file: string) =>
 				publishDiagnostics({
-					cwd: "/repo",
 					files: [{ path: file, diagnostics: [diag()] }],
-					dbg,
 				});
 
-			publish("/repo/a.ts");
-			publish("/repo/b.ts");
-			expect(dbg).toHaveBeenCalledTimes(1);
+			await publish("/repo/a.ts");
+			await publish("/repo/b.ts");
 			expect(getDegradationSummary()).toEqual([
 				expect.objectContaining({ kind: "bus-stale", count: 1 }),
 			]);
 
 			currentEmit = recovered;
-			publish("/repo/recovered.ts");
+			await publish("/repo/recovered.ts");
 			expect(recovered).toHaveBeenCalledTimes(1);
 
 			currentEmit = stale;
-			publish("/repo/c.ts");
-			expect(dbg).toHaveBeenCalledTimes(2);
+			await publish("/repo/c.ts");
 			expect(getDegradationSummary()).toEqual([
 				expect.objectContaining({ kind: "bus-stale", count: 2 }),
 			]);
@@ -534,10 +491,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			// fresh module instance sees the real initial state.
 			vi.resetModules();
 			const fresh = await import("../../clients/diagnostics-publish.js");
-			const freshBus = await import("../../clients/bus-publish.js");
-			freshBus._resetForTests();
 			const entry = {
-				cwd: "/repo",
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			};
 			const outcomes = async () =>
@@ -546,23 +500,40 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 					.map((c) => (c[0] as { outcome: string }).outcome);
 
 			// Unwired: nothing wired yet.
-			fresh.publishDiagnostics(entry);
+			await publishDiagnostics(entry, fresh.noteFindingsChanged);
 			expect(await outcomes()).toContain("skipped_unwired");
 
-			// Failure: a throwing emitter reports through `dbg` on the first throw.
-			const dbg = vi.fn();
+			// Failure: a throwing emitter.
 			fresh.wireDiagnosticsBusEmitter(() => {
 				throw new Error("boom");
 			});
-			fresh.publishDiagnostics({ ...entry, dbg });
-			expect(dbg).toHaveBeenCalledTimes(1);
+			await publishDiagnostics(entry, fresh.noteFindingsChanged);
+			expect(await outcomes()).toContain("emit_failed");
 
-			// Disabled: the kill switch logs once.
+			// Disabled: the kill switch logs once. The publisher read the switch
+			// already, and its reset would set the latch, so this takes a module
+			// that nothing touched.
 			process.env.PI_LENS_BUS_PUBLISH = "0";
-			freshBus._resetForTests();
-			fresh.publishDiagnostics(entry);
+			vi.resetModules();
+			const off = await import("../../clients/diagnostics-publish.js");
+			await publishDiagnostics(entry, off.noteFindingsChanged);
 			expect(await outcomes()).toContain("skipped_disabled");
 		});
+	});
+
+	// Recurrence (#6889 r3): a failed send keeps files for the next one. Kept
+	// without a limit, a session that nobody listens to grows with each delete.
+	it("keeps no file for the next message while nobody listens", async () => {
+		const read = vi.fn(() => undefined);
+		const gone: FindingsSource = { keys: () => [], read };
+		for (let n = 0; n < 50; n++) {
+			noteFindingsChanged(gone, ["/repo/gone-" + n]);
+			await Promise.resolve();
+		}
+		wireDiagnosticsBusEmitter(vi.fn());
+		noteFindingsChanged(gone, ["/repo/last"]);
+		await Promise.resolve();
+		expect(read.mock.calls).toEqual([["/repo/last"]]);
 	});
 
 	describe("bus-events.log (persistent trace)", () => {
@@ -570,8 +541,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			const emit = vi.fn();
 			wireDiagnosticsBusEmitter(emit);
 
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			});
 
@@ -586,12 +556,10 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 		});
 
 		it("logs 'skipped_unwired' once when busEmit was never wired", async () => {
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			});
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/b.ts", diagnostics: [diag()] }],
 			});
 
@@ -611,12 +579,10 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			const emit = vi.fn();
 			wireDiagnosticsBusEmitter(emit);
 
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			});
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/b.ts", diagnostics: [diag()] }],
 			});
 
@@ -634,8 +600,7 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 			});
 			wireDiagnosticsBusEmitter(emit);
 
-			publishDiagnostics({
-				cwd: "/repo",
+			await publishDiagnostics({
 				files: [{ path: "/repo/a.ts", diagnostics: [diag()] }],
 			});
 
@@ -646,11 +611,6 @@ describe("diagnostics-publish — pilens:diagnostics (#502)", () => {
 					error: expect.stringContaining("bus explosion"),
 				}),
 			);
-		});
-
-		it("does not log anything for an empty files batch", async () => {
-			publishDiagnostics({ cwd: "/repo", files: [] });
-			expect(await busRows()).toEqual([]);
 		});
 	});
 });

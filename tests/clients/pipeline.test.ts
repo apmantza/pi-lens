@@ -1577,6 +1577,11 @@ describe("Pipeline", () => {
 	});
 
 	describe("Bus publish (#502 pilens:diagnostics)", () => {
+		// A bus wired here also gets every record an earlier test left.
+		beforeEach(() => {
+			clearWidgetState();
+			resetDiagnosticsPublish();
+		});
 		afterEach(() => {
 			resetDiagnosticsPublish();
 		});

@@ -5,9 +5,9 @@
  * Sibling to `clients/bus-publish.ts` (#482 `pilens:files:touched`) and
  * `clients/diagnostics-publish.ts` (#502 `pilens:diagnostics`) rather than a
  * new export crammed into either file: same emit plumbing shape and the same
- * `PI_LENS_BUS_PUBLISH` kill switch (`isBusPublishEnabled`, imported from
- * bus-publish.ts), but this producer owns its own emit-function singleton
- * (wired separately from index.ts, same as diagnostics-publish.ts does) since
+ * `PI_LENS_BUS_PUBLISH` kill switch (in live-bus-emitter.ts), but this
+ * producer owns its own emit-function singleton (wired separately from
+ * index.ts, same as diagnostics-publish.ts does) since
  * it has nothing else in common with either sibling's module state.
  *
  * ## Motivation (#673)
@@ -76,7 +76,6 @@
  * per event type on first failure so a wired caller can log it without
  * spamming.
  */
-import { isBusPublishEnabled } from "./bus-publish.js";
 import { normalizeFilePath } from "./path-utils.js";
 import {
 	createBusPublisher,
@@ -121,6 +120,13 @@ interface FormatStartPayload {
 	batchId?: string;
 }
 
+/** One formatter that did not format one file. No `formatter`: the whole step failed. */
+interface FormatDoneFailure {
+	path: string;
+	formatter?: string;
+	reason: string;
+}
+
 interface FormatDonePayload {
 	v: typeof BUS_FORMAT_DONE_VERSION;
 	source: "pi-lens";
@@ -132,6 +138,8 @@ interface FormatDonePayload {
 	turnIndex?: number;
 	batchId?: string;
 	settled?: boolean;
+	/** #6884: absent when every formatter of a settled batch did its work. */
+	failed?: FormatDoneFailure[];
 }
 
 interface AutofixStartPayload {
@@ -210,7 +218,6 @@ export interface PublishFormatQueuedArgs {
 export function publishFormatQueued(args: PublishFormatQueuedArgs): void {
 	queuedPublisher.publish<FormatQueuedPayload>({
 		event: BUS_FORMAT_QUEUED_EVENT,
-		enabled: isBusPublishEnabled(),
 		cwd: args.cwd,
 		build: (cwd) => ({
 			v: BUS_FORMAT_QUEUED_VERSION,
@@ -252,7 +259,6 @@ export function publishFormatStart(args: PublishFormatStartArgs): void {
 	if (args.paths.length === 0) return;
 	startPublisher.publish<FormatStartPayload>({
 		event: BUS_FORMAT_START_EVENT,
-		enabled: isBusPublishEnabled(),
 		cwd: args.cwd,
 		build: (cwd) => {
 			const paths = args.paths.map((p) => normalizeFilePath(p));
@@ -284,6 +290,7 @@ export interface PublishFormatDoneArgs {
 	turnIndex?: number;
 	batchId?: string;
 	settled?: boolean;
+	failed?: FormatDoneFailure[];
 }
 
 /**
@@ -295,7 +302,6 @@ export interface PublishFormatDoneArgs {
 export function publishFormatDone(args: PublishFormatDoneArgs): void {
 	donePublisher.publish<FormatDonePayload>({
 		event: BUS_FORMAT_DONE_EVENT,
-		enabled: isBusPublishEnabled(),
 		cwd: args.cwd,
 		build: (cwd) => {
 			const paths = args.paths.map((p) => normalizeFilePath(p));
@@ -312,6 +318,12 @@ export function publishFormatDone(args: PublishFormatDoneArgs): void {
 				...(args.turnIndex === undefined ? {} : { turnIndex: args.turnIndex }),
 				...(args.batchId === undefined ? {} : { batchId: args.batchId }),
 				...(args.settled === undefined ? {} : { settled: args.settled }),
+				...(args.failed?.length && {
+					failed: args.failed.map((f) => ({
+						...f,
+						path: normalizeFilePath(f.path),
+					})),
+				}),
 			};
 		},
 		emittedFields: (payload) => ({ fileCount: payload.fileCount }),
@@ -341,7 +353,6 @@ export function publishAutofixStart(args: PublishAutofixStartArgs): void {
 	if (args.paths.length === 0) return;
 	autofixStartPublisher.publish<AutofixStartPayload>({
 		event: BUS_AUTOFIX_START_EVENT,
-		enabled: isBusPublishEnabled(),
 		cwd: args.cwd,
 		build: (cwd) => {
 			const paths = args.paths.map((p) => normalizeFilePath(p));

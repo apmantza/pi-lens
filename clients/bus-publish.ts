@@ -93,21 +93,6 @@ export function wireBusEmitterGetter(getter: BusEmitGetter | undefined): void {
 export function _resetForTests(): void {
 	liveEmitter.reset();
 	publisher.reset();
-	_envCache = undefined;
-}
-
-let _envCache: boolean | undefined;
-
-/**
- * Lazy env read (house style) so tests can flip `PI_LENS_BUS_PUBLISH` at
- * runtime via `_resetForTests` + re-set the env var. Kill switch: set to `0`
- * to disable publishing outright.
- */
-export function isBusPublishEnabled(): boolean {
-	if (_envCache === undefined) {
-		_envCache = process.env.PI_LENS_BUS_PUBLISH !== "0";
-	}
-	return _envCache;
 }
 
 export interface PublishFilesTouchedArgs {
@@ -152,7 +137,6 @@ export function publishFilesTouched(args: PublishFilesTouchedArgs): void {
 	if (args.paths.length === 0) return;
 	publisher.publish<FilesTouchedPayload>({
 		event: BUS_FILES_TOUCHED_EVENT,
-		enabled: isBusPublishEnabled(),
 		cwd: args.cwd,
 		extra: { reason: args.reason },
 		whenEnabled: () => {

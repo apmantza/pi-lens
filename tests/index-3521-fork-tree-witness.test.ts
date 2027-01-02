@@ -1786,6 +1786,24 @@ describe("#3589 a fork starts with the parent's widget files", () => {
 
 		expect(widgetFiles()).toEqual([]);
 	});
+
+	// Recurrence (#6889 r3): `/new` refuses every write of an older turn, and a
+	// subagent that lives on writes with the turn of the main session.
+	it("shows what a live subagent writes after the parent's /new", async () => {
+		const { runtime } = await parentWithWidget(SessionManager.inMemory(cwd));
+		const subagent = await startRuntime(SessionManager.inMemory(cwd));
+
+		await runtime.newSession();
+		const c = conversation(subagent);
+		c.user("prompt");
+		await c.write(
+			"call_write_sub",
+			path.join(cwd, "sub.ts"),
+			"export const s = 1;\n",
+		);
+
+		expect(widgetFiles()).toEqual(["sub.ts"]);
+	});
 });
 
 /**

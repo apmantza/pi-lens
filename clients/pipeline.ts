@@ -51,9 +51,7 @@ import {
 import type { BiomeClient } from "./biome-client.js";
 import {
 	admitWidgetDiagnosticsWrite,
-	getFileDiagnostics,
 	recordDiagnostics,
-	toBusEntries,
 } from "./widget-state.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { getDiagnosticLogger } from "./diagnostic-logger.js";
@@ -146,10 +144,6 @@ import { truncateForLedger } from "./ledger-bounds.js";
 import { type PostAutofixNotice } from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
 import { publishFilesTouched } from "./bus-publish.js";
-import {
-	publishDiagnostics,
-	wasPreviouslyReportedDirty,
-} from "./diagnostics-publish.js";
 import { loadLspService } from "./lsp-lazy.js";
 import { clearGraphCache } from "./review-graph/builder.js";
 import { classifyTreeSitterWasmError } from "./tree-sitter-client.js";
@@ -2040,7 +2034,7 @@ export async function runFormatPhase(
 ): Promise<FormatPhaseResult> {
 	let formatChanged = false;
 	let formattersUsed: string[] = [];
-	const formatFailures: string[] = [];
+	const formatFailures: FormatPhaseResult["formatFailures"] = [];
 	const formatUnavailable: Array<{ formatter: string; reason: string }> = [];
 	let fileContent: string | undefined;
 	let abandoned: Promise<void> | undefined;
@@ -2119,7 +2113,10 @@ export async function runFormatPhase(
 					});
 				}
 				formatFailures.push(
-					...failures.map((f) => `${f.name}: ${f.error ?? "unknown error"}`),
+					...failures.map((f) => ({
+						formatter: f.name,
+						reason: f.error ?? "unknown error",
+					})),
 				);
 				dbg(
 					"autoformat: " +
@@ -2135,7 +2132,7 @@ export async function runFormatPhase(
 				subject: `format-service:${path.basename(filePath)}`,
 				reason: message,
 			});
-			formatFailures.push(message);
+			formatFailures.push({ reason: message });
 			dbg(`autoformat error: ${err}`);
 		}
 	}
@@ -2561,7 +2558,7 @@ async function analysePipeline(
 	phase.start("format");
 	let formatChanged = false;
 	let formattersUsed: string[] = [];
-	let formatFailures: string[] = [];
+	let formatFailures: FormatPhaseResult["formatFailures"] = [];
 	let formattersRefused: string[] = [];
 	let formatNotAsked: readonly string[] | undefined;
 	// #4689: keyed by the path identity. The target arrives in the agent's
@@ -2749,8 +2746,15 @@ async function analysePipeline(
 			: undefined;
 	// #3506: the token belongs to the read. When the analysed bytes are not the
 	// ones first read (this pipeline's own write, or an edit queued ahead of
-	// it), draw a fresh one while the queue still holds the file.
-	if (fileContent !== readContent && ctx.telemetry && ctx.nextWriteIndex) {
+	// it), draw a fresh one while the queue still holds the file. #6884: a run
+	// of a replaced session keeps its old token, which the widget refuses.
+	const replaced = ctx.sessionGeneration?.isCurrent() === false;
+	if (
+		!replaced &&
+		fileContent !== readContent &&
+		ctx.telemetry &&
+		ctx.nextWriteIndex
+	) {
 		ctx.telemetry = { ...ctx.telemetry, ...ctx.nextWriteIndex() };
 	}
 	writeHold?.release();
@@ -2947,26 +2951,6 @@ async function analysePipeline(
 		// #6626: a server that gave no answer keeps the rows it left.
 		new Set(dispatchResult.inconclusiveSources?.serverIds),
 	);
-	// #502: emit the write batch's FINAL diagnostic state immediately after
-	// recordDiagnostics commits it — this call site runs after format,
-	// autofix, and dispatch have all completed for this batch (see the phase
-	// order above). Full-replace semantics: we always pass the complete
-	// current set for this file, which is what the record now holds (#6626:
-	// the rows of a server that gave no answer too), including an explicit
-	// `[]` on the transition from a previously-reported-dirty state to clean
-	// (see clients/diagnostics-publish.ts for the contract).
-	{
-		const absPath = path.resolve(filePath);
-		const wasDirty = wasPreviouslyReportedDirty(absPath);
-		const diagnostics = toBusEntries(getFileDiagnostics(widgetKey) ?? []);
-		if (diagnostics.length > 0 || wasDirty) {
-			publishDiagnostics({
-				cwd,
-				files: [{ path: absPath, diagnostics }],
-				dbg,
-			});
-		}
-	}
 	// Opaque recovery is a valid analysis input, but its bytes are not an agent
 	// authored surface. Keep diagnostics and advisory output visible while
 	// withholding the edit-directed channels that would tell the agent to mutate
@@ -3359,7 +3343,10 @@ async function analysePipeline(
 	if (autofixFailures?.length)
 		output += `\n\n⚠️ Auto-fix failed: ${autofixFailures.join("; ")}`;
 	if (formatFailures.length > 0) {
-		const details = formatFailures.slice(0, 3).join("; ");
+		const details = formatFailures
+			.slice(0, 3)
+			.map((f) => (f.formatter ? `${f.formatter}: ${f.reason}` : f.reason))
+			.join("; ");
 		const suffix =
 			formatFailures.length > 3
 				? `; ... and ${formatFailures.length - 3} more`

@@ -293,24 +293,23 @@ type BusPublishEvent = BusEventLogEntry["event"];
 /** One publish attempt, as a producer hands it to {@link BusPublisher.publish}. */
 export interface BusPublishCall<P> {
 	event: BusPublishEvent;
-	/** The kill switch's answer (`isBusPublishEnabled()`), read by the caller. */
-	enabled?: boolean;
 	/** Raw cwd; the seam normalizes it at most once per call, and only when a record needs it. */
 	cwd: string;
 	/** Fields every skip and failure row of this producer repeats (files:touched `reason`). */
 	extra?: Pick<BusEventLogEntry, "reason">;
 	/** Work that runs only when the kill switch is on, before the emitter resolves. */
 	whenEnabled?: () => void;
-	/** Build the payload from the normalized cwd. Runs inside the failure guard. */
-	build: (cwd: string) => P;
+	/** Build the payload from the normalized cwd. Runs inside the failure guard. `undefined`: nothing to send. */
+	build: (cwd: string) => P | undefined;
 	/** Fields of the `emitted` row beyond event, outcome, cwd and `extra`. */
 	emittedFields?: (payload: P) => Partial<BusEventLogEntry>;
 	dbg?: ((msg: string) => void) | undefined;
 }
 
 export interface BusPublisher {
-	publish<P>(call: BusPublishCall<P>): void;
-	/** Re-arm the three once-per-process latches. Tests only: no session resets them. */
+	/** Whether the listeners are up to date: the message was sent, or there was none to send. */
+	publish<P>(call: BusPublishCall<P>): boolean;
+	/** Re-arm the three once-per-process latches and re-read the kill switch. Tests only: no session resets them. */
 	reset(): void;
 }
 
@@ -329,7 +328,7 @@ export interface BusPublisherOptions {
  * replaced eight hand-copied bodies). One publisher is one latch scope: the
  * three latches below are shared by every event published through it. Order,
  * which the producers' tests pin:
- * kill switch (one `skipped_disabled` row per process), the producer's
+ * kill switch `PI_LENS_BUS_PUBLISH=0`, which so stops every event (one `skipped_disabled` row per process), the producer's
  * `whenEnabled` work, the live-emitter resolve (a stale target is declined and
  * recorded, an unwired one is recorded once per process), then payload build
  * and emit under one guard. A throw writes `emit_failed` every time and
@@ -343,8 +342,9 @@ export function createBusPublisher(
 	let failureLogged = false;
 	let unwiredLogged = false;
 	let disabledLogged = false;
+	let enabled: boolean | undefined;
 	return {
-		publish<P>(call: BusPublishCall<P>): void {
+		publish<P>(call: BusPublishCall<P>): boolean {
 			const { event } = call;
 			let normalized: string | undefined;
 			const cwd = (): string => {
@@ -352,7 +352,8 @@ export function createBusPublisher(
 				return normalized;
 			};
 			const extra = call.extra ?? {};
-			if (call.enabled === false) {
+			enabled ??= process.env.PI_LENS_BUS_PUBLISH !== "0";
+			if (!enabled) {
 				if (!disabledLogged) {
 					disabledLogged = true;
 					logBusEvent({
@@ -362,7 +363,7 @@ export function createBusPublisher(
 						...extra,
 					});
 				}
-				return;
+				return false;
 			}
 			call.whenEnabled?.();
 			const resolution = resolveLiveBusEmitter(liveEmitter, () => ({
@@ -370,7 +371,7 @@ export function createBusPublisher(
 				cwd: cwd(),
 				...extra,
 			}));
-			if (resolution.outcome === "stale-session") return;
+			if (resolution.outcome === "stale-session") return false;
 			if (resolution.outcome === "unwired") {
 				if (!unwiredLogged) {
 					unwiredLogged = true;
@@ -384,10 +385,11 @@ export function createBusPublisher(
 						});
 					}
 				}
-				return;
+				return false;
 			}
 			try {
 				const payload = call.build(cwd());
+				if (payload === undefined) return true;
 				resolution.emit(event, payload);
 				failureLogged = false;
 				logBusEvent({
@@ -397,6 +399,7 @@ export function createBusPublisher(
 					...extra,
 					...call.emittedFields?.(payload),
 				});
+				return true;
 			} catch (err) {
 				logBusEvent({
 					event,
@@ -413,12 +416,14 @@ export function createBusPublisher(
 						`${options.module}: ${event} emit failed (further failures suppressed): ${err}`,
 					);
 				}
+				return false;
 			}
 		},
 		reset() {
 			failureLogged = false;
 			unwiredLogged = false;
 			disabledLogged = false;
+			enabled = undefined;
 		},
 	};
 }

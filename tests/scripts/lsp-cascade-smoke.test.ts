@@ -546,6 +546,18 @@ describe("cascade fixtures (#1712)", () => {
 			for (const rel of f.neighbours)
 				expect(read(rel)).toContain(`${f.symbol}(`);
 			expect(() => new RegExp(f.expectFindings ?? "")).not.toThrow();
+			// Each probe: its edit applies exactly once to its file, and each caller it
+			// names exists and calls the probe's symbol. Recurrence: #6897 F1, a probe
+			// edit that no longer matched was cascaded unchanged and read known-defect.
+			// Exactly once matters: replace() would edit only the first of two matches.
+			for (const probe of f.probes ?? []) {
+				expect(probe.symbol.trim()).not.toBe("");
+				const probeSource = read(probe.file);
+				expect(probeSource.split(probe.edit.from).length - 1).toBe(1);
+				expect(probeSource).toContain(`${probe.symbol}(`);
+				for (const rel of probe.callers)
+					expect(read(rel)).toContain(`${probe.symbol}(`);
+			}
 		},
 	);
 
@@ -910,6 +922,7 @@ describe("runLspCascade (#1712)", () => {
 		expect(times.rows[0]).toMatchObject({
 			lang: "typescript7",
 			state: "pass",
+			choice: "right",
 			attempts: 1,
 			timeToConclusiveMs: expect.any(Number),
 			neighbours: { "src/b.ts": "findings", "src/c.ts": "findings" },
@@ -1208,6 +1221,60 @@ describe("runLspCascade (#1712)", () => {
 		expect(failures).toBeGreaterThan(0);
 		expect(output).toContain("fixture drift");
 		expect(deps.computeCascadeForFile).not.toHaveBeenCalled();
+	});
+
+	it("reds a probe whose edit no longer applies, before any cascade runs", async () => {
+		// Recurrence: #6897 F1. A probe whose edit had drifted was cascaded on the
+		// unchanged file, and the real TypeScript row read known-defect and passed.
+		const { failures, output, deps } = await runLane({
+			census: "pass",
+			fixture: {
+				probes: [
+					{
+						file: "src/own.ts",
+						symbol: "lonely",
+						edit: { from: "no such text", to: "x" },
+						expect: "chosen",
+						callers: ["src/b.ts"],
+					},
+				],
+			},
+			run: concludes,
+		});
+		expect(failures).toBeGreaterThan(0);
+		expect(output).toContain(
+			"fixture drift: 'no such text' not found in src/own.ts",
+		);
+		expect(deps.computeCascadeForFile).not.toHaveBeenCalled();
+	});
+
+	it("cascades a probe once, on the bytes its edit produced", async () => {
+		// Recurrence: #6897 r2. A probe loop that lost the edited text it cascades
+		// failed the real TypeScript row with "cascade error: edited is not
+		// defined", and no runner test reached a probe cascade to red it.
+		const { output, deps } = await runLane({
+			census: "pass",
+			fixture: {
+				probes: [
+					{
+						file: "src/own.ts",
+						symbol: "foo",
+						edit: { from: "(x: number): number", to: "(x: string): number" },
+						expect: "chosen",
+						callers: ["src/b.ts"],
+					},
+				],
+			},
+			run: concludes,
+		});
+		expect(output).not.toContain("cascade error");
+		expect(deps.computeCascadeForFile).toHaveBeenCalledWith(
+			expect.stringContaining("own.ts"),
+			expect.any(String),
+			expect.objectContaining({
+				fileContent: expect.stringContaining("(x: string): number"),
+			}),
+		);
 	});
 
 	describe("rename phase (#1677)", () => {
@@ -1977,6 +2044,29 @@ describe("the cascade's choice of files (#6475)", () => {
 		expect(judge({ skipReason: "no_neighbors" }).state).toBe("wrong");
 	});
 
+	it("judges the choice of an indeterminate run, and of a run beside a skipped one", () => {
+		// Recurrence: #6897 F2. Dropping "chose nothing" from the not-judged guard
+		// excused every wrong file an indeterminate run named.
+		expect(
+			judge({
+				skipReason: "indeterminate",
+				...chose("src/b.ts", "src/c.ts", "src/own.ts"),
+			}),
+		).toMatchObject({ state: "wrong", detail: "named too many: src/own.ts" });
+		// Recurrence: #6897 F2. A skipped run must not excuse a neighbour that a
+		// later run missed.
+		expect(
+			judgeCascadeChoice(fx, ws, {
+				runs: [{ skipReason: "error" }, chose("src/b.ts")],
+			}),
+		).toMatchObject({ state: "wrong", detail: "missed: src/c.ts" });
+		// Recurrence: #6897 F2. With runs.some, a run that chose nothing is excused
+		// whenever any other run skipped: the prescribed pair above stays green.
+		expect(
+			judgeCascadeChoice(fx, ws, { runs: [{ skipReason: "error" }, chose()] }),
+		).toMatchObject({ state: "wrong", detail: "missed: src/b.ts, src/c.ts" });
+	});
+
 	const note = (names: string) => ({
 		skipReason: "indeterminate",
 		indeterminate: {
@@ -1999,6 +2089,7 @@ describe("the cascade's choice of files (#6475)", () => {
 				probes: [
 					{
 						file: "src/lone.ts",
+						symbol: "lonely",
 						edit: { from: "a", to: "b" },
 						expect: expected,
 						callers: ["src/caller.ts"],

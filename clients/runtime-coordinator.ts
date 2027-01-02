@@ -55,6 +55,7 @@ import {
 import {
 	beginScope,
 	type LineageHandle,
+	currentOrderTurn,
 	nextOrderTurn,
 	retireScope,
 	scopeCell,
@@ -1401,6 +1402,15 @@ export class RuntimeCoordinator {
 	/** #3540 r2: the order turn a write token is drawn in; never restarts. */
 	get writeOrderTurn(): number {
 		return this._writeOrderTurn;
+	}
+
+	/**
+	 * #6884: the widget store drew a turn at the session start and refuses every
+	 * older one. Write with that turn: a write can come before the first turn
+	 * start, and a live subagent's turn start draws none.
+	 */
+	adoptOrderTurn(): void {
+		this._writeOrderTurn = currentOrderTurn();
 	}
 
 	get projectSeq(): number {

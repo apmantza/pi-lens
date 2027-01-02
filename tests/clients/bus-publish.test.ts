@@ -13,7 +13,6 @@ import {
 	_resetForTests,
 	BUS_FILES_TOUCHED_EVENT,
 	BUS_FILES_TOUCHED_VERSION,
-	isBusPublishEnabled,
 	publishFilesTouched,
 	wireBusEmitter,
 	wireBusEmitterGetter,
@@ -28,7 +27,8 @@ import {
 } from "../../clients/live-bus-emitter.js";
 import {
 	_resetDiagnosticsPublishForTests,
-	publishDiagnostics,
+	type FindingsSource,
+	noteFindingsChanged,
 	wireDiagnosticsBusEmitterGetter,
 } from "../../clients/diagnostics-publish.js";
 import {
@@ -270,8 +270,6 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 		const emit = vi.fn();
 		wireBusEmitter(emit);
 
-		expect(isBusPublishEnabled()).toBe(false);
-
 		publishFilesTouched({
 			reason: "autofix",
 			paths: ["/repo/a.ts"],
@@ -284,7 +282,14 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 	it("is enabled by default (no env var set)", async () => {
 		delete process.env.PI_LENS_BUS_PUBLISH;
 		_resetForTests();
-		expect(isBusPublishEnabled()).toBe(true);
+		const emit = vi.fn();
+		wireBusEmitter(emit);
+		publishFilesTouched({
+			reason: "autofix",
+			paths: ["/repo/a.ts"],
+			cwd: "/repo",
+		});
+		expect(emit).toHaveBeenCalledTimes(1);
 	});
 
 	it("origin-flag loop guard: events originating from an ingested bus event never re-publish", async () => {
@@ -727,10 +732,19 @@ describe("shared publish seam: every pi.events producer", () => {
 		call: (dbg: (msg: string) => void) => Promise<void>;
 		/** The caller writes its unwired drop to the bus log (lens-events does not). */
 		unwiredRow: boolean;
-		/** The caller honours the kill switch and takes a `dbg` callback. */
-		killSwitch: boolean;
+		/** The caller takes a `dbg` callback. */
+		takesDbg: boolean;
 	};
 	const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+	let calls = 0;
+	/** A finding that differs at each call, since an unchanged one is not sent. */
+	const changedFinding: FindingsSource = {
+		keys: () => ["a"],
+		read: () => ({
+			path: "/repo/a.ts",
+			diagnostics: [{ severity: "error", message: String(calls), tool: "t" }],
+		}),
+	};
 	const sites: Site[] = [
 		{
 			name: "files:touched",
@@ -744,20 +758,19 @@ describe("shared publish seam: every pi.events producer", () => {
 					dbg,
 				}),
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: true,
 		},
 		{
 			name: "diagnostics",
 			event: "pilens:diagnostics",
 			wireGetter: (g) => wireDiagnosticsBusEmitterGetter(g as never),
-			call: async (dbg) =>
-				publishDiagnostics({
-					cwd: "/repo",
-					files: [{ path: "/repo/a.ts", diagnostics: [] }],
-					dbg,
-				}),
+			call: async () => {
+				calls += 1;
+				noteFindingsChanged(changedFinding, ["a"]);
+				await tick();
+			},
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: false,
 		},
 		{
 			name: "diagnostic:disposition",
@@ -772,7 +785,7 @@ describe("shared publish seam: every pi.events producer", () => {
 					dbg,
 				}),
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: true,
 		},
 		{
 			name: "format:queued",
@@ -787,7 +800,7 @@ describe("shared publish seam: every pi.events producer", () => {
 					dbg,
 				}),
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: true,
 		},
 		{
 			name: "format:start",
@@ -796,7 +809,7 @@ describe("shared publish seam: every pi.events producer", () => {
 			call: async (dbg) =>
 				publishFormatStart({ cwd: "/repo", paths: ["/repo/a.ts"], dbg }),
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: true,
 		},
 		{
 			name: "format:done",
@@ -805,7 +818,7 @@ describe("shared publish seam: every pi.events producer", () => {
 			call: async (dbg) =>
 				publishFormatDone({ cwd: "/repo", paths: ["/repo/a.ts"], dbg }),
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: true,
 		},
 		{
 			name: "autofix:start",
@@ -819,7 +832,7 @@ describe("shared publish seam: every pi.events producer", () => {
 					dbg,
 				}),
 			unwiredRow: true,
-			killSwitch: true,
+			takesDbg: true,
 		},
 		{
 			name: "lens turn-findings",
@@ -838,7 +851,7 @@ describe("shared publish seam: every pi.events producer", () => {
 				await tick();
 			},
 			unwiredRow: false,
-			killSwitch: false,
+			takesDbg: false,
 		},
 	];
 
@@ -917,18 +930,17 @@ describe("shared publish seam: every pi.events producer", () => {
 				});
 			}
 
-			if (site.killSwitch) {
-				it("logs skipped_disabled once and never emits when the kill switch is off", async () => {
-					process.env.PI_LENS_BUS_PUBLISH = "0";
-					await resetAll();
-					const emit = vi.fn();
-					site.wireGetter(() => ({ emit, ctx: liveCtx }));
-					await site.call(() => {});
-					await site.call(() => {});
-					expect(emit).not.toHaveBeenCalled();
-					expect(await rows(site.event, "skipped_disabled")).toHaveLength(1);
-				});
-			}
+			// Recurrence (#6884): the pi-lens/* events were still sent with the switch off.
+			it("logs skipped_disabled once and never emits when the kill switch is off", async () => {
+				process.env.PI_LENS_BUS_PUBLISH = "0";
+				await resetAll();
+				const emit = vi.fn();
+				site.wireGetter(() => ({ emit, ctx: liveCtx }));
+				await site.call(() => {});
+				await site.call(() => {});
+				expect(emit).not.toHaveBeenCalled();
+				expect(await rows(site.event, "skipped_disabled")).toHaveLength(1);
+			});
 
 			it("declines a stale-session target, logging each decline and never emitting", async () => {
 				const emit = vi.fn();
@@ -960,7 +972,7 @@ describe("shared publish seam: every pi.events producer", () => {
 				expect(getDegradationSummary()).toEqual([
 					expect.objectContaining({ kind: "bus-stale", count: 1 }),
 				]);
-				if (site.killSwitch) expect(dbg).toHaveBeenCalledTimes(1);
+				if (site.takesDbg) expect(dbg).toHaveBeenCalledTimes(1);
 				mode = "ok";
 				await site.call(dbg);
 				mode = "throw";
@@ -969,7 +981,7 @@ describe("shared publish seam: every pi.events producer", () => {
 				expect(getDegradationSummary()).toEqual([
 					expect.objectContaining({ kind: "bus-stale", count: 2 }),
 				]);
-				if (site.killSwitch) expect(dbg).toHaveBeenCalledTimes(2);
+				if (site.takesDbg) expect(dbg).toHaveBeenCalledTimes(2);
 			});
 		});
 	}

@@ -43,6 +43,8 @@ export function writeOrderToken(
 
 export class WriteOrderingGuard<K, T extends number = number> {
 	private readonly lastSeen = new Map<K, T>();
+	/** What a key with no write of its own starts from. Survives {@link clear}. */
+	private floor: T | undefined;
 
 	/**
 	 * Returns `true` if a write with `token` for `key` should proceed, and
@@ -57,7 +59,7 @@ export class WriteOrderingGuard<K, T extends number = number> {
 	 */
 	shouldWrite(key: K, token: T | undefined): boolean {
 		if (token === undefined) return true;
-		const last = this.lastSeen.get(key);
+		const last = this.lastSeen.get(key) ?? this.floor;
 		if (last !== undefined && token < last) return false;
 		this.lastSeen.set(key, token);
 		return true;
@@ -65,10 +67,19 @@ export class WriteOrderingGuard<K, T extends number = number> {
 
 	/** Allocate the next ordered position for a writer admitted without a token. */
 	nextToken(key: K): T {
-		const last = this.lastSeen.get(key);
+		const last = this.lastSeen.get(key) ?? this.floor;
 		const next = ((last ?? (0 as T)) as number) + 1;
 		this.lastSeen.set(key, next as T);
 		return next as T;
+	}
+
+	/**
+	 * #6884: the session was replaced. Its writers can still finish; refuse every
+	 * token below `floor`, also for a key that has no write yet.
+	 */
+	startAt(floor: T): void {
+		this.lastSeen.clear();
+		this.floor = floor;
 	}
 
 	/** Drop tracked ordering state for `key` (e.g. on cache eviction). */

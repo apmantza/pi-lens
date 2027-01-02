@@ -13,6 +13,7 @@ const lookup = vi.hoisted(() => ({
 	/** What `which`/`where` answers for a binary; unlisted is absent. */
 	verdicts: {} as Record<string, "found" | "stall">,
 	ran: [] as string[],
+	exit: 0,
 }));
 
 // The process boundary only: the PATH lookup and the formatter child.
@@ -35,7 +36,7 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 				: { stdout: "", stderr: "", status: 1 };
 		}
 		lookup.ran.push(path.basename(command));
-		return { stdout: "", stderr: "", status: 0 };
+		return { stdout: "", stderr: "", status: lookup.exit };
 	},
 }));
 
@@ -47,7 +48,13 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { normalizeFilePath } from "../../clients/path-utils.js";
 import { type PipelineDeps, runPipeline } from "../../clients/pipeline.js";
+import {
+	_resetFormatEventsPublishForTests,
+	BUS_FORMAT_DONE_EVENT,
+	wireFormatEventsBusEmitter,
+} from "../../clients/format-events-publish.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -62,6 +69,7 @@ beforeEach(() => {
 	resetDegradationLedger();
 	lookup.verdicts = {};
 	lookup.ran = [];
+	lookup.exit = 0;
 	notices = [];
 	env = setupTestEnvironment("pi-lens-format-not-asked-");
 	runtime = new RuntimeCoordinator();
@@ -94,15 +102,22 @@ const ruby = () =>
 		Gemfile: "gem 'standard'\ngem 'rubocop'\n",
 	});
 
-const drain = () =>
+const drain = (
+	service: Pick<FormatService, "recordRead" | "formatFile"> = new FormatService(
+		"format-not-asked",
+		true,
+	),
+	ruffClient?: Record<string, unknown>,
+) =>
 	handleAgentEnd({
+		...(ruffClient && { ruffClient, biomeClient: {} }),
 		ctxCwd: env.tmpDir,
 		getFlag: (name: string) => name === "no-lsp",
 		notify: (msg: string) => notices.push(msg),
 		dbg: () => {},
 		runtime,
 		cacheManager: new CacheManager(false),
-		getFormatService: () => new FormatService("format-not-asked", true),
+		getFormatService: () => service,
 	} as unknown as Parameters<typeof handleAgentEnd>[0]);
 
 const NOTICE = /Auto-format did not run on (\S+): the lookup of (.+) did not/;
@@ -203,5 +218,108 @@ describe("a stalled formatter lookup does not lose the format (#4909)", () => {
 		expect((await drain())?.formatted).toBe(1);
 		expect(await drain()).toBeUndefined();
 		expect(notices4909()).toEqual([]);
+	});
+});
+
+// Recurrence (#6884): a formatter that failed and one that had nothing to
+// change sent the same `pilens:format:done`, so a listener took both as done.
+describe("pilens:format:done names the formatter that did not format", () => {
+	let done: { paths: string[]; failed?: object[] }[];
+	beforeEach(() => {
+		done = [];
+		wireFormatEventsBusEmitter((name, payload) => {
+			if (name === BUS_FORMAT_DONE_EVENT) done.push(payload as never);
+		});
+	});
+	afterEach(() => _resetFormatEventsPublishForTests());
+
+	it.each([
+		["fails", { rustfmt: "found" }, 1, expect.any(String)],
+		[
+			"does not answer the lookup",
+			{ rustfmt: "stall" },
+			0,
+			"its lookup did not answer in time",
+		],
+	] as const)("when it %s", async (_name, verdicts, exit, reason) => {
+		const filePath = rust();
+		lookup.verdicts = verdicts;
+		lookup.exit = exit;
+		await drain();
+		expect(done).toHaveLength(1);
+		expect(done[0]?.paths).toEqual([]);
+		expect(done[0]?.failed).toEqual([
+			{ path: normalizeFilePath(filePath), formatter: "rustfmt", reason },
+		]);
+	});
+
+	it("when its program is gone at the run", async () => {
+		const filePath = rust();
+		const gone = {
+			name: "rustfmt",
+			success: true,
+			changed: false,
+			outcome: "unavailable" as const,
+			error: "rustfmt: formatter executable not found",
+		};
+		await drain({
+			recordRead: () => {},
+			formatFile: async () => ({
+				filePath,
+				formatters: [gone],
+				anyChanged: false,
+				allSucceeded: true,
+			}),
+		});
+		expect(done[0]?.failed).toEqual([
+			{
+				path: normalizeFilePath(filePath),
+				formatter: "rustfmt",
+				reason: gone.error,
+			},
+		]);
+	});
+
+	// Recurrence (#6889 r3): an autofix that threw was listed here with no
+	// formatter, which says that the format step failed.
+	it("does not list an autofix that failed", async () => {
+		const filePath = queue("a.py", "x = 1\n", { "ruff.toml": "" });
+		runtime.deferMutation(filePath, env.tmpDir, "edit", env.tmpDir, "autofix");
+		const ruff = {
+			name: "ruff",
+			success: true,
+			changed: false,
+			outcome: "unchanged" as const,
+		};
+		const summary = await drain(
+			{
+				recordRead: () => {},
+				formatFile: async () => ({
+					filePath,
+					formatters: [ruff],
+					anyChanged: false,
+					allSucceeded: true,
+				}),
+			},
+			{
+				isPythonFile: () => true,
+				resolveCommandForFile: async () => {
+					throw new Error("the fixer crashed");
+				},
+			},
+		);
+		expect(summary?.failed).toEqual([
+			{ filePath, errors: [{ reason: "the fixer crashed" }] },
+		]);
+		expect(done).toHaveLength(1);
+		expect(done[0]).not.toHaveProperty("failed");
+	});
+
+	it("carries no list when the formatter ran", async () => {
+		rust();
+		lookup.verdicts = { rustfmt: "found" };
+		await drain();
+		expect(done).toHaveLength(1);
+		expect(done[0]).not.toHaveProperty("failed");
 	});
 });

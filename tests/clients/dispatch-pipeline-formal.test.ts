@@ -32,12 +32,14 @@ import { runPipeline } from "../../clients/pipeline.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
+import { beginScope } from "../../clients/session-scope.js";
 import {
 	clearWidgetState,
 	exportWidgetState,
 	getFileDiagnostics,
 	reconcileScanDiagnostics,
 	recordRunner,
+	widgetStore,
 } from "../../clients/widget-state.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -1285,6 +1287,7 @@ describe("formal/dispatch-pipeline replays", () => {
 		async function reTokenAcrossTurn(
 			fixed: "blocker" | "clean" | "clean-answered",
 			afterReload = false,
+			replaced = false,
 		) {
 			const env = setupTestEnvironment("tla-fixer-token-turn-");
 			try {
@@ -1356,6 +1359,11 @@ describe("formal/dispatch-pipeline replays", () => {
 						1,
 						Date.now(),
 					);
+				if (replaced) {
+					runtime.resetForSession();
+					widgetStore.reset?.(beginScope({ role: "primary" }));
+					runtime.adoptOrderTurn();
+				}
 				runtime.beginTurn();
 				probed.open();
 				await write;
@@ -1386,6 +1394,15 @@ describe("formal/dispatch-pipeline replays", () => {
 			expect(await reTokenAcrossTurn("blocker", true)).toEqual({
 				inline: [{ writeIndex: 1, blocker: "BLOCKER-FROM-v3" }],
 				widget: ["BLOCKER-FROM-v3"],
+			});
+		});
+
+		// Recurrence (#6889 r3): the re-token read the live turn, so a pipeline of
+		// the session that `/new` replaced wrote with a turn of the new session.
+		it("#6884: a pipeline that re-tokens after its session was replaced records nothing", async () => {
+			expect(await reTokenAcrossTurn("blocker", false, true)).toEqual({
+				inline: [],
+				widget: [],
 			});
 		});
 

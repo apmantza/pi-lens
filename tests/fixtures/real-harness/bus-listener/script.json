@@ -1,0 +1,61 @@
+[
+	[
+		{
+			"type": "toolCall",
+			"name": "write",
+			"id": "w1",
+			"arguments": {
+				"path": "gone.ts",
+				"content": "export const x = eval(\"1\");\n"
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "write",
+			"id": "w2",
+			"arguments": {
+				"path": "notes.zzz",
+				"content": "plain\n"
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "bash",
+			"id": "b1",
+			"arguments": {
+				"command": "rm gone.ts"
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "lens_diagnostics",
+			"id": "d1",
+			"arguments": {
+				"mode": "full"
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "write",
+			"id": "w3",
+			"arguments": {
+				"path": "kept.ts",
+				"content": "export const x = eval(\"1\");\n"
+			}
+		}
+	],
+	[
+		{
+			"type": "text",
+			"text": "done"
+		}
+	]
+]

@@ -262,6 +262,43 @@ When `actionableWarnings.autoFix.enabled` is set in global or project config (or
 - `--lens-actionable-warning-autofix` — apply conservative fixes at agent_end
 - `--lens-actionable-warning-all` — report all warnings, not just delta
 
+### Bus Events
+
+pi-lens sends ten events on pi's shared in-process bus (`pi.events`, which
+every extension gets through the `ExtensionAPI`). They tell; they never ask,
+and nothing waits for a listener.
+
+| Event | Sent when | It does not say |
+| --- | --- | --- |
+| `pilens:files:touched` | pi-lens wrote files itself (autofix or format) | what the agent's own tools wrote, or that the files were checked again |
+| `pilens:format:queued` | a file enters the queue for the format at the end of the run | that it will be formatted |
+| `pilens:format:start` | a batch of queued files starts to format | which formatters run |
+| `pilens:format:done` | the batch ended | that a file without an entry in `failed` has a formatter |
+| `pilens:autofix:start` | quick fixes at the end of the run start, with at least one fix to try | that a fix was applied: that is a `pilens:files:touched` |
+| `pilens:diagnostics` | what pi-lens holds about a file changed | that a file it does not name is clean |
+| `pilens:diagnostic:disposition` | a finding was marked (false positive, suppress, defer, flagged) | that the finding is solved |
+| `pi-lens/analysis-complete` | the check of one edit ended, with or without findings | that the file is clean: a check that did not answer is not listed |
+| `pi-lens/findings` | the same, only when there is something to report | what was found or cleared after the edit: that is `pilens:diagnostics` |
+| `pi-lens/turn-findings` | a findings message goes to the agent at the end of a turn | the state after it, or each finding as data |
+
+`PI_LENS_BUS_PUBLISH=0` stops all ten. An event that cannot be sent never
+slows or fails the work it is about. No event is sent from the MCP server.
+
+**A listener starts empty at every session start.** pi makes a new bus for
+`/new`, `/resume`, `/fork` and `/clone`, and drops the subscriptions at
+`/reload`; each time it runs every extension again. pi-lens then sends the
+findings it still holds as `pilens:diagnostics`, and an empty list for a file
+whose findings it sent before and no longer holds. The other nine events are
+not repeated. A late answer of a replaced session does not reach the new
+session's findings.
+
+**A deleted file stays gone.** Its findings are retracted with an empty list. A
+check that read the file before the delete and ends after it adds nothing.
+
+**Versions.** New optional fields come without a new version. A field that
+changes its meaning raises `v` (`version` on the `pi-lens/*` events). Ignore
+fields you do not know.
+
 ### Bus Events — `pilens:files:touched` (#482)
 
 pi-lens writes files **outside the agent's own tool calls**: dispatch autofix (biome/ruff/eslint/stylelint/sqlfluff/rubocop/ktlint/ktfmt/rust-clippy/dart-analyze/golangci-lint/markdownlint/oxlint --fix; `rust-clippy` and `dart-analyze` only with [package-wide autofix](languages.md#the-autofix-setting)) mutates the file immediately for a `write` and at `agent_end` for a deferred `edit` (see "Formatters" above); formatter runs (immediate or deferred-at-`agent_end`) do the same; and the conservative actionable-warnings autofix above applies LSP quickfixes at `agent_end` the same way. Other extensions in the same session that track file mutations are otherwise blind to those writes — this event, published either way, is how they find out.
@@ -281,13 +318,9 @@ payload: {
 
 One event per logical write batch (not per file) — e.g. a single eslint `--fix` invocation that touches one file emits one event with `paths: [thatFile]`; a deferred-format pass across several queued files emits one event listing all of them.
 
-**Versioning policy: additive-only.** New optional fields may be added under `v: 1`. A breaking change to an existing field's meaning bumps `v`. Consumers should ignore unknown fields.
+**Non-goals:** pi-lens sends nothing for edits the agent makes itself through its own tool calls — the host already knows about those.
 
-**Non-goals:** pi-lens does not (yet) consume anyone's bus events, and does not emit for edits the agent makes itself through its own tool calls — the host already knows about those. This is a broadcast-only surface; see `#478` for the planned `pilens:rpc:*` request/response query API that will reuse the same versioning discipline.
-
-**Kill switch:** `PI_LENS_BUS_PUBLISH=0` disables publishing entirely (see `docs/environment-variables.md`). Publishing is fire-and-forget — a disabled/unavailable/throwing bus never affects the write path's own success or latency.
-
-### Bus Events — `pilens:format:*` (#673)
+### Bus Events — `pilens:format:*` and `pilens:autofix:start` (#673)
 
 Deferred formatting has a separate lifecycle on the same `pi.events` bus:
 
@@ -297,20 +330,28 @@ pilens:format:queued  { v: 1, source: "pi-lens", filePath, cwd, tool, kinds,
 pilens:format:start   { v: 1, source: "pi-lens", cwd, paths, fileCount, kinds,
                         ownerSessionId?, turnIndex?, batchId? }
 pilens:format:done    { v: 1, source: "pi-lens", cwd, paths, fileCount, kinds,
-                        ownerSessionId?, turnIndex?, batchId?, settled? }
+                        ownerSessionId?, turnIndex?, batchId?, settled?,
+                        failed?: [{ path, formatter?, reason }] }
+pilens:autofix:start  { v: 1, source: "pi-lens", cwd, paths, fileCount,
+                        eligibleCount }
 ```
 
 Paths and `cwd` are absolute, normalized strings. `queued` is emitted when a
 file first enters the deferred queue; `start` is emitted when a non-empty
 claimed format batch begins; and `done` is emitted after all formatters in that
 batch and any late-write resyncs have settled. `paths: []` on `done` means the
-batch changed no bytes. `batchId` is process-unique and monotonic across
+batch changed no bytes. `failed` names each formatter that did not format a
+file, and why: it failed, its program is missing, its lookup did not answer, or
+it may not run here. Without a `formatter` the whole step failed, for example
+because its time ran out. No `failed` on a batch with `settled: true` means that
+every formatter that was asked did its work. `batchId` is process-unique and monotonic across
 coordinator generations, so
 two same-millisecond reloads cannot share a lifecycle identity. A normal
 `pilens:format:done` has `settled: true` (or omits the additive field for old
 producers). If the formatter remains unsettled after the bounded hook/format
 drain, pi-lens emits one terminal `pilens:format:done` with `settled: false`
-and the still-pending paths, and records one `deferred-format-unsettled`
+and the still-pending paths (their outcome is not known, so it has no
+`failed`), and records one `deferred-format-unsettled`
 degradation for that batch. A later formatter write is resynced by the late
 continuation and does not emit a second done event.
 The session and turn fields let a listener match the lifecycle to its own
@@ -338,7 +379,7 @@ Old consumers that don't know this field ignore it (still frozen-additive, still
 
 ### Bus Events — `pilens:diagnostics` (#502)
 
-Extends the #482 producer family from "which files changed" to "what pi-lens knows about them" — the second `pi.events` broadcast surface, so terminal-native diff/review extensions (e.g. interactive diff review, split/unified diff rendering) can render pi-lens's findings as inline annotations in their own views instead of pi-lens owning a review UI.
+What pi-lens knows about the files, so terminal-native diff/review extensions (e.g. interactive diff review, split/unified diff rendering) can render pi-lens's findings as inline annotations in their own views instead of pi-lens owning a review UI.
 
 ```
 event:   pilens:diagnostics
@@ -361,29 +402,61 @@ payload: {
     }],
     truncated?: boolean,          // set when this file's diagnostics exceeded the per-event cap
   }],
+  unchecked?: [{                  // files whose result is not known; absent when there is none
+    path: string,
+    reason: string,               // what did not answer, or "pending"
+  }],
 }
 ```
 
-**Emission seam.** One event per write batch, emitted immediately after `recordDiagnostics` (`clients/widget-state.ts`) commits the batch's final per-file diagnostic set — i.e. after auto-format, autofix, and dispatch have all run for that write (see the phase order in `clients/pipeline.ts`). This guarantees the event reflects the LATEST post-batch state, never an intermediate runner result.
+**When.** At every change of the findings that the panel shows: an edit's check, an answer that came late, a scan by `lens_diagnostics`, a mark, a deleted file, a session start. Each message carries only the files that changed since the last one. The changes of one step go out together, in one message, before that step returns. A change that does not alter a file's entry sends nothing. When a message could not be sent, the next one carries what was missed.
 
 **CONSUMER CONTRACT — staleness/replace semantics (load-bearing, follow LSP `publishDiagnostics` conventions):**
 
 1. **Full-replace per file, never a delta.** Every event carries the COMPLETE current diagnostic set for each file it mentions. An event mentioning path P replaces everything a consumer previously held for P — never merge/append across events for the same path.
-2. **Empty array = explicitly clean.** When a file's diagnostics clear, pi-lens emits `{path, diagnostics: []}` for it exactly once, on the transition. Silence never means clean (the same #240 doctrine, applied on the producer side here) — a consumer that stops hearing about a path has learned nothing about its current state. After an edit the set is what the panel's record holds. It includes the earlier rows of a server that did not answer the edit, which are not rechecked. An answer that arrives later is sent with the next edit of the file.
-3. **Monotonic `seq` + `ts` per emission.** Out-of-order receipt (including a future disk-tail consumer à la #492) resolves deterministically: higher `seq` always wins, lower is discarded.
+2. **Empty array = nothing held any more.** When a file that had findings has none left and every check of it answered, or the file is gone, or a new session dropped it, pi-lens sends `{path, diagnostics: []}` for it once. Silence never means clean (#240): a consumer that hears nothing about a path has learned nothing about it.
+   A file whose result is not known is in `unchecked` with the reason, and is then not in `files`. What you hold for it is out of date, not solved. If pi-lens also has known findings for the file, it is in both lists: `diagnostics` is what is known, and `unchecked` says that it is not the whole result. That also covers a finding whose dependency changed: it stays until it is checked again. A file leaves `unchecked` when a later message names it in `files` only.
+3. **Monotonic `seq` + `ts` per emission.** Out-of-order receipt resolves deterministically: higher `seq` always wins, lower is discarded.
 4. **`pilens:files:touched` (#482) is an invalidation hint, not new data.** Between an edit landing (a files:touched event) and the next diagnostics batch for that path, a consumer's previously-held diagnostics for that path are PROVISIONAL — the file changed on disk but hasn't been re-analyzed yet. Consumers that want to avoid rendering stale annotations across that window should treat a files:touched path as "diagnostics pending" until the next `pilens:diagnostics` event mentions it.
 
-Late-joiners are a non-problem in-process — extensions activate at `session_start`, before any turn emits — so v1 is push-only (no request/replay).
+There is no request or replay. A listener that subscribes when its extension loads misses nothing; one that subscribes later holds only what changed since.
 
 **Caps:** at most 12 diagnostics per file per event (`MAX_DIAGNOSTICS_PER_FILE_EVENT` in `clients/diagnostics-publish.ts`, aligned with the widget's own per-file storage cap), errors prioritized over other severities when capping; a capped file entry sets `truncated: true`. File contents are never included inline.
 
-**Kill switch:** `PI_LENS_BUS_PUBLISH=0` (same family as #482 — no new env var).
-
-**Versioning policy: additive-only**, same discipline as #482.
-
 **Before/after content:** intentionally omitted from v1 (the size/complexity tradeoff the original issue sketch flagged) — a consumer that needs pre-format text for diff rendering is a follow-up, not part of this event.
 
-**Shared schema with #478 (bound, not merged).** The `PilensDiagnosticsPayload` type (`clients/diagnostics-publish.ts`) is defined once and reused verbatim by #478's future `pilens:rpc:diagnostics` pull response — push (this event) and pull (#478) are two deliveries of the same shape over the same lens-engine seam. #478 stays separately gated on #449 registry dogfooding.
+### Bus Events — `pilens:diagnostic:disposition` (#690)
+
+One event for each mark, also for a `defer` that lasts only for the session:
+
+```
+payload: { v: 1, source: "pi-lens", cwd, filePath, disposition, anchor,
+           tool?, rule?, line?, reason?, message? }
+```
+
+`disposition` is `false-positive`, `suppress`, `defer` or `flagged`. `anchor` is
+the identity of the finding that the mark belongs to. See
+[dispositions](dispositions.md).
+
+### Bus Events — `pi-lens/*`
+
+Three events for telemetry. They report what happened at one moment, and a later
+one does not replace an earlier one. To know the findings as they are now, use
+`pilens:diagnostics`. They carry `version: 1`, `source: "pi-lens"` and an ISO
+`timestamp`.
+
+```
+pi-lens/analysis-complete, pi-lens/findings (the same fields):
+  { cwd, filePath, toolName, model, sessionId, turnIndex, writeIndex,
+    diagnostics, blockers, warnings, fixed,     // lists of findings
+    resolvedCount, hasBlockers, fileModified, changedFiles, durationMs }
+
+pi-lens/turn-findings:
+  { cwd, filePaths, sessionId, turnIndex, blockerSections, advisorySections,
+    content }                                   // the text the agent got
+```
+
+Long texts are cut: a message at 1,000 characters, `content` at 8,000.
 
 ### Opportunistic Read Expansion
 
