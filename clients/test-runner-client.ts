@@ -537,6 +537,8 @@ function readGradleCounts(
 	let read = 0;
 	let passed = 0;
 	let skipped = 0;
+	// Another build layout keeps its reports elsewhere: none here to open.
+	if (!fs.existsSync(dir)) return undefined;
 	try {
 		for (const name of fs.readdirSync(dir)) {
 			if (!name.startsWith("TEST-") || !name.endsWith(".xml")) continue;
@@ -550,9 +552,7 @@ function readGradleCounts(
 			passed += Number(suite[1]) - Number(suite[2]);
 			skipped += Number(suite[2]);
 		}
-	} catch (error) {
-		// Another build layout keeps its reports elsewhere: none here to open.
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+	} catch {
 		recordDegradationOnce({
 			kind: "test-report-unread",
 			subject: dir,
