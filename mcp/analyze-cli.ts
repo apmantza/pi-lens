@@ -4,8 +4,9 @@
  *
  * Per-edit (default): a Claude Code PostToolUse hook (matched to Edit|Write)
  * that fires pi-lens automatically after every edit, the way pi's per-edit
- * pipeline does, and reports what the edit did to the files that depend on it
- * when the MCP server is running (#6776). Also usable as a plain CLI for testing/debugging. Reuses the
+ * pipeline does. With the MCP server running it also reports what the edit did
+ * to the files that depend on it (#6776). Also usable as a plain CLI for
+ * testing/debugging. Reuses the
  * Tier 1 `analyzeFile` facade and defaults to `no-lsp` so inline feedback is
  * FAST (cold LSP would cost ~5s per edit and under-report anyway — pull
  * `pilens_analyze` against the warm MCP server for the type-check). The fast
