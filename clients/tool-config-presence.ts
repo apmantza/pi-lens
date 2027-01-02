@@ -515,7 +515,7 @@ function bracketDelta(text: string): number {
  * opens a `[` array runs to its matching `]`, so a multi-line dependency list
  * is one entry. `[[array.tables]]` headings reset the table to "".
  */
-function tomlEntries(content: string): TomlEntry[] {
+export function tomlEntries(content: string): TomlEntry[] {
 	const entries: TomlEntry[] = [];
 	const lines = normalizeToml(content).split("\n");
 	let table = "";

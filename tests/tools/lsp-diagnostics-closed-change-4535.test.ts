@@ -226,7 +226,8 @@ beforeAll(async () => {
 			"const name = path.basename(root);",
 			'const posixRoot = root.split(path.sep).join("/");',
 			// #6637: the watcher shapes the review probed.
-			'if (name.startsWith("vendor-catchall-"))',
+			// #6637: pyright's and gopls's shape: a catch-all, no outside folder.
+			'if (name.startsWith("vendor-catchall-") || name.startsWith("declared-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**";',
 			'else if (name.startsWith("outside-watch-")) {',
 			'	const suffix = name.includes("-link-") ? "-link" : "-real";',
@@ -278,6 +279,12 @@ beforeAll(async () => {
 				},
 			},
 			disabledServers: ["typescript", "deno", "opengrep", "ast-grep"],
+			// #6637: the catalog rows whose config names outside folders, run as
+			// the same double.
+			serverOverrides: {
+				python: { command: [process.execPath, shim] },
+				go: { command: [process.execPath, shim] },
+			},
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
@@ -666,6 +673,52 @@ describe("a dependency folder outside the project (#6637)", () => {
 		expect(lines).toContain(`watched ${scannedUri} 2`);
 		expect(lines).not.toContain(`watched ${lexicalUri} 2`);
 	}, 30_000);
+});
+
+// Recurrence: pyright `extraPaths` and gopls `replace ../dep` read a sibling
+// folder the server never names, so a change there was never sent to it.
+describe("a dependency folder only the project config names (#6637)", () => {
+	it.each([
+		{
+			server: "pyright",
+			name: "declared-python-6637",
+			files: {
+				"pyrightconfig.json":
+					'{"extraPaths": ["../declared-python-6637-dep"]}\n',
+				"main.py": "x = 1\n",
+			},
+			changed: "depmod.py",
+		},
+		{
+			server: "gopls",
+			name: "declared-go-6637",
+			files: {
+				"go.mod":
+					"module example.com/app\n\nreplace example.com/dep => ../declared-go-6637-dep\n",
+				"main.go": "package main\n",
+			},
+			changed: "dep.go",
+		},
+	])(
+		"tells $server of a change in a folder its config names",
+		async ({ name, files, changed }) => {
+			const at = project(name, files as unknown as Record<string, string>);
+			const file = path.join(workspace, name + "-dep", changed);
+			write(file, "one\n", true);
+			const main = at(Object.keys(files)[1] as string);
+			await diagnose({ path: main }, at(""));
+			await diagnose({ path: main }, at(""));
+			const mark = traceLines(at("")).length;
+			write(file, "two, longer\n");
+
+			await diagnose({ path: main }, at(""));
+
+			expect(traceLines(at("")).slice(mark)).toContain(
+				"watched " + pathToFileURL(file).href + " 2",
+			);
+		},
+		30_000,
+	);
 });
 
 describe("what each server is told (#4535)", () => {
