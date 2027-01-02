@@ -35,6 +35,7 @@ type SecretScanner = (position: ScanPosition) => SecretScan | undefined;
 interface RedactScannerOptions {
 	text: string;
 	scanner: SecretScanner;
+	found: Set<string> | undefined;
 }
 
 interface PrefixedSecret {
@@ -118,6 +119,12 @@ const PREFIXED_SECRETS: readonly PrefixedSecret[] = [
 		minSuffixLength: 16,
 		predicate: isUpperAlphaNumeric,
 		replacement: "[REDACTED:aws-access-key]",
+	},
+	{
+		prefix: "npm_",
+		minSuffixLength: 36,
+		predicate: isAsciiAlphaNumeric,
+		replacement: "[REDACTED:npm-token]",
 	},
 	{
 		prefix: "sk_live_",
@@ -433,11 +440,52 @@ function scanSecretAt(position: ScanPosition): SecretScan | undefined {
 		initial === "A" ||
 		initial === "G" ||
 		initial === "g" ||
+		initial === "n" ||
 		initial === "r"
 	) {
 		return scanPrefixedSecret(position);
 	}
 	return undefined;
+}
+
+/** Text that announces a credential whose own shape says nothing. */
+const VALUE_MARKERS = [
+	{ marker: "Bearer ", replacement: "[REDACTED:bearer-token]" },
+	{ marker: "bearer ", replacement: "[REDACTED:bearer-token]" },
+	{ marker: "_authToken=", replacement: "[REDACTED:npm-auth-token]" },
+];
+
+/** Shorter values, and values without a digit, are words and placeholders. */
+const MARKED_VALUE_MIN_LENGTH = 20;
+
+function isCredentialChar(char: string | undefined): boolean {
+	return isTokenChar(char) || (char !== undefined && ".~+/=".includes(char));
+}
+
+/** Keeps the marker and replaces the value after it; `${NAME}` and `<token>` stop at once. */
+function scanMarkedValue(position: ScanPosition): SecretScan | undefined {
+	const hit = VALUE_MARKERS.find(({ marker }) =>
+		position.text.startsWith(marker, position.start),
+	);
+	if (!hit) return undefined;
+	let start = position.start + hit.marker.length;
+	if (position.text[start] === '"') start++;
+	let end = start;
+	let hasDigit = false;
+	let hasLetter = false;
+	while (isCredentialChar(position.text[end])) {
+		const code = codePointOf(position.text[end]);
+		if (code >= 48 && code <= 57) hasDigit = true;
+		else if (isAsciiAlphaNumeric(position.text[end])) hasLetter = true;
+		end++;
+	}
+	return end - start >= MARKED_VALUE_MIN_LENGTH && hasDigit && hasLetter
+		? { start, end, replacement: hit.replacement }
+		: { end: start };
+}
+
+function noteRedaction(found: Set<string> | undefined, replacement: string) {
+	found?.add(replacement.slice("[REDACTED:".length, -1));
 }
 
 function redactScannedSecrets(options: RedactScannerOptions): string {
@@ -454,6 +502,7 @@ function redactScannedSecrets(options: RedactScannerOptions): string {
 			continue;
 		}
 		if (scan.replacement) {
+			noteRedaction(options.found, scan.replacement);
 			const replacementStart = scan.start ?? cursor;
 			result +=
 				options.text.slice(copyFrom, replacementStart) + scan.replacement;
@@ -465,12 +514,12 @@ function redactScannedSecrets(options: RedactScannerOptions): string {
 	return copyFrom === 0 ? options.text : result + options.text.slice(copyFrom);
 }
 
-function redactTokenSecrets(text: string): string {
-	return redactScannedSecrets({ text, scanner: scanSecretAt });
+function redactTokenSecrets(text: string, found?: Set<string>): string {
+	return redactScannedSecrets({ text, scanner: scanSecretAt, found });
 }
 
-function redactJwtSecrets(text: string): string {
-	return redactScannedSecrets({ text, scanner: scanJwt });
+function redactJwtSecrets(text: string, found?: Set<string>): string {
+	return redactScannedSecrets({ text, scanner: scanJwt, found });
 }
 
 function isPrivateKeyLabel(label: string): boolean {
@@ -504,7 +553,7 @@ function findUnescapedQuote(position: ScanPosition): number {
 	return position.text.length;
 }
 
-function redactPrivateKeyBlocks(text: string): string {
+function redactPrivateKeyBlocks(text: string, found?: Set<string>): string {
 	let cursor = 0;
 	let result = "";
 
@@ -528,6 +577,7 @@ function redactPrivateKeyBlocks(text: string): string {
 		const endMarker = `-----END ${label}-----`;
 		const end = text.indexOf(endMarker, contentStart);
 		result += text.slice(cursor, begin) + "[REDACTED:private-key]";
+		noteRedaction(found, "[REDACTED:private-key]");
 		if (end === -1) {
 			cursor = findUnescapedQuote({ text, start: contentStart });
 			continue;
@@ -538,6 +588,19 @@ function redactPrivateKeyBlocks(text: string): string {
 	return result;
 }
 
-export function redactSecrets(text: string): string {
-	return redactJwtSecrets(redactTokenSecrets(redactPrivateKeyBlocks(text)));
+/**
+ * Replaces known token shapes with `[REDACTED:kind]`. A floor, not a guarantee:
+ * a credential of no listed shape passes. `found` collects the kinds replaced.
+ */
+export function redactSecrets(text: string, found?: Set<string>): string {
+	const shaped = redactJwtSecrets(
+		redactTokenSecrets(redactPrivateKeyBlocks(text, found), found),
+		found,
+	);
+	// Last: a token or JWT after a marker keeps its own, more exact kind.
+	return redactScannedSecrets({
+		text: shaped,
+		scanner: scanMarkedValue,
+		found,
+	});
 }

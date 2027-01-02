@@ -304,6 +304,7 @@ import {
 	pipelinesOver,
 	publishSettledSweepDrift,
 } from "./clients/runtime-tool-result.js";
+import { redactToolResult } from "./clients/redact/tool-result.js";
 import { collectSettledLateAnswers } from "./clients/late-answer-drain.js";
 import { cancelLSPIdleReset, handleTurnEnd } from "./clients/runtime-turn.js";
 import {
@@ -3772,6 +3773,20 @@ function activateExtension(
 				}
 			},
 		}),
+	);
+
+	// #2804: registered after the handler above, so pi hands it the composed
+	// result. That handler reads the original text, and its bound or a crash in
+	// it cannot skip this one. `--no-lens` and `/lens-toggle` turn both off.
+	// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
+	(pi as any).on(
+		"tool_result",
+		wrapSessionEventHandler(
+			"tool_result",
+			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
+			(event: any) => (lensEnabled ? redactToolResult(event) : undefined),
+			{ dbg },
+		),
 	);
 
 	// #4185 round 4: the call is over. A read that ended in error, failed by
