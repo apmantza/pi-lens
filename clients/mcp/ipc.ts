@@ -24,6 +24,7 @@ import { acquireQuarantinePidFileLock } from "../bounded-pid-file-lock.js";
 import { hashContentBytes } from "../content-stamp.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { timerDelay } from "../env-utils.js";
+import type { HookEdit } from "../host/claude-edit.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "../spawn-output-cap.js";
 import type { LSPCodeAction, LSPDiagnostic } from "../lsp/client.js";
 import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
@@ -737,16 +738,6 @@ export function requestWarmCodeActions(
 			return undefined;
 		},
 	);
-}
-
-/** What the after-edit hook forwards of the edit its payload tells of (#6776). */
-export interface HookEdit {
-	/** The payload's `tool_name`. */
-	tool: string;
-	/** The payload's `tool_use_id`: one per edit, however many hooks report it. */
-	id?: string | undefined;
-	/** An `Edit`'s `structuredPatch`, as sent. The server judges it. */
-	patch?: unknown;
 }
 
 /** One IPC request: analyze a file in the warm server process. */

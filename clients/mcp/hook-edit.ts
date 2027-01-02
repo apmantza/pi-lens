@@ -1,8 +1,6 @@
 /**
- * What Claude Code's PostToolUse hook says of an edit, turned into the plain
- * data `clients/file-edited.ts` records (#6776). The payload's `tool_response`
- * is undocumented for `Edit`, so its patch is used only when it adds up
- * (captured from Claude Code 2.1.358); any other answer is "unknown".
+ * The MCP server's answer to the after-edit hook (#6776): the edit is recorded,
+ * checked and published here, and worded for the wire.
  */
 import { resolveAnalysisRoot } from "../analysis-root.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
@@ -10,16 +8,12 @@ import { MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
 import { type Diagnostic, unchecked } from "../dispatch/types.js";
 import { checkEdit } from "../edit-check.js";
 import { HOOK_EDIT_ROUTE, publishEditVerdict } from "../edit-verdict.js";
+import { type HookEdit, readHookEdit } from "../host/claude-edit.js";
 import { toldOf } from "../host/edit-report.js";
 import { createSubsystemLogger } from "../extension-log.js";
-import {
-	diffTouchesImports,
-	type FileEdited,
-	recordFileEdited,
-} from "../file-edited.js";
+import { recordFileEdited } from "../file-edited.js";
 import { detectFileKind } from "../file-kinds.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
-import { rangesOfLines } from "../line-alignment.js";
 import {
 	admitFile,
 	analyzeFile,
@@ -30,7 +24,6 @@ import {
 	warmLspForFile,
 } from "./analyze.js";
 import { createMcpHost } from "./host-shim.js";
-import type { HookEdit } from "./ipc.js";
 import { getMcpSessionContext } from "./session.js";
 
 /**
@@ -42,59 +35,6 @@ const recordedCalls = new BoundedFifoMap<
 	{ lines: ReturnType<typeof recordFileEdited> }
 >(256);
 const dbg = createSubsystemLogger("mcp-hook-edit", "error");
-
-const isLine = (value: unknown): value is number =>
-	Number.isSafeInteger(value) && (value as number) >= 0;
-
-/**
- * The changed lines of one patch hunk, numbered as pi's own diff numbers them:
- * an added line by its place in the new file, a removed one by its place in the
- * old. Undefined when the hunk's counts and its lines disagree.
- */
-function changedLines(hunk: unknown): number[] | undefined {
-	const { oldStart, oldLines, newStart, newLines, lines } = (hunk ??
-		{}) as Record<string, unknown>;
-	if (!isLine(oldStart) || !isLine(newStart) || !Array.isArray(lines))
-		return undefined;
-	const changed: number[] = [];
-	let before = oldStart;
-	let after = newStart;
-	for (const line of lines) {
-		const sign = typeof line === "string" ? line[0] : undefined;
-		if (sign === "+") changed.push(after++);
-		else if (sign === "-") changed.push(before++);
-		else if (sign === " ") {
-			before += 1;
-			after += 1;
-		} else if (sign !== "\\") return undefined; // "\ No newline at end of file"
-	}
-	return before - oldStart === oldLines && after - newStart === newLines
-		? changed
-		: undefined;
-}
-
-/** The edit one hook event tells of. Its fields come from another process. */
-export function readHookEdit({
-	tool,
-	patch,
-}: HookEdit): Omit<FileEdited, "filePath"> {
-	if (tool === "Write")
-		return { kind: "write", source: "agent-write", lines: "whole" };
-	const source =
-		tool === "Edit" ? "agent-edit" : (`agent-tool:${tool}` as const);
-	const hunks = Array.isArray(patch) ? patch.map(changedLines) : [];
-	const lines = hunks.flatMap((hunk) => hunk ?? []);
-	if (lines.length === 0 || hunks.includes(undefined))
-		return { kind: "edit", source, lines: "unknown" };
-	return {
-		kind: "edit",
-		source,
-		lines: rangesOfLines(lines),
-		importsChanged: diffTouchesImports(
-			(patch as { lines: string[] }[]).flatMap((hunk) => hunk.lines).join("\n"),
-		),
-	};
-}
 
 /**
  * Check a file the after-edit hook sent as pi checks its own edits (#6776):

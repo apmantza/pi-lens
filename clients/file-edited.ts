@@ -4,7 +4,7 @@
  * here, with plain data, before it analyses the file, so no early exit of the
  * analysis loses the record. How a host learns of the lines stays with the
  * host: pi's diffs in `runtime-tool-result.ts`, Claude Code's hook payload in
- * `mcp/hook-edit.ts`.
+ * `host/claude-edit.ts`.
  */
 import { constants } from "node:buffer";
 import { readBoundedFile } from "./bounded-file-read.js";

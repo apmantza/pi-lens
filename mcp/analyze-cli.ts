@@ -38,10 +38,10 @@ import { declareNoPiHost } from "../clients/host-version.js";
 import { withBudget } from "../clients/deadline-utils.js";
 import { flushExtensionLog, logExtension } from "../clients/extension-log.js";
 import { redactSecrets } from "../clients/redact/secrets.js";
+import type { HookEdit } from "../clients/host/claude-edit.js";
 import { editReport } from "../clients/host/edit-report.js";
 import {
 	recordTurnEndOutcome,
-	type HookEdit,
 	requestWarmAnalyze,
 	requestWarmTurnEnd,
 	type WarmDiagnosticsFailureReason,
