@@ -12,6 +12,10 @@ import {
 	setProjectTrustState,
 } from "../../../../clients/project-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../../clients/degradation-ledger.js";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
@@ -42,6 +46,7 @@ let dir: string;
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-skipped-"));
 	safeSpawnAsync.mockReset();
+	resetDegradationLedger();
 	vi.spyOn(goClient, "findGoPathAsync").mockResolvedValue("go");
 });
 afterEach(() => {
@@ -82,6 +87,8 @@ describe("go vet of a package that does not type-check (#6775)", () => {
 		const res = await goVet.run(ctx("bad.go", "go"));
 		expect(res.diagnostics.map((d) => d.line)).toEqual([6]);
 		expect(res.status).toBe("failed");
+		// The expected exit status of `-json` is an answer, not a failed run.
+		expect(getDegradationSummary()).toEqual([]);
 	});
 
 	it("stays clean when `-json` says the package was judged", async () => {

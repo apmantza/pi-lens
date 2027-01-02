@@ -16,7 +16,6 @@ import {
 	finishParsedRun,
 	notWhollyBuilt,
 	readReport,
-	secondAnswer,
 	skipUnlessToolRan,
 } from "./utils/tool-failure.js";
 import { GO_VET_LINE, parseGoVetOutput } from "./utils/diagnostic-parsers.js";
@@ -148,7 +147,7 @@ const goVetRunner: RunnerDefinition = {
 			!run.notRun &&
 			failed(run.result) &&
 			run.read.diagnostics.length === 0 &&
-			!secondAnswer("go-vet", await vet("-json", target))
+			failed(await vet("-json", target))
 		)
 			run = await judge((target = ctx.filePath));
 		if (run.notRun) return run.notRun;

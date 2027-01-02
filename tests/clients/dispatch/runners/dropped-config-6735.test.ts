@@ -65,7 +65,11 @@ describe("swiftlint on a config it cannot parse (#6735)", () => {
 		const stderr = capture("swiftlint-broken-config.stderr.txt");
 		safeSpawnAsync.mockImplementation(async (_exe, args: string[]) =>
 			args.includes("--reporter")
-				? answer(2, stdout.replaceAll("/probe/sw", dir), stderr)
+				? answer(
+						2,
+						stdout.replaceAll("/probe/sw", JSON.stringify(dir).slice(1, -1)),
+						stderr,
+					)
 				: answer(0, "0.65.1"),
 		);
 		const res = await swiftlint.run(ctx("bad.swift", "swift"));
