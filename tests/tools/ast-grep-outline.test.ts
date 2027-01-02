@@ -2,13 +2,23 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	AstGrepClient,
 	type AstGrepOutlineFile,
 	type AstGrepOutlineItem,
 } from "../../clients/ast-grep-client.js";
 import { createAstGrepOutlineTool } from "../../tools/ast-grep-outline.js";
+import { createAstGrepReplaceTool } from "../../tools/ast-grep-replace.js";
+import { createAstGrepSearchTool } from "../../tools/ast-grep-search.js";
 import {
 	finalizeToolResultWithDelivery,
 	RESULT_PAYLOAD_BUDGET_BYTES,
@@ -69,6 +79,10 @@ const SAMPLE: AstGrepOutlineFile[] = [
 	},
 ];
 
+// A `paths` entry for cases whose answer comes from the client double: the
+// reader wants one that is on disk (#6883).
+const ON_DISK = import.meta.dirname;
+
 type ToolOut = {
 	content: { type: "text"; text: string }[];
 	isError?: boolean;
@@ -103,19 +117,29 @@ describe("ast_grep_outline tool", () => {
 	it("resolves relative paths against cwd and forwards options", async () => {
 		const outline = vi.fn().mockResolvedValue({ output: [] });
 		const tool = createAstGrepOutlineTool(makeClient({ outline }));
-		await run(tool, {
-			paths: ["src/a.ts"],
-			lang: "typescript",
-			items: "all",
-			view: "expanded",
-			type: ["class", "function"],
-			match: "Svc",
-			pubMembers: true,
-			globs: ["*.ts"],
-		});
+		const proj = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-outline-rel-"));
+		fs.mkdirSync(path.join(proj, "src"));
+		fs.writeFileSync(path.join(proj, "src", "a.ts"), "");
+		await run(
+			tool,
+			{
+				paths: ["src/a.ts"],
+				lang: "typescript",
+				items: "all",
+				view: "expanded",
+				type: ["class", "function"],
+				match: "Svc",
+				pubMembers: true,
+				globs: ["*.ts"],
+			},
+			proj,
+		);
+		fs.rmSync(proj, { recursive: true, force: true });
 		const [paths, options] = outline.mock.calls[0];
 		// Resolved against cwd to an absolute path (drive-prefixed on Windows).
-		expect(paths[0].replace(/\\/g, "/")).toMatch(/\/proj\/src\/a\.ts$/);
+		expect(paths[0].replace(/\\/g, "/")).toMatch(
+			/pi-lens-outline-rel-[^/]+\/src\/a\.ts$/,
+		);
 		expect(options).toMatchObject({
 			lang: "typescript",
 			items: "all",
@@ -131,7 +155,7 @@ describe("ast_grep_outline tool", () => {
 		const tool = createAstGrepOutlineTool(
 			makeClient({ outline: vi.fn().mockResolvedValue({ output: SAMPLE }) }),
 		);
-		const res = await run(tool, { paths: ["a.ts"], view: "expanded" });
+		const res = await run(tool, { paths: [ON_DISK], view: "expanded" });
 		const text = String(res.content[0].text);
 		// Recurrence: the JSON envelope was 10-14x the tree (31% `read` handles,
 		// 10% byteOffset, 7% astKind, empty signatures) and was cut in the middle
@@ -153,7 +177,9 @@ describe("ast_grep_outline tool", () => {
 		const tool = createAstGrepOutlineTool(
 			makeClient({ outline: vi.fn().mockResolvedValue({ output: SAMPLE }) }),
 		);
-		const text = String((await run(tool, { paths: ["a.ts"] })).content[0].text);
+		const text = String(
+			(await run(tool, { paths: [ON_DISK] })).content[0].text,
+		);
 		// Recurrence: `read{path,offset,limit}` objects and `astKind`/`byteOffset`
 		// were 48% of the payload and carried nothing the range does not.
 		for (const gone of ["offset", "limit", "astKind", "byteOffset", "node"]) {
@@ -189,7 +215,7 @@ describe("ast_grep_outline tool", () => {
 		const tool = createAstGrepOutlineTool(
 			makeClient({ outline: vi.fn().mockResolvedValue({ output }) }),
 		);
-		const res = await run(tool, { paths: ["."] });
+		const res = await run(tool, { paths: [ON_DISK] });
 		const lines = String(res.content[0].text).split("\n");
 		// Recurrence: three runs over `clients/` kept three different 50-file
 		// sets, and `truncatedFiles` rode in `details` only.
@@ -215,7 +241,9 @@ describe("ast_grep_outline tool", () => {
 		const tool = createAstGrepOutlineTool(
 			makeClient({ outline: vi.fn().mockResolvedValue({ output }) }),
 		);
-		const text = String((await run(tool, { paths: ["."] })).content[0].text);
+		const text = String(
+			(await run(tool, { paths: [ON_DISK] })).content[0].text,
+		);
 		// Recurrence: the CLI's absolute path headed every file, 26-40 B of the
 		// cwd per file (45% of the tests/ default view). A file outside the
 		// project keeps its absolute path, so the model still gets a usable one.
@@ -251,7 +279,7 @@ describe("ast_grep_outline tool", () => {
 			makeClient({ outline: vi.fn().mockResolvedValue({ output }) }),
 		);
 		const lines = String(
-			(await run(tool, { paths: ["."] }, "C:\\proj")).content[0].text,
+			(await run(tool, { paths: [ON_DISK] }, "C:\\proj")).content[0].text,
 		).split("\n");
 		expect(lines.filter((l) => /\.ts$/.test(l))).toEqual([
 			...fillers,
@@ -274,7 +302,7 @@ describe("ast_grep_outline tool", () => {
 			makeClient({ outline: vi.fn().mockResolvedValue({ output }) }),
 		);
 		const lines = String(
-			(await run(tool, { paths: ["big.ts"] })).content[0].text,
+			(await run(tool, { paths: [ON_DISK] })).content[0].text,
 		).split("\n");
 		// Recurrence: `truncatedItems` was a JSON key; the tree states the cut as
 		// a line the model reads.
@@ -288,7 +316,7 @@ describe("ast_grep_outline tool", () => {
 				outline: vi.fn().mockResolvedValue({ error: "invalid language" }),
 			}),
 		);
-		const res = await run(tool, { paths: ["a.ts"] });
+		const res = await run(tool, { paths: [ON_DISK] });
 		expect(res.isError).toBe(true);
 		expect(String(res.content[0].text)).toContain("invalid language");
 	});
@@ -298,7 +326,7 @@ describe("ast_grep_outline tool", () => {
 		const tool = createAstGrepOutlineTool(
 			makeClient({ ensureAvailable: async () => false, outline }),
 		);
-		const res = await run(tool, { paths: ["a.ts"] });
+		const res = await run(tool, { paths: [ON_DISK] });
 		expect(res.isError).toBe(true);
 		expect(String(res.content[0].text)).toContain("ast-grep CLI not found");
 		expect(outline).not.toHaveBeenCalled();
@@ -376,5 +404,102 @@ describe("ast_grep_outline over a directory, real ast-grep (#5071)", () => {
 			"1-2 import module java.util. List — import java.util. List",
 		);
 		expect(lines.some((line) => line.startsWith("    List"))).toBe(false);
+	});
+});
+
+// #6883: a `paths` entry that is not on disk read as "no matches".
+describe("ast-grep tools over a path that does not exist, real ast-grep (#6883)", () => {
+	let dir = "";
+	const client = new AstGrepClient();
+	const source = "console.log(1);\n";
+	beforeAll(async () => {
+		expect(await client.ensureAvailable()).toBe(true);
+	});
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-missing-6883-"));
+		fs.writeFileSync(path.join(dir, "a.ts"), source);
+	});
+	afterEach(() => {
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	type Executable = { execute: (...args: never[]) => Promise<unknown> };
+	const call = async (tool: Executable, params: Record<string, unknown>) => {
+		const result = (await (
+			tool.execute as unknown as (...args: unknown[]) => Promise<ToolOut>
+		)("6883", params, new AbortController().signal, null, {
+			cwd: dir,
+		})) as ToolOut;
+		return { ...result, text: result.content.map((c) => c.text).join("\n") };
+	};
+	const search = (paths: string[], pattern = "console.log($A)") =>
+		call(createAstGrepSearchTool(client), {
+			pattern,
+			lang: "typescript",
+			paths,
+		});
+	const replace = (paths: string[], apply: boolean) =>
+		call(createAstGrepReplaceTool(client), {
+			pattern: "console.log($A)",
+			rewrite: "console.info($A)",
+			lang: "typescript",
+			paths,
+			apply,
+		});
+	const outline = (paths: string[]) =>
+		call(createAstGrepOutlineTool(client), { paths });
+	const SKIPPED = "⚠ Skipped 1 path(s) not found on disk: nope.ts";
+	const ALL = "1 path(s) not found on disk: nope.ts";
+
+	it("is an error naming them when no entry exists", async () => {
+		for (const result of [
+			await search(["nope.ts"]),
+			await replace(["nope.ts"], false),
+			await replace(["nope.ts"], true),
+			await outline(["nope.ts"]),
+		]) {
+			expect(result.isError).toBe(true);
+			expect(result.text).toContain(ALL);
+			expect(result.text).not.toMatch(/No matches|No outline/);
+		}
+	});
+
+	it("searches the rest and names the missing entry, matches or none", async () => {
+		const hit = await search(["a.ts", "nope.ts"]);
+		expect(hit.isError).toBeUndefined();
+		expect(hit.text).toContain("console.log(1)");
+		expect(hit.text).toContain(SKIPPED);
+		const none = await search(["a.ts", "nope.ts"], "zzz($A)");
+		expect(none.isError).toBeUndefined();
+		expect(none.text).toContain("No matches");
+		expect(none.text).toContain(SKIPPED);
+		const rule = await call(createAstGrepSearchTool(client), {
+			lang: "typescript",
+			rule: "id: r\nlanguage: typescript\nrule:\n  pattern: zzz($A)\n",
+			paths: ["a.ts", "nope.ts"],
+		});
+		expect(rule.text).toContain(SKIPPED);
+		const shape = await outline(["a.ts", "nope.ts"]);
+		expect(shape.isError).toBeUndefined();
+		expect(shape.text).toContain(SKIPPED);
+	});
+
+	it("previews the rest on a dry run and writes nothing on apply", async () => {
+		const preview = await replace(["a.ts", "nope.ts"], false);
+		expect(preview.isError).toBeUndefined();
+		expect(preview.text).toContain("console.info(1)");
+		expect(preview.text).toContain(SKIPPED);
+		const applied = await replace(["a.ts", "nope.ts"], true);
+		expect(applied.isError).toBe(true);
+		expect(applied.text).toContain(`${ALL}. Nothing was written`);
+		expect(applied.text).not.toContain("Skipped");
+		expect(fs.readFileSync(path.join(dir, "a.ts"), "utf8")).toBe(source);
+	});
+
+	it("says nothing about missing paths when every entry exists", async () => {
+		fs.mkdirSync(path.join(dir, "empty"));
+		const result = await search(["a.ts", "empty"]);
+		expect(result.text).toContain("console.log(1)");
+		expect(result.text).not.toContain("not found on disk");
 	});
 });

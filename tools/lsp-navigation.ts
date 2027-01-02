@@ -28,8 +28,14 @@ import {
 	toDisplayPath,
 	toPosix,
 	uriKey,
+	isGone,
 } from "../clients/path-utils.js";
-import { diskPathForSyscall, diskPathOfUri } from "../clients/path-types.js";
+import {
+	diskPathForSyscall,
+	diskPathOfUri,
+	notFoundOnDisk,
+	toolBaseDir,
+} from "../clients/path-types.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { escapeRegExp } from "../clients/string-utils.js";
 import { isRecordableProjectPath } from "../clients/file-utils.js";
@@ -1340,6 +1346,33 @@ export function createLspNavigationTool(
 			const filePath = rawPath
 				? resolveHostToolPath(rawPath, ctx.cwd || ".")
 				: "";
+
+			// #6883: decided once for every operation that reads the file. Gone is
+			// not unreadable: an unreadable file goes on to its own reason.
+			// A workspaceSymbol path is optional, but one that was given scopes it.
+			if (
+				filePath &&
+				(needsFilePath || operation === "workspaceSymbol") &&
+				isGone(filePath)
+			) {
+				return finalize(
+					{
+						content: [
+							{
+								type: "text" as const,
+								text: notFoundOnDisk(toolBaseDir(ctx.cwd || "."), [filePath]),
+							},
+						],
+						isError: true,
+					},
+					{
+						operation,
+						filePath,
+						failureKind: "file_not_found",
+						resultCount: 0,
+					},
+				);
+			}
 
 			let filePathIsDirectory = false;
 			if (filePath) {

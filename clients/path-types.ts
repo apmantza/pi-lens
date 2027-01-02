@@ -145,3 +145,20 @@ export function showPath(base: BaseDir, file: string): ShownPath {
 	// SAFETY: every brand here is a plain string at run time; only this module casts it.
 	return shown as unknown as ShownPath;
 }
+
+/**
+ * The one wording for paths a caller named that are not on disk (#6883), so no
+ * tool answers "no matches" for them. A caller that went on without them
+ * prefixes "⚠ Skipped ".
+ */
+export function notFoundOnDisk(
+	base: BaseDir,
+	missing: readonly string[],
+): string {
+	const shown = missing.slice(0, 10).map((file) => showPath(base, file));
+	const more =
+		missing.length > shown.length
+			? ` (+${missing.length - shown.length} more)`
+			: "";
+	return `${missing.length} path(s) not found on disk: ${shown.join(", ")}${more}`;
+}
