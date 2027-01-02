@@ -141,14 +141,20 @@ const MAX_FENCE_LINES = 20;
  * notes, the listed flips in the change outline, and the proof sections carry
  * the honest docs-only answers.
  *
- * @param {{ flips: readonly string[], landing: "automerge" | "ci-only" | "manual", issuesUrl?: string, checkFailed?: boolean }} input
+ * @param {{ flips: readonly string[], landing: "automerge" | "ci-only" | "manual", issuesUrl?: string, checkFailed?: boolean, timingsChanged?: boolean }} input
  * @returns {string}
  */
-export function buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }) {
+export function buildRefreshPrBody({
+	flips,
+	landing,
+	issuesUrl,
+	checkFailed,
+	timingsChanged,
+}) {
 	const verdict = checkFailed
 		? "Capability flips: The flip check could not run, so this refresh is treated as having flips and is not armed for auto-merge."
 		: flips.length === 0
-			? "Capability flips: None. Only `src`, `version`, `install`, `stale`, the refresh state and the generation date differ from `master`."
+			? "Capability flips: None. In the capability docs, only `src`, `version`, `install`, `stale`, the refresh state and the generation date differ from `master`."
 			: `Capability flips: ${flips.length} changed line(s) outside \`src\`, \`version\`, \`install\`, \`stale\`, the refresh state and the generation date. A maintainer reviews this refresh.`;
 	let landed;
 	if (landing === "automerge" && !checkFailed && flips.length === 0) {
@@ -178,6 +184,10 @@ export function buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }) {
 		"- `docs/servercapabilities.md` — advertised capability inventory incl. ws-pull (#389)",
 		"- `docs/lsp-idle-eviction.md` — per-server idle-eviction safety (#3645): stable columns only (result, reason, respawn, coverage; timings live in the run log). A declared-versus-measured finding there is for a maintainer to act on in a follow-up; this refresh changes no policy",
 	];
+	if (timingsChanged)
+		outline.push(
+			"- `scripts/data/lsp-edit-timings.json` — stored nightly server timings (#6475), data that production does not read",
+		);
 	if (!checkFailed && flips.length > 0) {
 		const fits = flips.length <= MAX_FENCE_LINES;
 		const shown = fits ? flips : flips.slice(0, MAX_FENCE_LINES - 1);
@@ -195,7 +205,7 @@ export function buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }) {
 	}
 	return renderBotPrBody({
 		summary: [
-			"Automated nightly refresh of the LSP capability docs from the tool-smoke run (docs only, no runtime code); the flip verdict and the landing path are under the reviewer notes.",
+			`Automated nightly refresh of the LSP capability docs from the tool-smoke run (${timingsChanged ? "docs and nightly data" : "docs only"}, no runtime code); the flip verdict and the landing path are under the reviewer notes.`,
 		],
 		refs: [460, 390, 529, 4512],
 		// #4512 stays open, and the land gate wants a remainder line for every open

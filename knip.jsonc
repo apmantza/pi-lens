@@ -58,6 +58,8 @@
 		// lane's generated per-run config -- a string in a JSON-serialized
 		// object, never a static import knip's graph can trace.
 		"scripts/lib/mutation-touch-build.mjs",
+		// #6475: tool-smoke.yml runs it by path to store the night's timings.
+		"scripts/lib/lsp-timing-store.mjs",
 		// Every other scripts/lib/*.mjs is reached the way import graphs
 		// normally work: via a scripts/*.mjs entry's own import, or a test's.
 		// Doesn't exist yet (#2697 item 1 adds it); the glob costs nothing
