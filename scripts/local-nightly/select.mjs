@@ -1,9 +1,4 @@
 /**
- * Pick the fixtures one local run executes (#6498). `populations` maps each
- * harness layer to its fixtures; `serversOf` names the registry servers a
- * fixture runs. A name is a fixture or a server; no name picks every fixture.
- */
-/**
  * Rows that load a toolchain the shared LSP recipe already provisions. SwiftLint
  * loads libsourcekitdInProc.so from the Swift toolchain even in a linter-only
  * run, so a linter plan that includes it asks for that server payload.
@@ -41,6 +36,11 @@ export function programFixtures(fixtures, tools) {
 	return programs;
 }
 
+/**
+ * Pick the fixtures one local run executes (#6498). `populations` maps each
+ * harness layer to its fixtures; `serversOf` names the registry servers a
+ * fixture runs. A name is a fixture or a server; no name picks every fixture.
+ */
 export function select(populations, wantedLayers, names, serversOf) {
 	const matches = (fx, name) =>
 		fx.lang === name || serversOf(fx).includes(name);

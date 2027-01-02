@@ -49,7 +49,7 @@ npm install --global --prefix "$dir" eslint@9 prisma@7 --no-audit --no-fund
 # PowerShell Gallery lists this release's PackageHash as SHA-512
 # (5/tXMmLmBLqymRSuYpIdJLl8L4i1GbQSd7QD72zhY/FLfRs23HNEmmjlrlqNlQKJGxDCZBMf0YE63ym/ExwWYw==);
 # the .nupkg is a zip, and its SHA-256 is recorded here too. Both are of the
-# file as downloaded on 2026-01-02.
+# file as downloaded on 2027-01-02.
 get PSScriptAnalyzer.1.25.0.nupkg 14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60 \
   https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0
 printf '%s  %s\n' e7fb573262e604bab29914ae62921d24b97c2f88b519b41277b403ef6ce163f14b7d1b36dc73449a68e5ae5a8d9502891b10c264131fd1813adf29bf131c1663 \
