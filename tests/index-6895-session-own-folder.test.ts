@@ -575,6 +575,8 @@ describe(
 				],
 			);
 			expect(last(second, "bash")).toContain(GATE_BLOCK);
+			// A bare name would read as the session's own `sub/staged.ts`.
+			expect(last(second, "bash")).toMatch(/[\\/]staged\.ts/);
 		});
 
 		it("calls a folder its own after its session became the first one", async () => {

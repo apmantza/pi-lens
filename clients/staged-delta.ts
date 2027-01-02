@@ -795,7 +795,8 @@ async function judgeFile(
 > {
 	const { abs } = candidate;
 	const root = rootForFile(abs, deps.projectRoot);
-	const file = toProjectRelativePath(abs, root);
+	// Named from the session's own folder: the agent reads it there.
+	const file = toProjectRelativePath(abs, deps.projectRoot);
 	if (
 		isExternalOrVendorFile(abs, root) ||
 		isPathIgnoredByProject(abs, root, false)
