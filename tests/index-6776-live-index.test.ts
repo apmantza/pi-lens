@@ -65,6 +65,8 @@ describe("the live search index in a pi session (#6776)", () => {
 			await saved();
 			await session.prompt("edit");
 			const first = toolResults(session.requests.at(-1) ?? [], "symbol_search");
+			expect(fs.existsSync(path.join(proj, ".env.local"))).toBe(true);
+			expect(first.at(-1)?.isError).toBe(false);
 			expect(first.at(-1)?.text).not.toContain(".env.local");
 
 			fs.writeFileSync(
@@ -83,7 +85,8 @@ describe("the live search index in a pi session (#6776)", () => {
 						gunzipSync(
 							fs.readFileSync(getProjectSnapshotPath(proj)),
 						).toString(),
-					).toContain("outsideWidget"),
+						// The index stores its tokens in lower case.
+					).toContain("outsidewidget"),
 				{ timeout: 20_000, interval: 100 },
 			);
 			await next.prompt("search");

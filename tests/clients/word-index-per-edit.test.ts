@@ -527,6 +527,96 @@ describe("refreshWordIndexForFile (#6776)", () => {
 		}
 	});
 
+	// #6899 CodeRabbit: the folder's removals ran one by one, so the last of them
+	// took a file written again meanwhile out of the index.
+	it("keeps a file written again while its deleted folder is dropped", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-again-");
+		try {
+			const files = Array.from({ length: 2000 }, (_, i) =>
+				path.join(env.tmpDir, "gone", `f${i}.ts`),
+			);
+			const again = path.join(env.tmpDir, "gone", "f1999.ts");
+			const index = buildWordIndex(
+				files.map((file) => ({ path: file, content: "oldWidget" })),
+			);
+			publish(env.tmpDir, index);
+			await refreshWordIndexForFile(
+				path.join(env.tmpDir, "none.ts"),
+				env.tmpDir,
+			);
+			const dropped = refreshWordIndexForFile(
+				path.join(env.tmpDir, "gone"),
+				env.tmpDir,
+			);
+			// The first refresh above read git's list, so the rest is microtasks.
+			while (index.docLengths.size === files.length) await Promise.resolve();
+			expect(index.docLengths.size).toBeGreaterThan(1);
+			fs.mkdirSync(path.dirname(again));
+			fs.writeFileSync(again, "export function renderWidget() {}");
+			await Promise.all([dropped, refreshWordIndexForFile(again, env.tmpDir)]);
+
+			expect(hits(index, "renderwidget")).toEqual([again]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #6899 CodeRabbit: a file named by its real path was not found under a root
+	// named through a link, so its edit never reached search.
+	it.each(["live", "noted"])(
+		"takes a file named by its real path under a linked root (%s)",
+		async (when) => {
+			const env = setupTestEnvironment("word-index-per-edit-link-");
+			try {
+				const real = path.join(env.tmpDir, "real");
+				const link = path.join(env.tmpDir, "link");
+				fs.mkdirSync(real);
+				fs.symlinkSync(real, link, "junction");
+				fs.writeFileSync(
+					path.join(real, "widget.ts"),
+					"export function renderWidget() {}",
+				);
+				const asBuilt = path.join(link, "widget.ts");
+				const index = buildWordIndex([{ path: asBuilt, content: "oldWidget" }]);
+				if (when === "live") publish(link, index);
+				await refreshWordIndexForFile(
+					path.join(real, "widget.ts"),
+					when === "live" ? link : real,
+				);
+				if (when === "noted") publish(link, index);
+
+				expect(hits(index, "renderwidget")).toEqual([asBuilt]);
+				expect([...index.docLengths.keys()]).toEqual([asBuilt]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// #6899 CodeRabbit: idle time dropped the note of an edit no index had taken,
+	// and the next load read the stored copy without it.
+	it("keeps the note of an edit through idle time until an index takes it", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const env = setupTestEnvironment("word-index-per-edit-note-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			persist(
+				env.tmpDir,
+				buildWordIndex([{ path: filePath, content: "oldWidget" }]),
+			);
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+			vi.advanceTimersByTime(21 * 60_000);
+
+			const lease = acquireWarmWordIndex(env.tmpDir);
+			expect(hits(lease.index, "renderwidget")).toEqual([filePath]);
+			lease.release();
+		} finally {
+			vi.useRealTimers();
+			env.cleanup();
+		}
+	});
+
 	// A refresh that keeps its lease would pin the entry for the process's life.
 	it("releases its lease, so idle time still drops a loaded copy", async () => {
 		vi.useFakeTimers();

@@ -6,6 +6,7 @@
  * session's own index that object, so a root never has two.
  */
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import { canWriteAnalysisRoot, resolveAnalysisRoot } from "./analysis-root.js";
 import { emitBounded } from "./bounded-telemetry.js";
@@ -15,6 +16,7 @@ import { getProjectIgnoreMatcher } from "./file-utils.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import {
 	normalizeMapKey,
+	realpathOrResolve,
 	relativeInside,
 	resolveUnfolded,
 } from "./path-utils.js";
@@ -99,7 +101,8 @@ function scheduleWarmWordIndexIdleEviction(
 	entry: WarmWordIndexEntry,
 ): void {
 	clearWarmWordIndexTimer(entry);
-	if (entry.held) return;
+	// Notes that no index has taken are the only record of their edits.
+	if (entry.held || (!entry.loaded && entry.noted.size > 0)) return;
 	const generation = ++entry.generation;
 	const timer = setTimeout(() => {
 		entry.timer = undefined;
@@ -155,6 +158,17 @@ function entryFor(key: string): WarmWordIndexEntry {
 	return entry;
 }
 
+/** `filePath` as a walk of `root` spells it, also when a link names the root. */
+function spelledUnder(root: string, filePath: string): string {
+	const absPath = resolveUnfolded(filePath);
+	if (relativeInside(root, absPath) !== undefined) return absPath;
+	const below = relativeInside(
+		realpathOrResolve(root),
+		realpathOrResolve(absPath),
+	);
+	return below === undefined ? absPath : path.join(root, below);
+}
+
 /** What the index must do to match `absPath` on disk now. */
 function planRefresh(
 	index: WordIndex,
@@ -191,7 +205,8 @@ function recordRefreshFailure(absPath: string, err: unknown): void {
 function applyNoted(key: string, entry: WarmWordIndexEntry): void {
 	const { index } = entry;
 	if (!index || entry.noted.size === 0) return;
-	for (const absPath of entry.noted.keys()) {
+	for (const noted of entry.noted.keys()) {
+		const absPath = spelledUnder(key, noted);
 		try {
 			const { drop, content } = planRefresh(index, key, absPath);
 			for (const file of drop) removeWordIndexDocument(index, file);
@@ -315,7 +330,7 @@ export async function refreshWordIndexForFile(
 	root: string,
 	options: { load?: boolean; dbg?: (msg: string) => void } = {},
 ): Promise<void> {
-	const absPath = resolveUnfolded(filePath);
+	const absPath = spelledUnder(resolveUnfolded(root), filePath);
 	try {
 		const lease = acquireWarmWordIndex(root, { load: options.load === true });
 		try {
@@ -346,7 +361,9 @@ export async function refreshWordIndexForFile(
 			// Read and queued with no await between, so two updates of one file
 			// land in the order they read it.
 			const { drop, content } = planRefresh(index, root, absPath);
-			for (const file of drop) await removeWordIndexDocumentAsync(index, file);
+			await Promise.all(
+				drop.map((file) => removeWordIndexDocumentAsync(index, file)),
+			);
 			if (content !== undefined)
 				await updateWordIndexDocumentForEdit(index, { path: absPath, content });
 			scheduleWordIndexPersist(root, index, options.dbg);
