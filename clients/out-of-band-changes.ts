@@ -1328,15 +1328,6 @@ function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
 	};
 }
 
-function isLink(dir: string): boolean {
-	try {
-		return lstatSync(dir).isSymbolicLink();
-	} catch {
-		// none: a name that cannot be read is no link to report.
-		return false;
-	}
-}
-
 /**
  * #6637: the one admission function for one outside folder candidate. It
  * refuses a raw path by shape before any filesystem call, then resolves the
@@ -1390,7 +1381,9 @@ export function admitOutsideFolder(
 	// `vendor` unasked). Outside, it is still looked at, as an empty folder. A
 	// link whose target is gone is there, and its old files have another key.
 	const missing =
-		resolved === undefined && isGone(registeredDir) && !isLink(registeredDir);
+		resolved === undefined &&
+		isGone(registeredDir) &&
+		!lstatSync(registeredDir, { throwIfNoEntry: false });
 	if (missing && rawVerdict.kind === "inside") return { kind: "ignore" };
 	const real = missing ? realpathOrResolve(registeredDir) : resolved;
 	if (real === undefined)
