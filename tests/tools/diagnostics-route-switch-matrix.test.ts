@@ -382,10 +382,10 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	"tools/lens-diagnostics.ts#formatFullMode:runWorkspaceDiagnostics": {
 		routes: ["lens_diagnostics mode=full"],
 	},
-	"tools/lsp-diagnostics.ts#collectDiagnosticsForFile:getDiagnostics": {
+	"clients/lsp/collect-file.ts#collectDiagnosticsForFile:getDiagnostics": {
 		routes: CHECK_ROUTES,
 	},
-	'tools/lsp-diagnostics.ts#collectDiagnosticsForFile:touchFile{clientScope: serverScope, diagnostics: "document"}':
+	'clients/lsp/collect-file.ts#collectDiagnosticsForFile:touchFile{clientScope: serverScope, diagnostics: "document"}':
 		{ routes: CHECK_ROUTES },
 	"tools/lsp-navigation.ts#createLspNavigationTool:getAllDiagnostics": {
 		exempt:

@@ -6,11 +6,6 @@
  */
 
 import * as fs from "node:fs";
-import * as path from "node:path";
-import {
-	getProjectIgnoreMatcher,
-	isExcludedDirName,
-} from "../clients/file-utils.js";
 import {
 	getLSPService,
 	groupFilesByPrimaryServer,
@@ -26,6 +21,18 @@ import {
 	getServersForFileWithConfig,
 	primaryServerId,
 } from "../clients/lsp/config.js";
+import {
+	collectDiagnosticsForFile,
+	type CollectionWords,
+	type DiagnosticsCollectionResult,
+	type LspHealthLike,
+	type ServerNotReady,
+} from "../clients/lsp/collect-file.js";
+import {
+	collectDirectoryScanFiles,
+	expandPathsToFiles,
+	MAX_FILES,
+} from "../clients/lsp/path-scope.js";
 import { judgeAnswer } from "../clients/lsp/answer-verdict.js";
 import { reconcileFromLsp } from "../clients/lsp/widget-record.js";
 import { unaskedServerIds } from "../clients/lsp/grouping.js";
@@ -68,12 +75,9 @@ import {
 	withDeadline,
 } from "../clients/deadline-utils.js";
 import {
-	applyAuxiliarySuppressions,
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
-	enabledDefaultAuxiliaryServerIds,
 	isOptInAuxiliaryServerId,
-	dropExcludedServers,
 } from "../clients/dispatch/auxiliary-lsp.js";
 import {
 	applyLspFindingPolicy,
@@ -101,19 +105,12 @@ import {
 	hashDiagnosticContent,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	primaryUnavailableCause,
-	touchPrimaryAnswered,
-	touchCoverageGap,
-	warmAnswerBinding,
-	type DiagnosticBinding,
 	type PrimaryUnavailableCause,
 	type TouchFileResult,
 } from "../clients/lsp/diagnostic-binding.js";
 import { refusedLspRootReason } from "../clients/lsp/launch.js";
 import { classifyCascadeWaitTier } from "../clients/lsp/wait-policy/index.js";
-import {
-	attemptTsserverSyncDiagnostics,
-	type TsserverProjectIdentity,
-} from "../clients/lsp/tsserver-sync.js";
+import { attemptTsserverSyncDiagnostics } from "../clients/lsp/tsserver-sync.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
 import {
 	normalizeMapKey,
@@ -130,18 +127,7 @@ import {
 	describeUnavailableReason,
 } from "./unconfirmed-reasons.js";
 import { makeProgressReporter } from "./scan-progress.js";
-import {
-	isWarmAttached,
-	tryWarmAttachedDiagnostics,
-} from "../clients/warm-attach.js";
-import {
-	extensionsForLanguage,
-	SCAN_LANGUAGE_PRIORITY,
-} from "../clients/language-registry.js";
-import {
-	exceedsExplicitQueryLimits,
-	exceedsLspSyncLimits,
-} from "../clients/lsp/content-limits.js";
+import { isWarmAttached } from "../clients/warm-attach.js";
 import { RUNTIME_CONFIG } from "../clients/runtime-config.js";
 import {
 	goPackageFilesToAnnounce,
@@ -149,7 +135,6 @@ import {
 	importTargetsToAnnounce,
 } from "../clients/lsp/created-import-targets.js";
 
-const MAX_FILES = 100;
 export const MAX_BATCH_FILES = 100;
 const MAX_DIAGNOSTICS = 200;
 const DEFAULT_BATCH_CONCURRENCY = 8;
@@ -193,17 +178,6 @@ export function unknownSeverityRefusal(severity: string):
 		details: {},
 	};
 }
-
-type LspHealthLike = {
-	health?: string;
-	serverCountAttempted?: number;
-	serverCountReady?: number;
-	candidateServerIds?: string[];
-	mergedCount?: number;
-	unavailablePrimaryServerIds?: readonly string[];
-	disabledPrimaryServerIds?: readonly string[];
-	primaryUnavailableCause?: PrimaryUnavailableCause;
-};
 
 /** #4403: how many unconfirmed files no primary answered for, and why. */
 type PrimaryUnavailableTally = {
@@ -545,109 +519,6 @@ function boundedPositiveInt(
 	const parsed = typeof value === "number" ? Math.floor(value) : Number.NaN;
 	if (!Number.isFinite(parsed)) return fallback;
 	return Math.max(min, Math.min(max, parsed));
-}
-
-/**
- * #631: fan `mapper` out across `items` (a batch/directory file list) while
- * respecting per-LSP-server affinity — previously this was a flat,
- * server-oblivious bounded-concurrency pool (up to `concurrency` files
- * in flight at once, regardless of which server they belonged to). That let
- * a single-language batch (the common case) fire many concurrent touches at
- * the SAME shared, single-threaded LSP server — exactly the pattern #387
- * found doesn't parallelize (it queues server-side and cascades per-file
- * timeouts by queue position) and that `runWorkspaceDiagnostics` (the engine
- * behind `lens_diagnostics mode=full`) has been protected against since #387.
- *
- * Groups `items` by primary server via `groupFilesByPrimaryServer` (the same
- * grouping key `runWorkspaceDiagnostics` uses) and schedules them with
- * `runPerServerGroups` (both extracted from `clients/lsp/index.ts` so this
- * tool shares the real primitive instead of a second hand-copied
- * implementation): at most one in-flight `mapper` call per server group,
- * parallelized across distinct groups up to `concurrency`. A single-language
- * batch collapses to one group and runs effectively serially regardless of
- * `concurrency` — the CORRECT, intended #387 behavior, not a regression.
- *
- * Result order matches `items`' original order (not completion order),
- * matching the old flat pool's positional-assignment behavior — callers may
- * depend on `results[i]` corresponding to `items[i]`.
- *
- * #667: before a group's own per-file loop starts, calls the shared
- * `LSPService.ensureWarmForSweep` warm-check/ensure-warm step (the same one
- * `runWorkspaceDiagnostics` uses for `lens_diagnostics mode=full`) against
- * the group's first file — a no-op when that group's primary server already
- * demonstrated readiness earlier this session, one bounded warm-up round
- * trip otherwise. Fixes the first-few-files-eat-cold-start-timeouts pattern
- * for THIS tool's batch/directory sweep the same way #667 fixed it for the
- * workspace-diagnostics sweep.
- */
-/**
- * Project-ignore predicate rooted at `root`, fail-open. Lets a directory scan
- * honor the user's `.pi-lens.json` / `.gitignore` patterns — not just the
- * canonical dir-name list — so `lsp_diagnostics` stays consistent with the
- * workspace-diagnostics walk and every other scan surface (#243/#297/#298). A
- * config-probe error never blocks a scan (matches the walkers' behaviour).
- */
-function projectIgnorePredicate(
-	root: string,
-): (fullPath: string, isDir: boolean) => boolean {
-	try {
-		const matcher = getProjectIgnoreMatcher(root);
-		return (fullPath, isDir) => matcher.isIgnored(fullPath, isDir);
-	} catch {
-		return () => false;
-	}
-}
-
-/**
- * #1137: async so a directory read never blocks the event loop (and pi's TUI).
- *
- * This walk was fully synchronous with NO yielding of any kind, bounded only by
- * `maxFiles` *kept* — an ignored-heavy or cloud-backed (OneDrive/network) tree
- * could traverse unboundedly many entries, and a single stalled `readdirSync`
- * held the loop for the whole stall. It is also called once PER FAMILY in
- * `runDirectoryDiagnostics`'s `SCAN_LANGUAGE_PRIORITY` loop (#2434, grouped by
- * family since #2458 fix-round F1), so a directory-mode `lsp_diagnostics`
- * could pay that cost several times over.
- *
- * The traversal is deliberately still **depth-first with immediate descent**
- * (not the shared stack-based `walkTreeStackAsync`): the `maxFiles` cap makes
- * traversal ORDER observable — a stack walk would keep a different subset of
- * files on an over-large tree. Only scheduling changes here; the returned list
- * is identical. Awaiting each directory read is itself the yield point.
- */
-async function collectFiles(
-	dir: string,
-	extensions: string[],
-	maxFiles: number,
-	isIgnored: (fullPath: string, isDir: boolean) => boolean = () => false,
-): Promise<string[]> {
-	const files: string[] = [];
-	async function walk(current: string): Promise<void> {
-		if (files.length >= maxFiles) return;
-		let entries: fs.Dirent[];
-		try {
-			entries = await fs.promises.readdir(current, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries) {
-			if (files.length >= maxFiles) return;
-			if (entry.isSymbolicLink()) continue;
-			const full = path.join(current, entry.name);
-			if (entry.isDirectory()) {
-				if (!isExcludedDirName(entry.name) && !isIgnored(full, true))
-					await walk(full);
-			} else if (
-				entry.isFile() &&
-				extensions.includes(path.extname(full).toLowerCase())
-			) {
-				if (isIgnored(full, false)) continue;
-				files.push(full);
-			}
-		}
-	}
-	await walk(dir);
-	return files;
 }
 
 export function createLspDiagnosticsTool(
@@ -1000,45 +871,6 @@ export function createLspDiagnosticsTool(
 }
 
 /**
- * #5487: why a primary that announced its readiness gave no verdict, from the
- * touch's own reason (`TouchFileResult.inconclusiveReason`) and, for a failed
- * load, the server's message.
- */
-type ServerNotReady = {
-	reason: "server-loading" | "server-load-failed" | "missing-module";
-	detail?: string;
-};
-
-function serverNotReadyOf(
-	touched: TouchFileResult | undefined,
-): ServerNotReady | undefined {
-	// Only an inconclusive touch carries a reason.
-	const reason = touched?.inconclusiveReason;
-	if (
-		reason !== "server-loading" &&
-		reason !== "server-load-failed" &&
-		reason !== "missing-module"
-	) {
-		return undefined;
-	}
-	return {
-		reason,
-		...(touched?.inconclusiveDetail !== undefined && {
-			detail: touched.inconclusiveDetail,
-		}),
-	};
-}
-
-function touchWaitLapsed(touched: TouchFileResult | undefined): boolean {
-	const reason = touched?.inconclusiveReason;
-	return (
-		reason === "diagnostics-wait" ||
-		reason === "notify-write" ||
-		reason === "mixed"
-	);
-}
-
-/**
  * #5487: the cause and the next step, one wording for every route. "Timed
  * out" sends an agent to wait or retry, which never fixes a broken manifest.
  */
@@ -1053,25 +885,6 @@ function serverNotReadyText(notReady: ServerNotReady): string {
 	return `workspace failed to load${detail ? ` (${detail})` : ""}; fix the project manifest`;
 }
 
-/**
- * #5258: the evidence a collection carries that a server answered for this
- * file's current content.
- *   - `none`: no recognized confirmation kind (the `getDiagnostics` fallback,
- *     an incumbent answer without one, or a kind this build does not know).
- *     Nothing answered, so nothing here is clean.
- *   - `trusted`: a recognized kind that speaks for the primary: a
- *     primary-scope touch (it runs the primary's own confirmation, TypeScript's
- *     sync request included), a touch whose primary is not TypeScript, or the
- *     warm incumbent's answer (its `with-auxiliary` touch confirms TypeScript
- *     on a publication, on the judged silence the per-edit path accepts, or
- *     on a lapsed wait its gate does not retire, which #6026 owns).
- *   - `aggregate`: a recognized kind from a local all-scope TypeScript touch.
- *     The aggregate gate can settle on silence plus a liveness ping, so the
- *     primary's own answer is a row it published, a capability tier that is
- *     not silent-on-clean, or the tsserver sync request.
- */
-type PrimaryAnswer = "none" | "trusted" | "aggregate";
-
 /** #5258: one wording for a read no recognized confirmation answered. */
 const NO_ANSWER_REASON =
 	"no language server answer for this file's current content arrived";
@@ -1082,383 +895,6 @@ function primaryNoAnswerLine(primaryId: string | undefined): string {
 		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
 		"the next edit."
 	);
-}
-
-type DiagnosticsCollectionResult = {
-	diagnostics: LSPDiagnostic[];
-	tooLargeReason?: string;
-	skipReason?: "outside-project-root";
-	/**
-	 * #570: true when the priming `touchFile` call could not confirm its
-	 * result (notify write and/or diagnostics wait timed out) before the
-	 * follow-up `getDiagnostics` read below. An empty result in that case is
-	 * NOT a confirmed clean answer — treat it the same as the existing
-	 * "unconfirmed" (silent-on-clean server) bucket rather than reporting a
-	 * bare 0.
-	 */
-	timedOut: boolean;
-	/** #6592: `timedOut` is a deadline that passed, not a server still at work. */
-	waitLapsed?: boolean;
-	/** #5487: see {@link FileDiagnosticResult.serverNotReady}. */
-	serverNotReady?: ServerNotReady;
-	/**
-	 * #5258: what answered for this content, read by `resolvePrimaryVerdict`
-	 * and nothing else. Distinct from merely receiving an empty array.
-	 */
-	answer: PrimaryAnswer;
-	/**
-	 * #1470/#1493: server ids the touch carries no evidence for — an auxiliary whose
-	 * push wait was cut off by the aux grace timer (#1470), or one that stayed silent
-	 * with no stored publication for this content (#1493). Empty when every spawned
-	 * server got to answer. The touch's `answer` stays a confirmation in that case: the primary's
-	 * own confirmation is untouched, and conflating the two would report a hung or
-	 * silent opengrep as "typescript could not confirm clean", a different lie. The caller
-	 * demotes the FILE-level verdict to "unconfirmed" while keeping the primary line
-	 * honest.
-	 */
-	unconfirmedServerIds: readonly string[];
-	/** #6175: every primary declares it reports no diagnostics (wording only). */
-	primaryNoDiagnostics: boolean;
-	/** #6175: auxiliaries whose answer stands beside a no-diagnostics primary. */
-	answeredServerIds: readonly string[];
-	/**
-	 * #6083: did the primary answer this read? The touch's own shared
-	 * verdict (`touchPrimaryAnswered`), carried here so no verdict below
-	 * re-reads `diagnosticsUnsupportedServerIds` or `confirmation`.
-	 */
-	primaryAnswered: boolean;
-	/**
-	 * A custom server with no pull provider has not published (unconfirmed,
-	 * #5128) — the CAUSE label for the one rendering sentence and the
-	 * verdict's `unanswered: false` distinction, derived once at collect
-	 * from the touch's ids. Verdicts read `primaryAnswered`.
-	 */
-	primaryDiagnosticsUnsupported: boolean;
-	/**
-	 * #4322: the file has a language server, but the touch acquired only
-	 * auxiliaries (`inconclusiveReason: "primary-unavailable"`). Whatever the
-	 * result holds came from auxiliaries, so it is never a clean verdict for
-	 * the file.
-	 */
-	primaryUnavailable?: string;
-	/** #4403: why, so a count over many files can say it too. */
-	primaryUnavailableCause?: PrimaryUnavailableCause;
-	/**
-	 * #4322: this read acquired no client at all: the touch resolved none and
-	 * the `getDiagnostics` fallback's own health record says `no_clients`.
-	 * Whatever the result holds is the last known answer, from any server.
-	 * Read from this call's fallback, never from an earlier call's record.
-	 */
-	noClientAnswered?: true;
-	/**
-	 * #692: the file content read while collecting (undefined only when the
-	 * read itself failed) — reused by the widget-reconcile caller so it can
-	 * derive `fileRole` for `retagAuxiliaryDiagnostics`'s `skipTestFiles` gate
-	 * without a second disk read.
-	 */
-	content?: string;
-	/**
-	 * #1095: content binding of the collected result — whether these diagnostics
-	 * were computed against current disk. `boundToCurrentDisk === false` means the
-	 * server's view diverged from disk; the caller demotes such a result to
-	 * "unconfirmed" so a stale-but-fresh-looking result never re-cements the
-	 * widget (#1092). Undefined when no touch produced one (the getDiagnostics
-	 * fallback) → treated as "unknown" (no demotion). A warm-attach answer always
-	 * carries one (#5030).
-	 */
-	binding?: DiagnosticBinding;
-	/**
-	 * #4645: the warm incumbent's membership answer for this file. This process
-	 * has no live client to ask, so the demotion pipeline takes it in place of
-	 * its own probe; absent on every local read and from an older incumbent.
-	 */
-	projectIdentity?: TsserverProjectIdentity;
-};
-
-async function collectDiagnosticsForFile(
-	absPath: string,
-	lspService: NonNullable<ReturnType<typeof getLSPService>>,
-	/**
-	 * #3041: project root the per-rule `ignores` globs (#965) are resolved
-	 * against. ast-grep's LSP publishes per-document diagnostics without
-	 * applying them, so this standalone `source=lsp` query has to — the same
-	 * carve-out the NAPI runner applies on the same file. Positioned before the
-	 * optional parameters so it is structurally REQUIRED: an optional
-	 * `string | undefined` would silently disable the carve-out for whichever
-	 * caller forgot to pass it.
-	 */
-	scanRoot: string,
-	waitMs?: number,
-	serverScope: "primary" | "all" = "all",
-	// #4323: auxiliaries the operator's configuration turns off. Both the touch
-	// and the clientless fallback below leave them unacquired.
-	excludeServerIds?: ReadonlySet<string>,
-	/**
-	 * #5306: true only for the explicit single-file query (`runFileDiagnostics`).
-	 * It takes the global `lsp.queryMaxFileLines` line limit and lets an explicit
-	 * `waitMs` exceed the per-server aggregate wait. Batch, directory and sweep
-	 * callers leave it unset and keep the shared 5000-line bound and budgets.
-	 * It names the conversation that gets the answer (#6094) and the tool that
-	 * asked.
-	 */
-	explicitQuery?: { sessionId: string | undefined; source: string },
-): Promise<DiagnosticsCollectionResult> {
-	let timedOut = false;
-	let serverNotReady: ServerNotReady | undefined;
-	let content: string | undefined;
-	// `touchFile` is the authoritative collection boundary for every scope: it
-	// preserves per-touch timeout, content-binding, and silent-clean confirmation
-	// metadata while returning diagnostics from only the requested clients. The
-	// getDiagnostics fallback below remains for the two states a REAL service
-	// still reaches: the file read threw (no content to touch with), or the
-	// touch resolved no clients and returned `undefined` (clients/lsp/index.ts
-	// `touchFile`'s `no_clients`/`destroyed` returns). #2598 deleted the third
-	// reason — "an older/mock service without touchFile" — because the real
-	// `LSPService` has always defined the method unconditionally, so that arm
-	// was reachable only from a partial test double (AGENTS.md shape 7).
-	// #1179: the result is an explicit wrapper so side-channel fields survive
-	// array copies; confirmation was added when Marksman's lower-level clean verdict
-	// proved that a successful empty collection also needs explicit provenance.
-	let touched: TouchFileResult | undefined;
-	try {
-		content = fs.readFileSync(absPath, "utf-8");
-		const contentLimit = explicitQuery
-			? exceedsExplicitQueryLimits(content)
-			: exceedsLspSyncLimits(content);
-		if (contentLimit.tooLarge) {
-			const reason = `file too large for LSP diagnostics (${contentLimit.reason})`;
-			recordDegradationOnce({
-				kind: "lsp-diagnostics-file-too-large",
-				subject: absPath,
-				reason,
-			});
-			return {
-				diagnostics: [],
-				timedOut: false,
-				answer: "none",
-				unconfirmedServerIds: [],
-				primaryNoDiagnostics: false,
-				answeredServerIds: [],
-				primaryAnswered: false,
-				primaryDiagnosticsUnsupported: false,
-				content,
-				tooLargeReason: reason,
-			};
-		}
-		if (isWarmAttached()) {
-			// The local sweep's default service wait is bounded to the same
-			// 15-second per-file envelope used by the workspace sweep. An explicit
-			// waitMs remains the tighter caller-selected cap.
-			const attachedBudgetMs = waitMs ?? 15_000;
-			const attached = await tryWarmAttachedDiagnostics(
-				absPath,
-				content,
-				attachedBudgetMs,
-				"sweep",
-				serverScope === "all"
-					? enabledDefaultAuxiliaryServerIds(excludeServerIds)
-					: [],
-				undefined,
-				// #6433: the local touch below is a saved touch, so the warm request
-				// carries the same declaration.
-				true,
-			);
-			if (attached?.available) {
-				// #4944: the incumbent answers every auxiliary; a switched-off one's
-				// rows and coverage-gap name are not this check's answer.
-				const answer = dropExcludedServers(attached.response, excludeServerIds);
-				const scopedDiagnostics =
-					serverScope === "primary"
-						? answer.diagnostics.filter(
-								(item) => item.serverId === primaryServerId(absPath),
-							)
-						: answer.diagnostics;
-				const filtered = applyAuxiliarySuppressions(
-					scopedDiagnostics,
-					content,
-					{
-						fileRole: testGateRole(absPath),
-						filePath: absPath,
-						scanRoot,
-					},
-				);
-				return {
-					diagnostics: filtered,
-					timedOut: false,
-					// #1253: the incumbent's touch carries the same confirmation
-					// provenance a local touch does (an `available: true` answer is
-					// already gated on `fresh && !inconclusive`, but that is NOT
-					// evidence a silent-on-clean server was confirmed — only the
-					// explicit flag is). #1470: `"partial"` counts, for the same
-					// reason the local touch branch below accepts it — the
-					// incumbent's primary confirmed; only a named auxiliary did not.
-					// #5258 (#5658 review F1): this process has no local client, so
-					// the incumbent's kind is the whole answer. TypeScript used to
-					// fall through to a local classification that found no snapshot
-					// and read clean whatever the incumbent sent; an answer with no
-					// recognized kind now reads unconfirmed. The incumbent touches
-					// `with-auxiliary`, never the all-scope liveness gate; it
-					// confirms TypeScript on a publication, on the cascade class's
-					// judged silence, or on a lapsed wait its gate does not retire
-					// (#6026 owns that last path), so a confirmed kind is the
-					// incumbent's word, not proof of a publication.
-					answer: touchPrimaryAnswered(attached.response) ? "trusted" : "none",
-					// #1470: the incumbent's narrowed verdict, carried as an explicit DTO
-					// field across the socket. An older incumbent omits it → empty → the
-					// pre-#1470 handling, unchanged.
-					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
-					primaryNoDiagnostics: answer.primaryNoDiagnostics === true,
-					answeredServerIds: answer.answeredServerIds ?? [],
-					// #6083: the incumbent's verdict crosses the socket;
-					// ids never do, so the cause label derives from the
-					// verdict field as the local branch does (F3).
-					primaryAnswered: touchPrimaryAnswered(answer),
-					primaryDiagnosticsUnsupported:
-						answer.primaryAnswered === false && answer.inconclusive !== true,
-					...(answer.skipReason !== undefined && {
-						skipReason: answer.skipReason,
-					}),
-					content,
-					...(attached.response.projectIdentity !== undefined && {
-						projectIdentity: attached.response.projectIdentity,
-					}),
-					// #5030: the incumbent's content binding, so a stale-bound answer
-					// is demoted to unconfirmed (`boundMismatch`) like a local one. An
-					// incumbent that sends none reads as not current.
-					binding: warmAnswerBinding(answer),
-				};
-			}
-		}
-		touched = await lspService.touchFile(absPath, content, {
-			diagnostics: "document",
-			collectDiagnostics: true,
-			maxClientWaitMs: waitMs,
-			...(explicitQuery && {
-				explicitQuery: true,
-				sessionId: explicitQuery.sessionId,
-			}),
-			// #6094 r5: every route waits out a trait primary's
-			// progress-begin window inside its wait budget (#6094 r4);
-			// the #5306 `explicitQuery` wait floor above stays
-			// single-file only, so a batch `waitMs` never widens its touch.
-			waitOutProgressBeginWindow: true,
-			source: explicitQuery?.source ?? "lsp_diagnostics",
-			clientScope: serverScope,
-			excludeServerIds,
-			// #3405: the caller asked whether THIS file is clean right now, and the
-			// content above was just read from disk — so it is the file's saved
-			// state. Without the save a save-triggered server answers zero
-			// diagnostics for every file in the query, which this path would report
-			// as clean.
-			saved: true,
-		});
-		// #4322: a missing language server is not a deadline; it is reported
-		// through `primaryUnavailable` below, with its own wording.
-		timedOut =
-			touched?.inconclusive === true &&
-			touched.inconclusiveReason !== "primary-unavailable";
-		serverNotReady = serverNotReadyOf(touched);
-	} catch {
-		// Non-fatal: getDiagnostics may still have stale/health information.
-	}
-
-	// Only fall through to the unscoped getDiagnostics() read when the touch
-	// produced nothing to read — it threw, the file read threw before it ran, or
-	// it resolved no clients at all. When touched IS defined it's already the
-	// answer — reusing it is what makes serverScope:"primary" actually skip
-	// auxiliary scanners and drops the common case back to a single LSP round
-	// trip instead of two.
-	const diagnostics =
-		touched !== undefined
-			? touched.diags
-			: await lspService.getDiagnostics(
-					absPath,
-					waitMs !== undefined ? "document" : "full",
-					excludeServerIds,
-				);
-	// #4322: the fallback writes a health record on every path past root
-	// admission (touchFile declines an outside-root file before this runs), so
-	// this is the record of the answer just read.
-	const fallbackHealth =
-		touched === undefined
-			? (lspService.getDiagnosticsHealth?.(absPath) as
-					| LspHealthLike
-					| undefined)
-			: undefined;
-	// #586: honor each auxiliary profile's native inline-suppression comment
-	// (e.g. opengrep's `// nosemgrep`, #441) the same way the per-edit dispatch
-	// runner does — previously this standalone query path ignored it entirely.
-	// #692: also honor a profile's `skipTestFiles` gate (e.g. ast-grep, #687) —
-	// this standalone-query path had no test-file gating of its own, so an
-	// `lsp_diagnostics` check on a test file surfaced ast-grep findings the
-	// per-edit dispatch runner would have suppressed. `content` is only unset
-	// if the read itself failed above; fail-open (no filtering) rather than
-	// lose diagnostics over an unrelated read error.
-	const filtered =
-		content !== undefined
-			? applyAuxiliarySuppressions(diagnostics, content, {
-					fileRole: testGateRole(absPath),
-					filePath: absPath,
-					scanRoot,
-				})
-			: diagnostics;
-	// #1095: surface the touch's content binding (only a touch that resolved
-	// clients carries one; the getDiagnostics fallback leaves it undefined →
-	// "unknown", no demotion).
-	const binding = touched?.binding;
-	// #1470: `"partial"` counts here. The answer is about the PRIMARY's own
-	// verdict — and a partial touch is one whose primary confirmed while an
-	// auxiliary was cut off. Excluding it would render "Primary LSP:
-	// unconfirmed" for a primary that did confirm. The coverage gap is carried
-	// separately, below. A primary-scope touch runs the primary's own
-	// confirmation path (TypeScript's sync fallback included); an all-scope
-	// TypeScript touch can settle on the aggregate silent-clean gate without
-	// it, so its primary is checked again (`resolvePrimaryVerdict`).
-	const answer: PrimaryAnswer = !touchPrimaryAnswered(touched)
-		? "none"
-		: serverScope === "primary" || primaryServerId(absPath) !== "typescript"
-			? "trusted"
-			: "aggregate";
-	const primaryUnavailable = describePrimaryUnavailable(
-		touched,
-		fallbackHealth,
-		absPath,
-	);
-	const noClientAnswered =
-		fallbackHealth !== undefined &&
-		String(fallbackHealth.health ?? "").startsWith("no_clients");
-	return {
-		diagnostics: filtered,
-		timedOut,
-		...(timedOut && { waitLapsed: touchWaitLapsed(touched) }),
-		...(serverNotReady !== undefined && { serverNotReady }),
-		skipReason: touched?.skipReason,
-		answer,
-		...(noClientAnswered && { noClientAnswered: true as const }),
-		...(primaryUnavailable !== undefined && {
-			primaryUnavailable: primaryUnavailable.text,
-			primaryUnavailableCause: primaryUnavailable.cause,
-		}),
-		// #1470: only a touch that resolved clients contributes a coverage gap;
-		// the getDiagnostics fallback never reports one, which is honest — that
-		// path claims no confirmation at all.
-		unconfirmedServerIds: touchCoverageGap(touched),
-		primaryNoDiagnostics: touched?.primaryNoDiagnostics === true,
-		answeredServerIds: touched?.answeredServerIds ?? [],
-		primaryAnswered: touchPrimaryAnswered(touched),
-		// #6083: the cause label. The producer's unsupported ids, or its
-		// explicit `primaryAnswered: false` on a completed (non-inconclusive)
-		// touch — the warm-shaped touch whose ids never crossed. A touch
-		// that merely carries no confirmation is no-cause: it stays the
-		// `unanswered` read below, whose rows write no footer row.
-		primaryDiagnosticsUnsupported:
-			touched?.primaryAnswered === false && touched.inconclusive !== true
-				? true
-				: touched?.primaryAnswered === undefined &&
-					(touched?.diagnosticsUnsupportedServerIds ?? []).length > 0,
-		content,
-		binding,
-	};
 }
 
 /**
@@ -1510,6 +946,12 @@ export function describePrimaryUnavailable(
 		cause,
 	};
 }
+
+/** The sentences a collected answer carries; the collecting module holds none. */
+const collectionWords: CollectionWords = {
+	tooLarge: (why) => `file too large for LSP diagnostics (${why})`,
+	primaryUnavailable: describePrimaryUnavailable,
+};
 
 function diagnosticsToFileDiags(
 	file: string,
@@ -2264,6 +1706,7 @@ async function collectFileDiagnosticResult(
 		file,
 		lspService,
 		cwd,
+		collectionWords,
 		waitMs,
 		serverScope,
 		excludeServerIds,
@@ -2465,6 +1908,7 @@ export async function checkFile(
 		absPath,
 		lspService,
 		options.cwd,
+		collectionWords,
 		options.waitMs,
 		options.serverScope,
 		options.excludeServerIds,
@@ -3179,6 +2623,39 @@ function unconfirmedReasonClause(
 }
 
 /**
+ * #631: fan `mapper` out across `items` (a batch/directory file list) while
+ * respecting per-LSP-server affinity — previously this was a flat,
+ * server-oblivious bounded-concurrency pool (up to `concurrency` files
+ * in flight at once, regardless of which server they belonged to). That let
+ * a single-language batch (the common case) fire many concurrent touches at
+ * the SAME shared, single-threaded LSP server — exactly the pattern #387
+ * found doesn't parallelize (it queues server-side and cascades per-file
+ * timeouts by queue position) and that `runWorkspaceDiagnostics` (the engine
+ * behind `lens_diagnostics mode=full`) has been protected against since #387.
+ *
+ * Groups `items` by primary server via `groupFilesByPrimaryServer` (the same
+ * grouping key `runWorkspaceDiagnostics` uses) and schedules them with
+ * `runPerServerGroups` (both extracted from `clients/lsp/index.ts` so this
+ * tool shares the real primitive instead of a second hand-copied
+ * implementation): at most one in-flight `mapper` call per server group,
+ * parallelized across distinct groups up to `concurrency`. A single-language
+ * batch collapses to one group and runs effectively serially regardless of
+ * `concurrency` — the CORRECT, intended #387 behavior, not a regression.
+ *
+ * Result order matches `items`' original order (not completion order),
+ * matching the old flat pool's positional-assignment behavior — callers may
+ * depend on `results[i]` corresponding to `items[i]`.
+ *
+ * #667: before a group's own per-file loop starts, calls the shared
+ * `LSPService.ensureWarmForSweep` warm-check/ensure-warm step (the same one
+ * `runWorkspaceDiagnostics` uses for `lens_diagnostics mode=full`) against
+ * the group's first file — a no-op when that group's primary server already
+ * demonstrated readiness earlier this session, one bounded warm-up round
+ * trip otherwise. Fixes the first-few-files-eat-cold-start-timeouts pattern
+ * for THIS tool's batch/directory sweep the same way #667 fixed it for the
+ * workspace-diagnostics sweep.
+ */
+/**
  * Fan out `collectFileDiagnosticResult` across a file list at bounded
  * concurrency and reduce the results into the shape `runBatchFileDiagnostics`
  * renders for a file list and a folder. It does NOT touch the confirmed/
@@ -3418,91 +2895,6 @@ async function collectBatchDiagnostics(
 		plan,
 		primaryCandidates: plan.inline.filter(isPrimaryRow),
 	};
-}
-
-/**
- * #3965: resolve a `paths` entry list into the concrete files a batch check
- * scans. A directory entry expands through the scalar `path` route's own
- * bounded walk ({@link collectDirectoryScanFiles}) — same exclusions, same
- * scan-language decision; a file entry keeps its exact existing semantics
- * (input order preserved, explicit duplicates kept, a nonexistent entry kept
- * so the per-file collector's `path not found` failure survives). A file
- * named explicitly anywhere in the list is never re-added by a directory that
- * contains it, so overlapping entries check each file once.
- *
- * `directoriesWithoutFiles` carries the requested directories that yielded no
- * eligible file (empty, unreadable, or fully excluded): the caller renders
- * them as "no supported source files", not as per-file failures.
- */
-async function expandPathsToFiles(
-	cwd: string,
-	rawPaths: string[],
-	// #5371: entries the shared reader already resolved (and expanded from a
-	// glob) skip the host resolver — running `resolveHostToolPath` twice on a
-	// path it produced is the #5047 F2 fold.
-	pathsAlreadyResolved = false,
-): Promise<{
-	files: string[];
-	directoriesWithoutFiles: string[];
-	capped: boolean;
-}> {
-	const explicitFiles: string[] = [];
-	const directories: string[] = [];
-	const seenFileKeys = new Set<string>();
-	for (const entry of rawPaths) {
-		const abs = normalizeMapKey(
-			pathsAlreadyResolved ? entry : resolveHostToolPath(entry, cwd),
-		);
-		let stat: fs.Stats | undefined;
-		try {
-			stat = fs.statSync(abs);
-		} catch {
-			// Nonexistent on disk. Kept as a file entry below so the per-file
-			// collector still reports `path not found` — a caller that names a
-			// path must never read its absence as a clean answer.
-		}
-		if (stat?.isDirectory()) {
-			directories.push(abs);
-		} else {
-			explicitFiles.push(abs);
-			seenFileKeys.add(abs);
-		}
-	}
-
-	const files = [...explicitFiles];
-	const directoriesWithoutFiles: string[] = [];
-	let capped = false;
-	for (const directory of directories) {
-		// The budget is shared across the whole request: a directory expands only
-		// into what is left of MAX_FILES, so a list of directories cannot exceed
-		// the single-directory route's own bound. Files an earlier entry already
-		// covers are dropped BEFORE the budget is spent, so overlapping or
-		// duplicate entries neither truncate early nor read as capped.
-		const collected = await collectDirectoryScanFiles(
-			directory,
-			MAX_FILES - files.length,
-			seenFileKeys,
-		);
-		capped ||= collected.capped;
-		// Only a directory that held NO eligible file is "without files"; one
-		// fully covered by an earlier entry, or starved by the shared budget,
-		// held files and is not an empty answer.
-		if (collected.eligible === 0) directoriesWithoutFiles.push(directory);
-		for (const file of collected.files) {
-			seenFileKeys.add(normalizeMapKey(file));
-			files.push(file);
-		}
-	}
-	if (capped) {
-		// Bounded, once per workspace: the request asked for more eligible files
-		// than the walk bound admits. The rendered result discloses the same cap.
-		recordDegradationOnce({
-			kind: "lsp-diagnostics-paths-cap",
-			subject: cwd,
-			reason: `paths directory expansion reached the ${MAX_FILES}-file cap; later entries were not checked`,
-		});
-	}
-	return { files, directoriesWithoutFiles, capped };
 }
 
 /**
@@ -3816,81 +3208,6 @@ async function runBatchFileDiagnostics(
 			lspHealthWarnings:
 				lspHealthWarnings.length > 0 ? lspHealthWarnings : undefined,
 		},
-	};
-}
-
-/**
- * The scan-language DECISION `runDirectoryDiagnostics` makes, pulled out as
- * its own function so `tests/tools/lsp-diagnostics-scan-family.test.ts` can
- * pin it against the golden `LANG_EXTENSIONS` table for every 1- and
- * 2-extension combination in that table's universe without spinning up one
- * real directory (and the full LSP-mocked tool) per combination — `hasMatch`
- * is the only I/O-shaped seam, so the caller decides whether it is backed by
- * a real `collectFiles` walk (production) or an in-memory extension-set probe
- * (tests).
- *
- * Walks `SCAN_LANGUAGE_PRIORITY`'s FAMILIES in order and unions each member
- * id's {@link extensionsForLanguage} into ONE `hasMatch` call — the first
- * family with any match wins the whole directory for this pass. Grouping by
- * family (not trying each id alone) is what makes a directory mixing BOTH
- * extensions of a registry-split pair (`.ts`+`.tsx`, `.css`+`.scss`, ...)
- * behavior-preserving vs the pre-#2434 bundled-key table: a flat per-id loop
- * stopped at the first id with ANY match, silently losing the sibling half of
- * a split pair present in the same directory (#2458 fix-round F1).
- */
-export async function resolveDirectoryScanExtensions(
-	hasMatch: (extensions: readonly string[]) => boolean | Promise<boolean>,
-): Promise<readonly string[] | undefined> {
-	for (const family of SCAN_LANGUAGE_PRIORITY) {
-		const exts = family.flatMap((languageId) =>
-			extensionsForLanguage(languageId),
-		);
-		if (await hasMatch(exts)) {
-			return exts;
-		}
-	}
-	return undefined;
-}
-
-/**
- * #3965: the bounded directory collection the scalar `path` route
- * ({@link runDirectoryDiagnostics}) and the `paths` batch's directory
- * expansion ({@link expandPathsToFiles}) both use — ONE walker with the one
- * exclusion rule (`projectIgnorePredicate`) and the one scan-language decision
- * (`resolveDirectoryScanExtensions`), never a second traversal. `maxFiles`
- * bounds the returned list (the caller owns the budget across a multi-entry
- * `paths` request); `capped` reports that the directory held more eligible
- * files than that bound, so the caller discloses the truncation instead of
- * silently narrowing the scan (AGENTS.md shape 10).
- */
-async function collectDirectoryScanFiles(
-	absPath: string,
-	maxFiles: number,
-	// Files the caller already covers (the `paths` batch's earlier entries),
-	// keyed by `normalizeMapKey`. They are dropped before `maxFiles` is applied.
-	seen: ReadonlySet<string> = new Set(),
-): Promise<{ files: string[]; capped: boolean; eligible: number }> {
-	const isIgnored = projectIgnorePredicate(absPath);
-	let collectedFiles: string[] = [];
-	await resolveDirectoryScanExtensions(async (exts) => {
-		collectedFiles = await collectFiles(
-			absPath,
-			[...exts],
-			// At most `seen.size` collected files can be dropped below, so this
-			// walk still sees `maxFiles + 1` new files when the directory has them.
-			maxFiles + seen.size + 1,
-			isIgnored,
-		);
-		return collectedFiles.length > 0;
-	});
-	const fresh = collectedFiles.flatMap((file) =>
-		seen.has(normalizeMapKey(file)) ? [] : [file],
-	);
-	return {
-		files: fresh.slice(0, maxFiles),
-		capped: fresh.length > maxFiles,
-		// Raw count: a directory whose files are all `seen` is not empty.
-		eligible: collectedFiles.length,
 	};
 }
 
