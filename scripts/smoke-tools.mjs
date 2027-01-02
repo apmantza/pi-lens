@@ -788,6 +788,15 @@ const FIXTURES = [
 		tools: ["golangci-lint"],
 		expectDiagnostic: true,
 	},
+	// #6775: a sibling that does not compile stops `go vet` for the package.
+	{
+		lang: "go-vet-broken-sibling",
+		dir: "tests/fixtures/tool-smoke/go-vet-broken-sibling",
+		file: "bad.go",
+		targets: ["go-vet"],
+		tools: [],
+		expectDiagnostic: true,
+	},
 	{
 		lang: "helm-render",
 		dir: "tests/fixtures/tool-smoke/helm-render",
@@ -3637,6 +3646,16 @@ const AUTOFIX_FIXTURES = [
 		lang: "go",
 		expected: "package main\n\nfunc main() {\n\tx := 1\n\t_ = x\n}\n",
 		dir: "tests/fixtures/autofix-smoke/go",
+		file: "main.go",
+		tool: "golangci-lint",
+		tools: ["golangci-lint"],
+	},
+	{
+		// #6775: a package of two files. Only the edited one is rewritten; the
+		// folder event fails on any change to lib.go.
+		lang: "go-package",
+		expected: "package main\n\nfunc main() {\n\tx := helper()\n\t_ = x\n}\n",
+		dir: "tests/fixtures/autofix-smoke/go-package",
 		file: "main.go",
 		tool: "golangci-lint",
 		tools: ["golangci-lint"],

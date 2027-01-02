@@ -22,6 +22,8 @@ import {
 } from "./finding-delivery-gate.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
+import { goLintTarget } from "./go-client.js";
+import { withOwnFilePatch } from "./golangci-file-patch.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
@@ -950,14 +952,23 @@ async function tryGolangciLintFix(
 	// config-first tool).
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "golangci-lint");
 	if (!cmd) return { changed: false };
+	// #6775: given one file, golangci-lint compiles it alone and fixes nothing
+	// in a package of several. With no tags the file's package is named only when
+	// a plain build loads it.
+	const absPath = path.resolve(cwd, filePath);
 	if (writeHold) await writeHold.acquire();
-	return detectFileChangedAfterCommand(
-		filePath,
-		cmd,
-		["run", "--fix", filePath],
-		cwd,
-		getAutofixCapability("golangci-lint"),
-	);
+	const target = await goLintTarget(cwd, absPath, [], Date.now() + 30_000);
+	const fix = (args: string[]) =>
+		detectFileChangedAfterCommand(
+			filePath,
+			cmd,
+			["run", "--fix", ...args],
+			cwd,
+			getAutofixCapability("golangci-lint"),
+		);
+	if (target === absPath) return fix([filePath]);
+	// `--fix` rewrites every file with a finding, so a patch narrows it.
+	return withOwnFilePatch(cwd, absPath, (flags) => fix([...flags, target]));
 }
 
 async function tryMarkdownlintFix(

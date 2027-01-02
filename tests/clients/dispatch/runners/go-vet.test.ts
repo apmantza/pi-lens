@@ -72,6 +72,13 @@ function goResult(stdout = "", status = 0, stderr = "") {
 	>;
 }
 
+/** `go vet` saying `out`; `-json` exits 0, the package having been judged. */
+function vetSays(out: ReturnType<typeof goResult>) {
+	safeSpawnAsync.mockImplementation(async (_exe: string, args: string[]) =>
+		args[1] === "-json" ? goResult() : out,
+	);
+}
+
 describe("go-vet runner", () => {
 	let runner: typeof import("../../../../clients/dispatch/runners/go-vet.js");
 
@@ -159,7 +166,7 @@ describe("go-vet runner", () => {
 	});
 
 	it("returns succeeded when only a sibling file has issues", async () => {
-		safeSpawnAsync.mockResolvedValue(
+		vetSays(
 			goResult(
 				'sub/a.go:7:2: fmt.Printf format %d has arg "s" of wrong type string\n',
 				1,
@@ -270,7 +277,7 @@ async function dispatchGoVet(
 		);
 		fs.writeFileSync(filePath, "package sub\n");
 
-		safeSpawnAsync.mockResolvedValue(goResult(vetOutput, status));
+		vetSays(goResult(vetOutput, status));
 		const { createDispatchContext, dispatchForFile, RunnerRegistry } =
 			await import("../../../../clients/dispatch/dispatcher.js");
 		const goVet = (

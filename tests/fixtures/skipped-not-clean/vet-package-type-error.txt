@@ -1,0 +1,3 @@
+# smoke
+# [smoke]
+vet: ./broken.go:4:17: cannot use 1 (untyped int constant) as string value in variable declaration
