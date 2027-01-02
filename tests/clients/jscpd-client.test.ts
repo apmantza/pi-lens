@@ -381,6 +381,9 @@ describe("jscpd-client", () => {
 
 	for (const lang of [
 		{ name: "Python", file: "main.py", body: "x = 1\n" },
+		{ name: "Python stub", file: "main.pyi", body: "x: int = 1\n" },
+		{ name: "Ruby Rake", file: "main.rake", body: "task :x do\nend\n" },
+		{ name: "Dart", file: "main.dart", body: "void main() {}\n" },
 		{ name: "Go", file: "main.go", body: "package main\n" },
 		{ name: "Rust", file: "lib.rs", body: "pub fn x() {}\n" },
 		{ name: "Java", file: "App.java", body: "class App {}\n" },
@@ -423,6 +426,41 @@ describe("jscpd-client", () => {
 			}
 		});
 	}
+
+	it("does NOT scan non-program names (.json/.md/.css/.vue/Makefile/Dockerfile) (#6384)", async () => {
+		const { JscpdClient } = await import("../../clients/jscpd-client.js");
+		const safeSpawnMod = await import("../../clients/safe-spawn.js");
+		const { tmpDir } = setupTestEnvironment("pi-lens-jscpd-");
+		try {
+			for (const name of [
+				"a.json",
+				"a.md",
+				"a.css",
+				"a.vue",
+				"Makefile",
+				"Dockerfile",
+			]) {
+				fs.writeFileSync(path.join(tmpDir, name), "x\n");
+			}
+			const client = new JscpdClient(false) as unknown as {
+				scan: (
+					cwd: string,
+					minLines: number,
+					minTokens: number,
+					isTsProject: boolean,
+				) => Promise<{ success: boolean; clones: unknown[] }>;
+				ensureAvailable: (cwd: string) => Promise<boolean>;
+			};
+			await client.ensureAvailable(process.cwd());
+			vi.mocked(safeSpawnMod.safeSpawnAsync).mockClear();
+			const result = await client.scan(tmpDir, 5, 50, false);
+			expect(result.success).toBe(true);
+			expect(result.clones).toEqual([]);
+			expect(safeSpawnMod.safeSpawnAsync).not.toHaveBeenCalled();
+		} finally {
+			await cleanupTestEnvironmentsDrained("pi-lens-jscpd-");
+		}
+	});
 
 	it("does NOT scan languages without a jscpd tokenizer (e.g. Gleam, Zig, Fish)", async () => {
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
