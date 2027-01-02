@@ -111,7 +111,15 @@ describe("gopls's config", () => {
 		expect(read("go")).toEqual(dirs("member", "w", "dep", "x"));
 	});
 
+	// Recurrence: `go` reads `use member` as a folder; it was dropped.
+	it("reads a use entry without ./ as a folder", () => {
+		write("go.work", "go 1.22\nuse member\n");
+		write("member/go.mod", "module m\nreplace a => ../../a\n");
+		expect(read("go")).toEqual(dirs("a"));
+	});
+
 	it.each([
+		"replace example.com/dep => example.com/fork\n",
 		'replace example.com/dep => "../a dep"\n',
 		"replace example.com/dep ../dep\n",
 		"replace example.com/dep => ../dep v1.0.0 extra\n",

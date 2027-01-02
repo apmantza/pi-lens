@@ -136,7 +136,7 @@ const GO_VERBS = new Set(
 		" ",
 	),
 );
-/** A `replace` target or `use` entry that is a folder, not a module path. */
+/** A `replace` target that is a folder, not a module path. */
 const isGoFolder = (text: string): boolean =>
 	/^(?:\.\.?(?:[/\\]|$)|\/|[A-Za-z]:[/\\])/.test(text);
 
@@ -175,12 +175,17 @@ function readGoFile(declared: Declared, file: string): string[] {
 					continue;
 			}
 		} else if (verb !== "use" && GO_VERBS.has(verb)) continue;
-		if (target === undefined || /["`]/.test(target)) {
+		// `use` always names a folder; so does a `replace` with no version.
+		if (
+			target === undefined ||
+			/["`]/.test(target) ||
+			(verb === "replace" && !isGoFolder(target))
+		) {
 			declared.unreadable.push({
 				file,
 				detail: "a line that is not read: " + line.trim().slice(0, 80),
 			});
-		} else if (isGoFolder(target)) {
+		} else {
 			const dir = entryDir(file, target);
 			declared.dirs.push(dir);
 			if (verb === "use") used.push(dir);
