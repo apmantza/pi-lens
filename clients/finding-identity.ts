@@ -403,8 +403,7 @@ export function retainRecordedFindings<
 		if (!texts) {
 			texts = new Map();
 			for (const row of byIdentity.get(key)?.rows ?? []) {
-				const text = keys.observed(row.d);
-				if (text !== undefined) file(texts, text, row.d, row.order);
+				file(texts, keys.observed(row.d), row.d, row.order);
 			}
 			byText.set(key, texts);
 		}

@@ -40,6 +40,7 @@ import {
 	isDeferredThisSession,
 	markDisposition,
 	_setMultiFileReadForTests,
+	strictAnchorSpan,
 } from "../../clients/diagnostic-dispositions.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
@@ -1751,3 +1752,11 @@ function splitsOf(text: string, run: () => void): number {
 	}
 	return count;
 }
+
+// #6911: the span is the reader's number spelled as `lineContentHash` spells
+// it; a lost leading zero would orphan every stored strict anchor of the line.
+describe("strictAnchorSpan", () => {
+	it("keeps the hash's leading zero", () => {
+		expect(strictAnchorSpan("x(5);", 1)).toBe("093b3108");
+	});
+});
