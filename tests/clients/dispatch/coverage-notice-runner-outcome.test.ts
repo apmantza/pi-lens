@@ -13,6 +13,7 @@
  * under test.
  */
 
+import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	COLLECT_LATER_THRESHOLD_MS,
@@ -242,7 +243,9 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 		// A runner observed over the collect-later threshold parks on the edit as
 		// `pending`; the same in-flight gate must withhold the notice for it.
 		observeRunnerLatency({
-			projectRoot: "/project",
+			// Resolved as the dispatch context resolves it: on Windows the bare form
+			// names another key, the runner runs inline and the call never returns.
+			projectRoot: path.resolve("/project"),
 			runnerId: "lsp",
 			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
 		});
