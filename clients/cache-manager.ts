@@ -40,12 +40,6 @@ import {
 } from "./path-types.js";
 import { realIsPidAlive } from "./pid-liveness.js";
 import type { AnalysisRootMode } from "./analysis-root.js";
-import { isJstsFactFile } from "./file-kinds.js";
-
-// Non-JS/TS source extensions jscpd can re-scan; the JS/TS family answers
-// through the registry seam (`isJstsFactFile`) (#5446).
-const JSCPD_RESCAN_OTHER_EXTENSIONS =
-	/\.(py|go|rs|rb|java|cs|php|cpp|c|h|hpp|swift|kt)$/i;
 
 // --- Types ---
 
@@ -1222,17 +1216,6 @@ export class CacheManager {
 	isMaxCyclesExceeded(cwd: string, sessionId?: string): boolean {
 		const state = this.readTurnState(cwd, sessionId);
 		return state.turnCycles >= state.maxCycles;
-	}
-
-	/**
-	 * Get files that need jscpd re-scan (any edit).
-	 * Only returns source code files jscpd can meaningfully analyse.
-	 */
-	getFilesForJscpd(cwd: string, sessionId?: string): string[] {
-		const state = this.readTurnState(cwd, sessionId);
-		return Object.keys(state.files).filter(
-			(f) => isJstsFactFile(f) || JSCPD_RESCAN_OTHER_EXTENSIONS.test(f),
-		);
 	}
 
 	/**
