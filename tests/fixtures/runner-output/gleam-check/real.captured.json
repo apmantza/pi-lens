@@ -2,31 +2,27 @@
 	"provenance": {
 		"runner": "gleam-check",
 		"tool": "gleam",
-		"version": "1.19.2",
+		"version": "1.20.0",
 		"command": "gleam check",
 		"argv": [
 			"check"
 		],
-		"workspace": "tests/fixtures/tool-smoke/gleam",
-		"platform": "linux-x64",
-		"capturedAt": "2026-10-14",
 		"versionArgv": [
 			"--version"
-		]
+		],
+		"workspace": "tests/fixtures/tool-smoke/gleam",
+		"platform": "linux-x64",
+		"capturedAt": "2027-01-02"
 	},
-	"file": "src/smoke.gleam",
-	"exitCode": 1,
-	"stdout": "",
-	"stderr": "  Resolving versions\n   Checking smoke\nerror: Type mismatch\n  ┌─ __WORKSPACE__/src/smoke.gleam:4:3\n  │\n4 │   \"not an int\"\n  │   ^^^^^^^^^^^^\n\nThe type of this returned value doesn't match the return type\nannotation of this function.\n\nExpected type:\n\n    Int\n\nFound type:\n\n    String\n\n",
 	"availability": [
 		{
 			"command": "gleam",
 			"argv": [
 				"--version"
 			],
-			"version": "1.19.2",
+			"version": "1.20.0",
 			"exitCode": 0,
-			"stdout": "gleam 1.19.2\n",
+			"stdout": "gleam 1.20.0\n",
 			"stderr": ""
 		}
 	],
@@ -36,9 +32,13 @@
 		"argv": [
 			"check"
 		],
-		"version": "1.19.2",
+		"version": "1.20.0",
 		"exitCode": 0,
 		"stdout": "",
-		"stderr": "  Resolving versions\n   Checking smoke\n   Compiled in 0.27s\n"
-	}
+		"stderr": "  Resolving versions\n   Checking smoke\n   Compiled in 0.32s\n"
+	},
+	"file": "src/smoke.gleam",
+	"exitCode": 1,
+	"stdout": "",
+	"stderr": "  Resolving versions\n   Checking smoke\nerror: Type mismatch\n  ┌─ __WORKSPACE__/src/smoke.gleam:4:3\n  │\n4 │   \"not an int\"\n  │   ^^^^^^^^^^^^\n\nThe type of this returned value doesn't match the return type\nannotation of this function.\n\nExpected type:\n\n    Int\n\nFound type:\n\n    String\n\n"
 }
