@@ -5746,6 +5746,12 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		await waitForPublished("cold-deleted", file, mark);
 		markEdit([file, fileB]);
 		const text = await turnEnd();
+		// #6758: a missing file is not a failed read, so no degradation record.
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "lsp-late-primary-open",
+			),
+		).toEqual([]);
 		expect(text).toContain("COLD-DELETED-ERR");
 		expect(
 			peekPendingLatePrimaryCoverage().filter((p) => p.filePath === fileB),
@@ -6170,8 +6176,8 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			"resolveServerRoot",
 		);
 		rootSpy.mockClear();
-		await service.reconcilePendingPrimaryOpen(file, "cold-limit-turn");
-		await service.reconcilePendingPrimaryOpen(undefined, "cold-limit-turn");
+		await service.owedAnswers.openOwed(file, "cold-limit-turn");
+		await service.owedAnswers.openOwed(undefined, "cold-limit-turn");
 		expect(rootSpy).not.toHaveBeenCalled();
 		rootSpy.mockRestore();
 		expect(
@@ -7657,7 +7663,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, "cold-readonly-pre-save");
+		await service.owedAnswers.openOwed(file, "cold-readonly-pre-save");
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didOpens).toHaveLength(1);
 		expect(cold.didSaves).toHaveLength(1);
@@ -7699,7 +7705,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didOpens).toHaveLength(1);
 		expect(cold.didSaves).toHaveLength(1);
@@ -7749,7 +7755,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length === 2, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(2);
 		expect(
@@ -7802,12 +7808,12 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const client = [...(service as any).state.clients.values()][0] as any;
 		const restore = failDidSave(client);
 		try {
-			await service.reconcilePendingPrimaryOpen(file, serverId);
+			await service.owedAnswers.openOwed(file, serverId);
 			expect(cold.didSaves).toHaveLength(0);
 		} finally {
 			restore();
 		}
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(cold.didSaves[0]?.text).toBe(editText);
@@ -7843,7 +7849,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(cold.didSaves[0]?.text).toBeUndefined();
@@ -7906,7 +7912,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, "cold-readonly-pre-pull");
+		await service.owedAnswers.openOwed(file, "cold-readonly-pre-pull");
 		expect(await until(() => cold.pulls.length > 0, 5_000)).toBe(true);
 		expect(cold.didOpens).toHaveLength(1);
 		expect(cold.pulls).toHaveLength(1);
@@ -7998,7 +8004,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				5_000,
 			),
 		).toBe(true);
-		await service.reconcilePendingPrimaryOpen(file, "cold-readonly-no-answer");
+		await service.owedAnswers.openOwed(file, "cold-readonly-no-answer");
 		expect(cold.didSaves).toHaveLength(1);
 		for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 1; turn += 1) {
 			markEdit();
@@ -8089,10 +8095,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return originalOpen(...args);
 			});
 		try {
-			const reconciling = service.reconcilePendingPrimaryOpen(
-				file,
-				"cold-stamp",
-			);
+			const reconciling = service.owedAnswers.openOwed(file, "cold-stamp");
 			await entered.promise;
 			writeDisk(newText);
 			await service.touchFile(file, newText, {
@@ -8121,7 +8124,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			release.resolve();
 			openSpy.mockRestore();
 		}
-		await service.reconcilePendingPrimaryOpen(file, "cold-stamp");
+		await service.owedAnswers.openOwed(file, "cold-stamp");
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.texts.at(-1)).toBe(newText);
 		expect(
@@ -8181,7 +8184,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			"ensureClientForServer",
 		);
 		try {
-			await service.reconcilePendingPrimaryOpen(file, "cold-owed");
+			await service.owedAnswers.openOwed(file, "cold-owed");
 			expect(announceSpy).not.toHaveBeenCalled();
 			expect(markTouchedSpy).not.toHaveBeenCalled();
 			expect(ensureSpy).not.toHaveBeenCalled();
@@ -8251,7 +8254,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return originalOpen(...args);
 			});
 		try {
-			await service.reconcilePendingPrimaryOpen(file, "cold-reject");
+			await service.owedAnswers.openOwed(file, "cold-reject");
 			expect(
 				pendingPairServed(
 					peekPendingLatePrimaryCoverage().find(
@@ -8262,7 +8265,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			expect(cold.didSaves).toHaveLength(0);
 			expect(cold.pulls).toHaveLength(0);
 			expect(cold.texts).toEqual([content]);
-			await service.reconcilePendingPrimaryOpen(file, "cold-reject");
+			await service.owedAnswers.openOwed(file, "cold-reject");
 		} finally {
 			openSpy.mockRestore();
 		}
@@ -8276,7 +8279,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(cold.didSaves).toHaveLength(0);
 		expect(cold.pulls).toHaveLength(0);
 		expect(cold.texts).toEqual([content]);
-		await service.reconcilePendingPrimaryOpen(file, "cold-reject");
+		await service.owedAnswers.openOwed(file, "cold-reject");
 		expect(await until(() => cold.pulls.length > 0, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(cold.texts.at(-1)).toBe(editText);
@@ -8321,7 +8324,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			.spyOn(client.notify, "save")
 			.mockResolvedValueOnce(false);
 		try {
-			await service.reconcilePendingPrimaryOpen(file, "cold-save-retry");
+			await service.owedAnswers.openOwed(file, "cold-save-retry");
 		} finally {
 			saveSpy.mockRestore();
 		}
@@ -8333,7 +8336,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			),
 		).toBe(false);
 		expect(cold.didSaves).toHaveLength(0);
-		await service.reconcilePendingPrimaryOpen(file, "cold-save-retry");
+		await service.owedAnswers.openOwed(file, "cold-save-retry");
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(
 			pendingPairServed(
@@ -8386,7 +8389,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return originalOpen(...args);
 			});
 		try {
-			await service.reconcilePendingPrimaryOpen(file, "cold-timeout");
+			await service.owedAnswers.openOwed(file, "cold-timeout");
 		} finally {
 			openSpy.mockRestore();
 			vi.unstubAllEnvs();
@@ -8400,7 +8403,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		).toBe(false);
 		expect(cold.didSaves).toHaveLength(0);
 		expect(cold.texts).toEqual([content]);
-		await service.reconcilePendingPrimaryOpen(file, "cold-timeout");
+		await service.owedAnswers.openOwed(file, "cold-timeout");
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.texts.at(-1)).toBe(editText);
 		expect(
@@ -8452,10 +8455,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			{ saved: true, silent: false },
 		);
 		expect(holderStamp(header)).toBe(0);
-		await service.reconcilePendingPrimaryOpen(
-			header,
-			"cold-save-freshness-open",
-		);
+		await service.owedAnswers.openOwed(header, "cold-save-freshness-open");
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(holderStamp(header)).toBeGreaterThan(0);
 		const client = [...(service as any).state.clients.values()][0] as any;
@@ -8529,10 +8529,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			{ saved: true, silent: false },
 		);
 		expect(holderStamp(header)).toBe(0);
-		await service.reconcilePendingPrimaryOpen(
-			header,
-			"cold-save-freshness-skip",
-		);
+		await service.owedAnswers.openOwed(header, "cold-save-freshness-skip");
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didOpens).toHaveLength(2);
 		expect(holderStamp(header)).toBeGreaterThan(0);
@@ -8591,7 +8588,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const client = [...(service as any).state.clients.values()][0] as any;
 		const restore = failDidSave(client);
 		try {
-			await service.reconcilePendingPrimaryOpen(file, serverId);
+			await service.owedAnswers.openOwed(file, serverId);
 			expect(
 				pendingPairServed(
 					peekPendingLatePrimaryCoverage().find(
@@ -8610,7 +8607,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		} finally {
 			restore();
 		}
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(
 			pendingPairServed(
@@ -8657,7 +8654,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const client = [...(service as any).state.clients.values()][0] as any;
 		const restore = failDidSave(client);
 		try {
-			await service.reconcilePendingPrimaryOpen(file, serverId);
+			await service.owedAnswers.openOwed(file, serverId);
 			expect(
 				pendingPairServed(
 					peekPendingLatePrimaryCoverage().find(
@@ -8670,7 +8667,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		} finally {
 			restore();
 		}
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(
 			pendingPairServed(
@@ -8713,7 +8710,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				undefined,
 				{ saved: true, silent: false },
 			);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(holderStamp(file)).toBeGreaterThan(0);
@@ -8755,7 +8752,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(cold.didOpens).toHaveLength(1);
 		expect(cold.didSaves).toHaveLength(0);
 		expect(
@@ -8770,7 +8767,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(holderStamp(file)).toBeGreaterThan(0);
 		const stamped = holderStamp(file);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(
 			pendingPairServed(
 				peekPendingLatePrimaryCoverage().find(
@@ -8814,10 +8811,10 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.texts.length === 2, 2_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(0);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		await client.pingLiveness?.(5_000);
 		expect(cold.texts).toHaveLength(2);
 		expect(cold.didSaves).toHaveLength(0);
@@ -8825,7 +8822,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(cold.saveTexts).toEqual([editText]);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		await client.pingLiveness?.(5_000);
 		expect(cold.texts).toHaveLength(2);
 		expect(cold.didSaves).toHaveLength(1);
@@ -8870,12 +8867,12 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.texts.length === 2, 2_000)).toBe(true);
 		cold.publish(1);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		await client.pingLiveness?.(5_000);
 		expect(cold.texts).toHaveLength(2);
 		expect(cold.didSaves).toHaveLength(1);
@@ -8919,11 +8916,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(cold.didSaves).toHaveLength(0);
 		const client = [...(service as any).state.clients.values()][0] as any;
 		await client.closeDocument(file);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didOpens).toHaveLength(2);
 		expect(cold.didSaves).toHaveLength(1);
@@ -8982,7 +8979,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			undefined,
 			{ saved: true, silent: false },
 		);
-		await service.reconcilePendingPrimaryOpen(header, "cold-peer-save-a");
+		await service.owedAnswers.openOwed(header, "cold-peer-save-a");
 		expect(await until(() => a.didSaves.length > 0, 5_000)).toBe(true);
 		const clients = [...(service as any).state.clients.entries()] as Array<
 			[string, any]
@@ -9042,7 +9039,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				undefined,
 				{ saved: true, silent: false },
 			);
-			await service.reconcilePendingPrimaryOpen(header, serverId);
+			await service.owedAnswers.openOwed(header, serverId);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -9091,7 +9088,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const client = [...(service as any).state.clients.values()][0] as any;
 		const restore = failDidSave(client);
 		try {
-			await service.reconcilePendingPrimaryOpen(file, serverId);
+			await service.owedAnswers.openOwed(file, serverId);
 			expect(await until(() => cold.didOpens.length >= 2, 2_000)).toBe(true);
 			expect(cold.didOpens).toHaveLength(2);
 			expect(cold.didSaves).toHaveLength(0);
@@ -9106,7 +9103,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		} finally {
 			restore();
 		}
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await service.owedAnswers.openOwed(file, serverId);
 		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
 		expect(cold.didOpens).toHaveLength(2);
 		expect(

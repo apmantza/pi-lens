@@ -248,7 +248,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 			knip: vi.fn(async () => false),
 			madge: vi.fn(async () => false),
 			dead: vi.fn(() => false),
-			reopen: vi.spyOn(service, "reconcilePendingPrimaryOpen"),
+			reopen: vi.spyOn(service.owedAnswers, "openOwed"),
 			touch: vi.spyOn(service, "touchFile"),
 		};
 		cacheManager.writeCache(
