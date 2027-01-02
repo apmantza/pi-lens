@@ -1086,7 +1086,7 @@ function memberReceiver(match: any): string | undefined {
 	);
 	if (!method) return undefined;
 	const object = method.node.parent.childForFieldName("expression");
-	return object?.type === "identifier" ? object.text : "";
+	return object?.text ?? "";
 }
 
 /** #6814: the names a Python import statement binds, from the source node. */

@@ -180,7 +180,7 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 		[
 			"a second class of the name",
 			csCall("Caller", "Lone.lonely(1)"),
-			{ "Second.cs": `namespace N\n{\n${csClass("Lone", CS_FN)}}\n` },
+			{ "Second.cs": csClass("Lone", "public static int Other;") },
 		],
 		["a bare call", csCall("Caller", "lonely(1)"), {}],
 		["a qualified receiver", csCall("Caller", "N.Lone.lonely(1)"), {}],
@@ -205,8 +205,8 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 		expect(run.note).toContain("computed.ts");
 	});
 
-	it("typescript: a literal import is not called unplaced", async () => {
-		const run = await cascade(computed('"./lone"'), "lone.ts");
+	it("typescript: a literal import of a package is not called unplaced", async () => {
+		const run = await cascade(computed('"left-pad"'), "lone.ts");
 		expect(run.note).toBe("");
 	});
 });
