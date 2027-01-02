@@ -1998,6 +1998,7 @@ describe("lens_diagnostics mode=full", () => {
 		// The phase ring is process-global; start from a known state so the
 		// assertion is about THIS call.
 		_setRecentPhasesForTest([]);
+		resetOncePerSessionPhases();
 
 		await run(
 			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
@@ -2006,6 +2007,8 @@ describe("lens_diagnostics mode=full", () => {
 
 		const phases = getRecentLoggedPhases().map((entry) => entry.phase);
 		expect(phases).toContain("runner_authoritative_widget_retire");
+		// jscpd lists no files, so it writes no per-coverage row.
+		expect(phases).not.toContain("runner_coverage_retired");
 	});
 
 	it("logs no runner retirement row when nothing was retired", async () => {
