@@ -9,13 +9,13 @@
  *   root's `go.work` and `go.mod` and in each `use` member's `go.mod`, and the
  *   `use` folders.
  *
- * The folders are candidates. Admission, budget and the unconfirmed fallback
- * stay with `admitOutsideFolder` and its look. An entry that cannot be read is
- * reported as `unreadable`, which reads unconfirmed, never clean. Config is
- * read only for a trusted project, at each question: nothing is kept.
+ * The folders are candidates. Admission and budget stay with
+ * `admitOutsideFolder` and its look. A folder only the config names is marked
+ * `configOnly`: it adds knowledge, so what cannot be read or watched of it is
+ * recorded and never makes an answer unconfirmed. Config is read only for a
+ * trusted project, at each question: nothing is kept.
  */
 import * as path from "node:path";
-import { normalizeToml } from "../cargo-manifest.js";
 import {
 	isAbsoluteFilePath,
 	isWithinPathShape,
@@ -68,67 +68,89 @@ function addPaths(declared: Declared, file: string, value: unknown): void {
 /** A TOML array of one-line strings and nothing else, or `undefined`. */
 function tomlStringList(value: string): string[] | undefined {
 	const body = /^\s*\[([\s\S]*)\]\s*$/.exec(value)?.[1];
-	const item = /\s*(?:"([^"\\\n]*)"|'([^'\n]*)')\s*(?:,|$)/y;
+	const item = /\s*(?:"((?:[^"\\\n]|\\\\)*)"|'([^'\n]*)')\s*(?:,|$)/y;
 	if (body === undefined) return undefined;
 	const items: string[] = [];
 	const text = body.trimEnd();
 	while (item.lastIndex < text.length) {
 		const match = item.exec(text);
 		if (!match) return undefined;
-		items.push(match[1] ?? match[2] ?? "");
+		items.push(match[1]?.replace(/\\\\/g, "\\") ?? match[2] ?? "");
 	}
 	return items;
 }
 
-function readPython(declared: Declared, root: string): void {
-	const json = path.join(root, "pyrightconfig.json");
-	const read = readResolverJson<Record<string, unknown>>(json, parseJsonc);
-	if (read.kind === "ok") {
-		const config = read.value;
+/**
+ * One pyright config file, JSON or TOML by name, and the base it `extends`.
+ * `seen` ends a loop of `extends`.
+ */
+function readPyright(
+	declared: Declared,
+	file: string,
+	seen = new Set<string>(),
+): void {
+	if (seen.has(file)) return;
+	seen.add(file);
+	const follow = (base: unknown) => {
+		if (typeof base === "string")
+			readPyright(declared, entryDir(file, base), seen);
+		else if (base !== undefined)
+			declared.unreadable.push({ file, detail: "`extends` is not a path" });
+	};
+	if (!file.endsWith(".toml")) {
+		const read = readResolverJson<Record<string, unknown>>(file, parseJsonc);
+		if (read.kind === "missing") return;
+		const config = read.kind === "ok" ? read.value : undefined;
 		if (typeof config !== "object" || !config || Array.isArray(config)) {
-			declared.unreadable.push({ file: json, detail: "not an object" });
+			declared.unreadable.push({
+				file,
+				detail:
+					read.kind === "ok" ? "not an object" : "the file is " + read.kind,
+			});
 			return;
 		}
-		if (config.extends !== undefined)
-			declared.unreadable.push({
-				file: json,
-				detail: "`extends` is not followed",
-			});
-		addPaths(declared, json, config.extraPaths);
+		follow(config.extends);
+		addPaths(declared, file, config.extraPaths);
 		const environments = config.executionEnvironments;
 		if (Array.isArray(environments))
-			for (const one of environments) addPaths(declared, json, one?.extraPaths);
+			for (const one of environments) addPaths(declared, file, one?.extraPaths);
 		else if (environments !== undefined)
 			declared.unreadable.push({
-				file: json,
+				file,
 				detail: "executionEnvironments is not a list",
 			});
 		return;
 	}
-	// pyright reads `pyproject.toml` only without a `pyrightconfig.json`.
-	if (read.kind !== "missing") {
-		declared.unreadable.push({
-			file: json,
-			detail: "the file is " + read.kind,
-		});
-		return;
-	}
-	const toml = path.join(root, "pyproject.toml");
-	const text = textOf(declared, toml);
-	if (text === undefined || !normalizeToml(text).includes("extraPaths")) return;
+	const text = textOf(declared, file);
+	if (text === undefined) return;
 	for (const { table, key, value } of tomlEntries(text)) {
-		// `[[tool.pyright.executionEnvironments]]` entries have the table "".
-		if (key === "extraPaths" && (table === "" || table === "tool.pyright"))
-			addPaths(declared, toml, tomlStringList(value) ?? value);
+		const ours =
+			table === "tool.pyright" ||
+			table === "tool.pyright.executionEnvironments";
+		if (key === "extraPaths" && ours)
+			addPaths(declared, file, tomlStringList(value) ?? value);
+		else if (key === "extends" && table === "tool.pyright")
+			follow(tomlStringList("[" + value + "]")?.[0] ?? null);
 		else if (
 			(key + "=" + value).includes("extraPaths") &&
 			(table === "" || table === "tool" || table.startsWith("tool.pyright"))
 		)
 			declared.unreadable.push({
-				file: toml,
+				file,
 				detail: "an `extraPaths` form that is not read",
 			});
 	}
+}
+
+function readPython(declared: Declared, root: string): void {
+	const json = path.join(root, "pyrightconfig.json");
+	// pyright reads `pyproject.toml` only without a `pyrightconfig.json`.
+	readPyright(
+		declared,
+		readResolverJson(json, parseJsonc).kind === "missing"
+			? path.join(root, "pyproject.toml")
+			: json,
+	);
 }
 
 const GO_VERBS = new Set(
@@ -148,9 +170,9 @@ function readGoFile(declared: Declared, file: string): string[] {
 	const used: string[] = [];
 	const text = textOf(declared, file);
 	let block: string | undefined;
-	for (const line of (text ?? "").split("\n")) {
+	for (const line of (text ?? "").split(/\r?\n/)) {
 		const tokens = line
-			.replace(/\/\/(?=\s|$).*$|^\s*\/\/.*$/, "")
+			.replace(/\/\/.*$/, "")
 			.trim()
 			.split(/\s+/);
 		if (tokens[0] === "") continue;
@@ -217,10 +239,11 @@ function declaredOutsideRoots(
 	return [
 		...declared.dirs
 			.filter((dir) => !isWithinPathShape(dir, root))
-			.map((registeredDir) => ({ registeredDir })),
+			.map((registeredDir) => ({ registeredDir, configOnly: true })),
 		...declared.unreadable.map(({ file, detail }) => ({
 			registeredDir: file,
 			unreadable: detail,
+			configOnly: true,
 		})),
 	];
 }

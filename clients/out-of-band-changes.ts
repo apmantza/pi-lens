@@ -255,6 +255,8 @@ interface OutsideFolderRecord {
 	walkedAt: number;
 	/** True once any look of this folder was incomplete. */
 	everIncomplete: boolean;
+	/** Never cleared: a config-only folder found too large stays unwatched for the session. */
+	tooLarge?: boolean;
 }
 
 interface ScopeBudget {
@@ -671,6 +673,12 @@ interface DeclarationWalk {
 	budget: ScopeBudget;
 }
 
+const newScopeBudget = (): ScopeBudget => ({
+	dirs: 0,
+	statted: new Set<string>(),
+	capped: false,
+});
+
 type WalkMode = "own" | "vendored" | "outside";
 
 /**
@@ -997,11 +1005,7 @@ async function walkOwnDeclarations(
 	| { own: ScopeWalk & { vendoredRoots: string[] }; budget: ScopeBudget }
 	| undefined
 > {
-	const budget: ScopeBudget = {
-		dirs: 0,
-		statted: new Set<string>(),
-		capped: false,
-	};
+	const budget = newScopeBudget();
 	const own = await walkScope(
 		root,
 		[root],
@@ -1254,6 +1258,8 @@ export type OutsideFolderDecision =
 			registeredDir: string;
 			realDir: string;
 			key: string;
+			/** Not there now: looked at as empty, so its later files are new. */
+			missing?: boolean;
 	  }
 	| { kind: "inside"; realDir: string; key: string }
 	| { kind: "ignore" }
@@ -1370,15 +1376,12 @@ export function admitOutsideFolder(
 		};
 	if (rawVerdict.kind === "ignore") return { kind: "ignore" };
 	const resolved = existingRealPath(registeredDir);
-	// #6637: a folder inside the project that is not there holds nothing to
-	// read (gopls registers `vendor` unasked). The next look judges it again.
-	if (
-		resolved === undefined &&
-		rawVerdict.kind === "inside" &&
-		isGone(registeredDir)
-	)
-		return { kind: "ignore" };
-	if (resolved === undefined)
+	// #6637: a folder that is not there holds nothing to read (gopls registers
+	// `vendor` unasked). Outside, it is still looked at, as an empty folder.
+	const missing = resolved === undefined && isGone(registeredDir);
+	if (missing && rawVerdict.kind === "inside") return { kind: "ignore" };
+	const real = missing ? realpathOrResolve(registeredDir) : resolved;
+	if (real === undefined)
 		return {
 			kind: "refuse",
 			registeredDir,
@@ -1386,12 +1389,11 @@ export function admitOutsideFolder(
 			reason: "the path cannot be resolved",
 			unconfirmed: true,
 		};
-	const verdict = judgeOutsideFolderPath(resolved, bounds);
-	const key = outsideFolderKey(normalizeMapKey(resolved));
+	const verdict = judgeOutsideFolderPath(real, bounds);
+	const key = outsideFolderKey(normalizeMapKey(real));
 	if (verdict.kind === "admit")
-		return { kind: "admit", registeredDir, realDir: resolved, key };
-	if (verdict.kind === "inside")
-		return { kind: "inside", realDir: resolved, key };
+		return { kind: "admit", registeredDir, realDir: real, key, missing };
+	if (verdict.kind === "inside") return { kind: "inside", realDir: real, key };
 	if (verdict.kind === "ignore") return { kind: "ignore" };
 	return {
 		kind: "refuse",
@@ -1406,9 +1408,13 @@ interface OutsidePlanEntry {
 	registeredDir: string;
 	realDir: string;
 	key: string;
+	configOnly?: boolean | undefined;
+	missing?: boolean | undefined;
 }
 
 interface OutsideBlockedEntry {
+	/** An unread config file, not a folder. */
+	config?: boolean;
 	registeredDir: string;
 	key: string;
 	kind: "skipped" | "capped";
@@ -1460,12 +1466,15 @@ function planWatcherOutside(
 	const inside: OutsidePlanEntry[] = [];
 	const seenKeys = new Set<string>();
 	for (const candidate of registeredOutsideRoots(watcher)) {
+		// The one place that says whose failure an answer has to admit.
+		const unconfirmed = !candidate.configOnly;
 		if (candidate.unreadable !== undefined) {
 			blocked.push({
 				registeredDir: candidate.registeredDir,
-				key: `unreadable:${outsideFolderKey(candidate.registeredDir)}`,
+				key: `unreadable:${outsideFolderKey(candidate.registeredDir)}:${candidate.unreadable}`,
 				kind: "skipped",
-				unconfirmed: true,
+				unconfirmed,
+				config: candidate.configOnly === true,
 				reason: candidate.unreadable,
 			});
 			continue;
@@ -1489,18 +1498,22 @@ function planWatcherOutside(
 				registeredDir: decision.registeredDir,
 				key: decision.key,
 				kind: "skipped",
-				unconfirmed: decision.unconfirmed,
+				unconfirmed: unconfirmed && decision.unconfirmed,
 				reason: decision.reason,
 			});
 			continue;
 		}
 		if (seenKeys.has(decision.key)) continue;
-		if (admitted.length >= OUTSIDE_LOOK_MAX_ROOTS) {
+		if (
+			!decision.missing &&
+			admitted.filter((entry) => !entry.missing).length >=
+				OUTSIDE_LOOK_MAX_ROOTS
+		) {
 			blocked.push({
 				registeredDir: decision.registeredDir,
 				key: decision.key,
 				kind: "skipped",
-				unconfirmed: true,
+				unconfirmed,
 				reason: `more than ${OUTSIDE_LOOK_MAX_ROOTS} outside folders registered for one client`,
 			});
 			continue;
@@ -1510,6 +1523,8 @@ function planWatcherOutside(
 			registeredDir: decision.registeredDir,
 			realDir: decision.realDir,
 			key: decision.key,
+			configOnly: candidate.configOnly,
+			missing: decision.missing,
 		});
 	}
 	return { watcher, admitted, blocked, inside };
@@ -1550,9 +1565,11 @@ function noteOutsideBlocked(blocked: readonly OutsideBlockedEntry[]): void {
 					? "lsp-outside-root-look-capped"
 					: "lsp-outside-root-look-skipped",
 			subject: entry.key,
-			reason: entry.unconfirmed
-				? `outside folder ${homeRelativePath(entry.registeredDir)} was not looked at (${entry.reason}); project files served by its language server read unconfirmed, not clean`
-				: `outside folder ${homeRelativePath(entry.registeredDir)} is never looked at (${entry.reason}); a change under it is not noticed`,
+			reason: entry.config
+				? `config file ${homeRelativePath(entry.registeredDir)} was not read (${entry.reason}); a folder it names is not watched`
+				: entry.unconfirmed
+					? `outside folder ${homeRelativePath(entry.registeredDir)} was not looked at (${entry.reason}); project files served by its language server read unconfirmed, not clean`
+					: `outside folder ${homeRelativePath(entry.registeredDir)} is never looked at (${entry.reason}); a change under it is not noticed`,
 			metadata: { outsideRoot: homeRelativePath(entry.registeredDir) },
 		});
 	}
@@ -1922,6 +1939,7 @@ async function lookOutsideFolder(
 	realDir: string,
 	covering: ReadonlyArray<readonly [ClosedFileWatcher, OutsidePlanEntry]>,
 	budget: ScopeBudget,
+	configOnly: boolean,
 	outsideBounds: OutsideFolderBounds,
 	runtime: DiskChangeRuntime | undefined,
 	options: OutOfBandLookOptions,
@@ -1966,16 +1984,20 @@ async function lookOutsideFolder(
 			look: "incomplete",
 			walkedAt: started,
 			everIncomplete: true,
+			tooLarge: walk.capped || budget.capped,
 		});
 		const capped = walk.capped || budget.capped;
+		const effect = configOnly
+			? "only the project's config names it, so a change under it is not noticed"
+			: "project files served by its language server read unconfirmed, not clean";
 		recordDegradationOnce({
 			kind: capped
 				? "lsp-outside-root-look-capped"
 				: "lsp-outside-root-look-skipped",
 			subject: outsideKey,
 			reason: capped
-				? `the outside-folder walk passed the shared ${VENDORED_LOOK_MAX_FILES}-file budget (watched files, manifests and declarations) or ${VENDORED_LOOK_MAX_DIRS}-directory budget; project files served by its language server read unconfirmed, not clean`
-				: `the outside folder could not be read completely (first ${walk.uncertain[0] ?? walk.unreadableFiles[0] ?? realDir}); project files served by its language server read unconfirmed, not clean`,
+				? `the outside-folder walk passed the shared ${VENDORED_LOOK_MAX_FILES}-file budget (watched files, manifests and declarations) or ${VENDORED_LOOK_MAX_DIRS}-directory budget; ${effect}`
+				: `the outside folder could not be read completely (first ${walk.uncertain[0] ?? walk.unreadableFiles[0] ?? realDir}); ${effect}`,
 			metadata: {
 				budgetFiles: VENDORED_LOOK_MAX_FILES,
 				budgetDirs: VENDORED_LOOK_MAX_DIRS,
@@ -2079,7 +2101,13 @@ async function walkOutsideFoldersForLook(
 	>();
 	for (const plan of currentPlans)
 		for (const entry of plan.admitted) {
-			const top = outermostOutsideEntry(entry, rootAdmitted);
+			// A server's folder is never walked as part of a config-only one.
+			const top = outermostOutsideEntry(
+				entry,
+				entry.configOnly
+					? rootAdmitted
+					: rootAdmitted.filter((other) => !other.configOnly),
+			);
 			const group = groups.get(top.key) ?? {
 				realDir: top.realDir,
 				covering: [],
@@ -2104,22 +2132,29 @@ async function walkOutsideFoldersForLook(
 	for (const outsideKey of keys) {
 		const group = groups.get(outsideKey);
 		if (!group) continue;
+		const configOnly = !rootAdmitted.some(
+			(entry) => entry.key === outsideKey && !entry.configOnly,
+		);
+		// Found too large once: not walked again for the config's sake.
+		if (configOnly && outsideRecords.get(outsideKey)?.tooLarge) continue;
 		const complete = await runOutsideFolderLook(outsideKey, options, () =>
 			lookOutsideFolder(
 				root,
 				outsideKey,
 				group.realDir,
 				group.covering,
-				budget,
+				// Its own budget: it never takes from what a server's folders get.
+				configOnly ? newScopeBudget() : budget,
+				configOnly,
 				boundsForRoot(),
 				runtime,
 				options,
 				started,
 			),
 		);
-		if (!complete)
-			for (const [watcher] of group.covering)
-				report.add(outsideWatcherKey(watcher));
+		if (!complete && !configOnly)
+			for (const [watcher, entry] of group.covering)
+				if (!entry.configOnly) report.add(outsideWatcherKey(watcher));
 	}
 	return report;
 }
@@ -2151,7 +2186,7 @@ async function lookOnce(
 	);
 	let outsideReport: OutsideLookReport = new Set();
 	for (const watcher of watchers)
-		if (hasOutsideRegistration(watcher))
+		if (registeredOutsideRoots(watcher).some((root) => !root.configOnly))
 			outsideReport.add(outsideWatcherKey(watcher));
 	const installPromise = readInstallStamp(root);
 	let walked: DeclarationWalk | undefined;

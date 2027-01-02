@@ -65,6 +65,39 @@ describe("pyright's config", () => {
 		expect(read("python")).toEqual(dirs("a", "b", "c"));
 	});
 
+	it.each([
+		["pyrightconfig.json", '{"extends": "conf/base.json"}'],
+		["pyproject.toml", '[tool.pyright]\nextends = "conf/base.json"\n'],
+	])("follows extends from %s, relative to each file", (file, text) => {
+		write(file, text);
+		write(
+			"conf/base.json",
+			'{"extends": "more.toml", "extraPaths": ["../../a"]}',
+		);
+		// A loop back to the first file ends.
+		write(
+			"conf/more.toml",
+			`[tool.pyright]\nextends = "../${file}"\nextraPaths = ["../../b"]\n`,
+		);
+		expect(read("python")).toEqual(dirs("b", "a"));
+	});
+
+	it("says nothing for an extends base that is not there", () => {
+		write("pyrightconfig.json", '{"extends": "absent.json"}');
+		expect(read("python")).toEqual(dirs());
+	});
+
+	it("reads an escaped backslash in a double-quoted path", () => {
+		write("pyproject.toml", '[tool.pyright]\nextraPaths = ["../a\\\\b"]\n');
+		expect(read("python").dirs).toEqual([expect.stringContaining("a\\b")]);
+	});
+
+	// Recurrence: another tool's array table read as a pyright entry.
+	it("leaves another tool's array table alone", () => {
+		write("pyproject.toml", '[[tool.other.list]]\nextraPaths = ["../no"]\n');
+		expect(read("python")).toEqual(dirs());
+	});
+
 	it("ignores pyproject.toml beside a pyrightconfig.json, as pyright does", () => {
 		write("pyrightconfig.json", "{}");
 		write("pyproject.toml", '[tool.pyright]\nextraPaths = ["../a"]\n');
@@ -74,7 +107,7 @@ describe("pyright's config", () => {
 	// A form that is not read must never look like "no outside folder".
 	it.each([
 		["pyrightconfig.json", "{"],
-		["pyrightconfig.json", '{"extends": "../base.json"}'],
+		["pyrightconfig.json", '{"extends": ["base.json"]}'],
 		["pyrightconfig.json", '{"extraPaths": "../a"}'],
 		["pyrightconfig.json", '["../a"]'],
 		["pyrightconfig.json", '{"executionEnvironments": {}}'],
@@ -109,6 +142,28 @@ describe("gopls's config", () => {
 			"module example.com/member\nreplace example.com/x => ../x\n",
 		);
 		expect(read("go")).toEqual(dirs("member", "w", "dep", "x"));
+	});
+
+	// Recurrence: a Windows checkout's go.mod read as unreadable.
+	it("reads CRLF lines and a comment with no space", () => {
+		write(
+			"go.mod",
+			"// head\r\nmodule m\r\nreplace a => ../a //why\r\n//tail\r\n",
+		);
+		expect(read("go")).toEqual(dirs("a"));
+	});
+
+	// A folder both name follows the server's row.
+	it("keeps the server's entry for a folder the config names too", () => {
+		write("go.mod", "module m\nreplace a => ../a\n");
+		const registeredDir = path.join(env.tmpDir, "a");
+		expect(
+			clientOutsideRoots({
+				serverId: "go",
+				root: app,
+				watchedFileRoots: () => [{ registeredDir }] as never,
+			}),
+		).toEqual([{ registeredDir }]);
 	});
 
 	// Recurrence: `go` reads `use member` as a folder; it was dropped.

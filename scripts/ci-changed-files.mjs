@@ -345,6 +345,7 @@ export const TRUST_BOUNDARY_PATHS = [
 	"clients/lsp/config.ts",
 	"clients/lsp/client-registry.ts",
 	"clients/lsp/launch.ts",
+	"clients/lsp/outside-roots.ts",
 	"clients/lsp/server.ts",
 	"clients/lsp/server-launch.ts",
 	"clients/lsp/server-roots.ts",
