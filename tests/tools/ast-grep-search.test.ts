@@ -14,7 +14,11 @@ import {
 } from "../clients/test-utils.js";
 import { Value } from "typebox/value";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
-import type { ToolData } from "../../tools/tool-data.js";
+import {
+	addNotChecked,
+	answeredData,
+	type ToolData,
+} from "../../tools/tool-data.js";
 import { TOOL_REGISTRY } from "../../clients/tool-config.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
@@ -1507,6 +1511,7 @@ describe("typed result for scripts", () => {
 		const env = setupTestEnvironment("pi-lens-sg-data-");
 		try {
 			createTempFile(env.tmpDir, "src/a.ts", "");
+			createTempFile(env.tmpDir, "src/b.tsx", "");
 			const tool = createAstGrepSearchTool(
 				makeClient({
 					formatMatches: real.formatMatches.bind(real),
@@ -1613,6 +1618,57 @@ describe("typed result for scripts", () => {
 			items: [],
 			notChecked: [{ what: "call", reason: text }],
 		});
+	});
+
+	it("empty: no match at all stays empty with a skip", async () => {
+		const { data } = await run({ skip: 1 }, search(0));
+		expect(data?.status).toBe("empty");
+	});
+
+	it("unavailable: a gap added past the end of a list", () => {
+		const past = answeredData([], [], { returned: 0, total: 2 });
+		expect(
+			addNotChecked(past, { what: "sgconfig", reason: "not used" }).status,
+		).toBe("unavailable");
+	});
+
+	it("unavailable: a named file of another language was not searched", async () => {
+		for (const [params, overrides] of [
+			[{}, search(0)],
+			[
+				{ rule: "id: r\nlanguage: TypeScript" },
+				{ searchWithRule: vi.fn().mockResolvedValue({ matches: [] }) },
+			],
+		] as const) {
+			const { text, data } = await run(
+				{ paths: ["src/a.ts", "src/b.tsx"], ...params },
+				overrides,
+			);
+			expect(text).toContain("Skipped, not a");
+			expect(data).toMatchObject({
+				status: "unavailable",
+				notChecked: [{ what: "src/b.tsx" }],
+			});
+		}
+	});
+
+	it("a folder, a matched file and an unlisted language add no row", async () => {
+		const folder = await run({ paths: ["src"] }, search(0));
+		expect(folder.data?.status).toBe("empty");
+		const matched = await run(
+			{ paths: ["src/b.tsx"] },
+			{
+				search: vi.fn().mockResolvedValue({
+					matches: [{ ...found(1)[0], file: "src/b.tsx" }],
+				}),
+			},
+		);
+		expect(matched.data?.notChecked).toEqual([]);
+		const unlisted = await run(
+			{ paths: ["src/b.tsx"], rule: "id: r\nlanguage: ts" },
+			{ searchWithRule: vi.fn().mockResolvedValue({ matches: [] }) },
+		);
+		expect(unlisted.data?.status).toBe("empty");
 	});
 
 	it("gives MCP no data, on a good call and a failed one", async () => {

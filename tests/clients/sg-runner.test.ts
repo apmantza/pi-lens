@@ -140,6 +140,63 @@ describe("SgRunner", () => {
 		});
 	});
 
+	// Recurrence: #6776 — ast-grep prints files as its threads finish, so a
+	// page, a slice of this list, repeated and lost rows.
+	it("gives every match list one order, by file then position", async () => {
+		const at = (file: string, line: number, column: number) => ({
+			file,
+			range: {
+				start: { line, column },
+				end: { line, column: column + 1 },
+			},
+			text: "x",
+		});
+		const printed = [
+			at("b.ts", 0, 0),
+			at("a.ts", 2, 0),
+			at("a.ts", 1, 5),
+			at("a.ts", 1, 2),
+			at("B.ts", 0, 0),
+		];
+		const answer = {
+			status: 0,
+			error: undefined,
+			stdout: JSON.stringify(printed),
+			stderr: "",
+		};
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sg-order-"));
+		try {
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			const runner = new SgRunner();
+			const order = (matches: Array<ReturnType<typeof at>>) =>
+				matches.map((m) =>
+					[
+						path.basename(m.file),
+						m.range.start.line,
+						m.range.start.column,
+					].join(":"),
+				);
+			const wanted = [
+				"B.ts:0:0",
+				"a.ts:1:2",
+				"a.ts:1:5",
+				"a.ts:2:0",
+				"b.ts:0:0",
+			];
+			safeSpawnAsync.mockResolvedValueOnce(answer);
+			expect(order((await runner.exec(["run"])).matches)).toEqual(wanted);
+			safeSpawnAsync.mockResolvedValueOnce(answer);
+			const scan = await runner.tempScanDetailedAsync(
+				root,
+				"r",
+				"id: r\nlanguage: typescript\nrule: { pattern: x }\n",
+			);
+			expect(order(scan.matches)).toEqual(wanted);
+		} finally {
+			removeTempDirSync(root);
+		}
+	});
+
 	describe("ensureAvailable()", () => {
 		// #4193: prove the runner's own fallback selects the package and reaches execRaw.
 		it("executes through the scoped cache-only CLI fallback (#4193)", async () => {

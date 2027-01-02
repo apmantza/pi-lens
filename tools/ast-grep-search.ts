@@ -6,9 +6,16 @@
 
 import { Type } from "../clients/deps/typebox.js";
 import { showPath, toolBaseDir } from "../clients/path-types.js";
-import { toDisplayPath } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
+import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
 import { matchSnippet } from "../clients/sg-runner.js";
-import type { AstGrepClient } from "../clients/ast-grep-client.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+	type AstGrepClient,
+	extractRuleLanguage,
+} from "../clients/ast-grep-client.js";
+import { extensionsForLanguageToken } from "../clients/language-registry.js";
 import type { AstGrepMatch } from "../clients/ast-grep-types.js";
 import {
 	astGrepRemediationHint,
@@ -144,11 +151,36 @@ function toData(
 		col: (m.range?.start?.column ?? 0) + 1,
 		message: matchSnippet(m.text ?? ""),
 	}));
-	const next = hasMore && page.length > 0 ? skip + page.length : undefined;
+	const next = hasMore ? skip + page.length : undefined;
 	return answeredData(
 		items,
 		notChecked,
 		skip > 0 || hasMore ? { returned: items.length, total, next } : undefined,
+	);
+}
+
+/**
+ * The files among the targets that are not of the searched language and gave no
+ * match: ast-grep skips such a file without saying so, even when it is named. A
+ * folder stays scoped to the language. A rule's `language:` that the
+ * registry does not know (an alias such as `ts`) is not judged.
+ */
+function otherLanguageFiles(
+	targets: string[],
+	lang: string,
+	matches: AstGrepMatch[],
+	base: string,
+): string[] {
+	const extensions = extensionsForLanguageToken(lang.toLowerCase());
+	if (extensions.length === 0) return [];
+	const matched = new Set(
+		matches.map((m) => normalizeMapKey(resolveHostToolPath(m.file, base))),
+	);
+	return targets.filter(
+		(target) =>
+			!extensions.includes(path.extname(target)) &&
+			!matched.has(normalizeMapKey(target)) &&
+			fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
 	);
 }
 
@@ -876,6 +908,22 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					};
 				}
 
+				// #6776: name a file the language left out, in the data and, where
+				// the text says nothing matched, in the text.
+				const notSearched = (matches: AstGrepMatch[], searched: string) => {
+					const files = otherLanguageFiles(
+						searchPaths,
+						searched,
+						matches,
+						ctx.cwd || ".",
+					).map((file) => showPath(base, file).toString());
+					const reason = `not a  file, so it was not searched`;
+					skipped.push(...files.map((what) => ({ what, reason })));
+					return files.length && !matches.length
+						? `\n\n⚠ Skipped, not a  file: `
+						: "";
+				};
+
 				// Phase 4: raw YAML rule passthrough — routes through sg scan --config
 				if (effectiveRule && effectiveRule.trim().length > 0) {
 					if (abortSignal?.aborted) return abortError();
@@ -912,12 +960,16 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 						matchCount: page.length,
 						truncated: hasMore,
 					});
+					const leftOut = notSearched(
+						ruleResult.matches,
+						extractRuleLanguage(effectiveRule) ?? lang,
+					);
 					const matchLocations = toMatchLocations(page, context);
 					return {
 						content: [
 							{
 								type: "text" as const,
-								text: `${output}${paginationNote}${present.note}`,
+								text: `${output}${paginationNote}${leftOut}${present.note}`,
 							},
 						],
 						structuredContent: toData(
@@ -998,10 +1050,14 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					matchCount: page.length,
 					truncated: hasMore,
 				});
+				const leftOut = notSearched(result.matches, lang);
 				const matchLocations = toMatchLocations(page, context);
 				return {
 					content: [
-						{ type: "text" as const, text: `${finalOutput}${present.note}` },
+						{
+							type: "text" as const,
+							text: `${finalOutput}${leftOut}${present.note}`,
+						},
 					],
 					structuredContent: toData(
 						page,

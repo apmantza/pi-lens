@@ -60,23 +60,27 @@ export const toolDataSchema = Type.Union([
 ]);
 
 /**
- * The data of an answered call. "empty" says that everything asked about was
- * searched and nothing was found: no rows with something not checked is
+ * The one status of an answered call. "empty" says that everything asked about
+ * was searched and nothing was found: no rows with something not checked is
  * "unavailable", and no rows past the end of a list is "ok" with its `page`.
  */
+function statusOf({
+	items,
+	notChecked,
+	page,
+}: Omit<ToolData, "status">): ToolData["status"] {
+	if (items.length) return "ok";
+	if (notChecked.length) return "unavailable";
+	return page?.total ? "ok" : "empty";
+}
+
 export function answeredData(
 	items: ToolDataItem[],
 	notChecked: NotChecked[],
 	page?: ToolData["page"],
 ): ToolData {
-	const status = items.length
-		? "ok"
-		: notChecked.length
-			? "unavailable"
-			: page?.total
-				? "ok"
-				: "empty";
-	return { status, items, notChecked, ...(page ? { page } : {}) };
+	const answer = { items, notChecked, ...(page ? { page } : {}) };
+	return { status: statusOf(answer), ...answer };
 }
 
 /** The data of a call that gave no answer. */
@@ -88,11 +92,8 @@ export function failedData(
 	return { status, items: [], notChecked: [{ what, reason }] };
 }
 
-/** Add one gap to finished data: an empty answer stops being "empty". */
+/** Add one gap to the data of an answered call. */
 export function addNotChecked(data: ToolData, gap: NotChecked): ToolData {
-	return {
-		...data,
-		status: data.status === "empty" ? "unavailable" : data.status,
-		notChecked: [...data.notChecked, gap],
-	};
+	const answer = { ...data, notChecked: [...data.notChecked, gap] };
+	return { ...answer, status: statusOf(answer) };
 }

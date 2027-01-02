@@ -2622,6 +2622,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real sg execution proves CLI match behavior; a runner stub cannot exercise the binary.",
 	},
+	"real-process-spawn:tools/ast-grep-search-order.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only the real ast-grep CLI prints files in the order its threads finish, which is what broke paging (#6776)",
+	},
 	"real-process-spawn:tools/lsp-navigation-rename-first-open.test.ts": {
 		detector: "real-process-spawn",
 		reason:

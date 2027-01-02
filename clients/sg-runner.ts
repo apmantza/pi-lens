@@ -256,6 +256,23 @@ function formatMetaVarCaptures(
 	return `  ${parts.join("  ")}`;
 }
 
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * ast-grep prints files in the order its threads finish, so two runs of one
+ * query differ. A page is a slice of this list, so every list gets one order
+ * here: file by code units, then start, then end (refs #6776).
+ */
+function compareMatches(a: SgMatch, b: SgMatch): number {
+	return (
+		byCodeUnit(a.file ?? "", b.file ?? "") ||
+		(a.range?.start?.line ?? 0) - (b.range?.start?.line ?? 0) ||
+		(a.range?.start?.column ?? 0) - (b.range?.start?.column ?? 0) ||
+		(a.range?.end?.line ?? 0) - (b.range?.end?.line ?? 0) ||
+		(a.range?.end?.column ?? 0) - (b.range?.end?.column ?? 0)
+	);
+}
+
 /**
  * Parse ast-grep `--json` stdout into a match array, or return `null` when the
  * text is not a match payload. ast-grep emits either a JSON array or (rarely) a
@@ -266,7 +283,7 @@ function formatMetaVarCaptures(
 function tryParseSgMatches(stdout: string): SgMatch[] | null {
 	try {
 		const parsed = JSON.parse(stdout);
-		if (Array.isArray(parsed)) return parsed;
+		if (Array.isArray(parsed)) return parsed.sort(compareMatches);
 		if (parsed !== null && typeof parsed === "object") return [parsed];
 		return null;
 	} catch {
