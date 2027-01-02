@@ -108,6 +108,14 @@ describe("module_report revision drift (#1961 review F4)", () => {
 		expect(warning).toBeDefined();
 		expect(warning).toContain("aaaaaaaa");
 		expect(warning).toContain("bbbbbbbb");
+		// #4835: never name a tool that is off; each host gets its own action.
+		expect(warning).toContain("Edit a source file or start a new session");
+		const mcp = await moduleReport(target, root, { host: "mcp" });
+		const mcpWarning = mcp.warnings?.find((w) =>
+			w.includes("Graph was built at commit"),
+		);
+		expect(mcpWarning).toContain("Run pilens_analyze on a changed source file");
+		expect(mcpWarning).not.toContain("pilens_rebuild");
 	});
 
 	it("emits no drift warning when the snapshot matches HEAD", async () => {

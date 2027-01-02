@@ -472,6 +472,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the native addon's load is the host boundary; its sync loader is the only seam to make it fail",
 		},
+	"in-process-mock:clients/installer/held-new-file.test.ts::clients/sessionstart-logger":
+		{
+			detector: "in-process-mock",
+			reason:
+				"logSessionStart writes nothing in test mode, and the log line naming the held file and the tries is under test",
+		},
 	// 2026-11-07 (#5379): the language-server client is the boundary; the subject
 	// is the drift and heartbeat producers above it, read back through the real
 	// logger and performance report.

@@ -245,7 +245,7 @@ describe("#1892: one shared freshness pass for the turn-end scanner lanes", () =
 
 			// trivy's finding is live: full blocker tier, line intact.
 			expect(content).toContain("hardcoded secrets detected");
-			expect(content).toContain("src/shared.ts:234");
+			expect(content).toContain(`${path.join("src", "shared.ts")}:234`);
 			// gitleaks' finding is demoted: named in the stale tier, no line.
 			expect(content).toContain("aws-access-token [gitleaks]");
 			expect(content).not.toContain(":397");
@@ -434,13 +434,13 @@ describe("#1892: scanner cache records written by 4.2.1 still parse and render",
 
 			// gitleaks + trivy secret collapse to one blocker at the same file.
 			expect(content).toContain("hardcoded secrets detected");
-			expect(content).toContain("src/config.ts:397");
+			expect(content).toContain(`${path.join("src", "config.ts")}:397`);
 			// trivy CVE (package-pinned: age label, no path to stat) and license.
 			expect(content).toContain("CVE-2026-0001");
 			expect(content).toContain("AGPL-3.0");
 			// govulncheck keeps its call-site coordinate on an unmodified file.
 			expect(content).toContain("GO-2026-1234");
-			expect(content).toContain("cmd/main.go:88");
+			expect(content).toContain(`${path.join("cmd", "main.go")}:88`);
 		} finally {
 			env.cleanup();
 		}

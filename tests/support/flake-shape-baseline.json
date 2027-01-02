@@ -821,6 +821,7 @@
     "clients/install-retry-session-rearm.test.ts::clients/sessionstart-logger": 1,
     "clients/installer/archive-install.integration.test.ts::clients/sessionstart-logger": 1,
     "clients/installer/archive-tree-manifest-3400.test.ts::clients/sessionstart-logger": 1,
+    "clients/installer/held-new-file.test.ts::clients/sessionstart-logger": 1,
     "clients/installer/managed-tool-refresh-strategies.test.ts::clients/sessionstart-logger": 1,
     "clients/installer/managed-tool-refresh.test.ts::clients/sessionstart-logger": 1,
     "clients/installer/markdownlint-verify-2045.test.ts::clients/sessionstart-logger": 1,

@@ -177,8 +177,7 @@ export const STALE_SERVED_BY_FRESH =
 export const STALE_WARN_ONLY =
 	"warmCodeStale: this result was served by the warm server's loaded code, " +
 	"which is older than the on-disk build (a rebuild or merge landed after " +
-	"this session started). Restart the Claude session to re-warm, or use " +
-	"pilens_rebuild + a tool that supports mode=fresh if available.";
+	"this session started). Restart the Claude session to re-warm.";
 
 // --- Warm build-staleness — per-tool warn-only set (#535) --------------------
 //

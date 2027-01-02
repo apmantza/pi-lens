@@ -31,6 +31,7 @@ fold.
 | Read of a whole project file, with a type check and a size limit | `clients/bounded-file-read.ts` (`readBoundedFile`, `readBoundedFileAsync`) | A bare `readFileSync` of a file the project supplies, or a `stat` size gate before one. |
 | Freshness of the project files import resolution reads | `clients/review-graph/resolver-project-files.ts` (`resolverProjectFilesFresh`, `readResolverJson`, `readResolverText`, `readResolverWorkspaceMembers`, `observeResolverProjectFile`) | A resolver read of a project file outside these recording helpers, or a second stamp of one. |
 | Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
+| Move a file or folder the installer just wrote into place, and remove its scratch | `clients/installer/move-into-place.ts` (`moveIntoPlace`, `removeScratch`) | A bare `fs.rename` of a new download or unpack, or an `fs.rm` of scratch that can throw over the install's error. |
 | Line-ending fold to LF (CRLF and lone CR), and the read guard's line numbering | `clients/host-edit-normalize.ts` (`normalizeToLF`); `clients/read-guard.ts` (`splitLines`, `scanFileLines`) | A `.replace(/\r\n/g, "\n")` copy or any other CR literal beside the owner; a site that needs a different answer is a row in `tests/config/line-ending-owner-census.test.ts` with its reason. |
 
 ## Processes, spawns and install
@@ -198,7 +199,7 @@ Layout with no single decision owner above, kept from the former block:
 fault injection, and seams). These name places, not decision owners;
 add a row above when one gains an exported decision a consumer must call.
 
-Sources: checked against `docs/fable.md`, `docs/audit1.md`,
+Sources: checked against
 `docs/durable-store-audit-1202.md`, the one-owner lines in
 `docs/invariants/*.md`, and the orchestrator audits `audit-seams`,
 `audit-stores`, `audit-state`, `audit-modules`, `audit-paths`,

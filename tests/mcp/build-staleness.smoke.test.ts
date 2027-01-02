@@ -59,6 +59,7 @@ describe("warm build-staleness guard (real spawn)", { retry: 2 }, () => {
 			`${lines.join("\n")}\n`,
 		);
 		harness = new McpHarness({
+			developerTools: true,
 			cwd: workspace,
 			env: {
 				PI_LENS_MCP_STALENESS_STAT_PATH: stampFile,

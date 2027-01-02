@@ -258,8 +258,8 @@ describe("demoted delta rows (#3167)", () => {
 		const text = result.content.map((part) => part.text).join("\n");
 		expect(text).toContain(STALE_LINE_MARKER);
 		expect(labelsByHeader(text), text).toEqual({
-			"src/a.ts": ["(scanned 10m ago)"],
-			"src/b.ts": ["(scanned 10m ago)"],
+			[path.join("src", "a.ts")]: ["(scanned 10m ago)"],
+			[path.join("src", "b.ts")]: ["(scanned 10m ago)"],
 		});
 	});
 
@@ -315,7 +315,7 @@ describe("demoted delta rows (#3167)", () => {
 		expect(text).toContain(`⚠ ${STALE_LINE_MARKER}`);
 		expect(text).toContain("ℹ L1");
 		expect(labelsByHeader(text), text).toEqual({
-			"src/a.ts": ["(scanned 10m ago)"],
+			[path.join("src", "a.ts")]: ["(scanned 10m ago)"],
 		});
 	});
 
@@ -363,7 +363,7 @@ describe("demoted delta rows (#3167)", () => {
 		const text = result.content.map((part) => part.text).join("\n");
 		expect(text).toContain(`ℹ ${STALE_LINE_MARKER}`);
 		expect(labelsByHeader(text), text).toEqual({
-			"src/a.ts": ["(scanned 10m ago)"],
+			[path.join("src", "a.ts")]: ["(scanned 10m ago)"],
 		});
 	});
 
@@ -428,8 +428,11 @@ describe("demoted delta rows (#3167)", () => {
 		)) as { content: Array<{ type: "text"; text: string }> };
 		const text = result.content.map((part) => part.text).join("\n");
 		expect(labelsByHeader(text), text).toEqual({
-			"src/a.ts": ["(scanned 10m ago)", "(re-verify incomplete)"],
-			"src/b.ts": ["(scanned 10m ago)"],
+			[path.join("src", "a.ts")]: [
+				"(scanned 10m ago)",
+				"(re-verify incomplete)",
+			],
+			[path.join("src", "b.ts")]: ["(scanned 10m ago)"],
 		});
 	});
 
@@ -485,7 +488,7 @@ describe("demoted delta rows (#3167)", () => {
 		const text = result.content.map((part) => part.text).join("\n");
 		expect(text).not.toContain(STALE_LINE_MARKER);
 		expect(labelsByHeader(text), text).toEqual({
-			"src/a.ts": ["(re-verify incomplete)"],
+			[path.join("src", "a.ts")]: ["(re-verify incomplete)"],
 		});
 	});
 

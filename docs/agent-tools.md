@@ -216,8 +216,7 @@ alone.
   `lens_diagnostic_mark` and a language-server workspace edit do (#5417).
 - **`ast_grep_search` with `dump=true`** — Dumps the raw tree-sitter AST for a source snippet. Use
   this when an `ast_grep_search` or `ast_grep_replace` pattern returns zero
-  matches and the correct node kind or field name is unknown. `includeAnonymous`
-  shows punctuation/CST nodes.
+  matches and the correct node kind or field name is unknown.
 - **`ast_grep_outline`** — Syntax-only code structure (symbols, imports, exports,
   members) for files or directories via `ast-grep outline`. Fast, local, no
   index/LSP/cross-file semantics. Supports `items`/`view`/`type`/`match`/
@@ -267,8 +266,8 @@ alone.
   per-runner selection decisions. A server's decision is `selected`,
   `disabled-by-config`, one of the language-policy reasons, or
   `tool-not-found` (not selected): a launch this session found no binary at
-  any candidate path, and `tried` lists the paths, as `lsp_diagnostics` names
-  them. A server not launched yet carries no such record.
+  any candidate path, and `tried` lists the paths, as the
+  `lens_diagnostics` `source=lsp` probe names them. A server not launched yet carries no such record.
   A runner's decision is `selected`, `disabled-by-config`, `no-project-config` (a runner that declares it needs
   project config and would skip without it), the runner's own skip reason
   (`not-preferred` or `configured-non-biome-linter`) when the project's lint
@@ -347,7 +346,8 @@ alone.
 - **Health, latency and the cheap project scan are not pi tools.** pi has the
   `/lens-health` slash command ([tools.md](tools.md)); the MCP mirror alone
   exposes `pilens_health`, `pilens_latency` and `pilens_project_scan`
-  ([mcp.md](mcp.md)).
+  ([mcp.md](mcp.md)). `pilens_health` and `pilens_latency` are off by default
+  (`tools.health.enabled: true`, `tools.latency.enabled: true`).
 - **`lens_diagnostics mode=full`** — full project-wide review: LSP + the cached
   heavyweight analyzers (jscpd, madge, gitleaks, govulncheck, trivy, dead-code)
   folded in via `refreshRunners`.

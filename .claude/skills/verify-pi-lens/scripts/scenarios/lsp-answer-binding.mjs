@@ -128,6 +128,8 @@ export async function setup(ctx, variant) {
 			"set VERIFY_SERVER_PATH to the directories holding the language servers",
 		);
 	process.env.PATH = `${dirs}${path.delimiter}${process.env.PATH}`;
+	// This scenario reads pilens_health, which is off by default (#4835).
+	ctx.write(".pi-lens.json", '{"tools":{"health":{"enabled":true}}}');
 	const configPath = path.join(ctx.ws, ".answer-binding-config.json");
 	if (
 		variant === "slow-answer-versioned" ||

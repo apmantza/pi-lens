@@ -122,7 +122,6 @@ migrate-*.js
 !docs/sonarcloud-ignores.md
 !docs/pi-lens-monitor.md
 !docs/real-harness.md
-!docs/audit1.md
 !docs/agent-guide.md
 !docs/architecture.md
 !docs/agent-tools.md
@@ -134,7 +133,6 @@ migrate-*.js
 !docs/globalconfig.md
 !docs/language-coverage.md
 !docs/tools.md
-!docs/tools_improvement2.md
 !docs/usage.md
 !docs/lsp-capability-matrix.md
 !docs/lsp-latency-benchmark.md
@@ -144,13 +142,11 @@ migrate-*.js
 !docs/module-report-read-symbol.md
 !docs/environment-variables.md
 !docs/settings.md
-!docs/fable.md
 !docs/subagent-compat.md
 !docs/dispositions.md
 !docs/word-index.md
 !docs/durable-store-audit-1202.md
 !docs/analysisall.md
-!docs/api-ports-inventory.md
 !docs/astplayground.md
 !docs/public-api-stability.md
 # #3654: the io-bridge migration guide is a referenced deliverable, and the

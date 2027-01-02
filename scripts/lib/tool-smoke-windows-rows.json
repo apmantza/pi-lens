@@ -38,7 +38,8 @@
 			"fsharp": "fantomas is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"terraform": "terraform is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
 			"ruby-standard": "standardrb is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
-			"haskell": "ormolu is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)"
+			"haskell": "ormolu is installed only by scripts/provision-linters.sh, which is Linux; the Linux nightly runs this row (#6475)",
+			"ocaml": "no step installs ocamlformat on Windows; the Linux nightly builds it (#4835)"
 		},
 		"lens-full": {}
 	}

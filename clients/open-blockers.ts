@@ -27,7 +27,6 @@ import {
 } from "./inline-blocker-dispositions.js";
 import { stillUnfixedLine } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
-import { toDisplayPath } from "./path-utils.js";
 import { blockerReminderContent } from "./runtime-context.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
@@ -51,6 +50,7 @@ import {
 	turnEndKeptChars,
 	withoutCapMarker,
 } from "./turn-end/message-cap.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 
 /**
  * #1616 suppressed-bucket rule: a delivery that still has something to say
@@ -96,7 +96,7 @@ export function blockerSection(
 	deadLines?: readonly number[],
 ): BlockerSection {
 	const file = toRunnerDisplayPath(cwd, blocker.filePath);
-	const shownPath = toDisplayPath(file);
+	const shownPath = showPath(toolBaseDir(cwd), blocker.filePath).toString();
 	const owner = { editedFile: blocker.filePath, root: cwd };
 	// #5784: the gate's sentence for blockers carried without a verdict,
 	// indented so `clients/git-guard.ts` parses it as section body. Built from
@@ -206,7 +206,7 @@ function demotedBlockerSection(
 	policy: InlineBlockerPolicyOutcome & { body: string },
 	deadLines: readonly number[],
 ): string {
-	const file = toDisplayPath(toRunnerDisplayPath(cwd, blocker.filePath));
+	const file = showPath(toolBaseDir(cwd), blocker.filePath).toString();
 	const { body } = degradeDemotedFindingBody(policy.body, { deadLines });
 	return `${STALE_LINE_MARKER} ${file}${suppressedByDispositionNote(policy.suppressed)}:\n${body}`;
 }

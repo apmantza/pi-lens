@@ -1685,7 +1685,9 @@ describe("unresolved inline blocker re-surfacing", () => {
 		// #3218 criterion 2: the cleared blocker is NOT re-injected at full
 		// authority, but the turn now names the file as resolved (one delivery).
 		// Before that feature this assertion read `content` undefined.
-		expect(content).toContain("Resolved this turn: src/bar.ts");
+		expect(content).toContain(
+			`Resolved this turn: ${path.join("src", "bar.ts")}`,
+		);
 		expect(content).not.toContain("Unresolved from this turn");
 		expect(content).not.toContain("🔴 STOP");
 
@@ -1801,7 +1803,9 @@ describe("turn_end unified secret surfacing", () => {
 			const content = result?.messages?.[0]?.content ?? "";
 
 			// The location is surfaced exactly ONCE, not three times.
-			expect(content.split("src/config.ts:42").length - 1).toBe(1);
+			expect(
+				content.split(`${path.join("src", "config.ts")}:42`).length - 1,
+			).toBe(1);
 			// Combined provenance from all three scanners is shown.
 			expect(content).toContain("gitleaks + trivy + ast-grep");
 			// gitleaks (highest priority) owns the displayed rule.
@@ -1914,7 +1918,7 @@ describe("turn_end unified secret surfacing", () => {
 				consumeTurnEndFindings(cacheManager, root)?.messages?.[0]?.content ??
 				"";
 			expect(content).toContain("hardcoded secrets detected");
-			expect(content).toContain("src/config.ts:42");
+			expect(content).toContain(`${path.join("src", "config.ts")}:42`);
 			expect(content).toContain("aws-access-token");
 			expect(content).not.toContain("generic-api-key");
 		} finally {
@@ -2081,7 +2085,7 @@ describe("turn_end gitleaks findings for deleted files", () => {
 				consumeTurnEndFindings(cacheManager, env.tmpDir)?.messages?.[0]
 					?.content ?? "";
 			expect(content).toContain("hardcoded secrets detected");
-			expect(content).toContain("src/config.ts:42");
+			expect(content).toContain(`${path.join("src", "config.ts")}:42`);
 			expect(content).toContain("aws-access-token");
 			expect(content).not.toContain("sources.json");
 		} finally {
