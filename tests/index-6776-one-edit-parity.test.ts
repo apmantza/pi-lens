@@ -20,6 +20,7 @@ import {
 	type Answer,
 	CALLER,
 	editAsClaudeCode,
+	graphBuilt,
 	PROBE,
 	pathWithoutCue,
 	type Scenario,
@@ -896,14 +897,7 @@ describe.skipIf(ambientSocketNameIsShared())(
 				});
 				try {
 					await session.prompt("warm up");
-					const graphFile = path.join(
-						getProjectDataDir(proj),
-						"cache",
-						"review-graph.json.gz",
-					);
-					await vi.waitFor(() => expect(fs.existsSync(graphFile)).toBe(true), {
-						timeout: 15_000,
-					});
+					await graphBuilt(() => getProjectDataDir(proj), T);
 					await session.prompt("turn 1");
 					// Now the breaking edit of target.ts will make LSP report on user.ts.
 					fs.writeFileSync(

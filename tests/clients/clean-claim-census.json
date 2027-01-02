@@ -1835,7 +1835,9 @@
    "`diagnostics could not be freshly confirmed (${reasons}) and were withheld — a clean `",
    "\"cascade diagnostics withheld (binding rejected)\"",
    "`but some eligible dependents were not checked because the cascade budget `",
-   "`but ${group.reason === \"binding-rejected\" ? \"the answer was bound to different bytes\" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[group.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? group.reason)}${within}; a clean cascade result does not cover them.`",
+   "\"the answer was bound to different bytes\"",
+   "`${phrase.replace(/ within (?:the wait|its) budget$/u, \"\")}${within}`",
+   "`but ${timed}; a clean cascade result does not cover them.`",
    "\"unconfirmed\"",
    "\"cascade_unconfirmed_rendered\""
   ],
@@ -1870,9 +1872,10 @@
    "`cascade result does not cover them.`",
    "`Cascade checked the selected neighbors for ${fileCount} edited file(s) this turn, `",
    "`was exhausted (${reasons}); a clean cascade result does not cover them.`",
-   "\"cascade budget omitted eligible dependents\"",
-   "`cascade budget checked ${budget.selectedCount} of ${budget.eligibleCount} eligible dependents (${budget.truncatedCount} omitted)`",
-   "`${detail}; transitive expansion was capped before all eligible dependents were enumerated`",
+   "\"checked a capped set of dependents\"",
+   "`checked the ${budget.selectedCount} most connected of ${budget.eligibleCount} files that depend on this one`",
+   "`${base}; transitive expansion was capped`",
+   "`checked ${budget.selectedCount} dependent(s); transitive expansion was capped`",
    "\"cascade_indeterminate\"",
    "\"no-answer\"",
    "`${reason}:${group.serverId}`",
@@ -2133,7 +2136,9 @@
    "\"delivered\"",
    "\"dropped\"",
    "\"reply-late\"",
-   "\"reply\""
+   "\"reply\"",
+   "\"reply_cascade_cap\"",
+   "`${sessionId ?? \"\"}\\0${normalizeMapKey(filePath)}`"
   ]
  },
  "clients/host/edit-report.ts": {
