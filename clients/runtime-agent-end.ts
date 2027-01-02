@@ -50,7 +50,6 @@ import { getAmbientAbortSignal } from "./safe-spawn.js";
 import { runInFileProject } from "./project-code-admission.js";
 import { recordPiLensWrite } from "./mutation-bridge.js";
 import { noteCascadeWrite } from "./cascade-format.js";
-import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { normalizeMapKey } from "./path-utils.js";
 import { boundModifiedFiles } from "./post-autofix-notice.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
@@ -63,6 +62,7 @@ import {
 	hasKtfmtConfig,
 	hasKtlintConfig,
 } from "./tool-policy.js";
+import { showPath, toolBaseDir } from "./path-types.js";
 
 /**
  * A queued file is claimed by any flush once it has sat unclaimed by its own
@@ -702,7 +702,7 @@ async function drainAgentEnd(
 			restoring = result.restoring;
 			deliverDrainNotice(filePath, "fix-failed", "warning", () =>
 				result.failures?.length
-					? `Auto-fix failed for ${toRunnerDisplayPath(ctxCwd ?? runtime.projectRoot, filePath)}: ${result.failures.join("; ")}`
+					? `Auto-fix failed for ${showPath(toolBaseDir(ctxCwd ?? runtime.projectRoot), filePath)}: ${result.failures.join("; ")}`
 					: undefined,
 			);
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
@@ -739,12 +739,12 @@ async function drainAgentEnd(
 				const targetKey = normalizeMapKey(filePath);
 				const otherFixed = result.changedFiles.flatMap((changed) =>
 					normalizeMapKey(changed) !== targetKey
-						? [toRunnerDisplayPath(baseCwd, changed)]
+						? [showPath(toolBaseDir(baseCwd), changed).toString()]
 						: [],
 				);
 				if (otherFixed.length === 0) return undefined;
 				const toolList = tools.length > 0 ? tools.join(", ") : "autofix";
-				return `Deferred autofix (${toolList}) for ${toRunnerDisplayPath(baseCwd, filePath)} also modified: ${boundModifiedFiles(otherFixed).join(", ")}. Re-read before editing.`;
+				return `Deferred autofix (${toolList}) for ${showPath(toolBaseDir(baseCwd), filePath)} also modified: ${boundModifiedFiles(otherFixed).join(", ")}. Re-read before editing.`;
 			});
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
@@ -1137,7 +1137,10 @@ async function drainAgentEnd(
 				if (record.formatRequeueAttempts)
 					deliverDrainNotice(filePath, "not-formatted", "warning", () =>
 						formatNotAskedText(
-							toRunnerDisplayPath(ctxCwd ?? runtime.projectRoot, filePath),
+							showPath(
+								toolBaseDir(ctxCwd ?? runtime.projectRoot),
+								filePath,
+							).toString(),
 							notAsked,
 						),
 					);

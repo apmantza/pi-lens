@@ -13,7 +13,7 @@ explicit age label clears it.
 flowchart TD
     subgraph host["pi host"]
         HOST["Host events<br/>tool_call, tool_result, turn_start/end,<br/>session_start/shutdown, agent_end, context"]
-        WRAP["Stale-ctx wrapper<br/>skips and counts events on a replaced session<br/>tool_result, turn_start, turn_end, agent_end,<br/>agent_settled, session_start, context"]
+        WRAP["Stale-ctx wrapper<br/>skips and counts events on a replaced session<br/>session_start, session_tree, before_agent_start,<br/>turn_start, turn_end, tool_result, agent_before_settle,<br/>agent_end, agent_settled, context_with_system"]
     end
 
     subgraph guards["Guards"]

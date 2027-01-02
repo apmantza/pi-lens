@@ -94,7 +94,8 @@ describe("trimmed parameter schema structure (#2800 item 13)", () => {
 		// The real host's tool definitions, not the registration arguments (#4632).
 		const pi = await startPiRunner();
 		piTools = pi.getAllRegisteredTools().map((tool) => tool.definition);
-		mcp = new McpHarness();
+		// The developer tools are off by default (#4835).
+		mcp = new McpHarness({ developerTools: true });
 		const listed = await mcp.request(1, "tools/list");
 		mcpTools = ((listed.result as { tools: Tool[] }).tools ?? []) as Tool[];
 	});

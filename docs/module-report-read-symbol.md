@@ -22,7 +22,7 @@ work.
 
 ## The pair
 
-### `module_report(filePath, maxRefsPerSymbol?)`
+### `module_report(path, maxRefsPerSymbol?)`
 
 Returns a structured outline of one module (default `summary-text`; see the `view` preset below for the projection × format matrix). The `full-json` shape:
 
@@ -111,7 +111,7 @@ projection to `full` and keeps the format. `RECOMMENDED` reasons are ranked
 from unprojected entries, so they may still cite counts in prose (e.g.
 "used by 3") even under `summary-*` — the promise is field-token absence,
 not prose silence.
-### `read_symbol(filePath, symbol, kind?)`
+### `read_symbol(path, symbol, kind?)`
 
 Returns the verbatim body of one named symbol plus a one-line header
 (`<kind> <name>  <basename>:<startLine>-<endLine>`). The body is the
@@ -270,4 +270,3 @@ so only `signature` (genuinely new) is folded into it.
 - `clients/module-report.ts` — implementation, single-mode rationale, per-tier degradation
 - `tests/tools/module-report.test.ts` + `tests/clients/module-report.test.ts` — unit tests
 - `tests/mcp/module-report.smoke.test.ts` — MCP smoke (init + real server round-trip)
-- `docs/implementationplan.md` — historical context for the read-only contract (#256)

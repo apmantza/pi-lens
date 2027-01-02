@@ -86,7 +86,7 @@ describe("MCP auto session_start visibility (PI_LENS_MCP_AUTO_SESSION unset)", (
 
 	beforeAll(async () => {
 		projectDir = makeTinyProject("pi-lens-mcp-autosession-off-");
-		harness = new McpHarness({ cwd: projectDir });
+		harness = new McpHarness({ developerTools: true, cwd: projectDir });
 		await harness.request(1, "initialize", {
 			protocolVersion: "2025-06-18",
 			capabilities: {},
@@ -117,6 +117,7 @@ describe("MCP auto session_start (PI_LENS_MCP_AUTO_SESSION=1)", () => {
 	beforeAll(() => {
 		projectDir = makeTinyProject("pi-lens-mcp-autosession-on-");
 		harness = new McpHarness({
+			developerTools: true,
 			cwd: projectDir,
 			env: { PI_LENS_MCP_AUTO_SESSION: "1" },
 		});
@@ -177,6 +178,7 @@ describe("MCP notice that the project folder holds no data (#6568)", () => {
 		env: Record<string, string> = {},
 	): Promise<McpHarness> {
 		const harness = new McpHarness({
+			developerTools: true,
 			cwd: project.cwd,
 			// The data directory must be the default one, under a private home.
 			env: {

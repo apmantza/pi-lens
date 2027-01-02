@@ -585,8 +585,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 			"Both rejection callbacks call the typed download failure path, which removes the partial file and rejects the caller; the lexical sweep cannot follow that shared propagation helper.",
 	},
 	"clients/installer/index.ts": {
-		silent: 56,
-		sites: "6941b09ce988306a",
+		silent: 47,
+		sites: "b8e2a84d522599a4",
 		reason: PRE_RULE,
 	}, // :205, :210, :220, :231, :244, :301, :2365, :2709, :2805, :2940, :2952, :2978, :3324, :3372, :3407, :3419, :3541, :3564, :3586, :3756, :3858, :3954, :4113, :4121, :4830, :4883, :5074, :5114, :5606, :5641, :5808, :5825, :5851, :5882, :5885, :5891, :5907, :5950, :5951, :5954, :6047, :6134, :6235, :6242, :6475, :6498, :6602, :6611, :6626, :6630, :6732, :6768, :6806, :6924, :7083, :7153
 	"clients/installer/managed-tool-refresh.ts": {
@@ -594,6 +594,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "bc0f2ce88e1d2e9a",
 		reason: PRE_RULE,
 	}, // :226, :235, :261, :468
+	"clients/installer/move-into-place.ts": {
+		silent: 1,
+		sites: "d9016fe642af25cd",
+		reason:
+			"moveIntoPlace's catch rethrows the rename's own error or waits and tries again; the give-up records a degradation, which the lexical sweep cannot follow across the loop.",
+	},
 	"clients/instance-reaper.ts": {
 		silent: 17,
 		sites: "de5322a3debe24e4",
@@ -1477,7 +1483,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // two silent handlers.
 // 1105 -> 1103 (#6165): the test runs' three copies of the delivery callback's
 // handler are one, in `clients/turn-end/test-runs.ts`.
-const PINNED_TOTAL = 1103;
+const PINNED_TOTAL = 1095;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

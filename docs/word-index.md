@@ -157,8 +157,8 @@ rebuild:
 - **Staleness hint (MCP only, #536)**: `symbolSearch()` returns
   `snapshotGeneratedAt` (the backing project snapshot's `generatedAt`); the
   MCP handler turns an old timestamp into a human staleness note
-  (`graphStalenessNote` in `mcp/server.ts`) suggesting `pilens_analyze`,
-  `pilens_session_start`, or `pilens_rebuild`. The pi tool surface omits
+  (`graphStalenessNote` in `mcp/server.ts`) suggesting `pilens_analyze`
+  or `pilens_session_start`. The pi tool surface omits
   this field — its index is kept warm per-edit, so staleness isn't a
   concern there the way it is for a possibly-idle MCP session.
 

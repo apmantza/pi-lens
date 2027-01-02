@@ -42,7 +42,7 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 
 	beforeAll(() => {
 		workspace = setupTestEnvironment("mcp-smoke-session-");
-		harness = new McpHarness({ cwd: workspace.tmpDir });
+		harness = new McpHarness({ developerTools: true, cwd: workspace.tmpDir });
 	});
 
 	afterAll(() => {
@@ -280,6 +280,7 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 			path.join(os.tmpdir(), "pi-lens-installed-"),
 		);
 		const installedHarness = new McpHarness({
+			developerTools: true,
 			env: { PI_LENS_MCP_REPO_ROOT: installedRoot },
 		});
 		try {
@@ -1279,7 +1280,7 @@ describe("pi-lens MCP unknown arguments (#3749)", { retry: 2 }, () => {
 		result.content[0]?.text.split("\n")[0] ?? "";
 
 	beforeAll(async () => {
-		harness = new McpHarness();
+		harness = new McpHarness({ developerTools: true });
 		await harness.request(374_899, "initialize", {
 			protocolVersion: "2025-06-18",
 			capabilities: {},

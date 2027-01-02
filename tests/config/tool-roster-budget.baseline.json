@@ -59,13 +59,13 @@
 		}
 	},
 	"mcp": {
-		"budget": 19153,
-		"descriptionTotal": 3274,
-		"schemaTotal": 14137,
+		"budget": 18561,
+		"descriptionTotal": 3018,
+		"schemaTotal": 13855,
 		"tools": {
 			"pilens_analyze": {
 				"description": 86,
-				"schema": 823
+				"schema": 797
 			},
 			"pilens_ast_grep_replace": {
 				"description": 106,
@@ -82,14 +82,6 @@
 			"pilens_effective_config": {
 				"description": 308,
 				"schema": 487
-			},
-			"pilens_health": {
-				"description": 86,
-				"schema": 33
-			},
-			"pilens_latency": {
-				"description": 68,
-				"schema": 190
 			},
 			"pilens_lsp_navigation": {
 				"description": 257,
@@ -114,10 +106,6 @@
 			"pilens_read_symbol": {
 				"description": 154,
 				"schema": 508
-			},
-			"pilens_rebuild": {
-				"description": 102,
-				"schema": 33
 			},
 			"pilens_session_end": {
 				"description": 134,

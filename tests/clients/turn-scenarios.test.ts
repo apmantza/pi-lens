@@ -73,7 +73,7 @@ const gitleaksStaleReplay = defineTurnScenario({
 		// full-severity blocker with its coordinate intact.
 		const first = await h.turnEnd();
 		expect(first.blockers.join("\n")).toContain("hardcoded secrets detected");
-		expect(first.text).toContain("src/config.ts:397");
+		expect(first.text).toContain(`${path.join("src", "config.ts")}:397`);
 
 		// Turn 2: the agent edits the cited file. The line number is now a claim
 		// about a file revision that no longer exists.
@@ -85,7 +85,9 @@ const gitleaksStaleReplay = defineTurnScenario({
 		expect(second.blockers.join("\n")).not.toContain(
 			"hardcoded secrets detected",
 		);
-		expect(second.actionNeeded.join("\n")).toContain("src/config.ts");
+		expect(second.actionNeeded.join("\n")).toContain(
+			path.join("src", "config.ts"),
+		);
 		expect(second.text).not.toContain(":397");
 	},
 });

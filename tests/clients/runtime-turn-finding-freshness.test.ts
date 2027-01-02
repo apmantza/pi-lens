@@ -161,12 +161,12 @@ describe("turn_end gitleaks stale-line freshness gate (#1622)", () => {
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
 			// Still surfaced — an edit must never silence a real secret.
-			expect(content).toContain("src/config.ts");
+			expect(content).toContain(path.join("src", "config.ts"));
 			expect(content).toContain("stale");
 			// Demoted out of the blocker tier.
 			expect(content).not.toContain("hardcoded secrets detected");
 			// And without the coordinate the edit invalidated.
-			expect(content).not.toContain("src/config.ts:397");
+			expect(content).not.toContain(`${path.join("src", "config.ts")}:397`);
 			expect(content).not.toContain(":397");
 		} finally {
 			env.cleanup();
@@ -201,7 +201,7 @@ describe("turn_end gitleaks stale-line freshness gate (#1622)", () => {
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
 			expect(content).toContain("hardcoded secrets detected");
-			expect(content).toContain("src/config.ts:397");
+			expect(content).toContain(`${path.join("src", "config.ts")}:397`);
 			expect(content).not.toContain("stale");
 		} finally {
 			env.cleanup();
@@ -280,7 +280,7 @@ describe("turn_end trivy-secrets stale-line freshness gate (#1622 criterion 4)",
 
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
-			expect(content).toContain("src/creds.ts");
+			expect(content).toContain(path.join("src", "creds.ts"));
 			expect(content).toContain("stale");
 			expect(content).not.toContain("hardcoded secrets detected");
 			expect(content).not.toContain(":234");
@@ -304,7 +304,7 @@ describe("turn_end trivy-secrets stale-line freshness gate (#1622 criterion 4)",
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
 			expect(content).toContain("hardcoded secrets detected");
-			expect(content).toContain("src/creds.ts:234");
+			expect(content).toContain(`${path.join("src", "creds.ts")}:234`);
 		} finally {
 			env.cleanup();
 		}
@@ -396,7 +396,7 @@ describe("turn_end govulncheck stale call-site gate (#1622 sibling sweep)", () =
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
 			expect(content).toContain("GO-2024-1234");
-			expect(content).toContain("cmd/main.go:88");
+			expect(content).toContain(`${path.join("cmd", "main.go")}:88`);
 			expect(content).not.toContain("stale");
 		} finally {
 			env.cleanup();
@@ -542,7 +542,7 @@ describe("turn_end demoted-secret rendering (#1622 review M1/M2)", () => {
 
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
-			expect(content).toContain("src/stale.ts");
+			expect(content).toContain(path.join("src", "stale.ts"));
 			expect(content).toContain("generic-api-key");
 			expect(content).toContain("gitleaks");
 			expect(content).not.toContain(":397");
@@ -571,7 +571,7 @@ describe("turn_end demoted-secret rendering (#1622 review M1/M2)", () => {
 
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
-			expect(content).toContain("src/stale.ts");
+			expect(content).toContain(path.join("src", "stale.ts"));
 			expect(content).toContain("aws-access-key-id");
 			expect(content).toContain("trivy");
 			expect(content).not.toContain(":234");
@@ -606,7 +606,7 @@ describe("turn_end demoted-secret rendering (#1622 review M1/M2)", () => {
 
 			const content = await turnEndContent(runtime, cacheManager, env.tmpDir);
 
-			const secretIndex = content.indexOf("src/stale.ts");
+			const secretIndex = content.indexOf(path.join("src", "stale.ts"));
 			expect(secretIndex).toBeGreaterThan(-1);
 			const label = "ℹ️ Advisory — no action required this turn:";
 			const labelBefore = content.lastIndexOf(label, secretIndex);
@@ -711,7 +711,7 @@ describe("turn_end demoted-secret rendering (#1622 review M1/M2)", () => {
 			// Both parts are in the message, so the telemetry row alone decides
 			// which tier outranks which.
 			expect(content).toContain("Unresolved from this turn");
-			expect(content).toContain("src/stale.ts");
+			expect(content).toContain(path.join("src", "stale.ts"));
 			const entry = turnEndResult();
 			expect(entry.result).toBe("blockers_found");
 			expect(entry.metadata).toMatchObject({

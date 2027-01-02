@@ -38,7 +38,8 @@ Build first, then run one serialized file with the pinned probe home:
 
 `PI_LENS_HOME=$PWD/.probe-home npm run test:real-harness -- tests/real-harness/scenario-1.test.ts`
 
-The lane has a 60-second wall budget and one worker. Do not use it for tests
+Each scenario has a 60-second wall budget, and the lane runs two workers
+(`vitest.config.ts`). Do not use it for tests
 that can assert the same behavior through an in-process seam.
 
 ## Hermetic home contents

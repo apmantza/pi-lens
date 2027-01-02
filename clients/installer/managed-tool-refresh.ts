@@ -72,6 +72,7 @@ import {
 import { stripAnsi } from "../sanitize.js";
 import { safeSpawnAsync } from "../safe-spawn.js";
 import { logSessionStart } from "../sessionstart-logger.js";
+import { moveIntoPlace, removeScratch } from "./move-into-place.js";
 import { downloadInstallerFile } from "./download.js";
 import {
 	acquireManagedInstallGate,
@@ -1455,7 +1456,7 @@ export async function refreshOpengrepRulePack(
 					);
 					return "skipped";
 				}
-				await fs.rename(candidate, finalPath);
+				await moveIntoPlace(candidate, finalPath);
 				await writeRefreshStamp(OPENGREP_PACK_STAMP_ID, {
 					checkedAt: now,
 					version: digest.slice(0, 12),
@@ -1490,14 +1491,8 @@ export async function refreshOpengrepRulePack(
 			);
 			return "failed";
 		} finally {
-			try {
-				await fs.rm(candidate, { force: true });
-			} catch (err) {
-				// A later refresh's sweep removes it once it is an hour old; say so.
-				logSessionStart(
-					`managed-tool-refresh ${OPENGREP_PACK_STAMP_ID}: could not remove ${candidate} (${(err as Error).message})`,
-				);
-			}
+			// A later refresh's sweep takes what stays once it is an hour old.
+			await removeScratch(candidate);
 		}
 	} catch (err) {
 		recordDegradationOnce({
