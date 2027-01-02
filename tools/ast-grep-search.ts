@@ -5,8 +5,14 @@
  */
 
 import { Type } from "../clients/deps/typebox.js";
-import { toDisplayPath } from "../clients/path-utils.js";
-import type { AstGrepClient } from "../clients/ast-grep-client.js";
+import { showPath, toolBaseDir } from "../clients/path-types.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
+import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
+import { matchSnippet, type SgFileReport } from "../clients/sg-runner.js";
+import {
+	type AstGrepClient,
+	extractRuleLanguage,
+} from "../clients/ast-grep-client.js";
 import type { AstGrepMatch } from "../clients/ast-grep-types.js";
 import {
 	astGrepRemediationHint,
@@ -35,6 +41,13 @@ import {
 	presentTargets,
 	readPathsArgument,
 } from "./shared.js";
+import {
+	answeredData,
+	failedData,
+	type NotChecked,
+	type ToolData,
+	toolDataSchema,
+} from "./tool-data.js";
 
 /**
  * Build the agent-facing error text, appending a remediation hint derived from
@@ -118,6 +131,99 @@ function formatGroupedByFile(matches: AstGrepMatch[]): string {
 		lines.push(`${toDisplayPath(file)} (${group.length}): ${locs}`);
 	}
 	return lines.join("\n");
+}
+
+/** The typed rows of one page, each spelled and cut as in its line of text. */
+function toData(
+	page: AstGrepMatch[],
+	grouped: boolean,
+	skip: number,
+	total: number,
+	hasMore: boolean,
+	notChecked: NotChecked[],
+): ToolData {
+	const items = page.map((m) => ({
+		file: grouped ? toDisplayPath(m.file) : m.file,
+		line: (m.range?.start?.line ?? 0) + 1,
+		col: (m.range?.start?.column ?? 0) + 1,
+		message: matchSnippet(m.text ?? ""),
+	}));
+	const next = hasMore ? skip + page.length : undefined;
+	return answeredData(
+		items,
+		notChecked,
+		skip > 0 || hasMore ? { returned: items.length, total, next } : undefined,
+	);
+}
+
+/** ast-grep reads the scripts and styles inside an HTML file. */
+const INJECTED_IN_HTML = new Set(["javascript", "typescript", "css"]);
+
+/**
+ * The named files ast-grep did not look at (refs #6776), from its own report:
+ * each one it did not read as the searched language. A file with a match was
+ * looked at.
+ */
+function notReadRows(
+	reports: SgFileReport[],
+	matches: AstGrepMatch[],
+	lang: string,
+	cwd: string,
+): NotChecked[] {
+	const base = toolBaseDir(cwd);
+	const key = (file: string) => normalizeMapKey(resolveHostToolPath(file, cwd));
+	const named = new Map(
+		reports
+			.flatMap((report) => report.named)
+			.map((target) => [key(target), target]),
+	);
+	const searched = lang.toLowerCase();
+	const read = reports.flatMap((report) => report.read);
+	const unread = new Map(
+		reports
+			.flatMap((report) => report.unread)
+			.map((entry) => [key(entry.file), entry]),
+	);
+	const looked = new Set([
+		...matches.map((match) => key(match.file)),
+		...read
+			.filter(({ language, rules }) => {
+				if (rules !== undefined) return rules > 0;
+				const as = language.toLowerCase();
+				return (
+					as === searched || (as === "html" && INJECTED_IN_HTML.has(searched))
+				);
+			})
+			.map((entry) => key(entry.file)),
+	]);
+	const rows: NotChecked[] = [];
+	for (const [id, target] of named) {
+		const why = unread.get(id)?.reason;
+		// An empty file holds nothing to search.
+		if (looked.has(id) || why === "emptyFile") continue;
+		const ofLanguage = read.some(
+			(e) => key(e.file) === id && e.language.toLowerCase() === searched,
+		);
+		rows.push({
+			what: showPath(base, target).toString(),
+			reason: why
+				? `could not be read (${why})`
+				: ofLanguage
+					? "the rule does not apply to it"
+					: `not a ${lang} file`,
+		});
+	}
+	return rows;
+}
+
+/** The text lines of {@link notReadRows}, in the words of the data. */
+function notReadLines(rows: NotChecked[]): string {
+	const byReason = new Map<string, string[]>();
+	for (const { what, reason } of rows)
+		byReason.set(reason, [...(byReason.get(reason) ?? []), what]);
+	return [...byReason]
+		.map(([reason, files]) => `\n\n⚠ Skipped, ${reason}: ${files.join(", ")}`)
+		.join("");
 }
 
 type MatchLocation = {
@@ -324,10 +430,35 @@ export function astGrepDumpCompatibilityResult(
 	};
 }
 
+/**
+ * Give every failed call its data, and give MCP none: its wire carries the text
+ * only, and a client may show `structuredContent` in place of it.
+ */
+function withSearchData<
+	A extends unknown[],
+	R extends {
+		content: Array<{ type: "text"; text: string }>;
+		isError?: boolean;
+		structuredContent?: ToolData;
+	},
+>(execute: (...args: A) => Promise<R>) {
+	return async (...args: A) => {
+		const result = await execute(...args);
+		if ((args[4] as { host?: LensToolHost }).host === "mcp") {
+			const { structuredContent: _, ...textOnly } = result;
+			return textOnly as R;
+		}
+		if (!result.isError || result.structuredContent) return result;
+		const reason = result.content[0]?.text ?? "failed";
+		return { ...result, structuredContent: failedData("error", reason) };
+	};
+}
+
 export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 	const shared = astGrepSharedParams();
-	return withSgconfigNotice({
+	const tool = withSgconfigNotice({
 		name: "ast_grep_search" as const,
+		outputSchema: toolDataSchema,
 		label: "AST Search",
 		description:
 			"Search source by AST structure rather than text. Example: find calls with `console.log($MSG)`.",
@@ -519,6 +650,7 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					content: [
 						{ type: "text" as const, text: "Error: operation aborted" },
 					],
+					structuredContent: failedData("unavailable", "operation aborted"),
 					isError: true,
 					details: {},
 				};
@@ -606,6 +738,10 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 								text: "ast-grep CLI not found. Install: npm i -D @ast-grep/cli",
 							},
 						],
+						structuredContent: failedData(
+							"unavailable",
+							"ast-grep CLI not found",
+						),
 						isError: true,
 						details: {},
 					};
@@ -705,6 +841,11 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 				}
 				const present = presentTargets(pathsRead, ctx.cwd);
 				const searchPaths = present.targets;
+				const base = toolBaseDir(ctx.cwd || ".");
+				const skipped: NotChecked[] = (pathsRead.missing ?? []).map((file) => ({
+					what: showPath(base, file).toString(),
+					reason: "not found on disk",
+				}));
 				const PAGE_SIZE = Math.max(
 					1,
 					Math.min(
@@ -809,6 +950,21 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					};
 				}
 
+				const notSearched = (
+					reports: SgFileReport[] | undefined,
+					matches: AstGrepMatch[],
+					searched: string,
+				) => {
+					const rows = notReadRows(
+						reports ?? [],
+						matches,
+						searched,
+						ctx.cwd || ".",
+					);
+					skipped.push(...rows);
+					return notReadLines(rows);
+				};
+
 				// Phase 4: raw YAML rule passthrough — routes through sg scan --config
 				if (effectiveRule && effectiveRule.trim().length > 0) {
 					if (abortSignal?.aborted) return abortError();
@@ -845,14 +1001,27 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 						matchCount: page.length,
 						truncated: hasMore,
 					});
+					const leftOut = notSearched(
+						ruleResult.files,
+						ruleResult.matches,
+						extractRuleLanguage(effectiveRule) ?? lang,
+					);
 					const matchLocations = toMatchLocations(page, context);
 					return {
 						content: [
 							{
 								type: "text" as const,
-								text: `${output}${paginationNote}${present.note}`,
+								text: `${output}${paginationNote}${leftOut}${present.note}`,
 							},
 						],
+						structuredContent: toData(
+							page,
+							groupByFile === true,
+							skipOffset,
+							ruleResult.matches.length,
+							hasMore,
+							skipped,
+						),
 						details: {
 							matchCount: page.length,
 							totalMatches: ruleResult.totalMatches,
@@ -923,11 +1092,23 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					matchCount: page.length,
 					truncated: hasMore,
 				});
+				const leftOut = notSearched(result.files, result.matches, lang);
 				const matchLocations = toMatchLocations(page, context);
 				return {
 					content: [
-						{ type: "text" as const, text: `${finalOutput}${present.note}` },
+						{
+							type: "text" as const,
+							text: `${finalOutput}${leftOut}${present.note}`,
+						},
 					],
+					structuredContent: toData(
+						page,
+						groupByFile === true,
+						skipOffset,
+						result.matches.length,
+						hasMore,
+						skipped,
+					),
 					details: {
 						matchCount: page.length,
 						totalMatches: result.matches.length,
@@ -954,4 +1135,5 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 			}
 		},
 	});
+	return { ...tool, execute: withSearchData(tool.execute) };
 }
