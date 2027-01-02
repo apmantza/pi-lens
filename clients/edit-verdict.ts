@@ -91,7 +91,7 @@ export interface DependentsReply {
 
 /** The dependents, within the reply's time; a late run is logged, never told. */
 async function dependentsForReply(
-	{ runtime, filePath, result, cascadeWrite, turnStateCwd }: VerdictArgs,
+	{ runtime, filePath, result, turnStateCwd }: VerdictArgs,
 	replyBy = Date.now(),
 ): Promise<DependentsReply> {
 	// A kind without a graph has no dependents pi-lens knows of.
@@ -115,8 +115,7 @@ async function dependentsForReply(
 		void result.cascadePromise.then((late) => tell(late, "reply-late", false));
 		return { unchecked: ["they were still being checked at reply time"] };
 	}
-	if (!cascadeWrite.handle.isCurrent() || !keepUnsuperseded(runtime, run)) {
-		tell(run, "superseded", false);
+	if (!keepUnsuperseded(runtime, run)) {
 		return { unchecked: ["a file was edited again during the check"] };
 	}
 	tell(run, "reply", true);

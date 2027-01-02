@@ -162,8 +162,9 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 				finish = resolve;
 			}),
 		);
-		noteCascadeWrite(filePath, []);
-		finish(run({ skipReason: "clean" }));
+		const origin = { projectSeq: runtime.projectSeq };
+		runtime.recordProjectMutation({ filePath, source: "agent-tool:Edit" });
+		finish(run({ skipReason: "clean", origin }));
 		expect(await told).toBe(
 			`${OWN}\n\n${GAP}a file was edited again during the check`,
 		);
