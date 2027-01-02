@@ -56,6 +56,7 @@ import {
 } from "../clients/tool-config.js";
 import {
 	assembleAuxiliaryReport,
+	unlistedReasons,
 	auxiliaryDetails,
 	auxiliaryDisclosures,
 	auxiliaryInlineBlocks,
@@ -135,6 +136,13 @@ import {
 	STALE_RISK_REASON,
 	describeUnavailableReason,
 } from "./unconfirmed-reasons.js";
+import {
+	answeredData,
+	diagnosticItem,
+	failedData,
+	type NotChecked,
+	noteRows,
+} from "./tool-data.js";
 import { makeProgressReporter } from "./scan-progress.js";
 import { isWarmAttached } from "../clients/warm-attach.js";
 import { RUNTIME_CONFIG } from "../clients/runtime-config.js";
@@ -634,6 +642,11 @@ export function createLspDiagnosticsTool(
 					content: [
 						{ type: "text" as const, text: "LSP service not available." },
 					],
+					structuredContent: failedData(
+						"unavailable",
+						"LSP service not available.",
+						"lsp",
+					),
 					isError: true,
 					details: {},
 				};
@@ -746,6 +759,7 @@ export function createLspDiagnosticsTool(
 					);
 					return {
 						content: [{ type: "text" as const, text }],
+						structuredContent: answeredData([], noteRows("paths", text)),
 						details: {
 							mode: "batch",
 							severity,
@@ -2075,6 +2089,10 @@ async function runFileDiagnostics(
 	if (tooLargeReason !== undefined) {
 		return {
 			content: [{ type: "text" as const, text: tooLargeReason }],
+			structuredContent: answeredData(
+				[],
+				noteRows(toDisplayPath(absPath), tooLargeReason),
+			),
 			details: {
 				filePath: absPath,
 				mode: "file",
@@ -2236,8 +2254,44 @@ async function runFileDiagnostics(
 		shownRows = limited.filter((d) => shownSet.has(d));
 	}
 
+	const shownFile = toDisplayPath(absPath);
+	const gaps: NotChecked[] = [
+		// The primary's verdict decides; `coverage`, not a hidden row, lowers the
+		// file's confirmation for a silent auxiliary.
+		...(primaryVerdict.confirmation === "unconfirmed"
+			? noteRows(shownFile, primaryLine)
+			: []),
+		...noteRows("lsp", unavailable),
+		...unconfirmedServerIds.flatMap((id) => noteRows(id, coverageLine)),
+		...notRunServerIds.flatMap((id) =>
+			noteRows(id, auxiliaryNotRunSentences([id]).join(" ")),
+		),
+		...noteRows(
+			"findings not listed",
+			truncated ? diagnosticsCapSummary(total, limited.length, capped) : "",
+		),
+		...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
+			noteRows("findings not listed", reason),
+		),
+	];
+
 	return {
 		content: [{ type: "text" as const, text }],
+		structuredContent: answeredData(
+			shownRows.map((d) =>
+				diagnosticItem(shownFile, {
+					line:
+						d.range?.start?.line === undefined
+							? undefined
+							: d.range.start.line + 1,
+					col: (d.range?.start?.character ?? 0) + 1,
+					severity: SEVERITY_NAMES[d.severity],
+					rule: d.code ?? d.source,
+					message: d.message,
+				}),
+			),
+			gaps,
+		),
 		details: {
 			filePath: absPath,
 			mode: "file",
@@ -2906,6 +2960,7 @@ type ScanView = {
 	details: (filesChecked: number) => Record<string, unknown>;
 	// #3965: requested directories that held no eligible file.
 	directoriesWithoutFiles: string[];
+	capped: boolean;
 };
 
 function cappedNote(capped: boolean): string {
@@ -2929,6 +2984,7 @@ function pathListView(
 			...(capped ? { capped: true } : {}),
 		}),
 		directoriesWithoutFiles,
+		capped,
 	};
 }
 
@@ -2952,6 +3008,7 @@ function folderView(root: string, capped: boolean): ScanView {
 			capped,
 		}),
 		directoriesWithoutFiles: [],
+		capped,
 	};
 }
 
@@ -3160,8 +3217,45 @@ async function runBatchFileDiagnostics(
 				].join("\n")
 			: assembled.text;
 
+	const gaps: NotChecked[] = [
+		...results
+			.filter((r) => r.outcome !== "clean" && r.outcome !== "findings")
+			.flatMap((r) =>
+				noteRows(shownFile(r.file), batchOutcomeReason(r) ?? r.outcome),
+			),
+		...noteRows(
+			"batch",
+			incompleteFiles > 0
+				? `${incompleteFiles} file(s) never started because the batch was aborted`
+				: "",
+		),
+		...noteRows("paths", directoriesWithoutFiles.length > 0 ? emptyText : ""),
+		...noteRows("files", view.capped ? `capped at ${MAX_FILES} files` : ""),
+		...noteRows(
+			"findings not listed",
+			truncated
+				? omittedDiagnosticsLine(omittedDiagnostics, omittedErrors)
+				: "",
+		),
+		...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
+			noteRows("findings not listed", reason),
+		),
+	];
+
 	return {
 		content: [{ type: "text" as const, text }],
+		structuredContent: answeredData(
+			shownDisplay.map((d) =>
+				diagnosticItem(shownFile(d.file), {
+					line: d.line === undefined ? undefined : d.line + 1,
+					col: (d.character ?? 0) + 1,
+					severity: SEVERITY_NAMES[d.severity],
+					rule: d.code ?? d.source,
+					message: d.message,
+				}),
+			),
+			gaps,
+		),
 		details: {
 			...view.details(results.length),
 			severity,
@@ -3243,6 +3337,10 @@ async function runDirectoryDiagnostics(
 					text: describeDirectoriesWithoutFiles([absPath]).text,
 				},
 			],
+			structuredContent: answeredData(
+				[],
+				noteRows("paths", describeDirectoriesWithoutFiles([absPath]).text),
+			),
 			details: {
 				filePath: absPath,
 				mode: "directory",

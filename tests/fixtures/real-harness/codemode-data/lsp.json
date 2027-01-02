@@ -1,0 +1,18 @@
+[
+	[
+		{
+			"type": "toolCall",
+			"name": "codemode",
+			"id": "c1",
+			"arguments": {
+				"code": "const out = {};\nfor (const [name, file] of [[\"error\", \"bad.ts\"], [\"clean\", \"ok.yaml\"], [\"silent\", \"gone.py\"]]) {\n  try { out[name] = await tools.lens_diagnostics({ source: \"lsp\", scope: \"paths\", paths: [file] }); } catch (e) { out[name] = { thrown: String(e.message) }; }\n}\ntext(JSON.stringify(out));"
+			}
+		}
+	],
+	[
+		{
+			"type": "text",
+			"text": "done"
+		}
+	]
+]

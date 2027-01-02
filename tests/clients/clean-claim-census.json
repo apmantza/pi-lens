@@ -189,7 +189,6 @@
    "\" \"",
    "\"past-eof\"",
    "`L${d.line ?? \"?\"}`",
-   "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files ${diagnosed}):`",
    "\"scan-truncated\"",
    "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
@@ -207,7 +206,21 @@
    "\"File cap for cheap runners.\"",
    "\"File cap for the LSP sweep.\"",
    "\"Full scans include generated-name paths.\"",
-   "\"Project dir for heavyweight analyzers; must exist, strictly under home.\""
+   "\"Project dir for heavyweight analyzers; must exist, strictly under home.\"",
+   "\"re-verify incomplete\"",
+   "\"findings not listed\"",
+   "\"unavailable\"",
+   "\"stored findings\"",
+   "\"switched off\"",
+   "\"scan\"",
+   "\"pending\"",
+   "\"no cached evidence\"",
+   "\"changed since it was read; omitted as stale\"",
+   "\"session cache\"",
+   "\"recorded blockers\"",
+   "\"no check proves these files clean\"",
+   "`… ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
+   "` ${more}`"
   ]
  },
  "tools/lens-diagnostics-notes.ts": {
@@ -253,7 +266,12 @@
    "\"info\"",
    "\"hint\"",
    "`${diagnostic.source}:${code}`",
-   "\"lsp\""
+   "\"lsp\"",
+   "\"heavyweight analyzers\"",
+   "\"coverage is incomplete\"",
+   "\"project walk\"",
+   "\"project scan\"",
+   "\"generated files\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -427,7 +445,12 @@
    "`Directory: ${toDisplayPath(root)}`",
    "`Files scanned: ${results.length}${cappedNote(capped)}`",
    "`Files with errors: ${withFindings}`",
-   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \" was\" : \"s were\"} never started because the batch was aborted.`"
+   "`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? \" was\" : \"s were\"} never started because the batch was aborted.`",
+   "\"paths\"",
+   "\"findings not listed\"",
+   "`${incompleteFiles} file(s) never started because the batch was aborted`",
+   "\"files\"",
+   "`capped at ${MAX_FILES} files`"
   ]
  },
  "tools/unconfirmed-reasons.ts": {

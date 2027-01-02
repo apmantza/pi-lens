@@ -164,7 +164,7 @@
     "real-harness/bus-listener-6884.test.ts": 1,
     "real-harness/child-exit.test.ts": 9,
     "real-harness/clean-verdict.test.ts": 1,
-    "real-harness/codemode-data.test.ts": 4,
+    "real-harness/codemode-data.test.ts": 6,
     "real-harness/diagnostic-provenance.test.ts": 7,
     "real-harness/fixture-shape.test.ts": 1,
     "real-harness/lifecycle.test.ts": 4,

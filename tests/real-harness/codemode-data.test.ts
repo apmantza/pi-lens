@@ -1,8 +1,18 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { createAstGrepSearchTool } from "../../tools/ast-grep-search.js";
-import { type RealPi, withRealPi } from "../support/real-pi-harness.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
+import { removeTempDirSync } from "../clients/test-utils.js";
+import { FAKE_LSP_SERVER_PATH } from "../support/fake-lsp-server.js";
+import {
+	createRealPiProject,
+	type RealPi,
+	withRealPi,
+} from "../support/real-pi-harness.js";
 
 // flake-shape: real-process-spawn — only pi's own codemode host turns a tool result into what a script reads
 //
@@ -12,6 +22,34 @@ import { type RealPi, withRealPi } from "../support/real-pi-harness.js";
 const realPiAvailable =
 	spawnSync("pi", ["--version"], { stdio: "ignore" }).status === 0;
 const tool = createAstGrepSearchTool({} as never);
+
+// TypeScript answers with one error, YAML answers with none, the Python server
+// never starts: the three cases a script has to tell apart.
+function lspProject(): string {
+	const dir = createRealPiProject("codemode-data");
+	mkdirSync(path.join(dir, ".pi-lens"));
+	const server = (env: Record<string, string>) => [
+		process.execPath,
+		"--input-type=module",
+		"-e",
+		`Object.assign(process.env,${JSON.stringify(env)});await import(${JSON.stringify(pathToFileURL(FAKE_LSP_SERVER_PATH).href)});`,
+	];
+	writeFileSync(
+		path.join(dir, ".pi-lens", "lsp.json"),
+		JSON.stringify({
+			serverOverrides: {
+				typescript: { command: server({}) },
+				yaml: { command: server({ FAKE_LSP_RESPOND_PULL_WITH: "empty" }) },
+				python: { command: [path.join(dir, "no-such-server")] },
+			},
+			disabledServers: ["ast-grep", "zizmor", "typos", "deno", "opengrep"],
+		}),
+	);
+	writeFileSync(path.join(dir, "bad.ts"), "export const b = 1;\n");
+	writeFileSync(path.join(dir, "ok.yaml"), "a: 1\n");
+	writeFileSync(path.join(dir, "gone.py"), "x = 1\n");
+	return dir;
+}
 
 const scenario = (script: string) => ({
 	fixture: "codemode-data",
@@ -84,5 +122,48 @@ describe.skipIf(!realPiAvailable)(
 				});
 			});
 		}, 60_000);
+
+		it("hands a script diagnostics, and tells a clean file from a silent server", async () => {
+			const project = lspProject();
+			try {
+				await withRealPi(
+					{
+						fixture: "codemode-data",
+						script: "lsp.json",
+						project,
+						args: ["--approve"],
+						env: { PI_LENS_TEST_MODE: "0" },
+						agentSettings: { defaultTools: ["+codemode"] },
+					},
+					async (pi) => {
+						const text = await textOf(pi, "codemode");
+						const out = JSON.parse(text.slice(text.indexOf('{"')));
+						expect(out.error.items?.[0], text).toMatchObject({
+							line: 1,
+							severity: "error",
+						});
+						expect(out.error.items[0].file).toMatch(/bad\.ts$/);
+						expect(out.clean).toEqual({
+							status: "empty",
+							items: [],
+							notChecked: [],
+						});
+						expect(out.silent).toMatchObject({
+							status: "unavailable",
+							items: [],
+						});
+						expect(out.silent.notChecked.length).toBeGreaterThan(0);
+						const { outputSchema } = createLensDiagnosticsTool(
+							{} as never,
+							{} as never,
+						);
+						for (const name of ["error", "clean", "silent"])
+							expect(Value.Check(outputSchema, out[name]), name).toBe(true);
+					},
+				);
+			} finally {
+				removeTempDirSync(project);
+			}
+		}, 90_000);
 	},
 );

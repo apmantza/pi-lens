@@ -97,6 +97,18 @@ import {
 	filterProjectDiagnosticsDeltaReport,
 	applyProjectRulePolicy,
 } from "./lens-diagnostics-scope.js";
+import {
+	addNotChecked,
+	answeredData,
+	diagnosticItem,
+	failedData,
+	type NotChecked,
+	noteRows,
+	toolDataSchema,
+	type ToolDataItem,
+	withToolData,
+	type ToolData,
+} from "./tool-data.js";
 import { combineAbortSignals } from "../clients/deadline-utils.js";
 import {
 	isWithinPathForm,
@@ -180,6 +192,7 @@ import {
 import {
 	applyAuxiliaryRuleFilter,
 	assembleAuxiliaryReport,
+	unlistedReasons,
 	auxiliarySeverityName,
 	MAX_OUTPUT_CHARS,
 	parseAuxiliaryParams,
@@ -196,6 +209,8 @@ import {
 import { detectFileRolesBatch } from "../clients/file-role.js";
 import {
 	analyzerNotes,
+	deltaItem,
+	uncheckedRows,
 	auxSessionSuffix,
 	formatLspServerBreakdown,
 	formatProjectDeltaDiagnostic,
@@ -451,13 +466,14 @@ export function createLensDiagnosticsTool(
 		getLspService,
 		getFlag,
 	);
-	return {
+	const tool = {
 		name: "lens_diagnostics" as const,
 		label: "Project Diagnostics",
 		description:
 			"Query pi-lens diagnostics from the session cache or an active LSP probe. Empty cache is not proof of clean; probe changed paths when findings are absent or stale.",
 		promptSnippet:
 			"lens_diagnostics source=session reads the session cache and an empty cache is not proof of a clean file; use source=lsp scope=paths for changed files when cached findings are absent or stale",
+		outputSchema: toolDataSchema,
 		renderResult: compactRenderResult<{
 			mode?: string;
 			phase?: string;
@@ -1120,6 +1136,7 @@ export function createLensDiagnosticsTool(
 			);
 		},
 	};
+	return { ...tool, execute: withToolData(tool.execute) };
 }
 
 // ── delta mode ────────────────────────────────────────────────────────────────
@@ -1617,7 +1634,7 @@ function formatDeltaMode(
 	host?: LensToolHost,
 	// #6680: the parsed auxiliary params, forwarded by the tool entry.
 	auxiliaryParams?: ParsedAuxiliaryParams,
-): { content: [{ type: "text"; text: string }]; details: object } {
+): ModeAnswer {
 	const actionableEntry = cacheManager.readCache<ActionableWarningsReport>(
 		"actionable-warnings",
 		cwd,
@@ -1860,10 +1877,10 @@ function formatDeltaMode(
 	const deltaAdaptedByItem = new Map(
 		deltaAdapted.map((entry) => [entry.item, entry]),
 	);
-	const owned = (line: string, owner: unknown) => ({
+	const owned = (line: string, owner: unknown, file: string) => ({
 		line,
-		row:
-			owner === undefined ? undefined : deltaAdaptedByItem.get(owner as never),
+		row: deltaAdaptedByItem.get(owner as never),
+		data: deltaItem(file, line, owner),
 	});
 	const listingGroups: AuxiliaryListingGroup[] = [...groups.values()].map(
 		(group) => {
@@ -1879,19 +1896,17 @@ function formatDeltaMode(
 				trailerLines,
 				entries: [
 					...group.actionableLines.map((line, index) =>
-						owned(line, group.actionableOwners[index]),
+						owned(line, group.actionableOwners[index], group.rel),
 					),
 					...group.qualityLines.map((line, index) =>
-						owned(line, group.qualityOwners[index]),
+						owned(line, group.qualityOwners[index], group.rel),
 					),
 					...group.projectLines.map((line, index) => {
-						const owner = group.projectOwners[index] as
-							| ProjectDiagnostic
-							| undefined;
+						const owner = group.projectOwners[index] as ProjectDiagnostic;
 						return {
-							line,
+							...owned(line, owner, group.rel),
 							error:
-								owner?.severity === "error" || owner?.semantic === "blocking",
+								owner.severity === "error" || owner.semantic === "blocking",
 						};
 					}),
 				],
@@ -1909,6 +1924,21 @@ function formatDeltaMode(
 		(count, file) => count + file.warnings.length,
 		0,
 	);
+
+	const uncheckedSummaries = getFileDiagnosticSummaries().filter(
+		(f) => includeFile(f.filePath) && f.uncheckedReason !== undefined,
+	);
+	const deltaData = (items: ToolDataItem[], truncatedByChars: boolean) =>
+		answeredData(items, [
+			...[...groups.values()].flatMap((group) =>
+				noteRows(group.rel, group.incomplete ? "re-verify incomplete" : ""),
+			),
+			...uncheckedRows(uncheckedSummaries, cwd),
+			...noteRows("paths", pathsScopeCacheOnlyNote(pathsScope)),
+			...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
+				noteRows("findings not listed", reason),
+			),
+		]);
 
 	if (listingGroups.length === 0) {
 		// The empty-delta claim is chosen from the
@@ -1937,9 +1967,6 @@ function formatDeltaMode(
 		text += carriedOverText(carried);
 		// #5287: an empty delta after a write no check completed on is a statement
 		// about the delta only; the unchecked file is named beside it.
-		const uncheckedSummaries = getFileDiagnosticSummaries().filter(
-			(f) => includeFile(f.filePath) && f.uncheckedReason !== undefined,
-		);
 		const uncheckedDeltaLine = uncheckedFilesLine(
 			uncheckedSummaries,
 			cwd,
@@ -1963,6 +1990,7 @@ function formatDeltaMode(
 		});
 		return {
 			content: [{ type: "text" as const, text: emptyAssembled.text }],
+			structuredContent: deltaData([], emptyAssembled.truncatedByChars),
 			details: {
 				mode: "delta",
 				// #6680: this branch also fires when every row was summarized
@@ -2004,6 +2032,10 @@ function formatDeltaMode(
 	const deltaFinalOmittedErrors = deltaAssembled.omittedErrors;
 	return {
 		content: [{ type: "text" as const, text: deltaAssembled.text }],
+		structuredContent: deltaData(
+			deltaAssembled.shownData as ToolDataItem[],
+			deltaAssembled.truncatedByChars,
+		),
 		details: {
 			mode: "delta",
 			actionableWarnings: aw,
@@ -2635,11 +2667,7 @@ async function formatFullMode(
 		/** #6680: the parsed auxiliary params for the merged report. */
 		auxiliaryParams?: ParsedAuxiliaryParams;
 	} = {},
-): Promise<{
-	content: [{ type: "text"; text: string }];
-	isError?: boolean;
-	details: object;
-}> {
+): Promise<ModeAnswer & { isError?: boolean }> {
 	const runWorkspaceDiagnostics = lspService.runWorkspaceDiagnostics;
 	if (typeof runWorkspaceDiagnostics !== "function") {
 		return {
@@ -2649,6 +2677,11 @@ async function formatFullMode(
 					text: "LSP service does not support project-wide workspace diagnostics.",
 				},
 			],
+			structuredContent: failedData(
+				"unavailable",
+				"LSP service does not support project-wide workspace diagnostics.",
+				"lsp",
+			),
 			details: { mode: "full", filesChecked: 0, lspUnavailable: true },
 		};
 	}
@@ -3355,6 +3388,7 @@ async function formatFullMode(
 		freshNote,
 		cachedAgeMs,
 		cachedAgeNote,
+		gaps: laneGaps,
 	} = analyzerNotes({
 		extracted,
 		projectRunnersRequested,
@@ -3479,6 +3513,22 @@ async function formatFullMode(
 				trailingNotesText,
 		},
 	);
+	const gaps: NotChecked[] = [
+		...unconfirmedLspResults.map((result) => ({
+			what: showPath(toolBaseDir(cwd), result.filePath).toString(),
+			reason: formatUnconfirmedReasonClause(
+				tallyUnconfirmedReasons([result], mismatchedLspResults),
+			),
+		})),
+		...uncoveredScannerIds.map((what) => ({
+			what,
+			reason: auxiliaryCoverageNote.trim(),
+		})),
+		...noteRows("stored findings", keptNote),
+		...noteRows("switched off", switchedOffNote),
+		...laneGaps,
+		...noteRows("scan", abortedPrefix),
+	];
 	// #4638 r3 (N2): every return below builds on `result`, so the disclosure of
 	// rows the declaration withheld is added once, here, to details (its text
 	// rides in `trailingText` above, inside the budget assembly).
@@ -3490,6 +3540,7 @@ async function formatFullMode(
 		: formatted;
 	const resultWithCold = {
 		...result,
+		structuredContent: gaps.reduce(addNotChecked, result.structuredContent!),
 		details: {
 			...result.details,
 			coldRunners: extracted.cold,
@@ -3580,6 +3631,7 @@ async function formatFullMode(
 					text: resultWithCold.content[0].text,
 				},
 			],
+			structuredContent: resultWithCold.structuredContent,
 			details: { ...resultWithCold.details, timedOut },
 		};
 	}
@@ -3601,6 +3653,13 @@ async function projectResolvedCwd(
 		diagnostics: summary.diagnostics ?? [],
 	};
 }
+
+/** What each mode of the tool answers. */
+type ModeAnswer = {
+	content: [{ type: "text"; text: string }];
+	details: object;
+	structuredContent?: ToolData;
+};
 
 /**
  * #5788 review F6: the blocker records behind the session read's all-clear
@@ -3690,7 +3749,7 @@ async function formatAllMode(
 		/** Reserved trailing disclosures (mode=full): rendered inside the budget, never dropped, and counted by the final assembly. */
 		trailingText?: string;
 	},
-): Promise<{ content: [{ type: "text"; text: string }]; details: object }> {
+): Promise<ModeAnswer> {
 	// mode=full already actively scanned exactly the requested paths, so a zero
 	// result there IS a legitimate clean read — the cache-only note only applies
 	// to delta/all, which is why this is gated on detailOverrides.mode !== "full".
@@ -3883,6 +3942,12 @@ async function formatAllMode(
 	);
 	let validationStatus: string | undefined;
 	let validationNote = "";
+	const sessionGaps = uncheckedRows(visibleSummaries, cwd);
+	const fileGaps = (files: readonly string[], reason: string) =>
+		files.map((file) => ({
+			what: showPath(toolBaseDir(cwd), file).toString(),
+			reason,
+		}));
 	let evidenceDetails: Record<string, unknown> = {};
 	if (!isFullMode) {
 		// Evidence is scoped and post-policy, but intentionally PRE-severity:
@@ -3979,6 +4044,23 @@ async function formatAllMode(
 						: "") +
 					" LSP may not cover these files; use a file-appropriate validator for unsupported or missing files.\n"
 				: "Session cache only; not active validation.\n";
+		sessionGaps.push(
+			...fileGaps(
+				pending.map((s) => s.filePath),
+				"pending",
+			),
+			...fileGaps(unverified, "no cached evidence"),
+			...fileGaps(
+				sessionEvidence?.stalePaths ?? [],
+				"changed since it was read; omitted as stale",
+			),
+			...noteRows(
+				"session cache",
+				validationStatus === "inconclusive" || validationStatus === "unverified"
+					? validationNote.split("\n")[0]
+					: "",
+			),
+		);
 		// One bounded decision row per call; no diagnostic content or path list.
 		logLatency({
 			type: "phase",
@@ -4060,6 +4142,21 @@ async function formatAllMode(
 
 	const recordsHeld = admitSessionAllClear(heldRecords, blockerRecords?.host);
 	const recordsHeldNote = recordsHeld.clean ? "" : `\n${recordsHeld.line}`;
+	sessionGaps.push(
+		...noteRows("recorded blockers", recordsHeld.clean ? "" : recordsHeld.line),
+	);
+	const sessionData = (
+		items: ToolDataItem[],
+		truncatedByChars: boolean,
+		capped: NotChecked[] = [],
+	) =>
+		answeredData(items, [
+			...sessionGaps,
+			...capped,
+			...unlistedReasons(plan, truncatedByChars).flatMap((reason) =>
+				noteRows("findings not listed", reason),
+			),
+		]);
 
 	if (withIssues.length === 0) {
 		const clean = cleanVerdict({
@@ -4091,8 +4188,17 @@ async function formatAllMode(
 			suppressedNote +
 			pathsNote +
 			(auxiliary?.trailingText ?? "");
+		const data = sessionData([], false);
 		return {
 			content: [{ type: "text" as const, text }],
+			// A read that proves nothing is not an empty one (`cleanVerdict`).
+			structuredContent:
+				clean || data.notChecked.length > 0
+					? data
+					: addNotChecked(data, {
+							what: "session",
+							reason: "no check proves these files clean",
+						}),
 			details: {
 				...detailOverrides,
 				...evidenceDetails,
@@ -4128,6 +4234,7 @@ async function formatAllMode(
 		auxAdapted.map((entry) => [entry.row, entry]),
 	);
 	const listingGroups: AuxiliaryListingGroup[] = [];
+	const cappedFiles: NotChecked[] = [];
 	let totalBlocking = 0;
 	let totalErrors = 0;
 	let totalWarnings = 0;
@@ -4199,12 +4306,23 @@ async function formatAllMode(
 			const staleTag = d.stale && !pastEof ? ` ${STALE_LINE_MARKER}` : "";
 			const auxEntry = auxAdaptedByRow.get(d);
 			const diagLine = `  ${marker}${loc}: ${msg}${tag}${flaggedTag}${staleTag}`;
-			group.entries.push({ line: diagLine, row: auxEntry });
+			group.entries.push({
+				line: diagLine,
+				row: auxEntry,
+				data: diagnosticItem(rel, {
+					line: pastEof ? undefined : d.line,
+					col: d.col,
+					severity: d.severity,
+					rule: label,
+					message: msg,
+					stale: d.stale,
+				}),
+			});
 		}
 		if (matching.length > shown.length) {
-			group.trailerLines.push(
-				`  … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`,
-			);
+			const more = `… ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`;
+			group.trailerLines.push(`  ${more}`);
+			cappedFiles.push({ what: rel, reason: more });
 		}
 
 		totalBlocking += s.blocking;
@@ -4277,6 +4395,11 @@ async function formatAllMode(
 				text: assembled.text,
 			},
 		],
+		structuredContent: sessionData(
+			assembled.shownData as ToolDataItem[],
+			assembled.truncatedByChars,
+			cappedFiles,
+		),
 		details: {
 			...detailOverrides,
 			...evidenceDetails,

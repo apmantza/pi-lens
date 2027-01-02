@@ -550,6 +550,10 @@ const SINK_FILES: Record<string, Classification> = {
 		noFindings:
 			"confirms the disposition the caller recorded for the finding it named",
 	},
+	"tools/tool-data.ts": {
+		noFindings:
+			"the typed copy of rows a tool already rendered; it words no verdict of its own",
+	},
 	"tools/module-report.ts": {
 		noFindings: "module structure and exact symbol bodies, no diagnostics",
 	},
