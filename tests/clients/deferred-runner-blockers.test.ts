@@ -1691,14 +1691,13 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 		runnerId: "other-runner",
 	});
 
-	// Pins an accepted fail-closed regression (PR #5052 thread
-	// PRRT_kwDORt8rec6yNpkM, row S2; maintainer decision 2026-10-31). The retire
-	// sync speaks as the committing secondary, so the primary's cached section
-	// stays, and the secondary's commit is refused `session_mismatch` until the
-	// primary's next commit or write clears it. Master retired it. A clean
-	// verdict for the file here (round 2's Remedy B) also dropped another
-	// process's section for that file and allowed the commit (row S9, a
-	// fail-open). The cure is one owner root per session (#5057): flip this
+	// Pins an accepted fail-closed answer (PR #5052 thread
+	// PRRT_kwDORt8rec6yNpkM, row S2; maintainer decision 2026-10-31). The
+	// secondary reads the primary's cached section, whose file holds the recorded
+	// bytes (#5968), so its commit is refused until the primary's next commit or
+	// write clears it. A clean verdict for the file here (round 2's Remedy B) also
+	// dropped another process's section for that file and allowed the commit (row
+	// S9, a fail-open). The cure is one owner root per session (#5057): flip this
 	// cell when that lands. The recurrence it prevents is a retire verdict that
 	// drops a section the committing session does not own.
 	it("refuses a same-root secondary's commit until the primary clears its cached section, after its only blocker settles clean", async () => {
@@ -1726,7 +1725,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 				COMMIT,
 			);
 			expect(refused.block).toBe(true);
-			expect(refused.reason).toContain("session_mismatch");
+			expect(refused.reason).toContain("Another session recorded a blocker in");
 			expect(runtime.blockers.hasInlineBlocker(app)).toBe(false);
 			expect(cacheManager.inspectCache("turn-end-findings", projA)).toBe(
 				"fresh",

@@ -31,8 +31,8 @@
   record's own timestamp moves with every writer). A record written before
   this version has no stamp: the first turn end of another session that
   carries it (a composer write or a settled turn end) writes one, and its
-  window starts there. Only a write logs what it drops. The gate judges a
-  record alone only when this session is its sole owner. A settled turn end
+  window starts there. Only a write logs what it drops. The gate judges
+  another session's section by its file (#5968, below). A settled turn end
   drops this session's sections and another session's expired text no file
   owns, and retires a record that is this session's own, claims no blocker, or
   holds no structured claim (the `--lens-guard`-off writer's), with one
@@ -44,13 +44,36 @@
   The commit gate reads every record, whoever owns it, because the tree is
   shared. A turn end reads only its own session's records: it delivers,
   sweeps, re-judges and consumes those, and files its guard section under its
-  own id. The gate reads every record but retires only its own session's: its
-  missing-file sweep (#5020) persists into the cache of the acting session's
+  own id. The gate's missing-file sweep (#5020) retires only its own
+  session's rows, because it persists into the cache of the acting session's
   own records, whose cache is the coordinator root's cache or the session
   cwd's, whichever wrote them, so another session's dead-cite row waits for
-  that session's own gate or turn end. Only a write by the coordinator's
-  session latches `session_mismatch`; a concurrent session's write leaves
-  another session's record and the latch alone.
+  that session's own gate or turn end. A write that takes nothing out of
+  another session's record leaves that record alone and latches nothing.
+- A recorded blocker belongs to its file, and an outside fix lets go of it the
+  same way for every session (#5968). `retireInlineBlockersChangedOnDisk` is
+  the one transition; at the gate it judges every session's live records and
+  the stored sections of other sessions (`adoptStoredBlockers`, set aside again
+  when the gate has answered). `session_mismatch` is left for what no file
+  answers for: text no file owns, another session's failing test run, and a
+  section the gate could not read into the ledger. What the next commit gets,
+  whichever session recorded the blocker (live, ended, resumed, forked, or only
+  in the stored record):
+
+  | The file | The commit |
+  | --- | --- |
+  | holds the recorded bytes, or bytes a pi-lens check read and did not find clean | refused every time; a peer's blocker names the file and "another session" |
+  | holds other bytes, written outside pi-lens | refused once; the next one runs, its result names up to three such files and counts the rest, and the stored section goes |
+  | changed outside again after that refusal | refused once more |
+  | holds the recorded bytes again after the release | refused every time again, while this process lives |
+  | was checked whole and found clean | runs |
+  | was deleted | runs |
+  | disappeared, and git has no answer or names unchecked new files | refused once |
+  | cannot be read, or the record has no hash for it | refused every time: unknown is not changed |
+
+  The release speaks for the file on disk. The staged check still judges the
+  staged bytes. A section's stored hash is the one its blocker was found in, so
+  a write about another file never samples it again (`writeGitGuardRecord`).
 - A missing file never ends its blocker record (#6746); it only decides what the
   gate says, held in the record's `fileGone`. A read of the ledger leaves the
   record out. The next `tool_call` asks git where the file went
@@ -60,7 +83,7 @@
   git, make the gate refuse once. The first read that finds the file back clears
   both the absence and that refusal, so the record blocks again. A process
   whose ledger never held a stored section adopts it once, under the section's
-  session, for the same question (`adoptMissingRecordBlockers`).
+  session, for the same question (`adoptStoredBlockers`).
 - A write by pi-lens itself ends no blocker (#5998): no check ran, so nothing
   was proven fixed. The gate and the session read retire a record whose file
   changed on disk (#5932); the gate first refuses once and names the re-check

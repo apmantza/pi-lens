@@ -427,7 +427,7 @@ describe("#4733 r2: the pipeline marks a whole-file verdict only for a dispatch 
 			// no runner, so only the whole-file verdict may end it.
 			if (carried) {
 				const gone = path.join(tmpDir, "gone.yaml");
-				runtime.blockers.adoptMissingBlocker(
+				runtime.blockers.adoptStoredBlocker(
 					{
 						filePath: gone,
 						summary: "held a blocker",

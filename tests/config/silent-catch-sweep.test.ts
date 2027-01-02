@@ -528,7 +528,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :48, :64, :108, :143, :183, :206, :234, :273, :301
 	"clients/git-guard.ts": {
 		silent: 3,
-		sites: "f932df5c9b6d63c8",
+		sites: "277542537880aaf9",
 		reason: PRE_RULE,
 	}, // :69, :908, :1432
 	"clients/git-tracked-ignore.ts": {

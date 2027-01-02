@@ -1888,8 +1888,10 @@ describe("F21: the dedupe rewrite owns the record it writes (#4733 r5)", () => {
 			expect(record()?.sessionId).toBe("another-session");
 			expect(record()?.carriedBlockers).toBeUndefined();
 			const refusal = evaluateGitGuard(rig.runtime, rig.cacheManager, rig.cwd);
-			expect(refusal).toMatchObject({ block: true, unknown: true });
-			expect(refusal.reason).toContain("The record names blockers in a.ts ");
+			expect(refusal.block).toBe(true);
+			expect(refusal.reason).toContain(
+				"Another session recorded a blocker in a.ts.",
+			);
 			// A whole-file clean check of a.ts speaks for every session's section.
 			syncGitGuardRecord(
 				rig.runtime,

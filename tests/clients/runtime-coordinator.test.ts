@@ -1520,7 +1520,7 @@ describe("RuntimeCoordinator", () => {
 			expect(gate(() => false)).toEqual({ retired: [], refused: [] });
 			expect(gate(() => true)).toEqual({
 				retired: [],
-				refused: [{ filePath: file }],
+				refused: [{ filePath: file, otherSession: false }],
 			});
 			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 			const second = gate(() => true);

@@ -450,7 +450,7 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 	// `tool_result` in both orders, every reason answered the same way in both,
 	// and no mutation told the two apart, so those cells were duplicates.
 
-	it("refuses the commit of a new session, which starts empty, as a session_mismatch", async () => {
+	it("refuses the commit of a new session, which starts empty, and names the file", async () => {
 		const { proj, target } = seed(fixture.root, "replace-new", CLEAN_FILE);
 		const first = await openGuardedSession(fixture.root, proj, raise(target));
 		await first.prompt("write the file");
@@ -468,11 +468,14 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 			"user",
 		]);
 		// The record names the session that wrote it, and that is not this one.
-		expectRefused(bashResults(second.requests).at(-1), "session_mismatch");
+		expectRefused(
+			bashResults(second.requests).at(-1),
+			"Another session recorded a blocker in",
+		);
 		expect(second.errors).toEqual([]);
 	});
 
-	it("refuses the commit of a resumed earlier conversation as a session_mismatch", async () => {
+	it("refuses the commit of a resumed earlier conversation, and names the file", async () => {
 		const { proj, target } = seed(fixture.root, "replace-resume", CLEAN_FILE);
 		const earlier = await openGuardedSession(fixture.root, proj, [
 			endTurn("hello"),
@@ -494,7 +497,10 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		expect(textBlocks(second.requests[0]?.[1])[0]).toBe(
 			"an earlier conversation",
 		);
-		expectRefused(bashResults(second.requests).at(-1), "session_mismatch");
+		expectRefused(
+			bashResults(second.requests).at(-1),
+			"Another session recorded a blocker in",
+		);
 		expect(second.errors).toEqual([]);
 	});
 

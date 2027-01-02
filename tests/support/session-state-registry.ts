@@ -2680,7 +2680,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"blocker-freshness.ts": 4,
 	// #5999 (S2): the six blocker-store containers moved here from
 	// runtime-coordinator.ts; session-scope-sweep pins how clear() treats each.
-	"blocker-ledger.ts": 6,
+	// #5968: three more for what the commit gate released or last refused for.
+	"blocker-ledger.ts": 9,
 	// #2467: flagged because the file now exports a session_start reset; the
 	// scan counts no module-scope CONTAINER here (the gate is a boolean and the
 	// resident slot a nullable reference).
