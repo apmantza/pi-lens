@@ -305,6 +305,11 @@ export function nextOrderTurn(): number {
 	return state.orderTurn;
 }
 
+/** The newest turn drawn so far; nothing is drawn. */
+export function currentOrderTurn(): number {
+	return registry().orderTurn;
+}
+
 /**
  * `end` (#3873): a scope its coordinator superseded without a shutdown.
  * `demote`: a start declined as a gap non-successor (#3855); its `start` row

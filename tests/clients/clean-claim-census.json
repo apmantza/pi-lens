@@ -867,6 +867,9 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"a file it depends on changed\"",
+   "\"widget-write-for-deleted-file\"",
+   "\"a check settled after its file was deleted; its rows were dropped\"",
    "\"gave up\"",
    "\"answered\"",
    "\"unproven\"",
@@ -1041,7 +1044,7 @@
    "\"formatter-failure\"",
    "`${failure.name}:${path.basename(filePath)}`",
    "\"unknown error\"",
-   "`${f.name}: ${f.error ?? \"unknown error\"}`",
+   "`${f.formatter}: ${f.reason}`",
    "\" failed: \"",
    "`autoformat error: ${err}`",
    "`\\n\\n🔴 STOP — ${blockers.length} issue(s) must be fixed:\\n`",

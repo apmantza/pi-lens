@@ -3022,6 +3022,13 @@ export type DegradationKind =
 	 * `WidgetDiagnostic.suppressedRetained` in `clients/widget-state.ts`.
 	 */
 	| "widget-suppressed-retention-capped"
+	/**
+	 * `widget-write-for-deleted-file`: #6884: a check settled after its file was
+	 * deleted and the findings record had dropped it. The write is refused;
+	 * admitted, it told every `pilens:diagnostics` listener that the deleted
+	 * file has findings. Subject is the file; once per session.
+	 */
+	| "widget-write-for-deleted-file"
 	/** `word-index-arena-recompact`: Incremental word-index churn required an arena re-compaction. */
 	| "word-index-arena-recompact"
 	/**

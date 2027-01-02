@@ -4,6 +4,7 @@ import {
 	createLiveBusEmitter,
 } from "../../clients/live-bus-emitter.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { withEnv } from "../support/with-env.js";
 import {
 	emitBusEventRollupAtSessionEnd,
 	getBusEventRollupCounts,
@@ -37,12 +38,15 @@ function publish(entry: {
 			if (entry.outcome === "emit_failed") throw new Error(entry.error);
 		});
 	}
+	const restoreEnv = withEnv({
+		PI_LENS_BUS_PUBLISH: entry.outcome === "skipped_disabled" ? "0" : undefined,
+	});
 	createBusPublisher(emitter, { module: "rollup-test" }).publish({
 		event: entry.event,
 		cwd: entry.cwd,
-		enabled: entry.outcome !== "skipped_disabled",
 		build: () => ({}),
 	});
+	restoreEnv();
 }
 
 // S2d (gap 5, #1432 review): a session-end rollup — {emitted,
