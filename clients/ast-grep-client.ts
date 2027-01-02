@@ -41,6 +41,7 @@ import { truncatedByOutputCap } from "./spawn-output-cap.js";
 import {
 	SgRunner,
 	type SgExecutionOptions,
+	type SgFileReport,
 	type SgScanResult,
 } from "./sg-runner.js";
 
@@ -623,15 +624,17 @@ export class AstGrepClient {
 		matches: AstGrepMatch[];
 		totalMatches: number;
 		error?: string;
+		files?: SgFileReport[];
 	}> {
 		const allMatches: AstGrepMatch[] = [];
+		const files: SgFileReport[] = [];
 		for (const scanPath of paths) {
 			try {
-				const results = await this.tempScanDetailed(
-					scanPath,
-					ruleYaml,
-					options,
-				);
+				const results = await this.tempScanDetailed(scanPath, ruleYaml, {
+					...options,
+					reportFiles: paths,
+				});
+				if (results.files) files.push(results.files);
 				if (results.failure || results.error) {
 					return {
 						matches: allMatches,
@@ -650,7 +653,7 @@ export class AstGrepClient {
 				};
 			}
 		}
-		return { matches: allMatches, totalMatches: allMatches.length };
+		return { matches: allMatches, totalMatches: allMatches.length, files };
 	}
 
 	/**
@@ -870,6 +873,7 @@ export class AstGrepClient {
 		totalMatches: number;
 		truncated: boolean;
 		error?: string;
+		files?: SgFileReport[];
 	}> {
 		const args = ["run", "-p", pattern, "--lang", lang, "--json=compact"];
 		if (options?.selector) {
@@ -882,8 +886,12 @@ export class AstGrepClient {
 			args.push("--strictness", options.strictness);
 		}
 		args.push(...paths);
-		const result = await this.runner.exec(args, options);
+		const result = await this.runner.exec(args, {
+			...options,
+			reportFiles: paths,
+		});
 		return {
+			...(result.files ? { files: [result.files] } : {}),
 			matches: result.matches,
 			totalMatches: result.totalMatches,
 			truncated: result.truncated,

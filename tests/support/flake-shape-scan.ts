@@ -440,6 +440,8 @@ function importActualReadsChildProcess(
 export const AST_GREP_SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 	"clients/ast-grep-client-format-diagnostics.test.ts":
 		"Calls formatDiagnostics only; construction and formatting never execute sg.",
+	"tools/ast-grep-search.test.ts":
+		"Calls formatMatches only, to hold text and data together; construction and formatting never execute sg.",
 	"clients/ast-grep-client-replace.test.ts":
 		"Every client replaces its SgRunner with exec or validation stubs before use.",
 	"clients/ast-grep-client-rules-health.test.ts":
