@@ -8,10 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { collectDiagnosticsForFile } from "../../../clients/lsp/collect-file.js";
-import {
-	lspSeverityName,
-	analyzerNotes,
-} from "../../../tools/lens-diagnostics-notes.js";
+import { analyzerNotes } from "../../../tools/lens-diagnostics-notes.js";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-moved-rules-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -49,11 +46,6 @@ describe("how long a server was waited for", () => {
 });
 
 describe("lane notes", () => {
-	it("keeps an information row apart from a hint", () => {
-		expect(lspSeverityName(3)).toBe("info");
-		expect(lspSeverityName(4)).toBe("hint");
-	});
-
 	it("says how to run a lane it skipped, and what the walk left out", () => {
 		const notes = analyzerNotes({
 			extracted: {

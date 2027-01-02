@@ -13,8 +13,6 @@ import {
 	getServersForFileWithConfig,
 	primaryServerId,
 } from "../clients/lsp/config.js";
-import { LSP_SEVERITY_NAMES } from "../clients/lsp/severity-names.js";
-import type { Diagnostic } from "../clients/dispatch/types.js";
 import { isAuxiliary } from "../clients/lsp/server-traits.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import {
@@ -57,22 +55,6 @@ export function auxSessionSuffix(
 	const filtered = details?.ruleFilteredOutCount ?? 0;
 	if (omitted === 0 && filtered === 0) return "";
 	return ` · ${omitted} auxiliary omitted${filtered > 0 ? ` · ${filtered} rule-filtered` : ""}`;
-}
-
-export function lspSeverityName(
-	severity: LSPDiagnostic["severity"],
-): Diagnostic["severity"] {
-	const name = LSP_SEVERITY_NAMES[severity];
-	if (name === "error" || name === "warning") return name;
-	if (name === "information") return "info";
-	return "hint";
-}
-
-export function lspRuleId(diagnostic: LSPDiagnostic): string {
-	const code =
-		diagnostic.code === undefined ? undefined : String(diagnostic.code);
-	if (diagnostic.source && code) return `${diagnostic.source}:${code}`;
-	return diagnostic.source ?? code ?? "lsp";
 }
 
 /** What a tally reads of one file's sweep answer. */
