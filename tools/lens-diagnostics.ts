@@ -32,11 +32,7 @@ import {
 	loadProjectRulePolicy,
 } from "../clients/dispatch/finding-policy.js";
 import { readFileContent } from "../clients/dispatch/runners/utils.js";
-import {
-	cleanVerdict,
-	semanticFor,
-	type Diagnostic,
-} from "../clients/dispatch/types.js";
+import { cleanVerdict, type Diagnostic } from "../clients/dispatch/types.js";
 import {
 	gateFindingsByPathFreshness,
 	parseScannedAtMs,
@@ -109,7 +105,11 @@ import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import type { LSPWorkspaceUnconfirmedReason } from "../clients/lsp/capabilities.js";
 import { getFullScanWallClockMs } from "../clients/lsp/workspace-sweep-hold.js";
 import { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS } from "../clients/lsp/workspace-sweep.js";
-import { reconcileFromLsp } from "../clients/lsp/widget-record.js";
+import {
+	type JudgedLspFile,
+	judgeLspFile,
+	reconcileFromLsp,
+} from "../clients/lsp/widget-record.js";
 import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
@@ -164,7 +164,6 @@ import { recordDegradationOnce } from "../clients/degradation-ledger.js";
 import {
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
-	findAuxiliaryProfileForSource,
 } from "../clients/dispatch/auxiliary-lsp.js";
 import {
 	applyAuxiliaryRuleFilter,
@@ -188,8 +187,6 @@ import {
 	auxSessionSuffix,
 	formatLspServerBreakdown,
 	formatProjectDeltaDiagnostic,
-	lspRuleId,
-	lspSeverityName,
 	notRequestedReason,
 	tallyLspByPrimaryServer,
 	tallyLspPrimaryVsAuxiliary,
@@ -2242,35 +2239,6 @@ function bySeverityThenLine(a: WidgetDiagnostic, b: WidgetDiagnostic): number {
 	return severityRank(a) - severityRank(b) || (a.line ?? 0) - (b.line ?? 0);
 }
 
-function lspDiagnosticToWidget(diagnostic: LSPDiagnostic): WidgetDiagnostic {
-	const severity = lspSeverityName(diagnostic.severity);
-	const rule = lspRuleId(diagnostic);
-	return {
-		severity,
-		semantic: semanticFor(severity),
-		message: diagnostic.message,
-		line: diagnostic.range.start.line + 1,
-		col: diagnostic.range.start.character + 1,
-		rule,
-		// #3041: keep auxiliary provenance. The footer-reconcile loop above already
-		// gives a swept aux finding its real tool id via `retagAuxiliaryDiagnostics`
-		// (#692); this second conversion of the SAME raw diagnostics did not, and
-		// dispositions are anchored by `tool` — so a `false-positive`/`suppress`
-		// mark recorded against the per-edit `ast-grep` finding never matched the
-		// `lsp`-labelled copy mode=full renders.
-		tool: findAuxiliaryProfileForSource(diagnostic.source)?.tool ?? "lsp",
-		// #6680: preserved so the session surface classifies through the #1488
-		// role predicate instead of guessing from the generic "lsp" tool tag.
-		...(diagnostic.serverId !== undefined && {
-			serverId: diagnostic.serverId,
-		}),
-		// #6680: preserved so rule identity canonicalizes exactly as the raw
-		// row does (`Semgrep:rule-x` -> `opengrep:rule-x`, `ts:2345` -> `ts:2345`)
-		// instead of seating on the generic `"lsp"` tool tag.
-		...(diagnostic.source !== undefined && { source: diagnostic.source }),
-	};
-}
-
 function projectDiagnosticToWidget(
 	diagnostic: ProjectDiagnostic,
 	filePath: string,
@@ -2398,7 +2366,7 @@ function summarizeDiagnostics(
 
 function mergeDiagnosticsWithWidgetSummaries(
 	widgetSummaries: FileDiagnosticSummary[],
-	lspResults: WorkspaceLspDiagnosticResult[],
+	lspResults: readonly JudgedLspFile[],
 	projectSnapshot?: ProjectDiagnosticsSnapshot,
 	projectDelta?: ProjectDiagnosticsDeltaReport,
 	/**
@@ -2524,12 +2492,12 @@ function mergeDiagnosticsWithWidgetSummaries(
 
 	for (const result of lspResults) {
 		const filePath = path.resolve(result.filePath);
-		for (const diagnostic of result.diagnostics ?? []) {
+		for (const row of result.rows) {
 			// #3573: the row keeps its sweep read stamp through the correlated
 			// commit, which otherwise stamps it with the project scan's time or now.
 			// Absent only for a service double that predates the field.
 			addDiagnostic(filePath, {
-				...lspDiagnosticToWidget(diagnostic),
+				...row,
 				...(result.observedAt !== undefined && {
 					observedAt: result.observedAt,
 				}),
@@ -3096,34 +3064,31 @@ async function formatFullMode(
 	// any unexpected throw is swallowed.
 	// #6647: classify every result path in one pass; a loop of single-file
 	// probes repeated the ancestor attribute reads and asked git once per file.
-	const coveredRoles = detectFileRolesBatch(
-		fullyCoveredLspResults.map((result) => result.filePath),
+	const sweptRoles = detectFileRolesBatch(
+		confirmedLspResults.map((result) => result.filePath),
 	);
-	for (const [resultIndex, result] of fullyCoveredLspResults.entries()) {
+	const roleOf = new Map(
+		confirmedLspResults.map((result, i) => [result, sweptRoles[i]!]),
+	);
+	// `content` is "": `runWorkspaceDiagnostics` already applied each helper's
+	// inline suppressions (`applyAuxiliarySuppressions`).
+	const recordInputs = (result: WorkspaceLspDiagnosticResult) => ({
+		scanOrigin: "lens_diagnostics_full" as const,
+		cwd,
+		fileRole: roleOf.get(result)!,
+		content: "",
+	});
+	for (const result of fullyCoveredLspResults) {
 		// The sweep names a file by its path identity and the widget store by the
 		// writer's spelling, so both Sets and their readers key by identity
 		// (#4689).
 		const fileKey = normalizeMapKey(result.filePath);
 		try {
-			// #692: re-tag aux-sourced findings (ast-grep, opengrep, zizmor, typos)
-			// with their real tool id + semantic policy — the same treatment the
-			// per-edit dispatch runner gives them — so a scan-reconciled entry no
-			// longer keeps tool "lsp". The retag is given no file content (it
-			// runs on `result.diagnostics`/`result.filePath` from the sweep, not
-			// the file body) — `detectFileRole` still classifies test files
-			// correctly from the path alone (its content-based checks only refine
-			// generated/stub detection), and native inline-suppression comments
-			// were already applied upstream by `runWorkspaceDiagnostics`
-			// (`applyAuxiliarySuppressions`), so an empty content string here is a
-			// safe no-op re-check rather than a behavior gap.
 			const { written } = await reconcileFromLsp(
 				result.filePath,
 				result.diagnostics,
 				{
-					scanOrigin: "lens_diagnostics_full",
-					cwd,
-					fileRole: coveredRoles[resultIndex]!,
-					content: "",
+					...recordInputs(result),
 					// #4459 review F2: the store is handed the POST-policy set, as every
 					// other scan writer hands it (the per-edit dispatch, the correlated
 					// write below). Handing it the raw sweep made a re-reported marked
@@ -3325,7 +3290,9 @@ async function formatFullMode(
 			getFileDiagnosticSummaries().filter((summary) =>
 				includeFile(summary.filePath),
 			),
-			confirmedLspResults,
+			confirmedLspResults.map((result) =>
+				judgeLspFile(result, recordInputs(result)),
+			),
 			projectSnapshot,
 			projectDelta,
 			authoritativeLspFiles,

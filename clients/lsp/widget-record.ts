@@ -7,7 +7,10 @@ import type { FileRole } from "../file-role.js";
 import { retagAuxiliaryDiagnostics } from "../dispatch/auxiliary-lsp.js";
 import type { Diagnostic } from "../dispatch/types.js";
 import { convertLspDiagnostics } from "../dispatch/utils/lsp-diagnostics.js";
-import { reconcileScanDiagnostics } from "../widget-state.js";
+import {
+	reconcileScanDiagnostics,
+	type WidgetDiagnostic,
+} from "../widget-state.js";
 import type { LSPDiagnostic } from "./client.js";
 
 export interface LspRecordCoverage {
@@ -37,6 +40,64 @@ export interface LspRecord {
 	rows: Diagnostic[];
 }
 
+/** One swept file's judged rows, in the shape a report lists and stores. */
+export interface JudgedLspFile {
+	readonly filePath: string;
+	readonly observedAt?: number | undefined;
+	readonly rows: readonly WidgetDiagnostic[];
+}
+
+/**
+ * A swept answer for a report: each helper's finding at the level its policy
+ * gives it, never the server's own level.
+ */
+export function judgeLspFile(
+	result: {
+		readonly filePath: string;
+		readonly diagnostics: LSPDiagnostic[];
+		readonly observedAt?: number | undefined;
+	},
+	coverage: Parameters<typeof judgeLspRows>[2],
+): JudgedLspFile {
+	return {
+		filePath: result.filePath,
+		observedAt: result.observedAt,
+		rows: judgeLspRows(result.filePath, result.diagnostics, coverage).map(
+			(row) => ({
+				severity: row.severity,
+				semantic: row.semantic,
+				message: row.message,
+				line: row.line,
+				col: row.column,
+				rule: row.rule,
+				// #3041: a disposition is anchored by `tool`.
+				tool: row.tool,
+				// #6680: the session surface classifies by server and
+				// canonicalizes the rule by source, as on the raw row.
+				...(row.serverId !== undefined && { serverId: row.serverId }),
+				...(row.source !== undefined && { source: row.source }),
+			}),
+		),
+	};
+}
+
+/** One file's answer converted and retagged. */
+function judgeLspRows(
+	file: string,
+	diags: LSPDiagnostic[],
+	coverage: Pick<
+		LspRecordCoverage,
+		"scanOrigin" | "cwd" | "fileRole" | "content"
+	>,
+): Diagnostic[] {
+	return retagAuxiliaryDiagnostics(
+		convertLspDiagnostics(diags, file, { scanOrigin: coverage.scanOrigin }),
+		diags,
+		coverage.content,
+		{ cwd: coverage.cwd, fileRole: coverage.fileRole },
+	);
+}
+
 /**
  * Convert, retag, narrow and write one file's answer. Synchronous without
  * `narrow`, so a caller that has no second step gains no await. Throws what its
@@ -62,12 +123,7 @@ export function reconcileFromLsp(
 		narrow?: (rows: Diagnostic[]) => Promise<Diagnostic[]>;
 	},
 ): LspRecord | Promise<LspRecord> {
-	const retagged = retagAuxiliaryDiagnostics(
-		convertLspDiagnostics(diags, file, { scanOrigin: coverage.scanOrigin }),
-		diags,
-		coverage.content,
-		{ cwd: coverage.cwd, fileRole: coverage.fileRole },
-	);
+	const retagged = judgeLspRows(file, diags, coverage);
 	const write = (rows: Diagnostic[]): LspRecord => ({
 		written:
 			reconcileScanDiagnostics(
