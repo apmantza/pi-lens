@@ -361,6 +361,53 @@ describe("Pipeline", () => {
 		expect(hashed).toBe(1);
 	});
 
+	// #6918: a row no line places takes one held copy on a whole-file write, and
+	// never the copy another row already stands on. No prior analysis: no alignment.
+	it.each([
+		["alone", false],
+		// Its one copy already stands for the row still on its line.
+		["beside a twin that still stands", true],
+	] as const)(
+		"records one row for a blocker whose line no longer matches, %s (#6918)",
+		async (_label, twin) => {
+			const now = "const a = 1;\nconst unusedVar = 2;\n";
+			const filePath = createTempFile(tmpDir, "own.ts", now);
+			const row: Diagnostic = {
+				id: "r",
+				tool: "fact-rules",
+				rule: "r",
+				message: "unused",
+				filePath,
+				line: 2,
+				severity: "error",
+				semantic: "blocking",
+			};
+			vi.mocked(dispatchLintWithResult).mockResolvedValue({
+				diagnostics: [],
+				blockers: [],
+				warnings: [],
+				baselineWarningCount: 0,
+				fixed: [],
+				resolvedCount: 0,
+				output: "",
+				blockerOutput: "",
+				verdict: CHECKED_BY_FIXTURE,
+				hasBlockers: false,
+				heldBackPromoted: [row],
+			} as never);
+			const result = await runPipeline(
+				createMockContext(filePath, {
+					priorInlineBlockers: () => [
+						...(twin ? [row] : []),
+						{ ...row, lineHash: 1 },
+					],
+				}),
+				createMockDeps(),
+			);
+			expect(result.inlineBlockerDiagnostics).toMatchObject([row]);
+		},
+	);
+
 	it("filters a late primary blocker's open-error copy under another spelling (#6122)", async () => {
 		const filePath = createTempFile(
 			tmpDir,
