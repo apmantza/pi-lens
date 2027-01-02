@@ -4610,9 +4610,7 @@ function resolveDeclaredAbsent(
 function declaredAbsentReason(allowedAbsent, lang) {
 	if (!allowedAbsent || !Object.hasOwn(allowedAbsent, lang)) return null;
 	const reason = allowedAbsent[lang];
-	return typeof reason === "string" && reason.trim().length > 0
-		? reason.trim()
-		: null;
+	return typeof reason === "string" ? reason.trim() || null : null;
 }
 
 const pad = (s, n) => String(s).padEnd(n);
