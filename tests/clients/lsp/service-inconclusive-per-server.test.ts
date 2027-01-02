@@ -942,8 +942,10 @@ describe("#1549 — per-server touch verdict", () => {
 		);
 		expect(
 			(
-				service as unknown as { state: { diagnosticsUnsupported: Set<string> } }
-			).state.diagnosticsUnsupported.has("dexter"),
+				service as unknown as {
+					answerWaits: { isUnsupported(serverId: string): boolean };
+				}
+			).answerWaits.isUnsupported("dexter"),
 		).toBe(false);
 
 		await expect(
@@ -974,15 +976,19 @@ describe("#1549 — per-server touch verdict", () => {
 		expect(cutOff?.diagnosticsUnsupportedServerIds).toBeUndefined();
 		expect(
 			(
-				service as unknown as { state: { diagnosticsUnsupported: Set<string> } }
-			).state.diagnosticsUnsupported.has("dexter"),
+				service as unknown as {
+					answerWaits: { isUnsupported(serverId: string): boolean };
+				}
+			).answerWaits.isUnsupported("dexter"),
 		).toBe(false);
 
 		await vi.advanceTimersByTimeAsync(2000);
 		expect(
 			(
-				service as unknown as { state: { diagnosticsUnsupported: Set<string> } }
-			).state.diagnosticsUnsupported.has("dexter"),
+				service as unknown as {
+					answerWaits: { isUnsupported(serverId: string): boolean };
+				}
+			).answerWaits.isUnsupported("dexter"),
 		).toBe(false);
 	});
 
@@ -1084,8 +1090,10 @@ describe("#1549 — per-server touch verdict", () => {
 		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(
 			(
-				service as unknown as { state: { diagnosticsUnsupported: Set<string> } }
-			).state.diagnosticsUnsupported.has("dexter"),
+				service as unknown as {
+					answerWaits: { isUnsupported(serverId: string): boolean };
+				}
+			).answerWaits.isUnsupported("dexter"),
 		).toBe(true);
 	});
 
@@ -1400,8 +1408,10 @@ describe("#5128 — a publish after the first-contact latch clears it", () => {
 
 	function latched(service: unknown, serverId: string): boolean {
 		return (
-			service as { state: { diagnosticsUnsupported: Set<string> } }
-		).state.diagnosticsUnsupported.has(serverId);
+			service as unknown as {
+				answerWaits: { isUnsupported(serverId: string): boolean };
+			}
+		).answerWaits.isUnsupported(serverId);
 	}
 
 	it("lets the next touch wait and read the server's real outcome", async () => {
