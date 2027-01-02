@@ -59,6 +59,21 @@ const TIME_OF = {
 };
 
 /**
+ * gopls reports its version as a JSON build blob; the `Version` field is the
+ * version. Anything else, including a blob without one, keeps its raw text.
+ */
+const versionOf = (raw) => {
+	const version = raw ?? null;
+	if (typeof version !== "string" || !version.startsWith("{")) return version;
+	try {
+		const { Version } = JSON.parse(version);
+		return typeof Version === "string" ? Version : version;
+	} catch {
+		return version;
+	}
+};
+
+/**
  * One night's rows of a smoke log as samples. A row that names no judged server,
  * no such outcome or no time says nothing.
  */
@@ -89,7 +104,7 @@ export function samplesFromLog(text) {
 						variant: row.launchVariant ?? null,
 						cell,
 						platform: row.platform,
-						version: row.serverVersion ?? null,
+						version: versionOf(row.serverVersion),
 						waitMs: row.waitMs,
 						ceilingMs: row.ceilingMs,
 						[kind]: took,
@@ -232,7 +247,9 @@ export function formatList(list) {
 			Math.max(row.measured ?? row.waitMs, row.waitMs) > row.ceilingMs
 				? `; above the ${row.ceilingMs} ms edit limit, which an edit never waits past`
 				: "";
-		return `lsp timings: ${row.server}${row.variant ? `/${row.variant}` : ""} [${row.cell}] ${row.platform} ${row.version ?? "version unknown"}: wait ${row.waitMs} ms ${row.verdict}, ${evidence}; ${row.nights} night(s)${row.nights >= TIER_CHANGE_AGREE_RUNS ? ", agreed" : ""}${inert}`;
+		// Without a measured time the row says only that no answer came: no verdict.
+		const said = row.measured === null ? ":" : ` ${row.verdict},`;
+		return `lsp timings: ${row.server}${row.variant ? `/${row.variant}` : ""} [${row.cell}] ${row.platform} ${row.version ?? "version unknown"}: wait ${row.waitMs} ms${said} ${evidence}; ${row.nights} night(s)${row.nights >= TIER_CHANGE_AGREE_RUNS ? ", agreed" : ""}${inert}`;
 	});
 }
 
@@ -279,7 +296,11 @@ export function reportNight({
 	for (const line of formatList(list)) log(line);
 	if (write && samples.length > 0) {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
-		fs.writeFileSync(file, `${JSON.stringify(store)}\n`);
+		// One row per line, so a night's diff touches only the rows it changed.
+		fs.writeFileSync(
+			file,
+			`{"schema":1,"rows":[\n${store.rows.map((row) => JSON.stringify(row)).join(",\n")}\n]}\n`,
+		);
 	}
 	return { samples, store, list };
 }

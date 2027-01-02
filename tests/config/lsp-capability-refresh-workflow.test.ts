@@ -458,6 +458,28 @@ it("transfers the stored timings even when the budgets did not run (#6475)", () 
 	expect(step.if).toBe("${{ !cancelled() }}");
 });
 
+// Recurrence (#6475, CodeRabbit on #6886): the stored timings reach the refresh
+// PR only through this job output and these two downloads. Dropping the output,
+// or gating a download differently, cost the history with no red.
+it("carries the stored timings from the budgets job to the refresh PR (#6475)", () => {
+	const workflow = loadWorkflow();
+	expect(workflow.jobs["tool-smoke"].outputs.timings_changed).toBe(
+		"${{ steps.lsp_timings.outputs.changed }}",
+	);
+	const downloads = (workflow.jobs["tool-smoke-prs"].steps as any[]).filter(
+		(step) => String(step.uses ?? "").startsWith("actions/download-artifact"),
+	);
+	const byName = (name: string) =>
+		downloads.find((step) => step.with?.name === name);
+	expect(byName("tool-smoke-pr-inputs")?.if).toBe(
+		"needs.tool-smoke.outputs.docs_changed == 'true' || needs.tool-smoke.outputs.promoted == 'true' || needs.tool-smoke.outputs.runner_drift == 'true'",
+	);
+	expect(byName("tool-smoke-timings")).toMatchObject({
+		if: "needs.tool-smoke.outputs.timings_changed == 'true'",
+		with: { path: "scripts/data" },
+	});
+});
+
 describe("nightly LSP refresh landing and stale-cell notifier (#4512)", () => {
 	const prSteps = () => loadWorkflow().jobs["tool-smoke-prs"].steps as any[];
 	const stepByName = (steps: any[], fragment: string) =>

@@ -81,6 +81,11 @@ describe("stored nightly timings (#6475)", () => {
 		const list = disagreements(nights(log, log));
 		expect(list[0]).toMatchObject({ verdict: "too short", measured: null });
 		expect(formatList(list)[0]).toContain("no answer within 1500 ms");
+		// Recurrence (#6475 F1): a wait that got no answer was listed as "too
+		// short", which reads as a measured time. It names only what came back.
+		expect(formatList(list)[0]).toContain(
+			"wait 1500 ms: no answer within 1500 ms",
+		);
 		// A try that gave up early, or was cut by the edit limit, says nothing.
 		expect(
 			disagreements(nights(editLine({ outcome: "silent", serverMs: 30 }))),
@@ -193,6 +198,24 @@ describe("stored nightly timings (#6475)", () => {
 		expect(short).not.toContain("edit limit");
 	});
 
+	// Recurrence (#6475 F2): gopls reports its version as a 3159-character JSON
+	// build blob, stored in every row key and printed whole in the step summary.
+	it("keeps the Version of a JSON build blob, and the raw text of any other", () => {
+		const versionOf = (serverVersion: string) =>
+			samplesFromLog(editLine({ serverVersion }))[0]?.version;
+		expect(
+			versionOf(JSON.stringify({ Version: "v0.16.1", GoVersion: "go1.24" })),
+		).toBe("v0.16.1");
+		// Not valid JSON, no Version, or a Version that is not text: the raw text.
+		for (const raw of [
+			'{"Version": v0.16.1',
+			'{"GoVersion":"go1.24"}',
+			'{"Version":7}',
+		])
+			expect(versionOf(raw)).toBe(raw);
+		expect(versionOf("1.0")).toBe("1.0");
+	});
+
 	it("reads an observed dirty tail as its own cell", () => {
 		const tail = {
 			evidence: "observed",
@@ -249,7 +272,7 @@ describe("stored nightly timings (#6475)", () => {
 			const file = path.join(dir, "store.json");
 			for (const content of [
 				null,
-				'{"schema":1,"rows":[{"ser',
+				'{"schema":1,"rows":[{"server',
 				'{"rows":[]}',
 				'{"schema":1,"rows":[{"server":"yaml"}]}',
 			]) {
@@ -285,6 +308,51 @@ describe("stored nightly timings (#6475)", () => {
 				["yaml", 2],
 			]);
 			expect(fs.readFileSync(file, "utf8")).toBe(stored);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	// Recurrence (#6475 F3): the store was one line, so each night's diff on the
+	// refresh PR replaced all of it.
+	it("writes one row per line, and an old one-line store still reads", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-timings-"));
+		try {
+			const file = path.join(dir, "store.json");
+			const log = () => {};
+			const text = [editLine(), editLine({ serverId: "lua" })].join("\n");
+			reportNight({ text, file, day: day(1), write: true, log });
+			const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+			expect(lines).toHaveLength(4);
+			expect(lines[0]).toBe('{"schema":1,"rows":[');
+			expect(lines[3]).toBe("]}");
+			expect(readStore(file, log).rows).toHaveLength(2);
+			const old = nights(editLine());
+			fs.writeFileSync(file, `${JSON.stringify(old)}\n`);
+			expect(readStore(file, log)).toEqual(old);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	// Recurrence (#6475 F5): a night with no timed row rewrote the store anyway,
+	// so a seed in the old one-line form changed bytes on an empty night.
+	it("leaves the store untouched on a night with no timed row", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-timings-"));
+		try {
+			const file = path.join(dir, "store.json");
+			const log = () => {};
+			const seed = `${JSON.stringify(nights(editLine()))}\n`;
+			fs.writeFileSync(file, seed);
+			const night = reportNight({
+				text: "",
+				file,
+				day: day(2),
+				write: true,
+				log,
+			});
+			expect(night.samples).toEqual([]);
+			expect(fs.readFileSync(file, "utf8")).toBe(seed);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
