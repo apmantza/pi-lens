@@ -66,6 +66,7 @@ import {
 	foldSpace,
 	hashText,
 	recordedFindingsStillReported,
+	foldedFindingIdentity,
 	retainRecordedFindings,
 	type LineKeys,
 } from "./finding-identity.js";
@@ -2271,6 +2272,9 @@ function buildEnrichedBlockerOutput(
  * now, and `reported` maps each carried promoted row to the advisory copy it
  * stands for. G1 (PR #5909 verify): the copy must sit at the row's own
  * position, so an identical warning on another line never keeps it.
+ * #6918: a row with no place (its line was edited) takes one held copy of its
+ * identity that nothing else claimed. An untouched line (`isKeptLine`, else
+ * outside `editRanges`) holds another occurrence.
  * #6603: silence from one tool clears nothing another still says. A row this
  * would retire stays while any row of the whole run, held-back ones included,
  * states its problem (`reportsSameProblem`). When that row is itself an
@@ -2293,6 +2297,7 @@ function carryRecordedBlockers(
 	filePath: string,
 	positionOf: (d: Diagnostic) => number | undefined | typeof ANY_POSITION,
 	lineKeys: LineKeys<Diagnostic>,
+	isKeptLine: (line: number) => boolean | undefined,
 	editRanges: readonly { start: number; end: number }[] | undefined,
 	reportedWarnings: readonly Diagnostic[],
 	root: string,
@@ -2422,8 +2427,31 @@ function carryRecordedBlockers(
 	}
 	// The recorded rows that stand or were taken over.
 	const keptRecorded = new Set(kept);
+	// #6918: the held copies nothing claimed, one row each.
+	const unclaimed = new Map<string, Diagnostic[]>();
+	for (const copy of stillHeld) {
+		if (keptRecorded.has(copy)) continue;
+		const key = foldedFindingIdentity(copy);
+		const group = unclaimed.get(key);
+		if (group) group.push(copy);
+		else unclaimed.set(key, [copy]);
+	}
+	const mayBeEdited = (line: number | undefined) =>
+		line === undefined ||
+		!(isKeptLine(line) ?? !spanOverlapsModifiedRanges(line, line, editRanges));
 	for (const d of retired) {
 		const at = positionOf(d);
+		const copies =
+			typeof at === "number"
+				? undefined
+				: unclaimed.get(foldedFindingIdentity(d));
+		const taken = copies?.findIndex((c) => mayBeEdited(c.line)) ?? -1;
+		const edited = taken < 0 ? undefined : copies?.splice(taken, 1)[0];
+		if (edited) {
+			carried.push(edited);
+			keptRecorded.add(d);
+			continue;
+		}
 		const {
 			recheckRunning: _recheck,
 			unconfirmedBy: _unconfirmed,
@@ -2902,6 +2930,7 @@ async function analysePipeline(
 						positionStale: d.positionStale,
 					}),
 		anchoring.lineKeys,
+		anchoring.isKeptLine,
 		ctx.modifiedRanges,
 		// #5910 review (AU5wz): the warnings this run reports.
 		getFlag("lens-warnings-as-errors") === true ? dispatchResult.warnings : [],
