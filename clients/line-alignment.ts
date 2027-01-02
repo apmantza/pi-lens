@@ -71,9 +71,47 @@ export type LineMap = (line: number) => number | undefined;
  * stores, packed 4 bytes per line. Undefined past {@link MAX_ALIGNMENT_LINES}.
  */
 export function lineHashesOf(text: string): Uint32Array | undefined {
-	const lines = text.split(/\r?\n/);
-	if (lines.length > MAX_ALIGNMENT_LINES) return undefined;
-	return Uint32Array.from(lines, lineHashOf);
+	return lineReader(text).all();
+}
+
+/** The lines of one text, each split off and hashed at most once. */
+export interface LineReader {
+	readonly count: number;
+	textAt(line: number): string | undefined;
+	hashAt(line: number): number | undefined;
+	/** {@link lineHashesOf} of the text. */
+	all(): Uint32Array | undefined;
+}
+
+/**
+ * The one reader of a text's line hashes (#6911): many findings sit on one
+ * line, and a minified line costs milliseconds per hash. Lazy, and as long
+ * lived as the question that asks: it keeps the text.
+ */
+export function lineReader(text: string): LineReader {
+	let lines: string[] | undefined;
+	const split = () => (lines ??= text.split(/\r?\n/));
+	const hashes = new Map<number, number>();
+	const hashAt = (line: number) => {
+		let hash = hashes.get(line);
+		if (hash !== undefined) return hash;
+		const own = split()[line - 1];
+		if (own === undefined) return undefined;
+		hash = lineHashOf(own);
+		hashes.set(line, hash);
+		return hash;
+	};
+	return {
+		get count() {
+			return split().length;
+		},
+		textAt: (line) => split()[line - 1],
+		hashAt,
+		all: () =>
+			split().length > MAX_ALIGNMENT_LINES
+				? undefined
+				: Uint32Array.from(split(), (_, i) => hashAt(i + 1) as number),
+	};
 }
 
 /** One line's hash, as {@link lineHashesOf} packs it. */
@@ -91,17 +129,16 @@ export function stampLineHashes<
 	T extends { line?: number | undefined; lineHash?: number | undefined },
 >(
 	findings: readonly T[],
-	content: string | undefined,
+	content: string | LineReader | undefined,
 	isOwn: (d: T) => boolean,
 ): T[] {
 	// `null` is the fact of a file that could not be read.
-	if (typeof content !== "string") return [...findings];
-	let lines: string[] | undefined;
+	if (content === undefined || content === null) return [...findings];
+	const lines = typeof content === "string" ? lineReader(content) : content;
 	return findings.map((d) => {
 		if (d.lineHash !== undefined || d.line === undefined || !isOwn(d)) return d;
-		lines ??= content.split(/\r?\n/);
-		const text = lines[d.line - 1];
-		return text === undefined ? d : { ...d, lineHash: lineHashOf(text) };
+		const lineHash = lines.hashAt(d.line);
+		return lineHash === undefined ? d : { ...d, lineHash };
 	});
 }
 

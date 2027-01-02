@@ -46,7 +46,7 @@
  */
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { ANY_POSITION, retainRecordedFindings } from "../finding-identity.js";
-import { lineHashOf, stampLineHashes } from "../line-alignment.js";
+import { lineReader, stampLineHashes } from "../line-alignment.js";
 import { normalizeMapKey } from "../path-utils.js";
 import type { FactStore } from "./fact-store.js";
 import type {
@@ -348,18 +348,6 @@ export interface HashedLines {
 	hashAt: (line: number) => number | undefined;
 }
 
-/** {@link HashedLines} of a text. */
-function hashedLines(content: string): HashedLines {
-	const lines = content.split(/\r?\n/);
-	return {
-		count: lines.length,
-		hashAt: (line) => {
-			const text = lines[line - 1];
-			return text === undefined ? undefined : lineHashOf(text);
-		},
-	};
-}
-
 /** The findings of one answer that are not new. */
 export interface Origins {
 	/** The file held them before its first edit this session. */
@@ -401,8 +389,7 @@ const matchByLine = (
 	retainRecordedFindings(prior, seen, {
 		positionOf: () => ANY_POSITION,
 		keepUnobserved: keep,
-		matchesAnywhere: (from, to) =>
-			from.lineHash !== undefined && from.lineHash === to.lineHash,
+		lineKeys: { prior: (d) => d.lineHash, observed: (d) => d.lineHash },
 	}).kept;
 
 /**
@@ -417,7 +404,7 @@ function weigh(
 ): Origins & Pick<PreEditRecord, "entries" | "standIns"> {
 	const lines =
 		typeof question.lines === "string"
-			? hashedLines(question.lines)
+			? lineReader(question.lines)
 			: question.lines;
 	const spanGated =
 		question.ranges !== undefined &&

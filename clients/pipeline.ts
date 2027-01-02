@@ -63,6 +63,7 @@ import {
 	hashText,
 	recordedFindingsStillReported,
 	retainRecordedFindings,
+	type LineKeys,
 } from "./finding-identity.js";
 import { reportsSameProblem } from "./dispatch/rule-id-normalize.js";
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
@@ -2288,7 +2289,7 @@ function carryRecordedBlockers(
 	>,
 	filePath: string,
 	positionOf: (d: Diagnostic) => number | undefined | typeof ANY_POSITION,
-	matchesAnywhere: (prior: Diagnostic, observed: Diagnostic) => boolean,
+	lineKeys: LineKeys<Diagnostic>,
 	editRanges: readonly { start: number; end: number }[] | undefined,
 	reportedWarnings: readonly Diagnostic[],
 	root: string,
@@ -2318,7 +2319,7 @@ function carryRecordedBlockers(
 			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
 		),
 		reportedWarnings,
-		{ positionOf, matchesAnywhere },
+		{ positionOf, lineKeys },
 	);
 	const copyOf = new Map(
 		stillPromoted.map(({ recorded: row, observed: copy }) => [row, copy]),
@@ -2364,7 +2365,7 @@ function carryRecordedBlockers(
 		[...observed, ...stillHeld],
 		{
 			positionOf,
-			matchesAnywhere,
+			lineKeys,
 			keepUnobserved: (d) =>
 				noVerdict(d) ||
 				d.heldBy?.some(noVerdict) ||
@@ -2887,7 +2888,7 @@ async function analysePipeline(
 						lineHash: d.lineHash,
 						positionStale: d.positionStale,
 					}),
-		anchoring.matchesAnywhere,
+		anchoring.lineKeys,
 		ctx.modifiedRanges,
 		// #5910 review (AU5wz): the warnings this run reports.
 		getFlag("lens-warnings-as-errors") === true ? dispatchResult.warnings : [],
@@ -3508,7 +3509,7 @@ async function analysePipeline(
 			}),
 		inlineBlockerDiagnostics:
 			recordBlockers.length > 0
-				? stampLineHashes(recordBlockers, fileContent, isOwnRow)
+				? stampLineHashes(recordBlockers, anchoring.lines, isOwnRow)
 				: undefined,
 		// #5998: a run without authorship records nothing, but what it still
 		// holds re-arms a record the file already has (`rearmOnReobservation`).
@@ -3516,7 +3517,7 @@ async function analysePipeline(
 			heldBlockers.length > 0 && {
 				reobservedBlockerDiagnostics: stampLineHashes(
 					heldBlockers,
-					fileContent,
+					anchoring.lines,
 					isOwnRow,
 				),
 			}),
