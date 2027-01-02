@@ -129,8 +129,10 @@ describe("#6911 no walk over the limit", () => {
 		["tree-sitter", treeSitterRunner],
 		["fact-rules", factRulesRunner],
 	])("%s says the file is too large", async (_id, runner) => {
+		// The content the run carries decides, not the file on disk: a staged
+		// check hands the runners other bytes than the working file holds.
 		const content = ofBytes(OWN_RULES_MAX_BYTES + 1);
-		fs.writeFileSync(file, content);
+		fs.writeFileSync(file, "const a = 1;\n");
 		const ctx = makeRunnerCtx(file, tmp, {
 			blockingOnly: false,
 			hasTool: async () => false,
