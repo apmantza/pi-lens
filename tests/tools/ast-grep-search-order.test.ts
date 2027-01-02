@@ -12,8 +12,9 @@ import { AstGrepClient } from "../../clients/ast-grep-client.js";
 import { createAstGrepSearchTool } from "../../tools/ast-grep-search.js";
 import type { ToolData } from "../../tools/tool-data.js";
 
+const client = new AstGrepClient();
+
 describe("ast_grep_search pages, real ast-grep", () => {
-	const client = new AstGrepClient();
 	const tool = createAstGrepSearchTool(client);
 	let root: string;
 
@@ -78,7 +79,6 @@ describe("ast_grep_search pages, real ast-grep", () => {
 // at, guessed from an extension list that disagreed with ast-grep. The real CLI
 // runs here, so a new version that changes its report reds.
 describe("ast_grep_search says what real ast-grep read", () => {
-	const client = new AstGrepClient();
 	const tool = createAstGrepSearchTool(client);
 	const canLock = process.platform !== "win32" && process.getuid?.() !== 0;
 	let root: string;

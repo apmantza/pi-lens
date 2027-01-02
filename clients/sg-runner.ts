@@ -6,6 +6,7 @@
  */
 
 import { createSubsystemLogger } from "./extension-log.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveManagedToolClient } from "./dispatch/runners/utils/runner-helpers.js";
@@ -355,7 +356,7 @@ function parseInspect(
 	};
 	const rest: string[] = [];
 	let known = true;
-	for (const line of stderr.split(/\r?\n/)) {
+	for (const line of normalizeToLF(stderr).split("\n")) {
 		const [, readFile, language, rules] = INSPECT_READ.exec(line) ?? [];
 		const [, unreadFile, reason] = INSPECT_UNREAD.exec(line) ?? [];
 		if (readFile && language) {
