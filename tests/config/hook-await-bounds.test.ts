@@ -1412,7 +1412,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"which is 3x the edit budget on its own.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-result.ts#handleToolResult:2e039623~e5cf6057": {
+	"clients/runtime-tool-result.ts#handleToolResult:2e039623~43e47802": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
