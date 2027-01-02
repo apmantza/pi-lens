@@ -238,7 +238,7 @@ beforeAll(async () => {
 			'const posixRoot = root.split(path.sep).join("/");',
 			// #6637: the watcher shapes the review probed.
 			// #6637: pyright's and gopls's shape: a catch-all, no outside folder.
-			'if (name.startsWith("vendor-catchall-") || name.startsWith("declared-"))',
+			'if (name.startsWith("vendor-catchall-") || /^declared-(python|go)-/.test(name))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**";',
 			'else if (name.startsWith("outside-watch-")) {',
 			'	const suffix = name.includes("-link-") ? "-link" : "-real";',
@@ -247,6 +247,9 @@ beforeAll(async () => {
 			// #6637: gopls's shape, a `vendor` folder that does not exist.
 			'else if (name.startsWith("missing-vendor-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vendor/**/*.ts";',
+			// #6637: the server registers the folder its config names too.
+			'else if (name.startsWith("declared-both-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", name + "-dep").split(path.sep).join("/") + "/**";',
 			'else if (name.startsWith("outside-dotdot-"))',
 			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: posixRoot + "/../link-dotdot/../dep-dotdot/**/*.ts" }]);',
 			'else if (name.startsWith("vendor-malformed-"))',
@@ -759,6 +762,25 @@ describe("a dependency folder only the project config names (#6637)", () => {
 		},
 		30_000,
 	);
+});
+
+describe("a folder both the server and the config name (#6637)", () => {
+	// Recurrence: the config's quiet rule taking over a server's folder.
+	it("keeps the server's rule", async () => {
+		const name = "declared-both-6637";
+		const at = project(name, {
+			"pyrightconfig.json": `{"extraPaths": ["../${name}-dep"]}\n`,
+			"main.py": "x = 1\n",
+		});
+		for (let i = 0; i < 1030; i++)
+			fs.mkdirSync(path.join(workspace, `${name}-dep`, `d${i}`), {
+				recursive: true,
+			});
+		const ask = () => diagnose({ path: at("main.py") }, at(""));
+		await ask();
+
+		expect(await ask()).toContain("unconfirmed");
+	}, 30_000);
 });
 
 describe("what each server is told (#4535)", () => {

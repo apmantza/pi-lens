@@ -16,6 +16,7 @@
  * trusted project, at each question: nothing is kept.
  */
 import * as path from "node:path";
+import { normalizeToLF } from "../host-edit-normalize.js";
 import {
 	isAbsoluteFilePath,
 	isWithinPathShape,
@@ -170,7 +171,7 @@ function readGoFile(declared: Declared, file: string): string[] {
 	const used: string[] = [];
 	const text = textOf(declared, file);
 	let block: string | undefined;
-	for (const line of (text ?? "").split(/\r?\n/)) {
+	for (const line of normalizeToLF(text ?? "").split("\n")) {
 		const tokens = line
 			.replace(/\/\/.*$/, "")
 			.trim()

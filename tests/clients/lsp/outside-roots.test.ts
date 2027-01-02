@@ -153,19 +153,6 @@ describe("gopls's config", () => {
 		expect(read("go")).toEqual(dirs("a"));
 	});
 
-	// A folder both name follows the server's row.
-	it("keeps the server's entry for a folder the config names too", () => {
-		write("go.mod", "module m\nreplace a => ../a\n");
-		const registeredDir = path.join(env.tmpDir, "a");
-		expect(
-			clientOutsideRoots({
-				serverId: "go",
-				root: app,
-				watchedFileRoots: () => [{ registeredDir }] as never,
-			}),
-		).toEqual([{ registeredDir }]);
-	});
-
 	// Recurrence: `go` reads `use member` as a folder; it was dropped.
 	it("reads a use entry without ./ as a folder", () => {
 		write("go.work", "go 1.22\nuse member\n");
