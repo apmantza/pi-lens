@@ -178,6 +178,31 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 			{ indeterminate: { reason: "excluded_by_role", detail: "a test" } },
 			"",
 		],
+		// Recurrence (#6924 F1): missing_node carries no detail; use the turn end's
+		// words instead of leaking the raw enum.
+		[
+			"a file missing from the review graph",
+			{ indeterminate: { reason: "missing_node" } },
+			`${GAP}changed file not in the review graph`,
+		],
+		// Recurrence (#6924 F3): diagnostics-wait with a known waitMs must not double "within".
+		[
+			"a diagnostics-wait timeout without doubled within",
+			{
+				unconfirmed: {
+					count: 1,
+					servers: [
+						{
+							serverId: "typescript",
+							reason: "diagnostics-wait",
+							waitMs: 2000,
+							paths: ["b.ts"],
+						},
+					],
+				},
+			},
+			`${GAP}Cascade asked typescript about 1 dependent(s) of a.ts, but no document diagnostics arrived within 2000 ms; a clean cascade result does not cover them.\n  • typescript: b.ts`,
+		],
 		// Recurrence (#6924 F6): with PI_LENS_TIER_AWARE_CASCADE=0, an inconclusive
 		// touch sets neighbor.inconclusive with no run.unconfirmed; the reply must
 		// keep the turn end's formatted inconclusive warning instead of going silent.

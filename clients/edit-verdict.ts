@@ -29,6 +29,7 @@ import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { LineageHandle } from "./session-scope.js";
 import {
 	cascadeCapScope,
+	cascadeIndeterminateDetail,
 	cascadeSectionShowsNoFinding,
 	keepUnsuperseded,
 	unconfirmedGap,
@@ -152,7 +153,7 @@ async function dependentsForReply(
 		...(indeterminate &&
 		indeterminate.reason !== "excluded_by_role" &&
 		indeterminate.reason !== "budget_truncated"
-			? [indeterminate.detail ?? indeterminate.reason]
+			? [cascadeIndeterminateDetail(indeterminate)]
 			: []),
 		...(unanswered?.notes ?? []).map(({ line }) => line.replace(/^⚠️ /u, "")),
 		...(unconfirmed?.servers ?? []).map((group) =>

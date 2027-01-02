@@ -1005,6 +1005,16 @@ function tellUncomputed(
 	});
 }
 
+/** Agent-facing text for an indeterminate run without its own detail (#6924 F1). */
+export function cascadeIndeterminateDetail(
+	indeterminate: CascadeIndeterminate,
+): string {
+	if (indeterminate.detail) return indeterminate.detail;
+	if (indeterminate.reason === "missing_node")
+		return "changed file not in the review graph";
+	return indeterminate.reason;
+}
+
 /** Scope wording for a capped dependent check, shared by reply and turn end (#6924 F2). */
 export function cascadeCapScope(indeterminate?: CascadeIndeterminate): string {
 	const budget = indeterminate?.budget;
@@ -1034,6 +1044,16 @@ export function unconfirmedGap(
 			: items.join(", ");
 	const within = group.waitMs > 0 ? ` within ${group.waitMs} ms` : "";
 	const dependents = capped(primaries, 3);
+	const phrase =
+		group.reason === "binding-rejected"
+			? "the answer was bound to different bytes"
+			: (TOUCH_INCONCLUSIVE_REASON_PHRASE[
+					group.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE
+				] ?? group.reason);
+	// #6924 F3: drop the trailing "within the wait/its budget" when waitMs is known.
+	const timed = within
+		? `${phrase.replace(/ within (?:the wait|its) budget$/u, "")}${within}`
+		: phrase;
 	// #5040: one sentence per cause. A reused pre-edit answer DID arrive,
 	// so the no-answer wording would be false for it.
 	const cause =
@@ -1044,7 +1064,7 @@ export function unconfirmedGap(
 				? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${group.serverId}, ` +
 					`but no answer arrived${within}; a clean cascade result does not cover them.`
 				: `Cascade asked ${group.serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
-					`but ${group.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[group.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? group.reason)}${within}; a clean cascade result does not cover them.`;
+					`but ${timed}; a clean cascade result does not cover them.`;
 	return `${cause}\n  • ${group.serverId}: ${capped(paths, 5)}`;
 }
 

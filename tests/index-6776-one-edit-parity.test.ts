@@ -244,7 +244,7 @@ const IN_REPLY =
 const CASCADE =
 	'🕸️ Impact cascade from edited file: | Direct importers: user.ts | Check next: user.ts | Risk: exported symbol changed | 📐 Cascade errors in 1 neighbor file(s) — fix before finishing turn: | <diagnostics file="src/user.ts" reason="imports"> | line 1, col 1 rule=scripted:1: IMPORTER-FINDING | </diagnostics>';
 const NO_ANSWER =
-	"Cascade asked typescript about 1 dependent(s) of src/target.ts, but no document diagnostics arrived within the wait budget within 2000 ms; a clean cascade result does not cover them. | • typescript: src/user.ts";
+	"Cascade asked typescript about 1 dependent(s) of src/target.ts, but no document diagnostics arrived within 2000 ms; a clean cascade result does not cover them. | • typescript: src/user.ts";
 const STILL_BROKEN = `${HEAD}Unresolved from this turn — src/user.ts: | 🔴 STOP — 1 issue(s) must be fixed: | L1: IMPORTER-FINDING`;
 const IMPORTER_REPORT =
 	"src/user.ts  🔴 1 blocking  cwd=<proj> | 🔴 L1: IMPORTER-FINDING [scripted:1] | Summary (2 files diagnosed this session): | 🔴 1 blocking error";
