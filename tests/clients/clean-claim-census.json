@@ -252,11 +252,7 @@
    "\"\"",
    "\"unknown\"",
    "\", \"",
-   "\"pi\"",
-   "\"info\"",
-   "\"hint\"",
-   "`${diagnostic.source}:${code}`",
-   "\"lsp\""
+   "\"pi\""
   ]
  },
  "tools/lsp-diagnostics.ts": {

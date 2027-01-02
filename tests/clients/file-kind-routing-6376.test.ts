@@ -89,6 +89,30 @@ describe("shared file-kinds routing (#6376)", () => {
 		expect(python.owns("/repo/types.pyi")).toBe(true);
 	});
 
+	it("classifies .pyi, .rake and .dart across the folded consumers (#6384)", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6384-"));
+		tempDirs.push(root);
+		for (const name of ["a.pyi", "b.rake", "c.dart"]) {
+			fs.writeFileSync(path.join(root, name), "x\n");
+		}
+		const found = getModuleSourceFiles(root, 100)
+			.map((file) => path.basename(file))
+			.sort();
+		expect(found).toEqual(["a.pyi", "b.rake", "c.dart"]);
+
+		const python = new PythonDeadCodeClient();
+		expect(python.owns("/repo/a.pyi")).toBe(true);
+		expect(python.owns("/repo/b.rake")).toBe(false);
+		expect(python.owns("/repo/c.dart")).toBe(false);
+		const rust = new RustClient();
+		expect(rust.isRustFile("/repo/a.pyi")).toBe(false);
+		expect(rust.isRustFile("/repo/c.dart")).toBe(false);
+		const go = new GoClient();
+		expect(go.isGoFile("/repo/a.pyi")).toBe(false);
+		expect(go.isGoFile("/repo/c.dart")).toBe(false);
+		expect(isGoSourceFile("/repo/b.rake")).toBe(false);
+	});
+
 	it.each([
 		{ specifier: "./foo.TS", stem: "foo.ts" },
 		{ specifier: "./foo.MJS", stem: "foo.mts" },
