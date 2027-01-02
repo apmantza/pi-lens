@@ -16,6 +16,121 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.9.3] - 2027-01-02
+
+### Added
+
+#### Tools and reports
+
+- **Scripts in code mode now get typed search results.** `ast_grep_search` gives a pi script the file, line and column of each match, a status, what was not checked and the next page, instead of one text string. Pages of a search also no longer repeat or lose
+  matches. (refs #6776)
+
+#### Security
+
+- **While pi-lens is on, command output hides known token shapes from the agent.** Bash and
+  PowerShell results show `[REDACTED:kind]` where they printed a token of a
+  known shape, and the saved session holds the same text. This is a floor, not
+  a guarantee, and `read` still shows a file as it is. (refs #2804)
+
+### Changed
+
+#### Blockers and sessions
+
+- **Turn-end blocker, cascade, scanner and test lines name a file the way the project spells it.** A file in a linked folder is shown by its path in the project, and on Windows the paths use backslashes. (refs #6375)
+
+#### Configuration and flags
+
+- **Three MCP developer tools are now off by default.** `pilens_health`,
+  `pilens_latency` and `pilens_rebuild` are no longer listed. Set
+  `tools.health.enabled`, `tools.latency.enabled` or `tools.rebuild.enabled` to
+  `true` to get one back (`pilens_rebuild` only in a source checkout). Stale
+  review-graph notes now name what refreshes the graph. (refs #4835)
+
+#### Hosts and integrations
+
+- **The Claude Code after-edit hook now judges an edit as pi does.** Your agent
+  hears every error in the file with its advice, and a warning only when the
+  edit added it. An error that the edit leaves behind is said again at the turn
+  end, which also says when it is gone. A check that did not answer is named,
+  never read as clean. `pilens_analyze` still lists everything. (refs #6776)
+
+### Fixed
+
+#### Language servers
+
+- **A late language-server answer is no longer judged from an old reading.** A
+  server that answered while another was being asked is now read by the same
+  commit gate and turn end. An error is no longer stuck after a file was briefly
+  rewritten and restored, and an answer about older text no longer counts as
+  checked against the current file. (refs #6094)
+
+- **An error that has just arrived is no longer left out of a check.** A language server that also answers on request could end the check with that answer while the error it had just sent was still being stored. The check now waits that short moment. (refs #6094)
+
+- **A language server is restarted when its project folder was deleted and made again.** This
+  happens when a git worktree is added again or a project is cloned again at the same path. The
+  old server kept running in the deleted folder, and Swift's server then reported broken files as
+  clean for the rest of the session. The next check now starts one new server. (refs #6529)
+
+- **Changes in a dependency outside the project are noticed for Pyright and gopls.** The folders named by Pyright's `extraPaths`, and by local `replace` and `use` lines in `go.mod` and `go.work`, are now watched, so an edit there by another program reaches the language server. Pyright can take about 5 seconds to re-check. `extends` is followed. A missing folder, such as a `vendor` that is not there, no longer leaves a project unconfirmed, and a folder that only the config names never does. (refs #6637)
+
+#### Blockers and sessions
+
+- **A commit no longer goes through while an edited line still holds the problem.** An unused value or a warning-as-error dropped out of the blockers when its line was edited but not fixed. (refs #6918)
+
+#### Runners and scanners
+
+- **A linter run that checked nothing, or dropped your config, no longer reads as clean.** `go vet` now checks the edited file by itself when another file of its package does not compile, golangci-lint's autofix now fixes the edited file in a package of several files, and SwiftLint and PSScriptAnalyzer now say when they could not read your settings file. (refs #6775)
+
+- **A test run that ran no test is no longer reported as passed.** A green run with zero executed tests now tells the agent that no test ran. It adds no commit hold and lifts none. (refs #6797)
+
+- **A scanner that a light session skips is now named.** In a subagent, or on a machine with too many language servers, pi-lens starts no opengrep, ast-grep or typos server, and an edit read `clean`. The edit now says which scanners were not run for the file and why, once per session, and never reads `clean` for that file. New warnings still show under the unconfirmed line. (refs #6895)
+
+- **The host no longer freezes for minutes after an edit to a large generated file.** In a file over 2 MiB with a very long line and hundreds of findings, pairing the earlier blockers with the new ones hashed that line once per pair and held the host's only thread for many minutes. (refs #6911)
+
+#### Rules
+
+- **Two projects no longer mix each other's rules and findings.** A check that ran
+  while another project loaded its structural rules could use that project's rules
+  and keep them in its cache. Old caches are rebuilt once. A full project scan of
+  one folder also no longer clears the stored findings of another. (refs #6591)
+
+#### Tools and reports
+
+- **ast-grep searches no longer start npm when a direct binary exists.** Lookup asked a cached `npx` copy before the ast-grep that pi-lens ships, and then ran every search through npm. A search took about 450 ms instead of 6 ms. `npx` is now the last choice before an install. (refs #4835)
+
+- **Symbol search follows every edit.** `symbol_search` in pi no longer keeps answering from its first copy of the index, and after an edit with an error both pi and the Claude Code hook now find the new names. A file an agent deletes leaves the index. (refs #6776)
+
+- **A second function of the same name no longer hides the real caller.** After
+  an edit, a Rust file that names the function in a `use` line, and a C# file
+  that calls it as `ClassName.method()`, are checked again. A JS/TS function that
+  awaits a module by a computed name into a variable is now named in the note. (refs #6867)
+
+- **A path that does not exist is no longer answered as "no matches".** The ast-grep tools, `symbol_search`, `read_symbol`, `read_enclosing`, `module_report`, `lens_diagnostics` (every mode) and `lsp_navigation` now say the path was not found on disk. An ast-grep replace with `apply: true` writes nothing while a named path is missing. (refs #6883)
+
+#### Install and updates
+
+- **A tool install now waits for a new file that Windows still holds.** When a
+  virus scanner keeps a freshly downloaded or unpacked file open, the installer
+  tries the move again for about three seconds before it gives up, and a failed
+  clean-up no longer hides why the install failed. (refs #4835)
+
+#### Hosts and integrations
+
+- **Listeners now hear about a deferred batch before it writes, and then hear it end.** `pilens:format:start` came after autofix had already rewritten a file, and a batch with autofix only never sent `pilens:format:done`. Every batch now sends both, and `done` also names the changed, pending and failed files. (refs #6776)
+
+- **Other extensions now hear of every change to the findings.** A late answer, a scan by `lens_diagnostics`, a deleted file and a new session now reach `pilens:diagnostics`, not only an edit. A file whose check is not complete is listed in the new `unchecked` field with the reason, and is no longer sent as clean. A check that ends after its file was deleted no longer brings that file back. `pilens:format:done` names each formatter that did not work, in `failed`. `PI_LENS_BUS_PUBLISH=0` now also stops the three `pi-lens/*` events. (refs #6884)
+
+- **Sessions that share one loaded pi-lens each work in their own folder.** A second session's edit there now names the files it broke, is formatted with that folder's settings, and holds that session's commit on its blockers. `lens_diagnostics` with `mode=all` lists the findings of the asking session's folder, marks those another session found, and says when files of another folder are left out. (refs #6895)
+
+### Internal
+
+<details>
+<summary>1 internal change: tests, CI, tooling, and refactors</summary>
+
+- **The unit test groups are balanced again.** `scripts/test-shard-weights.json` comes from 12 green runs of 2027-01-02; the slowest group had grown to 773 s of its 780 s limit. (refs #3801)
+
+</details>
+
 ## [4.9.2] - 2027-01-01
 
 ### Changed
