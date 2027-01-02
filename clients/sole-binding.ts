@@ -154,9 +154,14 @@ export function rustCallPaths(
 	return paths;
 }
 
-/** Whether a type around `node` can have members that this file does not show. */
+/**
+ * Whether a type around `node` can have members that this file does not show.
+ * Only a declaration says so: reading each member list too made a class of
+ * 4000 methods take 5 s.
+ */
 function hasMembersElsewhere(node: TsNode): boolean {
 	for (let at = node.parent; at; at = at.parent) {
+		if (!/(?<!namespace)_declaration$/.test(at.type)) continue;
 		const elsewhere = at.children.some(
 			(child: TsNode) =>
 				child.type === "base_list" ||
