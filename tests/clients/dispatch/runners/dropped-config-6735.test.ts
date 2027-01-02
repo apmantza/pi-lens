@@ -70,8 +70,10 @@ describe("swiftlint on a config it cannot parse (#6735)", () => {
 		);
 		const res = await swiftlint.run(ctx("bad.swift", "swift"));
 		expect(res.diagnostics.map((d) => d.rule)).toContain("identifier_name");
-		expect(res.rejectedConfig?.detail).toContain("Cannot parse YAML file");
-		expect(res.rejectedConfig?.detail).not.toContain("Linting");
+		expect(res.rejectedConfig?.detail ?? "").toContain(
+			"Cannot parse YAML file",
+		);
+		expect(res.rejectedConfig?.detail ?? "").not.toContain("Linting");
 	});
 });
 
