@@ -318,6 +318,49 @@ describe("Pipeline", () => {
 		}
 	});
 
+	// #6911: past 2 MiB a minified line was hashed again for every pair of
+	// findings, which held the host's thread for over 25 minutes.
+	it("hashes a large file's long line once per write (#6911)", async () => {
+		const long = "x();".repeat(600_000);
+		const filePath = createTempFile(tmpDir, "game.js", long + "\n");
+		const rows = (lineHash?: number): Diagnostic[] =>
+			Array.from({ length: 40 }, (_, i) => ({
+				id: "r" + i,
+				tool: "fact-rules",
+				rule: "r",
+				message: "m " + i,
+				filePath,
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+				...(lineHash !== undefined && { lineHash }),
+			}));
+		vi.mocked(dispatchLintWithResult).mockResolvedValue({
+			diagnostics: rows(),
+			blockers: rows(),
+			warnings: [],
+			baselineWarningCount: 0,
+			fixed: [],
+			resolvedCount: 0,
+			output: "",
+			blockerOutput: "",
+			verdict: CHECKED_BY_FIXTURE,
+			hasBlockers: true,
+		} as never);
+		const replace = vi.spyOn(String.prototype, "replace");
+		// Recorded on other text: every pair was tested and hashed.
+		const result = await runPipeline(
+			createMockContext(filePath, { priorInlineBlockers: () => rows(1) }),
+			createMockDeps(),
+		);
+		const hashed = replace.mock.contexts.filter(
+			(text) => String(text).length === long.length,
+		).length;
+		replace.mockRestore();
+		expect(result.inlineBlockerDiagnostics).toHaveLength(40);
+		expect(hashed).toBe(1);
+	});
+
 	it("filters a late primary blocker's open-error copy under another spelling (#6122)", async () => {
 		const filePath = createTempFile(
 			tmpDir,

@@ -178,6 +178,13 @@ function inertClients(overrides: Partial<BootstrapClients> = {}) {
 
 // ── through the real fetchFreshProjectDiagnostics ─────────────────────────────
 
+/** The runners that may retire a stored finding after this fetch. */
+function coveredRunners(result: {
+	authoritativeCoverage?: readonly { runnerId: string }[];
+}): string[] {
+	return (result.authoritativeCoverage ?? []).map((entry) => entry.runnerId);
+}
+
 describe("runner authority is opt-in (#2154)", () => {
 	it("keeps knip out of the analysed set when the real client finds no project root", async () => {
 		const client = new KnipClient(false);
@@ -188,7 +195,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ knipClient: client as never }),
 		);
 
-		expect(result.analyzed).not.toContain("knip");
+		expect(coveredRunners(result)).not.toContain("knip");
 		expect(result.cold).toContain("knip");
 	});
 
@@ -207,7 +214,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ knipClient: client as never }),
 		);
 
-		expect(result.analyzed).toContain("knip");
+		expect(coveredRunners(result)).toContain("knip");
 		expect(result.runners).not.toContain("knip");
 	});
 
@@ -221,7 +228,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ jscpdClient: client as never }),
 		);
 
-		expect(result.analyzed).not.toContain("jscpd");
+		expect(coveredRunners(result)).not.toContain("jscpd");
 		expect(result.cold).toContain("jscpd");
 	});
 
@@ -240,7 +247,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ depChecker: client as never }),
 		);
 
-		expect(result.analyzed).not.toContain("madge");
+		expect(coveredRunners(result)).not.toContain("madge");
 	});
 
 	it("keeps gitleaks out of the analysed set when the real scan produces no report", async () => {
@@ -255,7 +262,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ gitleaksClient: client as never }),
 		);
 
-		expect(result.analyzed).not.toContain("gitleaks");
+		expect(coveredRunners(result)).not.toContain("gitleaks");
 	});
 
 	it("marks gitleaks analysed when the real scan parses a report", async () => {
@@ -270,7 +277,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ gitleaksClient: client as never }),
 		);
 
-		expect(result.analyzed).toContain("gitleaks");
+		expect(coveredRunners(result)).toContain("gitleaks");
 	});
 
 	it("keeps govulncheck out of the analysed set when the scan produced no output", async () => {
@@ -288,7 +295,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ govulncheckClient: client as never }),
 		);
 
-		expect(result.analyzed).not.toContain("govulncheck");
+		expect(coveredRunners(result)).not.toContain("govulncheck");
 	});
 
 	it("keeps trivy out of the analysed set when the real scan produces no report", async () => {
@@ -307,7 +314,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ trivyClient: client as never }),
 		);
 
-		expect(result.analyzed).not.toContain("trivy");
+		expect(coveredRunners(result)).not.toContain("trivy");
 	});
 
 	it("keeps dead-code out of the analysed set when the real client is unavailable", async () => {
@@ -321,7 +328,7 @@ describe("runner authority is opt-in (#2154)", () => {
 			inertClients({ deadCodeClients: [client] as never }),
 		);
 
-		expect(result.analyzed).not.toContain("dead-code");
+		expect(coveredRunners(result)).not.toContain("dead-code");
 	});
 
 	it("keeps test-runner out of the analysed set on a cache read", async () => {
@@ -365,7 +372,7 @@ describe("runner authority is opt-in (#2154)", () => {
 		);
 
 		expect(result.runners).toContain("test-runner");
-		expect(result.analyzed).not.toContain("test-runner");
+		expect(coveredRunners(result)).not.toContain("test-runner");
 	});
 });
 

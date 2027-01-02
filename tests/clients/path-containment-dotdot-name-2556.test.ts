@@ -125,7 +125,7 @@ describe("containment reads a ..-named directory as inside (#2556)", () => {
 		};
 		const file = "/proj/..gen/retained.py";
 		const decide = (scanned: string[]) =>
-			runnerRetirementDecision(diagnostic, file, new Set(["opengrep"]), [
+			runnerRetirementDecision(diagnostic, file, [
 				{ runnerId: "opengrep", root: "/proj", files: new Set(scanned) },
 			]);
 		expect({

@@ -703,7 +703,6 @@ describe("#6175 skipped wait matches a timed-out primary across readers", () => 
 		hoisted.fetchFreshProjectDiagnostics.mockReset().mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: [],
 			cold: [],
 			timings: {},
 		});

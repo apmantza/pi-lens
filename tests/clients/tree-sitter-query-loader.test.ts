@@ -326,12 +326,12 @@ has_fix: false
 		);
 
 		const loader = new TreeSitterQueryLoader();
-		await loader.loadQueries(root);
+		const queries = await loader.loadQueries(root);
 		expect(loader.getAllQueries().map((q) => q.id)).toContain(
 			"disabled-example",
 		);
 		expect(
-			loader.getQueriesForLanguage("python").map((q) => q.id),
+			queriesForLanguage(queries, "python").map((q) => q.id),
 		).not.toContain("disabled-example");
 	});
 

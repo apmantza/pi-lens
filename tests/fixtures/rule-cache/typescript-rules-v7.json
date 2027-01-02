@@ -1,0 +1,18 @@
+{
+  "version": "v7",
+  "timestamp": 1790000000000,
+  "ruleHash": "__RULE_HASH__",
+  "queries": [
+    {
+      "id": "foreign-marker",
+      "name": "Foreign Marker",
+      "severity": "warning",
+      "language": "typescript",
+      "message": "a rule of another project",
+      "query": "(debugger_statement) @DBG\n",
+      "metavars": ["DBG"],
+      "has_fix": false,
+      "filePath": "/another/rules/tree-sitter-queries/typescript/foreign.yml"
+    }
+  ]
+}

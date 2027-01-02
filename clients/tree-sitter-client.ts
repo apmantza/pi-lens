@@ -74,6 +74,7 @@ import {
 	isBundledQueryFile,
 	type TreeSitterQuery,
 	TreeSitterQueryLoader,
+	queriesForLanguage,
 } from "./tree-sitter-query-loader.js";
 
 // Hard cap on a single structural-search file walk. Bounds a misrooted scan so
@@ -2440,15 +2441,19 @@ export class TreeSitterClient {
 			if (!ok) return [];
 		}
 
+		let rules: readonly TreeSitterQuery[] = [];
 		try {
-			await this.queryLoader.loadQueries(rootDir);
+			rules = queriesForLanguage(
+				await this.queryLoader.loadQueries(rootDir),
+				languageId,
+			);
 		} catch (err) {
 			this.dbg(`Failed to load queries for ${rootDir}: ${err}`);
 		}
 
 		// Compile pattern into tree-sitter query
 		this.dbg(`Compiling pattern: ${pattern.slice(0, 50)}...`);
-		const compiled = await this.compileQuery(pattern, languageId);
+		const compiled = await this.compileQuery(pattern, languageId, rules);
 		if (!compiled) {
 			this.dbg(`Pattern compilation failed`);
 			return [];
@@ -2985,7 +2990,7 @@ export class TreeSitterClient {
 	 */
 	private patternToQuery(
 		pattern: string,
-		languageId: string,
+		rules: readonly TreeSitterQuery[],
 	): {
 		query: string;
 		metavars: string[];
@@ -2995,7 +3000,7 @@ export class TreeSitterClient {
 		queryDef?: TreeSitterQuery;
 	} {
 		// Try to find matching query from loaded files
-		const loadedQuery = this.queryLoader.findMatchingQuery(pattern, languageId);
+		const loadedQuery = this.queryLoader.findMatchingQuery(pattern, rules);
 
 		if (loadedQuery) {
 			this.dbg(`Using loaded query: ${loadedQuery.id}`);
@@ -3111,13 +3116,26 @@ export class TreeSitterClient {
 	private async compileQuery(
 		pattern: string,
 		languageId: string,
+		rules: readonly TreeSitterQuery[],
 	): Promise<{
 		query: any;
 		metavars: string[];
 		postFilter?: string;
 		postFilterParams?: unknown;
 	} | null> {
-		const cacheKey = this.getQueryCacheKey(pattern, languageId);
+		const {
+			query: queryStr,
+			metavars,
+			postFilter,
+			postFilterParams,
+		} = this.patternToQuery(pattern, rules);
+		const rule = { metavars, postFilter, postFilterParams };
+		// Two projects can define one pattern's rule differently, so the key holds
+		// the query and only the compiled query is cached (#6591).
+		const cacheKey = this.getQueryCacheKey(
+			`${pattern}:${queryStr}`,
+			languageId,
+		);
 
 		// Check cache first
 		if (this.queryCache.has(cacheKey)) {
@@ -3125,7 +3143,7 @@ export class TreeSitterClient {
 			const cached = this.queryCache.get(cacheKey);
 			this.queryCache.delete(cacheKey);
 			this.queryCache.set(cacheKey, cached);
-			return cached;
+			return { ...cached, ...rule };
 		}
 
 		// #3605: a query whose compile trapped twice is not compiled again.
@@ -3138,12 +3156,6 @@ export class TreeSitterClient {
 			return null;
 		}
 
-		const {
-			query: queryStr,
-			metavars,
-			postFilter,
-			postFilterParams,
-		} = this.patternToQuery(pattern, languageId);
 		this.dbg(`Query string: ${queryStr.slice(0, 100)}...`);
 
 		try {
@@ -3153,12 +3165,10 @@ export class TreeSitterClient {
 			const query = new Query(language as any, queryStr);
 			this.dbg(`Query compiled with ${query.patternCount()} patterns`);
 
-			const result = { query, metavars, postFilter, postFilterParams };
 			// #3678 F-A: a successful compile drops this query source's entry.
 			this.clearWasmInput(input);
-			// Cache the compiled query
-			this.cacheQuery(cacheKey, result);
-			return result;
+			this.cacheQuery(cacheKey, { query });
+			return { query, ...rule };
 		} catch (err) {
 			this.reportWasmAbort(err, input);
 			this.dbg(`Query compilation failed: ${err}`);
@@ -3179,12 +3189,15 @@ export class TreeSitterClient {
 			`raw:${queryId}:${queryStr}`,
 			languageId,
 		);
+		// Another project's rule can share the id and query, so these never come
+		// from the cache (#6591).
+		const rule = { metavars, postFilter, postFilterParams };
 
 		if (this.queryCache.has(cacheKey)) {
 			const cached = this.queryCache.get(cacheKey);
 			this.queryCache.delete(cacheKey);
 			this.queryCache.set(cacheKey, cached);
-			return { compiled: cached };
+			return { compiled: { ...cached, ...rule } };
 		}
 
 		// #3605: a query whose compile trapped twice is not compiled again.
@@ -3199,11 +3212,10 @@ export class TreeSitterClient {
 			const Query = (await loadWebTreeSitter()).Query;
 			// biome-ignore lint/suspicious/noExplicitAny: Language type compatibility
 			const query = new Query(language as any, queryStr);
-			const result = { query, metavars, postFilter, postFilterParams };
 			// #3678 F-A: a successful compile drops this query source's entry.
 			this.clearWasmInput(input);
-			this.cacheQuery(cacheKey, result);
-			return { compiled: result };
+			this.cacheQuery(cacheKey, { query });
+			return { compiled: { query, ...rule } };
 		} catch (err) {
 			this.reportWasmAbort(err, input);
 			this.dbg(`Raw query compilation failed (${queryId}): ${err}`);

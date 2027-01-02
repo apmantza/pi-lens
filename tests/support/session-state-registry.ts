@@ -2961,7 +2961,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6758: 14 -> 11, the four changed-file maps moved to lsp/file-changes.ts;
 	// the service gained its `fileChanges` field.
 	// #6758: 11 -> 10, the first-contact probes moved to lsp/touch-wait.ts.
-	"lsp/index.ts": 10,
+	// #6758: 10 -> 11, the `owedAnswers` field (OwedAnswerOpens holds only its
+	// host; the pairs stay in pending-aux-coverage.ts, cleared there).
+	"lsp/index.ts": 11,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

@@ -468,7 +468,7 @@ async function tellAnswers(
 					judged.verdict.kind === "recover"
 				) {
 					keepWaiting(drain, pair, judged.cachedEntry, () => {
-						void service.reconcilePendingPrimaryOpen(filePath, pair.serverId);
+						void service.owedAnswers.openOwed(filePath, pair.serverId);
 					});
 				} else if (
 					judged.verdict.kind === "clean" ||

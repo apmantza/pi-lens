@@ -6,11 +6,17 @@
  * same rule keep a fixed blocker alive and hold the commit gate shut on a line
  * the agent never touched (review F1, TLC MutTwinIdentity).
  */
-import { describe, expect, it } from "vitest";
+import * as fc from "fast-check";
+import { describe, expect, it, vi } from "vitest";
+import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
 	ANY_POSITION,
+	foldedFindingIdentity,
+	type LineKeys,
 	retainRecordedFindings,
 } from "../../clients/finding-identity.js";
+import { lineHashOf } from "../../clients/line-alignment.js";
+import { anchorToPriorAnalysis } from "../../clients/prior-analysis-anchor.js";
 
 type F = { tool: string; rule: string; message: string; line: number };
 const f = (line: number, message = "returns unknown"): F => ({
@@ -20,6 +26,11 @@ const f = (line: number, message = "returns unknown"): F => ({
 	line,
 });
 const never = () => false;
+/** Line keys under which `other` alone holds other text than the prior's. */
+const textOf = (other: F) => ({
+	prior: () => 1,
+	observed: (d: F) => (d === other ? 2 : 1),
+});
 
 describe("retainRecordedFindings", () => {
 	it("retires a fixed finding although the same rule still matches elsewhere", () => {
@@ -128,7 +139,7 @@ describe("retainRecordedFindings", () => {
 	});
 	// Round 5 (K1, verify probe P22): identity anywhere let an untouched,
 	// never-delivered occurrence with other text take over a fixed blocker.
-	// Only an observed finding `matchesAnywhere` admits (its line holds the
+	// Only an observed finding its line keys admit (its line holds the
 	// recorded text) stands in.
 	it("matches an unplaced finding only where its own text is", () => {
 		const recorded = f(2);
@@ -140,7 +151,7 @@ describe("retainRecordedFindings", () => {
 			{
 				positionOf: () => ANY_POSITION,
 				keepUnobserved: never,
-				matchesAnywhere: (_prior, observed) => observed !== otherText,
+				lineKeys: textOf(otherText),
 			},
 		);
 		expect(kept).toEqual([sameText]);
@@ -148,8 +159,175 @@ describe("retainRecordedFindings", () => {
 		const alone = retainRecordedFindings([recorded], [otherText], {
 			positionOf: () => ANY_POSITION,
 			keepUnobserved: never,
-			matchesAnywhere: (_prior, observed) => observed !== otherText,
+			lineKeys: textOf(otherText),
 		});
 		expect(alone.retired).toEqual([recorded]);
+	});
+
+	// #6911: a minified file folds hundreds of findings into one identity, and
+	// a scan that passes over every taken row again is quadratic in them.
+	it("pairs a crowded identity in one pass", () => {
+		const count = 500;
+		const prior = Array.from({ length: count }, () => f(1));
+		const observed = Array.from({ length: count }, () => f(1));
+		const has = vi.spyOn(Set.prototype, "has");
+		const { kept } = retainRecordedFindings(prior, observed, {
+			positionOf: (d) => (prior.indexOf(d) % 2 ? ANY_POSITION : 1),
+			keepUnobserved: never,
+		});
+		const calls = has.mock.calls.length;
+		has.mockRestore();
+		expect(kept).toHaveLength(count);
+		expect(calls).toBeLessThan(5 * count);
+	});
+});
+
+/** The matcher as it was before #6911: the oracle for the keyed one. */
+function retainByPredicate(
+	prior: readonly Diagnostic[],
+	observed: readonly Diagnostic[],
+	options: {
+		positionOf: (d: Diagnostic) => number | undefined | typeof ANY_POSITION;
+		keepUnobserved: (d: Diagnostic) => boolean;
+		matchesAnywhere?: (prior: Diagnostic, observed: Diagnostic) => boolean;
+	},
+): { kept: Diagnostic[]; retired: Diagnostic[] } {
+	const identity = foldedFindingIdentity;
+	const byPlace = new Map<string, Diagnostic[]>();
+	const byIdentity = new Map<string, Diagnostic[]>();
+	const file = (map: Map<string, Diagnostic[]>, key: string, d: Diagnostic) => {
+		const bucket = map.get(key);
+		if (bucket) bucket.push(d);
+		else map.set(key, [d]);
+	};
+	for (const d of observed) {
+		file(byIdentity, identity(d), d);
+		if (d.line !== undefined) file(byPlace, identity(d) + "@" + d.line, d);
+	}
+	const taken = new Set<Diagnostic>();
+	const take = (
+		bucket: Diagnostic[] | undefined,
+		accepts: (d: Diagnostic) => boolean = () => true,
+	) => {
+		const match = bucket?.find((d) => !taken.has(d) && accepts(d));
+		if (match !== undefined) taken.add(match);
+		return match;
+	};
+	const positions = prior.map((d) => options.positionOf(d));
+	const matches = prior.map((d, i) => {
+		const at = positions[i];
+		return typeof at === "number"
+			? take(byPlace.get(identity(d) + "@" + at))
+			: undefined;
+	});
+	prior.forEach((d, i) => {
+		if (positions[i] === ANY_POSITION)
+			matches[i] = take(
+				byIdentity.get(identity(d)),
+				(o) => options.matchesAnywhere?.(d, o) ?? true,
+			);
+	});
+	const kept: Diagnostic[] = [];
+	const retired: Diagnostic[] = [];
+	prior.forEach((d, i) => {
+		const match = matches[i];
+		if (match !== undefined) kept.push(match);
+		else if (options.keepUnobserved(d)) kept.push(d);
+		else retired.push(d);
+	});
+	return { kept, retired };
+}
+
+describe("keyed pairing answers as the predicate did (#6911)", () => {
+	// Lines 4 and 5 are past the text: unread, so any prior matches them.
+	const TEXT = "a();\nb();\nc();";
+	const textHashes = TEXT.split("\n").map(lineHashOf);
+	const row = fc.record(
+		{
+			tool: fc.constantFrom("t", "u"),
+			message: fc.constantFrom("m 1", "m 2", "other"),
+			line: fc.constantFrom(1, 2, 3, 4, 5),
+			lineHash: fc.constantFrom(...textHashes, 7),
+		},
+		{ requiredKeys: ["tool", "message"] },
+	) as fc.Arbitrary<Diagnostic>;
+	const placed = fc.tuple(
+		row,
+		fc.constantFrom(undefined, ANY_POSITION, ANY_POSITION, 1, 2, 4),
+		fc.boolean(),
+	);
+	const anchorKeys = () =>
+		anchorToPriorAnalysis(undefined, TEXT, Buffer.from(TEXT), "/f.js").lineKeys;
+	const onText = (line: number | undefined) =>
+		line === undefined ? undefined : textHashes[line - 1];
+	// Each caller's predicate as it was, beside the keys it passes now.
+	const callers: Array<
+		[
+			string,
+			((p: Diagnostic, o: Diagnostic) => boolean) | undefined,
+			(() => LineKeys<Diagnostic>) | undefined,
+		]
+	> = [
+		["no text test", undefined, undefined],
+		[
+			"the anchor",
+			(p, o) =>
+				p.lineHash === undefined ||
+				o.line === undefined ||
+				onText(o.line) === undefined ||
+				onText(o.line) === p.lineHash,
+			anchorKeys,
+		],
+		[
+			"the pre-edit seed",
+			(p, o) => p.lineHash !== undefined && p.lineHash === o.lineHash,
+			() => ({ prior: (d) => d.lineHash, observed: (d) => d.lineHash }),
+		],
+		[
+			"the late delta",
+			(p, o) =>
+				p.lineHash !== undefined &&
+				o.line !== undefined &&
+				onText(o.line) === p.lineHash,
+			() => ({ prior: (d) => d.lineHash, observed: (d) => onText(d.line) }),
+		],
+	];
+
+	it.each(callers)("%s", (_name, matchesAnywhere, lineKeys) => {
+		void fc.assert(
+			fc.property(
+				fc.array(placed, { maxLength: 12 }),
+				fc.array(row, { maxLength: 12 }),
+				// The same object observed twice.
+				fc.array(fc.nat(11), { maxLength: 3 }),
+				(rows, fresh, repeats) => {
+					const prior = rows.map(([d]) => d);
+					const observed = [
+						...fresh,
+						...repeats.flatMap((i) => fresh.slice(i, i + 1)),
+					];
+					const place = new Map(rows.map(([d, at]) => [d, at]));
+					const keep = new Set(rows.flatMap(([d, , k]) => (k ? [d] : [])));
+					const options = {
+						positionOf: (d: Diagnostic) =>
+							place.get(d) as number | typeof ANY_POSITION | undefined,
+						keepUnobserved: (d: Diagnostic) => keep.has(d),
+					};
+					const now = retainRecordedFindings(prior, observed, {
+						...options,
+						...(lineKeys && { lineKeys: lineKeys() }),
+					});
+					const was = retainByPredicate(prior, observed, {
+						...options,
+						...(matchesAnywhere && { matchesAnywhere }),
+					});
+					expect(now.kept).toHaveLength(was.kept.length);
+					now.kept.forEach((d, i) => expect(d).toBe(was.kept[i]));
+					expect(now.retired).toHaveLength(was.retired.length);
+					now.retired.forEach((d, i) => expect(d).toBe(was.retired[i]));
+				},
+			),
+			{ numRuns: 1000 },
+		);
 	});
 });

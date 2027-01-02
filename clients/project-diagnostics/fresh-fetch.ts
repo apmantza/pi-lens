@@ -124,22 +124,11 @@ export interface FreshProjectDiagnosticsResult {
 	/** Extractor ids that actually contributed findings this run. */
 	runners: string[];
 	/**
-	 * Extractor ids whose result is the parsed output of a scan THIS call ran
-	 * over the analysis root — the opt-in `AnalysedRootSignal` each client
-	 * sets at its own parse site (#2154). `lens_diagnostics mode=full` retires
-	 * retained findings only for these ids, so a runner that reported
-	 * `success: true` without running (skipped, crashed before writing its
-	 * report, served from a memo) is deliberately absent.
-	 */
-	analyzed: string[];
-	/**
-	 * File-level authority established by this fetch: an entry covers exactly
-	 * the files it lists. An entry is present for every producer that DECLARED
-	 * its coverage this call, so an entry with an EMPTY set means "this producer
-	 * analysed the root and proved zero files" — file-level authority over
-	 * nothing, not absent authority (#2962). The legacy `analyzed` list remains
-	 * the conservative fallback only for runners that declare no coverage at all
-	 * (#2887).
+	 * One entry per scan THIS call ran and parsed (`AnalysedRootSignal`,
+	 * #2154), and the only authority `lens_diagnostics mode=full` has to retire
+	 * a retained finding: a skipped, crashed or memoised run has none. Each
+	 * names the root it scanned (#6591). A producer that declared its files
+	 * covers exactly those, so an EMPTY set covers nothing (#2962).
 	 */
 	authoritativeCoverage?: ProjectRunnerCoverage[];
 	/** Extractor ids skipped this run (not applicable / tool unavailable, OR
@@ -220,7 +209,8 @@ export type AnalysisRootValidation =
 export interface ProjectRunnerCoverage {
 	runnerId: string;
 	root: string;
-	files: ReadonlySet<string>;
+	/** Absent when the producer states no file list: the root is its coverage. */
+	files?: ReadonlySet<string>;
 }
 
 /** The heavyweight analyzers surfaced in `lens_diagnostics mode=full` — this is
@@ -315,7 +305,6 @@ export async function fetchFreshProjectDiagnostics(
 				analysisRootValidation,
 				diagnostics: [],
 				runners: [],
-				analyzed: [],
 				authoritativeCoverage: [],
 				cold: [...ANALYZER_IDS],
 				coldReasons: Object.fromEntries(ANALYZER_IDS.map((id) => [id, reason])),
@@ -370,7 +359,6 @@ export async function fetchFreshProjectDiagnostics(
 			analysisRootValidation,
 			diagnostics: [],
 			runners: [],
-			analyzed: [],
 			authoritativeCoverage: [],
 			cold: [...ANALYZER_IDS],
 			coldReasons: Object.fromEntries(
@@ -383,7 +371,6 @@ export async function fetchFreshProjectDiagnostics(
 	}
 	const diagnostics: ProjectDiagnostic[] = [];
 	const runners: string[] = [];
-	const analyzed: string[] = [];
 	const authoritativeCoverage: ProjectRunnerCoverage[] = [];
 	const cold: string[] = [];
 	// #1623: the specific reason each `cold` id was skipped, captured at the
@@ -437,41 +424,33 @@ export async function fetchFreshProjectDiagnostics(
 		adapted: ProjectDiagnostic[],
 		elapsedMs: number,
 		analysedRoot: boolean,
-		analysis?: { analyzedFiles?: string[] },
+		analysis?: { analyzedFiles?: string[]; scanRoot?: string },
 		observedAt?: number,
 	): void {
 		if (analysedRoot) {
-			pushUnique(analyzed, id);
-			// #2962: the entry is pushed on the DECLARATION, not on its size. A
-			// coverage producer that analysed the root and proved zero files is a
-			// third state, distinct from both "covered, file absent from the set"
-			// and "this runner declares no coverage" — and it is the only one of
-			// the three that used to fall through to the whole-root id-only arm in
-			// `runnerRetirementDecision`, retiring findings for files nothing
-			// scanned. The eight non-producer runners pass no `analyzedFiles` at
-			// all and are untouched by this.
-			if (analysis?.analyzedFiles !== undefined) {
-				const root = realpathOrResolve(analysisRoot);
-				authoritativeCoverage.push({
-					runnerId: id,
-					root,
-					files: new Set(
-						analysis.analyzedFiles.map((file) => {
-							return realpathOrResolve(file);
-						}),
-					),
+			// The root this scan walked: knip may report its own (#6591).
+			const root = realpathOrResolve(analysis?.scanRoot ?? analysisRoot);
+			const declared = analysis?.analyzedFiles;
+			// #2962: a declared list is kept whatever its size. A producer that
+			// analysed the root and proved zero files covers nothing, which is not
+			// the same as stating no list.
+			authoritativeCoverage.push({
+				runnerId: id,
+				root,
+				...(declared !== undefined && {
+					files: new Set(declared.map((file) => realpathOrResolve(file))),
+				}),
+			});
+			if (declared?.length === 0) {
+				// Bounded at one row per (producer, root) per session: the kept
+				// finding is otherwise indistinguishable from a healthy run, and
+				// "the only coverage producer proved nothing" is the fact an
+				// operator needs when mode=full keeps showing a stale finding.
+				recordDegradationOnce({
+					kind: "runner-coverage-empty",
+					subject: `${id}:${root}`,
+					reason: `${id} analysed this root but declared zero scanned files, so retained ${id} findings are kept rather than retired`,
 				});
-				if (analysis.analyzedFiles.length === 0) {
-					// Bounded at one row per (producer, root) per session: the kept
-					// finding is otherwise indistinguishable from a healthy run, and
-					// "the only coverage producer proved nothing" is the fact an
-					// operator needs when mode=full keeps showing a stale finding.
-					recordDegradationOnce({
-						kind: "runner-coverage-empty",
-						subject: `${id}:${root}`,
-						reason: `${id} analysed this root but declared zero scanned files, so retained ${id} findings are kept rather than retired`,
-					});
-				}
 			}
 		}
 		timings[id] = (timings[id] ?? 0) + elapsedMs;
@@ -1025,7 +1004,6 @@ export async function fetchFreshProjectDiagnostics(
 			analysisRootValidation,
 			diagnostics,
 			runners,
-			analyzed,
 			authoritativeCoverage,
 			cold,
 			coldReasons,
@@ -1045,7 +1023,6 @@ export async function fetchFreshProjectDiagnostics(
 		analysisRootValidation,
 		diagnostics,
 		runners,
-		analyzed,
 		authoritativeCoverage,
 		cold,
 		coldReasons,

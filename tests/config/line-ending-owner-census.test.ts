@@ -218,9 +218,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"reads a raw TOML scalar the caller may not have folded (a pyproject section); TOML ends a line at LF or CRLF, so the triple-quote arm takes `\r?\n` and a lone CR is not TOML",
 	"clients/complexity-client.ts regex x3": ANALYSIS,
 	"clients/dead-code-client.ts regex x1": OUTPUT,
-	"clients/diagnostic-dispositions.ts regex x2": HOST_LINES,
+	"clients/diagnostic-dispositions.ts regex x1": HOST_LINES,
 	"clients/dispatch/indent-detect.ts regex x1": ANALYSIS,
-	"clients/dispatch/pre-edit-seed.ts regex x1": HOST_LINES,
 	"clients/dispatch/runners/actionlint.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/cpp-check.ts regex x2": OUTPUT,
 	"clients/dispatch/runners/credo.ts number x1":
@@ -258,7 +257,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/installer/index.ts regex x2": CHAR_CLASS,
 	"clients/installer/index.ts string x3":
 		"writes a Windows `.cmd` shim, whose lines must end CRLF",
-	"clients/line-alignment.ts regex x2": HOST_LINES,
+	"clients/line-alignment.ts regex x1": HOST_LINES,
 	"clients/lsp/content-scan.ts number x4":
 		"counts the LSP terminator set (CRLF, lone CR, LF) for an LSP position: the LSP set on purpose, not the host's fold",
 	"clients/lsp/content-scan.ts string x1":
@@ -278,7 +277,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/opengrep-client.ts regex x1": CHAR_CLASS,
 	"clients/path-utils.ts regex x1": CONFIG,
 	"clients/path-utils.ts string x1": CHAR_CLASS,
-	"clients/prior-analysis-anchor.ts regex x2": HOST_LINES,
 	"clients/project-changes.ts regex x1": CONFIG,
 	"clients/project-conventions.ts regex x1": ANALYSIS,
 	"clients/python-environment.ts regex x1": CONFIG,

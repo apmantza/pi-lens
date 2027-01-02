@@ -127,10 +127,11 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 				positionOf: () => ANY_POSITION,
 				// Line text only: sharing identity on a changed line proves nothing
 				// about whether the row is the old one (#6523 F14).
-				matchesAnywhere: (prior, observed) =>
-					prior.lineHash !== undefined &&
-					observed.line !== undefined &&
-					hashes?.[observed.line - 1] === prior.lineHash,
+				lineKeys: {
+					prior: (d) => d.lineHash,
+					observed: (d) =>
+						d.line === undefined ? undefined : hashes?.[d.line - 1],
+				},
 			},
 		);
 		const moved = new Set(matched.map(({ observed }) => observed));

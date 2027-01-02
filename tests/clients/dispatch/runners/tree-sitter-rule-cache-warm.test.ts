@@ -9,6 +9,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import treeSitterRunner from "../../../../clients/dispatch/runners/tree-sitter.js";
+import { getProjectDataDir } from "../../../../clients/file-utils.js";
+import {
+	computeRuleFilesFingerprint,
+	queryLoader,
+	ruleFilesForLanguage,
+} from "../../../../clients/tree-sitter-query-loader.js";
 import {
 	_resetSharedTreeSitterClientForTests,
 	getSharedTreeSitterClient,
@@ -34,6 +40,7 @@ import {
 	makeRealRunnerEnv,
 	type RealRunnerEnv,
 } from "../../../support/real-runner-ctx.js";
+import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 
 let env: RealRunnerEnv;
 afterAll(() => env?.cleanup());
@@ -289,5 +296,180 @@ describe("tree-sitter runner — batch reuse for a rule that declares predicates
 		await treeSitterRunner.run(envPredicates.addFile("third.ts", source).ctx);
 		expect(buildBatch).toHaveBeenCalledTimes(1);
 		expect(observedCacheHits()).toEqual([false, true, true]);
+	}, 30_000);
+});
+
+// #6591: the runner reloaded the shared loader, awaited, then read the rules
+// back from it. A second project's load in between replaced them, and the
+// first project stored the other's rules in its own cache.
+describe("tree-sitter runner — each project gets its own rules (#6591)", () => {
+	const envs: RealRunnerEnv[] = [];
+	beforeAll(async () => {
+		await assertGrammarAvailable("typescript");
+	});
+	afterAll(() => {
+		for (const env of envs) env.cleanup();
+	});
+
+	const project = (): RealRunnerEnv => {
+		const env = makeRealRunnerEnv();
+		envs.push(env);
+		return env;
+	};
+	const addRule = (
+		root: string,
+		id: string,
+		query = "(debugger_statement) @DBG",
+		metavars = "[DBG]",
+	) => {
+		const file = path.join(
+			root,
+			"rules",
+			"tree-sitter-queries",
+			"typescript",
+			`${id}.yml`,
+		);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(
+			file,
+			`id: ${id}\nseverity: warning\nmessage: ${id}\nquery: |\n  ${query}\nmetavars: ${metavars}\n`,
+		);
+	};
+	const markers = async (root: string, name: string) => {
+		const file = path.join(root, name);
+		fs.writeFileSync(file, "debugger;\n");
+		const result = await treeSitterRunner.run(
+			makeRunnerCtx(file, root, { kind: "jsts" }),
+		);
+		return [...firedRuleIds(result)].filter((id) => id.endsWith("-marker"));
+	};
+
+	it.each(["two checkouts", "a worktree inside the project", "a linked root"])(
+		"%s: a load that overlaps another keeps both rule sets and caches apart",
+		async (layout) => {
+			const first = project().cwd;
+			let mine = first;
+			const theirs =
+				layout === "a worktree inside the project"
+					? path.join(first, "worktree")
+					: project().cwd;
+			if (layout === "a linked root") {
+				mine = path.join(project().cwd, "link");
+				fs.symlinkSync(first, mine, "junction");
+			}
+			addRule(mine, "mine-marker");
+			addRule(theirs, "theirs-marker");
+
+			const load = queryLoader.loadQueries.bind(queryLoader);
+			let theirAnswer: string[] = [];
+			const spy = vi
+				.spyOn(queryLoader, "loadQueries")
+				.mockImplementation(async (root, options) => {
+					const answer = await load(root, options);
+					// The other project loads before this one resumes.
+					if (root === mine) theirAnswer = await markers(theirs, "t.ts");
+					return answer;
+				});
+			try {
+				expect(await markers(mine, "a.ts")).toEqual(["mine-marker"]);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(theirAnswer).toEqual(["theirs-marker"]);
+			// Served from each project's disk cache.
+			logTreeSitter.mockClear();
+			expect(await markers(mine, "b.ts")).toEqual(["mine-marker"]);
+			expect(await markers(theirs, "u.ts")).toEqual(["theirs-marker"]);
+			expect(observedCacheHits()).toEqual([true, true]);
+		},
+		30_000,
+	);
+
+	it("a structural search matches the rules of the root it searches", async () => {
+		const root = project().cwd;
+		addRule(root, "mine-marker");
+		fs.writeFileSync(path.join(root, "a.ts"), "debugger;\n");
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("tree-sitter unavailable");
+		const matches = await client.structuralSearch(
+			"mine-marker",
+			"typescript",
+			root,
+		);
+		expect(matches.map((match) => match.line)).toEqual([1]);
+	}, 30_000);
+
+	// Recurrence (#6591): the compiled query was cached by pattern alone, so the
+	// second root searched got the first root's rule.
+	it("a structural search after another root's uses its own rule of that name", async () => {
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("tree-sitter unavailable");
+		const lines = async (query: string) => {
+			const root = project().cwd;
+			addRule(root, "same-marker", query);
+			fs.writeFileSync(path.join(root, "a.ts"), "debugger;\n'text';\n");
+			const found = await client.structuralSearch(
+				"same-marker",
+				"typescript",
+				root,
+			);
+			return found.map((match) => match.line);
+		};
+		expect(await lines("(debugger_statement) @DBG")).toEqual([1]);
+		expect(await lines("(string) @DBG")).toEqual([2]);
+	}, 30_000);
+
+	// Recurrence (#6591): a cached query brought its first rule's captures along,
+	// so another root's rule with the same query kept the wrong ones.
+	it("one query keeps the captures of each root's own rule", async () => {
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("tree-sitter unavailable");
+		const captures = async (metavars: string) => {
+			const root = project().cwd;
+			const query =
+				"(call_expression function: (_) @FN arguments: (_) @ARGS) @CALL";
+			addRule(root, "same-query", query, metavars);
+			const file = path.join(root, "a.ts");
+			fs.writeFileSync(file, "run(1);\n");
+			const searched = await client.structuralSearch(
+				"same-query",
+				"typescript",
+				root,
+			);
+			const rule = [...(await queryLoader.loadQueries(root)).values()]
+				.flat()
+				.find(({ id }) => id === "same-query");
+			if (!rule) throw new Error("rule not loaded");
+			const ran = await client.runQueryOnFile(rule, file, "typescript");
+			return [searched, ran].map((found) =>
+				found.map((match) => Object.keys(match.captures)),
+			);
+		};
+		expect(await captures("[FN]")).toEqual([[["FN"]], [["FN"]]]);
+		expect(await captures("[ARGS]")).toEqual([[["ARGS"]], [["ARGS"]]]);
+	}, 30_000);
+
+	// The fixture is a v7 entry as the old code wrote it after such an overlap:
+	// another project's rule under this project's own matching hash.
+	it("does not trust a rule cache the old code wrote", async () => {
+		const root = project().cwd;
+		addRule(root, "mine-marker");
+		const cacheDir = path.join(getProjectDataDir(root), "cache");
+		fs.mkdirSync(cacheDir, { recursive: true });
+		const poisoned = fs
+			.readFileSync(
+				new URL(
+					"../../../fixtures/rule-cache/typescript-rules-v7.json",
+					import.meta.url,
+				),
+				"utf-8",
+			)
+			.replace(
+				"__RULE_HASH__",
+				computeRuleFilesFingerprint(ruleFilesForLanguage("typescript", root)),
+			);
+		fs.writeFileSync(path.join(cacheDir, "typescript-rules-v7.json"), poisoned);
+
+		expect(await markers(root, "a.ts")).toEqual(["mine-marker"]);
 	}, 30_000);
 });

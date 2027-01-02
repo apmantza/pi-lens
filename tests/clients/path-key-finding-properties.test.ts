@@ -455,10 +455,10 @@ const retainedInputs = fc
 			if (nearMiss) {
 				// A prior and an observation that share a FOLDED identity but
 				// differ in raw text (`err B:2` vs `err B:3`): the digit fold
-				// matches them by place, while only a `matchesAnywhere` that
-				// accepts the raw text may match them at ANY_POSITION. Without
-				// this plant the generator rarely draws a pair the accepts
-				// gate refuses, and dropping the gate survived (#5879 F1).
+				// matches them by place, while only line keys that
+				// agree on the raw text may match them at ANY_POSITION. Without
+				// this plant the generator rarely draws a pair the keys
+				// refuse, and dropping the gate survived (#5879 F1).
 				prior.push({ tool: "helm", rule: "r1", message: "err B:2", line: 1 });
 				observed.push({
 					tool: "helm",
@@ -482,18 +482,20 @@ const retainedInputs = fc
 						: keepMode === "none"
 							? false
 							: RULES.indexOf(String(f.rule ?? "")) % 2 === 0,
-				...(anywhereMode === "none"
-					? {}
-					: {
-							matchesAnywhere: (
-								p: RetainedFinding,
-								o: RetainedFinding,
-							): boolean =>
-								anywhereMode === "rule"
-									? p.rule === o.rule
-									: p.message === o.message,
-						}),
+				...(anywhereMode !== "none" && {
+					lineKeys: {
+						prior: (f: RetainedFinding) => textKey(f),
+						observed: (f: RetainedFinding) => textKey(f),
+					},
+				}),
 			};
+			// A number per rule (`rule`) or per message (`loose`): the line key.
+			const texts: unknown[] = [];
+			function textKey(f: RetainedFinding): number {
+				const text = anywhereMode === "rule" ? f.rule : f.message;
+				if (!texts.includes(text)) texts.push(text);
+				return texts.indexOf(text);
+			}
 			return { prior, observed, options };
 		},
 	);
@@ -1467,7 +1469,7 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 	);
 
 	it(
-		"P31 a kept observed entry shares its predecessor's folded identity, at its line or by an ANY_POSITION prior matchesAnywhere accepts",
+		"P31 a kept observed entry shares its predecessor's folded identity, at its line or by an ANY_POSITION prior of its line key",
 		async () => {
 			await fc.assert(
 				fc.asyncProperty(retainedInputs, ({ prior, observed, options }) => {
@@ -1487,16 +1489,20 @@ describe("diagnostic-normalisation properties (#5858)", () => {
 						});
 						if (atLine) continue;
 						// Otherwise an ANY_POSITION prior took it, and only that arm
-						// consults matchesAnywhere (an absent hook accepts). A prior
+						// consults the line keys (absent keys accept). A prior
 						// matched by place may legitimately differ in raw message:
-						// the digit fold equates them, so matchesAnywhere is not a
+						// the digit fold equates them, so a line key is not a
 						// property of every kept entry.
 						const anywhere = sameIdentity.filter(
 							(p) => options.positionOf(p) === ANY_POSITION,
 						);
 						expect(anywhere.length).toBeGreaterThan(0);
 						expect(
-							anywhere.some((p) => options.matchesAnywhere?.(p, k) ?? true),
+							anywhere.some(
+								(p) =>
+									!options.lineKeys ||
+									options.lineKeys.prior(p) === options.lineKeys.observed(k),
+							),
 						).toBe(true);
 					}
 				}),
