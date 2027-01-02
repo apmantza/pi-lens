@@ -601,7 +601,7 @@ describe("createNdjsonLogger", () => {
 		logger.log({ [githubToken]: true });
 		logger.append(
 			JSON.stringify({
-				message: `before ${["-----BEGIN ", "PRIVATE KEY-----"].join("")}\nprivate material`,
+				message: `before ${["-----BEGIN ", "PRIVATE KEY-----"].join("")}\nMIIEvQIBADANMIIEvQIBADANMIIEvQIBADANMIIEvQIBADAN`,
 			}),
 		);
 		await logger.flush();

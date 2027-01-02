@@ -136,4 +136,35 @@ describe("known token shapes in command output (#2804)", () => {
 		);
 		expect(surfaces(handle).model).toContain(TOKEN);
 	});
+
+	// Recurrence prevented: the redaction registered before handleToolResult,
+	// which then reads the mark: lines hidden as key body never reach the read
+	// guard as shown, and the edit of one is blocked as never read.
+	it("leaves the read guard the lines as the command printed them", async () => {
+		const cwd = path.join(fixture.root, "order");
+		fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+		const header = ["-----BEGIN ", "PRIVATE", " KEY-----"].join("");
+		fs.writeFileSync(path.join(cwd, "a.ts"), `// ${header}\n`);
+		const lines = ["one", "two", "six"].map((word) => word.repeat(20));
+		fs.writeFileSync(path.join(cwd, "b.ts"), `${lines.join("\n")}\n`);
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd,
+			sessionsDir: path.join(fixture.root, "order-sessions"),
+			responses: [
+				call("bash", { command: "grep -n . a.ts b.ts" }),
+				call("edit", {
+					path: "b.ts",
+					edits: [{ oldText: lines[1], newText: "changed" }],
+				}),
+				fauxAssistantMessage([fauxText("done")]),
+			],
+		});
+		await handle.prompt("go");
+		expect(handle.errors).toEqual([]);
+		expect(surfaces(handle).model).toContain("[REDACTED:private-key]");
+		expect(fs.readFileSync(path.join(cwd, "b.ts"), "utf8")).toContain(
+			"\nchanged\n",
+		);
+	});
 });
