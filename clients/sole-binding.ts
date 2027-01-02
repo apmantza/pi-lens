@@ -5,6 +5,8 @@
  * It lists reads, never rebindings: an occurrence in any position not listed
  * here counts as a binding, so an unknown form keeps the file unproven.
  * Parameters, locals and methods of that name do so too.
+ *
+ * The same rule says when a Rust `use` or a C# class name binds a call.
  */
 import type { Symbol } from "./symbol-types.js";
 import type { TsNode } from "./tree-sitter-shared.js";
@@ -71,6 +73,94 @@ function isRead(leaf: TsNode, name: string, reads: Set<string>): boolean {
 	)
 		return false;
 	return reads.has(position);
+}
+
+/** Calls `visit` with each leaf of `root` that the word `name` of `names` is. */
+function eachOccurrence(
+	root: TsNode,
+	content: string,
+	word: RegExp,
+	names: { has(name: string): boolean },
+	visit: (name: string, leaf: TsNode) => void,
+): void {
+	for (const { 0: name, index } of content.matchAll(word)) {
+		if (names.has(name))
+			visit(name, root.descendantForIndex(index, index + name.length));
+	}
+}
+
+const IDENTIFIER = /[\p{ID_Continue}$]+/gu;
+
+/** The `a::b::name` paths one top-level `use` binds, by bare name. */
+function addUses(declaration: TsNode, uses: Map<string, Set<string>>): void {
+	const argument = declaration.childForFieldName("argument");
+	const list = argument?.childForFieldName("list");
+	const prefix = argument?.childForFieldName("path")?.text;
+	const bound = list
+		? list.namedChildren
+				.filter((item: TsNode) => item.type === "identifier")
+				.map((item: TsNode) => [item.text, `${prefix}::${item.text}`])
+		: argument?.type === "scoped_identifier"
+			? [[argument.childForFieldName("name").text, argument.text]]
+			: [];
+	for (const [name, path] of bound) {
+		uses.set(name, (uses.get(name) ?? new Set()).add(path));
+	}
+}
+
+/**
+ * #6867: the path a Rust file's `use` binds each called bare name to. A name
+ * with two paths, or any use of it other than a call, proves nothing.
+ */
+export function rustCallPaths(
+	root: TsNode,
+	content: string,
+): Map<string, string> {
+	const uses = new Map<string, Set<string>>();
+	const paths = new Map<string, string>();
+	if (root.hasError) return paths;
+	for (const node of root.namedChildren) {
+		if (node.type === "use_declaration") addUses(node, uses);
+	}
+	const unbound = new Set<string>();
+	eachOccurrence(root, content, IDENTIFIER, uses, (name, leaf) => {
+		if (NOT_A_NAME.has(leaf.type)) return;
+		let at = leaf;
+		while (at.parent && at.parent.id !== root.id) at = at.parent;
+		if (at.type === "use_declaration") return;
+		const { parent } = leaf;
+		if (
+			parent.type !== "call_expression" ||
+			parent.childForFieldName("function").id !== leaf.id
+		)
+			unbound.add(name);
+	});
+	for (const [name, [path, other]] of uses) {
+		if (!other && !unbound.has(name)) paths.set(name, path!);
+	}
+	return paths;
+}
+
+/**
+ * #6867: the words of `names` that this C# file only ever writes left of a
+ * `.`, so that none of them is a variable, field, alias or own type here.
+ */
+export function csharpQualifiers(
+	root: TsNode,
+	content: string,
+	names: Set<string>,
+): Set<string> {
+	const qualifiers = new Set(root.hasError ? [] : names);
+	eachOccurrence(root, content, IDENTIFIER, names, (name, leaf) => {
+		if (NOT_A_NAME.has(leaf.type)) return;
+		const { parent } = leaf;
+		if (
+			parent.type !== "member_access_expression" ||
+			parent.childForFieldName("expression").id !== leaf.id
+		)
+			qualifiers.delete(name);
+	});
+	return qualifiers;
 }
 
 /**

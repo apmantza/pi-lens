@@ -108,10 +108,12 @@ export interface SymbolRef {
 	column: number;
 	context?: string; // Surrounding line for context
 	/**
-	 * Python attribute calls only (#6814): the dotted name before `.name`, or
-	 * `""` for any other expression. Absent for a bare name.
+	 * Python, Rust and C# member calls (#6814, #6867): the name before `.name`
+	 * that may bind it, or `""` for any other expression. Absent for a bare name.
 	 */
 	receiver?: string;
+	/** Rust only (#6867): the path a `use` binds this bare call to. */
+	boundPath?: string;
 	/** Evidence source in the review graph. Undefined means legacy call-graph input. */
 	evidenceKind?: CallGraphEvidenceKind;
 	/** Whether a references edge is call-like, type-only, or unsupported. */
