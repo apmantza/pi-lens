@@ -19,7 +19,6 @@ import { absentEnv } from "../../scripts/lib/smoke-absent.mjs";
 import {
 	CACHE_FOLDERS,
 	changedPaths,
-	DECLARED_SKIPS,
 	declare,
 	judgeAutofix,
 	judgeEvent,
@@ -144,12 +143,9 @@ describe("the rows", () => {
 		}
 	});
 
-	it("keys every known defect and declared skip to a linter", () => {
+	it("keys every known defect to a linter", () => {
 		for (const key of Object.keys(KNOWN_DEFECTS)) {
 			expect(linterNames()).toContain(key.split("/")[0]);
-		}
-		for (const name of Object.keys(DECLARED_SKIPS)) {
-			expect(linterNames()).toContain(name);
 		}
 	});
 });
@@ -241,7 +237,6 @@ describe("declaring a row", () => {
 	const skip = { kind: "skip", detail: "not installed" } as const;
 	const lists = {
 		known: { "a/broken": { issue: 1, got: "clean" as const } },
-		skips: { b: "no toolchain" },
 	};
 
 	it("passes, fails or marks a known defect", () => {
@@ -268,10 +263,12 @@ describe("declaring a row", () => {
 	});
 
 	// A tool that did not run is not a pass, listed defect or not.
-	it("reds a skip unless the linter's skip is declared", () => {
+	it("reds a skip of any linter", () => {
 		expect(declare("a", "fixed", skip, lists).state).toBe("fail");
 		expect(declare("a", "broken", skip, lists).state).toBe("fail");
-		expect(declare("b", "fixed", skip, lists).state).toBe("skip");
+		// These two were once let off; the shipped lists must not excuse them.
+		expect(declare("psscriptanalyzer", "fixed", skip).state).toBe("fail");
+		expect(declare("swiftlint", "fixed", skip).state).toBe("fail");
 	});
 });
 
@@ -290,7 +287,7 @@ describe("a defect of one platform", () => {
 		detail: "bad",
 	};
 	const on = (platform: string, judged: typeof ok | typeof wrong) =>
-		declare("a", "failing", judged, { skips: {}, known, platform }).state;
+		declare("a", "failing", judged, { known, platform }).state;
 
 	it("excuses its answer there and nowhere else", () => {
 		expect(on("linux", wrong)).toBe("known-defect");
@@ -730,7 +727,6 @@ describe("a known defect", () => {
 	const state = (event: string, seen: Observation | undefined) =>
 		declare("a", event, judgeEvent(event, seen, { rule: "R", expected }), {
 			known,
-			skips: {},
 		}).state;
 
 	const twoLines: Observation = {
@@ -771,9 +767,7 @@ describe("a known defect", () => {
 
 	it("never covers an above whose control told nothing", () => {
 		const judged = judgeEvent("above", clean, { proven: false });
-		expect(declare("a", "above", judged, { known, skips: {} }).state).toBe(
-			"fail",
-		);
+		expect(declare("a", "above", judged, { known }).state).toBe("fail");
 	});
 
 	it("names an answer for every listed row", () => {

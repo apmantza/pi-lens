@@ -408,11 +408,6 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "no-write",
 		why: 'the string "fs" is a boundary-category label, not a module',
 	},
-	"clients/dispatch/runners/ast-grep-napi.ts": {
-		sites: 1,
-		cls: "no-write",
-		why: 'an import("fs").Stats type annotation',
-	},
 	"clients/dispatch/runners/elixir-check.ts": {
 		sites: 1,
 		cls: "state",

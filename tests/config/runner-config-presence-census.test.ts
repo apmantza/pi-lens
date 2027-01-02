@@ -52,6 +52,10 @@ const RUNNERS_ROOT = path.join(REPO_ROOT, "clients/dispatch/runners");
  * for a future runner that cannot move at once.
  */
 const MEMBERS: Readonly<Record<string, string>> = {
+	"fact-rules.ts":
+		"not config: asks the own rules' size limit about the edited file (#6911)",
+	"tree-sitter.ts":
+		"not config: asks the own rules' size limit about the edited file (#6911)",
 	"htmlhint.ts": "not config: reads the edited file's content",
 	"ktlint.ts":
 		"not config: reads the .editorconfig text for the word ktlint, on the presence seam's climb: whether a second question is worth a spawn (#6735)",

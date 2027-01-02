@@ -2800,10 +2800,6 @@
 					"title": "keeps an LSP error pending when the file outgrows the language server's sync limit (row 11)",
 					"also": [
 						{
-							"test": "tests/index-4484-unfixed-blocker-witness.test.ts",
-							"title": "keeps an ast-grep blocker pending when the file outgrows the runner's size cap (row 11)"
-						},
-						{
 							"test": "tests/clients/dispatch/reached-no-verdict.test.ts",
 							"title": "reads a skip without a stated reason as no verdict"
 						},
@@ -2836,10 +2832,6 @@
 						{
 							"test": "tests/index-4484-unfixed-blocker-witness.test.ts",
 							"title": "keeps a tree-sitter blocker pending when the write cannot be aligned (row 4, P11d)"
-						},
-						{
-							"test": "tests/index-4484-unfixed-blocker-witness.test.ts",
-							"title": "keeps a tree-sitter blocker pending when the file outgrows the 2 MiB hash cap (row 4)"
 						},
 						{
 							"test": "tests/clients/finding-identity-retain.test.ts",

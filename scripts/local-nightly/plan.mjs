@@ -14,7 +14,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { programFixtures, refusal, select } from "./select.mjs";
+import {
+	addToolchainServers,
+	programFixtures,
+	refusal,
+	select,
+} from "./select.mjs";
 
 const [root, layerList, ...names] = process.argv.slice(2);
 const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
@@ -73,16 +78,16 @@ const LAYERS =
 					"lsp-aged-answer": agedAnswerPopulation(harness.LSP_FIXTURES),
 				};
 
-const { layers, servers, unknown } = select(
-	LAYERS,
-	layerList.split(","),
-	names,
-	alone ? () => [] : serversOf,
-);
+const {
+	layers,
+	servers: selected,
+	unknown,
+} = select(LAYERS, layerList.split(","), names, alone ? () => [] : serversOf);
 if (unknown.length > 0) {
 	console.error(refusal(unknown, LAYERS, alone));
 	process.exit(64);
 }
+const servers = addToolchainServers(layers, selected);
 // #6634: the fixture `tools` are installer ids; the program file is the
 // installer's binary name. A refresh clears only the fixtures that use it.
 const programs = programFixtures(harness.LSP_FIXTURES, TOOLS);

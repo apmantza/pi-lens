@@ -27,6 +27,8 @@ import { withOwnFilePatch } from "./golangci-file-patch.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
+import { releaseOverOwnRulesLimit } from "./own-rules-limit.js";
+import { sessionFacts } from "./dispatch/session-facts.js";
 import {
 	normalizeMapKey,
 	pathsEqual,
@@ -2910,7 +2912,12 @@ async function analysePipeline(
 		matched: matchedBlockers,
 		reported: reportedAsBlockers,
 	} = carryRecordedBlockers(
-		ctx.priorInlineBlockers?.() ?? [],
+		releaseOverOwnRulesLimit(
+			ctx.priorInlineBlockers?.() ?? [],
+			filePath,
+			fileContent,
+			sessionFacts,
+		),
 		[...dispatchResult.blockers, ...heldBackBlockers, ...seededFindings],
 		dispatchResult,
 		filePath,

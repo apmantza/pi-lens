@@ -33,6 +33,7 @@ import {
 	retainRecordedFindings,
 } from "./finding-identity.js";
 import { ageNow } from "./dispatch/pre-edit-seed.js";
+import { heldByOwnRulesOnly, tooLargeForOwnRules } from "./own-rules-limit.js";
 import { sessionFacts } from "./dispatch/session-facts.js";
 import { formatDiagnostics } from "./dispatch/utils/format-utils.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
@@ -1477,13 +1478,17 @@ export class BlockerLedger {
 			)
 		)
 			return false;
-		if (existing) {
+		// #6911: a size release is unconfirmed, never "Resolved this turn".
+		const sizeReleased =
+			tooLargeForOwnRules(filePath) &&
+			existing?.diagnostics?.length &&
+			existing.diagnostics.every(heldByOwnRulesOnly);
+		if (existing && !sizeReleased)
 			this.noteResolvedBlockerFile(
 				existing,
 				writeOrderToken(orderTurn, writeIndex),
 				false,
 			);
-		}
 		if (analysis?.wholeFile) this._checkedBytes.delete(filePath);
 		else if (analysis?.sha256 !== undefined)
 			this._checkedBytes.set(filePath, analysis.sha256);

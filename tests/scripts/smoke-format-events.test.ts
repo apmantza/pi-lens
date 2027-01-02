@@ -22,23 +22,13 @@ describe("format and autofix verdicts (#6475)", () => {
 	afterEach(() => vi.unstubAllEnvs());
 
 	// Recurrence: 24 of 37 format rows skipped and the job stayed green.
-	it("fails a skip that nothing declares", () => {
+	it("fails any skip, with or without GITHUB_ACTIONS", () => {
 		const skip = { status: "skip", detail: "tool not installed" };
-		expect(settleRow("toml", "format", skip, { skips: {} }).state).toBe("fail");
-		expect(
-			settleRow("toml", "format", skip, { skips: { toml: "no taplo" } }).state,
-		).toBe("skip");
-	});
-
-	// Recurrence: a local-image excuse reaching GitHub's runner reads a missing
-	// tool as green there.
-	it.each([
-		["true", "fail"],
-		["", "skip"],
-	])("with GITHUB_ACTIONS=%j a local skip reads %s", (value, state) => {
-		vi.stubEnv("GITHUB_ACTIONS", value);
-		const skip = { status: "skip", detail: "tool not installed" };
-		expect(settleRow("powershell", "format", skip).state).toBe(state);
+		for (const value of ["true", ""]) {
+			vi.stubEnv("GITHUB_ACTIONS", value);
+			expect(settleRow("toml", "format", skip).state).toBe("fail");
+			expect(settleRow("powershell", "format", skip).state).toBe("fail");
+		}
 	});
 
 	// No product defect is listed today (#6828 was the last), so the rows
@@ -83,7 +73,7 @@ describe("format and autofix verdicts (#6475)", () => {
 				kind === "a known defect"
 					? { status: "fail", detail: DEFECT }
 					: { status: "pass", detail: "ok", idle: kind === "an idle pass" };
-			const options = { skips: {}, answers };
+			const options = { answers };
 			expect(settleRow(row, layer as "format", verdict, options).state).toBe(
 				state,
 			);

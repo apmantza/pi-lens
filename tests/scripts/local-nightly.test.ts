@@ -18,6 +18,7 @@ import {
 	UsageError,
 } from "../../scripts/lib/local-nightly.mjs";
 import {
+	addToolchainServers,
 	programFixtures,
 	refusal,
 	select,
@@ -295,6 +296,19 @@ describe("local nightly plan", () => {
 
 	it("reports each name that selects nothing", () => {
 		expect(pick(["go", "nosuch"]).unknown).toEqual(["nosuch"]);
+	});
+});
+
+// The linter layer starts no language server, but SwiftLint still loads its
+// Swift runtime from the toolchain payload.
+describe("local nightly row toolchains", () => {
+	it.each([
+		[{ linters: ["swiftlint"] }, [], ["swift"]],
+		[{ linters: ["ruff-lint", "swiftlint"] }, ["swift"], ["swift"]],
+		[{ linters: ["ruff-lint"] }, [], []],
+		[{ lsp: ["swift"] }, ["swift", "elixir"], ["elixir", "swift"]],
+	])("adds the payloads the selected rows need: %j", (layers, servers, out) => {
+		expect(addToolchainServers(layers, servers)).toEqual(out);
 	});
 });
 
