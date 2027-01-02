@@ -32,6 +32,8 @@
  * can record a read that legitimately satisfies the read-guard for that symbol.
  */
 
+import { reviewGraphRefreshHint } from "./review-graph/revision-drift.js";
+import type { LensToolHost } from "./tool-config.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { detectFileKind } from "./file-kinds.js";
@@ -75,6 +77,8 @@ function normalizeMaxRefsPerSymbol(value: number | undefined): number {
 }
 
 export interface ModuleReportOptions {
+	/** Who reads the report; names that host's graph refresh. Default pi. */
+	host?: LensToolHost;
 	/** Cap on who-uses-this entries per symbol (hard-capped at 100). */
 	maxRefsPerSymbol?: number;
 
@@ -2084,7 +2088,8 @@ export async function moduleReport(
 		graph = getCachedReviewGraph(cwd);
 		graphFileCap = getReviewGraphSizeSkipVerdict(cwd)?.maxFileCount;
 		const drift = graph ? getReviewGraphRevisionDrift(cwd) : undefined;
-		if (drift) revisionDriftNote = formatReviewGraphRevisionDriftNote(drift);
+		if (drift)
+			revisionDriftNote = `${formatReviewGraphRevisionDriftNote(drift)} ${reviewGraphRefreshHint(options?.host)}`;
 		callGraphIdentity = graph
 			? (() => {
 					const identity = getReviewGraphCacheIdentity(cwd, graph);
@@ -2178,12 +2183,12 @@ export async function moduleReport(
 	// that DOES exist and just doesn't have a node for THIS file (e.g. the file was
 	// added/renamed after the graph was last persisted) is silently
 	// indistinguishable from "no who-uses-this data exists" unless we say so. Make
-	// the second case actionable: a rebuild (pilens_rebuild) would populate it.
+	// the second case actionable.
 	if (graph && !hasGraphNode) {
 		warnings.push(
 			"who-uses-this is unavailable for this file: the cached review graph " +
 				"exists but has no node for it (likely added/changed after the graph " +
-				"was last built). Run pilens_rebuild to refresh it.",
+				`was last built). ${reviewGraphRefreshHint(options?.host)}`,
 		);
 	}
 

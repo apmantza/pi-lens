@@ -13,7 +13,6 @@ import {
 	type InlineBlockerRecord,
 } from "../blocker-ledger.js";
 import { markLateAnswerRows } from "../dispatch/late-delta.js";
-import { toRunnerDisplayPath } from "../dispatch/runner-context.js";
 import type { Diagnostic } from "../dispatch/types.js";
 import { lateFindingKey } from "../dispatch/utils/lsp-diagnostics.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
@@ -49,7 +48,7 @@ import {
 	pendingPairGivenUpReason,
 	settleDrainedPendingPair,
 } from "../lsp/pending-aux-coverage.js";
-import { pathsEqual, toDisplayPath } from "../path-utils.js";
+import { pathsEqual } from "../path-utils.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { LineageHandle, SessionScope } from "../session-scope.js";
 import {
@@ -64,6 +63,7 @@ import {
 } from "../transcript-delivery.js";
 import { settleOwedServer } from "../widget-state.js";
 import type { TurnEndHold, TurnEndPart } from "./message.js";
+import { showPath, toolBaseDir } from "../path-types.js";
 
 /** The late finding rows of one message: what is told, and what was cut. */
 export interface LateRows {
@@ -106,7 +106,7 @@ export function createLateRows(
 			const split = splitLateRows(found, {
 				file,
 				filePath,
-				fileOf: (path) => toDisplayPath(toRunnerDisplayPath(cwd, path)),
+				fileOf: (path) => showPath(toolBaseDir(cwd), path).toString(),
 				transcript,
 				composed,
 			});
@@ -357,7 +357,7 @@ function lateFile(cwd: string, filePath: string): LateFile {
 	let stamp: number | undefined;
 	return {
 		filePath,
-		displayPath: toDisplayPath(toRunnerDisplayPath(cwd, filePath)),
+		displayPath: showPath(toolBaseDir(cwd), filePath).toString(),
 		read() {
 			if (!contentRead) {
 				contentRead = true;

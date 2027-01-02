@@ -34,7 +34,6 @@
 import { recordDegradationOnce } from "../../degradation-ledger.js";
 import { bounded } from "../../deadline-utils.js";
 import { filterFindingsByDisposition } from "../../dispatch/finding-policy.js";
-import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
 import {
 	classifyAndFilterFindings,
 	type GitleaksFinding,
@@ -62,6 +61,7 @@ import type {
 	TurnEndLaneParts,
 } from "../lane.js";
 import type { TurnEndPart } from "../message.js";
+import { showPath, toolBaseDir } from "../../path-types.js";
 
 /**
  * The lane's two stores, keyed by the source identity the gate records.
@@ -237,7 +237,7 @@ function render(
 		let report =
 			"🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:\n";
 		for (const f of shown) {
-			const where = `${toRunnerDisplayPath(ctx.cwd, f.file)}:${f.line}`;
+			const where = `${showPath(toolBaseDir(ctx.cwd), f.file)}:${f.line}`;
 			report += `  ${where} — ${f.rule} [${f.sources.join(" + ")}]${f.description ? `: ${f.description}` : ""}\n`;
 		}
 		if (enriched.length > shown.length) {
@@ -257,13 +257,13 @@ function render(
 	// twenty stale hits of one rule is named once.
 	const staleSecretEntries = [
 		...kept.gitleaksStale.map((f) => ({
-			file: toRunnerDisplayPath(ctx.cwd, f.file),
+			file: showPath(toolBaseDir(ctx.cwd), f.file).toString(),
 			filePath: f.file,
 			rule: f.ruleId,
 			source: "gitleaks",
 		})),
 		...kept.trivyStale.map((f) => ({
-			file: toRunnerDisplayPath(ctx.cwd, f.file),
+			file: showPath(toolBaseDir(ctx.cwd), f.file).toString(),
 			filePath: f.file,
 			rule: f.ruleId,
 			source: "trivy",
@@ -271,7 +271,7 @@ function render(
 	];
 	const staleSecrets = [
 		...new Map(
-			staleSecretEntries.map((e) => [`${e.file}|${e.rule}|${e.source}`, e]),
+			staleSecretEntries.map((e) => [`${e.filePath}|${e.rule}|${e.source}`, e]),
 		).values(),
 	];
 	const staleSections: TurnEndPart[] = [];

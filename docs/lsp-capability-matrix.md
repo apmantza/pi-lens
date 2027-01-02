@@ -11,10 +11,10 @@ includes rust-analyzer (Cargo `build.rs` and proc macros), Ruby LSP
 (Bundler/Gemfile composed-bundle setup), PowerShell Editor Services (workspace
 modules), C# / F# servers (MSBuild targets), JDT LS and Kotlin (Gradle/Maven),
 SourceKit-LSP (SwiftPM plugins), Haskell Language Server (Cabal/Stack and
-Template Haskell), ElixirLS / Expert (`mix compile`), and the project-configured
+Template Haskell), ElixirLS / Expert (`mix compile`), Lean, Groovy, Typst
+(tinymist), and the project-configured
 analysis servers whose startup evaluates workspace configuration: Dart, ZLS,
-OCaml, Clojure, Terraform, Nix, CMake, Vue, and Svelte. Lean is tracked by
-#4122 and will declare itself when that change lands. gopls is excluded: its
+OCaml, Clojure, Terraform, Nix, CMake, Vue, and Svelte. gopls is excluded: its
 startup/index discovery uses `go list`; cgo is not compiled by gopls startup.
 
 How pi-lens knows a just-edited file is **clean** (no diagnostics) vs the server

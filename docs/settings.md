@@ -79,8 +79,9 @@ column is the effective behavior when nothing is set.
 | `--no-autoformat` | `format.enabled` | project | autoformat **on** (deferred) |
 | `--immediate-format` | `format.mode` (`"immediate"`) | global | `"deferred"` |
 | `--no-autofix` | `autofix.enabled` | project | autofix **on** |
+| `--lens-package-wide-autofix` | `autofix.packageWide` (project file only) | project | **off** (`rust-clippy` and `dart-analyze` report, and do not fix) |
 | `--no-tests` | `tests.enabled` | global | test runner **on** |
-| `--no-delta` | `delta.enabled` | global | delta mode **on** (new diagnostics only) |
+| `--no-delta` | `delta.enabled` | global | delta mode **on** (new warnings only; errors are always told) |
 | `--lens-guard` | `guard.enabled` | global | **off** |
 | `--lens-checkout-guard` | `guard.sharedCheckout` | global | **off** |
 | `--no-opengrep` | `opengrep.enabled` | project | Opengrep scanner **on** |
@@ -148,6 +149,23 @@ Valid names for `tools.<name>.enabled` include `ast_grep_search`,
 blocking findings (including blocking test failures); advisory/no-action-required
 findings do not block. Stale, malformed, or ambiguous persisted state blocks
 conservatively until checks run again.
+
+At `git commit` the guard also judges what the commit carries, whoever wrote it.
+It runs the linters, ast-grep and tree-sitter over those bytes, not language
+servers or type checks. It refuses for a blocking finding on a line the commit
+adds.
+
+- It replays the commit as a dry run. Before the commit, the same command may
+  hold steps that it can replay or skip, such as `git add`, `cd`, `export`,
+  `set -e`, `pwd`, read-only git, `make`, and `npm test` or `npm run`. `git rm`
+  and `git mv` need `&&` after them. It refuses a step that it cannot judge, such
+  as a script, `cargo build` or `git reset`: run that first, then commit.
+- A linter that is paused, or whose probe did not finish, refuses once. The next
+  commit of the same content passes and records the gap. A linter that failed
+  refuses every time.
+- A file that another program changed after pi-lens recorded a blocker in it
+  loses that blocker. The file reads as not checked, never clean. The first
+  commit refuses and asks you to check it again.
 
 `--immediate-format` and `--lens-actionable-warning-all` are not `--no-*` flags,
 so they set a value rather than flipping a boolean off.

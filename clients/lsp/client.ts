@@ -4269,7 +4269,6 @@ export async function clientWaitForDiagnostics(
 		// touch reads inconclusive, never clean.
 		if (firstPull === PULL_UNSETTLED) return unansweredPullOutcome();
 		let outcome = firstPull;
-		if (outcome.status === "found") return settlePull(pullSettleStartedAt);
 		const unsent = outcome.status === "unavailable" && outcome.unsent === true;
 		pullPhase = { deadlineAt: pullDeadlineAt, unsent };
 		// Whether the bytes the last clean pull answered for are still current.
@@ -4373,11 +4372,13 @@ export async function clientWaitForDiagnostics(
 			// repeat at once, without a wait and without an end.
 			return unsent ? unansweredPullOutcome() : enterAgain(pullDeadlineAt);
 		}
-		if (outcome.status === "found" || sawClean)
+		// #6094: no pull answer, found or clean, speaks for a publish that is
+		// still in its quiet window.
+		const pending = laterReceiptPending();
+		if ((outcome.status === "found" || sawClean) && !pending)
 			return settlePull(pullSettleStartedAt);
 		// #5097: an abort that cut the pull leaves nothing to wait for.
 		if (callerSignal?.aborted) return unansweredPullOutcome();
-		const pending = laterReceiptPending();
 		if (options.pullOnly || pending) {
 			const replacement = freshPullAnswer();
 			if (pending && replacement?.length === 0) {

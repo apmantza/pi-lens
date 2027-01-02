@@ -435,6 +435,13 @@ describe("projectReport — default text cell strict census (#5150 R2)", () => {
 			note.startsWith("Graph was built at commit"),
 		);
 		expect(driftNote, "producer emitted no drift note").toBeDefined();
+		// #4835: never name a tool that is off; each host gets its own action.
+		expect(driftNote).toContain("Edit a source file or start a new session");
+		const mcp = await projectReport(env.tmpDir, { host: "mcp" });
+		expect(mcp.trust!.notes.join("\n")).toContain(
+			"Run pilens_analyze on a changed source file",
+		);
+		expect(mcp.trust!.notes.join("\n")).not.toContain("pilens_rebuild");
 
 		const text = renderTextProjectReport(report);
 		expect(linesUnder(text, "TRUST:")).not.toContain(`  note: ${driftNote}`);

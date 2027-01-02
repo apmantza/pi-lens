@@ -173,10 +173,7 @@ import {
 	readLazyToolsSetting,
 	readToolExposureSetting,
 } from "./clients/lens-flag-registry.js";
-import {
-	LENS_TOOL_NAMES,
-	resolveLensToolEnabled,
-} from "./clients/tool-config.js";
+import { LENS_TOOL_NAMES, decideLensTool } from "./clients/tool-config.js";
 import { recordDegradationOnce } from "./clients/degradation-ledger.js";
 import { flushAllNdjsonWriters } from "./clients/ndjson-logger.js";
 import { wrapToolsForCompactLine } from "./clients/tool-render.js";
@@ -398,7 +395,6 @@ import {
 	consumeHostReadyDelayAnchor,
 	PI_LENS_LOADED_FROM,
 } from "./clients/startup-timing.js";
-import { toRunnerDisplayPath } from "./clients/dispatch/runner-context.js";
 import { resolveToolCallFilePath } from "./clients/host-tool-path.js";
 import {
 	formatTurnSummaryLine,
@@ -1433,13 +1429,15 @@ function activateExtension(
 	// where no session exists yet, at factory time.
 	const cwdOf = (ctx: unknown): string | undefined =>
 		(ctx as { cwd?: string } | undefined)?.cwd;
-	const isToolEnabled = (name: string, cwd: string | undefined): boolean =>
-		resolveLensToolEnabled(
+	const toolDecision = (name: string, cwd: string | undefined) =>
+		decideLensTool(
 			name,
 			globalConfig,
 			loadPiLensProjectConfig(cwd ?? runtime.projectRoot).raw,
 			noToolFlag(),
 		);
+	const isToolEnabled = (name: string, cwd: string | undefined): boolean =>
+		toolDecision(name, cwd).enabled;
 	// Read at use, never at load: `--no-tool <name>` reaches `pi.getFlag` only
 	// after every factory has run (#4913).
 	const disabledToolNames = (cwd: string | undefined): string[] =>
@@ -2910,9 +2908,13 @@ function activateExtension(
 					// After the compact copies, which it re-registers over.
 					decideCodemodeExposure(startCwd);
 					const disabledTools = disabledToolNames(startCwd);
-					if (disabledTools.length > 0) {
+					// #4835: a tool that is off by default is not news.
+					const switchedOff = disabledTools.filter(
+						(name) => toolDecision(name, startCwd).decidedBy !== "default",
+					);
+					if (switchedOff.length > 0) {
 						dbg(
-							`session_start: disabled tools = ${formatDisabledToolNames(disabledTools)}`,
+							`session_start: disabled tools = ${formatDisabledToolNames(switchedOff)}`,
 						);
 					}
 
@@ -3742,7 +3744,7 @@ function activateExtension(
 					before,
 					content: result.content,
 					told: toldTexts,
-					file: resolved ? toRunnerDisplayPath(cwd, resolved) : "",
+					file: resolved ? showPath(toolBaseDir(cwd), resolved).toString() : "",
 					blocked: "isError" in result && result.isError === true,
 				});
 			}
@@ -4635,7 +4637,7 @@ function activateExtension(
 			const cwd = emitCtx.runtime.projectRoot || process.cwd();
 			const details = emitCtx.runtime.turnSummary.consume(
 				emitCtx.runtime.turnIndex,
-				(fp) => toRunnerDisplayPath(cwd, fp),
+				(fp) => showPath(toolBaseDir(cwd), fp).toString(),
 			);
 			const line = formatTurnSummaryLine(details);
 			try {

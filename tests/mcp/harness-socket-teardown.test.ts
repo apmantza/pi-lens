@@ -94,7 +94,7 @@ describe.skipIf(process.platform === "win32")(
 				const { longTmp } = sockOnlyRoot();
 				vi.stubEnv("TMPDIR", longTmp);
 				try {
-					const harness = new McpHarness();
+					const harness = new McpHarness({ developerTools: true });
 					try {
 						await initialize(harness);
 						await harness.waitForStderr("warm side-channel listening at");
@@ -131,7 +131,10 @@ describe.skipIf(process.platform === "win32")(
 					);
 					// A non-graceful end: SIGKILL runs no exit handler, so the socket
 					// stays (on a short TMPDIR too; the next start unlinks it).
-					const first = new McpHarness({ cwd: workspace });
+					const first = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(first);
 					await initialize(first);
 					await first.waitForStderr("warm side-channel listening at");
@@ -142,7 +145,10 @@ describe.skipIf(process.platform === "win32")(
 					// The restart must unlink the BOUND name. Before #4353 it unlinked
 					// the untruncated name, missed the file, and `listen` failed
 					// EADDRINUSE, so the stale file kept refusing every connect.
-					const second = new McpHarness({ cwd: workspace });
+					const second = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(second);
 					await initialize(second);
 					// The log names the file the server bound, not the one it derived.
@@ -177,7 +183,10 @@ describe.skipIf(process.platform === "win32")(
 						ipcPathForCwd(workspace),
 					);
 					fs.writeFileSync(bound, "user data");
-					const harness = new McpHarness({ cwd: workspace });
+					const harness = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(harness);
 					await initialize(harness);
 					await harness.waitForStderr("IPC listener unavailable");
@@ -220,7 +229,7 @@ describe.skipIf(process.platform === "win32")(
 				const harnesses: McpHarness[] = [];
 				try {
 					for (const cwd of [wsA, wsB]) {
-						const harness = new McpHarness({ cwd });
+						const harness = new McpHarness({ developerTools: true, cwd });
 						harnesses.push(harness);
 						await initialize(harness);
 						await harness.waitForStderr("[pi-lens-mcp] warm side-channel ");
@@ -314,13 +323,13 @@ describe.skipIf(
 			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
 			const harnesses: McpHarness[] = [];
 			try {
-				const first = new McpHarness({ cwd: workspace });
+				const first = new McpHarness({ developerTools: true, cwd: workspace });
 				harnesses.push(first);
 				await initialize(first);
 				await first.waitForStderr(`warm side-channel listening at ${bound}\n`);
 				const ownerInode = fs.lstatSync(bound).ino;
 
-				const second = new McpHarness({ cwd: workspace });
+				const second = new McpHarness({ developerTools: true, cwd: workspace });
 				harnesses.push(second);
 				await initialize(second);
 				// Either outcome line: bound, or left to the owner.
@@ -378,7 +387,7 @@ describe.skipIf(
 			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
 			const harnesses: McpHarness[] = [];
 			try {
-				const killed = new McpHarness({ cwd: workspace });
+				const killed = new McpHarness({ developerTools: true, cwd: workspace });
 				harnesses.push(killed);
 				await initialize(killed);
 				await killed.waitForStderr(`warm side-channel listening at ${bound}\n`);
@@ -386,7 +395,10 @@ describe.skipIf(
 				await killed.kill();
 				expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
 
-				const restarted = new McpHarness({ cwd: workspace });
+				const restarted = new McpHarness({
+					developerTools: true,
+					cwd: workspace,
+				});
 				harnesses.push(restarted);
 				await initialize(restarted);
 				await restarted.waitForStderr(
@@ -411,7 +423,10 @@ describe.skipIf(
 				const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
 				const harnesses: McpHarness[] = [];
 				try {
-					const killed = new McpHarness({ cwd: workspace });
+					const killed = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(killed);
 					await initialize(killed);
 					await killed.waitForStderr(
@@ -419,7 +434,10 @@ describe.skipIf(
 					);
 					await killed.kill();
 					fs.chmodSync(bound, 0o000);
-					const judged = new McpHarness({ cwd: workspace });
+					const judged = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(judged);
 					await initialize(judged);
 					await judged.waitForStderr("[pi-lens-mcp] warm side-channel ");
@@ -467,7 +485,7 @@ describe.skipIf(
 			const bound = boundUnixSocketPath(ipcPathForCwd(workspace));
 			const harnesses: McpHarness[] = [];
 			try {
-				const killed = new McpHarness({ cwd: workspace });
+				const killed = new McpHarness({ developerTools: true, cwd: workspace });
 				harnesses.push(killed);
 				await initialize(killed);
 				await killed.waitForStderr(`warm side-channel listening at ${bound}\n`);
@@ -475,7 +493,10 @@ describe.skipIf(
 				expect(await connectOutcome(bound)).toBe("ECONNREFUSED");
 
 				const locked = await withIpcClaimLock(bound, async () => {
-					const waiting = new McpHarness({ cwd: workspace });
+					const waiting = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(waiting);
 					await initialize(waiting);
 					await waiting.waitForStderr("[pi-lens-mcp] warm side-channel ");
@@ -500,7 +521,7 @@ describe.skipIf(
 				]);
 
 				// With the lock free, the next start reclaims the stale file.
-				const next = new McpHarness({ cwd: workspace });
+				const next = new McpHarness({ developerTools: true, cwd: workspace });
 				harnesses.push(next);
 				await initialize(next);
 				await next.waitForStderr(`warm side-channel listening at ${bound}\n`);
@@ -536,7 +557,10 @@ describe.skipIf(
 				for (const dir of foreign) fs.mkdirSync(dir, { mode: 0o555 });
 				const harnesses: McpHarness[] = [];
 				try {
-					const server = new McpHarness({ cwd: workspace });
+					const server = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(server);
 					await initialize(server);
 					await server.waitForStderr(
@@ -576,7 +600,10 @@ describe.skipIf(
 				fs.mkdirSync(lockDir, { mode: 0o555 });
 				const harnesses: McpHarness[] = [];
 				try {
-					const server = new McpHarness({ cwd: workspace });
+					const server = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(server);
 					await initialize(server);
 					await server.waitForStderr(
@@ -624,7 +651,10 @@ describe.skipIf(
 				const lockDir = `${ipcClaimLockPath(bound)}s`;
 				const harnesses: McpHarness[] = [];
 				try {
-					const killed = new McpHarness({ cwd: workspace });
+					const killed = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(killed);
 					await initialize(killed);
 					await killed.waitForStderr(
@@ -635,7 +665,10 @@ describe.skipIf(
 					fs.mkdirSync(lockDir, { recursive: true });
 					fs.chmodSync(lockDir, 0o555);
 
-					const server = new McpHarness({ cwd: workspace });
+					const server = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(server);
 					await initialize(server);
 					// Either outcome line; the loser's wait settles quietly.
@@ -711,6 +744,7 @@ describe.skipIf(
 				const harnesses: McpHarness[] = [];
 				try {
 					const server = new McpHarness({
+						developerTools: true,
 						cwd: workspace,
 						env: { TMPDIR: socketDir },
 					});
@@ -758,7 +792,10 @@ describe.skipIf(
 				fs.writeFileSync(bound, "not a socket");
 				const harnesses: McpHarness[] = [];
 				try {
-					const server = new McpHarness({ cwd: workspace });
+					const server = new McpHarness({
+						developerTools: true,
+						cwd: workspace,
+					});
 					harnesses.push(server);
 					await initialize(server);
 					await server.waitForStderr("IPC listener unavailable: ");
@@ -798,7 +835,7 @@ describe.skipIf(
 			const replacement = net.createServer((socket) => socket.destroy());
 			const harnesses: McpHarness[] = [];
 			try {
-				const server = new McpHarness({ cwd: workspace });
+				const server = new McpHarness({ developerTools: true, cwd: workspace });
 				harnesses.push(server);
 				await initialize(server);
 				await server.waitForStderr(`warm side-channel listening at ${bound}\n`);
@@ -867,6 +904,7 @@ describe("a server whose workspace endpoint is already held records it (#5986)",
 				owner.listen(bound, resolve);
 			});
 			const second = new McpHarness({
+				developerTools: true,
 				cwd: workspace,
 				env: win32 ? {} : { TMPDIR: socketDir },
 			});
@@ -910,6 +948,7 @@ describe("a server whose workspace endpoint is already held records it (#5986)",
 			// The same reset runs in the auto session start, which `initialize`
 			// fires: initialize only once the server has recorded the held socket.
 			const auto = new McpHarness({
+				developerTools: true,
 				cwd: workspace,
 				env: {
 					...(win32 ? {} : { TMPDIR: socketDir }),

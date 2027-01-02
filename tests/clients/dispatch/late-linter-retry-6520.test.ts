@@ -756,7 +756,7 @@ describe("every announced retry ends with one message (#6520)", () => {
 		]);
 		await idle(dir);
 		expect(await turnEnd(dir)).toContain(
-			"x/index.ts: Timed out; the retry moved to y/index.ts.",
+			`${path.join("x", "index.ts")}: Timed out; the retry moved to ${path.join("y", "index.ts")}.`,
 		);
 	});
 

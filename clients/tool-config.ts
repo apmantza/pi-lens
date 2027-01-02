@@ -117,12 +117,14 @@ export const TOOL_REGISTRY = [
 		piName: undefined,
 		mcpName: "pilens_health",
 		disableable: true,
+		defaultEnabled: false,
 	},
 	{
 		name: "latency",
 		piName: undefined,
 		mcpName: "pilens_latency",
 		disableable: true,
+		defaultEnabled: false,
 	},
 	{
 		name: "project_scan",
@@ -135,6 +137,7 @@ export const TOOL_REGISTRY = [
 		piName: undefined,
 		mcpName: "pilens_rebuild",
 		disableable: true,
+		defaultEnabled: false,
 	},
 	{
 		name: "session_start",
@@ -371,25 +374,49 @@ export function toolRegistryEntryForMcp(
 	return TOOL_REGISTRY.find((tool) => tool.mcpName === name);
 }
 
-/** Resolve one tool. CLI names are comma-separated to support repeatable flags. */
+/** Which tier said so; `default` is the registry row's own `defaultEnabled`. */
+export interface LensToolDecision {
+	enabled: boolean;
+	decidedBy: "required" | "cli" | "project" | "global" | "default";
+}
+
+/** Decide one tool. CLI names are comma-separated to support repeatable flags. */
+export function decideLensTool(
+	name: string,
+	globalConfig: unknown,
+	projectConfig: unknown,
+	cliNoTools?: string | readonly string[],
+): LensToolDecision {
+	const entry = TOOL_REGISTRY.find((tool) => tool.name === name);
+	if (entry?.disableable === false)
+		return { enabled: true, decidedBy: "required" };
+	const cliNames = Array.isArray(cliNoTools)
+		? cliNoTools
+		: typeof cliNoTools === "string"
+			? cliNoTools.split(",")
+			: [];
+	if (cliNames.some((entry) => entry.trim() === name))
+		return { enabled: false, decidedBy: "cli" };
+	const project = readFlagConfigValue(projectConfig, `tools.${name}.enabled`);
+	if (project !== undefined) return { enabled: project, decidedBy: "project" };
+	const global = readFlagConfigValue(globalConfig, `tools.${name}.enabled`);
+	if (global !== undefined) return { enabled: global, decidedBy: "global" };
+	// #4835: off unless a config turns it on.
+	const enabled = !(
+		entry &&
+		"defaultEnabled" in entry &&
+		!entry.defaultEnabled
+	);
+	return { enabled, decidedBy: "default" };
+}
+
 export function resolveLensToolEnabled(
 	name: string,
 	globalConfig: unknown,
 	projectConfig: unknown,
 	cliNoTools?: string | readonly string[],
 ): boolean {
-	const entry = TOOL_REGISTRY.find((tool) => tool.name === name);
-	if (entry?.disableable === false) return true;
-	const cliNames = Array.isArray(cliNoTools)
-		? cliNoTools
-		: typeof cliNoTools === "string"
-			? cliNoTools.split(",")
-			: [];
-	if (cliNames.some((entry) => entry.trim() === name)) return false;
-	const project = readFlagConfigValue(projectConfig, `tools.${name}.enabled`);
-	if (project !== undefined) return project;
-	const global = readFlagConfigValue(globalConfig, `tools.${name}.enabled`);
-	return global ?? true;
+	return decideLensTool(name, globalConfig, projectConfig, cliNoTools).enabled;
 }
 
 /** Copy and validate the known per-tool leaves from one config document. */
