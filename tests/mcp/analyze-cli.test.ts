@@ -1652,6 +1652,14 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 				verdict: undefined,
 				expected: "did not report whether a check completed",
 			},
+			{
+				// #4938: an empty `told` is the server saying "nothing to hear";
+				// read as absent, the counts would be worded over it.
+				name: "an empty told text is silent, whatever else the reply says",
+				verdict: undefined,
+				told: "",
+				expected: undefined,
+			},
 		] as const;
 
 		it.each(rows)(
@@ -1667,6 +1675,7 @@ describe.skipIf(WORKSPACE_NAME_SHARED)(
 					cwd,
 					...noFindings,
 					...(row.verdict !== undefined && { verdict: row.verdict }),
+					...("told" in row && { told: row.told }),
 				});
 				try {
 					const { stdout, code } = await runBin([
