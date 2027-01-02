@@ -82,7 +82,8 @@ describe("#6911 own rules skip a file over 1 MB", () => {
 				[read(target), edit(target, "// MARK", EMPTY_CATCH)],
 				[step(commitAttempt())],
 			]);
-			expect(out.edits[0]).toContain(NOT_CHECKED);
+			// Once for the file, not once per rule runner.
+			expect(out.edits[0]?.split(NOT_CHECKED)).toHaveLength(2);
 			expect(out.edits[0]).toContain("no-unused-vars");
 			expect(out.edits[0]).not.toContain("Empty catch block");
 			expect(out.commits[0]).toContain(GATE_BLOCK);

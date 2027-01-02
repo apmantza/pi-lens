@@ -837,6 +837,12 @@
       "spawn:npm via tests/clients/opengrep-rule-pack-4765.test.ts:126"
     ]
   },
+  "clients/own-rules-limit.test.ts": {
+  	"reason": "drives the real scanProjectDiagnostics over a fixture tree, whose file listing asks git; the snapshot's partial mark is the observable",
+  	"routes": [
+  		"spawn:git via tests/clients/own-rules-limit.test.ts:137"
+  	]
+  },
   "clients/persist-worker-message-fault-injection.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/persist-worker-message-fault-injection.test.ts:304), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
