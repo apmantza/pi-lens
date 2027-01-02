@@ -2316,48 +2316,27 @@ function runnerIdOf(diagnostic: WidgetDiagnostic): string {
 type RunnerRetirementDecision = "retire" | "keep";
 
 /**
- * The one project-runner retirement decision. Coverage is authoritative when
- * present for the runner; the older id-only arm is used only when the runner
- * declared no coverage at all.
- *
- * #2962: an entry with an EMPTY file set is a declaration, not a missing one —
- * "this producer analysed the root and proved zero files". Selecting it out by
- * its own size (the pre-#2962 `entry.files.size > 0` filter) dropped it into the
- * whole-root id-only arm, so one complete opengrep report with
- * `paths.scanned: []` retired every retained opengrep finding in the tree even
- * though no file had been scanned. The id-only arm is unchanged for the eight
- * runners that declare no coverage.
+ * The one project-runner retirement decision: a run retires a retained finding
+ * only when one of its entries scanned a root that contains the file (#6591),
+ * and, where the entry lists files, listed it (#2962). No entry, no retirement.
  */
 export function runnerRetirementDecision(
 	diagnostic: WidgetDiagnostic,
 	filePath: string,
-	authoritativeRunnerIds: ReadonlySet<string> | undefined,
 	authoritativeCoverage: readonly ProjectRunnerCoverage[] | undefined,
 ): RunnerRetirementDecision {
 	const runnerId = runnerIdOf(diagnostic);
-	const coverage = (authoritativeCoverage ?? []).filter(
-		(entry) => entry.runnerId === runnerId,
-	);
-	if (coverage.length === 0) {
-		return authoritativeRunnerIds?.has(runnerId) ? "retire" : "keep";
-	}
 	const realFilePath = realpathOrResolve(filePath);
-	for (const entry of coverage) {
-		// #4993 review: both operands are ALREADY kernel-real identities —
-		// `record()` (fresh-fetch.ts) stores `realpathOrResolve(analysisRoot)` as
-		// the root and `realpathOrResolve(file)` in `entry.files`, and
-		// `realFilePath` above is that same call. Comparing one form here is
-		// `isUnderDir`'s identity disjunct without its two `normalizeFilePath`
-		// lookups (and its two spelling lookups) per finding x coverage-root
-		// miss on the mode=full path: `isWithinPathForm` folds separators and
-		// case exactly as the `path.relative` copy it replaced did, and touches
-		// no filesystem.
-		if (!isWithinPathForm(realFilePath, entry.root)) continue;
-		if (entry.files.has(realFilePath)) {
-			return "retire";
-		}
-	}
-	return "keep";
+	// #4993 review: both operands are ALREADY kernel-real identities (`record()`
+	// in fresh-fetch.ts resolves the root and each listed file), so this is
+	// `isUnderDir`'s identity disjunct without its lookups per finding.
+	const covered = (authoritativeCoverage ?? []).some(
+		(entry) =>
+			entry.runnerId === runnerId &&
+			isWithinPathForm(realFilePath, entry.root) &&
+			(entry.files?.has(realFilePath) ?? true),
+	);
+	return covered ? "retire" : "keep";
 }
 
 function summarizeDiagnostics(
@@ -2427,7 +2406,6 @@ function mergeDiagnosticsWithWidgetSummaries(
 	 * widget state they did not actually re-check).
 	 */
 	authoritativeLspFiles?: ReadonlySet<string>,
-	authoritativeRunnerIds?: ReadonlySet<string>,
 	authoritativeRunnerCoverage?: readonly ProjectRunnerCoverage[],
 	/** #6536: servers the sweep did not ask; it is not authoritative for them. */
 	unaskedFor?: (filePath: string) => ReadonlySet<string>,
@@ -2496,7 +2474,6 @@ function mergeDiagnosticsWithWidgetSummaries(
 					runnerRetirementDecision(
 						diagnostic,
 						filePath,
-						authoritativeRunnerIds,
 						authoritativeRunnerCoverage,
 					) !== "retire",
 			)
@@ -2927,7 +2904,6 @@ async function formatFullMode(
 		: Promise.resolve<FreshProjectDiagnosticsResult>({
 				diagnostics: [],
 				runners: [],
-				analyzed: [],
 				authoritativeCoverage: [],
 				// #1623: every heavyweight analyzer is ELIGIBLE for this project but
 				// this call never asked for it (refreshRunners wasn't cheap/all/
@@ -3221,13 +3197,10 @@ async function formatFullMode(
 	// computed above, in the SAME `Promise.all` as the LSP sweep (#613) — only
 	// when the caller opted into project-runner state (otherwise it's the
 	// `Promise.resolve({...})` stub from `analyzersPromise` above).
-	// #2154: only ids whose client said it parsed a scan of this root this call
-	// (`FreshProjectDiagnosticsResult.analyzed`). Every exclusion — a skipped
-	// runner, a crash that still reported success, the cache-read test-runner
-	// lane — is decided at the record site in fresh-fetch.ts, not re-derived
-	// here; a second list of "which ids don't count" would be the mirror this
-	// repo's single-source-of-truth rule forbids.
-	const authoritativeRunnerIds = new Set(extracted.analyzed ?? []);
+	// #2154: retirement authority exists only for a scan a client parsed this
+	// call. Every exclusion (a skipped runner, a crash that still reported
+	// success, the cache-read test-runner lane) is decided at the record site in
+	// fresh-fetch.ts, not re-derived here.
 	const authoritativeRunnerCoverage = extracted.authoritativeCoverage ?? [];
 	const foldedProjectSnapshot = foldExtraDiagnosticsIntoSnapshot(
 		scannedSnapshot,
@@ -3288,7 +3261,6 @@ async function formatFullMode(
 						runnerRetirementDecision(
 							diagnostic,
 							summary.filePath,
-							authoritativeRunnerIds,
 							authoritativeRunnerCoverage,
 						) === "retire";
 					if (retired) {
@@ -3314,7 +3286,7 @@ async function formatFullMode(
 				coverage: authoritativeRunnerCoverage.map((entry) => ({
 					runnerId: entry.runnerId,
 					root: entry.root,
-					files: entry.files.size,
+					files: entry.files?.size,
 				})),
 			},
 		});
@@ -3326,7 +3298,8 @@ async function formatFullMode(
 		// claim — the session's first real coverage row would then be suppressed
 		// by the call that proved no coverage. Its own observation is the
 		// `runner-coverage-empty` ledger row raised at the fresh-fetch seam.
-		if (entry.files.size === 0) continue;
+		// An entry that lists no files writes no row here either.
+		if (!entry.files?.size) continue;
 		if (!claimPhaseOncePerSession("runner_coverage_retired", entry.runnerId)) {
 			continue;
 		}
@@ -3351,7 +3324,6 @@ async function formatFullMode(
 			projectSnapshot,
 			projectDelta,
 			authoritativeLspFiles,
-			authoritativeRunnerIds,
 			authoritativeRunnerCoverage,
 			unaskedFor,
 		),

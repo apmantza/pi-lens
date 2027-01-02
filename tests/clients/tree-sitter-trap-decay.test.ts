@@ -149,14 +149,18 @@ describe("trap entry decay (#3678 F-A)", () => {
 	it("drops a pattern query's entry after a successful compile (#3678 F-A)", async () => {
 		const { client } = await liveClient();
 		const internals = client as unknown as {
-			compileQuery: (pattern: string, languageId: string) => Promise<unknown>;
+			compileQuery: (
+				pattern: string,
+				languageId: string,
+				rules: [],
+			) => Promise<unknown>;
 			queryCache: Map<string, unknown>;
 		};
 		const state = { on: false };
 		trappingLanguage(client, state);
 		const compile = () => {
 			internals.queryCache.clear();
-			return internals.compileQuery("(function_definition) @fn", "python");
+			return internals.compileQuery("(function_definition) @fn", "python", []);
 		};
 
 		state.on = true;
