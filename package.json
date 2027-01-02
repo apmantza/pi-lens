@@ -1,6 +1,6 @@
 {
 	"name": "pi-lens",
-	"version": "4.9.2",
+	"version": "4.9.3",
 	"type": "module",
 	"description": "Real-time code feedback for AI coding agents: language servers, linters, formatters, tests and structural analysis. For pi, and any MCP client.",
 	"homepage": "https://github.com/apmantza/pi-lens#readme",
