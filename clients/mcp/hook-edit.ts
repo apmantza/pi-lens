@@ -103,15 +103,14 @@ export function readHookEdit({
 /** What the agent hears of the edit; nothing only when a check found it clean. */
 function toldOf({ output, told, verdict }: PipelineResult): string {
 	if (told?.allClear) return "";
-	// The pipeline says once per file that a slow check is not done (#5258); the
-	// hook's agent has no status line that still says so on a later edit.
-	const reason = verdict && verdictUncheckedReason(verdict);
-	return (
-		output.trim() ||
-		(reason
-			? `\u26a0 not checked: ${reason} (no findings is not a clean result)`
-			: "")
-	);
+	// The pipeline says once that a check is not done (#5258), and the hook's
+	// agent has no status line that still says so beside a later reply.
+	const reason =
+		!told?.uncheckedSaid && verdict && verdictUncheckedReason(verdict);
+	const unsaid = reason
+		? `\u26a0 not checked: ${reason} (no findings is not a clean result)`
+		: "";
+	return [output.trim(), unsaid].filter(Boolean).join("\n\n");
 }
 
 /**

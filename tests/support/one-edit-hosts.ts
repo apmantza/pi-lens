@@ -862,10 +862,11 @@ export async function startHookedProject(
 	root: string,
 	files: Record<string, string>,
 	extraEnv: Record<string, string> = {},
+	scenario: Partial<Scenario> = {},
 ) {
 	const home = path.join(root, "hooked");
 	const proj = path.join(home, "proj");
-	seed(proj, { files, turns: [] });
+	seed(proj, { files, turns: [], ...scenario });
 	const env = { ...hookEnv(home), ...extraEnv };
 	const server = new McpHarness({ cwd: proj, env, defaultTimeoutMs: 60_000 });
 	await server.request(1, "initialize", {

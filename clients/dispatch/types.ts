@@ -340,6 +340,8 @@ export interface DispatchResult {
 	resolvedCount: number;
 	/** Formatted output for display */
 	output: string;
+	/** #6776: `output` carries the notice that the file was not fully checked. */
+	coverageNoticed?: boolean;
 	/** Blocking-only portion of output (without auto-fix section) — for turn_end re-surfacing */
 	blockerOutput: string;
 	/** Whether any blockers were found */

@@ -991,6 +991,79 @@ describe.skipIf(ambientSocketNameIsShared())("a server slow to answer", () => {
 	);
 });
 
+// Recurrence (#6892 r4): the "not fully checked" notice is said once, and a later
+// reply that listed findings said nothing of the check that never finished.
+describe.skipIf(ambientSocketNameIsShared()).each<[string, Partial<Scenario>]>([
+	["missing", { serverMissing: true }],
+	["silent", { server: { silent: true } }],
+])("a reply beside an unfinished check, server %s", (kind, scenario) => {
+	const NOT_CHECKED = "\u26a0 not checked: ";
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	const edit = (name: string, before: string, after: string) =>
+		project.edited(
+			editAsClaudeCode(path.join(project.proj, "src", name), before, after),
+		);
+	beforeAll(async () => {
+		project = await startHookedProject(
+			path.join(fixture.root, "unfinished-" + kind),
+			{
+				"src/old.ts": "mustNotCall();\n" + FAR + "a\n",
+				"src/new.ts": "a\n",
+			},
+			{},
+			scenario,
+		);
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	it(
+		"says it in every reply that lists findings, and once in each",
+		async () => {
+			const first = await edit("new.ts", "a\n", "a\nb\n");
+			expect(first.match(/not a clean result/g)).toHaveLength(1);
+			expect(first).not.toContain(NOT_CHECKED);
+
+			const blocked = await edit("new.ts", "b\n", "b\nmustNotCall();\n");
+			expect(blocked).toContain("RULE-FINDING");
+			expect(blocked).toContain(NOT_CHECKED);
+
+			const old = await edit("old.ts", "a\n", "a\nb\n");
+			expect(old).toContain("does not block");
+			expect(old.match(/not a clean result|unconfirmed/g)).toHaveLength(1);
+		},
+		LIMIT,
+	);
+});
+
+describe.skipIf(ambientSocketNameIsShared())(
+	"a blocker in a checked file",
+	() => {
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		beforeAll(async () => {
+			project = await startHookedProject(path.join(fixture.root, "checked"), {
+				"src/new.ts": "a\n",
+			});
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it(
+			"says nothing about checks",
+			async () => {
+				const told = await project.edited(
+					editAsClaudeCode(
+						path.join(project.proj, "src", "new.ts"),
+						"a\n",
+						"a\nmustNotCall();\n",
+					),
+				);
+				expect(told).toContain("RULE-FINDING");
+				expect(told).not.toMatch(/not checked|unconfirmed|not a clean result/);
+			},
+			LIMIT,
+		);
+	},
+);
+
 const NOTHING =
 	"Nothing was checked: no file is on the turn-end list. Pass `files` with the paths you edited.";
 

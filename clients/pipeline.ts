@@ -508,6 +508,8 @@ export interface PipelineResult {
 	 * `findings` is absent when the file has none and had none.
 	 */
 	told?: {
+		/** #6776: `output` says that the file was not fully checked. */
+		uncheckedSaid?: boolean;
 		/** #6623: `output` is only the clean line. */
 		allClear?: boolean;
 		sections: string[];
@@ -3304,6 +3306,8 @@ async function analysePipeline(
 	let checkedClean = false;
 	// #6623: the clean line alone is no news to show.
 	let allClear = false;
+	// #6776: `output` says that the file was not fully checked.
+	let uncheckedSaid = dispatchResult.coverageNoticed;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	// A formatter refused or not asked (#4909) leaves the run incomplete.
@@ -3329,6 +3333,7 @@ async function analysePipeline(
 			besideErrors || formatSkipped,
 		);
 		// A status already printed is empty.
+		uncheckedSaid ||= !dispatchResult.verdict.checked && status !== "";
 		output = [output, status].filter(Boolean).join("\n\n");
 		allClear =
 			!besideErrors &&
@@ -3402,6 +3407,7 @@ async function analysePipeline(
 			topics,
 			rows: [...openErrors.rows, ...blockerRows],
 			allClear,
+			uncheckedSaid,
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||
 					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {

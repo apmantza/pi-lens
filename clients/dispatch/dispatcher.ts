@@ -2514,6 +2514,7 @@ async function dispatchHeld(
 		fixed: fixedItems,
 		resolvedCount,
 		output,
+		coverageNoticed: coverageNotice !== undefined,
 		blockerOutput,
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
