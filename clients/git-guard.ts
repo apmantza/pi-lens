@@ -3751,7 +3751,15 @@ function judgeCommit(
 			: [];
 		for (const retired of [
 			...runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId }),
-			...changed.retired,
+			// Another session may have stored a newer verdict of the file since: only
+			// a section about the retired verdict's own bytes goes with it.
+			...changed.retired.filter(
+				({ filePath, owner, recordedHash }) =>
+					owner === me ||
+					(recorded !== undefined &&
+						recordedHash !== undefined &&
+						storedSectionHash(recorded, filePath, cwd) === recordedHash),
+			),
 			...letGo,
 			// #4483: a slow linter's answer may have come since the turn end wrote
 			// the cache.

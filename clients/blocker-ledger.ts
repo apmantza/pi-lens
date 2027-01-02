@@ -581,6 +581,13 @@ export type FileGone =
 	| "unknown"
 	| { unchecked: readonly string[] };
 
+/** A record an outside change let go, and the bytes its verdict was about. */
+interface RetiredBlocker {
+	filePath: string;
+	owner: string | undefined;
+	recordedHash: string | undefined;
+}
+
 /** One record the commit gate refuses for once, and why. */
 export interface RefusedBlocker {
 	filePath: string;
@@ -2205,10 +2212,10 @@ export class BlockerLedger {
 		/** The commit gate, and the tree its command commits (#4941). */
 		gate?: { inScope: ((filePath: string) => boolean) | undefined };
 	}): {
-		retired: Array<{ filePath: string; owner: string | undefined }>;
+		retired: RetiredBlocker[];
 		refused: RefusedBlocker[];
 	} {
-		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
+		const retired: RetiredBlocker[] = [];
 		this.restoreReverted();
 		const refused = of.gate
 			? this.refuseMissingFiles(of.gate.inScope, of.sessionId)
@@ -2266,6 +2273,7 @@ export class BlockerLedger {
 			retired.push({
 				filePath: existing.filePath,
 				owner: existing.session ?? this.ctx.turnSession(undefined),
+				recordedHash: existing.recordedHash,
 			});
 			recordDegradationOnce({
 				kind: "inline-blocker-file-changed",

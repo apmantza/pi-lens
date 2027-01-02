@@ -4851,6 +4851,55 @@ describe("#5968: another session's stored section is judged by its file", () => 
 		}
 	});
 
+	it("keeps another session's newer blocker when an older one it released comes back and is let go again", () => {
+		// RECURRENCE GUARDED: #5968 r3 F9. The older verdict came back with its
+		// bytes, and letting it go again deleted the other session's newer section
+		// by path, so the commit passed at the very bytes that section blocks.
+		const env = setupTestEnvironment("pi-lens-5968-f9-older-returns-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			const [v1, v2, v3] = ["debugger; // v1\n", "let v2 = ;\n", "// v3\n"];
+			const cache = new CacheManager(false);
+			const otherSessionBlocks = (body: string, message: string) => {
+				fs.writeFileSync(file, body);
+				const other = new RuntimeCoordinator();
+				other.projectRoot = env.tmpDir;
+				other.setTelemetryIdentity({ sessionId: "session-other" });
+				const text = `${file}: ${message}`;
+				writeGitGuardRecord(new CacheManager(false), other, env.tmpDir, {
+					...foreignRecord([file]),
+					content: text,
+					blockerContent: text,
+					sessionId: "session-other",
+				});
+			};
+			const runtime = sessionA(env.tmpDir);
+			const commitAt = (body: string) => {
+				fs.writeFileSync(file, body);
+				return evaluateGitGuard(runtime, cache, env.tmpDir);
+			};
+
+			otherSessionBlocks(v1, "error in v1");
+			expect(commitAt(v2).block).toBe(true);
+			expect(commitAt(v2)).toEqual({ block: false });
+
+			otherSessionBlocks(v2, "error in v2");
+			expect(commitAt(v3).reason).toContain("changed outside pi-lens");
+			expect(commitAt(v1).reason).toContain("error in v1");
+			// Back at the bytes the newer verdict is about: never let through.
+			for (let attempt = 0; attempt < 4; attempt++)
+				expect(commitAt(v2).block).toBe(true);
+			expect(commitAt(v2).reason).toContain("error in v2");
+			expect(storedData(cache, env.tmpDir)?.hasBlockers).toBe(true);
+
+			// An outside fix still ends it: refused a bounded number of times.
+			const atFix = [0, 1, 2, 3].map(() => commitAt(v3).block);
+			expect(atFix.at(-1)).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("drops the checked-bytes pin after a whole-file clean check so returning to those bytes follows the outside-fix release", () => {
 		// RECURRENCE GUARDED: #5968 r2 F2. `_checkedBytes` recorded every
 		// `clearInlineBlockers` sha256 even when `wholeFile: true`, pinning the
