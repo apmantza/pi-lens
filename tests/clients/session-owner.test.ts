@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	rootForFile,
 	setFirstSession,
@@ -37,7 +38,8 @@ afterEach(() => {
 function folder(name: string): string {
 	const env = setupTestEnvironment("pi-lens-6895-" + name + "-");
 	cleanups.push(env.cleanup);
-	return env.tmpDir;
+	// As `runtime.projectRoot` spells it.
+	return normalizeMapKey(env.tmpDir);
 }
 
 /** The folders of a first session and another one. */

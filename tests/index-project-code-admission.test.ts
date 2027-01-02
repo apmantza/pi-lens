@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PROJECT_CODE_REFUSED } from "../clients/project-trust.js";
 import {
 	endTurn,
@@ -25,7 +25,11 @@ import {
 	startPiSession,
 } from "./support/pi-session.js";
 
-const fixture = piSessionFixture();
+// Not at load: where every case is skipped, no `afterAll` removes the folder.
+let fixture: ReturnType<typeof piSessionFixture>;
+beforeAll(() => {
+	fixture = piSessionFixture();
+});
 const SESSION_TIMEOUT_MS = 90_000;
 
 afterEach(() => {
