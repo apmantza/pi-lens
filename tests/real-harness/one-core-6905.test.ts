@@ -123,6 +123,15 @@ it.runIf(fs.existsSync(distEntry))(
 			expect(secondCloses.bootsWhileTwoOpen).toEqual([1]);
 			expect(secondCloses.bootsAfterReload).toEqual([1, 2]);
 
+			// A subagent its runner disposed sends no session_shutdown.
+			const secondDisposed = await runCase(
+				pkg,
+				work,
+				"second-disposed-then-reload",
+			);
+			expect(secondDisposed.bootsWhileTwoOpen).toEqual([1]);
+			expect(secondDisposed.bootsAfterReload).toEqual([1, 2]);
+
 			const config = await runCase(pkg, work, "reload-config");
 			expect(String(config.before)).toContain("lsp.disabledServers");
 			expect(config.afterHasFinding).toBe(true);

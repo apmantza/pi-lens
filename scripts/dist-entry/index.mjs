@@ -50,20 +50,22 @@ export const createHostPorts = core.createHostPorts;
 // running pi, and Node, which loads core.cjs, would not find it.
 export default (pi) => {
 	const token = {};
+	const release = () => openEntries.delete(token);
 	openEntries.add(token);
 	try {
 		const result = core.default(
 			pi,
 			() => import("@earendil-works/pi-coding-agent"),
+			release,
 		);
 		if (typeof pi?.on === "function") {
 			pi.on("session_shutdown", () => {
-				openEntries.delete(token);
+				release();
 			});
 		}
 		return result;
 	} catch (err) {
-		openEntries.delete(token);
+		release();
 		throw err;
 	}
 };

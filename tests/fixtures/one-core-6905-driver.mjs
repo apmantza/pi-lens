@@ -327,9 +327,14 @@ if (CASE === "late" || CASE === "same-folder" || CASE === "two-sessions-one-relo
 	const lateText = diagnosticLines(B.requests).at(-1) ?? "";
 	let peerASurvived = null;
 	if (CASE === "two-sessions-one-reload") {
+		writeControl(proj, {
+			push: true,
+			delayMs: 0,
+			items: [{ severity: 1, message: "PEERSTILL" }],
+		});
 		await A.session.prompt("a2");
 		await A.session.prompt("a3");
-		peerASurvived = diagnosticLines(A.requests).length > 0;
+		peerASurvived = (diagnosticLines(A.requests).at(-1) ?? "").includes("PEERSTILL");
 	}
 	console.log(
 		JSON.stringify({
@@ -375,7 +380,7 @@ if (CASE === "two-sessions-primary-reload") {
 	const afterAHasFinding = JSON.stringify(A.requests.at(-1)).includes("PEERCONFIG");
 	await B.session.prompt("b1");
 	await B.session.prompt("b2");
-	const peerBAfter = diagnosticLines(B.requests).length > 0;
+	const peerBAfter = (diagnosticLines(B.requests).at(-1) ?? "").includes("PEERCONFIG");
 	console.log(
 		JSON.stringify({
 			case: CASE,
@@ -391,15 +396,17 @@ if (CASE === "two-sessions-primary-reload") {
 	process.exit(0);
 }
 
-if (CASE === "second-closes-then-reload") {
+if (CASE === "second-closes-then-reload" || CASE === "second-disposed-then-reload") {
 	const proj = makeProject("proj", makeConfig());
 	const other = makeProject("other", makeConfig());
 	process.env.SCRIPTED_LSP_CONTROL = path.join(proj, "control.json");
 	const A = await openSession(proj, []);
 	const B = await openSession(other, []);
 	const bootsWhileTwoOpen = boots();
-	// B shuts down via real session_shutdown event; A remains open (1 entry).
-	await B.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+	// B shuts down via real session_shutdown event, or is only disposed, as a
+	// subagent's runner does (no event); A remains open (1 entry).
+	if (CASE === "second-closes-then-reload")
+		await B.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	B.session.dispose?.();
 	// Now A is alone: A's /reload emits session_shutdown (0 entries) -> fresh core.
 	await A.session.reload();
