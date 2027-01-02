@@ -30,10 +30,8 @@ import { getGlobalPiLensDir } from "../../../clients/file-utils.js";
 import { FormatService } from "../../../clients/format-service.js";
 import { clearFormatterRuntimeState } from "../../../clients/formatters.js";
 import { RuffClient } from "../../../clients/ruff-client.js";
-import {
-	acquireWarmWordIndex,
-	analyzeFile,
-} from "../../../clients/mcp/analyze.js";
+import { analyzeFile } from "../../../clients/mcp/analyze.js";
+import { acquireWarmWordIndex } from "../../../clients/word-index-live.js";
 import {
 	buildWordIndex,
 	serializeWordIndex,
@@ -1149,7 +1147,6 @@ describe("#4242 adopted-root runner allowlist", () => {
 
 			const adoptedFile = path.join(fixture.adoptedRoot, "adopted-widget.sh");
 			fs.writeFileSync(adoptedFile, "adopted_widget() { echo widget; }\n");
-			const onWordIndexUpdated = vi.fn();
 
 			const result = await runPipeline(
 				{
@@ -1161,7 +1158,6 @@ describe("#4242 adopted-root runner allowlist", () => {
 					dbg: () => {},
 					getFlag: () => false,
 					wordIndex,
-					onWordIndexUpdated,
 				},
 				{
 					biomeClient: new BiomeClient(),
@@ -1176,7 +1172,6 @@ describe("#4242 adopted-root runner allowlist", () => {
 			expect(
 				wordIndexPostingHits(wordIndex, "widget").map((hit) => hit.file),
 			).toEqual([sessionFile]);
-			expect(onWordIndexUpdated).not.toHaveBeenCalled();
 			expect(
 				(await decisionRows(adoptedFile, "adopted_root_writer_skipped")).map(
 					(row) => row.metadata.writer,

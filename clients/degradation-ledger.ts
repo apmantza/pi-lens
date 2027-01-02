@@ -90,6 +90,8 @@ export type DegradationKind =
 	| "adopted-root-binary-refused"
 	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit, `lens_diagnostic_mark` or a restored edit) is refused. */
 	| "adopted-root-writer-skipped"
+	/** `word-index-refresh-failed`: an edited file did not reach the search index (#6776). */
+	| "word-index-refresh-failed"
 	/**
 	 * `agent-advisory-dropped`: #3748: a model-facing advisory (`clients/agent-nudge.ts`'s queue) never
 	 * reached a `context` call. Subject `cap:<scope id>`: the queue already held

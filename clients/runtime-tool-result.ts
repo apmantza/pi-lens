@@ -159,7 +159,6 @@ import {
 } from "./file-edited.js";
 import { rangesOfLines } from "./line-alignment.js";
 import { getFileStateHash } from "./content-stamp.js";
-import { scheduleWordIndexPersist } from "./word-index.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import {
 	toldBlocker,
@@ -1534,17 +1533,7 @@ async function dispatchPipelineAnalysis(args: {
 				// The settle clock is live because the deferred cascade may reach its
 				// budget derivation before or after turn_end starts waiting.
 				turnEndCascadeSettleStart: () => runtime.getTurnEndCascadeSettleStart(),
-				// #348 phase 2: live reference so the deferred cascade can update the
-				// warm word index in place at the same seam as the graph rebuild.
-				// `runtime.wordIndex` is read fresh (not captured) via this closure-free
-				// property access being re-evaluated at object-literal construction
-				// time here — that's fine because runPipeline reads `ctx.wordIndex`
-				// synchronously into computeCascadeForFile's options before returning
-				// (the deferred part is the cascade's OWN execution, not this handoff).
 				wordIndex: runtime.wordIndex,
-				onWordIndexUpdated: (index) => {
-					scheduleWordIndexPersist(dispatchCwd, index, dbg);
-				},
 				sessionGeneration,
 				// #6296 r5: the owner's cascade cell object, captured at handler entry.
 				cascadeOwner,
@@ -3314,6 +3303,7 @@ export async function handleToolResult(
 					source: "bash-delete",
 					runtime,
 					readGuard: deps.readGuard,
+					wordIndex: runtime.wordIndex,
 					lsp: !getFlag("no-lsp"),
 				}),
 				{

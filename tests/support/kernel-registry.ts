@@ -407,7 +407,7 @@ const PATH_IDENTITY: Kernel = {
 			],
 			reason: LSP_REGISTERED_CACHE_ROOTS,
 		}, // :748, :749
-		"clients/mcp/analyze.ts#path-resolve-keyed": {
+		"clients/word-index-live.ts#path-resolve-keyed": {
 			sites: [
 				"acquireWarmWordIndex:af7516a1",
 				"acquireWarmWordIndex:13b8f995",

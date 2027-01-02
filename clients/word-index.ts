@@ -2602,7 +2602,7 @@ export function deserializeWordIndex(
 
 // --- Published-index notification (#4583) -----------------------------------
 //
-// The MCP-side warm cache (`acquireWarmWordIndex`, clients/mcp/analyze.ts)
+// The MCP-side warm cache (`acquireWarmWordIndex`, clients/word-index-live.ts)
 // caches "checked, nothing usable" per root so a query does not re-read the
 // snapshot on every call. A build that finishes AFTER that entry was created
 // publishes a usable index, and nothing told the cache: every later
@@ -2622,7 +2622,7 @@ export type WordIndexPublishedListener = (
 let wordIndexPublishedListener: WordIndexPublishedListener | undefined;
 
 /**
- * Install the warm-cache subscriber (clients/mcp/analyze.ts); `undefined`
+ * Install the warm-cache subscriber (clients/word-index-live.ts); `undefined`
  * clears it. One slot, because one cache owner exists per process.
  */
 export function setWordIndexPublishedListener(

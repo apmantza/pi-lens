@@ -4,7 +4,7 @@ import {
 	_getWarmWordIndexCacheStateForTests,
 	_resetWarmWordIndexCacheForTests,
 	acquireWarmWordIndex,
-} from "../../clients/mcp/analyze.js";
+} from "../../clients/word-index-live.js";
 import { symbolSearch } from "../../clients/lens-engine.js";
 import {
 	PROJECT_SNAPSHOT_VERSION,

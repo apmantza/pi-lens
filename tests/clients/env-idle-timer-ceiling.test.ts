@@ -41,7 +41,7 @@ import {
 	_getWarmWordIndexCacheStateForTests,
 	_resetWarmWordIndexCacheForTests,
 	acquireWarmWordIndex,
-} from "../../clients/mcp/analyze.js";
+} from "../../clients/word-index-live.js";
 import {
 	PROJECT_SNAPSHOT_VERSION,
 	_resetProjectSnapshotParseCacheForTests,
@@ -188,7 +188,7 @@ const TIMER_MEMBERS: readonly TimerMember[] = [
 			} as never),
 	},
 	{
-		site: "clients/mcp/analyze.ts idleEvictMs",
+		site: "clients/word-index-live.ts idleEvictMs",
 		env: "PI_LENS_WORD_INDEX_IDLE_EVICT_MS",
 		defaultMs: TWENTY_MINUTES,
 		arm: () => {

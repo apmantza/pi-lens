@@ -38,7 +38,7 @@ import { getWordIndexLogPath } from "../../clients/word-index-logger.js";
 import {
 	_resetWarmWordIndexCacheForTests,
 	acquireWarmWordIndex,
-} from "../../clients/mcp/analyze.js";
+} from "../../clients/word-index-live.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,

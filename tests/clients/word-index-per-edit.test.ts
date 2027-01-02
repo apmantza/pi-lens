@@ -1,206 +1,103 @@
 /**
- * #348 phase 2 — the per-edit seam (`computeCascadeForFile`'s `wordIndex`/
- * `fileContent`/`onWordIndexUpdated` options) that updates the warm in-memory
- * word index at the SAME call site as the review-graph rebuild, and the
- * cold-session handoff rule: no index loaded yet ⇒ documented no-op (phase 1's
- * lifecycle/background build owns "cold", never this seam).
+ * #6776 (was #348 phase 2) — `refreshWordIndexForFile`, the one way an edited
+ * file gets into the index, and its cold rule: nothing loaded and no snapshot
+ * means no-op, an edit never builds one.
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReviewGraph } from "../../clients/review-graph/types.js";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
 	buildWordIndex,
 	WORD_INDEX_MAX_BYTES,
 	wordIndexPostingHits,
 } from "../../clients/word-index.js";
+import {
+	_getWarmWordIndexCacheStateForTests,
+	_resetWarmWordIndexCacheForTests,
+	acquireWarmWordIndex,
+	refreshWordIndexForFile,
+} from "../../clients/word-index-live.js";
 import { countClockReads } from "../support/perf-harness.js";
 import { setupTestEnvironment } from "./test-utils.js";
-import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
-const mocks = vi.hoisted(() => ({
-	buildOrUpdateGraph: vi.fn(),
-	computeImpactCascade: vi.fn(),
-	computeTransitiveImpact: vi.fn(() => ({
-		seedFile: "",
-		hits: [],
-		truncated: false,
-		maxDepthReached: 0,
-	})),
-	formatImpactCascade: vi.fn(),
-}));
+describe("refreshWordIndexForFile (#6776)", () => {
+	beforeEach(() => _resetWarmWordIndexCacheForTests());
 
-vi.mock("../../clients/review-graph/service.js", () => ({
-	buildOrUpdateGraph: mocks.buildOrUpdateGraph,
-	computeImpactCascade: mocks.computeImpactCascade,
-	computeTransitiveImpact: mocks.computeTransitiveImpact,
-	formatImpactCascade: mocks.formatImpactCascade,
-}));
-
-function emptyGraph(): ReviewGraph {
-	return {
-		version: "test",
-		builtAt: new Date().toISOString(),
-		nodes: new Map(),
-		edges: [],
-		edgesByFrom: new Map(),
-		edgesByTo: new Map(),
-		fileNodes: new Map(),
-		symbolNodesByFile: new Map(),
-		changedSymbolsByFile: new Map(),
-	};
-}
-
-function noNeighbors(filePath: string) {
-	return {
-		filePath,
-		changedSymbols: [],
-		directImporters: [],
-		directCallers: [],
-		neighborFiles: [],
-		riskFlags: [],
-	};
-}
-
-describe("computeCascadeForFile — word-index per-edit seam (#348 phase 2)", () => {
-	beforeEach(async () => {
-		vi.resetModules();
-		mocks.buildOrUpdateGraph.mockReset().mockResolvedValue(emptyGraph());
-		mocks.computeImpactCascade.mockReset().mockImplementation(noNeighbors);
-		mocks.computeTransitiveImpact.mockReset().mockReturnValue({
-			seedFile: "",
-			hits: [],
-			truncated: false,
-			maxDepthReached: 0,
-		});
-		mocks.formatImpactCascade.mockReset().mockReturnValue(undefined);
-		await installLspServiceDouble();
-		const { resetDispatchBaselines } =
-			await import("../../clients/dispatch/integration.js");
-		resetDispatchBaselines();
-	}, 30_000);
-
-	it("updates the in-memory index with the edited file's content", async () => {
-		const env = setupTestEnvironment("word-index-per-edit-update-");
+	it("puts the file on disk into the session's index, which searches then read", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-");
 		try {
 			const filePath = path.join(env.tmpDir, "src", "widget.ts");
 			fs.mkdirSync(path.dirname(filePath), { recursive: true });
-			const content = "export function renderWidget() { return 1; }";
-			fs.writeFileSync(filePath, content);
-
-			const wordIndex = buildWordIndex([
+			fs.writeFileSync(
+				filePath,
+				"export function renderWidget() { return 1; }",
+			);
+			const sessionIndex = buildWordIndex([
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
-			expect(wordIndex.postings.has("oldwidget")).toBe(true);
-			expect(wordIndex.postings.has("renderwidget")).toBe(false);
+			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
 
-			const onWordIndexUpdated = vi.fn();
-			const { computeCascadeForFile } =
-				await import("../../clients/dispatch/integration.js");
-			await computeCascadeForFile(filePath, env.tmpDir, {
-				turnSeq: 1,
-				writeSeq: 1,
-				fileContent: content,
-				wordIndex,
-				onWordIndexUpdated,
-			});
-
-			expect(wordIndex.postings.has("oldwidget")).toBe(false);
+			expect(sessionIndex.postings.has("oldwidget")).toBe(false);
 			expect(
-				wordIndexPostingHits(wordIndex, "renderwidget").some(
-					(h) => h.file === filePath,
-				),
-			).toBe(true);
-			expect(onWordIndexUpdated).toHaveBeenCalledWith(wordIndex);
-			// The broader runtime.wordIndex -> memory_sample seam remains a remainder:
-			// this PR does not fix the dogfood wordIndex:null observation.
+				wordIndexPostingHits(sessionIndex, "renderwidget").map((h) => h.file),
+			).toEqual([filePath]);
+			const lease = acquireWarmWordIndex(env.tmpDir);
+			expect(lease.index).toBe(sessionIndex);
+			lease.release();
 		} finally {
 			env.cleanup();
 		}
 	});
 
-	it("cold-session handoff: wordIndex null is a no-op (never synchronously builds)", async () => {
-		const env = setupTestEnvironment("word-index-per-edit-cold-");
-		try {
-			const filePath = path.join(env.tmpDir, "src", "widget.ts");
-			fs.mkdirSync(path.dirname(filePath), { recursive: true });
-			const content = "export function renderWidget() {}";
-			fs.writeFileSync(filePath, content);
-
-			const onWordIndexUpdated = vi.fn();
-			const { computeCascadeForFile } =
-				await import("../../clients/dispatch/integration.js");
-			// wordIndex omitted entirely (undefined), matching a cold session where
-			// runtime.wordIndex is still null and nothing is threaded through.
-			await computeCascadeForFile(filePath, env.tmpDir, {
-				turnSeq: 1,
-				writeSeq: 1,
-				fileContent: content,
-				onWordIndexUpdated,
-			});
-
-			expect(onWordIndexUpdated).not.toHaveBeenCalled();
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("no-op when the index has no forward map (pre-phase-2 / deserialized-old-shape)", async () => {
-		const env = setupTestEnvironment("word-index-per-edit-noforward-");
-		try {
-			const filePath = path.join(env.tmpDir, "src", "widget.ts");
-			fs.mkdirSync(path.dirname(filePath), { recursive: true });
-			const content = "export function renderWidget() {}";
-			fs.writeFileSync(filePath, content);
-
-			const wordIndex = buildWordIndex([
-				{ path: filePath, content: "export function oldWidget() {}" },
-			]);
-			delete wordIndex.forward; // simulate a pre-phase-2 index shape
-
-			const onWordIndexUpdated = vi.fn();
-			const { computeCascadeForFile } =
-				await import("../../clients/dispatch/integration.js");
-			await computeCascadeForFile(filePath, env.tmpDir, {
-				turnSeq: 1,
-				writeSeq: 1,
-				fileContent: content,
-				wordIndex,
-				onWordIndexUpdated,
-			});
-
-			// Untouched — no incremental update attempted on a forward-index-less index.
-			expect(wordIndex.postings.has("oldwidget")).toBe(true);
-			expect(onWordIndexUpdated).not.toHaveBeenCalled();
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("no-op when fileContent is undefined (deleted/unreadable file)", async () => {
-		const env = setupTestEnvironment("word-index-per-edit-nocontent-");
+	it("cold: no index loaded and no snapshot is a no-op, never a build", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-");
 		try {
 			const filePath = path.join(env.tmpDir, "src", "widget.ts");
 			fs.mkdirSync(path.dirname(filePath), { recursive: true });
 			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			await refreshWordIndexForFile(filePath, env.tmpDir);
 
-			const wordIndex = buildWordIndex([
+			const lease = acquireWarmWordIndex(env.tmpDir);
+			expect(lease.index).toBeUndefined();
+			lease.release();
+			expect(_getWarmWordIndexCacheStateForTests().size).toBe(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("leaves a session index without a forward map alone", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-");
+		try {
+			const filePath = path.join(env.tmpDir, "src", "widget.ts");
+			fs.mkdirSync(path.dirname(filePath), { recursive: true });
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			const sessionIndex = buildWordIndex([
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
-			const onWordIndexUpdated = vi.fn();
-			const { computeCascadeForFile } =
-				await import("../../clients/dispatch/integration.js");
-			await computeCascadeForFile(filePath, env.tmpDir, {
-				turnSeq: 1,
-				writeSeq: 1,
-				// fileContent intentionally omitted (undefined)
-				wordIndex,
-				onWordIndexUpdated,
-			});
+			delete sessionIndex.forward;
+			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
 
-			expect(wordIndex.postings.has("oldwidget")).toBe(true);
-			expect(onWordIndexUpdated).not.toHaveBeenCalled();
+			expect(sessionIndex.postings.has("oldwidget")).toBe(true);
+			expect(sessionIndex.postings.has("renderwidget")).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("drops a file that is gone", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-");
+		try {
+			const filePath = path.join(env.tmpDir, "src", "widget.ts");
+			fs.mkdirSync(path.dirname(filePath), { recursive: true });
+			const sessionIndex = buildWordIndex([
+				{ path: filePath, content: "export function oldWidget() {}" },
+			]);
+			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
+
+			expect(sessionIndex.docCount).toBe(0);
+			expect(sessionIndex.postings.has("oldwidget")).toBe(false);
 		} finally {
 			env.cleanup();
 		}
@@ -253,14 +150,9 @@ describe("computeCascadeForFile — word-index per-edit seam (#348 phase 2)", ()
 			expect(postingElements).toBeGreaterThan(20_000);
 			expect(oldDistinctTokens).toBeGreaterThan(0);
 
-			const { computeCascadeForFile } =
-				await import("../../clients/dispatch/integration.js");
 			const clockReads = await countClockReads(() =>
-				computeCascadeForFile(filePath, env.tmpDir, {
-					turnSeq: 1,
-					writeSeq: 1,
-					fileContent: content,
-					wordIndex,
+				refreshWordIndexForFile(filePath, env.tmpDir, {
+					sessionIndex: wordIndex,
 				}),
 			);
 
@@ -304,20 +196,12 @@ describe("computeCascadeForFile — word-index per-edit seam (#348 phase 2)", ()
 			]);
 			expect(wordIndex.docLengths.has(filePath)).toBe(true);
 
-			const onWordIndexUpdated = vi.fn();
-			const { computeCascadeForFile } =
-				await import("../../clients/dispatch/integration.js");
-			await computeCascadeForFile(filePath, env.tmpDir, {
-				turnSeq: 1,
-				writeSeq: 1,
-				fileContent: hugeContent,
-				wordIndex,
-				onWordIndexUpdated,
+			await refreshWordIndexForFile(filePath, env.tmpDir, {
+				sessionIndex: wordIndex,
 			});
 
 			expect(wordIndex.docLengths.has(filePath)).toBe(false);
 			expect(wordIndex.forward?.has(filePath)).toBe(false);
-			expect(onWordIndexUpdated).toHaveBeenCalledWith(wordIndex);
 		} finally {
 			env.cleanup();
 		}
