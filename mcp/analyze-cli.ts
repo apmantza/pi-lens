@@ -35,13 +35,10 @@
 
 import { setProjectTrustState } from "../clients/project-trust.js";
 import { declareNoPiHost } from "../clients/host-version.js";
-import { capFindings } from "../clients/findings-cap.js";
 import { withBudget } from "../clients/deadline-utils.js";
-import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { flushExtensionLog, logExtension } from "../clients/extension-log.js";
 import { redactSecrets } from "../clients/redact/secrets.js";
-import type { McpAnalyzeResult } from "../clients/mcp/analyze.js";
-import { verdictUncheckedReason } from "../clients/dispatch/types.js";
+import { editReport } from "../clients/host/edit-report.js";
 import {
 	recordTurnEndOutcome,
 	type HookEdit,
@@ -65,53 +62,6 @@ async function readStdin(): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
 	return Buffer.concat(chunks).toString("utf8");
-}
-
-/** Claude Code runs hooks side by side, so every answer names its file. */
-const heading = ({ filePath }: McpAnalyzeResult, cwd: string): string =>
-	`🔎 pi-lens: ${showPath(toolBaseDir(cwd), filePath)}`;
-
-/** The words for a question, the cold pass and a server older than `told`. */
-function formatReport(result: McpAnalyzeResult, cwd: string): string {
-	const head = heading(result, cwd);
-	if (result.ignored)
-		return `${head} — ignored: ${result.ignored.reason} (not analyzed)`;
-	const notChecked = verdictUncheckedReason(result.verdict);
-	const lines = [
-		// #2420: advisories (hint/info-tier style opinions) reported under their
-		// own label — no longer folded into the warning count on this surface.
-		`${head} — ${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ${result.counts.advisories} advisory(ies)`,
-		...(notChecked === undefined
-			? []
-			: [`  ⚠ not checked: ${notChecked} (no findings is not a clean result)`]),
-	];
-	// Blocking rows first: the cut must not hide what the header counts.
-	const rank = (d: (typeof result.diagnostics)[number]) =>
-		d.semantic === "blocking" ? 0 : 1;
-	const capped = capFindings(result.diagnostics, 30, rank);
-	const ranked = [...capped.kept].sort((a, b) => rank(a) - rank(b));
-	for (const d of ranked) {
-		const marker = d.semantic === "blocking" ? "🔴" : "⚠";
-		const label = d.rule ?? d.tool;
-		lines.push(`  ${marker} L${d.line ?? "?"} ${label}: ${d.message}`);
-	}
-	if (capped.hidden.length > 0) {
-		const hiddenBlocking = capped.hidden.filter(
-			(d) => d.semantic === "blocking",
-		).length;
-		const blockingClause =
-			hiddenBlocking > 0 ? `, including ${hiddenBlocking} blocking` : "";
-		lines.push(`  … ${capped.hidden.length} more${blockingClause}`);
-	}
-	if (
-		result.lsp &&
-		(result.lsp.status === "skipped" || result.lsp.status === "deferred")
-	) {
-		lines.push(
-			"  (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)",
-		);
-	}
-	return lines.join("\n");
 }
 
 interface HookPayload {
@@ -385,18 +335,8 @@ async function main(): Promise<void> {
 		const { flushProbeCache } = await import("../clients/installer/index.js");
 		await flushProbeCache();
 
-		if (result.told !== undefined) {
-			if (result.told)
-				await writeReport(`${heading(result, cwd)}\n${result.told}`, hookMode);
-			process.exit(0);
-		}
-		// A checked file with no findings is the one silent answer (clean → no noise).
-		if (
-			result.counts.diagnostics === 0 &&
-			verdictUncheckedReason(result.verdict) === undefined
-		)
-			process.exit(0);
-		await writeReport(formatReport(result, cwd), hookMode);
+		const report = editReport(result, cwd);
+		if (report !== undefined) await writeReport(report, hookMode);
 		process.exit(0);
 	} catch (err) {
 		const detail = redactSecrets(

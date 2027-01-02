@@ -7,13 +7,10 @@
 import { resolveAnalysisRoot } from "../analysis-root.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
-import {
-	type Diagnostic,
-	unchecked,
-	verdictUncheckedReason,
-} from "../dispatch/types.js";
+import { type Diagnostic, unchecked } from "../dispatch/types.js";
 import { checkEdit } from "../edit-check.js";
 import { HOOK_EDIT_ROUTE, publishEditVerdict } from "../edit-verdict.js";
+import { toldOf } from "../host/edit-report.js";
 import { createSubsystemLogger } from "../extension-log.js";
 import {
 	diffTouchesImports,
@@ -23,7 +20,6 @@ import {
 import { detectFileKind } from "../file-kinds.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { rangesOfLines } from "../line-alignment.js";
-import type { PipelineResult } from "../pipeline.js";
 import {
 	admitFile,
 	analyzeFile,
@@ -98,19 +94,6 @@ export function readHookEdit({
 			(patch as { lines: string[] }[]).flatMap((hunk) => hunk.lines).join("\n"),
 		),
 	};
-}
-
-/** What the agent hears of the edit; nothing only when a check found it clean. */
-function toldOf({ output, told, verdict }: PipelineResult): string {
-	if (told?.allClear) return "";
-	// The pipeline says once that a check is not done (#5258), and the hook's
-	// agent has no status line that still says so beside a later reply.
-	const reason =
-		!told?.uncheckedSaid && verdict && verdictUncheckedReason(verdict);
-	const unsaid = reason
-		? `\u26a0 not checked: ${reason} (no findings is not a clean result)`
-		: "";
-	return [output.trim(), unsaid].filter(Boolean).join("\n\n");
 }
 
 /**
