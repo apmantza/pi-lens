@@ -595,7 +595,7 @@ describe("#5968: another session's stored blocker counts in its own tree only", 
 			runtime.projectRoot = repoA;
 			runtime.setTelemetryIdentity({ sessionId: "session-here" });
 			const cache = new CacheManager(false);
-			const store = (testFailures: boolean) => {
+			const store = (testFailures: boolean, projectSeqEnd = 0) => {
 				const text = `${file}: broken`;
 				writeGitGuardRecord(cache, runtime, repoA, {
 					content: text,
@@ -605,7 +605,7 @@ describe("#5968: another session's stored blocker counts in its own tree only", 
 					blockingFiles: [file],
 					sessionId: "another-session",
 					projectSeqStart: 0,
-					projectSeqEnd: 0,
+					projectSeqEnd,
 					fileSeqByPath: {},
 					fileContentHashes: {},
 					testFailures,
@@ -620,6 +620,14 @@ describe("#5968: another session's stored blocker counts in its own tree only", 
 			store(false);
 			expect(verdict(inB)).toEqual({ block: false });
 			expect(verdict(inA).reason).toContain("broken");
+
+			// Missing, in a record no longer current: A's commit cannot be judged.
+			store(false, 1);
+			const away = path.join(repoA, "away.ts");
+			fs.renameSync(file, away);
+			expect(verdict(inB)).toEqual({ block: false });
+			expect(verdict(inA).reason).toContain("(session_mismatch)");
+			fs.renameSync(away, file);
 
 			fs.writeFileSync(file, "export const fixed = 1;\n");
 			verdict(inA);

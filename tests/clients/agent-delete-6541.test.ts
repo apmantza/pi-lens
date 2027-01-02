@@ -113,7 +113,7 @@ afterEach(() => {
 async function bash(
 	command: string,
 	opts: { isError?: boolean; flags?: string[]; cwd?: string } = {},
-): Promise<void> {
+): ReturnType<typeof handleToolResult> {
 	const cwd = opts.cwd ?? root;
 	const toolCallId = `c${++calls}`;
 	const shared = {
@@ -140,7 +140,7 @@ async function bash(
 	} catch {
 		expect(opts.isError).toBe(true);
 	}
-	await handleToolResult({
+	return handleToolResult({
 		...shared,
 		cwd,
 		event: {
@@ -685,8 +685,30 @@ describe("the commit gate after a delete", () => {
 			"app.ts imports gone.ts, which was deleted after pi-lens recorded a blocker in it",
 		);
 		expect(commit().block).toBe(false);
+		// RECURRENCE GUARDED: #5968 takes a released record back when its file holds
+		// the recorded bytes, which an importer nobody edited always does.
+		expect(commit().block).toBe(false);
 		// The finding is still on screen, out of date.
 		expect(reads(found)).toBe("not checked, stale finding");
+	});
+
+	it("says a commit ran unchecked only where --lens-guard is on", async () => {
+		// RECURRENCE GUARDED: #5968: `lens_diagnostics` releases an outside fix
+		// too, so without the flag a result would credit a guard that is off.
+		const file = blocked("app.ts", "bad();\n", "lsp", {
+			takenAt: Date.now() - 1_000,
+		});
+		fs.writeFileSync(file, "good();\n");
+		runtime.blockers.retireInlineBlockersChangedOnDisk({
+			sessionId: undefined,
+		});
+		const off = await bash("git commit -m x", { isError: true });
+		expect(JSON.stringify(off ?? {})).not.toContain("not checked");
+		const on = await bash("git commit -m x", {
+			isError: true,
+			flags: ["lens-guard"],
+		});
+		expect(JSON.stringify(on)).toContain("not checked: app.ts");
 	});
 
 	it("keeps an ast-grep finding on an importer as a current blocker", async () => {
