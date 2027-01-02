@@ -1131,6 +1131,28 @@ describe("#4242 adopted-root runner allowlist", () => {
 
 	// #4242 remainder, pi half: the per-edit cascade's word-index update is
 	// SESSION state, so a file in an adopted (read-only) root must not enter it.
+	// #6776: only an edit refreshes the index. The cold hook analyzes with no
+	// cache refresh, and it must not write the index from its short process.
+	it("leaves the word index alone for an analysis that refreshes no cache", async () => {
+		const fixture = adoptedFixture();
+		try {
+			const filePath = path.join(fixture.sessionRoot, "notes.md");
+			fs.writeFileSync(filePath, "renderWidget\n");
+			const sessionIndex = buildWordIndex([
+				{ path: filePath, content: "oldWidget\n" },
+			]);
+			acquireWarmWordIndex(fixture.sessionRoot, sessionIndex).release();
+
+			await analyzeFile(filePath, fixture.sessionRoot, {
+				flags: { "no-lsp": true },
+			});
+
+			expect(sessionIndex.postings.has("renderwidget")).toBe(false);
+		} finally {
+			fixture.cleanup();
+		}
+	});
+
 	// Driven through the real write pipeline, whose deferred cascade the host
 	// runs unawaited.
 	it("leaves the session word index unchanged for an adopted-root edit", async () => {
