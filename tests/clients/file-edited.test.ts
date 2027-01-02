@@ -14,7 +14,7 @@ import {
 	type FileEdited,
 	recordFileEdited,
 } from "../../clients/file-edited.js";
-import { readHookEdit } from "../../clients/mcp/hook-edit.js";
+import { readHookEdit } from "../../clients/host/claude-edit.js";
 import { readProjectChanges } from "../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
