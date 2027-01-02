@@ -550,7 +550,9 @@ function readGradleCounts(
 			passed += Number(suite[1]) - Number(suite[2]);
 			skipped += Number(suite[2]);
 		}
-	} catch {
+	} catch (error) {
+		// Another build layout keeps its reports elsewhere: none here to open.
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		recordDegradationOnce({
 			kind: "test-report-unread",
 			subject: dir,
@@ -3278,9 +3280,12 @@ export class TestRunnerClient {
 			matched = true;
 		}
 
-		const rspecSummary = output.match(
-			/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?(?:,\s+(\d+)\s+pending)?/i,
-		);
+		// The runner prints its own summary last, after what the tests print.
+		const rspecSummary = [
+			...output.matchAll(
+				/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?(?:,\s+(\d+)\s+pending)?/gi,
+			),
+		].at(-1);
 		if (rspecSummary) {
 			const total = Number.parseInt(rspecSummary[1], 10);
 			failed = Number.parseInt(rspecSummary[2], 10);
@@ -3289,9 +3294,11 @@ export class TestRunnerClient {
 			matched = true;
 		}
 
-		const minitestSummary = output.match(
-			/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?(?:,\s+(\d+)\s+skips)?/i,
-		);
+		const minitestSummary = [
+			...output.matchAll(
+				/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?(?:,\s+(\d+)\s+skips)?/gi,
+			),
+		].at(-1);
 		if (minitestSummary) {
 			const total = Number.parseInt(minitestSummary[1], 10);
 			const failures = Number.parseInt(minitestSummary[2], 10);

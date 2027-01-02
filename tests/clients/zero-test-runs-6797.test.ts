@@ -24,6 +24,7 @@ import { CacheManager } from "../../clients/cache-manager.js";
 import { mergeGitGuardTestFailure } from "../../clients/git-guard.js";
 import { projectCodeAdmission } from "../../clients/project-code-admission.js";
 import type { TestRunnerFindingsCache } from "../../clients/project-diagnostics/runner-adapters/runner-findings.js";
+import { peekTestFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { RUNNERS, TestRunnerClient } from "../../clients/test-runner-client.js";
 import { startTurnEndTests } from "../../clients/turn-end/test-runs.js";
@@ -172,6 +173,29 @@ describe("#6797 what a green run counts", () => {
 		expect((await run("gradle", "")).passed).toBe(passed);
 	});
 
+	it("records nothing when gradle keeps its reports elsewhere", async () => {
+		const unread = () =>
+			getDegradationSummary().find((g) => g.kind === "test-report-unread")
+				?.count ?? 0;
+		const before = unread();
+		await run("gradle", "> Task :app:testDebugUnitTest\n");
+		expect(unread()).toBe(before);
+	});
+
+	it.each([
+		["rspec", "0 examples, 0 failures\n", "rspec-pass.txt"],
+		[
+			"minitest",
+			"0 runs, 0 assertions, 0 failures, 0 errors\n",
+			"minitest-pass.txt",
+		],
+	])(
+		"%s: a summary the tests print does not count",
+		async (r, printed, file) => {
+			expect((await run(r, printed + fixture(file))).passed).toBe(1);
+		},
+	);
+
 	it("asks maven for the counts a quiet run drops", async () => {
 		await run("maven", "");
 		expect(vi.mocked(safeSpawnAsync).mock.lastCall?.[1]).toContain("-B");
@@ -192,6 +216,7 @@ describe("#6797 what a green run counts", () => {
 	it.each([
 		["maven", "mvn-nosource.txt", "[ERROR] compilation failed\n"],
 		["go", "go-nofiles.txt", "error: setup failed\n"],
+		["gradle", "gradle-nosource.txt", "error: the daemon disappeared\n"],
 	])(
 		"%s: a no-test marker does not make a red run a verdict",
 		async (r, f, e) => {
@@ -249,6 +274,7 @@ async function turnEnd(runner: string, output: string, unread?: string) {
 	await done;
 	return {
 		lines,
+		cacheManager,
 		record: cacheManager.readCache<TestRunnerFindingsCache>(
 			"test-runner-findings",
 			cwd,
@@ -267,13 +293,18 @@ describe("#6797 a zero-test run at turn end", () => {
 		["gradle", "gradle-nosource.txt", "0 skipped"],
 		["minitest", "minitest-skip.txt", "1 skipped"],
 	])("%s says so and lifts no hold", async (runner, file, skipped) => {
-		const { record, held, lines } = await turnEnd(runner, fixture(file));
+		const { record, held, lines, cacheManager } = await turnEnd(
+			runner,
+			fixture(file),
+		);
 		expect(lines.join("\n")).toContain("NONE 0p/0f");
 		expect(record?.content).toBe(
 			`[Tests] ∅ No test ran (${skipped}) — ${runner}. This is not a pass.`,
 		);
 		expect(record?.runnerErrorOnly).toBe(true);
 		expect(held).toHaveLength(1);
+		const told = peekTestFindings(cacheManager, cwd)?.messages[0].content;
+		expect(told).toContain("Note from last turn's test run (advisory");
 	});
 
 	it("never replaces a finding nobody has read", async () => {
