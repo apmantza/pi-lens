@@ -6748,8 +6748,15 @@ export async function runLspCascade({
 	for (const cascadeFx of tracked(selected)) {
 		const base = LSP_FIXTURES.find((f) => f.lang === cascadeFx.lang);
 		const fx = { ...base, ...cascadeFx };
-		const push = (state, detail, diags = 0) =>
-			rows.push({ lang: fx.lang, runner: fx.serverHint, state, detail, diags });
+		const push = (state, detail, diags = 0, choice) =>
+			rows.push({
+				lang: fx.lang,
+				runner: fx.serverHint,
+				state,
+				detail,
+				diags,
+				...(choice && { choice }),
+			});
 		await ensureFixtureTools(
 			fx.tools ?? [],
 			install
@@ -6977,7 +6984,7 @@ export async function runLspCascade({
 					editStart,
 				);
 			const row = cascadeRow(fx, measured);
-			push(row.state, row.detail, row.diags);
+			push(row.state, row.detail, row.diags, row.choice);
 		} catch (err) {
 			push("fail", `cascade error: ${err?.message ?? err}`);
 		} finally {

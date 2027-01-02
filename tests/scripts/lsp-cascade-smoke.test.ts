@@ -922,6 +922,7 @@ describe("runLspCascade (#1712)", () => {
 		expect(times.rows[0]).toMatchObject({
 			lang: "typescript7",
 			state: "pass",
+			choice: "right",
 			attempts: 1,
 			timeToConclusiveMs: expect.any(Number),
 			neighbours: { "src/b.ts": "findings", "src/c.ts": "findings" },
