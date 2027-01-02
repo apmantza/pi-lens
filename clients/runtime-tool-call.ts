@@ -10,7 +10,7 @@ import { isTestFileName } from "./file-role.js";
 import { noteDeleteOperands } from "./agent-delete.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import {
-	adoptMissingRecordBlockers,
+	adoptStoredBlockers,
 	commandOnlyReads,
 	evaluateGitGuard,
 	isGitCommitOrPushAttempt,
@@ -760,7 +760,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	// #6746: after the HEAD look, which carries what a checkout moved.
 	const commits =
 		getFlag("lens-guard") && isGitCommitOrPushAttempt(toolName, event.input);
-	if (commits) adoptMissingRecordBlockers(runtime, cacheManager, sessionCwd);
+	if (commits) adoptStoredBlockers(runtime, cacheManager, sessionCwd);
 	if (headRoot) await lookForGoneBlockedFiles(headRoot, runtime, ctx.signal);
 	// #5553: every writer but a classified host `write` or `edit` that names a
 	// file it is about to change takes the pre-edit seed here, before the write

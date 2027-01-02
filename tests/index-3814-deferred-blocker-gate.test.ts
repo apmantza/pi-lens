@@ -854,7 +854,7 @@ describe("#3814: deferred blocking findings gate the commit", () => {
 
 	// Recurrence (r1 M3): the deferred recording refreshed the latch but not the
 	// persisted guard record, so across a session boundary the deferred blocker
-	// let the commit through while an inline blocker blocked as `session_mismatch`.
+	// let the commit through while an inline blocker blocked.
 	//
 	// The INLINE half of this loop moved to tier 2 (#4632 slice 4,
 	// `tests/index-4632-s4-tool-call-verdict.test.ts`): its blocker needs no
@@ -863,11 +863,11 @@ describe("#3814: deferred blocking findings gate the commit", () => {
 	// running are both observable. What stays here is the deferred half.
 	//
 	// #5905: a fork and a reload hand the open blockers on, so their gate names
-	// this one; a new session and a resume of another one still hold a record
-	// they cannot confirm.
+	// this one; a new session and a resume of another one read the stored record
+	// and name its file (#5968).
 	for (const [reason, named] of [
-		["new", "session_mismatch"],
-		["resume", "session_mismatch"],
+		["new", "Another session recorded a blocker in"],
+		["resume", "Another session recorded a blocker in"],
 		["fork", "alpha is not a function"],
 		["reload", "alpha is not a function"],
 	] as const) {

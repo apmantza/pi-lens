@@ -23,7 +23,10 @@ import {
 	checkoutInScopeAt,
 	evaluateGitGuard,
 	resolveCommitScope,
+	uncheckedCommitNotice,
+	writeGitGuardRecord,
 } from "../../clients/git-guard.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -574,6 +577,66 @@ describe("#4941: resolveCommitScope reads only forms it can place in a tree", ()
 			const fromMain = scopeOf("git commit -m wip", main);
 			expect(fromMain?.contains(inMain)).toBe(true);
 			expect(fromMain?.contains(inLinked)).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#5968: another session's stored blocker counts in its own tree only", () => {
+	it("lets a commit elsewhere run unless that session's tests fail, and names a released file only where it lies", () => {
+		// RECURRENCE GUARDED: #4941 through #5968: a section of repository A held
+		// B's commit as `session_mismatch`, and B's result would name A's file.
+		const env = setupTestEnvironment("pi-lens-5968-scope-");
+		try {
+			const repoA = repo(env.tmpDir, "a");
+			const repoB = repo(env.tmpDir, "b");
+			const file = path.join(repoA, "src", "a.ts");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = repoA;
+			runtime.setTelemetryIdentity({ sessionId: "session-here" });
+			const cache = new CacheManager(false);
+			const store = (testFailures: boolean, projectSeqEnd = 0) => {
+				const text = `${file}: broken`;
+				writeGitGuardRecord(cache, runtime, repoA, {
+					content: text,
+					blockerContent: text,
+					hasBlockers: true,
+					affectedFiles: [file],
+					blockingFiles: [file],
+					sessionId: "another-session",
+					projectSeqStart: 0,
+					projectSeqEnd,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+					testFailures,
+				});
+			};
+			const inA = commit(`git -C ${repoA} commit -m x`);
+			const inB = commit(`git -C ${repoB} commit -m x`);
+			const verdict = (invocation: typeof inA) =>
+				evaluateGitGuard(runtime, cache, repoA, "pi", undefined, invocation);
+			store(true);
+			expect(verdict(inB).reason).toContain("(session_mismatch)");
+			store(false);
+			expect(verdict(inB)).toEqual({ block: false });
+			expect(verdict(inA).reason).toContain("broken");
+
+			// Missing, in a record no longer current: A's commit cannot be judged.
+			store(false, 1);
+			const away = path.join(repoA, "away.ts");
+			fs.renameSync(file, away);
+			expect(verdict(inB)).toEqual({ block: false });
+			expect(verdict(inA).reason).toContain("(session_mismatch)");
+			fs.renameSync(away, file);
+
+			fs.writeFileSync(file, "export const fixed = 1;\n");
+			verdict(inA);
+			expect(verdict(inA)).toEqual({ block: false });
+			expect(uncheckedCommitNotice(runtime, repoA, inB)).toBeUndefined();
+			expect(uncheckedCommitNotice(runtime, repoA, inA)).toContain(
+				toDisplayPath("src/a.ts"),
+			);
 		} finally {
 			env.cleanup();
 		}

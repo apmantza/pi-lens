@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -14,10 +15,12 @@ import {
 	retireInlineBlockerAndResyncGuard,
 	retireSettledGitGuardRecord,
 	syncGitGuardRecord,
+	uncheckedCommitNotice,
 	writeGitGuardRecord,
 	type BlockerPartition,
 	type TurnEndFindingsCache,
 } from "../../clients/git-guard.js";
+import { hashFileBytes } from "../../clients/content-stamp.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { formatDiagnostics } from "../../clients/dispatch/utils/format-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -29,6 +32,7 @@ import {
 import { normalizeFilePath } from "../../clients/path-utils.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import {
 	getDegradationSummary,
@@ -1405,9 +1409,10 @@ describe("#4725: the record's writers read it whatever its age", () => {
 			expect(after?.blockerContent).toContain("issue 2 is unsafe");
 			expect(after?.blockerContent).not.toContain("issue 1 is unsafe");
 			const refusal = evaluateGitGuard(runtime, cache, env.tmpDir);
-			expect(refusal).toMatchObject({ block: true, unknown: true });
-			expect(refusal.reason).toContain("session_mismatch");
-			expect(refusal.reason).toContain("The record names blockers in b.ts ");
+			expect(refusal.block).toBe(true);
+			expect(refusal.reason).toContain(
+				"Another session recorded a blocker in b.ts.",
+			);
 			expect(refusal.reason).toContain("write each file again");
 
 			syncGitGuardRecord(runtime, cache, env.tmpDir, files[1], "session", true);
@@ -1798,10 +1803,15 @@ describe("#4725: the record's writers read it whatever its age", () => {
 				}),
 				env.tmpDir,
 			);
-			const reason = evaluateGitGuard(runtime, cache, env.tmpDir).reason ?? "";
-			expect(reason).toContain(
-				"The record names blockers in a.ts, b.ts, c.ts, d.ts, e.ts and 1 more that pi-lens cannot confirm.",
+			const named = evaluateGitGuard(runtime, cache, env.tmpDir).reason;
+			expect(named).toContain(
+				"Another session recorded a blocker in a.ts, b.ts, c.ts, d.ts, e.ts and 1 more.",
 			);
+			// With every section let go, the other session's failing run still holds.
+			for (const file of files)
+				syncGitGuardRecord(runtime, cache, env.tmpDir, file, "session", true);
+			const reason = evaluateGitGuard(runtime, cache, env.tmpDir).reason;
+			expect(reason).toContain("(session_mismatch)");
 			expect(reason).toContain(
 				"Run the failing tests again: a passing run clears them.",
 			);
@@ -2065,8 +2075,10 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 				false,
 			);
 			const refusal = evaluateGitGuard(runtime, cache, env.tmpDir);
-			expect(refusal).toMatchObject({ block: true, unknown: true });
-			expect(refusal.reason).toContain("The record names blockers in a.ts ");
+			expect(refusal.block).toBe(true);
+			expect(refusal.reason).toContain(
+				"Another session recorded a blocker in a.ts.",
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -2463,7 +2475,7 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 
 	it("releases the latch about a record when a passing run deletes that record", () => {
 		// RECURRENCE GUARDED: #4733 r1 F4. The passing run (the action the
-		// refusal named) deleted the record and left `session_mismatch`
+		// refusal named) deleted the record and left the reason about it
 		// latched, so the gate still refused, with a different remedy.
 		const env = setupTestEnvironment("pi-lens-git-guard-4733-latch-");
 		try {
@@ -2488,7 +2500,12 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 			);
 			ageRecord(env.tmpDir);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, other, "session", true);
-			expect(runtime.gitGuardCacheUnknownFor()).toBe("session_mismatch");
+			// #5968: another file's write latches nothing about that record.
+			expect(runtime.gitGuardCacheUnknownFor()).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cache, env.tmpDir).reason).toContain(
+				"Run the failing tests again",
+			);
+			runtime.markGitGuardCacheUnknown("cache_write_failed", env.tmpDir);
 
 			clearGitGuardTestFailure(cache, env.tmpDir, runtime, [testFile]);
 
@@ -2533,16 +2550,16 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 		// outside path unchanged, so the model-facing refusal printed it.
 		const env = setupTestEnvironment("pi-lens-git-guard-4733-outside-");
 		try {
-			const inside = path.join(env.tmpDir, "a.ts");
-			const outside = path.join(
-				path.dirname(env.tmpDir),
-				"outside-4733-probe",
-				"secret.ts",
-			);
-			fs.writeFileSync(inside, "const x = 1;\n");
-			const runtime = sessionA(env.tmpDir);
+			const proj = path.join(env.tmpDir, "proj");
+			const inside = path.join(proj, "a.ts");
+			const outside = path.join(env.tmpDir, "outside-4733-probe", "secret.ts");
+			for (const file of [outside, inside]) {
+				fs.mkdirSync(path.dirname(file), { recursive: true });
+				fs.writeFileSync(file, "const x = 1;\n");
+			}
+			const runtime = sessionA(proj);
 			const cache = new CacheManager(false);
-			const text = composerSections([inside, outside]);
+			const text = composerSections([outside, inside]);
 			cache.writeCache(
 				"turn-end-findings",
 				record({
@@ -2553,13 +2570,13 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 					blockingFiles: [inside, outside],
 					sessionId: "an-earlier-session",
 				}),
-				env.tmpDir,
+				proj,
 			);
 
-			const reason = evaluateGitGuard(runtime, cache, env.tmpDir).reason ?? "";
+			const reason = evaluateGitGuard(runtime, cache, proj).reason ?? "";
 
 			expect(reason).toContain(
-				"The record names blockers in a.ts and 1 file outside the project that pi-lens cannot confirm.",
+				"Another session recorded a blocker in a.ts and 1 file outside the project.",
 			);
 			expect(reason).not.toContain("outside-4733-probe");
 		} finally {
@@ -2727,9 +2744,10 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 				consumeTurnEndFindings(cache, env.tmpDir, runtime),
 			).toBeUndefined();
 			const refusal = evaluateGitGuard(runtime, cache, env.tmpDir);
-			expect(refusal).toMatchObject({ block: true, unknown: true });
-			expect(refusal.reason).toContain("session_mismatch");
-			expect(refusal.reason).toContain("The record names blockers in a.ts ");
+			expect(refusal.block).toBe(true);
+			expect(refusal.reason).toContain(
+				"Another session recorded a blocker in a.ts.",
+			);
 
 			syncGitGuardRecord(runtime, cache, env.tmpDir, theirs, "session", true);
 
@@ -2898,7 +2916,7 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 			expect(owners(after)).toEqual([EARLIER]);
 			expect(after?.blockerContent).toBe(composerSections([theirs]));
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).reason).toContain(
-				"The record names blockers in a.ts ",
+				"Another session recorded a blocker in a.ts.",
 			);
 		} finally {
 			env.cleanup();
@@ -3168,6 +3186,7 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 					blockerContent: theirText,
 					blockingFiles: [theirs],
 					blockerWrittenAt: expect.any(Number),
+					contentHashes: expect.any(Object),
 				},
 			]);
 			expect(dropped).toEqual({ gone: true, noFile: false });
@@ -3177,7 +3196,7 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 		}
 	});
 
-	it("refuses this session's own record while it carries another session's section, and names both files", () => {
+	it("refuses this session's own record while it carries another session's section, and names that file", () => {
 		// RECURRENCE GUARDED: #4738. The gate's session check read the record's
 		// one owner, so a record under this session's id judged another
 		// session's carried blocker as this session's own evidence.
@@ -3209,10 +3228,9 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 
 			const refusal = evaluateGitGuard(runtime, cache, env.tmpDir);
 
-			expect(refusal).toMatchObject({ block: true, unknown: true });
-			expect(refusal.reason).toContain("(session_mismatch)");
+			expect(refusal.block).toBe(true);
 			expect(refusal.reason).toContain(
-				"The record names blockers in b.ts, a.ts ",
+				"Another session recorded a blocker in a.ts.",
 			);
 		} finally {
 			env.cleanup();
@@ -3269,6 +3287,13 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 					{
 						...own,
 						carriedBlockers: [{ ...partition, blockingFiles: [file, 7] }],
+					},
+				],
+				[
+					"a hash not a string",
+					{
+						...own,
+						carriedBlockers: [{ ...partition, contentHashes: { [file]: 1 } }],
 					},
 				],
 				["a null partition", { ...own, carriedBlockers: [null] }],
@@ -3329,17 +3354,20 @@ describe("#4738: each session's blocker sections keep their owner", () => {
 					carriedBlockers: [theirsCarried],
 				}),
 			);
+			const theirBytes = storedData(cache, env.tmpDir)?.carriedBlockers?.[0]
+				?.contentHashes;
+			expect(Object.keys(theirBytes ?? {})).toHaveLength(1);
 
 			mergeGitGuardTestFailure(cache, env.tmpDir, runtime, "FAIL 0p/1f", [
 				testFile,
 			]);
 			expect(storedData(cache, env.tmpDir)?.carriedBlockers).toEqual([
-				theirsCarried,
+				{ ...theirsCarried, contentHashes: theirBytes },
 			]);
 
 			clearGitGuardTestFailure(cache, env.tmpDir, runtime, [testFile]);
 			expect(storedData(cache, env.tmpDir)?.carriedBlockers).toEqual([
-				theirsCarried,
+				{ ...theirsCarried, contentHashes: theirBytes },
 			]);
 		} finally {
 			env.cleanup();
@@ -3623,6 +3651,47 @@ describe("#4750: another session's text no file owns expires by its own write st
 			env.cleanup();
 		}
 	});
+
+	it.each([
+		["content that is no text", { blockerContent: ["not text"] }],
+		["file entries that are no path", { blockingFiles: [7, null, " "] }],
+	])(
+		"lets an expired partition with %s go at a turn end, and never throws on it",
+		(_label, damage) => {
+			// RECURRENCE GUARDED: #5968. The shape check does not type these fields,
+			// so a reader that split them unguarded threw in the turn-end hook.
+			const env = setupTestEnvironment("pi-lens-git-guard-5968-damaged-");
+			try {
+				const theirs = path.join(env.tmpDir, "a.ts");
+				fs.writeFileSync(theirs, "x;\n");
+				const runtime = sessionA(env.tmpDir);
+				const cache = new CacheManager(false);
+				const damaged = {
+					...laneRecord([theirs], EXPIRED()),
+					...damage,
+				} as unknown as TurnEndFindingsCache;
+				cache.writeCache("turn-end-findings", damaged, env.tmpDir);
+
+				expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(true);
+				const { carried, dropped } = readTurnEndGuardRecord(
+					cache,
+					runtime,
+					env.tmpDir,
+				);
+				expect(carried).toEqual([]);
+				expect(dropped).toEqual({ gone: false, noFile: true });
+				// A writer stamps a stored record back; its text need not be text.
+				if ("blockerContent" in damage) {
+					writeGitGuardRecord(cache, runtime, env.tmpDir, damaged);
+					expect(
+						storedData(cache, env.tmpDir)?.blockerContentHashes ?? {},
+					).toEqual({});
+				}
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 
 	it("a settled turn end drops another session's expired text no file owns, keeps its live file section, and logs one row", () => {
 		// RECURRENCE GUARDED: #4750. The settled turn end kept another session's
@@ -4239,7 +4308,7 @@ describe("#4921: a turn end's own partition is its turn session's", () => {
 				foreignRecord([theirs], SUBAGENT),
 			);
 			runtime.markGitGuardCacheUnknown("cache_stale", env.tmpDir);
-			const foreignRemedy = "The record names blockers in subagent.ts";
+			const foreignRemedy = "Another session recorded a blocker in subagent.ts";
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).reason).toContain(
 				foreignRemedy,
 			);
@@ -4474,6 +4543,702 @@ describe("#4943: the turn-end delivery slot answers to the session it is address
 			expect(
 				readAs(cache, env.tmpDir, runtime, "session-A").delivered,
 			).toContain("addressed to no one");
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#5968: another session's stored section is judged by its file", () => {
+	/** Another session's record over `names`, and a session that only reads it. */
+	function storedFor(
+		tmpDir: string,
+		names: readonly string[],
+		change: (stored: TurnEndFindingsCache) => TurnEndFindingsCache = (stored) =>
+			stored,
+	) {
+		const files = names.map((name) => path.join(tmpDir, name));
+		for (const file of files) fs.writeFileSync(file, "debugger;\n");
+		const runtime = sessionA(tmpDir);
+		const cache = new CacheManager(false);
+		writeGitGuardRecord(cache, runtime, tmpDir, foreignRecord(files));
+		const stored = storedData(cache, tmpDir);
+		if (!stored) throw new Error("no record was stored");
+		cache.writeCache(
+			"turn-end-findings",
+			change(stored as TurnEndFindingsCache),
+			tmpDir,
+		);
+		return {
+			files,
+			runtime,
+			cache,
+			commit: () => evaluateGitGuard(runtime, cache, tmpDir),
+			fixOutside: () => {
+				for (const file of files) fs.writeFileSync(file, "const x = 1;\n");
+			},
+		};
+	}
+
+	it("names three of the files the commit carries unchecked and counts the rest, once", () => {
+		// RECURRENCE GUARDED: #5968. A passing commit said nothing, so an agent
+		// took "the gate let it through" for "the file is clean".
+		const env = setupTestEnvironment("pi-lens-5968-notice-");
+		try {
+			const names = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+			const { runtime, commit, fixOutside } = storedFor(env.tmpDir, names);
+			fixOutside();
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+			const notice = (command: string) =>
+				uncheckedCommitNotice(runtime, env.tmpDir, {
+					toolName: "bash",
+					input: { command },
+				});
+			expect(notice("git status")).toBeUndefined();
+			expect(notice("git commit -m x")).toContain(
+				"with 5 files not checked: a.ts, b.ts, c.ts and 2 more.",
+			);
+			expect(notice("git commit -m x")).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		[
+			"a record with no hash for the file, as older versions wrote",
+			(stored: TurnEndFindingsCache) => ({
+				...stored,
+				fileContentHashes: {},
+				blockerContentHashes: undefined,
+			}),
+		],
+		[
+			"a file that could not be read when it was recorded",
+			(stored: TurnEndFindingsCache) => ({
+				...stored,
+				blockerContentHashes: Object.fromEntries(
+					Object.keys(stored.blockerContentHashes ?? {}).map((key) => [
+						key,
+						"unreadable:EACCES",
+					]),
+				),
+			}),
+		],
+	])("keeps refusing for %s: unknown is not changed", (_label, change) => {
+		// RECURRENCE GUARDED: the silent release #5968's decision rules out: with
+		// no bytes to compare, nothing says the file was fixed.
+		const env = setupTestEnvironment("pi-lens-5968-unknown-");
+		try {
+			const { commit, fixOutside } = storedFor(env.tmpDir, ["a.ts"], change);
+			fixOutside();
+			for (let turn = 0; turn < 3; turn += 1)
+				expect(commit().reason).toContain(
+					"Another session recorded a blocker in a.ts.",
+				);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps refusing after this session's own check of the file reached no whole-file verdict", () => {
+		// RECURRENCE GUARDED: #4733 r1 F2 through the #5968 release: bytes this
+		// session wrote and could not fully check are no outside change.
+		const env = setupTestEnvironment("pi-lens-5968-partial-");
+		try {
+			const { files, runtime, cache, commit, fixOutside } = storedFor(
+				env.tmpDir,
+				["a.ts"],
+			);
+			fixOutside();
+			runtime.blockers.clearInlineBlockers(
+				files[0] ?? "",
+				runtime.nextWriteIndex(),
+				undefined,
+				{ authored: true, sha256: hashFileBytes(files[0] ?? "") },
+			);
+			syncGitGuardRecord(runtime, cache, env.tmpDir);
+			for (let turn = 0; turn < 3; turn += 1)
+				expect(commit().reason).toContain(
+					"Another session recorded a blocker in a.ts.",
+				);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each(["clean check", "new blocker"] as const)(
+		"does not call a released file unchecked after this session's own %s of it",
+		(answer) => {
+			// RECURRENCE GUARDED: a notice that outlives the check it asks for
+			// (#5968): it would name a file pi-lens has read since.
+			const env = setupTestEnvironment("pi-lens-5968-answered-");
+			try {
+				const { files, runtime, commit, fixOutside } = storedFor(env.tmpDir, [
+					"a.ts",
+				]);
+				const file = files[0] ?? "";
+				fixOutside();
+				commit();
+				expect(commit()).toEqual({ block: false });
+				if (answer === "new blocker") ownBlocker(runtime, file);
+				else runtime.blockers.clearInlineBlockers(file, 99);
+				expect(
+					uncheckedCommitNotice(runtime, env.tmpDir, {
+						toolName: "bash",
+						input: { command: "git commit -m x" },
+					}),
+				).toBeUndefined();
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	it("lets nothing go while the same session's text names no file", () => {
+		// RECURRENCE GUARDED: #4750 through the #5968 release: a CVE report that
+		// names no file is answered by no outside fix beside it.
+		const env = setupTestEnvironment("pi-lens-5968-unowned-");
+		try {
+			const { commit, fixOutside } = storedFor(
+				env.tmpDir,
+				["a.ts"],
+				(stored) => ({
+					...stored,
+					blockerContent: `CRITICAL CVE-1\n\n${stored.blockerContent}`,
+				}),
+			);
+			fixOutside();
+			for (let turn = 0; turn < 3; turn += 1)
+				expect(commit().reason).toContain("(session_mismatch)");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("still refuses for a missing file the stored record is no longer current about", () => {
+		// RECURRENCE GUARDED: #6746: nothing asked git where the file went, so a
+		// commit that carries the blocked bytes at a new path must not pass.
+		const env = setupTestEnvironment("pi-lens-5968-missing-");
+		try {
+			const { files, commit } = storedFor(env.tmpDir, ["a.ts"], (stored) => ({
+				...stored,
+				projectSeqEnd: stored.projectSeqEnd + 1,
+			}));
+			fs.renameSync(files[0] ?? "", path.join(env.tmpDir, "moved.ts"));
+			expect(commit().reason).toContain("(session_mismatch)");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("takes the released section out without storing that session's other blockers here", () => {
+		// RECURRENCE GUARDED: #5052 (a blocker stored in a cache its own session
+		// does not write, so that session's fix never takes it out).
+		const env = setupTestEnvironment("pi-lens-5968-trim-");
+		try {
+			const { runtime, cache, commit, fixOutside } = storedFor(env.tmpDir, [
+				"a.ts",
+			]);
+			const live = path.join(env.tmpDir, "b.ts");
+			fs.writeFileSync(live, "debugger;\n");
+			runtime.blockers.recordInlineBlockers(
+				live,
+				"still broken",
+				runtime.nextWriteIndex(),
+				["tsc"],
+				[1],
+				{ size: 10, sha256: hashFileBytes(live) },
+				undefined,
+				undefined,
+				undefined,
+				EARLIER,
+			);
+			fixOutside();
+			commit();
+			expect(commit().reason).toContain("still broken");
+			expect(storedData(cache, env.tmpDir)).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("stores the hash of the bytes this session's newest blocker was found in", () => {
+		// RECURRENCE GUARDED: a slip of #5968 itself: the stored hash was kept
+		// through the owner's own next blocking write, so the next process read
+		// that write as an outside change and let the blocker go.
+		const env = setupTestEnvironment("pi-lens-5968-own-hash-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			const runtime = sessionA(env.tmpDir);
+			const cache = new CacheManager(false);
+			for (const [bytes, baseline] of [
+				["debugger;\n", true],
+				["debugger; // again\n", true],
+				["debugger; // no baseline\n", false],
+			] as const) {
+				fs.writeFileSync(file, bytes);
+				runtime.blockers.recordInlineBlockers(
+					file,
+					"still broken",
+					runtime.nextWriteIndex(),
+					["tsc"],
+					[1],
+					baseline
+						? { size: bytes.length, sha256: hashFileBytes(file) }
+						: undefined,
+				);
+				syncGitGuardRecord(runtime, cache, env.tmpDir, file);
+				expect(
+					Object.values(storedData(cache, env.tmpDir)?.fileContentHashes ?? {}),
+				).toEqual([hashFileBytes(file)]);
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("refuses again for the same outside change once the recorded bytes were back in between", () => {
+		// RECURRENCE GUARDED: #5968's decision, a change starts its own refusal: a
+		// refusal spent before a revert let the later change through unnamed.
+		const env = setupTestEnvironment("pi-lens-5968-again-");
+		try {
+			const { files, commit, fixOutside } = storedFor(env.tmpDir, ["a.ts"]);
+			fixOutside();
+			expect(commit().reason).toContain("changed outside pi-lens");
+			fs.writeFileSync(files[0] ?? "", "debugger;\n");
+			expect(commit().reason).toContain("issue 1 is unsafe");
+			fixOutside();
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps the blocker out of this session's own store", () => {
+		// RECURRENCE GUARDED: a design slip of #5968 itself: judged in the ledger
+		// and left there, another session's blocker joined this one's turn end.
+		const env = setupTestEnvironment("pi-lens-5968-aside-");
+		try {
+			const { commit, runtime } = storedFor(env.tmpDir, ["a.ts"]);
+			expect(commit().block).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("still holds a newer blocker another session records after this session released an earlier one, and never skips a hashless verdict", () => {
+		// RECURRENCE GUARDED: #5968 r2 F1. `_released` was keyed by path only,
+		// so after this session released v1, a newer blocker another session
+		// recorded at v2 was skipped at adoption and deleted by `letGo`.
+		const env = setupTestEnvironment("pi-lens-5968-f1-newer-verdict-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			const writeAsOtherSession = (body: string, msg: string) => {
+				fs.writeFileSync(file, body);
+				const otherRuntime = new RuntimeCoordinator();
+				otherRuntime.projectRoot = env.tmpDir;
+				otherRuntime.setTelemetryIdentity({ sessionId: "session-other" });
+				const otherCache = new CacheManager(false);
+				const text = `${file}: ${msg}`;
+				writeGitGuardRecord(otherCache, otherRuntime, env.tmpDir, {
+					content: text,
+					blockerContent: text,
+					hasBlockers: true,
+					affectedFiles: [file],
+					blockingFiles: [file],
+					sessionId: "session-other",
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+				});
+			};
+
+			// Other session records blocker at v1; this session fixes outside and releases it.
+			writeAsOtherSession("debugger; // v1\n", "error in v1");
+			const runtime = sessionA(env.tmpDir);
+			const cache = new CacheManager(false);
+			const inv = {
+				toolName: "bash",
+				input: { command: "git commit -m wip" },
+			};
+			const commit = () =>
+				evaluateGitGuard(runtime, cache, env.tmpDir, "pi", undefined, inv);
+			expect(commit().reason).toContain("error in v1");
+			fs.writeFileSync(file, "export const v2 = 2;\n");
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+			expect(uncheckedCommitNotice(runtime, env.tmpDir, inv)).toContain("a.ts");
+
+			// Other session records a NEW blocker at v2: this session must adopt and refuse, and keep the record.
+			writeAsOtherSession("export const v2 = 2;\n", "NEW error in v2");
+			const afterNew = commit();
+			expect(afterNew.block).toBe(true);
+			expect(afterNew.reason).toContain("NEW error in v2");
+			expect(storedData(cache, env.tmpDir)?.hasBlockers).toBe(true);
+
+			// Fail closed: a stored verdict without a hash never matches an earlier release.
+			const hashlessText = `${file}: hashless blocker`;
+			cache.writeCache(
+				"turn-end-findings",
+				{
+					content: hashlessText,
+					blockerContent: hashlessText,
+					hasBlockers: true,
+					affectedFiles: [file],
+					blockingFiles: [file],
+					sessionId: "session-other",
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+				},
+				env.tmpDir,
+			);
+			const afterHashless = commit();
+			expect(afterHashless.block).toBe(true);
+			expect(afterHashless.reason).toContain("hashless blocker");
+			expect(storedData(cache, env.tmpDir)?.hasBlockers).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps another session's newer blocker when an older one it released comes back and is let go again", () => {
+		// RECURRENCE GUARDED: #5968 r3 F9. The older verdict came back with its
+		// bytes, and letting it go again deleted the other session's newer section
+		// by path, so the commit passed at the very bytes that section blocks.
+		const env = setupTestEnvironment("pi-lens-5968-f9-older-returns-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			const [v1, v2, v3] = ["debugger; // v1\n", "let v2 = ;\n", "// v3\n"];
+			const cache = new CacheManager(false);
+			const otherSessionBlocks = (body: string, message: string) => {
+				fs.writeFileSync(file, body);
+				const other = new RuntimeCoordinator();
+				other.projectRoot = env.tmpDir;
+				other.setTelemetryIdentity({ sessionId: "session-other" });
+				const text = `${file}: ${message}`;
+				writeGitGuardRecord(new CacheManager(false), other, env.tmpDir, {
+					...foreignRecord([file]),
+					content: text,
+					blockerContent: text,
+					sessionId: "session-other",
+				});
+			};
+			const runtime = sessionA(env.tmpDir);
+			const commitAt = (body: string) => {
+				fs.writeFileSync(file, body);
+				return evaluateGitGuard(runtime, cache, env.tmpDir);
+			};
+
+			otherSessionBlocks(v1, "error in v1");
+			expect(commitAt(v2).block).toBe(true);
+			expect(commitAt(v2)).toEqual({ block: false });
+
+			otherSessionBlocks(v2, "error in v2");
+			expect(commitAt(v3).reason).toContain("changed outside pi-lens");
+			expect(commitAt(v1).reason).toContain("error in v1");
+			// Back at the bytes the newer verdict is about: never let through.
+			for (let attempt = 0; attempt < 4; attempt++)
+				expect(commitAt(v2).block).toBe(true);
+			expect(commitAt(v2).reason).toContain("error in v2");
+			expect(storedData(cache, env.tmpDir)?.hasBlockers).toBe(true);
+
+			// An outside fix still ends it: refused a bounded number of times.
+			const atFix = [0, 1, 2, 3].map(() => commitAt(v3).block);
+			expect(atFix.at(-1)).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("judges a record with one hash per file, as versions before this one wrote, by that hash", () => {
+		// RECURRENCE GUARDED: #5968 r4. Without the older field as its answer, the
+		// blocker of an upgraded project's record could never be let go.
+		const env = setupTestEnvironment("pi-lens-5968-one-hash-");
+		try {
+			const { commit, fixOutside } = storedFor(
+				env.tmpDir,
+				["a.ts"],
+				(stored) => ({ ...stored, blockerContentHashes: undefined }),
+			);
+			fixOutside();
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("refuses a record whose section hashes are no hashes", () => {
+		// RECURRENCE GUARDED: #5968 r4. A field the gate decides by is read only in
+		// its known form; a damaged one is a damaged record.
+		const env = setupTestEnvironment("pi-lens-5968-bad-hashes-");
+		try {
+			const { commit, fixOutside } = storedFor(
+				env.tmpDir,
+				["a.ts"],
+				(stored) =>
+					({
+						...stored,
+						blockerContentHashes: Object.fromEntries(
+							Object.keys(stored.blockerContentHashes ?? {}).map((key) => [
+								key,
+								1,
+							]),
+						),
+					}) as unknown as TurnEndFindingsCache,
+			);
+			fixOutside();
+			for (let turn = 0; turn < 3; turn += 1)
+				expect(commit().reason).toContain("(cache_malformed)");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps each session's own bytes when both hold a blocker in one file and a write elsewhere rewrites the record", () => {
+		// RECURRENCE GUARDED: #5968 r4. The record held one hash per file, so a
+		// write of b.ts gave the other session's newer section of a.ts the bytes of
+		// this session's older one. Letting the older one go then deleted both.
+		const env = setupTestEnvironment("pi-lens-5968-own-bytes-");
+		try {
+			const [a, b] = ["a.ts", "b.ts"].map((name) =>
+				path.join(env.tmpDir, name),
+			);
+			const cache = new CacheManager(false);
+			const runtime = sessionA(env.tmpDir);
+			const blocks = (by: RuntimeCoordinator, file: string, text: string) => {
+				const bytes = fs.readFileSync(file);
+				by.blockers.recordInlineBlockers(
+					file,
+					text,
+					undefined,
+					undefined,
+					undefined,
+					{
+						size: bytes.length,
+						sha256: createHash("sha256").update(bytes).digest("hex"),
+					},
+					undefined,
+					undefined,
+					// Before the next write, whatever the clock's grain.
+					Date.now() - 10_000,
+				);
+			};
+			const mine = (file: string, body: string) => {
+				fs.writeFileSync(file, body);
+				blocks(runtime, file, `mine in ${path.basename(file)}`);
+				syncGitGuardRecord(runtime, cache, env.tmpDir, file);
+			};
+			mine(a, "debugger; // v1\n");
+			fs.writeFileSync(a, "let v2 = ;\n");
+			const other = new RuntimeCoordinator();
+			other.projectRoot = env.tmpDir;
+			other.setTelemetryIdentity({ sessionId: "session-other" });
+			blocks(other, a, "theirs in a.ts");
+			syncGitGuardRecord(other, new CacheManager(false), env.tmpDir, a);
+			mine(b, "debugger; // b\n");
+			fs.writeFileSync(b, "fixed;\n");
+			runtime.blockers.clearInlineBlockers(b);
+			syncGitGuardRecord(runtime, cache, env.tmpDir, b, "session", true);
+
+			const attempts = [0, 1, 2, 3, 4].map(() =>
+				evaluateGitGuard(runtime, cache, env.tmpDir),
+			);
+			expect(attempts.map(({ block }) => block)).toEqual(
+				attempts.map(() => true),
+			);
+			expect(attempts.at(-1)?.reason).toContain("theirs in a.ts");
+
+			// An outside fix still ends it: refused a bounded number of times.
+			fs.writeFileSync(a, "fixed;\n");
+			const atFix = [0, 1, 2, 3].map(
+				() => evaluateGitGuard(runtime, cache, env.tmpDir).block,
+			);
+			expect(atFix.at(-1)).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps a section's own bytes while text no file owns stands beside it", () => {
+		// RECURRENCE GUARDED: #5968 r5. Unowned text emptied the section's hashes,
+		// so once the report expired the fixed bytes were stored as the blocked
+		// ones and every commit was refused.
+		const env = setupTestEnvironment("pi-lens-5968-mixed-");
+		try {
+			const a = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(a, "debugger;\n");
+			const blocked = hashFileBytes(a);
+			const runtime = sessionA(env.tmpDir);
+			const cache = new CacheManager(false);
+			const record = foreignRecord([a]);
+			writeGitGuardRecord(cache, runtime, env.tmpDir, {
+				...record,
+				blockerContent: `CRITICAL CVE-1\n\n${record.blockerContent}`,
+			});
+			fs.writeFileSync(a, "fixed;\n");
+			// The report expired: a turn end carries the file section alone.
+			const mixed = storedData(cache, env.tmpDir) as TurnEndFindingsCache;
+			writeGitGuardRecord(cache, runtime, env.tmpDir, {
+				...mixed,
+				blockerContent: record.blockerContent,
+			});
+			expect(
+				Object.values(storedData(cache, env.tmpDir)?.fileContentHashes ?? {}),
+			).toEqual([blocked]);
+			expect(
+				[0, 1].map(() => evaluateGitGuard(runtime, cache, env.tmpDir).block),
+			).toEqual([true, false]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		["the same bytes", false, undefined, true],
+		["bytes nobody could read", true, "unreadable:EACCES", true],
+		["bytes this session has checked since", true, undefined, false],
+	])(
+		"lets a suppressed row of this session answer for a section only when that is about older bytes: %s",
+		(_name, rewritten, storedHash, block) => {
+			// RECURRENCE GUARDED: #5968 r5. Any live row counted as a judgement, so
+			// a finding marked false-positive let another session's blocker in the
+			// same file through. A write of the file by this session ends the hold.
+			const env = setupTestEnvironment("pi-lens-5968-suppressed-");
+			try {
+				const a = path.join(env.tmpDir, "a.ts");
+				const runtime = sessionA(env.tmpDir);
+				const other = new RuntimeCoordinator();
+				other.projectRoot = env.tmpDir;
+				other.setTelemetryIdentity({ sessionId: "session-other" });
+				const cache = new CacheManager(false);
+				const blocks = (by: RuntimeCoordinator, text: string) => {
+					const size = fs.statSync(a).size;
+					by.blockers.recordInlineBlockers(
+						a,
+						text,
+						undefined,
+						undefined,
+						undefined,
+						{ size, sha256: hashFileBytes(a) },
+						undefined,
+						undefined,
+						Date.now() - 10_000,
+					);
+				};
+				fs.writeFileSync(a, "debugger;\n");
+				blocks(other, "theirs");
+				syncGitGuardRecord(other, cache, env.tmpDir, a);
+				if (storedHash) {
+					const stored = storedData(cache, env.tmpDir) as TurnEndFindingsCache;
+					const [key = ""] = Object.keys(stored.blockerContentHashes ?? {});
+					cache.writeCache(
+						"turn-end-findings",
+						{ ...stored, blockerContentHashes: { [key]: storedHash } },
+						env.tmpDir,
+					);
+				}
+				if (rewritten) fs.writeFileSync(a, "debugger; // v2\n");
+				blocks(runtime, "marked here");
+				runtime.blockers.applyInlineBlockerPolicyVerdicts([a]);
+				expect(
+					[0, 1, 2].map(
+						() => evaluateGitGuard(runtime, cache, env.tmpDir).block,
+					),
+				).toEqual([block, block, block]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	it("drops the checked-bytes pin after a whole-file clean check so returning to those bytes follows the outside-fix release", () => {
+		// RECURRENCE GUARDED: #5968 r2 F2. `_checkedBytes` recorded every
+		// `clearInlineBlockers` sha256 even when `wholeFile: true`, pinning the
+		// path forever if an outside fix returned to those clean bytes.
+		const env = setupTestEnvironment("pi-lens-5968-f2-whole-clean-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export const cleanX = 1;\n");
+			const hashX = hashFileBytes(file);
+			const runtime = sessionA(env.tmpDir);
+			// First a partial check pins X, then a whole-file clean check drops the pin.
+			runtime.blockers.clearInlineBlockers(
+				file,
+				runtime.nextWriteIndex(),
+				undefined,
+				{ authored: true, sha256: hashX, wholeFile: false },
+			);
+			runtime.blockers.clearInlineBlockers(
+				file,
+				runtime.nextWriteIndex(),
+				undefined,
+				{ authored: true, sha256: hashX, wholeFile: true },
+			);
+
+			// Another session stores a blocker at Y; outside fix returns file to X.
+			fs.writeFileSync(file, "debugger; // Y\n");
+			const cache = new CacheManager(false);
+			writeGitGuardRecord(cache, runtime, env.tmpDir, foreignRecord([file]));
+			fs.writeFileSync(file, "export const cleanX = 1;\n");
+
+			const commit = () => evaluateGitGuard(runtime, cache, env.tmpDir);
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("routes the unchecked-commit notice into withheldNotices so an abandoned slow tool_result still delivers it", async () => {
+		// RECURRENCE GUARDED: #5968 r2 F3. `handleToolResult` consumed the
+		// notice before awaiting its re-entry, so when the host's read-only wall
+		// abandoned the handler the notice was lost instead of riding
+		// `withheldNotices`.
+		const env = setupTestEnvironment("pi-lens-5968-f3-withheld-");
+		try {
+			const { runtime, cache, commit, fixOutside } = storedFor(env.tmpDir, [
+				"a.ts",
+			]);
+			fixOutside();
+			commit();
+			expect(commit()).toEqual({ block: false });
+
+			const withheldNotices: string[] = [];
+			const result = await handleToolResult({
+				event: {
+					toolName: "bash",
+					input: { command: "git commit -m wip" },
+					content: [{ type: "text", text: "committed" }],
+					isError: false,
+				},
+				getFlag: (name) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager: cache,
+				resetLSPService: async () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+				cwd: env.tmpDir,
+				withheldNotices,
+				hostDelivery: { abandoned: true },
+			});
+			expect(withheldNotices).toHaveLength(1);
+			expect(withheldNotices[0]).toContain("not checked: a.ts");
+			expect(
+				result?.content?.some(
+					(part) =>
+						part.type === "text" &&
+						Boolean(part.text?.includes("not checked: a.ts")),
+				),
+			).toBe(true);
 		} finally {
 			env.cleanup();
 		}

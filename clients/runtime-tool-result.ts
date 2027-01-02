@@ -64,6 +64,7 @@ import {
 } from "./file-utils.js";
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
+import { uncheckedCommitNotice } from "./git-guard.js";
 import { publishAgentDeletes, takeDeletedOperands } from "./agent-delete.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
 import {
@@ -2081,6 +2082,26 @@ export async function handleToolResult(
 					_mutationSourceOverride: "partial-apply",
 				}),
 			);
+	}
+	// #5968: what the gate let this commit carry unchecked. Said once, so the
+	// re-entry carries none.
+	const unchecked = deps.getFlag("lens-guard")
+		? uncheckedCommitNotice(
+				deps.runtime,
+				deps.cwd ?? deps.runtime.projectRoot,
+				deps.event,
+			)
+		: undefined;
+	if (unchecked !== undefined) {
+		// #5968: if the host's read-only wall abandons this handler, its existing
+		// withheldNotices fallback still delivers the notice at the next context.
+		deps.withheldNotices?.push(unchecked);
+		const result = await handleToolResult(deps);
+		const content = result?.content ?? deps.event.content;
+		return {
+			...result,
+			content: [...content, { type: "text", text: unchecked }],
+		};
 	}
 	const {
 		event,

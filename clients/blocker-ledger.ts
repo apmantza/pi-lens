@@ -16,7 +16,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { hashFileBytes } from "./content-stamp.js";
+import { getFileStateHash, hashFileBytes } from "./content-stamp.js";
 import {
 	incrementDegradationCount,
 	recordDegradationOnce,
@@ -269,9 +269,12 @@ export function outsideChangeOf(
 	entry: InlineBlockerRecord,
 ): "fresh" | "changed" | "unknown" {
 	const facts = statFindingPath(entry.filePath);
+	// A record taken from the stored one has no read stamp: its hash decides.
 	const freshness =
 		entry.recordedAtMs === undefined
-			? "indeterminate"
+			? entry.recordedHash === undefined || facts.state !== "present"
+				? "indeterminate"
+				: "stale"
 			: freshnessFromMtime({
 					mtimeMs: facts.state === "present" ? facts.mtimeMs : undefined,
 					referenceMs: entry.recordedAtMs,
@@ -459,12 +462,19 @@ export interface InlineBlockerRecord {
 	 */
 	recordedHash?: string;
 	/**
-	 * #5999 D1: the commit gate refused once because the file changed outside
-	 * pi-lens after this record's binding read it, and nothing has read it
-	 * since (`retireInlineBlockersChangedOnDisk`). The next gate that finds it
-	 * still changed retires the record. A re-arm or a new verdict drops it.
+	 * #5999 D1: what the commit gate last refused for once: the hash of the
+	 * bytes an outside change left, or the gone path (the file's own, or its
+	 * import's). Nothing has read the file since
+	 * (`retireInlineBlockersChangedOnDisk`). The next gate that finds the same
+	 * retires the record, and another change is refused for again (#5968). A
+	 * re-arm, a new verdict or the recorded bytes coming back drops it.
 	 */
-	outsideChangeRefused?: true | undefined;
+	outsideChangeRefused?: string | undefined;
+	/**
+	 * #5968: another session's, taken from the stored record for one judgement
+	 * of the commit gate ({@link BlockerLedger.setStoredAside}).
+	 */
+	stored?: true | undefined;
 	/**
 	 * #6541: the absolute path of the deleted file this record's file imports
 	 * ({@link BlockerLedger.markImportGone}). While that path is missing, the
@@ -572,6 +582,13 @@ export type FileGone =
 	| "unknown"
 	| { unchecked: readonly string[] };
 
+/** A record an outside change let go, and the bytes its verdict was about. */
+interface RetiredBlocker {
+	filePath: string;
+	owner: string | undefined;
+	recordedHash: string | undefined;
+}
+
 /** One record the commit gate refuses for once, and why. */
 export interface RefusedBlocker {
 	filePath: string;
@@ -579,6 +596,8 @@ export interface RefusedBlocker {
 	goneImport?: string | undefined;
 	/** Its own file is missing, when that is why. */
 	fileGone?: FileGone | undefined;
+	/** #5968: a session other than the committing one recorded it. */
+	otherSession: boolean;
 }
 
 /**
@@ -750,8 +769,38 @@ export class BlockerLedger {
 		new PathKeyedMap<ResolvedBlockerFile>(normalizeMapKey);
 	private _resolvedBlockerFilesDropped = 0;
 
+	/**
+	 * #5968: blockers the commit gate or the session read let go because their
+	 * file changed outside pi-lens, and no check has read since. The recorded
+	 * bytes coming back put the blocker back, and the commit that passes names
+	 * the file once (`takeUntoldReleases`). One per path that held a blocker, until
+	 * `session_start`.
+	 */
+	private readonly _released = new PathKeyedMap<{
+		blocker: InlineBlockerRecord;
+		told: boolean;
+	}>(normalizeMapKey);
+
+	/**
+	 * #5968: what the gate last refused for on a blocker it took from the stored
+	 * record (`setStoredAside`), and the recorded bytes that was about.
+	 */
+	private readonly _storedRefusals = new PathKeyedMap<
+		Pick<InlineBlockerRecord, "recordedHash" | "outsideChangeRefused">
+	>(normalizeMapKey);
+
+	/**
+	 * #5968: the bytes a check here last read without a whole-file clean verdict,
+	 * for a file whose only blocker is in the stored record. Those bytes are no
+	 * outside change; a whole-file clean check drops the pin.
+	 */
+	private readonly _checkedBytes = new PathKeyedMap<string>(normalizeMapKey);
+
 	/** Every record and its side state: `session_start` (`resetForSession`). */
 	clear(): void {
+		this._released.clear();
+		this._storedRefusals.clear();
+		this._checkedBytes.clear();
 		this._pendingInlineBlockers.clear();
 		this._owedRunners.clear();
 		this._owedAnchors.clear();
@@ -816,6 +865,11 @@ export class BlockerLedger {
 			: undefined;
 	}
 
+	/** The file's live record, a suppressed one too. */
+	inlineBlockerAt(filePath: string): InlineBlockerRecord | undefined {
+		return this._pendingInlineBlockers.get(filePath);
+	}
+
 	/** #4921: whether a record (or its Resolved note) is `sessionId`'s turn's. */
 	private ownedBy(
 		entry: { session?: string },
@@ -864,6 +918,7 @@ export class BlockerLedger {
 		// retirement of the same file — the agent is blocked on it again, so a
 		// carried "Resolved" entry would be a false claim.
 		this._resolvedBlockerFilesThisTurn.delete(filePath);
+		this._released.delete(filePath);
 		this._pendingInlineBlockers.set(filePath, {
 			filePath,
 			summary,
@@ -1434,7 +1489,11 @@ export class BlockerLedger {
 				writeOrderToken(orderTurn, writeIndex),
 				false,
 			);
+		if (analysis?.wholeFile) this._checkedBytes.delete(filePath);
+		else if (analysis?.sha256 !== undefined)
+			this._checkedBytes.set(filePath, analysis.sha256);
 		this._pendingInlineBlockers.delete(filePath);
+		this._released.delete(filePath);
 		return true;
 	}
 
@@ -1490,7 +1549,7 @@ export class BlockerLedger {
 	 * settles any other.
 	 *
 	 * #6746: a carried record leaves its old path here, and a stored copy of it
-	 * is older from now on (`adoptMissingBlocker`). One with no destination stays
+	 * is older from now on (`adoptStoredBlocker`). One with no destination stays
 	 * where it is, with what the change knows of the file (`uncarried`).
 	 */
 	carryMovedBlockers(
@@ -1543,26 +1602,52 @@ export class BlockerLedger {
 	}
 
 	/**
-	 * #6746: a blocker only the stored gate record knows, whose file is missing.
-	 * It takes the same steps as a record of this process, and enters once: any
-	 * verdict or move of the path in this process is newer than the stored copy.
+	 * #6746, #5968: a blocker only the stored gate record knows. It takes the
+	 * same steps as a record of this process. One whose file is missing enters
+	 * once: any verdict or move of the path in this process is newer than the
+	 * stored copy. One whose file is there is still in the stored record because
+	 * no check of this process settled it, so it enters at every commit.
 	 */
-	adoptMissingBlocker(
+	adoptStoredBlocker(
 		blocker: Omit<InlineBlockerRecord, "session">,
 		sessionId: string | undefined,
 	): void {
 		// Both keys read now: on Windows the map's own key is of the live file.
 		const key = normalizeMapKey(blocker.filePath);
 		if (
+			this.wasReleased(blocker.filePath, blocker.recordedHash) ||
 			this.peekInlineBlockers().some(
 				({ filePath }) => normalizeMapKey(filePath) === key,
 			) ||
-			!this._inlineBlockerWriteOrder.shouldWrite(key, 0)
+			(statFindingPath(blocker.filePath).state === "missing" &&
+				!this._inlineBlockerWriteOrder.shouldWrite(key, 0))
 		)
 			return;
+		const spent = this._storedRefusals.get(blocker.filePath);
+		const checked = this._checkedBytes.get(blocker.filePath);
 		this._pendingInlineBlockers.set(blocker.filePath, {
 			...blocker,
+			...(blocker.stored &&
+				spent?.recordedHash === blocker.recordedHash &&
+				spent),
+			...(checked !== undefined &&
+				checked === getFileStateHash(blocker.filePath) && {
+					recordedHash: checked,
+				}),
 			...this.ctx.recordSession(sessionId),
+		});
+	}
+
+	/** #5968: ends the gate's look at the stored record's blockers. */
+	setStoredAside(): void {
+		this.rebuildInlineBlockers((filePath, blocker) => {
+			if (!blocker.stored) return blocker;
+			const { recordedHash, outsideChangeRefused } = blocker;
+			this._storedRefusals.set(filePath, {
+				...(recordedHash !== undefined && { recordedHash }),
+				outsideChangeRefused,
+			});
+			return undefined;
 		});
 	}
 
@@ -2084,7 +2169,7 @@ export class BlockerLedger {
 	}
 
 	/**
-	 * #5932: retire `of`'s records whose own file changed on disk after the read
+	 * #5932: retire the records whose own file changed on disk after the read
 	 * the record's binding names (`outsideChangeOf`). Such a record is no longer
 	 * evidence of a live blocker, and the file reads as not checked, never as
 	 * clean. Bytes a read found blocked are no change (a revert, a touch): the
@@ -2107,7 +2192,12 @@ export class BlockerLedger {
 	 * file's record stays (`holdOwnWrite`).
 	 *
 	 * The session read and the commit gate call this before they read the
-	 * store, each for its own session, as `retireForeignRowsOfMissingFiles`.
+	 * store. The session read retires its own session's records. The gate judges
+	 * every session's (#5968): a blocker belongs to its file, so an outside fix
+	 * lets go of it the same way whoever recorded it.
+	 *
+	 * #5968: a retired record is set aside (`_released`), and comes back here
+	 * when its file holds the recorded bytes again.
 	 *
 	 * #6541: a record whose import was deleted (`goneImport`) takes the same two
 	 * steps at the gate, while the import is still missing: once it is back the
@@ -2127,12 +2217,17 @@ export class BlockerLedger {
 		/** The commit gate, and the tree its command commits (#4941). */
 		gate?: { inScope: ((filePath: string) => boolean) | undefined };
 	}): {
-		retired: Array<{ filePath: string; owner: string | undefined }>;
+		retired: RetiredBlocker[];
 		refused: RefusedBlocker[];
 	} {
-		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
-		const refused = of.gate ? this.refuseMissingFiles(of.gate.inScope) : [];
-		for (const existing of this.getInlineBlockersSnapshot(of)) {
+		const retired: RetiredBlocker[] = [];
+		this.restoreReverted();
+		const refused = of.gate
+			? this.refuseMissingFiles(of.gate.inScope, of.sessionId)
+			: [];
+		for (const existing of this.getInlineBlockersSnapshot(
+			of.gate ? undefined : of,
+		)) {
 			if (this._ownWritesRunning.has(existing.filePath)) continue;
 			const inScope = of.gate?.inScope;
 			if (inScope && !inScope(existing.filePath)) continue;
@@ -2144,23 +2239,46 @@ export class BlockerLedger {
 				statFindingPath(existing.goneImport).state === "missing"
 					? existing.goneImport
 					: undefined;
-			if (change !== "changed" && goneImport === undefined) continue;
+			if (change !== "changed" && goneImport === undefined) {
+				if (change === "fresh" && existing.outsideChangeRefused !== undefined)
+					this._pendingInlineBlockers.set(existing.filePath, {
+						...existing,
+						outsideChangeRefused: undefined,
+					});
+				continue;
+			}
+			const seen = goneImport ?? getFileStateHash(existing.filePath);
 			if (
 				of.gate &&
 				!existing.policySuppressed &&
-				existing.outsideChangeRefused !== true
+				existing.outsideChangeRefused !== seen
 			) {
 				this._pendingInlineBlockers.set(existing.filePath, {
 					...existing,
-					outsideChangeRefused: true,
+					outsideChangeRefused: seen,
 				});
-				refused.push({ filePath: existing.filePath, goneImport });
+				refused.push({
+					filePath: existing.filePath,
+					goneImport,
+					otherSession: !this.ownedBy(existing, of.sessionId),
+				});
 				continue;
 			}
 			this._pendingInlineBlockers.delete(existing.filePath);
+			if (goneImport === undefined)
+				this._released.set(existing.filePath, {
+					blocker: {
+						...existing,
+						analysisAnchor: undefined,
+						outsideChangeRefused: undefined,
+						stored: undefined,
+					},
+					told: false,
+				});
 			retired.push({
 				filePath: existing.filePath,
 				owner: existing.session ?? this.ctx.turnSession(undefined),
+				recordedHash: existing.recordedHash,
 			});
 			recordDegradationOnce({
 				kind: "inline-blocker-file-changed",
@@ -2175,12 +2293,52 @@ export class BlockerLedger {
 	}
 
 	/**
+	 * #5968: whether this stored verdict (path + recordedHash) was let go and is
+	 * not back. A verdict without a hash never matches (fail closed).
+	 */
+	wasReleased(filePath: string, recordedHash: string | undefined): boolean {
+		if (recordedHash === undefined) return false;
+		return this._released.get(filePath)?.blocker.recordedHash === recordedHash;
+	}
+
+	/** #5968: a released blocker whose file holds the recorded bytes again is back. */
+	private restoreReverted(): void {
+		for (const { blocker } of this._released.values()) {
+			if (
+				blocker.recordedHash === undefined ||
+				getFileStateHash(blocker.filePath) !== blocker.recordedHash
+			)
+				continue;
+			this._released.delete(blocker.filePath);
+			this._pendingInlineBlockers.set(blocker.filePath, blocker);
+		}
+	}
+
+	/**
+	 * #5968: the files in scope whose blocker was let go unchecked, for the one
+	 * commit that names them.
+	 */
+	takeUntoldReleases(
+		inScope: ((filePath: string) => boolean) | undefined,
+	): string[] {
+		const files: string[] = [];
+		for (const release of this._released.values()) {
+			const { filePath } = release.blocker;
+			if (release.told || (inScope && !inScope(filePath))) continue;
+			release.told = true;
+			files.push(filePath);
+		}
+		return files;
+	}
+
+	/**
 	 * #6746: the gate's step for records whose own file is missing. A deleted file
 	 * holds no commit (#5950 B1). Any other is refused for once, with what is
 	 * known; the record stays for the answer or the file to come back.
 	 */
 	private refuseMissingFiles(
 		inScope: ((filePath: string) => boolean) | undefined,
+		sessionId: string | undefined,
 	): RefusedBlocker[] {
 		const refused: RefusedBlocker[] = [];
 		this.rebuildInlineBlockers((filePath, blocker) => {
@@ -2198,8 +2356,12 @@ export class BlockerLedger {
 				return blocker;
 			}
 			const fileGone = blocker.fileGone ?? "unasked";
-			refused.push({ filePath, fileGone });
-			return { ...blocker, fileGone, outsideChangeRefused: true };
+			refused.push({
+				filePath,
+				fileGone,
+				otherSession: !this.ownedBy(blocker, sessionId),
+			});
+			return { ...blocker, fileGone, outsideChangeRefused: filePath };
 		});
 		return refused;
 	}

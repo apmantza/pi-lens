@@ -251,14 +251,17 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
  * stops resetting (or starts) reds, as a coordinator field would.
  */
 const LEDGER_FIELDS: Readonly<Record<string, "reset" | string>> = {
+	_checkedBytes: "reset",
 	_inlineBlockerWriteOrder: "reset",
 	_owedAnchors: "reset",
 	_owedRunners: "reset",
 	_ownWritesRunning:
 		"kept: a running writer releases its own count when it ends, and a reset under it would leave the next session's record open to its late bytes (#5998)",
 	_pendingInlineBlockers: "reset",
+	_released: "reset",
 	_resolvedBlockerFilesDropped: "reset",
 	_resolvedBlockerFilesThisTurn: "reset",
+	_storedRefusals: "reset",
 	ctx: "kept: the owning coordinator's session rule and turn, fixed at construction",
 };
 

@@ -726,9 +726,9 @@ export type DegradationKind =
 	 */
 	| "git-attributes-unavailable"
 	/**
-	 * `git-guard-non-owner-write`: #4921: a concurrent in-process session's write, with no blocker of its
-	 * own, met a commit-gate record another session owns and left it (and the
-	 * process-wide latch) untouched. Subject is the writing session; once per
+	 * `git-guard-non-owner-write`: #4921, #5968: a session's write, with no blocker of its
+	 * own, met a commit-gate record another session owns and left it
+	 * untouched. Subject is the writing session; once per
 	 * session, because each of its clean writes meets the same record.
 	 */
 	| "git-guard-non-owner-write"

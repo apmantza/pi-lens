@@ -127,6 +127,8 @@ export interface TurnEndFindingsCache {
 	carriedBlockers?: BlockerPartition[] | undefined;
 	/** When `sessionId` wrote the top-level sections (#4750, `BlockerPartition`). */
 	blockerWrittenAt?: number | undefined;
+	/** The top-level sections' hashes (#5968, `BlockerPartition.contentHashes`). */
+	blockerContentHashes?: Record<string, string> | undefined;
 	/**
 	 * The session whose turn end composed `content` (#4943), the only session
 	 * whose next request takes it. Absent, `content` is the owner's
@@ -152,6 +154,13 @@ export interface BlockerPartition {
 	 * owner's text is.
 	 */
 	blockerWrittenAt?: number | undefined;
+	/**
+	 * Per file key, the hash of the bytes this owner's section is about (#5968):
+	 * two sessions can hold verdicts of one file about different bytes. Only
+	 * `writeGitGuardRecord` sets it. Absent in a record released before #5968,
+	 * whose one hash per file (`fileContentHashes`) then answers.
+	 */
+	contentHashes?: Record<string, string> | undefined;
 }
 
 export type GuardDecision = {
@@ -321,8 +330,6 @@ function blockingProvenance(
 	blockingFiles: unknown,
 	cwd: string,
 ): BlockerSection[] | undefined {
-	if (typeof blockerContent !== "string" || blockerContent.length === 0)
-		return undefined;
 	// `Array.isArray` only: a non-empty `blockingFiles` is not a separate
 	// requirement (MEDIUM-3287-2, mutation M11 — it stayed green across the whole
 	// seam suite). With at least one section required below, an empty
@@ -339,7 +346,7 @@ function blockingProvenance(
 	}
 	const { sections, unowned } = splitBlockerSections(
 		blockerContent,
-		blockingFiles as string[],
+		blockingFiles,
 		cwd,
 	);
 	// No line opened a section, so there is nothing for `blockingFiles` to be
@@ -359,14 +366,25 @@ function blockingProvenance(
  * section attributed to a file `blockingFiles` omits. `blockingProvenance`
  * trusts the text only when nothing is unowned; the turn-end composer keeps
  * another session's owned sections and replaces the rest (#4738).
+ *
+ * Both fields come from a stored record the shape check does not type, so a
+ * damaged one is answered here, for every caller: content that is no text has
+ * no section and is unowned, and an entry that is no path owns nothing.
  */
 function splitBlockerSections(
-	blockerContent: string,
-	blockingFiles: readonly string[],
+	blockerContent: unknown,
+	blockingFiles: unknown,
 	cwd: string,
 ): { sections: BlockerSection[]; unowned: boolean } {
+	if (typeof blockerContent !== "string")
+		return { sections: [], unowned: true };
 	const provenanceKeys = new Set(
-		blockingFiles.map((file) => guardPathKey(file, cwd)),
+		(Array.isArray(blockingFiles) ? blockingFiles : [])
+			.filter(
+				(file): file is string =>
+					typeof file === "string" && file.trim().length > 0,
+			)
+			.map((file) => guardPathKey(file, cwd)),
 	);
 	const sections: BlockerSection[] = [];
 	let unowned = false;
@@ -1746,10 +1764,9 @@ function isTurnEndFindingsCache(value: unknown): value is TurnEndFindingsCache {
 			(seq) => typeof seq === "number" && Number.isFinite(seq),
 		) &&
 		!!record.fileContentHashes &&
-		typeof record.fileContentHashes === "object" &&
-		Object.values(record.fileContentHashes).every(
-			(hash) => typeof hash === "string",
-		) &&
+		wellFormedHashes(record.fileContentHashes) &&
+		(record.blockerContentHashes === undefined ||
+			wellFormedHashes(record.blockerContentHashes)) &&
 		(record.affectedFilesTruncated === undefined ||
 			typeof record.affectedFilesTruncated === "boolean") &&
 		(record.blockingFiles === undefined ||
@@ -1787,7 +1804,9 @@ function carriesWellFormedBlockers(
 			partition.blockerContent.length > 0 &&
 			Array.isArray(partition.blockingFiles) &&
 			partition.blockingFiles.every((file) => typeof file === "string") &&
-			wellFormedStamp(partition.blockerWrittenAt);
+			wellFormedStamp(partition.blockerWrittenAt) &&
+			(partition.contentHashes === undefined ||
+				wellFormedHashes(partition.contentHashes));
 		if (ok) owners.add(partition.sessionId);
 		return ok;
 	});
@@ -1800,6 +1819,15 @@ function carriesWellFormedBlockers(
  */
 function wellFormedStamp(stamp: unknown): boolean {
 	return stamp === undefined || Number.isFinite(stamp);
+}
+
+/** A hash per file key. Any other value is not a record, so the gate refuses it. */
+function wellFormedHashes(hashes: unknown): boolean {
+	return (
+		typeof hashes === "object" &&
+		hashes !== null &&
+		Object.values(hashes).every((hash) => typeof hash === "string")
+	);
 }
 
 /** A stored record's fields as read, before any of them is trusted. */
@@ -1889,6 +1917,7 @@ function recordPartitions(record: TurnEndFindingsCache): BlockerPartition[] {
 					blockerContent: record.blockerContent,
 					blockingFiles: record.blockingFiles ?? [],
 					blockerWrittenAt: record.blockerWrittenAt,
+					contentHashes: record.blockerContentHashes,
 				},
 			]
 		: [];
@@ -2106,9 +2135,7 @@ function carriedTurnEndBlockers(
 		}
 		const split = splitBlockerSections(
 			partition.blockerContent,
-			partition.blockingFiles.filter(
-				(file) => typeof file === "string" && file.trim().length > 0,
-			),
+			partition.blockingFiles,
 			cwd,
 		);
 		if (split.unowned) dropped.noFile = true;
@@ -2453,7 +2480,6 @@ function retireOwnPartition(
  * or rewrites the record clears this slot and leaves that latch alone.
  */
 type RecordLatchReason =
-	| "session_mismatch"
 	| "blocking_provenance_untrusted"
 	| "cache_write_failed"
 	| "cache_fresh"
@@ -2483,6 +2509,51 @@ function recordOwner(
 	return existing && storedSectionSurvives
 		? existing.sessionId
 		: runtime.telemetrySessionId;
+}
+
+/**
+ * #5968: the hash of the bytes each file of `partition` was found blocked in.
+ * Sampling the file again at a write about another file hid an outside fix from
+ * every later session, and one hash per file gave a newer section the bytes of
+ * another session's older one. So a section answers by its own owner alone:
+ * that session's live record, then what the stored record holds of its section,
+ * and only then the file as it is `now`.
+ */
+function sectionHashes(
+	{ sessionId, blockerContent, blockingFiles }: BlockerPartition,
+	earlier: TurnEndFindingsCache | undefined,
+	now: Readonly<Record<string, string>>,
+	runtime: RuntimeCoordinator,
+	cwd: string,
+): Record<string, string> {
+	const hashes: Record<string, string> = {};
+	// The sections, also beside text no file owns: that text expires alone.
+	for (const { key, file } of splitBlockerSections(
+		blockerContent,
+		blockingFiles,
+		cwd,
+	).sections) {
+		const text = pathKeyText(key);
+		const filePath = resolveGuardPath(file, cwd);
+		const hash =
+			(runtime.blockers?.inlineBlockerOwner(filePath) === sessionId
+				? runtime.blockers.inlineBlockerAt(filePath)?.recordedHash
+				: earlier && sectionHashOf(earlier, sessionId, text)) ?? now[text];
+		if (hash !== undefined) hashes[text] = hash;
+	}
+	return hashes;
+}
+
+/** The stored hash of `owner`'s section of a file, as it was written. */
+function sectionHashOf(
+	stored: TurnEndFindingsCache,
+	owner: string,
+	fileKey: string,
+): string | undefined {
+	const hashes = recordPartitions(stored).find(
+		({ sessionId }) => sessionId === owner,
+	)?.contentHashes;
+	return (hashes ?? stored.fileContentHashes)[fileKey];
 }
 
 /** Persist a complete, bounded, content-bound guard record. */
@@ -2521,6 +2592,23 @@ export function writeGitGuardRecord(
 			file.sha256,
 		]),
 	);
+	const earlier = storedRecord(cacheManager, cwd)?.fields;
+	const sections = recordPartitions(record).map((partition) => ({
+		...partition,
+		contentHashes: sectionHashes(
+			partition,
+			isTurnEndFindingsCache(earlier) ? earlier : undefined,
+			fileContentHashes,
+			runtime,
+			cwd,
+		),
+	}));
+	// The record's one hash per file is its first section's.
+	for (const { contentHashes } of [...sections].reverse())
+		for (const [text, hash] of Object.entries(contentHashes))
+			if (text in fileContentHashes) fileContentHashes[text] = hash;
+	const hashesOf = (owner: string) =>
+		sections.find(({ sessionId }) => sessionId === owner)?.contentHashes;
 	const data: TurnEndFindingsCache = {
 		...record,
 		affectedFiles: capped.files,
@@ -2530,6 +2618,11 @@ export function writeGitGuardRecord(
 			? capAffectedFiles(record.blockingFiles, cwd).files
 			: undefined,
 		fileContentHashes,
+		blockerContentHashes: hashesOf(record.sessionId),
+		carriedBlockers: record.carriedBlockers?.map((partition) => ({
+			...partition,
+			contentHashes: hashesOf(partition.sessionId),
+		})),
 		provenance: record.provenance ?? currentProvenance,
 	};
 	try {
@@ -2614,6 +2707,34 @@ function shownLatchFile(filePath: string, cwd: string): string {
 }
 
 /**
+ * The blocked files of a stored record, as a refusal names them. #4733 r1 F6: a
+ * file outside the project is counted, never printed: its spelling is not the
+ * model's to see.
+ */
+function shownRecordFiles(files: readonly string[], cwd: string): string {
+	const named = new Set<string>();
+	const outsideKeys: Set<PathKey> = new Set();
+	for (const file of files) {
+		const resolved = resolveGuardPath(file, cwd);
+		if (isOutsideProjectRoot(resolved, cwd))
+			outsideKeys.add(guardPathKey(file, cwd));
+		else named.add(toDisplayPath(toProjectRelativePath(resolved, cwd)));
+	}
+	const outside = outsideKeys.size;
+	const listed = [...named].slice(0, MAX_REMEDY_FILES);
+	const shownParts = listed.length > 0 ? [listed.join(", ")] : [];
+	if (named.size > listed.length) {
+		shownParts.push(`${named.size - listed.length} more`);
+	}
+	if (outside > 0) {
+		shownParts.push(
+			`${outside} file${outside === 1 ? "" : "s"} outside the project`,
+		);
+	}
+	return shownParts.join(" and ");
+}
+
+/**
  * The action that clears a stored record this session cannot confirm: one
  * another session wrote, one older than the freshness window, or one no
  * writer of this version produces (#4725). `undefined` for a record that is
@@ -2677,27 +2798,10 @@ function unconfirmedRecordRemedy(
 	const sections = parsed.flatMap((owned) => owned ?? []);
 	const parts: string[] = [];
 	if (sections.length > 0) {
-		// #4733 r1 F6: a file outside the project is counted, never printed:
-		// its spelling is not the model's to see.
-		const named = new Set<string>();
-		const outsideKeys: Set<PathKey> = new Set();
-		for (const section of sections) {
-			const resolved = resolveGuardPath(section.file, cwd);
-			if (isOutsideProjectRoot(resolved, cwd)) outsideKeys.add(section.key);
-			else named.add(toDisplayPath(toProjectRelativePath(resolved, cwd)));
-		}
-		const outside = outsideKeys.size;
-		const listed = [...named].slice(0, MAX_REMEDY_FILES);
-		const shownParts = listed.length > 0 ? [listed.join(", ")] : [];
-		if (named.size > listed.length) {
-			shownParts.push(`${named.size - listed.length} more`);
-		}
-		if (outside > 0) {
-			shownParts.push(
-				`${outside} file${outside === 1 ? "" : "s"} outside the project`,
-			);
-		}
-		const shown = shownParts.join(" and ");
+		const shown = shownRecordFiles(
+			sections.map((section) => section.file),
+			cwd,
+		);
 		parts.push(
 			`The record names blockers in ${shown} that pi-lens cannot confirm. Fix them and write each file again: a clean pi-lens check of a file clears its part of the record.`,
 		);
@@ -2960,20 +3064,14 @@ export function syncGitGuardRecord(
 		droppedForeign === 0 &&
 		droppedOwn === 0
 	) {
-		// #4921 r2 F1: the latch is process-wide, so it speaks for the record's
-		// owner. Only the coordinator's own write may say "another session's
-		// record"; a concurrent session's write leaves the record and the
-		// latch to the session that owns them.
-		if (sessionId !== undefined && !runtime.isCoordinatorSession(sessionId)) {
-			recordDegradationOnce({
-				kind: "git-guard-non-owner-write",
-				subject: sessionId,
-				reason:
-					"a concurrent session's write left another session's commit-gate record and latch untouched",
-			});
-			return;
-		}
-		markCacheUnknown(runtime, "session_mismatch", cwd);
+		// #5968: no latch. The gate reads the record itself, and judges each
+		// section by its file, so a write of some other file says nothing.
+		recordDegradationOnce({
+			kind: "git-guard-non-owner-write",
+			subject: me,
+			reason:
+				"a session's write left another session's commit-gate record untouched",
+		});
 		return;
 	}
 	if (!existing && entries.length === 0) {
@@ -3439,17 +3537,18 @@ function shownBlockedFile(filePath: string, cwd: string): string {
 
 /** What the gate says about one record it refuses for once. */
 function outsideChangeText(
-	{ filePath, goneImport, fileGone }: RefusedBlocker,
+	{ filePath, goneImport, fileGone, otherSession }: RefusedBlocker,
 	cwd: string,
 ): string {
 	const file = shownBlockedFile(filePath, cwd);
+	const recorder = otherSession ? "another session" : "pi-lens";
 	if (fileGone === undefined)
 		return `${file} ${
 			goneImport === undefined
 				? "changed outside pi-lens"
 				: `imports ${shownBlockedFile(goneImport, cwd)}, which was deleted`
-		} after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again.`;
-	const disappeared = `${file} disappeared after pi-lens recorded a blocker in it`;
+		} after ${recorder} recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again.`;
+	const disappeared = `${file} disappeared after ${recorder} recorded a blocker in it`;
 	if (typeof fileGone === "string")
 		return `${disappeared}, and git has not said whether it was moved. If it was, write the moved file again to check it, then commit again.`;
 	const unchecked = fileGone.unchecked
@@ -3460,46 +3559,184 @@ function outsideChangeText(
 	return `${disappeared}, and pi-lens has not checked these new files, one of which may be it: ${unchecked}${more > 0 ? ` and ${more} more` : ""}. To check one, write it again, then commit again.`;
 }
 
+/** A section's findings without its header, which spells the file's path. */
+function sectionBody(file: string, [header = "", ...body]: string[]): string {
+	const after = header.slice(header.indexOf(file) + file.length + 1).trim();
+	return [after, ...body].filter(Boolean).join("\n");
+}
+
+/** The hash of `owner`'s stored section, or `undefined` when absent or unreadable. */
+function storedSectionHash(
+	stored: TurnEndFindingsCache,
+	owner: string,
+	filePath: string,
+	cwd: string,
+): string | undefined {
+	const hash = sectionHashOf(
+		stored,
+		owner,
+		pathKeyText(guardPathKey(filePath, cwd)),
+	);
+	return hash?.startsWith("unreadable:") ? undefined : hash;
+}
+
 /**
- * #6746: the stored record's blockers whose file is missing, for a process
- * whose ledger does not hold them (a resume without a hand-off). They enter the
- * ledger under the session whose section names them, so the look that follows
- * asks git about them as about any other, and the gate reads the answer there.
+ * The stored record's blockers a process does not hold in its ledger. They
+ * enter it under the session whose section names them, so one rule judges them
+ * beside the live ones.
+ *
+ * #6746: those whose file is missing, whoever recorded them (a resume without a
+ * hand-off), so the look that follows asks git about them as about any other.
  * Only while the record is about the present project state.
+ *
+ * #5968: with `otherThan`, the committing session, those of every other session
+ * whose file is there. Their stored hash says whether the
+ * file changed since. Text no file owns keeps its whole partition stored, and
+ * the gate refuses on it (`session_mismatch`).
  */
-export function adoptMissingRecordBlockers(
+export function adoptStoredBlockers(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	cwd: string,
+	otherThan?: string,
 ): void {
 	const stored = cacheRecord(cacheManager, cwd);
-	if (!stored || stored.projectSeqEnd !== runtime.projectSeq) return;
+	if (!stored) return;
+	if (otherThan === undefined && stored.projectSeqEnd !== runtime.projectSeq)
+		return;
 	for (const { sessionId, blockerWrittenAt, ...partition } of recordPartitions(
 		stored,
-	))
-		for (const { file } of splitBlockerSections(
+	)) {
+		if (sessionId === otherThan) continue;
+		const { sections, unowned } = splitBlockerSections(
 			partition.blockerContent,
 			partition.blockingFiles,
 			cwd,
-		).sections) {
+		);
+		if (otherThan !== undefined && unowned) continue;
+		for (const { file, lines } of sections) {
 			const filePath = resolveGuardPath(file, cwd);
-			if (currentFileFingerprint(filePath) !== "missing") continue;
-			runtime.blockers.adoptMissingBlocker(
+			const missing = currentFileFingerprint(filePath) === "missing";
+			if (missing === (otherThan !== undefined)) continue;
+			runtime.blockers.adoptStoredBlocker(
 				{
 					filePath,
-					summary: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
-					recordedHash:
-						stored.fileContentHashes[pathKeyText(guardPathKey(filePath, cwd))],
-					...(blockerWrittenAt !== undefined && {
-						recordedAtMs: blockerWrittenAt,
-					}),
+					summary:
+						otherThan !== undefined
+							? sectionBody(file, lines)
+							: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
+					// A file that could not be read then has no bytes to compare.
+					recordedHash: storedSectionHash(stored, sessionId, filePath, cwd),
+					...(otherThan !== undefined
+						? { stored: true }
+						: blockerWrittenAt !== undefined && {
+								recordedAtMs: blockerWrittenAt,
+							}),
 				},
 				sessionId,
 			);
 		}
+	}
 }
 
+/**
+ * #5968: whether the live record of the section's file answers for it. One the
+ * gate counts refuses by itself. One the user's marks suppressed answers only
+ * for bytes newer than the section's: about the same bytes, the section may
+ * hold a finding nobody marked, and a new write of the file ends the refusal.
+ */
+function answeredByLiveRecord(
+	{ file }: BlockerSection,
+	owner: string,
+	stored: TurnEndFindingsCache,
+	runtime: RuntimeCoordinator,
+	cwd: string,
+): boolean {
+	const filePath = resolveGuardPath(file, cwd);
+	const live = runtime.blockers.inlineBlockerAt(filePath);
+	if (!live?.policySuppressed) return live !== undefined;
+	const hash = storedSectionHash(stored, owner, filePath, cwd);
+	return hash !== undefined && hash !== live.recordedHash;
+}
+
+/**
+ * #5968: whether the stored record holds a blocker of a session other than `me`
+ * that the gate could not judge by its file: text no file owns, a failing test
+ * run, or a section of the committed tree the ledger does not hold.
+ */
+function holdsUnjudgedOfOthers(
+	stored: TurnEndFindingsCache,
+	runtime: RuntimeCoordinator,
+	me: string,
+	cwd: string,
+	inScope: ((file: string) => boolean) | undefined,
+): boolean {
+	if (
+		stored.sessionId !== me &&
+		(stored.testFailures || !stored.blockerContent)
+	)
+		return true;
+	return recordPartitions(stored).some((partition) => {
+		if (partition.sessionId === me) return false;
+		const sections = blockingProvenance(
+			partition.blockerContent,
+			partition.blockingFiles,
+			cwd,
+		);
+		return (
+			!sections ||
+			sections.some(
+				(section) =>
+					(!inScope || inScope(section.file)) &&
+					!answeredByLiveRecord(
+						section,
+						partition.sessionId,
+						stored,
+						runtime,
+						cwd,
+					),
+			)
+		);
+	});
+}
+
+/**
+ * #5968: what the result of a commit the gate let run says of files it let go
+ * unchecked, once per file. An allowed call has no other text the agent reads;
+ * a refused one has no result to ask for.
+ */
+export function uncheckedCommitNotice(
+	runtime: RuntimeCoordinator,
+	cwd: string,
+	invocation: { toolName: string; input: unknown },
+): string | undefined {
+	if (!isGitCommitOrPushAttempt(invocation.toolName, invocation.input)) return;
+	const scope = resolveCommitScope(invocation.toolName, invocation.input, cwd);
+	const files = runtime.blockers.takeUntoldReleases(
+		scope && ((file) => scope.contains(resolveGuardPath(file, cwd))),
+	);
+	if (files.length === 0) return;
+	const shown = files.slice(0, 3).map((file) => shownBlockedFile(file, cwd));
+	const more = files.length - shown.length;
+	return `⚠️ --lens-guard let this command run with ${files.length} file${files.length === 1 ? "" : "s"} not checked: ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}. A blocker was recorded there, then the file changed outside pi-lens. Write the file again to check it.`;
+}
+
+/**
+ * The commit gate. The blockers of other sessions it takes from the stored
+ * record are in the ledger for its own judgement only: no turn end, footer or
+ * reminder shows them as that session's (#5968).
+ */
 export function evaluateGitGuard(
+	...args: Parameters<typeof judgeCommit>
+): GuardDecision {
+	try {
+		return judgeCommit(...args);
+	} finally {
+		args[0].blockers?.setStoredAside();
+	}
+}
+
+function judgeCommit(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	cwd: string,
@@ -3592,14 +3829,43 @@ export function evaluateGitGuard(
 		// the file's re-check cannot confirm clean. #5999 D1: the first gate to
 		// find it changed refuses once instead, and asks for the re-check. Same
 		// session, same resync.
+		// #5968: whichever session recorded it, here or in the stored record.
+		adoptStoredBlockers(runtime, cacheManager, cwd, me);
 		const changed = runtime.blockers.retireInlineBlockersChangedOnDisk({
 			sessionId,
 			gate: { inScope },
 		});
 		outsideChanged = changed.refused;
+		// One file's outside fix lets go of it for every session, so each stored
+		// section of it goes: a fork holds its parent's blocker as its own.
+		const recorded = cacheRecord(cacheManager, cwd);
+		const letGo = recorded
+			? recordPartitions(recorded).flatMap(
+					({ sessionId: owner, blockerContent, blockingFiles }) =>
+						splitBlockerSections(blockerContent, blockingFiles, cwd)
+							.sections.map(({ file }) => resolveGuardPath(file, cwd))
+							.filter((filePath) =>
+								runtime.blockers.wasReleased(
+									filePath,
+									storedSectionHash(recorded, owner, filePath, cwd),
+								),
+							)
+							.map((filePath) => ({ filePath, owner })),
+				)
+			: [];
 		for (const retired of [
 			...runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId }),
-			...changed.retired,
+			// Another session may have stored a newer verdict of the file since: only
+			// a section about the retired verdict's own bytes goes with it.
+			...changed.retired.filter(
+				({ filePath, owner, recordedHash }) =>
+					owner === me ||
+					(recorded !== undefined &&
+						recordedHash !== undefined &&
+						owner !== undefined &&
+						storedSectionHash(recorded, owner, filePath, cwd) === recordedHash),
+			),
+			...letGo,
 			// #4483: a slow linter's answer may have come since the turn end wrote
 			// the cache.
 			...runtime.blockers.errorsOlderThanSession(sessionId),
@@ -3611,7 +3877,9 @@ export function evaluateGitGuard(
 				filePath: retired.filePath,
 				owner: retired.owner,
 				lensGuardEnabled: true,
-				inCheckout: inScope,
+				// Another session's retire only takes its section out: writing that
+				// session's live records here would put them in this cwd's cache.
+				inCheckout: retired.owner === me ? inScope : () => false,
 			});
 		}
 	} catch (failure) {
@@ -3649,10 +3917,25 @@ export function evaluateGitGuard(
 			// the scope does not read, every blocker the process holds.
 			scoped: scope !== undefined,
 		});
+		// #5968: nothing this session can list shows another session's blocker, so
+		// the refusal names its file and what ends it.
+		const others = runtime.blockers
+			.getInlineBlockersSnapshot()
+			.flatMap(({ filePath, policySuppressed }) =>
+				policySuppressed ||
+				(inScope && !inScope(filePath)) ||
+				runtime.blockers.inlineBlockerOwner(filePath) === me
+					? []
+					: [filePath],
+			);
 		const detail = held.summary ? `\n${held.summary}` : "";
+		const next =
+			others.length > 0
+				? `Another session recorded a blocker in ${shownRecordFiles(others, cwd)}. Fix it and write each file again: a clean pi-lens check of a file ends it. Then commit again.`
+				: inspectLine;
 		return {
 			block: true,
-			reason: `🔴 COMMIT BLOCKED (--lens-guard): unresolved blockers must be fixed before commit/push.${detail}\n${inspectLine}`,
+			reason: `🔴 COMMIT BLOCKED (--lens-guard): unresolved blockers must be fixed before commit/push.${detail}\n${next}`,
 		};
 	}
 	// #3248 round 2 (GG-3283-01): the latch above is a MEMO of the last policy
@@ -3742,10 +4025,17 @@ export function evaluateGitGuard(
 	if (record.affectedFilesTruncated) {
 		return unknown(cwd, "affected_files_truncated");
 	}
-	// #4738: the record speaks for every session that owns a section of it, so
-	// this session judges it alone only when it is the only owner.
-	if (record.sessionId !== me || record.carriedBlockers !== undefined) {
+	// #5968: another session's file sections were judged above, by their files.
+	// What no file answers for keeps the commit.
+	if (holdsUnjudgedOfOthers(record, runtime, me, cwd, inScope)) {
 		return unknown(cwd, "session_mismatch", {}, recordRemedy());
+	}
+	if (
+		record.sessionId !== me &&
+		!record.carriedBlockers?.some(({ sessionId: owner }) => owner === me)
+	) {
+		logDecision(cwd, "allowed", "other_sessions_judged");
+		return { block: false };
 	}
 	// #6541: asked before the sequence, which the delete itself moves: a refusal
 	// for it told the agent to write a deleted file again. Only a delete is let

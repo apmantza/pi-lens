@@ -1372,7 +1372,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"notes the absence.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-call.ts#handleToolCallImpl:d02155c8~6d49f5b0": {
+	"clients/runtime-tool-call.ts#handleToolCallImpl:d02155c8~4f8893a8": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:
@@ -1411,6 +1411,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"timeouts are per-runner leaves (RUNNER_TIMEOUT_MS 30000), " +
 			"which is 3x the edit budget on its own.",
 		owner: "#2523 slice 2",
+	},
+	"clients/runtime-tool-result.ts#handleToolResult:2e039623~43e47802": {
+		family: "hook-await",
+		site: "unbudgeted-hook",
+		reason:
+			"The unchecked-commit notice (#5968) re-enters the same handler for the " +
+			"call's own result; the awaits it reaches are this table's other rows, " +
+			"and a release is named once, so it cannot recurse again.",
+		owner: "#5968",
 	},
 	"clients/runtime-tool-result.ts#handleToolResult:3558e68d~2dc0b6be": {
 		family: "hook-await",
