@@ -429,16 +429,8 @@ const treeSitterRunner: RunnerDefinition = {
 				filePath,
 				ctx.facts.getFileFact<string | null>(filePath, "file.content"),
 			)
-		) {
-			logTreeSitter({
-				phase: "runner_skip",
-				filePath,
-				languageId,
-				reason: "file_too_large",
-				status: "skipped",
-			});
+		)
 			return skipped("file-too-large");
-		}
 
 		// Try cache first, fall back to loading from disk
 		let languageQueries: TreeSitterQuery[] = [];
