@@ -201,7 +201,7 @@ export function lateDeltaAnswer(
 	const ranges = ctx.modifiedRanges;
 	const namedLines =
 		ranges?.length &&
-		content !== undefined &&
+		typeof content === "string" &&
 		!coversEveryLine(ranges, normalizeToLF(content).split("\n").length)
 			? ranges
 			: undefined;

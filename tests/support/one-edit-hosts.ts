@@ -487,7 +487,9 @@ function withoutName(text: string, { file_path: at }: Named): string {
 		!head.includes(path.basename(at))
 	)
 		return `names no file: ${text}`;
-	return head.endsWith(path.basename(at)) ? rest.join(" | ") : text;
+	if (!head.endsWith(path.basename(at))) return text;
+	// A heading with nothing below it is not silence.
+	return rest.length > 0 ? rest.join(" | ") : `bare heading: `;
 }
 
 /**

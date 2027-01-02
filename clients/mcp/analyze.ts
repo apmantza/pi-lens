@@ -488,7 +488,7 @@ export function toMcpDiagnostic(diagnostic: Diagnostic): McpAnalyzeDiagnostic {
  * diagnostics, so the subsequent dispatch reads a warm cache instead of a cold
  * (empty) one. Best-effort — failures never block the analysis.
  */
-async function warmLspForFile(
+export async function warmLspForFile(
 	absPath: string,
 	host: ReturnType<typeof createMcpHost>,
 ): Promise<void> {

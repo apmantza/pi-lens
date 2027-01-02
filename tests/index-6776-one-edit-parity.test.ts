@@ -837,6 +837,48 @@ describe.skipIf(ambientSocketNameIsShared())("a blocker the hook told", () => {
 	});
 });
 
+// Recurrence (#6892 review F1): the hook lost the warm-up, and the first edit on
+// a server that was still starting named no blocker. About 7 s: the server is
+// late to `initialize` and to its first diagnostics on purpose.
+describe.skipIf(ambientSocketNameIsShared())("a cold language server", () => {
+	const at = path.join("src", "cold.ts");
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	beforeAll(async () => {
+		// No source file yet, so `pilens_session_start` starts no server.
+		project = await startHookedProject(
+			path.join(fixture.root, "cold-first"),
+			{},
+		);
+		fs.mkdirSync(path.join(project.proj, "src"), { recursive: true });
+		fs.writeFileSync(path.join(project.proj, at), "const a = 1;\n");
+		fs.writeFileSync(
+			path.join(path.dirname(project.proj), "server.json"),
+			JSON.stringify({
+				initDelayMs: 4000,
+				push: true,
+				delayMs: 2000,
+				items: [{ severity: 1, message: "COLD-FINDING", line: 1 }],
+			}),
+		);
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	it(
+		"is waited for before the first check, and the first edit names its error",
+		async () => {
+			const told = await project.edited(
+				editAsClaudeCode(
+					path.join(project.proj, at),
+					"const a = 1;\n",
+					"const a = 1;\nconst b = 2;\n",
+				),
+			);
+			expect(told).toContain("COLD-FINDING");
+		},
+		LIMIT,
+	);
+});
+
 const NOTHING =
 	"Nothing was checked: no file is on the turn-end list. Pass `files` with the paths you edited.";
 
@@ -938,6 +980,26 @@ describe.skipIf(ambientSocketNameIsShared())(
 			});
 		}, LIMIT);
 		afterAll(() => project?.dispose());
+
+		// Recurrence (#6892 review F2): the file read as `null`, and the check
+		// threw a TypeError over it.
+		it("answers an edit of a file that is gone by then", async () => {
+			const at = path.join(project.proj, "src", "gone.ts");
+			const reply = await requestWarmAnalyze(project.proj, at, undefined, {
+				tool: "Edit",
+				patch: [
+					{
+						oldStart: 1,
+						oldLines: 0,
+						newStart: 1,
+						newLines: 1,
+						lines: ["+x"],
+					},
+				],
+			});
+			expect(reply?.filePath).toBe(at);
+			expect(reply?.verdict.checked).toBe(false);
+		});
 
 		it.each([
 			["null", null, false],

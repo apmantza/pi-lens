@@ -978,7 +978,7 @@ function importRecheckAnswer(
 		}));
 		const rows = found.filter((d) => d.semantic === "blocking");
 		const origins =
-			lines === undefined
+			typeof lines !== "string"
 				? undefined
 				: readOrigins({ rows, lines, answered: new Set([runnerId]) });
 		const isNews = (d: Diagnostic) =>
@@ -2247,7 +2247,7 @@ async function dispatchHeld(
 	);
 	let preEditSeed = false;
 	let preExisting: Diagnostic[] = [];
-	if (ctx.deltaMode && baselinePathSafe && originText !== undefined) {
+	if (ctx.deltaMode && baselinePathSafe && typeof originText === "string") {
 		// #5416: and a class member the merge below would raise, so the seed
 		// holds it before the raise can block on it.
 		// One seen before this write comes first, so the seed takes it and not

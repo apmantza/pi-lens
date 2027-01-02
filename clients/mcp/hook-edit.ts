@@ -31,6 +31,7 @@ import {
 	refreshFileCaches,
 	summarizeWarningTiers,
 	toMcpDiagnostic,
+	warmLspForFile,
 } from "./analyze.js";
 import { createMcpHost } from "./host-shim.js";
 import type { HookEdit } from "./ipc.js";
@@ -158,6 +159,8 @@ export async function analyzeForSession(
 				dbg,
 			});
 	if (edit.id) recordedCalls.set(edit.id, { lines });
+
+	await warmLspForFile(filePath, createMcpHost(undefined, cwd));
 
 	const checks = checkEdit(
 		{
