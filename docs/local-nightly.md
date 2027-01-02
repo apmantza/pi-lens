@@ -35,7 +35,7 @@ node scripts/local-nightly.mjs --linters=ruff-lint,yamllint
 node scripts/local-nightly.mjs --linters=all
 ```
 
-This runs the linter events (`scripts/lib/smoke-linter-events.mjs`) and starts no language server. Each linter is asked whether it reports the planted rule, reads the corrected file clean, reads an excluded file or a broken config as something other than clean, and, where pi-lens autofixes with it, leaves the expected bytes. An unknown name lists the valid ones. `--ref`, `--against`, `--repeat`, `--cpus`, `--slow` and `--out` work as for servers. A declared skip (`DECLARED_SKIPS`) counts as a row that did not run. Every registered dispatch runner has events or a reason in `NOT_LINTERS`. The linters pi-lens does not install (detekt, typos, phpstan, eslint, prisma) come from `scripts/provision-linters.sh`, which the image build and the GitHub job both run.
+This runs the linter events (`scripts/lib/smoke-linter-events.mjs`) and starts no language server. Each linter is asked whether it reports the planted rule, reads the corrected file clean, reads an excluded file or a broken config as something other than clean, and, where pi-lens autofixes with it, leaves the expected bytes. An unknown name lists the valid ones. `--ref`, `--against`, `--repeat`, `--cpus`, `--slow` and `--out` work as for servers. A skipped row is red: a missing tool or toolchain fails the row, never skips it. Every registered dispatch runner has events or a reason in `NOT_LINTERS`. The linters and their toolchains pi-lens does not install (detekt, typos, phpstan, eslint, prisma, PSScriptAnalyzer) come from `scripts/provision-linters.sh`, which the image build and the GitHub job both run. A linter run that includes `swiftlint` also provisions the Swift toolchain through `scripts/provision-lsp-servers.sh`, so it works on a fresh volume.
 
 ## Formatters and autofix
 
@@ -44,7 +44,7 @@ node scripts/local-nightly.mjs --formatters=all
 node scripts/local-nightly.mjs --autofix=javascript,sql
 ```
 
-Each runs the same rows as the GitHub nightly's format or autofix layer and starts no language server. A format row must reformat its file, or, for the rows that say so, leave it alone and give the reason. The `javascript`, `yaml`, `python` and `lua` rows also run the events of `FORMAT_EVENTS`: a file the formatter's own ignore setting excludes and a formatted file keep their bytes, and a config that does not parse keeps the bytes and is told as failed. A wrong answer the product gives today is stated in `FORMAT_KNOWN_DEFECTS`. A skip with no entry in `DECLARED_FORMAT_SKIPS` (`scripts/lib/smoke-format-events.mjs`) is a red row; a declared one counts as a row that did not run.
+Each runs the same rows as the GitHub nightly's format or autofix layer and starts no language server. A format row must reformat its file, or, for the rows that say so, leave it alone and give the reason. The `javascript`, `yaml`, `python` and `lua` rows also run the events of `FORMAT_EVENTS`: a file the formatter's own ignore setting excludes and a formatted file keep their bytes, and a config that does not parse keeps the bytes and is told as failed. A wrong answer the product gives today is stated in `FORMAT_KNOWN_DEFECTS`. Any skip is a red row.
 
 ## Test runners
 

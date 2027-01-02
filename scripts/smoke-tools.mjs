@@ -177,7 +177,6 @@ import {
 } from "./lib/scratch-dir.mjs";
 import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
 import {
-	DECLARED_SKIPS,
 	declare,
 	judgeAutofix,
 	judgeEvent,
@@ -10385,9 +10384,7 @@ export async function runLinterEvents(
 			lang: linter,
 			runner: event,
 			diags: 0,
-			...declare(linter, event, judged, {
-				skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
-			}),
+			...declare(linter, event, judged),
 		});
 	const changes = new Set();
 	let compared = 0;

@@ -443,6 +443,29 @@ mkdir -p "$3/_build/default"
 		);
 	});
 
+	// The launcher runs quiet_install.exs with MIX_ENV=prod. Provisioning in dev
+	// built a separate cache, so the first real start recompiled 577 files.
+	it("provisions elixir into the prod mix cache its launcher starts from", () => {
+		executable(join(stubs, "sha256sum"), "exit 0");
+		executable(join(stubs, "unzip"), STUBS.unpack);
+		executable(
+			join(stubs, "elixir"),
+			`if [ "$1" = --version ]; then
+  echo Elixir 1.18
+  echo "Erlang/OTP 27"
+else
+  printf '%s\n%s\n' "$MIX_ENV" "$MIX_INSTALL_DIR" >"$PI_LENS_HOME/../mix-env"
+fi`,
+		);
+		const result = provision("elixir");
+		expect(result.status, result.output).toBe(0);
+		const [env, dir] = readFileSync(join(root, "mix-env"), "utf8")
+			.trim()
+			.split("\n");
+		expect(env).toBe("prod");
+		expect(dir).toBe(join(home, ELIXIR, "mix-installs"));
+	});
+
 	it("knows a recipe for every id it lists", () => {
 		const listed = spawnSync("bash", [SCRIPT, "--list"], { encoding: "utf8" });
 		expect(listed.status).toBe(0);

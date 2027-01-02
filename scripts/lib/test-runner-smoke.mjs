@@ -464,7 +464,6 @@ export async function evaluateTestRunnerRow(
 		row(
 			event,
 			declare(rowDef.id, event, judgement, {
-				skips: {},
 				known: TEST_RUNNER_DEFECTS,
 			}),
 		);

@@ -324,7 +324,6 @@ export async function runScannerEvents(
 			runner: event,
 			diags: 0,
 			...declare(tool, event, judged, {
-				skips: {},
 				known: SCANNER_DEFECTS,
 			}),
 		});

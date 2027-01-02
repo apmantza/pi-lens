@@ -1459,18 +1459,6 @@ export const LINTER_EVENTS = {
 // run that shows the rule is told at all.
 
 /**
- * A skipped row of a local run fails unless it is listed here, with why the
- * image cannot hold the tool. Keyed by linter, for every event of it. GitHub's
- * runner has every tool, so nothing is excused there.
- */
-export const DECLARED_SKIPS = {
-	psscriptanalyzer:
-		"the local image has pwsh without the PSScriptAnalyzer module",
-	swiftlint:
-		"swiftlint needs a Swift toolchain, which the local volume holds only after an LSP run",
-};
-
-/**
  * Defects the nightly knows. Keyed `<linter>/<event>`, or
  * `<linter>/planted:<row>`. `got` is the one wrong answer known: `"clean"` (no
  * finding), `"unreadable"` (a report pi-lens could not read), `"elsewhere"` (a
@@ -1788,25 +1776,18 @@ const sameAnswer = (known, got) =>
 			got?.severity === known.severity &&
 			got?.blocking === known.blocking;
 
-/** The row state of a judgement, after the declared skips and known defects. */
+/** The row state of a judgement, after the known defects. Every skip fails. */
 export function declare(
 	linter,
 	event,
 	judged,
-	{
-		skips = DECLARED_SKIPS,
-		known = KNOWN_DEFECTS,
-		platform = process.platform,
-	} = {},
+	{ known = KNOWN_DEFECTS, platform = process.platform } = {},
 ) {
 	// A crash of the harness or a runner is no answer a listed defect covers.
 	if (judged.kind === "threw")
 		return { state: "fail", detail: `FAIL ${judged.detail}` };
-	if (judged.kind === "skip") {
-		if (Object.hasOwn(skips, linter))
-			return { state: "skip", detail: `declared: ${skips[linter]}` };
+	if (judged.kind === "skip")
 		return { state: "fail", detail: `FAIL skipped: ${judged.detail}` };
-	}
 	const key = `${linter}/${event}`;
 	const entry = Object.hasOwn(known, key) ? known[key] : undefined;
 	// A defect of one platform is no excuse, and no stale entry, on another.

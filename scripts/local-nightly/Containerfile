@@ -70,6 +70,7 @@ RUN PATH=/opt/node/bin:/opt/go/bin:$PATH /opt/local-nightly/provision-linters.sh
 
 # NIX_IGNORE_SYMLINK_STORE: /nix is a link into the volume, so nixd is kept.
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \
+  PSModulePath=/opt/linters/psmodules \
   JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 \
   JDTLS_JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 \
   JDTLS_PATH=/cache/pi-lens/bin/jdtls \

@@ -508,8 +508,10 @@ jobs:
           set -o pipefail
           status=0
           # The linter rows' tools that pi-lens does not install (eslint's
-          # autofix row needs its binary too).
+          # autofix row needs its binary too). The script puts PSScriptAnalyzer
+          # under psmodules; pwsh finds it through PSModulePath.
           bash scripts/provision-linters.sh "$RUNNER_TEMP/linters" || status=1
+          export PSModulePath="$RUNNER_TEMP/linters/psmodules${PSModulePath:+:$PSModulePath}"
           # Last on PATH here, so this pass still runs the copies pi-lens
           # installs.
           PATH="$PATH:$RUNNER_TEMP/linters/bin" node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
