@@ -1947,6 +1947,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the shipped real pi host must reload the built extension and keep a third-party v1 bridge read connected to the live runtime across that lifecycle boundary (#4169)",
 	},
+	"real-process-spawn:real-harness/bus-listener-6884.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only a real pi host builds a new event bus and loads a listener extension again at /new (#6884)",
+	},
 	// 2026-10-07 (#4081): 1 -> 3. Whether teardown waits for, tree-kills and
 	// bounds a real child and its detached grandchildren, and whether removal
 	// outlasts a live writer, are only observable against real processes: an

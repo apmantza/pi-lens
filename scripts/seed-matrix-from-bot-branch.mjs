@@ -36,6 +36,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { STORE_PATH } from "./lib/lsp-timing-store.mjs";
 
 export const BOT_BRANCH = "bot/lsp-docs-refresh";
 export const MATRIX_DOC = "docs/lsp-capability-matrix.md";
@@ -159,6 +160,10 @@ export function seedMatrixFromBotBranch(deps = {}) {
 	// before master's idle doc changed (merged, hand-edited) must not revert it.
 	const idle = seedDoc(IDLE_DOC);
 	log(`idle-eviction doc seed: using ${idle.source} doc (${idle.reason})`);
+	// #6475: the stored timings ride the same branch, so nights accumulate
+	// while the refresh PR is unmerged.
+	const timings = seedDoc(STORE_PATH);
+	log(`lsp timings seed: using ${timings.source} file (${timings.reason})`);
 	return done(decision);
 }
 

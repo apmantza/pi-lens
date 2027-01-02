@@ -1767,6 +1767,7 @@
 		"tests/real-bug-fixtures.test.ts": 0,
 		"tests/real-harness/bridge-reload-ts.test.ts": 4.29,
 		"tests/real-harness/bridge-reload.test.ts": 3.63,
+		"tests/real-harness/bus-listener-6884.test.ts": 4,
 		"tests/real-harness/child-exit.test.ts": 18.55,
 		"tests/real-harness/clean-verdict.test.ts": 25.58,
 		"tests/real-harness/diagnostic-provenance.test.ts": 20.46,

@@ -654,8 +654,11 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		fs.utimesSync(file, past, past);
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(requests()).toBe(1);
+		// #6094: the stored clean answer is about the text before, so the pair
+		// is not done with it: that text may come back.
 		const [pair] = peekPendingLatePrimaryCoverage();
-		expect(pair?.toldKeys).toBeUndefined();
+		expect(pair?.toldKeys?.size).toBe(0);
+		expect(pair?.deliveredAnswerAtMs).toBeUndefined();
 	}, 30_000);
 
 	it("settle reads the answer of the write's open request", async () => {

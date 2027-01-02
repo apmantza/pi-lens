@@ -229,6 +229,10 @@
 			],
 			"reason": "One of the four best-effort LSP producers #4514 floors together: the gating step \"LSP evaluated floor\" in the same job reads their {producer, evaluated} records and the committed docs, and nightly-evaluated-floors pins that step, its position after this producer, and this step's continue-on-error."
 		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Store the night's server timings": {
+			"status": "no-floor",
+			"reason": "Bookkeeping over the budget layer's log (#6475): the layer carries the verdict, the step prints its own row count to the step summary, and a night it loses is a missing night in the store, which only lowers a count of agreeing nights."
+		},
 		".github/workflows/tool-smoke.yml#tool-smoke#LSP server capability inventory (regenerate docs/servercapabilities.md)": {
 			"status": "governed-by",
 			"governedBy": "#4514",

@@ -398,12 +398,18 @@ export function formatNotAskedText(
 	return `Auto-format did not run on ${file}: the lookup of ${formatters.join(", ")} did not answer in time.`;
 }
 
+/** No `formatter`: the step itself failed, before or beside a formatter. */
+export interface FormatFailure {
+	formatter?: string;
+	reason: string;
+}
+
 export interface FormatPhaseResult {
 	/** The lookup gave no answer: the file is not formatted yet (#4909). */
 	formatNotAsked?: readonly string[];
 	formatChanged: boolean;
 	formattersUsed: string[];
-	formatFailures: string[];
+	formatFailures: FormatFailure[];
 	/**
 	 * Formatters whose executable was proven absent this run (#2413). Kept apart
 	 * from `formatFailures` so the deferred drain never requeues durable
