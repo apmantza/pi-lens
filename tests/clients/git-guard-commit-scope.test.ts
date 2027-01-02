@@ -26,6 +26,7 @@ import {
 	uncheckedCommitNotice,
 	writeGitGuardRecord,
 } from "../../clients/git-guard.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -633,7 +634,9 @@ describe("#5968: another session's stored blocker counts in its own tree only", 
 			verdict(inA);
 			expect(verdict(inA)).toEqual({ block: false });
 			expect(uncheckedCommitNotice(runtime, repoA, inB)).toBeUndefined();
-			expect(uncheckedCommitNotice(runtime, repoA, inA)).toContain("src/a.ts");
+			expect(uncheckedCommitNotice(runtime, repoA, inA)).toContain(
+				toDisplayPath("src/a.ts"),
+			);
 		} finally {
 			env.cleanup();
 		}

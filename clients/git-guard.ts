@@ -3491,6 +3491,17 @@ function sectionBody(file: string, [header = "", ...body]: string[]): string {
 	return [after, ...body].filter(Boolean).join("\n");
 }
 
+/** A stored section's content hash, or `undefined` when absent or unreadable. */
+function storedSectionHash(
+	stored: TurnEndFindingsCache,
+	filePath: string,
+	cwd: string,
+): string | undefined {
+	const hash =
+		stored.fileContentHashes[pathKeyText(guardPathKey(filePath, cwd))];
+	return hash?.startsWith("unreadable:") ? undefined : hash;
+}
+
 /**
  * The stored record's blockers a process does not hold in its ledger. They
  * enter it under the session whose section names them, so one rule judges them
@@ -3529,8 +3540,6 @@ export function adoptStoredBlockers(
 			const filePath = resolveGuardPath(file, cwd);
 			const missing = currentFileFingerprint(filePath) === "missing";
 			if (missing === (otherThan !== undefined)) continue;
-			const hash =
-				stored.fileContentHashes[pathKeyText(guardPathKey(filePath, cwd))];
 			runtime.blockers.adoptStoredBlocker(
 				{
 					filePath,
@@ -3539,7 +3548,7 @@ export function adoptStoredBlockers(
 							? sectionBody(file, lines)
 							: `A blocker was recorded in ${shownBlockedFile(filePath, cwd)}`,
 					// A file that could not be read then has no bytes to compare.
-					recordedHash: hash?.startsWith("unreadable:") ? undefined : hash,
+					recordedHash: storedSectionHash(stored, filePath, cwd),
 					...(otherThan !== undefined
 						? { stored: true }
 						: blockerWrittenAt !== undefined && {
@@ -3726,13 +3735,20 @@ function judgeCommit(
 		// One file's outside fix lets go of it for every session, so each stored
 		// section of it goes: a fork holds its parent's blocker as its own.
 		const recorded = cacheRecord(cacheManager, cwd);
-		const letGo = (recorded ? recordPartitions(recorded) : []).flatMap(
-			({ sessionId: owner, blockerContent, blockingFiles }) =>
-				splitBlockerSections(blockerContent, blockingFiles, cwd)
-					.sections.map(({ file }) => resolveGuardPath(file, cwd))
-					.filter((filePath) => runtime.blockers.wasReleased(filePath))
-					.map((filePath) => ({ filePath, owner })),
-		);
+		const letGo = recorded
+			? recordPartitions(recorded).flatMap(
+					({ sessionId: owner, blockerContent, blockingFiles }) =>
+						splitBlockerSections(blockerContent, blockingFiles, cwd)
+							.sections.map(({ file }) => resolveGuardPath(file, cwd))
+							.filter((filePath) =>
+								runtime.blockers.wasReleased(
+									filePath,
+									storedSectionHash(recorded, filePath, cwd),
+								),
+							)
+							.map((filePath) => ({ filePath, owner })),
+				)
+			: [];
 		for (const retired of [
 			...runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId }),
 			...changed.retired,

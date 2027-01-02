@@ -42,6 +42,7 @@ import {
 	raisedSession,
 	readout,
 } from "./support/blocker-grid.js";
+import { toDisplayPath } from "../clients/path-utils.js";
 import {
 	type PiReplacement,
 	type PiSession,
@@ -89,13 +90,15 @@ async function expectOneRefusal(
 	const first = readout(handle, proj);
 	expect(first.gate, first.gateText).toBe("blocking");
 	expect(first.gateText).toContain(
-		`src/target.ts changed outside pi-lens after ${recorder} recorded a blocker in it`,
+		`${toDisplayPath("src/target.ts")} changed outside pi-lens after ${recorder} recorded a blocker in it`,
 	);
 	expectReadersSilent(first);
 	await handle.prompt("c2");
 	const second = readout(handle, proj);
 	expectAgreement(second, "clear", "c2: ");
-	expect(second.gateText).toContain("not checked: src/target.ts");
+	expect(second.gateText).toContain(
+		`not checked: ${toDisplayPath("src/target.ts")}`,
+	);
 	expect(second.record?.hasBlockers).not.toBe(true);
 }
 
@@ -278,12 +281,14 @@ describe("#5968: what an outside change is, and is not", () => {
 			expect(second.gateText).toContain("changed outside pi-lens");
 			const third = await commit(`${CLEAN_FILE}// again\n`, "c3");
 			expect(third.gate, third.gateText).toBe("clear");
-			expect(third.gateText).toContain("not checked: src/target.ts");
+			expect(third.gateText).toContain(
+				`not checked: ${toDisplayPath("src/target.ts")}`,
+			);
 			for (const turn of ["c4", "c5"]) {
 				const back = await commit(BLOCKING_FILE, turn);
 				expect(back.gate, back.gateText).toBe("blocking");
 				expect(back.gateText).toContain(
-					"Another session recorded a blocker in src/target.ts",
+					`Another session recorded a blocker in ${toDisplayPath("src/target.ts")}`,
 				);
 			}
 		},

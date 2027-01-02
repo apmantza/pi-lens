@@ -69,6 +69,7 @@
   | was checked whole and found clean | runs |
   | was deleted | runs |
   | disappeared, and git has no answer or names unchecked new files | refused once |
+  | imports a file that was deleted (#6541) | refused once naming the import, then runs (no unchecked-commit notice or revert-hold) |
   | cannot be read, or the record has no hash for it | refused every time: unknown is not changed |
 
   The release speaks for the file on disk. The staged check still judges the

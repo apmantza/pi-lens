@@ -31,6 +31,7 @@ import {
 import { normalizeFilePath } from "../../clients/path-utils.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import {
 	getDegradationSummary,
@@ -4767,6 +4768,169 @@ describe("#5968: another session's stored section is judged by its file", () => 
 			const { commit, runtime } = storedFor(env.tmpDir, ["a.ts"]);
 			expect(commit().block).toBe(true);
 			expect(runtime.blockers.getInlineBlockersSnapshot()).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("still holds a newer blocker another session records after this session released an earlier one, and never skips a hashless verdict", () => {
+		// RECURRENCE GUARDED: #5968 r2 F1. `_released` was keyed by path only,
+		// so after this session released v1, a newer blocker another session
+		// recorded at v2 was skipped at adoption and deleted by `letGo`.
+		const env = setupTestEnvironment("pi-lens-5968-f1-newer-verdict-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			const writeAsOtherSession = (body: string, msg: string) => {
+				fs.writeFileSync(file, body);
+				const otherRuntime = new RuntimeCoordinator();
+				otherRuntime.projectRoot = env.tmpDir;
+				otherRuntime.setTelemetryIdentity({ sessionId: "session-other" });
+				const otherCache = new CacheManager(false);
+				const text = `${file}: ${msg}`;
+				writeGitGuardRecord(otherCache, otherRuntime, env.tmpDir, {
+					content: text,
+					blockerContent: text,
+					hasBlockers: true,
+					affectedFiles: [file],
+					blockingFiles: [file],
+					sessionId: "session-other",
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+				});
+			};
+
+			// Other session records blocker at v1; this session fixes outside and releases it.
+			writeAsOtherSession("debugger; // v1\n", "error in v1");
+			const runtime = sessionA(env.tmpDir);
+			const cache = new CacheManager(false);
+			const inv = {
+				toolName: "bash",
+				input: { command: "git commit -m wip" },
+			};
+			const commit = () =>
+				evaluateGitGuard(runtime, cache, env.tmpDir, "pi", undefined, inv);
+			expect(commit().reason).toContain("error in v1");
+			fs.writeFileSync(file, "export const v2 = 2;\n");
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+			expect(uncheckedCommitNotice(runtime, env.tmpDir, inv)).toContain("a.ts");
+
+			// Other session records a NEW blocker at v2: this session must adopt and refuse, and keep the record.
+			writeAsOtherSession("export const v2 = 2;\n", "NEW error in v2");
+			const afterNew = commit();
+			expect(afterNew.block).toBe(true);
+			expect(afterNew.reason).toContain("NEW error in v2");
+			expect(storedData(cache, env.tmpDir)?.hasBlockers).toBe(true);
+
+			// Fail closed: a stored verdict without a hash never matches an earlier release.
+			const hashlessText = `${file}: hashless blocker`;
+			cache.writeCache(
+				"turn-end-findings",
+				{
+					content: hashlessText,
+					blockerContent: hashlessText,
+					hasBlockers: true,
+					affectedFiles: [file],
+					blockingFiles: [file],
+					sessionId: "session-other",
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+				},
+				env.tmpDir,
+			);
+			const afterHashless = commit();
+			expect(afterHashless.block).toBe(true);
+			expect(afterHashless.reason).toContain("hashless blocker");
+			expect(storedData(cache, env.tmpDir)?.hasBlockers).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("drops the checked-bytes pin after a whole-file clean check so returning to those bytes follows the outside-fix release", () => {
+		// RECURRENCE GUARDED: #5968 r2 F2. `_checkedBytes` recorded every
+		// `clearInlineBlockers` sha256 even when `wholeFile: true`, pinning the
+		// path forever if an outside fix returned to those clean bytes.
+		const env = setupTestEnvironment("pi-lens-5968-f2-whole-clean-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "export const cleanX = 1;\n");
+			const hashX = hashFileBytes(file);
+			const runtime = sessionA(env.tmpDir);
+			// First a partial check pins X, then a whole-file clean check drops the pin.
+			runtime.blockers.clearInlineBlockers(
+				file,
+				runtime.nextWriteIndex(),
+				undefined,
+				{ authored: true, sha256: hashX, wholeFile: false },
+			);
+			runtime.blockers.clearInlineBlockers(
+				file,
+				runtime.nextWriteIndex(),
+				undefined,
+				{ authored: true, sha256: hashX, wholeFile: true },
+			);
+
+			// Another session stores a blocker at Y; outside fix returns file to X.
+			fs.writeFileSync(file, "debugger; // Y\n");
+			const cache = new CacheManager(false);
+			writeGitGuardRecord(cache, runtime, env.tmpDir, foreignRecord([file]));
+			fs.writeFileSync(file, "export const cleanX = 1;\n");
+
+			const commit = () => evaluateGitGuard(runtime, cache, env.tmpDir);
+			expect(commit().reason).toContain("changed outside pi-lens");
+			expect(commit()).toEqual({ block: false });
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("routes the unchecked-commit notice into withheldNotices so an abandoned slow tool_result still delivers it", async () => {
+		// RECURRENCE GUARDED: #5968 r2 F3. `handleToolResult` consumed the
+		// notice before awaiting its re-entry, so when the host's read-only wall
+		// abandoned the handler the notice was lost instead of riding
+		// `withheldNotices`.
+		const env = setupTestEnvironment("pi-lens-5968-f3-withheld-");
+		try {
+			const { runtime, cache, commit, fixOutside } = storedFor(env.tmpDir, [
+				"a.ts",
+			]);
+			fixOutside();
+			commit();
+			expect(commit()).toEqual({ block: false });
+
+			const withheldNotices: string[] = [];
+			const result = await handleToolResult({
+				event: {
+					toolName: "bash",
+					input: { command: "git commit -m wip" },
+					content: [{ type: "text", text: "committed" }],
+					isError: false,
+				},
+				getFlag: (name) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager: cache,
+				resetLSPService: async () => {},
+				agentBehaviorRecord: () => [],
+				formatBehaviorWarnings: () => "",
+				cwd: env.tmpDir,
+				withheldNotices,
+				hostDelivery: { abandoned: true },
+			});
+			expect(withheldNotices).toHaveLength(1);
+			expect(withheldNotices[0]).toContain("not checked: a.ts");
+			expect(
+				result?.content?.some(
+					(part) =>
+						part.type === "text" &&
+						Boolean(part.text?.includes("not checked: a.ts")),
+				),
+			).toBe(true);
 		} finally {
 			env.cleanup();
 		}

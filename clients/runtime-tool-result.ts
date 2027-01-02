@@ -2093,6 +2093,9 @@ export async function handleToolResult(
 			)
 		: undefined;
 	if (unchecked !== undefined) {
+		// #5968: if the host's read-only wall abandons this handler, its existing
+		// withheldNotices fallback still delivers the notice at the next context.
+		deps.withheldNotices?.push(unchecked);
 		const result = await handleToolResult(deps);
 		const content = result?.content ?? deps.event.content;
 		return {

@@ -782,9 +782,9 @@ export class BlockerLedger {
 	>(normalizeMapKey);
 
 	/**
-	 * #5968: the bytes a check here last read, for a file whose only blocker is
-	 * in the stored record. Such a read that did not come out clean leaves the
-	 * blocker, and its bytes are no outside change.
+	 * #5968: the bytes a check here last read without a whole-file clean verdict,
+	 * for a file whose only blocker is in the stored record. Those bytes are no
+	 * outside change; a whole-file clean check drops the pin.
 	 */
 	private readonly _checkedBytes = new PathKeyedMap<string>(normalizeMapKey);
 
@@ -1477,7 +1477,8 @@ export class BlockerLedger {
 				false,
 			);
 		}
-		if (analysis?.sha256 !== undefined)
+		if (analysis?.wholeFile) this._checkedBytes.delete(filePath);
+		else if (analysis?.sha256 !== undefined)
 			this._checkedBytes.set(filePath, analysis.sha256);
 		this._pendingInlineBlockers.delete(filePath);
 		this._released.delete(filePath);
@@ -1602,7 +1603,7 @@ export class BlockerLedger {
 		// Both keys read now: on Windows the map's own key is of the live file.
 		const key = normalizeMapKey(blocker.filePath);
 		if (
-			this._released.has(blocker.filePath) ||
+			this.wasReleased(blocker.filePath, blocker.recordedHash) ||
 			this.peekInlineBlockers().some(
 				({ filePath }) => normalizeMapKey(filePath) === key,
 			) ||
@@ -2278,9 +2279,13 @@ export class BlockerLedger {
 		return { retired, refused };
 	}
 
-	/** #5968: whether the file's blocker was let go and is not back. */
-	wasReleased(filePath: string): boolean {
-		return this._released.has(filePath);
+	/**
+	 * #5968: whether this stored verdict (path + recordedHash) was let go and is
+	 * not back. A verdict without a hash never matches (fail closed).
+	 */
+	wasReleased(filePath: string, recordedHash: string | undefined): boolean {
+		if (recordedHash === undefined) return false;
+		return this._released.get(filePath)?.blocker.recordedHash === recordedHash;
 	}
 
 	/** #5968: a released blocker whose file holds the recorded bytes again is back. */
