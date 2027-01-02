@@ -46,8 +46,9 @@ import { shouldRecurseIntoDir, walkTreeStackSync } from "./source-walker.js";
 
 /**
  * Languages whose files make a duplicate scan worth starting. The registry says
- * which extensions are theirs. jscpd 5.4.4 reads most of those, not all: `.sc`,
- * `.php3`-`.php5`, `.txx` and the CUDA and HIP spellings are not compared.
+ * which extensions are theirs. jscpd 5.4.4 does not compare twelve of those:
+ * `.sc`, `.php3`-`.php5`, `.txx`, `.c++m`, `.clcpp`, `.cp`, `.cxxm`, `.cu`,
+ * `.cuh` and `.hip`.
  */
 const JSCPD_LANGUAGE_IDS = new Set<LanguageId>(
 	"c cpp csharp dart go java javascript javascriptreact kotlin lua php python ruby rust scala swift typescript typescriptreact".split(
