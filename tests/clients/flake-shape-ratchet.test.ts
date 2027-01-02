@@ -1993,6 +1993,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the write's tool-result line is built by the real pi host's tool_result handler; no in-process double reaches the line a model reads (#5258)",
 	},
+	"real-process-spawn:real-harness/codemode-data.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only pi's own codemode host turns a tool's outputSchema and structuredContent into the value a script reads (#6776)",
+	},
 	"real-process-spawn:real-harness/diagnostic-provenance.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2633,6 +2638,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"Real sg execution proves CLI match behavior; a runner stub cannot exercise the binary.",
+	},
+	"real-process-spawn:tools/ast-grep-search-order.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only the real ast-grep CLI prints files in the order its threads finish, which is what broke paging (#6776)",
 	},
 	"real-process-spawn:tools/lsp-navigation-rename-first-open.test.ts": {
 		detector: "real-process-spawn",

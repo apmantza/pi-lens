@@ -1,0 +1,34 @@
+[
+	[
+		{
+			"type": "toolCall",
+			"name": "pi_lens_activate_tools",
+			"id": "a1",
+			"arguments": {
+				"tools": [
+					"ast_grep_search"
+				]
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "ast_grep_search",
+			"id": "d1",
+			"arguments": {
+				"pattern": "console.log($A)",
+				"lang": "typescript",
+				"paths": [
+					"many.ts"
+				]
+			}
+		}
+	],
+	[
+		{
+			"type": "text",
+			"text": "done"
+		}
+	]
+]

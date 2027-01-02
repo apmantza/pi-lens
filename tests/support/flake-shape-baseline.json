@@ -162,6 +162,7 @@
     "real-harness/bus-listener-6884.test.ts": 1,
     "real-harness/child-exit.test.ts": 9,
     "real-harness/clean-verdict.test.ts": 1,
+    "real-harness/codemode-data.test.ts": 4,
     "real-harness/diagnostic-provenance.test.ts": 7,
     "real-harness/fixture-shape.test.ts": 1,
     "real-harness/lifecycle.test.ts": 4,
@@ -266,6 +267,7 @@
     "support/tmp-root-teardown.test.ts": 2,
     "support/vitest-setup-registry-teardown.test.ts": 2,
     "tools/ast-grep-outline.test.ts": 2,
+    "tools/ast-grep-search-order.test.ts": 1,
     "tools/lsp-navigation-rename-first-open.test.ts": 2,
     "tools/path-glob-5371-tracked-index.test.ts": 5,
     "tools/tool-abort-scope-5097.test.ts": 1

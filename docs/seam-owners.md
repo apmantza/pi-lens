@@ -174,6 +174,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 | Read-only diagnostics check | `clients/dispatch/runners/utils/read-only-check.ts` (`READ_ONLY_CHECK_ROWS`, `readOnlyCheckInvocation`) | A per-runner fix-off flag, child package lookup, or "no project setting fixes" claim; every `AutofixToolName` has one row. |
 | Which linter, formatter and fixer does a file get, and with which config arguments? | `clients/tool-policy.ts` (`getLinterPolicyForCwd`, `getJstsLintPolicyForCwd`, `getFormatterPolicyForFile`, `getAutofixPolicyForFile`, `getAutofixCapability`, `ruffConfigArgs`, `biomeConfigArgs`, `markdownlintConfigArgs`) (the formatter policy lists candidates only); the formatter that runs: `clients/formatters.ts` (`getFormattersForFile`, `projectFormatterChoice`) | A tool choice or a config flag decided inside a runner or the pipeline. |
 | Did the project choose this tool, so that it may rewrite files by itself? | `clients/tool-agreement.ts` (`establishToolAgreement`, `TOOL_AGREEMENT_POLICIES`) | A config-presence check as permission to rewrite. |
+| The typed result a code-mode script reads, and its status | `tools/tool-data.ts` (`toolDataSchema`, `answeredData`, `failedData`, `addNotChecked`) | A tool that builds its own result shape, reads its text back into data, or calls a partly searched request "empty". |
 
 ## Sessions, identity and trust
 
