@@ -545,8 +545,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// stamp and its shape check read the same row. 67 -> 69 (#5790 r3): the
 		// own-session remedy and the final refusal pass the same row to
 		// `unattributedRecordRemedy`. 69 -> 76 (#5905): `recordedBlockerText`
-		// reads the same row for the blocker reminder.
-		"clients/git-guard.ts": 76,
+		// reads the same row for the blocker reminder. 76 -> 80 (#5968): each
+		// section's own hashes are checked and read from the same row.
+		"clients/git-guard.ts": 80,
 		"clients/govulncheck-client.ts": 4,
 		"clients/inline-blocker-dispositions.ts": 3,
 		// #3654: the unified bridge's own `record()` API (RFC §3) — a method
