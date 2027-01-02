@@ -24,6 +24,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
 import { startPiRunner, type PiRunner } from "../support/pi-runner.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -126,9 +130,8 @@ if (mode === "linger") {
 	// sits in its post-exit pipe-idle wait. Each step is ordered by a marker,
 	// never a clock: the grandchild writes before this process exits (so the
 	// 100 ms idle grace never lapses on a slow start), writes lingering only
-	// once every process between this one and the test host is gone (the npx
-	// fallback puts npm and a shell in between; an abort while they live
-	// lands in the scan instead of the idle wait), and keeps writing every
+	// once every process between this one and the test host is gone (an abort
+	// while one lives lands in the scan, not the idle wait), and keeps writing every
 	// 10 ms until the test writes release after its abort.
 	const chain = [process.pid];
 	for (let pid = process.ppid; pid > 1 && String(pid) !== host; ) {
@@ -208,38 +211,21 @@ describe.skipIf(process.platform === "win32" || !fs.existsSync(REAL_SG))(
 	() => {
 		let pi: PiRunner;
 		let ctl: string;
+		let savedPath: string | undefined;
 
 		beforeAll(async () => {
 			pi = await startPiRunner();
-			// The project is untrusted under tier 1 (no session_start adopts pi's
-			// trust), so ast-grep resolves through the scoped npx fallback, which
-			// runs in the managed tools directory and takes the `@ast-grep/cli`
-			// installed there. The wrapper is planted as that package.
-			const tools = path.join(process.env.PI_LENS_HOME ?? "", "tools");
-			const pkg = path.join(tools, "node_modules", "@ast-grep", "cli");
-			fs.mkdirSync(pkg, { recursive: true });
-			fs.mkdirSync(path.join(tools, "node_modules", ".bin"), {
-				recursive: true,
-			});
+			// A trusted project takes the ast-grep on PATH before pi-lens's own.
+			setProjectTrustState("trusted");
+			const bin = path.join(process.env.PI_LENS_HOME ?? "", "wrapper-bin");
+			fs.mkdirSync(bin, { recursive: true });
 			fs.writeFileSync(
-				path.join(pkg, "package.json"),
-				JSON.stringify({
-					name: "@ast-grep/cli",
-					version: "0.0.0",
-					bin: { "ast-grep": "wrapper.mjs" },
-				}),
-			);
-			fs.writeFileSync(
-				path.join(pkg, "wrapper.mjs"),
+				path.join(bin, "ast-grep"),
 				`#!/usr/bin/env node\n${WRAPPER}`,
-				{
-					mode: 0o755,
-				},
+				{ mode: 0o755 },
 			);
-			fs.symlinkSync(
-				path.join("..", "@ast-grep", "cli", "wrapper.mjs"),
-				path.join(tools, "node_modules", ".bin", "ast-grep"),
-			);
+			savedPath = process.env.PATH;
+			process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ""}`;
 			process.env.PI_LENS_TEST_SG_REAL = REAL_SG;
 			process.env.PI_LENS_TEST_SG_HOST = String(process.pid);
 		});
@@ -251,6 +237,8 @@ describe.skipIf(process.platform === "win32" || !fs.existsSync(REAL_SG))(
 		});
 
 		afterAll(() => {
+			if (savedPath !== undefined) process.env.PATH = savedPath;
+			resetProjectTrust();
 			delete process.env.PI_LENS_TEST_SG_REAL;
 			delete process.env.PI_LENS_TEST_SG_HOST;
 		});

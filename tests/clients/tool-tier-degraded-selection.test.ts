@@ -72,6 +72,8 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	isSpawnableCommand: vi.fn(async () => true),
 	resetPathWalkMemo: vi.fn(),
 	getToolEnvironment: vi.fn(async () => ({})),
+	// Undefined keeps the real binary of this checkout out of the order under test.
+	resolvePlatformPackageBinary: vi.fn(() => undefined),
 }));
 
 vi.mock("../../clients/package-manager.js", async (importOriginal) => ({
@@ -195,6 +197,10 @@ describe("SgRunner.doEnsureAvailable: a stalled DIRECT tier is provisional (#156
 		routeTiers({ preferred: astGrepOk(), npx: astGrepOk() });
 		expect(await runner.ensureAvailable()).toBe(true);
 		expect(safeSpawnAsync.mock.calls.length).toBeGreaterThan(probesAfterFirst);
+		// The direct binary must not keep the npx win's folder and npm settings.
+		await runner.exec(["run", "--pattern", "x"]);
+		const [cmd, , options] = safeSpawnAsync.mock.calls.at(-1) ?? [];
+		expect([cmd, options?.stripNpmConfig]).toEqual(["ast-grep", undefined]);
 		// The re-sweep asked the preferred tier first and it answered, so this
 		// win is durable — no further sweep is owed.
 		const settled = safeSpawnAsync.mock.calls.length;
@@ -216,10 +222,9 @@ describe("SgRunner.doEnsureAvailable: a stalled DIRECT tier is provisional (#156
 	});
 
 	it("control: a stalled npx FALLBACK does not make a later real win provisional", async () => {
-		// npx is asked before the global-bin / platform-package tiers but is
-		// explicitly the fallback, so its stall says nothing about a winner that
-		// is a genuine binary. Marking that win provisional would re-sweep the
-		// slow npx forever — the regression #1489 already fixed once.
+		// npx is asked last, so a genuine binary wins whatever npx would say.
+		// Marking that win provisional would re-sweep the slow npx forever, the
+		// regression #1489 already fixed once.
 		const { findGlobalBinary } =
 			await import("../../clients/package-manager.js");
 		vi.mocked(findGlobalBinary).mockResolvedValue(

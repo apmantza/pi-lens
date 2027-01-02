@@ -54,7 +54,11 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 	safeSpawn,
 }));
+/** pi-lens's own ast-grep: absent unless a test says where it is. */
+const ownBinary = vi.hoisted(() => vi.fn((): string | undefined => undefined));
 vi.mock("../../clients/installer/index.js", () => ({
+	TOOLS: [{ id: "ast-grep" }],
+	resolvePlatformPackageBinary: ownBinary,
 	ensureTool,
 	// #1500: the durable-absence arm reads the installer's own attempt record to
 	// tell an attempt that failed from one that never ran.
@@ -426,8 +430,8 @@ describe("SgRunner", () => {
 				const { SgRunner } = await import("../../clients/sg-runner.js");
 				const runner = new SgRunner();
 				expect(await runner.ensureAvailable()).toBe(true);
-				// The scoped npx fallback wins; a project-derived candidate never runs.
-				expect(probed[0]).toBe("npx");
+				// A project-derived candidate never runs; npx answers last.
+				expect(probed.at(-1)).toBe("npx");
 				expect(probed).not.toContain("ast-grep");
 				expect(probed).not.toContain("sg");
 			} finally {
@@ -435,6 +439,32 @@ describe("SgRunner", () => {
 				resetProjectTrust();
 				vi.unstubAllEnvs();
 				removeTempDirSync(env);
+			}
+		});
+
+		// A cached npx copy used to be asked before every direct binary but PATH,
+		// and then ran each search through npm: 450 ms instead of 6 ms (#4835).
+		it("runs pi-lens's own binary although npx has a copy too", async () => {
+			const own = path.resolve("own", "ast-grep");
+			ownBinary.mockReturnValue(own);
+			const spawned: string[] = [];
+			safeSpawnAsync.mockImplementation(async (cmd: string) => {
+				spawned.push(cmd);
+				return cmd === own || cmd === "npx"
+					? { status: 0, stdout: "ast-grep 0.51.4", stderr: "" }
+					: { status: 1, stdout: "", stderr: "missing" };
+			});
+			setProjectTrustState("untrusted");
+			try {
+				const { SgRunner } = await import("../../clients/sg-runner.js");
+				const runner = new SgRunner();
+				expect(await runner.ensureAvailable()).toBe(true);
+				await runner.exec(["run", "--pattern", "x"]);
+				expect(spawned).not.toContain("npx");
+				expect(spawned.at(-1)).toBe(own);
+			} finally {
+				ownBinary.mockReturnValue(undefined);
+				resetProjectTrust();
 			}
 		});
 
