@@ -464,6 +464,9 @@ function isCredentialChar(char: string | undefined): boolean {
 
 /** Keeps the marker and replaces the value after it; `${NAME}` and `<token>` stop at once. */
 function scanMarkedValue(position: ScanPosition): SecretScan | undefined {
+	const initial = position.text[position.start];
+	// Asked at every character: answer most of them without a marker lookup.
+	if (initial !== "B" && initial !== "b" && initial !== "_") return undefined;
 	const hit = VALUE_MARKERS.find(({ marker }) =>
 		position.text.startsWith(marker, position.start),
 	);

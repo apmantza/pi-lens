@@ -325,3 +325,70 @@ describe("redactSecrets", () => {
 		expect(performance.now() - startedAt).toBeLessThan(1_000);
 	});
 });
+
+// Recurrence prevented: a shape added for command output that also eats the
+// placeholder or the word a doc line carries (#2804).
+describe("npm tokens and marked values (#2804)", () => {
+	const value = ["a1b2c3d4", "e5f6g7h8", "i9j0"].join("");
+	const npm = ["npm", "_", "A1".repeat(18)].join("");
+
+	it.each([
+		["an npm token", `token ${npm}.`, "token [REDACTED:npm-token]."],
+		[
+			"a bearer value",
+			`Authorization: Bearer ${value}\r\nnext`,
+			"Authorization: Bearer [REDACTED:bearer-token]\r\nnext",
+		],
+		[
+			"a lower-case bearer in JSON",
+			`{"authorization":"bearer ${value}"}`,
+			'{"authorization":"bearer [REDACTED:bearer-token]"}',
+		],
+		[
+			"an .npmrc token",
+			`//registry.npmjs.org/:_authToken=${value}\n`,
+			"//registry.npmjs.org/:_authToken=[REDACTED:npm-auth-token]\n",
+		],
+		[
+			"a quoted .npmrc token",
+			`_authToken="${value}"`,
+			'_authToken="[REDACTED:npm-auth-token]"',
+		],
+		[
+			"a JWT after the marker keeps its kind",
+			`Bearer ${JWT}`,
+			"Bearer [REDACTED:jwt]",
+		],
+	])("replaces %s", (_name, text, expected) => {
+		expect(redactSecrets(text)).toBe(expected);
+	});
+
+	it.each([
+		"Authorization: Bearer <token>",
+		"Authorization: Bearer ${TOKEN}",
+		"Authorization: Bearer $TOKEN",
+		"Bearer YOUR_API_TOKEN_GOES_HERE",
+		"a bearer token-based-authentication-scheme",
+		`Bearer ${"1".repeat(30)}`,
+		`Bearer ${value.slice(0, 19)}`,
+		"//registry.npmjs.org/:_authToken=${NPM_TOKEN}",
+		"npm_config_registry=https://registry.npmjs.org/",
+		`npm_${"a".repeat(35)}`,
+	])("leaves %s alone", (text) => {
+		expect(redactSecrets(text)).toBe(text);
+	});
+
+	it("names the kinds it replaced", () => {
+		const found = new Set<string>();
+		redactSecrets(
+			`${npm} ${privateKeyBlock("PRIVATE KEY")} ${JWT} Bearer ${value}`,
+			found,
+		);
+		expect([...found].sort()).toEqual([
+			"bearer-token",
+			"jwt",
+			"npm-token",
+			"private-key",
+		]);
+	});
+});
