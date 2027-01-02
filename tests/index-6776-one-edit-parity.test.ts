@@ -27,6 +27,7 @@ import {
 	throughMcp,
 	throughPi,
 } from "./support/one-edit-hosts.js";
+import { readNdjsonRows } from "./support/ndjson-rows.js";
 import { piSessionFixture } from "./support/pi-session.js";
 import { scaledTestTimeout } from "./support/test-timeout-scale.js";
 import { ambientSocketNameIsShared } from "./support/socket-identity.js";
@@ -932,6 +933,27 @@ describe.skipIf(ambientSocketNameIsShared())("a server slow to answer", () => {
 		expect(await edit("a", "a\n", "a\nb\n")).toContain("FIRST-FINDING");
 	}, LIMIT);
 	afterAll(() => project?.dispose());
+
+	// Recurrence (#6892 r3): the graph build waited for the check, and a first
+	// edit took the sum of both (18 s of the hook's 30 on a large file).
+	it(
+		"builds the project's graph beside the check, not after it",
+		async () => {
+			const home = path.join(fixture.root, "slow-first", "hooked", "home");
+			control({ delayMs: 3_000 }, "GRAPH-FINDING");
+			const editedAt = Date.now();
+			await edit("b", "b\n", "b\ngraph\n");
+			const times = (log: string, key: string, value: string) =>
+				readNdjsonRows(path.join(home, log))
+					.rows.filter((row) => row[key] === value)
+					.map((row) => Date.parse(String(row.ts)))
+					.filter((at) => at >= editedAt);
+			const [build] = times("review-graph.log", "phase", "build_started");
+			const [checked] = times("latency.log", "runnerId", "lsp");
+			expect(build).toBeLessThan(checked);
+		},
+		LIMIT,
+	);
 
 	// One test: each step needs the one before it, and a hung server stays hung.
 	it(

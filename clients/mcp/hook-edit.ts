@@ -162,6 +162,9 @@ export async function analyzeForSession(
 
 	await warmLspForFile(filePath, createMcpHost(undefined, cwd));
 
+	// Beside the check, never after it: a first edit builds the whole project's
+	// graph, and the reply has 30 s for both (#6776).
+	const caches = refreshFileCaches(cwd, filePath, analysisRootMode);
 	const checks = checkEdit(
 		{
 			filePath,
@@ -200,7 +203,7 @@ export async function analyzeForSession(
 		sessionId: undefined,
 	});
 	// With a blocker too: no later step of this host brings the edit in.
-	await refreshFileCaches(cwd, filePath, analysisRootMode);
+	await caches;
 
 	const { diagnostics = [], fixedCount = 0 } = result;
 	const isBlocker = ({ semantic }: Diagnostic) => semantic === "blocking";
