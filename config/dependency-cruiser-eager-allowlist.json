@@ -70,6 +70,7 @@
   "./clients/read-guard-logger.js",
   "./clients/read-guard-tool-lines.js",
   "./clients/recent-touches.js",
+  "./clients/redact/tool-result.js",
   "./clients/runtime-agent-end.js",
   "./clients/runtime-coordinator.js",
   "./clients/runtime-session.js",

@@ -16,18 +16,18 @@ interface ShellToolResult {
 	structuredContent?: unknown;
 }
 
-/** Every string in plain data; anything else is returned as it is. */
-function redactStrings(value: unknown, found: Set<string>): unknown {
-	if (typeof value === "string") return redactSecrets(value, found);
+/** The same plain data with every string redacted. */
+function redactStrings<T>(value: T, found: Set<string>): T {
+	if (typeof value === "string") return redactSecrets(value, found) as T;
 	if (Array.isArray(value))
-		return value.map((item) => redactStrings(item, found));
+		return value.map((item) => redactStrings(item, found)) as T;
 	if (value === null || typeof value !== "object") return value;
 	return Object.fromEntries(
 		Object.entries(value).map(([key, item]) => [
 			key,
 			redactStrings(item, found),
 		]),
-	);
+	) as T;
 }
 
 /**

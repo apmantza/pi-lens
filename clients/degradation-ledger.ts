@@ -226,13 +226,13 @@ export type DegradationKind =
 	 * Subject: `fixed-point`; once per ledger session.
 	 */
 	| "background-write-drain-deadline"
-	| "bash-view-clipped"
 	/**
 	 * `bash-secret-redacted`: a known token shape in a shell tool's output was
 	 * replaced before the model and the session file got it (#2804). Subject:
 	 * the shape's kind, never the text or its length; once per kind and session.
 	 */
 	| "bash-secret-redacted"
+	| "bash-view-clipped"
 	/**
 	 * `bash-write-scope-guessed`: A bash command filled a directory the scan could not read (`rsync ... "$D"`,
 	 * `tar x -C "$(mktemp -d)"`, #5552), so the working directory stood in for
