@@ -681,7 +681,7 @@ const FIXTURES = [
 		dir: "tests/fixtures/tool-smoke/gleam",
 		file: "src/smoke.gleam",
 		targets: ["gleam-check"],
-		tools: [],
+		tools: ["gleam"],
 		expectDiagnostic: true,
 	},
 	// cue-vet (#1522): an evaluation error (conflicting concrete value) — the
@@ -3358,7 +3358,7 @@ const FORMAT_FIXTURES = [
 		dir: "tests/fixtures/format-smoke/gleam",
 		file: "messy.gleam",
 		formatter: "gleam",
-		tools: [],
+		tools: ["gleam"],
 	},
 	{
 		lang: "typst",
