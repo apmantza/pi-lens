@@ -84,12 +84,13 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 			rust({
 				"src/caller.rs": USE + CALL,
 				"src/listed.rs": `use crate::lone::{lonely};\n${CALL}`,
+				"src/told.rs": `${USE}// lonely\n/* lonely */\n/// lonely\n${CALL}`,
 				"src/tested.rs": `${USE}${CALL}mod t { use super::*; fn d() { lonely(1); } }\n`,
 				"src/wrong.rs": `use crate::other::lonely;\n${CALL}`,
 				"src/un.rs": CALL,
 			}),
 			"src/lone.rs",
-			["src/caller.rs", "src/listed.rs", "src/tested.rs"],
+			["src/caller.rs", "src/listed.rs", "src/tested.rs", "src/told.rs"],
 		],
 		[
 			"csharp",

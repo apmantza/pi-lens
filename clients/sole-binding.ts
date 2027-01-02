@@ -44,7 +44,7 @@ const WRAPPERS = words(`parenthesized_expression as_expression expression_list
 
 /** Leaves that hold text or a member name. */
 const NOT_A_NAME =
-	words(`comment string_fragment string_content regex_pattern jsx_text
+	words(`comment line_comment block_comment string_fragment string_content regex_pattern jsx_text
 	property_identifier private_property_identifier field_identifier
 	interpreted_string_literal raw_string_literal raw_string heredoc_body`);
 
