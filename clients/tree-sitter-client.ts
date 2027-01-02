@@ -3123,7 +3123,18 @@ export class TreeSitterClient {
 		postFilter?: string;
 		postFilterParams?: unknown;
 	} | null> {
-		const cacheKey = this.getQueryCacheKey(pattern, languageId);
+		const {
+			query: queryStr,
+			metavars,
+			postFilter,
+			postFilterParams,
+		} = this.patternToQuery(pattern, rules);
+		// The rule belongs in the key: two projects can define one pattern's rule
+		// differently (#6591).
+		const cacheKey = this.getQueryCacheKey(
+			`${pattern}:${JSON.stringify([queryStr, postFilter, postFilterParams])}`,
+			languageId,
+		);
 
 		// Check cache first
 		if (this.queryCache.has(cacheKey)) {
@@ -3144,12 +3155,6 @@ export class TreeSitterClient {
 			return null;
 		}
 
-		const {
-			query: queryStr,
-			metavars,
-			postFilter,
-			postFilterParams,
-		} = this.patternToQuery(pattern, rules);
 		this.dbg(`Query string: ${queryStr.slice(0, 100)}...`);
 
 		try {

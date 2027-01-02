@@ -729,9 +729,6 @@ export class TreeSitterQueryLoader {
 	}
 
 	/**
-	 * Get a specific query by ID
-	 */
-	/**
 	 * Find matching query for a pattern string
 	 */
 	findMatchingQuery(
@@ -818,6 +815,9 @@ export class TreeSitterQueryLoader {
 		return undefined;
 	}
 
+	/**
+	 * Get a specific query by ID
+	 */
 	getQueryById(id: string): TreeSitterQuery | undefined {
 		for (const langQueries of this.queries.values()) {
 			const query = langQueries.find((q) => q.id === id);

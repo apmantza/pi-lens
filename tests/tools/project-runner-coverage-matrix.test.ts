@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { realpathOrResolve } from "../../clients/path-utils.js";
 import { runnerRetirementDecision } from "../../tools/lens-diagnostics.js";
 import type { WidgetDiagnostic } from "../../clients/widget-state.js";
 
@@ -12,8 +13,10 @@ const diagnostic = (tool: string): WidgetDiagnostic => ({
 	uri: "",
 	rule: `${tool}:finding`,
 });
+/** As the scan records its root and files (on Windows `/proj` has a drive). */
+const real = realpathOrResolve;
 const covered = (runnerId: string, files?: string[]) => [
-	{ runnerId, root: "/proj", files: new Set(files ?? []) },
+	{ runnerId, root: real("/proj"), files: new Set(files ?? []) },
 ];
 
 describe("project runner coverage state space (#2887)", () => {
@@ -21,8 +24,8 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("opengrep"),
-				"/proj/retained.py",
-				covered("opengrep", ["/proj/retained.py"]),
+				real("/proj/retained.py"),
+				covered("opengrep", [real("/proj/retained.py")]),
 			),
 		).toBe("retire");
 	});
@@ -30,8 +33,8 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("opengrep"),
-				"/proj/clean.ts",
-				covered("opengrep", ["/proj/other.ts"]),
+				real("/proj/clean.ts"),
+				covered("opengrep", [real("/proj/other.ts")]),
 			),
 		).toBe("keep");
 	});
@@ -43,7 +46,7 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("opengrep"),
-				"/proj/retained.py",
+				real("/proj/retained.py"),
 				covered("opengrep"),
 			),
 		).toBe("keep");
@@ -52,8 +55,8 @@ describe("project runner coverage state space (#2887)", () => {
 	// runner. A runner that states no file list covers its stated root.
 	it("coverage state: an empty declared set does not change another runner's decision", () => {
 		expect(
-			runnerRetirementDecision(diagnostic("knip"), "/proj/retained.ts", [
-				{ runnerId: "knip", root: "/proj" },
+			runnerRetirementDecision(diagnostic("knip"), real("/proj/retained.ts"), [
+				{ runnerId: "knip", root: real("/proj") },
 				...covered("opengrep"),
 			]),
 		).toBe("retire");
@@ -62,7 +65,7 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("opengrep"),
-				"/proj/retained.py",
+				real("/proj/retained.py"),
 				undefined,
 			),
 		).toBe("keep");
@@ -71,15 +74,15 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("opengrep"),
-				"/proj/clean.ts",
+				real("/proj/clean.ts"),
 				undefined,
 			),
 		).toBe("keep");
 	});
 	it("coverage state: no evidence ok stale retires under the stated root", () => {
 		expect(
-			runnerRetirementDecision(diagnostic("knip"), "/proj/retained.ts", [
-				{ runnerId: "knip", root: "/proj" },
+			runnerRetirementDecision(diagnostic("knip"), real("/proj/retained.ts"), [
+				{ runnerId: "knip", root: real("/proj") },
 			]),
 		).toBe("retire");
 	});
@@ -88,7 +91,7 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("opengrep"),
-				"/proj/retained.py",
+				real("/proj/retained.py"),
 				undefined,
 			),
 		).toBe("keep");
@@ -96,16 +99,18 @@ describe("project runner coverage state space (#2887)", () => {
 
 	it("coverage state: no evidence ok fresh retires under the stated root", () => {
 		expect(
-			runnerRetirementDecision(diagnostic("gitleaks"), "/proj/clean.txt", [
-				{ runnerId: "gitleaks", root: "/proj" },
-			]),
+			runnerRetirementDecision(
+				diagnostic("gitleaks"),
+				real("/proj/clean.txt"),
+				[{ runnerId: "gitleaks", root: real("/proj") }],
+			),
 		).toBe("retire");
 	});
 	it("coverage state: no evidence error stale keeps", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("trivy"),
-				"/proj/retained.json",
+				real("/proj/retained.json"),
 				undefined,
 			),
 		).toBe("keep");
@@ -114,7 +119,7 @@ describe("project runner coverage state space (#2887)", () => {
 		expect(
 			runnerRetirementDecision(
 				diagnostic("govulncheck"),
-				"/proj/clean.go",
+				real("/proj/clean.go"),
 				undefined,
 			),
 		).toBe("keep");
@@ -122,11 +127,31 @@ describe("project runner coverage state space (#2887)", () => {
 	// Recurrence (#6591): a scan of another checkout retired this project's
 	// findings by runner name alone.
 	it.each([
-		["another checkout", "/other", "/proj/a.ts", "keep"],
-		["a sibling that shares the prefix", "/proj-2", "/proj/a.ts", "keep"],
-		["a worktree inside the project", "/proj/wt", "/proj/a.ts", "keep"],
-		["a file of that worktree", "/proj/wt", "/proj/wt/a.ts", "retire"],
-		["a project scan over a nested file", "/proj", "/proj/wt/a.ts", "retire"],
+		["another checkout", real("/other"), real("/proj/a.ts"), "keep"],
+		[
+			"a sibling that shares the prefix",
+			real("/proj-2"),
+			real("/proj/a.ts"),
+			"keep",
+		],
+		[
+			"a worktree inside the project",
+			real("/proj/wt"),
+			real("/proj/a.ts"),
+			"keep",
+		],
+		[
+			"a file of that worktree",
+			real("/proj/wt"),
+			real("/proj/wt/a.ts"),
+			"retire",
+		],
+		[
+			"a project scan over a nested file",
+			real("/proj"),
+			real("/proj/wt/a.ts"),
+			"retire",
+		],
 	])("a run with no file list, %s", (_name, root, file, expected) => {
 		expect(
 			runnerRetirementDecision(diagnostic("knip"), file, [

@@ -316,7 +316,11 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 		envs.push(env);
 		return env;
 	};
-	const addRule = (root: string, id: string) => {
+	const addRule = (
+		root: string,
+		id: string,
+		query = "(debugger_statement) @DBG",
+	) => {
 		const file = path.join(
 			root,
 			"rules",
@@ -327,7 +331,7 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(
 			file,
-			`id: ${id}\nseverity: warning\nmessage: ${id}\nquery: |\n  (debugger_statement) @DBG\nmetavars: [DBG]\n`,
+			`id: ${id}\nseverity: warning\nmessage: ${id}\nquery: |\n  ${query}\nmetavars: [DBG]\n`,
 		);
 	};
 	const markers = async (root: string, name: string) => {
@@ -392,6 +396,26 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 			root,
 		);
 		expect(matches.map((match) => match.line)).toEqual([1]);
+	}, 30_000);
+
+	// Recurrence (#6591): the compiled query was cached by pattern alone, so the
+	// second root searched got the first root's rule.
+	it("a structural search after another root's uses its own rule of that name", async () => {
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("tree-sitter unavailable");
+		const lines = async (query: string) => {
+			const root = project().cwd;
+			addRule(root, "same-marker", query);
+			fs.writeFileSync(path.join(root, "a.ts"), "debugger;\n'text';\n");
+			const found = await client.structuralSearch(
+				"same-marker",
+				"typescript",
+				root,
+			);
+			return found.map((match) => match.line);
+		};
+		expect(await lines("(debugger_statement) @DBG")).toEqual([1]);
+		expect(await lines("(string) @DBG")).toEqual([2]);
 	}, 30_000);
 
 	// The fixture is a v7 entry as the old code wrote it after such an overlap:
