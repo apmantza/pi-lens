@@ -362,6 +362,7 @@ export const realHarnessInclude = [
 	"tests/real-harness/bridge-reload.test.ts",
 	"tests/real-harness/bridge-reload-ts.test.ts",
 	"tests/real-harness/clean-verdict.test.ts",
+	"tests/real-harness/codemode-data.test.ts",
 	"tests/real-harness/unchecked-report.test.ts",
 	"tests/real-harness/diagnostic-provenance.test.ts",
 	"tests/real-harness/provider-compatibility.test.ts",

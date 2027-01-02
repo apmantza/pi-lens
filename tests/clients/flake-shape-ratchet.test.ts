@@ -1976,6 +1976,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the write's tool-result line is built by the real pi host's tool_result handler; no in-process double reaches the line a model reads (#5258)",
 	},
+	"real-process-spawn:real-harness/codemode-data.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"only pi's own codemode host turns a tool's outputSchema and structuredContent into the value a script reads (#6776)",
+	},
 	"real-process-spawn:real-harness/diagnostic-provenance.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2033,11 +2038,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// parallel and nested. Round 5 adds one: a later extension's tool_result
 	// hook rewrites a failed read's isError after pi-lens saw it, which only
 	// pi's own hook chain produces.
-	"real-process-spawn:real-harness/codemode-data.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"only pi's own codemode host turns a tool's outputSchema and structuredContent into the value a script reads (#6776)",
-	},
 	"real-process-spawn:real-harness/read-guard-moves.test.ts": {
 		detector: "real-process-spawn",
 		reason:
