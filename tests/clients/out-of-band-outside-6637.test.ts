@@ -2230,6 +2230,7 @@ describe("folder lifecycle outside the project (#6637)", () => {
 		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
 		watchers = [watcherFor(project, [dep], Date.now() - 60_000)];
 		await lookForOutOfBandChanges(project, "tool_result");
+		const seen = recordPublishes();
 		fs.rmSync(dep, { recursive: true, force: true });
 		const gone = await lookBeforeAnswer(
 			project,
@@ -2242,10 +2243,29 @@ describe("folder lifecycle outside the project (#6637)", () => {
 		expect(gone.mayBeStale(path.join(project, "src", "main.rs"))).toBe(false);
 
 		write(path.join(dep, "src", "lib.rs"), "pub fn back() {}\n", true);
-		const seen = recordPublishes();
 		await lookForOutOfBandChanges(project, "tool_result");
 		await lookForOutOfBandChanges(project, "tool_result");
-		expect(seen.map(changeTypes)).toEqual([[["dep/src/lib.rs", "created"]]]);
+		expect(seen.map(changeTypes)).toEqual([
+			[["dep/src/lib.rs", "deleted"]],
+			[["dep/src/lib.rs", "created"]],
+		]);
+	}, 30_000);
+
+	// Recurrence: a link's lost target read as an empty folder and confirmed.
+	it("leaves the answer unconfirmed while a registered link has lost its target", async () => {
+		const alias = path.join(env.tmpDir, "dep-alias");
+		fs.symlinkSync(dep, alias, "junction");
+		const main = path.join(project, "src", "main.rs");
+		write(main, "fn main() {}\n", true);
+		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
+		watchers = [watcherFor(project, [alias], Date.now() - 60_000)];
+		await lookForOutOfBandChanges(project, "tool_result");
+		fs.rmSync(dep, { recursive: true, force: true });
+		const look = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(look.mayBeStale(main)).toBe(true);
 	}, 30_000);
 
 	it("never reads when trust is absent, then recovers and announces fresh files", async () => {

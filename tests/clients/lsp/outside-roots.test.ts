@@ -79,7 +79,43 @@ describe("pyright's config", () => {
 			"conf/more.toml",
 			`[tool.pyright]\nextends = "../${file}"\nextraPaths = ["../../b"]\n`,
 		);
-		expect(read("python")).toEqual(dirs("b", "a"));
+		// pyright 1.1.414: the extending file's key replaces the base's.
+		expect(read("python")).toEqual(dirs("a"));
+	});
+
+	it.each([
+		["{}", ["a", "b"]],
+		['{"extraPaths": ["../c"]}', ["c", "b"]],
+		['{"executionEnvironments": [{"extraPaths": ["../c"]}]}', ["a", "c"]],
+		['{"extraPaths": [], "executionEnvironments": []}', []],
+		['{"extraPaths": "../c"}', ["a", "b"]],
+	])("a key in %s replaces the base's key", (child, expected) => {
+		write(
+			"base.json",
+			'{"extraPaths": ["../a"], "executionEnvironments": [{"extraPaths": ["../b"]}]}',
+		);
+		write(
+			"pyrightconfig.json",
+			JSON.stringify({ ...JSON.parse(child), extends: "base.json" }),
+		);
+		expect(read("python").dirs).toEqual(expected);
+	});
+
+	it.each([
+		["", ["a", "b"]],
+		['extraPaths = ["../c"]\n', ["c", "b"]],
+		["executionEnvironments = []\n", ["a"]],
+		[
+			'[[tool.pyright.executionEnvironments]]\nroot = "."\nextraPaths = ["../c"]\n[[tool.pyright.executionEnvironments]]\nroot = "x"\nextraPaths = ["../d"]\n',
+			["a", "c", "d"],
+		],
+	])("a TOML key in %j replaces the base's key", (child, expected) => {
+		write(
+			"base.json",
+			'{"extraPaths": ["../a"], "executionEnvironments": [{"extraPaths": ["../b"]}]}',
+		);
+		write("pyproject.toml", `[tool.pyright]\nextends = "base.json"\n${child}`);
+		expect(read("python").dirs).toEqual(expected);
 	});
 
 	it("says nothing for an extends base that is not there", () => {

@@ -55,15 +55,20 @@ function textOf(declared: Declared, file: string): string | undefined {
 	return read.text;
 }
 
-function addPaths(declared: Declared, file: string, value: unknown): void {
-	if (value === undefined) return;
+/** The folders of one `extraPaths`, `undefined` when it is absent or unread. */
+function extraPathsIn(
+	declared: Declared,
+	file: string,
+	value: unknown,
+): string[] | undefined {
+	if (value === undefined) return undefined;
 	if (Array.isArray(value) && value.every((entry) => typeof entry === "string"))
-		declared.dirs.push(...value.map((entry) => entryDir(file, entry)));
-	else
-		declared.unreadable.push({
-			file,
-			detail: "extraPaths is not a list of paths",
-		});
+		return value.map((entry) => entryDir(file, entry));
+	declared.unreadable.push({
+		file,
+		detail: "extraPaths is not a list of paths",
+	});
+	return undefined;
 }
 
 /** A TOML array of one-line strings and nothing else, or `undefined`. */
@@ -81,12 +86,20 @@ function tomlStringList(value: string): string[] | undefined {
 	return items;
 }
 
+/** The two pyright keys that name folders. */
+interface PyrightFolders {
+	extraPaths: string[];
+	environments: string[];
+}
+
 /**
  * One pyright config file, JSON or TOML by name, and the base it `extends`.
- * `seen` ends a loop of `extends`.
+ * The base comes first, and a key of this file replaces the base's key, as in
+ * pyright. `seen` ends a loop of `extends`.
  */
 function readPyright(
 	declared: Declared,
+	folders: PyrightFolders,
 	file: string,
 	seen = new Set<string>(),
 ): void {
@@ -94,7 +107,7 @@ function readPyright(
 	seen.add(file);
 	const follow = (base: unknown) => {
 		if (typeof base === "string")
-			readPyright(declared, entryDir(file, base), seen);
+			readPyright(declared, folders, entryDir(file, base), seen);
 		else if (base !== undefined)
 			declared.unreadable.push({ file, detail: "`extends` is not a path" });
 	};
@@ -111,10 +124,13 @@ function readPyright(
 			return;
 		}
 		follow(config.extends);
-		addPaths(declared, file, config.extraPaths);
+		folders.extraPaths =
+			extraPathsIn(declared, file, config.extraPaths) ?? folders.extraPaths;
 		const environments = config.executionEnvironments;
 		if (Array.isArray(environments))
-			for (const one of environments) addPaths(declared, file, one?.extraPaths);
+			folders.environments = environments.flatMap(
+				(one) => extraPathsIn(declared, file, one?.extraPaths) ?? [],
+			);
 		else if (environments !== undefined)
 			declared.unreadable.push({
 				file,
@@ -124,15 +140,22 @@ function readPyright(
 	}
 	const text = textOf(declared, file);
 	if (text === undefined) return;
-	for (const { table, key, value } of tomlEntries(text)) {
-		const ours =
-			table === "tool.pyright" ||
-			table === "tool.pyright.executionEnvironments";
-		if (key === "extraPaths" && ours)
-			addPaths(declared, file, tomlStringList(value) ?? value);
-		else if (key === "extends" && table === "tool.pyright")
-			follow(tomlStringList("[" + value + "]")?.[0] ?? null);
-		else if (
+	const entries = [...tomlEntries(text)];
+	const base = entries.find(
+		({ table, key }) => table === "tool.pyright" && key === "extends",
+	);
+	if (base) follow(tomlStringList("[" + base.value + "]")?.[0] ?? null);
+	let environments: string[] | undefined;
+	for (const { table, key, value } of entries) {
+		const inEnvironment = table === "tool.pyright.executionEnvironments";
+		const inPyright = table === "tool.pyright";
+		if (inEnvironment || (inPyright && key === "executionEnvironments"))
+			environments ??= [];
+		if (key === "extraPaths" && (inPyright || inEnvironment)) {
+			const dirs = extraPathsIn(declared, file, tomlStringList(value) ?? value);
+			if (inEnvironment) environments?.push(...(dirs ?? []));
+			else folders.extraPaths = dirs ?? folders.extraPaths;
+		} else if (
 			(key + "=" + value).includes("extraPaths") &&
 			(table === "" || table === "tool" || table.startsWith("tool.pyright"))
 		)
@@ -141,17 +164,21 @@ function readPyright(
 				detail: "an `extraPaths` form that is not read",
 			});
 	}
+	folders.environments = environments ?? folders.environments;
 }
 
 function readPython(declared: Declared, root: string): void {
 	const json = path.join(root, "pyrightconfig.json");
 	// pyright reads `pyproject.toml` only without a `pyrightconfig.json`.
+	const folders: PyrightFolders = { extraPaths: [], environments: [] };
 	readPyright(
 		declared,
+		folders,
 		readResolverJson(json, parseJsonc).kind === "missing"
 			? path.join(root, "pyproject.toml")
 			: json,
 	);
+	declared.dirs.push(...folders.extraPaths, ...folders.environments);
 }
 
 const GO_VERBS = new Set(

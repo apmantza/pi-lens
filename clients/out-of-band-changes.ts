@@ -48,6 +48,7 @@ import {
 	constants,
 	type Dirent,
 	promises as fsp,
+	lstatSync,
 	type Stats,
 	statSync,
 } from "node:fs";
@@ -1327,6 +1328,15 @@ function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
 	};
 }
 
+function isLink(dir: string): boolean {
+	try {
+		return lstatSync(dir).isSymbolicLink();
+	} catch {
+		// none: a name that cannot be read is no link to report.
+		return false;
+	}
+}
+
 /**
  * #6637: the one admission function for one outside folder candidate. It
  * refuses a raw path by shape before any filesystem call, then resolves the
@@ -1377,8 +1387,10 @@ export function admitOutsideFolder(
 	if (rawVerdict.kind === "ignore") return { kind: "ignore" };
 	const resolved = existingRealPath(registeredDir);
 	// #6637: a folder that is not there holds nothing to read (gopls registers
-	// `vendor` unasked). Outside, it is still looked at, as an empty folder.
-	const missing = resolved === undefined && isGone(registeredDir);
+	// `vendor` unasked). Outside, it is still looked at, as an empty folder. A
+	// link whose target is gone is there, and its old files have another key.
+	const missing =
+		resolved === undefined && isGone(registeredDir) && !isLink(registeredDir);
 	if (missing && rawVerdict.kind === "inside") return { kind: "ignore" };
 	const real = missing ? realpathOrResolve(registeredDir) : resolved;
 	if (real === undefined)
