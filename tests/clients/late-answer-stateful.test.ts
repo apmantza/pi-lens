@@ -24,6 +24,7 @@ import {
 import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { hashContentBytes } from "../../clients/content-stamp.js";
 import { formatCascadeNeighborDiagnostics } from "../../clients/cascade-format.js";
 import {
 	getDegradationSummary,
@@ -1767,6 +1768,55 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			});
 			await driver.settle();
 			expect(rest[1]()).toBeGreaterThanOrEqual(2_900);
+		});
+	});
+});
+
+describe("an answer about another text than the one on disk (#6094)", () => {
+	// Recurrence: the reader marked the pair told, so when the answer's text
+	// came back no reader looked again and the fixed error held every commit.
+	it.each([
+		["the commit gate", (driver: LateAnswerDriver) => driver.commit()],
+		["turn end", (driver: LateAnswerDriver) => driver.turnEnd()],
+		["settle", (driver: LateAnswerDriver) => driver.settle()],
+	] as const)(
+		"a clean %s read while the disk differs clears the error once it is back",
+		async (_reader, read) => {
+			await withDriver("python", async (driver, _model, ...rest) => {
+				const sim = rest.at(-1) as ReturnType<typeof simulatedDriver>;
+				await driver.edit("error", "late");
+				await driver.publish();
+				expect((await driver.commit()).blocked).toBe(true);
+				await driver.edit("none", "late");
+				const sent = fs.readFileSync(sim.file);
+				fs.writeFileSync(sim.file, "another writer\n");
+				await driver.publish();
+				await read(driver);
+				expect((await driver.commit()).blocked).toBe(true);
+				fs.writeFileSync(sim.file, sent);
+				expect((await driver.commit()).blocked).toBe(false);
+			});
+		},
+	);
+
+	// Recurrence: an answer about the text before was recorded with a baseline
+	// of the bytes on disk, so the record claimed to be about text it never saw.
+	// The other writer keeps the file's old time, as `cp -p` does, so the
+	// finding still reads fresh.
+	it("an error about older text does not claim the bytes on disk", async () => {
+		await withDriver("python", async (driver, _model, ...rest) => {
+			const sim = rest.at(-1) as ReturnType<typeof simulatedDriver>;
+			await driver.edit("error", "late");
+			const { atime, mtime } = fs.statSync(sim.file);
+			const other = "another writer\n";
+			fs.writeFileSync(sim.file, other);
+			fs.utimesSync(sim.file, atime, mtime);
+			await driver.publish();
+			expect((await driver.commit()).blocked).toBe(true);
+			const [record] = sim.runtime.blockers.getInlineBlockersSnapshot();
+			expect(record?.recordedHash).not.toBe(
+				hashContentBytes(Buffer.from(other)),
+			);
 		});
 	});
 });

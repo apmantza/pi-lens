@@ -278,11 +278,6 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		exempt:
 			"#6162: asks only a running client that already holds the file's disk bytes, for a pair an edit's touch already named; it starts no server and gives no verdict itself. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
 	},
-	"clients/late-answer-drain.ts#requestOwedAnswers:readCachedDiagnosticsForServers":
-		{
-			exempt:
-				"#6162: the same read-only cache probe as readLateAnswers', repeated for the pair just asked; it creates no client. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
-		},
 	"clients/dispatch/integration.ts#computeCascadeForFile:getAllDiagnostics": {
 		exempt:
 			"the cascade's snapshot of running clients' rows for import neighbours of a written file; it starts no server",
