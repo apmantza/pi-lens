@@ -1,0 +1,11 @@
+[
+  {
+    "character" : 5,
+    "file" : "/probe/sw/bad.swift",
+    "line" : 1,
+    "reason" : "Variable name 'x' should be between 3 and 40 characters long",
+    "rule_id" : "identifier_name",
+    "severity" : "Error",
+    "type" : "Identifier Name"
+  }
+]

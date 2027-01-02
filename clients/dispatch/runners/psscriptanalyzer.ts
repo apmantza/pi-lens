@@ -31,6 +31,7 @@ import {
 	type ReportAnswer,
 	type ReportShape,
 	type ReportSink,
+	type ShapedReport,
 } from "./utils/tool-failure.js";
 import { PRIORITY } from "../priorities.js";
 import {
@@ -58,6 +59,15 @@ try {
 } catch {
   if ($_.FullyQualifiedErrorId -notlike 'SETTINGS_ERROR,*') { throw }
   Write-Output (ConvertTo-Json -Compress @{ SettingsError = $_.Exception.Message })
+  exit 0
+}
+# A settings file that does not parse is dropped without a word and the file is
+# analysed on the defaults (1.25.0, #6735). PowerShell's parser says so.
+$settings = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($FilePath), 'PSScriptAnalyzerSettings.psd1')
+$tokens = $null; $parseErrors = $null
+if ([System.IO.File]::Exists($settings)) { [void][System.Management.Automation.Language.Parser]::ParseFile($settings, [ref]$tokens, [ref]$parseErrors) }
+if ($parseErrors) {
+  Write-Output (ConvertTo-Json -Depth 4 -Compress @{ SettingsError = $parseErrors[0].Message; SettingsFile = $settings; Results = $results })
   exit 0
 }
 if ($results.Count -eq 0) { Write-Output '[]'; exit 0 }
@@ -400,9 +410,16 @@ const PS_RESULT = {
 	},
 } as const satisfies ReportShape;
 
-/** `PS_SCRIPT`'s record for a settings file the module refused (#6735). */
+/**
+ * `PS_SCRIPT`'s record for a settings file that was refused or not read
+ * (#6735), with the findings of the defaults in the second case.
+ */
 const PS_SETTINGS_REFUSED = {
-	fields: { SettingsError: "nonempty" },
+	fields: {
+		SettingsError: "nonempty",
+		SettingsFile: { optional: "string" },
+		Results: { optional: { list: PS_RESULT } },
+	},
 } as const satisfies ReportShape;
 
 /**
@@ -422,7 +439,15 @@ export function parsePSAnalyzerOutput(
 	const single = sink.json(trimmed, PS_RESULT);
 	const items = single ? [single] : sink.json(trimmed, { list: PS_RESULT });
 	if (!items || !hasEntries(items)) return null;
-	const diagnostics = items.map((item) => {
+	const diagnostics = toDiagnostics(items, filePath);
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+}
+
+function toDiagnostics(
+	items: readonly ShapedReport<typeof PS_RESULT>[],
+	filePath: string,
+): Diagnostic[] {
+	return items.map((item) => {
 		const sev = item.Severity.toLowerCase();
 		const severity: "error" | "warning" | "info" =
 			sev === "error" || sev === "parseerror"
@@ -445,16 +470,17 @@ export function parsePSAnalyzerOutput(
 			fixable: false,
 		};
 	});
-	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
-function readReportObject(stdout: string): string | undefined {
-	let message: string | undefined;
+function readReportObject(
+	stdout: string,
+): ShapedReport<typeof PS_SETTINGS_REFUSED> | undefined {
+	let refusal: ShapedReport<typeof PS_SETTINGS_REFUSED> | undefined;
 	readReport(stdout, (out, sink) => {
-		message = sink.json(out.trim(), PS_SETTINGS_REFUSED)?.SettingsError;
+		refusal = sink.json(out.trim(), PS_SETTINGS_REFUSED) ?? undefined;
 		return null;
 	});
-	return message;
+	return refusal;
 }
 
 const psScriptAnalyzerRunner: RunnerDefinition = {
@@ -629,9 +655,12 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 					tool: "psscriptanalyzer",
 					ctx,
 					result,
-					diagnostics: [],
+					diagnostics: toDiagnostics(refused.Results ?? [], ctx.filePath),
 					report: readReport(result.stdout, () => null).report,
-					rejectedConfig: { detail: refused },
+					rejectedConfig: {
+						file: refused.SettingsFile ?? undefined,
+						detail: refused.SettingsError,
+					},
 				});
 
 			const { diagnostics, report } = readReport(result.stdout, (out, sink) =>

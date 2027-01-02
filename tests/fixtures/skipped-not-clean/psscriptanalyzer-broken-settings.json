@@ -1,0 +1,1 @@
+{"Results":[{"RuleName":"PSUseDeclaredVarsMoreThanAssignments","Severity":"Warning","Line":2,"Column":1,"Message":"The variable 'unused' is assigned but never used."}],"SettingsFile":"/probe/ps/PSScriptAnalyzerSettings.psd1","SettingsError":"Missing closing '}' in statement block or type definition."}

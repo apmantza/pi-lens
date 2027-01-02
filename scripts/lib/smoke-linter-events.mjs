@@ -1477,10 +1477,7 @@ export const DECLARED_SKIPS = {
  * whole-project tool told findings, none in the planted file) or the finding's
  * line and severity. Any other answer is red, and so is an event that passes.
  */
-export const KNOWN_DEFECTS = {
-	"psscriptanalyzer/broken": { issue: 6735, got: "clean" },
-	"swiftlint/broken": { issue: 6735, got: "clean" },
-};
+export const KNOWN_DEFECTS = {};
 
 /**
  * Registered dispatch runners that have no events, and why. Every other
