@@ -16,6 +16,7 @@ import {
 	publishEditVerdict,
 } from "../../clients/edit-verdict.js";
 import { toldOf } from "../../clients/host/edit-report.js";
+import { releaseOncePerSessionPhase } from "../../clients/latency-logger.js";
 import { replyDeadline } from "../../clients/mcp/hook-edit.js";
 import type { PipelineResult } from "../../clients/pipeline.js";
 import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
@@ -39,6 +40,7 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
+		releaseOncePerSessionPhase("reply_cascade_cap");
 		env.cleanup();
 	});
 
@@ -285,6 +287,86 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 		expect(dependents).toBeUndefined();
 		await runtime.settleCascadeRuns(100);
 		expect(runtime.consumeCascadeRuns()).toHaveLength(1);
+	});
+
+	// Recurrence (#6924 F2): a size cap is a choice of scope, not a failed check.
+	// State what was checked once per edited file per session; keep real gaps on
+	// every reply.
+	it("states a cap-only scope once per file per session, and keeps real gaps every time", async () => {
+		const budgetRun = run({
+			indeterminate: {
+				reason: "budget_truncated",
+				detail:
+					"cascade neighbor budget checked 40 of 179 eligible dependents (139 omitted)",
+				budget: {
+					candidateCount: 200,
+					eligibleCount: 179,
+					selectedCount: 40,
+					truncatedCount: 139,
+				},
+			},
+		});
+		const first = await publish(Promise.resolve(budgetRun)).told;
+		expect(first).toBe(
+			`${OWN}\n\nchecked the 40 most connected of 179 files that depend on this one`,
+		);
+		expect(first).not.toContain(GAP);
+
+		// Second edit of the same file in the same session stays quiet about the cap.
+		expect(await publish(Promise.resolve(budgetRun)).told).toBe(OWN);
+
+		// A different file in the same session still states its own scope once.
+		const other = await publish(Promise.resolve(budgetRun), { file: "b.ts" })
+			.told;
+		expect(other).toBe(
+			`${OWN}\n\nchecked the 40 most connected of 179 files that depend on this one`,
+		);
+
+		// Transitive cap alone also uses scope wording once per file.
+		const transitiveRun = run({
+			indeterminate: {
+				reason: "budget_truncated",
+				detail:
+					"transitive expansion was capped before all eligible dependents were enumerated",
+				budget: {
+					candidateCount: 12,
+					eligibleCount: 12,
+					selectedCount: 12,
+					truncatedCount: 0,
+					transitiveTruncated: true,
+				},
+			},
+		});
+		expect(
+			await publish(Promise.resolve(transitiveRun), { file: "c.ts" }).told,
+		).toBe(
+			`${OWN}\n\nchecked 12 dependent(s); transitive expansion was capped`,
+		);
+		expect(
+			await publish(Promise.resolve(transitiveRun), { file: "c.ts" }).told,
+		).toBe(OWN);
+
+		// Real gaps (like no-answer) stay on every reply even beside a cap.
+		const withRealGap = run({
+			indeterminate: budgetRun.indeterminate,
+			unconfirmed: {
+				count: 1,
+				servers: [
+					{
+						serverId: "typescript",
+						reason: "no-answer",
+						waitMs: 2000,
+						paths: [path.join(env.tmpDir, "u.ts")],
+					},
+				],
+			},
+		});
+		const gap1 = await publish(Promise.resolve(withRealGap), { file: "d.ts" })
+			.told;
+		const gap2 = await publish(Promise.resolve(withRealGap), { file: "d.ts" })
+			.told;
+		expect(gap1).toContain(`${GAP}Cascade sent 1 dependent(s)`);
+		expect(gap2).toContain(`${GAP}Cascade sent 1 dependent(s)`);
 	});
 
 	// Recurrence (#6776): the hook bin waits 30 s and then checks again without a

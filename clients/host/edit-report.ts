@@ -45,6 +45,7 @@ export function toldOf(
 	return [
 		ownChecks(result),
 		dependents.findings?.trim(),
+		dependents.scopeNote?.trim(),
 		...dependents.unchecked.map((reason) => dependentsGap(reason)),
 	]
 		.filter(Boolean)

@@ -38,6 +38,7 @@ import { dependentKey, dependentsAnsweredSince } from "../late-answer-drain.js";
 import { logLatency } from "../latency-logger.js";
 import { TOUCH_INCONCLUSIVE_REASON_PHRASE } from "../lsp/diagnostic-binding.js";
 import { normalizeMapKey, resolveUnfolded } from "../path-utils.js";
+import type { CascadeIndeterminate } from "../review-graph/types.js";
 import type { RuntimeCoordinator } from "../runtime-coordinator.js";
 import type { SessionScope } from "../session-scope.js";
 import type { TestRunnerClient } from "../test-runner-client.js";
@@ -961,14 +962,7 @@ function tellUncomputed(
 			`Cascade checked the selected neighbors for ${fileCount} edited file(s) this turn, ` +
 			`but some eligible dependents were not checked because the cascade budget ` +
 			`was exhausted (${reasons}); a clean cascade result does not cover them.`,
-		fallbackDetail: (r) => {
-			const budget = r.indeterminate?.budget;
-			if (!budget) return "cascade budget omitted eligible dependents";
-			const detail = `cascade budget checked ${budget.selectedCount} of ${budget.eligibleCount} eligible dependents (${budget.truncatedCount} omitted)`;
-			return budget.transitiveTruncated
-				? `${detail}; transitive expansion was capped before all eligible dependents were enumerated`
-				: detail;
-		},
+		fallbackDetail: (r) => cascadeCapScope(r.indeterminate),
 	});
 
 	const fileCount = new Set(
@@ -1009,6 +1003,23 @@ function tellUncomputed(
 			...(byFile.length > 20 && { byFileTruncated: byFile.length - 20 }),
 		},
 	});
+}
+
+/** Scope wording for a capped dependent check, shared by reply and turn end (#6924 F2). */
+export function cascadeCapScope(indeterminate?: CascadeIndeterminate): string {
+	const budget = indeterminate?.budget;
+	if (!budget)
+		return indeterminate?.detail ?? "checked a capped set of dependents";
+	if (budget.truncatedCount > 0) {
+		const base = `checked the ${budget.selectedCount} most connected of ${budget.eligibleCount} files that depend on this one`;
+		return budget.transitiveTruncated
+			? `${base}; transitive expansion was capped`
+			: base;
+	}
+	if (budget.transitiveTruncated) {
+		return `checked ${budget.selectedCount} dependent(s); transitive expansion was capped`;
+	}
+	return indeterminate?.detail ?? "checked a capped set of dependents";
 }
 
 /** One server's unanswered dependents of `primaries`, as the agent reads it. */

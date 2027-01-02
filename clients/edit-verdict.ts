@@ -21,12 +21,14 @@ import {
 	syncGitGuardRecord,
 } from "./git-guard.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
+import { claimPhaseOncePerSession } from "./latency-logger.js";
 import { showPath, toolBaseDir } from "./path-types.js";
 import { normalizeMapKey } from "./path-utils.js";
 import type { PipelineResult } from "./pipeline.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { LineageHandle } from "./session-scope.js";
 import {
+	cascadeCapScope,
 	cascadeSectionShowsNoFinding,
 	keepUnsuperseded,
 	unconfirmedGap,
@@ -86,13 +88,17 @@ export const HOOK_EDIT_ROUTE: Readonly<EditRoute> = {
 export interface DependentsReply {
 	/** The cascade section, in the words of pi's turn end. */
 	findings?: string | undefined;
+	/** Scope note when the only limit was a size cap, once per file per session (#6924 F2). */
+	scopeNote?: string | undefined;
 	/** Why the findings, or their absence, do not cover every dependent. */
 	unchecked: string[];
 }
 
+const REPLY_CAP_PHASE = "reply_cascade_cap";
+
 /** The dependents, within the reply's time; a late run is logged, never told. */
 async function dependentsForReply(
-	{ runtime, filePath, result, turnStateCwd }: VerdictArgs,
+	{ runtime, filePath, result, turnStateCwd, sessionId }: VerdictArgs,
 	replyBy = Date.now(),
 ): Promise<DependentsReply> {
 	// A kind without a graph has no dependents pi-lens knows of.
@@ -136,6 +142,35 @@ async function dependentsForReply(
 				n.inconclusive && !unconfirmedPaths.has(normalizeMapKey(n.filePath)),
 		),
 	);
+	const unchecked = [
+		...(skipReason === "blockers"
+			? [
+					"the edited file has blocking errors; they are checked once it has none",
+				]
+			: []),
+		// By design, not a gap (#1445); size caps are scope notes below (#6924 F2).
+		...(indeterminate &&
+		indeterminate.reason !== "excluded_by_role" &&
+		indeterminate.reason !== "budget_truncated"
+			? [indeterminate.detail ?? indeterminate.reason]
+			: []),
+		...(unanswered?.notes ?? []).map(({ line }) => line.replace(/^⚠️ /u, "")),
+		...(unconfirmed?.servers ?? []).map((group) =>
+			unconfirmedGap(group, [show(filePath)], group.paths.map(show)),
+		),
+	];
+	// #6924 F2: a size cap is a choice of scope, not a failed check. State what
+	// was checked once per edited file per session when no real gap exists.
+	const scopeNote =
+		indeterminate?.reason === "budget_truncated" &&
+		unchecked.length === 0 &&
+		!hasUncoveredInconclusive &&
+		claimPhaseOncePerSession(
+			REPLY_CAP_PHASE,
+			`${sessionId ?? ""}\0${normalizeMapKey(filePath)}`,
+		)
+			? cascadeCapScope(indeterminate)
+			: undefined;
 	return {
 		findings:
 			found &&
@@ -143,21 +178,8 @@ async function dependentsForReply(
 				hasUncoveredInconclusive)
 				? (unanswered?.formattedWithoutNotes ?? found.formatted)
 				: undefined,
-		unchecked: [
-			...(skipReason === "blockers"
-				? [
-						"the edited file has blocking errors; they are checked once it has none",
-					]
-				: []),
-			// By design, not a gap (#1445).
-			...(indeterminate && indeterminate.reason !== "excluded_by_role"
-				? [indeterminate.detail ?? indeterminate.reason]
-				: []),
-			...(unanswered?.notes ?? []).map(({ line }) => line.replace(/^⚠️ /u, "")),
-			...(unconfirmed?.servers ?? []).map((group) =>
-				unconfirmedGap(group, [show(filePath)], group.paths.map(show)),
-			),
-		],
+		...(scopeNote && { scopeNote }),
+		unchecked,
 	};
 }
 
