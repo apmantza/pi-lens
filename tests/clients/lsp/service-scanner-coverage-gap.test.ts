@@ -1674,10 +1674,14 @@ describe("#1586 — deferred-door coverage is judged at merge time", () => {
 			...(await read("index.ts")),
 		];
 		const hashSites = code.filter((line) =>
-			/[bB]inding\??\.contentHash\s*[=!]==/.test(line),
+			/[bB]inding\??\.contentHash\s*[=!]==|[=!]==\s*(contentHash\b|[\w.?]*[bB]inding\??\.contentHash)/.test(
+				line,
+			),
 		);
-		expect(hashSites).toHaveLength(1);
+		// The comparator, and the send's question about the text it last sent.
+		expect(hashSites).toHaveLength(2);
 		expect(hashSites[0]).toContain("binding?.contentHash === contentHash");
+		expect(hashSites[1]).toContain("?.hash === contentHash");
 		const snapshotSites = code.filter((line) =>
 			line.includes("boundBeforeSend"),
 		);
