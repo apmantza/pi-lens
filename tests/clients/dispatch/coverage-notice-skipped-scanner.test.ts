@@ -147,6 +147,30 @@ describe("coverage notice and a scanner the session leaves out", () => {
 		});
 	});
 
+	it("prints the scanners before the reason the file already waits on", async () => {
+		registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				run: async (): Promise<RunnerResult> => ({
+					...ANSWERED,
+					status: "skipped",
+					skipReason: "trust-refused",
+				}),
+			}),
+		);
+
+		const { verdict } = await asSubagent(() => push());
+
+		const waiting = verdict.checked ? undefined : verdict.waiting;
+		expect(waiting).toBeTruthy();
+		expect(verdict).toMatchObject({
+			reason: `opengrep, ast-grep, typos ${NOT_RUN}; ${waiting}`,
+		});
+	});
+
 	it("says nothing in a full session or without the language server", async () => {
 		const full = await push();
 		expect(full.verdict.checked).toBe(true);

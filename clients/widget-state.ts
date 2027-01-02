@@ -1176,7 +1176,6 @@ function savedWithoutProofOfCheck(
 	return (
 		(f.formatters ?? []).length > 0 &&
 		typeof f.uncheckedReason !== "string" &&
-		f.skipped === undefined &&
 		!(f.runners ?? []).some(([, run]) => hasUsableResult(run)) &&
 		(f.allDiagnostics ?? []).length === 0
 	);

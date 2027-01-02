@@ -101,7 +101,10 @@ it(
 		await handle.prompt("p3");
 		await handle.prompt("p4");
 
-		const late = texts(handle, "lens_diagnostics").at(-1);
+		const [write] = texts(handle, "write");
+		expect(write?.split("not a clean result")).toHaveLength(2);
+		const [early, , late] = texts(handle, "lens_diagnostics");
+		expect(early).toContain("not run (a subagent process); typescript silent");
 		expect(late).toContain("not run (a subagent process)");
 		expect(late).not.toContain("✓");
 	},
