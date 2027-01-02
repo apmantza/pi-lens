@@ -111,6 +111,8 @@ const EXEMPT: Record<string, string> = {
 		"wraps read-guard-tool-lines:preflight-errors (registered) on the edit result",
 	"inline-blocker-fields.ts":
 		"the one-line blocker text that pipeline.ts, runtime-turn.ts and open-blockers.ts (registered) deliver",
+	"host/edit-report.ts":
+		"the after-edit report; mcp/analyze-cli.ts (registered) delivers it",
 	"format-utils.ts":
 		"shared emoji lookup table consumed by registered render paths",
 	// #1892, the same shape as actionable-warnings.ts and
@@ -344,6 +346,7 @@ const CENSUS_FILES = [
 	"index.ts",
 	"clients/widget-state.ts",
 	"mcp/analyze-cli.ts",
+	"clients/host/edit-report.ts",
 	"clients/pipeline.ts",
 	"clients/runtime-turn.ts",
 	// From disk: a clean claim in any turn-end module is censused (#6758).

@@ -855,7 +855,7 @@
    "`●${summaryFacts.totalErrors}E`",
    "`!${summaryFacts.totalWarnings}W`",
    "`⚠ ${summaryFacts.uncheckedCount} unchecked`",
-   "` ${yellow(\"⚠\")} ${dim(`${labelOf(lastUnchecked)}: ${lastUnchecked.uncheckedReason}`)}`",
+   "` ${yellow(\"⚠\")} ${dim(`${labelOf(lastUnchecked)}: ${lastReason}`)}`",
    "` ${STALE_LINE_MARKER}`",
    "`${d.heldNote}: ${d.message}`",
    "` ${d.stale ? dim(\"○\") : red(\"●\")} ${loc}${rule} `",
@@ -869,6 +869,7 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"; \"",
    "\"a file it depends on changed\"",
    "\"widget-write-for-deleted-file\"",
    "\"a check settled after its file was deleted; its rows were dropped\"",
@@ -951,14 +952,6 @@
  "mcp/analyze-cli.ts": {
   "claim": {},
   "finding": [
-   "`🔎 pi-lens: ${showPath(toolBaseDir(cwd), filePath)}`",
-   "`${head} — ignored: ${result.ignored.reason} (not analyzed)`",
-   "`${heading(result, cwd)}\\n${result.told}`",
-   "`${head} — ${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ${result.counts.advisories} advisory(ies)`",
-   "` ⚠ not checked: ${notChecked} (no findings is not a clean result)`",
-   "\"🔴\"",
-   "\"⚠\"",
-   "\" (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)\"",
    "\"no warm pi-lens MCP server answered for this workspace, or its build is stale — start the MCP server, or run `npm run build` if you have edited pi-lens sources\"",
    "\"the warm pi-lens MCP server did not finish the pass within the hook budget — the turn-end findings are kept and will be delivered on a later Stop\"",
    "\"the warm pi-lens MCP server replied about a superseded state — the findings are kept for a later Stop\"",
@@ -970,9 +963,6 @@
   "neutral": [
    "`--${name}=`",
    "\"utf8\"",
-   "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
-   "` … ${capped.hidden.length} more${blockingClause}`",
-   "`, including ${hiddenBlocking} blocking`",
    "\"\\n\"",
    "\"\\\\u001B\\\\][\\\\s\\\\S]*?(?:\\\\u0007|\\\\u001B\\\\\\\\)\"",
    "\"\\\\u001B\\\\[[0-?]*[ -/]*[@-~]\"",
@@ -1078,7 +1068,7 @@
    },
    "`L${first.line}: `",
    "` (+${count - 1} more)`",
-   "`\\u26a0 ${langLabel}: ${count} new warning${count === 1 ? \"\" : \"s\"}, no blockers · ${elapsed}ms\\n ${label}${line}${message}${more}${unknown && `\\n ${unknown}`}`",
+   "`\\u26a0 ${langLabel}: ${count} new warning${count === 1 ? \"\" : \"s\"}${verdict.checked ? \", no blockers\" : \"\"} · ${elapsed}ms\\n ${label}${line}${message}${more}${unknown && `\\n ${unknown}`}`",
    "`\\u26a0 ${langLabel}: no blockers · ${elapsed}ms\\n ${unknown}`",
    "`\\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`",
    "`\\u26a0 ${langLabel} unconfirmed, for the same reason as before.`",
@@ -2135,6 +2125,28 @@
    "\":\"",
    "\"\"",
    "\"lens-guard\""
+  ]
+ },
+ "clients/host/edit-report.ts": {
+  "claim": {},
+  "finding": [
+   "`🔎 pi-lens: ${showPath(toolBaseDir(cwd), filePath)}`",
+   "`${head} — ignored: ${result.ignored.reason} (not analyzed)`",
+   "`${heading(result, cwd)}\\n${result.told}`",
+   "`${head} — ${result.counts.blockers} blocking, ${result.counts.warnings} warning(s), ${result.counts.advisories} advisory(ies)`",
+   "` ⚠ not checked: ${notChecked} (no findings is not a clean result)`",
+   "\"🔴\"",
+   "\"⚠\"",
+   "\" (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)\"",
+   "`\\u26a0 not checked: ${reason} (no findings is not a clean result)`"
+  ],
+  "neutral": [
+   "` ${marker} L${d.line ?? \"?\"} ${label}: ${d.message}`",
+   "` … ${capped.hidden.length} more${blockingClause}`",
+   "`, including ${hiddenBlocking} blocking`",
+   "\"\"",
+   "\"\\n\\n\"",
+   "\"\\n\""
   ]
  }
 }

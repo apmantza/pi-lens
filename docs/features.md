@@ -272,8 +272,8 @@ and nothing waits for a listener.
 | --- | --- | --- |
 | `pilens:files:touched` | pi-lens wrote files itself (autofix or format) | what the agent's own tools wrote, or that the files were checked again |
 | `pilens:format:queued` | a file enters the queue for the format at the end of the run | that it will be formatted |
-| `pilens:format:start` | a batch of queued files starts to format | which formatters run |
-| `pilens:format:done` | the batch ended | that a file without an entry in `failed` has a formatter |
+| `pilens:format:start` | before a batch of queued files is first written (autofix, then format) | which tools run |
+| `pilens:format:done` | the batch ended, once for every `start` (not when an overdue formatter never exits) | that a file without an entry in `failed` has a formatter |
 | `pilens:autofix:start` | quick fixes at the end of the run start, with at least one fix to try | that a fix was applied: that is a `pilens:files:touched` |
 | `pilens:diagnostics` | what pi-lens holds about a file changed | that a file it does not name is clean |
 | `pilens:diagnostic:disposition` | a finding was marked (false positive, suppress, defer, flagged) | that the finding is solved |
@@ -331,29 +331,44 @@ pilens:format:start   { v: 1, source: "pi-lens", cwd, paths, fileCount, kinds,
                         ownerSessionId?, turnIndex?, batchId? }
 pilens:format:done    { v: 1, source: "pi-lens", cwd, paths, fileCount, kinds,
                         ownerSessionId?, turnIndex?, batchId?, settled?,
-                        failed?: [{ path, formatter?, reason }] }
+                        failed?: [{ path, formatter?, reason }],
+                        autofixFailed?: [{ path, reason }],
+                        files?, changed?, pending? }
 pilens:autofix:start  { v: 1, source: "pi-lens", cwd, paths, fileCount,
                         eligibleCount }
 ```
 
 Paths and `cwd` are absolute, normalized strings. `queued` is emitted when a
-file first enters the deferred queue; `start` is emitted when a non-empty
-claimed format batch begins; and `done` is emitted after all formatters in that
-batch and any late-write resyncs have settled. `paths: []` on `done` means the
-batch changed no bytes. `failed` names each formatter that did not format a
-file, and why: it failed, its program is missing, its lookup did not answer, or
-it may not run here. Without a `formatter` the whole step failed, for example
-because its time ran out. No `failed` on a batch with `settled: true` means that
-every formatter that was asked did its work. `batchId` is process-unique and monotonic across
-coordinator generations, so
-two same-millisecond reloads cannot share a lifecycle identity. A normal
-`pilens:format:done` has `settled: true` (or omits the additive field for old
-producers). If the formatter remains unsettled after the bounded hook/format
-drain, pi-lens emits one terminal `pilens:format:done` with `settled: false`
-and the still-pending paths (their outcome is not known, so it has no
-`failed`), and records one `deferred-format-unsettled`
-degradation for that batch. A later formatter write is resynced by the late
-continuation and does not emit a second done event.
+file first enters the deferred queue. `start` is emitted once for every
+non-empty claimed batch, before the batch's first write, and `done` once for
+every `start`, also when the batch was aborted, ran out of time, found nothing
+to do or stopped with an error. A batch with autofix only sends both, with
+`kinds: ["autofix"]`. `done` comes after the formatters and any late-write
+resyncs of a settled batch: when a formatter that outlived its own budget never
+exits, no `done` comes.
+
+On `done`, `files` is every file that `start` named and `changed` the files the
+batch rewrote, by autofix or format. In a batch that ran the format step,
+`kinds` is `["format"]` and `paths` names the files the formatters changed
+(`[]`: none), as before; read `changed` for the autofix's files too. In a batch
+that did not, `kinds` is that of `start` and `paths` is `changed`. `pending` names the files that are queued again
+or whose formatter is still running, and is absent when there is none. A file
+whose formatter failed twice leaves the queue. `failed` names each formatter
+that did not format a file, and why: it failed, its program is
+missing, its lookup did not answer, or it may not run here. Without a
+`formatter` the whole format step failed, for example because its time ran out.
+`autofixFailed` names the autofix runs that failed. No `failed` on a batch with
+`settled: true` means that every formatter that was asked did its work.
+
+`settled` is false when the outcome of some file is not known: a formatter
+was still running when its time ran out or the run was aborted (a `deferred-format-unsettled`
+degradation is recorded), or the drain stopped with an error. `paths` then
+names those files: a formatter may still write them. They are not all in
+`pending`, they have no `failed` entry, and `changed` still names what was
+rewritten. A later formatter write is resynced by the late continuation
+and does not emit a second done event. `batchId` is process-unique and
+monotonic across coordinator generations, so two same-millisecond reloads
+cannot share a lifecycle identity. Old producers omit `settled`.
 The session and turn fields let a listener match the lifecycle to its own
 session and turn; consumers must not infer ownership from paths or timing.
 

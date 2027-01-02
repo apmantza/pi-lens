@@ -34,7 +34,7 @@ function publish(entry: {
 			},
 		}));
 	} else if (entry.outcome !== "skipped_unwired") {
-		emitter.wire(() => {
+		emitter.wireGetter(() => () => {
 			if (entry.outcome === "emit_failed") throw new Error(entry.error);
 		});
 	}

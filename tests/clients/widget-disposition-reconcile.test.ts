@@ -1,3 +1,4 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,7 +30,6 @@ import {
 import { applyFindingPolicy } from "../../clients/dispatch/finding-policy.js";
 import {
 	_resetDispositionPublishForTests,
-	wireDispositionBusEmitter,
 	type PilensDispositionPayload,
 } from "../../clients/disposition-publish.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -165,7 +165,7 @@ describe("widget disposition reconciliation (#1616)", () => {
 	it("host consumes the published disposition event", () => {
 		recordFinding();
 		let published: PilensDispositionPayload | undefined;
-		wireDispositionBusEmitter((_channel, data) => {
+		wireBus(() => (_channel, data) => {
 			published = data as PilensDispositionPayload;
 		});
 		markDisposition(
