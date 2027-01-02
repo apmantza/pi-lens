@@ -433,6 +433,9 @@ export function matchSnippet(text: string): string {
 	return text.length > 100 ? `${text.slice(0, 100)}...` : text;
 }
 
+/** `--no`: the cached package or nothing, never a download. */
+const NPX_ARGS = ["--no", "--package", "@ast-grep/cli", "--", "ast-grep"];
+
 export class SgRunner {
 	private log: (msg: string) => void;
 	private sgPath: string | null = null;
@@ -473,9 +476,8 @@ export class SgRunner {
 	 *
 	 * The sweep returns at the first candidate that answers, so at the moment of
 	 * a win this is exactly the set of preferred tiers the winner did not beat on
-	 * the merits. Fallbacks are excluded on purpose: `npx` is asked before the
-	 * global-bin and platform-package tiers, and a slow `npx` says nothing about
-	 * a winner that is a real binary.
+	 * the merits. Fallbacks are excluded on purpose: a slow `npx` says nothing
+	 * about a winner that is a real binary.
 	 *
 	 * Basenames, because a candidate can be an absolute global-bin or
 	 * platform-package path and this list is written to latency.log (#1568
@@ -541,35 +543,12 @@ export class SgRunner {
 		this.sweepHostStallMs = 0;
 		this.sweepDurablyMissing = [];
 
-		// Step 1: PATH — canonical binary names + npx fallback.
-		// Prefer ast-grep over sg on Linux: /usr/bin/sg is util-linux, not ast-grep.
+		// Step 1: PATH. Prefer ast-grep over sg on Linux: /usr/bin/sg is
+		// util-linux, not ast-grep.
 		const trustedProject = getProjectTrustState() === "trusted";
-		const pathCommand = await this.probeCommandCandidates([
-			...(trustedProject
-				? [
-						{ cmd: "ast-grep", argsPrefix: [] },
-						{ cmd: "sg", argsPrefix: [] },
-					]
-				: []),
-			// The scoped npx fallback starts a Node process before it can answer, so
-			// it is the candidate most likely to blow a 5 s budget on a cold or busy
-			// box. Marked a fallback so its timeout cannot veto the install.
-			{
-				cmd: "npx",
-				argsPrefix: ["--no", "--package", "@ast-grep/cli", "--", "ast-grep"],
-				fallback: true,
-			},
-		]);
-		if (pathCommand) {
-			this.sgPath = pathCommand.cmd;
-			this.sgArgsPrefix = pathCommand.argsPrefix;
-			this.sgSpawnOptions =
-				pathCommand.cmd === "npx" ? getIsolatedNpxSpawnOptions() : undefined;
-			this.noteAvailable(
-				startedAt,
-				`ast-grep found on PATH: ${pathCommand.cmd}`,
-			);
-			return true;
+		for (const name of trustedProject ? ["ast-grep", "sg"] : []) {
+			if (await this.probeCommand(name, []))
+				return this.adopt(startedAt, name, `ast-grep found on PATH: ${name}`);
 		}
 
 		// Step 1b: any package manager's global bin dir (npm/pnpm/yarn/bun).
@@ -578,15 +557,12 @@ export class SgRunner {
 		// package — so Step 2 misses it too (#375).
 		for (const name of ["ast-grep", "sg"]) {
 			const globalBin = await findGlobalBinary(name);
-			if (globalBin && (await this.probeCommand(globalBin, []))) {
-				this.sgPath = globalBin;
-				this.sgArgsPrefix = [];
-				this.noteAvailable(
+			if (globalBin && (await this.probeCommand(globalBin, [])))
+				return this.adopt(
 					startedAt,
+					globalBin,
 					`ast-grep found in global bin: ${globalBin}`,
 				);
-				return true;
-			}
 		}
 
 		// Step 2: platform-specific npm package binaries.
@@ -595,29 +571,41 @@ export class SgRunner {
 		const platformBinary = trustedProject
 			? await this.probePlatformPackageBinary()
 			: undefined;
-		if (platformBinary) {
-			this.sgPath = platformBinary;
-			this.sgArgsPrefix = [];
-			this.noteAvailable(
+		if (platformBinary)
+			return this.adopt(
 				startedAt,
+				platformBinary,
 				`ast-grep found via platform package: ${platformBinary}`,
 			);
-			return true;
-		}
 
 		// Step 3: Homebrew (macOS only).
-		if (process.platform === "darwin") {
-			const brewBinary = await this.probeHomebrew();
-			if (brewBinary) {
-				this.sgPath = brewBinary;
-				this.sgArgsPrefix = [];
-				this.noteAvailable(
-					startedAt,
-					`ast-grep found via Homebrew: ${brewBinary}`,
-				);
-				return true;
-			}
-		}
+		const brewBinary =
+			process.platform === "darwin" ? await this.probeHomebrew() : undefined;
+		if (brewBinary)
+			return this.adopt(
+				startedAt,
+				brewBinary,
+				`ast-grep found via Homebrew: ${brewBinary}`,
+			);
+
+		// Step 3b: the binary pi-lens itself depends on, found from pi-lens's own
+		// folder and never from the project.
+		const { resolvePlatformPackageBinary, TOOLS } =
+			await import("./installer/index.js");
+		const ownTool = TOOLS.find((tool) => tool.id === "ast-grep");
+		const ownBinary = ownTool && resolvePlatformPackageBinary(ownTool);
+		if (ownBinary && (await this.probeCommand(ownBinary, [])))
+			return this.adopt(
+				startedAt,
+				ownBinary,
+				`ast-grep found in pi-lens's own install: ${ownBinary}`,
+			);
+
+		// Step 3c: the cached npx copy, last of all that needs no install. Each run
+		// through npx starts npm first: about 450 ms a search against 6 ms. Marked
+		// a fallback so its timeout cannot veto the install.
+		if (await this.probeCommand("npx", NPX_ARGS, true))
+			return this.adopt(startedAt, "npx", "ast-grep found through npx");
 
 		// A timeout on a DIRECT candidate means the machine answered, not the tool
 		// (#1476). Installing ast-grep because the host event loop stalled is a
@@ -670,14 +658,11 @@ export class SgRunner {
 		});
 
 		if (installed.outcome === "success") {
-			this.sgPath = installed.value;
-			this.sgArgsPrefix = [];
-			this.sgSpawnOptions = undefined;
-			this.noteAvailable(
+			return this.adopt(
 				startedAt,
+				installed.value,
 				`ast-grep auto-installed: ${installed.value}`,
 			);
-			return true;
 		}
 
 		// The install failed AND the npx fallback never got a fair hearing, so
@@ -934,25 +919,14 @@ export class SgRunner {
 		return false;
 	}
 
-	private async probeCommandCandidates(
-		candidates: Array<{
-			cmd: string;
-			argsPrefix: string[];
-			fallback?: boolean;
-		}>,
-	): Promise<{ cmd: string; argsPrefix: string[] } | undefined> {
-		for (const candidate of candidates) {
-			if (
-				await this.probeCommand(
-					candidate.cmd,
-					candidate.argsPrefix,
-					candidate.fallback ?? false,
-				)
-			) {
-				return candidate;
-			}
-		}
-		return undefined;
+	/** Make `cmd` this runner's command. The one writer of the resolution. */
+	private adopt(startedAt: number, cmd: string, message: string): true {
+		const npx = cmd === "npx";
+		this.sgPath = cmd;
+		this.sgArgsPrefix = npx ? NPX_ARGS : [];
+		this.sgSpawnOptions = npx ? getIsolatedNpxSpawnOptions() : undefined;
+		this.noteAvailable(startedAt, message);
+		return true;
 	}
 
 	/**

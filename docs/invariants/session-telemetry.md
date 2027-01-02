@@ -240,10 +240,10 @@
   on every edit, matching its cold hook route. A primary off in
   `lsp.disabledServers`, or by `enabled: false`, gets one "disabled in config"
   note per server per session instead of the per-file notice.
-- `pilens:files:touched` publishers are `clients/pipeline.ts` and
-  `clients/runtime-agent-end.ts`; `clients/agent-nudge.ts` is the subscriber.
-  `clients/lsp-mutation.ts` has an optional callback but is not a publisher until
-  it is wired. Update this bullet for any publisher or subscriber change; no
+- `pilens:files:touched` publishers are `clients/pipeline.ts`,
+  `clients/drain-batch.ts` (the deferred drain's batch) and
+  `clients/runtime-agent-end.ts` (quick fixes); `clients/agent-nudge.ts` is the
+  subscriber. Update this bullet for any publisher or subscriber change; no
   test enforces the list.
 - Deferred work has a bounded queue, wall budget, abort path, carry-forward
   identity, and honest partial/deferred delivery. It never publishes a false

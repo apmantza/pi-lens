@@ -205,7 +205,6 @@ export type BusEmitResolution =
 	| { outcome: "stale-session"; ctxSource: "own" };
 
 export interface LiveBusEmitter {
-	wire(emit: BusEmitFn | undefined): void;
 	wireGetter(getter: BusEmitGetter | undefined): void;
 	resolve(): BusEmitResolution;
 	reset(): void;
@@ -222,28 +221,22 @@ function recordStaleBusFailure(subject: string, error: unknown): void {
 }
 
 export function createLiveBusEmitter(): LiveBusEmitter {
-	let emit: BusEmitFn | undefined;
 	let getter: BusEmitGetter | undefined;
 	return {
-		wire(next) {
-			emit = next;
-			getter = undefined;
-		},
 		wireGetter(next) {
 			getter = next;
-			emit = undefined;
 		},
 		resolve() {
 			// Invoke the getter for every delivery so session_start rewiring can
 			// replace a captured pre-await activation with the current primary. When
 			// the current target is nevertheless confirmed stale, never invoke it.
-			const target = getter?.() ?? emit;
+			const target = getter?.();
 			if (!target) return { outcome: "unwired", ctxSource: "unwired" };
 			if (typeof target === "function") {
 				return { outcome: "ready", emit: target, ctxSource: "global-fallback" };
 			}
-			// Object targets are always "own"-sourced (only `wire(fn)`'s bare
-			// function arm is "global-fallback", and it never reaches this
+			// Object targets are always "own"-sourced (only a getter's bare
+			// function is "global-fallback", and it never reaches this
 			// branch) — compute it once so the ready/stale-session outcomes
 			// below both carry the same value instead of restating the
 			// literal independently.
@@ -254,10 +247,21 @@ export function createLiveBusEmitter(): LiveBusEmitter {
 			return { outcome: "ready", emit: target.emit, ctxSource };
 		},
 		reset() {
-			emit = undefined;
 			getter = undefined;
 		},
 	};
+}
+
+/** The one emitter every producer publishes through. */
+export const busEmitter = createLiveBusEmitter();
+
+/**
+ * Wire every producer to pi's `pi.events` bus. Called once at extension factory
+ * time from index.ts; never called (unit tests, the MCP server) means every
+ * publish is a recorded no-op.
+ */
+export function wireBus(getter: BusEmitGetter | undefined): void {
+	busEmitter.wireGetter(getter);
 }
 
 /**

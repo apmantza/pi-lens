@@ -9,14 +9,11 @@ import {
 	quickFixCreditEpoch,
 } from "./actionable-warnings.js";
 import { publishFilesTouched } from "./bus-publish.js";
+import { createDrainBatch } from "./drain-batch.js";
 import type { CacheManager } from "./cache-manager.js";
 import type { BiomeClient } from "./biome-client.js";
 import type { RuffClient } from "./ruff-client.js";
-import {
-	publishAutofixStart,
-	publishFormatDone,
-	publishFormatStart,
-} from "./format-events-publish.js";
+import { publishAutofixStart } from "./format-events-publish.js";
 import type { FormatFailure, FormatService } from "./format-service.js";
 import { logLatency } from "./latency-logger.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
@@ -223,9 +220,12 @@ export function handleAgentEnd(
 	const markOwner = (
 		deps.advisoryScope ?? deps.runtime.captureSessionGeneration()
 	).scopeId;
-	return drainAgentEnd(deps, markOwner).finally(() =>
-		deps.runtime.fixedThisTurn.clear(markOwner),
-	);
+	const batch = createDrainBatch(deps.dbg);
+	return drainAgentEnd(deps, markOwner, batch).finally(() => {
+		// A drain that finished has closed its batch; this is the thrown exit.
+		batch.close([], true);
+		deps.runtime.fixedThisTurn.clear(markOwner);
+	});
 }
 
 async function drainAgentEnd(
@@ -249,6 +249,7 @@ async function drainAgentEnd(
 	}: AgentEndDeps,
 	/** The scope ticket that owns this drain's fixed marks (`handleAgentEnd`). */
 	markOwner: number,
+	batch: ReturnType<typeof createDrainBatch>,
 ): Promise<AgentEndFormatSummary | undefined> {
 	// Backstop for read captures (#4185 R2-3, round 4). A call's capture is
 	// released when the call ends (`handleToolExecutionEnd`); only a run that
@@ -360,10 +361,11 @@ async function drainAgentEnd(
 						),
 					},
 				});
-				runtime.requeueDeferredMutations(
+				const queued = runtime.requeueDeferredMutations(
 					pending,
 					reason === "format-failed" || reason === "formatter-not-asked",
 				);
+				for (const file of queued) batch.requeued(file);
 			},
 		);
 	};
@@ -503,20 +505,6 @@ async function drainAgentEnd(
 		skipped: [],
 		unavailable: [],
 	};
-	// #502 fix provenance: per-path {tool, kind} entries accumulated across the
-	// deferred-format loop below, passed as `fixes` on the batch
-	// publishFilesTouched call so consumers can tell "pi-lens formatted this"
-	// from an agent edit.
-	const deferredFormatFixes: Array<{
-		path: string;
-		tool: string;
-		kind: "format";
-	}> = [];
-	const deferredAutofixFixes: Array<{
-		path: string;
-		tool: string;
-		kind: "autofix";
-	}> = [];
 	const deferredAutofixChanged = new Set<string>();
 	/**
 	 * The drain's one notice seam (#3915, #5891 r4). A notice that throws (the
@@ -548,6 +536,8 @@ async function drainAgentEnd(
 			});
 		}
 	};
+	// Before the first writer below (#6776).
+	batch.open(ctxCwd ?? runtime.projectRoot, records);
 	// A formatter that outlives the hook budget owns a later disk write. The
 	// terminal format event waits for these contained continuations, so a
 	// listener never treats pre-late-write bytes as settled (#4213).
@@ -700,6 +690,8 @@ async function drainAgentEnd(
 			});
 			if (replacedDuringTrust || result === undefined) continue;
 			restoring = result.restoring;
+			for (const failure of result.failures ?? [])
+				batch.autofixFailed(filePath, failure);
 			deliverDrainNotice(filePath, "fix-failed", "warning", () =>
 				result.failures?.length
 					? `Auto-fix failed for ${showPath(toolBaseDir(ctxCwd ?? runtime.projectRoot), filePath)}: ${result.failures.join("; ")}`
@@ -709,12 +701,7 @@ async function drainAgentEnd(
 			for (const changed of result.changedFiles) {
 				const changedPath = path.resolve(changed);
 				deferredAutofixChanged.add(changedPath);
-				for (const tool of tools)
-					deferredAutofixFixes.push({
-						path: changedPath,
-						tool,
-						kind: "autofix",
-					});
+				batch.changed("autofix", changedPath, tools);
 				if (!nodeFs.existsSync(changedPath)) continue;
 				// The loop index is in range; `!` keeps the strict-indexed spike
 				// count flat (tests/config/strictness-baseline.json).
@@ -749,6 +736,7 @@ async function drainAgentEnd(
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			summary.failed.push({ filePath, errors: [{ reason: message }] });
+			batch.autofixFailed(filePath, message);
 			requeue(
 				[
 					{
@@ -786,15 +774,7 @@ async function drainAgentEnd(
 			);
 		}
 	}
-	if (deferredAutofixFixes.length > 0) {
-		publishFilesTouched({
-			reason: "autofix",
-			paths: [...new Set(deferredAutofixFixes.map((fix) => fix.path))],
-			cwd: ctxCwd ?? runtime.projectRoot,
-			dbg,
-			fixes: deferredAutofixFixes,
-		});
-	}
+	batch.announce("autofix");
 
 	dbg(`agent_end deferred_format: ${records.length} file(s)`);
 	logLatency({
@@ -819,24 +799,6 @@ async function drainAgentEnd(
 			deferredToOwnerCount: deferredToOwner.length,
 		},
 	});
-	// #673: same moment as the latency phase above — a same-process listener
-	// (e.g. a review/snapshot controller) can use this to know the deferred-
-	// format phase is starting and these specific paths may still be mutated.
-	if (records.length > 0) {
-		const batch = records[0]!;
-		publishFormatStart({
-			cwd: ctxCwd ?? runtime.projectRoot,
-			paths: records.map((r) => r.filePath),
-			dbg,
-			kinds: [...new Set(records.flatMap((record) => [...record.kinds]))],
-			...(batch.ownerSessionId === undefined
-				? {}
-				: { ownerSessionId: batch.ownerSessionId }),
-			turnIndex: batch.queuedTurnIndex,
-			batchId: batch.queuedTurnId,
-		});
-	}
-
 	const formatRecords = records
 		.filter((record) => record.kinds.has("format"))
 		.filter((record) => {
@@ -855,6 +817,7 @@ async function drainAgentEnd(
 		});
 
 	if (formatRecords.length > 0) {
+		batch.formatting();
 		// Formatter subprocesses are independent across files, so retain bounded
 		// overlap here. Result application stays admission-ordered below because
 		// its synchronous file reads/bookkeeping are observable shared state.
@@ -869,32 +832,6 @@ async function drainAgentEnd(
 		const work: (FormatWork | undefined)[] = [];
 		work.length = formatRecords.length;
 		const started = new Set<number>();
-		const unsettledFormatPaths = new Set<string>();
-		let terminalFormatEventPublished = false;
-		const batchIdentity = records[0]!;
-		const publishUnsettled = () => {
-			if (terminalFormatEventPublished || unsettledFormatPaths.size === 0)
-				return;
-			terminalFormatEventPublished = true;
-			recordDegradationOnce({
-				kind: "deferred-format-unsettled",
-				subject: batchIdentity.queuedTurnId,
-				reason:
-					"a deferred formatter remained unsettled after the bounded drain; the done event names the pending files and settled=false",
-			});
-			publishFormatDone({
-				cwd: ctxCwd ?? runtime.projectRoot,
-				paths: [...unsettledFormatPaths],
-				kinds: ["format"],
-				...(batchIdentity.ownerSessionId === undefined
-					? {}
-					: { ownerSessionId: batchIdentity.ownerSessionId }),
-				turnIndex: batchIdentity.queuedTurnIndex,
-				batchId: batchIdentity.queuedTurnId,
-				settled: false,
-				dbg,
-			});
-		};
 		let nextIndex = 0;
 		const worker = async (): Promise<void> => {
 			while (nextIndex < formatRecords.length) {
@@ -984,10 +921,7 @@ async function drainAgentEnd(
 					// it gave up on have settled, sync a fresh stamped read of F, or
 					// the LSP keeps the bytes from before the format.
 					if (!work[index]?.result) {
-						if (!ambientSignal?.aborted) {
-							unsettledFormatPaths.add(filePath);
-							publishUnsettled();
-						}
+						batch.unsettled(filePath);
 						void (async () => {
 							let outcome: LspResyncOutcome | "stale-session" | "read-failed" =
 								"stale-session";
@@ -1098,17 +1032,12 @@ async function drainAgentEnd(
 				reason,
 			);
 
-		const unanswered: { filePath: string; formatters: readonly string[] }[] =
-			[];
-		// #6884: `summary.failed` also holds the autofixes that failed, which the
-		// format event does not name.
-		const notFormatted: AgentEndFormatSummary["failed"] = [];
 		const failFormat = (
 			record: (typeof formatRecords)[number],
 			filePath: string,
 			errors: FormatFailure[],
 		) => {
-			notFormatted.push({ filePath, errors });
+			for (const e of errors) batch.failed(filePath, e.reason, e.formatter);
 			summary.failed.push({ filePath, errors });
 			requeueFormat(record, "format-failed");
 		};
@@ -1146,7 +1075,12 @@ async function drainAgentEnd(
 			// #4909: not formatted, so not counted. One retry, then say so.
 			const notAsked = result.formatNotAsked;
 			if (notAsked) {
-				unanswered.push({ filePath, formatters: notAsked });
+				for (const formatter of notAsked)
+					batch.failed(
+						filePath,
+						"its lookup did not answer in time",
+						formatter,
+					);
 				if (record.formatRequeueAttempts)
 					deliverDrainNotice(filePath, "not-formatted", "warning", () =>
 						formatNotAskedText(
@@ -1171,6 +1105,7 @@ async function drainAgentEnd(
 			// once and DO NOT requeue. Requeuing here is exactly what made
 			// `spawn oxfmt ENOENT` re-fire on every agent_end for the same files.
 			for (const u of result.formatUnavailable) {
+				batch.failed(filePath, u.reason, u.formatter);
 				summary.unavailable.push({
 					filePath,
 					formatter: u.formatter,
@@ -1180,9 +1115,7 @@ async function drainAgentEnd(
 
 			if (result.formatChanged) {
 				summary.changed.push(filePath);
-				for (const tool of result.formattersUsed) {
-					deferredFormatFixes.push({ path: filePath, tool, kind: "format" });
-				}
+				batch.changed("format", filePath, result.formattersUsed);
 				// turnStateCwd is required on DeferredFormatRecord (PR #114) — the
 				// previous fallback chain through ctxCwd / projectRoot / record.cwd
 				// could silently regress the monorepo cwd-mismatch fix from PR #105.
@@ -1239,54 +1172,8 @@ async function drainAgentEnd(
 				},
 			});
 		}
-
-		if (summary.changed.length > 0) {
-			publishFilesTouched({
-				reason: "format",
-				paths: summary.changed,
-				cwd: ctxCwd ?? runtime.projectRoot,
-				dbg,
-				fixes: deferredFormatFixes,
-			});
-		}
-		const publishDone = () =>
-			publishFormatDone({
-				cwd: ctxCwd ?? runtime.projectRoot,
-				paths: summary.changed,
-				kinds: ["format"],
-				...(records[0]!.ownerSessionId === undefined
-					? {}
-					: { ownerSessionId: records[0]!.ownerSessionId }),
-				turnIndex: records[0]!.queuedTurnIndex,
-				batchId: records[0]!.queuedTurnId,
-				settled: true,
-				failed: [
-					...notFormatted.flatMap(({ filePath, errors }) =>
-						errors.map((e) => ({ path: filePath, ...e })),
-					),
-					...summary.unavailable.map(({ filePath, formatter, reason }) => ({
-						path: filePath,
-						formatter,
-						reason,
-					})),
-					...unanswered.flatMap(({ filePath, formatters }) =>
-						formatters.map((formatter) => ({
-							path: filePath,
-							formatter,
-							reason: "its lookup did not answer in time",
-						})),
-					),
-				],
-				dbg,
-			});
-		if (!terminalFormatEventPublished) {
-			if (lateFormatCompletions.length === 0) publishDone();
-			else
-				void Promise.all(lateFormatCompletions).then(() => {
-					if (!terminalFormatEventPublished) publishDone();
-				});
-		}
 	}
+	batch.close(lateFormatCompletions);
 
 	// LSP sees only authoritative content after both mutation phases. In
 	// particular, never publish the autofix intermediate state before format.

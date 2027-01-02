@@ -1,3 +1,4 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installBusSinkReader } from "../support/bus-sink-reader.js";
@@ -17,8 +18,6 @@ import {
 	publishFormatDone,
 	publishFormatQueued,
 	publishFormatStart,
-	wireFormatEventsBusEmitter,
-	wireFormatEventsBusEmitterGetter,
 } from "../../clients/format-events-publish.js";
 import { _resetForTests as _resetBusPublishForTests } from "../../clients/bus-publish.js";
 
@@ -44,7 +43,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 	describe("pilens:format:queued", () => {
 		it("skips a stale session target without attempting emit", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitterGetter(() => ({
+			wireBus(() => ({
 				emit,
 				ctx: {
 					isIdle: () => {
@@ -74,7 +73,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("emits the exact payload shape: v, source, filePath, cwd, tool", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatQueued({
 				filePath: "/repo/src/a.ts",
@@ -101,7 +100,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("normalizes filePath and cwd (backslashes -> forward slashes)", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatQueued({
 				filePath: "C:\\repo\\src\\a.ts",
@@ -120,7 +119,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("carries the queued record identity for lifecycle matching (#4213)", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			publishFormatQueued({
 				filePath: "/repo/a.ts",
 				cwd: "/repo",
@@ -141,7 +140,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 			process.env.PI_LENS_BUS_PUBLISH = "0";
 			_resetBusPublishForTests();
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatQueued({
 				filePath: "/repo/a.ts",
@@ -157,7 +156,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 			const emit = vi.fn(() => {
 				throw new Error("bus explosion");
 			});
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			const dbg = vi.fn();
 
 			expect(() =>
@@ -186,7 +185,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("logs 'emitted' with fileCount 1 on a successful emit", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatQueued({
 				filePath: "/repo/a.ts",
@@ -236,7 +235,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("emits the exact payload shape: v, source, cwd, paths, fileCount", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatStart({
 				cwd: "/repo",
@@ -260,7 +259,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("does not emit for an empty paths batch", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatStart({ cwd: "/repo", paths: [] });
 
@@ -274,7 +273,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("normalizes paths and cwd", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatStart({
 				cwd: "C:\\repo",
@@ -293,7 +292,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 			process.env.PI_LENS_BUS_PUBLISH = "0";
 			_resetBusPublishForTests();
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatStart({ cwd: "/repo", paths: ["/repo/a.ts"] });
 
@@ -304,7 +303,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 			const emit = vi.fn(() => {
 				throw new Error("bus explosion");
 			});
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			const dbg = vi.fn();
 
 			expect(() =>
@@ -320,7 +319,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("logs 'emitted' with the file count on a successful emit", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatStart({
 				cwd: "/repo",
@@ -340,7 +339,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 	describe("pilens:format:done", () => {
 		it("emits changed paths after the batch, including an empty no-change batch", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFormatDone({ cwd: "/repo", paths: ["/repo/a.ts"] });
 			publishFormatDone({ cwd: "/repo", paths: [] });
@@ -376,7 +375,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("emits the exact payload shape: v, source, cwd, paths, fileCount, eligibleCount", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishAutofixStart({
 				cwd: "/repo",
@@ -401,7 +400,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("does not emit for an empty paths batch", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishAutofixStart({ cwd: "/repo", paths: [], eligibleCount: 0 });
 
@@ -415,7 +414,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("normalizes paths and cwd", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishAutofixStart({
 				cwd: "C:\\repo",
@@ -435,7 +434,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 			process.env.PI_LENS_BUS_PUBLISH = "0";
 			_resetBusPublishForTests();
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishAutofixStart({
 				cwd: "/repo",
@@ -450,7 +449,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 			const emit = vi.fn(() => {
 				throw new Error("bus explosion");
 			});
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 			const dbg = vi.fn();
 
 			expect(() =>
@@ -476,7 +475,7 @@ describe("format-events-publish — pilens:format:queued / pilens:format:start (
 
 		it("logs 'emitted' with the file count on a successful emit", async () => {
 			const emit = vi.fn();
-			wireFormatEventsBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishAutofixStart({
 				cwd: "/repo",

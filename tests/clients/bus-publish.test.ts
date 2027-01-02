@@ -14,8 +14,6 @@ import {
 	BUS_FILES_TOUCHED_EVENT,
 	BUS_FILES_TOUCHED_VERSION,
 	publishFilesTouched,
-	wireBusEmitter,
-	wireBusEmitterGetter,
 } from "../../clients/bus-publish.js";
 import {
 	getDegradationSummary,
@@ -24,17 +22,16 @@ import {
 import {
 	createBusPublisher,
 	createLiveBusEmitter,
+	wireBus,
 } from "../../clients/live-bus-emitter.js";
 import {
 	_resetDiagnosticsPublishForTests,
 	type FindingsSource,
 	noteFindingsChanged,
-	wireDiagnosticsBusEmitterGetter,
 } from "../../clients/diagnostics-publish.js";
 import {
 	_resetDispositionPublishForTests,
 	publishDisposition,
-	wireDispositionBusEmitterGetter,
 } from "../../clients/disposition-publish.js";
 import {
 	_resetFormatEventsPublishForTests,
@@ -42,12 +39,10 @@ import {
 	publishFormatDone,
 	publishFormatQueued,
 	publishFormatStart,
-	wireFormatEventsBusEmitterGetter,
 } from "../../clients/format-events-publish.js";
 import {
 	_resetForTests as _resetLensEventsForTests,
 	emitLensTurnFindings,
-	initLensEventsGetter,
 } from "../../clients/lens-events.js";
 
 describe("bus-publish — pilens:files:touched (#482)", () => {
@@ -77,7 +72,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 		});
 		const newEmit = vi.fn();
 		let currentEmit: (channel: string, data: unknown) => void = oldEmit;
-		wireBusEmitterGetter(() => currentEmit);
+		wireBus(() => currentEmit);
 		currentEmit = newEmit;
 
 		publishFilesTouched({
@@ -107,7 +102,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 				);
 			},
 		};
-		wireBusEmitterGetter(() => ({ emit, ctx: staleCtx }));
+		wireBus(() => ({ emit, ctx: staleCtx }));
 
 		publishFilesTouched({
 			reason: "autofix",
@@ -150,7 +145,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 			},
 		]) {
 			const emit = vi.fn();
-			wireBusEmitterGetter(() => ({ emit, ctx: oddCtx }));
+			wireBus(() => ({ emit, ctx: oddCtx }));
 			publishFilesTouched({
 				reason: "autofix",
 				paths: ["/repo/src/a.ts"],
@@ -186,7 +181,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 				},
 			},
 		};
-		wireBusEmitterGetter(() => current);
+		wireBus(() => current);
 		current = { emit: freshEmit, ctx: { isIdle: () => false } };
 
 		publishFilesTouched({
@@ -201,7 +196,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	it("emits the exact payload shape from the issue: v, source, reason, paths, cwd", async () => {
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		publishFilesTouched({
 			reason: "autofix",
@@ -226,7 +221,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	it("normalizes paths and cwd (backslashes -> forward slashes)", async () => {
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		publishFilesTouched({
 			reason: "format",
@@ -241,7 +236,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	it("batches: one emit call per publishFilesTouched invocation regardless of path count", async () => {
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		publishFilesTouched({
 			reason: "format",
@@ -257,7 +252,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	it("does not emit for an empty paths batch", async () => {
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		publishFilesTouched({ reason: "autofix", paths: [], cwd: "/repo" });
 
@@ -268,7 +263,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 		process.env.PI_LENS_BUS_PUBLISH = "0";
 		_resetForTests(); // re-arm lazy env read after mutating env
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		publishFilesTouched({
 			reason: "autofix",
@@ -283,7 +278,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 		delete process.env.PI_LENS_BUS_PUBLISH;
 		_resetForTests();
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 		publishFilesTouched({
 			reason: "autofix",
 			paths: ["/repo/a.ts"],
@@ -294,7 +289,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	it("origin-flag loop guard: events originating from an ingested bus event never re-publish", async () => {
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		publishFilesTouched({
 			reason: "autofix",
@@ -310,7 +305,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 		const emit = vi.fn(() => {
 			throw new Error("bus explosion");
 		});
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 		const dbg = vi.fn();
 
 		expect(() =>
@@ -343,7 +338,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 		});
 		const recovered = vi.fn();
 		let currentEmit: (channel: string, data: unknown) => void = stale;
-		wireBusEmitterGetter(() => currentEmit);
+		wireBus(() => currentEmit);
 		const dbg = vi.fn();
 		const publish = (path: string) =>
 			publishFilesTouched({
@@ -374,7 +369,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	it("records the pi-lens writer and bounded paths for drift correlation", async () => {
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 		const paths = Array.from(
 			{ length: 70 },
 			(_, index) => `/repo/src/file-${index}.ts`,
@@ -406,7 +401,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 	describe("#502: fix-provenance additive fields", () => {
 		it("omits fixes when not provided (old-shape payload unaffected)", async () => {
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "format",
@@ -420,7 +415,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 		it("includes fixes when provided, normalizing each entry's path", async () => {
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "format",
@@ -440,7 +435,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 		it("omits fixes when an empty array is passed", async () => {
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "autofix",
@@ -455,7 +450,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 		it("supports multiple fix entries per path (multi-tool autofix batch)", async () => {
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "autofix",
@@ -477,7 +472,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 
 	describe("#492: recent-touches producer seam", () => {
 		it("appends to the cross-process record at the same call, even with no busEmit wired", async () => {
-			// No wireBusEmitter call — mirrors a bare/MCP host with no pi.events.
+			// No wireBus call — mirrors a bare/MCP host with no pi.events.
 			publishFilesTouched({
 				reason: "autofix",
 				paths: ["/repo/a.ts"],
@@ -588,7 +583,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 	describe("bus-events.log (persistent trace)", () => {
 		it("logs 'emitted' with a file count on a successful emit", async () => {
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "autofix",
@@ -631,7 +626,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 			_resetForTests();
 			await clearBusRows();
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "autofix",
@@ -656,7 +651,7 @@ describe("bus-publish — pilens:files:touched (#482)", () => {
 			const emit = vi.fn(() => {
 				throw new Error("bus explosion");
 			});
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			publishFilesTouched({
 				reason: "autofix",
@@ -749,7 +744,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "files:touched",
 			event: "pilens:files:touched",
-			wireGetter: (g) => wireBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async (dbg) =>
 				publishFilesTouched({
 					reason: "format",
@@ -763,7 +758,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "diagnostics",
 			event: "pilens:diagnostics",
-			wireGetter: (g) => wireDiagnosticsBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async () => {
 				calls += 1;
 				noteFindingsChanged(changedFinding, ["a"]);
@@ -775,7 +770,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "diagnostic:disposition",
 			event: "pilens:diagnostic:disposition",
-			wireGetter: (g) => wireDispositionBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async (dbg) =>
 				publishDisposition({
 					cwd: "/repo",
@@ -790,7 +785,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "format:queued",
 			event: "pilens:format:queued",
-			wireGetter: (g) => wireFormatEventsBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async (dbg) =>
 				publishFormatQueued({
 					cwd: "/repo",
@@ -805,7 +800,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "format:start",
 			event: "pilens:format:start",
-			wireGetter: (g) => wireFormatEventsBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async (dbg) =>
 				publishFormatStart({ cwd: "/repo", paths: ["/repo/a.ts"], dbg }),
 			unwiredRow: true,
@@ -814,7 +809,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "format:done",
 			event: "pilens:format:done",
-			wireGetter: (g) => wireFormatEventsBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async (dbg) =>
 				publishFormatDone({ cwd: "/repo", paths: ["/repo/a.ts"], dbg }),
 			unwiredRow: true,
@@ -823,7 +818,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "autofix:start",
 			event: "pilens:autofix:start",
-			wireGetter: (g) => wireFormatEventsBusEmitterGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async (dbg) =>
 				publishAutofixStart({
 					cwd: "/repo",
@@ -837,7 +832,7 @@ describe("shared publish seam: every pi.events producer", () => {
 		{
 			name: "lens turn-findings",
 			event: "pi-lens/turn-findings",
-			wireGetter: (g) => initLensEventsGetter(g as never),
+			wireGetter: (g) => wireBus(g as never),
 			call: async () => {
 				emitLensTurnFindings({
 					cwd: "/repo",

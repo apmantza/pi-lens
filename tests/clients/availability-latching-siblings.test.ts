@@ -82,6 +82,8 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	isSpawnableCommand: vi.fn(async () => true),
 	resetPathWalkMemo: vi.fn(),
 	getToolEnvironment: vi.fn(async () => ({})),
+	// Undefined keeps the real binary of this checkout out of the order under test.
+	resolvePlatformPackageBinary: vi.fn(() => undefined),
 }));
 
 vi.mock("../../clients/package-manager.js", async (importOriginal) => ({

@@ -853,7 +853,7 @@
    "`●${summaryFacts.totalErrors}E`",
    "`!${summaryFacts.totalWarnings}W`",
    "`⚠ ${summaryFacts.uncheckedCount} unchecked`",
-   "` ${yellow(\"⚠\")} ${dim(`${labelOf(lastUnchecked)}: ${lastUnchecked.uncheckedReason}`)}`",
+   "` ${yellow(\"⚠\")} ${dim(`${labelOf(lastUnchecked)}: ${lastReason}`)}`",
    "` ${STALE_LINE_MARKER}`",
    "`${d.heldNote}: ${d.message}`",
    "` ${d.stale ? dim(\"○\") : red(\"●\")} ${loc}${rule} `",
@@ -867,6 +867,7 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"; \"",
    "\"a file it depends on changed\"",
    "\"widget-write-for-deleted-file\"",
    "\"a check settled after its file was deleted; its rows were dropped\"",
@@ -1076,7 +1077,7 @@
    },
    "`L${first.line}: `",
    "` (+${count - 1} more)`",
-   "`\\u26a0 ${langLabel}: ${count} new warning${count === 1 ? \"\" : \"s\"}, no blockers · ${elapsed}ms\\n ${label}${line}${message}${more}${unknown && `\\n ${unknown}`}`",
+   "`\\u26a0 ${langLabel}: ${count} new warning${count === 1 ? \"\" : \"s\"}${verdict.checked ? \", no blockers\" : \"\"} · ${elapsed}ms\\n ${label}${line}${message}${more}${unknown && `\\n ${unknown}`}`",
    "`\\u26a0 ${langLabel}: no blockers · ${elapsed}ms\\n ${unknown}`",
    "`\\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`",
    "`\\u26a0 ${langLabel} unconfirmed, for the same reason as before.`",
