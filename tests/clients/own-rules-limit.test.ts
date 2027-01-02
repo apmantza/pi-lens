@@ -137,6 +137,19 @@ describe("#6911 the limit", () => {
 		);
 	});
 
+	// Recurrence (#6921 review): a check that keeps the record hands over the
+	// same row each time, and the list grew until the file shrank.
+	it("returns a released row once however often the same record is released", () => {
+		const facts = new FactStore();
+		const row = { runnerId: "tree-sitter" };
+		const over = ofBytes(OWN_RULES_MAX_BYTES + 1);
+		releaseOverOwnRulesLimit([row], file, over, facts);
+		releaseOverOwnRulesLimit([row], file, over, facts);
+		expect(releaseOverOwnRulesLimit([], file, "const a = 1;\n", facts)).toEqual(
+			[row],
+		);
+	});
+
 	it("keeps recorded blockers beside a released one when the file shrinks back", () => {
 		const facts = new FactStore();
 		const own = { runnerId: "tree-sitter" };

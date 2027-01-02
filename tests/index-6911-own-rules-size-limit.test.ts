@@ -286,7 +286,8 @@ describe("#6911 own rules skip a file over 1 MB", () => {
 		"keeps a file that is over the limit at its first write from blocking its pre-existing error when it shrinks",
 		{ timeout: 120_000 },
 		async () => {
-			const tail = "// " + "y".repeat(1_100_000);
+			// Short: a longer one fills the model's context and the commit never runs.
+			const tail = "// " + "y".repeat(2_000);
 			const head = `// MARK\ndebugger;\n// PAD\n${tail}\n` + padTo(LIMIT - 500);
 			const { proj, target } = seed(fixture.root, "over-first", head);
 			const out = await runDelta(proj, [
@@ -297,10 +298,12 @@ describe("#6911 own rules skip a file over 1 MB", () => {
 			]);
 			expect(out.edits[0]).toContain(NOT_CHECKED);
 			expect(out.commits[0]).not.toContain(GATE_BLOCK);
-			// The own rules never read the file before: its error's age is
-			// unknown once they do, so it is reported and never clean.
+			// The own rules read the file for the first time here. Neither edit
+			// touched the error's line, so it is told and holds nothing.
+			expect(out.edits[1]).toMatch(/1 error in .* does not block/);
 			expect(out.edits[1]).toContain("Debugger statement");
-			expect(out.edits[1]).not.toMatch(/✓ .*clean/);
+			expect(out.edits[1]).not.toContain("🔴 STOP");
+			expect(out.commits[1]).not.toContain(GATE_BLOCK);
 		},
 	);
 });

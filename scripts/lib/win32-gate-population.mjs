@@ -5,6 +5,7 @@ import { BoundedSet } from "../../clients/bounded-cache.js";
 import { normalizeTestFile } from "../test-history-rollup.mjs";
 import { walkFiles } from "./walk-files.mjs";
 import { isMainModule } from "./is-main-module.mjs";
+import { baselinePath, parseBaseline } from "./nightly-known-red.mjs";
 import {
 	integrationInclude,
 	lspSpawnHeavyInclude,
@@ -285,16 +286,29 @@ function ensureLaneSet(values, name) {
 	return set;
 }
 
+function readWindowsKnownRedFiles() {
+	const file = new URL(`../../${baselinePath("windows")}`, import.meta.url);
+	const { rows, errors } = parseBaseline(
+		JSON.parse(readFileSync(file, "utf8")),
+		{ platform: "windows" },
+	);
+	if (errors.length > 0)
+		throw new Error(`Windows known-red baseline refused: ${errors.join("; ")}`);
+	return rows.map((row) => row.file);
+}
+
 function loadLaneMetadata(override) {
 	const source = override ?? {
 		lspSpawnHeavy: lspSpawnHeavyInclude,
 		integration: integrationInclude,
 		realHarness: realHarnessInclude,
+		knownRed: readWindowsKnownRedFiles(),
 	};
 	return {
 		lspSpawnHeavy: ensureLaneSet(source.lspSpawnHeavy, "lspSpawnHeavyInclude"),
 		integration: ensureLaneSet(source.integration, "integrationInclude"),
 		realHarness: ensureLaneSet(source.realHarness, "realHarnessInclude"),
+		knownRed: new Set(source.knownRed ?? []),
 	};
 }
 
@@ -349,6 +363,13 @@ export function classifyChangedTestFile(_root, file, laneMetadata) {
 			metadata.integration.has(file),
 			"real servers",
 			"needs real servers (integration lane)",
+		],
+		// The baseline names whole files, so a run of one could fail nothing. It
+		// costs its time all the same: one took 11 of the job's 13 minutes (#6911).
+		[
+			metadata.knownRed.has(file),
+			"known red",
+			"known red on Windows; the weekly Windows run judges it",
 		],
 	];
 	for (const [matches, category, reason] of rules)

@@ -171,7 +171,9 @@ export function noteReleased<T>(
 ): void {
 	const key = releasedKey(filePath);
 	const prior = facts.getBoundedSessionFact<readonly T[]>(key) ?? [];
-	if (rows.length > 0) facts.setBoundedSessionFact(key, [...prior, ...rows]);
+	// A record that stays hands over the same rows on every later check.
+	if (rows.length > 0)
+		facts.setBoundedSessionFact(key, [...new Set([...prior, ...rows])]);
 }
 export function takeReleased<T>(
 	facts: FactStore,
