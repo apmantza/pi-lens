@@ -104,6 +104,7 @@ import {
 	classifyRenameImporter,
 	describeLastTouch,
 	discardedAfterEdit,
+	judgeCascadeChoice,
 } from "./lib/lsp-cascade-smoke.mjs";
 import {
 	adoptFixtureProjectTrust,
@@ -6873,10 +6874,12 @@ export async function runLspCascade({
 			};
 			const editStart = Date.now();
 			await driveEdit(absPrimary, after, { cwd: workspace });
+			const runs = [];
 			for (;;) {
 				measured.attempts += 1;
 				const cascadeStart = Date.now();
 				const run = await cascade(after);
+				runs.push(run);
 				if (measured.attempts === 1)
 					measured.firstCascadeMs = Date.now() - cascadeStart;
 				const prior = measured.concluded?.detail;
@@ -6894,6 +6897,34 @@ export async function runLspCascade({
 				if (measured.elapsedMs + CASCADE_RETRY_INTERVAL_MS > deadlineMs) break;
 				await sleep(CASCADE_RETRY_INTERVAL_MS);
 			}
+			// The choice is judged on its own, whatever the server answered. Each
+			// probe exporter is cascaded once: its choice is the graph's.
+			const probeRuns = [];
+			for (const probe of fx.probes ?? []) {
+				const absProbe = abs(probe.file);
+				const edited = fs
+					.readFileSync(absProbe, "utf8")
+					.replace(probe.edit.from, probe.edit.to);
+				await driveEdit(absProbe, edited, { cwd: workspace });
+				seq += 1;
+				probeRuns.push(
+					await computeCascadeForFile(absProbe, workspace, {
+						fileContent: edited,
+						turnSeq: seq,
+						writeSeq: seq,
+						projectRoot: workspace,
+					}),
+				);
+			}
+			measured.choice = judgeCascadeChoice(fx, workspace, {
+				runs,
+				extra: largeNeighbours,
+				probeRuns,
+			});
+			if (verbose)
+				console.error(
+					`[${fx.lang}] choice: ${measured.choice.state} (${measured.choice.detail})`,
+				);
 			if (fx.large && measured.concluded.state === "conclusive")
 				measured.large = await runLargeProject(fx, {
 					lsp,

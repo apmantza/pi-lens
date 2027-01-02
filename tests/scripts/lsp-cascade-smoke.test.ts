@@ -25,6 +25,7 @@ import {
 	discardedAfterEdit,
 	neighbourShowsFinding,
 	neighbourVerdict,
+	judgeCascadeChoice,
 } from "../../scripts/lib/lsp-cascade-smoke.mjs";
 import {
 	judgeLargeEdits,
@@ -537,8 +538,11 @@ describe("cascade fixtures (#1712)", () => {
 			expect(f.symbol.trim()).not.toBe("");
 			expect(f.edit.to.trim()).not.toBe("");
 			expect(f.expectFindings?.trim()).toBeTruthy();
-			// Two importers, each calling the symbol the edit breaks.
-			expect(f.neighbours).toHaveLength(2);
+			// Two importers, and in rust and python a third behind a re-export,
+			// each calling the symbol the edit breaks.
+			expect(f.neighbours).toHaveLength(
+				f.lang === "rust" || f.lang === "python" ? 3 : 2,
+			);
 			for (const rel of f.neighbours)
 				expect(read(rel)).toContain(`${f.symbol}(`);
 			expect(() => new RegExp(f.expectFindings ?? "")).not.toThrow();
@@ -1911,4 +1915,186 @@ describe("cascadeTimesRecord (#1712)", () => {
 			timeToConclusiveMs: null,
 		});
 	});
+});
+
+// Recurrence: #6867 and #6814, the cascade checked a file that only had a
+// function of the same name, and the nightly asked only about files it had
+// itself listed, so a wrong choice could not red a row.
+describe("the cascade's choice of files (#6475)", () => {
+	const ws = path.resolve("choice-ws");
+	const fx = {
+		neighbours: ["src/b.ts", "src/c.ts"],
+		carriers: ["src/index.ts"],
+	};
+	const chose = (...files: string[]) => ({
+		observedNeighborPaths: files.map((rel) => path.join(ws, rel)),
+	});
+	const judge = (
+		run: Parameters<typeof judgeCascadeChoice>[2]["runs"][number],
+	) => judgeCascadeChoice(fx, ws, { runs: [run] });
+
+	it("reads the importers, a carrier and the large importers as right", () => {
+		const verdict = judgeCascadeChoice(fx, ws, {
+			runs: [chose("src/b.ts", "src/c.ts", "src/index.ts", "src/large1.ts")],
+			extra: ["src/large1.ts"],
+		});
+		expect(verdict.state).toBe("right");
+	});
+
+	it("names the file chosen beyond them, and the one missed", () => {
+		expect(judge(chose("src/b.ts", "src/c.ts", "src/own.ts"))).toMatchObject({
+			state: "wrong",
+			detail: "named too many: src/own.ts",
+		});
+		expect(judge(chose("src/b.ts"))).toMatchObject({
+			state: "wrong",
+			detail: "missed: src/c.ts",
+		});
+	});
+
+	it.each([
+		["unconfirmed", { unconfirmed: { servers: [{ paths: ["src/own.ts"] }] } }],
+		["selected", { selectedNeighborPaths: ["src/own.ts"] }],
+		["impact", { result: { impact: { neighborFiles: ["src/own.ts"] } } }],
+		[
+			"note",
+			{
+				indeterminate: {
+					reason: "unresolved_reference",
+					detail:
+						"1 file(s), and nothing proves which definition they mean: src/own.ts",
+				},
+			},
+		],
+	])("counts a file the run only %s as chosen", (_how, extra) => {
+		expect(judge({ ...chose("src/b.ts", "src/c.ts"), ...extra }).detail).toBe(
+			"named too many: src/own.ts",
+		);
+	});
+
+	it("does not judge a cascade that skipped before it chose", () => {
+		expect(judge({ skipReason: "error" }).state).toBe("not-judged");
+		expect(judge({ skipReason: "no_neighbors" }).state).toBe("wrong");
+	});
+
+	const note = (names: string) => ({
+		skipReason: "indeterminate",
+		indeterminate: {
+			reason: "unresolved_reference",
+			detail: `1 file(s), and nothing proves which definition they mean: ${names}`,
+		},
+	});
+	type Probe = NonNullable<
+		Parameters<typeof judgeCascadeChoice>[0]["probes"]
+	>[number];
+	type Run = Parameters<typeof judgeCascadeChoice>[2]["runs"][number];
+	const probe = (
+		run: Run | undefined,
+		expected: Probe["expect"],
+		defect?: Probe["defect"],
+	) =>
+		judgeCascadeChoice(
+			{
+				...fx,
+				probes: [
+					{
+						file: "src/lone.ts",
+						edit: { from: "a", to: "b" },
+						expect: expected,
+						callers: ["src/caller.ts"],
+						defect,
+					},
+				],
+			},
+			ws,
+			{
+				runs: [chose("src/b.ts", "src/c.ts")],
+				probeRuns: run ? [run] : [],
+			},
+		);
+
+	it("wants a computed caller named by the note", () => {
+		expect(probe(note("src/caller.ts"), "noted").state).toBe("right");
+		expect(probe(chose("src/caller.ts"), "noted").state).toBe("wrong");
+		expect(probe({ skipReason: "no_neighbors" }, "noted").state).toBe("wrong");
+		expect(probe(undefined, "noted").state).toBe("wrong");
+	});
+
+	it("wants a same-name exporter's caller chosen and the other file left", () => {
+		expect(probe(chose("src/caller.ts"), "chosen").state).toBe("right");
+		expect(probe(chose("src/caller.ts", "src/own.ts"), "chosen").state).toBe(
+			"wrong",
+		);
+		expect(probe(note("src/caller.ts"), "chosen").state).toBe("wrong");
+	});
+
+	const declared = {
+		skipReason: "indeterminate",
+		named: ["src/caller.ts", "src/own.ts"],
+		reason: "why",
+	};
+
+	it("excuses only the declared answer, and reds a declaration it outlived", () => {
+		const known = probe(note("src/own.ts, src/caller.ts"), "chosen", declared);
+		expect(known.state).toBe("known-defect");
+		expect(probe(note("src/own.ts"), "chosen", declared).state).toBe("wrong");
+		expect(
+			probe(
+				{ ...note("src/caller.ts, src/own.ts"), skipReason: "error" },
+				"chosen",
+				declared,
+			).state,
+		).toBe("wrong");
+		expect(
+			probe(note("src/caller.ts, src/own.ts (+1 more)"), "chosen", declared)
+				.state,
+		).toBe("wrong");
+		expect(probe(chose("src/caller.ts"), "chosen", declared).state).toBe(
+			"defect-gone",
+		);
+	});
+
+	it("reds a passing row for a wrong choice and keeps a server red as it was", () => {
+		const row = (state: "right" | "wrong" | "known-defect", answered = true) =>
+			cascadeRow(
+				{ lang: "go" },
+				{
+					answered,
+					handshook: true,
+					warmMs: 1,
+					attempts: 1,
+					concluded: {
+						state: "conclusive",
+						neighbours: {},
+						detail: "all neighbours concluded",
+					},
+					choice: { state, detail: "chosen" },
+				},
+			);
+		expect(row("right")).toMatchObject({ state: "pass", choice: "right" });
+		expect(row("wrong")).toMatchObject({ state: "fail", choice: "wrong" });
+		expect(row("wrong").detail).toContain("; selection: chosen");
+		expect(row("known-defect").state).toBe("known-defect");
+		expect(row("known-defect", false).state).toBe("fail");
+		expect(row("right", false).state).toBe("fail");
+	});
+
+	// A project without its same-name file can never red "named too many".
+	it.each(CASCADE_FIXTURES.map((f) => [f.lang, f] as const))(
+		"%s: has a file with its own function of an exporter's name",
+		(_lang, f) => {
+			const own = fs
+				.readdirSync(path.join(REPO_ROOT, f.dir), { recursive: true })
+				.map(String)
+				.filter((rel) => /^own\./i.test(path.basename(rel)));
+			expect(own).toHaveLength(1);
+			const text = fs.readFileSync(path.join(REPO_ROOT, f.dir, own[0]), "utf8");
+			// rust and C#: a second `symbol` empties the whole choice there, so
+			// theirs shadows a probe exporter's name.
+			const name = ["rust", "csharp"].includes(f.lang) ? "lonely" : f.symbol;
+			expect(text).toContain(`${name}(`);
+			expect(text).not.toMatch(/\b(import|use|using)\b/);
+			expect(f.neighbours).not.toContain(own[0]);
+		},
+	);
 });
