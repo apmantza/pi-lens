@@ -1875,6 +1875,8 @@ describe("wrong-typed config leaves get one notice and the default (#6004)", () 
 		["array", [500]],
 		["object", { n: 500 }],
 		["exponent string", "1e3"],
+		["string that overflows to Infinity", "9".repeat(310)],
+		["string that underflows to 0", `0.${"0".repeat(400)}1`],
 		["hex string", "0x400"],
 		["non-numeric string", "abc"],
 		["zero", 0],
@@ -1990,7 +1992,9 @@ describe("wrong-typed config leaves get one notice and the default (#6004)", () 
 		expect(cfg.helm).toEqual({ renderValidation: { enabled: true } });
 		const { count, rows } = ignoredConfig();
 		expect(count).toBe(5);
-		expect(rows.map((row) => row.subject).sort()).toEqual(
+		expect(
+			rows.map((row) => row.subject).sort((a, b) => a.localeCompare(b)),
+		).toEqual(
 			[
 				"/maxProjectFiles",
 				"/reviewGraph/maxFiles",
@@ -1999,7 +2003,7 @@ describe("wrong-typed config leaves get one notice and the default (#6004)", () 
 				"/helm/renderValidation/enabled",
 			]
 				.map((key) => truncateForLedger(`${pkgFile}\0${key}`))
-				.sort(),
+				.sort((a, b) => a.localeCompare(b)),
 		);
 	});
 });

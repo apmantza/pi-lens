@@ -194,8 +194,9 @@ pi --lens-actionable-warning-autofix   # Apply conservative LSP quickfixes at ag
 pi --lens-actionable-warning-all       # Report every warning, not just this turn's
 ```
 
-Every one of these has a `~/.pi-lens/config.json` equivalent, so you can set it
-once instead of per session. See
+Every one of these except `--lens-package-wide-autofix` has a
+`~/.pi-lens/config.json` equivalent, so you can set it once instead of per
+session. That one is read only from a project's `.pi-lens.json`. See
 [Global and Project Config](globalconfig.md#every-toggle-both-ways) for the
 flag-to-key table and the precedence order.
 
