@@ -10,8 +10,8 @@
  * `success: true` with an empty result.
  *
  * `lens_diagnostics mode=full` uses the difference to decide which retained
- * findings a fresh run may RETIRE (`FreshProjectDiagnosticsResult.analyzed`
- * -> `authoritativeRunnerIds`). Retiring on a runner that never ran deletes
+ * findings a fresh run may RETIRE (`FreshProjectDiagnosticsResult.authoritativeCoverage`
+ * -> the retirement decision). Retiring on a runner that never ran deletes
  * a real finding from the agent's view, so the signal is OPT-IN: a client
  * sets `analyzed: true` only at the site where it parsed the output of a
  * scan it performed over the root during THIS call. Anywhere else — a skip,

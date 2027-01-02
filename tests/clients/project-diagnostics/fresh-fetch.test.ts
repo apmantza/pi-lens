@@ -67,6 +67,20 @@ afterEach(() => {
 	removeTempDirSync(tmp);
 });
 
+/** The runners that may retire a stored finding after this fetch. */
+function coveredRunners(result: {
+	authoritativeCoverage?: readonly { runnerId: string }[];
+}): string[] {
+	return (result.authoritativeCoverage ?? []).map((entry) => entry.runnerId);
+}
+
+/** The entries that list the files they scanned. */
+function listedCoverage(result: {
+	authoritativeCoverage?: readonly { files?: ReadonlySet<string> }[];
+}) {
+	return (result.authoritativeCoverage ?? []).filter((entry) => entry.files);
+}
+
 function makeCacheManager() {
 	return {
 		writeCache: vi.fn(),
@@ -2023,7 +2037,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			expect.anything(),
 		);
 		expect(result.runners).toContain("dead-code");
-		expect(result.authoritativeCoverage).toEqual([]);
+		expect(listedCoverage(result)).toEqual([]);
 	});
 
 	it("records only the real opengrep scanned-path evidence", async () => {
@@ -2048,7 +2062,9 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		const coverage = result.authoritativeCoverage ?? [];
+		const coverage = (result.authoritativeCoverage ?? []).filter(
+			(entry) => entry.files,
+		);
 		expect(coverage).toHaveLength(1);
 		expect(coverage[0].runnerId).toBe("opengrep");
 		expect(coverage[0].files).toEqual(new Set([path.resolve(tmp, "src/a.py")]));
@@ -2075,7 +2091,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		expect(result.authoritativeCoverage).toEqual([
+		expect(listedCoverage(result)).toEqual([
 			expect.objectContaining({
 				runnerId: "knip",
 				files: new Set([scanned]),
@@ -2105,8 +2121,8 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		expect(result.analyzed).not.toContain("opengrep");
-		expect(result.authoritativeCoverage).toEqual([]);
+		expect(coveredRunners(result)).not.toContain("opengrep");
+		expect(listedCoverage(result)).toEqual([]);
 	});
 
 	// #2962: the zero-scanned DECLARATION is now carried (an entry with an empty
@@ -2135,8 +2151,8 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		expect(result.analyzed).toContain("opengrep");
-		expect(result.authoritativeCoverage).toEqual([
+		expect(coveredRunners(result)).toContain("opengrep");
+		expect(listedCoverage(result)).toEqual([
 			{
 				runnerId: "opengrep",
 				root: realpathOrResolve(tmp),
@@ -2195,12 +2211,11 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 	// coverage entry fell through to the whole-root id-only arm.
 	it("a complete zero-scanned opengrep report keeps a retained finding", async () => {
 		const result = await fetchWithOpengrepReport(COMPLETE_ZERO_SCANNED);
-		expect(result.analyzed).toContain("opengrep");
+		expect(coveredRunners(result)).toContain("opengrep");
 		expect(
 			runnerRetirementDecision(
 				retained("opengrep"),
 				path.join(tmp, "src", "never-scanned.py"),
-				new Set(result.analyzed),
 				result.authoritativeCoverage,
 			),
 		).toBe("keep");
@@ -2210,12 +2225,11 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 	// alone. knip declares no coverage, so its own id-only arm still retires.
 	it("a zero-coverage opengrep scan does not change another runner's decision", async () => {
 		const result = await fetchWithOpengrepReport(COMPLETE_ZERO_SCANNED);
-		expect(result.analyzed).toContain("knip");
+		expect(coveredRunners(result)).toContain("knip");
 		expect(
 			runnerRetirementDecision(
 				retained("knip"),
 				path.join(tmp, "src", "never-scanned.ts"),
-				new Set(result.analyzed),
 				result.authoritativeCoverage,
 			),
 		).toBe("retire");
@@ -2228,12 +2242,11 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 	it("coverage state: a cold coverage producer does not change another runner's decision", async () => {
 		const result = await fetchWithOpengrepReport(undefined);
 		expect(result.cold).toContain("opengrep");
-		expect(result.analyzed).not.toContain("opengrep");
+		expect(coveredRunners(result)).not.toContain("opengrep");
 		expect(
 			runnerRetirementDecision(
 				retained("knip"),
 				path.join(tmp, "src", "never-scanned.ts"),
-				new Set(result.analyzed),
 				result.authoritativeCoverage,
 			),
 		).toBe("retire");
@@ -2241,7 +2254,6 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			runnerRetirementDecision(
 				retained("opengrep"),
 				path.join(tmp, "src", "never-scanned.py"),
-				new Set(result.analyzed),
 				result.authoritativeCoverage,
 			),
 		).toBe("keep");
@@ -2253,12 +2265,11 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 	it("a partial zero-scanned report keeps a retained finding", async () => {
 		const result = await fetchWithOpengrepReport(PARTIAL_ZERO_SCANNED);
 		expect(result.partial).toContain("opengrep");
-		expect(result.analyzed).not.toContain("opengrep");
+		expect(coveredRunners(result)).not.toContain("opengrep");
 		expect(
 			runnerRetirementDecision(
 				retained("opengrep"),
 				path.join(tmp, "src", "never-scanned.py"),
-				new Set(result.analyzed),
 				result.authoritativeCoverage,
 			),
 		).toBe("keep");
@@ -2300,11 +2311,11 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			tmp,
 			clients,
 		);
-		expect(result.analyzed).not.toContain("opengrep");
+		expect(coveredRunners(result)).not.toContain("opengrep");
 		expect(result.partial).toContain("opengrep");
 		expect(result.cold).not.toContain("opengrep");
 		expect(result.partialReasons?.opengrep).toBe("invalid UTF-8");
-		expect(result.authoritativeCoverage).toEqual([]);
+		expect(listedCoverage(result)).toEqual([]);
 	});
 
 	// Recurrence: a warning-level report with findings and scanned paths used to

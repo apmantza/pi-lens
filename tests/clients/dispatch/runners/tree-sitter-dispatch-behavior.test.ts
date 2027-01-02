@@ -306,11 +306,8 @@ describe("tree-sitter runner — batched per-edit queries (#888)", () => {
 		// Oracle: the pre-#888 path — one runQueryOnFile walk per rule with the
 		// same per-rule maxResults(10) cap, no blockingOnly gating.
 		const client = getSharedTreeSitterClient()!;
-		await queryLoader.loadQueries(env.cwd);
 		const rules = queriesForLanguage(
-			new Map([
-				["typescript", queryLoader.getQueriesForLanguage("typescript")],
-			]),
+			await queryLoader.loadQueries(env.cwd),
 			"typescript",
 		);
 		expect(rules.length).toBeGreaterThan(0);

@@ -164,7 +164,6 @@ beforeEach(() => {
 	freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 		diagnostics: [],
 		runners: [],
-		analyzed: [],
 		cold: [],
 		timings: {},
 	});
@@ -834,7 +833,9 @@ describe("lens_diagnostics schema", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: ["knip"],
-			analyzed: ["knip"],
+			authoritativeCoverage: [
+				{ runnerId: "knip", root: path.resolve("/proj") },
+			],
 			cold: [],
 			timings: {},
 			failed: [],
@@ -860,7 +861,6 @@ describe("lens_diagnostics schema", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: [],
 			cold: [],
 			timings: {},
 			failed: [],
@@ -1934,7 +1934,9 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["jscpd"],
+			authoritativeCoverage: [
+				{ runnerId: "jscpd", root: path.resolve("/proj") },
+			],
 			cold: ["gitleaks"],
 			timings: { jscpd: 1 },
 		});
@@ -1987,7 +1989,9 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["jscpd"],
+			authoritativeCoverage: [
+				{ runnerId: "jscpd", root: path.resolve("/proj") },
+			],
 			cold: [],
 			timings: { jscpd: 1 },
 		});
@@ -2027,7 +2031,9 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["jscpd"],
+			authoritativeCoverage: [
+				{ runnerId: "jscpd", root: path.resolve("/proj") },
+			],
 			cold: ["gitleaks"],
 			timings: { jscpd: 1 },
 		});
@@ -2063,10 +2069,10 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep", "knip"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
+				{ runnerId: "knip", root: path.resolve("/proj") },
 				{
 					runnerId: "opengrep",
 					root: path.resolve("/proj"),
@@ -2124,7 +2130,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -2142,7 +2147,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -2197,7 +2201,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -2251,7 +2254,6 @@ describe("lens_diagnostics mode=full", () => {
 		freshFetchMocks.fetchFreshProjectDiagnostics.mockResolvedValue({
 			diagnostics: [],
 			runners: [],
-			analyzed: ["opengrep"],
 			cold: [],
 			timings: {},
 			authoritativeCoverage: [
@@ -3591,7 +3593,6 @@ describe("lens_diagnostics mode=full", () => {
 				},
 			],
 			runners: ["opengrep"],
-			analyzed: [],
 			cold: [],
 			partial: ["opengrep"],
 			partialReasons: { opengrep: "invalid UTF-8" },

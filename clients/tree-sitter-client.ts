@@ -74,6 +74,8 @@ import {
 	isBundledQueryFile,
 	type TreeSitterQuery,
 	TreeSitterQueryLoader,
+	findMatchingQuery,
+	queriesForLanguage,
 } from "./tree-sitter-query-loader.js";
 
 // Hard cap on a single structural-search file walk. Bounds a misrooted scan so
@@ -2440,15 +2442,19 @@ export class TreeSitterClient {
 			if (!ok) return [];
 		}
 
+		let rules: readonly TreeSitterQuery[] = [];
 		try {
-			await this.queryLoader.loadQueries(rootDir);
+			rules = queriesForLanguage(
+				await this.queryLoader.loadQueries(rootDir),
+				languageId,
+			);
 		} catch (err) {
 			this.dbg(`Failed to load queries for ${rootDir}: ${err}`);
 		}
 
 		// Compile pattern into tree-sitter query
 		this.dbg(`Compiling pattern: ${pattern.slice(0, 50)}...`);
-		const compiled = await this.compileQuery(pattern, languageId);
+		const compiled = await this.compileQuery(pattern, languageId, rules);
 		if (!compiled) {
 			this.dbg(`Pattern compilation failed`);
 			return [];
@@ -2985,7 +2991,7 @@ export class TreeSitterClient {
 	 */
 	private patternToQuery(
 		pattern: string,
-		languageId: string,
+		rules: readonly TreeSitterQuery[],
 	): {
 		query: string;
 		metavars: string[];
@@ -2995,7 +3001,7 @@ export class TreeSitterClient {
 		queryDef?: TreeSitterQuery;
 	} {
 		// Try to find matching query from loaded files
-		const loadedQuery = this.queryLoader.findMatchingQuery(pattern, languageId);
+		const loadedQuery = findMatchingQuery(pattern, rules);
 
 		if (loadedQuery) {
 			this.dbg(`Using loaded query: ${loadedQuery.id}`);
@@ -3111,6 +3117,7 @@ export class TreeSitterClient {
 	private async compileQuery(
 		pattern: string,
 		languageId: string,
+		rules: readonly TreeSitterQuery[],
 	): Promise<{
 		query: any;
 		metavars: string[];
@@ -3143,7 +3150,7 @@ export class TreeSitterClient {
 			metavars,
 			postFilter,
 			postFilterParams,
-		} = this.patternToQuery(pattern, languageId);
+		} = this.patternToQuery(pattern, rules);
 		this.dbg(`Query string: ${queryStr.slice(0, 100)}...`);
 
 		try {

@@ -301,13 +301,13 @@ function computeMutableRuleFingerprint(rootDir: string): string {
 /**
  * The rule set that applies to a file parsed as `languageId`, in a stable order.
  *
- * Excludes `<language>-disabled/` rules. `getQueriesForLanguage` filtered these
+ * Excludes `<language>-disabled/` rules. The loader once filtered these only
  * for the per-edit runner, but the project scanner read the raw loader map and
  * ran them anyway — 1,936 of a scan's 2,590 tree-sitter findings came from
  * rules somebody had explicitly switched off.
  */
 export function queriesForLanguage(
-	queries: Map<string, TreeSitterQuery[]>,
+	queries: ReadonlyMap<string, TreeSitterQuery[]>,
 	languageId: string,
 ): TreeSitterQuery[] {
 	const enabled = (langId: string): TreeSitterQuery[] =>
@@ -400,6 +400,91 @@ export interface TreeSitterQuery {
 		good?: string;
 	};
 	filePath: string;
+}
+
+/**
+ * Find matching query for a pattern string
+ */
+export function findMatchingQuery(
+	pattern: string,
+	langQueries: readonly TreeSitterQuery[],
+): TreeSitterQuery | undefined {
+	// Check for pattern keywords
+	for (const query of langQueries) {
+		// Match by ID
+		if (pattern.includes(query.id)) return query;
+
+		// Match by keywords in pattern
+		switch (query.id) {
+			case "empty-catch":
+				if (pattern.includes("empty-catch") || pattern.includes("catch {}"))
+					return query;
+				break;
+			case "debugger-statement":
+				if (pattern.includes("debugger")) return query;
+				break;
+			case "await-in-loop":
+				if (pattern.includes("await-in-loop") || pattern.includes("await"))
+					return query;
+				break;
+			case "hardcoded-secrets":
+				if (
+					pattern.includes("hardcoded") ||
+					pattern.includes("api_key") ||
+					pattern.includes("password")
+				)
+					return query;
+				break;
+			case "dangerously-set-inner-html":
+				if (pattern.includes("dangerously") || pattern.includes("innerHTML"))
+					return query;
+				break;
+			case "nested-ternary":
+				if (pattern.includes("ternary") || pattern.includes("? :"))
+					return query;
+				break;
+			case "no-eval":
+				if (pattern.includes("eval") && !pattern.includes("console"))
+					return query;
+				break;
+			case "deep-promise-chain":
+				if (pattern.includes(".then") && pattern.includes(".catch"))
+					return query;
+				break;
+			case "console-statement":
+				if (pattern.includes("console") && !pattern.includes("test"))
+					return query;
+				break;
+			case "long-parameter-list":
+				if (pattern.includes("PARAMS")) return query;
+				break;
+			// Python queries
+			case "bare-except":
+				if (pattern.includes("bare-except") || pattern.includes("except:"))
+					return query;
+				break;
+			case "mutable-default-arg":
+				if (pattern.includes("mutable") || pattern.includes("default"))
+					return query;
+				break;
+			case "wildcard-import":
+				if (pattern.includes("wildcard") || pattern.includes("import *"))
+					return query;
+				break;
+			case "eval-exec":
+				if (pattern.includes("eval") || pattern.includes("exec")) return query;
+				break;
+			case "is-vs-equals":
+				if (pattern.includes("is") || pattern.includes("equals")) return query;
+				break;
+			case "unreachable-except":
+				if (pattern.includes("unreachable") || pattern.includes("except"))
+					return query;
+				break;
+		}
+	}
+
+	return undefined;
 }
 
 export class TreeSitterQueryLoader {
@@ -498,6 +583,10 @@ export class TreeSitterQueryLoader {
 	 * made during a cycle is therefore seen by the NEXT cycle — or earlier, by
 	 * any `force: true` call, which republishes the fresh value into the cycle.
 	 *
+	 * The returned map belongs to this call's root and is never refilled: a
+	 * later load builds a new one. The loader is shared, so a caller reads the
+	 * map it was handed and no loader state after an `await` (#6591).
+	 *
 	 * `force: true` re-reads from disk regardless — the dispatch runner's
 	 * RuleCache-miss path: a miss means the content fingerprint moved, so
 	 * without `force` the memo could hand back pre-edit rules to be persisted
@@ -506,7 +595,7 @@ export class TreeSitterQueryLoader {
 	async loadQueries(
 		rootDir = process.cwd(),
 		options: { force?: boolean } = {},
-	): Promise<Map<string, TreeSitterQuery[]>> {
+	): Promise<ReadonlyMap<string, TreeSitterQuery[]>> {
 		const resolvedRoot = path.resolve(rootDir);
 		// Captured synchronously, before any await, so the identity is this
 		// call's cycle and not whatever cycle resumes it (AGENTS.md shape 22).
@@ -530,7 +619,7 @@ export class TreeSitterQueryLoader {
 			return this.queries;
 		}
 
-		this.queries.clear();
+		this.queries = new Map();
 		this.parseFailures.clear();
 		this.loaded = false;
 
@@ -725,17 +814,6 @@ export class TreeSitterQueryLoader {
 	}
 
 	/**
-	 * Get queries for a specific language
-	 */
-	getQueriesForLanguage(language: string): TreeSitterQuery[] {
-		const all = this.queries.get(language) || [];
-		// Exclude queries from <language>-disabled/ directories.
-		// Disabled rules are loaded (needed by tests via getAllQueries)
-		// but excluded from production dispatch.
-		return all.filter((q) => !isDisabledQueryFilePath(q.filePath));
-	}
-
-	/**
 	 * Get a specific query by ID
 	 */
 	getQueryById(id: string): TreeSitterQuery | undefined {
@@ -743,95 +821,6 @@ export class TreeSitterQueryLoader {
 			const query = langQueries.find((q) => q.id === id);
 			if (query) return query;
 		}
-		return undefined;
-	}
-
-	/**
-	 * Find matching query for a pattern string
-	 */
-	findMatchingQuery(
-		pattern: string,
-		language: string,
-	): TreeSitterQuery | undefined {
-		const langQueries = this.getQueriesForLanguage(language);
-
-		// Check for pattern keywords
-		for (const query of langQueries) {
-			// Match by ID
-			if (pattern.includes(query.id)) return query;
-
-			// Match by keywords in pattern
-			switch (query.id) {
-				case "empty-catch":
-					if (pattern.includes("empty-catch") || pattern.includes("catch {}"))
-						return query;
-					break;
-				case "debugger-statement":
-					if (pattern.includes("debugger")) return query;
-					break;
-				case "await-in-loop":
-					if (pattern.includes("await-in-loop") || pattern.includes("await"))
-						return query;
-					break;
-				case "hardcoded-secrets":
-					if (
-						pattern.includes("hardcoded") ||
-						pattern.includes("api_key") ||
-						pattern.includes("password")
-					)
-						return query;
-					break;
-				case "dangerously-set-inner-html":
-					if (pattern.includes("dangerously") || pattern.includes("innerHTML"))
-						return query;
-					break;
-				case "nested-ternary":
-					if (pattern.includes("ternary") || pattern.includes("? :"))
-						return query;
-					break;
-				case "no-eval":
-					if (pattern.includes("eval") && !pattern.includes("console"))
-						return query;
-					break;
-				case "deep-promise-chain":
-					if (pattern.includes(".then") && pattern.includes(".catch"))
-						return query;
-					break;
-				case "console-statement":
-					if (pattern.includes("console") && !pattern.includes("test"))
-						return query;
-					break;
-				case "long-parameter-list":
-					if (pattern.includes("PARAMS")) return query;
-					break;
-				// Python queries
-				case "bare-except":
-					if (pattern.includes("bare-except") || pattern.includes("except:"))
-						return query;
-					break;
-				case "mutable-default-arg":
-					if (pattern.includes("mutable") || pattern.includes("default"))
-						return query;
-					break;
-				case "wildcard-import":
-					if (pattern.includes("wildcard") || pattern.includes("import *"))
-						return query;
-					break;
-				case "eval-exec":
-					if (pattern.includes("eval") || pattern.includes("exec"))
-						return query;
-					break;
-				case "is-vs-equals":
-					if (pattern.includes("is") || pattern.includes("equals"))
-						return query;
-					break;
-				case "unreachable-except":
-					if (pattern.includes("unreachable") || pattern.includes("except"))
-						return query;
-					break;
-			}
-		}
-
 		return undefined;
 	}
 
@@ -844,15 +833,6 @@ export class TreeSitterQueryLoader {
 			all.push(...queries);
 		}
 		return all;
-	}
-
-	/**
-	 * Reload queries from disk
-	 */
-	async reload(): Promise<void> {
-		this.queries.clear();
-		this.loaded = false;
-		await this.loadQueries();
 	}
 }
 

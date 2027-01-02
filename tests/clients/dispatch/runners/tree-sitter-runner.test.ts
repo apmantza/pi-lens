@@ -29,12 +29,11 @@ async function loadRunnerWithClient(isAvailable: boolean, initResult: boolean) {
 	}));
 	vi.doMock("../../../../clients/tree-sitter-query-loader.js", () => ({
 		queryLoader: {
-			loadQueries: vi.fn().mockResolvedValue([]),
+			loadQueries: vi.fn().mockResolvedValue(new Map()),
 			getQueriesForLanguage: vi.fn().mockReturnValue([]),
 			getAllQueries: vi.fn().mockReturnValue([]),
 		},
-		queriesForLanguage: (queries: Map<string, unknown[]>, languageId: string) =>
-			queries.get(languageId) ?? [],
+		queriesForLanguage: () => [],
 		getBundledQueriesRootHealth: () => ({ status: "healthy", entryCount: 1 }),
 		isDisabledQueryFilePath: () => false,
 		ruleFilesForLanguage: () => [],
@@ -126,12 +125,10 @@ async function loadRunnerWithQueries(
 	}));
 	vi.doMock("../../../../clients/tree-sitter-query-loader.js", () => ({
 		queryLoader: {
-			loadQueries: vi.fn().mockResolvedValue([]),
-			getQueriesForLanguage: vi.fn().mockReturnValue(queries),
+			loadQueries: vi.fn().mockResolvedValue(new Map()),
 			getAllQueries: vi.fn().mockReturnValue(queries),
 		},
-		queriesForLanguage: (q: Map<string, unknown[]>, languageId: string) =>
-			q.get(languageId) ?? [],
+		queriesForLanguage: () => queries,
 		getBundledQueriesRootHealth: () => ({ status: "healthy", entryCount: 1 }),
 		isDisabledQueryFilePath: () => false,
 		ruleFilesForLanguage: () => [],
@@ -224,7 +221,7 @@ describe("tree-sitter runner — metadata", () => {
 		}));
 		vi.doMock("../../../../clients/tree-sitter-query-loader.js", () => ({
 			queryLoader: {
-				loadQueries: vi.fn().mockResolvedValue([]),
+				loadQueries: vi.fn().mockResolvedValue(new Map()),
 				getQueriesForLanguage: vi.fn().mockReturnValue([]),
 				getAllQueries: vi.fn().mockReturnValue([]),
 			},
