@@ -1,3 +1,4 @@
+import type { SgFileReport } from "../../clients/sg-runner.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1632,43 +1633,93 @@ describe("typed result for scripts", () => {
 		).toBe("unavailable");
 	});
 
+	// A report as `SgRunner` gives it; the paths are the ones the tool passed.
+	const reporting = (
+		report: (paths: string[]) => Partial<SgFileReport>,
+		matches: ReturnType<typeof found> = [],
+	) => {
+		const answer = (paths: string[]) => ({
+			totalMatches: 0,
+			truncated: false,
+			matches,
+			files: [{ read: [], unread: [], skipped: 0, ...report(paths) }],
+		});
+		return {
+			search: vi.fn(async (_p: string, _l: string, paths: string[]) =>
+				answer(paths),
+			),
+			searchWithRule: vi.fn(async (_r: string, paths: string[]) =>
+				answer(paths),
+			),
+		};
+	};
+	const readAs =
+		(language: string, rules?: number) =>
+		([file = ""]: string[]) => ({ read: [{ file, language, rules }] });
+	const named = { paths: ["src/b.tsx"] };
+	const tsx = path.join("src", "b.tsx");
+
 	it("unavailable: a named file of another language was not searched", async () => {
-		for (const [params, overrides] of [
-			[{}, search(0)],
-			[
-				{ rule: "id: r\nlanguage: TypeScript" },
-				{ searchWithRule: vi.fn().mockResolvedValue({ matches: [] }) },
-			],
-		] as const) {
-			const { text, data } = await run(
-				{ paths: ["src/a.ts", "src/b.tsx"], ...params },
-				overrides,
-			);
-			expect(text).toContain("Skipped, not a");
-			expect(data).toMatchObject({
-				status: "unavailable",
-				notChecked: [{ what: "src/b.tsx" }],
-			});
-		}
+		const { text, data } = await run(named, reporting(readAs("Tsx")));
+		expect(text.split("\n")).toContain(
+			"⚠ Skipped, not a typescript file: ".concat(tsx),
+		);
+		expect(data).toMatchObject({
+			status: "unavailable",
+			notChecked: [{ what: tsx, reason: "not a typescript file" }],
+		});
 	});
 
-	it("a folder, a matched file and an unlisted language add no row", async () => {
-		const folder = await run({ paths: ["src"] }, search(0));
-		expect(folder.data?.status).toBe("empty");
-		const matched = await run(
-			{ paths: ["src/b.tsx"] },
-			{
-				search: vi.fn().mockResolvedValue({
-					matches: [{ ...found(1)[0], file: "src/b.tsx" }],
-				}),
-			},
+	it.each([
+		[
+			"a file with a match",
+			reporting(readAs("Tsx"), [{ ...found(1)[0], file: "src/b.tsx" }]),
+		],
+		["an HTML file with scripts", reporting(readAs("Html"))],
+		["a file a rule applied to", reporting(readAs("Tsx", 1))],
+		[
+			"an empty file",
+			reporting(([file = ""]) => ({
+				unread: [{ file, reason: "emptyFile" }],
+				skipped: 1,
+			})),
+		],
+		["names lost to the output cap", reporting(() => ({ namesLost: true }))],
+		["no report", { search: vi.fn().mockResolvedValue({ matches: [] }) }],
+	])("adds no row for %s", async (_name, overrides) => {
+		const { data } = await run(named, overrides);
+		expect(data?.notChecked).toEqual([]);
+	});
+
+	it("says a rule that left a file of its language out did not apply", async () => {
+		const { data } = await run(
+			{ ...named, rule: "id: r\nlanguage: tsx" },
+			reporting(readAs("Tsx", 0)),
 		);
-		expect(matched.data?.notChecked).toEqual([]);
-		const unlisted = await run(
-			{ paths: ["src/b.tsx"], rule: "id: r\nlanguage: ts" },
-			{ searchWithRule: vi.fn().mockResolvedValue({ matches: [] }) },
+		expect(data?.notChecked).toEqual([
+			{ what: tsx, reason: "the rule does not apply to it" },
+		]);
+	});
+
+	it("counts the unread files of a folder and names up to three", async () => {
+		const unread = ["d", "c", "b", "a"].map((file) => ({
+			file: path.resolve(file),
+			reason: "permissionDenied",
+		}));
+		const { data } = await run(
+			{ paths: ["src"] },
+			reporting(() => ({ unread, skipped: 4 })),
 		);
-		expect(unlisted.data?.status).toBe("empty");
+		expect(data?.notChecked[0]?.what).toMatch(
+			/^4 files \(.*a, .*b, .*c, \.\.\.\)$/,
+		);
+		const countOnly = await run(
+			{ paths: ["src"] },
+			reporting(() => ({ skipped: 1 })),
+		);
+		expect(countOnly.data?.notChecked).toEqual([
+			{ what: "1 file", reason: "could not be read" },
+		]);
 	});
 
 	it("gives MCP no data, on a good call and a failed one", async () => {

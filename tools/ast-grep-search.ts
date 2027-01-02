@@ -8,14 +8,12 @@ import { Type } from "../clients/deps/typebox.js";
 import { showPath, toolBaseDir } from "../clients/path-types.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
-import { matchSnippet } from "../clients/sg-runner.js";
+import { matchSnippet, type SgFileReport } from "../clients/sg-runner.js";
 import * as fs from "node:fs";
-import * as path from "node:path";
 import {
 	type AstGrepClient,
 	extractRuleLanguage,
 } from "../clients/ast-grep-client.js";
-import { extensionsForLanguageToken } from "../clients/language-registry.js";
 import type { AstGrepMatch } from "../clients/ast-grep-types.js";
 import {
 	astGrepRemediationHint,
@@ -159,29 +157,96 @@ function toData(
 	);
 }
 
+/** ast-grep reads the scripts and styles inside an HTML file. */
+const INJECTED_IN_HTML = new Set(["javascript", "typescript", "css"]);
+
 /**
- * The files among the targets that are not of the searched language and gave no
- * match: ast-grep skips such a file without saying so, even when it is named. A
- * folder stays scoped to the language. A rule's `language:` that the
- * registry does not know (an alias such as `ts`) is not judged.
+ * What ast-grep did not look at (refs #6776), from its own report: each named
+ * file it did not read as the searched language, and one row for the files it
+ * could not read inside folders. A file with a match was looked at.
  */
-function otherLanguageFiles(
+function notReadRows(
+	reports: SgFileReport[],
 	targets: string[],
-	lang: string,
 	matches: AstGrepMatch[],
-	base: string,
-): string[] {
-	const extensions = extensionsForLanguageToken(lang.toLowerCase());
-	if (extensions.length === 0) return [];
-	const matched = new Set(
-		matches.map((m) => normalizeMapKey(resolveHostToolPath(m.file, base))),
+	lang: string,
+	cwd: string,
+): NotChecked[] {
+	const base = toolBaseDir(cwd);
+	const key = (file: string) => normalizeMapKey(resolveHostToolPath(file, cwd));
+	const shown = (file: string) => showPath(base, file).toString();
+	const named = new Map(
+		targets
+			.filter((target) =>
+				fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
+			)
+			.map((target) => [key(target), target]),
 	);
-	return targets.filter(
-		(target) =>
-			!extensions.includes(path.extname(target)) &&
-			!matched.has(normalizeMapKey(target)) &&
-			fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
+	const searched = lang.toLowerCase();
+	const read = reports.flatMap((report) => report.read);
+	const unread = new Map(
+		reports
+			.flatMap((report) => report.unread)
+			.map((entry) => [key(entry.file), entry]),
 	);
+	const looked = new Set([
+		...matches.map((match) => key(match.file)),
+		...read
+			.filter(({ language, rules }) => {
+				if (rules !== undefined) return rules > 0;
+				const as = language.toLowerCase();
+				return (
+					as === searched || (as === "html" && INJECTED_IN_HTML.has(searched))
+				);
+			})
+			.map((entry) => key(entry.file)),
+	]);
+	const judged = reports.length > 0 && !reports.some((r) => r.namesLost);
+	const rows: NotChecked[] = [];
+	for (const [id, target] of judged ? named : []) {
+		const why = unread.get(id)?.reason;
+		// An empty file holds nothing to search.
+		if (looked.has(id) || why === "emptyFile") continue;
+		const ofLanguage = read.some(
+			(e) => key(e.file) === id && e.language.toLowerCase() === searched,
+		);
+		rows.push({
+			what: shown(target),
+			reason: why
+				? `could not be read (${why})`
+				: ofLanguage
+					? "the rule does not apply to it"
+					: `not a ${lang} file`,
+		});
+	}
+	const inFolders = [...unread].filter(([id]) => !named.has(id));
+	const names = inFolders
+		.filter(([, entry]) => entry.reason !== "emptyFile")
+		.map(([, entry]) => shown(entry.file))
+		.sort();
+	const notCounted = [...unread].length - names.length;
+	const count = Math.max(
+		names.length,
+		reports.reduce((sum, report) => sum + report.skipped, 0) - notCounted,
+	);
+	if (count > 0) {
+		const some = names.slice(0, 3).concat(count > 3 ? ["..."] : []);
+		rows.push({
+			what: `${count} file${count === 1 ? "" : "s"}${some.length ? ` (${some.join(", ")})` : ""}`,
+			reason: "could not be read",
+		});
+	}
+	return rows;
+}
+
+/** The text lines of {@link notReadRows}, in the words of the data. */
+function notReadLines(rows: NotChecked[]): string {
+	const byReason = new Map<string, string[]>();
+	for (const { what, reason } of rows)
+		byReason.set(reason, [...(byReason.get(reason) ?? []), what]);
+	return [...byReason]
+		.map(([reason, files]) => `\n\n⚠ Skipped, ${reason}: ${files.join(", ")}`)
+		.join("");
 }
 
 type MatchLocation = {
@@ -908,20 +973,20 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					};
 				}
 
-				// #6776: name a file the language left out, in the data and, where
-				// the text says nothing matched, in the text.
-				const notSearched = (matches: AstGrepMatch[], searched: string) => {
-					const files = otherLanguageFiles(
+				const notSearched = (
+					reports: SgFileReport[] | undefined,
+					matches: AstGrepMatch[],
+					searched: string,
+				) => {
+					const rows = notReadRows(
+						reports ?? [],
 						searchPaths,
-						searched,
 						matches,
+						searched,
 						ctx.cwd || ".",
-					).map((file) => showPath(base, file).toString());
-					const reason = `not a  file, so it was not searched`;
-					skipped.push(...files.map((what) => ({ what, reason })));
-					return files.length && !matches.length
-						? `\n\n⚠ Skipped, not a  file: `
-						: "";
+					);
+					skipped.push(...rows);
+					return notReadLines(rows);
 				};
 
 				// Phase 4: raw YAML rule passthrough — routes through sg scan --config
@@ -961,6 +1026,7 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 						truncated: hasMore,
 					});
 					const leftOut = notSearched(
+						ruleResult.files,
 						ruleResult.matches,
 						extractRuleLanguage(effectiveRule) ?? lang,
 					);
@@ -1050,7 +1116,7 @@ export function createAstGrepSearchTool(astGrepClient: AstGrepClient) {
 					matchCount: page.length,
 					truncated: hasMore,
 				});
-				const leftOut = notSearched(result.matches, lang);
+				const leftOut = notSearched(result.files, result.matches, lang);
 				const matchLocations = toMatchLocations(page, context);
 				return {
 					content: [

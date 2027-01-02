@@ -148,8 +148,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"the raw spelling feeds `path.basename(file, ext)`, a stem strip; the pairing-table lookup folds it (`p.ext === ext.toLowerCase()`), pinned by tests/clients/extension-case-fold.test.ts",
 	"clients/tool-policy.ts::return getFormatterPolicyForExtension(path.extname(filePath));":
 		"the callee folds its argument (`FORMATTER_POLICY_BY_EXTENSION.get(ext.toLowerCase())`)",
-	"tools/ast-grep-search.ts::!extensions.includes(path.extname(target)) &&":
-		"ast-grep matches extensions case-sensitively, so it skips `A.TS` for typescript and folding would call that file searched",
 	"clients/widget-state.ts::const ext = path.extname(name);":
 		"width truncation of a file name for display, never a lookup key",
 };

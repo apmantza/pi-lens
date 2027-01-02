@@ -197,6 +197,115 @@ describe("SgRunner", () => {
 		}
 	});
 
+	// Recurrence: #6776 — asking which files were read puts lines on stderr,
+	// where every failure check reads, and costs output and a version floor.
+	describe("the read report", () => {
+		const reply = (
+			stderr: string,
+			extra: { status?: number; stdout?: string } = {},
+		) => ({ status: 0, error: undefined, stdout: "[]", stderr, ...extra });
+		const count = (skipped: number) =>
+			"sg: summary|file: scannedFileCount=3,skippedFileCount=".concat(
+				String(skipped),
+			);
+		const asked = () =>
+			safeSpawnAsync.mock.calls.map((call) => {
+				const args = call[1] as string[];
+				const at = args.indexOf("--inspect");
+				return at < 0 ? "none" : args[at + 1];
+			});
+		let root: string;
+		let file: string;
+
+		beforeEach(() => {
+			root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sg-report-"));
+			file = path.join(root, "a.ts");
+			fs.writeFileSync(file, "");
+			return () => removeTempDirSync(root);
+		});
+
+		async function exec(target: string) {
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			return new SgRunner().exec(["run", "-p", "x", target], {
+				reportFiles: [target],
+			});
+		}
+
+		it("keeps its own lines out of the failure checks", async () => {
+			safeSpawnAsync.mockResolvedValue(
+				reply(count(0), { status: 1, stdout: "" }),
+			);
+			expect((await exec(root)).error).toBeUndefined();
+			safeSpawnAsync.mockResolvedValue(
+				reply("sg: entityERROR: broke\n".concat(count(0)), {
+					status: 2,
+					stdout: "",
+				}),
+			);
+			expect((await exec(root)).error).toBe("sg: entityERROR: broke");
+			safeSpawnAsync.mockResolvedValue(
+				reply("ERROR: broke\n".concat(count(0)), { status: 2, stdout: "" }),
+			);
+			expect((await exec(root)).error).toBe("ERROR: broke");
+		});
+
+		it("asks a folder for names only when a file was left unread", async () => {
+			safeSpawnAsync.mockResolvedValue(reply(count(0)));
+			await exec(root);
+			expect(asked()).toEqual(["summary"]);
+			safeSpawnAsync.mockClear();
+			safeSpawnAsync.mockResolvedValueOnce(reply(count(1)));
+			safeSpawnAsync.mockResolvedValueOnce(
+				reply(
+					"sg: entity|file|a.ts: skipped=permissionDenied\n".concat(count(1)),
+				),
+			);
+			const result = await exec(root);
+			expect(asked()).toEqual(["summary", "entity"]);
+			expect(result.files?.unread).toEqual([
+				{ file: path.resolve("a.ts"), reason: "permissionDenied" },
+			]);
+		});
+
+		it("keeps the count when the names do not fit the output cap", async () => {
+			safeSpawnAsync.mockResolvedValueOnce(capKilledSpawnResult());
+			safeSpawnAsync.mockResolvedValueOnce(reply(count(2)));
+			const result = await exec(file);
+			expect(asked()).toEqual(["entity", "summary"]);
+			expect(result).toMatchObject({
+				files: { namesLost: true, skipped: 2 },
+			});
+			expect(result.error).toBeUndefined();
+		});
+
+		it("searches without a report when the version refuses the flag", async () => {
+			safeSpawnAsync.mockResolvedValueOnce(
+				reply("error: unexpected argument '--inspect' found", {
+					status: 2,
+					stdout: "",
+				}),
+			);
+			safeSpawnAsync.mockResolvedValueOnce(reply(""));
+			const result = await exec(file);
+			expect(asked()).toEqual(["entity", "none"]);
+			expect(result.error).toBeUndefined();
+			expect(result.files).toBeUndefined();
+		});
+
+		it("asks nothing for a caller that wants no report", async () => {
+			safeSpawnAsync.mockResolvedValue(reply(""));
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			const runner = new SgRunner();
+			await runner.exec(["run", "-p", "x", file]);
+			await runner.tempScanDetailedAsync(
+				root,
+				"r",
+				"id: r\nlanguage: typescript\nrule: { pattern: x }\n",
+			);
+			expect(asked()).toEqual(["none", "none"]);
+		});
+	});
+
 	describe("ensureAvailable()", () => {
 		// #4193: prove the runner's own fallback selects the package and reaches execRaw.
 		it("executes through the scoped cache-only CLI fallback (#4193)", async () => {

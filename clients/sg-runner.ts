@@ -167,6 +167,20 @@ export interface SgResult {
 	error?: string;
 	/** Why the spawn itself failed, when it did (#5097: `aborted` is the call's Esc). */
 	failure?: SgFailureKind;
+	/** What ast-grep read, when {@link SgExecutionOptions.reportFiles} asked. */
+	files?: SgFileReport;
+}
+
+/** What `ast-grep --inspect` reports about one run (refs #6776). */
+export interface SgFileReport {
+	/** The files read, once per language; `rules` is set by `scan` only. */
+	read: Array<{ file: string; language: string; rules?: number }>;
+	/** The files met and left unread, with ast-grep's own reason. */
+	unread: Array<{ file: string; reason: string }>;
+	/** How many files were left unread, which is known without their names. */
+	skipped: number;
+	/** The names were too much output, so no file can be called unread. */
+	namesLost?: boolean;
 }
 
 export type SgFailureKind =
@@ -185,6 +199,8 @@ export interface SgExecutionOptions {
 	 * signal and the tool scope). Set only for a spawn that writes files.
 	 */
 	ignoreAmbientSignal?: boolean;
+	/** The paths searched: ask ast-grep which files it read (search only). */
+	reportFiles?: readonly string[];
 }
 
 export interface SgRawResult {
@@ -204,6 +220,7 @@ export interface SgScanResult {
 	status: number | null;
 	error?: string;
 	failure?: SgFailureKind;
+	files?: SgFileReport;
 }
 
 const resolvedSgBrand: unique symbol = Symbol("resolved-sg-command");
@@ -314,6 +331,78 @@ function sgMatchesAtScanRoot(matches: SgMatch[], scanCwd: string): SgMatch[] {
 		...match,
 		file: path.resolve(scanCwd, match.file),
 	}));
+}
+
+/** The `--inspect` lines, a closed format of the tool; the rest stays stderr. */
+const INSPECT_LINE = /^sg: (?:summary|entity)\|/;
+const INSPECT_READ =
+	/^sg: entity\|file\|(.+): language=([A-Za-z]+)(?:,appliedRuleCount=(\d+))?$/;
+const INSPECT_UNREAD = /^sg: entity\|file\|(.+): skipped=([A-Za-z]+)$/;
+const INSPECT_COUNT =
+	/^sg: summary\|file: scannedFileCount=\d+,skippedFileCount=(\d+)$/;
+
+function parseInspect(
+	stderr: string,
+	cwd: string,
+): { files: SgFileReport; stderr: string } {
+	const files: SgFileReport = { read: [], unread: [], skipped: 0 };
+	const rest: string[] = [];
+	for (const line of stderr.split(/\r?\n/)) {
+		if (!INSPECT_LINE.test(line)) {
+			rest.push(line);
+			continue;
+		}
+		const [, readFile, language, rules] = INSPECT_READ.exec(line) ?? [];
+		const [, unreadFile, reason] = INSPECT_UNREAD.exec(line) ?? [];
+		const count = INSPECT_COUNT.exec(line)?.[1];
+		if (readFile && language) {
+			files.read.push({
+				file: path.resolve(cwd, readFile),
+				language,
+				...(rules === undefined ? {} : { rules: Number(rules) }),
+			});
+		} else if (unreadFile && reason) {
+			files.unread.push({ file: path.resolve(cwd, unreadFile), reason });
+		} else if (count) {
+			files.skipped = Number(count);
+		}
+	}
+	return { files, stderr: rest.join("\n") };
+}
+
+/**
+ * Run ast-grep and, when `targets` are given, learn which files it read
+ * (refs #6776). Naming every file costs about 15 % on a large tree and counts
+ * against the output cap, so a folder-only run asks for the count and asks
+ * again for names only when a file was left unread. A version that refuses
+ * `--inspect` answers without a report.
+ */
+async function spawnReporting(
+	spawn: (inspectArgs: string[]) => Promise<SpawnResult>,
+	targets: readonly string[] | undefined,
+	cwd: string,
+): Promise<{ result: SpawnResult; files?: SgFileReport }> {
+	if (!targets) return { result: await spawn([]) };
+	const named = targets.some((target) =>
+		fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
+	);
+	let listed = named;
+	let result = await spawn(["--inspect", listed ? "entity" : "summary"]);
+	if (result.status === 2 && result.stderr.includes("'--inspect'"))
+		return { result: await spawn([]) };
+	const namesLost = listed && truncatedByOutputCap(result);
+	if (namesLost) {
+		listed = false;
+		result = await spawn(["--inspect", "summary"]);
+	}
+	const parsed = parseInspect(result.stderr, cwd);
+	let files = namesLost ? { ...parsed.files, namesLost } : parsed.files;
+	if (!listed && !namesLost && files.skipped > 0) {
+		const again = await spawn(["--inspect", "entity"]);
+		if (!again.error && !truncatedByOutputCap(again))
+			files = parseInspect(again.stderr, cwd).files;
+	}
+	return { result: { ...result, stderr: parsed.stderr }, files };
 }
 
 /** The length-cut match text, shared by the listing and the typed rows. */
@@ -957,28 +1046,41 @@ export class SgRunner {
 		options: SgExecutionOptions = {},
 	): Promise<SgResult> {
 		const command = this.getSgCommand();
-		const allArgs = [...command.argsPrefix, ...withShippedConfig(args)];
 		const isWindows = process.platform === "win32";
 		const hasBash = Boolean(process.env.MSYSTEM || process.env.GIT_SHELL);
 		const useBash = isWindows && hasBash;
-		const result = await safeSpawnAsync(
-			useBash ? "bash" : command.cmd,
-			useBash ? buildBashRunArgs(command.cmd, allArgs) : allArgs,
-			{
-				...this.sgSpawnOptions,
-				runsProjectCode: false,
-				timeout: DEFAULT_EXEC_TIMEOUT_MS,
-				deadlineAt: options.deadlineAt,
-				signal: options.signal,
-				ignoreAmbientSignal: options.ignoreAmbientSignal,
-				maxOutputBytes: MAX_SG_OUTPUT_BYTES,
-			},
+		const [subcommand = "", ...rest] = args;
+		const spawn = (inspectArgs: string[]) => {
+			const allArgs = [
+				...command.argsPrefix,
+				...withShippedConfig([subcommand, ...inspectArgs, ...rest]),
+			];
+			return safeSpawnAsync(
+				useBash ? "bash" : command.cmd,
+				useBash ? buildBashRunArgs(command.cmd, allArgs) : allArgs,
+				{
+					...this.sgSpawnOptions,
+					runsProjectCode: false,
+					timeout: DEFAULT_EXEC_TIMEOUT_MS,
+					deadlineAt: options.deadlineAt,
+					signal: options.signal,
+					ignoreAmbientSignal: options.ignoreAmbientSignal,
+					maxOutputBytes: MAX_SG_OUTPUT_BYTES,
+				},
+			);
+		};
+		const { result, files } = await spawnReporting(
+			spawn,
+			options.reportFiles,
+			this.sgSpawnOptions?.cwd ?? process.cwd(),
 		);
-		const empty = (): SgResult => ({
-			matches: [],
-			totalMatches: 0,
+		const found = (matches: SgMatch[]): SgResult => ({
+			matches,
+			totalMatches: matches.length,
 			truncated: false,
+			...(files ? { files } : {}),
 		});
+		const empty = (): SgResult => found([]);
 		// FIRST (#2100): hitting the cap makes safe-spawn SIGTERM ast-grep, so a
 		// truncated run also classifies as a killed spawn. Read after the two
 		// gates below, this guard could only ever describe a run that exited
@@ -1013,11 +1115,7 @@ export class SgRunner {
 			if (result.status === 1 && stdout) {
 				const matches = tryParseNonZeroSgMatches(result);
 				if (matches) {
-					return {
-						matches,
-						totalMatches: matches.length,
-						truncated: false,
-					};
+					return found(matches);
 				}
 			}
 			// ast-grep uses status 1 with no output for a genuine no-match in
@@ -1036,11 +1134,7 @@ export class SgRunner {
 		{
 			const matches = tryParseSgMatches(result.stdout);
 			if (matches) {
-				return {
-					matches,
-					totalMatches: matches.length,
-					truncated: false,
-				};
+				return found(matches);
 			}
 			return { ...empty(), error: "Failed to parse output" };
 		}
@@ -1210,25 +1304,34 @@ export class SgRunner {
 			({ sessionDir } = this.prepareTempScan(ruleId, ruleYaml));
 			const configFile = path.join(sessionDir, ".sgconfig.yml");
 			const anchor = this.sgScanAnchor(dir);
-			const result = await this.spawnResolved(
-				this.getSgCommand(),
-				[
-					"scan",
-					"--config",
-					configFile,
-					"--json",
-					...anchor.excludeArgs,
-					anchor.scanArg,
-				],
-				{
-					timeout,
-					deadlineAt: options.deadlineAt,
-					signal: options.signal,
-					maxOutputBytes: MAX_SG_OUTPUT_BYTES,
-					cwd: anchor.cwd,
-				},
+			const command = this.getSgCommand();
+			const spawn = (inspectArgs: string[]) =>
+				this.spawnResolved(
+					command,
+					[
+						"scan",
+						...inspectArgs,
+						"--config",
+						configFile,
+						"--json",
+						...anchor.excludeArgs,
+						anchor.scanArg,
+					],
+					{
+						timeout,
+						deadlineAt: options.deadlineAt,
+						signal: options.signal,
+						maxOutputBytes: MAX_SG_OUTPUT_BYTES,
+						cwd: anchor.cwd,
+					},
+				);
+			const { result, files } = await spawnReporting(
+				spawn,
+				options.reportFiles && [path.resolve(dir)],
+				anchor.cwd,
 			);
-			return this.interpretScanResult(result, ["scan"], anchor.cwd);
+			const scan = this.interpretScanResult(result, ["scan"], anchor.cwd);
+			return files ? { ...scan, files } : scan;
 		} finally {
 			if (sessionDir) this.cleanupTempScan(sessionDir);
 		}
