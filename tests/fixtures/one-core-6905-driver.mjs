@@ -656,8 +656,9 @@ if (CASE === "reload-tool-installed") {
 }
 
 if (CASE === "reload-f1-biome") {
-	// F1: BiomeClient availability latch stays "missing" if the core is reused
-	// across a lone /reload; a fresh core discovers the newly installed binary.
+	// F1: a lone /reload after installing Biome formats the next write. What
+	// says the "missing" answers of the old core are gone is the second boot:
+	// each core holds its own, and the formatter looks Biome up by itself.
 	const binDir = path.join(root, "bin");
 	fs.mkdirSync(binDir, { recursive: true });
 	const proj = makeProject("proj", { disabledServers: ["typescript"] });
