@@ -10,9 +10,9 @@ import {
 	_resetDiagnosticsPublishForTests,
 	BUS_DIAGNOSTICS_EVENT,
 	type PilensDiagnosticsPayload,
-	wireDiagnosticsBusEmitter,
 } from "../../clients/diagnostics-publish.js";
 import type { SkippedScanners } from "../../clients/dispatch/auxiliary-lsp.js";
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import {
 	advanceWidgetTurn,
 	clearWidgetState,
@@ -113,7 +113,7 @@ describe("widget record and a skipped scanner", () => {
 	it("says the skip on the bus and the footer, and keeps the record", async () => {
 		const env = setupTestEnvironment("pi-lens-skip-6895-");
 		const sent: PilensDiagnosticsPayload[] = [];
-		wireDiagnosticsBusEmitter((name, payload) => {
+		wireBus(() => (name, payload) => {
 			if (name === BUS_DIAGNOSTICS_EVENT)
 				sent.push(payload as PilensDiagnosticsPayload);
 		});
@@ -133,6 +133,7 @@ describe("widget record and a skipped scanner", () => {
 			advanceWidgetTurn(1);
 			expect(reason()).toBe(SAID);
 		} finally {
+			wireBus(undefined);
 			_resetDiagnosticsPublishForTests();
 			env.cleanup();
 		}
