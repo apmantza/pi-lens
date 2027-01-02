@@ -94,15 +94,27 @@ describe("ast_grep_search says what real ast-grep read", () => {
 			["s.html", "<script>foo(2)</script>\n"],
 			["lib/locked.ts", "foo(1);\n"],
 			["lib/empty.ts", ""],
+			["shut/in.ts", "foo(1);\n"],
 		] as const) {
 			fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
 			fs.writeFileSync(path.join(root, file), body);
 		}
-		if (canLock) fs.chmodSync(path.join(root, "lib/locked.ts"), 0o000);
+		// Latin-1, which ast-grep refuses as "invalidUtf8".
+		fs.writeFileSync(
+			path.join(root, "lib/latin.ts"),
+			Buffer.from("foo('\xe9');\n", "latin1"),
+		);
+		if (canLock) {
+			fs.chmodSync(path.join(root, "lib/locked.ts"), 0o000);
+			fs.chmodSync(path.join(root, "shut"), 0o000);
+		}
 	}, 30_000);
 
 	afterAll(() => {
-		if (canLock) fs.chmodSync(path.join(root, "lib/locked.ts"), 0o644);
+		if (canLock) {
+			fs.chmodSync(path.join(root, "lib/locked.ts"), 0o644);
+			fs.chmodSync(path.join(root, "shut"), 0o755);
+		}
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -162,6 +174,40 @@ describe("ast_grep_search says what real ast-grep read", () => {
 		const { skips, data } = await search({ lang, paths: [file] });
 		expect(skips).toEqual([]);
 		expect(data?.status).toBe("empty");
+	});
+
+	// A reason this tool did not know dropped the whole report, and with it every
+	// other skipped file.
+	it("names a file that is not UTF-8, beside one of another language", async () => {
+		const { data } = await search({ paths: ["src/b.tsx", "lib/latin.ts"] });
+		expect(data).toMatchObject({
+			status: "unavailable",
+			notChecked: [
+				{ what: tsx, reason: "not a typescript file" },
+				{
+					what: path.join("lib", "latin.ts"),
+					reason: "could not be read (invalidUtf8)",
+				},
+			],
+		});
+	});
+
+	// One target in a folder that may not be entered failed the whole search.
+	it.skipIf(!canLock)("searches on past a file in a shut folder", async () => {
+		const { data } = await search({
+			pattern: "foo($A)",
+			paths: ["src/a.ts", "shut/in.ts"],
+		});
+		expect(data).toMatchObject({
+			status: "ok",
+			items: [{ line: 1, message: "foo(1)" }],
+			notChecked: [
+				{
+					what: path.join("shut", "in.ts"),
+					reason: "could not be read (EACCES)",
+				},
+			],
+		});
 	});
 
 	it.skipIf(!canLock)("gives a named unreadable file its reason", async () => {

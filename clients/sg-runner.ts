@@ -336,7 +336,7 @@ function sgMatchesAtScanRoot(matches: SgMatch[], scanCwd: string): SgMatch[] {
 const INSPECT_LINE = /^sg: (?:summary|entity)\|/;
 const INSPECT_READ =
 	/^sg: entity\|file\|(.+): language=([A-Za-z]+)(?:,appliedRuleCount=(\d+))?$/;
-const INSPECT_UNREAD = /^sg: entity\|file\|(.+): skipped=([A-Za-z]+)$/;
+const INSPECT_UNREAD = /^sg: entity\|file\|(.+): skipped=([A-Za-z0-9]+)$/;
 /** The lines that say nothing about a file. */
 const INSPECT_OTHER =
 	/^sg: (?:summary\|(?:project|file|rule): |entity\|rule\|)/;
@@ -386,9 +386,20 @@ async function spawnReporting(
 	targets: readonly string[] | undefined,
 	cwd: string,
 ): Promise<{ result: SpawnResult; files?: SgFileReport }> {
-	const named = (targets ?? []).filter((target) =>
-		fs.statSync(target, { throwIfNoEntry: false })?.isFile(),
-	);
+	const named: string[] = [];
+	const refused: SgFileReport["unread"] = [];
+	for (const target of targets ?? []) {
+		try {
+			if (fs.statSync(target, { throwIfNoEntry: false })?.isFile())
+				named.push(target);
+		} catch (err) {
+			// A target under a folder that may not be entered: ast-grep cannot
+			// read it either, and the other targets still get their answer.
+			named.push(target);
+			const reason = (err as NodeJS.ErrnoException).code ?? "unknown error";
+			refused.push({ file: target, reason });
+		}
+	}
 	if (named.length === 0) return { result: await spawn([]) };
 	const result = await spawn(["--inspect", "entity"]);
 	if (
@@ -399,7 +410,15 @@ async function spawnReporting(
 	const { files, stderr } = parseInspect(result.stderr, cwd);
 	return {
 		result: { ...result, stderr },
-		...(files ? { files: { named, ...files } } : {}),
+		...(files
+			? {
+					files: {
+						named,
+						read: files.read,
+						unread: [...files.unread, ...refused],
+					},
+				}
+			: {}),
 	};
 }
 
