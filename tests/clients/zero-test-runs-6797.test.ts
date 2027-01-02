@@ -18,7 +18,7 @@ const spawned = vi.hoisted(() => ({
 	status: 0,
 	/** What the run of a second test file, `other_test`, prints as it fails. */
 	other: "",
-	/** When set, the run of `other_test` never ends: this cuts the batch. */
+	/** When set, the run of `other_test` cuts the batch before it ends. */
 	cut: undefined as (() => void) | undefined,
 }));
 import { getDegradationSummary } from "../../clients/degradation-ledger.js";
@@ -34,7 +34,6 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 			// After the sibling's run has settled.
 			await new Promise((resolve) => setImmediate(resolve));
 			cut();
-			await new Promise(() => {});
 		}
 		return other && args.some((arg) => arg.includes("other_test"))
 			? { stdout: other, stderr: "", status: 1 }
