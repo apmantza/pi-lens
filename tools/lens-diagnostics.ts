@@ -114,6 +114,7 @@ import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import type { LSPWorkspaceUnconfirmedReason } from "../clients/lsp/capabilities.js";
 import { getFullScanWallClockMs } from "../clients/lsp/workspace-sweep-hold.js";
 import { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS } from "../clients/lsp/workspace-sweep.js";
+import { reconcileFromLsp } from "../clients/lsp/widget-record.js";
 import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
@@ -163,7 +164,6 @@ import {
 	type FileDiagnosticSummary,
 	isBlocking,
 	reconcileCorrelatedScanDiagnostics,
-	reconcileScanDiagnostics,
 	reconcileStaleWidgetDependencyBlockers,
 	reconcileStaleWidgetFiles,
 	type WidgetDiagnostic,
@@ -175,13 +175,11 @@ import {
 } from "../clients/latency-logger.js";
 import { logExtension } from "../clients/extension-log.js";
 import { recordDegradationOnce } from "../clients/degradation-ledger.js";
-import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { LSP_SEVERITY_NAMES } from "../clients/lsp/severity-names.js";
 import {
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
 	findAuxiliaryProfileForSource,
-	retagAuxiliaryDiagnostics,
 } from "../clients/dispatch/auxiliary-lsp.js";
 import {
 	applyAuxiliaryRuleFilter,
@@ -3295,13 +3293,6 @@ async function formatFullMode(
 		// (#4689).
 		const fileKey = normalizeMapKey(result.filePath);
 		try {
-			// #692: provenance label ONLY — must never affect `rule`/identity (see
-			// `ConvertLspDiagnosticsOptions.scanOrigin`'s doc comment).
-			const diagnostics = convertLspDiagnostics(
-				result.diagnostics,
-				result.filePath,
-				{ scanOrigin: "lens_diagnostics_full" },
-			);
 			// #692: re-tag aux-sourced findings (ast-grep, opengrep, zizmor, typos)
 			// with their real tool id + semantic policy — the same treatment the
 			// per-edit dispatch runner gives them — so a scan-reconciled entry no
@@ -3313,54 +3304,54 @@ async function formatFullMode(
 			// were already applied upstream by `runWorkspaceDiagnostics`
 			// (`applyAuxiliarySuppressions`), so an empty content string here is a
 			// safe no-op re-check rather than a behavior gap.
-			const retagged = retagAuxiliaryDiagnostics(
-				diagnostics,
+			const { written } = await reconcileFromLsp(
+				result.filePath,
 				result.diagnostics,
-				"",
-				{ cwd, fileRole: coveredRoles[resultIndex]! },
-			);
-			// #4459 review F2: the store is handed the POST-policy set, as every
-			// other scan writer hands it (the per-edit dispatch, the correlated
-			// write below). Handing it the raw sweep made a re-reported marked
-			// finding read as "the mark no longer applies" (#3158 retention rule
-			// 2): it replaced the disposition-tagged row, the correlated write then
-			// dropped it, and the footer chip and mode=all lost the mark.
-			const content = readFileContent(result.filePath);
-			const { kept: policyKept } = applyFindingPolicy(retagged, {
-				cwd,
-				filePath: result.filePath,
-				content: content ?? "",
-				policyMap,
-			});
-			// #4638 review (F1/F10): the store is what `source=session` later serves,
-			// so the owner rule runs before this write — and only for a file that
-			// carries jedi's row.
-			const pythonKept = await applyDeclarationRule(
-				result.filePath,
-				policyKept,
-			);
-			const retired = reconcileScanDiagnostics(
-				result.filePath,
-				pythonKept.kept,
-				true,
-				// The service reserves this token when the file enters the scan. The
-				// fallback preserves compatibility with older test doubles/services.
-				result.writeIndex ?? nextWriteIndex?.(),
-				// #1093: for a result served from the workspace-diagnostics cache,
-				// `observedAt` is when it was scanned, not now(), so a mode=full
-				// that only re-serves the cache can't keep a resolved finding on
-				// screen by re-arming the mtime gate. #3573: for a fresh result it
-				// is the sweep's read of the file.
-				result.observedAt,
-				false,
-				unaskedFor(result.filePath),
+				{
+					scanOrigin: "lens_diagnostics_full",
+					cwd,
+					fileRole: coveredRoles[resultIndex]!,
+					content: "",
+					// #4459 review F2: the store is handed the POST-policy set, as every
+					// other scan writer hands it (the per-edit dispatch, the correlated
+					// write below). Handing it the raw sweep made a re-reported marked
+					// finding read as "the mark no longer applies" (#3158 retention rule
+					// 2): it replaced the disposition-tagged row, the correlated write
+					// then dropped it, and the footer chip and mode=all lost the mark.
+					narrow: async (retagged: Diagnostic[]) => {
+						const content = readFileContent(result.filePath);
+						const { kept: policyKept } = applyFindingPolicy(retagged, {
+							cwd,
+							filePath: result.filePath,
+							content: content ?? "",
+							policyMap,
+						});
+						// #4638 review (F1/F10): the store is what `source=session` later
+						// serves, so the owner rule runs before this write — and only for
+						// a file that carries jedi's row.
+						const pythonKept = await applyDeclarationRule(
+							result.filePath,
+							policyKept,
+						);
+						return pythonKept.kept;
+					},
+					// The service reserves this token when the file enters the scan. The
+					// fallback preserves compatibility with older test doubles/services.
+					writeIndex: () => result.writeIndex ?? nextWriteIndex?.(),
+					// #1093: for a result served from the workspace-diagnostics cache,
+					// `observedAt` is when it was scanned, not now(), so a mode=full
+					// that only re-serves the cache can't keep a resolved finding on
+					// screen by re-arming the mtime gate. #3573: for a fresh result it
+					// is the sweep's read of the file.
+					observedAt: result.observedAt,
+					incomplete: false,
+					keep: () => unaskedFor(result.filePath),
+				},
 			);
 			// A result rejected by the shared ordering guard is not authoritative
 			// for delivery. Otherwise full mode hides the old widget row while
 			// mode=all still serves it, creating a false clean/full disagreement.
-			// Strict `=== true`: `undefined` (a double that predates the boolean
-			// return) takes the unreconciled arm, never the retiring one.
-			if (retired === true) {
+			if (written) {
 				authoritativeLspFiles.add(fileKey);
 			} else {
 				unreconciledFiles.add(fileKey);

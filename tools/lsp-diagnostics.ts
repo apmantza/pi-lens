@@ -27,6 +27,7 @@ import {
 	primaryServerId,
 } from "../clients/lsp/config.js";
 import { judgeAnswer } from "../clients/lsp/answer-verdict.js";
+import { reconcileFromLsp } from "../clients/lsp/widget-record.js";
 import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import {
 	describeRootFallback,
@@ -73,7 +74,6 @@ import {
 	enabledDefaultAuxiliaryServerIds,
 	isOptInAuxiliaryServerId,
 	dropExcludedServers,
-	retagAuxiliaryDiagnostics,
 } from "../clients/dispatch/auxiliary-lsp.js";
 import {
 	applyLspFindingPolicy,
@@ -114,7 +114,6 @@ import {
 	attemptTsserverSyncDiagnostics,
 	type TsserverProjectIdentity,
 } from "../clients/lsp/tsserver-sync.js";
-import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
 import {
 	normalizeMapKey,
@@ -125,7 +124,6 @@ import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
-	reconcileScanDiagnostics,
 } from "../clients/widget-state.js";
 import {
 	STALE_RISK_REASON,
@@ -1991,51 +1989,41 @@ function reconcileWidgetFromLspResult(
 	if (incomplete && rawDiags.length === 0)
 		return { confirmed: false, blocking: true };
 	try {
-		// #692: provenance label ONLY — must never affect `rule`/identity (see
-		// `ConvertLspDiagnosticsOptions.scanOrigin`'s doc comment).
-		const diagnostics = convertLspDiagnostics(rawDiags, file, {
+		const { written, rows } = reconcileFromLsp(file, rawDiags, {
 			scanOrigin: "lsp_diagnostics",
-		});
-		const retagged = retagAuxiliaryDiagnostics(
-			diagnostics,
-			rawDiags,
-			content ?? "",
-			{ cwd, fileRole: testGateRole(file) },
-		);
-		// `primary` asks no helper. A server that was asked and never answered
-		// keeps its rows too, unless this answer carries rows of its own.
-		const keep = new Set([
-			...unaskedServerIds(
-				file,
-				check.excludeServerIds,
-				check.serverScope === "primary"
-					? getServersForFileWithConfig(file)
-							.filter(isAuxiliary)
-							.map((server) => server.id)
-					: [],
-			),
-			...(check.unconfirmedServerIds ?? []).filter(
-				(id) => !retagged.some((d) => d.serverId === id),
-			),
-		]);
-		const reconciled = reconcileScanDiagnostics(
-			file,
-			retagged,
-			true,
-			writeIndex,
+			cwd,
+			fileRole: testGateRole(file),
+			content: content ?? "",
+			writeIndex: () => writeIndex,
 			observedAt,
 			incomplete,
-			keep,
-		);
+			// `primary` asks no helper. A server that was asked and never answered
+			// keeps its rows too, unless this answer carries rows of its own.
+			keep: (retagged) =>
+				new Set([
+					...unaskedServerIds(
+						file,
+						check.excludeServerIds,
+						check.serverScope === "primary"
+							? getServersForFileWithConfig(file)
+									.filter(isAuxiliary)
+									.map((server) => server.id)
+							: [],
+					),
+					...(check.unconfirmedServerIds ?? []).filter(
+						(id) => !retagged.some((d) => d.serverId === id),
+					),
+				]),
+		});
 		// An incomplete check adds rows and is never the answer (`false`).
-		if (!reconciled) return { confirmed: false, blocking: true };
+		if (!written) return { confirmed: false, blocking: true };
 		// #1561: the blocking tally comes from the SAME `isBlocking` predicate the
 		// footer counts with — no second severity rule for the blocker-retire
 		// decision to drift away from.
 		return {
 			confirmed: true,
-			blocking: retagged.some(isBlocking),
-			rows: retagged,
+			blocking: rows.some(isBlocking),
+			rows,
 		};
 	} catch {
 		// Never let a footer-reconciliation hiccup fail the diagnostics check.
