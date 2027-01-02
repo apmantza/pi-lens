@@ -701,6 +701,7 @@ if (CASE === "reload-f1-biome") {
 if (CASE === "reload-f2-jdk") {
 	// F2: resolveJavaRuntimeEnv() memoizes null when no JDK is installed; a lone
 	// /reload loads a fresh core that discovers a JDK installed in $HOME/.jdks.
+	// Its version is above any the machine has: the highest one wins.
 	const binDir = path.join(root, "bin");
 	fs.mkdirSync(binDir, { recursive: true });
 	const envOut = path.join(root, "jdtls-env.txt");
@@ -741,7 +742,7 @@ if (CASE === "reload-f2-jdk") {
 	await A.session.prompt("j1");
 	await A.session.prompt("j2");
 	const beforeEnv = fs.existsSync(envOut) ? fs.readFileSync(envOut, "utf8").trim() : "";
-	const jdkBin = path.join(userhome, ".jdks", "jdk-21", "bin");
+	const jdkBin = path.join(userhome, ".jdks", "jdk-99", "bin");
 	fs.mkdirSync(jdkBin, { recursive: true });
 	const javaBin =
 		process.platform === "win32"
@@ -758,7 +759,7 @@ if (CASE === "reload-f2-jdk") {
 			case: CASE,
 			beforeEnv,
 			afterEnv,
-			afterHasJavaHome: afterEnv.includes("jdk-21"),
+			afterHasJavaHome: afterEnv.includes("jdk-99"),
 			boots: boots(),
 		}),
 	);
