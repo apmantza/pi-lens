@@ -2513,7 +2513,7 @@ describe("Pipeline", () => {
 			);
 		});
 
-		it("keeps the unconfirmed reason when an unchecked run returns a warning", async () => {
+		it("keeps the unconfirmed reason and the warning of an unchecked run", async () => {
 			const filePath = createTempFile(tmpDir, "warn.ts", "const x = 1;");
 			vi.mocked(dispatchLintWithResult).mockResolvedValue(
 				cleanDispatch({
@@ -2525,9 +2525,13 @@ describe("Pipeline", () => {
 				createMockContext(filePath),
 				createMockDeps(),
 			);
-			expect(result.output).toBe(
-				"⚠ JavaScript/TypeScript unconfirmed — no primary runner ran for this file",
+			const [reason, count] = result.output.split("\n");
+			expect(reason).toBe(
+				"\u26a0 JavaScript/TypeScript unconfirmed — no primary runner ran for this file",
 			);
+			// #6895: the warning another tool found still shows (delta), with no
+			// "no blockers" claim on a file nothing confirmed.
+			expect(count).toContain("JavaScript/TypeScript: 1 new warning · ");
 			expect(result.checkedClean).toBe(false);
 			expect(result.told?.allClear).toBe(false);
 		});
