@@ -719,7 +719,8 @@ function buildLinterCoverageNotice(
 		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);
 		// The primary notice may already state it for this runner.
-		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
+		if (!result.notice?.message.includes(stated) && !unsaid.includes(stated))
+			unsaid.push(stated);
 	}
 	const lines =
 		unsaid.length > 0

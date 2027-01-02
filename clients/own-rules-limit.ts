@@ -6,6 +6,8 @@
  */
 import { statSync } from "node:fs";
 import { incrementDegradationCount } from "./degradation-ledger.js";
+import { noteReleased, takeReleased } from "./dispatch/pre-edit-seed.js";
+import type { FactStore } from "./dispatch/fact-store.js";
 import { normalizeMapKey } from "./path-utils.js";
 
 export const OWN_RULES_MAX_BYTES = 1024 * 1024;
@@ -45,7 +47,7 @@ interface BlockerSource {
 }
 
 /** Only pi-lens's own rules stand behind the row: no server, no other tool. */
-function heldByOwnRulesOnly(
+export function heldByOwnRulesOnly(
 	row: BlockerSource & { heldBy?: readonly BlockerSource[] },
 ): boolean {
 	return [row, ...(row.heldBy ?? [])].every(
@@ -66,16 +68,25 @@ export function releaseOverOwnRulesLimit<
 	recorded: readonly Row[],
 	filePath: string,
 	content: string | undefined,
+	facts: FactStore,
 ): readonly Row[] {
-	if (recorded.length === 0 || !tooLargeForOwnRules(filePath, content))
-		return recorded;
+	if (!tooLargeForOwnRules(filePath, content)) {
+		const released = takeReleased<Row>(facts, filePath);
+		return released.length === 0 ? recorded : [...recorded, ...released];
+	}
 	const kept = recorded.filter((row) => !heldByOwnRulesOnly(row));
-	if (kept.length < recorded.length)
+	if (kept.length < recorded.length) {
+		noteReleased(
+			facts,
+			filePath,
+			recorded.filter((row) => heldByOwnRulesOnly(row)),
+		);
 		incrementDegradationCount({
 			kind: "blocker-released-too-large",
 			subject: normalizeMapKey(filePath),
 			reason:
 				"the file is over the own rules' size limit, so a blocker they recorded was released unconfirmed (#6911)",
 		});
+	}
 	return kept;
 }

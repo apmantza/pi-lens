@@ -34,6 +34,7 @@ import {
 	findingsResult,
 	type RunnerGroup,
 	type RunnerResult,
+	skipped,
 } from "../../../clients/dispatch/types.js";
 import { asRunner } from "../../support/runner-double.js";
 
@@ -130,6 +131,27 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 			vi.useRealTimers();
 		}
 	}, 500);
+
+	it("states the size note once on the line for every own rule that skipped", async () => {
+		const ids = ["ast-grep-napi", "tree-sitter", "fact-rules"];
+		for (const id of ids)
+			registry.register(
+				asRunner({
+					id,
+					appliesTo: ["jsts"],
+					priority: 4,
+					async run(): Promise<RunnerResult> {
+						return skipped("file-too-large");
+					},
+				}),
+			);
+		const result = await pullWith(context(), [{ mode: "all", runnerIds: ids }]);
+		const note = "pi-lens rules not checked: too large (over 1 MB)";
+		expect(result.output.split(note)).toHaveLength(2);
+		expect(result.output).toContain(
+			`${note}. It did not check this file (not a clean result).`,
+		);
+	});
 
 	it("carries the notice when the only primary runner failed to spawn", async () => {
 		registry.register(

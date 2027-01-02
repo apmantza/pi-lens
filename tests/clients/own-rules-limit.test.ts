@@ -101,15 +101,40 @@ describe("#6911 the limit", () => {
 			{ ...own, serverId: "ast-grep" },
 		];
 		const rows = [own, ...others];
-		expect(releaseOverOwnRulesLimit(rows, file, "x")).toEqual(rows);
+		const facts = new FactStore();
+		expect(releaseOverOwnRulesLimit(rows, file, "x", facts)).toEqual(rows);
 		expect(
-			releaseOverOwnRulesLimit(rows, file, ofBytes(OWN_RULES_MAX_BYTES + 1)),
+			releaseOverOwnRulesLimit(
+				rows,
+				file,
+				ofBytes(OWN_RULES_MAX_BYTES + 1),
+				facts,
+			),
 		).toEqual(others);
 		expect(
 			getDegradationSummary().find(
 				(g) => g.kind === "blocker-released-too-large",
 			)?.count,
 		).toBe(1);
+	});
+
+	it("returns a released row as new when the own rules read again", () => {
+		const facts = new FactStore();
+		const row = { runnerId: "tree-sitter" };
+		const over = ofBytes(OWN_RULES_MAX_BYTES + 1);
+		expect(releaseOverOwnRulesLimit([row], file, over, facts)).toEqual([]);
+		// Still over: the memory keeps the row until a read happens.
+		expect(releaseOverOwnRulesLimit([], file, over, facts)).toEqual([]);
+		// Shrunk through a linter's own autofix: the disk is still large, the
+		// content the pipeline holds is under the limit.
+		fs.writeFileSync(file, over);
+		expect(releaseOverOwnRulesLimit([], file, "const a = 1;\n", facts)).toEqual(
+			[row],
+		);
+		// Consumed once; a later write does not resurrect it.
+		expect(releaseOverOwnRulesLimit([], file, "const a = 1;\n", facts)).toEqual(
+			[],
+		);
 	});
 });
 
