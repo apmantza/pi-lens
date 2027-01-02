@@ -2985,8 +2985,11 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 				const [a, n1, n2] = ["a.ts", "n1.ts", "n2.ts"].map((f) =>
 					path.join(cwd, f),
 				);
+				for (const file of [a, n1, n2])
+					fs.writeFileSync(file, "export const x = 1;\n");
 				runtime.beginTurn();
 				for (const file of [n1, n2, a]) edit(cacheManager, file, cwd);
+				const checkedAt = Date.now();
 				runtime.appendCascadeRun({
 					filePath: a,
 					result: await computedResult(cwd, a, [[n1, ["n1 error"]]]),
@@ -2997,13 +3000,22 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 						count: 1,
 						servers: [{ serverId: "typescript", waitMs: 1000, paths: [n2] }],
 					},
-					editSentAt: Date.now() + sentInMs,
+					checkedAt,
+					editSentAt: checkedAt + sentInMs,
 				} as any);
 				const text = await turnEndOf(runtime, cacheManager, cwd);
 				const { listCascadePendingNeighbors } =
 					await import("../../clients/cascade-format.js");
 				expect(listCascadePendingNeighbors()).toHaveLength(pending);
 				expect(text.includes("typescript: n2.ts")).toBe(named);
+				// Recurrence (#6924 F5): a blocker keeps the worklist into the next
+				// turn end, which settles every file on it again. An answer from
+				// before the breaking edit must not retire the pending row either.
+				if (pending === 1) {
+					const next = await turnEndOf(runtime, cacheManager, cwd);
+					expect(listCascadePendingNeighbors()).toHaveLength(1);
+					expect(next).toContain("n1.ts: 1 error(s) unresolved");
+				}
 			} finally {
 				env.cleanup();
 			}

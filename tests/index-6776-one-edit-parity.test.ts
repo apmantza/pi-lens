@@ -750,6 +750,188 @@ describe.skipIf(ambientSocketNameIsShared())("one edit, pi and MCP", () => {
 	);
 });
 
+// Recurrence (#6924 F5): pi edits the importer (clean), then in the same turn
+// breaks it via the exporter. The blocker keeps the importer on the worklist
+// into the next turn end, which must not retire the pending row on the
+// pre-break answer.
+describe.skipIf(ambientSocketNameIsShared())(
+	"pending importer error across turn ends (#6924 F5)",
+	() => {
+		it(
+			"keeps a pending importer error on turn 2 when pi edited it earlier in turn 1",
+			async () => {
+				const { fauxAssistantMessage, fauxToolCall, startPiSession } =
+					await import("./support/pi-session.js");
+				const { findingEntries } =
+					await import("./support/pi-session-findings.js");
+				const { endTurn, readTarget, step } =
+					await import("./support/pi-session-commit-gate.js");
+				const { getProjectDataDir } = await import("../clients/file-utils.js");
+				const proj = path.join(fixture.root, "pi", "f5-same-turn", "proj");
+				const write = (file: string, content: string) => {
+					const at = path.join(proj, file);
+					fs.mkdirSync(path.dirname(at), { recursive: true });
+					fs.writeFileSync(at, content);
+				};
+				const control = path.join(path.dirname(proj), "server.json");
+				fs.mkdirSync(proj, { recursive: true });
+				fs.writeFileSync(
+					control,
+					JSON.stringify({
+						...says("OTHER-FINDING"),
+						whenText: "import { g }",
+					}),
+				);
+				write(T, base);
+				write("src/user.ts", USER);
+				write(
+					"src/other.ts",
+					"export function g(): number {\n\treturn 1;\n}\n",
+				);
+				write(
+					"src/other-user.ts",
+					'import { g } from "./other";\nexport const v = g();\n',
+				);
+				write("src/noise.ts", "export const n = 1;\n");
+				write("package.json", '{"name":"f5","private":true}\n');
+				const languageServer = path.resolve(
+					"tests/fixtures/scripted-lsp-server.mjs",
+				);
+				write(
+					".pi-lens.json",
+					JSON.stringify({
+						format: { enabled: false },
+						autofix: { enabled: false },
+						dispatch: {
+							disabledRunners: [
+								"fact-rules",
+								"ast-grep-napi",
+								"eslint",
+								"oxlint",
+								"biome-check-json",
+							],
+						},
+						lsp: {
+							serverOverrides: {
+								typescript: {
+									command: [process.execPath, languageServer],
+									env: { SCRIPTED_LSP_CONTROL: control },
+								},
+							},
+							disabledServers: [
+								"cue",
+								"deno",
+								"ast-grep",
+								"zizmor",
+								"typos",
+								"opengrep",
+								"fallow",
+							],
+							warmFiles: ["no-such-warm-file.ts"],
+						},
+					}),
+				);
+				const userPath = path.join(proj, "src/user.ts");
+				const otherPath = path.join(proj, "src/other.ts");
+				const targetPath = path.join(proj, T);
+				const noisePath = path.join(proj, "src/noise.ts");
+				const session = await startPiSession({
+					root: fixture.root,
+					cwd: proj,
+					responses: [
+						step(fauxToolCall("project_report", {})),
+						step(fauxToolCall("module_report", { path: targetPath })),
+						step(readTarget(userPath)),
+						step(readTarget(otherPath)),
+						step(readTarget(targetPath)),
+						step(readTarget(noisePath)),
+						endTurn(),
+						// Turn 1: user.ts (clean at t1) and other.ts (breaks other-user.ts,
+						// keeping user.ts on the worklist).
+						fauxAssistantMessage([
+							fauxToolCall("edit", {
+								path: userPath,
+								edits: [{ oldText: "u = f", newText: "v = f" }],
+							}),
+							fauxToolCall("edit", {
+								path: otherPath,
+								edits: [{ oldText: "function g", newText: "function g2" }],
+							}),
+						]),
+						endTurn(),
+						// Turn 2: target.ts breaks user.ts at t2 > t1 while user.ts is
+						// still on the worklist. The follow-up turn end settles the
+						// worklist again and must NOT retire user.ts on the t1 answer.
+						step(
+							fauxToolCall("edit", {
+								path: targetPath,
+								edits: [
+									{ oldText: "function f", newText: `function ${PROBE}` },
+								],
+							}),
+						),
+						endTurn(),
+						// Turn 3: unrelated edit triggers a fresh turn end that lists
+						// still-pending cascade errors.
+						step(
+							fauxToolCall("edit", {
+								path: noisePath,
+								edits: [{ oldText: "n = 1", newText: "n = 2" }],
+							}),
+						),
+						endTurn(),
+					],
+					flags: new Map([
+						["lens-guard", true],
+						...[
+							"no-lsp",
+							"no-autofix",
+							"no-autoformat",
+							"no-tests",
+							"no-opengrep",
+							"no-delta",
+							"no-complexity",
+						].map((flag) => [flag, false] as const),
+					]),
+				});
+				try {
+					await session.prompt("warm up");
+					const graphFile = path.join(
+						getProjectDataDir(proj),
+						"cache",
+						"review-graph.json.gz",
+					);
+					await vi.waitFor(() => expect(fs.existsSync(graphFile)).toBe(true), {
+						timeout: 15_000,
+					});
+					await session.prompt("turn 1");
+					// Now the breaking edit of target.ts will make LSP report on user.ts.
+					fs.writeFileSync(
+						control,
+						JSON.stringify({
+							...says("IMPORTER-FINDING"),
+							whenText: "import { f }",
+							whenOpen: PROBE,
+						}),
+					);
+					const beforeTurn2 = findingEntries(session).length;
+					await session.prompt("turn 2");
+					await session.prompt("turn 3");
+					const afterTurn2 = findingEntries(session)
+						.slice(beforeTurn2)
+						.map((e) => e.content)
+						.join("\n---\n");
+					expect(afterTurn2).toContain("IMPORTER-FINDING");
+					expect(afterTurn2).toContain("src/user.ts: 1 error(s) unresolved");
+				} finally {
+					await session.dispose();
+				}
+			},
+			LIMIT,
+		);
+	},
+);
+
 // The deliveries only a hook has: an event reported twice, late or without the
 // lines, by a hook of another version, or beside a live pi session. Recurrence
 // (#6776): every one of these counted the whole file and logged nothing.

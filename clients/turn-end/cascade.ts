@@ -469,6 +469,7 @@ const newSection = () => ({
 		filePath: string;
 		diagnostics: CascadeResult["neighbors"][number]["diagnostics"];
 		checkedAt: number | undefined;
+		editSentAt: number | undefined;
 	}>,
 	// #4403 round 5 (V1): the servers whose "no language server answered"
 	// line this section shows. They are marked delivered only when the
@@ -576,6 +577,7 @@ function addResult(
 				filePath: n.filePath,
 				diagnostics: n.diagnostics,
 				checkedAt: n.checkedAt ?? sectionRun?.checkedAt,
+				editSentAt: sectionRun?.editSentAt,
 			});
 		}
 		tally.injectedNeighbors += ownedNeighbors.length;
@@ -709,6 +711,7 @@ function tellSection(
 						carriedKeys.has(normalizeMapKey(o.filePath))
 							? Math.max(readBound, settleAt)
 							: readBound,
+						o.editSentAt ?? readBound,
 					);
 				}
 			},
