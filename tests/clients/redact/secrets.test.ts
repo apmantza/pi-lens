@@ -9,6 +9,8 @@ const JWT = [
 const JWE = ["ey", "JhbGciOiJIUzI1NiJ9..aXY.Y2lwaGVydGV4dA.dGFn"].join("");
 const GITHUB_TOKEN = `ghp_${"a".repeat(36)}`;
 const AWS_KEY = `AKIA${"A".repeat(16)}`;
+/** One full PEM body line: 64 base64 characters, no secret of any kind. */
+const KEY_LINE = "MIIEvQIBADAN".padEnd(62, "Ab1+/x") + "==";
 
 function privateKeyBegin(label: string): string {
 	return `-----BEGIN ${label}-----`;
@@ -172,7 +174,7 @@ describe("redactSecrets", () => {
 		);
 		expect(
 			redactSecrets(
-				`before ${privateKeyBegin("OPENSSH PRIVATE KEY")}\nprivate material`,
+				`before ${privateKeyBegin("OPENSSH PRIVATE KEY")}\n${KEY_LINE}`,
 			),
 		).toBe("before [REDACTED:private-key]");
 	});
@@ -186,7 +188,7 @@ describe("redactSecrets", () => {
 		expect(parsed.message).toBe("before [REDACTED:private-key] after");
 
 		const unterminated = JSON.stringify({
-			message: `before ${privateKeyBegin("PRIVATE KEY")}\nsecret`,
+			message: `before ${privateKeyBegin("PRIVATE KEY")}\n${KEY_LINE}`,
 			after: true,
 		});
 		const unterminatedParsed = JSON.parse(redactSecrets(unterminated)) as {
@@ -311,10 +313,12 @@ describe("redactSecrets", () => {
 
 		const mismatchedEnd = [
 			privateKeyBegin("PRIVATE KEY"),
-			"secret",
+			KEY_LINE,
 			privateKeyEnd("OTHER KEY"),
 		].join("\n");
-		expect(redactSecrets(mismatchedEnd)).toBe("[REDACTED:private-key]");
+		expect(redactSecrets(mismatchedEnd)).toBe(
+			`[REDACTED:private-key]\n${privateKeyEnd("OTHER KEY")}`,
+		);
 	});
 
 	it("handles large prefix-heavy non-matches without catastrophic backtracking", () => {
@@ -323,5 +327,240 @@ describe("redactSecrets", () => {
 
 		expect(redactSecrets(input)).toBe(input);
 		expect(performance.now() - startedAt).toBeLessThan(1_000);
+	});
+});
+
+// Recurrence prevented: a shape added for command output that also eats the
+// placeholder or the word a doc line carries (#2804).
+describe("npm tokens and marked values (#2804)", () => {
+	const value = ["a1b2c3d4", "e5f6g7h8", "i9j0"].join("");
+	const npm = ["npm", "_", "A1".repeat(18)].join("");
+
+	it.each([
+		["an npm token", `token ${npm}.`, "token [REDACTED:npm-token]."],
+		[
+			"a bearer value",
+			`Authorization: Bearer ${value}\r\nnext`,
+			"Authorization: Bearer [REDACTED:bearer-token]\r\nnext",
+		],
+		[
+			"a lower-case bearer in JSON",
+			`{"authorization":"bearer ${value}"}`,
+			'{"authorization":"bearer [REDACTED:bearer-token]"}',
+		],
+		[
+			"an .npmrc token",
+			`//registry.npmjs.org/:_authToken=${value}\n`,
+			"//registry.npmjs.org/:_authToken=[REDACTED:npm-auth-token]\n",
+		],
+		[
+			"a quoted .npmrc token",
+			`_authToken="${value}"`,
+			'_authToken="[REDACTED:npm-auth-token]"',
+		],
+		[
+			"a JWT after the marker keeps its kind",
+			`Bearer ${JWT}`,
+			"Bearer [REDACTED:jwt]",
+		],
+	])("replaces %s", (_name, text, expected) => {
+		expect(redactSecrets(text)).toBe(expected);
+	});
+
+	it.each([
+		"Authorization: Bearer <token>",
+		"Authorization: Bearer ${TOKEN}",
+		"Authorization: Bearer $TOKEN",
+		"Bearer YOUR_API_TOKEN_GOES_HERE",
+		"a bearer token-based-authentication-scheme",
+		`Bearer ${"1".repeat(30)}`,
+		`Bearer ${value.slice(0, 19)}`,
+		"//registry.npmjs.org/:_authToken=${NPM_TOKEN}",
+		"npm_config_registry=https://registry.npmjs.org/",
+		`npm_${"a".repeat(35)}`,
+	])("leaves %s alone", (text) => {
+		expect(redactSecrets(text)).toBe(text);
+	});
+
+	it("names the kinds it replaced", () => {
+		const found = new Set<string>();
+		redactSecrets(
+			`${npm} ${privateKeyBlock("PRIVATE KEY")} ${JWT} Bearer ${value}`,
+			found,
+		);
+		expect([...found].sort()).toEqual([
+			"bearer-token",
+			"jwt",
+			"npm-token",
+			"private-key",
+		]);
+	});
+});
+
+// Recurrence prevented: a header mention erasing the rest of a command's output,
+// and a truncated or prefixed key surviving once the scan stops early (#2804).
+describe("where a private key block ends (#2804)", () => {
+	const BEGIN = privateKeyBegin("PRIVATE KEY");
+	const END = privateKeyEnd("PRIVATE KEY");
+	const MARK = "[REDACTED:private-key]";
+	const other = "src/a.ts:3: nothing secret here\nCommand exited with code 1";
+
+	it.each([
+		["on its own line", `${BEGIN}\n${other}`, `${MARK}\n${other}`],
+		[
+			"on a prose line",
+			`See ${BEGIN} in the docs\n${other}`,
+			`See ${MARK} in the docs\n${other}`,
+		],
+		[
+			"quoted in source",
+			`const h = '${BEGIN}';\n${other}`,
+			`const h = '${MARK}';\n${other}`,
+		],
+		[
+			"a grep hit",
+			`./a.md:1:${BEGIN}\n./b.md:2:text`,
+			`./a.md:1:${MARK}\n./b.md:2:text`,
+		],
+		[
+			"mentioned again with END, lines later",
+			`The header is ${BEGIN}\n${other}\nand the footer ${END}`,
+			`The header is ${MARK}\n${other}\nand the footer ${END}`,
+		],
+		[
+			"mentioned with END on one line",
+			`"${BEGIN}" and the footer "${END}"`,
+			`"${MARK}" and the footer "${END}"`,
+		],
+	])("keeps the output after a header %s", (_name, text, expected) => {
+		expect(redactSecrets(text)).toBe(expected);
+	});
+
+	/** A key as a tool prints it: `prefix` before each line, no END. */
+	const printed = (prefix: (line: number) => string, lines: string[]) =>
+		lines.map((line, index) => prefix(index + 1) + line).join("\n");
+	const body = [BEGIN, KEY_LINE, KEY_LINE, "q83vEjRWeJA="];
+	const encrypted = [
+		BEGIN,
+		"Proc-Type: 4,ENCRYPTED",
+		"DEK-Info: AES-256-CBC,0011",
+		"",
+		KEY_LINE,
+	];
+	const prefixes: [string, (line: number) => string][] = [
+		["bare", () => ""],
+		["grep -n", (line) => `keys/a.pem:${line + 8}:`],
+		["an added diff line", () => "+"],
+		["indented", () => "    "],
+		["cat -n", (line) => `     ${line}\t`],
+	];
+
+	it.each(prefixes)("hides a cut key, %s", (_name, prefix) => {
+		for (const lines of [body, encrypted]) {
+			const shown = redactSecrets(`${printed(prefix, lines)}\n\nnext command`);
+			expect(shown).toBe(`${prefix(1)}${MARK}\n\nnext command`);
+		}
+	});
+
+	it.each(prefixes)("takes a whole key with its END, %s", (_name, prefix) => {
+		for (const lines of [body, encrypted]) {
+			const text = printed(prefix, [...lines, END]);
+			expect(redactSecrets(`${text}\ntail`)).toBe(`${prefix(1)}${MARK}\ntail`);
+		}
+	});
+
+	it.each(["\r\n", "\\n", "\\r\\n", "\\\\n"])(
+		"reads %j as the end of a line",
+		(newline) => {
+			const cut = [BEGIN, KEY_LINE, KEY_LINE, "abc=", "done here"];
+			expect(redactSecrets(cut.join(newline))).toBe(
+				`${MARK}${newline}done here`,
+			);
+		},
+	);
+
+	const far = "word ".repeat(30);
+	it.each([
+		["a 39-character run", "a".repeat(39)],
+		["a run far along a line", `${far}${"a".repeat(40)}`],
+		["a header name far along a line", `${far}Comment: x`],
+		["a short run with another prefix", `${KEY_LINE}\nsee abc`],
+	])("does not take %s for key text", (_name, tail) => {
+		const last = tail.slice(tail.lastIndexOf("\n") + 1);
+		expect(redactSecrets(`${BEGIN}\n${tail}`)).toBe(
+			tail === last ? `${MARK}\n${tail}` : `${MARK}\n${last}`,
+		);
+	});
+
+	it("keeps what follows an END it did not pair with", () => {
+		const tail = `-----END ${"OTHER KEY-----"}${"a".repeat(40)}`;
+		expect(redactSecrets(`${BEGIN} say ${tail}`)).toBe(`${MARK} say ${tail}`);
+		expect(redactSecrets(`${BEGIN}${tail}`)).toBe(`${MARK}${tail}`);
+	});
+
+	it("reads past an escaped quote inside a JSON string", () => {
+		const text = JSON.stringify(`${BEGIN}\nComment: "mine"\n${KEY_LINE}`);
+		expect(redactSecrets(text)).toBe(`"${MARK}"`);
+	});
+
+	it("takes a key written as joined source strings", () => {
+		const source = `const k = "${BEGIN}\\n" +\n  "${KEY_LINE}\\n" +\n  "${END}\\n";`;
+		expect(redactSecrets(source)).toBe(`const k = "${MARK}\\n";`);
+	});
+
+	it("takes a PGP block with its armor headers", () => {
+		const label = "PGP PRIVATE KEY BLOCK";
+		const text = `${privateKeyBegin(label)}\nCharset: utf-8\nHash: SHA 512\n\n${KEY_LINE}\n=njUN\n${privateKeyEnd(label)}`;
+		expect(redactSecrets(text)).toBe(MARK);
+	});
+
+	// Recurrence prevented: text that only starts like a header took the next
+	// header's dashes with it, so that key stayed in the output.
+	it.each(["some notes", "see "])(
+		"finds a key header after a marker followed by %j",
+		(words) => {
+			const text = `${["-----BE", "GIN "].join("")}${words}\n${BEGIN}\n${KEY_LINE}\n${END}\ntail`;
+			expect(redactSecrets(text)).toBe(
+				`${["-----BE", "GIN "].join("")}${words}\n${MARK}\ntail`,
+			);
+		},
+	);
+
+	it("stops at a second header and hides that key too", () => {
+		const text = `${BEGIN}\nsome words here\n${BEGIN}\n${KEY_LINE}\n${END}\ntail`;
+		expect(redactSecrets(text)).toBe(`${MARK}\nsome words here\n${MARK}\ntail`);
+	});
+});
+
+// Recurrence prevented: work per marker instead of per finding. Before, each of
+// these took over a minute, so the test timeout is the bound (#2804, #6911).
+describe("a large output is scanned once (#2804)", () => {
+	const MB = 1 << 20;
+	const fill = (unit: string) => unit.repeat(Math.ceil(MB / unit.length));
+
+	// The old header scan was cheaper per byte: it needs more to be over time.
+	const fill4 = (unit: string) => fill(unit).repeat(4);
+
+	it.each([
+		["_authToken=", fill("_authToken=")],
+		["a chain of JWT segments", fill(["ey", "Jaaaaa."].join(""))],
+		["a chain without a JWT", `${["ey", "Jaaaaa"].join("")}${fill4(".")}`],
+		["a repeated key header", fill4(`${privateKeyBegin("PRIVATE KEY")}"`)],
+		[
+			"a long line before each header",
+			`${fill(`${"A".repeat(40)}${privateKeyBegin("PRIVATE KEY")}`)}${privateKeyEnd("PRIVATE KEY")}`,
+		],
+	])("%s", (_name, text) => {
+		expect(redactSecrets(text).length).toBeGreaterThan(0);
+	});
+
+	it("still finds a value behind a second marker", () => {
+		const value = "a1".repeat(12);
+		expect(redactSecrets(`_authToken=_authToken="${value}"`)).toBe(
+			'_authToken=_authToken="[REDACTED:npm-auth-token]"',
+		);
+		expect(redactSecrets(`_authToken=shortBearer ${value}`)).toBe(
+			"_authToken=shortBearer [REDACTED:bearer-token]",
+		);
 	});
 });

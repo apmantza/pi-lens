@@ -1595,6 +1595,12 @@
       "spawn:node via tests/mcp/harness.ts:98"
     ]
   },
+  "index-2804-command-output-tokens.test.ts": {
+    "reason": "starts real `bash` through pi's own bash tool: the subject is what a real command's output looks like to the model and the session file after pi's failure, truncation and result-hook handling, which a scripted tool would replace with its own answer. One command per case.",
+    "routes": [
+      "spawn:bash via tests/support/pi-session.ts:1278"
+    ]
+  },
   "index-3521-fork-tree-witness.test.ts": {
     "reason": "starts real `git` child process(es) (spawnSync), called from the file itself (tests/index-3521-fork-tree-witness.test.ts:287), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
