@@ -195,6 +195,13 @@ describe("lens_diagnostics mode=full keeps what it did not ask (#6536)", () => {
 		},
 	);
 
+	it("lists no ast-grep row on a test file, as the write path does not", async () => {
+		file = path.join(tmp, "a.test.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		await full({}, {}, undefined, [helperError("ast-grep")]);
+		expect(stored()).toEqual([]);
+	});
+
 	it("keeps and names an enabled opt-in server's row and drops an asked server's", async () => {
 		recordDiagnostics(file, [
 			row("fallow", "unused export"),
