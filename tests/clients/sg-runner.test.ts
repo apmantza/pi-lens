@@ -305,7 +305,7 @@ describe("SgRunner", () => {
 			const runner = new SgRunner();
 			await runner.exec(["run", "-p", "x", file]);
 			await runner.tempScanDetailedAsync(
-				root,
+				file,
 				"r",
 				"id: r\nlanguage: typescript\nrule: { pattern: x }\n",
 			);
