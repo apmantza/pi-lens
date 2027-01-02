@@ -345,7 +345,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// use here admits, exempts or caps anything.
 		"clients/cache-observability.ts": 10,
 		"clients/lsp/diagnostic-binding.ts": 4,
-		"clients/lsp/index.ts": 13,
+		"clients/lsp/index.ts": 4,
+		// #6758: moved with the wait from lsp/index.ts (the pre-send baseline of
+		// one file, the diagnostics sense, not the governance one).
+		"clients/lsp/touch-wait.ts": 9,
 		"clients/lsp/servers/auxiliary.ts": 3,
 		"clients/mcp/session.ts": 4,
 		"clients/observed-mutation.ts": 7,
@@ -626,7 +629,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/cascade-tier.ts": 4,
 		// #6709: the run keeps a capability read once that `snapshot` is live.
 		"clients/dispatch/integration.ts": 1,
-		"clients/lsp/index.ts": 6,
+		// #6758: 6 -> 2, the wait took its capability snapshots to touch-wait.ts.
+		"clients/lsp/index.ts": 2,
+		"clients/lsp/touch-wait.ts": 4,
 		"clients/lsp/wait-policy/classification.ts": 11,
 		"clients/mcp/analyze.ts": 2,
 		"clients/metrics-history.ts": 11,
@@ -673,7 +678,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 28 -> 29 (#6745): the cascade is told which session asks, the same
 		// `telemetry` field the edit report names.
 		"clients/pipeline.ts": 29,
-		"clients/runtime-tool-result.ts": 1,
+		"clients/edit-check.ts": 1,
 	},
 	version: {
 		"clients/build-identity.ts": 5,

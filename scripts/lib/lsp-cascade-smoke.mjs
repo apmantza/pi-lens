@@ -60,6 +60,18 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * the files all of them need. The lane then edits the exporter in quick
  * succession and judges the first cascade after each edit.
  *
+ * The cascade's CHOICE of files has its own verdict (`judgeCascadeChoice`):
+ * `neighbours` must be chosen, `carriers` (a barrel, a package index) may be,
+ * and no other file, so each project's `own` file, which has its own `foo`
+ * and imports nothing, must never be.
+ *
+ * `probes: [{ file, symbol, edit, expect, callers, defect? }]` are further exporters,
+ * each edited and cascaded once after the main run. `expect: "chosen"` wants
+ * exactly `callers`; `expect: "noted"` wants the "could not place" note to name
+ * exactly them (a caller that imports by a computed name). `defect` declares
+ * today's wrong answer: its `skipReason` and the files it `named`. `symbol`
+ * is the function the probe edits: each of its `callers` calls it.
+ *
  * `step: 2` puts the row in the nightly's second cascade step
  * (`--cascade-step=2`); a row without it runs in the first. Each step has its
  * own time cap and pass floor in tool-smoke.yml.
@@ -111,14 +123,35 @@ export const CASCADE_FIXTURES = [
 		dir: "tests/fixtures/lsp-cascade/rust",
 		file: "src/a.rs",
 		symbol: "foo",
-		neighbours: ["src/b.rs", "src/c.rs"],
+		// `d.rs` imports through the `pub use` in `shared.rs`.
+		neighbours: ["src/b.rs", "src/c.rs", "src/d.rs"],
+		carriers: ["src/shared.rs"],
+		probes: [
+			{
+				file: "src/lone.rs",
+				symbol: "lonely",
+				edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
+				expect: "chosen",
+				callers: ["src/caller.rs"],
+			},
+		],
 		edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
 		expectFindings: "E0308|expected .* found",
 		large: {
 			mode: "pull",
 			importer: (n) => `src/large${n}.rs`,
 			support: (numbers) => ({
-				"src/lib.rs": ["a", "b", "c", ...numbers.map((n) => `large${n}`)]
+				"src/lib.rs": [
+					"a",
+					"b",
+					"c",
+					"caller",
+					"d",
+					"lone",
+					"own",
+					"shared",
+					...numbers.map((n) => `large${n}`),
+				]
 					.map((name) => `pub mod ${name};\n`)
 					.join(""),
 			}),
@@ -148,7 +181,18 @@ export const CASCADE_FIXTURES = [
 		dir: "tests/fixtures/lsp-cascade/python",
 		file: "lib.py",
 		symbol: "foo",
-		neighbours: ["b.py", "c.py"],
+		// `d.py` imports through the package index.
+		neighbours: ["b.py", "c.py", "d.py"],
+		carriers: ["pkg/__init__.py"],
+		probes: [
+			{
+				file: "lone.py",
+				symbol: "lonely",
+				edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
+				expect: "noted",
+				callers: ["computed.py"],
+			},
+		],
 		edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
 		expectFindings: "reportArgumentType|Argument of type",
 		large: {
@@ -189,6 +233,16 @@ export const CASCADE_FIXTURES = [
 		file: "src/a.ts",
 		symbol: "foo",
 		neighbours: ["src/b.ts", "src/c.ts"],
+		carriers: ["src/index.ts"],
+		probes: [
+			{
+				file: "src/lone.ts",
+				symbol: "lonely",
+				edit: { from: "(x: number): number", to: "(x: string): string" },
+				expect: "noted",
+				callers: ["src/computed.ts"],
+			},
+		],
 		edit: { from: "(x: number): number", to: "(x: string): string" },
 		expectFindings: "is not assignable",
 		warmDeadlineMs: 45_000,
@@ -208,6 +262,15 @@ export const CASCADE_FIXTURES = [
 		file: "Lib.cs",
 		symbol: "foo",
 		neighbours: ["B.cs", "C.cs"],
+		probes: [
+			{
+				file: "Lone.cs",
+				symbol: "lonely",
+				edit: { from: "int lonely(int x)", to: "string lonely(string x)" },
+				expect: "chosen",
+				callers: ["Caller.cs"],
+			},
+		],
 		edit: { from: "int foo(int x)", to: "string foo(string x)" },
 		expectFindings: "cannot convert|Cannot implicitly convert",
 		// Warm-up: measured warmMs 4660 (measurements.json). Three times that is
@@ -324,6 +387,97 @@ export function neighbourShowsFinding(run, rel, pattern) {
 		"i",
 	);
 	return block.test(run?.result?.formatted ?? "");
+}
+
+/** The text before the names in the cascade's "could not place" note. */
+const UNPLACED_NAMES = "which definition they mean: ";
+
+/** The files an `unresolved_reference` note names, as it spells them. */
+function notedFiles(run) {
+	const note = run?.indeterminate;
+	if (note?.reason !== "unresolved_reference") return [];
+	const detail = note.detail ?? "";
+	const at = detail.indexOf(UNPLACED_NAMES);
+	const names = detail.slice(at + UNPLACED_NAMES.length);
+	// A cut list ("(+2 more)") hides files: count it as one nobody expects.
+	const [shown, more] = names.split(" (+");
+	return [...shown.split(", "), ...(more ? ["(unnamed files)"] : [])];
+}
+
+/** Every file one cascade run chose or named, relative to the workspace. */
+function chosenFiles(run, workspace) {
+	const paths = [
+		...(run?.observedNeighborPaths ?? []),
+		...(run?.selectedNeighborPaths ?? []),
+		...(run?.unconfirmed?.servers ?? []).flatMap((s) => s.paths),
+		...(run?.result?.impact?.neighborFiles ?? []),
+	].map((p) => posix(path.relative(workspace, path.resolve(workspace, p))));
+	return [...paths, ...notedFiles(run)];
+}
+
+/** The choice on one probe exporter, from the one cascade run on it. */
+function judgeProbe(probe, run, workspace) {
+	const { file, expect, callers, defect } = probe;
+	const named = [...new Set(chosenFiles(run, workspace))].sort();
+	const same = (files) =>
+		JSON.stringify(named) === JSON.stringify([...files].sort());
+	const noted = run?.indeterminate?.reason === "unresolved_reference";
+	if (same(callers) && noted === (expect === "noted")) {
+		return defect
+			? {
+					state: "defect-gone",
+					detail: `declared known defect (${defect.reason}) but ${file} got ${callers.join(", ")}: remove the declaration`,
+				}
+			: { state: "right" };
+	}
+	const got = `the edit of ${file} wanted ${callers.join(", ")} ${expect} and answered skipReason=${run?.skipReason ?? "-"}, note=${run?.indeterminate?.detail ?? "none"}, named [${named.join(", ")}]`;
+	return defect && run?.skipReason === defect.skipReason && same(defect.named)
+		? {
+				state: "known-defect",
+				detail: `known defect (${defect.reason}): ${got}`,
+			}
+		: { state: "wrong", detail: got };
+}
+
+/**
+ * The one verdict on WHICH files the cascade chose, apart from what the server
+ * said about them: `right`, `wrong` (too many, or one missed, by name),
+ * `known-defect` (the declared one), `defect-gone`, or `not-judged`.
+ *
+ * `runs` are the exporter's cascades; `extra` the large project's importers;
+ * `probeRuns` the one cascade of each of `fx.probes`, in order.
+ */
+export function judgeCascadeChoice(
+	fx,
+	workspace,
+	{ runs, extra = [], probeRuns = [] },
+) {
+	const chosen = new Set(runs.flatMap((run) => chosenFiles(run, workspace)));
+	// A cascade that skipped before it chose says nothing about the choice; the
+	// server's verdict already carries that run.
+	const unchosen = (run) =>
+		["blockers", "non_code", "indeterminate", "error"].includes(run.skipReason);
+	if (chosen.size === 0 && runs.every(unchosen))
+		return { state: "not-judged", detail: "the cascade never chose" };
+	const allowed = new Set([...fx.neighbours, ...(fx.carriers ?? []), ...extra]);
+	const wrong = [];
+	const tooMany = [...chosen].filter((rel) => !allowed.has(rel)).sort();
+	if (tooMany.length > 0) wrong.push(`named too many: ${tooMany.join(", ")}`);
+	const missed = fx.neighbours.filter((rel) => !chosen.has(rel));
+	if (missed.length > 0) wrong.push(`missed: ${missed.join(", ")}`);
+	const known = [];
+	const gone = [];
+	for (const [i, probe] of (fx.probes ?? []).entries()) {
+		const verdict = judgeProbe(probe, probeRuns[i], workspace);
+		if (verdict.state === "wrong") wrong.push(verdict.detail);
+		if (verdict.state === "known-defect") known.push(verdict.detail);
+		if (verdict.state === "defect-gone") gone.push(verdict.detail);
+	}
+	if (wrong.length > 0) return { state: "wrong", detail: wrong.join("; ") };
+	if (gone.length > 0) return { state: "defect-gone", detail: gone.join("; ") };
+	if (known.length > 0)
+		return { state: "known-defect", detail: known.join("; ") };
+	return { state: "right", detail: "chose the expected files" };
 }
 
 /**
@@ -476,6 +630,26 @@ export function classifyRenameImporter(rename, { content, messages }) {
  * or with no census to say, is unavailable on this runner (skip).
  */
 export function cascadeRow(fx, m) {
+	const row = serverRow(fx, m);
+	const choice = m.choice;
+	if (!choice) return row;
+	if (choice.state === "right" || choice.state === "not-judged")
+		return { ...row, choice: choice.state };
+	// The server's own verdict keeps its text; a choice only ever makes the row
+	// worse, and a red stays red.
+	let state = "fail";
+	if (choice.state === "known-defect")
+		state = row.state === "pass" ? "known-defect" : row.state;
+	return {
+		...row,
+		state,
+		choice: choice.state,
+		detail: `${row.detail}; selection: ${choice.detail}`,
+	};
+}
+
+/** The row for what the server answered, whatever the choice. */
+function serverRow(fx, m) {
 	const base = {
 		lang: fx.lang,
 		runner: fx.serverHint ?? fx.lang,
@@ -573,6 +747,7 @@ export function cascadeTimesRecord(rows, measurements, env = process.env) {
 				lang: row.lang,
 				server: row.runner,
 				state: row.state,
+				...(row.choice && { choice: row.choice }),
 				// A known-defect row keeps its cause: `state` alone cannot say why.
 				...(row.state === "known-defect" && { detail: row.detail }),
 				warmMs: m.warmMs ?? null,

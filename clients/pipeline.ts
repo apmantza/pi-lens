@@ -114,6 +114,7 @@ import {
 	type PiAgentAPI,
 	spanOverlapsModifiedRanges,
 	recordedUnchecked,
+	type CoverageVerdict,
 } from "./dispatch/types.js";
 import {
 	crossFileRowLabel,
@@ -347,7 +348,7 @@ export interface PipelineContext {
 	 * which the withheld line states. Omitted: `changed`.
 	 */
 	withheldEvidence?: WithheldEvidence;
-	modifiedRanges?: { start: number; end: number }[];
+	modifiedRanges?: { start: number; end: number }[] | undefined;
 	/**
 	 * #4484 round 2: the file's recorded inline blockers before this run, read
 	 * when the dispatch returns. A recorded blocker leaves the record only when
@@ -403,6 +404,8 @@ export interface PipelineContext {
 	getFlagSource?: (name: string, filePath?: string) => PiLensFlagSource;
 	/** #5165: live hook-delivery state, read when findings are logged. */
 	inlineDeliveryAvailable?: () => boolean;
+	/** #6776: can the host deliver an answer after this edit's reply? */
+	canDeliverLater?: boolean;
 	/** Debug logger */
 	dbg: (msg: string) => void;
 	/**
@@ -427,6 +430,8 @@ export interface PipelineContext {
 	sessionGeneration?: GenerationHandle;
 	/** #6296: the session scope and cascade cell object captured at dispatch. */
 	cascadeOwner?: CascadeCapture;
+	/** #6776: false leaves the files that depend on this one unchecked. */
+	checkDependents?: boolean;
 	/**
 	 * #3506: draws a fresh `telemetry.writeIndex` when the bytes this pipeline
 	 * analyses are not the bytes its handler's token was drawn for. #3559: with
@@ -475,6 +480,8 @@ export interface PipelineResult {
 	 * clean. A consumer never re-derives it from `output` (#4734 review F1).
 	 */
 	checkedClean: boolean;
+	/** Whether a check of the file completed (`DispatchResult.verdict`). */
+	verdict?: CoverageVerdict;
 	/** Hash captured after this pipeline's own writes, before analysis awaits. */
 	postWriteStateHash?: string;
 	/** #3506: the write token the analysis was recorded under. */
@@ -491,6 +498,8 @@ export interface PipelineResult {
 	 * `findings` is absent when the file has none and had none.
 	 */
 	told?: {
+		/** #6776: `output` says that the file was not fully checked. */
+		uncheckedSaid?: boolean;
 		/** #6623: `output` is only the clean line. */
 		allClear?: boolean;
 		sections: string[];
@@ -2829,6 +2838,7 @@ async function analysePipeline(
 			// #3568: a collect-later runner defers its result to a turn end.
 			sessionGeneration: ctx.sessionGeneration,
 			sessionId: ctx.telemetry?.sessionId,
+			canDeliverLater: ctx.canDeliverLater,
 			telemetryModel: ctx.telemetry?.modelId,
 			telemetryProvider: ctx.telemetry?.provider,
 			// #4484 round 3 (R4): lines owed to runners that had no verdict.
@@ -3233,7 +3243,8 @@ async function analysePipeline(
 		writeSeq: ctx.telemetry?.writeIndex,
 		projectSeq: ctx.seqState?.projectSeq(),
 	};
-	const cascadePromise = getFlag("no-lsp")
+	const noCascade = getFlag("no-lsp") || ctx.checkDependents === false;
+	const cascadePromise = noCascade
 		? undefined
 		: computeCascadeForFile(filePath, cwd, {
 				hasBlockers,
@@ -3288,6 +3299,8 @@ async function analysePipeline(
 	let checkedClean = false;
 	// #6623: the clean line alone is no news to show.
 	let allClear = false;
+	// #6776: `output` says that the file was not fully checked.
+	let uncheckedSaid = dispatchResult.coverageNoticed;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	// A formatter refused or not asked (#4909) leaves the run incomplete.
@@ -3313,6 +3326,7 @@ async function analysePipeline(
 			besideErrors || formatSkipped,
 		);
 		// A status already printed is empty.
+		uncheckedSaid ||= !dispatchResult.verdict.checked && status !== "";
 		output = [output, status].filter(Boolean).join("\n\n");
 		allClear =
 			!besideErrors &&
@@ -3386,6 +3400,7 @@ async function analysePipeline(
 			topics,
 			rows: [...openErrors.rows, ...blockerRows],
 			allClear,
+			uncheckedSaid,
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||
 					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {
@@ -3408,6 +3423,7 @@ async function analysePipeline(
 		isError: false,
 		fileModified,
 		checkedClean,
+		verdict: dispatchResult.verdict,
 		postWriteStateHash,
 		writeIndex: ctx.telemetry?.writeIndex,
 		orderTurn: ctx.telemetry?.orderTurn,

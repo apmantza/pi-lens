@@ -50,8 +50,11 @@ records `mcp-warm-socket-held`, which `pilens_health` shows (off by default). It
 does not take over when the first server exits, so start a new server then.
 
 The **edit hook** (`--hook`) checks the file, with language servers, in the
-running server. Its report reaches the agent. With no server, it checks the file
-in its own process without language servers, and says when a file was not
+running server. Its report reaches the agent: every error, old ones too, a
+warning only when the edit added it, and any check that did not answer. An error
+that stays is held for `pilens_turn_end`. Files that depend on the edited file
+are not checked. With no server, the hook checks the file in its own process
+without language servers, lists everything it finds, and says when a file was not
 checked.
 
 The **Stop hook** (`--turn-end`) runs the turn-end checks in the running server.

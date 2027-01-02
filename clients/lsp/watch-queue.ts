@@ -141,12 +141,18 @@ export interface WatchedFileRoot {
 /** #6637: one outside-folder candidate as a watcher carries it. */
 export type OutsideWatchRoot =
 	| string
-	| { readonly registeredDir?: string; readonly unreadable?: string };
+	| {
+			readonly registeredDir?: string;
+			readonly unreadable?: string;
+			readonly configOnly?: boolean;
+	  };
 
 /** #6637: a registered outside folder, raw spelling and unreadable detail. */
 export interface RegisteredOutsideRoot {
 	readonly registeredDir: string;
 	readonly unreadable?: string;
+	/** Named by the project's config alone: never makes an answer unconfirmed. */
+	readonly configOnly?: boolean;
 }
 
 /**
@@ -179,11 +185,13 @@ export function registeredOutsideRoots(holder: {
 		const key = `${trimmed}\0${unreadable ?? ""}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		roots.push(
-			unreadable === undefined
-				? { registeredDir: trimmed }
-				: { registeredDir: trimmed, unreadable },
-		);
+		roots.push({
+			registeredDir: trimmed,
+			...(unreadable === undefined ? {} : { unreadable }),
+			...(typeof entry !== "string" && entry.configOnly
+				? { configOnly: true }
+				: {}),
+		});
 	}
 	return roots;
 }

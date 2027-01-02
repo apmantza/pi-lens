@@ -54,7 +54,11 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 	safeSpawn,
 }));
+/** pi-lens's own ast-grep: absent unless a test says where it is. */
+const ownBinary = vi.hoisted(() => vi.fn((): string | undefined => undefined));
 vi.mock("../../clients/installer/index.js", () => ({
+	TOOLS: [{ id: "ast-grep" }],
+	resolvePlatformPackageBinary: ownBinary,
 	ensureTool,
 	// #1500: the durable-absence arm reads the installer's own attempt record to
 	// tell an attempt that failed from one that never ran.
@@ -137,6 +141,179 @@ describe("SgRunner", () => {
 			// unavailable and drives the #1199 reinstall loop — both must stay off.
 			expect(result.failure).not.toBe("unavailable");
 			expect(ensureTool).not.toHaveBeenCalled();
+		});
+	});
+
+	// Recurrence: #6776 — ast-grep prints files as its threads finish, so a
+	// page, a slice of this list, repeated and lost rows.
+	it("gives every match list one order, by file then position", async () => {
+		const at = (file: string, line: number, column: number) => ({
+			file,
+			range: {
+				start: { line, column },
+				end: { line, column: column + 1 },
+			},
+			text: "x",
+		});
+		const printed = [
+			at("b.ts", 0, 0),
+			at("a.ts", 2, 0),
+			at("a.ts", 1, 5),
+			at("a.ts", 1, 2),
+			at("B.ts", 0, 0),
+		];
+		const answer = {
+			status: 0,
+			error: undefined,
+			stdout: JSON.stringify(printed),
+			stderr: "",
+		};
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sg-order-"));
+		try {
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			const runner = new SgRunner();
+			const order = (matches: Array<ReturnType<typeof at>>) =>
+				matches.map((m) =>
+					[
+						path.basename(m.file),
+						m.range.start.line,
+						m.range.start.column,
+					].join(":"),
+				);
+			const wanted = [
+				"B.ts:0:0",
+				"a.ts:1:2",
+				"a.ts:1:5",
+				"a.ts:2:0",
+				"b.ts:0:0",
+			];
+			safeSpawnAsync.mockResolvedValueOnce(answer);
+			expect(order((await runner.exec(["run"])).matches)).toEqual(wanted);
+			safeSpawnAsync.mockResolvedValueOnce(answer);
+			const scan = await runner.tempScanDetailedAsync(
+				root,
+				"r",
+				"id: r\nlanguage: typescript\nrule: { pattern: x }\n",
+			);
+			expect(order(scan.matches)).toEqual(wanted);
+		} finally {
+			removeTempDirSync(root);
+		}
+	});
+
+	// Recurrence: #6776 — asking which files were read puts lines on stderr,
+	// where every failure check reads, and costs output and a version floor.
+	describe("the read report", () => {
+		const reply = (
+			stderr: string,
+			extra: { status?: number; stdout?: string } = {},
+		) => ({ status: 0, error: undefined, stdout: "[]", stderr, ...extra });
+		const asked = () =>
+			safeSpawnAsync.mock.calls.map((call) => {
+				const args = call[1] as string[];
+				const at = args.indexOf("--inspect");
+				return at < 0 ? "none" : args[at + 1];
+			});
+		let root: string;
+		let file: string;
+
+		beforeEach(() => {
+			root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sg-report-"));
+			file = path.join(root, "a.ts");
+			fs.writeFileSync(file, "");
+			return () => removeTempDirSync(root);
+		});
+
+		async function exec(target: string) {
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			return new SgRunner().exec(["run", "-p", "x", target], {
+				reportFiles: [target],
+			});
+		}
+
+		const summary = "sg: summary|file: scannedFileCount=3,skippedFileCount=0";
+		const readLine = "sg: entity|file|a.ts: language=TypeScript";
+
+		it("keeps its own lines out of the failure checks", async () => {
+			safeSpawnAsync.mockResolvedValue(
+				reply(summary, { status: 1, stdout: "" }),
+			);
+			expect((await exec(file)).error).toBeUndefined();
+			safeSpawnAsync.mockResolvedValue(
+				reply("ERROR: broke\n".concat(summary), { status: 2, stdout: "" }),
+			);
+			expect((await exec(file)).error).toBe("ERROR: broke");
+		});
+
+		// The two halves are what a folder error left of one line.
+		it("claims nothing for a run whose report has a torn line", async () => {
+			safeSpawnAsync.mockResolvedValue(
+				reply(
+					[
+						"sg: entityERROR: d/locked: Permission denied (os error 13)",
+						"|file|d/h.html: language=Html",
+						readLine,
+						summary,
+					].join("\n"),
+				),
+			);
+			expect((await exec(file)).files).toBeUndefined();
+		});
+
+		it("reports the named files, past the lines that name none", async () => {
+			safeSpawnAsync.mockResolvedValue(
+				reply(
+					[
+						"sg: summary|project: isProject=false",
+						"sg: entity|rule|r: finalSeverity=Hint",
+						readLine,
+						summary,
+						"sg: summary|rule: effectiveRuleCount=1,skippedRuleCount=0",
+					].join("\r\n"),
+				),
+			);
+			expect((await exec(file)).files).toEqual({
+				named: [file],
+				read: [{ file: path.resolve("a.ts"), language: "TypeScript" }],
+				unread: [],
+			});
+		});
+
+		it("asks a folder for nothing", async () => {
+			safeSpawnAsync.mockResolvedValue(reply(""));
+			expect((await exec(root)).files).toBeUndefined();
+			expect(asked()).toEqual(["none"]);
+		});
+
+		it.each([
+			[
+				"the version refuses the flag",
+				reply("error: unexpected argument '--inspect' found", {
+					status: 2,
+					stdout: "",
+				}),
+			],
+			["the report passes the output cap", capKilledSpawnResult()],
+		])("searches again without a report when %s", async (_name, first) => {
+			safeSpawnAsync.mockResolvedValueOnce(first);
+			safeSpawnAsync.mockResolvedValueOnce(reply(""));
+			const result = await exec(file);
+			expect(asked()).toEqual(["entity", "none"]);
+			expect(result.error).toBeUndefined();
+			expect(result.files).toBeUndefined();
+		});
+
+		it("asks nothing for a caller that wants no report", async () => {
+			safeSpawnAsync.mockResolvedValue(reply(""));
+			const { SgRunner } = await import("../../clients/sg-runner.js");
+			const runner = new SgRunner();
+			await runner.exec(["run", "-p", "x", file]);
+			await runner.tempScanDetailedAsync(
+				file,
+				"r",
+				"id: r\nlanguage: typescript\nrule: { pattern: x }\n",
+			);
+			expect(asked()).toEqual(["none", "none"]);
 		});
 	});
 
@@ -253,8 +430,8 @@ describe("SgRunner", () => {
 				const { SgRunner } = await import("../../clients/sg-runner.js");
 				const runner = new SgRunner();
 				expect(await runner.ensureAvailable()).toBe(true);
-				// The scoped npx fallback wins; a project-derived candidate never runs.
-				expect(probed[0]).toBe("npx");
+				// A project-derived candidate never runs; npx answers last.
+				expect(probed.at(-1)).toBe("npx");
 				expect(probed).not.toContain("ast-grep");
 				expect(probed).not.toContain("sg");
 			} finally {
@@ -262,6 +439,64 @@ describe("SgRunner", () => {
 				resetProjectTrust();
 				vi.unstubAllEnvs();
 				removeTempDirSync(env);
+			}
+		});
+
+		// A cached npx copy used to be asked before every direct binary but PATH,
+		// and then ran each search through npm: 450 ms instead of 6 ms (#4835).
+		it("runs pi-lens's own binary although npx has a copy too", async () => {
+			const own = path.resolve("own", "ast-grep");
+			ownBinary.mockReturnValue(own);
+			// Under Git Bash on Windows `exec` starts `bash -c` instead.
+			vi.stubEnv("MSYSTEM", "");
+			vi.stubEnv("GIT_SHELL", "");
+			const spawned: string[] = [];
+			safeSpawnAsync.mockImplementation(async (cmd: string) => {
+				spawned.push(cmd);
+				return cmd === own || cmd === "npx"
+					? { status: 0, stdout: "ast-grep 0.51.4", stderr: "" }
+					: { status: 1, stdout: "", stderr: "missing" };
+			});
+			setProjectTrustState("untrusted");
+			try {
+				const { SgRunner } = await import("../../clients/sg-runner.js");
+				const runner = new SgRunner();
+				expect(await runner.ensureAvailable()).toBe(true);
+				await runner.exec(["run", "--pattern", "x"]);
+				expect(spawned).not.toContain("npx");
+				expect(spawned.at(-1)).toBe(own);
+			} finally {
+				ownBinary.mockReturnValue(undefined);
+				resetProjectTrust();
+				vi.unstubAllEnvs();
+			}
+		});
+
+		// #1476: a slow host is not a missing tool. Only a cached npx copy may stall
+		// without stopping the install.
+		it("installs nothing when pi-lens's own binary only timed out", async () => {
+			const own = path.resolve("own", "ast-grep");
+			ownBinary.mockReturnValue(own);
+			safeSpawnAsync.mockImplementation(async (cmd: string) =>
+				cmd === own
+					? {
+							status: null,
+							stdout: "",
+							stderr: "",
+							error: new Error("Process timed out after 5000ms"),
+							failure: "timeout",
+							spawnFailure: { kind: "timeout" },
+						}
+					: { status: 1, stdout: "", stderr: "missing" },
+			);
+			setProjectTrustState("untrusted");
+			try {
+				const { SgRunner } = await import("../../clients/sg-runner.js");
+				expect(await new SgRunner().ensureAvailable()).toBe(false);
+				expect(ensureTool).not.toHaveBeenCalled();
+			} finally {
+				ownBinary.mockReturnValue(undefined);
+				resetProjectTrust();
 			}
 		});
 

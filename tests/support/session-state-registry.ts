@@ -2274,6 +2274,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"successful spawn duration history intentionally spans session boundaries within the host process so later sessions can avoid waits that prior evidence proves cannot succeed",
 	},
+	"lsp/touch-wait.ts": {
+		ownerKey:
+			"process-wide: one wait owner per LSP service of the pool shared across sessions, built and torn down with that service",
+		reason:
+			"#6758: the published and unsupported latches and the first-contact probes moved here from lsp/index.ts with no change, as fields of the one AnswerWaits an LSPService holds; resetLSPService (run at session_start) drops the service and them with it. The other flagged symbol is a WeakMap keyed by live LSP client objects.",
+	},
 	"lsp/watch-queue.ts": {
 		ownerKey:
 			"process-wide: the file-watch event queue of one LSP connection in the shared pool",
@@ -2959,7 +2965,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// service like its sibling map: it goes with the service.
 	// #6758: 14 -> 11, the four changed-file maps moved to lsp/file-changes.ts;
 	// the service gained its `fileChanges` field.
-	"lsp/index.ts": 11,
+	// #6758: 11 -> 10, the first-contact probes moved to lsp/touch-wait.ts.
+	"lsp/index.ts": 10,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
@@ -2986,6 +2993,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// process like the LSP service that reads it. Registered above, same policy.
 	"lsp/session-roots.ts": 0,
 	"lsp/spawn-history.ts": 1,
+	"lsp/touch-wait.ts": 7,
 	"lsp/watch-queue.ts": 1,
 	// #6758: the per-connection records moved from lsp/client.ts.
 	// 5 -> 6, #6865: `extendsGaps`, the client's own ServerExtendsGaps.

@@ -12,10 +12,7 @@
  * + perf impact first-hand rather than inferring it from pasted logs.
  */
 
-import {
-	type AnalysisRootMode,
-	resolveAnalysisRoot,
-} from "../analysis-root.js";
+import { resolveAnalysisRoot } from "../analysis-root.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -129,6 +126,12 @@ export interface McpAnalyzeResult {
 	 * clean (the CLI's silent exit) must read this first.
 	 */
 	verdict: CoverageVerdict;
+	/**
+	 * What an after-edit hook tells its agent, in the words of the per-edit
+	 * pipeline (#6776); empty when a check called the file clean. Absent on an
+	 * answer to a question, which a hook words from the fields below.
+	 */
+	told?: string;
 	/** Present when the project ignore matcher skipped this path before dispatch. */
 	ignored?: { reason: string };
 	counts: {
@@ -194,16 +197,6 @@ export interface AnalyzeFileOptions {
 	 */
 	record?: boolean;
 	/**
-	 * Called once the file is known not to be ignored, before anything analyses
-	 * it, with the paths resolved: where the after-edit hook records its edit
-	 * (#6776), so a dispatch that throws does not lose it.
-	 */
-	beforeAnalysis?: (file: {
-		filePath: string;
-		cwd: string;
-		analysisRootMode: AnalysisRootMode;
-	}) => void;
-	/**
 	 * Refresh the caches for this file after a successful dispatch: the review
 	 * graph and the word index. It registers no edit. The graph takes the
 	 * SAME `buildOrUpdateGraph` call pi's per-edit cascade path makes
@@ -249,7 +242,7 @@ function listDiagnosticsForCounts(result: DispatchResult): Diagnostic[] {
 	];
 }
 
-function toMcpDiagnostic(diagnostic: Diagnostic): McpAnalyzeDiagnostic {
+export function toMcpDiagnostic(diagnostic: Diagnostic): McpAnalyzeDiagnostic {
 	return {
 		line: diagnostic.line,
 		column: diagnostic.column,
@@ -269,7 +262,7 @@ function toMcpDiagnostic(diagnostic: Diagnostic): McpAnalyzeDiagnostic {
  * diagnostics, so the subsequent dispatch reads a warm cache instead of a cold
  * (empty) one. Best-effort — failures never block the analysis.
  */
-async function warmLspForFile(
+export async function warmLspForFile(
 	absPath: string,
 	host: ReturnType<typeof createMcpHost>,
 ): Promise<void> {
@@ -290,8 +283,8 @@ async function warmLspForFile(
 			maxClientWaitMs: WARMUP_CLIENT_WAIT_MS,
 			maxDiagnosticsWaitMs: WARMUP_DIAGNOSTICS_WAIT_MS,
 			source: "mcp-warmup",
-			// #3405: every caller of `analyzeFile` (the MCP hosts' post-write hooks,
-			// warm and cold, and `pilens_analyze`) asks about the bytes on disk now,
+			// #3405: every caller of `analyzeFile` (the cold post-write hook and
+			// `pilens_analyze`) asks about the bytes on disk now,
 			// and this is the analysis's first push of them, so it is the save. A
 			// save-triggered server (Expert compiles on didSave and on nothing else)
 			// answers an MCP host's edit only because of it.
@@ -300,6 +293,58 @@ async function warmLspForFile(
 	} catch {
 		// Best-effort warm-up; the dispatch runner still tries on its own.
 	}
+}
+
+/** The paths one call is about, and whether the project ignores the file. */
+export async function admitFile(
+	filePath: string,
+	workspaceCwd: string,
+): Promise<{ cwd: string; absPath: string; ignored: boolean }> {
+	// `cwd` is a free string on the MCP tool (a `~` is legal), so the root is
+	// resolved once, here, and every seam below (host, root class, dispatch,
+	// turn state, graph, word index) gets that one absolute path.
+	// `.` against the base dir is the seam's own `~` / `file://` base expansion.
+	const cwd = resolveHostToolPath(".", workspaceCwd);
+	// Shape 74: `filePath` is a host tool argument, so a `~`, an `@` prefix or a
+	// `file://` URL resolves as it does for every sibling tool, never as a name
+	// under `cwd`.
+	const absPath = resolveHostToolPath(filePath, cwd);
+	// #6401: the pi per-edit path gates ignored files at `runtime-tool-result`
+	// before dispatch. This pull surface asks the same project ignore matcher
+	// (never a second implementation) before warm-up or dispatch, and returns an
+	// explicit ignored result rather than an empty one a caller could read as
+	// clean. Prime the tracked-files set first (the pi walk surfaces' own
+	// `ensureTrackedIndex()` call) so a tracked file matching `.gitignore` is not
+	// wrongly skipped on a cold process.
+	const ignoreMatcher = getProjectIgnoreMatcher(cwd);
+	await ignoreMatcher.ensureTrackedIndex();
+	return { cwd, absPath, ignored: ignoreMatcher.isIgnored(absPath, false) };
+}
+
+/** Bring the review graph and the word index up to the file on disk. */
+export async function refreshFileCaches(
+	cwd: string,
+	absPath: string,
+): Promise<void> {
+	// #536: maintain the review graph on a successful warm analysis — the same
+	// call pi's per-edit cascade path makes (computeCascadeForFile), gated the
+	// same way (CASCADE_GRAPH_KINDS: only languages the graph actually models).
+	// buildOrUpdateGraph owns its own debounced
+	// persist + seq machinery internally — this is the ONLY call needed; no
+	// separate persist/flush step. Best-effort: a graph build failure must
+	// never fail the analysis itself (the diagnostics are already computed).
+	const fileKind = detectFileKind(absPath);
+	if (fileKind && CASCADE_GRAPH_KINDS.has(fileKind)) {
+		try {
+			await buildOrUpdateGraph(cwd, [absPath], warmGraphFacts);
+		} catch {
+			// Best-effort — the graph update is additive; a failure here must not
+			// surface as an analyze failure.
+		}
+	}
+
+	// `load`: no session may publish here, and the stored copy must stay current.
+	await refreshWordIndexForFile(absPath, cwd, { load: true });
 }
 
 /**
@@ -320,25 +365,8 @@ export async function analyzeFile(
 	workspaceCwd: string,
 	options: AnalyzeFileOptions = {},
 ): Promise<McpAnalyzeResult> {
-	// `cwd` is a free string on the MCP tool (a `~` is legal), so the root is
-	// resolved once, here, and every seam below (host, root class, dispatch,
-	// turn state, graph, word index) gets that one absolute path.
-	// `.` against the base dir is the seam's own `~` / `file://` base expansion.
-	const cwd = resolveHostToolPath(".", workspaceCwd);
-	// Shape 74: `filePath` is a host tool argument, so a `~`, an `@` prefix or a
-	// `file://` URL resolves as it does for every sibling tool, never as a name
-	// under `cwd`.
-	const absPath = resolveHostToolPath(filePath, cwd);
-	// #6401: the pi per-edit path gates ignored files at `runtime-tool-result`
-	// before dispatch. This pull surface asks the same project ignore matcher
-	// (never a second implementation) before warm-up or dispatch, and returns an
-	// explicit ignored result rather than an empty one a caller could read as
-	// clean. Prime the tracked-files set first (the pi walk surfaces' own
-	// `ensureTrackedIndex()` call) so a tracked file matching `.gitignore` is not
-	// wrongly skipped on a cold process.
-	const ignoreMatcher = getProjectIgnoreMatcher(cwd);
-	await ignoreMatcher.ensureTrackedIndex();
-	if (ignoreMatcher.isIgnored(absPath, false)) {
+	const { cwd, absPath, ignored } = await admitFile(filePath, workspaceCwd);
+	if (ignored) {
 		const reason = "ignored by project ignore config";
 		return {
 			filePath: absPath,
@@ -370,7 +398,6 @@ export async function analyzeFile(
 	// plan below, and whether this call may write SESSION state for the file —
 	// an adopted (foreign) root is served read-only here too.
 	const analysisRootMode = resolveAnalysisRoot(absPath, cwd);
-	options.beforeAnalysis?.({ filePath: absPath, cwd, analysisRootMode });
 	if (options.warmLsp !== false) {
 		await warmLspForFile(absPath, host);
 	}
@@ -430,29 +457,13 @@ export async function analyzeFile(
 		}
 	}
 
-	if (options.refreshCaches && !result.hasBlockers) {
-		// #536: maintain the review graph on a successful warm analysis — the same
-		// call pi's per-edit cascade path makes (computeCascadeForFile), gated the
-		// same way (CASCADE_GRAPH_KINDS: only languages the graph actually models,
-		// and skipped when the file has blockers, matching the cascade path's own
-		// "primary_has_blockers" skip). buildOrUpdateGraph owns its own debounced
-		// persist + seq machinery internally — this is the ONLY call needed; no
-		// separate persist/flush step. Best-effort: a graph build failure must
-		// never fail the analysis itself (the diagnostics are already computed).
-		const fileKind = detectFileKind(absPath);
-		if (fileKind && CASCADE_GRAPH_KINDS.has(fileKind)) {
-			try {
-				await buildOrUpdateGraph(cwd, [absPath], warmGraphFacts);
-			} catch {
-				// Best-effort — the graph update is additive; a failure here must not
-				// surface as an analyze failure.
-			}
-		}
+	if (options.refreshCaches) {
+		// The graph waits for a file without blockers, as pi's cascade does. The
+		// search index does not (#6776): no later step brings this edit in.
+		if (result.hasBlockers)
+			await refreshWordIndexForFile(absPath, cwd, { load: true });
+		else await refreshFileCaches(cwd, absPath);
 	}
-	// #6776: with a blocker too; no later step of this host brings the edit in.
-	// `load`: no session may publish here, and the stored copy must stay current.
-	if (options.refreshCaches)
-		await refreshWordIndexForFile(absPath, cwd, { load: true });
 
 	const latencyReport = result.latencyReport;
 	// #3752: the listed set, not just `result.diagnostics`, so every count above

@@ -4,25 +4,47 @@
  * is undocumented for `Edit`, so its patch is used only when it adds up
  * (captured from Claude Code 2.1.358); any other answer is "unknown".
  */
-import { BoundedSet } from "../bounded-cache.js";
+import { resolveAnalysisRoot } from "../analysis-root.js";
+import { BoundedFifoMap } from "../bounded-cache.js";
 import { MCP_TURN_STATE_OWNER_ID } from "../cache-manager.js";
+import {
+	type Diagnostic,
+	unchecked,
+	verdictUncheckedReason,
+} from "../dispatch/types.js";
+import { checkEdit } from "../edit-check.js";
+import { HOOK_EDIT_ROUTE, publishEditVerdict } from "../edit-verdict.js";
 import { createSubsystemLogger } from "../extension-log.js";
 import {
 	diffTouchesImports,
 	type FileEdited,
 	recordFileEdited,
 } from "../file-edited.js";
+import { detectFileKind } from "../file-kinds.js";
+import { resolveLanguageRootForFile } from "../language-profile.js";
 import { rangesOfLines } from "../line-alignment.js";
+import type { PipelineResult } from "../pipeline.js";
 import {
-	type AnalyzeFileOptions,
+	admitFile,
 	analyzeFile,
 	type McpAnalyzeResult,
+	refreshFileCaches,
+	summarizeWarningTiers,
+	toMcpDiagnostic,
+	warmLspForFile,
 } from "./analyze.js";
+import { createMcpHost } from "./host-shim.js";
 import type { HookEdit } from "./ipc.js";
 import { getMcpSessionContext } from "./session.js";
 
-/** A plugin's copy of the hook reports the same call again, beside the first. */
-const recordedCalls = new BoundedSet<string>(256);
+/**
+ * The lines of each recorded call: a plugin's copy of the hook reports the same
+ * call again, beside the first.
+ */
+const recordedCalls = new BoundedFifoMap<
+	string,
+	{ lines: ReturnType<typeof recordFileEdited> }
+>(256);
 const dbg = createSubsystemLogger("mcp-hook-edit", "error");
 
 const isLine = (value: unknown): value is number =>
@@ -78,40 +100,127 @@ export function readHookEdit({
 	};
 }
 
+/** What the agent hears of the edit; nothing only when a check found it clean. */
+function toldOf({ output, told, verdict }: PipelineResult): string {
+	if (told?.allClear) return "";
+	// The pipeline says once that a check is not done (#5258), and the hook's
+	// agent has no status line that still says so beside a later reply.
+	const reason =
+		!told?.uncheckedSaid && verdict && verdictUncheckedReason(verdict);
+	const unsaid = reason
+		? `\u26a0 not checked: ${reason} (no findings is not a clean result)`
+		: "";
+	return [output.trim(), unsaid].filter(Boolean).join("\n\n");
+}
+
 /**
- * Analyse a file the after-edit hook sent, and register the edit before the
- * analysis: the worklist and the change log. Every caller is a hook, so a call
- * without `edit` (a hook older than the field) is an edit of unknown lines.
- * Asking for diagnostics is no edit: `pilens_analyze` calls `analyzeFile`.
+ * Check a file the after-edit hook sent as pi checks its own edits (#6776):
+ * the edit is recorded first, so checks that throw do not lose it, and the
+ * verdict is held for `pilens_turn_end`. Nothing here writes to the file.
+ * Every caller is a hook, so a call without `edit` (a hook older than the
+ * field) is an edit of unknown lines. A file this project does not analyse is
+ * answered as a question; asking is no edit, as for `pilens_analyze`.
  */
 export async function analyzeForSession(
 	file: string,
-	cwd: string,
-	options: AnalyzeFileOptions,
+	workspaceCwd: string,
 	edit: HookEdit = { tool: "unknown" },
 ): Promise<McpAnalyzeResult> {
-	const { runtime, cacheManager } = await getMcpSessionContext();
-	return analyzeFile(file, cwd, {
-		...options,
-		beforeAnalysis: ({ filePath, cwd: turnStateCwd, analysisRootMode }) => {
-			if (edit.id) {
-				if (recordedCalls.has(edit.id)) return;
-				recordedCalls.add(edit.id);
-			}
-			recordFileEdited(
-				{ filePath, ...readHookEdit(edit) },
-				{
-					analysisRootMode,
-					runtime,
-					cacheManager,
-					session: runtime.captureSessionGeneration(),
-					turnStateCwd,
-					turnOwner: { kind: "mcp", id: MCP_TURN_STATE_OWNER_ID },
-					sessionId: undefined,
-					getFlag: () => undefined,
-					dbg,
-				},
-			);
+	const { runtime, cacheManager, clients } = await getMcpSessionContext();
+	const {
+		cwd,
+		absPath: filePath,
+		ignored,
+	} = await admitFile(file, workspaceCwd);
+	const analysisRootMode = resolveAnalysisRoot(filePath, cwd);
+	if (ignored || analysisRootMode === "none")
+		return analyzeFile(file, workspaceCwd, { refreshCaches: true });
+
+	const start = Date.now();
+	const session = runtime.captureSessionGeneration();
+	const write = {
+		writeIndex: runtime.nextWriteIndex(),
+		writeOrderTurn: runtime.writeOrderTurn,
+	};
+	const where = { runtime, analysisRootMode, turnStateCwd: cwd };
+	const { getFlag } = createMcpHost(undefined, cwd);
+	const landed = { filePath, ...readHookEdit(edit) };
+	const known = edit.id ? recordedCalls.get(edit.id) : undefined;
+	const lines = known
+		? known.lines
+		: recordFileEdited(landed, {
+				...where,
+				cacheManager,
+				session,
+				turnOwner: { kind: "mcp", id: MCP_TURN_STATE_OWNER_ID },
+				sessionId: undefined,
+				getFlag: () => undefined,
+				dbg,
+			});
+	if (edit.id) recordedCalls.set(edit.id, { lines });
+
+	await warmLspForFile(filePath, createMcpHost(undefined, cwd));
+
+	// Beside the check, never after it: a first edit builds the whole project's
+	// graph, and the reply has 30 s for both (#6776).
+	const caches = refreshFileCaches(cwd, filePath);
+	const checks = checkEdit(
+		{
+			filePath,
+			toolName: edit.tool,
+			// The host's agent wrote the bytes, and pi-lens rewrites none of them.
+			bytesAuthored: false,
+			// Claude Code has no moment between two edits to hear an answer.
+			canDeliverLater: false,
+			modifiedRanges: lines,
+			getFlag,
+			dbg,
+			checkDependents: HOOK_EDIT_ROUTE.handOnCascade,
 		},
+		{
+			...where,
+			...write,
+			dispatchCwd: resolveLanguageRootForFile(filePath, cwd),
+			session,
+			markScopeId: session.scopeId,
+			sessionId: undefined,
+			clients,
+		},
+	);
+	const result = await checks.run;
+	publishEditVerdict({
+		...where,
+		...write,
+		route: HOOK_EDIT_ROUTE,
+		cascadeWrite: checks.write(),
+		cacheManager,
+		filePath,
+		result,
+		writeSession: session,
+		authored: true,
+		getFlag,
+		sessionId: undefined,
 	});
+	// With a blocker too: no later step of this host brings the edit in.
+	await caches;
+
+	const { diagnostics = [], fixedCount = 0 } = result;
+	const isBlocker = ({ semantic }: Diagnostic) => semantic === "blocking";
+	return {
+		filePath,
+		cwd,
+		fileKind: detectFileKind(filePath),
+		durationMs: Date.now() - start,
+		hasBlockers: result.hasBlockers,
+		verdict: result.verdict ?? unchecked("no check ran"),
+		told: toldOf(result),
+		// For a hook older than `told`.
+		counts: {
+			diagnostics: diagnostics.length,
+			blockers: diagnostics.filter(isBlocker).length,
+			...summarizeWarningTiers(diagnostics.filter((d) => !isBlocker(d))),
+			fixed: fixedCount,
+		},
+		diagnostics: diagnostics.map(toMcpDiagnostic),
+	};
 }

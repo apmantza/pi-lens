@@ -1,0 +1,30 @@
+[
+	[
+		{
+			"type": "toolCall",
+			"name": "pi_lens_activate_tools",
+			"id": "a1",
+			"arguments": {
+				"tools": [
+					"ast_grep_search"
+				]
+			}
+		}
+	],
+	[
+		{
+			"type": "toolCall",
+			"name": "codemode",
+			"id": "c1",
+			"arguments": {
+				"code": "const out = {};\ntry { out.ok = await tools.ast_grep_search({ pattern: \"console.log($A)\", lang: \"typescript\", paths: [\"many.ts\"], maxMatches: 2 }); } catch (e) { out.ok = { thrown: String(e.message) }; }\ntry { out.empty = await tools.ast_grep_search({ pattern: \"neverCalled($A)\", lang: \"typescript\", paths: [\"many.ts\"] }); } catch (e) { out.empty = { thrown: String(e.message) }; }\ntry { out.unavailable = await tools.ast_grep_search({ pattern: \"neverCalled($A)\", lang: \"typescript\", paths: [\"many.ts\", \"gone.ts\"] }); } catch (e) { out.unavailable = { thrown: String(e.message) }; }\ntry { out.error = await tools.ast_grep_search({ pattern: \"console.log($A)\", lang: \"nope\" }); } catch (e) { out.error = { thrown: String(e.message) }; }\ntry { out.dump = await tools.ast_grep_search({ pattern: \"a();\", lang: \"typescript\", dump: true }); } catch (e) { out.dump = { thrown: String(e.message) }; }\ntry { out.thrown = await tools.ast_grep_search({ pattern: \"console.log($A)\" }); } catch (e) { out.thrown = { thrown: String(e.message) }; }\nout.first = out.ok.items?.[0] && out.ok.items[0].file.split(/[\\\\/]/).pop() + \":\" + out.ok.items[0].line;\ntext(JSON.stringify(out));"
+			}
+		}
+	],
+	[
+		{
+			"type": "text",
+			"text": "done"
+		}
+	]
+]

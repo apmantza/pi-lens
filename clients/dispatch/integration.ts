@@ -3244,6 +3244,7 @@ export async function dispatchLintWithResult(
 		sessionGeneration?: GenerationHandle;
 		/** Stable session identity for deferred runner delivery. */
 		sessionId?: string;
+		canDeliverLater?: boolean | undefined;
 		/** Runtime telemetry identity, when known (#1448) — see
 		 * DispatchContext.telemetryModel's doc. */
 		telemetryModel?: string;
@@ -3279,16 +3280,14 @@ export async function dispatchLintWithResult(
 		options?.sessionId,
 		options?.analysisRootMode,
 	);
-	const ctx: DispatchContext =
-		options?.owedRanges?.size || options?.recordedRunnerIds?.size
-			? {
-					...created,
-					...(options.owedRanges?.size && { owedRanges: options.owedRanges }),
-					...(options.recordedRunnerIds?.size && {
-						recordedRunnerIds: options.recordedRunnerIds,
-					}),
-				}
-			: created;
+	const ctx: DispatchContext = {
+		...created,
+		...(options?.canDeliverLater === false && { canDeliverLater: false }),
+		...(options?.owedRanges?.size && { owedRanges: options.owedRanges }),
+		...(options?.recordedRunnerIds?.size && {
+			recordedRunnerIds: options.recordedRunnerIds,
+		}),
+	};
 	sessionFacts.clearFileFactsFor(ctx.filePath);
 	// #2243 item 2: release the pin when the dispatch settles.
 	try {

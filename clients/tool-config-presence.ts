@@ -513,16 +513,16 @@ function bracketDelta(text: string): number {
 /**
  * `key = value` entries by table, over comment-stripped text. A value that
  * opens a `[` array runs to its matching `]`, so a multi-line dependency list
- * is one entry. `[[array.tables]]` headings reset the table to "".
+ * is one entry. An `[[array.table]]` heading names its table too.
  */
-function tomlEntries(content: string): TomlEntry[] {
+export function tomlEntries(content: string): TomlEntry[] {
 	const entries: TomlEntry[] = [];
 	const lines = normalizeToml(content).split("\n");
 	let table = "";
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
 		if (/^[ \t]*\[\[/.test(line)) {
-			table = "";
+			table = (/\[\[([^\]]*)\]\]/.exec(line)?.[1] ?? "").replace(/["'\s]/g, "");
 			continue;
 		}
 		const heading = TOML_TABLE_HEADING.exec(line);

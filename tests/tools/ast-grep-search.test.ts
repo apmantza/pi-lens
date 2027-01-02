@@ -1,3 +1,4 @@
+import type { SgFileReport } from "../../clients/sg-runner.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -12,6 +13,13 @@ import {
 	pinFixtureHome,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { Value } from "typebox/value";
+import { AstGrepClient } from "../../clients/ast-grep-client.js";
+import {
+	addNotChecked,
+	answeredData,
+	type ToolData,
+} from "../../tools/tool-data.js";
 import { TOOL_REGISTRY } from "../../clients/tool-config.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
@@ -1479,5 +1487,226 @@ describe("ast_grep_search tool", () => {
 			);
 			expect(result.details).toMatchObject({ groupByFile: false });
 		});
+	});
+});
+
+// Recurrence: #6776 — a script could not tell "nothing there" from "not
+// checked", and pi does not validate the data against the schema, so this does.
+describe("typed result for scripts", () => {
+	const real = new AstGrepClient();
+	const found = (count: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			file: "src/a.ts",
+			range: {
+				start: { line: i, column: 2 },
+				end: { line: i, column: 5 },
+			},
+			text: i === 0 ? "x".repeat(120) : "hit()",
+		}));
+
+	async function run(
+		params: Record<string, unknown>,
+		overrides: Parameters<typeof makeClient>[0] = {},
+		ctx: { host?: "pi" | "mcp"; signal?: AbortSignal } = {},
+	) {
+		const env = setupTestEnvironment("pi-lens-sg-data-");
+		try {
+			createTempFile(env.tmpDir, "src/a.ts", "");
+			createTempFile(env.tmpDir, "src/b.tsx", "");
+			const tool = createAstGrepSearchTool(
+				makeClient({
+					formatMatches: real.formatMatches.bind(real),
+					...overrides,
+				}),
+			);
+			const result = (await tool.execute(
+				"data",
+				{ pattern: "foo($X)", lang: "typescript", ...params },
+				new AbortController().signal,
+				null,
+				{ cwd: env.tmpDir, ...ctx },
+			)) as {
+				content: Array<{ text: string }>;
+				isError?: boolean;
+				structuredContent?: ToolData;
+			};
+			const data = result.structuredContent;
+			if (data) expect(Value.Check(tool.outputSchema, data)).toBe(true);
+			return { text: result.content[0]?.text ?? "", data, result };
+		} finally {
+			env.cleanup();
+		}
+	}
+	const search = (count: number) => ({
+		search: vi.fn().mockResolvedValue({ matches: found(count) }),
+	});
+	const lines = (text: string) =>
+		text.split("\n").filter((line) => line.startsWith("src/a.ts:"));
+	const asLines = (data: ToolData | undefined) =>
+		data?.items.map((row) =>
+			[row.file, row.line, row.col].join(":").concat(": ", row.message ?? ""),
+		);
+
+	it("ok: the rows are the lines of the text, cut the same way", async () => {
+		const { text, data } = await run({}, search(2));
+		expect(data?.status).toBe("ok");
+		expect(data?.page).toBeUndefined();
+		expect(data?.items[0]?.message).toBe("x".repeat(100).concat("..."));
+		expect(asLines(data)).toEqual(lines(text));
+	});
+
+	it("ok: a cut list says so in page, like the text", async () => {
+		const { text, data } = await run({ maxMatches: 2, skip: 1 }, search(5));
+		expect(asLines(data)).toEqual(lines(text));
+		expect(data?.page).toEqual({ returned: 2, total: 5, next: 3 });
+		expect(text).toContain("Use skip=3");
+	});
+
+	it("ok: a page past the end of the list is not empty", async () => {
+		const { data } = await run({ skip: 9 }, search(2));
+		expect(data).toMatchObject({
+			status: "ok",
+			items: [],
+			page: { returned: 0, total: 2 },
+		});
+	});
+
+	it("ok: a raw rule gives the same rows", async () => {
+		const { text, data } = await run(
+			{ rule: "id: r" },
+			{
+				searchWithRule: vi
+					.fn()
+					.mockResolvedValue({ matches: found(2), totalMatches: 2 }),
+			},
+		);
+		expect(asLines(data)).toEqual(lines(text));
+	});
+
+	it("empty: everything asked about was searched", async () => {
+		const { text, data } = await run({}, search(0));
+		expect(text).toContain("No matches found");
+		expect(data).toEqual({ status: "empty", items: [], notChecked: [] });
+	});
+
+	it("unavailable: a missing path with no match is not empty", async () => {
+		const { text, data } = await run(
+			{ paths: ["src/a.ts", "gone.ts"] },
+			search(0),
+		);
+		expect(text).toContain("not found on disk: gone.ts");
+		expect(data).toMatchObject({
+			status: "unavailable",
+			notChecked: [{ what: "gone.ts", reason: "not found on disk" }],
+		});
+	});
+
+	it("unavailable: no CLI and an aborted call", async () => {
+		const noCli = await run({}, { ensureAvailable: async () => false });
+		expect(noCli.data?.status).toBe("unavailable");
+		const aborted = await run({}, {}, { signal: AbortSignal.abort() });
+		expect(aborted.data?.status).toBe("unavailable");
+	});
+
+	it("error: a refusal carries the text and stays isError", async () => {
+		const { text, data, result } = await run(
+			{},
+			{ search: vi.fn().mockResolvedValue({ matches: [], error: "boom" }) },
+		);
+		expect(result.isError).toBe(true);
+		expect(data).toEqual({
+			status: "error",
+			items: [],
+			notChecked: [{ what: "call", reason: text }],
+		});
+	});
+
+	it("empty: no match at all stays empty with a skip", async () => {
+		const { data } = await run({ skip: 1 }, search(0));
+		expect(data?.status).toBe("empty");
+	});
+
+	it("unavailable: a gap added past the end of a list", () => {
+		const past = answeredData([], [], { returned: 0, total: 2 });
+		expect(
+			addNotChecked(past, { what: "sgconfig", reason: "not used" }).status,
+		).toBe("unavailable");
+	});
+
+	// A report as `SgRunner` gives it; the paths are the ones the tool passed.
+	const reporting = (
+		report: (paths: string[]) => Partial<SgFileReport>,
+		matches: ReturnType<typeof found> = [],
+	) => {
+		const answer = (paths: string[]) => ({
+			totalMatches: 0,
+			truncated: false,
+			matches,
+			files: [{ named: paths, read: [], unread: [], ...report(paths) }],
+		});
+		return {
+			search: vi.fn(async (_p: string, _l: string, paths: string[]) =>
+				answer(paths),
+			),
+			searchWithRule: vi.fn(async (_r: string, paths: string[]) =>
+				answer(paths),
+			),
+		};
+	};
+	const readAs =
+		(language: string, rules?: number) =>
+		([file = ""]: string[]) => ({ read: [{ file, language, rules }] });
+	const named = { paths: ["src/b.tsx"] };
+	const tsx = path.join("src", "b.tsx");
+
+	it("unavailable: a named file of another language was not searched", async () => {
+		const { text, data } = await run(named, reporting(readAs("Tsx")));
+		expect(text.split("\n")).toContain(
+			"⚠ Skipped, not a typescript file: ".concat(tsx),
+		);
+		expect(data).toMatchObject({
+			status: "unavailable",
+			notChecked: [{ what: tsx, reason: "not a typescript file" }],
+		});
+	});
+
+	it.each([
+		[
+			"a file with a match",
+			reporting(readAs("Tsx"), [{ ...found(1)[0], file: "src/b.tsx" }]),
+		],
+		["an HTML file with scripts", reporting(readAs("Html"))],
+		["a file a rule applied to", reporting(readAs("Tsx", 1))],
+		[
+			"an empty file",
+			reporting(([file = ""]) => ({
+				unread: [{ file, reason: "emptyFile" }],
+			})),
+		],
+		["a file no report speaks for", reporting(() => ({ named: [] }))],
+		["no report", { search: vi.fn().mockResolvedValue({ matches: [] }) }],
+	])("adds no row for %s", async (_name, overrides) => {
+		const { data } = await run(named, overrides);
+		expect(data?.notChecked).toEqual([]);
+	});
+
+	it("says a rule that left a file of its language out did not apply", async () => {
+		const { data } = await run(
+			{ ...named, rule: "id: r\nlanguage: tsx" },
+			reporting(readAs("Tsx", 0)),
+		);
+		expect(data?.notChecked).toEqual([
+			{ what: tsx, reason: "the rule does not apply to it" },
+		]);
+	});
+
+	it("gives MCP no data, on a good call and a failed one", async () => {
+		for (const overrides of [
+			search(1),
+			{ ensureAvailable: async () => false },
+		]) {
+			const { result } = await run({}, overrides, { host: "mcp" });
+			expect(result).not.toHaveProperty("structuredContent");
+		}
 	});
 });

@@ -5,7 +5,9 @@
  * Handles: spawn, spawnSync, temp dir management, JSON parsing.
  */
 
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { createSubsystemLogger } from "./extension-log.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveManagedToolClient } from "./dispatch/runners/utils/runner-helpers.js";
@@ -167,6 +169,18 @@ export interface SgResult {
 	error?: string;
 	/** Why the spawn itself failed, when it did (#5097: `aborted` is the call's Esc). */
 	failure?: SgFailureKind;
+	/** What ast-grep read, when {@link SgExecutionOptions.reportFiles} asked. */
+	files?: SgFileReport;
+}
+
+/** What `ast-grep --inspect` reports about one run (refs #6776). */
+export interface SgFileReport {
+	/** The named files this report speaks for. */
+	named: readonly string[];
+	/** The files read, once per language; `rules` is set by `scan` only. */
+	read: Array<{ file: string; language: string; rules?: number }>;
+	/** The files met and left unread, with ast-grep's own reason. */
+	unread: Array<{ file: string; reason: string }>;
 }
 
 export type SgFailureKind =
@@ -185,6 +199,8 @@ export interface SgExecutionOptions {
 	 * signal and the tool scope). Set only for a spawn that writes files.
 	 */
 	ignoreAmbientSignal?: boolean;
+	/** The paths searched: ask ast-grep which files it read (search only). */
+	reportFiles?: readonly string[];
 }
 
 export interface SgRawResult {
@@ -204,6 +220,7 @@ export interface SgScanResult {
 	status: number | null;
 	error?: string;
 	failure?: SgFailureKind;
+	files?: SgFileReport;
 }
 
 const resolvedSgBrand: unique symbol = Symbol("resolved-sg-command");
@@ -256,6 +273,23 @@ function formatMetaVarCaptures(
 	return `  ${parts.join("  ")}`;
 }
 
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * ast-grep prints files in the order its threads finish, so two runs of one
+ * query differ. A page is a slice of this list, so every list gets one order
+ * here: file by code units, then start, then end (refs #6776).
+ */
+function compareMatches(a: SgMatch, b: SgMatch): number {
+	return (
+		byCodeUnit(a.file ?? "", b.file ?? "") ||
+		(a.range?.start?.line ?? 0) - (b.range?.start?.line ?? 0) ||
+		(a.range?.start?.column ?? 0) - (b.range?.start?.column ?? 0) ||
+		(a.range?.end?.line ?? 0) - (b.range?.end?.line ?? 0) ||
+		(a.range?.end?.column ?? 0) - (b.range?.end?.column ?? 0)
+	);
+}
+
 /**
  * Parse ast-grep `--json` stdout into a match array, or return `null` when the
  * text is not a match payload. ast-grep emits either a JSON array or (rarely) a
@@ -266,7 +300,7 @@ function formatMetaVarCaptures(
 function tryParseSgMatches(stdout: string): SgMatch[] | null {
 	try {
 		const parsed = JSON.parse(stdout);
-		if (Array.isArray(parsed)) return parsed;
+		if (Array.isArray(parsed)) return parsed.sort(compareMatches);
 		if (parsed !== null && typeof parsed === "object") return [parsed];
 		return null;
 	} catch {
@@ -298,6 +332,109 @@ function sgMatchesAtScanRoot(matches: SgMatch[], scanCwd: string): SgMatch[] {
 		file: path.resolve(scanCwd, match.file),
 	}));
 }
+
+/** The `--inspect` lines, a closed format of the tool; the rest stays stderr. */
+const INSPECT_LINE = /^sg: (?:summary|entity)\|/;
+const INSPECT_READ =
+	/^sg: entity\|file\|(.+): language=([A-Za-z]+)(?:,appliedRuleCount=(\d+))?$/;
+const INSPECT_UNREAD = /^sg: entity\|file\|(.+): skipped=([A-Za-z0-9]+)$/;
+/** The lines that say nothing about a file. */
+const INSPECT_OTHER =
+	/^sg: (?:summary\|(?:project|file|rule): |entity\|rule\|)/;
+
+/**
+ * `files` is absent when an `sg:` line is not one of the known forms: ast-grep
+ * writes errors into the middle of a line, and a torn report could call a file
+ * it read unread.
+ */
+function parseInspect(
+	stderr: string,
+	cwd: string,
+): { files?: Pick<SgFileReport, "read" | "unread">; stderr: string } {
+	const files: Pick<SgFileReport, "read" | "unread"> = {
+		read: [],
+		unread: [],
+	};
+	const rest: string[] = [];
+	let known = true;
+	for (const line of normalizeToLF(stderr).split("\n")) {
+		const [, readFile, language, rules] = INSPECT_READ.exec(line) ?? [];
+		const [, unreadFile, reason] = INSPECT_UNREAD.exec(line) ?? [];
+		if (readFile && language) {
+			files.read.push({
+				file: path.resolve(cwd, readFile),
+				language,
+				...(rules === undefined ? {} : { rules: Number(rules) }),
+			});
+		} else if (unreadFile && reason) {
+			files.unread.push({ file: path.resolve(cwd, unreadFile), reason });
+		} else if (line.startsWith("sg: ") && !INSPECT_OTHER.test(line)) {
+			known = false;
+		}
+		if (!INSPECT_LINE.test(line)) rest.push(line);
+	}
+	return { ...(known ? { files } : {}), stderr: rest.join("\n") };
+}
+
+/**
+ * Run ast-grep and, when a target is a file, learn whether it was read (refs
+ * #6776). A folder-only search asks for nothing. A run that refuses
+ * `--inspect`, or that the report pushed over the output cap, is repeated
+ * without it and claims nothing.
+ */
+async function spawnReporting(
+	spawn: (inspectArgs: string[]) => Promise<SpawnResult>,
+	targets: readonly string[] | undefined,
+	cwd: string,
+): Promise<{ result: SpawnResult; files?: SgFileReport }> {
+	const named: string[] = [];
+	const refused: SgFileReport["unread"] = [];
+	for (const target of targets ?? []) {
+		try {
+			if (fs.statSync(target, { throwIfNoEntry: false })?.isFile())
+				named.push(target);
+		} catch (err) {
+			// A target under a folder that may not be entered: ast-grep cannot
+			// read it either, and the other targets still get their answer.
+			named.push(target);
+			const reason = (err as NodeJS.ErrnoException).code ?? "unknown error";
+			refused.push({ file: target, reason });
+			recordDegradationOnce({
+				kind: "project-file-unreadable",
+				subject: target,
+				reason: `${reason}; ast-grep searched without it`,
+			});
+		}
+	}
+	if (named.length === 0) return { result: await spawn([]) };
+	const result = await spawn(["--inspect", "entity"]);
+	if (
+		(result.status === 2 && result.stderr.includes("'--inspect'")) ||
+		truncatedByOutputCap(result)
+	)
+		return { result: await spawn([]) };
+	const { files, stderr } = parseInspect(result.stderr, cwd);
+	return {
+		result: { ...result, stderr },
+		...(files
+			? {
+					files: {
+						named,
+						read: files.read,
+						unread: [...files.unread, ...refused],
+					},
+				}
+			: {}),
+	};
+}
+
+/** The length-cut match text, shared by the listing and the typed rows. */
+export function matchSnippet(text: string): string {
+	return text.length > 100 ? `${text.slice(0, 100)}...` : text;
+}
+
+/** `--no`: the cached package or nothing, never a download. */
+const NPX_ARGS = ["--no", "--package", "@ast-grep/cli", "--", "ast-grep"];
 
 export class SgRunner {
 	private log: (msg: string) => void;
@@ -339,9 +476,8 @@ export class SgRunner {
 	 *
 	 * The sweep returns at the first candidate that answers, so at the moment of
 	 * a win this is exactly the set of preferred tiers the winner did not beat on
-	 * the merits. Fallbacks are excluded on purpose: `npx` is asked before the
-	 * global-bin and platform-package tiers, and a slow `npx` says nothing about
-	 * a winner that is a real binary.
+	 * the merits. Fallbacks are excluded on purpose: a slow `npx` says nothing
+	 * about a winner that is a real binary.
 	 *
 	 * Basenames, because a candidate can be an absolute global-bin or
 	 * platform-package path and this list is written to latency.log (#1568
@@ -407,35 +543,12 @@ export class SgRunner {
 		this.sweepHostStallMs = 0;
 		this.sweepDurablyMissing = [];
 
-		// Step 1: PATH — canonical binary names + npx fallback.
-		// Prefer ast-grep over sg on Linux: /usr/bin/sg is util-linux, not ast-grep.
+		// Step 1: PATH. Prefer ast-grep over sg on Linux: /usr/bin/sg is
+		// util-linux, not ast-grep.
 		const trustedProject = getProjectTrustState() === "trusted";
-		const pathCommand = await this.probeCommandCandidates([
-			...(trustedProject
-				? [
-						{ cmd: "ast-grep", argsPrefix: [] },
-						{ cmd: "sg", argsPrefix: [] },
-					]
-				: []),
-			// The scoped npx fallback starts a Node process before it can answer, so
-			// it is the candidate most likely to blow a 5 s budget on a cold or busy
-			// box. Marked a fallback so its timeout cannot veto the install.
-			{
-				cmd: "npx",
-				argsPrefix: ["--no", "--package", "@ast-grep/cli", "--", "ast-grep"],
-				fallback: true,
-			},
-		]);
-		if (pathCommand) {
-			this.sgPath = pathCommand.cmd;
-			this.sgArgsPrefix = pathCommand.argsPrefix;
-			this.sgSpawnOptions =
-				pathCommand.cmd === "npx" ? getIsolatedNpxSpawnOptions() : undefined;
-			this.noteAvailable(
-				startedAt,
-				`ast-grep found on PATH: ${pathCommand.cmd}`,
-			);
-			return true;
+		for (const name of trustedProject ? ["ast-grep", "sg"] : []) {
+			if (await this.probeCommand(name, []))
+				return this.adopt(startedAt, name, `ast-grep found on PATH: ${name}`);
 		}
 
 		// Step 1b: any package manager's global bin dir (npm/pnpm/yarn/bun).
@@ -444,15 +557,12 @@ export class SgRunner {
 		// package — so Step 2 misses it too (#375).
 		for (const name of ["ast-grep", "sg"]) {
 			const globalBin = await findGlobalBinary(name);
-			if (globalBin && (await this.probeCommand(globalBin, []))) {
-				this.sgPath = globalBin;
-				this.sgArgsPrefix = [];
-				this.noteAvailable(
+			if (globalBin && (await this.probeCommand(globalBin, [])))
+				return this.adopt(
 					startedAt,
+					globalBin,
 					`ast-grep found in global bin: ${globalBin}`,
 				);
-				return true;
-			}
 		}
 
 		// Step 2: platform-specific npm package binaries.
@@ -461,29 +571,41 @@ export class SgRunner {
 		const platformBinary = trustedProject
 			? await this.probePlatformPackageBinary()
 			: undefined;
-		if (platformBinary) {
-			this.sgPath = platformBinary;
-			this.sgArgsPrefix = [];
-			this.noteAvailable(
+		if (platformBinary)
+			return this.adopt(
 				startedAt,
+				platformBinary,
 				`ast-grep found via platform package: ${platformBinary}`,
 			);
-			return true;
-		}
 
 		// Step 3: Homebrew (macOS only).
-		if (process.platform === "darwin") {
-			const brewBinary = await this.probeHomebrew();
-			if (brewBinary) {
-				this.sgPath = brewBinary;
-				this.sgArgsPrefix = [];
-				this.noteAvailable(
-					startedAt,
-					`ast-grep found via Homebrew: ${brewBinary}`,
-				);
-				return true;
-			}
-		}
+		const brewBinary =
+			process.platform === "darwin" ? await this.probeHomebrew() : undefined;
+		if (brewBinary)
+			return this.adopt(
+				startedAt,
+				brewBinary,
+				`ast-grep found via Homebrew: ${brewBinary}`,
+			);
+
+		// Step 3b: the binary pi-lens itself depends on, found from pi-lens's own
+		// folder and never from the project.
+		const { resolvePlatformPackageBinary, TOOLS } =
+			await import("./installer/index.js");
+		const ownTool = TOOLS.find((tool) => tool.id === "ast-grep");
+		const ownBinary = ownTool && resolvePlatformPackageBinary(ownTool);
+		if (ownBinary && (await this.probeCommand(ownBinary, [])))
+			return this.adopt(
+				startedAt,
+				ownBinary,
+				`ast-grep found in pi-lens's own install: ${ownBinary}`,
+			);
+
+		// Step 3c: the cached npx copy, last of all that needs no install. Each run
+		// through npx starts npm first: about 450 ms a search against 6 ms. Marked
+		// a fallback so its timeout cannot veto the install.
+		if (await this.probeCommand("npx", NPX_ARGS, true))
+			return this.adopt(startedAt, "npx", "ast-grep found through npx");
 
 		// A timeout on a DIRECT candidate means the machine answered, not the tool
 		// (#1476). Installing ast-grep because the host event loop stalled is a
@@ -536,14 +658,11 @@ export class SgRunner {
 		});
 
 		if (installed.outcome === "success") {
-			this.sgPath = installed.value;
-			this.sgArgsPrefix = [];
-			this.sgSpawnOptions = undefined;
-			this.noteAvailable(
+			return this.adopt(
 				startedAt,
+				installed.value,
 				`ast-grep auto-installed: ${installed.value}`,
 			);
-			return true;
 		}
 
 		// The install failed AND the npx fallback never got a fair hearing, so
@@ -800,25 +919,14 @@ export class SgRunner {
 		return false;
 	}
 
-	private async probeCommandCandidates(
-		candidates: Array<{
-			cmd: string;
-			argsPrefix: string[];
-			fallback?: boolean;
-		}>,
-	): Promise<{ cmd: string; argsPrefix: string[] } | undefined> {
-		for (const candidate of candidates) {
-			if (
-				await this.probeCommand(
-					candidate.cmd,
-					candidate.argsPrefix,
-					candidate.fallback ?? false,
-				)
-			) {
-				return candidate;
-			}
-		}
-		return undefined;
+	/** Make `cmd` this runner's command. The one writer of the resolution. */
+	private adopt(startedAt: number, cmd: string, message: string): true {
+		const npx = cmd === "npx";
+		this.sgPath = cmd;
+		this.sgArgsPrefix = npx ? NPX_ARGS : [];
+		this.sgSpawnOptions = npx ? getIsolatedNpxSpawnOptions() : undefined;
+		this.noteAvailable(startedAt, message);
+		return true;
 	}
 
 	/**
@@ -935,28 +1043,41 @@ export class SgRunner {
 		options: SgExecutionOptions = {},
 	): Promise<SgResult> {
 		const command = this.getSgCommand();
-		const allArgs = [...command.argsPrefix, ...withShippedConfig(args)];
 		const isWindows = process.platform === "win32";
 		const hasBash = Boolean(process.env.MSYSTEM || process.env.GIT_SHELL);
 		const useBash = isWindows && hasBash;
-		const result = await safeSpawnAsync(
-			useBash ? "bash" : command.cmd,
-			useBash ? buildBashRunArgs(command.cmd, allArgs) : allArgs,
-			{
-				...this.sgSpawnOptions,
-				runsProjectCode: false,
-				timeout: DEFAULT_EXEC_TIMEOUT_MS,
-				deadlineAt: options.deadlineAt,
-				signal: options.signal,
-				ignoreAmbientSignal: options.ignoreAmbientSignal,
-				maxOutputBytes: MAX_SG_OUTPUT_BYTES,
-			},
+		const [subcommand = "", ...rest] = args;
+		const spawn = (inspectArgs: string[]) => {
+			const allArgs = [
+				...command.argsPrefix,
+				...withShippedConfig([subcommand, ...inspectArgs, ...rest]),
+			];
+			return safeSpawnAsync(
+				useBash ? "bash" : command.cmd,
+				useBash ? buildBashRunArgs(command.cmd, allArgs) : allArgs,
+				{
+					...this.sgSpawnOptions,
+					runsProjectCode: false,
+					timeout: DEFAULT_EXEC_TIMEOUT_MS,
+					deadlineAt: options.deadlineAt,
+					signal: options.signal,
+					ignoreAmbientSignal: options.ignoreAmbientSignal,
+					maxOutputBytes: MAX_SG_OUTPUT_BYTES,
+				},
+			);
+		};
+		const { result, files } = await spawnReporting(
+			spawn,
+			options.reportFiles,
+			this.sgSpawnOptions?.cwd ?? process.cwd(),
 		);
-		const empty = (): SgResult => ({
-			matches: [],
-			totalMatches: 0,
+		const found = (matches: SgMatch[]): SgResult => ({
+			matches,
+			totalMatches: matches.length,
 			truncated: false,
+			...(files ? { files } : {}),
 		});
+		const empty = (): SgResult => found([]);
 		// FIRST (#2100): hitting the cap makes safe-spawn SIGTERM ast-grep, so a
 		// truncated run also classifies as a killed spawn. Read after the two
 		// gates below, this guard could only ever describe a run that exited
@@ -991,11 +1112,7 @@ export class SgRunner {
 			if (result.status === 1 && stdout) {
 				const matches = tryParseNonZeroSgMatches(result);
 				if (matches) {
-					return {
-						matches,
-						totalMatches: matches.length,
-						truncated: false,
-					};
+					return found(matches);
 				}
 			}
 			// ast-grep uses status 1 with no output for a genuine no-match in
@@ -1014,11 +1131,7 @@ export class SgRunner {
 		{
 			const matches = tryParseSgMatches(result.stdout);
 			if (matches) {
-				return {
-					matches,
-					totalMatches: matches.length,
-					truncated: false,
-				};
+				return found(matches);
 			}
 			return { ...empty(), error: "Failed to parse output" };
 		}
@@ -1188,25 +1301,34 @@ export class SgRunner {
 			({ sessionDir } = this.prepareTempScan(ruleId, ruleYaml));
 			const configFile = path.join(sessionDir, ".sgconfig.yml");
 			const anchor = this.sgScanAnchor(dir);
-			const result = await this.spawnResolved(
-				this.getSgCommand(),
-				[
-					"scan",
-					"--config",
-					configFile,
-					"--json",
-					...anchor.excludeArgs,
-					anchor.scanArg,
-				],
-				{
-					timeout,
-					deadlineAt: options.deadlineAt,
-					signal: options.signal,
-					maxOutputBytes: MAX_SG_OUTPUT_BYTES,
-					cwd: anchor.cwd,
-				},
+			const command = this.getSgCommand();
+			const spawn = (inspectArgs: string[]) =>
+				this.spawnResolved(
+					command,
+					[
+						"scan",
+						...inspectArgs,
+						"--config",
+						configFile,
+						"--json",
+						...anchor.excludeArgs,
+						anchor.scanArg,
+					],
+					{
+						timeout,
+						deadlineAt: options.deadlineAt,
+						signal: options.signal,
+						maxOutputBytes: MAX_SG_OUTPUT_BYTES,
+						cwd: anchor.cwd,
+					},
+				);
+			const { result, files } = await spawnReporting(
+				spawn,
+				options.reportFiles && [path.resolve(dir)],
+				anchor.cwd,
 			);
-			return this.interpretScanResult(result, ["scan"], anchor.cwd);
+			const scan = this.interpretScanResult(result, ["scan"], anchor.cwd);
+			return files ? { ...scan, files } : scan;
 		} finally {
 			if (sessionDir) this.cleanupTempScan(sessionDir);
 		}
@@ -1362,7 +1484,7 @@ export class SgRunner {
 		const shown = matches.slice(0, maxItems);
 		const lines = shown.map((m) => {
 			const loc = `${m.file}:${m.range.start.line + 1}:${m.range.start.column + 1}`;
-			const text = m.text.length > 100 ? `${m.text.slice(0, 100)}...` : m.text;
+			const text = matchSnippet(m.text);
 			const langSuffix = m.language ? `  [${m.language}]` : "";
 			const base =
 				isDryRun && m.replacement
