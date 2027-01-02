@@ -15,7 +15,7 @@ import {
 	type LineKeys,
 	retainRecordedFindings,
 } from "../../clients/finding-identity.js";
-import { lineReader } from "../../clients/line-alignment.js";
+import { lineHashOf } from "../../clients/line-alignment.js";
 import { anchorToPriorAnalysis } from "../../clients/prior-analysis-anchor.js";
 
 type F = { tool: string; rule: string; message: string; line: number };
@@ -241,9 +241,7 @@ function retainByPredicate(
 describe("retainRecordedFindings keeps the predicate's answers (#6911)", () => {
 	// Lines 4 and 5 are past the text: unread, so any prior matches them.
 	const TEXT = "a();\nb();\nc();";
-	const textHashes = [1, 2, 3].map(
-		(line) => lineReader(TEXT).hashAt(line) as number,
-	);
+	const textHashes = TEXT.split("\n").map(lineHashOf);
 	const row = fc.record(
 		{
 			tool: fc.constantFrom("t", "u"),
