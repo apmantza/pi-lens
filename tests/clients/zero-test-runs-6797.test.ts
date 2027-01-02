@@ -120,7 +120,6 @@ describe("#6797 what a green run counts", () => {
 		["gradle-uptodate.txt", "gradle-pass.xml", 1, 0],
 		["gradle-fromcache.txt", "gradle-pass.xml", 1, 0],
 		["gradle-skipped.txt", "gradle-ignored.xml", 0, 1],
-		["gradle-zero-allowed.txt", undefined, 0, 0],
 	])("gradle %s with report %s", async (file, xml, passed, skipped) => {
 		gradleReport(xml);
 		const result = await run("gradle", fixture(file));
@@ -129,6 +128,34 @@ describe("#6797 what a green run counts", () => {
 
 	it("keeps the pass for a green gradle run with no report to read", async () => {
 		expect((await run("gradle", fixture("gradle-pass.txt"))).passed).toBe(1);
+	});
+
+	// A build with XML reports off leaves the folder; its hold needs a way out.
+	it("keeps the pass when gradle's report folder holds no XML", async () => {
+		gradleReport();
+		const result = await run("gradle", fixture("gradle-zero-allowed.txt"));
+		expect(result).toMatchObject({ passed: 1, failed: 0 });
+	});
+
+	it("reads zero from a gradle report that counts none", async () => {
+		gradleReport();
+		write(
+			"build/test-results/test/TEST-CalcTest.xml",
+			'<testsuite name="CalcTest" tests="0" skipped="0">\n',
+		);
+		const result = await run("gradle", fixture("gradle-pass.txt"));
+		expect(result).toMatchObject({ passed: 0, failed: 0 });
+	});
+
+	// A report that cannot be opened is unread, never a runner crash.
+	it.each([
+		["folder is a file", "build/test-results/test"],
+		["file is a folder", "build/test-results/test/TEST-CalcTest.xml/x"],
+	])("keeps the pass when gradle's report %s", async (_what, file) => {
+		write(file);
+		const result = await run("gradle", fixture("gradle-pass.txt"));
+		expect(result).toMatchObject({ passed: 1, failed: 0 });
+		expect(result.error).toBeUndefined();
 	});
 
 	it.each([

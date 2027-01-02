@@ -534,20 +534,27 @@ function readGradleCounts(
 		suppressTelemetry: true,
 	}).cwd;
 	const dir = path.join(module, "build", "test-results", "test");
-	if (!fs.existsSync(dir)) return undefined;
+	let read = 0;
 	let passed = 0;
 	let skipped = 0;
-	for (const name of fs.readdirSync(dir)) {
-		if (!name.startsWith("TEST-") || !name.endsWith(".xml")) continue;
-		// Gradle's own attribute order, on the root element.
-		const suite = /<testsuite name="[^"]*" tests="(\d+)" skipped="(\d+)"/.exec(
-			fs.readFileSync(path.join(dir, name), "utf8"),
-		);
-		if (!suite) return undefined;
-		passed += Number(suite[1]) - Number(suite[2]);
-		skipped += Number(suite[2]);
+	try {
+		for (const name of fs.readdirSync(dir)) {
+			if (!name.startsWith("TEST-") || !name.endsWith(".xml")) continue;
+			// Gradle's own attribute order, on the root element.
+			const suite =
+				/<testsuite name="[^"]*" tests="(\d+)" skipped="(\d+)"/.exec(
+					fs.readFileSync(path.join(dir, name), "utf8"),
+				);
+			if (!suite) return undefined;
+			read += 1;
+			passed += Number(suite[1]) - Number(suite[2]);
+			skipped += Number(suite[2]);
+		}
+	} catch {
+		return undefined; // no folder, or one that cannot be opened: unread
 	}
-	return { passed, skipped };
+	// With XML reports off the folder holds none: unread, not zero.
+	return read > 0 ? { passed, skipped } : undefined;
 }
 
 // --- Runner Detection ---
