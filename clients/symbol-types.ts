@@ -53,6 +53,8 @@ export interface Symbol {
 	 * graph keeps the full symbol set regardless, so its edges are unaffected.
 	 */
 	local?: boolean;
+	/** #6867: a Rust function written directly in its file, not in a block. */
+	fileLevel?: true;
 	/** #6867: see `markSoleBindings`. */
 	soleBinding?: true;
 	/**

@@ -10,6 +10,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { toPosix } from "../../clients/path-utils.js";
+import { nameBinding } from "../../clients/review-graph/name-binding.js";
+import type { ReviewGraphNode } from "../../clients/review-graph/types.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -166,6 +168,54 @@ describe("a same-named function elsewhere does not hide the caller (#6867)", () 
 			"src/lone.rs",
 		);
 		expect(run.asked).not.toContain("src/caller.rs");
+	});
+
+	// The definition is re-exported; what the file itself writes is another one.
+	it.each([
+		["a method", "pub struct S;\nimpl S { pub fn lonely(x: i32) {} }\n"],
+		["a trait method", "pub trait T { fn lonely(x: i32) {} }\n"],
+		["a nested function", "mod inner { pub fn lonely(x: i32) {} }\n"],
+		["a module", "pub mod lonely {}\n"],
+	])(
+		"rust: %s of the name is not what a re-export means",
+		async (_kind, own) => {
+			const run = await cascade(
+				{
+					...rust({ "src/caller.rs": USE + CALL }),
+					"src/lone.rs": `pub use crate::other::lonely;\n${own}`,
+				},
+				"src/lone.rs",
+			);
+			expect(run.asked).toEqual([]);
+			expect(run.note).toContain("src/caller.rs");
+		},
+	);
+
+	// Built by hand: a test may not write a folder at the root of the disk.
+	it("rust: a project at /src without a crate root ends", () => {
+		const nodes = new Map<string, ReviewGraphNode>();
+		const fn = (filePath: string) => ({
+			id: `symbol:${filePath}`,
+			kind: "symbol" as const,
+			language: "rust",
+			filePath,
+			symbolName: "lonely",
+			metadata: { fileLevel: true },
+		});
+		const files = ["/src/lone.rs", "/src/other.rs"].map(fn);
+		const caller = fn("/src/examples/c.rs");
+		for (const node of [...files, caller]) nodes.set(node.id, node);
+		const bound = nameBinding({ nodes, edges: [], fileNodes: new Map() })(
+			{
+				from: caller.id,
+				to: "",
+				kind: "calls",
+				metadata: { boundPath: "crate::lone::lonely" },
+			},
+			"lonely",
+			files.map((file) => file.id),
+		);
+		expect(bound).toBeUndefined();
 	});
 
 	it.each([

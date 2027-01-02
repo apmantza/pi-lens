@@ -1336,6 +1336,7 @@ export class TreeSitterSymbolExtractor {
 			| {
 					startPosition: { row: number; column: number };
 					endPosition: { row: number; column: number };
+					parent?: { parent?: unknown } | null;
 			  }
 			| undefined;
 
@@ -1446,6 +1447,11 @@ export class TreeSitterSymbolExtractor {
 			signature,
 			isExported,
 			...(local ? { local: true } : {}),
+			...(this.languageId === "rust" &&
+			kind === "function" &&
+			!defNode.parent?.parent
+				? { fileLevel: true as const }
+				: {}),
 			...(visibility ? { visibility } : {}),
 			...(decorators.length > 0 ? { decorators } : {}),
 			...(isAsync ? { isAsync: true } : {}),

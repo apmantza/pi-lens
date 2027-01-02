@@ -13,7 +13,9 @@ export type NameBinding = (
 	candidates: string[],
 ) => { to: string; resolution: "import" | "exact" } | undefined;
 
-export function nameBinding(graph: ReviewGraph): NameBinding {
+export function nameBinding(
+	graph: Pick<ReviewGraph, "nodes" | "edges" | "fileNodes">,
+): NameBinding {
 	const pythonReaches = pythonBindingCheck(graph);
 	const node = (id: string): ReviewGraphNode => graph.nodes.get(id)!;
 	let classes: Map<string, number> | undefined;
@@ -32,7 +34,12 @@ export function nameBinding(graph: ReviewGraph): NameBinding {
 	const rustFiles = (from: string, path: string, name: string): string[] => {
 		const [head, ...modules] = path.split("::");
 		if (head !== "crate" || modules.pop() !== name) return [];
-		for (let at = from.lastIndexOf("/src/"); at >= 0;) {
+		// `lastIndexOf` reads a negative start as 0, so a hit at 0 is the last.
+		for (
+			let at = from.lastIndexOf("/src/");
+			at >= 0;
+			at = at > 0 ? from.lastIndexOf("/src/", at - 1) : -1
+		) {
 			const src = `${from.slice(0, at)}/src`;
 			const roots = [`${src}/lib.rs`, `${src}/main.rs`];
 			if (roots.some((root) => graph.fileNodes.has(root))) {
@@ -40,7 +47,6 @@ export function nameBinding(graph: ReviewGraph): NameBinding {
 				const base = [src, ...modules].join("/");
 				return modules.length ? [`${base}.rs`, `${base}/mod.rs`] : roots;
 			}
-			at = from.lastIndexOf("/src/", at - 1);
 		}
 		return [];
 	};
@@ -55,12 +61,8 @@ export function nameBinding(graph: ReviewGraph): NameBinding {
 		if (path && from) {
 			const files = rustFiles(from, path, name);
 			return candidates.filter((id) => {
-				const { filePath, symbolKind, qualifiedName } = node(id);
-				return (
-					symbolKind === "function" &&
-					!qualifiedName &&
-					files.includes(filePath!)
-				);
+				const { filePath, metadata } = node(id);
+				return metadata?.fileLevel && files.includes(filePath!);
 			});
 		}
 		const receiver = edge.metadata?.receiver as string | undefined;

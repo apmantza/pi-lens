@@ -4642,6 +4642,7 @@ function addTreeSitterFile(
 					? { nameLine: symbol.nameLine, nameColumn: symbol.nameColumn }
 					: {}),
 				signature: symbol.signature,
+				fileLevel: symbol.fileLevel,
 				soleBinding: symbol.soleBinding,
 				...featureHintMetadata(`${symbol.name} ${hintPath}`),
 			},
