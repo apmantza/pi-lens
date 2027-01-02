@@ -5746,6 +5746,12 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		await waitForPublished("cold-deleted", file, mark);
 		markEdit([file, fileB]);
 		const text = await turnEnd();
+		// #6758: a missing file is not a failed read, so no degradation record.
+		expect(
+			getDegradationSummary().filter(
+				(group) => group.kind === "lsp-late-primary-open",
+			),
+		).toEqual([]);
 		expect(text).toContain("COLD-DELETED-ERR");
 		expect(
 			peekPendingLatePrimaryCoverage().filter((p) => p.filePath === fileB),
