@@ -233,6 +233,9 @@ beforeAll(async () => {
 			'	const suffix = name.includes("-link-") ? "-link" : "-real";',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", name + suffix).split(path.sep).join("/") + "/**/*.ts";',
 			"}",
+			// #6637: gopls's shape, a `vendor` folder that does not exist.
+			'else if (name.startsWith("missing-vendor-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vendor/**/*.ts";',
 			'else if (name.startsWith("outside-dotdot-"))',
 			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: posixRoot + "/../link-dotdot/../dep-dotdot/**/*.ts" }]);',
 			'else if (name.startsWith("vendor-malformed-"))',
@@ -672,6 +675,32 @@ describe("a dependency folder outside the project (#6637)", () => {
 		const lines = traceLines(at("")).slice(mark);
 		expect(lines).toContain(`watched ${scannedUri} 2`);
 		expect(lines).not.toContain(`watched ${lexicalUri} 2`);
+	}, 30_000);
+});
+
+// Recurrence: gopls registers `<root>/vendor` also when it is missing, which
+// left every file of a go.work project unconfirmed.
+describe("a registered folder inside the project that is missing (#6637)", () => {
+	it("reads clean, and is admitted once a link appears there", async () => {
+		const at = project("missing-vendor-6637", {
+			"main.zed": "export const main = 1;\n",
+		});
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		await ask();
+		expect(await ask()).not.toContain("unconfirmed");
+
+		const real = path.join(workspace, "missing-vendor-6637-real");
+		write(path.join(real, "lib.ts"), OLD, true);
+		fs.symlinkSync(real, at("vendor"));
+		await ask();
+		await ask();
+		const mark = traceLines(at("")).length;
+		write(path.join(real, "lib.ts"), NEW);
+		await ask();
+
+		expect(traceLines(at("")).slice(mark)).toContain(
+			"watched " + pathToFileURL(at("vendor/lib.ts")).href + " 2",
+		);
 	}, 30_000);
 });
 

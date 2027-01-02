@@ -1370,6 +1370,14 @@ export function admitOutsideFolder(
 		};
 	if (rawVerdict.kind === "ignore") return { kind: "ignore" };
 	const resolved = existingRealPath(registeredDir);
+	// #6637: a folder inside the project that is not there holds nothing to
+	// read (gopls registers `vendor` unasked). The next look judges it again.
+	if (
+		resolved === undefined &&
+		rawVerdict.kind === "inside" &&
+		isGone(registeredDir)
+	)
+		return { kind: "ignore" };
 	if (resolved === undefined)
 		return {
 			kind: "refuse",

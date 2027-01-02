@@ -12,10 +12,9 @@
  * The folders are candidates. Admission, budget and the unconfirmed fallback
  * stay with `admitOutsideFolder` and its look. An entry that cannot be read is
  * reported as `unreadable`, which reads unconfirmed, never clean. Config is
- * read only for a trusted project, and again only when a file read moved.
+ * read only for a trusted project, at each question: nothing is kept.
  */
 import * as path from "node:path";
-import { BoundedLruCache } from "../bounded-cache.js";
 import { normalizeToml } from "../cargo-manifest.js";
 import {
 	isAbsoluteFilePath,
@@ -26,7 +25,6 @@ import { getProjectTrustState } from "../project-trust.js";
 import {
 	readResolverJson,
 	readResolverText,
-	resolverProjectFileSignature,
 } from "../review-graph/resolver-project-files.js";
 import { parseJsonc } from "../review-graph/tsconfig-paths.js";
 import { tomlEntries } from "../tool-config-presence.js";
@@ -40,11 +38,7 @@ import type { WatchedFileRoot } from "./watch-queue.js";
 interface Declared {
 	dirs: string[];
 	unreadable: Array<{ file: string; detail: string }>;
-	/** Each file consulted, with its signature before the read. */
-	stamps: Map<string, string>;
 }
-
-const cache = new BoundedLruCache<string, Declared>(32);
 
 /** A config entry, relative to the folder of the file that holds it. */
 const entryDir = (file: string, entry: string): string =>
@@ -54,7 +48,6 @@ const entryDir = (file: string, entry: string): string =>
 
 /** The text of `file`, `undefined` when absent; another failure is recorded. */
 function textOf(declared: Declared, file: string): string | undefined {
-	declared.stamps.set(file, resolverProjectFileSignature(file));
 	const read = readResolverText(file);
 	if (read.kind !== "ok" && read.kind !== "missing")
 		declared.unreadable.push({ file, detail: "the file is " + read.kind });
@@ -89,10 +82,13 @@ function tomlStringList(value: string): string[] | undefined {
 
 function readPython(declared: Declared, root: string): void {
 	const json = path.join(root, "pyrightconfig.json");
-	declared.stamps.set(json, resolverProjectFileSignature(json));
 	const read = readResolverJson<Record<string, unknown>>(json, parseJsonc);
 	if (read.kind === "ok") {
-		const config = read.value ?? {};
+		const config = read.value;
+		if (typeof config !== "object" || !config || Array.isArray(config)) {
+			declared.unreadable.push({ file: json, detail: "not an object" });
+			return;
+		}
 		if (config.extends !== undefined)
 			declared.unreadable.push({
 				file: json,
@@ -102,6 +98,11 @@ function readPython(declared: Declared, root: string): void {
 		const environments = config.executionEnvironments;
 		if (Array.isArray(environments))
 			for (const one of environments) addPaths(declared, json, one?.extraPaths);
+		else if (environments !== undefined)
+			declared.unreadable.push({
+				file: json,
+				detail: "executionEnvironments is not a list",
+			});
 		return;
 	}
 	// pyright reads `pyproject.toml` only without a `pyrightconfig.json`.
@@ -206,18 +207,8 @@ function declaredOutsideRoots(
 ): RegisteredOutsideRoot[] {
 	const reader = CONFIG_READERS[serverId];
 	if (!reader || getProjectTrustState() !== "trusted") return [];
-	const key = serverId + "\0" + root;
-	let declared = cache.get(key);
-	if (
-		!declared ||
-		[...declared.stamps].some(
-			([file, stamp]) => resolverProjectFileSignature(file) !== stamp,
-		)
-	) {
-		declared = { dirs: [], unreadable: [], stamps: new Map() };
-		reader(declared, root);
-		cache.set(key, declared);
-	}
+	const declared: Declared = { dirs: [], unreadable: [] };
+	reader(declared, root);
 	return [
 		...declared.dirs
 			.filter((dir) => !isWithinPathShape(dir, root))

@@ -76,6 +76,8 @@ describe("pyright's config", () => {
 		["pyrightconfig.json", "{"],
 		["pyrightconfig.json", '{"extends": "../base.json"}'],
 		["pyrightconfig.json", '{"extraPaths": "../a"}'],
+		["pyrightconfig.json", '["../a"]'],
+		["pyrightconfig.json", '{"executionEnvironments": {}}'],
 		["pyproject.toml", "[tool.pyright]\nextraPaths = [ROOT]\n"],
 		["pyproject.toml", '[tool]\npyright = { extraPaths = ["../a"] }\n'],
 		[
@@ -124,6 +126,7 @@ describe("gopls's config", () => {
 });
 
 describe("when the config is read", () => {
+	// Recurrence: a list kept from before an edit of the config.
 	it("reads it again after it changes", () => {
 		write("go.mod", "module m\nreplace a => ../a\n");
 		expect(read("go")).toEqual(dirs("a"));
