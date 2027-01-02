@@ -198,9 +198,14 @@ export function outcomeOf(row) {
 	if (row.noRow || row.state === "skip" || row.state === "setup-failed")
 		return "not-run";
 	if (
-		["pass", "known-defect", "no-diagnostics", "late", "inline"].includes(
-			row.state,
-		)
+		[
+			"pass",
+			"known-defect",
+			"no-diagnostics",
+			"late",
+			"inline",
+			"covered-by-primary",
+		].includes(row.state)
 	)
 		return row.state;
 	return "fail";
@@ -280,6 +285,7 @@ export function tally(plan, passes) {
 		const none = count("no-diagnostics");
 		const late = count("late");
 		const inline = count("inline");
+		const covered = count("covered-by-primary");
 		return {
 			...row,
 			total,
@@ -289,6 +295,7 @@ export function tally(plan, passes) {
 			none,
 			late,
 			inline,
+			covered,
 			// Over the passes whose answer was right and timed (#6475).
 			tookMs: median(
 				outcomes.flatMap((o) =>
@@ -297,7 +304,7 @@ export function tally(plan, passes) {
 						: [],
 				),
 			),
-			notRun: total - passed - known - failed - none - late - inline,
+			notRun: total - passed - known - failed - none - late - inline - covered,
 			detail:
 				outcomes.find((o) => o?.outcome === "fail")?.detail ??
 				outcomes.find((o) => o?.outcome === "not-run")?.detail ??
@@ -330,6 +337,7 @@ export function rateOf(row) {
 	if (row.known > 0) parts.push(`${row.known} known-defect`);
 	if (row.none > 0) parts.push(`${row.none} no-diagnostics`);
 	if (row.inline > 0) parts.push(`${row.inline} inline`);
+	if (row.covered > 0) parts.push(`${row.covered} covered-by-primary`);
 	if (row.late > 0) parts.push(`${row.late} late`);
 	if (row.failed > 0) parts.push(`${row.failed} failed`);
 	if (row.notRun > 0) parts.push(`${row.notRun} not run`);

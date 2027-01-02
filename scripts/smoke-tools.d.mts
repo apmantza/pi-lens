@@ -517,12 +517,20 @@ export function judgeLatency(input: {
 	budgetMs: number | undefined;
 }): { state: "pass" | "late" | "fail"; detail?: string };
 
+/** Rows declared absent per runner profile, each with its reason (#6735). */
+export const DECLARED_ABSENT_PROFILES: Readonly<
+	Record<string, Readonly<Record<string, string>>>
+>;
+
 /** Render a smoke lane report and return its failure count. */
 export function report(
 	rows: SmokeRow[],
 	title: string,
 	options?: {
 		failOnSkipOnly?: boolean;
+		failOnSkip?: boolean;
+		allowedAbsent?: Readonly<Record<string, string>>;
+		summaryFile?: string;
 		/** Rows the run was asked for; a missing one is a failure (#6475). */
 		expected?: Array<{ lang: string; runner?: string }>;
 	},
@@ -543,8 +551,14 @@ export function fixtureDispatchCwd(
 	workspace: string,
 ): string;
 /** Classify one real runner outcome for the tool-layer report. */
-export function classify(outcome: unknown): {
-	state: "pass" | "fail" | "skip";
+export function classify(
+	outcome: unknown,
+	runners?: ReadonlyArray<{
+		runnerId?: string;
+		result?: { status?: string; failureKind?: string; diagnostics?: unknown[] };
+	}>,
+): {
+	state: "pass" | "fail" | "skip" | "covered-by-primary";
 	detail: string;
 	diags: number;
 };

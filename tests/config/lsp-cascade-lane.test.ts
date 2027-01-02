@@ -76,7 +76,7 @@ describe("tool-smoke.yml carries the live cascade lane (#1712)", () => {
 				at("lsp_cascade"),
 			);
 		}
-		expect(at("java25")).toBeGreaterThan(at("resolution_layer"));
+		expect(at("java25")).toBeLessThan(at("lsp_handshake"));
 		expect(at("lsp_cascade")).toBeLessThan(at("evaluated_floor"));
 		// #5021 verify r4 F11: the list above only covers the layers that existed
 		// when this cell was written. A step added after the cascade without an
@@ -96,46 +96,27 @@ describe("tool-smoke.yml carries the live cascade lane (#1712)", () => {
 		expect(at("lsp_cascade")).toBeGreaterThan(at("lsp_handshake"));
 	});
 
-	it("hands each self-provisioned server's path to the cascade step alone", () => {
-		// Recurrence: #3400, jdtls has no managed installer, so a lane that waited
-		// for the handshake census skipped it every night. The path travels in the
-		// cascade step's own env: through GITHUB_ENV/GITHUB_PATH it would reach the
-		// capability, clean-signal and idle-eviction measurements that run after it
-		// and change their server population.
+	it("provisions jdtls with non-default JDK 25 before handshake and exports JDTLS_PATH for all layers (#6735)", () => {
 		const provisioned = CASCADE_FIXTURES.filter((f) => f.provisionedBy);
 		expect(provisioned.map((f) => f.lang)).toEqual(["java"]);
 		for (const fixture of provisioned) {
 			const install = steps.find((s) => s.id === "jdtls");
+			expect(at("jdtls")).toBeLessThan(at("lsp_handshake"));
 			expect(at("jdtls")).toBeLessThan(at("lsp_cascade"));
-			expect(cascade.env?.[fixture.provisionedBy as string]).toBe(
-				"${{ steps.jdtls.outputs.path }}",
-			);
-			expect(install?.run).not.toMatch(/GITHUB_ENV|GITHUB_PATH/);
-			// Recurrence: run 41025058980, jdtls 1.63.0 exited 13 on the job's
-			// JDK 21 (its bundles require JavaSE 25), so the java row never
-			// answered. The JDK it needs is a second install that leaves the job
-			// default alone, and its path reaches both jdtls steps and no other.
-			// Recurrence: #5021 review (CodeRabbit), a failed eclipse.org download
-			// failed the step and skipped every later gating layer. The install is
-			// best-effort, and its output path is written only after the digest
-			// check and the unpack, so a failure reads as "not provisioned".
 			expect(install?.["continue-on-error"]).toBe(true);
-			// The recipe checks the digest and exits 1 on a failed install, which
-			// ends the step here (`set -e`) before the path is written.
 			const run = install?.run ?? "";
 			expect(run).toMatch(/^\s*set -euo pipefail$/m);
 			expect(run.indexOf("provision-lsp-servers.sh java")).toBeGreaterThan(-1);
-			expect(run.indexOf('echo "path=')).toBeGreaterThan(
+			expect(run.indexOf(`${fixture.provisionedBy}=`)).toBeGreaterThan(
 				run.indexOf("provision-lsp-servers.sh java"),
 			);
-			// A tree of its own: in the job's PI_LENS_HOME/bin it would be on PATH.
+			expect(run).toContain('>> "$GITHUB_ENV"');
 			expect(run).toContain('PI_LENS_HOME="$tree"');
 			const jdk = steps.find((s) => s.id === "java25");
 			expect(at("java25")).toBeLessThan(at("jdtls"));
 			expect(jdk?.with?.["java-version"]).toBe("25");
 			expect(jdk?.with?.["set-default"]).toBe(false);
 			expect(install?.env?.JAVA_HOME).toBe("${{ steps.java25.outputs.path }}");
-			expect(cascade.env?.JAVA_HOME).toBe("${{ steps.java25.outputs.path }}");
 		}
 	});
 

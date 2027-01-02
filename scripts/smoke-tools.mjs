@@ -88,6 +88,7 @@ import {
 	parseOwnerRepoFromGitRemote,
 } from "./lib/github-rest.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { outcomeOf } from "./lib/local-nightly.mjs";
 import {
 	agedAnswerPopulation,
 	runLspAgedAnswer,
@@ -2602,10 +2603,7 @@ const LSP_FIXTURES = [
 			message: "undefined function undefined_function/0",
 		},
 		phases: {
-			appears: {
-				exempt:
-					"elixir-ls has no installer registry entry, so the runner never provisions it #3400",
-			},
+			appears: RUN,
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
@@ -4491,8 +4489,22 @@ export async function runInstallRegistrySmoke({
 }
 
 /** Classify one target runner's outcome against the Step-1 bar. */
-export function classify(outcome) {
+export function classify(outcome, runners = []) {
 	if (!outcome) {
+		const lspAnswered = runners.some(
+			(r) =>
+				r?.runnerId === "lsp" &&
+				(r.result?.status === "succeeded" ||
+					(r.result?.status === "failed" &&
+						r.result?.failureKind === "blocking_diagnostics")),
+		);
+		if (lspAnswered) {
+			return {
+				state: "covered-by-primary",
+				detail: "covered by primary (lsp)",
+				diags: 0,
+			};
+		}
 		return {
 			state: "skip",
 			detail: "not executed (filtered / when-skipped)",
@@ -4515,6 +4527,17 @@ export function classify(outcome) {
 		return {
 			state: "fail",
 			detail: `${outcome.result.skipFault}: tool was invoked and produced no result`,
+			diags,
+		};
+	}
+	if (
+		status === "skipped" &&
+		outcome.result.skipReason === "covered-by-primary"
+	) {
+		const by = outcome.result.coveredBy?.serverId;
+		return {
+			state: "covered-by-primary",
+			detail: by ? `covered by primary (${by})` : "covered by primary",
 			diags,
 		};
 	}
@@ -4554,7 +4577,43 @@ const ICON = {
 	"no-diagnostics": "∅",
 	// The finding was in the write's own result: late delivery was not seen.
 	inline: "↵",
+	// Covered by the file's primary language server (#6735).
+	"covered-by-primary": "↪",
 };
+
+/**
+ * Rows declared absent per runner profile, each with its reason (#6735).
+ * Installing them on the GitHub runner is the maintainer's decision; a declared
+ * row that runs fails the report so this list can only shrink on purpose.
+ */
+export const DECLARED_ABSENT_PROFILES = {
+	github: {
+		omnisharp: "not provisioned on GitHub runner (maintainer decision, #6735)",
+		groovy: "not provisioned on GitHub runner (maintainer decision, #6735)",
+		swift: "not provisioned on GitHub runner (maintainer decision, #6735)",
+		haskell: "not provisioned on GitHub runner (maintainer decision, #6735)",
+		nix: "not provisioned on GitHub runner (maintainer decision, #6735)",
+	},
+};
+
+function resolveDeclaredAbsent(
+	profile = process.env.PI_LENS_SMOKE_DECLARED_ABSENT,
+) {
+	if (!profile) return {};
+	if (!Object.hasOwn(DECLARED_ABSENT_PROFILES, profile))
+		throw new Error(
+			`unknown PI_LENS_SMOKE_DECLARED_ABSENT profile: "${profile}"`,
+		);
+	return DECLARED_ABSENT_PROFILES[profile];
+}
+
+function declaredAbsentReason(allowedAbsent, lang) {
+	if (!allowedAbsent || !Object.hasOwn(allowedAbsent, lang)) return null;
+	const reason = allowedAbsent[lang];
+	return typeof reason === "string" && reason.trim().length > 0
+		? reason.trim()
+		: null;
+}
 
 const pad = (s, n) => String(s).padEnd(n);
 const formatRow = (r) =>
@@ -4591,8 +4650,15 @@ const asked = (langs, selected, table) => [
 export function report(
 	rows,
 	title,
-	{ failOnSkipOnly = false, expected = [] } = {},
+	{
+		failOnSkipOnly = false,
+		failOnSkip = process.env.PI_LENS_SMOKE_FAIL_ON_SKIP === "1",
+		allowedAbsent,
+		expected = [],
+		summaryFile = process.env.PI_LENS_SMOKE_SUMMARY_FILE,
+	} = {},
 ) {
+	const absentMap = allowedAbsent ?? resolveDeclaredAbsent();
 	// #6475: a run that lost a row, or produced none, is never a pass.
 	const missing = expected.filter(
 		(e) =>
@@ -4622,6 +4688,29 @@ export function report(
 			process.env.PI_LENS_SMOKE_ROWS,
 			`${JSON.stringify({ title, rows })}\n`,
 		);
+	// #6735: reuse local-nightly's `outcomeOf` rule for what did not run.
+	const declaredAbsentSeen = new Map();
+	rows = rows.map((r) => {
+		const reason = declaredAbsentReason(absentMap, r.lang);
+		if (r.state === "skip" && !r.noRow) {
+			if (reason) {
+				declaredAbsentSeen.set(r.lang, reason);
+				return r;
+			}
+			if (failOnSkip) {
+				return { ...r, state: "fail", detail: `undeclared skip: ${r.detail}` };
+			}
+			return r;
+		}
+		if (reason && outcomeOf(r) !== "not-run") {
+			return {
+				...r,
+				state: "fail",
+				detail: `stale declared-absent (${reason}): row ran (${r.state})`,
+			};
+		}
+		return r;
+	});
 	console.log(`\nLive tool-smoke (#209) — ${title}\n`);
 	console.log(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,
@@ -4637,13 +4726,14 @@ export function report(
 		"no-diagnostics": 0,
 		late: 0,
 		inline: 0,
+		"covered-by-primary": 0,
 	};
 	// A state this summary does not know is a failure (#6475).
 	for (const r of rows)
 		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}${counts.inline ? ` · ${counts.inline} inline (never late, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}${counts.inline ? ` · ${counts.inline} inline (never late, not a pass)` : ""}${counts["covered-by-primary"] ? ` · ${counts["covered-by-primary"]} covered-by-primary` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
@@ -4651,8 +4741,14 @@ export function report(
 		counts["known-defect"] === 0 &&
 		counts.late === 0 &&
 		counts.inline === 0 &&
+		counts["covered-by-primary"] === 0 &&
 		counts.skip > 0;
 	console.log(`\n${skippedOnly ? "SKIPPED: " : ""}${summary}`);
+	if (declaredAbsentSeen.size > 0) {
+		const absentLine = `Declared absent (${declaredAbsentSeen.size}): ${[...declaredAbsentSeen.entries()].map(([lang, reason]) => `${lang} (${reason})`).join(", ")}`;
+		console.log(absentLine);
+		if (summaryFile) fs.appendFileSync(summaryFile, `${absentLine}\n`);
+	}
 	console.log(
 		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}${counts.late ? "  ◷ late (not a pass, not a failure)" : ""}\n`,
 	);
@@ -11063,7 +11159,7 @@ async function main() {
 					if (verbose) logRunners(fixture.lang, runners);
 					for (const target of fixture.targets) {
 						const outcome = runners.find((r) => r.runnerId === target);
-						const verdict = classify(outcome);
+						const verdict = classify(outcome, runners);
 						if (fixture.expectedCwd && verdict.state !== "skip") {
 							try {
 								await assertCwdResolutionLog(

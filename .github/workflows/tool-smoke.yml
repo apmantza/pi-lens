@@ -339,6 +339,10 @@ jobs:
       # evaluated, for the `evaluated_floor` step below. Bare /tmp for the same
       # reason as the two pins above (the `runner` context is unavailable here).
       PI_LENS_EVALUATED_DIR: /tmp/pi-lens-evaluated
+      # #6735: any row that did not run fails the step unless declared absent
+      # in the GitHub profile, and a declared row that runs fails too.
+      PI_LENS_SMOKE_FAIL_ON_SKIP: "1"
+      PI_LENS_SMOKE_DECLARED_ABSENT: github
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -470,6 +474,35 @@ jobs:
           fi
           ls -l "$PI_LENS_HOME/bin" || true
 
+      # #6735: set up JDK 25 (non-default; JDK 21 stays default for all other
+      # rows) and jdtls once, before the first layer that needs it, and export
+      # JDTLS_PATH for all layers. The wrapper sets JAVA_HOME to JDK 25 for
+      # jdtls alone.
+      # yamllint disable-line rule:line-length
+      - name: Install JDK 25 for jdtls
+        id: java25
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        continue-on-error: true
+        with:
+          distribution: temurin
+          java-version: '25'
+          set-default: false
+      - name: Install jdtls 1.63.0 for all layers
+        id: jdtls
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          JAVA_HOME: ${{ steps.java25.outputs.path }}
+          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/pi-lens-jdtls"
+          PI_LENS_HOME="$tree" JDTLS_JAVA_HOME="$JAVA_HOME" \
+            scripts/provision-lsp-servers.sh java
+          echo "path=$tree/bin/jdtls" >> "$GITHUB_OUTPUT"
+          echo "JDTLS_PATH=$tree/bin/jdtls" >> "$GITHUB_ENV"
+
       # `id:` + a captured log (#2723): this is one of the six steps whose
       # outcome can actually turn the job red (no continue-on-error), so the
       # final notify step below needs both this step's `outcome` and its raw
@@ -560,7 +593,7 @@ jobs:
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lsp --install --verbose --min-pass=40 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-handshake.log"
+          PI_LENS_SMOKE_SUMMARY_FILE="$GITHUB_STEP_SUMMARY" node scripts/smoke-tools.mjs --lsp --install --verbose --min-pass=40 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-handshake.log"
 
       # Gating diagnostic layer (#2780, recurrence #2776): the handshake above
       # proves initialize only. This row family drives the real lsp_diagnostics
@@ -849,67 +882,6 @@ jobs:
           set -o pipefail
           node scripts/smoke-tools.mjs --resolution --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-resolution-layer.log"
 
-      # The cascade layer and its installs run AFTER the best-effort layers and
-      # the other gating layers, just before the evaluated floor. Placement no
-      # longer decides what a red layer hides: every step after the tool-tree
-      # restore carries an `if:` that survives an earlier failure (#6136, pinned
-      # by tests/config/tool-smoke-layer-independence.test.ts), where one red
-      # Tool-layer row once skipped the other fifteen layers for days. The
-      # handshake census it reads is left by the handshake layer in the shared
-      # PI_LENS_HOME and no later step rewrites it.
-      #
-      # jdtls has no managed installer (#3400), so the handshake and gate layers
-      # skip it every night and the cascade layer could not cover it.
-      # Provision the milestone the shared recipe pins here, in a tree of its own,
-      # and hand its path to the cascade step ALONE (a
-      # step `env`, never `GITHUB_ENV` or `GITHUB_PATH`): the later capability,
-      # clean-signal and idle-eviction measurements keep measuring the same
-      # server population they did before this step existed. The launcher is a
-      # python script (setup-python above) that runs a JDK: 1.63.0's bundles
-      # require JavaSE 25 (osgi.ee), which the JDK 21 above cannot resolve, so
-      # a second JDK is installed without becoming the job default
-      # (`set-default: false` leaves JAVA_HOME and PATH alone) and its path
-      # reaches only the jdtls steps below.
-      # yamllint disable-line rule:line-length
-      - name: Install JDK 25 for the cascade layer's jdtls
-        id: java25
-        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        continue-on-error: true
-        with:
-          distribution: temurin
-          java-version: '25'
-          set-default: false
-      # A failed download or digest check must not skip the gating layers that
-      # follow (a step without a failure-proof `if:` is skipped after a failed
-      # one): the output `path` is written only after the archive is verified
-      # and unpacked, so a failure leaves it empty, and the cascade step reads
-      # java as not provisioned here (a warning row) while the other three
-      # servers still prove the lane (#5021 review, CodeRabbit).
-      - name: Install jdtls 1.63.0 for the cascade layer
-        id: jdtls
-        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          JAVA_HOME: ${{ steps.java25.outputs.path }}
-          PI_LENS_LSP_DOWNLOADS: ${{ runner.temp }}/lsp-downloads
-        run: |
-          set -euo pipefail
-          tree="$RUNNER_TEMP/pi-lens-jdtls"
-          PI_LENS_HOME="$tree" JDTLS_JAVA_HOME="$JAVA_HOME" \
-            scripts/provision-lsp-servers.sh java
-          dest="$tree/tools/extra-lsps/jdtls-1.63.0"
-          echo "path=$tree/bin/jdtls" >> "$GITHUB_OUTPUT"
-          # Launcher probe (informational): a row for a server that never
-          # answers can only say "spawn-failure"; this prints the launcher's own
-          # exit status, stderr and Equinox configuration log beside it, run as
-          # the lane launches it (from the fixture, no arguments).
-          set +e
-          (cd tests/fixtures/lsp-cascade/java && timeout 30 "$tree/bin/jdtls" </dev/null >"$RUNNER_TEMP/pi-lens-jdtls-probe.out" 2>&1; echo "jdtls launcher probe: exit $?")
-          head -c 2000 "$RUNNER_TEMP/pi-lens-jdtls-probe.out"
-          cat "$dest"/configuration/*.log 2>/dev/null | head -c 3000
-          command -v python3 java || true
-
       # Saved only when every server of the first two recipe steps installed: the
       # key is first-wins, and a cache that lacks a file would never gain it.
       # After a tool-tree hit the recipe downloads nothing, so nothing is saved.
@@ -950,9 +922,6 @@ jobs:
         id: lsp_cascade
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 35
-        env:
-          JDTLS_PATH: ${{ steps.jdtls.outputs.path }}
-          JAVA_HOME: ${{ steps.java25.outputs.path }}
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --lsp-cascade --cascade-step=1 --install --verbose --min-pass=3 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"

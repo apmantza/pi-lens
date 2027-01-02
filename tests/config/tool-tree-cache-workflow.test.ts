@@ -93,6 +93,21 @@ describe("tool-tree cache composite action (#4358)", () => {
 		);
 	});
 
+	// Recurrence: #6735, tryGemInstall wrote ruby-lsp launcher stubs into
+	// $PI_LENS_HOME/bin while Ruby installed the gem outside $PI_LENS_HOME.
+	// Restoring the cached stub without its gem made RubyServer.spawn bypass
+	// tryGemInstall and crash on Gem::GemNotFoundException in 75ms.
+	it("leaves ruby-lsp gem stubs out of the cached bin dir and clears stale ones on restore", () => {
+		const restore = steps.find((step) => step.id === "restore");
+		expect(restore?.with?.path).toContain(
+			"!${{ env.PI_LENS_HOME }}/bin/ruby-lsp*",
+		);
+		const clean = steps.find(
+			(step) => typeof step.run === "string" && step.run.includes("ruby-lsp*"),
+		);
+		expect(clean?.if).toContain("inputs.mode == 'restore'");
+	});
+
 	describe.each(CONSUMERS)("$file", ({ file, job, prefix }) => {
 		const jobSteps = parse(file).jobs?.[job]?.steps ?? [];
 		const restoreAt = jobSteps.findIndex(

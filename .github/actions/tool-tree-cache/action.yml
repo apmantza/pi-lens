@@ -66,7 +66,17 @@ runs:
           ${{ env.PI_LENS_HOME }}/tools
           ${{ env.PI_LENS_HOME }}/bin
           !${{ env.PI_LENS_HOME }}/tools/.install.lock*
+          !${{ env.PI_LENS_HOME }}/bin/ruby-lsp*
         key: ${{ steps.key.outputs.key }}
+
+    # #6735: tryGemInstall writes ruby-lsp shims into $PI_LENS_HOME/bin while
+    # Ruby installs the gem outside $PI_LENS_HOME. Remove any stub restored from
+    # an older cache entry so RubyServer.spawn runs tryGemInstall instead of
+    # crashing on a dangling stub.
+    - name: Clean stale gem stubs after restore
+      if: ${{ inputs.mode == 'restore' }}
+      shell: bash
+      run: rm -f "$PI_LENS_HOME/bin"/ruby-lsp*
 
     - name: Save the managed tool tree
       if: ${{ inputs.mode == 'save' }}
@@ -76,4 +86,5 @@ runs:
           ${{ env.PI_LENS_HOME }}/tools
           ${{ env.PI_LENS_HOME }}/bin
           !${{ env.PI_LENS_HOME }}/tools/.install.lock*
+          !${{ env.PI_LENS_HOME }}/bin/ruby-lsp*
         key: ${{ steps.key.outputs.key }}

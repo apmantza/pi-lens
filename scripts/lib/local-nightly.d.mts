@@ -39,6 +39,7 @@ export type Outcome =
 	| "no-diagnostics"
 	| "late"
 	| "inline"
+	| "covered-by-primary"
 	| "fail"
 	| "not-run";
 export function outcomeOf(row: { state: string; noRow?: boolean }): Outcome;
@@ -57,6 +58,7 @@ export interface TalliedRow {
 	none: number;
 	late: number;
 	inline: number;
+	covered?: number;
 	tookMs?: number;
 	detail: string;
 }

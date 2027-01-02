@@ -7,7 +7,11 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
-import { report } from "../../scripts/smoke-tools.mjs";
+import {
+	classify,
+	DECLARED_ABSENT_PROFILES,
+	report,
+} from "../../scripts/smoke-tools.mjs";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -241,5 +245,136 @@ describe("the report's late and unknown states (#6475)", () => {
 		const { failures, text } = read("brand-new");
 		expect(text).toContain("✗  go");
 		expect(failures).toBe(1);
+	});
+});
+
+// #6735 / #6475: a skipped row fails unless declared absent with a reason; a
+// declared-absent row that runs fails; covered-by-primary is neither.
+describe("nightly skip-fails and declared-absent contract (#6735, #6475)", () => {
+	const mk = (lang: string, runner: string, state: string, detail = "d") => ({
+		lang,
+		runner,
+		state,
+		diags: state === "pass" ? 1 : 0,
+		detail,
+	});
+	const capture = (rows: unknown[], options?: Parameters<typeof report>[2]) => {
+		const lines: string[] = [];
+		const spy = vi
+			.spyOn(console, "log")
+			.mockImplementation((...args) => lines.push(args.join(" ")));
+		try {
+			const failures = report(rows as never, "t", options);
+			return { failures, text: lines.join("\n") };
+		} finally {
+			spy.mockRestore();
+		}
+	};
+
+	it("fails an undeclared skipped row when failOnSkip is set", () => {
+		const { failures, text } = capture(
+			[mk("go", "gopls", "pass"), mk("ruby", "ruby-lsp", "skip", "no client")],
+			{ failOnSkip: true, allowedAbsent: DECLARED_ABSENT_PROFILES.github },
+		);
+		expect(failures).toBe(1);
+		expect(text).toContain("✗  ruby");
+		expect(text).toContain("undeclared skip: no client");
+	});
+
+	it("excuses a declared-absent skipped row, names it, and writes one summary line", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6735-"));
+		tmpDirs.push(dir);
+		const summaryFile = path.join(dir, "summary.md");
+		const { failures, text } = capture(
+			[
+				mk("go", "gopls", "pass"),
+				mk("nix", "nixd", "skip", "no client ready"),
+				mk("haskell", "hls", "skip", "no client ready"),
+			],
+			{
+				failOnSkip: true,
+				allowedAbsent: DECLARED_ABSENT_PROFILES.github,
+				summaryFile,
+			},
+		);
+		expect(failures).toBe(0);
+		expect(text).toContain("Declared absent (2):");
+		expect(text).toContain("nix");
+		expect(text).toContain("haskell");
+		const summaryLines = fs
+			.readFileSync(summaryFile, "utf8")
+			.trim()
+			.split("\n");
+		expect(summaryLines).toHaveLength(1);
+		expect(summaryLines[0]).toContain("Declared absent (2):");
+		expect(summaryLines[0]).toContain("nix");
+		expect(summaryLines[0]).toContain("haskell");
+	});
+
+	it("fails a declared-absent row that actually ran so the list only shrinks on purpose", () => {
+		const { failures, text } = capture(
+			[mk("go", "gopls", "pass"), mk("nix", "nixd", "pass", "handshook")],
+			{ failOnSkip: true, allowedAbsent: DECLARED_ABSENT_PROFILES.github },
+		);
+		expect(failures).toBe(1);
+		expect(text).toContain("✗  nix");
+		expect(text).toContain("stale declared-absent");
+	});
+
+	it("reports covered-by-primary as neither a skip nor a failure", () => {
+		const direct = classify({
+			result: {
+				status: "skipped",
+				skipReason: "covered-by-primary",
+				coveredBy: { runnerId: "lsp", serverId: "bash" },
+				diagnostics: [],
+			},
+		});
+		expect(direct.state).toBe("covered-by-primary");
+		expect(direct.detail).toContain("bash");
+
+		const fallback = classify(undefined, [
+			{ runnerId: "lsp", result: { status: "succeeded", diagnostics: [] } },
+		]);
+		expect(fallback.state).toBe("covered-by-primary");
+
+		const unexecutedWithoutLsp = classify(undefined, [
+			{ runnerId: "lsp", result: { status: "skipped", diagnostics: [] } },
+		]);
+		expect(unexecutedWithoutLsp.state).toBe("skip");
+
+		const { failures, text } = capture(
+			[
+				mk("go", "gopls", "pass"),
+				{ lang: "shell", runner: "shellcheck", ...direct },
+			],
+			{ failOnSkip: true, allowedAbsent: DECLARED_ABSENT_PROFILES.github },
+		);
+		expect(failures).toBe(0);
+		expect(text).toContain("0 skipped");
+		expect(text).toContain("1 covered-by-primary");
+	});
+
+	it("fails closed on empty reasons, prototype keys, and unknown absent profiles", () => {
+		const emptyReason = capture(
+			[mk("go", "gopls", "pass"), mk("nix", "nixd", "skip", "missing")],
+			{ failOnSkip: true, allowedAbsent: { nix: "   " } },
+		);
+		expect(emptyReason.failures).toBe(1);
+
+		const protoKey = capture(
+			[mk("go", "gopls", "pass"), mk("toString", "x", "skip", "missing")],
+			{ failOnSkip: true, allowedAbsent: {} },
+		);
+		expect(protoKey.failures).toBe(1);
+
+		vi.stubEnv("PI_LENS_SMOKE_DECLARED_ABSENT", "unknown-profile");
+		try {
+			expect(() =>
+				capture([mk("go", "gopls", "pass")], { failOnSkip: true }),
+			).toThrow(/unknown-profile/);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 });

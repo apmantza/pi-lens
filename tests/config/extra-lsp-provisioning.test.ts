@@ -110,4 +110,14 @@ describe("tool-smoke installs its extra LSP servers with the shared recipe", () 
 		);
 		expect(extra.run).toContain('echo "complete=true" >>"$GITHUB_OUTPUT"');
 	});
+
+	it("fails undeclared skips and writes the declared-absent summary line (#6735)", () => {
+		const jobEnv = (job as { env?: Record<string, string> }).env;
+		expect(jobEnv?.PI_LENS_SMOKE_FAIL_ON_SKIP).toBe("1");
+		expect(jobEnv?.PI_LENS_SMOKE_DECLARED_ABSENT).toBe("github");
+		const handshake = job.steps.find((step) => step.id === "lsp_handshake");
+		expect(handshake?.run).toContain(
+			'PI_LENS_SMOKE_SUMMARY_FILE="$GITHUB_STEP_SUMMARY"',
+		);
+	});
 });
