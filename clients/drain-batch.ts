@@ -129,11 +129,7 @@ export function createDrainBatch(dbg: (msg: string) => void) {
 			const { cwd, files, kinds, id } = opened;
 			announce("autofix");
 			announce("format");
-			if (interrupted)
-				for (const file of files) {
-					pending.add(file);
-					unsettled.add(file);
-				}
+			if (interrupted) for (const file of files) unsettled.add(file);
 			const settled = unsettled.size === 0;
 			// A formatter's own late write (D4, #6776) would be announced here,
 			// after `late` and before `done`.

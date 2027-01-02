@@ -339,7 +339,6 @@ async function drainAgentEnd(
 				const kinds = new Set<"autofix" | "format">();
 				const toolNames = new Set<string>();
 				for (const record of pending) {
-					batch.requeued(record.filePath);
 					for (const kind of record.kinds) {
 						requeuedKinds.add(kind);
 						kinds.add(kind);
@@ -362,10 +361,11 @@ async function drainAgentEnd(
 						),
 					},
 				});
-				runtime.requeueDeferredMutations(
+				const queued = runtime.requeueDeferredMutations(
 					pending,
 					reason === "format-failed" || reason === "formatter-not-asked",
 				);
+				for (const file of queued) batch.requeued(file);
 			},
 		);
 	};

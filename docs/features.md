@@ -352,8 +352,9 @@ batch rewrote, by autofix or format. In a batch that ran the format step,
 `kinds` is `["format"]` and `paths` names the files the formatters changed
 (`[]`: none), as before; read `changed` for the autofix's files too. In a batch
 that did not, `kinds` is that of `start` and `paths` is `changed`. `pending` names the files that are queued again
-or may still be written, and is absent when there is none. `failed` names each
-formatter that did not format a file, and why: it failed, its program is
+or whose formatter is still running, and is absent when there is none. A file
+whose formatter failed twice leaves the queue. `failed` names each formatter
+that did not format a file, and why: it failed, its program is
 missing, its lookup did not answer, or it may not run here. Without a
 `formatter` the whole format step failed, for example because its time ran out.
 `autofixFailed` names the autofix runs that failed. No `failed` on a batch with
@@ -362,8 +363,9 @@ missing, its lookup did not answer, or it may not run here. Without a
 `settled` is false when the outcome of some file is not known: a formatter
 was still running when its time ran out or the run was aborted (a `deferred-format-unsettled`
 degradation is recorded), or the drain stopped with an error. `paths` then
-names those files, they have no `failed` entry, and `changed` still names what
-was rewritten. A later formatter write is resynced by the late continuation
+names those files: a formatter may still write them. They are not all in
+`pending`, they have no `failed` entry, and `changed` still names what was
+rewritten. A later formatter write is resynced by the late continuation
 and does not emit a second done event. `batchId` is process-unique and
 monotonic across coordinator generations, so two same-millisecond reloads
 cannot share a lifecycle identity. Old producers omit `settled`.

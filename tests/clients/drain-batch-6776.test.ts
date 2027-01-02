@@ -201,8 +201,30 @@ describe("a drain batch on the bus (#6776)", () => {
 		expect(done()).toMatchObject({
 			settled: false,
 			paths: [norm(file)],
-			pending: [norm(file)],
 		});
+		// The drain took it out of the queue and nothing put it back.
+		expect(done()).not.toHaveProperty("pending");
+	});
+
+	// Recurrence: `pending` named a file that the retry cap had just dropped.
+	it("calls a failed file pending only while the queue holds it", async () => {
+		const file = queue("a.py", "format");
+		const fails = () =>
+			Promise.resolve({
+				filePath: file,
+				formatters: [{ name: "ruff", success: false, error: "bad config" }],
+				anyChanged: false,
+				allSucceeded: false,
+			});
+		await drain({}, fails);
+		expect(done()).toMatchObject({
+			pending: [norm(file)],
+			failed: [{ path: norm(file) }],
+		});
+		events = [];
+		await drain({}, fails);
+		expect(done()).toMatchObject({ failed: [{ path: norm(file) }] });
+		expect(done()).not.toHaveProperty("pending");
 	});
 
 	it("ends once, after the other files, when a formatter passes its budget", async () => {
