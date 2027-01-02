@@ -330,8 +330,6 @@ function blockingProvenance(
 	blockingFiles: unknown,
 	cwd: string,
 ): BlockerSection[] | undefined {
-	if (typeof blockerContent !== "string" || blockerContent.length === 0)
-		return undefined;
 	// `Array.isArray` only: a non-empty `blockingFiles` is not a separate
 	// requirement (MEDIUM-3287-2, mutation M11 — it stayed green across the whole
 	// seam suite). With at least one section required below, an empty
@@ -348,7 +346,7 @@ function blockingProvenance(
 	}
 	const { sections, unowned } = splitBlockerSections(
 		blockerContent,
-		blockingFiles as string[],
+		blockingFiles,
 		cwd,
 	);
 	// No line opened a section, so there is nothing for `blockingFiles` to be
@@ -368,14 +366,25 @@ function blockingProvenance(
  * section attributed to a file `blockingFiles` omits. `blockingProvenance`
  * trusts the text only when nothing is unowned; the turn-end composer keeps
  * another session's owned sections and replaces the rest (#4738).
+ *
+ * Both fields come from a stored record the shape check does not type, so a
+ * damaged one is answered here, for every caller: content that is no text has
+ * no section and is unowned, and an entry that is no path owns nothing.
  */
 function splitBlockerSections(
-	blockerContent: string,
-	blockingFiles: readonly string[],
+	blockerContent: unknown,
+	blockingFiles: unknown,
 	cwd: string,
 ): { sections: BlockerSection[]; unowned: boolean } {
+	if (typeof blockerContent !== "string")
+		return { sections: [], unowned: true };
 	const provenanceKeys = new Set(
-		blockingFiles.map((file) => guardPathKey(file, cwd)),
+		(Array.isArray(blockingFiles) ? blockingFiles : [])
+			.filter(
+				(file): file is string =>
+					typeof file === "string" && file.trim().length > 0,
+			)
+			.map((file) => guardPathKey(file, cwd)),
 	);
 	const sections: BlockerSection[] = [];
 	let unowned = false;
@@ -2126,9 +2135,7 @@ function carriedTurnEndBlockers(
 		}
 		const split = splitBlockerSections(
 			partition.blockerContent,
-			partition.blockingFiles.filter(
-				(file) => typeof file === "string" && file.trim().length > 0,
-			),
+			partition.blockingFiles,
 			cwd,
 		);
 		if (split.unowned) dropped.noFile = true;

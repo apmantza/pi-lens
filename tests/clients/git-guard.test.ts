@@ -3652,6 +3652,47 @@ describe("#4750: another session's text no file owns expires by its own write st
 		}
 	});
 
+	it.each([
+		["content that is no text", { blockerContent: ["not text"] }],
+		["file entries that are no path", { blockingFiles: [7, null, " "] }],
+	])(
+		"lets an expired partition with %s go at a turn end, and never throws on it",
+		(_label, damage) => {
+			// RECURRENCE GUARDED: #5968. The shape check does not type these fields,
+			// so a reader that split them unguarded threw in the turn-end hook.
+			const env = setupTestEnvironment("pi-lens-git-guard-5968-damaged-");
+			try {
+				const theirs = path.join(env.tmpDir, "a.ts");
+				fs.writeFileSync(theirs, "x;\n");
+				const runtime = sessionA(env.tmpDir);
+				const cache = new CacheManager(false);
+				const damaged = {
+					...laneRecord([theirs], EXPIRED()),
+					...damage,
+				} as unknown as TurnEndFindingsCache;
+				cache.writeCache("turn-end-findings", damaged, env.tmpDir);
+
+				expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(true);
+				const { carried, dropped } = readTurnEndGuardRecord(
+					cache,
+					runtime,
+					env.tmpDir,
+				);
+				expect(carried).toEqual([]);
+				expect(dropped).toEqual({ gone: false, noFile: true });
+				// A writer stamps a stored record back; its text need not be text.
+				if ("blockerContent" in damage) {
+					writeGitGuardRecord(cache, runtime, env.tmpDir, damaged);
+					expect(
+						storedData(cache, env.tmpDir)?.blockerContentHashes ?? {},
+					).toEqual({});
+				}
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("a settled turn end drops another session's expired text no file owns, keeps its live file section, and logs one row", () => {
 		// RECURRENCE GUARDED: #4750. The settled turn end kept another session's
 		// text no file owns forever: no file to re-check, and no expiry.
