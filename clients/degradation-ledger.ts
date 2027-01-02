@@ -1628,6 +1628,12 @@ export type DegradationKind =
 	/** `lsp-root-declined`: A host-created pi-agent staging root was declined as an LSP root. */
 	| "lsp-root-declined"
 	/**
+	 * `lsp-root-replaced`: #6529: the project folder a language server was started
+	 * in was deleted and made again at the same path, so the server was restarted.
+	 * Subject is the client key. Counted: one count per replacement.
+	 */
+	| "lsp-root-replaced"
+	/**
 	 * `lsp-scan-failure-unattributed`: #6041: opengrep reported a scan that will
 	 * never publish (`telemetry/event` "Error resolving reply" from
 	 * `Scan_helpers.scan_file`) while no path, or more than one, owed an answer,

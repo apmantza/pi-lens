@@ -2898,7 +2898,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6638: 20 -> 22 for `startAttemptCounts` and `slowStartKeys`, the
 	// slow-start retry pause and marker of the shared client pool; same lifetime
 	// as `failureCounts`.
-	"lsp/client-registry.ts": 22,
+	// #6529: 22 -> 23 for `startedIn`, the folder each client was started in: a
+	// fact about one process, in a weak map that goes with its client.
+	"lsp/client-registry.ts": 23,
 	// #2065 fix round 1: 2 -> 3 for activeLspClients (see
 	// EXEMPT_SESSION_STATE_FILES).
 	// #2130 round 2: 3 -> 2. The `activeLspClients` module-level `new Set` moved

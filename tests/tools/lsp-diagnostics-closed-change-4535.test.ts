@@ -20,7 +20,15 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -187,6 +195,16 @@ const unresolved = (name: string) =>
 	});
 
 /**
+ * A host without birth times. An unknown birth reads Changed, so a path born
+ * just before its server started is not Created to it. Pinned before the server
+ * starts, as on a real host: the folder's identity is read then too (#6529).
+ */
+function withoutBirthTimes(): void {
+	resetPathBirthForTests(true);
+	onTestFinished(() => resetPathBirthForTests());
+}
+
+/**
  * Whether the server hears of `file` before pi-lens opens it. `text` other than
  * the bytes on disk is written first.
  */
@@ -194,17 +212,10 @@ async function eventBeforeOpen(file: string, text: string): Promise<boolean> {
 	const root = path.dirname(file);
 	const mark = traceLines(root).length;
 	if (fs.readFileSync(file, "utf8") !== text) write(file, text);
-	// An unknown birth reads Changed, so a path born just before its server
-	// started is not Created to it.
-	resetPathBirthForTests(true);
-	try {
-		await service.touchFile(file, text, {
-			diagnostics: "document",
-			source: "open-4535",
-		});
-	} finally {
-		resetPathBirthForTests();
-	}
+	await service.touchFile(file, text, {
+		diagnostics: "document",
+		source: "open-4535",
+	});
 	const lines = traceLines(root).slice(mark);
 	const uri = pathToFileURL(file).href;
 	const open = lines.indexOf(`recv textDocument/didOpen ${uri}`);
@@ -749,6 +760,7 @@ describe("what each server is told (#4535)", () => {
 	// Recurrence: a server that registered no watcher watches the disk itself
 	// (typescript-language-server), so a tree past the cap says nothing of it.
 	it("is unchanged for a server that registered no watcher", async () => {
+		withoutBirthTimes();
 		const at = unresolved("unwatched-server");
 		await diagnose({ path: at("main.zed") }, at(""));
 		for (let i = 0; i < 4100; i++) fs.mkdirSync(at(`d${i}`));
@@ -767,6 +779,7 @@ describe("the event leaves before the open (#4535)", () => {
 	// Recurrence: pyright answers an importer's pull `unchanged` when didOpen of
 	// the changed module arrives before its Changed event, 6 of 6 over MCP.
 	it("for a file whose bytes are newer than the server", async () => {
+		withoutBirthTimes();
 		const at = unresolved("order");
 		await diagnose({ path: at("main.zed") }, at(""));
 
@@ -776,6 +789,7 @@ describe("the event leaves before the open (#4535)", () => {
 	// Recurrence: #271. The first opens of a session coalesce their events; a
 	// flush for each would send one notification per opened file.
 	it("and stays coalesced for files older than the server", async () => {
+		withoutBirthTimes();
 		const at = unresolved("coalesced");
 		await diagnose({ path: at("main.zed") }, at(""));
 
