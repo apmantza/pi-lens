@@ -17,6 +17,7 @@
  * The seam under test is the script's decision, driven with the real
  * `refreshCapabilityMatrix` so the clock is observed end to end.
  */
+import { STORE_PATH } from "../../scripts/lib/lsp-timing-store.mjs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -44,6 +45,8 @@ interface Remote {
 	botBase?: string | null;
 	fetchFails?: string;
 	showFails?: boolean;
+	/** The stored nightly timings (#6475) as blob labels, when present. */
+	store?: { master: string; bot: string };
 }
 
 /** A tiny git: blobs are addressed by `blob:<text>` so equal text == equal id. */
@@ -66,6 +69,9 @@ function fakeGit(remote: Remote) {
 				[`HEAD:${MATRIX_DOC}`]: remote.master,
 				[`${BOT_REF}:${MATRIX_DOC}`]: remote.bot,
 				[`${BOT_REF}^:${MATRIX_DOC}`]: remote.botBase,
+				[`HEAD:${STORE_PATH}`]: remote.store?.master,
+				[`${BOT_REF}:${STORE_PATH}`]: remote.store?.bot,
+				[`${BOT_REF}^:${STORE_PATH}`]: remote.store?.master,
 			};
 			const found = id(table[spec]);
 			if (found === null)
@@ -74,6 +80,7 @@ function fakeGit(remote: Remote) {
 		}
 		if (args[0] === "show") {
 			if (remote.showFails) throw new Error("show failed");
+			if (args.at(-1)?.endsWith(STORE_PATH)) return remote.store?.bot ?? "";
 			return remote.bot ?? "";
 		}
 		throw new Error(`unexpected git ${args.join(" ")}`);
@@ -142,6 +149,20 @@ describe("#3401 seedMatrixFromBotBranch", () => {
 			"--depth=2",
 			"origin",
 			`+refs/heads/${BOT_BRANCH}:${BOT_REF}`,
+		]);
+	});
+
+	// Recurrence (#6475 step 9): without the seed, each night's store starts
+	// from master's while the refresh PR is unmerged, so no two nights agree.
+	it("writes the bot branch's stored timings", () => {
+		const { writes } = seed({
+			master: "MASTER DOC",
+			bot: "MASTER DOC",
+			botBase: "MASTER DOC",
+			store: { master: "MASTER STORE", bot: "BOT STORE" },
+		});
+		expect(writes).toEqual([
+			{ file: `/work/${STORE_PATH}`, text: "BOT STORE" },
 		]);
 	});
 

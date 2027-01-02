@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
+import { storeChanged } from "./lib/lsp-timing-store.mjs";
 import { GENERATED_LSP_DOCS } from "./lib/md-matrix.mjs";
 import { buildRefreshPrBody, listRefreshFlips } from "./lib/refresh-flips.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
@@ -40,6 +41,7 @@ function defaultGit(args, options) {
 export function landRefresh({ root, landing, issuesUrl, git = defaultGit }) {
 	let flips = [];
 	let checkFailed = false;
+	let timingsChanged = false;
 	try {
 		const headDocs = {};
 		const newDocs = {};
@@ -61,6 +63,7 @@ export function landRefresh({ root, landing, issuesUrl, git = defaultGit }) {
 			newDocs[doc] = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
 		}
 		flips = listRefreshFlips(headDocs, newDocs);
+		timingsChanged = storeChanged({ root, git });
 	} catch (error) {
 		checkFailed = true;
 		console.error(`flip check failed: ${error?.message ?? error}`);
@@ -69,7 +72,13 @@ export function landRefresh({ root, landing, issuesUrl, git = defaultGit }) {
 		flipFree: !checkFailed && flips.length === 0,
 		flips,
 		checkFailed,
-		body: buildRefreshPrBody({ flips, landing, issuesUrl, checkFailed }),
+		body: buildRefreshPrBody({
+			flips,
+			landing,
+			issuesUrl,
+			checkFailed,
+			timingsChanged,
+		}),
 	};
 }
 

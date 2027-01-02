@@ -299,8 +299,20 @@ describe("#4512 landRefresh: the PR body and the verdict the workflow reads", ()
 		expect(result.flipFree).toBe(true);
 		expect(result.body).toContain("No flips: auto-merge is armed.");
 		expect(result.body).toContain(
-			"None. Only `src`, `version`, `install`, `stale`",
+			"None. In the capability docs, only `src`, `version`, `install`, `stale`",
 		);
+	});
+
+	// #6475: a timings-only refresh has no flip and must still name the store.
+	it("names the stored timings that differ from HEAD", () => {
+		const store = "scripts/data/lsp-edit-timings.json";
+		const { root, git } = scratch(
+			{ ...withDocs(replayed(7)), [store]: "tonight" },
+			{ ...HEAD, [store]: "before" },
+		);
+		const result = landRefresh({ root, git, landing: "automerge" });
+		expect(result.flipFree).toBe(true);
+		expect(result.body).toContain(`\`${store}\``);
 	});
 
 	it("lists the flips, links the open drift issues and does not claim to arm auto-merge", () => {
@@ -402,5 +414,16 @@ describe("#4512 landRefresh: the PR body and the verdict the workflow reads", ()
 			buildRefreshPrBody({ flips, landing: "automerge", checkFailed: true }),
 		).toContain("could not run");
 		expect(GENERATED_LSP_DOCS).toEqual([MATRIX, CAPS, IDLE]);
+	});
+});
+
+// CodeRabbit on #6886: a timings-only refresh described only docs.
+describe("the refresh PR body and the stored timings (#6475)", () => {
+	it("names the store only when it changed, and keeps the metadata claim to docs", () => {
+		const body = (timingsChanged: boolean) =>
+			buildRefreshPrBody({ flips: [], landing: "ci-only", timingsChanged });
+		expect(body(true)).toContain("`scripts/data/lsp-edit-timings.json`");
+		expect(body(false)).not.toContain("lsp-edit-timings");
+		expect(body(true)).toContain("In the capability docs, only `src`");
 	});
 });

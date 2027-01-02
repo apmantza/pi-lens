@@ -23,6 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { reportNight } from "./lib/lsp-timing-store.mjs";
 import {
 	compare,
 	EXIT,
@@ -330,6 +331,19 @@ function readSide(out, repeat) {
 	return { plan, exits, ...tally(plan, passes) };
 }
 
+/** This run's timings against the stored GitHub nights; nothing is written. */
+function printTimings(out, repeat) {
+	const logs = Array.from({ length: repeat }, (_, i) =>
+		path.join(out, `pass${i + 1}.lsp-budgets.log`),
+	).filter((file) => fs.existsSync(file));
+	if (logs.length === 0) return;
+	console.log("");
+	reportNight({
+		text: logs.map((file) => fs.readFileSync(file, "utf8")).join("\n"),
+		ownOnly: true,
+	});
+}
+
 /** The last things a red fixture's servers said, from the pass that failed. */
 function printServerText(out, rows, repeat) {
 	const shown = new Set();
@@ -422,6 +436,7 @@ async function runNightly(options) {
 		Object.assign(side, readSide(side.out, options.repeat));
 		if (code !== 0) side.problems.push(`the container exited ${code}`);
 		printSide(side.label, side, side.out, options.repeat);
+		printTimings(side.out, options.repeat);
 		if (code === EXIT.timeout || code === EXIT.interrupted) return code;
 		const verdict = exitCodeOf(side);
 		if (exit === EXIT.ok || verdict === EXIT.red) exit = verdict;
