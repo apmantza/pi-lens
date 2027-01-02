@@ -133,6 +133,26 @@ describe("format smoke installer wiring", () => {
 		).toEqual([]);
 	});
 
+	// #6735: the gleam format row listed no tools, so a fresh volume ran it
+	// without the gleam compiler and the fail-closed skip turned the row red.
+	it("requests gleam for the gleam format row", async () => {
+		const requests: string[] = [];
+		const result = await runFormatSmoke({
+			langs: ["gleam"],
+			install: true,
+			verbose: false,
+			deps: {
+				ensureTool,
+				getInstallAttempt: vi.fn(),
+				getFormatService: () => getFormatService("smoke-format-gleam"),
+				onEnsure: (toolId: string) => requests.push(toolId),
+				events: {},
+			},
+		});
+		expect(requests).toEqual(["gleam"]);
+		expect(result).toBe(0);
+	});
+
 	// Recurrence: the preserve row passed with a tool that only exits 127: a
 	// refusal to format starts no child, so the row proved nothing about one.
 	it.each([
