@@ -15,6 +15,10 @@ export interface CascadeFixture {
 	symbol: string;
 	neighbours: string[];
 	edit: { from: string; to: string };
+	/** Files the cascade may choose and need not: a barrel, a package index. */
+	carriers?: string[];
+	/** Further exporters, each cascaded once, that only judge the choice. */
+	probes?: CascadeProbe[];
 	/** Pattern the server's own message must match in each neighbour's block. */
 	expectFindings?: string;
 	/** How this language writes the large project (#6627). */
@@ -37,6 +41,17 @@ export interface CascadeFixture {
 	/** The nightly's cascade step that runs this row; 1 when unset. */
 	step?: number;
 	serverHint?: string;
+}
+
+export interface CascadeProbe {
+	file: string;
+	/** The function the probe edits: each of its callers calls it. */
+	symbol: string;
+	edit: { from: string; to: string };
+	/** `chosen`: the cascade asks the callers; `noted`: it says it cannot. */
+	expect: "chosen" | "noted";
+	callers: string[];
+	defect?: { skipReason: string; named: string[]; reason: string };
 }
 
 export interface RenameFixture {
@@ -76,7 +91,14 @@ export interface CascadeRunLike {
 	skipReason?: string;
 	observedNeighborPaths?: string[];
 	unconfirmed?: { servers: Array<{ paths: string[] }> };
-	result?: { formatted?: string };
+	result?: { formatted?: string; impact?: { neighborFiles?: string[] } };
+	selectedNeighborPaths?: string[];
+	indeterminate?: { reason: string; detail?: string };
+}
+
+export interface CascadeChoice {
+	state: "right" | "wrong" | "known-defect" | "defect-gone" | "not-judged";
+	detail: string;
 }
 
 export interface CascadeClassification {
@@ -99,6 +121,7 @@ export interface CascadeMeasurement {
 	why?: string;
 	neighbours?: Record<string, NeighbourVerdict>;
 	concluded?: CascadeClassification;
+	choice?: CascadeChoice;
 	/** Neighbours whose post-edit answer the cascade discarded (#6500). */
 	discarded?: string[];
 	large?: Partial<LargeVerdict> & Pick<LargeVerdict, "state" | "detail">;
@@ -111,6 +134,7 @@ export interface CascadeRow {
 	state: "pass" | "fail" | "skip" | "known-defect";
 	detail: string;
 	diags: number;
+	choice?: CascadeChoice["state"];
 }
 
 export const CASCADE_FIXTURES: CascadeFixture[];
@@ -136,6 +160,15 @@ export function classifyCascadeRun(
 	workspace: string,
 	edit?: "break" | "fix",
 ): CascadeClassification;
+export function judgeCascadeChoice(
+	fx: Pick<CascadeFixture, "neighbours" | "carriers" | "probes">,
+	workspace: string,
+	seen: {
+		runs: CascadeRunLike[];
+		extra?: string[];
+		probeRuns?: CascadeRunLike[];
+	},
+): CascadeChoice;
 export function classifyRenameImporter(
 	rename: RenameFixture,
 	seen: { content: string; messages: string[] | undefined },

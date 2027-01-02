@@ -104,6 +104,7 @@ import {
 	classifyRenameImporter,
 	describeLastTouch,
 	discardedAfterEdit,
+	judgeCascadeChoice,
 } from "./lib/lsp-cascade-smoke.mjs";
 import {
 	adoptFixtureProjectTrust,
@@ -6612,6 +6613,19 @@ async function runLargeProject(
 }
 
 /**
+ * Read a cascade fixture file and apply its edit. An edit that replaces nothing
+ * is fixture drift: the row fails, and the file is not cascaded unchanged as if
+ * it had been edited (#6897 F1).
+ */
+function applyCascadeEdit(absFile, relFile, edit) {
+	const before = fs.readFileSync(absFile, "utf8");
+	const after = before.replace(edit.from, edit.to);
+	if (after === before)
+		return { drift: `fixture drift: '${edit.from}' not found in ${relFile}` };
+	return { before, after };
+}
+
+/**
  * Live cascade layer (`--lsp-cascade`, #1712). Per `CASCADE_FIXTURES` row:
  * warm the exporter and its importers through `LSPService.touchFile`, break the
  * exporter's signature on disk, then call the production
@@ -6734,8 +6748,15 @@ export async function runLspCascade({
 	for (const cascadeFx of tracked(selected)) {
 		const base = LSP_FIXTURES.find((f) => f.lang === cascadeFx.lang);
 		const fx = { ...base, ...cascadeFx };
-		const push = (state, detail, diags = 0) =>
-			rows.push({ lang: fx.lang, runner: fx.serverHint, state, detail, diags });
+		const push = (state, detail, diags = 0, choice) =>
+			rows.push({
+				lang: fx.lang,
+				runner: fx.serverHint,
+				state,
+				detail,
+				diags,
+				...(choice && { choice }),
+			});
 		await ensureFixtureTools(
 			fx.tools ?? [],
 			install
@@ -6850,15 +6871,20 @@ export async function runLspCascade({
 				continue;
 			}
 			// The edit: the exporter's signature changes, as an agent's write would.
-			const before = fs.readFileSync(absPrimary, "utf8");
-			const after = before.replace(fx.edit.from, fx.edit.to);
-			if (after === before) {
-				push(
-					"fail",
-					`fixture drift: '${fx.edit.from}' not found in ${fx.file}`,
-				);
+			// The probes' edits are read here too, before any edit runs: a drifted
+			// probe fails the row as the main edit does (#6897 F1).
+			const edits = [
+				applyCascadeEdit(absPrimary, fx.file, fx.edit),
+				...(fx.probes ?? []).map((probe) =>
+					applyCascadeEdit(abs(probe.file), probe.file, probe.edit),
+				),
+			];
+			const drifted = edits.find((edit) => edit.drift);
+			if (drifted) {
+				push("fail", drifted.drift);
 				continue;
 			}
+			const [{ before, after }, ...probeEdits] = edits;
 			const deadlineMs =
 				fx.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS;
 			const cascade = (fileContent) => {
@@ -6873,10 +6899,12 @@ export async function runLspCascade({
 			};
 			const editStart = Date.now();
 			await driveEdit(absPrimary, after, { cwd: workspace });
+			const runs = [];
 			for (;;) {
 				measured.attempts += 1;
 				const cascadeStart = Date.now();
 				const run = await cascade(after);
+				runs.push(run);
 				if (measured.attempts === 1)
 					measured.firstCascadeMs = Date.now() - cascadeStart;
 				const prior = measured.concluded?.detail;
@@ -6894,6 +6922,32 @@ export async function runLspCascade({
 				if (measured.elapsedMs + CASCADE_RETRY_INTERVAL_MS > deadlineMs) break;
 				await sleep(CASCADE_RETRY_INTERVAL_MS);
 			}
+			// The choice is judged on its own, whatever the server answered. Each
+			// probe exporter is cascaded once: its choice is the graph's.
+			const probeRuns = [];
+			for (const [i, probe] of (fx.probes ?? []).entries()) {
+				const absProbe = abs(probe.file);
+				const edited = probeEdits[i].after;
+				await driveEdit(absProbe, edited, { cwd: workspace });
+				seq += 1;
+				probeRuns.push(
+					await computeCascadeForFile(absProbe, workspace, {
+						fileContent: edited,
+						turnSeq: seq,
+						writeSeq: seq,
+						projectRoot: workspace,
+					}),
+				);
+			}
+			measured.choice = judgeCascadeChoice(fx, workspace, {
+				runs,
+				extra: largeNeighbours,
+				probeRuns,
+			});
+			if (verbose)
+				console.error(
+					`[${fx.lang}] choice: ${measured.choice.state} (${measured.choice.detail})`,
+				);
 			if (fx.large && measured.concluded.state === "conclusive")
 				measured.large = await runLargeProject(fx, {
 					lsp,
@@ -6930,7 +6984,7 @@ export async function runLspCascade({
 					editStart,
 				);
 			const row = cascadeRow(fx, measured);
-			push(row.state, row.detail, row.diags);
+			push(row.state, row.detail, row.diags, row.choice);
 		} catch (err) {
 			push("fail", `cascade error: ${err?.message ?? err}`);
 		} finally {
