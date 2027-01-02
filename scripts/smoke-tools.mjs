@@ -637,6 +637,9 @@ const FIXTURES = [
 		dir: "tests/fixtures/tool-smoke/java",
 		file: "Bad.java",
 		targets: ["javac"],
+		// javac is the fallback behind lsp in the java group: it runs only when
+		// jdtls does not answer. Its own row runs under --linters.
+		coveredBy: "lsp",
 		tools: [],
 		expectDiagnostic: true,
 	},
@@ -4489,19 +4492,22 @@ export async function runInstallRegistrySmoke({
 }
 
 /** Classify one target runner's outcome against the Step-1 bar. */
-export function classify(outcome, runners = []) {
+export function classify(outcome, runners = [], coveredBy = undefined) {
 	if (!outcome) {
-		const lspAnswered = runners.some(
+		// Only a fixture that declares its fallback may read as covered: any other
+		// row that never ran is a check we lost (#6735).
+		const primaryAnswered = runners.some(
 			(r) =>
-				r?.runnerId === "lsp" &&
+				coveredBy !== undefined &&
+				r?.runnerId === coveredBy &&
 				(r.result?.status === "succeeded" ||
 					(r.result?.status === "failed" &&
 						r.result?.failureKind === "blocking_diagnostics")),
 		);
-		if (lspAnswered) {
+		if (primaryAnswered) {
 			return {
 				state: "covered-by-primary",
-				detail: "covered by primary (lsp)",
+				detail: `covered by primary (${coveredBy})`,
 				diags: 0,
 			};
 		}
@@ -11157,7 +11163,7 @@ async function main() {
 					if (verbose) logRunners(fixture.lang, runners);
 					for (const target of fixture.targets) {
 						const outcome = runners.find((r) => r.runnerId === target);
-						const verdict = classify(outcome, runners);
+						const verdict = classify(outcome, runners, fixture.coveredBy);
 						if (fixture.expectedCwd && verdict.state !== "skip") {
 							try {
 								await assertCwdResolutionLog(

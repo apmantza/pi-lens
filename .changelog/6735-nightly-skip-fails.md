@@ -3,4 +3,4 @@ section: Changed
 audience: internal
 ---
 
-- GitHub's nightly `tool-smoke` workflow now fails on any row that did not run unless declared absent with a reason (OmniSharp, Groovy, Swift, Haskell, Nix), fails if a declared-absent row runs, reports `covered-by-primary` rows instead of skipping them, sets up JDK 25 and jdtls before the handshake layer for all layers while keeping JDK 21 default, removes the stale ElixirLS gate exemption, and excludes `ruby-lsp` gem stubs from the managed tool-tree cache. (refs #6735, #6475)
+- **A nightly check that did not run now fails on GitHub.** The workflow sets up jdtls before its first use, keeps Ruby gem launchers out of the tool cache, runs the ElixirLS gate row, and names the five language servers it does not install. (refs #6735)

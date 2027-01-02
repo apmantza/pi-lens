@@ -333,14 +333,20 @@ describe("nightly skip-fails and declared-absent contract (#6735, #6475)", () =>
 		expect(direct.state).toBe("covered-by-primary");
 		expect(direct.detail).toContain("bash");
 
-		const fallback = classify(undefined, [
+		const answered = [
 			{ runnerId: "lsp", result: { status: "succeeded", diagnostics: [] } },
-		]);
-		expect(fallback.state).toBe("covered-by-primary");
+		];
+		expect(classify(undefined, answered, "lsp").state).toBe(
+			"covered-by-primary",
+		);
+		// A row that declares no fallback and never ran is a lost check.
+		expect(classify(undefined, answered).state).toBe("skip");
 
-		const unexecutedWithoutLsp = classify(undefined, [
-			{ runnerId: "lsp", result: { status: "skipped", diagnostics: [] } },
-		]);
+		const unexecutedWithoutLsp = classify(
+			undefined,
+			[{ runnerId: "lsp", result: { status: "skipped", diagnostics: [] } }],
+			"lsp",
+		);
 		expect(unexecutedWithoutLsp.state).toBe("skip");
 
 		const { failures, text } = capture(

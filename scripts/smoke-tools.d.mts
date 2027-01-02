@@ -7,6 +7,8 @@ export interface SmokeFixture {
 	cwd?: string;
 	targets?: string[];
 	tools?: string[];
+	/** The runner whose answer stands in when this row's fallback never ran. */
+	coveredBy?: string;
 	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
 	optionalHostBinary?: string;
 	expectDiagnostic?: boolean;
@@ -557,6 +559,8 @@ export function classify(
 		runnerId?: string;
 		result?: { status?: string; failureKind?: string; diagnostics?: unknown[] };
 	}>,
+	/** The runner whose answer stands in for this row, when it declares one. */
+	coveredBy?: string,
 ): {
 	state: "pass" | "fail" | "skip" | "covered-by-primary";
 	detail: string;
