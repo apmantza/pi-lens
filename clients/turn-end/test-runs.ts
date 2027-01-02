@@ -1350,7 +1350,8 @@ function publishFailures(batch: TestBatch, verdict: BatchVerdict): void {
 function publishPartial(batch: TestBatch, verdict: BatchVerdict): void {
 	const { cut, settledCount } = verdict;
 	if (yieldsToNewerBatch(batch, cut, "deferred ")) return;
-	publishFindings(batch, verdict, cutNote(batch.cwd, cut), true);
+	const content = [...verdict.notes, cutNote(batch.cwd, cut)].join("\n\n");
+	publishFindings(batch, verdict, content, true);
 	batch.turn.dbg(
 		`turn_end: partial test batch — ${settledCount} target(s) settled, ${cut.length} deferred to the next turn; NOT recorded as a clean run`,
 	);

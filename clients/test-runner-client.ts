@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
-import { readBoundedFile } from "./bounded-file-read.js";
+import { readBoundedFile, readRegularFileHead } from "./bounded-file-read.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import {
 	LEDGER_FIELD_MAX,
@@ -513,27 +513,15 @@ export function isExcludedTestTarget(
 }
 
 /**
- * #6797: what a green `gradle test` ran, or undefined when nothing says. A run
- * prints no counts, so they come from the JUnit XML of the test file's module;
- * gradle keeps or restores it for an UP-TO-DATE or FROM-CACHE task.
+ * The counts sit in a report's root element, ahead of the tests' own output. A
+ * Java class name, the one long field before them, is at most 65535 bytes.
  */
-function readGradleCounts(
-	output: string,
-	testFile: string,
-	spawnCwd: string,
+const GRADLE_REPORT_HEAD_BYTES = 64 * 1024;
+
+/** The counts of one module's report folder, or undefined when unread. */
+function readGradleReports(
+	dir: string,
 ): { passed: number; skipped: number } | undefined {
-	const tasks = [
-		...normalizeToLF(output).matchAll(/^> Task \S*:test(?: ([A-Z-]+))?$/gm),
-	];
-	// Gradle writes no report for such a task; an older one may remain.
-	if (tasks.length > 0 && tasks.every((t) => t[1] === "NO-SOURCE"))
-		return { passed: 0, skipped: 0 };
-	const module = resolveToolCwd("runner", "gradle", testFile, {
-		cwd: spawnCwd,
-		rootMarkers: ["build.gradle", "build.gradle.kts"],
-		suppressTelemetry: true,
-	}).cwd;
-	const dir = path.join(module, "build", "test-results", "test");
 	let read = 0;
 	let passed = 0;
 	let skipped = 0;
@@ -542,11 +530,14 @@ function readGradleCounts(
 	try {
 		for (const name of fs.readdirSync(dir)) {
 			if (!name.startsWith("TEST-") || !name.endsWith(".xml")) continue;
+			const head = readRegularFileHead(
+				path.join(dir, name),
+				GRADLE_REPORT_HEAD_BYTES,
+			);
+			if (!head) throw new Error("not a readable file");
 			// Gradle's own attribute order, on the root element.
 			const suite =
-				/<testsuite name="[^"]*" tests="(\d+)" skipped="(\d+)"/.exec(
-					fs.readFileSync(path.join(dir, name), "utf8"),
-				);
+				/<testsuite name="[^"]*" tests="(\d+)" skipped="(\d+)"/.exec(head.text);
 			if (!suite) return undefined;
 			read += 1;
 			passed += Number(suite[1]) - Number(suite[2]);
@@ -563,6 +554,49 @@ function readGradleCounts(
 	}
 	// With XML reports off the folder holds none: unread, not zero.
 	return read > 0 ? { passed, skipped } : undefined;
+}
+
+/**
+ * #6797: what a green `gradle test` ran, or undefined when nothing says. A run
+ * prints no counts, so they come from the JUnit XML of every module a covered
+ * test file is in; gradle keeps or restores it for an UP-TO-DATE or FROM-CACHE
+ * task.
+ */
+function readGradleCounts(
+	output: string,
+	testFiles: readonly string[],
+	spawnCwd: string,
+): { passed: number; skipped: number } | undefined {
+	const tasks = [
+		...normalizeToLF(output).matchAll(/^> Task \S*:test(?: ([A-Z-]+))?$/gm),
+	];
+	// Gradle writes no report for such a task; an older one may remain.
+	if (tasks.length > 0 && tasks.every((t) => t[1] === "NO-SOURCE"))
+		return { passed: 0, skipped: 0 };
+	const dirs = new Set(
+		testFiles.map((testFile) =>
+			path.join(
+				resolveToolCwd("runner", "gradle", testFile, {
+					cwd: spawnCwd,
+					rootMarkers: ["build.gradle", "build.gradle.kts"],
+					suppressTelemetry: true,
+				}).cwd,
+				"build",
+				"test-results",
+				"test",
+			),
+		),
+	);
+	let passed = 0;
+	let skipped = 0;
+	for (const dir of dirs) {
+		const counts = readGradleReports(dir);
+		// One unread module leaves the count unknown, so the pass stands.
+		if (!counts) return undefined;
+		passed += counts.passed;
+		skipped += counts.skipped;
+	}
+	return { passed, skipped };
 }
 
 // --- Runner Detection ---
@@ -2109,6 +2143,7 @@ export class TestRunnerClient {
 						displayRoot ?? cwd,
 						cwd,
 						spawnCwd,
+						request.alsoCovers,
 					);
 					break;
 			}
@@ -3162,6 +3197,7 @@ export class TestRunnerClient {
 		displayRoot: string = path.dirname(testFile),
 		cwd: string = path.dirname(testFile),
 		spawnCwd: string = cwd,
+		alsoCovers: readonly string[] = [],
 	): TestResult {
 		// Colour codes would hide the line starts the .NET selectors anchor on.
 		const plainStdout = stripAnsi(stdout);
@@ -3202,7 +3238,7 @@ export class TestRunnerClient {
 			// A red run was read whatever it counted.
 			matched =
 				exitCode !== 0 ||
-				passed + failed + skipped > 0 ||
+				passed + failed > 0 ||
 				(targets?.length ?? 0) <= cargoSummaries.length;
 		}
 
@@ -3318,7 +3354,11 @@ export class TestRunnerClient {
 			passed = Math.max(0, total - failed);
 			matched = true;
 		} else if (runner === "gradle" && exitCode === 0) {
-			const counts = readGradleCounts(output, testFile, spawnCwd);
+			const counts = readGradleCounts(
+				output,
+				[testFile, ...alsoCovers],
+				spawnCwd,
+			);
 			if (counts) {
 				({ passed, skipped } = counts);
 				matched = true;

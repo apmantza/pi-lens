@@ -18,13 +18,24 @@ const spawned = vi.hoisted(() => ({
 	status: 0,
 	/** What the run of a second test file, `other_test`, prints as it fails. */
 	other: "",
+	/** When set, the run of `other_test` never ends: this cuts the batch. */
+	cut: undefined as (() => void) | undefined,
 }));
 import { getDegradationSummary } from "../../clients/degradation-ledger.js";
-import { safeSpawnAsync } from "../../clients/safe-spawn.js";
+import {
+	safeSpawnAsync,
+	setAmbientAbortSignal,
+} from "../../clients/safe-spawn.js";
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	safeSpawnAsync: vi.fn(async (_command: string, args: string[]) => {
-		const { other, ...own } = spawned;
+		const { other, cut, ...own } = spawned;
+		if (cut && args.some((arg) => arg.includes("other_test"))) {
+			// After the sibling's run has settled.
+			await new Promise((resolve) => setImmediate(resolve));
+			cut();
+			await new Promise(() => {});
+		}
 		return other && args.some((arg) => arg.includes("other_test"))
 			? { stdout: other, stderr: "", status: 1 }
 			: own;
@@ -69,8 +80,12 @@ beforeEach(() => {
 	cwd = env.tmpDir;
 	spawned.stderr = "";
 	spawned.other = "";
+	spawned.cut = undefined;
 });
-afterEach(() => env.cleanup());
+afterEach(() => {
+	setAmbientAbortSignal(undefined);
+	env.cleanup();
+});
 
 function write(rel: string, content = "x\n"): string {
 	const file = path.join(cwd, rel);
@@ -88,6 +103,39 @@ function project(runner: string): string {
 function gradleReport(xml?: string): void {
 	write("build/test-results/test/binary/output-events.bin");
 	if (xml) write("build/test-results/test/TEST-CalcTest.xml", fixture(xml));
+}
+
+/**
+ * One `gradle test` for a file of module `a` that also covers a file in each of
+ * `covered`. A module's report is a fixture, "zero", literal XML or nothing.
+ */
+async function runModules(
+	reports: Record<string, string | undefined>,
+	covered: string[],
+) {
+	spawned.stdout = fixture("gradle-pass.txt");
+	spawned.status = 0;
+	for (const file of PROJECTS.gradle.files) write(file);
+	for (const [module, report] of Object.entries(reports)) {
+		write(`${module}/build.gradle`);
+		if (report === undefined) continue;
+		write(
+			`${module}/build/test-results/test/TEST-CalcTest.xml`,
+			report === "zero"
+				? '<testsuite name="CalcTest" tests="0" skipped="0">\n'
+				: report.startsWith("<")
+					? report
+					: fixture(`gradle-${report}.xml`),
+		);
+	}
+	const test = write("a/src/test/java/CalcTest.java");
+	return new TestRunnerClient(false).runTestFileAsync(test, cwd, {
+		runner: "gradle",
+		config: RUNNERS.gradle,
+		alsoCovers: covered.map((module, i) =>
+			write(`${module}/src/test/java/Other${i}Test.java`),
+		),
+	});
 }
 
 async function run(runner: string, output: string, status = 0) {
@@ -195,6 +243,65 @@ describe("#6797 what a green run counts", () => {
 		expect(unread()).toBe(before);
 	});
 
+	// A linked device reads as empty; only the bounded reader calls it unread.
+	it.skipIf(process.platform === "win32")(
+		"records a gradle report that is not a regular file",
+		async () => {
+			gradleReport();
+			fs.symlinkSync(
+				"/dev/null",
+				path.join(cwd, "build/test-results/test/TEST-CalcTest.xml"),
+			);
+			const unread = () =>
+				getDegradationSummary().find((g) => g.kind === "test-report-unread")
+					?.count ?? 0;
+			const before = unread();
+			const result = await run("gradle", fixture("gradle-pass.txt"));
+			expect(result).toMatchObject({ passed: 1, failed: 0 });
+			expect(unread()).toBe(before + 1);
+		},
+	);
+
+	// A report holds the tests' output, so no size of it may lose the counts.
+	it("reads the counts of a report past the project file limit", async () => {
+		gradleReport();
+		write(
+			"build/test-results/test/TEST-CalcTest.xml",
+			`<testsuite name="CalcTest" tests="0" skipped="0">\n${"x".repeat(9 * 1024 * 1024)}`,
+		);
+		const result = await run("gradle", fixture("gradle-pass.txt"));
+		expect(result).toMatchObject({ passed: 0, failed: 0 });
+	});
+
+	it.each<[string, string | undefined, string | undefined, number, number]>([
+		["a pass beside skips only", "ignored", "pass", 1, 1],
+		["zero beside a module with no reports", "zero", undefined, 1, 0],
+		["zero beside an unread report", "zero", "<testsuite/>\n", 1, 0],
+		["zero in every module", "zero", "zero", 0, 0],
+		["a pass beside a module with no reports", "pass", undefined, 1, 0],
+	])(
+		"gradle run over two modules: %s",
+		async (_what, a, b, passed, skipped) => {
+			const result = await runModules({ a, b }, ["b"]);
+			expect(result).toMatchObject({ passed, failed: 0, skipped });
+		},
+	);
+
+	it("reads a module's reports once for two files in it", async () => {
+		const result = await runModules({ a: "ignored" }, ["a"]);
+		expect(result).toMatchObject({ passed: 0, skipped: 1 });
+	});
+
+	it("reads only its own module for a single gradle file", async () => {
+		const result = await runModules({ a: "ignored", b: "pass" }, []);
+		expect(result).toMatchObject({ passed: 0, skipped: 1 });
+	});
+
+	it("keeps the pass when ignored cargo tests sit beside an uncounted target", async () => {
+		const output = `${fixture("cargo-ignored.txt")}     Running tests/own.rs (target/debug/own)\n`;
+		expect((await run("cargo", output)).passed).toBe(1);
+	});
+
 	it.each([
 		["rspec", "0 examples, 0 failures\n", "rspec-pass.txt"],
 		[
@@ -280,7 +387,11 @@ async function turnEnd(
 			getFlag: (name) => name === "lens-guard",
 			dbg: (line) => {
 				lines.push(line);
-				if (/all tests passed|no completed test|failure\(s\) cached/.test(line))
+				if (
+					/all tests passed|no completed test|failure\(s\) cached|partial test batch/.test(
+						line,
+					)
+				)
 					stored();
 			},
 		},
@@ -347,6 +458,22 @@ describe("#6797 a zero-test run at turn end", () => {
 		expect(record?.content).toContain("1/1 failed");
 		expect(record?.content).toContain("No test ran (1 skipped) — minitest");
 		expect(record?.runnerErrorOnly).toBeFalsy();
+	});
+
+	it("is told beside the targets the batch was cut out of", async () => {
+		const controller = new AbortController();
+		setAmbientAbortSignal(controller.signal);
+		spawned.cut = () => controller.abort();
+		const { record } = await turnEnd(
+			"minitest",
+			fixture("minitest-skip.txt"),
+			undefined,
+			["test/other_test.rb"],
+		);
+		expect(record?.content).toMatch(
+			/^\[Tests\] ∅ No test ran \(1 skipped\) — minitest\. This is not a pass\.\n\n1 test target\(s\) did not finish/,
+		);
+		expect(record?.runnerErrorOnly).toBe(true);
 	});
 
 	it("a run that counted a pass says nothing and lifts the hold", async () => {
