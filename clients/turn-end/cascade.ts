@@ -1019,17 +1019,17 @@ export function cascadeIndeterminateDetail(
 export function cascadeCapScope(indeterminate?: CascadeIndeterminate): string {
 	const budget = indeterminate?.budget;
 	if (!budget)
-		return indeterminate?.detail ?? "checked a capped set of dependents";
+		return indeterminate?.detail ?? "check limited to some dependents";
 	if (budget.truncatedCount > 0) {
-		const base = `checked the ${budget.selectedCount} most connected of ${budget.eligibleCount} files that depend on this one`;
+		const base = `check limited to the ${budget.selectedCount} most connected of ${budget.eligibleCount} files that depend on this one`;
 		return budget.transitiveTruncated
 			? `${base}; transitive expansion was capped`
 			: base;
 	}
 	if (budget.transitiveTruncated) {
-		return `checked ${budget.selectedCount} dependent(s); transitive expansion was capped`;
+		return `check limited to ${budget.selectedCount} dependent(s); transitive expansion was capped`;
 	}
-	return indeterminate?.detail ?? "checked a capped set of dependents";
+	return indeterminate?.detail ?? "check limited to some dependents";
 }
 
 /** One server's unanswered dependents of `primaries`, as the agent reads it. */

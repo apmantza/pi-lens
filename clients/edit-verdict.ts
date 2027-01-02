@@ -160,12 +160,10 @@ async function dependentsForReply(
 			unconfirmedGap(group, [show(filePath)], group.paths.map(show)),
 		),
 	];
-	// #6924 F2: a size cap is a choice of scope, not a failed check. State what
-	// was checked once per edited file per session when no real gap exists.
+	// #6924 F2: a size cap is a choice of scope, not a failed check. Said once per
+	// edited file per session, also beside a real gap: that names other files.
 	const scopeNote =
 		indeterminate?.reason === "budget_truncated" &&
-		unchecked.length === 0 &&
-		!hasUncoveredInconclusive &&
 		claimPhaseOncePerSession(
 			REPLY_CAP_PHASE,
 			`${sessionId ?? ""}\0${normalizeMapKey(filePath)}`,

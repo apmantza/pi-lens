@@ -333,7 +333,7 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 		});
 		const first = await publish(Promise.resolve(budgetRun)).told;
 		expect(first).toBe(
-			`${OWN}\n\nchecked the 40 most connected of 179 files that depend on this one`,
+			`${OWN}\n\ncheck limited to the 40 most connected of 179 files that depend on this one`,
 		);
 		expect(first).not.toContain(GAP);
 
@@ -344,7 +344,7 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 		const other = await publish(Promise.resolve(budgetRun), { file: "b.ts" })
 			.told;
 		expect(other).toBe(
-			`${OWN}\n\nchecked the 40 most connected of 179 files that depend on this one`,
+			`${OWN}\n\ncheck limited to the 40 most connected of 179 files that depend on this one`,
 		);
 
 		// Transitive cap alone also uses scope wording once per file.
@@ -365,7 +365,7 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 		expect(
 			await publish(Promise.resolve(transitiveRun), { file: "c.ts" }).told,
 		).toBe(
-			`${OWN}\n\nchecked 12 dependent(s); transitive expansion was capped`,
+			`${OWN}\n\ncheck limited to 12 dependent(s); transitive expansion was capped`,
 		);
 		expect(
 			await publish(Promise.resolve(transitiveRun), { file: "c.ts" }).told,
@@ -391,6 +391,10 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 		const gap2 = await publish(Promise.resolve(withRealGap), { file: "d.ts" })
 			.told;
 		expect(gap1).toContain(`${GAP}Cascade sent 1 dependent(s)`);
+		// The gap names one file; the 139 left out are said beside it, once.
+		const scope = "check limited to the 40 most connected of 179 files";
+		expect(gap1).toContain(scope);
+		expect(gap2).not.toContain(scope);
 		expect(gap2).toContain(`${GAP}Cascade sent 1 dependent(s)`);
 	});
 
