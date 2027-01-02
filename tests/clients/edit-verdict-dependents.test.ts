@@ -149,6 +149,29 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 			`${GAP}the edited file has blocking errors; they are checked once it has none`,
 		],
 		[
+			"findings that a silent primary does not cover",
+			{
+				result: {
+					filePath: "a.ts",
+					impact: {} as never,
+					neighbors: [
+						{ filePath: "b.ts", diagnostics: [{ severity: 1 }] } as never,
+					],
+					formatted: "\u26a0\ufe0f ts did not answer\nB-FINDING",
+					unansweredPrimaries: {
+						notes: [
+							{
+								serverIds: ["typescript"],
+								line: "\u26a0\ufe0f ts did not answer",
+							},
+						],
+						formattedWithoutNotes: "B-FINDING",
+					},
+				},
+			},
+			`B-FINDING\n\n${GAP}ts did not answer`,
+		],
+		[
 			"a file the graph leaves out by design",
 			{ indeterminate: { reason: "excluded_by_role", detail: "a test" } },
 			"",
