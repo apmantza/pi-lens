@@ -853,7 +853,7 @@
    "`●${summaryFacts.totalErrors}E`",
    "`!${summaryFacts.totalWarnings}W`",
    "`⚠ ${summaryFacts.uncheckedCount} unchecked`",
-   "` ${yellow(\"⚠\")} ${dim(`${labelOf(lastUnchecked)}: ${lastUnchecked.uncheckedReason}`)}`",
+   "` ${yellow(\"⚠\")} ${dim(`${labelOf(lastUnchecked)}: ${lastReason}`)}`",
    "` ${STALE_LINE_MARKER}`",
    "`${d.heldNote}: ${d.message}`",
    "` ${d.stale ? dim(\"○\") : red(\"●\")} ${loc}${rule} `",
@@ -867,6 +867,7 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"; \"",
    "\"a file it depends on changed\"",
    "\"widget-write-for-deleted-file\"",
    "\"a check settled after its file was deleted; its rows were dropped\"",
