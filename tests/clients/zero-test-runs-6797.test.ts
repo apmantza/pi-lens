@@ -12,12 +12,23 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 
-const spawned = vi.hoisted(() => ({ stdout: "", status: 0 }));
+const spawned = vi.hoisted(() => ({
+	stdout: "",
+	stderr: "",
+	status: 0,
+	/** What the run of a second test file, `other_test`, prints as it fails. */
+	other: "",
+}));
 import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
-	safeSpawnAsync: vi.fn(async () => ({ ...spawned, stderr: "" })),
+	safeSpawnAsync: vi.fn(async (_command: string, args: string[]) => {
+		const { other, ...own } = spawned;
+		return other && args.some((arg) => arg.includes("other_test"))
+			? { stdout: other, stderr: "", status: 1 }
+			: own;
+	}),
 }));
 
 import { CacheManager } from "../../clients/cache-manager.js";
@@ -56,6 +67,8 @@ let cwd: string;
 beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-zero-");
 	cwd = env.tmpDir;
+	spawned.stderr = "";
+	spawned.other = "";
 });
 afterEach(() => env.cleanup());
 
@@ -193,6 +206,8 @@ describe("#6797 what a green run counts", () => {
 		"%s: a summary the tests print does not count",
 		async (r, printed, file) => {
 			expect((await run(r, printed + fixture(file))).passed).toBe(1);
+			spawned.stderr = printed;
+			expect((await run(r, fixture(file))).passed).toBe(1);
 		},
 	);
 
@@ -234,7 +249,12 @@ describe("#6797 what a green run counts", () => {
 });
 
 /** One turn end over the edited test file, with the commit gate on. */
-async function turnEnd(runner: string, output: string, unread?: string) {
+async function turnEnd(
+	runner: string,
+	output: string,
+	unread?: string,
+	others: string[] = [],
+) {
 	spawned.stdout = output;
 	spawned.status = 0;
 	const test = project(runner);
@@ -266,7 +286,7 @@ async function turnEnd(runner: string, output: string, unread?: string) {
 		},
 		{
 			cwd,
-			files: [test],
+			files: [test, ...others.map((other) => write(other))],
 			cascadeResults: [],
 			admission: projectCodeAdmission(cwd),
 		},
@@ -314,6 +334,19 @@ describe("#6797 a zero-test run at turn end", () => {
 			"unread failure",
 		);
 		expect(record?.content).toBe("unread failure");
+	});
+
+	it("is named beside another file's failure, which alone holds", async () => {
+		spawned.other = "1 runs, 1 assertions, 1 failures, 0 errors, 0 skips\n";
+		const { record } = await turnEnd(
+			"minitest",
+			fixture("minitest-skip.txt"),
+			undefined,
+			["test/other_test.rb"],
+		);
+		expect(record?.content).toContain("1/1 failed");
+		expect(record?.content).toContain("No test ran (1 skipped) — minitest");
+		expect(record?.runnerErrorOnly).toBeFalsy();
 	});
 
 	it("a run that counted a pass says nothing and lifts the hold", async () => {

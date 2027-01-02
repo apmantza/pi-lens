@@ -3280,12 +3280,14 @@ export class TestRunnerClient {
 			matched = true;
 		}
 
-		// The runner prints its own summary last, after what the tests print.
-		const rspecSummary = [
-			...output.matchAll(
-				/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?(?:,\s+(\d+)\s+pending)?/gi,
-			),
-		].at(-1);
+		// The runner prints its own summary last on stdout, after what the tests
+		// print there. What they print on stderr counts only when stdout has none.
+		const lastSummary = (summary: RegExp): RegExpMatchArray | undefined =>
+			[...plainStdout.matchAll(summary)].at(-1) ??
+			[...output.matchAll(summary)].at(-1);
+		const rspecSummary = lastSummary(
+			/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?(?:,\s+(\d+)\s+pending)?/gi,
+		);
 		if (rspecSummary) {
 			const total = Number.parseInt(rspecSummary[1], 10);
 			failed = Number.parseInt(rspecSummary[2], 10);
@@ -3294,11 +3296,9 @@ export class TestRunnerClient {
 			matched = true;
 		}
 
-		const minitestSummary = [
-			...output.matchAll(
-				/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?(?:,\s+(\d+)\s+skips)?/gi,
-			),
-		].at(-1);
+		const minitestSummary = lastSummary(
+			/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?(?:,\s+(\d+)\s+skips)?/gi,
+		);
 		if (minitestSummary) {
 			const total = Number.parseInt(minitestSummary[1], 10);
 			const failures = Number.parseInt(minitestSummary[2], 10);
