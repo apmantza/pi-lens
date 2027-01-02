@@ -15,9 +15,7 @@ import {
 	formatDisplayDiag,
 	formatDiag,
 	MAX_DIAGNOSTICS,
-	auxiliariesNotRun,
 	auxiliaryCoverageLine,
-	notRunRows,
 } from "./lsp-diagnostics-rows.js";
 import {
 	getLSPService,
@@ -30,6 +28,7 @@ import {
 	type WorkspaceDiagnosticsCacheContext,
 } from "../clients/lsp/workspace-diagnostics-cache.js";
 import {
+	auxiliaryServerAppliesToFile,
 	getServersForFileWithConfig,
 	primaryServerId,
 } from "../clients/lsp/config.js";
@@ -2160,11 +2159,12 @@ async function runFileDiagnostics(
 	// #4323 (#4391 F8): an auxiliary the operator turned off never ran, so a bare
 	// "No auxiliary findings." would read like a scanner result. Name it. A
 	// primary-only check never asks an auxiliary, so it keeps the plain line.
-	const notRunServerIds = auxiliariesNotRun(
-		absPath,
-		serverScope,
-		excludeServerIds,
-	);
+	const notRunServerIds =
+		serverScope === "all" && excludeServerIds && excludeServerIds.size > 0
+			? [...excludeServerIds]
+					.filter((id) => auxiliaryServerAppliesToFile(id, absPath))
+					.sort()
+			: [];
 	// #4956 F2: an enabled opt-in server is not "switched off"; the all-server
 	// door simply does not start it (its findings arrive with edits).
 	const noAuxiliaryLine = [
@@ -2257,7 +2257,6 @@ async function runFileDiagnostics(
 			: []),
 		...noteRows("lsp", unavailable),
 		...unconfirmedServerIds.flatMap((id) => noteRows(id, coverageLine)),
-		...notRunRows(notRunServerIds),
 		...noteRows(
 			"findings not listed",
 			truncated ? diagnosticsCapSummary(total, limited.length, capped) : "",
@@ -2728,7 +2727,6 @@ async function collectBatchDiagnostics(
 	rootFallbackReasons: string[];
 	primaryUnavailable: PrimaryUnavailableTally;
 	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally;
-	notRunServerIds: ReadonlySet<string>;
 	outcomeCounts: Record<BatchFileOutcome, number>;
 	incompleteFiles: number;
 	// #6680: the aggregate auxiliary plan the renderer presents and counts from.
@@ -2933,11 +2931,6 @@ async function collectBatchDiagnostics(
 		rootFallbackReasons,
 		primaryUnavailable,
 		auxiliaryUnconfirmed,
-		notRunServerIds: new Set(
-			results.flatMap(({ file, error }) =>
-				error ? [] : auxiliariesNotRun(file, serverScope, excludeForFile(file)),
-			),
-		),
 		outcomeCounts,
 		incompleteFiles: Math.max(0, files.length - results.length),
 		plan,
@@ -3033,7 +3026,6 @@ async function runBatchFileDiagnostics(
 		rootFallbackReasons,
 		primaryUnavailable,
 		auxiliaryUnconfirmed,
-		notRunServerIds,
 		outcomeCounts,
 		incompleteFiles,
 		plan,
@@ -3228,7 +3220,6 @@ async function runBatchFileDiagnostics(
 				noteRows(shownFile(r.file), reason),
 			);
 		}),
-		...notRunRows(notRunServerIds),
 		...noteRows(
 			"batch",
 			incompleteFiles > 0

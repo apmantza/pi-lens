@@ -464,17 +464,15 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		expect(after.text).not.toContain("opengrep:FAKE1001");
 	});
 
-	// Recurrence: a script read "empty" from a two-file check whose one scanner
-	// was switched off; only the one-file check named it (#6776).
-	it("names the switched-off scanner once in the data of a batch", async () => {
+	// Recurrence: the one-file route called a clean file "unavailable" for as
+	// long as one scanner stayed switched off; every other route did not (#6776).
+	it("does not count the switched-off scanner as unchecked in the data", async () => {
 		const one = await diagnose({ path: probe }, noOpengrep);
 		const two = await diagnose({ paths: [probe, secondProbe] }, noOpengrep);
 
-		const named = (data: ToolData | undefined) =>
-			(data?.notChecked ?? []).filter((row) => row.what === "opengrep");
-		expect(named(one.data)).toHaveLength(1);
-		expect(named(two.data)).toEqual(named(one.data));
-		expect(two.data?.status).toBe("unavailable");
+		expect(one.text).toMatch(/Switched off, not run: .*\bopengrep\b/);
+		for (const { data } of [one, two])
+			expect(data).toEqual({ status: "empty", items: [], notChecked: [] });
 	});
 
 	// The YAML server never starts, so the cases below reach the clientless

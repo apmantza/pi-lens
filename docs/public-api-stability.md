@@ -224,6 +224,8 @@ later release may add a field.
 - For `lens_diagnostics`, `items` are the diagnostics the text lists, and each
   server, linter, scanner, path or file without an answer, and a cut list, is a
   `notChecked` row. `stale` marks a finding from an earlier read of its file.
+- A scanner your settings switch off, or an opt-in one this check does not start,
+  is not part of the check: it is no `notChecked` row.
 - `dump` and `validateOnly` give the text as a string when they succeed.
 - The tool does not know about a file or folder that ast-grep could not read or
   skipped as ignored, so `notChecked` does not name it.

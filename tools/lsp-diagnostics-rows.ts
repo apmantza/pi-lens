@@ -2,13 +2,10 @@
  * The rows of a `source=lsp` report: how one is capped, filtered and printed,
  * and which auxiliaries the report does not speak for.
  */
-import { auxiliaryNotRunSentences } from "../clients/dispatch/auxiliary-lsp.js";
-import { auxiliaryServerAppliesToFile } from "../clients/lsp/config.js";
 import { LSP_SEVERITY_NAMES } from "../clients/lsp/severity-names.js";
 import { capFindings } from "../clients/findings-cap.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import { toDisplayPath } from "../clients/path-utils.js";
-import { type NotChecked, noteRows } from "./tool-data.js";
 
 export const MAX_DIAGNOSTICS = 200;
 
@@ -160,22 +157,4 @@ export function auxiliaryCoverageLine(
 	return unconfirmedServerIds.length > 0
 		? `Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(", ")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? "its findings are" : "their findings are"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? "that scanner" : "those scanners"}; re-check after the next edit.${takesWaitMs ? " waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner." : ""}`
 		: undefined;
-}
-
-/** Of the servers this call leaves unstarted, the ones that apply to this file. */
-export function auxiliariesNotRun(
-	file: string,
-	serverScope: "primary" | "all",
-	excludeServerIds: ReadonlySet<string> | undefined,
-): string[] {
-	if (serverScope !== "all") return [];
-	return [...(excludeServerIds ?? [])]
-		.filter((id) => auxiliaryServerAppliesToFile(id, file))
-		.sort();
-}
-
-export function notRunRows(serverIds: Iterable<string>): NotChecked[] {
-	return [...serverIds].flatMap((id) =>
-		noteRows(id, auxiliaryNotRunSentences([id]).join(" ")),
-	);
 }

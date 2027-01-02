@@ -325,7 +325,6 @@
    "`${describeRootFallback(rootFallback)}. NOT the same as 0 diagnostics; `",
    "\"cannot confirm clean (push-only, silent-on-clean, e.g. classic \"",
    "`NOT the same as 0 diagnostics; re-check after an edit${takesWaitMs ? \", or use waitMs to wait longer\" : \"\"}.`",
-   "`Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(\", \")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? \"its findings are\" : \"their findings are\"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? \"that scanner\" : \"those scanners\"}; re-check after the next edit.${takesWaitMs ? \" waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner.\" : \"\"}`",
    "\"failed\"",
    "\"unavailable\"",
    "\"inconclusive\"",
@@ -2151,7 +2150,9 @@
  },
  "tools/lsp-diagnostics-rows.ts": {
   "claim": {},
-  "finding": [],
+  "finding": [
+   "`Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(\", \")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? \"its findings are\" : \"their findings are\"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? \"that scanner\" : \"those scanners\"}; re-check after the next edit.${takesWaitMs ? \" waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner.\" : \"\"}`"
+  ],
   "neutral": [
    "\"\"",
    "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
