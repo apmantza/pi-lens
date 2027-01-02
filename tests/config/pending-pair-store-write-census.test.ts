@@ -67,7 +67,7 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		why: "the aux-grace wait's mark for a scan that ended unpublished (#6512 V5)",
 	},
 	markPendingLatePrimaryCoverage: {
-		file: "clients/lsp/index.ts",
+		file: "clients/lsp/owed-answer-opens.ts",
 		why: "the touch's primary producer mark (#6094)",
 	},
 	dependentAnswered: {
@@ -103,11 +103,11 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		why: "settlement hand-off consumes the settled pair object it delivered or settled clean",
 	},
 	giveUpPendingLatePrimaryPair: {
-		file: "clients/lsp/index.ts",
+		file: "clients/lsp/owed-answer-opens.ts",
 		why: "the late open marks an owed primary pair given up for turn end or settle to record its gap",
 	},
 	markPendingLatePrimaryServed: {
-		file: "clients/lsp/index.ts",
+		file: "clients/lsp/owed-answer-opens.ts",
 		why: "the late open marks the pairs it sent as served on the held pair record so a later touch starts its own intent without replacing a settle claim",
 	},
 	keepSettledPrimaryPair: {
