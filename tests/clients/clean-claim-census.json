@@ -211,7 +211,6 @@
    "\"findings not listed\"",
    "\"unavailable\"",
    "\"stored findings\"",
-   "\"switched off\"",
    "\"scan\"",
    "\"pending\"",
    "\"no cached evidence\"",
@@ -354,6 +353,7 @@
    "`${unconfirmedReasonClause(unconfirmed, timedOut, rootFallbackReasons, primaryUnavailable, notChecked, auxiliaryUnconfirmed)} NOT the same as 0 diagnostics.`",
    "`Primary findings (${primaryDisplay.length}):`",
    "\"no language server answer for this file's current content arrived\"",
+   "\"no server checks this file\"",
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
    "\"lens_diagnostics\""
   ],
