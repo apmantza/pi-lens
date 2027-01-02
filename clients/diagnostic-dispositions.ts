@@ -76,6 +76,7 @@ import {
 	stableFindingId,
 } from "./finding-identity.js";
 import { isWithinIdentity, normalizeMapKey } from "./path-utils.js";
+import { lineReader } from "./line-alignment.js";
 import { lineContentHash } from "./read-guard.js";
 
 /** Minimal shape a diagnostic needs for anchoring/filtering — deliberately
@@ -291,20 +292,25 @@ export interface StrictSpans {
 }
 
 /**
- * Splits `content` at most once, on the first question that needs a line
- * (#1649). Request-local on purpose: the content changes under any longer cache.
+ * Reads `content` at most once per line, on the first question that needs one
+ * (#1649, #6911). Request-local on purpose: the content changes under any
+ * longer cache.
  */
 export function strictSpans(content: string | undefined): StrictSpans {
-	let lines: string[] | undefined;
 	let every: Set<string> | undefined;
-	const split = () => (lines ??= (content ?? "").split(/\r?\n/));
+	const lines = lineReader(content ?? "");
+	// `lineContentHash`'s own spelling of the reader's number.
+	const span = (line: number) =>
+		lines.hashAt(line)?.toString(16).padStart(8, "0");
 	return {
 		at(line) {
 			if (content === undefined || line === undefined) return undefined;
-			if (line < 1 || line > split().length) return undefined;
-			return lineContentHash(split()[line - 1] ?? "");
+			return span(line);
 		},
-		all: () => (every ??= new Set(split().map((l) => lineContentHash(l)))),
+		all: () =>
+			(every ??= new Set(
+				Array.from({ length: lines.count }, (_, i) => span(i + 1) as string),
+			)),
 	};
 }
 
