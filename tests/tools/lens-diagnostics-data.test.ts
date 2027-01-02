@@ -94,9 +94,10 @@ describe("lens_diagnostics typed data (#6776)", () => {
 		return { text: result.content.map((c) => c.text).join("\n"), data };
 	}
 
-	const sweepOf = (diagnostics: unknown[], extra: object = {}) => [
-		{ filePath: file, diagnostics, count: diagnostics.length, ...extra },
-	];
+	const sweepOf = (
+		diagnostics: unknown[],
+		extra: Record<string, unknown> = {},
+	) => [{ filePath: file, diagnostics, count: diagnostics.length, ...extra }];
 
 	it("mode=full holds the row its text holds, and names the lanes not run", async () => {
 		const { text, data } = await call(
