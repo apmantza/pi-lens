@@ -2520,16 +2520,17 @@ function sectionHashes(
 	cwd: string,
 ): Record<string, string> {
 	const hashes: Record<string, string> = {};
-	for (const { key, file } of blockingProvenance(
+	// The sections, also beside text no file owns: that text expires alone.
+	for (const { key, file } of splitBlockerSections(
 		blockerContent,
 		blockingFiles,
 		cwd,
-	) ?? []) {
+	).sections) {
 		const text = pathKeyText(key);
 		const filePath = resolveGuardPath(file, cwd);
 		const hash =
 			(runtime.blockers?.inlineBlockerOwner(filePath) === sessionId
-				? runtime.blockers.recordedHashOf(filePath)
+				? runtime.blockers.inlineBlockerAt(filePath)?.recordedHash
 				: earlier && sectionHashOf(earlier, sessionId, text)) ?? now[text];
 		if (hash !== undefined) hashes[text] = hash;
 	}
@@ -3632,6 +3633,26 @@ export function adoptStoredBlockers(
 }
 
 /**
+ * #5968: whether the live record of the section's file answers for it. One the
+ * gate counts refuses by itself. One the user's marks suppressed answers only
+ * for bytes newer than the section's: about the same bytes, the section may
+ * hold a finding nobody marked, and a new write of the file ends the refusal.
+ */
+function answeredByLiveRecord(
+	{ file }: BlockerSection,
+	owner: string,
+	stored: TurnEndFindingsCache,
+	runtime: RuntimeCoordinator,
+	cwd: string,
+): boolean {
+	const filePath = resolveGuardPath(file, cwd);
+	const live = runtime.blockers.inlineBlockerAt(filePath);
+	if (!live?.policySuppressed) return live !== undefined;
+	const hash = storedSectionHash(stored, owner, filePath, cwd);
+	return hash !== undefined && hash !== live.recordedHash;
+}
+
+/**
  * #5968: whether the stored record holds a blocker of a session other than `me`
  * that the gate could not judge by its file: text no file owns, a failing test
  * run, or a section of the committed tree the ledger does not hold.
@@ -3658,9 +3679,15 @@ function holdsUnjudgedOfOthers(
 		return (
 			!sections ||
 			sections.some(
-				({ file }) =>
-					(!inScope || inScope(file)) &&
-					!runtime.blockers.hasInlineBlocker(resolveGuardPath(file, cwd)),
+				(section) =>
+					(!inScope || inScope(section.file)) &&
+					!answeredByLiveRecord(
+						section,
+						partition.sessionId,
+						stored,
+						runtime,
+						cwd,
+					),
 			)
 		);
 	});

@@ -864,9 +864,9 @@ export class BlockerLedger {
 			: undefined;
 	}
 
-	/** #5968: the hash of the bytes the file's live record is about. */
-	recordedHashOf(filePath: string): string | undefined {
-		return this._pendingInlineBlockers.get(filePath)?.recordedHash;
+	/** The file's live record, a suppressed one too. */
+	inlineBlockerAt(filePath: string): InlineBlockerRecord | undefined {
+		return this._pendingInlineBlockers.get(filePath);
 	}
 
 	/** #4921: whether a record (or its Resolved note) is `sessionId`'s turn's. */

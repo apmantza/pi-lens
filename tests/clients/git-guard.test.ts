@@ -5026,6 +5026,98 @@ describe("#5968: another session's stored section is judged by its file", () => 
 		}
 	});
 
+	it("keeps a section's own bytes while text no file owns stands beside it", () => {
+		// RECURRENCE GUARDED: #5968 r5. Unowned text emptied the section's hashes,
+		// so once the report expired the fixed bytes were stored as the blocked
+		// ones and every commit was refused.
+		const env = setupTestEnvironment("pi-lens-5968-mixed-");
+		try {
+			const a = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(a, "debugger;\n");
+			const blocked = hashFileBytes(a);
+			const runtime = sessionA(env.tmpDir);
+			const cache = new CacheManager(false);
+			const record = foreignRecord([a]);
+			writeGitGuardRecord(cache, runtime, env.tmpDir, {
+				...record,
+				blockerContent: `CRITICAL CVE-1\n\n${record.blockerContent}`,
+			});
+			fs.writeFileSync(a, "fixed;\n");
+			// The report expired: a turn end carries the file section alone.
+			const mixed = storedData(cache, env.tmpDir) as TurnEndFindingsCache;
+			writeGitGuardRecord(cache, runtime, env.tmpDir, {
+				...mixed,
+				blockerContent: record.blockerContent,
+			});
+			expect(
+				Object.values(storedData(cache, env.tmpDir)?.fileContentHashes ?? {}),
+			).toEqual([blocked]);
+			expect(
+				[0, 1].map(() => evaluateGitGuard(runtime, cache, env.tmpDir).block),
+			).toEqual([true, false]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		["the same bytes", false, undefined, true],
+		["bytes nobody could read", true, "unreadable:EACCES", true],
+		["bytes this session has checked since", true, undefined, false],
+	])(
+		"lets a suppressed row of this session answer for a section only when that is about older bytes: %s",
+		(_name, rewritten, storedHash, block) => {
+			// RECURRENCE GUARDED: #5968 r5. Any live row counted as a judgement, so
+			// a finding marked false-positive let another session's blocker in the
+			// same file through. A write of the file by this session ends the hold.
+			const env = setupTestEnvironment("pi-lens-5968-suppressed-");
+			try {
+				const a = path.join(env.tmpDir, "a.ts");
+				const runtime = sessionA(env.tmpDir);
+				const other = new RuntimeCoordinator();
+				other.projectRoot = env.tmpDir;
+				other.setTelemetryIdentity({ sessionId: "session-other" });
+				const cache = new CacheManager(false);
+				const blocks = (by: RuntimeCoordinator, text: string) => {
+					const size = fs.statSync(a).size;
+					by.blockers.recordInlineBlockers(
+						a,
+						text,
+						undefined,
+						undefined,
+						undefined,
+						{ size, sha256: hashFileBytes(a) },
+						undefined,
+						undefined,
+						Date.now() - 10_000,
+					);
+				};
+				fs.writeFileSync(a, "debugger;\n");
+				blocks(other, "theirs");
+				syncGitGuardRecord(other, cache, env.tmpDir, a);
+				if (storedHash) {
+					const stored = storedData(cache, env.tmpDir) as TurnEndFindingsCache;
+					const [key = ""] = Object.keys(stored.blockerContentHashes ?? {});
+					cache.writeCache(
+						"turn-end-findings",
+						{ ...stored, blockerContentHashes: { [key]: storedHash } },
+						env.tmpDir,
+					);
+				}
+				if (rewritten) fs.writeFileSync(a, "debugger; // v2\n");
+				blocks(runtime, "marked here");
+				runtime.blockers.applyInlineBlockerPolicyVerdicts([a]);
+				expect(
+					[0, 1, 2].map(
+						() => evaluateGitGuard(runtime, cache, env.tmpDir).block,
+					),
+				).toEqual([block, block, block]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("drops the checked-bytes pin after a whole-file clean check so returning to those bytes follows the outside-fix release", () => {
 		// RECURRENCE GUARDED: #5968 r2 F2. `_checkedBytes` recorded every
 		// `clearInlineBlockers` sha256 even when `wholeFile: true`, pinning the
