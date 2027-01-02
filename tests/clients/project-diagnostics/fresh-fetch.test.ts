@@ -2099,6 +2099,32 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		]);
 	});
 
+	// #6591: knip may walk a root of its own; retirement follows that one.
+	it("names the root knip says it scanned", async () => {
+		const scanRoot = path.join(tmp, "package");
+		fs.mkdirSync(scanRoot);
+		const result = await fetchFreshProjectDiagnostics(
+			makeCacheManager(),
+			tmp,
+			makeClients({
+				knipResult: {
+					success: true,
+					analyzed: true,
+					scanRoot,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					unlistedDeps: [],
+					summary: "ok",
+				},
+			}),
+		);
+		expect(
+			result.authoritativeCoverage?.find((entry) => entry.runnerId === "knip"),
+		).toEqual({ runnerId: "knip", root: realpathOrResolve(scanRoot) });
+	});
+
 	it("does not record coverage for a captured failed empty opengrep scan", async () => {
 		const client = new OpengrepClient();
 		client.ensureAvailable = vi.fn().mockResolvedValue(true);

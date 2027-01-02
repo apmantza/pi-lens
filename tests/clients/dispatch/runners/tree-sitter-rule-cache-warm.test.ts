@@ -380,6 +380,20 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 		30_000,
 	);
 
+	it("a structural search matches the rules of the root it searches", async () => {
+		const root = project().cwd;
+		addRule(root, "mine-marker");
+		fs.writeFileSync(path.join(root, "a.ts"), "debugger;\n");
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("tree-sitter unavailable");
+		const matches = await client.structuralSearch(
+			"mine-marker",
+			"typescript",
+			root,
+		);
+		expect(matches.map((match) => match.line)).toEqual([1]);
+	}, 30_000);
+
 	// The fixture is a v7 entry as the old code wrote it after such an overlap:
 	// another project's rule under this project's own matching hash.
 	it("does not trust a rule cache the old code wrote", async () => {
