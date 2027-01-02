@@ -176,6 +176,80 @@ describe("the dependents in the reply to an edit (#6776)", () => {
 			{ indeterminate: { reason: "excluded_by_role", detail: "a test" } },
 			"",
 		],
+		// Recurrence (#6924 F6): with PI_LENS_TIER_AWARE_CASCADE=0, an inconclusive
+		// touch sets neighbor.inconclusive with no run.unconfirmed; the reply must
+		// keep the turn end's formatted inconclusive warning instead of going silent.
+		[
+			"an inconclusive dependent with no unconfirmed group (tier-aware off)",
+			{
+				result: {
+					filePath: "a.ts",
+					impact: {} as never,
+					neighbors: [
+						{
+							filePath: "b.ts",
+							reason: "imports",
+							diagnostics: [],
+							lspTouched: true,
+							inconclusive: true,
+						},
+					],
+					formatted:
+						"⚠️ Cascade diagnostics inconclusive for 1 neighbor file(s) — no clean result was confirmed:\n  b.ts",
+					layout: {
+						cwd: "/tmp",
+						noun: "neighbor",
+						includeReason: true,
+						header: "",
+						truncationLine: "",
+						coverageLine: "",
+						policySuppressed: 0,
+					},
+				},
+			},
+			"⚠️ Cascade diagnostics inconclusive for 1 neighbor file(s) — no clean result was confirmed:\n  b.ts",
+		],
+		[
+			"an inconclusive dependent already named in unconfirmed (tier-aware on)",
+			{
+				result: {
+					filePath: "a.ts",
+					impact: {} as never,
+					neighbors: [
+						{
+							filePath: "b.ts",
+							reason: "imports",
+							diagnostics: [],
+							lspTouched: true,
+							inconclusive: true,
+						},
+					],
+					formatted:
+						"⚠️ Cascade diagnostics inconclusive for 1 neighbor file(s) — no clean result was confirmed:\n  b.ts",
+					layout: {
+						cwd: "/tmp",
+						noun: "neighbor",
+						includeReason: true,
+						header: "",
+						truncationLine: "",
+						coverageLine: "",
+						policySuppressed: 0,
+					},
+				},
+				unconfirmed: {
+					count: 1,
+					servers: [
+						{
+							serverId: "typescript",
+							reason: "no-answer",
+							waitMs: 2000,
+							paths: ["b.ts"],
+						},
+					],
+				},
+			},
+			`${GAP}Cascade sent 1 dependent(s) of a.ts to typescript, but no answer arrived within 2000 ms; a clean cascade result does not cover them.\n  • typescript: b.ts`,
+		],
 	])("words %s", async (_name, fields, line) => {
 		const { told } = publish(Promise.resolve(run(fields)));
 		expect(await told).toBe([OWN, line].filter(Boolean).join("\n\n"));

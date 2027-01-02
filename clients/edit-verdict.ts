@@ -22,6 +22,7 @@ import {
 } from "./git-guard.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { showPath, toolBaseDir } from "./path-types.js";
+import { normalizeMapKey } from "./path-utils.js";
 import type { PipelineResult } from "./pipeline.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { LineageHandle } from "./session-scope.js";
@@ -123,9 +124,23 @@ async function dependentsForReply(
 		showPath(toolBaseDir(turnStateCwd), file).toString();
 	const { result: found, indeterminate, unconfirmed, skipReason } = run;
 	const unanswered = found?.unansweredPrimaries;
+	const unconfirmedPaths = new Set(
+		(unconfirmed?.servers ?? []).flatMap((g) => g.paths.map(normalizeMapKey)),
+	);
+	// #6924 F6: with PI_LENS_TIER_AWARE_CASCADE=0, an inconclusive touch sets
+	// neighbor.inconclusive without adding to run.unconfirmed. Keep the turn
+	// end's formatted warning so the reply never goes silent on it.
+	const hasUncoveredInconclusive = Boolean(
+		found?.neighbors.some(
+			(n) =>
+				n.inconclusive && !unconfirmedPaths.has(normalizeMapKey(n.filePath)),
+		),
+	);
 	return {
 		findings:
-			found && !cascadeSectionShowsNoFinding(found, found.neighbors)
+			found &&
+			(!cascadeSectionShowsNoFinding(found, found.neighbors) ||
+				hasUncoveredInconclusive)
 				? (unanswered?.formattedWithoutNotes ?? found.formatted)
 				: undefined,
 		unchecked: [
