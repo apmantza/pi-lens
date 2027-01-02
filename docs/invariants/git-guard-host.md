@@ -55,8 +55,9 @@
   the one transition; at the gate it judges every session's live records and
   the stored sections of other sessions (`adoptStoredBlockers`, set aside again
   when the gate has answered). `session_mismatch` is left for what no file
-  answers for: text no file owns, another session's failing test run, and a
-  section the gate could not read into the ledger. What the next commit gets,
+  answers for: text no file owns, another session's failing test run, a section
+  the gate could not read into the ledger, and a section about the same bytes as
+  a live row the user's marks suppressed, until the file is written again. What the next commit gets,
   whichever session recorded the blocker (live, ended, resumed, forked, or only
   in the stored record) is below. Two sessions can hold blockers in one file
   about different bytes, so each stored section carries its owner's own hash
