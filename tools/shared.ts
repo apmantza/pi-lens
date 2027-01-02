@@ -10,8 +10,10 @@ import { Type } from "../clients/deps/typebox.js";
 import { expandPathsEntry } from "../clients/path-globs.js";
 import {
 	isAtOrAboveHomeDir,
+	isGone,
 	realpathOrResolve,
 } from "../clients/path-utils.js";
+import { notFoundOnDisk, toolBaseDir } from "../clients/path-types.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { DEFAULT_MAX_SCAN_ENTRIES } from "../clients/source-filter.js";
 
@@ -105,8 +107,36 @@ export interface PathsRead {
 	/** Host-resolved entries. Empty when the caller sent no `paths`. A glob
 	 * entry is replaced by the files and directories it names (#5371). */
 	entries: string[];
+	/** The entries (still in `entries`) that are not on disk (#6883). An
+	 * unreadable one is not here: it exists. Absent when there are none. */
+	missing?: string[];
 	/** Set when the argument must be refused. */
 	refusal?: string;
+}
+
+/**
+ * For a tool that hands `paths` to a scanner: what is left to scan, and what to
+ * say about the rest. `refusal` is set when nothing is left.
+ */
+export function presentTargets(
+	read: PathsRead,
+	cwd: string | undefined,
+): {
+	targets: string[];
+	notFound?: string;
+	note: string;
+	refusal?: string;
+} {
+	const { entries, missing } = read;
+	if (!missing) return { targets: entries, note: "" };
+	const targets = entries.filter((entry) => !missing.includes(entry));
+	const text = notFoundOnDisk(toolBaseDir(cwd || "."), missing);
+	return {
+		targets,
+		notFound: text,
+		note: `\n\n⚠ Skipped ${text}`,
+		...(targets.length === 0 ? { refusal: text } : {}),
+	};
 }
 
 /**
@@ -209,6 +239,7 @@ export async function readPathsArgument(
 			refusal: `paths must contain at most ${MAX_PATHS_ENTRIES} string entries, got ${raw.length}`,
 		};
 	const entries: string[] = [];
+	const missing: string[] = [];
 	for (const [index, entry] of raw.entries()) {
 		if (typeof entry !== "string")
 			return {
@@ -259,13 +290,17 @@ export async function readPathsArgument(
 		if (expanded.refusal === "aborted") {
 			return { entries: [], refusal: "paths expansion aborted" };
 		}
+		// A literal comes back as itself, present or not; a glob names only what
+		// it found, so only a literal can be gone.
+		const [only] = expanded.entries;
+		if (only && isGone(only)) missing.push(only);
 		entries.push(...expanded.entries);
 	}
 	// Literals that FOLLOW an expanded glob were never part of its budget, so the
 	// total is judged here, once, whatever order the entries came in (#5393 F6).
 	if (!options.filterOnly && entries.length > MAX_PATHS_ENTRIES)
 		return overCapRefusal(undefined);
-	return { entries };
+	return { entries, ...(missing.length > 0 ? { missing } : {}) };
 }
 
 /**
@@ -429,5 +464,58 @@ export function withSgconfigNotice<
 			const text = `${first.text}\n\n${notice}`;
 			return { ...result, content: [{ ...first, text }, ...rest] };
 		},
+	};
+}
+
+/** What every cache or scan mode returns, as far as the path note reads it. */
+export interface ModeResult {
+	content: [{ type: "text"; text: string }];
+	details: object;
+	isError?: boolean;
+}
+
+/** The `details` counts that say a mode rendered, or just dropped, a finding. */
+interface FindingCounts {
+	mode?: string;
+	filesWithIssues?: number;
+	actionableWarnings?: number;
+	qualityIssues?: number;
+	carriedOverFiles?: number;
+	/** A changed or deleted file whose stored finding this call just dropped. */
+	staleDropped?: number;
+}
+
+/**
+ * #6883: names the `paths` entries that are not on disk, in every mode. A mode
+ * that still counts a finding keeps its answer; with no entry on disk and no finding
+ * there is nothing to answer for, so the call is an error.
+ */
+export function nameMissingPaths<R extends ModeResult>(
+	result: R,
+	cwd: string,
+	missing: readonly string[],
+	namedCount: number,
+): ModeResult {
+	if (missing.length === 0 || result.isError) return result;
+	const text = notFoundOnDisk(toolBaseDir(cwd), missing);
+	const details = result.details as FindingCounts;
+	const found = [
+		details.filesWithIssues,
+		details.actionableWarnings,
+		details.qualityIssues,
+		details.carriedOverFiles,
+		details.staleDropped,
+	].some((count) => (count ?? 0) > 0);
+	if (missing.length === namedCount && !found) {
+		return {
+			content: [{ type: "text", text }],
+			details: { mode: details.mode, pathsError: true },
+			isError: true,
+		};
+	}
+	const [{ text: body }] = result.content;
+	return {
+		...result,
+		content: [{ type: "text", text: `${body}\n\n⚠ Skipped ${text}` }],
 	};
 }

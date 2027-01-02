@@ -276,6 +276,8 @@ describe("#5041 the shared `paths` reader's entry rules", () => {
 			for (const entry of CASES) {
 				it(`${tool.name} at home with paths ${JSON.stringify(entry.paths) ?? "omitted"}`, async () => {
 					const pin = pinFixtureHome("sg-5041-home-order");
+					// #6883: the entry has to exist to be dispatched.
+					fs.mkdirSync(path.join(pin.home, "proj"), { recursive: true });
 					try {
 						const astGrep = searchClient();
 						const params: Record<string, unknown> = { ...tool.params };
@@ -506,6 +508,8 @@ describe("#5041 `path` is the canonical single-file parameter", () => {
 	it("scopes the cache routes to a single `path` too, so an accepted alias never widens", async () => {
 		const env = setupTestEnvironment("pi-lens-5041-lensdiag-scope-");
 		try {
+			fs.mkdirSync(path.join(env.tmpDir, "src"), { recursive: true });
+			fs.writeFileSync(path.join(env.tmpDir, "src", "app.ts"), "");
 			const tool = createLensDiagnosticsTool(
 				{ readCache: vi.fn(() => undefined) } as never,
 				() => env.tmpDir,

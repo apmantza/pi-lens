@@ -90,6 +90,7 @@ export function createSymbolSearchTool(getProjectRoot: () => string) {
 			try {
 				result = await symbolSearch(params.query, cwd, params.limit, {
 					...(pathsRead.entries.length > 0 ? { paths: pathsRead.entries } : {}),
+					...(pathsRead.missing ? { missing: pathsRead.missing } : {}),
 					lang: params.lang,
 				});
 			} catch (err) {

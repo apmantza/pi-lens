@@ -78,6 +78,8 @@ import {
 import { compactRenderResult } from "./render-compact.js";
 import {
 	MAX_PATHS_ENTRIES,
+	type ModeResult,
+	nameMissingPaths,
 	PATHS_GLOB_CLAUSE,
 	readFilePath,
 	readPathsArgument,
@@ -981,6 +983,13 @@ export function createLensDiagnosticsTool(
 			const includeGenerated = params.includeGenerated === true;
 
 			const pathsScope: PathsScope | undefined = resolvePathsScope(pathEntries);
+			const named = <R extends ModeResult>(result: R) =>
+				nameMissingPaths(
+					result,
+					cwd,
+					[...(pathsRead.missing ?? []), ...(singleRead?.missing ?? [])],
+					pathEntries.length,
+				);
 
 			// Escape aborts the agent *turn*, which fires ctx.signal (the turn-wired
 			// abort); the positional signal is the tool-call signal. A registered
@@ -1043,22 +1052,24 @@ export function createLensDiagnosticsTool(
 				const scopedStalePaths = stalePaths.filter(
 					createScopedFileFilter(cwd, pathsScope),
 				);
-				return formatAllMode(
-					cwd,
-					severity,
-					undefined,
-					undefined,
-					scopedStalePaths.length,
-					pathsScope,
-					undefined,
-					{ stalePaths: scopedStalePaths, host: ctx.host ?? "pi" },
-					undefined,
-					blockerRecordsFor(getRuntime?.()?.blockers, {
-						host: ctx.host ?? "pi",
+				return named(
+					await formatAllMode(
 						cwd,
-						sessionId: ctx.sessionManager?.getSessionId?.(),
-					}),
-					{ params: auxiliaryParams },
+						severity,
+						undefined,
+						undefined,
+						scopedStalePaths.length,
+						pathsScope,
+						undefined,
+						{ stalePaths: scopedStalePaths, host: ctx.host ?? "pi" },
+						undefined,
+						blockerRecordsFor(getRuntime?.()?.blockers, {
+							host: ctx.host ?? "pi",
+							cwd,
+							sessionId: ctx.sessionManager?.getSessionId?.(),
+						}),
+						{ params: auxiliaryParams },
+					),
 				);
 			}
 			if (mode === "full") {
@@ -1070,46 +1081,50 @@ export function createLensDiagnosticsTool(
 				// Stream a throttled progress bar: the full scan is opaque for minutes
 				// otherwise.
 				const onProgress = makeProgressReporter(onUpdate);
-				return formatFullMode(cwd, severity, getLspService(), cacheManager, {
-					refreshRunners,
-					maxProjectFiles,
-					maxLspFiles,
-					includeGenerated,
-					signal: fullSignal,
-					wallClockMs: FULL_SCAN_WALL_CLOCK_MS,
-					onProgress,
-					onServerReady: repaintLspStatus,
-					pathsScope,
-					nextWriteIndex,
-					runtime: getRuntime?.(),
-					analysisRoot:
-						typeof params.analysisRoot === "string"
-							? params.analysisRoot
-							: undefined,
-					host: ctx.host ?? "pi",
-					sessionId: ctx.sessionManager?.getSessionId?.(),
-					// #4944: the sweep leaves an auxiliary the operator turned off
-					// (`--no-ast-grep`, `astGrep.enabled=false`) unstarted, as the
-					// `source=lsp` probe does; #5287: and an opt-in one they turned on.
-					// #6418: resolved per target file, so a nested project's switch
-					// decides that file.
-					...(getFlag && {
-						excludeServerIdsForFile: (filePath: string) =>
-							auxiliaryServersNotRun(
-								(name, path) => getFlag(name, path, cwd),
-								filePath,
-							),
+				return named(
+					await formatFullMode(cwd, severity, getLspService(), cacheManager, {
+						refreshRunners,
+						maxProjectFiles,
+						maxLspFiles,
+						includeGenerated,
+						signal: fullSignal,
+						wallClockMs: FULL_SCAN_WALL_CLOCK_MS,
+						onProgress,
+						onServerReady: repaintLspStatus,
+						pathsScope,
+						nextWriteIndex,
+						runtime: getRuntime?.(),
+						analysisRoot:
+							typeof params.analysisRoot === "string"
+								? params.analysisRoot
+								: undefined,
+						host: ctx.host ?? "pi",
+						sessionId: ctx.sessionManager?.getSessionId?.(),
+						// #4944: the sweep leaves an auxiliary the operator turned off
+						// (`--no-ast-grep`, `astGrep.enabled=false`) unstarted, as the
+						// `source=lsp` probe does; #5287: and an opt-in one they turned on.
+						// #6418: resolved per target file, so a nested project's switch
+						// decides that file.
+						...(getFlag && {
+							excludeServerIdsForFile: (filePath: string) =>
+								auxiliaryServersNotRun(
+									(name, path) => getFlag(name, path, cwd),
+									filePath,
+								),
+						}),
+						auxiliaryParams,
 					}),
-					auxiliaryParams,
-				});
+				);
 			}
-			return formatDeltaMode(
-				cacheManager,
-				cwd,
-				severity,
-				pathsScope,
-				ctx.host,
-				auxiliaryParams,
+			return named(
+				formatDeltaMode(
+					cacheManager,
+					cwd,
+					severity,
+					pathsScope,
+					ctx.host,
+					auxiliaryParams,
+				),
 			);
 		},
 	};
@@ -2156,17 +2171,6 @@ function pathsScopeCacheOnlyNote(scope: PathsScope | undefined): string {
 		"already dispatched this session — mode=delta/all can't see files it " +
 		"hasn't touched. Use mode=full to actively scan exactly these paths."
 	);
-}
-
-/** Short note listing paths entries that don't exist on disk (mode=full only — the wrapper use case passes git output, where a deleted-but-staged file WILL appear). */
-function pathsScopeMissingNote(scope: PathsScope | undefined): string {
-	if (!scope || scope.missing.length === 0) return "";
-	const shown = scope.missing.slice(0, 10).map((p) => path.basename(p));
-	const more =
-		scope.missing.length > shown.length
-			? ` (+${scope.missing.length - shown.length} more)`
-			: "";
-	return `\n\n⚠ Skipped ${scope.missing.length} path(s) not found on disk: ${shown.join(", ")}${more}`;
 }
 
 function createScopedFileFilter(
@@ -3567,7 +3571,6 @@ async function formatFullMode(
 			projectScanObservedAt,
 		);
 	}
-	const missingNote = pathsScopeMissingNote(pathsScope);
 	// #630: mirrors `tools/lsp-diagnostics.ts`'s `unconfirmedReasonClause`/
 	// `tallyConfirmation` semantic guarantee (never silently render
 	// unconfirmed as clean), adapted to this tool's own aggregate-summary
@@ -3960,8 +3963,7 @@ async function formatFullMode(
 		abortedNote +
 		freshNote +
 		cachedAgeNote +
-		cheapScanStatusNote +
-		missingNote;
+		cheapScanStatusNote;
 	const withheldText = withheldCompileNote(withheldCompile);
 	const formatted = await formatAllMode(
 		cwd,

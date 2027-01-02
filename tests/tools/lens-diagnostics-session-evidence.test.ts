@@ -392,6 +392,22 @@ describe("session diagnostic evidence", () => {
 		);
 	});
 
+	// #6883: a mode that still counts a finding keeps its answer; without the
+	// count this call is a bare "not found" error and the omission is lost.
+	it("keeps its answer over a deleted file it drops as stale, and names it (#6883)", async () => {
+		const target = file(path.join("src", "nope.ts"));
+		recordDiagnostics(target, []);
+		fs.unlinkSync(target);
+		const result = await run({ paths: [target] });
+		expect(result).not.toHaveProperty("isError", true);
+		expect(result.content[0]?.text).toContain(
+			"1 changed file omitted as stale",
+		);
+		expect(result.content[0]?.text).toContain(
+			`⚠ Skipped 1 path(s) not found on disk: ${path.join("src", "nope.ts")}`,
+		);
+	});
+
 	it("names a deleted stale path without claiming that a probe can validate it", async () => {
 		const target = file();
 		recordDiagnostics(target, []);

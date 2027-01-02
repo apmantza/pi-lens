@@ -11,11 +11,13 @@
  * than on a missing module.
  */
 import { describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import type { LineageHandle } from "../../clients/session-scope.js";
 import { createAstGrepReplaceTool } from "../../tools/ast-grep-replace.js";
+import { setupTestEnvironment } from "./test-utils.js";
 
 const MUTATION_BRIDGE_KEY = Symbol.for("pi-lens:mutation-bridge");
 
@@ -257,24 +259,34 @@ describe("#5239 the apply records the files it rewrote", () => {
 					...(withFix && { withFix }),
 				});
 				vi.spyOn(client, "ensureAvailable").mockResolvedValue(true);
-				const tool = createAstGrepReplaceTool(client);
-				const result = await tool.execute(
-					"call-5244-r4",
-					{
-						pattern: "var $X",
-						rewrite: "let $X",
-						lang: "typescript",
-						insideKind: "function_declaration",
-						paths: ["src/a.ts", "src/b.ts"],
-						apply: true,
-					},
-					new AbortController().signal,
-					undefined,
-					{ cwd: process.cwd() },
-				);
-				expect(result.isError).toBe(true);
-				expect(result.details).toEqual(expected);
-				expect(recorded.map((r) => r.filePath)).toEqual([abs("src/a.ts")]);
+				// #6883: the entries have to exist; the fake runner answers by name.
+				const env = setupTestEnvironment("sg-bridge-6883-");
+				const onDisk = ["a.ts", "b.ts"].map((n) => path.join(env.tmpDir, n));
+				try {
+					for (const file of onDisk) fs.writeFileSync(file, "var x;\n");
+					const tool = createAstGrepReplaceTool(client);
+					const result = await tool.execute(
+						"call-5244-r4",
+						{
+							pattern: "var $X",
+							rewrite: "let $X",
+							lang: "typescript",
+							insideKind: "function_declaration",
+							paths: onDisk,
+							apply: true,
+						},
+						new AbortController().signal,
+						undefined,
+						{ cwd: process.cwd() },
+					);
+					expect(result.isError).toBe(true);
+					expect(result.details).toEqual(expected);
+					// The record names the match's file (`src/a.ts`, from the fake
+					// runner) under the session cwd, not the entry given in `paths`.
+					expect(recorded.map((r) => r.filePath)).toEqual([abs("src/a.ts")]);
+				} finally {
+					env.cleanup();
+				}
 			},
 		);
 
@@ -503,7 +515,7 @@ describe("#4187 R4-1 ast_grep_replace's apply record names its call", () => {
 				pattern: "var $X",
 				rewrite: "let $X",
 				lang: "typescript",
-				paths: ["src"],
+				paths: ["tools"],
 				apply: true,
 			},
 			new AbortController().signal,

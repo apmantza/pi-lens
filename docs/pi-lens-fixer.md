@@ -512,7 +512,11 @@ unfilled `<...>` placeholder is incomplete.
   `pending: <the run id or the gating checks>`.
 - **Platform.** Name the Windows cell, the shim assertion or the run id that
   exercised the path. If only CI will, say so (`exercised: CI Windows cell
-  only`).
+  only`). A test that expects a path uses the separator the product
+  prints on that line. `showPath` prints the native one: build it with
+  `path.join`. `toProjectRelativePath` and `toPosix` print `/`. The wrong one
+  passes on Linux and reds the Windows leg
+  (recurrence: #6885, #6889, #6891, three in one day).
 
 ```
 ## Self-attack
