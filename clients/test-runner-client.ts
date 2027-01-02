@@ -65,6 +65,7 @@ import { safeSpawnAsync } from "./safe-spawn.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
 import { stripAnsi } from "./sanitize.js";
 import { resolveGitCheckout } from "./review-graph/git-identity.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 
 // --- Types ---
@@ -521,7 +522,9 @@ function readGradleCounts(
 	testFile: string,
 	spawnCwd: string,
 ): { passed: number; skipped: number } | undefined {
-	const tasks = [...output.matchAll(/^> Task \S*:test(?: ([A-Z-]+))?\r?$/gm)];
+	const tasks = [
+		...normalizeToLF(output).matchAll(/^> Task \S*:test(?: ([A-Z-]+))?$/gm),
+	];
 	// Gradle writes no report for such a task; an older one may remain.
 	if (tasks.length > 0 && tasks.every((t) => t[1] === "NO-SOURCE"))
 		return { passed: 0, skipped: 0 };
@@ -3255,7 +3258,9 @@ export class TestRunnerClient {
 		} else if (
 			runner === "maven" &&
 			exitCode === 0 &&
-			/^\[INFO\] (?:No tests to run\.|Tests are skipped\.)\r?$/m.test(output)
+			/^\[INFO\] (?:No tests to run\.|Tests are skipped\.)$/m.test(
+				normalizeToLF(output),
+			)
 		) {
 			matched = true;
 		}
