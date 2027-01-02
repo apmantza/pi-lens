@@ -1771,6 +1771,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"which programs git starts from a repository's own settings is git's behaviour; a stub starts none",
 	},
+	"real-process-spawn:clients/word-index-per-edit.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"a walk keeps a tracked file an ignore pattern names; the edit path must answer as git does, which needs a real index",
+	},
 	"real-process-spawn:clients/worker-home-pin-hermeticity.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2901,6 +2906,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"the session-start warm is a fire-and-forget promise inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the record it writes",
+	},
+	"ungoverned-wait-for:index-6776-live-index.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"a real pi session builds and saves its index in the background; the wait ends on the saved file",
 	},
 	// 2026-12-24: the start-up scan's project-code admission.
 	// 2027-01-01 (#6797): pi's order of turn end and commit needs a real session.

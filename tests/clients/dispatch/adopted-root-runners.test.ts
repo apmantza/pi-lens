@@ -34,6 +34,7 @@ import { analyzeFile } from "../../../clients/mcp/analyze.js";
 import { acquireWarmWordIndex } from "../../../clients/word-index-live.js";
 import {
 	buildWordIndex,
+	notifyWordIndexPublished,
 	serializeWordIndex,
 	wordIndexPostingHits,
 } from "../../../clients/word-index.js";
@@ -1141,7 +1142,11 @@ describe("#4242 adopted-root runner allowlist", () => {
 			const sessionIndex = buildWordIndex([
 				{ path: filePath, content: "oldWidget\n" },
 			]);
-			acquireWarmWordIndex(fixture.sessionRoot, sessionIndex).release();
+			notifyWordIndexPublished(
+				fixture.sessionRoot,
+				sessionIndex,
+				"session_start",
+			);
 
 			await analyzeFile(filePath, fixture.sessionRoot, {
 				flags: { "no-lsp": true },
@@ -1166,6 +1171,7 @@ describe("#4242 adopted-root runner allowlist", () => {
 				{ path: sessionFile, content: sessionContent },
 			]);
 			expect(wordIndex.docCount).toBe(1);
+			notifyWordIndexPublished(fixture.sessionRoot, wordIndex, "session_start");
 
 			const adoptedFile = path.join(fixture.adoptedRoot, "adopted-widget.sh");
 			fs.writeFileSync(adoptedFile, "adopted_widget() { echo widget; }\n");
@@ -1179,7 +1185,6 @@ describe("#4242 adopted-root runner allowlist", () => {
 					toolName: "write",
 					dbg: () => {},
 					getFlag: () => false,
-					wordIndex,
 				},
 				{
 					biomeClient: new BiomeClient(),

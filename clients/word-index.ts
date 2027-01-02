@@ -1028,6 +1028,12 @@ export type WordIndexPreflightFiles = Array<{
 	size: number;
 }> & { truncated: boolean };
 
+/** What the word index admits: these walk options, for a build and for one edit. */
+export const WORD_INDEX_WALK = {
+	prioritizeCodeKinds: true,
+	includeNamedFiles: true,
+} as const;
+
 /**
  * Collect the bounded `{path, content}` doc set `buildWordIndex` consumes —
  * the ONE file-walk-and-read implementation shared by every build path
@@ -1072,8 +1078,7 @@ export async function collectWordIndexDocs(
 		? preflightFiles.map((file) => file.path)
 		: await collectSourceFilesAsync(root, {
 				maxFiles,
-				prioritizeCodeKinds: true,
-				includeNamedFiles: true,
+				...WORD_INDEX_WALK,
 			});
 	const truncated = preflightFiles?.truncated ?? files.length === maxFiles;
 	const docs = Object.assign(
@@ -1219,8 +1224,7 @@ export async function refreshWordIndexIncrementally(
 	const sourceWalkStartMs = Date.now();
 	const walked = await collectSourceFilesAsync(root, {
 		maxFiles,
-		prioritizeCodeKinds: true,
-		includeNamedFiles: true,
+		...WORD_INDEX_WALK,
 	});
 	const sourceWalkMs = Date.now() - sourceWalkStartMs;
 	if (!shouldContinue()) throw new Error("word index refresh superseded");

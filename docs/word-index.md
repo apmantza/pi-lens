@@ -95,92 +95,24 @@ single bounded background build (`triggerBackgroundWordIndexBuild`, deduped
 per resolved cwd) and returns `available: false` with an honest retry hint
 immediately (#348 phase 1, decision 3).
 
-## Warm per-edit maintenance (#348 phase 2)
+## Warm per-edit maintenance (#348 phase 2, #6776)
 
-After each edit or delete, `refreshWordIndexForFile`
-(`clients/word-index-live.ts`) updates the warm in-memory index instead of
-waiting for the next full rebuild; pi, the after-edit hook and
-`pilens_analyze` share it:
-
-- A **forward index** (`WordIndex.forward`: file → token → distinct-line
-  count) records exactly what each file contributed, so a single-document
-  replace (`updateWordIndexDocument`) only touches that file's own tokens —
-  no scan of unrelated postings. `removeWordIndexDocument` is the same
-  operation in reverse.
-- Indexes without a forward map (pre-phase-2, or deserialized from an older
-  snapshot shape) refuse the incremental update and fall back to the next
-  full rebuild — never a partially-consistent patch.
-- A file over `WORD_INDEX_MAX_BYTES` is removed from the index rather than
-  partially indexed.
-- The incremental path is **equivalence-tested** against a from-scratch
-  rebuild: `tests/clients/word-index-incremental.test.ts` asserts that k
-  incremental edits produce the same index a full rebuild over the same end
-  state would.
-- Persistence is **debounced**, not synchronous per edit — a burst of edits
-  coalesces into one write after a quiet window (default 1500ms, override
-  via `PI_LENS_WORD_INDEX_PERSIST_DEBOUNCE_MS`), reusing the same
-  `createDebounceScheduler` primitive the review graph's persist path uses
-  (`scheduleWordIndexPersist`, `clients/word-index.ts`).
-- The serialized form (`serializeWordIndex`'s memo) doubles as the incremental
-  cache: it is kept while a run edits, so each persist re-flattens only the
-  edited files' tokens, and released once per run at `agent_settled` for the
-  session that settled (`releaseWordIndexMemoAtSettle`), plus a stalled-run
-  backstop (`PI_LENS_WORD_INDEX_MEMO_BACKSTOP_MS`, default 10 minutes). The
-  first persist after a release is a full re-serialize.
-
-## Surfaces
-
-- **pi tool `symbol_search`** (`tools/symbol-search.ts`) and **MCP
-  `pilens_symbol_search`** (`mcp/server.ts`) both call the same engine
-  function, `symbolSearch()` in `clients/lens-engine.ts`.
-- First step of the **discovery funnel**: `symbol_search` finds candidate
-  files by identifier → `module_report` explains one → `read_symbol` reads
-  the exact body. See [docs/module-report-read-symbol.md](module-report-read-symbol.md)
-  for the second half of that chain.
-- **One rendered table (#5104)**: both surfaces print a header, one row per
-  hit, and a footer, rendered by `renderCompactSymbolSearch()` in
-  `clients/lens-engine.ts` — neither appends a JSON payload or a fenced
-  block. A row is
-  `  1. <file> <startLine> (score 0.82, 3 hit(s)[, fanIn 4][, complexity 7])`:
-  the path relative to the query's `cwd`, the hit's single best-matching line,
-  the BM25 score and hit count, then the graph annotations when the cached
-  review graph is warm (`fanIn 0` means no known importers, so it prints).
-  `startLine` and `endLine` are that one line — no synthesized whole-file
-  span — so read it with `offset=startLine, limit=1`, or call `module_report`
-  on `file` for the real outline. The footer carries index coverage
-  (`capped — results may be incomplete` on a truncated index), the MCP-only
-  staleness note below, and one next-step line naming the top-ranked hit
-  (`module_report <file>` on pi, `pilens_module_report <file>` on MCP). On pi, `details`
-  keeps `{ available, query, count, coverage }` (MCP has no `details`); the rows carry everything the
-  dropped JSON did (annotations, and the next step that replaces
-  `suggestedNext`).
-- **Staleness hint (MCP only, #536)**: `symbolSearch()` returns
-  `snapshotGeneratedAt` (the backing project snapshot's `generatedAt`); the
-  MCP handler turns an old timestamp into a human staleness note
-  (`graphStalenessNote` in `mcp/server.ts`) suggesting `pilens_analyze`
-  or `pilens_session_start`. The pi tool surface omits
-  this field — its index is kept warm per-edit, so staleness isn't a
-  concern there the way it is for a possibly-idle MCP session.
-
-## MCP freshness
-
-A warm-mode `pilens_analyze` call also updates the word index synchronously
-in memory (same #536 seam that maintains the review graph), so a
-`pilens_symbol_search` immediately following an analyze in the same process
-sees the update before the debounced disk persist flushes (#536/#539,
-`getOrLoadWarmWordIndex` in `clients/mcp/analyze.ts`). `symbolSearch()`
-prefers this warm copy over a fresh disk read whenever one is cached for
-the cwd, falling back to the stateless snapshot read otherwise.
+One live index per root, owned by `clients/word-index-live.ts`. A session_start
+publish makes the session's index that object, and a search reads it. After
+each edit or delete, `refreshWordIndexForFile` admits only what a full build
+admits and replaces or drops the document. With no live index the path is noted
+and applied at the next publish or load; only `pilens_analyze` (and the hook
+through it) loads the stored copy on an edit, since no session may publish in
+that process.
 
 ## Caps and boundaries
 
 - **≤6000 files, ≤512KB per file** (the file cap is passed into the walk;
   `WORD_INDEX_MAX_BYTES` in `clients/word-index.ts`) — shared by every
   build path and the per-edit update path alike.
-- **Deletions aren't plumbed at the per-edit seam** — the cascade only ever
-  sees an edited file's post-write content, never a delete event. A removed
-  file ages out at the next full rebuild (session-start lifecycle), the
-  same scope boundary the review graph accepts for deletes.
+- **Deletes** reach the index for files the agent deletes (a removed folder
+  drops every document under it). A delete made outside the agent ages out at
+  the next session-start refresh.
 - **What it is not**: not a substring/trigram index — raw substring search
   is `grep`'s job, not this index's. Not a semantic/embedding index — no
   vector store, no model call; pure deterministic BM25 over identifier

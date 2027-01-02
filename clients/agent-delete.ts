@@ -8,7 +8,6 @@
  * kept its clean row or its old finding. A folder reached no server at all,
  * because no server is asked about a path with no extension.
  */
-import type { WordIndex } from "./word-index.js";
 import { refreshWordIndexForFile } from "./word-index-live.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
@@ -59,8 +58,6 @@ export interface AgentDeletes {
 	source: string;
 	runtime?: AgentDeleteRuntime | undefined;
 	readGuard?: AgentDeleteReadGuard | undefined;
-	/** The search index pi's session holds (`refreshWordIndexForFile`). */
-	wordIndex?: WordIndex | null;
 	/** False under `--no-lsp`: no server is told, every other store is. */
 	lsp?: boolean;
 }
@@ -170,11 +167,9 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 				| GoneImportersResult
 				| undefined;
 		}
-		// #6776: search stops naming what is gone.
-		for (const file of paths.flatMap(({ files }) => files))
-			await refreshWordIndexForFile(file, args.root, {
-				sessionIndex: args.wordIndex,
-			});
+		// #6776: search stops naming what is gone, and everything under it.
+		for (const filePath of args.gone)
+			await refreshWordIndexForFile(filePath, args.root);
 		logLatency({
 			type: "phase",
 			phase: "agent_delete_published",

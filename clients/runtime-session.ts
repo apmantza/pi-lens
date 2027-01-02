@@ -138,6 +138,9 @@ import { shouldAutoInstallTool } from "./tool-policy.js";
 import { isWarmAttached } from "./warm-attach.js";
 import { setSessionLanguages } from "./widget-state.js";
 import { logWordIndex } from "./word-index-logger.js";
+// Subscribes to the publish seam before a session publishes (#6776).
+import "./word-index-live.js";
+import { notifyWordIndexPublished as publishHydratedIndex } from "./word-index.js";
 import { resetOpaqueMutationState } from "./opaque-mutation-scan.js";
 import {
 	primePersistedMutationAttribution,
@@ -831,6 +834,8 @@ async function readSequenceAndHydrateFreshSnapshot(args: {
 	const freshSnapshot = snapshotFresh ? snapshot : null;
 	if (freshSnapshot) {
 		hydrateRuntimeFromProjectSnapshot(runtime, freshSnapshot);
+		if (runtime.wordIndex)
+			publishHydratedIndex(snapshotRoot, runtime.wordIndex, "session_start");
 	}
 	return freshSnapshot;
 }

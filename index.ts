@@ -1519,7 +1519,6 @@ function activateExtension(
 					source: "bridge-delete",
 					runtime,
 					readGuard: runtime.readGuard,
-					wordIndex: runtime.wordIndex,
 					lsp,
 				}),
 			),

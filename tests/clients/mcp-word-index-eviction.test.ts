@@ -123,7 +123,7 @@ describe("MCP warm word-index lifecycle (#1370)", () => {
 				content: "export const otherSymbol = true;",
 			},
 		]);
-		notifyWordIndexPublished(cwd, published, "session_start");
+		notifyWordIndexPublished(cwd, published, "cold_query");
 
 		// The entry stays the copy every `pilens_analyze` edit is applied to in
 		// place, so an unpersisted edit cannot be dropped by a publish.
@@ -163,7 +163,7 @@ describe("MCP warm word-index lifecycle (#1370)", () => {
 		// The build that publishes holds MORE documents than the live entry, which
 		// is exactly the shape a "keep the larger index" widening would replace.
 		expect(published.docCount).toBeGreaterThan(liveIndex.docCount);
-		notifyWordIndexPublished(cwd, published, "session_start");
+		notifyWordIndexPublished(cwd, published, "cold_query");
 
 		expect(warmIndexFor(cwd)).toBe(liveIndex);
 		expect(searchWordIndex(warmIndexFor(cwd)!, "pending edit")).toHaveLength(1);

@@ -1533,7 +1533,6 @@ async function dispatchPipelineAnalysis(args: {
 				// The settle clock is live because the deferred cascade may reach its
 				// budget derivation before or after turn_end starts waiting.
 				turnEndCascadeSettleStart: () => runtime.getTurnEndCascadeSettleStart(),
-				wordIndex: runtime.wordIndex,
 				sessionGeneration,
 				// #6296 r5: the owner's cascade cell object, captured at handler entry.
 				cascadeOwner,
@@ -3303,7 +3302,6 @@ export async function handleToolResult(
 					source: "bash-delete",
 					runtime,
 					readGuard: deps.readGuard,
-					wordIndex: runtime.wordIndex,
 					lsp: !getFlag("no-lsp"),
 				}),
 				{

@@ -150,7 +150,6 @@ import { classifyTreeSitterWasmError } from "./tree-sitter-client.js";
 import { BoundedLruCache } from "./bounded-cache.js";
 import type { RuffClient } from "./ruff-client.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import type { WordIndex } from "./word-index.js";
 import { refreshWordIndexForFile } from "./word-index-live.js";
 import { getAmbientAbortSignal, safeSpawnAsync } from "./safe-spawn.js";
 import { probeToolAsync } from "./tool-probe.js";
@@ -420,8 +419,6 @@ export interface PipelineContext {
 	};
 	/** Current turn_end cascade settle start, or undefined outside that wait. */
 	turnEndCascadeSettleStart?: () => number | undefined;
-	/** The index pi's session holds (`refreshWordIndexForFile`). */
-	wordIndex?: WordIndex | null;
 	/**
 	 * #3512: the session current when this pipeline was dispatched, handed to
 	 * the deferred cascade so a touch it records after a same-cwd replacement
@@ -2754,7 +2751,6 @@ async function analysePipeline(
 	// #6776: the search index follows the edit itself, whatever the checks and
 	// the cascade below find.
 	await refreshWordIndexForFile(filePath, ctx.projectRoot ?? cwd, {
-		sessionIndex: ctx.wordIndex,
 		dbg,
 	});
 

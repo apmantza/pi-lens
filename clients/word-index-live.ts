@@ -2,7 +2,8 @@
  * The live word index of each root in this process, and the one way an edited
  * file gets into it (#6776). pi's edits, the after-edit hook's, an agent's
  * delete and `pilens_analyze` call `refreshWordIndexForFile`; searches read the
- * same object through `acquireWarmWordIndex`.
+ * same object through `acquireWarmWordIndex`. A session_start publish makes the
+ * session's own index that object, so a root never has two.
  */
 import * as fs from "node:fs";
 
@@ -10,17 +11,26 @@ import { canWriteAnalysisRoot, resolveAnalysisRoot } from "./analysis-root.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
+import { getProjectIgnoreMatcher } from "./file-utils.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
-import { normalizeMapKey, resolveUnfolded } from "./path-utils.js";
+import {
+	normalizeMapKey,
+	relativeInside,
+	resolveUnfolded,
+} from "./path-utils.js";
 import { loadProjectSnapshot } from "./project-snapshot.js";
+import { isSourceWalkFile } from "./source-filter.js";
 import { logWordIndex } from "./word-index-logger.js";
 import {
 	deserializeWordIndex,
+	removeWordIndexDocument,
 	removeWordIndexDocumentAsync,
 	scheduleWordIndexPersist,
 	setWordIndexPublishedListener,
+	updateWordIndexDocument,
 	updateWordIndexDocumentForEdit,
 	WORD_INDEX_MAX_BYTES,
+	WORD_INDEX_WALK,
 	type WordIndex,
 	type WordIndexPublishTrigger,
 } from "./word-index.js";
@@ -34,6 +44,15 @@ interface WarmWordIndexEntry {
 	leases: number;
 	lastUsedAt: number;
 	generation: number;
+	/** The stored copy has been read, or a publish made it moot. */
+	loaded: boolean;
+	/** A session holds this index in memory, so idle time frees nothing. */
+	held: boolean;
+	/**
+	 * Files refreshed since the last publish, which may have read older text.
+	 * One per distinct path; cleared by a publish, dropped with the entry.
+	 */
+	noted: PathKeyedMap<true>;
 }
 
 const warmWordIndexes = new PathKeyedMap<WarmWordIndexEntry>(normalizeMapKey);
@@ -80,6 +99,7 @@ function scheduleWarmWordIndexIdleEviction(
 	entry: WarmWordIndexEntry,
 ): void {
 	clearWarmWordIndexTimer(entry);
+	if (entry.held) return;
 	const generation = ++entry.generation;
 	const timer = setTimeout(() => {
 		entry.timer = undefined;
@@ -117,33 +137,91 @@ function usableWarmWordIndex(
 	return index?.forward ? index : undefined;
 }
 
-/**
- * Look up (loading from the persisted snapshot on first use per cwd) the live
- * in-memory word index of this process: edits change it in place and
- * `symbolSearch()` (clients/lens-engine.ts) reads it, so a query right after an
- * edit does not wait for the debounced persist.
- */
-export function acquireWarmWordIndex(
-	cwd: string,
-	sessionIndex?: WordIndex | null,
-): WarmWordIndexLease {
-	const key = resolveUnfolded(cwd);
+function entryFor(key: string): WarmWordIndexEntry {
 	let entry = warmWordIndexes.get(key);
 	if (!entry) {
-		const snapshot = loadProjectSnapshot(key);
-		const index = usableWarmWordIndex(
-			deserializeWordIndex(snapshot?.wordIndex) ?? undefined,
-		);
 		entry = {
-			index,
+			index: undefined,
 			timer: undefined,
 			leases: 0,
 			lastUsedAt: Date.now(),
 			generation: 0,
+			loaded: false,
+			held: false,
+			noted: new PathKeyedMap<true>(normalizeMapKey),
 		};
 		warmWordIndexes.set(key, entry);
 	}
-	entry.index = usableWarmWordIndex(sessionIndex ?? undefined) ?? entry.index;
+	return entry;
+}
+
+/** What the index must do to match `absPath` on disk now. */
+function planRefresh(
+	index: WordIndex,
+	root: string,
+	absPath: string,
+): { drop: string[]; content?: string } {
+	if (!fs.existsSync(absPath)) {
+		if (index.docLengths.has(absPath)) return { drop: [absPath] };
+		// A folder: its documents are only known to the index.
+		return {
+			drop: [...index.docLengths.keys()].filter(
+				(file) => relativeInside(absPath, file) !== undefined,
+			),
+		};
+	}
+	if (!isSourceWalkFile(root, absPath, WORD_INDEX_WALK))
+		return { drop: [absPath] };
+	const content = fs.readFileSync(absPath, "utf8");
+	return Buffer.byteLength(content, "utf-8") > WORD_INDEX_MAX_BYTES
+		? { drop: [absPath] }
+		: { drop: [], content };
+}
+
+function recordRefreshFailure(absPath: string, err: unknown): void {
+	// Best-effort: the edit's checks and its answer do not depend on search.
+	recordDegradationOnce({
+		kind: "word-index-refresh-failed",
+		subject: absPath,
+		reason: err instanceof Error ? err.message : String(err),
+	});
+}
+
+/** Bring a just-loaded or just-published index up to the noted files, now. */
+function applyNoted(key: string, entry: WarmWordIndexEntry): void {
+	const { index } = entry;
+	if (!index || entry.noted.size === 0) return;
+	for (const absPath of entry.noted.keys()) {
+		try {
+			const { drop, content } = planRefresh(index, key, absPath);
+			for (const file of drop) removeWordIndexDocument(index, file);
+			if (content !== undefined)
+				updateWordIndexDocument(index, { path: absPath, content });
+		} catch (err) {
+			recordRefreshFailure(absPath, err);
+		}
+	}
+	scheduleWordIndexPersist(key, index);
+}
+
+/**
+ * The live index of this process for `cwd`: edits change it in place and
+ * `symbolSearch()` (clients/lens-engine.ts) reads it. With `load`, a root that
+ * has none reads the stored copy, once.
+ */
+export function acquireWarmWordIndex(
+	cwd: string,
+	{ load = true }: { load?: boolean } = {},
+): WarmWordIndexLease {
+	const key = resolveUnfolded(cwd);
+	const entry = entryFor(key);
+	if (load && !entry.loaded) {
+		entry.loaded = true;
+		entry.index = usableWarmWordIndex(
+			deserializeWordIndex(loadProjectSnapshot(key)?.wordIndex) ?? undefined,
+		);
+		applyNoted(key, entry);
+	}
 	entry.leases++;
 	entry.lastUsedAt = Date.now();
 	scheduleWarmWordIndexIdleEviction(key, entry);
@@ -165,13 +243,9 @@ export function acquireWarmWordIndex(
 }
 
 /**
- * #4583: adopt a just-published index into the warm entry that was created
- * while that build was still running. Two guards, both load-bearing:
- *  - only an entry with NO index changes. A live entry is the copy every
- *    `pilens_analyze` edit is applied to in place and re-persisted on a
- *    debounce, so replacing it would drop edits that have not landed yet.
- *  - only the entry for the publishing root changes (the map key), so a build
- *    for one project never fills another project's empty entry.
+ * A session_start publish IS the live index of its root from here on. A
+ * cold_query build (#4583) only fills an entry that holds none: a live one has
+ * edits the build may not have read.
  */
 function adoptPublishedWarmWordIndex(
 	cwd: string,
@@ -181,11 +255,17 @@ function adoptPublishedWarmWordIndex(
 	const index = usableWarmWordIndex(published);
 	if (!index) return;
 	const key = resolveUnfolded(cwd);
-	const entry = warmWordIndexes.get(key);
-	if (!entry || entry.index) return;
+	const session = trigger === "session_start";
+	const entry = session ? entryFor(key) : warmWordIndexes.get(key);
+	if (!entry || (!session && entry.index)) return;
 	entry.index = index;
+	entry.loaded = true;
+	entry.held = session;
 	entry.lastUsedAt = Date.now();
+	applyNoted(key, entry);
+	entry.noted.clear();
 	scheduleWarmWordIndexIdleEviction(key, entry);
+	enforceWarmWordIndexLruCap();
 	logWordIndex({
 		phase: "warm_cache_adopted",
 		cwd: key,
@@ -225,64 +305,55 @@ export function _getWarmWordIndexCacheStateForTests(): {
 
 /**
  * Bring the index of `root` up to `filePath` as it is on disk: replace the
- * document, or drop it when the file is gone or over the size cap, and schedule
- * the persist. No index loaded and no snapshot to load: nothing to do, an edit
- * never builds one. `sessionIndex` is the index pi's session holds; it becomes
- * the live one, so pi's search and its edits never answer from two copies.
+ * document, or drop it (and what was under it) when the path is gone, over the
+ * size cap or not what a build admits. An edit never builds an index. With no
+ * live one the path is noted for the next publish or load; `load` asks for the
+ * stored copy now, for a process no session publishes into.
  */
 export async function refreshWordIndexForFile(
 	filePath: string,
 	root: string,
-	options: {
-		sessionIndex?: WordIndex | null;
-		dbg?: (msg: string) => void;
-	} = {},
+	options: { load?: boolean; dbg?: (msg: string) => void } = {},
 ): Promise<void> {
 	const absPath = resolveUnfolded(filePath);
-	const lease = acquireWarmWordIndex(root, options.sessionIndex);
 	try {
-		const { index } = lease;
-		if (!index) return;
-		// Read and queued with no await between, so two updates of one file land
-		// in the order they read it.
-		const content = fs.existsSync(absPath)
-			? fs.readFileSync(absPath, "utf8")
-			: undefined;
-		// #4242: the index is session state, so only a file the session owns may
-		// enter it. Asked once a write is otherwise due, so the record names a
-		// real refusal.
-		if (!canWriteAnalysisRoot(resolveAnalysisRoot(absPath, root))) {
-			emitBounded(
-				"adopted_root_writer_skipped",
-				`${absPath}:word-index`,
-				{
-					filePath: absPath,
-					durationMs: 0,
-					metadata: { writer: "word-index" },
-				},
-				{
-					ledgerKind: "adopted-root-writer-skipped",
-					risingEdgePer: "identity",
-				},
-			);
-			return;
+		const lease = acquireWarmWordIndex(root, { load: options.load === true });
+		try {
+			const { index } = lease;
+			// #4242: the index is session state, so only a file the session owns
+			// may enter it. Only a refusal an index would have taken is recorded.
+			if (!canWriteAnalysisRoot(resolveAnalysisRoot(absPath, root))) {
+				if (!index) return;
+				emitBounded(
+					"adopted_root_writer_skipped",
+					`${absPath}:word-index`,
+					{
+						filePath: absPath,
+						durationMs: 0,
+						metadata: { writer: "word-index" },
+					},
+					{
+						ledgerKind: "adopted-root-writer-skipped",
+						risingEdgePer: "identity",
+					},
+				);
+				return;
+			}
+			entryFor(resolveUnfolded(root)).noted.set(absPath, true);
+			if (!index) return;
+			// A walk keeps a tracked file that an ignore pattern names.
+			await getProjectIgnoreMatcher(resolveUnfolded(root)).ensureTrackedIndex();
+			// Read and queued with no await between, so two updates of one file
+			// land in the order they read it.
+			const { drop, content } = planRefresh(index, root, absPath);
+			for (const file of drop) await removeWordIndexDocumentAsync(index, file);
+			if (content !== undefined)
+				await updateWordIndexDocumentForEdit(index, { path: absPath, content });
+			scheduleWordIndexPersist(root, index, options.dbg);
+		} finally {
+			lease.release();
 		}
-		if (
-			content === undefined ||
-			Buffer.byteLength(content, "utf-8") > WORD_INDEX_MAX_BYTES
-		)
-			await removeWordIndexDocumentAsync(index, absPath);
-		else
-			await updateWordIndexDocumentForEdit(index, { path: absPath, content });
-		scheduleWordIndexPersist(root, index, options.dbg);
 	} catch (err) {
-		// Best-effort: the edit's checks and its answer do not depend on search.
-		recordDegradationOnce({
-			kind: "word-index-refresh-failed",
-			subject: absPath,
-			reason: err instanceof Error ? err.message : String(err),
-		});
-	} finally {
-		lease.release();
+		recordRefreshFailure(absPath, err);
 	}
 }

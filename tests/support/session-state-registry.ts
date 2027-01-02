@@ -2614,7 +2614,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"word-index-live.ts": {
 		ownerKey: "project",
 		reason:
-			"warm word-index cache keyed by path with its own freshness check, moved from mcp/analyze.ts (#6776); idle and LRU eviction bound it, and a session start hands its own index to the entry on the next edit or search.",
+			"warm word-index cache keyed by path with its own freshness check, moved from mcp/analyze.ts (#6776); idle and LRU eviction bound it, a session_start publish makes the session's index the entry, which idle time then keeps.",
 	},
 	"word-index-store.ts": {
 		ownerKey: "project",

@@ -450,7 +450,9 @@ export async function analyzeFile(
 		}
 	}
 	// #6776: with a blocker too; no later step of this host brings the edit in.
-	if (options.refreshCaches) await refreshWordIndexForFile(absPath, cwd);
+	// `load`: no session may publish here, and the stored copy must stay current.
+	if (options.refreshCaches)
+		await refreshWordIndexForFile(absPath, cwd, { load: true });
 
 	const latencyReport = result.latencyReport;
 	// #3752: the listed set, not just `result.diagnostics`, so every count above

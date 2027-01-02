@@ -1,3 +1,5 @@
+// flake-shape: real-process-spawn — whether an ignored file is tracked is
+// git's answer; a stub would restate the rule under test.
 /**
  * #6776 (was #348 phase 2) — `refreshWordIndexForFile`, the one way an edited
  * file gets into the index, and its cold rule: nothing loaded and no snapshot
@@ -6,7 +8,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { publishAgentDeletes } from "../../clients/agent-delete.js";
 import { BiomeClient } from "../../clients/biome-client.js";
 import { FormatService } from "../../clients/format-service.js";
@@ -14,6 +16,8 @@ import { runPipeline } from "../../clients/pipeline.js";
 import {
 	flushProjectSnapshotPersistsForTests,
 	loadProjectSnapshot,
+	PROJECT_SNAPSHOT_VERSION,
+	saveProjectSnapshot,
 } from "../../clients/project-snapshot.js";
 import { RuffClient } from "../../clients/ruff-client.js";
 import {
@@ -22,8 +26,12 @@ import {
 } from "../../clients/degradation-ledger.js";
 import {
 	buildWordIndex,
+	collectWordIndexDocs,
 	deserializeWordIndex,
 	flushWordIndexPersistsForTests,
+	notifyWordIndexPublished,
+	serializeWordIndex,
+	type WordIndex,
 	WORD_INDEX_MAX_BYTES,
 	wordIndexPostingHits,
 } from "../../clients/word-index.js";
@@ -33,8 +41,37 @@ import {
 	acquireWarmWordIndex,
 	refreshWordIndexForFile,
 } from "../../clients/word-index-live.js";
+import { execFileSync } from "../support/git-fixture-env.js";
 import { countClockReads } from "../support/perf-harness.js";
 import { setupTestEnvironment } from "./test-utils.js";
+
+/** A session_start publish: `index` is the root's live one from here. */
+const publish = (root: string, index: WordIndex) =>
+	notifyWordIndexPublished(root, index, "session_start");
+
+function persist(root: string, index: WordIndex): void {
+	saveProjectSnapshot(root, {
+		version: PROJECT_SNAPSHOT_VERSION,
+		projectRoot: root,
+		generatedAt: new Date().toISOString(),
+		seq: 0,
+		files: {},
+		symbols: {},
+		reverseDeps: {},
+		cachedExports: [],
+		wordIndex: serializeWordIndex(index),
+	});
+	flushProjectSnapshotPersistsForTests();
+}
+
+const live = (root: string): WordIndex | undefined => {
+	const lease = acquireWarmWordIndex(root, { load: false });
+	lease.release();
+	return lease.index;
+};
+
+const hits = (index: WordIndex | undefined, token: string) =>
+	index ? wordIndexPostingHits(index, token).map((hit) => hit.file) : [];
 
 describe("refreshWordIndexForFile (#6776)", () => {
 	beforeEach(() => {
@@ -54,7 +91,8 @@ describe("refreshWordIndexForFile (#6776)", () => {
 			const sessionIndex = buildWordIndex([
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
-			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
+			publish(env.tmpDir, sessionIndex);
+			await refreshWordIndexForFile(filePath, env.tmpDir);
 
 			expect(sessionIndex.postings.has("oldwidget")).toBe(false);
 			expect(
@@ -96,7 +134,8 @@ describe("refreshWordIndexForFile (#6776)", () => {
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
 			delete sessionIndex.forward;
-			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
+			publish(env.tmpDir, sessionIndex);
+			await refreshWordIndexForFile(filePath, env.tmpDir);
 
 			expect(sessionIndex.postings.has("oldwidget")).toBe(true);
 			expect(sessionIndex.postings.has("renderwidget")).toBe(false);
@@ -117,7 +156,8 @@ describe("refreshWordIndexForFile (#6776)", () => {
 			const sessionIndex = buildWordIndex([
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
-			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
+			publish(env.tmpDir, sessionIndex);
+			await refreshWordIndexForFile(filePath, env.tmpDir);
 
 			expect(sessionIndex.docCount).toBe(0);
 			expect(sessionIndex.postings.has("oldwidget")).toBe(false);
@@ -139,6 +179,7 @@ describe("refreshWordIndexForFile (#6776)", () => {
 				{ path: filePath, content: "oldWidget\n" },
 			]);
 
+			publish(env.tmpDir, sessionIndex);
 			const result = await runPipeline(
 				{
 					filePath,
@@ -148,7 +189,6 @@ describe("refreshWordIndexForFile (#6776)", () => {
 					dbg: () => {},
 					getFlag: (name: string) =>
 						["no-lsp", "no-autoformat", "no-autofix"].includes(name),
-					wordIndex: sessionIndex,
 				},
 				{
 					biomeClient: new BiomeClient(),
@@ -181,11 +221,11 @@ describe("refreshWordIndexForFile (#6776)", () => {
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
 
+			publish(env.tmpDir, sessionIndex);
 			await publishAgentDeletes({
 				root: env.tmpDir,
 				gone: [filePath],
 				source: "bash-delete",
-				wordIndex: sessionIndex,
 				lsp: false,
 			});
 
@@ -195,18 +235,24 @@ describe("refreshWordIndexForFile (#6776)", () => {
 		}
 	});
 
-	it("keeps the document and records a file it cannot read", async () => {
-		const env = setupTestEnvironment("word-index-per-edit-unreadable-");
+	it("keeps the document and records a refresh that fails", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-failed-");
 		try {
 			const filePath = path.join(env.tmpDir, "widget.ts");
-			fs.mkdirSync(filePath); // reading a folder fails, but it is not gone
-			const sessionIndex = buildWordIndex([
+			fs.writeFileSync(filePath, "export function newWidget() {}");
+			const index = buildWordIndex([
 				{ path: filePath, content: "export function oldWidget() {}" },
 			]);
+			publish(env.tmpDir, index);
+			Object.defineProperty(index, "postings", {
+				get() {
+					throw new Error("broken index");
+				},
+			});
 
-			await refreshWordIndexForFile(filePath, env.tmpDir, { sessionIndex });
+			await refreshWordIndexForFile(filePath, env.tmpDir);
 
-			expect(sessionIndex.docCount).toBe(1);
+			expect(index.docCount).toBe(1);
 			expect(getDegradationSummary().map((entry) => entry.kind)).toContain(
 				"word-index-refresh-failed",
 			);
@@ -262,10 +308,9 @@ describe("refreshWordIndexForFile (#6776)", () => {
 			expect(postingElements).toBeGreaterThan(20_000);
 			expect(oldDistinctTokens).toBeGreaterThan(0);
 
+			publish(env.tmpDir, wordIndex);
 			const clockReads = await countClockReads(() =>
-				refreshWordIndexForFile(filePath, env.tmpDir, {
-					sessionIndex: wordIndex,
-				}),
+				refreshWordIndexForFile(filePath, env.tmpDir),
 			);
 
 			// TWO-SIDED. The upper bound catches the per-element regression: one read
@@ -308,13 +353,208 @@ describe("refreshWordIndexForFile (#6776)", () => {
 			]);
 			expect(wordIndex.docLengths.has(filePath)).toBe(true);
 
-			await refreshWordIndexForFile(filePath, env.tmpDir, {
-				sessionIndex: wordIndex,
-			});
+			publish(env.tmpDir, wordIndex);
+			await refreshWordIndexForFile(filePath, env.tmpDir);
 
 			expect(wordIndex.docLengths.has(filePath)).toBe(false);
 			expect(wordIndex.forward?.has(filePath)).toBe(false);
 		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Review F2: an edit with no live index loaded the whole stored copy (2-4 s
+	// on this repo) only to discard it for the session's.
+	it("loads nothing for an edit with no live index, and applies it to the next publish", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-noted-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			const older = buildWordIndex([
+				{ path: filePath, content: "export function oldWidget() {}" },
+			]);
+			persist(env.tmpDir, older);
+
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+			expect(live(env.tmpDir)).toBeUndefined();
+
+			// A build that read the file before the edit publishes after it.
+			publish(env.tmpDir, older);
+			expect(live(env.tmpDir)).toBe(older);
+			expect(hits(older, "renderwidget")).toEqual([filePath]);
+			expect(older.postings.has("oldwidget")).toBe(false);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("applies the noted files to the stored copy at its first load", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-first-load-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			persist(
+				env.tmpDir,
+				buildWordIndex([{ path: filePath, content: "oldWidget" }]),
+			);
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+			const lease = acquireWarmWordIndex(env.tmpDir);
+			expect(hits(lease.index, "renderwidget")).toEqual([filePath]);
+			lease.release();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Review F4: the session's index was a second copy beside the edited one.
+	it("makes a session_start publish the live index, with the refreshed files", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-replace-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			publish(env.tmpDir, buildWordIndex([]));
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+
+			const built = buildWordIndex([{ path: filePath, content: "oldWidget" }]);
+			publish(env.tmpDir, built);
+			expect(live(env.tmpDir)).toBe(built);
+			expect(hits(built, "renderwidget")).toEqual([filePath]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// A walk keeps a tracked file that an ignore pattern names; so must an edit.
+	it("admits a tracked file that .gitignore names", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-tracked-");
+		try {
+			const filePath = path.join(env.tmpDir, "kept.ts");
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			fs.writeFileSync(path.join(env.tmpDir, ".gitignore"), "kept.ts\n");
+			execFileSync("git", ["init", "-q"], { cwd: env.tmpDir });
+			execFileSync("git", ["add", "-f", "kept.ts"], { cwd: env.tmpDir });
+			const index = buildWordIndex([]);
+			publish(env.tmpDir, index);
+
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+
+			expect(hits(index, "renderwidget")).toEqual([filePath]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Review F3: an edit indexed files a full build leaves out.
+	it("admits from an edit only what a build admits", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-admit-");
+		try {
+			const files = [
+				"src/a.ts",
+				"src/a.js",
+				"src/x.min.js",
+				"dist/y.ts",
+				"package-lock.json",
+				"data.csv",
+				".env.local",
+				"blob.bin",
+				"notes.txt",
+				"README.md",
+				"node_modules/m/index.ts",
+			];
+			for (const file of files) {
+				fs.mkdirSync(path.dirname(path.join(env.tmpDir, file)), {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(env.tmpDir, file), "secretWidget\n");
+			}
+			const built = (await collectWordIndexDocs(env.tmpDir)).map(
+				(doc) => doc.path,
+			);
+			const index = buildWordIndex([]);
+			publish(env.tmpDir, index);
+			for (const file of files)
+				await refreshWordIndexForFile(path.join(env.tmpDir, file), env.tmpDir);
+
+			expect([...index.docLengths.keys()].sort()).toEqual(built.sort());
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("removes an indexed file that stops being admitted", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-unadmit-");
+		try {
+			const filePath = path.join(env.tmpDir, "a.js");
+			fs.writeFileSync(filePath, "export const a = 1;\n");
+			const index = buildWordIndex([]);
+			publish(env.tmpDir, index);
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+			expect(index.docCount).toBe(1);
+
+			// Its source appears, so the `.js` is now built output.
+			fs.writeFileSync(path.join(env.tmpDir, "a.ts"), "export const a = 1;");
+			await refreshWordIndexForFile(filePath, env.tmpDir);
+			expect(index.docCount).toBe(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Review F5: a removed folder kept the documents nothing had opened.
+	it("drops every document under a deleted folder", async () => {
+		const env = setupTestEnvironment("word-index-per-edit-folder-");
+		try {
+			const index = buildWordIndex(
+				["gone/a.ts", "gone/deep/b.ts", "gone-not/c.ts"].map((file) => ({
+					path: path.join(env.tmpDir, file),
+					content: "oldWidget",
+				})),
+			);
+			publish(env.tmpDir, index);
+			await publishAgentDeletes({
+				root: env.tmpDir,
+				gone: [path.join(env.tmpDir, "gone")],
+				source: "bash-delete",
+				lsp: false,
+			});
+
+			expect([...index.docLengths.keys()]).toEqual([
+				path.join(env.tmpDir, "gone-not", "c.ts"),
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// A refresh that keeps its lease would pin the entry for the process's life.
+	it("releases its lease, so idle time still drops a loaded copy", async () => {
+		vi.useFakeTimers();
+		const env = setupTestEnvironment("word-index-per-edit-lease-");
+		try {
+			const filePath = path.join(env.tmpDir, "widget.ts");
+			fs.writeFileSync(filePath, "export function renderWidget() {}");
+			await refreshWordIndexForFile(filePath, env.tmpDir, { load: true });
+			expect(_getWarmWordIndexCacheStateForTests().size).toBe(1);
+			vi.advanceTimersByTime(21 * 60_000);
+			expect(_getWarmWordIndexCacheStateForTests().size).toBe(0);
+		} finally {
+			vi.useRealTimers();
+			env.cleanup();
+		}
+	});
+
+	it("keeps a published index through idle time, and a cold_query publish does not replace it", async () => {
+		vi.useFakeTimers();
+		const env = setupTestEnvironment("word-index-per-edit-held-");
+		try {
+			const index = buildWordIndex([]);
+			publish(env.tmpDir, index);
+			notifyWordIndexPublished(env.tmpDir, buildWordIndex([]), "cold_query");
+			vi.advanceTimersByTime(21 * 60_000);
+			expect(live(env.tmpDir)).toBe(index);
+		} finally {
+			vi.useRealTimers();
 			env.cleanup();
 		}
 	});
