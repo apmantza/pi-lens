@@ -500,10 +500,6 @@ const SCALAR_CHECKS: Readonly<
  * and the unrecognized-keyword case it existed for is now routed to
  * `walkOpaque` by the caller.
  */
-function patternMatches(pattern: string, value: string): boolean {
-	return new RegExp(pattern).test(value);
-}
-
 function walkScalar(
 	value: unknown,
 	schema: ConfigSchemaNode | undefined,
@@ -549,7 +545,7 @@ function walkScalar(
 		declared === "string" &&
 		typeof pattern === "string" &&
 		typeof value === "string" &&
-		!patternMatches(pattern, value)
+		!new RegExp(pattern).test(value)
 	) {
 		recordViolation(
 			context,

@@ -870,13 +870,17 @@
           "type": "string",
           "enum": [
             "LOW",
-            "MEDIUM",
-            "HIGH",
-            "CRITICAL",
             "low",
+            "Low",
+            "MEDIUM",
             "medium",
+            "Medium",
+            "HIGH",
             "high",
-            "critical"
+            "High",
+            "CRITICAL",
+            "critical",
+            "Critical"
           ],
           "x-stability": "experimental"
         }

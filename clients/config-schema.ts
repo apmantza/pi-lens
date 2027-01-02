@@ -497,16 +497,17 @@ function positiveFileLimitNode(tier: StabilityTier): ConfigSchemaNode {
 	};
 }
 
+/** `resolveSeverityFloor` reads a level in any of these spellings. */
 const TRIVY_MIN_SEVERITIES: readonly string[] = [
 	"LOW",
 	"MEDIUM",
 	"HIGH",
 	"CRITICAL",
-	"low",
-	"medium",
-	"high",
-	"critical",
-];
+].flatMap((level) => [
+	level,
+	level.toLowerCase(),
+	level[0] + level.slice(1).toLowerCase(),
+]);
 
 function buildConfigSchema(): ConfigSchemaNode {
 	const properties: Record<string, ConfigSchemaNode> = {};

@@ -240,15 +240,7 @@ export interface PiLensProjectConfig {
 	/** Validated `trivy.*` leaves (schema-typed, #6004). */
 	trivy?: {
 		enabled?: boolean;
-		minSeverity?:
-			| "LOW"
-			| "MEDIUM"
-			| "HIGH"
-			| "CRITICAL"
-			| "low"
-			| "medium"
-			| "high"
-			| "critical";
+		minSeverity?: string;
 	};
 	/** Validated `helm.renderValidation` leaves (schema-typed, #6004). */
 	helm?: { renderValidation?: { enabled?: boolean } };
