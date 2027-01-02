@@ -884,9 +884,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	},
 	"clients/mcp/analyze.ts": {
 		silent: 4,
-		sites: "8c6166bd55f18b00",
+		sites: "4827ca997dfbe49b",
 		reason: PRE_RULE,
-	}, // :504, :522, :668, :733 (5 -> 4, #6776: the worklist entry's catch went with its fold onto addWholeFilesToWorklist)
+	}, // :501, :519, :567, :632 (5 -> 4, #6776: the worklist entry's catch went with its fold onto addWholeFilesToWorklist; two moved unchanged into refreshFileCaches)
 	"clients/mcp/ipc.ts": {
 		silent: 6,
 		sites: "b22e4a1cef948ecb",

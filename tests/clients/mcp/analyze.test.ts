@@ -64,6 +64,12 @@ import {
 import { analyzeFile } from "../../../clients/mcp/analyze.js";
 import { analyzeForSession } from "../../../clients/mcp/hook-edit.js";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
+import { RuffClient } from "../../../clients/ruff-client.js";
+import { unadmittedSpawnRoot } from "../../../clients/session-repository.js";
+import {
 	_resetHostVersionFloorForTests,
 	declareNoPiHost,
 } from "../../../clients/host-version.js";
@@ -373,7 +379,7 @@ describe("analyzeFile", () => {
 
 		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "app.ts\n");
 		invalidateProjectIgnoreMatcherForPath(path.join(tmpDir, ".gitignore"));
-		const result = await analyzeForSession(tsFile, tmpDir, {});
+		const result = await analyzeForSession(tsFile, tmpDir);
 
 		expect(result.ignored).toMatchObject({
 			reason: "ignored by project ignore config",
@@ -732,10 +738,64 @@ describe("analyzeFile", () => {
 		expect(getFileDiagnosticSummaries().length).toBe(0);
 	});
 
+	// Recurrence (#6776): the pipeline says once per file that a slow check is not
+	// done (#5258), and an empty answer reads as clean to the hook's agent.
+	it("tells an after-edit hook of an unfinished check on every edit", async () => {
+		const reason = "the check is still running";
+		vi.mocked(dispatchForFile).mockResolvedValue({
+			...emptyResult,
+			verdict: { checked: false, reason, repeat: true },
+		});
+		const { told } = await analyzeForSession(tsFile, tmpDir);
+		expect(told).toBe(
+			`⚠ not checked: ${reason} (no findings is not a clean result)`,
+		);
+	});
+
+	// Recurrence (#6776): the hook runs pi's checks, whose fixers would rewrite
+	// a file that the host's agent is still editing.
+	it("leaves the bytes of an edit alone", async () => {
+		const file = path.join(tmpDir, "app.py");
+		fs.writeFileSync(file, "import os\n");
+		fs.writeFileSync(path.join(tmpDir, "ruff.toml"), "");
+		setProjectTrustState("trusted");
+		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
+		const found = vi
+			.spyOn(RuffClient.prototype, "resolveCommandForFile")
+			.mockResolvedValue({ cwd: tmpDir, command: "ruff" });
+		const fix = vi
+			.spyOn(RuffClient.prototype, "fixFileAsync")
+			.mockResolvedValue({ changed: false, fixed: 0 });
+		const { told } = await analyzeForSession(file, tmpDir, { tool: "Edit" });
+		expect(told).toBe("");
+		expect(fix).not.toHaveBeenCalled();
+		found.mockRestore();
+		fix.mockRestore();
+		resetProjectTrust();
+	});
+
+	// Recurrence (#6776): the edit owner is for files of the project. A file
+	// outside it is answered as a question is, and no edit of it is kept.
+	it("answers an edit outside the project as a question", async () => {
+		const cwd = path.join(tmpDir, "project");
+		fs.mkdirSync(cwd);
+		const roots: (string | undefined)[] = [];
+		vi.mocked(dispatchForFile).mockImplementation(async () => {
+			roots.push(unadmittedSpawnRoot());
+			return emptyResult;
+		});
+		await analyzeFile(tsFile, cwd);
+		const { told } = await analyzeForSession(tsFile, cwd, { tool: "Edit" });
+		expect(told).toBeUndefined();
+		expect(roots[0]).toBeDefined();
+		expect(roots).toEqual([roots[0], roots[0]]);
+		expect(readProjectChanges(cwd)).toEqual([]);
+	});
+
 	// Recurrence (#6776): a released hook sends no `edit` field.
 	it("registers a request without the edit field as an edit of unknown lines", async () => {
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
-		await analyzeForSession(tsFile, tmpDir, {});
+		await analyzeForSession(tsFile, tmpDir);
 		expect(
 			Object.keys(new CacheManager().readTurnState(tmpDir).files),
 		).toHaveLength(1);
@@ -750,7 +810,7 @@ describe("analyzeFile", () => {
 		vi.mocked(dispatchForFile).mockRejectedValue(new Error("no dispatch"));
 		for (const id of [undefined, undefined, "", ""])
 			await expect(
-				analyzeForSession(tsFile, tmpDir, {}, { tool: "Write", id }),
+				analyzeForSession(tsFile, tmpDir, { tool: "Write", id }),
 			).rejects.toThrow("no dispatch");
 		expect(
 			Object.keys(new CacheManager().readTurnState(tmpDir).files),
@@ -777,7 +837,7 @@ describe("analyzeFile", () => {
 		cache.writeTurnState(stale, tmpDir);
 		vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 
-		await analyzeForSession(tsFile, tmpDir, {});
+		await analyzeForSession(tsFile, tmpDir);
 
 		const state = cache.readTurnState(tmpDir);
 		expect(state.sessionId).toMatch(/^mcp-/);
@@ -1042,7 +1102,7 @@ describe("analyzeFile", () => {
 			fs.mkdirSync(path.join(home, ".git"));
 			const homeFile = path.join(home, "app.ts");
 			fs.writeFileSync(homeFile, "export const a = 1;\n");
-			const result = await analyzeForSession("app.ts", "~", {});
+			const result = await analyzeForSession("app.ts", "~");
 			expect(result.filePath).toBe(homeFile);
 			expect(vi.mocked(dispatchForFile).mock.calls[0][0].cwd).toBe(home);
 			expect(Object.keys(new CacheManager().readTurnState(home).files)).toEqual(

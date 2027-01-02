@@ -52,6 +52,16 @@ export const VERDICT_ONLY_ROUTE: Readonly<EditRoute> = {
 	summariseTurn: false,
 };
 
+/**
+ * An edit a hook told of (#6776). It is asked for no dependents yet, and
+ * nothing on that host reads the turn summary, which would only grow.
+ */
+export const HOOK_EDIT_ROUTE: Readonly<EditRoute> = {
+	handOnCascade: false,
+	recordWarnings: true,
+	summariseTurn: false,
+};
+
 export function publishEditVerdict(
 	args: VerdictArgs & {
 		route: Readonly<EditRoute>;

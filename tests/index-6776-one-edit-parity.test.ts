@@ -27,6 +27,7 @@ import {
 	throughMcp,
 	throughPi,
 } from "./support/one-edit-hosts.js";
+import { readNdjsonRows } from "./support/ndjson-rows.js";
 import { piSessionFixture } from "./support/pi-session.js";
 import { scaledTestTimeout } from "./support/test-timeout-scale.js";
 import { ambientSocketNameIsShared } from "./support/socket-identity.js";
@@ -74,9 +75,6 @@ const HEAD = "Fix 🔴 blockers before continuing. | ";
 const HELD = `⚠ 1 file still holds a recorded blocker no check has retired, so no findings here is not a clean result: ${T} (1).`;
 const gap = (what: string, file = T) =>
 	`⚠ 1 file not checked, so no findings is not a clean result: ${file}: ${what}.`;
-/** The header of the hook's answer: its count of what it lists. */
-const counts = (blocking: number, warnings: number, file = T) =>
-	`🔎 pi-lens: ${file} — ${blocking} blocking, ${warnings} warning(s), 0 advisory(ies)`;
 const STOP = "🔴 STOP — 1 issue(s) must be fixed:";
 const ADVISED = `${STOP} | → mustNotCall | ${HINT}`;
 /** The report of a session that holds one blocking finding. */
@@ -111,27 +109,14 @@ const quiet = (...pi: string[]) =>
 		pi,
 		pi.map(() => ""),
 	);
-const hint = (pi: string[], mcp: string[]) =>
-	differs(
-		"known defect: the finding comes without its advice (#6776)",
-		pi,
-		mcp,
-	);
-/** The same gap in each host's words; the hook adds what its agent can run. */
-const uncovered = (file: string, what: string, line: string, cause = "") =>
-	differs(
-		"stated reason: the same gap, and the hook counts it and names the tool its agent has for it",
-		[`🟡 1 warning(s): | ${line}${cause}`],
-		[`${counts(0, 1, file)} | ${hookGap(what, line, cause)}`],
-	);
-const hookGap = (what: string, line: string, cause = "") =>
-	`⚠ not checked: ${what} (no findings is not a clean result) | ⚠ L? pi-lens: ${line}${cause} | (LSP diagnostics were skipped or deferred — run pilens_analyze on the warm MCP server for type errors)`;
+/** What both hosts tell of a check that gave no answer. */
+const uncovered = (line: string, cause = "") => [
+	`🟡 1 warning(s): | ${line}${cause}`,
+];
 const unavailable = (kind: string, stated = "") =>
 	`Pi-lens ${kind} analysis unavailable — a language tool is missing, timed out, or failed to run, or the LSP server isn't ready yet, so this file was not fully checked (not a clean result).${stated}`;
 const SILENT = "typescript silent (diagnostics are incomplete)";
 const silent = uncovered(
-	T,
-	SILENT,
 	"coverage: typescript silent — diagnostics are incomplete (not a clean result).",
 	" | cause: typescript: no document diagnostics arrived within the wait budget.",
 );
@@ -166,29 +151,42 @@ const ungraphed = differs(
 	"semantic.source=review-graph",
 	"semantic.source=review-graph f used by 1",
 );
+/**
+ * What the turn end says of a blocker the edit already told. pi's transcript
+ * shows that its agent read it; the hook's host cannot see that.
+ */
+const toldAgain = (found: string, issues = 1, advice = ADVICE) =>
+	`${HEAD}Unresolved from this turn — ${T}: | 🔴 STOP — ${issues} issue(s) must be fixed: | ${found}${advice}`;
+const ADVICE =
+	" | 💡 Fix: Refactor this pattern to a safer, explicit form matching project conventions.";
+const again = (told: string) =>
+	differs(
+		"stated reason: the hook cannot see what its agent was told, and an error may repeat",
+		[""],
+		[told],
+	);
+/** The record serves the commit gate, which `lens-guard` turns on in pi only. */
+const NO_GATE =
+	"stated reason: the record is the commit gate's, and the hook's host has none; its turn end and its report read the held blocker itself";
 const NO_HOOK =
 	"known defect: pi-lens registers no PreToolUse hook, so nothing stops the commit (#6776)";
 const held = (found: string, files = 1): Partial<Row> => ({
-	blockerRecord: differs(
-		"known defect: no held blocker is recorded (#6776)",
-		`held: ${T}`,
-		"none",
-	),
+	blockerRecord: differs(NO_GATE, `held: ${T}`, "none"),
 	commit: differs(NO_HOOK, "refused", "ran"),
-	session: differs(
-		"known defect: the report does not say a blocker is held (#6776)",
-		`${report(found, files)} | ${HELD}`,
-		report(found, files),
+	session: `${report(found, files)} | ${HELD}`,
+	wordIndex: differs(
+		"known defect in pi: the index does not get an edit that has a blocker (#6776)",
+		"does not find the edit",
+		"finds the edit",
 	),
-	// Neither host indexes a file while it has a blocker.
-	wordIndex: "does not find the edit",
 });
 const RULE = "🔴 L4: RULE-FINDING [rule]";
 const newError: Partial<Row> = {
 	...longer,
 	...held(RULE),
 	told: ["error L4 RULE-FINDING"],
-	notice: hint([ADVISED], [counts(1, 0)]),
+	notice: [ADVISED],
+	turnEnd: again(toldAgain("L4: RULE-FINDING")),
 	graph: ungraphed,
 	runners: "lsp:succeeded tree-sitter:failed",
 };
@@ -196,6 +194,11 @@ const far: Partial<Row> = {
 	worklist: [`${T} 34-36`],
 	changeLog: logged(`agent-edit ${T} 34-36 file seq 1`),
 };
+/** An error outside the edited lines: told, and it holds neither host. */
+const OLD_ERROR = `ℹ 1 error in ${T} does not block: | L1: [rule] RULE-FINDING${ADVICE}`;
+const NEW_WARNING = "⚠ JavaScript/TypeScript: 1 new warning, no blockers";
+const NEW_AT_TURN_END =
+	"ℹ️ Advisory (optional): | ℹ️ 1 new warning in 1 file (note×1). Optional; list: lens_diagnostics mode=delta";
 /** pi recovers what a shell command wrote; nothing calls the hook for it. */
 const SHELL =
 	"known defect: pi-lens registers its hook for Edit and Write only, so a shell write is never analysed (#6776)";
@@ -246,11 +249,8 @@ const CASES: Record<
 		row: {
 			...held("🔴 L1: SERVER-FINDING [scripted:1]"),
 			told: ["error L1 SERVER-FINDING"],
-			notice: differs(
-				"stated reason: each host words its count of the findings its own way",
-				[`${STOP} | → const a = 1;`],
-				[counts(1, 0)],
-			),
+			notice: [`${STOP} | → const a = 1;`],
+			turnEnd: again(toldAgain("L1: SERVER-FINDING", 1, "")),
 			graph: ungraphed,
 			runners: "lsp:failed tree-sitter:succeeded",
 		},
@@ -258,32 +258,9 @@ const CASES: Record<
 	"an old rule error": {
 		files: { [T]: `mustNotCall();\n${FAR}${base}` },
 		turns: [[[T, ...clean]]],
-		row: {
-			...far,
-			told: differs(
-				"stated reason: pi tells a rule error outside the edited lines as one that does not block (the notice); the hook tells it as a blocker",
-				[""],
-				["error L1 RULE-FINDING"],
-			),
-			notice: differs(
-				"stated reason: nobody saw the old bytes, so pi does not hold the write or a commit for it",
-				[
-					`ℹ 1 error in ${T} does not block: | L1: [rule] RULE-FINDING | 💡 Fix: Refactor this pattern to a safer, explicit form matching project conventions.`,
-				],
-				[counts(1, 0)],
-			),
-			session: differs(
-				"known defect in pi: the session report does not list an error that does not block (#6776)",
-				CLEAN,
-				report("🔴 L1: RULE-FINDING [rule]"),
-			),
-			runners: differs(
-				"stated reason: pi's rule check judges the edited lines, and the dispatcher tells what it withheld",
-				"lsp:succeeded tree-sitter:succeeded",
-				"lsp:succeeded tree-sitter:failed",
-			),
-			wordIndex: "does not find the edit",
-		},
+		// Known defect of both hosts (#6776): the session report does not list an
+		// error that does not block.
+		row: { ...far, notice: [OLD_ERROR] },
 	},
 	"a new warning": {
 		files: { [T]: base },
@@ -291,18 +268,8 @@ const CASES: Record<
 		row: {
 			...longer,
 			told: ["warning L4 NOTE-FINDING"],
-			notice: differs(
-				"stated reason: each host words its count of the findings its own way",
-				["⚠ JavaScript/TypeScript: 1 new warning, no blockers"],
-				[counts(0, 1)],
-			),
-			turnEnd: differs(
-				"known defect: the turn end does not count the new warning (#6776)",
-				[
-					"ℹ️ Advisory (optional): | ℹ️ 1 new warning in 1 file (note×1). Optional; list: lens_diagnostics mode=delta",
-				],
-				[""],
-			),
+			notice: [NEW_WARNING],
+			turnEnd: [NEW_AT_TURN_END],
 			session: WARNED,
 		},
 	},
@@ -312,38 +279,12 @@ const CASES: Record<
 		files: { [T]: `mustNotCall();\n${FAR}${base}` },
 		turns: [[[T, ...edit("betterNotCall();")]]],
 		row: {
-			told: differs(
-				"stated reason: pi tells a rule error outside the edited lines as one that does not block (the notice); the hook tells it as a blocker",
-				["warning L35 NOTE-FINDING"],
-				["error L1 RULE-FINDING; warning L35 NOTE-FINDING"],
-			),
-			notice: differs(
-				"stated reason: nobody saw the old bytes, so pi does not hold the write or a commit for the old error",
-				[
-					`ℹ 1 error in ${T} does not block: | L1: [rule] RULE-FINDING | 💡 Fix: Refactor this pattern to a safer, explicit form matching project conventions. | ⚠ JavaScript/TypeScript: 1 new warning, no blockers`,
-				],
-				[counts(1, 1)],
-			),
-			turnEnd: differs(
-				"known defect: the turn end does not count the new warning (#6776)",
-				[expect.stringContaining("1 new warning in 1 file")],
-				[""],
-			),
-			session: differs(
-				"known defect in pi: the session report does not list an error that does not block (#6776)",
-				WARNED,
-				expect.stringContaining(
-					"🔴 1 blocking  1W  cwd=<proj> | 🔴 L1: RULE-FINDING [rule]",
-				),
-			),
+			told: ["warning L35 NOTE-FINDING"],
+			notice: [`${OLD_ERROR} | ${NEW_WARNING}`],
+			turnEnd: [NEW_AT_TURN_END],
+			session: WARNED,
 			worklist: [`${T} 34-37`],
 			changeLog: logged(`agent-edit ${T} 34-37 file seq 1`),
-			runners: differs(
-				"stated reason: pi's rule check judges the edited lines, and the dispatcher tells what it withheld",
-				"lsp:succeeded tree-sitter:succeeded",
-				"lsp:succeeded tree-sitter:failed",
-			),
-			wordIndex: "does not find the edit",
 		},
 	},
 	"an old warning": {
@@ -351,18 +292,9 @@ const CASES: Record<
 		turns: [[[T, ...clean]]],
 		row: {
 			...far,
-			told: differs(
-				"known defect: a warning older than the edit is told (#6776)",
-				[""],
-				["warning L1 NOTE-FINDING"],
-			),
-			notice: differs(
-				"known defect: the old warning is listed, not counted (#6776)",
-				[
-					"⚠ JavaScript/TypeScript: no blockers | pi-lens cannot tell whether 1 note is new; not listed.",
-				],
-				[counts(0, 1)],
-			),
+			notice: [
+				"⚠ JavaScript/TypeScript: no blockers | pi-lens cannot tell whether 1 note is new; not listed.",
+			],
 			session: WARNED,
 		},
 		// Asked for by name, a file's old warnings are listed: the rule above is
@@ -374,16 +306,27 @@ const CASES: Record<
 		turns: [[[T, ...bad]], [[T, "\tmustNotCall();\n", ""]]],
 		row: {
 			told: ["error L4 RULE-FINDING", ""],
-			notice: hint([ADVISED, TICK], [counts(1, 0), ""]),
+			notice: differs(
+				"stated reason: a hook that prints for a clean file costs the agent a message per edit",
+				[ADVISED, TICK],
+				[ADVISED, ""],
+			),
 			turnEnd: differs(
-				"known defect: the turn end does not say the blocker is gone (#6776)",
+				"stated reason: the hook cannot see what its agent was told; its host starts no turn, so it counts the writes of the session",
 				[
 					"",
 					`Resolved this turn: ${T} (1 blocker(s) cleared by the 1st write)`,
 				],
-				["", ""],
+				[
+					toldAgain("L4: RULE-FINDING"),
+					`Resolved this turn: ${T} (1 blocker(s) cleared by the 2nd write)`,
+				],
 			),
-			worklist: [`${T} 3-6`, `${T} 4-4`],
+			worklist: differs(
+				"stated reason: a turn end that tells a blocker keeps its file on the list",
+				[`${T} 3-6`, `${T} 4-4`],
+				[`${T} 3-6`, `${T} 3-6`],
+			),
 			changeLog: logged(
 				`agent-edit ${T} 3-6 file seq 1`,
 				`agent-edit ${T} 4-4 file seq 2`,
@@ -452,11 +395,7 @@ const CASES: Record<
 		serverMissing: true,
 		turns: [[[T, ...clean]]],
 		row: {
-			notice: uncovered(
-				T,
-				"no primary language server answered (it could not be started, or was still starting)",
-				unavailable("jsts"),
-			),
+			notice: uncovered(unavailable("jsts")),
 			session: unchecked(
 				"no primary language server answered (it could not be started, or was still starting)",
 			),
@@ -468,11 +407,7 @@ const CASES: Record<
 		target: "q.cue",
 		turns: [[["q.cue", "a: 1", "a: 2"]]],
 		row: {
-			notice: uncovered(
-				"q.cue",
-				"no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
-				unavailable("cue", " Stated: cue-vet: not installed."),
-			),
+			notice: uncovered(unavailable("cue", " Stated: cue-vet: not installed.")),
 			session: unchecked(
 				"no primary language server answered (it is disabled in config by lsp.disabledServers or lsp.servers.<id>.enabled)",
 				"q.cue",
@@ -509,11 +444,7 @@ const CASES: Record<
 				],
 				[""],
 			),
-			blockerRecord: differs(
-				"known defect: no held blocker is recorded (#6776)",
-				`held: ${T},src/user.ts`,
-				"none",
-			),
+			blockerRecord: differs(NO_GATE, `held: ${T},src/user.ts`, "none"),
 			session: differs(
 				"known defect: the importer's error is not in the report (#6776)",
 				`src/user.ts  🔴 1 blocking  cwd=<proj> | 🔴 L1: IMPORTER-FINDING [scripted:1] | Summary (2 files diagnosed this session): | 🔴 1 blocking error`,
@@ -534,6 +465,26 @@ const CASES: Record<
 			runners: "lsp:skipped tree-sitter:succeeded",
 		},
 	},
+	// Recurrence: a second unanswered check in a row read as a clean file.
+	"a server silent twice": {
+		files: { [T]: base },
+		server: { silent: true },
+		turns: [[[T, ...clean]], [[T, "+ 1;", "+ 2;"]]],
+		row: {
+			told: ["", ""],
+			notice: [...silent, `⚠ JavaScript/TypeScript unconfirmed — ${SILENT}`],
+			turnEnd: ["", ""],
+			worklist: [`${T} 3-5`, `${T} 4-4`],
+			changeLog: logged(
+				`agent-edit ${T} 3-5 file seq 1`,
+				`agent-edit ${T} 4-4 file seq 2`,
+			),
+			session: unchecked(SILENT),
+			runners:
+				"lsp:skipped lsp:skipped tree-sitter:succeeded tree-sitter:succeeded",
+			editRow: edits("edit", "edit"),
+		},
+	},
 	"a late answer": {
 		files: { [T]: base },
 		server: { ...says("LATE-FINDING"), push: true, delayMs: 9_000 },
@@ -546,11 +497,7 @@ const CASES: Record<
 				"",
 				`${HEAD}Unresolved from this turn — ${T}: | 🔴 STOP — 1 issue(s) must be fixed: | L1: LATE-FINDING`,
 			],
-			blockerRecord: differs(
-				"known defect: no held blocker is recorded (#6776)",
-				"held: ",
-				"none",
-			),
+			blockerRecord: differs(NO_GATE, "held: ", "none"),
 			session: `${report("🔴 L1: LATE-FINDING [scripted:1]")} | ${HELD}`,
 			wordIndex: cleanEdit.wordIndex,
 			runners: "lsp:skipped tree-sitter:succeeded",
@@ -570,19 +517,11 @@ const CASES: Record<
 			...newError,
 			...held(RULE, 2),
 			told: ["error L4 RULE-FINDING", ""],
-			notice: differs(
-				"known defect: the finding comes without its advice; the gap is each host's words (#6776)",
-				[ADVISED, "⚠ .txt unconfirmed — no analyzer handles this file type"],
-				[
-					counts(1, 0),
-					`${counts(0, 0, "notes.txt")} | ⚠ not checked: no analyzer handles this file type (no findings is not a clean result)`,
-				],
-			),
-			session: differs(
-				"known defect: the report does not say a blocker is held (#6776)",
-				`${report(RULE, 2)} | ${HELD} | ${gap("no analyzer handles this file type", "notes.txt")}`,
-				`${report(RULE, 2)} | ${gap("no analyzer handles this file type", "notes.txt")}`,
-			),
+			notice: [
+				ADVISED,
+				"⚠ .txt unconfirmed — no analyzer handles this file type",
+			],
+			session: `${report(RULE, 2)} | ${HELD} | ${gap("no analyzer handles this file type", "notes.txt")}`,
 			worklist: [`notes.txt 3-5; ${T} 3-6`],
 			changeLog: logged(
 				"agent-edit notes.txt 3-5 file seq 1",
@@ -597,17 +536,17 @@ const CASES: Record<
 			...newError,
 			runners:
 				"lsp:succeeded lsp:succeeded tree-sitter:failed tree-sitter:failed",
-			told: differs(
-				"stated reason: the hook cannot see what its agent was told, and an error may repeat",
-				["error L4 RULE-FINDING", ""],
-				["error L4 RULE-FINDING", "error L4 RULE-FINDING"],
-			),
-			notice: hint(
-				[ADVISED, "🔴 Still unfixed: 1 blocker reported earlier (L4 rule)."],
-				[counts(1, 0), counts(1, 0)],
-			),
+			told: ["error L4 RULE-FINDING", ""],
+			notice: [
+				ADVISED,
+				"🔴 Still unfixed: 1 blocker reported earlier (L4 rule).",
+			],
 			graph: "semantic.source=review-graph f used by 1",
-			turnEnd: ["", ""],
+			turnEnd: differs(
+				"stated reason: the hook cannot see what its agent was told, and an error may repeat",
+				["", ""],
+				[toldAgain("L4: RULE-FINDING"), ""],
+			),
 			worklist: [`${T} 3-6`, `${T} 1-7`],
 			changeLog: logged(
 				`agent-edit ${T} 3-6 file seq 1`,
@@ -634,16 +573,19 @@ const CASES: Record<
 				["error L1 SERVER-FINDING; error L4 RULE-FINDING"],
 			),
 			notice: differs(
-				"known defect: the finding comes without its advice; only pi has a trust gap to tell (#6776)",
+				"stated reason: only pi has a trust gap to tell (#4300)",
 				[
 					`${ADVISED} | 🟡 1 warning(s): | Pi-lens jsts analysis unavailable — lsp: it can run the project's own code, and pi has not trusted the project, so this file was not checked (not a clean result).`,
 				],
-				[counts(2, 0)],
+				[
+					`🔴 STOP — 2 issue(s) must be fixed: | → const a = 1; | → mustNotCall | ${HINT}`,
+				],
 			),
+			turnEnd: again(toldAgain("L1: SERVER-FINDING | L4: RULE-FINDING", 2)),
 			session: differs(
-				"known defect: the report does not say a blocker is held; only pi has a trust gap to tell (#6776)",
+				"stated reason: only pi has a trust gap to tell (#4300)",
 				`${report(RULE)} | ${HELD} | ${gap("no primary language server answered (it was refused because the project is not trusted)")}`,
-				`${T}  🔴 2 blocking  cwd=<proj> | 🔴 L1: SERVER-FINDING [scripted:1] | ${RULE} | Summary (1 files diagnosed this session): | 🔴 2 blocking errors`,
+				`${T}  🔴 2 blocking  cwd=<proj> | 🔴 L1: SERVER-FINDING [scripted:1] | ${RULE} | Summary (1 files diagnosed this session): | 🔴 2 blocking errors | ${HELD.replace("(1)", "(2)")}`,
 			),
 			runners: differs(
 				"stated reason: an MCP host has no trust answer to read, so the server runs (#4300)",
@@ -673,21 +615,41 @@ const run = (name: string) => {
 };
 const LIMIT = scaledTestTimeout(60_000);
 
+// Lets the runner wait past the 5 s after which the next run moves off the
+// edit (`COLLECT_LATER_THRESHOLD_MS`).
+const SLOW_ENV = "PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS";
+
 // A name shared by another process on this machine would answer for ours.
 describe.skipIf(ambientSocketNameIsShared())("one edit, pi and MCP", () => {
 	// This scenario takes the process's first pi session: in a process that quit
 	// one and starts another (no real pi does) late answers are not taken in.
 	const LATE = "a late answer";
 	let late: Awaited<ReturnType<typeof run>>;
+	let slowPi: Awaited<ReturnType<typeof throughPi>>;
 	beforeAll(async () => {
 		// Each scenario waits for the graph file; it need not take 1.5 s.
 		vi.stubEnv("PI_LENS_GRAPH_PERSIST_DEBOUNCE_MS", "50");
 		// Both hosts and the servers they start resolve tools on this PATH.
 		vi.stubEnv("PATH", pathWithoutCue(fixture.root));
 		late = await run(LATE);
-	}, LIMIT);
+		// The slow server again under pi, which keeps its late delivery.
+		vi.stubEnv(SLOW_ENV, "10000");
+		slowPi = await throughPi(fixture.root, "slow", {
+			files: { [T]: base },
+			server: { ...says("SLOW-FINDING"), delayMs: 6_500 },
+			turns: [[[T, ...clean]], [[T, "+ 1;", "+ 2;"]]],
+		});
+		vi.stubEnv(SLOW_ENV, undefined);
+	}, LIMIT * 2);
 	afterAll(() => {
 		vi.unstubAllEnvs();
+	});
+
+	// Recurrence (#6892 r3): the hook's wait must not become pi's.
+	it("keeps pi's late delivery for a server slow to answer", () => {
+		expect(slowPi.notice[1]).toContain(
+			"Pending runners (reported at turn end): lsp",
+		);
 	});
 
 	it.each(Object.entries(CASES))(
@@ -860,6 +822,248 @@ describe.skipIf(ambientSocketNameIsShared())(
 	},
 );
 
+describe.skipIf(ambientSocketNameIsShared())("a blocker the hook told", () => {
+	const at = "src/held.ts";
+	const ERROR = "L2: RULE-FINDING";
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	beforeAll(async () => {
+		project = await startHookedProject(path.join(fixture.root, "blocker"), {
+			[at]: "const a = 1;\n",
+		});
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	// Recurrence: #6591, one project told the blockers of another. One server
+	// process answers a `pilens_turn_end` for any folder.
+	it("is said by both copies of a hook, and held for its own project only", async () => {
+		const event = editAsClaudeCode(
+			path.join(project.proj, at),
+			"const a = 1;\n",
+			"const a = 1;\nmustNotCall();\n",
+		);
+		const [first, second, third] = [
+			await project.edited(event),
+			await project.edited(event),
+			await project.edited(event),
+		];
+		expect(first).toContain(ERROR);
+		expect(second).toContain("Still unfixed: 1 blocker");
+		expect(third).toBe(second);
+		expect(project.recordOf(at).changeLog).toHaveLength(1);
+
+		const other = path.join(path.dirname(project.proj), "other");
+		fs.mkdirSync(other);
+		expect(await project.turnEnd(other)).not.toContain("RULE-FINDING");
+		expect(await project.turnEnd()).toContain(ERROR);
+	});
+});
+
+// Recurrence (#6892 review F1): the hook lost the warm-up, and the first edit on
+// a server that was still starting named no blocker. About 7 s: the server is
+// late to `initialize` and to its first diagnostics on purpose.
+describe.skipIf(ambientSocketNameIsShared())("a cold language server", () => {
+	const at = path.join("src", "cold.ts");
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	beforeAll(async () => {
+		// No source file yet, so `pilens_session_start` starts no server.
+		project = await startHookedProject(
+			path.join(fixture.root, "cold-first"),
+			{},
+		);
+		fs.mkdirSync(path.join(project.proj, "src"), { recursive: true });
+		fs.writeFileSync(path.join(project.proj, at), "const a = 1;\n");
+		fs.writeFileSync(
+			path.join(path.dirname(project.proj), "server.json"),
+			JSON.stringify({
+				initDelayMs: 4000,
+				push: true,
+				delayMs: 2000,
+				items: [{ severity: 1, message: "COLD-FINDING", line: 1 }],
+			}),
+		);
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	it(
+		"is waited for before the first check, and the first edit names its error",
+		async () => {
+			const told = await project.edited(
+				editAsClaudeCode(
+					path.join(project.proj, at),
+					"const a = 1;\n",
+					"const a = 1;\nconst b = 2;\n",
+				),
+			);
+			expect(told).toContain("COLD-FINDING");
+		},
+		LIMIT,
+	);
+});
+
+// Recurrence (#6892 r2): after one check over 5 s the next edits left the server
+// out of their reply, and the hook has no later moment to hear it. About 40 s:
+// the server is late on purpose, and the raised cap lets the runner see that.
+const SLOW_CAP = { [SLOW_ENV]: "10000" };
+
+describe.skipIf(ambientSocketNameIsShared())("a server slow to answer", () => {
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	const control = (answer: Record<string, unknown>, ...named: string[]) =>
+		fs.writeFileSync(
+			path.join(path.dirname(project.proj), "server.json"),
+			JSON.stringify({
+				...answer,
+				items: named.map((message, line) => ({
+					severity: 1,
+					message,
+					line,
+				})),
+			}),
+		);
+	const edit = (name: string, before: string, after: string) => {
+		const at = path.join(project.proj, "src", name + ".ts");
+		return project.edited(editAsClaudeCode(at, before, after));
+	};
+	beforeAll(async () => {
+		project = await startHookedProject(
+			path.join(fixture.root, "slow-first"),
+			{ "src/a.ts": "a\n", "src/b.ts": "b\n" },
+			SLOW_CAP,
+		);
+		control({ delayMs: 6_500 }, "FIRST-FINDING");
+		expect(await edit("a", "a\n", "a\nb\n")).toContain("FIRST-FINDING");
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	// Recurrence (#6892 r3): the graph build waited for the check, and a first
+	// edit took the sum of both (18 s of the hook's 30 on a large file).
+	it(
+		"builds the project's graph beside the check, not after it",
+		async () => {
+			const home = path.join(fixture.root, "slow-first", "hooked", "home");
+			control({ delayMs: 3_000 }, "GRAPH-FINDING");
+			const editedAt = Date.now();
+			await edit("b", "b\n", "b\ngraph\n");
+			const times = (log: string, key: string, value: string) =>
+				readNdjsonRows(path.join(home, log))
+					.rows.filter((row) => row[key] === value)
+					.map((row) => Date.parse(String(row.ts)))
+					.filter((at) => at >= editedAt);
+			const [build] = times("review-graph.log", "phase", "build_started");
+			const [checked] = times("latency.log", "runnerId", "lsp");
+			expect(build).toBeLessThan(checked);
+		},
+		LIMIT,
+	);
+
+	// One test: each step needs the one before it, and a hung server stays hung.
+	it(
+		"names every later error in its own reply, and a hang is never clean",
+		async () => {
+			let before = "a\nb\n";
+			for (const message of ["SECOND-FINDING", "THIRD-FINDING"]) {
+				control({ delayMs: 500 }, message, message, message, message);
+				const after = before + message + "\n";
+				const told = await edit("a", before, after);
+				expect(told).toContain(message);
+				expect(told).not.toContain("Pending runners");
+				before = after;
+			}
+
+			// Two agents, one server process.
+			control({ delayMs: 500 }, "BOTH-FINDING", "BOTH-FINDING");
+			expect(
+				await Promise.all([
+					edit("a", before, before + "z\n"),
+					edit("b", "b\n", "b\nz\n"),
+				]),
+			).toEqual([
+				expect.stringContaining("BOTH-FINDING"),
+				expect.stringContaining("BOTH-FINDING"),
+			]);
+
+			control({ silent: true });
+			// The hook bin gives a server 30 s and then checks without one, so
+			// these words come from a reply inside that limit.
+			const told = await edit("b", "b\nz\n", "b\nz\ny\n");
+			expect(told).toContain("diagnostics are incomplete");
+		},
+		LIMIT,
+	);
+});
+
+// Recurrence (#6892 r4): the "not fully checked" notice is said once, and a later
+// reply that listed findings said nothing of the check that never finished.
+describe.skipIf(ambientSocketNameIsShared()).each<[string, Partial<Scenario>]>([
+	["missing", { serverMissing: true }],
+	["silent", { server: { silent: true } }],
+])("a reply beside an unfinished check, server %s", (kind, scenario) => {
+	const NOT_CHECKED = "\u26a0 not checked: ";
+	let project: Awaited<ReturnType<typeof startHookedProject>>;
+	const edit = (name: string, before: string, after: string) =>
+		project.edited(
+			editAsClaudeCode(path.join(project.proj, "src", name), before, after),
+		);
+	beforeAll(async () => {
+		project = await startHookedProject(
+			path.join(fixture.root, "unfinished-" + kind),
+			{
+				"src/old.ts": "mustNotCall();\n" + FAR + "a\n",
+				"src/new.ts": "a\n",
+			},
+			{},
+			scenario,
+		);
+	}, LIMIT);
+	afterAll(() => project?.dispose());
+
+	it(
+		"says it in every reply that lists findings, and once in each",
+		async () => {
+			const first = await edit("new.ts", "a\n", "a\nb\n");
+			expect(first.match(/not a clean result/g)).toHaveLength(1);
+			expect(first).not.toContain(NOT_CHECKED);
+
+			const blocked = await edit("new.ts", "b\n", "b\nmustNotCall();\n");
+			expect(blocked).toContain("RULE-FINDING");
+			expect(blocked).toContain(NOT_CHECKED);
+
+			const old = await edit("old.ts", "a\n", "a\nb\n");
+			expect(old).toContain("does not block");
+			expect(old.match(/not a clean result|unconfirmed/g)).toHaveLength(1);
+		},
+		LIMIT,
+	);
+});
+
+describe.skipIf(ambientSocketNameIsShared())(
+	"a blocker in a checked file",
+	() => {
+		let project: Awaited<ReturnType<typeof startHookedProject>>;
+		beforeAll(async () => {
+			project = await startHookedProject(path.join(fixture.root, "checked"), {
+				"src/new.ts": "a\n",
+			});
+		}, LIMIT);
+		afterAll(() => project?.dispose());
+
+		it(
+			"says nothing about checks",
+			async () => {
+				const told = await project.edited(
+					editAsClaudeCode(
+						path.join(project.proj, "src", "new.ts"),
+						"a\n",
+						"a\nmustNotCall();\n",
+					),
+				);
+				expect(told).toContain("RULE-FINDING");
+				expect(told).not.toMatch(/not checked|unconfirmed|not a clean result/);
+			},
+			LIMIT,
+		);
+	},
+);
+
 const NOTHING =
 	"Nothing was checked: no file is on the turn-end list. Pass `files` with the paths you edited.";
 
@@ -961,6 +1165,26 @@ describe.skipIf(ambientSocketNameIsShared())(
 			});
 		}, LIMIT);
 		afterAll(() => project?.dispose());
+
+		// Recurrence (#6892 review F2): the file read as `null`, and the check
+		// threw a TypeError over it.
+		it("answers an edit of a file that is gone by then", async () => {
+			const at = path.join(project.proj, "src", "gone.ts");
+			const reply = await requestWarmAnalyze(project.proj, at, undefined, {
+				tool: "Edit",
+				patch: [
+					{
+						oldStart: 1,
+						oldLines: 0,
+						newStart: 1,
+						newLines: 1,
+						lines: ["+x"],
+					},
+				],
+			});
+			expect(reply?.filePath).toBe(at);
+			expect(reply?.verdict.checked).toBe(false);
+		});
 
 		it.each([
 			["null", null, false],

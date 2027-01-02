@@ -429,7 +429,17 @@ function stored(
 			latency
 				.flatMap((row) => {
 					if (row.type !== "tool_result") return [];
-					const meta = row.metadata as { preEditCapture?: boolean } | undefined;
+					const meta = row.metadata as
+						| { preEditCapture?: boolean; runners?: { skipReason?: string }[] }
+						| undefined;
+					// The ast-grep pass 2 s after an edit, which this fixture's config
+					// turns off: the run is over before it on a fast machine.
+					if (
+						!meta?.preEditCapture &&
+						meta?.runners?.length &&
+						meta.runners.every((r) => r.skipReason === "disabled-by-config")
+					)
+						return [];
 					const when = meta?.preEditCapture ? " before the edit" : "";
 					return [`${row.toolName ?? "dispatch"} ${row.result}${when}`];
 				})
@@ -458,6 +468,28 @@ function split(text: string): { told: string; notice: string } {
 		else notice.push(line);
 	}
 	return { told: told.join("; "), notice: notice.join(" | ") };
+}
+
+interface Named {
+	file_path?: string;
+}
+
+/**
+ * The hook's answer without the line that only names its file: pi shows its
+ * text inside the edit's own result. An answer that names no file says so here.
+ */
+function withoutName(text: string, { file_path: at }: Named): string {
+	if (!text) return text;
+	const [head, ...rest] = text.split(" | ");
+	if (
+		!at ||
+		!head.startsWith("🔎 pi-lens: ") ||
+		!head.includes(path.basename(at))
+	)
+		return `names no file: ${text}`;
+	if (!head.endsWith(path.basename(at))) return text;
+	// A heading with nothing below it is not silence.
+	return rest.length > 0 ? rest.join(" | ") : `bare heading: `;
 }
 
 /**
@@ -829,11 +861,13 @@ const hookEnv = (home: string) => ({
 export async function startHookedProject(
 	root: string,
 	files: Record<string, string>,
+	extraEnv: Record<string, string> = {},
+	scenario: Partial<Scenario> = {},
 ) {
 	const home = path.join(root, "hooked");
 	const proj = path.join(home, "proj");
-	seed(proj, { files, turns: [] });
-	const env = hookEnv(home);
+	seed(proj, { files, turns: [], ...scenario });
+	const env = { ...hookEnv(home), ...extraEnv };
 	const server = new McpHarness({ cwd: proj, env, defaultTimeoutMs: 60_000 });
 	await server.request(1, "initialize", {
 		protocolVersion: "2025-06-18",
@@ -862,11 +896,11 @@ export async function startHookedProject(
 		/** Run the bin with these arguments and, when given, this stdin payload. */
 		cli: (args: string[], payload?: Record<string, unknown>): Promise<string> =>
 			hook(proj, env, payload, [], args),
-		/** The turn end an agent asks for, with no `files`. */
-		async turnEnd(): Promise<string> {
+		/** The turn end an agent asks for, with no `files`; `cwd` names its project. */
+		async turnEnd(cwd = proj): Promise<string> {
 			const reply = await server.request(++id, "tools/call", {
 				name: "pilens_turn_end",
-				arguments: { cwd: proj },
+				arguments: { cwd },
 			});
 			return (reply.result as { content: { text: string }[] }).content[0].text;
 		},
@@ -950,7 +984,9 @@ export async function throughMcp(
 					payload = editAsClaudeCode(path.join(proj, file), from, to);
 				}
 				const out = await run({ hook_event_name: "PostToolUse", ...payload });
-				told.push(split(plain(out, proj)));
+				told.push(
+					split(withoutName(plain(out, proj), payload.tool_input as Named)),
+				);
 			}
 			if (edits.length > 0)
 				lists.push(

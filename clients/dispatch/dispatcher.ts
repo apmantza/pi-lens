@@ -978,7 +978,7 @@ function importRecheckAnswer(
 		}));
 		const rows = found.filter((d) => d.semantic === "blocking");
 		const origins =
-			lines === undefined
+			typeof lines !== "string"
 				? undefined
 				: readOrigins({ rows, lines, answered: new Set([runnerId]) });
 		const isNews = (d: Diagnostic) =>
@@ -1265,9 +1265,10 @@ async function runGroup(
 		// Only post-write dispatches participate. Project scans and direct API
 		// callers must retain their existing synchronous semantics. An import
 		// re-check (#6560) has no write to answer: it always settles later.
+		// #6776: a host with no later moment waits for every other answer.
 		const observedTier = ctx.importRecheck
 			? "collect-later"
-			: ctx.writeIndex === undefined
+			: ctx.writeIndex === undefined || ctx.canDeliverLater === false
 				? "inline"
 				: classifyObservedRunner(projectRoot, runner.id, ctx);
 		if (observedTier === "collect-later") {
@@ -2247,7 +2248,7 @@ async function dispatchHeld(
 	);
 	let preEditSeed = false;
 	let preExisting: Diagnostic[] = [];
-	if (ctx.deltaMode && baselinePathSafe && originText !== undefined) {
+	if (ctx.deltaMode && baselinePathSafe && typeof originText === "string") {
 		// #5416: and a class member the merge below would raise, so the seed
 		// holds it before the raise can block on it.
 		// One seen before this write comes first, so the seed takes it and not
@@ -2513,6 +2514,7 @@ async function dispatchHeld(
 		fixed: fixedItems,
 		resolvedCount,
 		output,
+		coverageNoticed: coverageNotice !== undefined,
 		blockerOutput,
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
