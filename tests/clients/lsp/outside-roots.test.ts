@@ -118,6 +118,29 @@ describe("pyright's config", () => {
 		expect(read("python").dirs).toEqual(expected);
 	});
 
+	// Recurrence: `false` emptied the base's list, and nothing said so.
+	it("keeps the base's environments beside a TOML value that is no list", () => {
+		write("base.json", '{"executionEnvironments": [{"extraPaths": ["../b"]}]}');
+		write(
+			"pyproject.toml",
+			'[tool.pyright]\nextends = "base.json"\nexecutionEnvironments = false\n',
+		);
+		expect(read("python")).toEqual({
+			dirs: ["b"],
+			unreadable: [path.join("app", "pyproject.toml")],
+		});
+	});
+
+	// Recurrence: a base it had read was also reported as a form it cannot read.
+	it("reports nothing for a base whose name holds extraPaths", () => {
+		write("extraPaths-base.json", '{"extraPaths": ["../a"]}');
+		write(
+			"pyproject.toml",
+			'[tool.pyright]\nextends = "extraPaths-base.json"\n',
+		);
+		expect(read("python")).toEqual(dirs("a"));
+	});
+
 	it("says nothing for an extends base that is not there", () => {
 		write("pyrightconfig.json", '{"extends": "absent.json"}');
 		expect(read("python")).toEqual(dirs());

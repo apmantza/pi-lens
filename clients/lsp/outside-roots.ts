@@ -149,8 +149,18 @@ function readPyright(
 	for (const { table, key, value } of entries) {
 		const inEnvironment = table === "tool.pyright.executionEnvironments";
 		const inPyright = table === "tool.pyright";
-		if (inEnvironment || (inPyright && key === "executionEnvironments"))
-			environments ??= [];
+		// `follow` has read it; the base's own name may hold `extraPaths`.
+		if (inPyright && key === "extends") continue;
+		if (inPyright && key === "executionEnvironments") {
+			// Only a list replaces the base's list, as in pyright.
+			if (value.startsWith("[")) environments ??= [];
+			else
+				declared.unreadable.push({
+					file,
+					detail: "executionEnvironments is not a list",
+				});
+		}
+		if (inEnvironment) environments ??= [];
 		if (key === "extraPaths" && (inPyright || inEnvironment)) {
 			const dirs = extraPathsIn(declared, file, tomlStringList(value) ?? value);
 			if (inEnvironment) environments?.push(...(dirs ?? []));

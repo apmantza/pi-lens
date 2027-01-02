@@ -1380,10 +1380,15 @@ export function admitOutsideFolder(
 	// #6637: a folder that is not there holds nothing to read (gopls registers
 	// `vendor` unasked). Outside, it is still looked at, as an empty folder. A
 	// link whose target is gone is there, and its old files have another key.
+	// `lstatSync` throws below a plain file, where nothing can be.
+	const parent = path.dirname(registeredDir);
 	const missing =
 		resolved === undefined &&
 		isGone(registeredDir) &&
-		!lstatSync(registeredDir, { throwIfNoEntry: false });
+		!(
+			statSync(parent, { throwIfNoEntry: false })?.isDirectory() &&
+			lstatSync(registeredDir, { throwIfNoEntry: false })
+		);
 	if (missing && rawVerdict.kind === "inside") return { kind: "ignore" };
 	const real = missing ? realpathOrResolve(registeredDir) : resolved;
 	if (real === undefined)

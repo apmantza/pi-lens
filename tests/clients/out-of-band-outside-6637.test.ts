@@ -2963,6 +2963,15 @@ describe("a folder only the config names (#6637)", () => {
 		expect(skips().join("\n")).toContain("the path cannot be resolved");
 	}, 30_000);
 
+	// Recurrence: the lookup below a plain file threw and ended the whole look.
+	it("stays confirmed for a config folder named below a plain file", async () => {
+		const file = path.join(env.tmpDir, "plain");
+		write(file, "text\n", true);
+		watch(config(path.join(file, "child")), config(path.join(file, "a", "b")));
+		expect(await stale()).toBe(false);
+		expect(skips()).toEqual([]);
+	}, 30_000);
+
 	it("records an unread config once per file and reason, in words for a file", async () => {
 		const file = path.join(project, "pyproject.toml");
 		watch(
