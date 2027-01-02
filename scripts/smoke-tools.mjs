@@ -6613,6 +6613,19 @@ async function runLargeProject(
 }
 
 /**
+ * Read a cascade fixture file and apply its edit. An edit that replaces nothing
+ * is fixture drift: the row fails, and the file is not cascaded unchanged as if
+ * it had been edited (#6897 F1).
+ */
+function applyCascadeEdit(absFile, relFile, edit) {
+	const before = fs.readFileSync(absFile, "utf8");
+	const after = before.replace(edit.from, edit.to);
+	if (after === before)
+		return { drift: `fixture drift: '${edit.from}' not found in ${relFile}` };
+	return { before, after };
+}
+
+/**
  * Live cascade layer (`--lsp-cascade`, #1712). Per `CASCADE_FIXTURES` row:
  * warm the exporter and its importers through `LSPService.touchFile`, break the
  * exporter's signature on disk, then call the production
@@ -6851,15 +6864,20 @@ export async function runLspCascade({
 				continue;
 			}
 			// The edit: the exporter's signature changes, as an agent's write would.
-			const before = fs.readFileSync(absPrimary, "utf8");
-			const after = before.replace(fx.edit.from, fx.edit.to);
-			if (after === before) {
-				push(
-					"fail",
-					`fixture drift: '${fx.edit.from}' not found in ${fx.file}`,
-				);
+			// The probes' edits are read here too, before any edit runs: a drifted
+			// probe fails the row as the main edit does (#6897 F1).
+			const edits = [
+				applyCascadeEdit(absPrimary, fx.file, fx.edit),
+				...(fx.probes ?? []).map((probe) =>
+					applyCascadeEdit(abs(probe.file), probe.file, probe.edit),
+				),
+			];
+			const drifted = edits.find((edit) => edit.drift);
+			if (drifted) {
+				push("fail", drifted.drift);
 				continue;
 			}
+			const [{ before, after }, ...probeEdits] = edits;
 			const deadlineMs =
 				fx.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS;
 			const cascade = (fileContent) => {
@@ -6900,11 +6918,9 @@ export async function runLspCascade({
 			// The choice is judged on its own, whatever the server answered. Each
 			// probe exporter is cascaded once: its choice is the graph's.
 			const probeRuns = [];
-			for (const probe of fx.probes ?? []) {
+			for (const [i, probe] of (fx.probes ?? []).entries()) {
 				const absProbe = abs(probe.file);
-				const edited = fs
-					.readFileSync(absProbe, "utf8")
-					.replace(probe.edit.from, probe.edit.to);
+				const edited = probeEdits[i].after;
 				await driveEdit(absProbe, edited, { cwd: workspace });
 				seq += 1;
 				probeRuns.push(

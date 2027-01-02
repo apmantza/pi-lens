@@ -45,6 +45,8 @@ export interface CascadeFixture {
 
 export interface CascadeProbe {
 	file: string;
+	/** The function the probe edits: each of its callers calls it. */
+	symbol: string;
 	edit: { from: string; to: string };
 	/** `chosen`: the cascade asks the callers; `noted`: it says it cannot. */
 	expect: "chosen" | "noted";

@@ -65,11 +65,12 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * and no other file, so each project's `own` file, which has its own `foo`
  * and imports nothing, must never be.
  *
- * `probes: [{ file, edit, expect, callers, defect? }]` are further exporters,
+ * `probes: [{ file, symbol, edit, expect, callers, defect? }]` are further exporters,
  * each edited and cascaded once after the main run. `expect: "chosen"` wants
  * exactly `callers`; `expect: "noted"` wants the "could not place" note to name
  * exactly them (a caller that imports by a computed name). `defect` declares
- * today's wrong answer: its `skipReason` and the files it `named`.
+ * today's wrong answer: its `skipReason` and the files it `named`. `symbol`
+ * is the function the probe edits: each of its `callers` calls it.
  *
  * `step: 2` puts the row in the nightly's second cascade step
  * (`--cascade-step=2`); a row without it runs in the first. Each step has its
@@ -128,6 +129,7 @@ export const CASCADE_FIXTURES = [
 		probes: [
 			{
 				file: "src/lone.rs",
+				symbol: "lonely",
 				edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
 				expect: "chosen",
 				callers: ["src/caller.rs"],
@@ -191,6 +193,7 @@ export const CASCADE_FIXTURES = [
 		probes: [
 			{
 				file: "lone.py",
+				symbol: "lonely",
 				edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
 				expect: "noted",
 				callers: ["computed.py"],
@@ -240,6 +243,7 @@ export const CASCADE_FIXTURES = [
 		probes: [
 			{
 				file: "src/lone.ts",
+				symbol: "lonely",
 				edit: { from: "(x: number): number", to: "(x: string): string" },
 				expect: "noted",
 				callers: ["src/computed.ts"],
@@ -273,6 +277,7 @@ export const CASCADE_FIXTURES = [
 		probes: [
 			{
 				file: "Lone.cs",
+				symbol: "lonely",
 				edit: { from: "int lonely(int x)", to: "string lonely(string x)" },
 				expect: "chosen",
 				callers: ["Caller.cs"],
