@@ -440,7 +440,8 @@ describe("#6225 what each exit cleans up", () => {
 				},
 			],
 			runtime.turnIndex,
-			Date.now(),
+			// Told before this turn's own check, which then answers for it (#6924).
+			Date.now() - 1_000,
 		);
 		expect(listCascadePendingNeighbors()).toHaveLength(1);
 		for (let i = 0; i < 3; i += 1)
