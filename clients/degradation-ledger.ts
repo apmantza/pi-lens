@@ -2769,18 +2769,18 @@ export type DegradationKind =
 	 */
 	| "test-discovery-foreign-checkout"
 	/**
+	 * `test-report-unread`: #6797: a green gradle run's report folder or file
+	 * could not be opened, so the run kept its exit code's answer.
+	 * `test-runner-client.ts`, subject `<report dir>`; once per session.
+	 */
+	| "test-report-unread"
+	/**
 	 * `test-run-no-completed-result`: #5257: a turn-end test batch ended with no completed, parsed passing
 	 * result (empty, skipped-only, unreadable report, or every target gone), so
 	 * the test-failure blocker was left alone instead of cleared as a clean run.
 	 * `runtime-turn.ts`, subject `<cwd>`; once per session and cwd.
 	 */
 	| "test-run-no-completed-result"
-	/**
-	 * `test-report-unread`: #6797: a green gradle run's report folder or file
-	 * could not be opened, so the run kept its exit code's answer.
-	 * `test-runner-client.ts`, subject `<report dir>`; once per session.
-	 */
-	| "test-report-unread"
 	/**
 	 * `test-runner-batch-capped`: #3071: a deferred turn-end test target hit `TEST_RUNNER_MAX_DEFERRALS`
 	 * and was retired from turn-end selection for the rest of the session —
