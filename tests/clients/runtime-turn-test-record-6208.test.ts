@@ -260,7 +260,11 @@ async function twoGenerations(second: SecondOutcome) {
 						failed: 0,
 					};
 		},
-		formatResult: () => "[Tests] FAIL generation-1 widget",
+		// #6797: a zero-test result is rendered too, never as the failure.
+		formatResult: (result: { failed: number }) =>
+			result.failed > 0
+				? "[Tests] FAIL generation-1 widget"
+				: "[Tests] no test ran",
 	};
 	const turnEnd = async (): Promise<void> => {
 		cacheManager.addModifiedRange(
@@ -355,11 +359,12 @@ describe("#6208 a clean publish settles against the live record", () => {
 
 			await turn.publishSecond();
 
-			expect(turn.record()).toMatchObject({ content: "" });
-			expect(turn.record()?.verdicts).toBeUndefined();
+			// A zero-test batch leaves only its own note (#6797).
+			const note = second === "completed pass" ? "" : "[Tests] no test ran";
+			expect(turn.record()?.content).toBe(note);
 			expect(
-				peekTestFindings(turn.cacheManager, turn.cwd, turn.runtime),
-			).toBeUndefined();
+				peekTestFindings(turn.cacheManager, turn.cwd, turn.runtime) ?? "",
+			).not.toContain("generation-1");
 		});
 	}
 
@@ -378,9 +383,10 @@ describe("#6208 a clean publish settles against the live record", () => {
 
 		await turn.publishSecond();
 
-		expect(
-			consumeTestFindings(turn.cacheManager, turn.cwd, turn.runtime),
-		).toBeUndefined();
+		const next = consumeTestFindings(turn.cacheManager, turn.cwd, turn.runtime)
+			?.messages[0]?.content;
+		expect(next).toContain("no test ran");
+		expect(next).not.toContain("generation-1");
 	});
 
 	it("a no-completed-result publish keeps content nobody delivered (#5257)", async () => {

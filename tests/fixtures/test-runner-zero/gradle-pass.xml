@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="CalcTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2027-01-02T07:54:44.298Z" hostname="831a4416e5cb" time="0.003">
+  <properties/>
+  <testcase name="planted" classname="CalcTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
