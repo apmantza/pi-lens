@@ -15,7 +15,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { countSourceFilesWithinLimit } from "../../clients/startup-scan.js";
+import {
+	countSourceFilesWithinLimit,
+	resolveStartupScanContext,
+} from "../../clients/startup-scan.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 describe("#5446 startup-scan counts the JS/TS family through the registry", () => {
@@ -59,18 +62,21 @@ describe("#5446 startup-scan counts the JS/TS family through the registry", () =
 		}
 	});
 
-	it("counts .pyi, .rake and .dart sources and keeps non-program names out (#6384)", () => {
+	it("counts .pyi and .rake but keeps .dart, .java and non-program names out (#6384)", () => {
 		const env = setupTestEnvironment("pi-lens-6384-startup-");
 		try {
 			for (const name of [
 				"src/a.pyi",
 				"src/b.rake",
 				"src/c.dart",
+				"src/d.java",
+				"src/e.cpp",
+				"src/f.sh",
+				"src/g.json",
+				"src/h.md",
+				"src/i.css",
+				"src/j.vue",
 				"src/Makefile",
-				"src/d.json",
-				"src/e.md",
-				"src/f.css",
-				"src/g.vue",
 				"src/Dockerfile",
 			]) {
 				fs.mkdirSync(path.dirname(path.join(env.tmpDir, name)), {
@@ -79,9 +85,39 @@ describe("#5446 startup-scan counts the JS/TS family through the registry", () =
 				fs.writeFileSync(path.join(env.tmpDir, name), "x\n");
 			}
 
-			expect(countSourceFilesWithinLimit(env.tmpDir, 100)).toBe(4);
+			expect(countSourceFilesWithinLimit(env.tmpDir, 100)).toBe(2);
 		} finally {
 			env.cleanup();
+		}
+	});
+
+	it("keeps a Java-only project warm over the startup limit while Python stops it (#6384)", () => {
+		const java = setupTestEnvironment("pi-lens-6384-startup-java-");
+		const python = setupTestEnvironment("pi-lens-6384-startup-python-");
+		try {
+			for (const name of ["A.java", "B.java", "C.java"]) {
+				fs.writeFileSync(path.join(java.tmpDir, name), "class A {}\n");
+			}
+			for (const name of ["a.py", "b.pyi", "c.py"]) {
+				fs.writeFileSync(path.join(python.tmpDir, name), "x = 1\n");
+			}
+			const javaCtx = resolveStartupScanContext(java.tmpDir, {
+				maxSourceFiles: 2,
+				homeDir: path.join(path.dirname(java.tmpDir), "unrelated-home"),
+			});
+			const pythonCtx = resolveStartupScanContext(python.tmpDir, {
+				maxSourceFiles: 2,
+				homeDir: path.join(path.dirname(python.tmpDir), "unrelated-home"),
+			});
+
+			expect(javaCtx.canWarmCaches).toBe(true);
+			expect(javaCtx.sourceFileCount).toBe(0);
+			expect(pythonCtx.canWarmCaches).toBe(false);
+			expect(pythonCtx.reason).toBe("too-many-source-files");
+			expect(pythonCtx.sourceFileCount).toBe(3);
+		} finally {
+			java.cleanup();
+			python.cleanup();
 		}
 	});
 });

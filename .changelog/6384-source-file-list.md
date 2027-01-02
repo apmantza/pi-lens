@@ -4,4 +4,4 @@ audience: user
 area: runners
 ---
 
-- **Private extension lists now agree with the language registry.** A `.pyi` stub, `.rake` script or `.dart` file is counted as source, reaches duplicate scanning and its edits are re-scanned, and `.pyi` files select pytest. (refs #6384)
+- **Duplicate checks no longer skip some source files.** Ruby `.rake`/`.gemspec`/`.ru`, Dart, Lua, Scala, Kotlin `.kts`, C/C++ variants such as `.m`, `.mm`, `.cc`, `.hxx` and `.cxx`, and PHP aliases now trigger duplicate scanning and are re-scanned after edits, and `.pyi` files count as Python at startup and select pytest. (refs #6384)
