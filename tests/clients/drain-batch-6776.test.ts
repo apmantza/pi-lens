@@ -132,6 +132,8 @@ describe("a drain batch on the bus (#6776)", () => {
 			"files:touched",
 			"format:done",
 		]);
+		// The autofix change is announced before the formatters run.
+		expect(events[1]!.disk).toEqual(["x = 2\n", "x=1\n"]);
 		expect(done()).toMatchObject({
 			kinds: ["autofix", "format"],
 			paths: [norm(fixed), norm(formatted)],
@@ -150,6 +152,23 @@ describe("a drain batch on the bus (#6776)", () => {
 			autofixFailed: [{ path: norm(file), reason: "the fixer crashed" }],
 		});
 		expect(done()).not.toHaveProperty("failed");
+	});
+
+	it("names a fixer that ran and said it failed", async () => {
+		const file = queue("a.py", "autofix");
+		await drain({
+			ruffClient: {
+				...ruffClient(rewrite),
+				fixFileAsync: async () => ({
+					changed: false,
+					fixed: 0,
+					failed: "ruff: bad config",
+				}),
+			},
+		});
+		expect(done()).toMatchObject({
+			autofixFailed: [{ path: norm(file), reason: expect.any(String) }],
+		});
 	});
 
 	it("ends a batch in which nothing is left to do", async () => {
