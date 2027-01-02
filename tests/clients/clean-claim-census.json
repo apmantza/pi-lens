@@ -59,7 +59,6 @@
    "\" (re-verify incomplete)\"",
    "`\\n${uncheckedDeltaLine}`",
    "`Summary (turn delta): ${aw} actionable warning${aw === 1 ? \"\" : \"s\"} · ${cq} quality issue${cq === 1 ? \"\" : \"s\"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? \"\" : \"s\"}`",
-   "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \"",
    "\"error\"",
    "\"inconclusive\"",
    "\"projectDelta rows fell back to the fold time because generatedAt could not be parsed\"",
@@ -147,8 +146,6 @@
    "`L${w.line ?? \"?\"}`",
    "` ℹ ${where} ${w.rule ?? w.code ?? w.tool} ${w.message}`",
    "\"\\n\"",
-   "\"already dispatched this session — mode=delta/all can't see files it \"",
-   "\"hasn't touched. Use mode=full to actively scan exactly these paths.\"",
    "\":\"",
    "\"retire\"",
    "\"keep\"",
@@ -390,11 +387,6 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}.`",
    "\" \"",
    "\"\\n\"",
-   "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
-   "`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? \"\" : \"s\"} not shown`",
-   "`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
-   "\"auxiliary rows dropped first\"",
-   "`, including ${omittedErrors} error${omittedErrors === 1 ? \"\" : \"s\"}`",
    "\"unstarted\"",
    "\"so the language itself was not confirmed.\"",
    "`${head}.`",
@@ -414,18 +406,8 @@
    "`Wait budget: ${options.waitMs}ms`",
    "`Outcomes: ${Object.entries(outcomeCounts) .map(([outcome, count]) => `${outcome}=${count}`) .join(\", \")}`",
    "\"Files too large for LSP diagnostics:\"",
-   "`... (${omitted} more diagnostics not shown${errorClause})`",
    "`No supported source files found in: ${listed.map(toDisplayPath).join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}`",
    "\"directory\"",
-   "\"unknown\"",
-   "`${file}:${d.line + 1}:${(d.character ?? 0) + 1}`",
-   "`[${d.source}]`",
-   "` (${d.code})`",
-   "`${loc}: ${sevName}${src}${code}: ${d.message}`",
-   "`L${diag.range.start.line + 1}:${(diag.range.start.character ?? 0) + 1}`",
-   "`[${diag.source}]`",
-   "` (${diag.code})`",
-   "`${loc}: ${sevName}${src}${code}: ${diag.message}`",
    "\"lsp-empty-classification-failed\"",
    "`the silent-on-clean classification of an empty answer failed (${cause instanceof Error ? cause.message : String(cause)}); the file reads unconfirmed, not clean`",
    "`Unhandled ${what}: ${String(value)}`",
@@ -2146,6 +2128,46 @@
    "\"\"",
    "\"\\n\\n\"",
    "\"\\n\""
+  ]
+ },
+ "tools/lsp-diagnostics-rows.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": [
+   "\"\"",
+   "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
+   "`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? \"\" : \"s\"} not shown`",
+   "`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
+   "\"auxiliary rows dropped first\"",
+   "`, including ${omittedErrors} error${omittedErrors === 1 ? \"\" : \"s\"}`",
+   "`... (${omitted} more diagnostics not shown${errorClause})`",
+   "\"unknown\"",
+   "`${file}:${d.line + 1}:${(d.character ?? 0) + 1}`",
+   "`[${d.source}]`",
+   "` (${d.code})`",
+   "`${loc}: ${sevName}${src}${code}: ${d.message}`",
+   "`L${diag.range.start.line + 1}:${(diag.range.start.character ?? 0) + 1}`",
+   "`[${diag.source}]`",
+   "` (${diag.code})`",
+   "`${loc}: ${sevName}${src}${code}: ${diag.message}`"
+  ]
+ },
+ "tools/lens-diagnostics-scope.ts": {
+  "claim": {},
+  "finding": [
+   "\"\\n\\nNote: paths restricts this to cached findings for files pi-lens has \""
+  ],
+  "neutral": [
+   "\"\"",
+   "\"already dispatched this session — mode=delta/all can't see files it \"",
+   "\"hasn't touched. Use mode=full to actively scan exactly these paths.\""
+  ]
+ },
+ "tools/lens-diagnostics-snapshot.ts": {
+  "claim": {},
+  "finding": [],
+  "neutral": [
+   "\"all\""
   ]
  }
 }

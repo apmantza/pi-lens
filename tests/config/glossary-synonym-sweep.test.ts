@@ -661,6 +661,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/word-index-live.ts": 2,
 		"clients/word-index.ts": 8,
 		"tools/lens-diagnostics.ts": 12,
+		// #6776: moved unchanged out of lens-diagnostics.ts.
+		"tools/lens-diagnostics-scope.ts": 4,
+		"tools/lens-diagnostics-snapshot.ts": 8,
 		"tools/lsp-navigation.ts": 9,
 		// 22 -> 23 (#1634): `pilens_project_scan` reads the policy's suppressed
 		// count off the scan result its handler already names `snapshot`.
@@ -801,6 +804,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/widget-state.ts": 5,
 		"clients/word-index.ts": 5,
 		"tools/lens-diagnostics.ts": 1,
+		"tools/lens-diagnostics-snapshot.ts": 1,
 		"mcp/server.ts": 7,
 		"index.ts": 4,
 	},
@@ -837,6 +841,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/widget-state.ts": 1,
 		"tools/ast-grep-search.ts": 6,
 		"tools/lens-diagnostics.ts": 7,
+		"tools/lsp-diagnostics-rows.ts": 1,
 		"tools/lsp-diagnostics.ts": 1,
 	},
 };
