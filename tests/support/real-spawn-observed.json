@@ -1751,6 +1751,13 @@
       "spawn:git via tests/support/pi-session.ts:1278"
     ]
   },
+  "index-6911-own-rules-size-limit.test.ts": {
+  	"reason": "drives the built extension in a pi AgentSession; the harness starts git and the guarded bash commit for real, and the commit's refusal or marker is the observable",
+  	"routes": [
+  		"spawn:git via tests/support/pi-session.ts:1278",
+  		"spawn:bash via tests/support/pi-session.ts:1278"
+  	]
+  },
   "index-commit-gate-records.test.ts": {
     "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
     "routes": [

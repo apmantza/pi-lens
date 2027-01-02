@@ -27,6 +27,7 @@ import { withOwnFilePatch } from "./golangci-file-patch.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
+import { heldByOwnRulesOnly, tooLargeForOwnRules } from "./own-rules-limit.js";
 import {
 	normalizeMapKey,
 	pathsEqual,
@@ -2246,6 +2247,29 @@ function buildEnrichedBlockerOutput(
 // --- Main Pipeline ---
 
 /**
+ * #6911: over the size limit no own rule can confirm or retire the blocker it
+ * recorded, and it would hold every commit. The write drops it before the
+ * carry; the coverage notice says the file was not checked.
+ */
+function releaseOverOwnRulesLimit(
+	recorded: readonly Diagnostic[],
+	filePath: string,
+	content: string | undefined,
+): readonly Diagnostic[] {
+	if (recorded.length === 0 || !tooLargeForOwnRules(filePath, content))
+		return recorded;
+	const kept = recorded.filter((d) => !heldByOwnRulesOnly(d));
+	if (kept.length < recorded.length)
+		incrementDegradationCount({
+			kind: "blocker-released-too-large",
+			subject: normalizeMapKey(filePath),
+			reason:
+				"the file is over the own rules' size limit, so a blocker they recorded was released unconfirmed (#6911)",
+		});
+	return kept;
+}
+
+/**
  * #4484: the recorded blockers this run leaves standing beyond what it
  * observed as blocking (R3 in PR #4491's round-3 table). A recorded blocker
  * matched by a blocker this run delivers or holds back, of the same identity
@@ -2882,7 +2906,11 @@ async function analysePipeline(
 		matched: matchedBlockers,
 		reported: reportedAsBlockers,
 	} = carryRecordedBlockers(
-		ctx.priorInlineBlockers?.() ?? [],
+		releaseOverOwnRulesLimit(
+			ctx.priorInlineBlockers?.() ?? [],
+			filePath,
+			fileContent,
+		),
 		[...dispatchResult.blockers, ...heldBackBlockers, ...seededFindings],
 		dispatchResult,
 		filePath,

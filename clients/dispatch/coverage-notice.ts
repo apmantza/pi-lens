@@ -612,7 +612,11 @@ const UNSAID_SKIP_REASONS = [
 	"not-compiled",
 	"not-tried",
 	"runtime-missing",
+	"file-too-large",
 ] as const;
+
+/** #6911: the own rules' skips say it once, not once per runner. */
+const TOO_LARGE_NOTE = "pi-lens rules not checked: too large (over 1 MB)";
 
 /** What the notice says of a runner cut off at its own time limit. */
 const CUT_SHORT = "it did not finish in time";
@@ -702,7 +706,10 @@ function buildLinterCoverageNotice(
 				? CUT_SHORT
 				: UNSAID_SKIP_REASONS.find((r) => r === row.skipReason);
 		if (!reason) continue;
-		const stated = `${row.runnerId}: ${reason === CUT_SHORT ? reason : SKIP_REASON_PHRASE[reason]}`;
+		const stated =
+			reason === "file-too-large"
+				? TOO_LARGE_NOTE
+				: `${row.runnerId}: ${reason === CUT_SHORT ? reason : SKIP_REASON_PHRASE[reason]}`;
 		unanswered.push(stated);
 		// Its own notice already says the retry is pending, not that it is paused.
 		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
@@ -711,6 +718,7 @@ function buildLinterCoverageNotice(
 		const key = `${ctx.sessionId ?? ""}\0${reason}:${perRunner ? row.runnerId : ctx.filePath}`;
 		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);
+		if (unsaid.includes(stated)) continue;
 		// The primary notice may already state it for this runner.
 		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
 	}

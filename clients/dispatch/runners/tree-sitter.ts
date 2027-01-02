@@ -34,6 +34,7 @@ import {
 	ruleFilesForLanguage,
 	type TreeSitterQuery,
 } from "../../tree-sitter-query-loader.js";
+import { tooLargeForOwnRules } from "../../own-rules-limit.js";
 import { classifyDefect } from "../diagnostic-taxonomy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -421,6 +422,22 @@ const treeSitterRunner: RunnerDefinition = {
 			});
 			// No grammar is registered for this extension: nothing to check here.
 			return skipped("no-files-matched");
+		}
+
+		if (
+			tooLargeForOwnRules(
+				filePath,
+				ctx.facts.getFileFact<string | null>(filePath, "file.content"),
+			)
+		) {
+			logTreeSitter({
+				phase: "runner_skip",
+				filePath,
+				languageId,
+				reason: "file_too_large",
+				status: "skipped",
+			});
+			return skipped("file-too-large");
 		}
 
 		// Try cache first, fall back to loading from disk

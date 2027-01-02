@@ -93,6 +93,8 @@ export interface ProjectDiagnosticsSnapshot {
 	 * file it was given was checked.
 	 */
 	partialRunners?: Record<string, number>;
+	/** #6911: files the own rules did not read for their size. */
+	tooLargeFiles?: number;
 	/** Visible degraded state after the process-wide WASM runtime aborts. */
 	treeSitterStatus?: "wasm_aborted_restart_required";
 	/**

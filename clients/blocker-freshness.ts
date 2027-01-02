@@ -174,6 +174,7 @@ import {
 	type GlobalScopeRole,
 } from "./lsp/implicit-scope.js";
 import { notePathAppeared } from "./path-birth.js";
+import { OWN_RULES_MAX_BYTES } from "./own-rules-limit.js";
 import {
 	isWithinForm,
 	normalizeEphemeralMapKey,
@@ -686,6 +687,8 @@ async function forwardImportSources(
 	} catch {
 		return undefined;
 	}
+	// #6911: no parse over the limit; the caller reads the imports as unknown.
+	if (stat.size > OWN_RULES_MAX_BYTES) return undefined;
 	const key = normalizeMapKey(filePath);
 	const memo = forwardImportSourceMemo.get(key);
 	if (
