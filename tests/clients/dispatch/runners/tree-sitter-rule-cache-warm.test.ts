@@ -320,6 +320,7 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 		root: string,
 		id: string,
 		query = "(debugger_statement) @DBG",
+		metavars = "[DBG]",
 	) => {
 		const file = path.join(
 			root,
@@ -331,7 +332,7 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(
 			file,
-			`id: ${id}\nseverity: warning\nmessage: ${id}\nquery: |\n  ${query}\nmetavars: [DBG]\n`,
+			`id: ${id}\nseverity: warning\nmessage: ${id}\nquery: |\n  ${query}\nmetavars: ${metavars}\n`,
 		);
 	};
 	const markers = async (root: string, name: string) => {
@@ -416,6 +417,36 @@ describe("tree-sitter runner — each project gets its own rules (#6591)", () =>
 		};
 		expect(await lines("(debugger_statement) @DBG")).toEqual([1]);
 		expect(await lines("(string) @DBG")).toEqual([2]);
+	}, 30_000);
+
+	// Recurrence (#6591): a cached query brought its first rule's captures along,
+	// so another root's rule with the same query kept the wrong ones.
+	it("one query keeps the captures of each root's own rule", async () => {
+		const client = getSharedTreeSitterClient();
+		if (!client) throw new Error("tree-sitter unavailable");
+		const captures = async (metavars: string) => {
+			const root = project().cwd;
+			const query =
+				"(call_expression function: (_) @FN arguments: (_) @ARGS) @CALL";
+			addRule(root, "same-query", query, metavars);
+			const file = path.join(root, "a.ts");
+			fs.writeFileSync(file, "run(1);\n");
+			const searched = await client.structuralSearch(
+				"same-query",
+				"typescript",
+				root,
+			);
+			const rule = [...(await queryLoader.loadQueries(root)).values()]
+				.flat()
+				.find(({ id }) => id === "same-query");
+			if (!rule) throw new Error("rule not loaded");
+			const ran = await client.runQueryOnFile(rule, file, "typescript");
+			return [searched, ran].map((found) =>
+				found.map((match) => Object.keys(match.captures)),
+			);
+		};
+		expect(await captures("[FN]")).toEqual([[["FN"]], [["FN"]]]);
+		expect(await captures("[ARGS]")).toEqual([[["ARGS"]], [["ARGS"]]]);
 	}, 30_000);
 
 	// The fixture is a v7 entry as the old code wrote it after such an overlap:
