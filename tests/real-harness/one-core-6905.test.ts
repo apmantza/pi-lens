@@ -31,6 +31,8 @@ async function runCase(
 	const env = opts?.isolatedPath
 		? mergeWindowsEnvironment(process.env, {
 				PATH: `${path.join(dir, "bin")}${path.delimiter}${path.dirname(process.execPath)}`,
+				// A CI machine sets JAVA_HOME; this case starts without one.
+				JAVA_HOME: undefined,
 			})
 		: undefined;
 	const { stdout } = await runFile(
