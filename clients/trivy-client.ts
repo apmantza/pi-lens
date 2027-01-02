@@ -248,9 +248,7 @@ export function trivyEvidenceFiles(
  * extraction (#5875 F3): the predicate was SPLIT, not the key-reading rule.
  */
 function trivyConsentOf(config: PiLensProjectConfig): boolean {
-	const trivy = (config.raw as { trivy?: { enabled?: unknown } } | undefined)
-		?.trivy;
-	return trivy?.enabled === true;
+	return config.trivy?.enabled === true;
 }
 
 /**
@@ -318,8 +316,7 @@ export function resolveSeverityFloor(cwd: string): TrivySeverity[] {
 	let raw: unknown;
 	try {
 		const config = loadPiLensProjectConfig(cwd);
-		raw = (config.raw as { trivy?: { minSeverity?: unknown } } | undefined)
-			?.trivy?.minSeverity;
+		raw = config.trivy?.minSeverity;
 	} catch {
 		raw = undefined;
 	}

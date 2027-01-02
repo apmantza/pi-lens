@@ -33,9 +33,13 @@ contract.
    [global-location table](configuration.md#global-config-location) and an
    optional per-project file (`.pi-lens.json` at the repo root).
 
-Every runtime toggle is settable **both** from the CLI and from `config.json`;
-the two surfaces are driven by one declarative registry
-(`clients/lens-flag-registry.ts`), so neither can gain a toggle the other lacks.
+Every toggle in the flag table below is settable **both** from its CLI flag and
+from its `config.json` key; the two surfaces are driven by one declarative
+registry (`clients/lens-flag-registry.ts`), so neither can gain a flag toggle the
+other lacks. Config-only settings such as `trivy.enabled`,
+`helm.renderValidation.enabled`, `startup.scans.enabled`, `widget.*` and
+`contextInjection.requirePreExistingFixes` have no CLI flag and are listed under
+[Non-flag config knobs](#non-flag-config-knobs).
 
 ## Precedence
 
@@ -251,16 +255,23 @@ table above plus the non-flag global knobs (`ignore`, `widget.visible`,
 Per-repo. Discovered by walking **upward** from the current directory, so a
 monorepo can keep one config at the repo root and every subdirectory picks it up
 (closest config wins per edited file). `pi-lens.json` (no leading dot) is also
-accepted.
+accepted, but that name is deprecated; prefer `.pi-lens.json`.
 
 A project file honors **only**:
 
-- the three mutation controls — `format.enabled`, `autofix.enabled`,
-  `actionableWarnings.autoFix.enabled`;
-- the auxiliary kill switches — `opengrep.enabled`, `astGrep.enabled`,
-  `zizmor.enabled`, `typos.enabled`;
-- `ignore`, `rules`, `maxProjectFiles`, `reviewGraph`, `trivy`, and `helm`;
-- `opaqueScan.nonWriterTools`, honored only when the host trusts the project.
+- the project-scoped flag keys: `format.enabled`, `autofix.enabled`,
+  `autofix.packageWide`, `actionableWarnings.autoFix.enabled`,
+  `opengrep.enabled`, `astGrep.enabled`, `zizmor.enabled`, `typos.enabled`,
+  `knip.enabled`, `jscpd.enabled`, `madge.enabled`, `gitleaks.enabled`,
+  `govulncheck.enabled`, `deadCode.enabled`, and `complexity.enabled`;
+- `ignore`, `rules`, `maxProjectFiles`, `reviewGraph` (`reviewGraph.maxFiles`),
+  `trivy` (`trivy.enabled`, `trivy.minSeverity`), `helm`
+  (`helm.renderValidation.enabled`), `startup` (`startup.mode`,
+  `startup.scans.enabled`), `opaqueScan` (`opaqueScan.nonWriterTools`, honored
+  only when the host trusts the project), `languages`, and `tools`
+  (`tools.<name>.enabled`);
+- the LSP server keys `lsp.servers`, `lsp.serverOverrides`,
+  `lsp.disabledServers`, `lsp.warmFiles`, and `dispatch.disabledRunners`.
 
 ### `helm.renderValidation.enabled` needs trust as well as consent
 

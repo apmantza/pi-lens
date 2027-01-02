@@ -55,7 +55,8 @@ warning only when the edit added it, and any check that did not answer. An error
 that stays is held for `pilens_turn_end`. Files that depend on the edited file
 are not checked. With no server, the hook checks the file in its own process
 without language servers, lists everything it finds, and says when a file was not
-checked.
+checked. Pass `--lsp` (`pi-lens-analyze --hook --lsp`) to run that no-server
+fallback with language servers enabled.
 
 The **Stop hook** (`--turn-end`) runs the turn-end checks in the running server.
 It has no fallback, because only the server holds the session state. It skips
