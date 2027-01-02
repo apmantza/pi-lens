@@ -24,6 +24,7 @@ import {
 	type OutsideWatchRoot,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
+import { clientOutsideRoots } from "./outside-roots.js";
 import {
 	noteWorkspaceFileCreated,
 	noteWorkspaceFilesChangedOnDisk,
@@ -88,9 +89,9 @@ function outsideSpellingFor(
 	client: LSPClientInfo,
 	filePath: string,
 ): { filePath: string; outside: boolean } {
-	const roots = registeredOutsideRoots({
-		outsideRoots: client.watchedFileRoots?.() ?? [],
-	}).filter((root) => root.unreadable === undefined);
+	const roots = clientOutsideRoots(client).filter(
+		(root) => root.unreadable === undefined,
+	);
 	if (roots.length === 0) return { filePath, outside: false };
 	const clientKey = normalizeMapKey(client.root);
 	const key = normalizeMapKey(filePath);
@@ -987,13 +988,7 @@ export class FileChanges {
 				return known;
 			};
 			const scanner = isAuxiliary(getServerById(serverId));
-			const outsideRoots: OutsideWatchRoot[] = registeredOutsideRoots({
-				outsideRoots: client.watchedFileRoots?.() ?? [],
-			}).map(({ registeredDir, unreadable }) =>
-				unreadable === undefined
-					? registeredDir
-					: { registeredDir, unreadable },
-			);
+			const outsideRoots = clientOutsideRoots(client);
 			watchers.push({
 				client,
 				root: normalizeMapKey(client.root),

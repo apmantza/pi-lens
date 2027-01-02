@@ -237,12 +237,19 @@ beforeAll(async () => {
 			"const name = path.basename(root);",
 			'const posixRoot = root.split(path.sep).join("/");',
 			// #6637: the watcher shapes the review probed.
-			'if (name.startsWith("vendor-catchall-"))',
+			// #6637: pyright's and gopls's shape: a catch-all, no outside folder.
+			'if (name.startsWith("vendor-catchall-") || /^declared-(python|go)-/.test(name))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**";',
 			'else if (name.startsWith("outside-watch-")) {',
 			'	const suffix = name.includes("-link-") ? "-link" : "-real";',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", name + suffix).split(path.sep).join("/") + "/**/*.ts";',
 			"}",
+			// #6637: gopls's shape, a `vendor` folder that does not exist.
+			'else if (name.startsWith("missing-vendor-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vendor/**/*.ts";',
+			// #6637: the server registers the folder its config names too.
+			'else if (name.startsWith("declared-both-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", name + "-dep").split(path.sep).join("/") + "/**";',
 			'else if (name.startsWith("outside-dotdot-"))',
 			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: posixRoot + "/../link-dotdot/../dep-dotdot/**/*.ts" }]);',
 			'else if (name.startsWith("vendor-malformed-"))',
@@ -289,6 +296,12 @@ beforeAll(async () => {
 				},
 			},
 			disabledServers: ["typescript", "deno", "opengrep", "ast-grep"],
+			// #6637: the catalog rows whose config names outside folders, run as
+			// the same double.
+			serverOverrides: {
+				python: { command: [process.execPath, shim] },
+				go: { command: [process.execPath, shim] },
+			},
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
@@ -676,6 +689,97 @@ describe("a dependency folder outside the project (#6637)", () => {
 		const lines = traceLines(at("")).slice(mark);
 		expect(lines).toContain(`watched ${scannedUri} 2`);
 		expect(lines).not.toContain(`watched ${lexicalUri} 2`);
+	}, 30_000);
+});
+
+// Recurrence: gopls registers `<root>/vendor` also when it is missing, which
+// left every file of a go.work project unconfirmed.
+describe("a registered folder inside the project that is missing (#6637)", () => {
+	it("reads clean, and is admitted once a link appears there", async () => {
+		const at = project("missing-vendor-6637", {
+			"main.zed": "export const main = 1;\n",
+		});
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		await ask();
+		expect(await ask()).not.toContain("unconfirmed");
+
+		const real = path.join(workspace, "missing-vendor-6637-real");
+		write(path.join(real, "lib.ts"), OLD, true);
+		fs.symlinkSync(real, at("vendor"));
+		await ask();
+		await ask();
+		const mark = traceLines(at("")).length;
+		write(path.join(real, "lib.ts"), NEW);
+		await ask();
+
+		expect(traceLines(at("")).slice(mark)).toContain(
+			"watched " + pathToFileURL(at("vendor/lib.ts")).href + " 2",
+		);
+	}, 30_000);
+});
+
+// Recurrence: pyright `extraPaths` and gopls `replace ../dep` read a sibling
+// folder the server never names, so a change there was never sent to it.
+describe("a dependency folder only the project config names (#6637)", () => {
+	it.each([
+		{
+			server: "pyright",
+			name: "declared-python-6637",
+			files: {
+				"pyrightconfig.json":
+					'{"extraPaths": ["../declared-python-6637-dep"]}\n',
+				"main.py": "x = 1\n",
+			},
+			changed: "depmod.py",
+		},
+		{
+			server: "gopls",
+			name: "declared-go-6637",
+			files: {
+				"go.mod":
+					"module example.com/app\n\nreplace example.com/dep => ../declared-go-6637-dep\n",
+				"main.go": "package main\n",
+			},
+			changed: "dep.go",
+		},
+	])(
+		"tells $server of a change in a folder its config names",
+		async ({ name, files, changed }) => {
+			const at = project(name, files as unknown as Record<string, string>);
+			const file = path.join(workspace, name + "-dep", changed);
+			write(file, "one\n", true);
+			const main = at(Object.keys(files)[1] as string);
+			await diagnose({ path: main }, at(""));
+			await diagnose({ path: main }, at(""));
+			const mark = traceLines(at("")).length;
+			write(file, "two, longer\n");
+
+			await diagnose({ path: main }, at(""));
+
+			expect(traceLines(at("")).slice(mark)).toContain(
+				"watched " + pathToFileURL(file).href + " 2",
+			);
+		},
+		30_000,
+	);
+});
+
+describe("a folder both the server and the config name (#6637)", () => {
+	// Recurrence: the config's quiet rule taking over a server's folder.
+	it("keeps the server's rule", async () => {
+		const name = "declared-both-6637";
+		const at = project(name, {
+			"pyrightconfig.json": `{"extraPaths": ["../${name}-dep"]}\n`,
+			"main.py": "x = 1\n",
+		});
+		for (let i = 0; i < 1030; i++)
+			fs.mkdirSync(path.join(workspace, `${name}-dep`, `d${i}`), {
+				recursive: true,
+			});
+		const ask = () => diagnose({ path: at("main.py") }, at(""));
+		await ask();
+
+		expect(await ask()).toContain("unconfirmed");
 	}, 30_000);
 });
 

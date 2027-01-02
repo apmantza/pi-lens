@@ -2034,10 +2034,7 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: RUN,
 			recreatedModule: RUN,
-			outsideDependency: {
-				knownRed:
-					"gopls replace ../dep stays unwatched: the importer keeps reading clean (measured 2026-12-29) #6637",
-			},
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
