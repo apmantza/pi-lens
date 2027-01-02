@@ -25,7 +25,6 @@ import {
 	renderWidget,
 	settleOwedServer,
 } from "../../clients/widget-state.js";
-import { wireBus } from "../../clients/live-bus-emitter.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const FILE = "/project/a.ts";
