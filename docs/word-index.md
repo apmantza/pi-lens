@@ -97,10 +97,10 @@ immediately (#348 phase 1, decision 3).
 
 ## Warm per-edit maintenance (#348 phase 2)
 
-At the per-edit cascade seam (`clients/dispatch/integration.ts`,
-`computeCascadeForFile` / `updateWordIndexForCascade`), the warm in-memory
-index is updated incrementally instead of waiting for the next full
-rebuild:
+After each edit or delete, `refreshWordIndexForFile`
+(`clients/word-index-live.ts`) updates the warm in-memory index instead of
+waiting for the next full rebuild; pi, the after-edit hook and
+`pilens_analyze` share it:
 
 - A **forward index** (`WordIndex.forward`: file → token → distinct-line
   count) records exactly what each file contributed, so a single-document
@@ -193,8 +193,8 @@ the cwd, falling back to the stateless snapshot read otherwise.
 - `tools/symbol-search.ts` — pi tool wrapper
 - `mcp/server.ts` (`pilens_symbol_search` handler) — MCP wrapper + staleness note
 - `clients/lens-engine.ts` (`symbolSearch`) — the shared engine seam both surfaces call
-- `clients/dispatch/integration.ts` (`updateWordIndexForCascade`,
-  `computeCascadeForFile`) — the per-edit maintenance seam
+- `clients/word-index-live.ts` (`refreshWordIndexForFile`,
+  `acquireWarmWordIndex`) — the per-edit maintenance seam and the live index
 - `tests/clients/word-index.test.ts`, `word-index-incremental.test.ts`,
   `word-index-per-edit.test.ts`, `word-index-persist.test.ts`,
   `word-index-lifecycle.test.ts` — unit + equivalence tests
