@@ -502,10 +502,10 @@ describe(
 				"above-send",
 				"sent.ts",
 				CLEAN_FILE,
-				(file) => [
+				() => [
 					step(
 						fauxToolCall("bash", {
-							command: `echo 'export const n = 1;' >> ${file}`,
+							command: "echo 'export const n = 1;' >> ../sent.ts",
 						}),
 					),
 				],
@@ -547,13 +547,15 @@ describe(
 			await expect
 				.poll(
 					async () =>
-						(await phaseRows("dispatch_lint")).map((row) => row.filePath),
+						(await phaseRows("dispatch_lint")).map((row) =>
+							normalizeMapKey(String(row.filePath)),
+						),
 					{ timeout: 10_000 },
 				)
-				.toContain(above);
+				.toContain(normalizeMapKey(above));
 			const refused = readNdjsonRows(getLatencyLogPath()).rows.filter(
 				(row) =>
-					row.filePath === above &&
+					normalizeMapKey(String(row.filePath)) === normalizeMapKey(above) &&
 					JSON.stringify(row.metadata ?? {}).includes("trust-refused"),
 			);
 			expect(refused).toEqual([]);
