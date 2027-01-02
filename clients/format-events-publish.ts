@@ -121,7 +121,7 @@ interface FormatStartPayload {
 }
 
 /** One formatter that did not format one file. No `formatter`: the whole step failed. */
-interface FormatDoneFailure {
+export interface FormatDoneFailure {
 	path: string;
 	formatter?: string;
 	reason: string;
@@ -140,6 +140,14 @@ interface FormatDonePayload {
 	settled?: boolean;
 	/** #6884: absent when every formatter of a settled batch did its work. */
 	failed?: FormatDoneFailure[];
+	/** #6776: every file `format:start` named. */
+	files?: string[];
+	/** #6776: the files the batch rewrote. */
+	changed?: string[];
+	/** #6776: queued again, or a formatter may still write; absent when none. */
+	pending?: string[];
+	/** #6776: autofix runs that failed; absent when none. */
+	autofixFailed?: FormatDoneFailure[];
 }
 
 interface AutofixStartPayload {
@@ -291,6 +299,10 @@ export interface PublishFormatDoneArgs {
 	batchId?: string;
 	settled?: boolean;
 	failed?: FormatDoneFailure[];
+	files?: string[];
+	changed?: string[];
+	pending?: string[];
+	autofixFailed?: FormatDoneFailure[];
 }
 
 /**
@@ -305,6 +317,10 @@ export function publishFormatDone(args: PublishFormatDoneArgs): void {
 		cwd: args.cwd,
 		build: (cwd) => {
 			const paths = args.paths.map((p) => normalizeFilePath(p));
+			const named = (f: FormatDoneFailure) => ({
+				...f,
+				path: normalizeFilePath(f.path),
+			});
 			return {
 				v: BUS_FORMAT_DONE_VERSION,
 				source: "pi-lens",
@@ -318,11 +334,16 @@ export function publishFormatDone(args: PublishFormatDoneArgs): void {
 				...(args.turnIndex === undefined ? {} : { turnIndex: args.turnIndex }),
 				...(args.batchId === undefined ? {} : { batchId: args.batchId }),
 				...(args.settled === undefined ? {} : { settled: args.settled }),
-				...(args.failed?.length && {
-					failed: args.failed.map((f) => ({
-						...f,
-						path: normalizeFilePath(f.path),
-					})),
+				...(args.files && { files: args.files.map(normalizeFilePath) }),
+				...(args.changed && {
+					changed: args.changed.map(normalizeFilePath),
+				}),
+				...(args.pending?.length && {
+					pending: [...new Set(args.pending.map(normalizeFilePath))],
+				}),
+				...(args.failed?.length && { failed: args.failed.map(named) }),
+				...(args.autofixFailed?.length && {
+					autofixFailed: args.autofixFailed.map(named),
 				}),
 			};
 		},
