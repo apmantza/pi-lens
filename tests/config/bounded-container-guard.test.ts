@@ -466,7 +466,10 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 	const registered = [
 		"clients/blocker-freshness.ts#MAX_DRIFT_CHECK_IMPORTS:39ccfde7",
 		"clients/blocker-freshness.ts#getExtractor:0bd69b14",
-		"clients/diagnostics-publish.ts#seqCounter:f6f9f5cf",
+		"clients/diagnostics-publish.ts#seqCounter:deefbe86",
+		// #6884: one entry per file the findings record announced and did not
+		// retract; a session start drops the ones whose record left.
+		"clients/diagnostics-publish.ts#announced:9ce85afa",
 		"clients/dispatch/coverage-notice.ts#4e5c8069",
 		"clients/dispatch/integration.ts#FACT_RULE_IDS:8d2583ad",
 		"clients/dispatch/integration.ts#cascadeTurnScope:20fbf3b2",

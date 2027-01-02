@@ -457,7 +457,7 @@ describe("runFormatPhase feeds the deferred drain (#2413)", () => {
 
 		expect(result.formatUnavailable).toEqual([]);
 		expect(result.formatFailures).toEqual([
-			"biome: biome exited with status 2",
+			{ formatter: "biome", reason: "biome exited with status 2" },
 		]);
 	});
 

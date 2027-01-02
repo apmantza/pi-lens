@@ -53,10 +53,8 @@ import {
 } from "../../scripts/smoke-tools.mjs";
 import { parseFailingRows } from "../../scripts/lib/tool-smoke-drift.mjs";
 import {
-	carryNightKey,
 	classifyDirtyTailRow,
 	classifyTouchTraceRow,
-	compareCarryNights,
 	DIRTY_TAIL_LANGS,
 	DIRTY_TAIL_SAMPLES,
 	dirtyTailSampleConfig,
@@ -688,36 +686,6 @@ describe("applyBudgetBaseline", () => {
 		expect(row.detail).toContain("landing ceiling 20000ms");
 	});
 
-	// Recurrence (#6475): the v1 nights measured a touch without the disk write
-	// and save, and #6474's edit shape was not part of a night's identity, so a
-	// carry step could average two different measurements.
-	it("keys a night by its sample config and edit shape, and an old record carries nowhere", () => {
-		const night = (
-			editShape?: string,
-			sampleConfig = dirtyTailSampleConfig(1),
-		) =>
-			classifyDirtyTailRow({
-				fixture: "dart",
-				launch: "dart",
-				loadMode: "idle",
-				sampleConfig,
-				editShape,
-				expectedN: 1,
-				samples: [{ ms: 10, confirmed: true, found: true }],
-			});
-		const [old] = parseTouchMeasurementRows(
-			'LSP_DIRTY_TAIL {"kind":"dirty-tail","fixture":"dart","launch":"dart","loadMode":"idle","sampleConfig":"dirty-edit-tail-idle-n1-v1","state":"measured","reason":null,"expectedN":1,"n":1,"confirmedN":1,"foundN":1,"p50Ms":10,"p95Ms":10,"maxMs":10,"editShape":"moved-finding"}',
-		).dirtyTails;
-		expect(old.sampleConfig).toBe("dirty-edit-tail-idle-n1-v1");
-		for (const previous of [old, night("whitespace")])
-			expect(
-				compareCarryNights([night("moved-finding")], [previous]),
-			).toMatchObject({ matched: [], fresh: [night("moved-finding")] });
-		expect(
-			compareCarryNights([night("whitespace")], [night("whitespace")]).matched,
-		).toHaveLength(1);
-	});
-
 	// #6475: both typos rows wait on marksman's window (#6175); #6013 is closed.
 	// Recurrence: #6475, a server silent on a clean file read `unconfirmed`
 	// (known) one night and `landing-unconfirmed` (red) the next.
@@ -874,6 +842,7 @@ interface StubOpts {
 		wholeMs: number;
 		unreadable?: string;
 		auxArrivalMs?: Record<string, number>;
+		auxOutcome?: Record<string, string>;
 		auxMs?: number;
 	};
 	touches: Array<{ diags: unknown[]; confirmation: string }>;
@@ -892,6 +861,8 @@ interface StubOpts {
 	}) => Promise<string | undefined>;
 	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
 	landingCeilingMs?: number;
+	waitForIdentity?: (id: string, variant?: string) => number;
+	ceilingMs?: number;
 	serverCeilingMs?: number;
 	hasHostBinary?: (cmd: string) => boolean;
 	trace?: { mode?: string; events: string[] };
@@ -972,6 +943,8 @@ async function runStubbedBudgets(opts: StubOpts) {
 				budgetKnownRed: opts.budgetKnownRed,
 				landingCeilingMs: opts.landingCeilingMs,
 				serverCeilingMs: opts.serverCeilingMs,
+				waitForIdentity: opts.waitForIdentity,
+				ceilingMs: opts.ceilingMs,
 				collectSettledLateAnswers: opts.collectSettledLateAnswers,
 				hasHostBinary: opts.hasHostBinary,
 				initLSPConfig: vi.fn(async () => undefined),
@@ -1406,6 +1379,31 @@ describe("the first edit decides a budget cell (#6475)", () => {
 		};
 	};
 
+	// Recurrence (#6475 step 9): the stored timings need the judged server, its
+	// own answer state and the wait it is set against, from the producer.
+	it("names the judged server, its answer and its wait on the timing record", async () => {
+		const { timing } = await run(
+			[unconfirmed, confirmed([]), confirmed(DIRTY)],
+			[700, 200, 100, 100],
+			{
+				warmServerId: "marksman",
+				waitForIdentity: (id) => (id === "marksman" ? 1500 : 0),
+				ceilingMs: 2500,
+			},
+		);
+		expect(timing("warm-clean")).toMatchObject({
+			serverId: "marksman",
+			outcome: "silent",
+			serverMs: 700,
+			waitMs: 1500,
+			ceilingMs: 2500,
+		});
+		expect(timing("edit")).toMatchObject({
+			serverId: "marksman",
+			outcome: "answered",
+		});
+	});
+
 	// An over-budget first answer is not named as a later try.
 	it("names no retry for a late answer on the first try", async () => {
 		const { row } = await run([confirmed([]), confirmed(DIRTY)], [1600, 100]);
@@ -1605,8 +1603,16 @@ describe("the first edit decides a budget cell (#6475)", () => {
 			landingCeilingMs: 1,
 			serverInfo: { name: "typos", version: "0.1.59" },
 			serverInfoId: "typos",
+			waitForIdentity: () => 1500,
 		});
 		expect(timing("auxiliary:typos").serverVersion).toBe("0.1.59");
+		// #6475 step 9: a finding with no arrival read is neither a time nor a
+		// non-answer.
+		expect(timing("auxiliary:typos")).toMatchObject({
+			serverId: "typos",
+			outcome: "unreadable",
+		});
+		expect(timing("auxiliary:typos")).not.toHaveProperty("serverMs");
 	});
 });
 
@@ -2030,7 +2036,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 				evidence: "inconclusive",
 				inconclusiveReason: "missing-evidence",
 			});
-			expect(carryNightKey(row)).toBeNull();
 			expect(row).not.toHaveProperty(field);
 		},
 	);
@@ -2059,21 +2064,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			};
 			const present = parse(complete);
 			expect(present).toEqual(complete);
-			expect(carryNightKey(present)).toBe(
-				JSON.stringify([
-					complete.fixture,
-					complete.launch,
-					complete.loadMode,
-					complete.sampleConfig,
-					null,
-				]),
-			);
-			expect(compareCarryNights([present], [present])).toMatchObject({
-				matched: [{ current: present, previous: present }],
-				fresh: [],
-				absent: [],
-			});
-			expect(compareCarryNights([], [present]).absent).toEqual([present]);
 			for (const field of ["fixture", "launch", "loadMode", "sampleConfig"]) {
 				for (const value of [undefined, null, "", "  ", 42, {}]) {
 					const row = parse({ ...complete, [field]: value });
@@ -2081,7 +2071,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 						"inconclusive",
 					);
 					expect(row.inconclusiveReason).toBe("missing-evidence");
-					expect(carryNightKey(row)).toBeNull();
 					expect(row[field]).toEqual(value);
 				}
 			}
@@ -2089,12 +2078,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 			expect(legacy).toMatchObject({
 				evidence: "inconclusive",
 				inconclusiveReason: "missing-evidence",
-			});
-			expect(carryNightKey(legacy)).toBeNull();
-			expect(compareCarryNights([legacy], [legacy])).toEqual({
-				matched: [],
-				fresh: [legacy],
-				absent: [legacy],
 			});
 			const relabelled = parse({
 				...complete,
@@ -2105,14 +2088,6 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 				evidence: "inconclusive",
 				inconclusiveReason: "missing-evidence",
 			});
-			expect(carryNightKey(relabelled)).toBe(carryNightKey(complete));
-			expect(compareCarryNights([relabelled], [complete]).matched).toEqual([
-				{
-					key: carryNightKey(complete),
-					current: relabelled,
-					previous: complete,
-				},
-			]);
 			for (const payload of ["{bad", "null", "42", '\"text\"']) {
 				const parsed = parseTouchMeasurementRows(`${prefix} ${payload}`);
 				expect(parsed).toEqual({
@@ -2121,94 +2096,9 @@ describe("touch measurement classifiers and artifact parser (#6175)", () => {
 					editTimings: [],
 					skipped: 1,
 				});
-				expect(
-					compareCarryNights(
-						[...parsed.traces, ...parsed.dirtyTails],
-						[complete],
-					).absent,
-				).toEqual([complete]);
 			}
 		},
 	);
-	it("keeps duplicate subjects keyed but inconclusive in carry-night comparisons", () => {
-		const row = classifyTouchTraceRow(observedTrace);
-		const line = `LSP_PRODUCTION_TRACE ${JSON.stringify(row)}`;
-		const { traces } = parseTouchMeasurementRows(`${line}\n${line}`);
-		for (const duplicate of traces) {
-			expect(duplicate).toMatchObject({
-				evidence: "inconclusive",
-				inconclusiveReason: "duplicate-subject",
-			});
-			expect(carryNightKey(duplicate)).toBe(carryNightKey(row));
-		}
-		expect(compareCarryNights(traces, [row, row])).toEqual({
-			matched: traces.map((current) => ({
-				key: carryNightKey(row),
-				current,
-				previous: row,
-			})),
-			fresh: [],
-			absent: [],
-		});
-	});
-	it("conserves keyed and unkeyed carry-night populations", async () => {
-		await fc.assert(
-			fc.asyncProperty(
-				fc.array(
-					fc.record({
-						fixture: fc.option(fc.string({ minLength: 1 }), { nil: undefined }),
-						launch: fc.constant("dart"),
-						loadMode: fc.constant("idle"),
-						sampleConfig: fc.constant("v1"),
-					}),
-				),
-				(previous) => {
-					const result = compareCarryNights(previous, previous);
-					const unkeyed = previous.filter((row) => carryNightKey(row) === null);
-					expect(result.fresh).toEqual(unkeyed);
-					expect(result.absent).toEqual(unkeyed);
-					expect(result.matched.length + result.absent.length).toBe(
-						previous.length,
-					);
-					expect(result.matched.length + result.fresh.length).toBe(
-						previous.length,
-					);
-				},
-			),
-		);
-	});
-	it("keys carry-night comparison on fixture, launch, load mode and sample config only", () => {
-		const base = {
-			fixture: "dart",
-			launch: "dart language-server",
-			loadMode: "idle",
-			sampleConfig: dirtyTailSampleConfig(12),
-			serverVersion: "1.0",
-			evidence: "observed",
-		};
-		expect(carryNightKey(base)).toBe(
-			carryNightKey({ ...base, serverVersion: "2.0" }),
-		);
-		for (const patch of [
-			{ fixture: "cue" },
-			{ launch: "other" },
-			{ loadMode: "loaded" },
-			{ sampleConfig: dirtyTailSampleConfig(6) },
-		]) {
-			expect(carryNightKey({ ...base, ...patch })).not.toBe(
-				carryNightKey(base),
-			);
-		}
-		expect(carryNightKey({ ...base, sampleConfig: undefined })).toBeNull();
-		const comparison = compareCarryNights(
-			[base, { ...base, loadMode: "loaded" }],
-			[{ ...base, serverVersion: "0.9" }],
-		);
-		expect(comparison.matched).toHaveLength(1);
-		expect(comparison.matched[0].previous.serverVersion).toBe("0.9");
-		expect(comparison.fresh).toHaveLength(1);
-		expect(comparison.absent.length).toBe(comparison.matched.length - 1);
-	});
 });
 
 describe("production touch correlation (#6175)", () => {
@@ -2441,10 +2331,18 @@ describe("dirty-edit tail rows (#6175)", () => {
 			dirtyTailElapsedSequence: Array.from({ length: 12 }, (_, i) => i + 1),
 			serverInfo: { name: "terraform-ls", version: "0.39.0" },
 			warmServerId: "stub",
+			waitForIdentity: () => 1500,
+			ceilingMs: 2500,
 		});
 		const rows = parseTouchMeasurementRows(text).dirtyTails;
 		expect(rows).toHaveLength(1);
+		// Recurrence (#6475 step 9): a tail that names no server or wait can
+		// never reach the stored timings.
 		expect(rows[0]).toMatchObject({
+			serverId: "stub",
+			waitMs: 1500,
+			ceilingMs: 2500,
+			platform: process.platform,
 			fixture: "terraform",
 			launch: "terraform-ls",
 			serverVersion: "0.39.0",
@@ -3527,9 +3425,12 @@ describe("the edit's two timings (#6475)", () => {
 	it("times each auxiliary's answer from the primary's", () => {
 		const answered = wait();
 		Object.assign(answered.metadata, {
-			outcomes: [{ serverId: "typos", elapsedMs: 700 }],
+			outcomes: [{ serverId: "typos", outcome: "silent", elapsedMs: 700 }],
 		});
-		expect(read([answered, touchRow()]).auxArrivalMs).toEqual({ typos: 810 });
+		expect(read([answered, touchRow()])).toMatchObject({
+			auxArrivalMs: { typos: 810 },
+			auxOutcome: { typos: "silent" },
+		});
 	});
 
 	it("keeps only a timing line that carries a whole time", () => {
@@ -4563,11 +4464,66 @@ describe("a row is charged its own server's time (#6475)", () => {
 
 	// Run 51373132456: fallow's row read 2169 of 1500 ms, opengrep's wait; the
 	// typos warm clean read marksman's quiet window.
+	it("records the judged auxiliary's own version", async () => {
+		const { text } = await runStubbedBudgets({
+			fx,
+			touches: [found, confirmed([]), confirmed([]), found, found],
+			editTiming: {
+				primaryMs: 10,
+				wholeMs: 100,
+				auxArrivalMs: { typos: 20 },
+				auxOutcome: { typos: "answered" },
+			},
+			serverInfo: { name: "typos", version: "0.1.59" },
+			serverInfoId: "typos",
+			budgetKnownRed: {},
+		});
+		expect(records(text).find((r) => r.cell === "warm-clean")).toMatchObject({
+			serverId: "typos",
+			serverVersion: "0.1.59",
+		});
+	});
+
+	const records = (text: string) =>
+		[...text.matchAll(/LSP_EDIT_TIMING (.*)/g)].map((m) => JSON.parse(m[1]));
+
+	// CodeRabbit on #6886: a silent or cut-off wait was stored as an answer.
+	it.each(["silent", "cut_off"])(
+		"records an auxiliary's %s wait as no answer",
+		async (outcome) => {
+			const { text } = await run({
+				primaryMs: 10,
+				wholeMs: 100,
+				auxArrivalMs: { typos: 90 },
+				auxOutcome: { typos: outcome },
+			});
+			for (const cell of ["warm-clean", "auxiliary:typos"])
+				expect(records(text).find((r) => r.cell === cell)).toMatchObject({
+					serverId: "typos",
+					serverMs: 90,
+					outcome,
+				});
+		},
+	);
+
+	// CodeRabbit on #6886: an unreadable time was stored as 0 ms.
+	it("records no time for a primary whose time was unreadable", async () => {
+		const { text } = await run({
+			primaryMs: 0,
+			wholeMs: 100,
+			unreadable: "no rows",
+		});
+		const record = records(text).find((r) => r.cell === "edit");
+		expect(record).toMatchObject({ outcome: "unreadable" });
+		expect(record).not.toHaveProperty("serverMs");
+	});
+
 	it("judges the auxiliary and its warm clean on its own arrival", async () => {
 		const { text } = await run({
 			primaryMs: 9_000,
 			wholeMs: 9_100,
 			auxArrivalMs: { typos: 20 },
+			auxOutcome: { typos: "answered" },
 		});
 		expect(/auxiliary:typos: .*/.exec(text)?.[0]).toMatch(
 			/auxiliary:typos: in-budget .*in 20ms/,
@@ -4575,6 +4531,16 @@ describe("a row is charged its own server's time (#6475)", () => {
 		expect(/warm-clean: .*/.exec(text)?.[0]).toMatch(
 			/clean-in-budget .*in 20ms.*own=typos/,
 		);
+		// #6475 step 9: the stored time is the auxiliary's own arrival, and its
+		// version is its own.
+		const record = [...text.matchAll(/LSP_EDIT_TIMING (.*)/g)]
+			.map((match) => JSON.parse(match[1]))
+			.find((row) => row.cell === "auxiliary:typos");
+		expect(record).toMatchObject({
+			serverId: "typos",
+			serverMs: 20,
+			outcome: "answered",
+		});
 	});
 
 	it("keeps the edit's time when the auxiliary's arrival is unread", async () => {

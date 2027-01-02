@@ -1628,6 +1628,12 @@ export type DegradationKind =
 	/** `lsp-root-declined`: A host-created pi-agent staging root was declined as an LSP root. */
 	| "lsp-root-declined"
 	/**
+	 * `lsp-root-replaced`: #6529: the project folder a language server was started
+	 * in was deleted and made again at the same path, so the server was restarted.
+	 * Subject is the client key. Counted: one count per replacement.
+	 */
+	| "lsp-root-replaced"
+	/**
 	 * `lsp-scan-failure-unattributed`: #6041: opengrep reported a scan that will
 	 * never publish (`telemetry/event` "Error resolving reply" from
 	 * `Scan_helpers.scan_file`) while no path, or more than one, owed an answer,
@@ -3016,6 +3022,13 @@ export type DegradationKind =
 	 * `WidgetDiagnostic.suppressedRetained` in `clients/widget-state.ts`.
 	 */
 	| "widget-suppressed-retention-capped"
+	/**
+	 * `widget-write-for-deleted-file`: #6884: a check settled after its file was
+	 * deleted and the findings record had dropped it. The write is refused;
+	 * admitted, it told every `pilens:diagnostics` listener that the deleted
+	 * file has findings. Subject is the file; once per session.
+	 */
+	| "widget-write-for-deleted-file"
 	/** `word-index-arena-recompact`: Incremental word-index churn required an arena re-compaction. */
 	| "word-index-arena-recompact"
 	/**
