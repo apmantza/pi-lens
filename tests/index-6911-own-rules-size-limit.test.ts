@@ -10,7 +10,8 @@
  * the linters on the host, the commit gate). Scripted only at the model.
  */
 import * as fs from "node:fs";
-import { beforeAll, describe, expect, it } from "vitest";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	GATE_BLOCK,
 	RAN_MARKER,
@@ -25,7 +26,18 @@ import {
 import { fauxToolCall, piSessionFixture } from "./support/pi-session.js";
 
 const fixture = piSessionFixture();
-beforeAll(() => warmGuardedSession(fixture.root));
+// The "other checker" is the repository's own oxlint, wherever the runner's
+// PATH came from: a run without `node_modules/.bin` on it finds no linter.
+beforeAll(() => {
+	vi.stubEnv(
+		"PATH",
+		path.resolve("node_modules/.bin") + path.delimiter + process.env.PATH,
+	);
+	return warmGuardedSession(fixture.root);
+});
+afterAll(() => {
+	vi.unstubAllEnvs();
+});
 
 const LIMIT = 1024 * 1024;
 const NOT_CHECKED = "pi-lens rules not checked: too large (over 1 MB)";
