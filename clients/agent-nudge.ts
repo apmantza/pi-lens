@@ -563,7 +563,7 @@ export interface WireAgentNudgeSubscriberArgs {
 
 /**
  * Subscribe to `pilens:files:touched` on pi's shared event bus. Called once
- * at extension factory time from index.ts, mirroring `wireBusEmitter`'s
+ * at extension factory time from index.ts, mirroring `wireBus`'s
  * placement (clients/bus-publish.ts). Never throws.
  */
 export function wireAgentNudgeSubscriber(

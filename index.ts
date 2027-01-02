@@ -183,11 +183,7 @@ import {
 	renderToolText,
 } from "./tools/render-compact.js";
 import { loadPiLensProjectConfig } from "./clients/project-lens-config.js";
-import { initLensEventsGetter } from "./clients/lens-events.js";
-import { wireBusEmitterGetter } from "./clients/bus-publish.js";
-import { wireDiagnosticsBusEmitterGetter } from "./clients/diagnostics-publish.js";
-import { wireDispositionBusEmitterGetter } from "./clients/disposition-publish.js";
-import { wireFormatEventsBusEmitterGetter } from "./clients/format-events-publish.js";
+import { wireBus } from "./clients/live-bus-emitter.js";
 import { emitBusEventRollupAtSessionEnd } from "./clients/bus-event-rollup.js";
 import { emitFenceRollupAtSessionEnd } from "./clients/generation-guard.js";
 import {
@@ -1219,11 +1215,7 @@ function activateExtension(
 			// today, not borrow a sibling's ctx.
 			ctx: ownEventCtx,
 		});
-		initLensEventsGetter(getLiveEmit);
-		wireBusEmitterGetter(getLiveEmit);
-		wireDiagnosticsBusEmitterGetter(getLiveEmit);
-		wireDispositionBusEmitterGetter(getLiveEmit);
-		wireFormatEventsBusEmitterGetter(getLiveEmit);
+		wireBus(getLiveEmit);
 		setRenderCallback(() => hostPorts.render.invalidate());
 	};
 	refreshCtxDerivedPlumbing();

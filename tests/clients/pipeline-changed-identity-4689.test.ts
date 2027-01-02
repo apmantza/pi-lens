@@ -19,6 +19,7 @@
  * discriminator (#2499), the Set and its probe keyed by two spellings of one
  * file.
  */
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,10 +35,7 @@ import {
 } from "../../clients/pipeline.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import {
-	_resetForTests as resetBusPublish,
-	wireBusEmitter,
-} from "../../clients/bus-publish.js";
+import { _resetForTests as resetBusPublish } from "../../clients/bus-publish.js";
 import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -303,7 +301,7 @@ describe("deferred autofix drain keys the package scope by identity (#4689)", ()
 			);
 		}
 		const emit = vi.fn();
-		wireBusEmitter(emit);
+		wireBus(() => emit);
 
 		await handleAgentEnd({
 			ctxCwd: tmpDir,

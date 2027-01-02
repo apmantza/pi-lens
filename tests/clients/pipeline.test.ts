@@ -8,6 +8,7 @@
  * - dispatchLintWithResult
  */
 
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -65,14 +66,8 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { createTempFile, setupTestEnvironment } from "../clients/test-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
-import {
-	_resetForTests as resetBusPublish,
-	wireBusEmitter,
-} from "../../clients/bus-publish.js";
-import {
-	_resetDiagnosticsPublishForTests as resetDiagnosticsPublish,
-	wireDiagnosticsBusEmitter,
-} from "../../clients/diagnostics-publish.js";
+import { _resetForTests as resetBusPublish } from "../../clients/bus-publish.js";
+import { _resetDiagnosticsPublishForTests as resetDiagnosticsPublish } from "../../clients/diagnostics-publish.js";
 
 /** Binaries whose PATH lookup times out. */
 const stalledLookups = vi.hoisted(() => new Set<string>());
@@ -1393,7 +1388,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			const formatService = getFormatService("test", true);
 			const originalFormatFile = formatService.formatFile.bind(formatService);
@@ -1456,7 +1451,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			const mockBiome = {
 				isSupportedFile: () => true,
@@ -1500,7 +1495,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			await runPipeline(
 				createMockContext(filePath, {
@@ -1528,7 +1523,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireBusEmitter(emit);
+			wireBus(() => emit);
 
 			const formatService = getFormatService("test", true);
 			const originalFormatFile = formatService.formatFile.bind(formatService);
@@ -1615,7 +1610,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireDiagnosticsBusEmitter(emit);
+			wireBus(() => emit);
 
 			await runPipeline(
 				createMockContext(filePath, { getFlag: () => false }),
@@ -1664,7 +1659,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireDiagnosticsBusEmitter(emit);
+			wireBus(() => emit);
 
 			await runPipeline(
 				createMockContext(filePath, { getFlag: () => false }),
@@ -1703,7 +1698,7 @@ describe("Pipeline", () => {
 			});
 
 			const emit = vi.fn();
-			wireDiagnosticsBusEmitter(emit);
+			wireBus(() => emit);
 
 			await runPipeline(
 				createMockContext(filePath, { getFlag: () => false }),

@@ -1,10 +1,10 @@
+import { wireBus } from "../../clients/live-bus-emitter.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
 	_resetForTests,
 	emitLensAnalysisComplete,
 	emitLensTurnFindings,
-	initLensEventsGetter,
 	LENS_EVENT_NAMES,
 } from "../../clients/lens-events.js";
 import {
@@ -61,7 +61,7 @@ describe("lens inter-extension events", () => {
 			emit: oldEmit,
 			ctx: undefined,
 		};
-		initLensEventsGetter(() => currentBus);
+		wireBus(() => currentBus);
 
 		emitLensTurnFindings({
 			cwd: "/repo",
@@ -81,7 +81,7 @@ describe("lens inter-extension events", () => {
 
 	it("does not invoke a lens emitter whose paired ctx is stale", async () => {
 		const emit = vi.fn();
-		initLensEventsGetter(() => ({
+		wireBus(() => ({
 			emit,
 			ctx: {
 				isIdle: () => {
@@ -108,7 +108,7 @@ describe("lens inter-extension events", () => {
 
 	it("emits analysis-complete for every analysis and findings only when diagnostics exist", async () => {
 		const emit = vi.fn();
-		initLensEventsGetter(() => ({ emit, ctx: undefined }));
+		wireBus(() => ({ emit, ctx: undefined }));
 
 		emitLensAnalysisComplete(baseAnalysisPayload());
 		await waitImmediate();
@@ -162,7 +162,7 @@ describe("lens inter-extension events", () => {
 
 	it("emits turn-end findings with bounded content", async () => {
 		const emit = vi.fn();
-		initLensEventsGetter(() => ({ emit, ctx: undefined }));
+		wireBus(() => ({ emit, ctx: undefined }));
 
 		emitLensTurnFindings({
 			cwd: "/repo",
@@ -199,7 +199,7 @@ describe("lens inter-extension events", () => {
 		});
 		const okEmit = vi.fn((_event: string, _payload: unknown): void => {});
 		let currentEmit: typeof failingEmit = failingEmit;
-		initLensEventsGetter(() => ({
+		wireBus(() => ({
 			emit: (event: string, payload: unknown) => currentEmit(event, payload),
 			ctx: undefined,
 		}));
