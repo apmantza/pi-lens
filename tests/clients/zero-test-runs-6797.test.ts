@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
 
 const spawned = vi.hoisted(() => ({ stdout: "", status: 0 }));
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
@@ -156,6 +157,9 @@ describe("#6797 what a green run counts", () => {
 		const result = await run("gradle", fixture("gradle-pass.txt"));
 		expect(result).toMatchObject({ passed: 1, failed: 0 });
 		expect(result.error).toBeUndefined();
+		expect(getDegradationSummary().map((group) => group.kind)).toContain(
+			"test-report-unread",
+		);
 	});
 
 	it.each([

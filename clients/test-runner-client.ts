@@ -551,7 +551,13 @@ function readGradleCounts(
 			skipped += Number(suite[2]);
 		}
 	} catch {
-		return undefined; // no folder, or one that cannot be opened: unread
+		recordDegradationOnce({
+			kind: "test-report-unread",
+			subject: dir,
+			reason:
+				"gradle's test reports could not be opened; the exit code decided the run",
+		});
+		return undefined;
 	}
 	// With XML reports off the folder holds none: unread, not zero.
 	return read > 0 ? { passed, skipped } : undefined;

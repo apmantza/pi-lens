@@ -2776,6 +2776,12 @@ export type DegradationKind =
 	 */
 	| "test-run-no-completed-result"
 	/**
+	 * `test-report-unread`: #6797: a green gradle run's report folder or file
+	 * could not be opened, so the run kept its exit code's answer.
+	 * `test-runner-client.ts`, subject `<report dir>`; once per session.
+	 */
+	| "test-report-unread"
+	/**
 	 * `test-runner-batch-capped`: #3071: a deferred turn-end test target hit `TEST_RUNNER_MAX_DEFERRALS`
 	 * and was retired from turn-end selection for the rest of the session —
 	 * `turn-end/test-runs.ts`, subject `<cwd>:deferral-exhausted`. Counted, not
