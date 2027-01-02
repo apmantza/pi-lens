@@ -926,6 +926,8 @@ interface BatchVerdict {
 	results: TestResult[];
 	verdicts: TestRunnerVerdict[];
 	failures: string[];
+	/** #6797: runs that ran no test. Told to the agent, never as a failure. */
+	notes: string[];
 	/**
 	 * Whether ANY reported item is a genuine failing test, as opposed to the
 	 * runner itself never completing (#2522). A batch made up ENTIRELY of runner
@@ -1100,9 +1102,10 @@ function readResults(
 	batch: TestBatch,
 	settled: readonly BatchResult[],
 	stale: boolean,
-): Pick<BatchVerdict, "results" | "failures" | "hasRealFailure"> {
+): Pick<BatchVerdict, "results" | "failures" | "notes" | "hasRealFailure"> {
 	const { turn } = batch;
 	const failures: string[] = [];
+	const notes: string[] = [];
 	const results: TestResult[] = [];
 	let hasRealFailure = false;
 	for (const run of settled) {
@@ -1125,13 +1128,14 @@ function readResults(
 		// or was interrupted before finishing) can arrive with `failed === 0`;
 		// dropped, it sent this result down the clean branch and cleared a prior
 		// real test-failure blocker.
-		if (value.failed === 0 && !value.error) continue;
+		if (isCompletedPassResult(value)) continue;
 		// #2028: a conventional test path without an actual file is an expected
 		// skip, not an actionable failure.
 		if (value.error && String(value.error).includes("Test file not found"))
 			continue;
 		const formatted = turn.testRunnerClient.formatResult(value);
-		if (formatted) failures.push(formatted);
+		if (!formatted) continue;
+		(value.failed === 0 && !value.error ? notes : failures).push(formatted);
 	}
 	const rejected = settled.length - results.length;
 	if (rejected > 0) {
@@ -1139,7 +1143,7 @@ function readResults(
 			`Test runner rejected ${rejected} promise(s) before producing a structured result.`,
 		);
 	}
-	return { results, failures, hasRealFailure };
+	return { results, failures, notes, hasRealFailure };
 }
 
 /**
@@ -1153,7 +1157,7 @@ function runSummary(result: TestResult): string {
 		return passed > 0
 			? `error: ${error} (${passed} passed before)`
 			: `error: ${error}`;
-	const verdict = failed > 0 ? "FAIL" : "PASS";
+	const verdict = failed > 0 ? "FAIL" : passed > 0 ? "PASS" : "NONE";
 	return `${verdict} ${passed}p/${failed}f (${formatRunDurationMs(duration)})`;
 }
 
@@ -1302,7 +1306,7 @@ function publishFailures(batch: TestBatch, verdict: BatchVerdict): void {
 		stale
 			? "[from a prior turn — the edit that triggered this run had already been superseded by the time results came back]"
 			: "",
-		failures.join("\n\n"),
+		[...failures, ...verdict.notes].join("\n\n"),
 		// A batch can BOTH find a real failure and be cut short. The agent needs
 		// to see both, or it reads a partial list as the full one.
 		cutNote(cwd, verdict.cut),
@@ -1346,7 +1350,8 @@ function publishFailures(batch: TestBatch, verdict: BatchVerdict): void {
 function publishPartial(batch: TestBatch, verdict: BatchVerdict): void {
 	const { cut, settledCount } = verdict;
 	if (yieldsToNewerBatch(batch, cut, "deferred ")) return;
-	publishFindings(batch, verdict, cutNote(batch.cwd, cut), true);
+	const content = [cutNote(batch.cwd, cut), ...verdict.notes].join("\n\n");
+	publishFindings(batch, verdict, content, true);
 	batch.turn.dbg(
 		`turn_end: partial test batch — ${settledCount} target(s) settled, ${cut.length} deferred to the next turn; NOT recorded as a clean run`,
 	);
@@ -1362,17 +1367,23 @@ function publishClean(batch: TestBatch, verdict: BatchVerdict): void {
 	const { turn, cwd } = batch;
 	if (yieldsToNewerBatch(batch, verdict.cut, "clean ")) return;
 	const passed = completedFiles(batch, verdict.results);
-	commitTestRunRecord(turn.cacheManager, cwd, {
-		kind: "publish-clean",
-		turn: batch.deferrals,
-		fields: {
-			content: passed.length > 0 ? "" : undefined,
-			stale: false,
-			results: verdict.results,
-			...verdict.provenance,
-		},
-	});
-	announce(batch, false);
+	const note = verdict.notes.join("\n\n");
+	// #6797: never over a finding nobody has read (#5257).
+	if (note && (passed.length > 0 || !readTestRunRecord(turn, cwd)?.content))
+		publishFindings(batch, verdict, note, true);
+	else {
+		commitTestRunRecord(turn.cacheManager, cwd, {
+			kind: "publish-clean",
+			turn: batch.deferrals,
+			fields: {
+				content: passed.length > 0 ? "" : undefined,
+				stale: false,
+				results: verdict.results,
+				...verdict.provenance,
+			},
+		});
+		announce(batch, false);
+	}
 	// The flag read throws once pi has replaced the extension context, so only a
 	// pass asks for it.
 	if (passed.length > 0 && movesCommitGate(batch))

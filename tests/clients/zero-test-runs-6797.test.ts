@@ -1,0 +1,241 @@
+/**
+ * #6797: a run that executed no test is not a pass.
+ *
+ * Every output here was captured from the real tool
+ * (`tests/fixtures/test-runner-zero/README.md`). The real client and the real
+ * turn-end owner run; only the child process is faked. A new file: no existing
+ * one drives `startTurnEndTests` with the real client over captured output.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../support/trusted-project.js";
+
+const spawned = vi.hoisted(() => ({ stdout: "", status: 0 }));
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
+	safeSpawnAsync: vi.fn(async () => ({ ...spawned, stderr: "" })),
+}));
+
+import { CacheManager } from "../../clients/cache-manager.js";
+import { mergeGitGuardTestFailure } from "../../clients/git-guard.js";
+import { projectCodeAdmission } from "../../clients/project-code-admission.js";
+import type { TestRunnerFindingsCache } from "../../clients/project-diagnostics/runner-adapters/runner-findings.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { RUNNERS, TestRunnerClient } from "../../clients/test-runner-client.js";
+import { startTurnEndTests } from "../../clients/turn-end/test-runs.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+const FIXTURES = path.join(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"..",
+	"fixtures",
+	"test-runner-zero",
+);
+const fixture = (name: string): string =>
+	fs.readFileSync(path.join(FIXTURES, name), "utf8");
+
+const PROJECTS: Record<string, { files: string[]; test: string }> = {
+	cargo: { files: ["Cargo.toml", "src/lib.rs"], test: "tests/calc_test.rs" },
+	go: { files: ["go.mod", "a.go"], test: "a_test.go" },
+	maven: { files: ["pom.xml"], test: "src/test/java/CalcTest.java" },
+	gradle: {
+		files: ["settings.gradle", "build.gradle", "gradlew"],
+		test: "src/test/java/CalcTest.java",
+	},
+	rspec: { files: [".rspec"], test: "spec/calc_spec.rb" },
+	minitest: { files: ["Gemfile"], test: "test/calc_test.rb" },
+};
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let cwd: string;
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-zero-");
+	cwd = env.tmpDir;
+});
+afterEach(() => env.cleanup());
+
+function write(rel: string, content = "x\n"): string {
+	const file = path.join(cwd, rel);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, content);
+	return file;
+}
+
+function project(runner: string): string {
+	for (const file of PROJECTS[runner].files) write(file);
+	return write(PROJECTS[runner].test);
+}
+
+/** Gradle's report directory: its XML, or the binary store alone. */
+function gradleReport(xml?: string): void {
+	write("build/test-results/test/binary/output-events.bin");
+	if (xml) write("build/test-results/test/TEST-CalcTest.xml", fixture(xml));
+}
+
+async function run(runner: string, output: string, status = 0) {
+	spawned.stdout = output;
+	spawned.status = status;
+	const test = project(runner);
+	return new TestRunnerClient(false).runTestFileAsync(test, cwd, {
+		runner,
+		config: RUNNERS[runner],
+	});
+}
+
+describe("#6797 what a green run counts", () => {
+	it.each<[string, string, number, number]>([
+		["cargo", "cargo-pass.txt", 1, 0],
+		["cargo", "cargo-zero.txt", 0, 0],
+		["cargo", "cargo-filtered.txt", 0, 0],
+		["cargo", "cargo-ignored.txt", 0, 1],
+		["go", "go-pass.txt", 1, 0],
+		["go", "go-cached.txt", 1, 0],
+		["go", "go-zero.txt", 0, 0],
+		["go", "go-cached-zero.txt", 0, 0],
+		["go", "go-nofiles.txt", 0, 0],
+		["maven", "mvn-pass.txt", 1, 0],
+		["maven", "mvn-zero.txt", 0, 0],
+		["maven", "mvn-nosource.txt", 0, 0],
+		["maven", "mvn-skipflag.txt", 0, 0],
+		["maven", "mvn-skipped.txt", 0, 1],
+		["rspec", "rspec-pass.txt", 1, 0],
+		["rspec", "rspec-zero.txt", 0, 0],
+		["rspec", "rspec-pending.txt", 0, 1],
+		["minitest", "minitest-pass.txt", 1, 0],
+		["minitest", "minitest-zero.txt", 0, 0],
+		["minitest", "minitest-skip.txt", 0, 1],
+		["gradle", "gradle-nosource.txt", 0, 0],
+	])("%s %s", async (runner, file, passed, skipped) => {
+		// A stale report must not answer for a task gradle did not run.
+		if (file === "gradle-nosource.txt") gradleReport("gradle-pass.xml");
+		const result = await run(runner, fixture(file));
+		expect(result).toMatchObject({ passed, failed: 0, skipped });
+	});
+
+	it.each<[string, string | undefined, number, number]>([
+		["gradle-pass.txt", "gradle-pass.xml", 1, 0],
+		["gradle-uptodate.txt", "gradle-pass.xml", 1, 0],
+		["gradle-fromcache.txt", "gradle-pass.xml", 1, 0],
+		["gradle-skipped.txt", "gradle-ignored.xml", 0, 1],
+		["gradle-zero-allowed.txt", undefined, 0, 0],
+	])("gradle %s with report %s", async (file, xml, passed, skipped) => {
+		gradleReport(xml);
+		const result = await run("gradle", fixture(file));
+		expect(result).toMatchObject({ passed, failed: 0, skipped });
+	});
+
+	it("keeps the pass for a green gradle run with no report to read", async () => {
+		expect((await run("gradle", fixture("gradle-pass.txt"))).passed).toBe(1);
+	});
+
+	it("keeps the pass when a cargo target printed no count", async () => {
+		// A `harness = false` target prints its `Running` line and no summary.
+		const output = `${fixture("cargo-zero.txt")}     Running tests/own.rs (target/debug/own)\n`;
+		expect((await run("cargo", output)).passed).toBe(1);
+	});
+
+	it("keeps a crashed cargo target a failure, zeros elsewhere", async () => {
+		const output = `${fixture("cargo-zero.txt")}     Running tests/own.rs (target/debug/own)\n`;
+		expect((await run("cargo", output, 101)).failed).toBe(1);
+	});
+
+	it.each([
+		["maven", "mvn-nosource.txt", "[ERROR] compilation failed\n"],
+		["go", "go-nofiles.txt", "error: setup failed\n"],
+	])(
+		"%s: a no-test marker does not make a red run a verdict",
+		async (r, f, e) => {
+			expect((await run(r, fixture(f) + e, 1)).error).toBe(
+				`Runner ${r} exited with 1`,
+			);
+		},
+	);
+
+	it("names a maven failure by its ERROR line", async () => {
+		const output = `[INFO] Building error-codes 1\n${fixture("mvn-fail.txt")}`;
+		const result = await run("maven", output, 1);
+		expect(result.failures[0].message).toMatch(/^\[ERROR\] Tests run: 1/);
+	});
+});
+
+/** One turn end over the edited test file, with the commit gate on. */
+async function turnEnd(runner: string, output: string, unread?: string) {
+	spawned.stdout = output;
+	spawned.status = 0;
+	const test = project(runner);
+	const runtime = new RuntimeCoordinator();
+	runtime.projectRoot = cwd;
+	const cacheManager = new CacheManager(false);
+	// A failure from an earlier turn holds the commit.
+	mergeGitGuardTestFailure(cacheManager, cwd, runtime, "earlier failure", [
+		test,
+	]);
+	if (unread)
+		cacheManager.writeCache("test-runner-findings", { content: unread }, cwd);
+	let stored: () => void = () => {};
+	const done = new Promise<void>((resolve) => {
+		stored = resolve;
+	});
+	await startTurnEndTests(
+		{
+			runtime,
+			cacheManager,
+			testRunnerClient: new TestRunnerClient(false),
+			getFlag: (name) => name === "lens-guard",
+			dbg: (line) => {
+				if (/all tests passed|no completed test|failure\(s\) cached/.test(line))
+					stored();
+			},
+		},
+		{
+			cwd,
+			files: [test],
+			cascadeResults: [],
+			admission: projectCodeAdmission(cwd),
+		},
+	);
+	await done;
+	return {
+		record: cacheManager.readCache<TestRunnerFindingsCache>(
+			"test-runner-findings",
+			cwd,
+		)?.data,
+		held: cacheManager.readCache<{ testFailureFiles?: string[] }>(
+			"turn-end-findings",
+			cwd,
+		)?.data?.testFailureFiles,
+	};
+}
+
+describe("#6797 a zero-test run at turn end", () => {
+	it.each([
+		["cargo", "cargo-zero.txt", "0 skipped"],
+		["maven", "mvn-zero.txt", "0 skipped"],
+		["gradle", "gradle-nosource.txt", "0 skipped"],
+		["minitest", "minitest-skip.txt", "1 skipped"],
+	])("%s says so and lifts no hold", async (runner, file, skipped) => {
+		const { record, held } = await turnEnd(runner, fixture(file));
+		expect(record?.content).toBe(
+			`[Tests] ∅ No test ran (${skipped}) — ${runner}. This is not a pass.`,
+		);
+		expect(record?.runnerErrorOnly).toBe(true);
+		expect(held).toHaveLength(1);
+	});
+
+	it("never replaces a finding nobody has read", async () => {
+		const { record } = await turnEnd(
+			"cargo",
+			fixture("cargo-zero.txt"),
+			"unread failure",
+		);
+		expect(record?.content).toBe("unread failure");
+	});
+
+	it("a run that counted a pass says nothing and lifts the hold", async () => {
+		const { record, held } = await turnEnd("cargo", fixture("cargo-pass.txt"));
+		expect(record?.content).toBe("");
+		expect(held ?? []).toHaveLength(0);
+	});
+});
