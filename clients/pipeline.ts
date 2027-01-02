@@ -22,6 +22,8 @@ import {
 } from "./finding-delivery-gate.js";
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
+import { goLintTarget } from "./go-client.js";
+import { scannerReportParentDir } from "./scanner-temp-root.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
@@ -30,6 +32,7 @@ import {
 	pathsEqual,
 	realpathOrResolve,
 	toDisplayPath,
+	toPosix,
 } from "./path-utils.js";
 import { resolveProjectRoot } from "./tool-cwd.js";
 import {
@@ -959,14 +962,53 @@ async function tryGolangciLintFix(
 	// config-first tool).
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "golangci-lint");
 	if (!cmd) return { changed: false };
+	// #6775: given one file, golangci-lint compiles it alone and fixes nothing
+	// in a package of several. With no tags the file's package is named only when
+	// a plain build loads it.
+	const absPath = path.resolve(cwd, filePath);
 	if (writeHold) await writeHold.acquire();
-	return detectFileChangedAfterCommand(
-		filePath,
-		cmd,
-		["run", "--fix", filePath],
-		cwd,
-		getAutofixCapability("golangci-lint"),
+	const target = await goLintTarget(cwd, absPath, [], Date.now() + 30_000);
+	const fix = (args: string[]) =>
+		detectFileChangedAfterCommand(
+			filePath,
+			cmd,
+			["run", "--fix", ...args],
+			cwd,
+			getAutofixCapability("golangci-lint"),
+		);
+	if (target === absPath) return fix([filePath]);
+	// `--fix` rewrites every file with a finding. A patch that adds this file
+	// alone keeps the findings, and so the fixes, to it.
+	const dir = nodeFs.mkdtempSync(
+		path.join(scannerReportParentDir(), "pi-lens-golangci-fix-"),
 	);
+	try {
+		const patch = path.join(dir, "only.patch");
+		const name = toPosix(path.relative(cwd, absPath));
+		const lines = nodeFs
+			.readFileSync(absPath, "utf8")
+			.replace(/\n$/, "")
+			.split("\n");
+		nodeFs.writeFileSync(
+			patch,
+			[
+				"diff --git a/" + name + " b/" + name,
+				"--- /dev/null",
+				"+++ b/" + name,
+				"@@ -0,0 +1," + lines.length + " @@",
+				...lines.map((line) => "+" + line),
+				"",
+			].join("\n"),
+		);
+		return await fix([
+			"--new-from-patch=" + patch,
+			"--max-issues-per-linter=0",
+			"--max-same-issues=0",
+			target,
+		]);
+	} finally {
+		nodeFs.rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 async function tryMarkdownlintFix(

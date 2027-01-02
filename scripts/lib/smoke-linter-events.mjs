@@ -452,6 +452,13 @@ export const LINTER_EVENTS = {
 			source:
 				"`go vet`: `vet: ./bad.go:8:21`, a type error that fails the build; `go vet` prints no level",
 		},
+		otherPlanted: {
+			"go-vet-broken-sibling": {
+				line: 6,
+				source:
+					"`go vet bad.go`: `bad.go:6:14: fmt.Printf format %d has arg`; the package run stops at a type error of `broken.go`",
+			},
+		},
 		row: "go",
 		fixed: {
 			files: {
@@ -1095,7 +1102,7 @@ export const LINTER_EVENTS = {
 			},
 		},
 		absent: { none: "pi-lens installs the tool itself" },
-		autofix: { row: "go" },
+		autofix: { row: "go-package" },
 	},
 	"helm-render": {
 		awkward: { at: "templates/[1] sub dir/-bad.yaml" },
